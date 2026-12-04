@@ -135,6 +135,7 @@ describe("NewFileDialog", () => {
 
       await user.type(screen.getByLabelText("File name"), "notes/new.md");
       await user.click(screen.getByRole("button", { name: "Create file" }));
+      expect(document.activeElement).toBe(screen.getByLabelText("File name"));
 
       const cancel = screen.getByRole("button", { name: "Cancel" });
       if (dismissal === "Cancel") {

@@ -44,6 +44,7 @@ export function NewFileDialog(props: {
       setError(invalidName);
       return;
     }
+    inputRef.current?.focus();
     pendingRef.current = true;
     setPending(true);
     setError(null);

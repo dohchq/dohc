@@ -552,7 +552,7 @@ const BLOCK_MENU_ENTRIES: BlockMenuEntry[] = [...TURN_INTO_ENTRIES, ...ACTION_EN
 
 const TURN_INTO_COUNT = TURN_INTO_ENTRIES.length;
 
-function blockMenuCurrent(doc: ProseMirrorNode | undefined, pos: number) {
+export function blockMenuCurrent(doc: ProseMirrorNode | undefined, pos: number) {
   const node = doc?.nodeAt(pos);
   if (!doc || !node) return null;
   const id = turnIntoIdAt(doc.resolve(pos + 1));

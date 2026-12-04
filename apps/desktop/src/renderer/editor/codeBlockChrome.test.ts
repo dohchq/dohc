@@ -359,8 +359,10 @@ describe("codeBlockChrome — Tab indent/outdent and word wrap", () => {
 describe("the code block's copy tile", () => {
   it("plays the landed beat on its check once the code is copied", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-    const view = new EditorView(document.body.appendChild(document.createElement("div")), {
+    const host = document.body.appendChild(document.createElement("div"));
+    const view = new EditorView(host, {
       state: EditorState.create({
         doc: doc(codeBlock("const x = 1;", "typescript")),
         plugins: [makeCodeBlockChromePlugin()],
@@ -375,6 +377,9 @@ describe("the code block's copy tile", () => {
       expect(copy.querySelector("svg")!.classList.contains("dohc-landed")).toBe(true);
     } finally {
       view.destroy();
+      host.remove();
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
     }
   });
 });

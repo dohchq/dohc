@@ -82,6 +82,28 @@ describe("ImageView", () => {
     expect(screen.queryByText("16×16")).toBeNull();
   });
 
+  it("drops the old size when a reload fails, and hides the frame until Try again loads", () => {
+    const { rerender } = render(
+      <ImageView url="dohc-file://ws/assets/icon.png?v=0" path="assets/icon.png" />,
+    );
+    const load = () => {
+      const img = screen.getByRole("img", { name: "icon.png" });
+      Object.defineProperty(img, "naturalWidth", { configurable: true, value: 16 });
+      Object.defineProperty(img, "naturalHeight", { configurable: true, value: 16 });
+      fireEvent.load(img);
+    };
+    load();
+    rerender(<ImageView url="dohc-file://ws/assets/icon.png?v=1" path="assets/icon.png" />);
+    fireEvent.error(screen.getByRole("img", { name: "icon.png" }));
+    expect(screen.queryByText("16×16")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.getByTestId("image-backdrop-frame").className).toContain("invisible");
+    load();
+    expect(screen.getByTestId("image-backdrop-frame").className).not.toContain("invisible");
+    expect(screen.getByText("16×16")).toBeTruthy();
+  });
+
   it("scopes plain zoom keys to the focused viewport without hijacking Ctrl/Cmd app zoom", () => {
     render(<ImageView url="blob:test-image" path="assets/icon.png" />);
     const img = screen.getByRole("img", { name: "icon.png" });

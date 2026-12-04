@@ -3987,7 +3987,7 @@ function Pane(props: { theme: "light" | "dark" }) {
       </Section>
 
       <Section part="table-menu" title="Table menu">
-        <Specimen label="icons; centred column checked; destructive row active, with Del">
+        <Specimen label="icons; centered column checked; destructive row active, with Del">
           <TableMenuSpecimen menuId={`states-table-menu-${theme}`} />
         </Specimen>
       </Section>

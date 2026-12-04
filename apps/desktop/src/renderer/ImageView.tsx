@@ -201,7 +201,11 @@ export function ImageView({ url, path }: { url: string; path: string }) {
                 setDims({ w, h });
                 measureFit(w, h);
               }}
-              onError={() => setFailed(true)}
+              onError={() => {
+                setFailed(true);
+                setDims(null);
+                setFitScale(null);
+              }}
             />
           </div>
         )}

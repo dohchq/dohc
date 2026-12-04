@@ -104,6 +104,7 @@ import {
 } from "./slashCommands";
 import {
   BlockMenu,
+  blockMenuCurrent,
   CLOSED_BLOCK_MENU_STATE,
   copyBlockAsMarkdown,
   deleteBlock,
@@ -1055,7 +1056,8 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
         const { pos } = current;
         setBlockMenuState(CLOSED_BLOCK_MENU_STATE);
         if (entry.kind === "turn-into") {
-          if (entry.id !== current.current) turnBlockInto(editor, pos, entry.id);
+          if (entry.id !== blockMenuCurrent(editor?.state.doc, pos))
+            turnBlockInto(editor, pos, entry.id);
           return;
         }
         switch (entry.id) {
