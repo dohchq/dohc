@@ -24,11 +24,18 @@ export function pinnedAppInitial(label: string): string {
   return (Array.from(label.trim())[0] ?? "A").toLocaleUpperCase();
 }
 
+const NO_TITLES: ReadonlyMap<string, string> = new Map();
+
 /**
  * Reads each pinned app once when the pins change, so the sidebar can use its
- * title. Until an answer arrives the folder stands in.
+ * title. Until an answer arrives the folder stands in. A name in `titles`, the
+ * Apps list's, wins, so a rename shows at once.
  */
-export function usePinnedApps(workspaceId: string, roots: readonly string[]): readonly PinnedApp[] {
+export function usePinnedApps(
+  workspaceId: string,
+  roots: readonly string[],
+  titles: ReadonlyMap<string, string> = NO_TITLES,
+): readonly PinnedApp[] {
   const [read, setRead] = useState<ReadonlyMap<string, { title: string; missing: boolean }>>(
     new Map(),
   );
@@ -63,11 +70,11 @@ export function usePinnedApps(workspaceId: string, roots: readonly string[]): re
         const known = read.get(root);
         return {
           root,
-          label: known?.title ?? folderLabel(root),
+          label: titles.get(root) ?? known?.title ?? folderLabel(root),
           missing: known?.missing ?? false,
         };
       }),
     // The joined key stands for the list.
-    [key, read],
+    [key, read, titles],
   );
 }

@@ -2396,14 +2396,7 @@ function WorkspaceShell(props: {
     () => pinnedAppsFor(props.userSettings?.settings, workspaceId),
     [props.userSettings, workspaceId],
   );
-  const pinnedApps = usePinnedApps(workspaceId, pinnedRoots);
   const selectedAppRoot = parseAppViewId(wb.activeView);
-  const selectedApp = pinnedApps.find((app) => app.root === selectedAppRoot) ?? null;
-  const sidePanelTitle = isViewId(shownView)
-    ? SIDE_PANEL_VIEWS[shownView].label
-    : shownView === SHARING_VIEW_ID
-      ? "Sharing"
-      : (selectedApp?.label ?? "App");
 
   const railOrder = useMemo<readonly ActivityViewId[]>(
     () => [...railViews, ...pinnedRoots.map(appViewId), SHARING_VIEW_ID],
@@ -3057,7 +3050,7 @@ function WorkspaceShell(props: {
       for (const app of listed.apps) if (app.icon) icons.set(app.root, app.icon);
     return icons;
   }, [workspaceApps.state, workspaceId]);
-  // Each app's name in the Apps list, which an open app's tab and bar follow after a rename.
+  // Each app's name in the Apps list, which an open or pinned app follows after a rename.
   const appTitles = useMemo(() => {
     const titles = new Map<string, string>();
     const listed = workspaceApps.state;
@@ -3065,6 +3058,13 @@ function WorkspaceShell(props: {
       for (const app of listed.apps) titles.set(app.root, app.title);
     return titles;
   }, [workspaceApps.state, workspaceId]);
+  const pinnedApps = usePinnedApps(workspaceId, pinnedRoots, appTitles);
+  const selectedApp = pinnedApps.find((app) => app.root === selectedAppRoot) ?? null;
+  const sidePanelTitle = isViewId(shownView)
+    ? SIDE_PANEL_VIEWS[shownView].label
+    : shownView === SHARING_VIEW_ID
+      ? "Sharing"
+      : (selectedApp?.label ?? "App");
   // The app folder of each entry file, so a file view shows Run.
   const appEntries = useMemo(() => {
     const entries = new Map<string, string>();

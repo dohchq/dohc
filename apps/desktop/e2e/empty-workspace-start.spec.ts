@@ -87,6 +87,11 @@ test("an empty workspace makes apps that open, and points to agent settings", as
     await approveAndOpen(page, desktop.app, first.title);
     await page.screenshot({ path: shot("first-app-open") });
 
+    await row.hover();
+    await page.getByRole("button", { name: "Pin to sidebar" }).click();
+    const pinned = page.getByTestId("activity-pinned-app");
+    await expect(pinned).toHaveAccessibleName("New app");
+
     // Rename in Home changes the name the Apps list shows, to any text, and
     // leaves the app's folder where it is.
     const name = "Trip Planner: Q3/Q4 ✈️";
@@ -105,6 +110,7 @@ test("an empty workspace makes apps that open, and points to agent settings", as
         .filter({ visible: true })
         .getByTitle(name, { exact: true }),
     ).toBeVisible();
+    await expect(pinned).toHaveAccessibleName(name);
     expect(
       JSON.parse(await readFile(join(temp.rootPath, first.root, "dohc.json"), "utf8")),
     ).toEqual({ title: name });

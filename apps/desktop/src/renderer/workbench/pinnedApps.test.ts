@@ -154,6 +154,19 @@ describe("pinned apps", () => {
     expect(result.current).not.toBe(first);
   });
 
+  it("follows a rename in the Apps list without reading the app again", async () => {
+    const getSitePackage = vi.fn(async () => site("apps/trip", "Trip planner"));
+    vi.stubGlobal("dohcDesktop", { getSitePackage });
+    const roots = ["apps/trip"];
+    const { result, rerender } = renderHook(({ titles }) => usePinnedApps("ws-a", roots, titles), {
+      initialProps: { titles: new Map<string, string>() },
+    });
+    await waitFor(() => expect(result.current[0]!.label).toBe("Trip planner"));
+    rerender({ titles: new Map([["apps/trip", "Trip: Q3 ✈️"]]) });
+    expect(result.current[0]!.label).toBe("Trip: Q3 ✈️");
+    expect(getSitePackage).toHaveBeenCalledTimes(1);
+  });
+
   it("never names an app at the workspace root by a dot", () => {
     vi.stubGlobal("dohcDesktop", { getSitePackage: vi.fn(() => new Promise(() => undefined)) });
     const { result } = renderHook(() => usePinnedApps("ws-a", ["."]));
