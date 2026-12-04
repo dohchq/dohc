@@ -370,8 +370,8 @@ function Review({
           <ActionPill
             label={running === "revoke" ? appWords.revoking : appWords.revoke}
             onPress={revoke}
-            busy={busy}
-            disabled={!state.fresh}
+            busy={running === "revoke"}
+            disabled={!state.fresh || busy}
           />
         </View>
       ) : null}
