@@ -138,11 +138,8 @@ async fn pristine_cycles(sync: bool, edit: bool) -> ScratchDir {
                 .doc
         } else {
             assert_eq!(state.seed_content.as_deref(), Some(SOURCE));
-            let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
-            let seed = doc
-                .rewrite_content_to_markdown(ContentKind::Richdoc, "seed")
-                .unwrap();
-            record(&actor, &state, seed, true).await;
+            let doc = dohc_engine_collab::ydoc::format_two_note_for_test("seed");
+            record(&actor, &state, doc.encode_full_state(), true).await;
             doc
         };
         assert_ne!(doc.project(ContentKind::Richdoc).unwrap().content, SOURCE);
