@@ -27,7 +27,7 @@ pub const PROGRESS_CAPABILITY: &str = "progress";
 /// never learn filesystem paths from it; handles die with their session
 /// generation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "bindings", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "bindings", ts(export))]
 pub struct WorkspaceHandle(pub String);
 
@@ -38,7 +38,7 @@ pub struct WorkspaceHandle(pub String);
 /// accept the field being omitted. The generated TS types are therefore
 /// `field?: T | null`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "bindings", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "bindings", ts(export))]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Envelope {
@@ -59,7 +59,7 @@ pub enum Envelope {
 /// random token in its environment and must echo it here. Anything before a
 /// valid `hello` is answered with `AUTH_FAILED` and the connection closes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "bindings", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "bindings", ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct Hello {
@@ -86,7 +86,7 @@ pub struct Hello {
 
 /// Engine → client handshake acknowledgement.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "bindings", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "bindings", ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct HelloAck {
@@ -103,7 +103,7 @@ pub struct HelloAck {
 
 /// A client request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "bindings", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "bindings", ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
@@ -140,7 +140,7 @@ pub struct Request {
 
 /// A successful response to a request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "bindings", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "bindings", ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct Response {
@@ -151,7 +151,7 @@ pub struct Response {
 
 /// A failed response, or a connection-level error when `id` is absent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "bindings", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "bindings", ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct ErrorEnvelope {
@@ -164,7 +164,7 @@ pub struct ErrorEnvelope {
 /// `seq`; a client that observes a gap must treat its state as stale and
 /// resynchronize.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "bindings", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "bindings", ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
@@ -182,7 +182,7 @@ pub struct Event {
 /// [`PROGRESS_CAPABILITY`], and never after that request's terminal response.
 /// It says the work moved, not how far it has to go.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "bindings", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "bindings", ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
@@ -193,7 +193,7 @@ pub struct Progress {
 /// Cooperative cancellation of an in-flight request. The engine still sends
 /// a terminal response for the id (`CANCELLED` if cancellation won).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "bindings", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "bindings", ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct Cancel {
@@ -205,7 +205,7 @@ pub struct Cancel {
 /// (never base64 inside an envelope). Sent by whichever side streams the
 /// blob; `request_id` ties the stream to its request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "bindings", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "bindings", ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct BlobStart {
@@ -225,30 +225,11 @@ pub struct BlobStart {
 
 /// A bounded batch of envelopes, applied in order. Batches never nest.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "bindings", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "bindings", ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct Batch {
-    #[cfg_attr(feature = "bindings", schemars(schema_with = "batch_envelopes_schema"))]
     pub envelopes: Vec<Envelope>,
-}
-
-/// Schema for `Batch.envelopes` encoding the no-nesting invariant: items are
-/// any envelope except another batch, so the generated TS validator rejects
-/// nested batches exactly like `Envelope::validate`.
-#[cfg(feature = "bindings")]
-fn batch_envelopes_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({
-        "type": "array",
-        "items": {
-            "$ref": "#",
-            "not": {
-                "type": "object",
-                "properties": { "type": { "const": "batch" } },
-                "required": ["type"]
-            }
-        }
-    })
 }
 
 /// Encode an envelope into a complete control frame (header + JSON payload),

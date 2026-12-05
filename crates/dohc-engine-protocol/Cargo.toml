@@ -11,13 +11,12 @@ description = "Wire types, error taxonomy, bounds, framed codec, and transport s
 default = ["supervisor"]
 # Tokio-based bounded request dispatch skeleton (replaces thread-per-request).
 supervisor = ["dep:tokio"]
-# TypeScript/JSON Schema binding generation (build tooling, not production).
-bindings = ["dep:schemars", "dep:ts-rs"]
+# TypeScript binding generation (build tooling, not production).
+bindings = ["dep:ts-rs"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-schemars = { version = "1", optional = true }
 ts-rs = { version = "12", features = ["serde-json-impl"], optional = true }
 tokio = { version = "1", features = [
   "rt",
@@ -37,10 +36,6 @@ tokio = { version = "1", features = [
   "macros",
   "test-util",
 ] }
-
-[[example]]
-name = "generate_bindings"
-required-features = ["bindings"]
 
 [[example]]
 name = "update_fixtures"

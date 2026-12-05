@@ -1,6 +1,6 @@
 //! Regenerate the `canonicalJson` field of every fixture entry from the
-//! typed wire structs. This is the only writer of that field; the Rust and
-//! TypeScript fixture tests both verify against it.
+//! typed wire structs. This is the only writer of that field; the Rust
+//! fixture test verifies against it.
 //!
 //! Usage: `cargo run --example update_fixtures`
 

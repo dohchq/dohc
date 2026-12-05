@@ -17,7 +17,7 @@ pub const MIN_NEGOTIABLE_FRAME_BYTES: u32 = 1024 * 1024;
 /// Bounds enforced by both encoder and decoder, and advertised to the client
 /// in `helloAck` so both sides agree on what a well-formed peer may send.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "bindings", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "bindings", ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct WireLimits {

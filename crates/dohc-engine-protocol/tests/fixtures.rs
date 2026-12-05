@@ -1,7 +1,6 @@
-//! Deterministic fixture round-trip: the same fixtures file is consumed by
-//! the TypeScript suite (`ts/roundtrip.test.mts`). Each entry must decode
-//! into the typed envelope, validate within spike bounds, re-encode to the
-//! committed canonical JSON, and survive a full frame round-trip.
+//! Deterministic fixture round-trip. Each entry must decode into the typed
+//! envelope, validate within spike bounds, re-encode to the committed
+//! canonical JSON, and survive a full frame round-trip.
 
 use dohc_engine_protocol::wire::{decode_control, encode_control};
 use dohc_engine_protocol::{Envelope, Frame, FrameDecoder, WireLimits};

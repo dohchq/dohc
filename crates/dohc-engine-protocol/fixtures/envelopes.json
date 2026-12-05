@@ -1,5 +1,5 @@
 {
-  "description": "Deterministic wire fixtures for the dohc engine protocol, readable by both the Rust and TypeScript test suites. canonicalJson is the sorted-key, no-whitespace JSON encoding produced by examples/update_fixtures.rs; regenerate with: cargo run --example update_fixtures",
+  "description": "Deterministic wire fixtures for the dohc engine protocol. canonicalJson is the sorted-key, no-whitespace JSON encoding produced by examples/update_fixtures.rs; regenerate with: cargo run --example update_fixtures",
   "entries": [
     {
       "canonicalJson": "{\"authToken\":\"fixture-parent-token\",\"capabilities\":[\"core\",\"blobs\",\"testkit\"],\"lastSessionGeneration\":null,\"maxFrameBytes\":null,\"protocolVersion\":2,\"type\":\"hello\"}",

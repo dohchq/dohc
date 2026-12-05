@@ -8,7 +8,7 @@ use std::fmt;
 /// Stable machine error codes. The wire form is the SCREAMING_SNAKE string;
 /// codes are append-only once the protocol freezes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "bindings", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "bindings", ts(export))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
@@ -196,7 +196,7 @@ impl ErrorCode {
 
 /// How a generated client may retry a failed request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "bindings", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "bindings", ts(export))]
 #[serde(rename_all = "camelCase")]
 pub enum Retryability {
@@ -217,7 +217,7 @@ pub enum Retryability {
 /// static, code-like descriptions; anything dynamic belongs in structured
 /// redacted diagnostics, not here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "bindings", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[cfg_attr(feature = "bindings", ts(export))]
 #[serde(rename_all = "camelCase")]
 pub struct WireError {
