@@ -32,25 +32,29 @@ function setup(
   const sent: Sent[] = [];
   const order: string[] = [];
   const readers: unknown[] = [];
-  let left = [...unread];
+  const left = [...unread];
+  const readUpTo = new Map<string, string>();
   const chats = {
     listAgentRequestsPage: async (input: Parameters<Chats["listAgentRequestsPage"]>[0]) => {
       readers.push(input.reader);
+      const upTo = readUpTo.get(JSON.stringify(input.reader)) ?? "";
       return {
-        requests: left.map((messageId, index) => ({
-          threadId: "thread-a",
-          messageId,
-          channel: { id: "c", kind: "agent", name: "Chief", slug: "chief", purpose: "" },
-          author: { kind: "human", displayName: "Ice" },
-          body: `body of ${messageId}`,
-          createdAtMs: index + 1,
-        })),
+        requests: left
+          .filter((messageId) => messageId > upTo)
+          .map((messageId, index) => ({
+            threadId: "thread-a",
+            messageId,
+            channel: { id: "c", kind: "agent", name: "Chief", slug: "chief", purpose: "" },
+            author: { kind: "human", displayName: "Ice" },
+            body: `body of ${messageId}`,
+            createdAtMs: index + 1,
+          })),
         more: false,
       };
     },
     markThreadReadByAgent: async (input: Parameters<Chats["markThreadReadByAgent"]>[0]) => {
       order.push(`read ${input.upTo.messageId}`);
-      left = left.filter((messageId) => messageId > input.upTo.messageId);
+      readUpTo.set(JSON.stringify(input.reader), input.upTo.messageId);
     },
     getThread: async () => ({
       thread: { id: "thread-a", title: "Hello" },
@@ -106,13 +110,17 @@ function setup(
   const posts: PostNoticeInput[] = [];
   const withdrawn: string[] = [];
   const listed: NoticeRow[] = [];
+  const unreadable = new Set<string>();
   let held: Promise<void> | null = null;
   const agentThreads = createAgentThreads({
     cli,
     t3Code: {
       forward,
       forget,
-      thread: async () => tool.state,
+      thread: async (threadId: string) => {
+        if (unreadable.has(threadId)) throw new Error("T3 Code is not answering.");
+        return tool.state;
+      },
       run: async (_threadId: string, runId: string) =>
         tool.state.runs.find((entry) => entry.id === runId)?.state ?? "in-line",
     } as unknown as T3CodeConnection,
@@ -148,6 +156,7 @@ function setup(
     posts,
     withdrawn,
     listed,
+    unreadable,
     holdSettings: () => {
       let release = () => {};
       held = new Promise((resolve) => (release = resolve));
@@ -410,7 +419,7 @@ describe("agent threads", () => {
     await vi.waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toEqual({
       workspaceId: WORKSPACE,
-      noticeId: expect.stringMatching(/^agent-waiting:[0-9a-f]{40}$/),
+      noticeId: expect.stringMatching(/^agent-waiting:chief:[0-9a-f]{40}$/),
       kind: "agent-run",
       title: "Chief is waiting for your answer",
       body: "",
@@ -487,6 +496,23 @@ describe("agent threads", () => {
     replies.push({ authorAgentId: "chief" });
     signalChatWrite(WORKSPACE);
     await vi.waitFor(() => expect(withdrawn).toHaveLength(1));
+  });
+
+  it("takes back a removed agent's question while another agent's message in its chat waits for its first look", async () => {
+    const scout = { ...chief, name: "Scout", thread: otherThread("t3-thread-2") };
+    const { agentThreads, tool, posts, withdrawn, sent, unreadable, save } = started(
+      setup({ chief, scout }),
+    );
+    unreadable.add("t3-thread-2");
+    tool.state = { ...tool.state, waitingOnPerson: true, questionId: "q-1", runs: working };
+    agentThreads.watch(WORKSPACE);
+    await vi.waitFor(() => expect(posts).toHaveLength(1));
+    expect(sent.map((input) => input.threadId)).toEqual(["t3-thread-1", "t3-thread-2"]);
+
+    save({ scout });
+    agentThreads.settingsChanged();
+
+    await vi.waitFor(() => expect(withdrawn).toEqual([posts[0]!.noticeId]));
   });
 
   it("after a restart, keeps the row of a question that still waits and takes back one that ended", async () => {

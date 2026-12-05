@@ -496,7 +496,9 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     },
     pending(workspaceId: string): string[] {
       return [...rows.entries()].flatMap(([key, row]) =>
-        row.workspaceId === workspaceId && !lines.has(key) ? [row.chatThreadId] : [],
+        row.workspaceId === workspaceId && !lines.has(key)
+          ? [`${row.agentId}:${row.chatThreadId}`]
+          : [],
       );
     },
     /** Forgets every row that matches, such as a workspace's when it leaves this computer or an agent's when it is removed. */

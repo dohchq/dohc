@@ -157,7 +157,12 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
                   row.workspaceId === workspaceId &&
                   row.noticeId.startsWith(WAITING),
               )
-              .map((row) => [row.noticeId, row.target?.thread]),
+              .map((row) => [
+                row.noticeId,
+                row.target?.thread === undefined
+                  ? undefined
+                  : `${row.noticeId.slice(WAITING.length).split(":")[0]}:${row.target.thread}`,
+              ]),
           );
         posted.set(workspaceId, ids);
         const { agents } = await dependencies.readSettings();
@@ -167,16 +172,15 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
             .lines(workspaceId)
             .filter((line) => line.threadWaiting && line.questionId !== null)
             .map((line) => [
-              WAITING +
-                createHash("sha256")
-                  .update(JSON.stringify([workspaceId, line.agentId, line.questionId]))
-                  .digest("hex")
-                  .slice(0, 40),
+              `${WAITING}${line.agentId}:${createHash("sha256")
+                .update(JSON.stringify([workspaceId, line.agentId, line.questionId]))
+                .digest("hex")
+                .slice(0, 40)}`,
               line,
             ]),
         );
-        for (const [id, chat] of ids)
-          if (!waits.has(id) && !(chat !== undefined && pending.has(chat))) {
+        for (const [id, waiter] of ids)
+          if (!waits.has(id) && !(waiter !== undefined && pending.has(waiter))) {
             await dependencies.notices.withdraw(id);
             ids.delete(id);
           }
@@ -191,7 +195,7 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
             target: { thread: line.chatThreadId },
             onlyHere: true,
           });
-          ids.set(id, line.chatThreadId);
+          ids.set(id, `${line.agentId}:${line.chatThreadId}`);
         }
       })
       .catch((error: unknown) => dependencies.onError?.(error));
