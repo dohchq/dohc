@@ -5455,15 +5455,22 @@ function WorkspaceShell(props: {
   // A History timeline row opens its Collection on that Collection's
   // History. The ask names the tab instance the row opened, in the focused
   // group: the same Collection in another group is another instance, and a
-  // closed instance never returns. Its page takes the ask once and clears it.
-  const [collectionHistoryTab, setCollectionHistoryTab] = useState<WorkbenchTab | null>(null);
+  // closed instance never returns. It names the Collection, so History never
+  // opens on another one that took its path, and says whether History takes
+  // focus. Its page takes the ask once and clears it.
+  const [collectionHistoryTab, setCollectionHistoryTab] = useState<{
+    tab: WorkbenchTab;
+    datasetId: string;
+    focus: boolean;
+  } | null>(null);
   const openCollectionHistory = useCallback(
-    (datasetPath: string, tableId: string) => {
+    (datasetPath: string, tableId: string, datasetId: string) => {
       const path = transactionalCollectionTabPath(datasetPath, tableId);
       openVirtualTab(path);
       const { editorGroups, activeEditorGroup } = wbRef.current;
       const group = editorGroups.find((candidate) => candidate.id === activeEditorGroup);
-      setCollectionHistoryTab(group?.tabs.find((tab) => tab.path === path) ?? null);
+      const tab = group?.tabs.find((candidate) => candidate.path === path);
+      setCollectionHistoryTab(tab ? { tab, datasetId, focus: true } : null);
     },
     [openVirtualTab],
   );
@@ -5571,7 +5578,10 @@ function WorkspaceShell(props: {
                 dataset.operations.map((operation) => [operation.name, operation.label]),
               ),
               ...(path !== null && table
-                ? { openHistory: () => openCollectionHistory(path, table.tableId) }
+                ? {
+                    openHistory: () =>
+                      openCollectionHistory(path, table.tableId, dataset.datasetId),
+                  }
                 : {}),
             },
           ];
@@ -10721,9 +10731,10 @@ function WorkspaceShell(props: {
                                                           }
                                                           onSettled={collectionReports.onSettled}
                                                           onNotice={collectionReports.onNotice}
-                                                          historyRequested={
-                                                            collectionHistoryTab !== null &&
-                                                            tab === collectionHistoryTab
+                                                          historyRequest={
+                                                            collectionHistoryTab?.tab === tab
+                                                              ? collectionHistoryTab
+                                                              : null
                                                           }
                                                           onHistoryShown={clearCollectionHistory}
                                                           initialOpenRecord={

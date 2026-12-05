@@ -3,10 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DatasetHistoryPage } from "@dohc/cli/dataset";
 import { deferred } from "../testing/deferred";
-import {
-  CollectionHistoryDialog,
-  type CollectionHistoryDialogProps,
-} from "./CollectionHistoryDialog";
+import { CollectionHistoryPanel, type CollectionHistoryPanelProps } from "./CollectionHistoryPanel";
 import { useState } from "react";
 import { useCollectionHistoryUndo } from "./useCollectionHistoryUndo";
 
@@ -29,7 +26,7 @@ const reversal = {
   fields: [{ fieldId: "00000000-0000-4000-8000-000000000003", name: "Name", value: "Alice" }],
 };
 function HistoryOwner(
-  props: Omit<CollectionHistoryDialogProps, "onUndo"> & {
+  props: Omit<CollectionHistoryPanelProps, "onUndo" | "opened" | "focus"> & {
     revision?: number;
     revisionSha256?: string;
     onUndo: Parameters<typeof useCollectionHistoryUndo>[0]["invoke"];
@@ -37,6 +34,7 @@ function HistoryOwner(
   },
 ) {
   const [open, setOpen] = useState(true),
+    [opened, setOpened] = useState(1),
     [version, setVersion] = useState(0);
   const undo = useCollectionHistoryUndo({
     workspaceId: props.workspaceId,
@@ -52,10 +50,19 @@ function HistoryOwner(
   });
   return (
     <>
-      <button onClick={() => setOpen(true)}>Open history</button>
+      <button
+        onClick={() => {
+          setOpen(true);
+          setOpened((value) => value + 1);
+        }}
+      >
+        Open history
+      </button>
       {open && (
-        <CollectionHistoryDialog
+        <CollectionHistoryPanel
           {...props}
+          opened={opened}
+          focus
           refreshVersion={version}
           onClose={() => setOpen(false)}
           onUndo={(input) => {
@@ -69,7 +76,7 @@ function HistoryOwner(
   );
 }
 afterEach(cleanup);
-describe("CollectionHistoryDialog", () => {
+describe("CollectionHistoryPanel", () => {
   it("names who made each change, and reloads when names arrive", async () => {
     let namesChanged: ((event: { workspaceId: string }) => void) | undefined;
     window.dohcDesktop = {
@@ -91,7 +98,9 @@ describe("CollectionHistoryDialog", () => {
     }));
     try {
       render(
-        <CollectionHistoryDialog
+        <CollectionHistoryPanel
+          opened={1}
+          focus={false}
           workspaceId="w"
           datasetId={datasetId}
           name="Roadmap"
@@ -157,8 +166,8 @@ describe("CollectionHistoryDialog", () => {
       expect(onChanged).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole("button", { name: "Undo edit" }));
       expect(onUndo).toHaveBeenCalledOnce();
-      fireEvent.click(screen.getByRole("button", { name: "Close" }));
-      expect(screen.queryByRole("dialog")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Close history" }));
+      expect(screen.queryByRole("complementary")).toBeNull();
     },
   );
   it("shows prior values and reverses with the saved record version through the approved operation", async () => {
@@ -231,14 +240,14 @@ describe("CollectionHistoryDialog", () => {
     fireEvent.click(await screen.findByText("submit"));
     fireEvent.click(screen.getByRole("button", { name: "Undo edit" }));
     await screen.findByRole("button", { name: "Try again" });
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close history" }));
+    expect(screen.queryByRole("complementary")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open history" }));
     await screen.findByText('"Alice"');
     fireEvent.click(screen.getByText("submit"));
     expect(screen.getByRole("button", { name: "Undo edit" }).hasAttribute("disabled")).toBe(true);
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.keyDown(screen.getByRole("complementary"), { key: "Escape" });
+    expect(screen.queryByRole("complementary")).toBeNull();
     await act(async () => {
       onError.mock.calls[0]![2]();
     });
@@ -277,7 +286,7 @@ describe("CollectionHistoryDialog", () => {
     );
     fireEvent.click(await screen.findByText("submit"));
     fireEvent.click(screen.getByRole("button", { name: "Undo edit" }));
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close history" }));
     expect(onUndo.mock.calls[0]![1].aborted).toBe(false);
     await act(async () => pending.resolve({}));
     expect(onChanged).toHaveBeenCalledOnce();
@@ -293,7 +302,7 @@ describe("CollectionHistoryDialog", () => {
   });
   it("shows saved-operation details and pages by revision", async () => {
     const onLoad = vi
-      .fn<CollectionHistoryDialogProps["onLoad"]>()
+      .fn<CollectionHistoryPanelProps["onLoad"]>()
       .mockResolvedValueOnce({
         datasetId,
         headRevision: 3,
@@ -307,7 +316,9 @@ describe("CollectionHistoryDialog", () => {
         nextBeforeRevision: null,
       });
     render(
-      <CollectionHistoryDialog
+      <CollectionHistoryPanel
+        opened={1}
+        focus={false}
         workspaceId="a"
         datasetId={datasetId}
         name="Fundraiser"
@@ -344,7 +355,9 @@ describe("CollectionHistoryDialog", () => {
       ],
     }));
     render(
-      <CollectionHistoryDialog
+      <CollectionHistoryPanel
+        opened={1}
+        focus={false}
         workspaceId="a"
         datasetId={datasetId}
         name="Budget"
@@ -365,19 +378,21 @@ describe("CollectionHistoryDialog", () => {
     const pending = deferred<DatasetHistoryPage>(),
       onError = vi.fn();
     const onLoad = vi
-      .fn<CollectionHistoryDialogProps["onLoad"]>()
+      .fn<CollectionHistoryPanelProps["onLoad"]>()
       .mockImplementationOnce(() => pending.promise)
       .mockRejectedValueOnce(new Error("Offline"));
     const props = {
       workspaceId: "a",
       datasetId,
       name: "Fundraiser",
+      opened: 1,
+      focus: false,
       onLoad,
       onClose: vi.fn(),
       onError,
     };
-    const view = render(<CollectionHistoryDialog {...props} />);
-    view.rerender(<CollectionHistoryDialog {...props} workspaceId="b" />);
+    const view = render(<CollectionHistoryPanel {...props} />);
+    view.rerender(<CollectionHistoryPanel {...props} workspaceId="b" />);
     expect(onLoad.mock.calls[0]![1].aborted).toBe(true);
     await act(async () =>
       pending.resolve({
@@ -404,7 +419,7 @@ describe("CollectionHistoryDialog", () => {
 
   it("keeps the shown actions when older actions cannot load, and retries that page", async () => {
     const onLoad = vi
-      .fn<CollectionHistoryDialogProps["onLoad"]>()
+      .fn<CollectionHistoryPanelProps["onLoad"]>()
       .mockResolvedValueOnce({
         datasetId,
         headRevision: 9,
@@ -413,7 +428,9 @@ describe("CollectionHistoryDialog", () => {
       })
       .mockRejectedValueOnce(new Error("Offline"));
     render(
-      <CollectionHistoryDialog
+      <CollectionHistoryPanel
+        opened={1}
+        focus={false}
         workspaceId="a"
         datasetId={datasetId}
         name="Fundraiser"
@@ -436,5 +453,147 @@ describe("CollectionHistoryDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(onLoad.mock.calls.at(-1)![0].beforeRevision).toBe(9);
     await screen.findByText("8");
+  });
+
+  it("keeps an older page when the Collection changes, and shows the newest on the next open", async () => {
+    const onLoad = vi.fn<CollectionHistoryPanelProps["onLoad"]>(async (input) => ({
+      datasetId,
+      headRevision: 3,
+      entries: input.beforeRevision === undefined ? [entry(3), entry(2)] : [entry(1)],
+      nextBeforeRevision: input.beforeRevision === undefined ? 2 : null,
+    }));
+    const props = {
+      workspaceId: "a",
+      datasetId,
+      name: "Fundraiser",
+      focus: false,
+      onLoad,
+      onClose: vi.fn(),
+      onError: vi.fn(),
+    };
+    const view = render(<CollectionHistoryPanel {...props} opened={1} refreshVersion={0} />);
+    await screen.findByText("3");
+    fireEvent.click(screen.getByRole("button", { name: "Older actions" }));
+    await waitFor(() => expect(screen.queryByText("3")).toBeNull());
+    view.rerender(<CollectionHistoryPanel {...props} opened={1} refreshVersion={1} />);
+    await waitFor(() => expect(onLoad).toHaveBeenCalledTimes(3));
+    expect(onLoad.mock.calls[2]![0].beforeRevision).toBe(2);
+    view.rerender(<CollectionHistoryPanel {...props} opened={2} refreshVersion={1} />);
+    await waitFor(() => expect(onLoad).toHaveBeenCalledTimes(4));
+    expect(onLoad.mock.calls[3]![0].beforeRevision).toBeUndefined();
+    expect(await screen.findByText("3")).toBeTruthy();
+  });
+
+  it.each([true, false])(
+    "takes focus only when its open asks (focus: %s), and Escape closes it and goes back to the table",
+    async (focus) => {
+      const onClose = vi.fn(),
+        pageKey = vi.fn();
+      render(
+        // The page around the panel, with its menu and table.
+        <section onKeyDown={pageKey}>
+          <button type="button" aria-label="Manage Collection" />
+          <div>
+            <div role="grid" tabIndex={0} aria-label="Records" />
+            <CollectionHistoryPanel
+              opened={1}
+              focus={focus}
+              workspaceId="a"
+              datasetId={datasetId}
+              name="Fundraiser"
+              onLoad={async () => ({
+                datasetId,
+                headRevision: 0,
+                entries: [],
+                nextBeforeRevision: null,
+              })}
+              onClose={onClose}
+              onError={vi.fn()}
+            />
+          </div>
+        </section>,
+      );
+      const panel = screen.getByRole("complementary", { name: "History of Fundraiser" });
+      expect(document.activeElement === panel).toBe(focus);
+      panel.focus();
+      fireEvent.keyDown(panel, { key: "Escape" });
+      expect(onClose).toHaveBeenCalledOnce();
+      expect(pageKey).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(screen.getByRole("grid"));
+    },
+  );
+
+  it.each([
+    ["has no table, as on a board", <ul key="cards" aria-label="Cards" />],
+    ["has an empty table", <div key="grid" role="grid" aria-label="Records" />],
+  ])("goes back to the page's menu on Escape where the view %s", async (_, view) => {
+    render(
+      <section>
+        <button type="button" aria-label="Manage Collection" />
+        <div>
+          {view}
+          <CollectionHistoryPanel
+            opened={1}
+            focus
+            workspaceId="a"
+            datasetId={datasetId}
+            name="Fundraiser"
+            onLoad={async () => ({
+              datasetId,
+              headRevision: 0,
+              entries: [],
+              nextBeforeRevision: null,
+            })}
+            onClose={vi.fn()}
+            onError={vi.fn()}
+          />
+        </div>
+      </section>,
+    );
+    fireEvent.keyDown(screen.getByRole("complementary"), { key: "Escape" });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Manage Collection" }));
+  });
+
+  it("keeps focus in the panel when the pressed control turns off or goes away while it works", async () => {
+    const refresh = deferred<DatasetHistoryPage>(),
+      retry = deferred<DatasetHistoryPage>(),
+      onClose = vi.fn();
+    const onLoad = vi
+      .fn<CollectionHistoryPanelProps["onLoad"]>()
+      .mockResolvedValueOnce({
+        datasetId,
+        headRevision: 5,
+        entries: [entry(5)],
+        nextBeforeRevision: null,
+      })
+      .mockImplementationOnce(() => refresh.promise)
+      .mockImplementationOnce(() => retry.promise);
+    render(
+      <CollectionHistoryPanel
+        opened={1}
+        focus
+        workspaceId="a"
+        datasetId={datasetId}
+        name="Fundraiser"
+        onLoad={onLoad}
+        onClose={onClose}
+        onError={vi.fn()}
+      />,
+    );
+    const panel = screen.getByRole("complementary");
+    await screen.findByText("5");
+    const button = screen.getByRole("button", { name: "Refresh" });
+    button.focus();
+    fireEvent.click(button);
+    expect(button.hasAttribute("disabled")).toBe(true);
+    expect(document.activeElement).toBe(panel);
+    await act(async () => refresh.reject(new Error("Offline")));
+    const again = screen.getByRole("button", { name: "Try again" });
+    again.focus();
+    fireEvent.click(again);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(document.activeElement).toBe(panel);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledOnce();
   });
 });

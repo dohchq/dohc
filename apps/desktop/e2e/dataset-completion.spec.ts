@@ -383,7 +383,7 @@ test("@dataset-completion history reverses an authored rule against current reco
     await createRecord(collection, "Registered after rule change");
     await expect(await fieldCells(collection, "Name")).toHaveText("Registered after rule change");
     await (await collectionCommand(collection, "History")).click();
-    const history = page.getByRole("dialog", { name: "Collection history", exact: true });
+    const history = page.getByTestId("collection-history-panel");
     const change = history
       .locator("details")
       .filter({ has: page.locator("summary", { hasText: "Fields and rules" }) })

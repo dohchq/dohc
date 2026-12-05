@@ -1,5 +1,13 @@
 import { CreationPartialError } from "@dohc/cli/creation";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { RecordButton } from "./collections/RecordButton";
 import { useAutomationButtons, useButtonStates } from "./collections/useAutomationButtons";
 import { buttonAutomation } from "./collections/automationDraft";
@@ -46,7 +54,7 @@ import { DeleteCollectionRecordDialog } from "./DeleteCollectionRecordDialog";
 import { CollectionMigrationReviewDialog } from "./CollectionMigrationReviewDialog";
 import type { MigrationDataPreviewProps } from "./CollectionMigrationDataPreview";
 import { DatasetTransferDialog } from "./DatasetTransferDialog";
-import { CollectionHistoryDialog } from "./CollectionHistoryDialog";
+import { CollectionHistoryPanel } from "./CollectionHistoryPanel";
 import { useCollectionHistoryUndo } from "./useCollectionHistoryUndo";
 import { CollectionFieldsDialog } from "./CollectionFieldsDialog";
 import { CollectionArchiveDialog } from "./CollectionArchiveDialog";
@@ -78,8 +86,11 @@ export interface ConnectedTransactionalCollectionProps {
   onLifecycleChanged?(): void;
   /** A success notice; the ⚡ panel's can carry an Undo. */
   onNotice?(message: string, undo?: () => void): void;
-  /** Asks the page to open its History, as a History timeline row does. */
-  historyRequested?: boolean;
+  /**
+   * Asks the page to open History on the Collection it names, as a History timeline row does, and whether
+   * History takes focus. The page opens it only where its read finds that Collection.
+   */
+  historyRequest?: { focus: boolean; datasetId: string } | null;
   /** The page took the ask; the asker clears it. */
   onHistoryShown?(): void;
   /** The record the Collection's tab shows open in its panel when the page starts, by the record's key. */
@@ -113,7 +124,7 @@ function ScopedCollection({
   onNotice,
   onOpenFile,
   onOpenScheduleSettings,
-  historyRequested,
+  historyRequest,
   onHistoryShown,
   initialOpenRecord,
   onOpenRecordChange,
@@ -163,13 +174,9 @@ function ScopedCollection({
   const [reviewingSchema, setReviewingSchema] = useState(false);
   const [historyRestore, setHistoryRestore] = useState<DatasetMigrationPreparation | undefined>();
   const [transferringCsv, setTransferringCsv] = useState(false);
-  const [viewingHistory, setViewingHistory] = useState(false);
-  // History shows once the Collection is read, where the page offers it.
-  useEffect(() => {
-    if (!historyRequested) return;
-    setViewingHistory(true);
-    onHistoryShown?.();
-  }, [historyRequested, onHistoryShown]);
+  // History in the side panel, while open: whether its last open took focus, and a count of opens, each of which shows its newest page.
+  const [history, setHistory] = useState<{ focus: boolean; opened: number } | null>(null);
+  const historyOpens = useRef(0);
   const [viewingPending, setViewingPending] = useState(false);
   // True, or the type of the new field the dialog opens on.
   const [editingFields, setEditingFields] = useState<boolean | "date">(false);
@@ -187,6 +194,8 @@ function ScopedCollection({
   const [recordsVersion, setRecordsVersion] = useState(0);
   // Rises when automations changed records; the table reads them again in place.
   const [recordsChanged, setRecordsChanged] = useState(0);
+  // Rises with each change this page makes, which History beside the table shows.
+  const [writes, setWrites] = useState(0);
   const [deletion, setDeletion] = useState<TransactionalRow | null>(null);
   const deleteResult = useRef<((confirmed: boolean) => void) | null>(null);
   const request = useRef(0);
@@ -318,6 +327,10 @@ function ScopedCollection({
       });
     if (result.kind !== "invoked") throw Error("dohc could not confirm the Collection action.");
     if (sequence === request.current && !signal.aborted) setCopy(result.copy);
+    if (
+      dataset?.operations.some((item) => item.operationId === input.operationId && !item.readOnly)
+    )
+      setWrites((value) => value + 1);
     return result;
   };
   const invokeAction = (input: TransactionalInvoke, signal: AbortSignal) =>
@@ -586,11 +599,25 @@ function ScopedCollection({
     onOpenScheduleSettings,
     onOpenFields: governs
       ? () => {
-          setViewingHistory(false);
+          setHistory(null);
           setEditingFields(true);
         }
       : undefined,
   });
+  // History and the ⚡ panel share the side panel. Automations closes before History opens, and keeps its place
+  // if the person keeps a draft there. History closes when Automations opens.
+  const openHistory = (focus: boolean) =>
+    automations.toggle.close(() => setHistory({ focus, opened: ++historyOpens.current }));
+  useLayoutEffect(() => {
+    if (automations.toggle.open) setHistory(null);
+  }, [automations.toggle.open]);
+  // An ask from outside the page waits for the Collection's read, and opens History only on the Collection it names.
+  useEffect(() => {
+    if (!historyRequest || !dataset) return;
+    onHistoryShown?.();
+    if (historyRequest.datasetId === dataset.datasetId && owner && !copy?.offline)
+      openHistory(historyRequest.focus);
+  }, [historyRequest, dataset]);
   // The view source controls are the owner's. Anyone else changes the layout on their own computer.
   const views = useCollectionTableViews({
     enabled: owner,
@@ -774,6 +801,82 @@ function ScopedCollection({
         )}
       </>
     );
+  // History at the right of the view, beside the records it describes.
+  const historyPanel =
+    history && owner && !copy?.offline ? (
+      <CollectionHistoryPanel
+        workspaceId={workspaceId}
+        datasetId={datasetId}
+        name={dataset.name}
+        opened={history.opened}
+        focus={history.focus}
+        onError={onError}
+        onOpenSource={(path) => {
+          setHistory(null);
+          onOpenFile(path);
+        }}
+        onEditFields={() => {
+          setHistory(null);
+          setEditingFields(true);
+        }}
+        onReviewSource={() => {
+          setHistory(null);
+          setHistoryRestore(undefined);
+          setReviewingSchema(true);
+        }}
+        onLoadRevision={async (revisionSha256, signal) => {
+          signal.throwIfAborted();
+          const result = await bridge().dataset({
+            action: "historyRevision",
+            workspaceId,
+            datasetPath,
+            expectedDatasetId: datasetId,
+            revisionSha256,
+          });
+          signal.throwIfAborted();
+          if (result.kind !== "history-revision")
+            throw Error("The saved Collection rules are unavailable.");
+          return result;
+        }}
+        onRestoreRevision={async (targetRevisionSha256, changedRevisionSha256, signal) => {
+          signal.throwIfAborted();
+          const sequence = request.current;
+          const result = await bridge().dataset({
+            action: "prepareHistoryRestore",
+            workspaceId,
+            datasetPath,
+            expectedDatasetId: datasetId,
+            revision: dataset.revision,
+            revisionSha256: dataset.revisionSha256,
+            targetRevisionSha256,
+            changedRevisionSha256,
+          });
+          signal.throwIfAborted();
+          if (sequence !== request.current) return;
+          if (result.kind !== "migration-prepared")
+            throw Error("dohc could not prepare this reversal. Refresh History.");
+          setHistoryRestore(result);
+          setHistory(null);
+          setReviewingSchema(true);
+        }}
+        onUndo={(input) => {
+          void historyUndo.run(input);
+        }}
+        pendingUndo={historyUndo.pending}
+        undoBusy={historyUndo.busy}
+        refreshVersion={recordsVersion + recordsChanged + writes}
+        onClose={() => setHistory(null)}
+        onLoad={async (input, signal) => {
+          signal.throwIfAborted();
+          const result = await bridge().dataset({ ...addressInput(input), action: "history" });
+          signal.throwIfAborted();
+          if (result.kind !== "history")
+            throw Error("dohc could not read this Collection's history.");
+          const { kind: _, place: _place, ...page } = result;
+          return page;
+        }}
+      />
+    ) : null;
   // The page docks the ⚡ panel at the right of its view. Open source opens the file that describes the Collection.
   return (
     <>
@@ -795,7 +898,19 @@ function ScopedCollection({
           onSettled={onSettled}
           buttons={buttonColumns}
           automations={automations.toggle}
-          panel={automations.panel}
+          history={
+            owner && !copy?.offline
+              ? {
+                  open: history !== null,
+                  onOpen: () => openHistory(true),
+                  close: (then) => {
+                    setHistory(null);
+                    then();
+                  },
+                }
+              : undefined
+          }
+          panel={historyPanel ?? automations.panel}
           initialOpenRecord={initialOpenRecord}
           onOpenRecordChange={onOpenRecordChange}
           initialRecordPanelWidth={initialRecordPanelWidth}
@@ -826,7 +941,6 @@ function ScopedCollection({
           onArchive={owner && !copy?.offline ? () => setArchiving(true) : undefined}
           onCreateForm={owner && !copy?.offline ? () => setCreatingForm(true) : undefined}
           onTransferCsv={owner && !copy?.offline ? () => setTransferringCsv(true) : undefined}
-          onHistory={owner && !copy?.offline ? () => setViewingHistory(true) : undefined}
           onPendingResponses={owner && !copy?.offline ? () => setViewingPending(true) : undefined}
           onReviewSchema={governs && !copy?.offline ? () => setEditingFields(true) : undefined}
           onAddDateField={governs && !copy?.offline ? () => setEditingFields("date") : undefined}
@@ -984,78 +1098,6 @@ function ScopedCollection({
           onChanged={() => {
             onLifecycleChanged?.();
             void refresh();
-          }}
-        />
-      )}
-      {viewingHistory && owner && !copy?.offline && (
-        <CollectionHistoryDialog
-          workspaceId={workspaceId}
-          datasetId={datasetId}
-          name={dataset.name}
-          onError={onError}
-          onOpenSource={(path) => {
-            setViewingHistory(false);
-            onOpenFile(path);
-          }}
-          onEditFields={() => {
-            setViewingHistory(false);
-            setEditingFields(true);
-          }}
-          onReviewSource={() => {
-            setViewingHistory(false);
-            setHistoryRestore(undefined);
-            setReviewingSchema(true);
-          }}
-          onLoadRevision={async (revisionSha256, signal) => {
-            signal.throwIfAborted();
-            const result = await bridge().dataset({
-              action: "historyRevision",
-              workspaceId,
-              datasetPath,
-              expectedDatasetId: datasetId,
-              revisionSha256,
-            });
-            signal.throwIfAborted();
-            if (result.kind !== "history-revision")
-              throw Error("The saved Collection rules are unavailable.");
-            return result;
-          }}
-          onRestoreRevision={async (targetRevisionSha256, changedRevisionSha256, signal) => {
-            signal.throwIfAborted();
-            const sequence = request.current;
-            const result = await bridge().dataset({
-              action: "prepareHistoryRestore",
-              workspaceId,
-              datasetPath,
-              expectedDatasetId: datasetId,
-              revision: dataset.revision,
-              revisionSha256: dataset.revisionSha256,
-              targetRevisionSha256,
-              changedRevisionSha256,
-            });
-            signal.throwIfAborted();
-            if (sequence !== request.current) return;
-            if (result.kind !== "migration-prepared")
-              throw Error("dohc could not prepare this reversal. Refresh History.");
-            setHistoryRestore(result);
-            setViewingHistory(false);
-            setReviewingSchema(true);
-          }}
-          onUndo={(input) => {
-            void historyUndo.run(input);
-          }}
-          pendingUndo={historyUndo.pending}
-          undoBusy={historyUndo.busy}
-          refreshVersion={recordsVersion}
-          onClose={() => setViewingHistory(false)}
-          onLoad={async (input, signal) => {
-            signal.throwIfAborted();
-            const result = await bridge().dataset({ ...addressInput(input), action: "history" });
-            signal.throwIfAborted();
-            if (result.kind !== "history")
-              throw Error("dohc could not read this Collection's history.");
-            const { kind: _, place: _place, ...page } = result;
-            return page;
           }}
         />
       )}

@@ -1,0 +1,359 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  AppWindow,
+  ChevronRight,
+  History as HistoryIcon,
+  Paperclip,
+  Undo2,
+  X,
+  Zap,
+} from "lucide-react";
+import { DatasetHistoryPage } from "@dohc/cli/dataset";
+import {
+  CollectionHistoryRevisionDetails,
+  type HistoryRevisionControls,
+} from "./CollectionHistoryRevisionDetails";
+import { useNarrowPanelOverlay } from "./collections/useNarrowPanelOverlay";
+import { IconButton, RetryRow, SecondaryButton } from "./ui/controls";
+import { isComposingKey } from "./ui/keys";
+import { PendingState } from "./ui/PendingState";
+import type { TransactionalInvoke } from "./TransactionalCollectionPage";
+import { RECORD_PANEL_DEFAULT_WIDTH } from "./workbench/workbenchState";
+
+// A Collection's History, in the panel at the right of its page, beside the
+// records it describes. The page decides when it has that place.
+
+export interface CollectionHistoryPanelProps extends HistoryRevisionControls {
+  workspaceId: string;
+  datasetId: string;
+  name: string;
+  /** Rises with each open from the menu, a timeline row or an app. Each shows the newest page. */
+  opened: number;
+  /** The open moves focus into the panel. An app's open leaves focus where it is. */
+  focus: boolean;
+  onLoad(
+    input: { workspaceId: string; datasetId: string; beforeRevision?: number; limit: number },
+    signal: AbortSignal,
+  ): Promise<DatasetHistoryPage>;
+  onClose(): void;
+  onUndo?(input: TransactionalInvoke): void;
+  pendingUndo?: TransactionalInvoke | null;
+  undoBusy?: boolean;
+  /** Rises when the Collection changed. The page shown loads again. */
+  refreshVersion?: number;
+  onError(fallback: string, error: unknown, retry: (() => void) | null): void;
+}
+export function CollectionHistoryPanel(props: CollectionHistoryPanelProps) {
+  return <History key={`${props.workspaceId}:${props.datasetId}`} {...props} />;
+}
+function History(props: CollectionHistoryPanelProps) {
+  const [page, setPage] = useState<DatasetHistoryPage | null>(null),
+    [busy, setBusy] = useState(false),
+    [failed, setFailed] = useState<{ before?: number } | null>(null);
+  const alive = useRef(true),
+    request = useRef<AbortController | null>(null),
+    shown = useRef<number | undefined>(undefined),
+    panel = useRef<HTMLElement | null>(null),
+    openedShown = useRef<number | null>(null);
+  const over = useNarrowPanelOverlay(panel, RECORD_PANEL_DEFAULT_WIDTH);
+  useLayoutEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      request.current?.abort();
+    };
+  }, []);
+  async function load(beforeRevision?: number) {
+    if (!alive.current) return;
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    try {
+      const result = DatasetHistoryPage.parse(
+        await props.onLoad(
+          { workspaceId: props.workspaceId, datasetId: props.datasetId, beforeRevision, limit: 50 },
+          controller.signal,
+        ),
+      );
+      if (
+        result.datasetId !== props.datasetId ||
+        result.entries.some(
+          (row, index) =>
+            row.revision >=
+            (index
+              ? result.entries[index - 1]!.revision
+              : (beforeRevision ?? Number.MAX_SAFE_INTEGER)),
+        ) ||
+        (result.nextBeforeRevision !== null &&
+          result.nextBeforeRevision !== result.entries.at(-1)?.revision)
+      )
+        throw Error("The Collection returned an invalid history page.");
+      if (alive.current && !controller.signal.aborted) {
+        shown.current = beforeRevision;
+        setPage(result);
+        setFailed(null);
+      }
+    } catch {
+      if (alive.current && !controller.signal.aborted) setFailed({ before: beforeRevision });
+    } finally {
+      if (alive.current && !controller.signal.aborted) setBusy(false);
+    }
+  }
+  // An open shows the newest page. A change to the Collection keeps the page shown.
+  useEffect(() => {
+    const fresh = openedShown.current !== props.opened;
+    openedShown.current = props.opened;
+    void load(fresh ? undefined : shown.current);
+  }, [props.opened, props.refreshVersion]);
+  useLayoutEffect(() => {
+    if (props.focus) panel.current?.focus({ preventScroll: true });
+  }, [props.opened]);
+  // A control that turns off or goes away while it works, as Refresh does,
+  // would drop focus to the page, where Escape no longer reaches the panel.
+  const focusInside = panel.current?.contains(document.activeElement) ?? false;
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (focusInside && (active === document.body || active?.matches(":disabled")))
+      panel.current?.focus({ preventScroll: true });
+  });
+  // Focus in the panel goes back to the page's table as the panel closes, or
+  // to the page's menu where the view has no table to focus, as on a board or
+  // an empty table.
+  function close() {
+    if (panel.current?.contains(document.activeElement)) {
+      const page = panel.current.closest("section");
+      (
+        page?.querySelector<HTMLElement>('[role="grid"][tabindex]') ??
+        page?.querySelector<HTMLElement>('button[aria-label="Manage Collection"]')
+      )?.focus({ preventScroll: true });
+    }
+    props.onClose();
+  }
+  useEffect(
+    () =>
+      window.dohcDesktop?.onHistoryNamesChanged?.((event) => {
+        if (event.workspaceId === props.workspaceId) void load(shown.current);
+      }),
+    [props.workspaceId],
+  );
+  return (
+    <aside
+      ref={panel}
+      aria-label={`History of ${props.name}`}
+      data-testid="collection-history-panel"
+      tabIndex={-1}
+      data-focus-surface="panel"
+      style={{ width: RECORD_PANEL_DEFAULT_WIDTH }}
+      // Beside the view where both fit. Over it, from the right, where they do not.
+      className={`flex max-w-full shrink-0 flex-col border-l border-line bg-panel text-ink ${over ? "dohc-popover absolute inset-y-0 right-0 z-20" : "relative"}`}
+      onKeyDown={(event) => {
+        // One Escape closes the panel, and goes no further.
+        if (event.key !== "Escape" || event.defaultPrevented || isComposingKey(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}
+    >
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-line px-2">
+        <h2 className="m-0 flex min-w-0 flex-1 items-center gap-2 px-1 text-sm font-semibold">
+          <HistoryIcon size={14} strokeWidth={1.9} aria-hidden className="shrink-0" />
+          <span className="truncate" title={`History of ${props.name}`}>
+            History of {props.name}
+          </span>
+        </h2>
+        <IconButton aria-label="Close history" title="Close history" onClick={close}>
+          <X size={14} aria-hidden />
+        </IconButton>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
+        <div className="flex items-center justify-between text-[12px] text-muted">
+          <span>Saved changes</span>
+          <span>Newest first</span>
+        </div>
+        <p className="m-0 text-[12px] text-muted">Reads and refused requests do not appear here.</p>
+        {props.pendingUndo && (
+          <div className="flex items-center gap-2 text-[12px] text-muted">
+            <span>{props.undoBusy ? "Reversing edit…" : "Undo not confirmed"}</span>
+            {!props.undoBusy && (
+              <SecondaryButton onClick={() => props.onUndo?.(props.pendingUndo!)}>
+                Try again
+              </SecondaryButton>
+            )}
+          </div>
+        )}
+        {/* Lines stand in only for a page not yet shown; a refresh keeps its page and says so. */}
+        {busy &&
+          (page ? (
+            <p role="status" className="m-0 text-[12px] text-muted">
+              Loading history…
+            </p>
+          ) : (
+            <PendingState label="Loading history…" />
+          ))}
+        {failed && !busy && (
+          <RetryRow testId="collection-history-failed" onRetry={() => void load(failed.before)}>
+            dohc could not load Collection history.
+          </RetryRow>
+        )}
+        {page && !page.entries.length && (
+          <p className="m-0 text-[13px] text-muted">
+            No saved actions on this page. Refresh to check for changes.
+          </p>
+        )}
+        <div>
+          {page?.entries.map((entry) => (
+            <details key={entry.revision} className="group/entry border-b border-line py-3">
+              <summary className="flex cursor-pointer list-none flex-wrap items-center gap-3 rounded-md text-[13px] [&::-webkit-details-marker]:hidden">
+                <ChevronRight
+                  size={14}
+                  strokeWidth={1.9}
+                  aria-hidden
+                  className="shrink-0 text-muted group-open/entry:rotate-90"
+                />
+                <span
+                  className="rounded border border-line bg-panel-2 px-1.5 py-0.5 tabular-nums text-[12px] text-muted"
+                  title="Revision"
+                >
+                  {entry.revision}
+                </span>
+                <span className="font-medium">{entry.operation}</span>
+                {entry.by && <Author by={entry.by} />}
+                {entry.automation && (
+                  <span
+                    className="flex min-w-0 items-center gap-1 text-[12px] text-muted"
+                    title="Automation"
+                  >
+                    <Zap size={12} strokeWidth={1.9} aria-hidden />
+                    <span className="truncate">
+                      {entry.automation.name ??
+                        entry.automation.automationId.slice(
+                          entry.automation.automationId.lastIndexOf("#") + 1,
+                        )}
+                    </span>
+                  </span>
+                )}
+                {entry.attachmentCount > 0 && (
+                  <span
+                    className="flex items-center gap-1 tabular-nums text-[12px] text-muted"
+                    title="Attached files"
+                  >
+                    <Paperclip size={12} strokeWidth={1.9} aria-hidden />
+                    {entry.attachmentCount}
+                  </span>
+                )}
+                {entry.recordedAtMs !== null && (
+                  <time
+                    className="ml-auto text-[12px] text-muted"
+                    dateTime={new Date(entry.recordedAtMs).toISOString()}
+                  >
+                    {new Date(entry.recordedAtMs).toLocaleString()}
+                  </time>
+                )}
+              </summary>
+              {entry.schema && (
+                <CollectionHistoryRevisionDetails
+                  beforeHash={entry.schema.previousRevisionHash}
+                  afterHash={entry.schema.revisionHash}
+                  onEditFields={props.onEditFields}
+                  onLoadRevision={props.onLoadRevision}
+                  onRestoreRevision={props.onRestoreRevision}
+                  onReviewSource={props.onReviewSource}
+                  onOpenSource={props.onOpenSource}
+                  onError={props.onError}
+                />
+              )}
+              {entry.undo && props.onUndo && (
+                <div className="my-3 rounded-lg border border-line bg-bg p-3 text-[12px]">
+                  <p className="m-0 text-muted">Previous values · Record {entry.undo.recordId}</p>
+                  <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-4 gap-y-2">
+                    {entry.undo.fields.map((field) => (
+                      <div key={field.fieldId} className="contents">
+                        <dt className="text-muted">{field.name}</dt>
+                        <dd className="m-0 whitespace-pre-wrap break-all font-mono">
+                          {JSON.stringify(field.value)}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="max-w-80 text-muted">
+                      Undo works only if the record hasn't been edited since.
+                    </span>
+                    <SecondaryButton
+                      className="flex items-center gap-1.5"
+                      disabled={busy || props.undoBusy || props.pendingUndo != null}
+                      onClick={() => {
+                        const reverse = entry.undo!;
+                        props.onUndo?.({
+                          workspaceId: props.workspaceId,
+                          datasetId: props.datasetId,
+                          revision: reverse.revision,
+                          revisionSha256: reverse.revisionSha256,
+                          operationId: reverse.operationId,
+                          idempotencyKey: crypto.randomUUID(),
+                          input: {
+                            id: reverse.recordId,
+                            expectedVersion: reverse.expectedVersion,
+                            values: Object.fromEntries(
+                              reverse.fields.map((field) => [field.fieldId, field.value]),
+                            ),
+                          },
+                        });
+                      }}
+                    >
+                      <Undo2 size={14} strokeWidth={1.9} aria-hidden />
+                      Undo edit
+                    </SecondaryButton>
+                  </div>
+                </div>
+              )}
+              <details className="mt-3">
+                <summary className="cursor-pointer text-[12px] text-muted">
+                  Technical details
+                </summary>
+                <dl className="mb-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-[12px]">
+                  <dt className="text-muted">Approved rules</dt>
+                  <dd className="m-0 break-all font-mono">{entry.approvedRevisionHash}</dd>
+                  <dt className="text-muted">Change size</dt>
+                  <dd className="m-0">{entry.changesetBytes.toLocaleString()} bytes</dd>
+                  <dt className="text-muted">Attached files</dt>
+                  <dd className="m-0">{entry.attachmentCount}</dd>
+                </dl>
+              </details>
+            </details>
+          ))}
+        </div>
+      </div>
+      <div className="flex shrink-0 justify-end gap-2 border-t border-line p-3">
+        <SecondaryButton disabled={busy} onClick={() => void load()}>
+          Refresh
+        </SecondaryButton>
+        <SecondaryButton
+          disabled={busy || !page?.nextBeforeRevision}
+          onClick={() => {
+            if (page?.nextBeforeRevision) void load(page.nextBeforeRevision);
+          }}
+        >
+          Older actions
+        </SecondaryButton>
+      </div>
+    </aside>
+  );
+}
+
+function Author({ by }: { by: NonNullable<DatasetHistoryPage["entries"][number]["by"]> }) {
+  return (
+    <span className="flex min-w-0 items-center gap-1 text-[12px] text-muted">
+      <span className={by.kind === "agent" ? "truncate text-agent" : "truncate"}>{by.name}</span>
+      {by.person && <span className="truncate">for {by.person}</span>}
+      {by.app && (
+        <span className="flex min-w-0 items-center gap-1" title="App">
+          <AppWindow size={12} strokeWidth={1.9} aria-hidden className="shrink-0" />
+          <span className="sr-only">through app </span>
+          <span className="truncate">{by.app}</span>
+        </span>
+      )}
+    </span>
+  );
+}
