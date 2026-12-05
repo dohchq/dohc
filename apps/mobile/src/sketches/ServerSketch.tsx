@@ -26,7 +26,7 @@ import { writesIn } from "../server/phoneWrites";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListStates";
-import { useProblemText, useView } from "../workspace/useView";
+import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
 import { cachedSketchHtmlUri, sketchFolderUri, sketchHtmlUri } from "./sketchFile";
 import { sketchTitle } from "./sketchList";
 
@@ -88,6 +88,7 @@ function SketchScreen({ path }: { path: string }) {
   const dirtyRef = useRef(false);
   dirtyRef.current = edit.dirty;
   const latchedNeedsFresh = useRef(viewState.value?.kind === "sketch" && viewState.loading);
+  const checkedMountRef = useRef(false);
   const activeScene = savedScene ?? latchedScene;
   const refusal =
     viewState.value && viewState.value.kind !== "sketch" ? viewState.value.kind : null;
@@ -161,6 +162,13 @@ function SketchScreen({ path }: { path: string }) {
   );
 
   useEffect(() => {
+    if (!checkedMountRef.current) {
+      checkedMountRef.current = true;
+      if (data?.state(sketchView).loading) {
+        latchedNeedsFresh.current = true;
+        return;
+      }
+    }
     if (viewState.value?.kind !== "sketch") return;
     if (latchedScene === null) {
       latchedNeedsFresh.current = viewState.loading;
@@ -189,10 +197,12 @@ function SketchScreen({ path }: { path: string }) {
       sendScene(nextScene, "__dohcSketchLoad");
     }
   }, [
+    data,
     edit.saving,
     latchedScene,
     savedScene,
     sendScene,
+    sketchView,
     viewState.loading,
     viewState.value,
     webPhase,
@@ -319,8 +329,12 @@ function SketchScreen({ path }: { path: string }) {
       setWebPhase("idle");
       setAttempt((n) => n + 1);
     }
-    if (viewState.problem !== null || (activeScene === null && refusal !== null)) retryView();
+    if (viewState.problem !== null || (activeScene === null && refusal !== null)) {
+      if (activeScene !== null) latchedNeedsFresh.current = true;
+      retryView();
+    }
   };
+  const kept = useKeptContentProblem(activeScene !== null ? viewState.problem : null, retry);
   const webFailed = () => {
     cancelCollect("webview-error");
     saveAbortRef.current?.abort();
@@ -400,6 +414,15 @@ function SketchScreen({ path }: { path: string }) {
   };
 
   const strips = [
+    kept && activeScene !== null
+      ? {
+          key: "kept-problem",
+          icon: "failed" as const,
+          text: kept.text,
+          action: documentWords.tryAgain,
+          onAction: kept.retry,
+        }
+      : null,
     remoteGone
       ? {
           key: "remote-gone",
