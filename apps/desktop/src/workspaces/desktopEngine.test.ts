@@ -462,6 +462,7 @@ const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest(
 // `accepted` is a recipient's accepted edit the checkpoint holds.
 function recoveryQueue(binding: LiveObjectBinding, accepted?: string, pending?: string) {
   const doc = new Y.Doc();
+  doc.getMap("meta").set("schemaVersion", 2);
   doc.getMap("frontmatter").set("title", "Plan");
   const baseUpdate = Y.encodeStateAsUpdate(doc);
   doc.getMap("frontmatter").set("status", "accepted");

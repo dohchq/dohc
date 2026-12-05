@@ -62,6 +62,8 @@ export function harnessBridge(kind: "richdoc" | "scene" = "richdoc") {
     });
   } else {
     doc.getMap("meta").set("contentKind", "plain-text");
+    // Format 2, so a Markdown editor opens on it.
+    doc.getMap("meta").set("schemaVersion", 2);
     doc.getText("plainText").insert(0, "seed");
   }
   let removalInProgress: {
@@ -239,6 +241,7 @@ export function harnessBridge(kind: "richdoc" | "scene" = "richdoc") {
       }
     } else {
       replacement.getMap("meta").set("contentKind", "plain-text");
+      replacement.getMap("meta").set("schemaVersion", 2);
       replacement.getText("plainText").insert(0, text);
     }
     doc = replacement;
