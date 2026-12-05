@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { FileInspector } from "./FileInspector";
+import { resetEditorEditableMarkForTests } from "./MarkdownView";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { stubEditorGlobals } from "./FileInspector.editor-fixture";
@@ -265,6 +266,40 @@ describe("a live note whose editor code loads after it opens", () => {
     expect(shown).toBeGreaterThanOrEqual(0);
     expect(frames.slice(shown).filter((frame) => frame.rows || !frame.text)).toEqual([]);
     expect(frames.find((frame) => frame.editor)?.top).toBe(600);
+  });
+
+  // The editor attaches while live editing is paused, so only the view's passive effect, after
+  // MarkdownEditor applies `editable`, can mark it.
+  it("marks the editor editable once, after a read-only editor becomes writable", async () => {
+    resetEditorEditableMarkForTests();
+    stubEditorGlobals();
+    const { bridge, bind } = heldOpenBridge();
+    vi.stubGlobal("dohcDesktop", bridge);
+    const restoreLayout = stubPaneLayout();
+    const editable = watchEditableMarks();
+    try {
+      const view = render(
+        <FileInspector workspaceId="ws-1" path="a.md" liveEditingPaused="refused" />,
+      );
+      await waitFor(() => expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(1));
+      bind();
+      await screen.findByTestId("markdown-editor");
+      await waitFor(() =>
+        expect(
+          screen.getByTestId("view-markdown").querySelector(".tiptap[contenteditable='false']"),
+        ).not.toBeNull(),
+      );
+      await act(async () => {});
+      expect(editable.marked).toEqual([]);
+
+      view.rerender(<FileInspector workspaceId="ws-1" path="a.md" />);
+      await waitFor(() => expect(editable.marked).toEqual([{ path: "a.md", writable: true }]));
+      await act(async () => {});
+      expect(editable.marked).toHaveLength(1);
+    } finally {
+      restoreLayout();
+      editable.restore();
+    }
   });
 
   it("moves the editor to where the person was reading once its content is tall enough", async () => {
