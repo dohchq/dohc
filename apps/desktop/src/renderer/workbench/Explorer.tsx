@@ -3298,13 +3298,10 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
               </button>
               <div className="flex shrink-0 items-center gap-0.5">
                 <span className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                  <SectionActionButton label="Refresh explorer" onClick={props.onRefresh}>
+                  <SectionActionButton label="Refresh files" onClick={props.onRefresh}>
                     <RefreshCw size={13} aria-hidden />
                   </SectionActionButton>
-                  <SectionActionButton
-                    label="Collapse folders in explorer"
-                    onClick={props.onCollapseFolders}
-                  >
+                  <SectionActionButton label="Collapse folders" onClick={props.onCollapseFolders}>
                     <ChevronsUp size={13} aria-hidden />
                   </SectionActionButton>
                 </span>

@@ -198,7 +198,7 @@ describe("a joined workspace", () => {
     expect(screen.queryByTestId("markdown-edit-toggle")).toBeNull();
     expect(screen.queryByRole("button", { name: "New page" })).toBeNull();
     expect(screen.queryByRole("button", { name: "New folder" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Refresh explorer" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Refresh files" })).toBeTruthy();
     expect((await screen.findByTestId("linked-chat-readonly-note")).textContent).toBe(
       "Only the account that joined posts here.",
     );

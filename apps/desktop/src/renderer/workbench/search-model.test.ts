@@ -177,6 +177,7 @@ describe("previewForRow", () => {
       ["Type `[[trip|Kyoto plan]]` to link", "Kyoto", ["Type [[trip|", "Kyoto", " plan]] to link"]],
       ["Use \\` then `[[trip|Kyoto plan]]`.", "Kyoto", ["Use ` then [[trip|", "Kyoto", " plan]]."]],
       ["Use \\` by [[trip|Kyoto plan]] and \\`", "Kyoto", ["Use ` by ", "Kyoto", " plan and `"]],
+      ["Use \\``[[trip|Kyoto plan]]` here.", "Kyoto", ["Use `[[trip|", "Kyoto", " plan]] here."]],
       ["See \\[[Kyoto]] as typed", "Kyoto", ["See [[", "Kyoto", "]] as typed"]],
       ["| Fri | Kyoto | $180 |", "Kyoto", ["Fri · ", "Kyoto", " · $180 "]],
       ["- **Kyoto** day", "Kyoto", ["", "Kyoto", " day"]],

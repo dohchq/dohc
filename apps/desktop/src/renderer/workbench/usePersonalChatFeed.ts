@@ -130,7 +130,7 @@ export function usePersonalChatFeed({
         setFailed({ retry });
         if (reported.current) return;
         reported.current = true;
-        onError(ipcErrorMessage(error, "dohc could not load Home."), error, retry);
+        onError(ipcErrorMessage(error, "dohc could not load Posts."), error, retry);
       }
     },
     [letGoOfOlder, liveToken, onError, read, show, viewCache, workspaceId],
@@ -156,7 +156,7 @@ export function usePersonalChatFeed({
         });
       } catch (error) {
         if (!current()) return;
-        onError(ipcErrorMessage(error, "dohc could not load Home."), error, () => {
+        onError(ipcErrorMessage(error, "dohc could not load Posts."), error, () => {
           if (current()) void loadOlder();
         });
       } finally {
