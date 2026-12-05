@@ -150,6 +150,8 @@
     "desktop:get-site-preview-logs",
     "desktop:get-sync-status",
     "desktop:get-system-reduced-motion",
+    "desktop:workshop-island-offered",
+    "desktop:play-workshop-island",
     "desktop:get-update-state",
     "desktop:get-user-settings",
     "desktop:get-user-settings-file-path",

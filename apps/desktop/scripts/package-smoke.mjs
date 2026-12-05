@@ -361,6 +361,14 @@ export function staticPackageSmoke() {
       "app backend runtime ships its child and Wasm closure as unpacked extraResources",
     );
     check(
+      extraResources.some(
+        (entry) =>
+          entry?.from === "../../examples/workshop-island" &&
+          entry?.to === "examples/workshop-island",
+      ),
+      "Workshop Island ships as an extraResource for Play Workshop Island",
+    );
+    check(
       extraResources.some((entry) => entry?.from === "build/icon.png" && entry?.to === "icon.png"),
       "window icon ships as an extraResource",
     );

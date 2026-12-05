@@ -379,6 +379,21 @@ table {
   animation: dohc-landed var(--dohc-duration-move) var(--dohc-ease-settle) backwards;
 }
 
+/* Workshop Island's preview on the workspace manager pans across the island
+ * once, about 8 s, then rests. Reduced motion (above) shows the resting frame. */
+@keyframes dohc-island-drift {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-13%);
+  }
+}
+
+.dohc-island-drift {
+  animation: dohc-island-drift 8s ease-in-out forwards;
+}
+
 @keyframes dohc-arrive {
   from {
     opacity: 0;

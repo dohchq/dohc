@@ -170,6 +170,9 @@ export function SitePreviewPage(props: {
   // Opens Review app prepared for Workspace members once the app loads, as after Promote.
   reviewForMembers?: boolean;
   onReviewForMembersOpened?: () => void;
+  // Opens Review app once the app loads, as after Play Workshop Island.
+  reviewOnOpen?: boolean;
+  onReviewOnOpenShown?: () => void;
 }) {
   const versionPending = props.versionPending ?? false;
   const versionId = props.version?.id ?? "main";
@@ -375,6 +378,11 @@ export function SitePreviewPage(props: {
     setReviewOpen(true, true);
     props.onReviewForMembersOpened?.();
   }, [props.reviewForMembers, reviewable, props.visible, setReviewOpen]);
+  useEffect(() => {
+    if (!props.reviewOnOpen || !reviewable || props.visible === false) return;
+    setReviewOpen(true);
+    props.onReviewOnOpenShown?.();
+  }, [props.reviewOnOpen, reviewable, props.visible, setReviewOpen]);
   const previewUrlAllowed = preview ? isLoopbackOrigin(preview.url) : false;
 
   useEffect(() => {

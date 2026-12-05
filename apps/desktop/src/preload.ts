@@ -62,6 +62,7 @@ import {
   workspaceSyncOperations,
   CaptureHoldsEvent,
   workspaceFolderNameOperations,
+  workshopIslandOperations,
   systemMotionOperations,
   systemPrivacySettingsOperations,
   serverAccountOperations,
@@ -203,6 +204,7 @@ const bridge: DohcDesktopBridge = {
   ...operationBridge(sharedChannelOperations, invoke),
   ...operationBridge(relayShareOperations, invoke),
   ...operationBridge(workspaceFolderNameOperations, invoke),
+  ...operationBridge(workshopIslandOperations, invoke),
   ...operationBridge(systemMotionOperations, invoke),
   ...operationBridge(updateOperations, invoke),
   ...operationBridge(systemPrivacySettingsOperations, invoke),
@@ -579,8 +581,10 @@ const bridge: DohcDesktopBridge = {
     };
   },
   onWorkspaceActivated: (listener) =>
-    onEvent(CHANNELS.workspaceActivated, WorkspaceActivated, ({ file, message, ...workspace }) =>
-      listener(workspace, file, message),
+    onEvent(
+      CHANNELS.workspaceActivated,
+      WorkspaceActivated,
+      ({ file, message, seededApp, ...workspace }) => listener(workspace, file, message, seededApp),
     ),
   onWorkspacePathOpenFailed: (listener) =>
     onEvent(CHANNELS.workspacePathOpenFailed, WorkspacePathOpenFailedEvent, () => listener()),

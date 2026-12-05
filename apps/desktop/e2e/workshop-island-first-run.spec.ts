@@ -1,0 +1,99 @@
+import { expect, test, type Page } from "@playwright/test";
+import { mkdir, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { launchDesktopApp } from "./helpers/desktopApp";
+import { cleanupDesktopWorkspace, createTempWorkspace } from "./helpers/workspace";
+
+const SHOT_DIR = process.env.UI_AUDIT_SHOT_DIR;
+
+async function shoot(page: Page, name: string) {
+  if (!SHOT_DIR) return;
+  await mkdir(SHOT_DIR, { recursive: true });
+  await page.screenshot({ path: join(SHOT_DIR, `${name}.png`) });
+}
+
+const drift = (state: string) => `(() => {
+  const animations = document.querySelector(".dohc-island-drift")?.getAnimations() ?? [];
+  return animations.length > 0 && animations.every((animation) => animation.playState === "${state}");
+})()`;
+
+test("Play Workshop Island makes a new workspace, reviews the app, and the first key press reaches the island", async () => {
+  test.setTimeout(240_000);
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { app, page } = desktop;
+    const card = page.getByTestId("workshop-island-card");
+    await expect(card).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole("button", { name: "Create workspace", exact: true })).toBeVisible();
+    // The preview drifts, and rests at once when the person asks for less motion.
+    expect(await page.evaluate(drift("running"))).toBe(true);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect.poll(() => page.evaluate(drift("finished"))).toBe(true);
+    for (const theme of ["light", "dark"] as const) {
+      await page.evaluate((value) => {
+        document.documentElement.dataset.theme = value;
+      }, theme);
+      await shoot(page, `workshop-island-card-${theme}`);
+    }
+    await page.evaluate(() => delete document.documentElement.dataset.theme);
+    await page.emulateMedia({ reducedMotion: null });
+
+    const pressed = Date.now();
+    await card.getByRole("button", { name: "Play Workshop Island" }).click();
+    const publication = page.getByTestId("app-publication-dialog");
+    const approve = publication.getByTestId("staged-app-approve");
+    await expect(approve).toHaveText("Approve and open", { timeout: 120_000 });
+    await expect(approve).toBeEnabled();
+    const reviewShown = Date.now();
+    await shoot(page, "workshop-island-review");
+    await stat(
+      join(workspace.baseDir, "dohc", "Workshop Island", "workshop-island", "app.publish.json"),
+    );
+
+    const approved = Date.now();
+    await approve.click();
+    await expect(publication).toBeHidden();
+    // The app runs in its own guest; its page is the srcdoc frame inside it.
+    const inApp = (script: string) =>
+      app.evaluate(async ({ webContents }, script) => {
+        const guest = webContents
+          .getAllWebContents()
+          .find((contents) => contents.getType() === "webview");
+        const frame = guest?.mainFrame.framesInSubtree.find((f) => f.url === "about:srcdoc");
+        if (!frame) throw Error("The app has not loaded.");
+        return frame.executeJavaScript(script, true);
+      }, script);
+    // The first frame: the canvas has drawn something other than clear pixels.
+    await expect
+      .poll(
+        () =>
+          inApp(`(() => {
+            const canvas = document.querySelector("canvas.island-canvas");
+            if (!canvas || !canvas.width || !canvas.height) return false;
+            const pixel = canvas.getContext("2d").getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data;
+            return pixel[3] !== 0;
+          })()`).catch(() => false),
+        { timeout: 120_000, intervals: [25] },
+      )
+      .toBe(true);
+    const firstFrame = Date.now();
+    test.info().annotations.push({
+      type: "timing",
+      description: `Play to review ${reviewShown - pressed} ms; Approve to first frame ${firstFrame - approved} ms`,
+    });
+    const startLine = `document.querySelector(".island-start")?.textContent ?? null`;
+    expect(await inApp(startLine)).toBe("Press any key");
+
+    // The person presses a key with nothing clicked first. It goes where focus is: into the app.
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(() => inApp(startLine)).toBe(null);
+    await expect
+      .poll(() => inApp(`document.querySelector(".island-keys")?.textContent ?? null`))
+      .toBe("Arrow keys or click to walk. E picks up.");
+    await shoot(page, "workshop-island-burst");
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});

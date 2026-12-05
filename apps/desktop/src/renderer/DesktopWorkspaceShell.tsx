@@ -977,6 +977,15 @@ function WorkspaceShell(props: {
   const [workspaceAppsOpen, setWorkspaceAppsOpen] = useState(false);
   // The folder a Member app was just promoted into: its app page opens Review app for Workspace members.
   const [promotedApp, setPromotedApp] = useState<string | null>(null);
+  // The app Play Workshop Island put here: its review stages it with its
+  // Collection for as long as this window shows the workspace. `open` opens
+  // its tab once the saved layout applies, and `review` its review once the
+  // tab loads.
+  const [seededApp, setSeededApp] = useState<{
+    root: string;
+    open: boolean;
+    review: boolean;
+  } | null>(null);
   // The New collection dialog: null = closed, otherwise the folder to
   // create inside ("" = workspace root).
   const [newCollectionFolder, setNewCollectionFolder] = useState<string | null>(null);
@@ -4803,6 +4812,11 @@ function WorkspaceShell(props: {
     (siteRoot: string) => openPathWithHeading(siteTabPath(siteRoot)),
     [openPathWithHeading],
   );
+  useEffect(() => {
+    if (!workbenchRestored || !seededApp?.open) return;
+    openAppTab(seededApp.root);
+    setSeededApp({ ...seededApp, open: false });
+  }, [openAppTab, seededApp, workbenchRestored]);
   // An app's notices: one row per tab and kind, which a later success takes back.
   const appNotices = useMemo<AppViewNotices>(
     () => ({
@@ -5103,8 +5117,9 @@ function WorkspaceShell(props: {
   const [openedFromLink, setOpenedFromLink] = useState<NoticeTarget | null>(null);
   useEffect(
     () =>
-      bridge().onWorkspaceActivated((next, file, message) => {
+      bridge().onWorkspaceActivated((next, file, message, seeded) => {
         if (next.workspaceId !== workspaceId) return;
+        if (seeded !== undefined) setSeededApp({ root: seeded, open: true, review: true });
         if (file !== undefined) setOpenedFromOs((files) => [...files, file]);
         if (message !== undefined) setOpenedFromLink(workLinkTarget(message));
       }),
@@ -11291,6 +11306,14 @@ function WorkspaceShell(props: {
                                         versionPending={versionPending}
                                         reviewForMembers={promotedApp === siteRoot}
                                         onReviewForMembersOpened={() => setPromotedApp(null)}
+                                        reviewOnOpen={
+                                          seededApp?.review === true && seededApp.root === siteRoot
+                                        }
+                                        onReviewOnOpenShown={() =>
+                                          setSeededApp(
+                                            (seeded) => seeded && { ...seeded, review: false },
+                                          )
+                                        }
                                       />
                                     </PreloadableFallback>
                                   </ErrorBoundary>
@@ -12108,6 +12131,7 @@ function WorkspaceShell(props: {
                             title={review.title}
                             localApproval={review.localApproval}
                             forMembers={review.forMembers}
+                            stageFirst={review.appRoot === seededApp?.root}
                             visible={visible}
                             reportError={reportShellError}
                             access={appAccess}
