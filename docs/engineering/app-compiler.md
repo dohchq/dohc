@@ -17,6 +17,7 @@ No app code runs.
 
 - `manifest.json` pins the SHA-256 of every staged file in `builtins/` and its React licenses, and `stage-app-compiler.mjs` embeds those expected hashes into `adapter.mjs` and `worker.mjs` at build time.
 - Both `adapter.mjs` and `worker.mjs` verify every loaded `builtins/*` file against those embedded hashes before compiling, and fold the combined kit digest into `compilerIdentity.version` (`0.28.1+kit-<sha256>`) under recipe `dohc-closed-app-v4`.
+- The worker is a new process for each build, so it reads and verifies the kit and hashes the esbuild binary every time. `adapter.mjs` runs in Electron main and keeps its kit check and binary hash until a file's size or modification time changes. It refuses a build whose worker reports another binary hash.
 - Built-in modules can import only other allowlisted built-in files (never workspace inputs or external URLs).
 - `react`, `react-dom`, `scheduler`, and `dohc` (and their subpaths) are reserved and cannot be mapped through `packageMap`.
 

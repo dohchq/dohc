@@ -4,19 +4,34 @@ import { createAppLaunchHandler } from "./appLaunch";
 import { parse } from "tldts";
 const config = { viewerOrigin: "https://viewer.example.com", appDomain: "example.net" },
   publicationId = "a".repeat(64);
-function fixture(hold: () => Promise<void> = async () => {}, appDomain = config.appDomain) {
+const CONTENT_TYPES: Record<string, string> = {
+  "bundle.js": "text/javascript; charset=utf-8",
+  "bundle.css": "text/css; charset=utf-8",
+};
+function fixture(
+  hold: (request: Request) => Promise<void> = async () => {},
+  appDomain = config.appDomain,
+  bundle: Record<string, string> = {
+    "bundle.js": "document.getElementById('root').textContent='App loaded';",
+  },
+) {
   let now = 1000000,
     revision = 1,
     active = true,
     capability = "server-capability";
   const requests: Request[] = [];
-  const bytes = Buffer.from("document.getElementById('root').textContent='App loaded';");
-  const file = {
-    path: "bundle.js",
-    sha256: createHash("sha256").update(bytes).digest("hex"),
-    byteLength: bytes.length,
-    contentType: "text/javascript; charset=utf-8",
-  };
+  const files = Object.entries(bundle).map(([path, text]) => {
+    const bytes = Buffer.from(text);
+    return {
+      bytes,
+      file: {
+        path,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        byteLength: bytes.length,
+        contentType: CONTENT_TYPES[path]!,
+      },
+    };
+  });
   const handler = createAppLaunchHandler({
     config: { ...config, appDomain },
     relayUrl: "https://relay.example.org",
@@ -33,7 +48,7 @@ function fixture(hold: () => Promise<void> = async () => {}, appDomain = config.
         : { ok: false, status: 404 },
     fetchRelay: async (r) => {
       requests.push(r);
-      await hold();
+      await hold(r);
       if (r.headers.get("authorization") !== `LinkCapability ${capability}`)
         return new Response(null, { status: 401 });
       expect(r.headers.get("x-dohc-link-profile-secret")).toBe("server-profile");
@@ -45,11 +60,16 @@ function fixture(hold: () => Promise<void> = async () => {}, appDomain = config.
           ? Response.json({ result: body.input, revision: 1, replayed: false })
           : new Response(null, { status: 404 });
       }
-      if (u.pathname.endsWith("/blobs/" + file.sha256))
+      const blob = files.find(({ file }) => u.pathname.endsWith("/blobs/" + file.sha256));
+      if (blob)
         return u.search === `?authorityRevision=${revision}`
-          ? new Response(bytes, { headers: { "content-type": file.contentType } })
+          ? new Response(blob.bytes, { headers: { "content-type": blob.file.contentType } })
           : new Response(null, { status: 404 });
-      return Response.json({ publicationId, authorityRevision: revision, files: [file] });
+      return Response.json({
+        publicationId,
+        authorityRevision: revision,
+        files: files.map(({ file }) => file),
+      });
     },
   });
   const request = (url: string, body: string, headers: Record<string, string> = {}) =>
@@ -207,6 +227,72 @@ it("rechecks relay and keeps credentials out of opaque document", async () => {
   expect(text).not.toContain(app.proof);
   expect(text).not.toContain(app.cookie);
   expect(f.requests).toHaveLength(5);
+});
+it("gzips the document only for a browser that accepts gzip, with the same bytes", async () => {
+  const { gunzipSync } = await import("node:zlib");
+  const plain = await (await launch(fixture())).read();
+  expect(plain.headers.get("content-encoding")).toBeNull();
+  expect(plain.headers.get("vary")).toBe("Accept-Encoding");
+  const text = await plain.text();
+  expect(text).toContain("App loaded");
+  const refused = await (
+    await launch(fixture())
+  ).read("/document", {
+    "accept-encoding": "br, gzip;q=0",
+  });
+  expect(refused.headers.get("content-encoding")).toBeNull();
+  expect(await refused.text()).toBe(text);
+  const zipped = await (
+    await launch(fixture())
+  ).read("/document", {
+    "accept-encoding": "gzip, deflate, br, zstd",
+  });
+  expect(zipped.status).toBe(200);
+  expect(zipped.headers.get("content-encoding")).toBe("gzip");
+  expect(zipped.headers.get("vary")).toBe("Accept-Encoding");
+  expect(zipped.headers.get("content-type")).toBe("text/html; charset=utf-8");
+  expect(zipped.headers.get("cache-control")).toBe("private, no-store");
+  expect(gunzipSync(Buffer.from(await zipped.arrayBuffer())).toString("utf8")).toBe(text);
+});
+it("fetches bundle files together and stops the others when one fails", async () => {
+  const bundle = {
+    "bundle.js": "document.getElementById('root').textContent='App loaded';",
+    "bundle.css": "#root{color:red}",
+  };
+  const cssBlob = `/blobs/${createHash("sha256").update(bundle["bundle.css"]).digest("hex")}`;
+  let failCss = false,
+    stopped = 0,
+    started = 0,
+    release = () => {};
+  const scriptStarted = new Promise<void>((resolve) => (release = resolve));
+  const f = fixture(
+    async (request) => {
+      const path = new URL(request.url).pathname;
+      if (!path.includes("/blobs/")) return;
+      started++;
+      if (!failCss) return;
+      if (path.endsWith(cssBlob)) {
+        await scriptStarted;
+        throw Error("Relay unavailable");
+      }
+      release();
+      await new Promise<void>((resolve) =>
+        request.signal.addEventListener("abort", () => resolve(), { once: true }),
+      );
+      stopped++;
+    },
+    config.appDomain,
+    bundle,
+  );
+  const text = await (await launch(f)).read().then((response) => response.text());
+  expect(text).toContain("App loaded");
+  expect(text).toContain("#root{color:red}");
+  expect(started).toBe(2);
+  failCss = true;
+  const handoff = await (await f.issue()).json();
+  expect((await f.redeem(handoff)).status).toBe(404);
+  expect(started).toBe(4);
+  expect(stopped).toBe(1);
 });
 it("atomically consumes concurrent handoffs once", async () => {
   const f = fixture(),

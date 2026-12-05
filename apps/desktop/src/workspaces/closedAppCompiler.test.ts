@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachAppCollectionBroker } from "@dohc/app-browser/broker";
 import { createAppDocument, type AppPage } from "@dohc/app-browser/document";
 import { generateAppSource } from "@dohc/workspace-core/app-source";
+import { memoizedForFiles } from "./closedAppBuiltins";
 import { compileClosedApp } from "./closedAppCompiler";
 
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
@@ -1093,4 +1094,28 @@ describe("extensionless relative imports", () => {
       }),
     ).rejects.toThrow(/files without a type/);
   });
+});
+it("rereads a memoized file check once the file is replaced, and keeps no failure", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "dohc-file-memo-"));
+  try {
+    const path = join(directory, "esbuild");
+    await writeFile(path, "first");
+    let reads = 0;
+    const check = () => memoizedForFiles([path], async () => (reads++, readFile(path, "utf8")));
+    expect([await check(), await check()]).toEqual(["first", "first"]);
+    expect(reads).toBe(1);
+    await writeFile(path, "replaced");
+    expect(await check()).toBe("replaced");
+    expect(reads).toBe(2);
+    await writeFile(path, "second!!");
+    const refused = () =>
+      memoizedForFiles([path], async () => (reads++, Promise.reject(Error("refused"))));
+    await expect(refused()).rejects.toThrow("refused");
+    await expect(refused()).rejects.toThrow("refused");
+    expect(reads).toBe(4);
+    await writeFile(path, "third!!!");
+    expect(await check()).toBe("third!!!");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

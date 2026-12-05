@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -392,6 +392,23 @@ export async function buildClosedAppBuiltins(
 }
 
 let cachedDevBuiltins: Promise<ClosedAppBuiltins> | undefined;
+const fileMemo = new Map<string, { stamp: string; value: Promise<unknown> }>();
+
+/** Reuses a value read from files until one changes size or modification time, as an app update does. */
+export async function memoizedForFiles<T>(
+  paths: readonly string[],
+  read: () => Promise<T>,
+): Promise<T> {
+  const key = paths.join("\0");
+  const stamps = await Promise.all(paths.map((path) => stat(path)));
+  const stamp = stamps.map(({ size, mtimeMs }) => `${size}:${mtimeMs}`).join("\0");
+  const hit = fileMemo.get(key);
+  if (hit?.stamp === stamp) return hit.value as Promise<T>;
+  const value = read();
+  fileMemo.set(key, { stamp, value });
+  value.catch(() => fileMemo.get(key)?.value === value && fileMemo.delete(key));
+  return value;
+}
 
 export async function loadClosedAppBuiltins(
   moduleUrl: string,
@@ -401,19 +418,22 @@ export async function loadClosedAppBuiltins(
   if (typeof __DOHC_STAGED_BUILTINS__ !== "undefined") {
     const expected = __DOHC_STAGED_BUILTINS__;
     const builtinsDir = join(dirname(selfPath), "builtins");
-    const entries = await Promise.all(
-      BUILTIN_FILES.map(async (name) => [name, await readFile(join(builtinsDir, name))] as const),
-    );
-    const loaded = finalizeBuiltins(entries);
-    if (loaded.digest !== expected.digest) {
-      throw new Error("Built-in app kit integrity check failed.");
-    }
-    for (const name of BUILTIN_FILES) {
-      if (loaded.files.get(name)?.sha256 !== expected.files[name]) {
+    const paths = BUILTIN_FILES.map((name) => join(builtinsDir, name));
+    return memoizedForFiles(paths, async () => {
+      const entries = await Promise.all(
+        BUILTIN_FILES.map(async (name, index) => [name, await readFile(paths[index]!)] as const),
+      );
+      const loaded = finalizeBuiltins(entries);
+      if (loaded.digest !== expected.digest) {
         throw new Error("Built-in app kit integrity check failed.");
       }
-    }
-    return loaded;
+      for (const name of BUILTIN_FILES) {
+        if (loaded.files.get(name)?.sha256 !== expected.files[name]) {
+          throw new Error("Built-in app kit integrity check failed.");
+        }
+      }
+      return loaded;
+    });
   }
   if (!cachedDevBuiltins) {
     const desktopRoot = resolve(dirname(selfPath), "../..");

@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
+import { promisify } from "node:util";
+import { gzip as gzipCallback } from "node:zlib";
 import {
   APP_PUBLICATION_MAX_BUNDLE_BYTES,
   APP_PUBLICATION_MAX_DOCUMENT_BYTES,
@@ -154,6 +156,13 @@ interface Launch {
   rebuilding?: boolean;
   watching?: boolean;
 }
+
+const gzip = promisify(gzipCallback);
+const acceptsGzip = (value: string | null) =>
+  !!value?.split(",").some((part) => {
+    const [name, ...params] = part.split(";").map((item) => item.trim().toLowerCase());
+    return name === "gzip" && !params.some((param) => /^q=0(?:\.0*)?$/.test(param));
+  });
 
 async function boundedBytes(
   response: Request | Response,
@@ -339,30 +348,41 @@ export function createAppLaunchHandler(options: {
     }
   }
   async function document(launch: Launch, signal: AbortSignal) {
-    const current = await descriptor(launch, signal),
-      files: AppDocumentFile[] = [];
-    for (const file of current.files) {
-      const response = await relay(
-        launch,
-        `/blobs/${file.sha256}?authorityRevision=${launch.revision}`,
-        signal,
-      );
-      try {
-        if (response.status === 429) throw new RelayRateLimited();
-        if (response.status >= 500) throw new RelayUnavailable();
-        if (
-          response.status !== 200 ||
-          response.redirected ||
-          response.headers.has("location") ||
-          response.headers.get("content-type") !== file.contentType
-        )
-          throw new Error("Unavailable bundle.");
-        files.push({ ...file, bytes: await boundedBytes(response, file.byteLength, signal) });
-      } finally {
-        await response.body?.cancel().catch(() => {});
-      }
+    const current = await descriptor(launch, signal);
+    // The first failure stops the other fetches, which cancel their bodies before the launch fails.
+    const stop = new AbortController(),
+      each = AbortSignal.any([signal, stop.signal]);
+    const fetches = current.files.map((file) => blob(launch, file, each));
+    let files: AppDocumentFile[];
+    try {
+      files = await Promise.all(fetches);
+    } catch (error) {
+      stop.abort();
+      await Promise.allSettled(fetches);
+      throw error;
     }
     return createAppDocument(files, { maxBundleBytes: MAX_BUNDLE, maxDocumentBytes: MAX_DOCUMENT });
+  }
+  async function blob(launch: Launch, file: Descriptor["files"][number], signal: AbortSignal) {
+    const response = await relay(
+      launch,
+      `/blobs/${file.sha256}?authorityRevision=${launch.revision}`,
+      signal,
+    );
+    try {
+      if (response.status === 429) throw new RelayRateLimited();
+      if (response.status >= 500) throw new RelayUnavailable();
+      if (
+        response.status !== 200 ||
+        response.redirected ||
+        response.headers.has("location") ||
+        response.headers.get("content-type") !== file.contentType
+      )
+        throw new Error("Unavailable bundle.");
+      return { ...file, bytes: await boundedBytes(response, file.byteLength, signal) };
+    } finally {
+      await response.body?.cancel().catch(() => {});
+    }
   }
   function prune() {
     for (const [host, launch] of launches) {
@@ -920,8 +940,15 @@ export function createAppLaunchHandler(options: {
         if (!doc) return refusal();
         if (launch.expires <= now()) return refusal();
         if (launches.get(host) !== launch) return refusal();
-        return new Response(doc.html, {
-          headers: { ...headers, "content-type": "text/html; charset=utf-8" },
+        const documentHeaders = {
+          ...headers,
+          "content-type": "text/html; charset=utf-8",
+          vary: "Accept-Encoding",
+        };
+        if (!acceptsGzip(request.headers.get("accept-encoding")))
+          return new Response(doc.html, { headers: documentHeaders });
+        return new Response(new Uint8Array(await gzip(doc.html)), {
+          headers: { ...documentHeaders, "content-encoding": "gzip" },
         });
       } catch (error) {
         const launch = launches.get(host);
