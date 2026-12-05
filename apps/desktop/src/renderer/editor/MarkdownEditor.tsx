@@ -29,7 +29,7 @@ import { StarterKit } from "@tiptap/starter-kit";
 import { TableKit } from "@tiptap/extension-table";
 import { Placeholder } from "@tiptap/extensions/placeholder";
 import { closeHistory } from "@tiptap/pm/history";
-import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
+import { Plugin, PluginKey, TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import {
   Bold,
@@ -145,6 +145,7 @@ import { intraBlockRange, type IntraBlockMatch } from "./intraBlock";
 import { RedoKeys } from "./redoKeys";
 import { SafeTrailingNode } from "./safeTrailingNode";
 import { hasFormattableSelection, selectionFormat } from "./selectionFormat";
+import { documentChange } from "./pmHelpers";
 import { findQuote, quoteForSelection } from "./commentAnchors";
 import { makeCommentHighlightPlugin, setCommentAnchors } from "./commentHighlights";
 import {
@@ -1059,6 +1060,17 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     const closeBlockMenu = useCallback(() => {
       setBlockMenuState(CLOSED_BLOCK_MENU_STATE);
     }, []);
+
+    useEffect(() => {
+      if (!editor || !blockMenuState.open) return;
+      const closeOnChange = ({ transaction }: { transaction: Transaction }) => {
+        if (documentChange(transaction.before, editor.state.doc).range) closeBlockMenu();
+      };
+      editor.on("transaction", closeOnChange);
+      return () => {
+        editor.off("transaction", closeOnChange);
+      };
+    }, [editor, blockMenuState.open, closeBlockMenu]);
 
     const runBlockMenuAction = useCallback(
       (entry: BlockMenuEntry) => {

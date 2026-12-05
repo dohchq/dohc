@@ -763,6 +763,22 @@ describe("table controls grips", () => {
     ]);
   });
 
+  it("opens the column menu on its checked alignment, where Enter changes nothing", () => {
+    const table = createTableEditor(2, 2);
+    editor = table;
+    const grip = () => table.view.dom.querySelector(".dohc-table-grip--col") as HTMLElement;
+    click(grip());
+    click(menuItemByLabel("Align center"));
+    click(grip());
+    const menu = document.body.querySelector(".dohc-table-menu") as HTMLElement;
+    expect(menu.getAttribute("aria-activedescendant")).toBe(menuItemByLabel("Align center").id);
+
+    const before = table.state.doc;
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(document.body.querySelector(".dohc-table-menu")).toBeNull();
+    expect(table.state.doc).toBe(before);
+  });
+
   it("grip menu keyboard nav: ArrowDown then Enter runs the second item", () => {
     editor = createTableEditor(2, 3);
     const grip = editor.view.dom.querySelector(".dohc-table-grip--col") as HTMLElement;
