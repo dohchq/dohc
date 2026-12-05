@@ -208,6 +208,10 @@ test("package typechecks and native proofs stay complete when changed files sele
   );
   const split = native.get("services/share-web/src/selfHostedLiveNative.integration.ts") ?? [];
   assert.ok(split.length > 1);
+  assert.deepEqual(
+    split.filter((task) => task.requiresChromium).map((task) => task.name),
+    ["opens an agent-written file in two Chromium Edit shares with the desktop offline"],
+  );
   const shards = partitionJavascript(javascriptGroups(tasks));
   const lintShard = shards.find((shard) =>
     shard.some((group) => group.id === "repository:pnpm lint"),

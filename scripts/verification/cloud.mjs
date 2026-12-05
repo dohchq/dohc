@@ -435,7 +435,9 @@ export async function cloudJavascript(part, index = 0) {
                   ["desktop", "accounts"].includes(group.kind) ||
                   group.tasks.some(
                     (task) =>
-                      BROWSER_TEST_FILES.has(task.file) || SELF_HOST_BROWSER_FILES.has(task.file),
+                      task.requiresChromium ||
+                      BROWSER_TEST_FILES.has(task.file) ||
+                      SELF_HOST_BROWSER_FILES.has(task.file),
                   ),
               )
             )

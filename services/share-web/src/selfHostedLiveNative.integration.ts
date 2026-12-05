@@ -4624,6 +4624,7 @@ const readyFirstSeed = (proof: SelfHostProof, path: string) =>
 
 it(
   "opens an agent-written file in two Chromium Edit shares with the desktop offline",
+  { tags: ["chromium"], timeout: 120_000 },
   () =>
     withSelfHostProof(
       "self-host-browser-first-seed",
@@ -4686,7 +4687,6 @@ it(
       },
       true,
     ),
-  120_000,
 );
 
 it(
