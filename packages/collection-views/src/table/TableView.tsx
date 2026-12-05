@@ -1942,8 +1942,8 @@ export function TableView({
           to.closest("[data-starts-new-record]")
         )
           return;
-        unpin();
         if (hasDraft) leaveNewRow();
+        unpin();
       }}
     >
       <div className="w-max min-w-full pb-6 pr-5">

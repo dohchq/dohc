@@ -725,6 +725,24 @@ describe("BoardView", () => {
     expect(header?.querySelector("span.rounded-full.bg-muted")).not.toBeNull();
   });
 
+  it("marks each card field with its type's icon, and leaves option pills as they are", () => {
+    const schema = makeSchema([...V1_FIELDS, { name: "notes", type: "text" }]);
+    const record = makeRecord("rec-a", [
+      indexedValue("title", "Write the spec"),
+      indexedValue("status", "todo"),
+      indexedValue("notes", "Bring tea"),
+      indexedValue("estimate", 3),
+      indexedValue("due", "2026-08-08"),
+      indexedValue("tags", ["alpha"]),
+    ]);
+    render(<BoardView schema={schema} groups={[makeGroup("todo", [record])]} groupBy="status" />);
+    const card = screen.getByRole("listitem", { name: "Write the spec" });
+    const icons = [...card.querySelectorAll("svg")].map((svg) =>
+      [...svg.classList].find((name) => name.startsWith("lucide-")),
+    );
+    expect(icons).toEqual(["lucide-type", "lucide-hash", "lucide-square", "lucide-calendar-days"]);
+  });
+
   it("renders an elevated drag overlay while a card is lifted", async () => {
     render(
       <BoardView

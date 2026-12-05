@@ -350,6 +350,7 @@ function BoardCardBody({
           title={fieldLabel?.(field.name) ?? field.name}
           className="m-0 line-clamp-2 break-words text-[12px] leading-4 text-muted"
         >
+          <FieldTypeIcon type="text" size={12} className="mr-1 inline align-[-2px] text-subtle" />
           {fieldDisplayText(field, indexed, personLabel)}
         </p>
       ))}

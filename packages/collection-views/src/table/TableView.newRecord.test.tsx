@@ -519,6 +519,25 @@ describe("a new record's row", () => {
     expect(titles()).toEqual(["Zed", "Task b", "Task a", "Bob", "Ann"]);
   });
 
+  it("sorts a row that focus leaving the table saved", () => {
+    const makes: ((recordId: string) => void)[] = [];
+    const sort = [{ field: "title", direction: "asc" as const }];
+    const { again } = setup({ sort }, { save: (_values, made) => void makes.push(made) });
+    press(addRow());
+    type("Ann", "Tab");
+    const outside = document.body.appendChild(document.createElement("button"));
+    fireEvent.blur(grid(), { relatedTarget: outside });
+    outside.remove();
+    act(() => makes[0]!("rec-ann"));
+    again({ sort, records: [makeRecord("rec-ann", [indexedValue("title", "Ann")]), ...records()] });
+    expect(
+      screen
+        .getAllByRole("row")
+        .filter((row) => row.hasAttribute("data-index") && !row.hasAttribute("data-new-record"))
+        .map((row) => within(row).getAllByRole("gridcell")[1]!.textContent),
+    ).toEqual(["Ann", "Task a", "Task b"]);
+  });
+
   it("gives the host a value whose field went away, and keeps the rest", () => {
     const { again, unsaved } = setup();
     press(addRow());
