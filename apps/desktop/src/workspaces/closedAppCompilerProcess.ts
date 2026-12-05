@@ -1,5 +1,5 @@
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
-import { loadClosedAppBuiltins } from "./closedAppBuiltins.ts";
+import { loadClosedAppBuiltins, memoizedForFiles } from "./closedAppBuiltins.ts";
 import { APP_BUNDLE_CONTENT_TYPES } from "@dohc/app-browser/document";
 import {
   CompilerProcessError,
@@ -94,7 +94,8 @@ export async function compileClosedAppInProcess(
   const compiler = {
     recipe: "dohc-closed-app-v4" as const,
     version: `${version}+kit-${builtins.digest}`,
-    binarySha256: sha256(await readFile(binary)),
+    // The worker hashes the binary itself on every build; the check below compares the two.
+    binarySha256: await memoizedForFiles([binary], async () => sha256(await readFile(binary))),
   };
   const result = await runOwnedCompilerProcess(capturedRuntime, {
     input,

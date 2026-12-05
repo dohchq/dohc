@@ -1,7 +1,22 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { createAppLaunchHandler } from "./appLaunch";
 import { parse } from "tldts";
+// Runs before a compressed document is handed back, as slow compression of a large document would allow.
+const zlibHook = vi.hoisted(() => ({
+  beforeGzipDone: undefined as (() => Promise<void>) | undefined,
+}));
+vi.mock("node:zlib", async (importOriginal) => {
+  const zlib = await importOriginal<typeof import("node:zlib")>();
+  return {
+    ...zlib,
+    gzip: (input: string, done: (error: Error | null, result: Buffer) => void) =>
+      zlib.gzip(input, async (error, result) => {
+        await zlibHook.beforeGzipDone?.();
+        done(error, result);
+      }),
+  };
+});
 const config = { viewerOrigin: "https://viewer.example.com", appDomain: "example.net" },
   publicationId = "a".repeat(64);
 function fixture(hold: () => Promise<void> = async () => {}, appDomain = config.appDomain) {
@@ -279,6 +294,54 @@ it("rechecks revocation on document and status requests", async () => {
   f.revoke();
   expect((await app.read()).status).toBe(404);
   expect((await app.read("/status")).status).toBe(404);
+});
+it("gzips the document only for a browser that accepts gzip, after the same checks", async () => {
+  const { gunzipSync } = await import("node:zlib");
+  const plain = await (await launch(fixture())).read();
+  expect(plain.headers.get("content-encoding")).toBeNull();
+  expect(plain.headers.get("vary")).toBe("Accept-Encoding");
+  const text = await plain.text();
+  expect(text).toContain("App loaded");
+  const refused = await (
+    await launch(fixture())
+  ).read("/document", {
+    "accept-encoding": "br, gzip;q=0",
+  });
+  expect(refused.headers.get("content-encoding")).toBeNull();
+  expect(await refused.text()).toBe(text);
+  const zipped = await (
+    await launch(fixture())
+  ).read("/document", {
+    "accept-encoding": "gzip, deflate, br, zstd",
+  });
+  expect(zipped.status).toBe(200);
+  expect(zipped.headers.get("content-encoding")).toBe("gzip");
+  expect(zipped.headers.get("vary")).toBe("Accept-Encoding");
+  expect(zipped.headers.get("content-type")).toBe("text/html; charset=utf-8");
+  expect(zipped.headers.get("cache-control")).toBe("private, no-store");
+  expect(gunzipSync(Buffer.from(await zipped.arrayBuffer())).toString("utf8")).toBe(text);
+  const revoked = fixture(),
+    app = await launch(revoked);
+  revoked.revoke();
+  expect((await app.read("/document", { "accept-encoding": "gzip" })).status).toBe(404);
+});
+it("refuses a document whose publication is revoked before its compression finishes", async () => {
+  const f = fixture(),
+    app = await launch(f);
+  // The compression callback runs after every microtask, so a relay check started beside it has
+  // already asked the relay by then. The owner revokes the link as compression finishes.
+  const before = f.requests.length;
+  let relayCallsWhileCompressing: number | undefined;
+  zlibHook.beforeGzipDone = async () => {
+    relayCallsWhileCompressing = f.requests.length - before;
+    f.revoke();
+  };
+  try {
+    expect((await app.read("/document", { "accept-encoding": "gzip" })).status).toBe(404);
+    expect(relayCallsWhileCompressing).toBe(0);
+  } finally {
+    zlibHook.beforeGzipDone = undefined;
+  }
 });
 it("requires proof cookie host and exact non-null origin", async () => {
   const f = fixture(),

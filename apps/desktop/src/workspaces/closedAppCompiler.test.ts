@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachAppCollectionBroker } from "@dohc/app-browser/broker";
 import { createAppDocument, type AppPage } from "@dohc/app-browser/document";
 import { generateAppSource } from "@dohc/workspace-core/app-source";
+import { memoizedForFiles } from "./closedAppBuiltins";
 import { compileClosedApp } from "./closedAppCompiler";
 
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
@@ -1093,4 +1094,34 @@ describe("extensionless relative imports", () => {
       }),
     ).rejects.toThrow(/files without a type/);
   });
+});
+it("rereads a memoized file check once the file is replaced, and keeps no failure", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "dohc-file-memo-"));
+  try {
+    const path = join(directory, "esbuild");
+    // Same-size contents with distinct times prove a changed modification time alone is noticed.
+    let stamp = 1_700_000_000;
+    const replace = async (text: string) => {
+      await writeFile(path, text);
+      await utimes(path, ++stamp, stamp);
+    };
+    await replace("first!!!");
+    let reads = 0;
+    const check = () => memoizedForFiles([path], async () => (reads++, readFile(path, "utf8")));
+    expect([await check(), await check()]).toEqual(["first!!!", "first!!!"]);
+    expect(reads).toBe(1);
+    await replace("replaced");
+    expect(await check()).toBe("replaced");
+    expect(reads).toBe(2);
+    await replace("second!!");
+    const refused = () =>
+      memoizedForFiles([path], async () => (reads++, Promise.reject(Error("refused"))));
+    await expect(refused()).rejects.toThrow("refused");
+    await expect(refused()).rejects.toThrow("refused");
+    expect(reads).toBe(4);
+    await replace("third!!!");
+    expect(await check()).toBe("third!!!");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

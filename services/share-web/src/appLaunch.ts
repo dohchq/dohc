@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
+import { promisify } from "node:util";
+import { gzip as gzipCallback } from "node:zlib";
 import {
   APP_PUBLICATION_MAX_BUNDLE_BYTES,
   APP_PUBLICATION_MAX_DOCUMENT_BYTES,
@@ -154,6 +156,13 @@ interface Launch {
   rebuilding?: boolean;
   watching?: boolean;
 }
+
+const gzip = promisify(gzipCallback);
+const acceptsGzip = (value: string | null) =>
+  !!value?.split(",").some((part) => {
+    const [name, ...params] = part.split(";").map((item) => item.trim().toLowerCase());
+    return name === "gzip" && !params.some((param) => /^q=0(?:\.0*)?$/.test(param));
+  });
 
 async function boundedBytes(
   response: Request | Response,
@@ -912,6 +921,12 @@ export function createAppLaunchHandler(options: {
           return new Response(null, { status: 204, headers });
         }
         if (url.pathname !== "/document") return refusal();
+        // Compress before the relay check, so a revocation can't land between that check and the response.
+        const staged = launch.staged;
+        const compressed =
+          staged && acceptsGzip(request.headers.get("accept-encoding"))
+            ? await gzip(staged.html)
+            : undefined;
         await descriptor(launch, signal);
         signal.throwIfAborted();
         const doc = launch.staged;
@@ -920,8 +935,14 @@ export function createAppLaunchHandler(options: {
         if (!doc) return refusal();
         if (launch.expires <= now()) return refusal();
         if (launches.get(host) !== launch) return refusal();
-        return new Response(doc.html, {
-          headers: { ...headers, "content-type": "text/html; charset=utf-8" },
+        const gzipped = doc === staged ? compressed : undefined;
+        return new Response(gzipped ? new Uint8Array(gzipped) : doc.html, {
+          headers: {
+            ...headers,
+            "content-type": "text/html; charset=utf-8",
+            vary: "Accept-Encoding",
+            ...(gzipped && { "content-encoding": "gzip" }),
+          },
         });
       } catch (error) {
         const launch = launches.get(host);
