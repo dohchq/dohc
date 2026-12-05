@@ -2707,7 +2707,6 @@ export function ChatsView(props: {
   // that names no viewer still writes, and its listing names them.
   const viewerLabel = collaboration?.displayName || props.agentSetup?.preferredName || "You";
   const homeLanded = useLandedReaction();
-  const landHome = homeLanded.mark;
   const toggleHomeReaction = useCallback(
     (
       item: ChatFeedItemRecord,
@@ -2716,7 +2715,7 @@ export function ChatsView(props: {
       nextState: "added" | "removed",
     ) => {
       if (nav.level !== "feed") return;
-      landHome(`${item.message.id}:${emoji}`, nextState);
+      homeLanded.mark(`${item.message.id}:${emoji}`, nextState);
       toggleInView({
         threadId: item.thread.id,
         messageId: item.message.id,
@@ -2726,7 +2725,7 @@ export function ChatsView(props: {
         viewerLabel,
       });
     },
-    [landHome, nav.level, toggleInView, viewerLabel],
+    [homeLanded.mark, nav.level, toggleInView, viewerLabel],
   );
 
   const toggleFeedReaction = useCallback(

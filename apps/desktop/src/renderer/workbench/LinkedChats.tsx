@@ -650,10 +650,11 @@ export function LinkedChatsPanel(props: {
 
   const activeThreadId = activeThread?.id ?? null;
   const activeChatThreadIds = useMemo(() => [activeThreadId], [activeThreadId]);
-  const [threadNode, setThreadNode] = useState<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (threadNode && activeThreadId !== null) return showChat(activeThreadId, threadNode);
-  }, [activeThreadId, threadNode]);
+  const showThread = useCallback(
+    (node: HTMLDivElement | null) =>
+      node && activeThreadId !== null ? showChat(activeThreadId, node) : undefined,
+    [activeThreadId],
+  );
   // Another copy's delete, a pull or an agent changes the open chat without
   // this panel. Workspace activity reads its messages again, as the Chats view
   // does: one read at a time, and one more after it if activity came meanwhile,
@@ -760,7 +761,7 @@ export function LinkedChatsPanel(props: {
     ) : undefined;
     return (
       <div
-        ref={setThreadNode}
+        ref={showThread}
         data-testid="linked-chat-thread"
         className="flex min-h-0 flex-1 flex-col"
       >

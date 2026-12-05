@@ -465,6 +465,30 @@ describe("agent threads", () => {
     expect(posts).toHaveLength(1);
   });
 
+  it("takes back a question's row when the agent replies before a newer message in its chat gets a line", async () => {
+    const { agentThreads, tool, posts, withdrawn, sent, replies, arrive } = started(
+      setup({ chief }),
+    );
+    tool.state = { ...tool.state, waitingOnPerson: true, questionId: "q-1", runs: working };
+    agentThreads.watch(WORKSPACE);
+    await vi.waitFor(() => expect(posts).toHaveLength(1));
+    Object.defineProperty(tool, "state", {
+      get: () => {
+        throw new Error("T3 Code is not answering.");
+      },
+    });
+
+    arrive("m2");
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    await vi.waitFor(() => expect(agentThreads.lines(WORKSPACE)).toEqual([]));
+    await settled();
+    expect(withdrawn).toEqual([]);
+
+    replies.push({ authorAgentId: "chief" });
+    signalChatWrite(WORKSPACE);
+    await vi.waitFor(() => expect(withdrawn).toHaveLength(1));
+  });
+
   it("after a restart, keeps the row of a question that still waits and takes back one that ended", async () => {
     const before = started(setup({ chief }));
     before.tool.state = {

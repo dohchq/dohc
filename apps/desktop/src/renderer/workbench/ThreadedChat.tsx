@@ -158,11 +158,7 @@ export function ThreadedChat(props: {
   const stream = threads.top;
   const streamShown = !(narrow && openRootId !== null);
 
-  const chatIds = streamShown
-    ? (props.chatIds?.join("\n") ?? "")
-    : props.chatIds
-      ? (stream.find((message) => message.id === openRootId)?.threadId ?? "")
-      : "";
+  const chatIds = streamShown ? (props.chatIds?.join("\n") ?? "") : "";
   useEffect(() => {
     const node = rootRef.current;
     if (!node || !chatIds) return;

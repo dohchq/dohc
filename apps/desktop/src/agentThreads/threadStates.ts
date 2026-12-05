@@ -389,7 +389,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
         }
       }
       tallyLook(key);
-      if (lines.get(key) !== before) changed.add(first.workspaceId);
+      if (lines.get(key) !== before || !rows.has(key)) changed.add(first.workspaceId);
     }
     for (const workspaceId of changed) {
       try {
@@ -494,7 +494,6 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
         return row.workspaceId === workspaceId && line ? [line] : [];
       });
     },
-    /** The chats of a workspace whose newest forwarded message has no line yet. */
     pending(workspaceId: string): string[] {
       return [...rows.entries()].flatMap(([key, row]) =>
         row.workspaceId === workspaceId && !lines.has(key) ? [row.chatThreadId] : [],

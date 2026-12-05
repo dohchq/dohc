@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
-import { bridgeMock, channel, message, NOW, thread } from "./ChatsView.testHarness";
+import { bridgeMock, channel, message, thread } from "./ChatsView.testHarness";
 import { ChatLane } from "./ChatLane";
 import { emptyChatViewCache } from "./chatViewCache";
 import { ipcErrorMessage } from "../ipcError";
@@ -417,8 +417,8 @@ describe("ChatLane", () => {
     bridgeMock.listChatMessages.mockResolvedValue({
       messages: [
         message({ body: "Old message" }),
-        message({ id: "m2", body: "Arrived", createdAtMs: NOW + 1 }),
-        message({ id: "m3", body: "Arrived too", createdAtMs: NOW + 2 }),
+        message({ id: "m2", body: "Arrived" }),
+        message({ id: "m3", body: "Arrived too" }),
       ],
     });
     await act(async () => activity({ workspaceId: "workspace-a" }));
@@ -693,7 +693,7 @@ describe("ChatLane", () => {
         threadId === "thread-first"
           ? [message({ id: "a", threadId, body: "From the laptop", createdAtMs: 1_000 })]
           : [
-              message({ id: "b", threadId, body: "From the phone", createdAtMs: NOW + 1 }),
+              message({ id: "b", threadId, body: "From the phone", createdAtMs: 2_000 }),
               message({
                 id: "b-reply",
                 threadId,
@@ -1924,7 +1924,7 @@ describe("ChatLane", () => {
       }
     });
 
-    it("counts only the open thread's chat as on screen while a narrow thread replaces the stream", async () => {
+    it("counts no lane chat as on screen while a narrow thread replaces the stream", async () => {
       let notifyWidth: ((width: number) => void) | null = null;
       let focus: ((event: { focused: boolean }) => void) | null = null;
       const OriginalResizeObserver = globalThis.ResizeObserver;
@@ -1978,7 +1978,7 @@ describe("ChatLane", () => {
         act(() => notifyWidth?.(480));
         fireEvent.click(screen.getByTestId("chats-lane-thread-summary"));
         await screen.findByTestId("chats-lane-thread-panel");
-        expect([chatOnScreen("chat-main"), chatOnScreen("post-1")]).toEqual([false, true]);
+        expect([chatOnScreen("chat-main"), chatOnScreen("post-1")]).toEqual([false, false]);
       } finally {
         act(() => focus?.({ focused: false }));
         globalThis.ResizeObserver = OriginalResizeObserver;
