@@ -2440,8 +2440,6 @@ async function refreshSharedViewOnce(
       recordCollisions?: (paths: readonly string[]) => Promise<void>;
       recordChangedPaths?: (paths: readonly string[]) => Promise<void>;
     }) => Promise<PullShareViewResult>;
-    // Required at the factory boundary for the same reason: every rooted caller
-    // must explicitly select its store implementation.
     store: CaptureVersionedTextStore;
     // The scope this refresh enforces, exactly as the share record holds it.
     // Read before the pull and never repaired from the relay, so no pull ever
