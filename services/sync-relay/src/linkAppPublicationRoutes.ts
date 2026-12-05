@@ -142,7 +142,11 @@ export function createLinkAppPublicationRoutes(options: {
     // A link visitor's app stops before it loads, as a signed-in person's does.
     for (const datasetId of admitted.datasetIds)
       options.requireCollectionFile?.(admitted.workspaceId, datasetId);
-    const pinned = { ...input, expectedAuthorityRevision: admitted.descriptor.authorityRevision };
+    const pinned = {
+      ...input,
+      publicationId: admitted.descriptor.publicationId,
+      expectedAuthorityRevision: admitted.descriptor.authorityRevision,
+    };
     const file = route.sha256
       ? admitted.descriptor.files.find((file) => file.sha256 === route.sha256)
       : undefined;

@@ -481,6 +481,7 @@ export function publishAppPublication(
       input.agent,
     );
     if (own) placeOwnerPublication(storage, owner, candidate.appRoot, publicationId, state, now);
+    linkMovedPredecessors(storage, owner, candidate.appRoot, publicationId);
     return {
       publicationId,
       candidate,
@@ -750,6 +751,43 @@ export function listAppPublications(storage: StorageContext, input: ListAppPubli
     return { publications, nextCursor: rows.length > 25 ? String(rows[24]!.publication_id) : null };
   });
 }
+export function withdrawMovedLinkPublications(
+  storage: StorageContext,
+  share: { shareId: string; workspaceId: string },
+  from: string,
+  to: string,
+): void {
+  storage.db
+    .prepare(`WITH roots AS MATERIALIZED (
+    SELECT p.publication_id, CASE WHEN p.active=1
+      THEN json_extract(CAST(b.content AS TEXT),'$.appRoot') ELSE p.moved_to_root END AS root
+    FROM sync_relay_app_publications p JOIN sync_relay_blobs b
+      ON b.workspace_id=p.workspace_id AND b.sha256=p.manifest_sha256
+    WHERE p.workspace_id=? AND p.share_id=? AND p.audience='link'
+      AND (p.active=1 OR p.moved_to_root IS NOT NULL)
+  )
+  UPDATE sync_relay_app_publications AS p
+  SET active=0, authority_revision=p.authority_revision+p.active,
+      moved_to_root=?3||substr(roots.root,length(?4)+1), successor_publication_id=NULL
+  FROM roots WHERE p.publication_id=roots.publication_id
+    AND (roots.root=?4 OR substr(roots.root,1,length(?4)+1)=?4||'/')`)
+    .run(share.workspaceId, share.shareId, to, from);
+}
+
+function linkMovedPredecessors(
+  storage: StorageContext,
+  owner: PublicationOwner,
+  root: string,
+  publicationId: string,
+): void {
+  if (!("grantId" in owner)) return;
+  storage.db
+    .prepare(`UPDATE sync_relay_app_publications SET successor_publication_id=?1
+    WHERE workspace_id=? AND share_id=? AND grant_id=? AND grant_generation=?
+      AND audience='link' AND active=0 AND moved_to_root=? AND publication_id<>?1`)
+    .run(publicationId, owner.workspaceId, owner.shareId, owner.grantId, owner.generation, root);
+}
+
 export function withdrawAppPublication(
   storage: StorageContext,
   input: WithdrawAppPublicationInput,
@@ -1025,9 +1063,10 @@ export function reactivateAppPublication(
       throw relayError("conflict", "Publication authority is exhausted.");
     storage.db
       .prepare(
-        "UPDATE sync_relay_app_publications SET active=1,authority_revision=authority_revision+1 WHERE publication_id=?",
+        "UPDATE sync_relay_app_publications SET active=1,authority_revision=authority_revision+1,moved_to_root=NULL,successor_publication_id=NULL WHERE publication_id=?",
       )
       .run(input.publicationId);
+    linkMovedPredecessors(storage, current.owner, candidate.appRoot, input.publicationId);
     const approvalProvenance = recordApproval(
       storage,
       input.publicationId,
@@ -1067,16 +1106,26 @@ function currentLinkPublicationPrincipal(
 
 function currentLinkAppPublication(
   storage: StorageContext,
-  input: LinkAppPublicationInput,
+  input: LinkAppPublicationInput & { followMove?: boolean },
   verified?: { candidate: AppPublicationCandidate; manifestHash: string },
   principal?: ReturnType<typeof currentLinkPublicationPrincipal>,
 ) {
   const { enrollment, session, authorized } =
     principal ?? currentLinkPublicationPrincipal(storage, input);
+  const { share, grant } = authorized;
+  const moved =
+    input.followMove && input.expectedAuthorityRevision === undefined
+      ? storage.db
+          .prepare(`SELECT successor_publication_id FROM sync_relay_app_publications p
+        WHERE publication_id=? AND share_id=? AND grant_id=? AND grant_generation=? AND active=0
+          AND NOT EXISTS (SELECT 1 FROM sync_relay_app_publication_takedowns t WHERE t.publication_id=p.publication_id)`)
+          .get(input.publicationId, share.shareId, grant.grantId, grant.generation)
+      : undefined;
+  const successor = moved?.successor_publication_id;
   const lookup = {
     workspaceId: authorized.share.workspaceId,
     ownerUserId: authorized.share.granterUserId,
-    publicationId: input.publicationId,
+    publicationId: typeof successor === "string" ? successor : input.publicationId,
     limits: input.limits,
   };
   const { state: publication, row } = header(
@@ -1247,7 +1296,9 @@ export function authorizeLinkAppPublication(
   storage: StorageContext,
   input: LinkAppPublicationInput,
 ): LinkAppPublicationAuthority {
-  return storage.readTx(() => requireLinkAppPublication(storage, input).result);
+  return storage.readTx(
+    () => currentLinkAppPublication(storage, { ...input, followMove: true }).result,
+  );
 }
 
 export function readLinkAppPublicationBlob(

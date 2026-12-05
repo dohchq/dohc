@@ -2200,6 +2200,7 @@ export function createSyncRelayHandler({
       if (
         route.route === "shares-list" ||
         route.route === "share" ||
+        route.route === "share-move-path" ||
         route.route === "share-access" ||
         route.route === "share-copy"
       ) {

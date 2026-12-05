@@ -29,10 +29,10 @@ const limits = { maxFiles: 10, maxMetadataBytes: 16_384, maxBundleBytes: 4096 };
 const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const script = Buffer.from("document.body.textContent='Trip poll';");
 const style = Buffer.from("body { color: red }");
-const candidate = (): AppPublicationCandidate => ({
+const candidate = (root = "app"): AppPublicationCandidate => ({
   versionId: "main",
-  appRoot: "app",
-  entryPath: "app/index.ts",
+  appRoot: root,
+  entryPath: `${root}/index.ts`,
   packageMap: {},
   sourceRevision: "1".repeat(64),
   sourceDigest: "2".repeat(64),
@@ -41,10 +41,10 @@ const candidate = (): AppPublicationCandidate => ({
   buildDigest: "8".repeat(64),
   compilerIdentity: { recipe: "closed-esbuild", version: "0.28.1", binarySha256: "3".repeat(64) },
   inputs: [
-    { path: "app/index.ts", sha256: "4".repeat(64), byteLength: 20 },
+    { path: `${root}/index.ts`, sha256: "4".repeat(64), byteLength: 20 },
     { path: "shared/util.ts", sha256: "5".repeat(64), byteLength: 10 },
   ],
-  dependencies: ["app/index.ts", "shared/util.ts"],
+  dependencies: [`${root}/index.ts`, "shared/util.ts"],
   files: [
     {
       path: "bundle.js",
@@ -62,8 +62,8 @@ const candidate = (): AppPublicationCandidate => ({
   capabilities: [],
 });
 const owner = { workspaceId: "w", shareId: "s", grantId: "g", generation: 1, ownerUserId: "owner" };
-const request = () => {
-  const value = parseAppPublicationCandidate(candidate(), limits);
+const request = (root?: string) => {
+  const value = parseAppPublicationCandidate(candidate(root), limits);
   const recordDigest = (domain: string, value: unknown) => digest(JSON.stringify([domain, value]));
   value.sourceDigest = recordDigest("dohc-app-source-v2", {
     entry: value.entryPath,
@@ -826,6 +826,47 @@ it("does not revive a cached launch guard when its publication is explicitly rea
   f.storage.reactivateAppPublication({ ...state, expectedAuthorityRevision: 2, limits });
   expect(() => guard(20)).toThrow();
 });
+it("withdraws a moved app subtree and resolves only fresh reads to an active successor", async () => {
+  const f = linkFixture();
+  const nested = f.storage.publishAppPublication(request("app/nested"));
+  const unrelated = f.storage.publishAppPublication(request("shared"));
+  const move = (from: string, to: string) =>
+    f.storage.moveSharePath("s", "owner", from, to, f.storage.getShare("s")!.selectorJson, 21);
+  move("app", "renamed");
+  expect((await f.http()).status).toBe(404);
+  for (const publication of [f.published, nested]) {
+    expect(
+      f.storage.readAppPublication({ ...owner, limits, publicationId: publication.publicationId }),
+    ).toMatchObject({
+      active: false,
+      authorityRevision: 2,
+      approvalProvenance: publication.approvalProvenance,
+    });
+  }
+  move("renamed", "final");
+  const successor = f.storage.publishAppPublication(request("final"));
+  const nestedSuccessor = f.storage.publishAppPublication(request("final/nested"));
+  expect(await (await f.http()).json()).toMatchObject({ publicationId: successor.publicationId });
+  expect(
+    await (await f.http(`/sync/link/app-publications/${nested.publicationId}`)).json(),
+  ).toMatchObject({ publicationId: nestedSuccessor.publicationId });
+  expect((await f.http(`${f.path}?authorityRevision=1`)).status).toBe(404);
+  expect((await f.http(f.blobPath)).status).toBe(404);
+  expect((await (await f.http("/sync/link/app-publications")).json()).publications).toEqual(
+    expect.arrayContaining([
+      { publicationId: successor.publicationId, name: "final" },
+      { publicationId: nestedSuccessor.publicationId, name: "nested" },
+      { publicationId: unrelated.publicationId, name: "shared" },
+    ]),
+  );
+  f.storage.withdrawAppPublication({
+    ...owner,
+    publicationId: successor.publicationId,
+    expectedAuthorityRevision: 1,
+  });
+  expect((await f.http()).status).toBe(404);
+});
+
 it("discovers only currently authorized active apps in bounded pages", async () => {
   const f = linkFixture(),
     ids = [f.published.publicationId];
@@ -1200,9 +1241,16 @@ const rowExists = (f: ReturnType<typeof fixture>, publicationId: string) =>
     .prepare("SELECT 1 FROM sync_relay_app_publications WHERE publication_id=?")
     .get(publicationId);
 
+function removeLinkMoveMigration(db: StorageContext["db"]) {
+  db.exec(`ALTER TABLE sync_relay_app_publications DROP COLUMN moved_to_root;
+    ALTER TABLE sync_relay_app_publications DROP COLUMN successor_publication_id;
+    DELETE FROM sync_relay_migrations WHERE migration_id='app-publication-link-move-v1';`);
+}
+
 it("keeps every publication, Member app and consent when the owner audience migration runs on a populated store", () => {
   const f = fixture();
   const link = f.storage.publishAppPublication(request());
+  removeLinkMoveMigration(f.raw);
   const manifest = String(
     f.raw
       .prepare("SELECT manifest_sha256 FROM sync_relay_app_publications WHERE publication_id=?")
@@ -1314,6 +1362,7 @@ it("reclaims superseded updates and the earlier approved copy after its replacem
 
 it("upgrades pre-rollback relay DBs, backfills last_approved_at_ms, and retains up to 3 replaced approved versions", async () => {
   const f = fixture();
+  removeLinkMoveMigration(f.raw);
   const existing = f.storage.publishAppPublication(ownRequest("1".repeat(64), 10)).publicationId;
   phone(f, existing, "a".repeat(32));
   f.raw.exec(`DROP INDEX idx_sync_relay_owner_rollback;
