@@ -1015,6 +1015,10 @@ impl Ydoc {
         [MarkdownReading::Source, MarkdownReading::Projection]
             .into_iter()
             .chain((!reads_alike).then_some(MarkdownReading::Successor))
+            .chain(
+                (format_two && canonical_projection.contains('|'))
+                    .then_some(MarkdownReading::SequenceFold),
+            )
             .any(|reading| {
                 let staged = Ydoc::wire();
                 if format_two {
@@ -2091,6 +2095,11 @@ impl Ydoc {
                 };
                 let line_fed = with_line_feeds(body);
                 let normalized_body = normalize_list_tabs(&line_fed, reading);
+                let reading = if sequence_roots.is_some() && fold == FileFold::Strict {
+                    MarkdownReading::SequenceFold
+                } else {
+                    reading
+                };
                 let (blocks, refused) = parse_markdown_blocks_checked(&normalized_body, reading);
                 let format_one_fold = sequence_roots.is_none() && fold == FileFold::Strict;
                 if refused || (format_one_fold && refused_fold_item_bodies(&blocks)) {
@@ -2937,6 +2946,7 @@ enum MdBlock<'src> {
         rows: Vec<Vec<String>>,
         alignments: Vec<Option<TableAlign>>,
         row_heights: BTreeMap<usize, i64>,
+        inline_cells: bool,
     },
 }
 
@@ -2999,6 +3009,8 @@ enum MarkdownReading {
     /// text, which the projector reproduces verbatim, and a blank line ends a
     /// list, as it does between two lists the projector wrote.
     Projection,
+    /// Read tables and their inline cells in an outside save to a sequence note.
+    SequenceFold,
     /// Read a file as the desktop's importer reads it. Every GFM table is a
     /// table, and a list continues across blank lines.
     Source,
@@ -3099,11 +3111,13 @@ fn blocks_read_alike(source: &[MdBlock<'_>], projection: &[MdBlock<'_>]) -> bool
                     rows,
                     alignments,
                     row_heights,
+                    ..
                 },
                 MdBlock::Table {
                     rows: projected_rows,
                     alignments: projected_alignments,
                     row_heights: projected_heights,
+                    ..
                 },
             ) => {
                 alignments == projected_alignments
@@ -4308,6 +4322,7 @@ fn parse_markdown_blocks_at<'src>(
             MarkdownReading::Projection | MarkdownReading::Successor
         );
     let source_fences = reading == MarkdownReading::Source && !in_list;
+    let inline_cells = reading == MarkdownReading::SequenceFold;
     let mut blocks = Vec::new();
     let mut index = 0usize;
     // Find fence closers once; repeated unclosed openers must not rescan the body.
@@ -4509,19 +4524,32 @@ fn parse_markdown_blocks_at<'src>(
                 continue;
             }
         }
-        let table = match parse_annotated_table(&lines[index..]) {
-            None if tables => parse_table(&lines[index..], Vec::new()),
+        let table = match parse_annotated_table(&lines[index..], inline_cells) {
+            None if tables => parse_table(&lines[index..], Vec::new(), inline_cells),
             annotated => annotated,
         };
         if let Some((block, consumed)) = table {
             *refused |= depth + 4 > MARKDOWN_XML_MAX_DEPTH;
+            if let MdBlock::Table {
+                rows,
+                inline_cells: true,
+                ..
+            } = &block
+            {
+                *refused |= rows.iter().flatten().any(|cell| {
+                    let link = cell.contains("](") && cell.contains('[');
+                    let code = cell.contains('`') && !inline_code_spans(cell).is_empty();
+                    (link || code)
+                        && inline_reading::read_table_inline(&cell.replace("\\|", "|")).is_none()
+                });
+            }
             blocks.push(block);
             index += consumed;
             continue;
         }
         *refused |= matches!(
             reading,
-            MarkdownReading::Source | MarkdownReading::Projection
+            MarkdownReading::Source | MarkdownReading::Projection | MarkdownReading::SequenceFold
         ) && indented_code_leading_entity(line).is_some();
         let paragraph_reading = if in_list {
             reading
@@ -4565,7 +4593,7 @@ fn parse_markdown_blocks_at<'src>(
                             || matches!(marker.spelling, "1." | "1)"))
                 })
                 || parse_heading(next).is_some()
-                || (tables && table_starts(&lines[index..]))
+                || (tables && table_starts(&lines[index..], inline_cells))
             {
                 break;
             }
@@ -4747,18 +4775,27 @@ fn projected_reference(value: &str) -> Option<(char, usize)> {
 
 /// Splits one GFM table row, such as `| a | b |` or `a | b`, into trimmed
 /// cells as written. A line without an unescaped pipe is not a row.
-fn parse_table_row(line: &str) -> Option<Vec<String>> {
+fn parse_table_row(line: &str, protect_code: bool) -> Option<Vec<String>> {
     if !line.contains('|') {
         return None;
     }
     let line = trim_js(line);
+    let code = if protect_code && line.contains('`') {
+        inline_code_spans(line)
+    } else {
+        Vec::new()
+    };
+    let mut code = code.iter().peekable();
     let mut cells = Vec::new();
     let mut start = 0usize;
     let mut backslashes = 0usize;
     for (at, character) in line.char_indices() {
         if character == '|' && backslashes % 2 == 0 {
-            cells.push(&line[start..at]);
-            start = at + 1;
+            while code.next_if(|span| span.end <= at).is_some() {}
+            if backslashes != 0 || !code.peek().is_some_and(|span| span.contains(&at)) {
+                cells.push(&line[start..at]);
+                start = at + 1;
+            }
         }
         backslashes = if character == '\\' {
             backslashes + 1
@@ -4789,13 +4826,18 @@ fn parse_table_row(line: &str) -> Option<Vec<String>> {
     )
 }
 
-fn parse_table_delimiter(line: &str) -> Option<Vec<Option<TableAlign>>> {
-    parse_table_row(line)?
+fn parse_table_delimiter(line: &str, strict: bool) -> Option<Vec<Option<TableAlign>>> {
+    parse_table_row(line, false)?
         .into_iter()
         .map(|cell| {
             let left = cell.starts_with(':');
             let right = cell.ends_with(':');
-            let dashes = cell.trim_matches(':');
+            let dashes = if strict {
+                let after_left = cell.strip_prefix(':').unwrap_or(&cell);
+                after_left.strip_suffix(':').unwrap_or(after_left)
+            } else {
+                cell.trim_matches(':')
+            };
             if dashes.is_empty() || !dashes.bytes().all(|byte| byte == b'-') {
                 return None;
             }
@@ -4811,22 +4853,30 @@ fn parse_table_delimiter(line: &str) -> Option<Vec<Option<TableAlign>>> {
 
 /// An annotation line followed by a GFM table, with the number of lines the
 /// table took. An annotation with no table under it stays ordinary text.
-fn parse_annotated_table<'src>(lines: &[&'src str]) -> Option<(MdBlock<'src>, usize)> {
+fn parse_annotated_table<'src>(
+    lines: &[&'src str],
+    inline_cells: bool,
+) -> Option<(MdBlock<'src>, usize)> {
     let row_heights = parse_table_row_heights(lines.first()?)?;
-    let (table, consumed) = parse_table(&lines[1..], row_heights)?;
+    let (table, consumed) = parse_table(&lines[1..], row_heights, inline_cells)?;
     Some((table, consumed + 1))
 }
 
 /// Whether a GFM table starts here: a header row, then a delimiter row with
 /// as many cells. It reads the second line first, so prose costs one byte
 /// scan.
-fn table_starts(lines: &[&str]) -> bool {
-    lines.get(1).is_some_and(|line| {
-        line.contains('-')
-            && line
-                .bytes()
-                .all(|byte| matches!(byte, b'|' | b':' | b'-' | b' ' | b'\t'))
-    }) && parse_table(&lines[..2], Vec::new()).is_some()
+fn table_starts(lines: &[&str], inline_cells: bool) -> bool {
+    lines
+        .get(1)
+        .is_some_and(|line| table_delimiter_candidate(line))
+        && parse_table(&lines[..2], Vec::new(), inline_cells).is_some()
+}
+
+fn table_delimiter_candidate(line: &str) -> bool {
+    line.contains('-')
+        && line
+            .bytes()
+            .all(|byte| matches!(byte, b'|' | b':' | b'-' | b' ' | b'\t'))
 }
 
 /// A GFM table with the number of lines it took: a header row, a delimiter
@@ -4838,23 +4888,37 @@ fn table_starts(lines: &[&str]) -> bool {
 fn parse_table<'src>(
     lines: &[&'src str],
     row_heights: Vec<(usize, i64)>,
+    inline_cells: bool,
 ) -> Option<(MdBlock<'src>, usize)> {
     let first = lines.first()?;
+    let delimiter = lines.get(1)?;
+    if inline_cells
+        && (!table_delimiter_candidate(delimiter)
+            || delimiter.starts_with("    ")
+            || delimiter.contains('\t'))
+    {
+        return None;
+    }
     // marked reads a list item or HTML before a table, and so does this.
     let rest = first.trim_start_matches(' ');
     if ends_table(first) || rest.starts_with('<') || parse_ordered_item(rest, false).is_some() {
         return None;
     }
-    let header = parse_table_row(first)?;
-    let alignments = parse_table_delimiter(lines.get(1)?)?;
-    if alignments.len() != header.len() {
-        return None;
-    }
+    let alignments = parse_table_delimiter(delimiter, inline_cells)?;
+    let header_fits = |protect_code| {
+        parse_table_row(first, protect_code).filter(|header| header.len() == alignments.len())
+    };
+    let (header, protect_code) = match header_fits(inline_cells) {
+        Some(header) => (header, inline_cells),
+        None if inline_cells => (header_fits(false)?, false),
+        None => return None,
+    };
     let mut rows = vec![header];
     let mut consumed = 2;
     while let Some(mut row) = lines.get(consumed).and_then(|line| {
-        (!trim_js(line).is_empty() && !ends_table(line))
-            .then(|| parse_table_row(line).unwrap_or_else(|| vec![trim_js(line).to_string()]))
+        (!trim_js(line).is_empty() && !ends_table(line)).then(|| {
+            parse_table_row(line, protect_code).unwrap_or_else(|| vec![trim_js(line).to_string()])
+        })
     }) {
         if row[alignments.len().min(row.len())..]
             .iter()
@@ -4875,6 +4939,7 @@ fn parse_table<'src>(
             rows,
             alignments,
             row_heights,
+            inline_cells,
         },
         consumed,
     ))
@@ -5276,7 +5341,9 @@ fn parse_list<'src>(
                             (indent > marker.indent && indent < content_indent)
                                 || (matches!(
                                     reading,
-                                    MarkdownReading::Source | MarkdownReading::Projection
+                                    MarkdownReading::Source
+                                        | MarkdownReading::Projection
+                                        | MarkdownReading::SequenceFold
                                 ) && lines[at..]
                                     .iter()
                                     .skip_while(|line| blank_line(line))
@@ -5513,9 +5580,22 @@ fn insert_md_paragraph<F: XmlFragment>(
     insert_md_paragraph_text(txn, &el, text);
 }
 
-fn insert_md_cell<F: XmlFragment>(txn: &mut yrs::TransactionMut<'_>, parent: &F, text: &str) {
+fn insert_md_cell<F: XmlFragment>(
+    txn: &mut yrs::TransactionMut<'_>,
+    parent: &F,
+    text: &str,
+    inline: bool,
+) {
     let el = parent.insert(txn, 0, XmlElementPrelim::empty("paragraph"));
-    insert_md_paragraph_text(txn, &el, text);
+    let text = text.replace("\\|", "|");
+    if let Some(pieces) = inline
+        .then(|| inline_reading::read_table_inline(&text))
+        .flatten()
+    {
+        inline_reading::insert_pieces(txn, &el, &pieces);
+    } else {
+        insert_md_paragraph_text(txn, &el, &decode_html_entities_once(&text));
+    }
 }
 
 fn insert_md_paragraph_text(
@@ -5647,6 +5727,7 @@ fn insert_md_block<F: XmlFragment, const WIRE_DEFAULTS: bool>(
             rows,
             alignments,
             row_heights,
+            inline_cells,
         } => {
             let table = parent.insert(txn, index, XmlElementPrelim::empty("table"));
             for (row_index, cells) in rows.iter().enumerate().rev() {
@@ -5668,11 +5749,7 @@ fn insert_md_block<F: XmlFragment, const WIRE_DEFAULTS: bool>(
                     if let Some(Some(align)) = alignments.get(cell_index) {
                         cell.insert_attribute(txn, "align", align.attribute());
                     }
-                    // A cell keeps its text as written; the document holds it
-                    // with pipe escaping and the projector's one layer of
-                    // entity encoding undone.
-                    let text = decode_html_entities_once(&text.replace("\\|", "|"));
-                    insert_md_cell(txn, &cell, &text);
+                    insert_md_cell(txn, &cell, text, *inline_cells);
                 }
             }
         }
