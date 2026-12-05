@@ -5,7 +5,7 @@ import {
   type FileKindRecord,
 } from "@dohc/workspace-contracts/kinds";
 import { hasPrimaryModifier, shortcutHint } from "../../shortcuts/shortcutRegistry";
-import { useFocusSurface } from "../ui/focusReturn";
+import { focusSurface, useFocusSurface } from "../ui/focusReturn";
 import { isComposingKey, isContextMenuKey, isDeleteKey } from "../ui/keys";
 import { Menu, MENU_SEPARATOR, type MenuEntry } from "../ui/Menu";
 import { useRequestSequence } from "../useRequestSequence";
@@ -186,6 +186,9 @@ export interface ExplorerProps {
   newFolderRequest: number | null;
   // New page opens a new page whose file will go in this folder ("" = root).
   onNewPage: (folder: string) => void;
+  // The files new pages were written to, by page, while their tabs stay open.
+  // A tab becomes its file's before a listing has the file.
+  bornPages?: ReadonlyMap<string, { id: string }>;
   // Paths to select once their rows render ("Show in Explorer", or what an
   // import added). The first in the tree takes focus. The shell expands their
   // folders first; onRevealed clears the request.
@@ -301,7 +304,8 @@ export type VisibleRow = FlatRow & {
 
 type TreeRenderItem =
   | { kind: "row"; key: string; row: VisibleRow }
-  | { kind: "edit"; key: "edit-row"; depth: number };
+  | { kind: "edit"; key: "edit-row"; depth: number }
+  | { kind: "new-page"; key: string; depth: number; folder: string };
 
 type VirtualRange = { start: number; end: number };
 
@@ -1042,6 +1046,14 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       ].join("\n"),
     [props.editorGroups],
   );
+  // The open new pages' tabs, as one key for the same reason.
+  const newPageTabs = useMemo(
+    () =>
+      [...new Set(props.editorGroups.flatMap((group) => group.tabs.map((tab) => tab.path)))]
+        .filter((path) => parseTab(path).kind === "newPage")
+        .join("\n"),
+    [props.editorGroups],
+  );
   const projected = useMemo(() => {
     const listed = applyPendingTreeMoves(props.files, props.folders, unsettled);
     const waiting =
@@ -1104,9 +1116,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     return out;
   }, [tree, expandedSet]);
   const [homeShowsActive, setHomeShowsActive] = useState(false);
-  const listShowsActive = home
-    ? homeShowsActive
-    : activeRow !== null && filesExpanded && rows.some((row) => row.fullPath === activeRow);
   // Same mirror as selectionRef: rows already re-render when the tree changes
   // (their row objects are rebuilt), so nothing is lost by keeping them out of
   // the click callback's identity.
@@ -1115,9 +1124,18 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
 
   const renderItems = useMemo<TreeRenderItem[]>(() => {
     const items: TreeRenderItem[] = [];
+    // An open new page shows where its file will go until it is written.
+    const newPagesIn = (folder: string, depth: number) => {
+      for (const key of newPageTabs.split("\n")) {
+        const tab = parseTab(key);
+        if (tab.kind === "newPage" && tab.folder === folder)
+          items.push({ kind: "new-page", key, depth, folder });
+      }
+    };
     if (editing?.mode === "create" && editing.parentPath === "") {
       items.push({ kind: "edit", key: "edit-row", depth: 0 });
     }
+    newPagesIn("", 0);
     for (const row of rows) {
       if (editing?.mode === "rename" && editing.path === row.fullPath) {
         items.push({ kind: "edit", key: "edit-row", depth: row.depth });
@@ -1131,9 +1149,15 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       ) {
         items.push({ kind: "edit", key: "edit-row", depth: row.depth + 1 });
       }
+      if (row.isExpanded) newPagesIn(row.fullPath, row.depth + 1);
     }
     return items;
-  }, [editing, rows]);
+  }, [editing, newPageTabs, rows]);
+  const listShowsActive = home
+    ? homeShowsActive
+    : filesExpanded &&
+      (rows.some((row) => row.fullPath === activeRow) ||
+        renderItems.some((item) => item.key === activeTab));
 
   const renderIndexByPath = useMemo(() => {
     const indexes = new Map<string, number>();
@@ -1216,7 +1240,10 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       if (element) {
         pendingFocusPath.current = null;
         if (take) element.focus();
-        else element.scrollIntoView({ block: "nearest" });
+        else {
+          element.scrollIntoView({ block: "nearest" });
+          updateVirtualRange();
+        }
         return;
       }
       pendingFocusPath.current = path;
@@ -1226,7 +1253,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         setVirtualRange(rangeAroundIndex(index, renderItems.length));
       }
     },
-    [renderIndexByPath, renderItems.length],
+    [renderIndexByPath, renderItems.length, updateVirtualRange],
   );
 
   useLayoutEffect(() => {
@@ -1239,6 +1266,55 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     if (take) element.focus();
     else element.scrollIntoView({ block: "nearest" });
   }, [focusedPath, virtualRange]);
+
+  // A written page's tab becomes its file's before a listing has the file,
+  // so its row waits as a create until a listing asked for after that.
+  const bornBefore = useRef(props.bornPages);
+  useLayoutEffect(() => {
+    const born = [...(props.bornPages?.keys() ?? [])].filter(
+      (path) => !bornBefore.current?.has(path) && !fileByPathRef.current.has(path),
+    );
+    bornBefore.current = props.bornPages;
+    if (born.length === 0) return;
+    const listing = onRefresh();
+    const creates = born.map((path) => ({
+      id: `born:${path}`,
+      kind: "create-file" as const,
+      path,
+    }));
+    setPending((current) => [...current, ...creates.map((change) => ({ ...change, listing }))]);
+  }, [onRefresh, props.bornPages]);
+  // The active new page's row, then its file's once written, scrolls into
+  // view once, opening Files for it. A written file goes by its page, as a
+  // later page can take the same name.
+  const shownPages = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    const item = renderItems.find((candidate) => candidate.key === activeTab);
+    const once = item?.kind === "new-page" ? item.key : props.bornPages?.get(item?.key ?? "")?.id;
+    if (!item || !once || home || shownPages.current.has(once)) return;
+    if (!filesExpanded) {
+      if (item.kind === "new-page") setFilesExpanded(true);
+      return;
+    }
+    shownPages.current.add(once);
+    if (item.kind === "row") {
+      focusRow(item.key, false);
+      return;
+    }
+    fileTreeRef.current
+      ?.querySelector(`[data-new-page="${item.key}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+    // Mounts the rows around it before paint, not after the scroll event.
+    updateVirtualRange();
+  }, [activeTab, filesExpanded, focusRow, home, props.bornPages, renderItems, updateVirtualRange]);
+  // New page in a folder shows the folder, so the page's row shows in it.
+  const newPageIn = useCallback(
+    (dir: string) => {
+      for (const folder of dir ? [...ancestorsOf(dir), dir] : []) onSetFolderExpanded(folder, true);
+      props.onNewPage(dir);
+    },
+    [onSetFolderExpanded, props.onNewPage],
+  );
 
   const beginCreateFolder = useCallback(
     (parentPath: string) => {
@@ -2194,7 +2270,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         kind === "root" ? "" : kind === "folder" ? (path ?? "") : dirnameOf(path ?? "");
       switch (command) {
         case "new-file":
-          props.onNewPage(targetDir);
+          newPageIn(targetDir);
           break;
         case "new-folder":
           beginCreateFolder(targetDir);
@@ -2254,7 +2330,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       props.onRefreshShareMounts,
       props.onUnmountShare,
       props.onNewCollection,
-      props.onNewPage,
+      newPageIn,
       props.onSetPageIcon,
     ],
   );
@@ -2847,6 +2923,10 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     const editIndex = renderItems.findIndex((item) => item.kind === "edit");
     if (editIndex !== -1) mountedIndexes.add(editIndex);
   }
+  if (virtualized && newPageTabs) {
+    const pageIndex = renderItems.findIndex((item) => item.key === activeTab);
+    if (renderItems[pageIndex]?.kind === "new-page") mountedIndexes.add(pageIndex);
+  }
 
   const renderedRows: ReactNode[] = [];
   let nextIndex = 0;
@@ -2865,6 +2945,51 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     if (!item) continue;
     if (item.kind === "edit") {
       renderedRows.push(editRow(item.depth));
+    } else if (item.kind === "new-page") {
+      const { key, folder } = item;
+      const active = key === activeTab;
+      renderedRows.push(
+        // Not a tree item, so it never takes focus: Open editors is the
+        // keyboard's way to the page.
+        <li key={key} role="none" aria-hidden className="px-1">
+          <div
+            data-new-page={key}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              const holds = (each: EditorGroup) => each.tabs.some((t) => t.path === key);
+              const group =
+                props.editorGroups.find(
+                  (each) => each.id === props.activeEditorGroup && holds(each),
+                ) ?? props.editorGroups.find(holds);
+              if (!group) return;
+              props.onActivateTab(group.id, key);
+              // Keys go to the page's split, not a row or page focused before.
+              const split = document.querySelector<HTMLElement>(
+                `[data-editor-group-id="${group.id}"]`,
+              );
+              if (!split?.contains(document.activeElement)) focusSurface(split);
+            }}
+            onDragOver={(event) => onRowDragOver(folder, event)}
+            onDrop={(event) => onRowDrop(folder, event)}
+            style={{ height: TREE_ROW_HEIGHT }}
+            className={`relative flex items-center gap-2 rounded-md px-2 text-[13px] ${!active ? "text-muted hover:bg-hover hover:text-ink" : selection.size > 0 ? "font-medium text-ink hover:bg-hover" : "bg-selected font-medium text-ink"}`}
+          >
+            {/* Picked rows hold the fill, as for an open file's row. */}
+            {active && selection.size > 0 ? (
+              <span className="absolute bottom-1.5 left-0.5 top-1.5 w-0.5 rounded-full bg-ink" />
+            ) : null}
+            <IndentGuides depth={item.depth} />
+            <span className="-ml-1 w-5 shrink-0" />
+            <FileGlyph
+              kind={FILE_KIND_RECORDS.markdown}
+              icon={undefined}
+              size={GLYPH_SIZE}
+              className={glyphTone(active)}
+            />
+            <MiddleCutName name={editorTitle(key, props.tabLabels?.get(key))} />
+          </div>
+        </li>,
+      );
     } else {
       const row = item.row;
       renderedRows.push(
@@ -2909,7 +3034,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     );
   }
 
-  const empty = rows.length === 0 && !editing;
+  const empty = renderItems.length === 0;
 
   return (
     <>
@@ -3186,7 +3311,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                 {props.creates?.pages !== false ? (
                   <SectionActionButton
                     label="New page"
-                    onClick={() => props.onNewPage(creationParentPath())}
+                    onClick={() => newPageIn(creationParentPath())}
                   >
                     <FilePlus2 size={13} aria-hidden />
                   </SectionActionButton>

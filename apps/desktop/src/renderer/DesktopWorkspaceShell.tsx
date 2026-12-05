@@ -8492,6 +8492,7 @@ function WorkspaceShell(props: {
           onOpenEditorsHeightChange={onOpenEditorsHeightChange}
           newFolderRequest={newFolderRequest}
           onNewPage={openNewPage}
+          bornPages={bornPages}
           revealPaths={explorerReveal?.workspaceId === workspaceId ? explorerReveal.paths : null}
           onRevealed={clearExplorerReveal}
           onOpenFile={openFile}
