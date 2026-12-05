@@ -152,6 +152,7 @@ export function useAppView(options: {
         versionId,
         viewId,
         colorScheme: readColorScheme(),
+        inEditorTab: latest.current.onOpenCollection !== undefined,
       });
       if (!current()) return;
       if (result.kind === "unapproved" && result.viewId === viewId) {

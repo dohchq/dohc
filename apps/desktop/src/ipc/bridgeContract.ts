@@ -4447,6 +4447,8 @@ export const AppViewRequest = z.discriminatedUnion("action", [
       appRoot: z.string().min(1).max(4096),
       versionId: OPAQUE_ID.optional(),
       colorScheme: z.enum(["light", "dark"]),
+      // The app shows in an editor tab, so the window can open a Collection beside it.
+      inEditorTab: z.boolean().optional(),
     })
     .strict(),
   z.object({ ...AppViewTarget, action: z.literal("close") }).strict(),

@@ -22,6 +22,7 @@ type OpenRequest = {
   appRoot: string;
   viewId: string;
   colorScheme: "light" | "dark";
+  inEditorTab: boolean;
 };
 type AppViewRequest =
   | OpenRequest
@@ -256,6 +257,7 @@ describe("an owner app in its tab", () => {
       versionId: "main",
       viewId: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/),
       colorScheme: "light",
+      inEditorTab: false,
     });
     await act(async () => answer.resolve(opened(request)));
     const view = webview();
@@ -452,6 +454,8 @@ describe("an owner app in its tab", () => {
     const onOpenCollection = vi.fn();
     const { rerender } = render(<Page onOpenCollection={onOpenCollection} />);
     await openedView();
+    // Only a page that can open a Collection beside the app asks main for the ability.
+    expect(appView).toHaveBeenCalledWith(expect.objectContaining({ inEditorTab: true }));
     const request = {
       viewId: viewIdOf(),
       kind: "app-open-collection",
