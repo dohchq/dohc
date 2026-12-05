@@ -1046,6 +1046,21 @@ describe("extensionless relative imports", () => {
     ]);
   });
 
+  it("compiles an import used only as a type, written without import type", async () => {
+    const result = await compileClosedApp({
+      entryPath: "app/main.tsx",
+      bounds,
+      inputs: [
+        file(
+          "app/main.tsx",
+          'import { Card } from "./card.ts";\nconst card: Card | null = null;\nconsole.log(card);',
+        ),
+        file("app/card.ts", "export class Card {}"),
+      ],
+    });
+    expect(result.dependencyLock.map((item) => item.path)).toEqual(["app/main.tsx"]);
+  });
+
   it("refuses ambiguous extensionless relative imports and names conflicting files", async () => {
     await expect(
       compileClosedApp({
