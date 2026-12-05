@@ -9582,11 +9582,8 @@ function WorkspaceShell(props: {
       return;
     const current = wbRef.current;
     const sourceIndex = current.editorGroups.findIndex((group) => group.id === groupId);
-    if (
-      current.activeEditorGroup !== groupId ||
-      current.editorGroups[sourceIndex]?.activeTab !== appPath
-    )
-      return;
+    // A press in the app leaves the focused group as it was, so only main's check that the app has focus counts.
+    if (current.editorGroups[sourceIndex]?.activeTab !== appPath) return;
     const path = transactionalCollectionTabPath(datasetPath, tableId);
     const right = current.editorGroups[sourceIndex + 1];
     const next = openTabToRight(current, groupId, path, crypto.randomUUID());
