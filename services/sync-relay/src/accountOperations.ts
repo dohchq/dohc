@@ -255,8 +255,7 @@ export async function runAccountOperation(
         await authorize();
         // The sync brings the copy at least this far.
         const cursor = currentAccountFeedCursor(server.storage, input.workspaceId, input.member);
-        const stale =
-          request.operation !== "documentRead" || !copyIsCurrent(server.storage, replica);
+        const stale = !copyIsCurrent(server.storage, replica);
         await timed("sync", stale ? replica.sync(signal) : Promise.resolve());
         await authorize();
         const read = await timed(
@@ -359,7 +358,7 @@ export async function withAccountReadDeadline<T>(
   }
 }
 
-function copyIsCurrent(storage: SyncRelayStorage, replica: AutomationReplica): boolean {
+export function copyIsCurrent(storage: SyncRelayStorage, replica: AutomationReplica): boolean {
   return (
     !replica.signal.aborted &&
     !replica.busy() &&

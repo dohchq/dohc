@@ -1,8 +1,15 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { Readable } from "node:stream";
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
 import { DRAIN_TIMEOUT_HEADER, pipeResponseBody } from "./pipeResponseBody";
 import type { RequestLog } from "./requestLog";
+
+const gzipAsync = promisify(gzip);
+const MIN_COMPRESS_BYTES = 1024;
+const MAX_COMPRESS_BYTES = 4 * 1024 * 1024;
+const GZIP_LEVEL = 5;
 
 export interface ServeFetchHandlerOptions {
   handler: (request: Request) => Promise<Response>;
@@ -46,6 +53,11 @@ export interface ServeFetchHandlerOptions {
   prepareHeaders?: (headers: Headers, incoming: IncomingMessage, url: URL) => void;
   /** Gets one line for each answer, naming the route the handler marked. */
   requestLog?: Pick<RequestLog, "write">;
+  /**
+   * Whether a 200 JSON or text response may be gzip-compressed when the client
+   * accepts gzip. Leave unset to pass raw bytes through untouched.
+   */
+  compress?: (url: URL, request: Request, response: Response) => boolean;
 }
 
 /**
@@ -159,7 +171,12 @@ export function serveFetchHandler(options: ServeFetchHandlerOptions): Server {
         answered = true;
         release();
         options.requestLog?.write(request, method, response.status, arrivedAtMs);
-        return writeResponse(response, outgoing, closeAfter);
+        return writeResponse(
+          response,
+          outgoing,
+          closeAfter,
+          options.compress && request ? { url, request, allow: options.compress } : undefined,
+        );
       };
       const disconnect = new AbortController();
       // A server that has stopped listening is shutting down and closes its own connections.
@@ -329,10 +346,114 @@ export function serveFetchHandler(options: ServeFetchHandlerOptions): Server {
   return server;
 }
 
+interface CompressContext {
+  readonly url: URL;
+  readonly request: Request;
+  readonly allow: (url: URL, request: Request, response: Response) => boolean;
+}
+
+function acceptsGzip(header: string | null): boolean {
+  if (!header) return false;
+  let wildcard: number | null = null;
+  let explicit: number | null = null;
+  for (const part of header.split(",")) {
+    const [rawName, ...params] = part.trim().split(";");
+    const name = rawName?.trim().toLowerCase();
+    if (name !== "gzip" && name !== "x-gzip" && name !== "*") continue;
+    const qParam = params.map((p) => p.trim().toLowerCase()).find((p) => p.startsWith("q="));
+    const parsed = qParam ? Number(qParam.slice(2)) : 1;
+    const q = Number.isFinite(parsed) ? parsed : 0;
+    if (name === "*") wildcard = Math.max(wildcard ?? -1, q);
+    else explicit = Math.max(explicit ?? -1, q);
+  }
+  return explicit !== null ? explicit > 0 : (wildcard ?? 0) > 0;
+}
+
+function isCompressibleType(contentType: string | null): boolean {
+  const media = contentType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  return media === "application/json" || media.startsWith("text/") || media.endsWith("+json");
+}
+
+function appendVaryAcceptEncoding(outgoing: ServerResponse): void {
+  const existing = outgoing.getHeader("vary");
+  if (!existing) return void outgoing.setHeader("vary", "Accept-Encoding");
+  const list = (Array.isArray(existing) ? existing.join(",") : String(existing))
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (!list.some((item) => item.toLowerCase() === "accept-encoding" || item === "*"))
+    outgoing.setHeader("vary", [...list, "Accept-Encoding"].join(", "));
+}
+
+async function writeCompressedOrRaw(
+  response: Response,
+  outgoing: ServerResponse,
+  wantsGzip: boolean,
+): Promise<void> {
+  if (!response.body) return void outgoing.end();
+  const rawLength = response.headers.get("content-length");
+  const declared = rawLength !== null && rawLength !== "" ? Number(rawLength) : Number.NaN;
+  if (
+    !wantsGzip ||
+    (Number.isFinite(declared) && (declared < MIN_COMPRESS_BYTES || declared > MAX_COMPRESS_BYTES))
+  )
+    return pipeResponseBody(response, outgoing);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let handedOff = false;
+  try {
+    while (!outgoing.destroyed) {
+      const next = await reader.read();
+      if (next.done) break;
+      chunks.push(next.value);
+      total += next.value.byteLength;
+      if (total > MAX_COMPRESS_BYTES) {
+        handedOff = true;
+        outgoing.removeHeader("content-length");
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const chunk of chunks) controller.enqueue(chunk);
+          },
+          async pull(controller) {
+            const rest = await reader.read();
+            if (rest.done) {
+              reader.releaseLock();
+              controller.close();
+            } else controller.enqueue(rest.value);
+          },
+          async cancel() {
+            await reader.cancel().catch(() => undefined);
+            reader.releaseLock();
+          },
+        });
+        return await pipeResponseBody(new Response(stream), outgoing);
+      }
+    }
+    if (outgoing.destroyed) return;
+    const raw = Buffer.concat(chunks, total);
+    const zipped =
+      raw.byteLength >= MIN_COMPRESS_BYTES ? await gzipAsync(raw, { level: GZIP_LEVEL }) : null;
+    if (outgoing.destroyed) return;
+    const out = zipped && zipped.byteLength < raw.byteLength ? zipped : raw;
+    if (out === zipped) outgoing.setHeader("content-encoding", "gzip");
+    outgoing.setHeader("content-length", String(out.byteLength));
+    outgoing.end(out);
+  } catch {
+    if (!outgoing.destroyed) outgoing.destroy();
+  } finally {
+    if (!handedOff) {
+      if (!outgoing.writableFinished) await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  }
+}
+
 async function writeResponse(
   response: Response,
   outgoing: ServerResponse,
   closeAfter?: IncomingMessage,
+  compress?: CompressContext,
 ): Promise<void> {
   if (outgoing.destroyed) {
     await response.body?.cancel().catch(() => undefined);
@@ -356,6 +477,25 @@ async function writeResponse(
     };
     outgoing.setHeader("connection", "close");
     outgoing.end(Buffer.from(await response.arrayBuffer()));
+    return;
+  }
+  const mayCompress =
+    compress !== undefined &&
+    response.status === 200 &&
+    response.body !== null &&
+    compress.request.method !== "HEAD" &&
+    !response.headers.has("content-encoding") &&
+    !response.headers.has("etag") &&
+    !response.headers.has(DRAIN_TIMEOUT_HEADER) &&
+    isCompressibleType(response.headers.get("content-type")) &&
+    compress.allow(compress.url, compress.request, response);
+  if (mayCompress) {
+    appendVaryAcceptEncoding(outgoing);
+    await writeCompressedOrRaw(
+      response,
+      outgoing,
+      acceptsGzip(compress.request.headers.get("accept-encoding")),
+    );
     return;
   }
   await pipeResponseBody(response, outgoing);

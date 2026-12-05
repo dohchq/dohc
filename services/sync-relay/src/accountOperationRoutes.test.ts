@@ -1,6 +1,7 @@
 import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { serveFetchHandler } from "@dohc/service-http";
+import { isCompressibleRelayRead } from "./accountOperationRoutes";
 import { streamsRequestBody } from "./server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TokenBucketLimiter } from "@dohc/service-http";
@@ -411,14 +412,14 @@ describe("an account's reads through the server's copy", () => {
     ]);
   });
 
-  it("answers each read from the copy once it has synced, without creating General", async () => {
+  it("answers each read from the copy without resyncing a caught-up copy, and without creating General", async () => {
     const { engine, h, syncs } = await relay();
     const { planning, thread, onPage } = await seedTrip(engine);
 
     expect(await answer(await h(op("trip", "groups")))).toMatchObject({
       groups: [{ name: "Planning", slug: "planning" }],
     });
-    expect(syncs).toEqual(["trip"]);
+    expect(syncs).toEqual([]);
     expect(await answer(await h(op("trip", "threads", { group: "planning" })))).toMatchObject({
       threads: [{ title: "Where do we stay?" }],
     });
@@ -459,7 +460,7 @@ describe("an account's reads through the server's copy", () => {
       objectId: expect.any(String),
     });
 
-    expect(syncs, "a page read on a caught-up copy skips the sync").toHaveLength(8);
+    expect(syncs, "reads on a caught-up copy skip the sync").toEqual([]);
     expect(engine.methods()).not.toContain("chats.channels.ensureGeneral");
   });
 
@@ -619,10 +620,11 @@ describe("an account's reads through the server's copy", () => {
 describe("a page read on a caught-up copy", () => {
   const read = op("trip", "documentRead", { path: "docs/plan.md" });
 
-  it("skips the sync and answers the feed's cursor for what the copy holds, while other reads still sync", async () => {
+  it("skips the sync for every read on a caught-up copy and syncs again once the relay log moves", async () => {
     const { storage, activity, engine, h, syncs } = await relay();
-    await seedTrip(engine);
-    logWriter(storage, activity)("files.change", {});
+    const { planning } = await seedTrip(engine);
+    const write = logWriter(storage, activity);
+    write("files.change", {});
     const response = await h(read.clone());
     expect(response.status).toBe(200);
     expect(await json(response)).toEqual({
@@ -635,8 +637,18 @@ describe("a page read on a caught-up copy", () => {
       },
       cursor: currentAccountFeedCursor(storage, "trip"),
     });
-    expect(syncs).toEqual([]);
     await answer(await h(op("trip", "groups")));
+    await answer(await h(op("trip", "groupsFull")));
+    await answer(await h(op("trip", "listFiles")));
+    await answer(await h(op("trip", "chat", { group: "planning" })));
+    await answer(await h(op("trip", "chatContext", { group: planning.channelId })));
+    expect(syncs).toEqual([]);
+    // Once a new relay write advances the log head past pulledHead, the next read syncs once.
+    write("chat.message.append", { threadId: "th_stay", messageId: "m-new" });
+    await answer(await h(op("trip", "groupsFull")));
+    expect(syncs).toEqual(["trip"]);
+    // Subsequent reads on the now-caught-up copy skip sync again.
+    await answer(await h(op("trip", "chatContext", { group: planning.channelId })));
     expect(syncs).toEqual(["trip"]);
   });
 
@@ -674,8 +686,10 @@ describe("a page read on a caught-up copy", () => {
   });
 
   it("waits for a sync already running on the copy", async () => {
-    const { engine, h, holdSyncs, syncs } = await relay();
+    const { storage, activity, engine, h, holdSyncs, opensBehind, syncs } = await relay();
     await seedTrip(engine);
+    opensBehind();
+    logWriter(storage, activity)("files.change", {});
     const release = holdSyncs();
     const groups = h(op("trip", "groups"));
     await expect.poll(() => syncs.length).toBe(1);
@@ -729,8 +743,11 @@ describe("an account read's deadline", () => {
   it("answers server_busy before the phone's 15 s wait, whether the copy is opening, syncing, or reading", async () => {
     expect(ACCOUNT_READ_DEADLINE_MS).toBeLessThan(15_000);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const { engine, h, holdOpens, holdSyncs, syncs } = await relay();
+    const { storage, activity, engine, h, holdOpens, holdSyncs, opensBehind, syncs } =
+      await relay();
     await seedTrip(engine);
+    opensBehind();
+    logWriter(storage, activity)("files.change", {});
     const late = async (request: Request, wait: () => Promise<unknown>) => {
       const response = h(request);
       await wait();
@@ -742,6 +759,7 @@ describe("an account read's deadline", () => {
     const release = holdSyncs();
     await late(op("trip", "groups"), () => expect.poll(() => syncs.length).toBe(1));
     release();
+    await answer(await h(op("trip", "groups")));
     const send = engine.sendRequest.bind(engine);
     engine.sendRequest = async (request) =>
       request.method === "versionedText.read"
@@ -750,7 +768,7 @@ describe("an account read's deadline", () => {
     await late(op("trip", "documentRead", { path: "docs/plan.md" }), async () => undefined);
     holdOpens();
     await late(op("budget", "groups", {}, signedIn("ben")), async () => undefined);
-    expect(syncs).toHaveLength(1);
+    expect(syncs).toHaveLength(2);
   });
 });
 
@@ -901,7 +919,9 @@ describe("a cancelled account read", () => {
 
 describe("an account's share of the server", () => {
   it("answers server_busy past one sign-in's open visits", async () => {
-    const { h, holdSyncs, syncs } = await relay();
+    const { storage, activity, h, holdSyncs, opensBehind, syncs } = await relay();
+    opensBehind();
+    logWriter(storage, activity)("files.change", {});
     const release = holdSyncs();
     const held = Array.from({ length: ACCOUNT_VISITS_PER_CALLER }, () => h(op("trip", "groups")));
     await expect.poll(() => syncs.length).toBe(ACCOUNT_VISITS_PER_CALLER);
@@ -1213,7 +1233,7 @@ describe("file reads through the server's copy", () => {
       reason: "dohc: photo.png is not a text file.",
       refusal: "binary",
     });
-    expect(syncs).toEqual(["trip", "trip", "trip", "trip"]);
+    expect(syncs).toEqual([]);
   });
 
   it("reads a secret file exactly as a missing one, without asking the engine", async () => {
@@ -1294,7 +1314,27 @@ describe("an account's change feed", () => {
       cursor: `0.${last}.0`,
       changed: {},
     });
-    expect(syncs).toEqual(["trip"]);
+    expect(syncs).toEqual([]);
+  });
+
+  it("compresses allowlisted Bearer read endpoints only", () => {
+    const bearer = { authorization: "Bearer tok" };
+    const req = (method: string, path: string, headers: Record<string, string> = bearer) => {
+      const url = new URL(`https://relay.test${path}`);
+      return isCompressibleRelayRead(url, new Request(url, { method, headers }));
+    };
+    expect(req("POST", "/sync/trip/ops/groupsFull")).toBe(true);
+    expect(req("POST", "/sync/trip/ops/documentRead")).toBe(true);
+    expect(req("POST", "/sync/trip/ops/chatContext")).toBe(true);
+    expect(req("GET", "/sync/notices?scope=phone")).toBe(true);
+    expect(req("GET", "/sync/account/workspaces")).toBe(true);
+    expect(req("GET", "/sync/trip/ops/changes?since=0.0.0&hold=0")).toBe(true);
+    expect(req("POST", "/sync/trip/ops/appLaunch")).toBe(false);
+    expect(req("GET", "/sync/account/sessions")).toBe(false);
+    expect(req("POST", "/sync/live/named-tickets")).toBe(false);
+    expect(req("GET", "/sync/trip/ops/fileBytes?path=a.png")).toBe(false);
+    expect(req("POST", "/sync/trip/ops/documentRead", { ...bearer, cookie: "s=1" })).toBe(false);
+    expect(req("POST", "/sync/trip/ops/documentRead", {})).toBe(false);
   });
 
   it("leaves out changes on secret files, and keeps waiting through them", async () => {
@@ -4289,7 +4329,9 @@ describe("a Member's phone reads in a workspace they joined", () => {
   });
 
   it("answers a read during which the Member's reach changed as one to try again, not a missing workspace", async () => {
-    const { storage, h, holdSyncs } = await joined();
+    const { storage, activity, h, holdSyncs, opensBehind } = await joined();
+    opensBehind();
+    logWriter(storage, activity)("files.change", {});
     const release = holdSyncs();
     const reading = h(op("trip", "listFiles", {}, asBen));
     await vi.waitFor(() => expect(storage.listAutomationWorkspaces().length).toBeGreaterThan(0));
