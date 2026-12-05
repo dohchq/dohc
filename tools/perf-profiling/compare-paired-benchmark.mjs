@@ -219,19 +219,32 @@ export function compareMetric(name, unit, rows, thresholds, { target = false, no
   };
 }
 
+// The fewest pairs that support a keep or drop verdict or a noise floor. Startup's launches vary more.
+export const MIN_PAIRS = 5;
+export const MIN_STARTUP_PAIRS = 10;
+
 /**
  * `runs` lists every planned run: `{ pair, journey, side, metrics, problem? }`, where `metrics`
  * comes from headlineMetrics and `problem` says why a run has no usable receipt. `noise` maps each
  * metric to its floor from noiseFloor. A missing receipt or sample fails, and so does a missing
  * noise map or a metric the map has no floor for. `incomplete` lists the missing receipts and
- * samples alone.
+ * samples alone. A journey with fewer than MIN_PAIRS pairs (MIN_STARTUP_PAIRS for startup) is a
+ * smoke result: it fails, and `smoke` says why.
  */
 export function comparePairs(runs, { thresholds = {}, targets = [], noise = null } = {}) {
   thresholds = { ...DEFAULT_THRESHOLDS, ...thresholds };
   const incomplete = runs.flatMap((run) =>
     run.problem ? [`Pair ${run.pair} ${run.journey} ${run.side}: ${run.problem}`] : [],
   );
-  const problems = [...incomplete];
+  const smoke = [...new Set(runs.map((run) => run.journey))].flatMap((journey) => {
+    const pairs = new Set(runs.filter((run) => run.journey === journey).map((run) => run.pair))
+      .size;
+    const needed = journey === "startup" ? MIN_STARTUP_PAIRS : MIN_PAIRS;
+    return pairs < needed
+      ? [`${journey}: ${pairs} of the ${needed} pairs a verdict needs, so this is a smoke result`]
+      : [];
+  });
+  const problems = [...incomplete, ...smoke];
   if (!noise)
     problems.push(
       "No noise floor: pass --noise with the noise file from a paired run of two identical builds",
@@ -279,7 +292,7 @@ export function comparePairs(runs, { thresholds = {}, targets = [], noise = null
       problems.push(
         `Target ${target} names no measured metric that can be a target (a p90 keystroke only guards against regression)`,
       );
-  return { pass: problems.length === 0, thresholds, targets, problems, incomplete, metrics };
+  return { pass: problems.length === 0, thresholds, targets, problems, incomplete, smoke, metrics };
 }
 
 /** Per metric, the 80th percentile of absolute per-pair differences between two identical builds. */
@@ -296,13 +309,24 @@ export function noiseFloor(comparison) {
 }
 
 /**
- * The noise file for a paired run of two identical builds. Refuses an incomplete run or one with a
- * missing receipt or sample, whose floor would come from fewer pairs than planned.
+ * The noise file for a paired run of two identical builds. Refuses two different packages, an
+ * incomplete run, a smoke run, and a run with a missing receipt or sample, whose floor would come
+ * from fewer pairs than planned.
  */
 export function noiseFile(comparison, manifest) {
+  const baseline = manifest.baseline?.packageSha256,
+    candidate = manifest.candidate?.packageSha256;
+  if (!baseline || baseline !== candidate)
+    throw Error(
+      `Refusing to write a noise floor: the baseline package (${baseline ?? "no digest"}) and the candidate package (${candidate ?? "no digest"}) differ`,
+    );
   if (manifest.status !== "complete")
     throw Error(
       `Refusing to write a noise floor: the paired run is ${manifest.status}, not complete`,
+    );
+  if (comparison.smoke.length)
+    throw Error(
+      `Refusing to write a noise floor from too few pairs: ${comparison.smoke.join("; ")}`,
     );
   if (comparison.incomplete.length)
     throw Error(
@@ -315,7 +339,11 @@ export function noiseFile(comparison, manifest) {
   };
 }
 
-/** Reads a paired run's manifest and each planned run's receipt into comparePairs input. */
+/**
+ * Reads a paired run's manifest and each planned run's receipt into comparePairs input. A planned
+ * run with a failed attempt keeps that problem even after a later attempt completed, since
+ * redoing only the failures would bias the sample.
+ */
 export async function readPairedRuns(directory) {
   const manifest = JSON.parse(await readFile(join(directory, "paired.json"), "utf8"));
   if (manifest.kind !== "dohc-paired-benchmark")
@@ -323,6 +351,9 @@ export async function readPairedRuns(directory) {
   const runs = [];
   for (const planned of manifest.plan) {
     const run = { pair: planned.pair, journey: planned.journey, side: planned.side };
+    const failed = (manifest.runs ?? []).filter(
+      (row) => row.directory === planned.directory && row.outcome === "failed",
+    );
     let receipt;
     try {
       receipt = JSON.parse(
@@ -342,6 +373,8 @@ export async function readPairedRuns(directory) {
       settings.heapSnapshotMinutes?.length
     )
       run.problem = "a profiled receipt cannot serve as a performance comparison";
+    if (failed.length)
+      run.problem = `attempt ${failed.map((row) => row.attempt).join(", ")} failed; a later attempt cannot replace it`;
     run.metrics = headlineMetrics(receipt);
     runs.push(run);
   }
@@ -393,9 +426,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     comparison.problems.unshift(`The paired run is ${manifest.status}, not complete.`);
     comparison.pass = false;
   }
+  // A noise run has no floor of its own, so its comparison fails; only the noise file matters. Its
+  // checks run before anything is written.
+  const noiseBody = noiseOut ? noiseFile(comparison, manifest) : null;
   await writeFile(join(directory, "paired-comparison.json"), JSON.stringify(comparison, null, 2));
   console.log(JSON.stringify(comparison, null, 2));
-  // A noise run has no floor of its own, so its comparison fails; only the noise file matters.
-  if (noiseOut) await writeFile(noiseOut, JSON.stringify(noiseFile(comparison, manifest), null, 2));
+  if (noiseOut) await writeFile(noiseOut, JSON.stringify(noiseBody, null, 2));
   else if (!comparison.pass) process.exitCode = 1;
 }

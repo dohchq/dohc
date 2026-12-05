@@ -824,9 +824,6 @@ export function busyShare(before, after, appPid, kinds = ["main", "engine"]) {
   return elapsed > 0 ? kinds.reduce((sum, kind) => sum + (cpu[kind] ?? 0), 0) / elapsed : Infinity;
 }
 
-const listed = (kinds) =>
-  kinds.length > 1 ? `${kinds.slice(0, -1).join(", ")} and ${kinds.at(-1)}` : kinds.join("");
-
 /**
  * Waits until the `kinds` of process together stay under `share` of one core for `intervals`
  * consecutive intervals of at least `intervalMs`, so a case starts after earlier indexing and
@@ -849,7 +846,7 @@ export async function waitForQuiet({
   while (quiet < intervals) {
     if (performance.now() - started > timeoutMs)
       throw Error(
-        `The app did not settle within ${timeoutMs}ms: ${listed(kinds)} used ${Math.round((last ?? 1) * 100)}% of a core`,
+        `The app did not settle within ${timeoutMs}ms: ${kinds.join(", ")} used ${Math.round((last ?? 1) * 100)}% of a core`,
       );
     signal?.throwIfAborted();
     const next = await sample();

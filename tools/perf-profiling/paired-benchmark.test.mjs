@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   compareMetric,
   comparePairs,
@@ -17,8 +17,11 @@ import {
 import {
   admissionRefused,
   harnessArgs,
+  harnessFingerprint,
   harnessSettings,
   JOURNEYS,
+  PACKAGE_FILES,
+  packageDigest,
   pairedPlan,
   pairOrder,
   pairUnits,
@@ -26,7 +29,7 @@ import {
   resumeProblems,
   runPairedPlan,
 } from "./paired-benchmark.mjs";
-import { editableReadyMs, startupSplits } from "./startup-readiness.mjs";
+import { startupSplits } from "./startup-readiness.mjs";
 
 const sha = (digit) => digit.repeat(40);
 const required = [
@@ -177,13 +180,6 @@ test("startup splits convert renderer marks to time since spawn and report elaps
     () => splitsOf([start, { ...editable, path: "other.md" }]),
     /marked other\.md before the restored small\.md/,
   );
-});
-
-test("editable-ready time is the renderer's second frame after the editor was editable, since spawn", () => {
-  const readiness = { alreadyReady: false, timeOrigin: 1000.5, secondAnimationFrameMs: 700 };
-  assert.equal(editableReadyMs(readiness, 900), 800.5);
-  assert.equal(editableReadyMs({ ...readiness, alreadyReady: true }, 900), null);
-  assert.equal(editableReadyMs(undefined, 900), null);
 });
 
 const launch = (ms, alreadyReady = false) => ({
@@ -339,7 +335,7 @@ test("a missing key or run leaves the metric missing instead of shrinking the sa
   });
   assert.equal(idle["full.idle.minimized.cpuSecondsPerMinute"].value, null);
 
-  const runs = [1, 2, 3].flatMap((pair) => [
+  const runs = [1, 2, 3, 4, 5].flatMap((pair) => [
     run(pair, "baseline", "chat-composer", composer([keys([75, 75, 80, 90, 100])])),
     run(
       pair,
@@ -458,15 +454,15 @@ const run = (pair, side, journey, metrics, problem) => ({
 });
 const value = (unit, v, extra = {}) => ({ unit, value: v, ...extra });
 
+const fivePairs = (journey, metrics) =>
+  [1, 2, 3, 4, 5].flatMap((pair) => [
+    run(pair, "baseline", journey, metrics),
+    run(pair, "candidate", journey, metrics),
+  ]);
+
 test("the paired comparison fails on a missing sample, a failed receipt or a target that names nothing", () => {
   const noise = { "search.openMs": 0 };
-  const ok = comparePairs(
-    [
-      run(1, "baseline", "search", { "search.openMs": value("ms", 40) }),
-      run(1, "candidate", "search", { "search.openMs": value("ms", 41) }),
-    ],
-    { noise },
-  );
+  const ok = comparePairs(fivePairs("search", { "search.openMs": value("ms", 40) }), { noise });
   assert.equal(ok.pass, true);
   assert.equal(ok.metrics[0].verdict, "pass");
 
@@ -482,17 +478,15 @@ test("the paired comparison fails on a missing sample, a failed receipt or a tar
   assert.equal(missing.pass, false);
   assert.deepEqual(missing.problems, [
     "Pair 2 search baseline: no receipt (ENOENT)",
+    "search: 2 of the 5 pairs a verdict needs, so this is a smoke result",
     "search.openMs: pair 1 is missing a sample",
     "search.openMs: pair 2 is missing a sample",
   ]);
 
-  const target = comparePairs(
-    [
-      run(1, "baseline", "search", { "search.openMs": value("ms", 40) }),
-      run(1, "candidate", "search", { "search.openMs": value("ms", 40) }),
-    ],
-    { targets: ["full.typing"], noise },
-  );
+  const target = comparePairs(fivePairs("search", { "search.openMs": value("ms", 40) }), {
+    targets: ["full.typing"],
+    noise,
+  });
   assert.deepEqual(target.problems, [
     "Target full.typing names no measured metric that can be a target (a p90 keystroke only guards against regression)",
   ]);
@@ -577,16 +571,10 @@ test("the noise floor is the 80th percentile of absolute per-pair differences", 
 });
 
 test("every comparison needs a noise floor for each metric it compares", () => {
-  const runs = [
-    run(1, "baseline", "go-to", {
-      "go-to.coldOpenMs": value("ms", 100),
-      "go-to.keystrokeMs": value("ms", 20),
-    }),
-    run(1, "candidate", "go-to", {
-      "go-to.coldOpenMs": value("ms", 100),
-      "go-to.keystrokeMs": value("ms", 20),
-    }),
-  ];
+  const runs = fivePairs("go-to", {
+    "go-to.coldOpenMs": value("ms", 100),
+    "go-to.keystrokeMs": value("ms", 20),
+  });
   // Regression checks alone still need the floor.
   const without = comparePairs(runs);
   assert.equal(without.pass, false);
@@ -605,44 +593,71 @@ test("every comparison needs a noise floor for each metric it compares", () => {
   assert.equal(comparePairs(runs, { noise }).pass, true);
 });
 
-test("a noise file comes only from a complete paired run with every sample", () => {
-  const pairs = (missingPair) =>
+test("a noise file comes only from a complete paired run of one package with enough pairs and every sample", () => {
+  const pairs = (missingPair, count = 5) =>
     comparePairs(
-      [1, 2, 3].flatMap((pair) => [
+      Array.from({ length: count }, (_, n) => n + 1).flatMap((pair) => [
         run(pair, "baseline", "search", { "search.openMs": value("ms", 100) }),
         run(pair, "candidate", "search", {
           "search.openMs": value("ms", pair === missingPair ? null : 100 + pair),
         }),
       ]),
     );
-  const complete = { status: "complete" };
+  const same = { packageSha256: "a".repeat(64) };
+  const complete = { status: "complete", baseline: same, candidate: same };
   assert.deepEqual(noiseFile({ ...pairs(null), directory: "C:/perf/noise-run" }, complete), {
     kind: "dohc-paired-noise",
     directory: "C:/perf/noise-run",
-    metrics: { "search.openMs": 3 },
+    metrics: { "search.openMs": 4 },
   });
   assert.throws(
-    () => noiseFile(pairs(null), { status: "failed" }),
+    () => noiseFile(pairs(null), { ...complete, candidate: { packageSha256: "b".repeat(64) } }),
+    /Refusing to write a noise floor: the baseline package \(a{64}\) and the candidate package \(b{64}\) differ/,
+  );
+  assert.throws(
+    () => noiseFile(pairs(null), { status: "complete" }),
+    /the baseline package \(no digest\) and the candidate package \(no digest\) differ/,
+  );
+  assert.throws(
+    () => noiseFile(pairs(null), { ...complete, status: "failed" }),
     /Refusing to write a noise floor: the paired run is failed, not complete/,
+  );
+  // Four pairs make a smoke result, never a floor.
+  assert.deepEqual(pairs(null, 4).smoke, [
+    "search: 4 of the 5 pairs a verdict needs, so this is a smoke result",
+  ]);
+  assert.equal(pairs(null, 4).pass, false);
+  assert.throws(
+    () => noiseFile(pairs(null, 4), complete),
+    /Refusing to write a noise floor from too few pairs: search: 4 of the 5 pairs/,
   );
   assert.throws(
     () => noiseFile(pairs(2), complete),
     /Refusing to write a noise floor from missing samples: search.openMs: pair 2 is missing a sample/,
   );
-  const lost = comparePairs([
-    run(1, "baseline", "search", { "search.openMs": value("ms", 100) }),
-    run(1, "candidate", "search", undefined, "receipt is failed"),
-  ]);
+  const lost = comparePairs(
+    fivePairs("search", { "search.openMs": value("ms", 100) }).map((row) =>
+      row.pair === 1 && row.side === "candidate"
+        ? run(1, "candidate", "search", undefined, "receipt is failed")
+        : row,
+    ),
+  );
   assert.throws(() => noiseFile(lost, complete), /Pair 1 search candidate: receipt is failed/);
 });
 
-test("paired receipts are read from the manifest's plan and refuse failed, mislabelled or profiled receipts", async (t) => {
+test("paired receipts are read from the manifest's plan and refuse failed, mislabelled, profiled or redone receipts", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "dohc-paired-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const plan = pairedPlan({ pairs: 2, startupPairs: 10, journeys: ["collection"] });
+  const plan = pairedPlan({ pairs: 3, startupPairs: 10, journeys: ["collection"] });
+  // Pair 3's baseline failed once and completed on a later attempt.
+  const attempts = [
+    { ...plan[4], attempt: 1, outcome: "failed" },
+    { ...plan[4], attempt: 2, outcome: "complete" },
+    { ...plan[5], attempt: 2, outcome: "complete" },
+  ];
   await writeFile(
     join(directory, "paired.json"),
-    JSON.stringify({ kind: "dohc-paired-benchmark", plan, status: "complete" }),
+    JSON.stringify({ kind: "dohc-paired-benchmark", plan, runs: attempts, status: "complete" }),
   );
   const receipt = (label, extra = {}) => ({
     label,
@@ -655,8 +670,12 @@ test("paired receipts are read from the manifest's plan and refuse failed, misla
     receipt("baseline"),
     receipt("candidate", { status: "failed" }),
     receipt("candidate", { settings: { scenario: "collection", profileRenderer: true } }),
+    null,
+    receipt("baseline"),
+    receipt("candidate"),
   ];
   for (const [index, body] of receipts.entries()) {
+    if (!body) continue;
     await mkdir(join(directory, plan[index].directory), { recursive: true });
     await writeFile(join(directory, plan[index].directory, "result.json"), JSON.stringify(body));
   }
@@ -673,6 +692,8 @@ test("paired receipts are read from the manifest's plan and refuse failed, misla
       [1, "candidate", "receipt is failed", 300],
       [2, "candidate", "a profiled receipt cannot serve as a performance comparison", 300],
       [2, "baseline", "no receipt (ENOENT)", null],
+      [3, "baseline", "attempt 1 failed; a later attempt cannot replace it", 300],
+      [3, "candidate", null, 300],
     ],
   );
   assert.equal(comparePairs(runs, { noise: { "collection.openMs": 0 } }).pass, false);
@@ -868,6 +889,81 @@ test("admission waiting stops cleanly at its cap, counting refused runs and wait
     "1:search:baseline#2",
     "1:search:baseline#3",
   ]);
+  assert.deepEqual(flapping.logs.at(-1), { phase: "admission-timeout", waitedMs: 180_000 });
+});
+
+test("another benchmark holding the profiling slot is an admission wait, not a failure", async () => {
+  const held = {
+    status: "failed",
+    error:
+      "Error: Another run owns C:\\w\\_locks\\profiling-slot-1: pid 4242, packaged go-to benchmark.\n    at acquireExclusiveSlot",
+  };
+  assert.equal(admissionRefused(held), true);
+  assert.equal(
+    admissionRefused({
+      status: "failed",
+      error: "Error: Another run owns C:\\w\\_locks\\checkout-1",
+    }),
+    false,
+  );
+  const plan = pairedPlan({ pairs: 1, startupPairs: 1, journeys: ["search"] });
+  const profiler = { lanes: [...idleHost.lanes, lane("profiling-slot", 1)] };
+  const h = pairedHarness({
+    plan,
+    outcomes: { "1:search:baseline#1": { exitCode: 1, signal: null, receipt: held } },
+    hosts: [profiler, profiler],
+  });
+  const manifest = await h.run();
+  assert.equal(manifest.status, "complete");
+  assert.deepEqual(manifest.admissionWaits, [
+    { pair: 1, journey: "search", attempt: 1, waitedMs: 60_000, kinds: ["profiling-slot"] },
+  ]);
+  assert.deepEqual(h.calls, ["1:search:baseline#1", "1:search:baseline#2", "1:search:candidate#1"]);
+});
+
+test("the package digest covers the app, its bundle and its engine, and names a missing file", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "dohc-paired-package-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const write = async (name, body) => {
+    await mkdir(dirname(join(directory, name)), { recursive: true });
+    await writeFile(join(directory, name), body);
+  };
+  await write("dohc.exe", "app");
+  await write("resources/app.asar", "bundle");
+  const binary = join(directory, "dohc.exe");
+  await assert.rejects(
+    packageDigest(binary),
+    /has no resources\/workspace-engine\/dohc-workspace-engine\.exe\. Pass the dohc\.exe of a packaged build\./,
+  );
+  await write("resources/workspace-engine/dohc-workspace-engine.exe", "engine");
+  const first = await packageDigest(binary);
+  assert.deepEqual(Object.keys(first.files), PACKAGE_FILES);
+  assert.match(first.packageSha256, /^[0-9a-f]{64}$/);
+  assert.deepEqual(await packageDigest(binary), first);
+  // A changed bundle is a different package even when dohc.exe is identical.
+  await write("resources/app.asar", "bundle 2");
+  const second = await packageDigest(binary);
+  assert.equal(second.files["dohc.exe"], first.files["dohc.exe"]);
+  assert.notEqual(second.packageSha256, first.packageSha256);
+});
+
+test("the harness fingerprint changes with any harness script but not with tests or the comparator", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "dohc-paired-harness-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const name of [
+    "packaged-benchmark.mjs",
+    "packaged-window-state.ps1",
+    "packaged-benchmark.test.mjs",
+    "compare-paired-benchmark.mjs",
+    "README.md",
+  ])
+    await writeFile(join(directory, name), "one");
+  const first = await harnessFingerprint(directory);
+  for (const name of ["packaged-benchmark.test.mjs", "compare-paired-benchmark.mjs", "README.md"])
+    await writeFile(join(directory, name), "two");
+  assert.equal(await harnessFingerprint(directory), first);
+  await writeFile(join(directory, "packaged-window-state.ps1"), "two");
+  assert.notEqual(await harnessFingerprint(directory), first);
 });
 
 test("a resumed paired run keeps complete pairs and redoes a half-finished pair", async () => {
@@ -910,10 +1006,11 @@ test("resuming is refused when the packages, digests, plan or harness settings d
   const options = { pairs: 2, startupPairs: 2, journeys: ["search"] };
   const fresh = {
     kind: "dohc-paired-benchmark",
-    baseline: { binary: "C:/base/dohc.exe", commit: sha("a"), sha256: "1".repeat(64) },
-    candidate: { binary: "C:/next/dohc.exe", commit: sha("b"), sha256: "2".repeat(64) },
+    baseline: { binary: "C:/base/dohc.exe", commit: sha("a"), packageSha256: "1".repeat(64) },
+    candidate: { binary: "C:/next/dohc.exe", commit: sha("b"), packageSha256: "2".repeat(64) },
     ...options,
     harness: { search: harnessSettings("search") },
+    harnessSha256: "4".repeat(64),
     plan: pairedPlan(options),
     status: "running",
   };
@@ -922,7 +1019,7 @@ test("resuming is refused when the packages, digests, plan or harness settings d
     resumeProblems(
       {
         ...fresh,
-        candidate: { ...fresh.candidate, sha256: "3".repeat(64) },
+        candidate: { ...fresh.candidate, packageSha256: "3".repeat(64) },
         harness: { search: ["--runs", "1", ...JOURNEYS.search] },
       },
       fresh,
@@ -939,6 +1036,10 @@ test("resuming is refused when the packages, digests, plan or harness settings d
       "plan differs from the paired run being resumed",
     ],
   );
+  // A changed harness script, such as a new default workload, refuses the resume.
+  assert.deepEqual(resumeProblems({ ...fresh, harnessSha256: "5".repeat(64) }, fresh), [
+    "harnessSha256 differs from the paired run being resumed",
+  ]);
   assert.deepEqual(resumeProblems({ ...fresh, status: "complete" }, fresh), [
     "The paired run is already complete",
   ]);

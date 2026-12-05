@@ -5,11 +5,11 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { readFile, rename, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { profilingHostContext } from "./admission.mjs";
+import { PROFILING_SLOT, profilingHostContext } from "./admission.mjs";
 import { createEvidenceDirectory } from "./packaged-benchmark-options.mjs";
 
 // The harness arguments for each journey's scenario. Every run passes `--runs 1`.
@@ -141,17 +141,20 @@ export function harnessArgs(options, planned) {
 }
 
 export const ADMISSION_REFUSAL = "Profiling deferred for registered host work";
+// Another benchmark holds the profiling slot. acquireExclusiveSlot names the slot's directory.
+const SLOT_HELD = new RegExp(`Another run owns \\S*${PROFILING_SLOT}`);
 const busyLanes = (context) =>
   (context?.lanes ?? []).filter((lane) => lane.owners.length || lane.waiters.length);
 
 /**
  * Whether profiling admission refused or interrupted a failed run, from its receipt. Admission
  * aborts the run whenever it observes registered host work, so a busy observation counts even when
- * the abort surfaced as another error.
+ * the abort surfaced as another error. Another benchmark holding the profiling slot also refuses.
  */
 export function admissionRefused(receipt) {
   return Boolean(
     receipt?.error?.includes(ADMISSION_REFUSAL) ||
+    SLOT_HELD.test(receipt?.error ?? "") ||
     receipt?.hostContext?.observations?.some((context) => busyLanes(context).length),
   );
 }
@@ -186,12 +189,22 @@ function unitComplete(manifest, unit) {
 
 /**
  * What would change if `manifest` resumed with `fresh`, the manifest a new run would write. Resuming
- * is refused unless the packages, their digests, the plan and each journey's harness arguments match.
+ * is refused unless the packages, their digests, the plan, each journey's harness arguments and the
+ * harness files match.
  */
 export function resumeProblems(manifest, fresh) {
   if (manifest.kind !== "dohc-paired-benchmark") return ["The directory holds no paired benchmark"];
   if (manifest.status === "complete") return ["The paired run is already complete"];
-  const fields = ["baseline", "candidate", "pairs", "startupPairs", "journeys", "harness", "plan"];
+  const fields = [
+    "baseline",
+    "candidate",
+    "pairs",
+    "startupPairs",
+    "journeys",
+    "harness",
+    "harnessSha256",
+    "plan",
+  ];
   return fields.flatMap((field) =>
     JSON.stringify(manifest[field]) === JSON.stringify(fresh[field])
       ? []
@@ -305,7 +318,10 @@ export async function runPairedPlan(manifest, deps) {
         kinds,
       });
       // A run refused while the host already looked idle still spends from the cap.
-      if (admissionMs >= maxWaitMs) return finish("admission-timeout", capReached());
+      if (admissionMs >= maxWaitMs) {
+        log({ phase: "admission-timeout", waitedMs: admissionMs });
+        return finish("admission-timeout", capReached());
+      }
     }
   }
   return finish("complete");
@@ -314,6 +330,49 @@ export async function runPairedPlan(manifest, deps) {
 async function sha256File(path) {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+// The files that make a Windows package what it is: the app, its bundle and its engine.
+export const PACKAGE_FILES = [
+  "dohc.exe",
+  "resources/app.asar",
+  "resources/workspace-engine/dohc-workspace-engine.exe",
+];
+
+/** One digest over PACKAGE_FILES beside `binary`, with each file's own digest. */
+export async function packageDigest(binary) {
+  const root = dirname(binary);
+  const files = {};
+  for (const name of PACKAGE_FILES) {
+    const path = join(root, name);
+    if (!existsSync(path))
+      throw Error(`The package at ${root} has no ${name}. Pass the dohc.exe of a packaged build.`);
+    files[name] = await sha256File(path);
+  }
+  const lines = PACKAGE_FILES.map((name) => `${files[name]}  ${name}\n`).join("");
+  return { packageSha256: createHash("sha256").update(lines).digest("hex"), files };
+}
+
+/**
+ * One digest over the harness files a run can execute: every script in this directory except the
+ * tests and the comparator, which runs after the runs.
+ */
+export async function harnessFingerprint(directory = fileURLToPath(new URL(".", import.meta.url))) {
+  const names = (await readdir(directory))
+    .filter(
+      (name) =>
+        /\.(mjs|mts|js|ps1)$/.test(name) &&
+        !name.includes(".test.") &&
+        name !== "compare-paired-benchmark.mjs",
+    )
+    .sort();
+  const hash = createHash("sha256");
+  for (const name of names)
+    hash
+      .update(`${name}\0`)
+      .update(await readFile(join(directory, name)))
+      .update("\0");
   return hash.digest("hex");
 }
 
@@ -334,7 +393,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const options = parsePairedOptions(process.argv.slice(2));
   const side = async (name) => ({
     ...options[name],
-    sha256: await sha256File(options[name].binary),
+    ...(await packageDigest(options[name].binary)),
   });
   const fresh = {
     kind: "dohc-paired-benchmark",
@@ -348,6 +407,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     harness: Object.fromEntries(
       options.journeys.map((journey) => [journey, harnessSettings(journey)]),
     ),
+    harnessSha256: await harnessFingerprint(),
     plan: pairedPlan(options),
     runs: [],
     status: "running",
@@ -391,7 +451,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         .catch(() => null);
       return { exitCode, signal, receipt };
     },
-    observeHost: () => profilingHostContext(),
+    // Another benchmark's profiling slot counts as host work to wait out.
+    observeHost: () => profilingHostContext(process.env, { profilers: true }),
     sleep: (ms) => delay(ms, undefined, { signal: stop.signal }).catch(() => {}),
     save,
     setAside: (directory) => setAsideAttempt(options.output, directory),

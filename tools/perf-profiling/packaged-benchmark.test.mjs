@@ -2595,7 +2595,7 @@ test("quiet wait needs consecutive quiet intervals and gives up at its deadline"
   let cpu = 0;
   await assert.rejects(
     waitForQuiet({ appPid: 1, timeoutMs: 50, sample: async () => snapshotAt((cpu += 1000)) }),
-    /did not settle within 50ms: main and engine used 100% of a core/,
+    /did not settle within 50ms: main, engine used 100% of a core/,
   );
   // A busy renderer keeps the wait going when the renderer is one of the kinds.
   const renderer = (cpuMs) => ({
@@ -2609,7 +2609,7 @@ test("quiet wait needs consecutive quiet intervals and gives up at its deadline"
       timeoutMs: 50,
       sample: async () => renderer((cpu += 1000)),
     }),
-    /did not settle within 50ms: main, renderer and engine used 100% of a core/,
+    /did not settle within 50ms: main, renderer, engine used 100% of a core/,
   );
   const controller = new AbortController();
   controller.abort(Error("stop waiting"));

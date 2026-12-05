@@ -58,7 +58,6 @@ import {
 import { snapshotMacProcesses } from "./packaged-process-snapshot.mjs";
 import { run as runOwnedCommand } from "../../scripts/verification/process.mjs";
 import {
-  editableReadyMs,
   FIRST_MOUNT_PHASES,
   observeStartupReadiness,
   readStartupMarks,
@@ -746,9 +745,6 @@ try {
     const startup = {
       phase,
       startedAt,
-      // Secondary: null when the editor was ready before the observer attached. The headline is
-      // editorEditableMs below.
-      editableReadyMs: editableReadyMs(rendererReadiness, startedAt),
       editablePaintObservedMs: performance.now() - started,
       pid: child.pid,
       windowState,
@@ -766,35 +762,35 @@ try {
     };
     if (startup.renderer.testBridge !== "undefined")
       throw Error("Unexpected test bridge in release package");
-    // The first mount's later phases can land after the editable paint. This wait is outside every
-    // timing; a mark that never lands stays null.
-    startup.splitsComplete = await page
-      .waitForFunction(
-        ({ phases, editorEditable }) => {
-          const names = performance.getEntriesByType("mark").map((mark) => mark.name);
-          return (
-            names.includes(editorEditable) &&
-            phases.every((phase) =>
-              names.some((name) => name.startsWith(`dohc:workspace-switch:1:${phase}`)),
-            )
-          );
-        },
-        { phases: FIRST_MOUNT_PHASES, editorEditable: STARTUP_MARKS.editorEditable },
-        { timeout: 30000, polling: 25 },
-      )
-      .then(
-        () => true,
-        () => false,
+    // Only the startup journey reads the splits. The first mount's later phases can land after the
+    // editable paint. This wait is outside every timing; a mark that never lands stays null.
+    if (scenario === "startup") {
+      startup.splitsComplete = await page
+        .waitForFunction(
+          ({ phases, editorEditable }) => {
+            const names = performance.getEntriesByType("mark").map((mark) => mark.name);
+            return (
+              names.includes(editorEditable) &&
+              phases.every((phase) =>
+                names.some((name) => name.startsWith(`dohc:workspace-switch:1:${phase}`)),
+              )
+            );
+          },
+          { phases: FIRST_MOUNT_PHASES, editorEditable: STARTUP_MARKS.editorEditable },
+          { timeout: 30000, polling: 25 },
+        )
+        .then(
+          () => true,
+          () => false,
+        );
+      // The headline is splits.editorEditableMs: the app's own mark for the first editable editor
+      // mounting. The readiness observer and window check above validate the launch.
+      startup.splits = startupSplits(
+        await page.evaluate(readStartupMarks, STARTUP_MARKS),
+        startedAt,
+        startupTarget,
       );
-    startup.splits = startupSplits(
-      await page.evaluate(readStartupMarks, STARTUP_MARKS),
-      startedAt,
-      startupTarget,
-    );
-    // The headline: the app's own mark for the first editable editor mounting. It exists whether or
-    // not the readiness observer attached in time; the observer and window check above validate
-    // the launch.
-    startup.editorEditableMs = startup.splits.editorEditableMs;
+    }
     await json(join(runDir, `${phase}-startup.json`), startup);
     return { ...active, startup };
   }
@@ -1537,10 +1533,11 @@ try {
     return results;
   }
   // Types the query one key at a time into a cleared Search input. Earlier rows stay on screen
-  // while a newer search runs, and the engine trims the query before it highlights. A key whose
-  // trimmed query is new ends when the first result's highlight equals it. A key that leaves the
-  // trimmed query unchanged, such as a space, shows the same rows and highlight, so it ends when
-  // its own search, with a new search id, completes. Both end at the first animation frame after.
+  // while a newer search runs, and the engine trims the query before it highlights. Every key waits
+  // for its own search, with a new search id. A key whose trimmed query is new ends when the first
+  // result's highlight equals it. A key that leaves the trimmed query unchanged, such as a space,
+  // shows the same rows and highlight, so it ends when that search completes. Both end at the first
+  // animation frame after.
   async function typedSearch(page) {
     const input = page.getByTestId("search-input");
     const view = '[data-testid="search-view"]';
@@ -1562,11 +1559,9 @@ try {
         target: `${row} mark`,
         textEquals: trimmed,
         countSelector: row,
+        attributeChanged: { selector: view, name: "data-search-id" },
         ...(endedOn === "complete"
-          ? {
-              attributeChanged: { selector: view, name: "data-search-id" },
-              attributeEquals: { selector: view, name: "data-state", value: "complete" },
-            }
+          ? { attributeEquals: { selector: view, name: "data-state", value: "complete" } }
           : {}),
         timeoutMs: 120000,
       });
@@ -1617,6 +1612,7 @@ try {
         env: { ...env, DOHC_STATE_DIR: profile, NODE_NO_WARNINGS: "1" },
         timeoutMs: messages * 30000,
         log: join(runDir, log),
+        signal: benchmarkSignal,
       },
     );
     return {
@@ -1647,14 +1643,11 @@ try {
       kinds: CHAT_BURST_QUIET,
       signal: benchmarkSignal,
     });
-    const started = performance.now();
     const seed = await seedChat(instance, fixture.workspaces[0], runDir, {
       title: "Burst",
       messages: CHAT_BURST_MESSAGES,
       log: "chat-burst.log",
     });
-    const posted = await snapshot(pid);
-    const postsObservedMs = performance.now() - started;
     const settled = await waitForQuiet({
       sample: () => snapshot(pid),
       appPid: pid,
@@ -1664,10 +1657,8 @@ try {
     return {
       messages: CHAT_BURST_MESSAGES,
       seed,
-      postsObservedMs,
       elapsedMs: settled.snapshot.completedAtMs - quiet.snapshot.completedAtMs,
       cpuMs: cpuByKind(quiet.snapshot, settled.snapshot, pid),
-      cpuMsUntilLastPost: cpuByKind(quiet.snapshot, posted, pid),
       quiet: {
         kinds: CHAT_BURST_QUIET,
         beforeWaitedMs: quiet.waitedMs,
@@ -1675,9 +1666,10 @@ try {
       },
     };
   }
-  // Seeds `--chat-messages` top-level #general posts, so the feed mounts that many post cards, then
-  // types into the channel's composer. Each key ends at the first animation frame after the focused
-  // composer holds the typed text.
+  // Seeds `--chat-messages` top-level #general posts, opens the channel and waits until its feed has
+  // loaded all of them, then types into the channel's composer. A textarea's value change fires no
+  // mutation for a DOM observer to see, so each key is timed as presence typing is: its EventLatency
+  // trace slice, from the key's generation to the frame that presented it.
   async function chatComposer(instance, runDir) {
     const { page } = instance;
     const seed = await seedChat(instance, instance.fixture.workspaces[0], runDir, {
@@ -1687,7 +1679,36 @@ try {
       log: "chat-composer-seed.log",
     });
     await (await chatChannel(page, seed.channel)).click();
-    const composer = '[data-testid="chats-channel-view"] textarea[data-testid$="-composer"]';
+    const view = '[data-testid="chats-channel-view"]';
+    const feed = `${view} [data-testid="chats-feed-column"]`;
+    // The feed is virtualised and mounts only the rows near the viewport, so count the feed's
+    // length, which every row carries in aria-setsize, not its cards.
+    const loaded = await page
+      .waitForFunction(
+        ({ feed, posts }) =>
+          document.querySelector(`${feed} [role="listitem"]`)?.getAttribute("aria-setsize") ===
+            String(posts) && !document.querySelector(`${feed} [data-pending-state]`),
+        { feed, posts: seed.posts },
+        { timeout: 120000, polling: 50 },
+      )
+      .then(
+        () => true,
+        () => false,
+      );
+    if (!loaded) {
+      const listed = await page
+        .locator(`${feed} [role="listitem"]`)
+        .first()
+        .getAttribute("aria-setsize", { timeout: 1000 })
+        .catch(() => null);
+      throw Error(
+        `The #general feed never listed the ${seed.posts} seeded posts; it listed ${listed ?? "none"}`,
+      );
+    }
+    await painted(page);
+    const postCardsMounted = await page.locator(`${feed} [data-testid="chats-post-card"]`).count();
+    if (postCardsMounted < 1) throw Error("The #general feed loaded but mounted no post card");
+    const composer = `${view} textarea[data-testid$="-composer"]`;
     await page.waitForFunction(
       (composer) => document.querySelector(composer)?.disabled === false,
       composer,
@@ -1695,38 +1716,77 @@ try {
     );
     await page.locator(composer).click();
     await painted(page);
-    const samples = [];
-    let typed = "";
-    for (let index = 0; index < keystrokes; index++) {
-      typed += "x";
-      const settle = await armSurface(page, observeSurface, {
-        trigger: "keydown",
-        triggerKey: "x",
-        target: composer,
-        focused: composer,
-        value: typed,
+    const trace = await startTypingTrace(page);
+    let traceResult;
+    try {
+      await page.evaluate(() => {
+        const keys = (window.__composerKeys = []);
+        window.__composerOnKey = (event) =>
+          keys.push({
+            timestamp: performance.now(),
+            eventTimestamp: event.timeStamp,
+            trusted: event.isTrusted,
+            key: event.key,
+          });
+        document.addEventListener("keydown", window.__composerOnKey, true);
       });
-      const started = performance.now();
-      await page.keyboard.press("x");
-      const observed = await settle();
-      samples.push({
-        index,
-        observedMs: performance.now() - started,
-        keydownToPaintedMs: observed.paintedMs - observed.triggerMs,
-        matchedIn: observed.matchedIn,
+      const mark = (name) =>
+        page.evaluate((name) => {
+          performance.mark(name);
+          return performance.now();
+        }, name);
+      const samples = [];
+      let typed = "";
+      for (let index = 0; index < keystrokes; index++) {
+        typed += "x";
+        const start = await mark(typingTraceMark(index, "before"));
+        await page.keyboard.press("x");
+        // The after mark follows the frame that shows the key, so the key's slice ends between marks.
+        await page.waitForFunction(
+          ({ composer, typed }) =>
+            document.activeElement === document.querySelector(composer) &&
+            document.activeElement.value === typed,
+          { composer, typed },
+          { timeout: 30000, polling: "raf" },
+        );
+        await painted(page);
+        samples.push({ index, start, end: await mark(typingTraceMark(index, "after")) });
+        // An intentionally paced user workload, as in editor typing.
+        await delay(80, undefined, { signal: benchmarkSignal });
+      }
+      const keys = await page.evaluate(() => {
+        document.removeEventListener("keydown", window.__composerOnKey, true);
+        return window.__composerKeys;
       });
-      // An intentionally paced user workload, as in editor typing.
-      await delay(80, undefined, { signal: benchmarkSignal });
+      traceResult = await stopTypingTraceAfterFrames(page, trace);
+      const tracePath = join(runDir, "chat-composer.trace.json");
+      await writeFile(tracePath, traceResult.raw);
+      const measured = measureTypingTrace(traceResult.events, samples, { keys, events: [] });
+      if (!measured.validation.pass)
+        throw Error(
+          "Composer typing trace validation failed: " + measured.validation.problems.join("; "),
+        );
+      return {
+        seed,
+        posts: seed.posts,
+        postCardsMounted,
+        composer: await page.locator(composer).getAttribute("data-testid"),
+        trace: {
+          source: "EventLatency",
+          categories: traceResult.categories,
+          browser: traceResult.browser,
+          path: tracePath,
+          validation: measured.validation,
+        },
+        samples: measured.samples.map((sample) => ({
+          index: sample.index,
+          keydownToPaintedMs: sample.inputToNextPaintMs,
+          trace: sample.trace,
+        })),
+      };
+    } finally {
+      if (!traceResult) await trace.stop();
     }
-    return {
-      seed,
-      posts: seed.posts,
-      postCardsMounted: await page
-        .locator('[data-testid="chats-channel-view"] [data-testid="chats-post-card"]')
-        .count(),
-      composer: await page.locator(composer).getAttribute("data-testid"),
-      samples,
-    };
   }
   async function openChatHistory(page, seed) {
     const channel = await chatChannel(page, seed.channel);
@@ -2867,6 +2927,9 @@ try {
           clearTimeout(deadlineTimer);
         }
         benchmarkSignal.throwIfAborted();
+        // Admission samples the host once more at completion, so work that began after the last poll
+        // still fails the run.
+        profilingSlot?.check();
         if (automationFailures.length)
           throw Error(`Collection automation cases failed: ${automationFailures.join("; ")}`);
         receipt.status = "complete";

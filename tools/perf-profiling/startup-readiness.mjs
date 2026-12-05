@@ -121,14 +121,6 @@ export function observeStartupReadiness({ workspaceName, path, content, timeoutM
   });
 }
 
-// Milliseconds from spawn to the second animation frame after the expected editor became editable,
-// on the renderer's clock. A launch whose editor was ready before the observer attached has none.
-export function editableReadyMs(readiness, spawnedAtEpochMs) {
-  return readiness?.alreadyReady === false
-    ? readiness.timeOrigin + readiness.secondAnimationFrameMs - spawnedAtEpochMs
-    : null;
-}
-
 export const FIRST_MOUNT_PHASES = [
   "switch-start",
   "session-admitted",

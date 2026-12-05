@@ -41,8 +41,6 @@ export async function summarize(data, readLog = async () => "") {
             name: p.name,
             ms: startup.renderer.timeOrigin + p.startTime - startup.startedAt,
           })) ?? [],
-        editorEditableMs: startup.editorEditableMs ?? null,
-        editableReadyMs: startup.editableReadyMs ?? null,
         observedEditableMs: startup.editablePaintObservedMs,
         windowControlObservedMs: startup.windowControlObservedMs,
         launchStages: startup.launchStages,
@@ -72,18 +70,6 @@ export async function summarize(data, readLog = async () => "") {
     presence: data.settings?.scenario === "presence" ? summarizePresence(data.runs) : null,
     freshEditableObservedMs: stats(
       data.runs.flatMap((r) => (r.freshStartup ? [r.freshStartup.editablePaintObservedMs] : [])),
-    ),
-    freshEditorEditableMs: stats(
-      data.runs.flatMap((r) => (r.freshStartup ? [r.freshStartup.editorEditableMs] : [])),
-    ),
-    restartEditorEditableMs: stats(
-      data.runs.flatMap((r) => (r.restartStartup ? [r.restartStartup.editorEditableMs] : [])),
-    ),
-    freshEditableReadyMs: stats(
-      data.runs.flatMap((r) => (r.freshStartup ? [r.freshStartup.editableReadyMs] : [])),
-    ),
-    restartEditableReadyMs: stats(
-      data.runs.flatMap((r) => (r.restartStartup ? [r.restartStartup.editableReadyMs] : [])),
     ),
     restartEditableObservedMs: stats(
       data.runs.flatMap((r) =>
@@ -293,8 +279,8 @@ function surfaceSummaries(runs) {
           warmOpenAfterFileOpenToEditableInputPaintedMs: stats(
             goTo.map((g) => g.warmAfterOpen?.keydownToPaintedMs),
           ),
-          // Each keystroke ends when the input echoes the prefix and the first ranked row contains it in
-          // order. The other rows are not checked, so this is not a full re-ranking time.
+          // Each keystroke ends when the input echoes the prefix and the first row highlights the whole
+          // prefix, which only the ranking for that prefix does. Later rows are not checked.
           keystrokeToFirstMatchPaintedMs: stats(
             goTo.flatMap((g) => g.keystrokes.map((k) => k.keydownToPaintedMs)),
           ),
@@ -351,7 +337,8 @@ function surfaceSummaries(runs) {
           }),
         )
       : null,
-    // Each key ends when the first result highlights that key's whole query.
+    // Each key ends on its own search: the first result highlights the trimmed query, or, when the
+    // trimmed query is unchanged, that search completes.
     searchTyped: typedSearches.length
       ? {
           query: unique(typedSearches.map((t) => t.query)),
@@ -363,7 +350,6 @@ function surfaceSummaries(runs) {
     chatBurst: bursts.length
       ? {
           messages: unique(bursts.map((b) => b.messages)),
-          postsObservedMs: stats(bursts.map((b) => b.postsObservedMs)),
           cpuMs: Object.fromEntries(
             ["main", "renderer", "engine", "gpu", "utility"].map((kind) => [
               kind,
