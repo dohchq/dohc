@@ -1258,7 +1258,7 @@ describe("a Data Collection's table", () => {
       onCreateForm: vi.fn(),
       onManageAccess: vi.fn(),
       onTransferCsv: vi.fn(),
-      onHistory: vi.fn(),
+      history: { open: false, onOpen: vi.fn(), close: vi.fn() },
       onPendingResponses: vi.fn(),
       onExportRecovery: vi.fn(),
       onOpenSource: vi.fn(),
@@ -1311,7 +1311,7 @@ describe("a Data Collection's table", () => {
       ["Create form", handlers.onCreateForm],
       ["Manage access", handlers.onManageAccess],
       ["Import or export CSV", handlers.onTransferCsv],
-      ["History", handlers.onHistory],
+      ["History", handlers.history.onOpen],
       ["Pending responses", handlers.onPendingResponses],
       ["Export recovery", handlers.onExportRecovery],
       ["Open source", handlers.onOpenSource],
@@ -1334,7 +1334,7 @@ describe("a Data Collection's table", () => {
       onReviewSchema: vi.fn(),
       onTransferCsv: vi.fn(),
       onCreateForm: vi.fn(),
-      onHistory: vi.fn(),
+      history: { open: false, onOpen: vi.fn(), close: vi.fn() },
     };
     const invoke = vi
       .fn<(request: TransactionalInvoke) => Promise<{ result: AppBackendJson }>>()
@@ -1365,16 +1365,18 @@ describe("a Data Collection's table", () => {
   });
   it("holds the menu's commands while a new record is open in the panel and says why, except what needs no records", async () => {
     const handlers = { onReviewSchema: vi.fn(), onOpenSource: vi.fn(), onArchive: vi.fn() };
-    const onToggle = vi.fn();
+    const onToggle = vi.fn(),
+      onOpenHistory = vi.fn();
     setup({
       ...handlers,
       dataset: needingPanel(dataset()),
       automations: { open: false, count: 2, onToggle, close: vi.fn() },
+      history: { open: false, onOpen: onOpenHistory, close: vi.fn() },
     });
     await screen.findByText("Alice");
     fireEvent.click(screen.getAllByRole("button", { name: "New record" })[0]!);
-    // The new record holds the side panel, so the ⚡ panel waits with the rest: opened behind it, it could not be closed.
-    for (const name of ["Fields and names", "Refresh", "Archive", /^Automations/]) {
+    // The new record holds the side panel, so the ⚡ panel and History wait with the rest: opened behind it, they could not be closed.
+    for (const name of ["Fields and names", "Refresh", "Archive", /^Automations/, "History"]) {
       const row = command(name);
       expect(row.getAttribute("aria-disabled"), String(name)).toBe("true");
       expect(
@@ -1385,6 +1387,7 @@ describe("a Data Collection's table", () => {
     }
     expect(handlers.onReviewSchema).not.toHaveBeenCalled();
     expect(handlers.onArchive).not.toHaveBeenCalled();
+    expect(onOpenHistory).not.toHaveBeenCalled();
     expect(viewTabs().every((tab) => (tab as HTMLButtonElement).disabled)).toBe(true);
     expect(screen.getByLabelText<HTMLInputElement>("Search Collection").disabled).toBe(true);
     expect(command("Open source").getAttribute("aria-disabled")).toBeNull();
@@ -2370,6 +2373,34 @@ describe("a Data Collection's record panel and forms", () => {
       screen.getAllByRole("complementary").map((side) => side.getAttribute("aria-label")),
     ).toEqual(["Automations"]);
     expect(onOpenRecordChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it("hands the side panel between History, a record and a new record, and History asked for behind a new record closes unseen", async () => {
+    const close = vi.fn<(then: () => void) => void>((then) => then());
+    const history = (open: boolean) => ({ open, onOpen: vi.fn(), close });
+    const drawer = <aside aria-label="History of People" />;
+    const sides = () =>
+      screen.getAllByRole("complementary").map((side) => side.getAttribute("aria-label"));
+    const { props, rerender } = setup({
+      dataset: needingPanel(dataset()),
+      history: history(true),
+      panel: drawer,
+    });
+    await screen.findByText("Alice");
+    fireEvent.click(screen.getByRole("button", { name: "Open Alice" }));
+    expect(close).toHaveBeenCalledOnce();
+    rerender(<TransactionalCollectionPage {...props} history={history(false)} panel={null} />);
+    expect(sides()).toEqual(["Alice"]);
+    rerender(<TransactionalCollectionPage {...props} history={history(true)} panel={drawer} />);
+    expect(sides()).toEqual(["History of People"]);
+    fireEvent.click(screen.getByTestId("collection-new-record"));
+    expect(close.mock.calls.length).toBeGreaterThan(1);
+    rerender(<TransactionalCollectionPage {...props} history={history(false)} panel={null} />);
+    expect(sides()).toEqual(["New record"]);
+    const closes = close.mock.calls.length;
+    rerender(<TransactionalCollectionPage {...props} history={history(true)} panel={drawer} />);
+    expect(close).toHaveBeenCalledTimes(closes + 1);
+    expect(sides()).toEqual(["New record"]);
   });
 
   it("keeps text typed in a panel field and not saved when its page closes, and shows it on its cell", async () => {

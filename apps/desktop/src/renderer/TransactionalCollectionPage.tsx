@@ -163,7 +163,12 @@ export interface TransactionalCollectionPageProps extends CollectionResources, R
    * `close` asks the open panel to close, then runs `then`. A person who keeps a draft there keeps the panel, and `then` never runs.
    */
   automations?: { open: boolean; count: number; onToggle(): void; close(then: () => void): void };
-  /** The ⚡ panel, docked at the right of the view. An open record takes its place: one side panel shows at a time. */
+  /**
+   * History at the right of the view: whether it is open, what opening it from the menu does, and `close`, which
+   * closes it, then runs `then`. A new record keeps the place: History waits while one is open.
+   */
+  history?: { open: boolean; onOpen(): void; close(then: () => void): void };
+  /** The ⚡ panel or History, docked at the right of the view. An open record takes its place: one side panel shows at a time. */
   panel?: ReactNode;
   /** The fields switched-on automations set, by name, with those automations' names. */
   fieldMarks?: FieldMarks;
@@ -197,7 +202,6 @@ export interface TransactionalCollectionPageProps extends CollectionResources, R
   onCustomAction?(operationId: string): void;
   onCreateForm?(): void;
   onTransferCsv?(): void;
-  onHistory?(): void;
   onPendingResponses?(): void;
   onReviewSchema?(): void;
   /** Opens the fields dialog on a new Date field, for a calendar that has none. */
@@ -1275,6 +1279,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     }
   }
   // The open record's panel: which record it shows, by its key, where focus goes, and what the host keeps with the tab.
+  // History or the ⚡ panel, whichever is open, has the side panel's place before a record takes it.
+  const otherPanel = props.history?.open ? props.history : props.automations;
   const recordPanel = useRecordPanel({
     initialOpenRecord: props.initialOpenRecord,
     onOpenRecordChange: props.onOpenRecordChange
@@ -1285,7 +1291,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       : undefined,
     initialRecordPanelWidth: props.initialRecordPanelWidth,
     onRecordPanelWidthChange: props.onRecordPanelWidthChange,
-    automations: props.automations,
+    otherPanel,
     onClose: () => {
       openRecordRead.current?.abort();
       setDetails(null);
@@ -1293,7 +1299,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       setPendingLookup(null);
     },
   });
-  const { openKey, openKeyRef, automationsOpen } = recordPanel,
+  const { openKey, openKeyRef, otherPanelOpen } = recordPanel,
     closePanel = recordPanel.close;
   function openPanel(
     row: TransactionalRow,
@@ -1440,7 +1446,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const typable = (refused || !write.request) && !write.doubted;
     if (awaitingRef.current !== write.id) {
       // A new record the Collection refused, with no panel left to show it, opens in the panel with what was typed and why, while the panel holds no other.
-      // The ⚡ panel holds the side panel while it is open, and may hold a draft of its own, so the record stays in the page's list then.
+      // The ⚡ panel or History holds the side panel while it is open, and the ⚡ panel may hold a draft of its own, so the record stays in the page's list then.
       if (
         !typable ||
         !refused ||
@@ -1448,7 +1454,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         editor !== null ||
         !create ||
         !canCreate ||
-        props.automations?.open
+        otherPanelOpen
       )
         return false;
       trigger.current = null;
@@ -2274,7 +2280,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         {FILE_UPLOADING}
       </p>
     ) : null;
-  /** Opens a new record in the panel, in place of the record or the automations it shows. `filled`: values it starts with, as a board column's. */
+  /** Opens a new record in the panel, in place of the record, the automations or History it shows. `filled`: values it starts with, as a board column's. */
   const openCreate = (opener: HTMLElement | null, filled: Record<string, Typed> = {}) => {
     if (!create) return;
     const show = () => {
@@ -2285,10 +2291,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       setEditor({ operation: create });
     };
     if (openKeyRef.current !== null) closePanel("none");
-    // One side panel shows at a time. Automations closes first, and keeps its place if the person keeps a draft there.
-    if (props.automations?.open) props.automations.close(show);
+    // One side panel shows at a time. The other panel closes first, and Automations keeps its place if the person keeps a draft there.
+    if (otherPanel?.open) otherPanel.close(show);
     else show();
   };
+  // A new record keeps the side panel's place, so History asked for while one is open, as by a timeline row, closes unseen.
+  const historyOpen = props.history?.open ?? false;
+  useLayoutEffect(() => {
+    if (editor !== null && historyOpen) props.history?.close(() => {});
+  }, [editor !== null, historyOpen]);
   // A record open from a board, a calendar or another page of records is not among the table's, and its fields change the same way.
   // The new record in the panel is no row either: its values are what the person gave it, and a new record's defaults.
   const liveRows = new Map(rows);
@@ -2405,7 +2416,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const inCell = (recordKey: string, fieldId: string) =>
     fields.some((field) => field.fieldId === fieldId) &&
     ((!visual && page !== null && rows.has(recordKey)) ||
-      (recordKey === openKey && details !== null && failure === null && !automationsOpen));
+      (recordKey === openKey && details !== null && failure === null && !otherPanelOpen));
   // A cell shows a change's own state only while no later change to the cell shows over it, so a cell that
   // can't offer the change's Try again leaves it to the list.
   const cellShows = (write: QueuedWrite, state: "unconfirmed" | "waiting") =>
@@ -2544,8 +2555,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   // The open record, in the panel. It shows no key and no version: the record's name is its heading.
   const nameField = fields.find((field) => field.fieldId === nameFieldId);
   const shownPanel = (() => {
-    // Records that could not load show no record, and the ⚡ panel has the side panel's place while it is open.
-    if (openKey === null || failure !== null || automationsOpen) return null;
+    // Records that could not load show no record, and the ⚡ panel or History has the side panel's place while it is open.
+    if (openKey === null || failure !== null || otherPanelOpen) return null;
     const unavailable = detailsUnavailable?.id === openKey ? detailsUnavailable.text : undefined;
     const nameStatus = nameField && view.statuses.get(openKey, nameField.fieldId);
     const nameText = !details
@@ -2896,13 +2907,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               reason: why(true),
               onSelect: props.onTransferCsv,
             },
-            props.onHistory && {
+            props.history && {
               id: "history",
               label: "History",
               icon: icon(History),
-              disabled: paused,
-              reason: why(),
-              onSelect: props.onHistory,
+              disabled: paused || editor !== null,
+              reason: editor !== null ? NEW_RECORD_OPEN : why(),
+              onSelect: props.history.onOpen,
             },
             props.onPendingResponses && {
               id: "pending",

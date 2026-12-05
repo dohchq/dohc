@@ -495,7 +495,7 @@ export function CollectionPage({
     onRecordPanelWidthChange,
     settle: settleRecordBody,
     onClose: () => setBackTrail([], null),
-    automations: {
+    otherPanel: {
       open: automationsOpen,
       // The ⚡ panel may hold a draft, so it is asked to close, and the record opens once it has.
       close: (then) => {

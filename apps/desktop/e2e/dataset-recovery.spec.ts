@@ -226,7 +226,7 @@ test("@dataset-recovery owner exports and restores records, files, history, and 
     expect(await dataset(restored, readRequest)).toEqual(recoveredRead);
 
     await (await collectionCommand(recovered, "History")).click();
-    const history = restored.getByRole("dialog", { name: "Collection history", exact: true });
+    const history = restored.getByTestId("collection-history-panel");
     const latest = history.locator("details").first();
     await expect(latest.getByText("Owner · From recovery file", { exact: true })).toBeVisible();
     await expect(history.getByText("Agent · From recovery file", { exact: true })).toBeVisible();
@@ -235,7 +235,7 @@ test("@dataset-recovery owner exports and restores records, files, history, and 
     await restored.screenshot({ path: test.info().outputPath("restored-history.png") });
     await latest.getByRole("button", { name: "Undo edit", exact: true }).click();
     await expect(await fieldCells(recovered, "Name")).toHaveText("Before owner edit");
-    await history.getByRole("button", { name: "Close", exact: true }).click();
+    await history.getByRole("button", { name: "Close history", exact: true }).click();
     await expect(
       recovered.getByRole("button", { name: "Download Receipt", exact: true }),
     ).toBeVisible();

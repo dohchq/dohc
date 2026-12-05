@@ -13,6 +13,7 @@ import type {
 import { deferred } from "../testing/deferred";
 import { timelinePage } from "../testing/historyPageFixture";
 import type { ConnectedTransactionalCollectionProps } from "./ConnectedTransactionalCollection";
+import type { TransactionalCollectionPageProps } from "./TransactionalCollectionPage";
 import { transactionalCollectionTabPath } from "./workbench/workbenchState";
 import {
   HOME_STATE,
@@ -24,7 +25,9 @@ import {
 
 const page = vi.hoisted(() => ({ loading: null as Promise<void> | null }));
 vi.mock("./TransactionalCollectionPage", () => ({
-  TransactionalCollectionPage: () => <div data-testid="collection-records" />,
+  TransactionalCollectionPage: (props: TransactionalCollectionPageProps) => (
+    <div data-testid="collection-records">{props.panel}</div>
+  ),
 }));
 vi.mock("./ConnectedTransactionalCollection", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./ConnectedTransactionalCollection")>();
@@ -136,13 +139,13 @@ describe("a Collection change in the History timeline", () => {
     expect(
       await within(screen.getByTestId("editor-group-primary")).findByTestId("collection-records"),
     ).toBeTruthy();
-    const history = await screen.findByRole("dialog", { name: "Collection history" });
+    const history = await screen.findByRole("complementary", { name: "History of Budget" });
     expect(await within(history).findByText("addRow")).toBeTruthy();
 
-    await user.click(within(history).getByRole("button", { name: "Close" }));
-    expect(screen.queryByRole("dialog", { name: "Collection history" })).toBeNull();
+    await user.click(within(history).getByRole("button", { name: "Close history" }));
+    expect(screen.queryByRole("complementary", { name: "History of Budget" })).toBeNull();
     await user.click(screen.getByTestId("history-collection-open"));
-    expect(await screen.findByRole("dialog", { name: "Collection history" })).toBeTruthy();
+    expect(await screen.findByRole("complementary", { name: "History of Budget" })).toBeTruthy();
   });
 
   it("opens its Collection's History by keyboard", async () => {
@@ -153,8 +156,11 @@ describe("a Collection change in the History timeline", () => {
     expect(
       await within(screen.getByTestId("editor-group-primary")).findByTestId("collection-records"),
     ).toBeTruthy();
-    const history = await screen.findByRole("dialog", { name: "Collection history" });
+    const history = await screen.findByRole("complementary", { name: "History of Budget" });
     expect(await within(history).findByText("addRow")).toBeTruthy();
+    expect(document.activeElement).toBe(history);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("complementary", { name: "History of Budget" })).toBeNull();
   });
 
   it("opens one History when its Collection shows in two editor groups", async () => {
@@ -175,11 +181,13 @@ describe("a Collection change in the History timeline", () => {
       ).toBeTruthy();
     }
     await user.click(await collectionRow(user));
-    const [history, ...more] = await screen.findAllByRole("dialog", { name: "Collection history" });
+    const [history, ...more] = await screen.findAllByRole("complementary", {
+      name: "History of Budget",
+    });
     expect(more).toEqual([]);
     expect(screen.getByTestId("editor-group-right").contains(history!)).toBe(true);
-    await user.click(within(history!).getByRole("button", { name: "Close" }));
-    expect(screen.queryAllByRole("dialog", { name: "Collection history" })).toEqual([]);
+    await user.click(within(history!).getByRole("button", { name: "Close history" }));
+    expect(screen.queryAllByRole("complementary", { name: "History of Budget" })).toEqual([]);
   });
 
   it("opens the Collection without History after the row's tab closed while it loaded", async () => {
@@ -202,7 +210,7 @@ describe("a Collection change in the History timeline", () => {
       expect(
         await within(screen.getByTestId("editor-group-primary")).findByTestId("collection-records"),
       ).toBeTruthy();
-      expect(screen.queryByRole("dialog", { name: "Collection history" })).toBeNull();
+      expect(screen.queryByRole("complementary", { name: "History of Budget" })).toBeNull();
     } finally {
       page.loading = null;
       loading.resolve();
