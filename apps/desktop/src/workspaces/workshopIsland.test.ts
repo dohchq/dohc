@@ -64,6 +64,18 @@ it("makes a new trusted workspace and copies the example into it, without its te
   expect((await readdir(app)).some((name) => name.endsWith(".test.mts"))).toBe(false);
 });
 
+it("trusts a folder only once the island is in it", async () => {
+  const dirs = await scratch();
+  let seen: string[] = [];
+  const { play } = island(dirs, {
+    trustNewWorkspace: async (workspace) => {
+      seen = await readdir(join(workspace.rootPath, ISLAND_APP_ROOT));
+    },
+  });
+  await play();
+  expect(seen).toContain("app.publish.json");
+});
+
 it("never seeds a folder that already exists, even an empty one", async () => {
   const dirs = await scratch();
   await mkdir(`${dirs.base}/Workshop Island`, { recursive: true });

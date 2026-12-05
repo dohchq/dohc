@@ -18,7 +18,6 @@ export function WorkshopIslandCard(props: { onWorkspaceReady: (workspace: Worksp
     setPlaying(true);
     setError(null);
     try {
-      performance.mark("dohc:workshop-island-play");
       props.onWorkspaceReady(await bridge().playWorkshopIsland({}));
     } catch (cause) {
       if (!isCloudSyncFolderCancelled(cause)) setError(ipcErrorMessage(cause));

@@ -74,10 +74,11 @@ export function createWorkshopIslandPlay<Event>(deps: {
     const { workspace, fresh } = await deps.create(rootPath);
     // Something else wrote into the folder meanwhile: it is not ours to fill.
     if (!fresh) throw new Error(FOLDER_CHANGED);
+    // Seeded before trust, so a failed copy never leaves a trusted folder behind.
+    await seedExample(deps.exampleRoot, join(workspace.rootPath, ISLAND_APP_ROOT));
     await deps.trustNewWorkspace(workspace, fresh).catch((error: unknown) => {
       console.warn("[desktop] could not trust a new workspace", error);
     });
-    await seedExample(deps.exampleRoot, join(workspace.rootPath, ISLAND_APP_ROOT));
     deps.register(workspace);
     return workspace;
   };
