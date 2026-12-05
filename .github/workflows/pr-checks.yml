@@ -171,6 +171,7 @@ jobs:
               - 'examples/lightbox/**'
               - 'examples/tournament/**'
               - 'examples/hex-tactics/**'
+              - 'examples/workshop-island/**'
               - 'examples/quant-workbench/**'
               - 'examples/team-roadmap/**'
               # The desktop daemon prebuild reads Cargo configuration.

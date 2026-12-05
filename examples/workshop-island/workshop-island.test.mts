@@ -1,0 +1,372 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { nextReaction, settle } from "./game/laws.ts";
+import { Island } from "./game/progress.ts";
+import { applyWrite, ON_LAND, type PlayerState, type Thing, type Write } from "./game/types.ts";
+import {
+  FLAGS,
+  LINES,
+  SPOTS,
+  kindOf,
+  parseWorld,
+  type Flags,
+  type Kind,
+  type World,
+} from "./game/world.ts";
+
+const here = import.meta.dirname;
+const world = parseWorld(readFileSync(join(here, "world.json"), "utf8"));
+
+function seeds(): Thing[] {
+  const sql = readFileSync(join(here, "schema.sql"), "utf8");
+  return [...sql.matchAll(/\((\d+), '([^']+)', '([^']+)'\)/g)].map(([, line, word, where]) => ({
+    line: Number(line),
+    word: word!,
+    where: where!,
+    version: 1,
+  }));
+}
+
+// A small stand-in for the app: every write commits, then the island settles from the new snapshot.
+class Play {
+  things: Thing[];
+  lines: Write[] = [];
+  readonly beats: number[] = [];
+
+  readonly rules: World;
+
+  constructor(things: Thing[] = seeds(), rules: World = world) {
+    this.things = things;
+    this.rules = rules;
+  }
+
+  get island(): Island {
+    return new Island(this.things, this.rules);
+  }
+
+  thing(line: number): Thing {
+    const thing = this.things.find((candidate) => candidate.line === line);
+    if (!thing) throw new Error(`no line ${line}`);
+    return thing;
+  }
+
+  commit(write: Write, player: PlayerState = ON_LAND): this {
+    this.things = applyWrite(this.things, write);
+    this.lines.push(write);
+    return this.settled(player);
+  }
+
+  settled(player: PlayerState = ON_LAND): this {
+    const result = settle(this.things, this.rules, player);
+    expect(result.settled).toBe(true);
+    this.lines.push(...result.writes);
+    this.things = result.things;
+    this.beats.push(this.island.current);
+    return this;
+  }
+
+  write(word: string): this {
+    const line = Math.max(...this.things.map((thing) => thing.line)) + 1;
+    const shore = { south: "beach", yard: "north-shore", islet: "islet-shore" }[this.island.region];
+    this.things = [...this.things, { line, word, where: shore, version: 1 }];
+    return this.settled();
+  }
+
+  rewrite(line: number, word: string, player?: PlayerState): this {
+    const thing = this.thing(line);
+    return this.commit(
+      { kind: "rewrite", line, version: thing.version, word, law: "visitor" },
+      player,
+    );
+  }
+
+  move(line: number, to: string, player?: PlayerState): this {
+    const thing = this.thing(line);
+    return this.commit(
+      { kind: "move", line, version: thing.version, from: thing.where, to, law: "visitor" },
+      player,
+    );
+  }
+}
+
+describe("Workshop Island laws", () => {
+  it("lists the same spots as operations.js", () => {
+    const source = readFileSync(join(here, "operations.js"), "utf8");
+    const list = source.match(/const SPOTS = new Set\(\[([^\]]+)\]\)/)![1]!;
+    expect([...list.matchAll(/"([^"]+)"/g)].map((match) => match[1])).toEqual([...SPOTS]);
+  });
+
+  it("ships a settled night with every word known", () => {
+    expect(world.problems).toEqual([]);
+    expect(nextReaction(seeds(), world, ON_LAND)).toBeNull();
+    const island = new Island(seeds(), world);
+    expect(island.current).toBe(1);
+    expect(island.light).toBe("night");
+    for (const thing of seeds()) expect(kindOf(world, thing.word).known).toBe(true);
+  });
+
+  it("keeps the islet out of reach until a law or a word changes", () => {
+    for (const kind of world.words.values()) {
+      expect(kind.flags.heavy && kind.flags.floats, kind.name).not.toBe(true);
+      expect(kind.flags.carries, kind.name).not.toBe(true);
+    }
+  });
+
+  // Where each shipped word ends up alone at each place, and whether it survives a fire beside it.
+  it("pins every shipped word's outcome", () => {
+    const places = ["bay", "strait-2", "stream", "ledge", "bay-floor", "pack"] as const;
+    const table: Record<string, string> = {};
+    for (const name of [...world.words.keys(), "ash", "sticks", "tree"]) {
+      const ends = places.map((where) => {
+        const [thing] = settle([{ line: 20, word: name, where, version: 1 }], world, {
+          onOpenWater: where === "pack",
+        }).things;
+        return thing!.word === name ? thing!.where : `${thing!.word}@${thing!.where}`;
+      });
+      const fire = settle(
+        [
+          { line: 20, word: name, where: "lamp", version: 1 },
+          { line: 21, word: "fire", where: "lamp", version: 1 },
+        ],
+        world,
+        ON_LAND,
+      ).things[0]!.word;
+      table[name] = [...ends, fire].join(" ");
+    }
+    expect(table).toEqual({
+      plank: "beach islet-shore cove ledge beach pack ash",
+      stone: "bay-floor strait-floor-2 stream bay-floor bay-floor pack stone",
+      shell: "bay-floor strait-floor-2 stream bay-floor bay-floor pack shell",
+      key: "ledge ledge cove ledge ledge ledge key",
+      nest: "beach islet-shore cove ledge beach pack ash",
+      compass: "ledge ledge cove ledge ledge ledge ash",
+      map: "beach islet-shore cove ledge beach pack ash",
+      embers: "ash@beach ash@islet-shore ash@cove ash@ledge ash@beach ash@pack ash",
+      fire: "ash@beach ash@islet-shore ash@cove ledge ash@beach pack fire",
+      lantern: "beach islet-shore cove ledge beach pack lantern",
+      feather: "beach islet-shore cove beach beach pack ash",
+      kite: "beach islet-shore cove beach beach pack ash",
+      fish: "ledge ledge cove ledge ledge pack fish",
+      bread: "ledge ledge cove ledge ledge pack ash",
+      coin: "ledge ledge cove ledge ledge ledge coin",
+      bell: "bay-floor strait-floor-2 stream bay-floor bay-floor bay-floor bell",
+      anchor: "bay-floor strait-floor-2 stream bay-floor bay-floor pack anchor",
+      lens: "bay-floor strait-floor-2 stream bay-floor bay-floor bay-floor lens",
+      cat: "beach islet-shore cove ledge beach pack cat",
+      crab: "bay-floor strait-floor-2 stream bay-floor bay-floor pack crab",
+      moon: "beach islet-shore cove ledge beach pack moon",
+      sun: "beach islet-shore cove ledge beach pack sun",
+      visitor: "beach islet-shore cove ledge beach pack visitor",
+      ash: "beach islet-shore cove ledge beach pack ash",
+      sticks: "beach islet-shore cove ledge beach pack ash",
+      tree: "beach islet-shore cove ledge beach pack tree",
+    });
+  });
+
+  it("settles any ledger under any flags, and never rewrites a Word to itself", () => {
+    const random = seeded(7);
+    const pick = <T,>(items: readonly T[]) => items[Math.floor(random() * items.length)]!;
+    const names = [
+      "alpha",
+      "beta",
+      "gamma",
+      "delta",
+      "nest",
+      "key",
+      "sky",
+      "ash",
+      "sticks",
+      "tree",
+    ];
+    for (let round = 0; round < 400; round++) {
+      const words = new Map<string, Kind>();
+      for (const name of names.slice(0, 6)) {
+        const flags: Record<string, boolean> = {};
+        for (const flag of FLAGS) if (random() < 0.3) flags[flag] = true;
+        words.set(name, { name, flags: flags as Flags, art: "parcel", known: true, rooted: false });
+      }
+      const rules: World = { words, problems: [] };
+      const count = 2 + Math.floor(random() * 14);
+      let things: Thing[] = Array.from({ length: count }, (_, index) => ({
+        line: index + 2,
+        word: pick(names),
+        where: pick(SPOTS.filter((spot) => spot !== "pack")),
+        version: 1,
+      }));
+      if (random() < 0.5) things[0] = { ...things[0]!, where: "pack" };
+      const player = { onOpenWater: random() < 0.5 };
+      let steps = 0;
+      for (
+        let write = nextReaction(things, rules, player);
+        write;
+        write = nextReaction(things, rules, player)
+      ) {
+        const target = things.find((thing) => thing.line === write!.line)!;
+        expect(write.version).toBe(target.version);
+        if (write.kind === "move") {
+          expect(write.from).toBe(target.where);
+          expect(write.to).not.toBe(target.where);
+          expect(write.to).not.toBe("sky");
+        } else {
+          expect(kindOf(rules, write.word).name).not.toBe(kindOf(rules, target.word).name);
+        }
+        things = applyWrite(things, write);
+        steps++;
+        expect(steps).toBeLessThanOrEqual(4 * count);
+      }
+    }
+  });
+});
+
+describe("Workshop Island beats", () => {
+  it("plays the main route without the beat ever going backwards", () => {
+    const play = new Play();
+    // B1: anything bright, carried to the lamp.
+    play.write("torch");
+    const torch = play.things.at(-1)!.line;
+    expect(play.thing(torch).where).toBe("beach");
+    play.move(torch, "pack").move(torch, "lamp");
+    expect(play.island.lampLit).toBe(true);
+    // B2: the fallen tree becomes a stone, which fords the stream.
+    play.rewrite(LINES.tree, "stone").move(LINES.tree, "pack").move(LINES.tree, "stream");
+    expect(play.thing(LINES.tree).where).toBe("stream");
+    play.move(LINES.visitor, "yard");
+    // B3: key to stone, the nest breaks, stone to plank, ashore, plank to key.
+    play.rewrite(LINES.key, "stone");
+    expect(play.thing(LINES.nest).word).toBe("sticks");
+    expect(play.thing(LINES.key).where).toBe("bay-floor");
+    play.rewrite(LINES.key, "plank");
+    expect(play.thing(LINES.key).where).toBe("beach");
+    play.rewrite(LINES.key, "key").move(LINES.key, "pack").move(LINES.key, "gate");
+    expect(play.island.gateOpen).toBe(true);
+    // B4: the draught burns compass, map, then the embers, in that order.
+    const burns = play.lines.filter((write) => write.kind === "rewrite" && write.law !== "visitor");
+    expect(burns.map((write) => write.line).slice(-3)).toEqual([
+      LINES.compass,
+      LINES.map,
+      LINES.embers,
+    ]);
+    expect(play.island.current).toBe(4);
+    play.rewrite(LINES.compass, "compass");
+    expect(play.island.current).toBe(5);
+    // B5: a law change floats the stones.
+    const floating = withFlags({ stone: { heavy: true, floats: true, art: "stone" } });
+    play.things = settle(play.things, floating, ON_LAND).things;
+    expect(new Island(play.things, floating).current).toBe(6);
+    // B6: the lens rises disguised, drifts to the islet, and becomes a lens again; the compass crosses as a plank.
+    const b6 = new Play(play.things, floating);
+    b6.move(LINES.visitor, "islet");
+    b6.rewrite(LINES.lens, "plank");
+    expect(b6.thing(LINES.lens).where).toBe("islet-shore");
+    b6.rewrite(LINES.lens, "lens").move(LINES.lens, "pack").move(LINES.lens, "beacon");
+    expect(b6.island.beacon).toEqual({ lit: true, aimed: false, guiding: false });
+    b6.move(LINES.visitor, "yard").move(LINES.compass, "pack").move(LINES.compass, "north-shore");
+    b6.rewrite(LINES.compass, "plank").move(LINES.compass, "pack").move(LINES.compass, "strait-1");
+    expect(b6.thing(LINES.compass).where).toBe("islet-shore");
+    expect(b6.island.current).toBe(6);
+    b6.move(LINES.visitor, "islet").rewrite(LINES.compass, "compass").move(LINES.compass, "pack");
+    b6.move(LINES.compass, "beacon");
+    expect(b6.island.beacon.guiding).toBe(true);
+    // B7: moon to sun.
+    b6.rewrite(LINES.sky, "sun");
+    expect(b6.island.light).toBe("morning");
+    expect(b6.island.current).toBe(8);
+    const beats = [...play.beats, ...b6.beats];
+    for (let index = 1; index < beats.length; index++)
+      expect(beats[index]).toBeGreaterThanOrEqual(beats[index - 1]!);
+  });
+
+  it("frees the key by fire, and by rewriting the nest", () => {
+    const fire = new Play().rewrite(LINES.key, "fire");
+    expect(fire.thing(LINES.key)).toMatchObject({ word: "ash", where: "beach" });
+    expect(fire.thing(LINES.nest)).toMatchObject({ word: "ash", where: "beach" });
+
+    const nest = new Play().rewrite(LINES.nest, "stone");
+    expect(nest.thing(LINES.key).where).toBe("ledge");
+    // The nest holds against the wind; the ledge doesn't.
+    nest.rewrite(LINES.key, "feather");
+    expect(nest.thing(LINES.key).where).toBe("beach");
+    expect(new Play().rewrite(LINES.key, "feather").thing(LINES.key).where).toBe("nest");
+  });
+
+  it("lets the gull take shiny things off open water unless it's fed", () => {
+    const play = new Play().move(LINES.visitor, "yard");
+    play.move(LINES.compass, "pack").settled({ onOpenWater: true });
+    expect(play.thing(LINES.compass).where).toBe("ledge");
+
+    const fed = new Play().write("fish");
+    const fish = fed.things.at(-1)!.line;
+    fed.move(fish, "pack").move(fish, "bay");
+    expect(fed.thing(fish).where).toBe("ledge");
+    fed.move(LINES.compass, "pack").settled({ onOpenWater: true });
+    expect(fed.thing(LINES.compass).where).toBe("pack");
+  });
+
+  it("reburns the shelf when the embers are undone, and skips the burn when they were changed first", () => {
+    const opened = new Play().move(LINES.key, "gate");
+    expect(opened.thing(LINES.compass).word).toBe("ash");
+    opened.rewrite(LINES.compass, "compass").rewrite(LINES.embers, "embers");
+    expect(opened.thing(LINES.compass).word).toBe("ash");
+
+    const early = new Play().rewrite(LINES.embers, "stone").move(LINES.key, "gate");
+    expect(early.thing(LINES.compass).word).toBe("compass");
+    expect(early.island.beats[3]).toBe(true);
+  });
+
+  it("doesn't count a ford while the tree still blocks the bank", () => {
+    const play = new Play().write("stone");
+    const stone = play.things.at(-1)!.line;
+    play.move(stone, "pack").move(stone, "stream");
+    expect(play.island.beats[1]).toBe(false);
+    play.rewrite(LINES.tree, "plank");
+    expect(play.island.beats[1]).toBe(true);
+  });
+
+  it("puts embers out on wet sand", () => {
+    const play = new Play().write("embers");
+    expect(play.things.at(-1)!.word).toBe("ash");
+  });
+});
+
+describe("Workshop Island words", () => {
+  it("reads what a player types generously", () => {
+    expect(kindOf(world, "The old rusty Keys!").name).toBe("key");
+    expect(kindOf(world, "a burning torch").name).toBe("fire");
+    expect(kindOf(world, "Ashes").name).toBe("ash");
+    expect(kindOf(world, "boat").known).toBe(false);
+    expect(kindOf(withFlags({ boat: { carries: true, art: "boat" } }), "a raft").name).toBe("boat");
+  });
+
+  it("turns a nonsense entry into a parcel and keeps the rest", () => {
+    const rules = parseWorld(
+      JSON.stringify({
+        words: {
+          boat: { carries: true, art: "boat" },
+          ash: { hot: true, art: "ash" },
+          rope: { sticky: true, art: "plank" },
+          sail: { flies: "yes", art: "kite" },
+          star: { glows: true, art: ["kk"] },
+        },
+      }),
+    );
+    expect([...rules.words.keys()]).toEqual(["boat"]);
+    expect(rules.problems).toHaveLength(4);
+    expect(() => parseWorld("{ words: }")).toThrow();
+  });
+});
+
+function withFlags(extra: Record<string, Record<string, unknown>>): World {
+  const json = JSON.parse(readFileSync(join(here, "world.json"), "utf8")) as {
+    words: Record<string, unknown>;
+  };
+  return parseWorld(JSON.stringify({ ...json, words: { ...json.words, ...extra } }));
+}
+
+function seeded(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state * 1664525 + 1013904223) % 4294967296;
+    return state / 4294967296;
+  };
+}

@@ -1,0 +1,683 @@
+// The island's Collection rules. Everything down to "Written for the island" is dohc's generated
+// code for dataset.json, so the Things table pages, searches, sorts, and records History the usual way.
+(function () {
+  const definition = {
+    formatVersion: 1,
+    datasetId: "07c62c17-fa62-436d-bb17-77ef8a2f8324",
+    name: "07c62c17-fa62-436d-bb17-77ef8a2f8324",
+    schemaPath: "schema.sql",
+    operationsPath: "operations.js",
+    tables: [
+      {
+        tableId: "6f11c623-23f3-56f0-a2fa-9ec7f9c83a1c",
+        name: "6f11c623-23f3-56f0-a2fa-9ec7f9c83a1c",
+        sqlName: "things",
+        primaryKey: "line",
+        fields: [
+          {
+            fieldId: "3efef425-d0ae-511e-b382-a959a657eb9d",
+            name: "3efef425-d0ae-511e-b382-a959a657eb9d",
+            sqlColumn: "line",
+            type: "number",
+            required: true,
+            unique: true,
+          },
+          {
+            fieldId: "2257a409-09a6-54f4-88a0-74069dae9a13",
+            name: "2257a409-09a6-54f4-88a0-74069dae9a13",
+            sqlColumn: "word",
+            type: "text",
+            required: true,
+            unique: false,
+          },
+          {
+            fieldId: "02aada63-86da-54f3-ada1-6934a4b25c2b",
+            name: "02aada63-86da-54f3-ada1-6934a4b25c2b",
+            sqlColumn: "place",
+            type: "text",
+            required: true,
+            unique: false,
+          },
+        ],
+      },
+    ],
+    operations: [
+      {
+        operationId: "3fae3148-cfe2-540a-9cbb-647fb5a4ec33",
+        name: "things",
+        label: "Read things",
+        tableId: "6f11c623-23f3-56f0-a2fa-9ec7f9c83a1c",
+        kind: "read",
+        access: "owner",
+        readOnly: true,
+        fieldIds: [
+          "3efef425-d0ae-511e-b382-a959a657eb9d",
+          "2257a409-09a6-54f4-88a0-74069dae9a13",
+          "02aada63-86da-54f3-ada1-6934a4b25c2b",
+        ],
+      },
+      {
+        operationId: "d3625f5d-0d6c-51a2-b3e8-d36be561d341",
+        name: "write",
+        label: "Write a thing",
+        tableId: "6f11c623-23f3-56f0-a2fa-9ec7f9c83a1c",
+        kind: "create",
+        access: "owner",
+        readOnly: false,
+        fieldIds: ["2257a409-09a6-54f4-88a0-74069dae9a13"],
+      },
+      {
+        operationId: "fb575856-5805-5d87-a216-5664198f0909",
+        name: "rewrite",
+        label: "Rewrite a thing's word",
+        tableId: "6f11c623-23f3-56f0-a2fa-9ec7f9c83a1c",
+        kind: "edit",
+        access: "owner",
+        readOnly: false,
+        fieldIds: ["2257a409-09a6-54f4-88a0-74069dae9a13"],
+        reversible: true,
+      },
+      {
+        operationId: "1b08472b-e41c-564f-acdd-9517dd2a4375",
+        name: "move",
+        label: "Move a thing",
+        tableId: "6f11c623-23f3-56f0-a2fa-9ec7f9c83a1c",
+        kind: "action",
+        access: "owner",
+        readOnly: false,
+        fieldIds: [],
+        contract: {
+          input: { object: { from: "string", line: "number", to: "string", version: "number" } },
+          output: { object: { line: "number", to: "string" } },
+        },
+      },
+    ],
+  };
+
+  const q = (name) => '"' + name + '"';
+  const own = (object, key) => Object.hasOwn(object, key);
+  function object(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+  }
+  function invalid(ctx) {
+    ctx.refuse("invalid_input", "Check the fields and try again.");
+  }
+  function write(ctx, sql, params) {
+    try {
+      return ctx.db.execute(sql, params);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (/UNIQUE constraint failed/.test(message))
+        ctx.refuse("not_unique", "A record already uses this value. Choose another value.");
+      if (
+        /FOREIGN KEY constraint failed|Unknown related record|Record is still linked/.test(message)
+      )
+        ctx.refuse("relation_conflict", "Check the linked records before making this change.");
+      throw error;
+    }
+  }
+  function valid(field, value) {
+    if (value === null) return !field.required;
+    switch (field.type) {
+      case "number":
+        return typeof value === "number" && Number.isFinite(value);
+      case "checkbox":
+        return typeof value === "boolean";
+      case "text":
+        return typeof value === "string";
+      case "date": {
+        if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+        const time = new Date(value + "T00:00:00.000Z");
+        return Number.isFinite(time.getTime()) && time.toISOString().slice(0, 10) === value;
+      }
+      case "url":
+        return typeof value === "string" && /^https?:\/\/[^\s/?#]+(?:[/?#][^\s]*)?$/i.test(value);
+      case "select":
+        return field.options.includes(value);
+      case "multi-select":
+        return (
+          Array.isArray(value) &&
+          value.every((item) => field.options.includes(item)) &&
+          new Set(value).size === value.length
+        );
+      case "attachment":
+        return typeof value === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(value);
+      case "relation": {
+        const table = definition.tables.find((table) => table.tableId === field.relation.tableId);
+        const target = table.fields.find((item) => item.fieldId === field.relation.fieldId);
+        const scalar = (item) =>
+          target.type === "number"
+            ? typeof item === "number" &&
+              Number.isFinite(item) &&
+              (target.sqlColumn !== table.primaryKey || Number.isSafeInteger(item))
+            : typeof item === "string";
+        return field.relation.many
+          ? Array.isArray(value) &&
+              value.length <= 100 &&
+              value.every(scalar) &&
+              new Set(value).size === value.length
+          : scalar(value);
+      }
+    }
+    return false;
+  }
+  function encode(field, value) {
+    if (value === null) return null;
+    return field.type === "checkbox"
+      ? Number(value)
+      : field.type === "multi-select" || field.relation?.many
+        ? JSON.stringify(value)
+        : value;
+  }
+  function decode(field, value) {
+    if (value === null) return null;
+    return field.type === "checkbox"
+      ? value === 1
+      : field.type === "multi-select" || field.relation?.many
+        ? JSON.parse(value)
+        : value;
+  }
+  function values(ctx, table, operation, input) {
+    if (!object(input) || Object.keys(input).some((id) => !operation.fieldIds.includes(id)))
+      invalid(ctx);
+    return Object.entries(input).map(([id, value]) => {
+      const field = table.fields.find((field) => field.fieldId === id);
+      if (
+        !valid(field, value) ||
+        (field.sqlColumn === table.primaryKey &&
+          field.type === "number" &&
+          !Number.isSafeInteger(value))
+      )
+        invalid(ctx);
+      if (field.type === "attachment" && value !== null) ctx.files.attach(value);
+      return { field, value: encode(field, value) };
+    });
+  }
+  function recordId(ctx, primary, id) {
+    if (
+      primary.type === "number" ? !Number.isSafeInteger(id) : typeof id !== "string" || !id.length
+    )
+      invalid(ctx);
+    return id;
+  }
+  function projected(table, fields, row) {
+    return {
+      id: row[table.primaryKey],
+      version: row._record_version,
+      values: Object.fromEntries(
+        fields.map((field) => [field.fieldId, decode(field, row[field.sqlColumn])]),
+      ),
+    };
+  }
+  globalThis.operations = Object.fromEntries(
+    definition.operations.map((operation) => [
+      operation.name,
+      (ctx, input) => {
+        if (
+          ctx.caller.kind !== "owner" &&
+          ctx.caller.kind !== "automation" &&
+          operation.access !== "link" &&
+          !(
+            operation.kind === "read" &&
+            operation.access === "helper" &&
+            (ctx.caller.kind === "link" || ctx.caller.kind === "named") &&
+            ctx.caller.approvedRead === operation.operationId
+          ) &&
+          !(
+            operation.access === "helper" &&
+            ctx.caller.kind === "named" &&
+            ctx.caller.helper === true
+          )
+        )
+          ctx.refuse("forbidden", "You do not have access to this operation.");
+        if (!object(input)) invalid(ctx);
+        const table = definition.tables.find((table) => table.tableId === operation.tableId);
+        const primary = table.fields.find((field) => field.sqlColumn === table.primaryKey);
+        const fields = table.fields.filter((field) => operation.fieldIds.includes(field.fieldId));
+        const name = q(table.sqlName),
+          pk = q(table.primaryKey);
+        if (operation.kind === "read") {
+          if (
+            Object.keys(input).some(
+              (key) =>
+                ![
+                  "limit",
+                  "after",
+                  "search",
+                  "filters",
+                  "sort",
+                  "range",
+                  "group",
+                  "groupBy",
+                  "groupAfter",
+                ].includes(key),
+            )
+          )
+            invalid(ctx);
+          const limit = input.limit === undefined ? 50 : input.limit;
+          if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) invalid(ctx);
+          let sortField = primary,
+            direction = "asc";
+          if (input.sort !== undefined) {
+            if (
+              !object(input.sort) ||
+              Object.keys(input.sort).some((key) => !["fieldId", "direction"].includes(key))
+            )
+              invalid(ctx);
+            sortField = fields.find((field) => field.fieldId === input.sort.fieldId);
+            direction = input.sort.direction;
+            if (
+              !sortField ||
+              !["asc", "desc"].includes(direction) ||
+              ["attachment", "multi-select"].includes(sortField.type) ||
+              sortField.relation?.many
+            )
+              invalid(ctx);
+          }
+          const column = q(sortField.sqlColumn),
+            terms = [],
+            params = [],
+            compare = direction === "asc" ? ">" : "<";
+          if (input.after !== undefined && input.after !== null) {
+            const cursor = input.after;
+            if (
+              !object(cursor) ||
+              Object.keys(cursor).some((key) => !["id", "value"].includes(key)) ||
+              !own(cursor, "value") ||
+              !valid(sortField, cursor.value)
+            )
+              invalid(ctx);
+            const id = recordId(ctx, primary, cursor.id),
+              value = encode(sortField, cursor.value);
+            if (value === null) {
+              terms.push(
+                "(" +
+                  column +
+                  " IS NOT NULL OR (" +
+                  column +
+                  " IS NULL AND " +
+                  pk +
+                  compare +
+                  "?))",
+              );
+              params.push(id);
+            } else {
+              terms.push(
+                "(" + column + compare + "? OR (" + column + " = ? AND " + pk + compare + "?))",
+              );
+              params.push(value, value, id);
+            }
+          }
+          if (input.search !== undefined) {
+            if (typeof input.search !== "string" || input.search.length > 200) invalid(ctx);
+            const searchable = fields.filter((field) =>
+              ["text", "url", "select"].includes(field.type),
+            );
+            if (!searchable.length) terms.push("0");
+            else {
+              params.push(input.search);
+              terms.push(
+                "(" +
+                  searchable
+                    .map(
+                      (field) =>
+                        "instr(lower(" +
+                        q(field.sqlColumn) +
+                        "),lower(?" +
+                        params.length +
+                        ")) > 0",
+                    )
+                    .join(" OR ") +
+                  ")",
+              );
+            }
+          }
+          if (input.filters !== undefined) {
+            if (!Array.isArray(input.filters) || input.filters.length > 20) invalid(ctx);
+            for (const filter of input.filters) {
+              if (
+                !object(filter) ||
+                Object.keys(filter).some((key) => !["fieldId", "value"].includes(key))
+              )
+                invalid(ctx);
+              const field = fields.find((field) => field.fieldId === filter.fieldId);
+              if (!field || !valid(field, filter.value)) invalid(ctx);
+              terms.push(q(field.sqlColumn) + " IS ?");
+              params.push(encode(field, filter.value));
+            }
+          }
+          if (input.group !== undefined) {
+            const group = input.group,
+              field = object(group) && fields.find((field) => field.fieldId === group.fieldId);
+            if (
+              !field ||
+              Object.keys(group).some((key) => !["fieldId", "value"].includes(key)) ||
+              !valid(field, group.value)
+            )
+              invalid(ctx);
+            terms.push(q(field.sqlColumn) + " IS ?");
+            params.push(encode(field, group.value));
+          }
+          if (input.range !== undefined) {
+            const range = input.range,
+              field = object(range) && fields.find((field) => field.fieldId === range.fieldId);
+            if (
+              !field ||
+              field.type !== "date" ||
+              Object.keys(range).some((key) => !["fieldId", "start", "end"].includes(key)) ||
+              typeof range.start !== "string" ||
+              typeof range.end !== "string" ||
+              !valid(field, range.start) ||
+              !valid(field, range.end) ||
+              range.start >= range.end
+            )
+              invalid(ctx);
+            terms.push(q(field.sqlColumn) + " >= ? AND " + q(field.sqlColumn) + " < ?");
+            params.push(range.start, range.end);
+          }
+          if (input.groupBy !== undefined) {
+            const field = fields.find((field) => field.fieldId === input.groupBy);
+            if (
+              !field ||
+              ["attachment", "multi-select"].includes(field.type) ||
+              field.relation?.many ||
+              input.after !== undefined ||
+              input.sort !== undefined ||
+              limit > 8
+            )
+              invalid(ctx);
+            const group = q(field.sqlColumn);
+            if (input.groupAfter !== undefined) {
+              const cursor = input.groupAfter;
+              if (
+                !object(cursor) ||
+                Object.keys(cursor).length !== 1 ||
+                !own(cursor, "value") ||
+                !valid(field, cursor.value)
+              )
+                invalid(ctx);
+              if (cursor.value === null) terms.push(group + " IS NOT NULL");
+              else {
+                terms.push(group + " > ?");
+                params.push(encode(field, cursor.value));
+              }
+            }
+            params.push(limit + 1);
+            const rows = ctx.db.query(
+              "SELECT DISTINCT " +
+                group +
+                " AS value FROM " +
+                name +
+                (terms.length ? " WHERE " + terms.join(" AND ") : "") +
+                " ORDER BY " +
+                group +
+                " ASC NULLS FIRST LIMIT ?",
+              params,
+            );
+            const more = rows.length > limit;
+            if (more) rows.pop();
+            return {
+              groupBy: field.fieldId,
+              groups: rows.map((row) => decode(field, row.value)),
+              nextGroupCursor: more ? { value: decode(field, rows[rows.length - 1].value) } : null,
+            };
+          }
+          if (input.groupAfter !== undefined) invalid(ctx);
+          const selected = [
+            ...new Set([
+              table.primaryKey,
+              "_record_version",
+              sortField.sqlColumn,
+              ...fields.map((field) => field.sqlColumn),
+            ]),
+          ]
+            .map(q)
+            .join(",");
+          params.push(limit + 1);
+          const rows = ctx.db.query(
+            "SELECT " +
+              selected +
+              " FROM " +
+              name +
+              (terms.length ? " WHERE " + terms.join(" AND ") : "") +
+              " ORDER BY " +
+              column +
+              " " +
+              direction +
+              " NULLS FIRST," +
+              pk +
+              " " +
+              direction +
+              " LIMIT ?",
+            params,
+          );
+          const more = rows.length > limit;
+          if (more) rows.pop();
+          const last = rows[rows.length - 1];
+          return {
+            rows: rows.map((row) => projected(table, fields, row)),
+            nextCursor: more
+              ? { id: last[table.primaryKey], value: decode(sortField, last[sortField.sqlColumn]) }
+              : null,
+            ...(input.range ? { range: input.range } : {}),
+            ...(input.group ? { group: input.group } : {}),
+          };
+        }
+        if (operation.kind === "create") {
+          if (Object.keys(input).some((key) => key !== "values")) invalid(ctx);
+          const supplied = values(ctx, table, operation, input.values);
+          let id = supplied.find((entry) => entry.field.sqlColumn === table.primaryKey)?.value;
+          if (id === undefined) {
+            if (primary.type !== "text") invalid(ctx);
+            id = ctx.requestId;
+            supplied.push({ field: primary, value: id });
+          }
+          recordId(ctx, primary, id);
+          for (const field of table.fields)
+            if (
+              field.required &&
+              !own(field, "default") &&
+              !supplied.some((entry) => entry.field.fieldId === field.fieldId)
+            )
+              invalid(ctx);
+          write(
+            ctx,
+            "INSERT INTO " +
+              name +
+              " (" +
+              supplied.map((entry) => q(entry.field.sqlColumn)).join(",") +
+              ") VALUES (" +
+              supplied.map(() => "?").join(",") +
+              ")",
+            supplied.map((entry) => entry.value),
+          );
+          return { id, version: 1 };
+        }
+        if (
+          Object.keys(input).some(
+            (key) =>
+              !["id", "expectedVersion", ...(operation.kind === "edit" ? ["values"] : [])].includes(
+                key,
+              ),
+          )
+        )
+          invalid(ctx);
+        const id = recordId(ctx, primary, input.id);
+        if (
+          !Number.isSafeInteger(input.expectedVersion) ||
+          input.expectedVersion < 1 ||
+          input.expectedVersion >= Number.MAX_SAFE_INTEGER
+        )
+          invalid(ctx);
+        const current = ctx.db.query(
+          "SELECT " +
+            [
+              ...new Set([
+                table.primaryKey,
+                "_record_version",
+                ...fields.map((field) => field.sqlColumn),
+              ]),
+            ]
+              .map(q)
+              .join(",") +
+            " FROM " +
+            name +
+            " WHERE " +
+            pk +
+            "=?",
+          [id],
+        )[0];
+        if (!current) ctx.refuse("not_found", "This record no longer exists. Refresh the table.");
+        if (current._record_version !== input.expectedVersion)
+          ctx.refuse("stale_record", "This record changed. Refresh the table before editing it.");
+        if (operation.kind === "delete") {
+          write(ctx, "DELETE FROM " + name + " WHERE " + pk + '=? AND "_record_version"=?', [
+            id,
+            input.expectedVersion,
+          ]);
+          return { id, version: input.expectedVersion, deleted: true };
+        }
+        const supplied = values(ctx, table, operation, input.values);
+        if (!supplied.length) invalid(ctx);
+        write(
+          ctx,
+          "UPDATE " +
+            name +
+            " SET " +
+            supplied.map((entry) => q(entry.field.sqlColumn) + "=?").join(",") +
+            ',"_record_version"="_record_version"+1 WHERE ' +
+            pk +
+            '=? AND "_record_version"=' +
+            input.expectedVersion,
+          [...supplied.map((entry) => entry.value), id],
+        );
+        return {
+          id,
+          version: input.expectedVersion + 1,
+          priorValues: Object.fromEntries(
+            supplied.map((entry) => [
+              entry.field.fieldId,
+              decode(entry.field, current[entry.field.sqlColumn]),
+            ]),
+          ),
+        };
+      },
+    ]),
+  );
+
+  // Written for the island.
+  const WORD = "2257a409-09a6-54f4-88a0-74069dae9a13";
+  const VISITOR = 1;
+  const MOST_LINES = 50;
+  // The visitor line's Where is a region; a new thing washes up on that region's shore.
+  const SHORE_OF = { south: "beach", yard: "north-shore", islet: "islet-shore" };
+  // Keep in step with SPOTS in game/world.ts; the example's test checks both lists.
+  const SPOTS = new Set([
+    "beach",
+    "cove",
+    "north-shore",
+    "islet-shore",
+    "barrel",
+    "lamp",
+    "bank",
+    "gate",
+    "shelf",
+    "hearth",
+    "board",
+    "beacon",
+    "stream",
+    "bay",
+    "strait-1",
+    "strait-2",
+    "strait-3",
+    "bay-floor",
+    "strait-floor-1",
+    "strait-floor-2",
+    "strait-floor-3",
+    "nest",
+    "ledge",
+    "pack",
+  ]);
+  // The sky's line decides day and night. It never moves, and nothing moves into the sky.
+  const SKY = 6;
+  const generatedRewrite = globalThis.operations.rewrite;
+
+  function ownerOnly(ctx) {
+    if (ctx.caller.kind !== "owner" && ctx.caller.kind !== "automation")
+      ctx.refuse("forbidden", "You do not have access to this operation.");
+  }
+
+  function cleanWord(ctx, value) {
+    if (typeof value !== "string") invalid(ctx);
+    const word = value.trim().replace(/\s+/g, " ");
+    if (!word) ctx.refuse("invalid_input", "Write a word.");
+    if (/[\u0000-\u001f\u007f]/.test(word))
+      ctx.refuse("invalid_input", "Write the word without control characters.");
+    if (word.length > 24) ctx.refuse("invalid_input", "Keep the word to 24 characters or fewer.");
+    return word;
+  }
+
+  // Write takes only a Word. It numbers the line and puts the thing on the visitor's shore.
+  globalThis.operations.write = (ctx, input) => {
+    ownerOnly(ctx);
+    if (
+      !object(input) ||
+      Object.keys(input).some((key) => key !== "values") ||
+      !object(input.values)
+    )
+      invalid(ctx);
+    const keys = Object.keys(input.values);
+    if (keys.length !== 1 || keys[0] !== WORD) invalid(ctx);
+    const word = cleanWord(ctx, input.values[WORD]);
+    const { count, last } = ctx.db.query(
+      'SELECT COUNT(*) AS count, MAX("line") AS last FROM "things"',
+      [],
+    )[0];
+    if (count >= MOST_LINES)
+      ctx.refuse("ledger_full", "The beach is full. Rewrite something instead.");
+    const visitor = ctx.db.query('SELECT "place" FROM "things" WHERE "line"=?', [VISITOR])[0];
+    const id = (last ?? 0) + 1;
+    const place = (visitor && own(SHORE_OF, visitor.place) && SHORE_OF[visitor.place]) || "beach";
+    write(ctx, 'INSERT INTO "things" ("line","word","place") VALUES (?,?,?)', [id, word, place]);
+    return { id, version: 1 };
+  };
+
+  globalThis.operations.rewrite = (ctx, input) => {
+    ownerOnly(ctx);
+    if (object(input) && object(input.values) && own(input.values, WORD))
+      input = { ...input, values: { ...input.values, [WORD]: cleanWord(ctx, input.values[WORD]) } };
+    return generatedRewrite(ctx, input);
+  };
+
+  // Move changes only Where, so it leaves the record version alone: a move never makes a Word edit or an
+  // Undo stale. It refuses when the thing has moved or been rewritten since the caller looked.
+  globalThis.operations.move = (ctx, input) => {
+    ownerOnly(ctx);
+    if (
+      !object(input) ||
+      Object.keys(input).some((key) => !["line", "version", "from", "to"].includes(key)) ||
+      !Number.isSafeInteger(input.line) ||
+      !Number.isSafeInteger(input.version) ||
+      typeof input.from !== "string" ||
+      typeof input.to !== "string"
+    )
+      invalid(ctx);
+    const allowed =
+      input.line === VISITOR ? own(SHORE_OF, input.to) : input.line !== SKY && SPOTS.has(input.to);
+    if (!allowed || input.to === input.from)
+      ctx.refuse("invalid_input", "That isn't a place on the island.");
+    const current = ctx.db.query('SELECT "place","_record_version" FROM "things" WHERE "line"=?', [
+      input.line,
+    ])[0];
+    if (!current) ctx.refuse("not_found", "This record no longer exists. Refresh the table.");
+    if (current.place !== input.from || current._record_version !== input.version)
+      ctx.refuse("stale_record", "This thing changed before the island could move it.");
+    if (
+      input.to === "pack" &&
+      ctx.db.query('SELECT 1 AS held FROM "things" WHERE "place"=?', ["pack"]).length
+    )
+      ctx.refuse("hands_full", "The visitor is already carrying something.");
+    ctx.db.execute('UPDATE "things" SET "place"=? WHERE "line"=?', [input.to, input.line]);
+    return { line: input.line, to: input.to };
+  };
+})();

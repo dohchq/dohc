@@ -1,0 +1,158 @@
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { compileClosedApp } from "./closedAppCompiler";
+import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
+import { createLocalStagedApps } from "./localStagedApps";
+import { readLocalStateFrom } from "./workspaceLocalState";
+import { openedLocalState } from "../testing/preparedLocalState";
+import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
+import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
+import { unguardedCollections } from "../testing/collectionsHolder";
+
+const EXAMPLE_ROOT = resolve(import.meta.dirname, "../../../../examples/workshop-island");
+const WORD = "2257a409-09a6-54f4-88a0-74069dae9a13";
+const WHERE = "02aada63-86da-54f3-ada1-6934a4b25c2b";
+const roots: string[] = [];
+const hosts: LocalDatasetHost[] = [];
+
+afterEach(async () => {
+  const failures: unknown[] = [];
+  readLocalStateFrom(null);
+  for (const host of hosts.splice(0)) {
+    try {
+      await host.close();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  for (const root of roots.splice(0)) {
+    try {
+      await rm(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 25 });
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 0) throw failures[0];
+});
+
+async function exampleFiles(
+  directory = EXAMPLE_ROOT,
+  files = new Map<string, string>(),
+): Promise<Map<string, string>> {
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) await exampleFiles(path, files);
+    else if (!entry.name.endsWith(".test.mts") && entry.name !== "README.md")
+      files.set(
+        `workshop-island/${relative(EXAMPLE_ROOT, path).replaceAll("\\", "/")}`,
+        await readFile(path, "utf8"),
+      );
+  }
+  return files;
+}
+
+interface Row {
+  id: number;
+  version: number;
+  values: Record<string, unknown>;
+}
+
+it("stages Workshop Island, and its grant lets the app read, move, and rewrite things but not write them", async () => {
+  const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-workshop-island-"));
+  roots.push(workspaceRoot);
+  await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
+  const host = await createLocalDatasetHost({
+    localPersonId: () => "owner-1",
+    workspaceId: "w",
+    workspaceRoot,
+    capacityBytes: 8 * 1024 * 1024,
+    compile: createDatasetFixtureCompiler(),
+    holder: unguardedCollections,
+  });
+  hosts.push(host);
+  const staged = createLocalStagedApps({
+    workspaceId: "w",
+    workspaceRoot,
+    assertCurrent() {},
+    compile: compileClosedApp,
+    preflightCreate: (input) => host.preflightCreate(input),
+    tryApprovedArtifacts: async () => null,
+    prepareCreate: (input) => host.prepare(input),
+    approveCreate: (input) => host.approve(input),
+    discardCreate: (id) => host.discard(id),
+    prepareMigrationCandidate: (input) => host.prepareMigrationCandidate(input),
+    approveMigrationCandidate: (input) => host.approveMigrationCandidate(input),
+    discardMigrationCandidate: (input) => host.discardMigrationCandidate(input),
+    activateApp: (prepared, signal, agent) => host.apps.activate(prepared, signal, agent),
+    withExclusiveDatasets: (datasetIds, signal, work) =>
+      host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
+        work({
+          approveCreate: (input) => exclusive.approve(input),
+          approveMigrationCandidate: (input) => exclusive.approveMigrationCandidate(input),
+        }),
+      ),
+  });
+
+  const signal = new AbortController().signal;
+  const summary = await staged.stage({
+    appRoot: "workshop-island",
+    deferredWrites: [],
+    adapter: sourceCaptureAdapter(await exampleFiles()),
+    signal,
+  });
+  const approved = await staged.approve({
+    stageId: summary.stageId,
+    reviewDigest: summary.reviewDigest,
+    signal,
+  });
+
+  let callSeq = 0;
+  const invoke = async <T>(operation: string, input: unknown = {}): Promise<T> =>
+    (
+      (await host.apps.request(approved.publicationId, "invoke", {
+        authorityRevision: approved.authorityRevision,
+        operation,
+        idempotencyKey: `island-${++callSeq}`,
+        input,
+      })) as { result: T }
+    ).result;
+  const things = async () => (await invoke<{ rows: Row[] }>("things", { limit: 100 })).rows;
+  const line = async (id: number) => (await things()).find((row) => row.id === id)!;
+
+  const seeds = await things();
+  expect(seeds.map((row) => `${row.id} ${row.values[WORD]} ${row.values[WHERE]}`)).toContain(
+    "13 tree bank",
+  );
+  expect(seeds).toHaveLength(14);
+
+  // A move changes Where and leaves the version alone, so a Word edit or an Undo never goes stale over it.
+  const plank = await line(2);
+  await invoke("move", { line: 2, version: plank.version, from: "beach", to: "bay" });
+  expect(await line(2)).toMatchObject({ version: plank.version, values: { [WHERE]: "bay" } });
+  await expect(
+    invoke("move", { line: 2, version: plank.version, from: "beach", to: "cove" }),
+  ).rejects.toMatchObject({
+    refusal: { code: "stale_record" },
+  });
+  await expect(
+    invoke("move", { line: 6, version: 1, from: "sky", to: "beach" }),
+  ).rejects.toMatchObject({
+    refusal: { code: "invalid_input" },
+  });
+
+  const tree = await line(13);
+  await invoke("rewrite", {
+    id: 13,
+    expectedVersion: tree.version,
+    values: { [WORD]: "  big   stone " },
+  });
+  expect(await line(13)).toMatchObject({
+    version: tree.version + 1,
+    values: { [WORD]: "big stone" },
+  });
+
+  // Writing a new thing is the person's job: the app's grant leaves it out.
+  await expect(invoke("write", { values: { [WORD]: "lantern" } })).rejects.toBeTruthy();
+});

@@ -1,0 +1,51 @@
+{
+  "formatVersion": 2,
+  "datasetId": "07c62c17-fa62-436d-bb17-77ef8a2f8324",
+  "name": "Island ledger",
+  "tables": [
+    {
+      "name": "Things",
+      "sqlName": "things",
+      "primaryKey": "line",
+      "fields": [
+        { "name": "Line", "sqlColumn": "line", "type": "number", "required": true, "unique": true },
+        { "name": "Word", "sqlColumn": "word", "type": "text", "required": true },
+        { "name": "Where", "sqlColumn": "place", "type": "text", "required": true }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "things",
+      "label": "Read things",
+      "table": "things",
+      "kind": "read",
+      "fields": ["line", "word", "place"]
+    },
+    {
+      "name": "write",
+      "label": "Write a thing",
+      "table": "things",
+      "kind": "create",
+      "fields": ["word"]
+    },
+    {
+      "name": "rewrite",
+      "label": "Rewrite a thing's word",
+      "table": "things",
+      "kind": "edit",
+      "fields": ["word"],
+      "reversible": true
+    },
+    {
+      "name": "move",
+      "label": "Move a thing",
+      "table": "things",
+      "kind": "action",
+      "contract": {
+        "input": { "object": { "line": "number", "version": "number", "from": "string", "to": "string" } },
+        "output": { "object": { "line": "number", "to": "string" } }
+      }
+    }
+  ]
+}

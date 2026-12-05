@@ -1,0 +1,28 @@
+{
+  "_example": { "raft": { "floats": true, "carries": true, "art": "plank" } },
+  "words": {
+    "plank": { "floats": true, "burns": true, "art": "plank" },
+    "stone": { "heavy": true, "floats": false, "art": "stone" },
+    "shell": { "heavy": true, "art": "shell" },
+    "key": { "shiny": true, "art": "key" },
+    "nest": { "burns": true, "art": "nest" },
+    "compass": { "shiny": true, "burns": true, "art": "compass" },
+    "map": { "burns": true, "art": "map" },
+    "embers": { "hot": true, "brief": true, "glows": true, "art": "embers" },
+    "fire": { "hot": true, "glows": true, "art": "fire" },
+    "lantern": { "glows": true, "art": "lantern" },
+    "feather": { "flies": true, "burns": true, "art": "feather" },
+    "kite": { "flies": true, "burns": true, "art": "kite" },
+    "fish": { "tasty": true, "art": "fish" },
+    "bread": { "tasty": true, "burns": true, "art": "bread" },
+    "coin": { "shiny": true, "art": "coin" },
+    "bell": { "heavy": true, "shiny": true, "art": "bell" },
+    "anchor": { "heavy": true, "art": "anchor" },
+    "lens": { "heavy": true, "shiny": true, "art": "lens" },
+    "cat": { "art": "cat" },
+    "crab": { "heavy": true, "art": "crab" },
+    "moon": { "glows": true, "art": "moon" },
+    "sun": { "glows": true, "art": "sun" },
+    "visitor": { "art": "visitor" }
+  }
+}

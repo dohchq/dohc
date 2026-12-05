@@ -1,0 +1,808 @@
+import "./styles.css";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { AppProvider, copyText, useApp, useDatasetQuery, type AppClient } from "dohc/app";
+import worldJson from "./world.json";
+import { createIslandAudio, voiceOf, type IslandAudio, type Sfx } from "./game/audio.ts";
+import { Game, type Facing, type GameEvent } from "./game/game.ts";
+import { BEATS, BOARD, noticeChange, reaction, type Beat, type Pointer } from "./game/keeper.ts";
+import { SPOT_TILES, TILE, at, findPath, type Tile } from "./game/map.ts";
+import type { Island } from "./game/progress.ts";
+import {
+  draw,
+  effectsFor,
+  tileAt,
+  worldPoint,
+  type Effect,
+  type KeeperView,
+} from "./game/render.ts";
+import type { Motion } from "./game/scene.ts";
+import type { Thing, Write } from "./game/types.ts";
+import { kindOf, parseWorld, type World } from "./game/world.ts";
+
+const WORD = "2257a409-09a6-54f4-88a0-74069dae9a13";
+const WHERE = "02aada63-86da-54f3-ada1-6934a4b25c2b";
+const SEEN = "workshop-island:seen";
+const LAWS = "workshop-island:laws";
+
+interface Row {
+  readonly id: number;
+  readonly version: number;
+  readonly values: Readonly<Record<string, unknown>>;
+}
+
+// openCollection is newer than some hosts. The island asks for it and falls back to words when it's missing.
+type Host = AppClient & {
+  openCollection?(input: { table?: string; history?: boolean; record?: number }): Promise<boolean>;
+};
+
+const KEYS: Readonly<Record<string, Facing>> = {
+  ArrowUp: "up",
+  ArrowDown: "down",
+  ArrowLeft: "left",
+  ArrowRight: "right",
+  KeyW: "up",
+  KeyS: "down",
+  KeyA: "left",
+  KeyD: "right",
+};
+
+const SOUND_OF: Partial<Record<Motion, Sfx>> = {
+  hop: "pickup",
+  toss: "putdown",
+  sink: "plop",
+  rise: "rise",
+  fall: "splash",
+  carried: "gull-swoop",
+  blown: "gust",
+  morph: "morph",
+  burn: "burn",
+  break: "putdown",
+};
+
+// Footsteps by what's underfoot.
+const STEP_SOUND: Readonly<Record<string, Sfx>> = {
+  ".": "step-sand",
+  ",": "step-wet",
+  "'": "step-grass",
+  ":": "step-grass",
+  w: "step-wood",
+  G: "step-wood",
+};
+
+function thingsOf(rows: readonly Row[] | undefined): Thing[] | null {
+  if (!rows) return null;
+  return rows.flatMap((row) => {
+    const word = row.values[WORD];
+    const where = row.values[WHERE];
+    return typeof word === "string" && typeof where === "string"
+      ? [{ line: row.id, word, where, version: row.version }]
+      : [];
+  });
+}
+
+function storage(key: string, value?: string): string | null {
+  try {
+    if (value !== undefined) localStorage.setItem(key, value);
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function hashOf(text: string): string {
+  let hash = 5381;
+  for (let index = 0; index < text.length; index++)
+    hash = ((hash << 5) + hash + text.charCodeAt(index)) | 0;
+  return String(hash >>> 0);
+}
+
+const LAWS_TEXT = JSON.stringify(worldJson);
+const WORLD: World = parseWorld(LAWS_TEXT);
+
+function agentRequest(word: string): string {
+  return `Teach Workshop Island the word "${word}". In the island's folder, add "${word}" to the words in world.json with the flags it should have and art drawn in the palette, like the raft example at the top. Then I'll approve the change.`;
+}
+
+const LAWS_REQUEST =
+  "In the Workshop Island folder, open world.json. Teach the island a word that carries, like the raft example at the top, or let stones float. Then I'll approve the change.";
+
+interface Caption {
+  readonly text: string;
+  readonly start: number;
+  readonly until: number;
+}
+
+function App() {
+  const client = useApp() as Host;
+  const query = useDatasetQuery<{ rows: Row[] }>("things", { limit: 100 }, { live: true });
+  const things = useMemo(() => thingsOf(query.data?.rows), [query.data]);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const game = useRef<Game | null>(null);
+  const audio = useRef<IslandAudio | null>(null);
+  const [seen] = useState(() => storage(SEEN) !== null);
+  // A changed world.json means an approval turned the page: wait for one press before the new laws move anything.
+  const [pageTurn] = useState(() => {
+    const before = storage(LAWS);
+    storage(LAWS, hashOf(LAWS_TEXT));
+    return before !== null && before !== hashOf(LAWS_TEXT);
+  });
+  const turning = useRef(pageTurn);
+  // A page turn waits for its press before the island exists; a first visit shows the island, with you in the barrel.
+  const [started, setStarted] = useState(!pageTurn);
+  const [burst, setBurst] = useState(seen);
+  const [caption, setCaption] = useState<Caption | null>(null);
+  const [pointer, setPointer] = useState<Pointer | null>(null);
+  const [parcel, setParcel] = useState<string | null>(null);
+  const [title, setTitle] = useState(false);
+  const [ending, setEnding] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [moved, setMoved] = useState(seen);
+  const [problems] = useState(() => WORLD.problems);
+
+  const ui = useRef({
+    beat: 0,
+    beatStart: 0,
+    introduced: new Set<number>(),
+    hint: 0,
+    queue: [] as string[],
+    settled: null as Island | null,
+    effects: [] as Effect[],
+    labels: false,
+    barrelBurst: seen,
+    keeper: { x: 0, y: 0, path: [] as Tile[], next: 0, alpha: 1, facing: "down" as Facing },
+    camera: { x: 0, y: 0 },
+    focus: null as { x: number; y: number; until: number } | null,
+    scale: 2,
+    reducedMotion: false,
+    lines: new Set<number>(),
+    autoHinted: false,
+    pointerShown: false,
+    scene: "",
+  });
+
+  // Captions: the keeper's lines queue and each stays long enough to read.
+  const say = useCallback((text: string | null, urgent = false) => {
+    if (!text) return;
+    const state = ui.current;
+    if (urgent) state.queue = [text, ...state.queue.filter((line) => line !== text)];
+    else if (!state.queue.includes(text)) state.queue.push(text);
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const now = performance.now();
+      setCaption((current) => {
+        if (current && now < current.until) return current;
+        const text = ui.current.queue.shift();
+        if (!text) return current && now < current.until + 400 ? current : null;
+        return { text, start: now, until: now + Math.max(2600, text.length * 62) };
+      });
+    }, 120);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const openThings = useCallback(
+    async (input: { history?: boolean; record?: number }) => {
+      if (!client.openCollection) {
+        say("Things is in your sidebar, under the island's folder.", true);
+        return;
+      }
+      const opened = await client.openCollection({ table: "things", ...input }).catch(() => false);
+      if (!opened) say("Things is in your sidebar, under the island's folder.", true);
+    },
+    [client, say],
+  );
+
+  const copy = useCallback(async (text: string) => {
+    try {
+      await copyText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      setCopied(false);
+    }
+  }, []);
+
+  // Make the game once the ledger has loaded, and feed it every later read.
+  useEffect(() => {
+    if (!things) return;
+    if (game.current) {
+      game.current.read(things);
+      return;
+    }
+    if (!started) return;
+    const backend = {
+      async send(write: Write) {
+        if (write.kind === "move")
+          await client.invoke(
+            "move",
+            { line: write.line, version: write.version, from: write.from, to: write.to },
+            `move:${crypto.randomUUID()}`,
+          );
+        else
+          await client.invoke(
+            "rewrite",
+            { id: write.line, expectedVersion: write.version, values: { [WORD]: write.word } },
+            `rewrite:${crypto.randomUUID()}`,
+          );
+      },
+      async read() {
+        const reply = await client.read<{ rows: Row[] }>("things", { limit: 100 });
+        return thingsOf(reply.rows) ?? [];
+      },
+    };
+    const made = new Game(things, WORLD, backend);
+    game.current = made;
+    const state = ui.current;
+    state.lines = new Set(things.map((thing) => thing.line));
+    const start = made.visitorPoint(0);
+    state.camera = { ...start };
+    const beat = BEATS[made.island.current]!;
+    state.keeper.x = beat.at.x * TILE + 8;
+    state.keeper.y = beat.at.y * TILE + 8;
+    made.emit = (event) => onEvent(event);
+    // Anyone past the first beat, on any device, is long out of the barrel.
+    if (!state.barrelBurst && (made.island.region !== "south" || made.island.current > 1)) {
+      state.barrelBurst = true;
+      setBurst(true);
+      storage(SEEN, "1");
+    }
+    if (turning.current) {
+      turning.current = false;
+      audio.current?.sfx("page-turn");
+      say(reaction("page-turn"), true);
+    }
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the game is made once; later reads go through game.read
+  }, [things, started]);
+
+  const onEvent = (event: GameEvent) => {
+    const g = game.current;
+    if (!g) return;
+    const state = ui.current;
+    switch (event.kind) {
+      case "step": {
+        state.effects.push(...effectsFor(event.step, g.now));
+        const write = event.step.write;
+        const intoWater = write.kind === "move" && /^(stream|bay|strait-\d)$/.test(write.to);
+        const sound =
+          event.step.motion === "toss" && intoWater ? "splash" : SOUND_OF[event.step.motion];
+        const pan = Math.max(-1, Math.min(1, (event.step.to.x - state.camera.x) / 240));
+        if (sound) audio.current?.sfx(sound, { pan });
+        if (write.kind === "rewrite") {
+          audio.current?.chime(write.line);
+          const kind = kindOf(WORLD, write.word);
+          audio.current?.voice(voiceOf(kind.name, kind.flags));
+        }
+        // A change off screen pulls the camera toward it for a moment.
+        const far =
+          Math.hypot(event.step.to.x - state.camera.x, event.step.to.y - state.camera.y) > 150;
+        if (far) state.focus = { x: event.step.to.x, y: event.step.to.y, until: g.now + 1400 };
+        if (event.step.motion === "carried") say(reaction("gull-took"));
+        break;
+      }
+      case "say":
+        if (event.topic === "board") for (const line of BOARD) say(line);
+        else say(reaction(event.topic, event.detail), true);
+        break;
+      case "sfx":
+        audio.current?.sfx(event.name as Sfx);
+        break;
+      case "region":
+        break;
+      case "refused":
+        audio.current?.sfx("refused");
+        say(reaction("refused"), true);
+        break;
+      case "rewrite-asked":
+        break;
+      case "parcel":
+        audio.current?.sfx("parcel");
+        setParcel(event.word);
+        break;
+    }
+  };
+
+  // The frame loop.
+  useEffect(() => {
+    let frame = 0;
+    let last = performance.now();
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const tick = (now: number) => {
+      frame = requestAnimationFrame(tick);
+      const dt = Math.min(64, now - last);
+      last = now;
+      const element = canvas.current;
+      const g = game.current;
+      const state = ui.current;
+      state.reducedMotion = media.matches;
+      if (!element) return;
+      const dpr = window.devicePixelRatio || 1;
+      const width = Math.round(element.clientWidth * dpr);
+      const height = Math.round(element.clientHeight * dpr);
+      if (element.width !== width || element.height !== height) {
+        element.width = width;
+        element.height = height;
+      }
+      const ctx = element.getContext("2d");
+      if (!ctx) return;
+      const css = Math.max(2, Math.min(4, Math.floor(element.clientWidth / 300)));
+      state.scale = Math.max(1, Math.round(css * dpr));
+      if (!g) {
+        ctx.fillStyle = "#0b1626";
+        ctx.fillRect(0, 0, width, height);
+        return;
+      }
+      const was = g.visitor.tile;
+      g.update(now, dt);
+      g.checkFooting();
+      if (g.visitor.tile !== was && !g.visitor.crossing && !g.visitor.swimming) {
+        const sound = STEP_SOUND[at(g.visitor.tile.x, g.visitor.tile.y)];
+        if (sound) audio.current?.sfx(sound, { gain: 0.5 });
+      }
+      const island = g.island;
+      watch(g, now);
+      // The camera follows the visitor, leaning toward anything the island is busy with off screen.
+      const you = g.visitorPoint(now);
+      const focus = state.focus && now < state.focus.until ? state.focus : null;
+      const target = focus ? { x: (you.x + focus.x * 2) / 3, y: (you.y + focus.y * 2) / 3 } : you;
+      const ease = state.reducedMotion ? 1 : 1 - Math.exp(-dt / 220);
+      state.camera.x += (target.x - state.camera.x) * ease;
+      state.camera.y += (target.y - state.camera.y) * ease;
+      moveKeeper(g, island, now);
+      state.effects = state.effects.filter((effect) => effect.end > now);
+      const k = state.keeper;
+      const beat = island.current;
+      const keeperView: KeeperView = {
+        x: k.x,
+        y: k.y,
+        facing: k.facing,
+        step: k.path.length && Math.floor(now / 160) % 2 ? 1 : 0,
+        pose:
+          beat === 7
+            ? "look-up"
+            : beat === 1 && !state.barrelBurst
+              ? "wave"
+              : state.pointerShown
+                ? "point"
+                : "stand",
+        alpha: k.alpha,
+      };
+      // The view's top-left corner and scale, for scripts that click a tile the way a player would.
+      const corner = worldPoint(0, 0, state, element);
+      const view = `${Math.round(corner.x)},${Math.round(corner.y)},${state.scale}`;
+      if (element.dataset.view !== view) element.dataset.view = view;
+      draw(ctx, {
+        game: g,
+        island,
+        keeper: keeperView,
+        effects: state.effects,
+        labels: state.labels,
+        reducedMotion: state.reducedMotion,
+        barrelBurst: state.barrelBurst,
+        camera: state.camera,
+        scale: state.scale,
+      });
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the loop reads everything it needs through refs
+  }, []);
+
+  // Once the island settles, the keeper and the beat catch up with it.
+  function watch(g: Game, now: number) {
+    const state = ui.current;
+    const settled = g.settledIsland;
+    // New lines wash up with a swell, wherever they land.
+    const lines = new Set(g.scene.things.map((thing) => thing.line));
+    for (const thing of g.scene.things) {
+      if (state.lines.has(thing.line)) continue;
+      const shown = g.shown.find((s) => s.line === thing.line);
+      if (shown) {
+        state.effects.push({ kind: "swell", x: shown.x, y: shown.y, start: now, end: now + 520 });
+        state.focus = { x: shown.x, y: shown.y, until: now + 1400 };
+      }
+      audio.current?.sfx("washup");
+      const kind = kindOf(WORLD, thing.word);
+      audio.current?.voice(voiceOf(kind.name, kind.flags));
+      if (!kind.known) say(reaction("parcel", thing.word));
+      else if ((kind.name === "sun" || kind.name === "moon") && thing.line !== 6)
+        say(reaction("toy", kind.name));
+    }
+    state.lines = lines;
+    if (!settled) return;
+    const before = state.settled;
+    state.settled = settled;
+    if (before) {
+      const topic = noticeChange(before, settled);
+      if (topic) say(topic.startsWith("sky:") ? reaction("sky", topic.slice(4)) : reaction(topic));
+      if (!before.lampLit && settled.lampLit && !storage(`${SEEN}:title`)) {
+        storage(`${SEEN}:title`, "1");
+        setTitle(true);
+        window.setTimeout(() => setTitle(false), 4200);
+      }
+      for (const index of settled.undone)
+        if (!before.undone.includes(index)) say(BEATS[index]!.again);
+      if (settled.current > before.current) audio.current?.resolve();
+      const cue = (sound: Sfx, now: boolean, was: boolean) =>
+        now && !was && audio.current?.sfx(sound);
+      cue("lamp-roar", settled.lampLit, before.lampLit);
+      cue("gate-open", settled.gateOpen, before.gateOpen);
+      cue("gate-shut", !settled.gateOpen, !before.gateOpen);
+      cue("beacon-lit", settled.beacon.lit, before.beacon.lit);
+      cue("beacon-aim", settled.beacon.aimed, before.beacon.aimed);
+      cue("grey-dawn", settled.light === "grey", before.light === "grey");
+      cue("dawn", settled.light === "morning", before.light === "morning");
+    }
+    const scene = {
+      light: settled.light,
+      layers: settled.lampLit ? 2 : 1,
+      region: settled.region,
+    } as const;
+    const key = `${scene.light} ${scene.layers} ${scene.region}`;
+    if (audio.current && key !== state.scene) {
+      state.scene = key;
+      audio.current.setScene(scene);
+    }
+    const current = settled.current;
+    if (current !== state.beat) {
+      state.beat = current;
+      state.beatStart = now;
+      state.hint = 0;
+      state.autoHinted = false;
+      const beat: Beat = BEATS[current]!;
+      state.pointerShown = beat.pointer !== undefined && beat.pointerAfter === undefined;
+      setPointer(state.pointerShown ? beat.pointer! : null);
+      if (state.introduced.has(current)) say(beat.again);
+      else if (state.barrelBurst) {
+        state.introduced.add(current);
+        for (const line of beat.intro) say(line);
+      }
+      if (current === 8 && !storage(`${SEEN}:ending`)) {
+        storage(`${SEEN}:ending`, "1");
+        window.setTimeout(() => setEnding(true), 9000);
+      }
+      const k = state.keeper;
+      const path = findPath(tileOf(k), beat.at, settled.ground);
+      if (path && path.length < 40) k.path = path;
+      else {
+        k.path = [];
+        k.alpha = 0;
+        k.x = beat.at.x * TILE + 8;
+        k.y = beat.at.y * TILE + 8;
+      }
+    }
+    const beat = BEATS[current]!;
+    if (beat.pointerAfter && !state.pointerShown && now - state.beatStart > beat.pointerAfter) {
+      state.pointerShown = true;
+      setPointer(beat.pointer!);
+    }
+    if (beat.autoHintAfter && !state.autoHinted && now - state.beatStart > beat.autoHintAfter) {
+      state.autoHinted = true;
+      state.hint = 1;
+      say(beat.hints[0]!);
+    }
+  }
+
+  function moveKeeper(g: Game, island: Island, now: number) {
+    const k = ui.current.keeper;
+    if (k.alpha < 1) k.alpha = Math.min(1, k.alpha + 0.03);
+    if (k.path.length && now >= k.next) {
+      const next = k.path.shift()!;
+      k.facing =
+        next.x > k.x / TILE - 0.5 ? (next.x * TILE + 8 > k.x ? "right" : k.facing) : "left";
+      k.next = now + 170;
+      k.x = next.x * TILE + 8;
+      k.y = next.y * TILE + 8;
+    }
+    if (!k.path.length) {
+      const you = g.visitorPoint(now);
+      const dx = you.x - k.x;
+      const dy = you.y - k.y;
+      k.facing = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : dy > 0 ? "down" : "up";
+    }
+    void island;
+  }
+
+  function tileOf(point: { x: number; y: number }): Tile {
+    return { x: Math.floor(point.x / TILE), y: Math.floor(point.y / TILE) };
+  }
+
+  // The first press: unlock sound, burst the barrel or turn the page, and start.
+  const begin = useCallback(() => {
+    const state = ui.current;
+    audio.current ??= createIslandAudio();
+    void audio.current.unlock();
+    if (!started) setStarted(true);
+    if (!state.barrelBurst) {
+      state.barrelBurst = true;
+      setBurst(true);
+      storage(SEEN, "1");
+      const g = game.current;
+      const barrel = SPOT_TILES.barrel;
+      state.effects.push({
+        kind: "burst",
+        x: barrel.x * TILE + 8,
+        y: barrel.y * TILE + 8,
+        start: g?.now ?? 0,
+        end: (g?.now ?? 0) + 600,
+      });
+      audio.current.sfx("burst");
+      const current = g?.island.current ?? 1;
+      state.introduced.add(current);
+      for (const line of BEATS[current]!.intro) say(line);
+    }
+  }, [started, say]);
+
+  const rewrite = useCallback(() => {
+    const g = game.current;
+    if (!g) return;
+    const line = g.hover ?? g.reachableLine() ?? g.heldThing()?.line ?? null;
+    if (line === null) {
+      say("Point at something first. Then R opens its line in Things.", true);
+      return;
+    }
+    const thing = g.thing(line);
+    void openThings({ record: line });
+    if (thing) say(`Line ${line}, ${thing.word}. Change its Word in Things.`, true);
+  }, [openThings, say]);
+
+  const hint = useCallback(() => {
+    const g = game.current;
+    if (!g) return;
+    const state = ui.current;
+    const beat = BEATS[g.island.current]!;
+    if (beat.pointer && !state.pointerShown) {
+      state.pointerShown = true;
+      setPointer(beat.pointer);
+    }
+    const text = beat.hints[Math.min(state.hint, beat.hints.length - 1)];
+    state.hint = Math.min(state.hint + 1, beat.hints.length);
+    say(text ?? null, true);
+  }, [say]);
+
+  useEffect(() => {
+    const down = (event: KeyboardEvent) => {
+      if (event.target instanceof HTMLElement && event.target.closest("input, textarea, button"))
+        return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (!ui.current.barrelBurst || !started) {
+        begin();
+        event.preventDefault();
+        return;
+      }
+      audio.current ??= createIslandAudio();
+      void audio.current.unlock();
+      const g = game.current;
+      if (!g) return;
+      const direction = KEYS[event.code];
+      if (direction) {
+        event.preventDefault();
+        if (!event.repeat) g.press(direction);
+        setMoved(true);
+        return;
+      }
+      if (event.repeat) return;
+      switch (event.code) {
+        case "KeyE":
+        case "Space":
+        case "Enter":
+          event.preventDefault();
+          g.interact(g.hover);
+          break;
+        case "KeyR":
+          rewrite();
+          break;
+        case "KeyQ":
+          ui.current.labels = !ui.current.labels;
+          break;
+        case "KeyH":
+          hint();
+          break;
+        case "KeyM":
+          audio.current.muted = !audio.current.muted;
+          setMuted(audio.current.muted);
+          break;
+        case "Escape":
+          setParcel(null);
+          break;
+      }
+    };
+    const up = (event: KeyboardEvent) => {
+      const direction = KEYS[event.code];
+      if (direction) game.current?.release(direction);
+    };
+    const blur = () => game.current?.releaseAll();
+    const hidden = () => audio.current?.setHidden(document.hidden);
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", blur);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", blur);
+      document.removeEventListener("visibilitychange", hidden);
+    };
+  }, [begin, rewrite, hint, started]);
+
+  useEffect(() => () => audio.current?.dispose(), []);
+
+  const pointAt = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const g = game.current;
+    const element = canvas.current;
+    if (!g || !element) return null;
+    const rect = element.getBoundingClientRect();
+    const dpr = element.width / rect.width;
+    const x = (event.clientX - rect.left) * dpr;
+    const y = (event.clientY - rect.top) * dpr;
+    const state = ui.current;
+    const frame = { camera: state.camera, scale: state.scale };
+    const point = worldPoint(x, y, frame, element);
+    let line: number | null = null;
+    let best = 11;
+    for (const shown of g.shown) {
+      if (shown.where === "pack") continue;
+      const distance = Math.hypot(shown.x - point.x, shown.y - shown.z - 2 - point.y);
+      if (distance < best) {
+        best = distance;
+        line = shown.line;
+      }
+    }
+    return { line, tile: tileAt(x, y, frame, element) };
+  };
+
+  const onMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const g = game.current;
+    const hit = pointAt(event);
+    if (!g || !hit) return;
+    g.hover = hit.line;
+    event.currentTarget.style.cursor = hit.line !== null ? "pointer" : "default";
+  };
+
+  const onClick = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    event.currentTarget.focus();
+    if (!ui.current.barrelBurst || !started) return begin();
+    audio.current?.unlock();
+    const g = game.current;
+    const hit = pointAt(event);
+    if (!g || !hit) return;
+    setMoved(true);
+    if (hit.line !== null) {
+      const thing = g.thing(hit.line);
+      const where =
+        thing && thing.where in SPOT_TILES
+          ? SPOT_TILES[thing.where as keyof typeof SPOT_TILES]
+          : hit.tile;
+      const line = hit.line;
+      g.walkTo(where, () => g.interact(line));
+      return;
+    }
+    // While carrying, a click on water walks to the edge and throws; a click by a place puts the thing there.
+    const held = g.heldThing();
+    g.walkTo(hit.tile, held && g.placesAt(hit.tile) ? () => g.interact() : null);
+  };
+
+  const beat = game.current?.island.current ?? 1;
+  const showStart = !started || !burst;
+
+  return (
+    <main className="island" data-beat={beat}>
+      <canvas
+        ref={canvas}
+        className="island-canvas"
+        tabIndex={0}
+        aria-label="Workshop Island. Arrow keys or WASD to walk, E to pick up or put down, R to rewrite, H for a hint."
+        onPointerMove={onMove}
+        onPointerDown={onClick}
+      />
+      {pointer && burst && (
+        <div className="island-pointer" role="note">
+          <span className="island-pointer-arrow" aria-hidden="true">
+            ◀
+          </span>
+          <span>{pointer.label}</span>
+          {pointer.action === "open" && (
+            <button type="button" onClick={() => void openThings({})}>
+              Open
+            </button>
+          )}
+          {pointer.action === "history" && (
+            <button type="button" onClick={() => void openThings({ history: true })}>
+              Open
+            </button>
+          )}
+          {pointer.action === "request" && (
+            <button type="button" onClick={() => void copy(LAWS_REQUEST)}>
+              {copied ? "Copied" : "Copy a request for your agent"}
+            </button>
+          )}
+        </div>
+      )}
+      {parcel && (
+        <div className="island-card island-parcel" role="dialog" aria-label="An unknown word">
+          <p>The island doesn't know "{parcel}". Yet.</p>
+          <div className="island-card-actions">
+            <button type="button" onClick={() => void copy(agentRequest(parcel))}>
+              {copied ? "Copied" : "Copy a request for your agent"}
+            </button>
+            <button type="button" className="quiet" onClick={() => setParcel(null)}>
+              Close
+            </button>
+          </div>
+        </div>
+      )}
+      {problems.length > 0 && (
+        <div className="island-card island-problems" role="status">
+          <p>world.json has words the island skipped:</p>
+          <ul>
+            {problems.slice(0, 4).map((problem) => (
+              <li key={problem}>{problem}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {caption && (
+        <p key={caption.start} className="island-caption" aria-live="polite">
+          {caption.text}
+        </p>
+      )}
+      {title && (
+        <div className="island-title" aria-hidden="true">
+          <h1>Workshop Island</h1>
+          <p>What's written is true.</p>
+        </div>
+      )}
+      {showStart && (
+        <div className={pageTurn ? "island-start island-page" : "island-start"}>
+          {pageTurn ? <p>A new law. Press any key.</p> : <p>Press any key</p>}
+        </div>
+      )}
+      {!showStart && !moved && (
+        <p className="island-keys">Arrow keys or click to walk. E picks up.</p>
+      )}
+      {ending && (
+        <div className="island-card island-ending" role="dialog" aria-label="Morning">
+          <h2>Morning on Workshop Island</h2>
+          <p>Everything here is a folder you own: world.json, the ledger, and this app's source.</p>
+          <div className="island-card-actions">
+            <button
+              type="button"
+              onClick={() =>
+                void copy(
+                  "Build me a small app in a new folder in this workspace, with its own Collection, for something I do every week.",
+                )
+              }
+            >
+              {copied ? "Copied" : "Copy a request for your agent"}
+            </button>
+            <button type="button" className="quiet" onClick={() => setEnding(false)}>
+              Keep playing
+            </button>
+          </div>
+        </div>
+      )}
+      <button
+        type="button"
+        className="island-mute"
+        aria-pressed={muted}
+        onClick={() => {
+          audio.current ??= createIslandAudio();
+          audio.current.muted = !audio.current.muted;
+          setMuted(audio.current.muted);
+        }}
+      >
+        {muted ? "Sound off" : "Sound on"}
+      </button>
+    </main>
+  );
+}
+
+const mount =
+  document.getElementById("root") ?? document.body.appendChild(document.createElement("div"));
+createRoot(mount).render(
+  <AppProvider>
+    <App />
+  </AppProvider>,
+);

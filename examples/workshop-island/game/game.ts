@@ -1,0 +1,564 @@
+import { settle } from "./laws.ts";
+import {
+  GATE_TILE,
+  LANDINGS,
+  SPOT_TILES,
+  TILE,
+  findPath,
+  insideWorkshop,
+  platformSpotAt,
+  regionAt,
+  walkable,
+  waterAt,
+  type Tile,
+} from "./map.ts";
+import { Island } from "./progress.ts";
+import { Scene, type Point, type Shown, type Step } from "./scene.ts";
+import { applyWrite, type PlayerState, type Thing, type Write } from "./types.ts";
+import {
+  LINES,
+  OPEN_WATER,
+  SHORE_OF,
+  STRAIT,
+  has,
+  isFloor,
+  kindOf,
+  type Kind,
+  type Region,
+  type Spot,
+  type World,
+} from "./world.ts";
+import { Writer, type Backend } from "./writer.ts";
+
+export type Facing = "up" | "down" | "left" | "right";
+const STEP: Readonly<Record<Facing, Tile>> = {
+  up: { x: 0, y: -1 },
+  down: { x: 0, y: 1 },
+  left: { x: -1, y: 0 },
+  right: { x: 1, y: 0 },
+};
+
+const LAND_SPOTS = (Object.entries(SPOT_TILES) as [Spot, Tile][]).filter(
+  ([spot]) =>
+    !isFloor(spot) &&
+    !OPEN_WATER.has(spot) &&
+    spot !== "stream" &&
+    spot !== "nest" &&
+    spot !== "ledge",
+);
+
+export type GameEvent =
+  | { readonly kind: "step"; readonly step: Step }
+  | { readonly kind: "say"; readonly topic: string; readonly detail?: string }
+  | { readonly kind: "sfx"; readonly name: string; readonly x?: number }
+  | { readonly kind: "region"; readonly region: Region }
+  | { readonly kind: "refused"; readonly message: string }
+  | { readonly kind: "rewrite-asked"; readonly line: number }
+  | { readonly kind: "parcel"; readonly line: number; readonly word: string };
+
+export interface Visitor {
+  tile: Tile;
+  from: Tile;
+  moveStart: number;
+  moveEnd: number;
+  facing: Facing;
+  path: Tile[];
+  // Something to do when the path ends: pick up or put down at a line or a tile.
+  arrival: (() => void) | null;
+  swimming: { from: Point; start: number; end: number } | null;
+  crossing: {
+    boat: number;
+    from: Tile;
+    to: Tile;
+    start: number;
+    end: number;
+    region: Region;
+  } | null;
+  warned: boolean;
+}
+
+export class Game {
+  readonly world: World;
+  readonly scene: Scene;
+  readonly writer: Writer;
+  readonly visitor: Visitor;
+  private readonly held = new Set<Facing>();
+  private heldOrder: Facing[] = [];
+  // Taps that land between frames, or while a step is under way, still count: up to two wait their turn.
+  private taps: Facing[] = [];
+  hover: number | null = null;
+  shown: Shown[] = [];
+  now = 0;
+  gullAlert = 0;
+  emit: (event: GameEvent) => void = () => {};
+
+  constructor(things: Thing[], world: World, backend: Backend) {
+    this.world = world;
+    const region = new Island(things, world).region;
+    const landing = LANDINGS[region];
+    this.visitor = {
+      tile: landing,
+      from: landing,
+      moveStart: 0,
+      moveEnd: 0,
+      facing: "down",
+      path: [],
+      arrival: null,
+      swimming: null,
+      crossing: null,
+      warned: false,
+    };
+    // A load puts you on your region's shore, so anything the reload left mid-chain plays out first.
+    const start = settle(things, world, this.player);
+    this.scene = new Scene(things);
+    this.scene.play(start.writes);
+    this.scene.onStep = (step) => this.emit({ kind: "step", step });
+    this.writer = new Writer({
+      things,
+      world,
+      backend,
+      player: () => this.player,
+      events: {
+        committed: () => {},
+        refused: (write, error) => {
+          this.emit({ kind: "refused", message: messageOf(error) });
+          void write;
+        },
+        idle: (latest) => this.follow(latest),
+      },
+    });
+    this.writer.nudge();
+  }
+
+  get player(): PlayerState {
+    const v = this.visitor;
+    if (v.crossing) return { onOpenWater: true };
+    const spot = platformSpotAt(v.tile.x, v.tile.y);
+    return { onOpenWater: spot !== null && OPEN_WATER.has(spot) };
+  }
+
+  get island(): Island {
+    return new Island([...this.scene.things], this.world);
+  }
+
+  // Where the scene is heading: progress and the keeper read this once the scene has caught up.
+  get settledIsland(): Island | null {
+    return this.scene.settled && !this.writer.busy ? this.island : null;
+  }
+
+  kind(word: string): Kind {
+    return kindOf(this.world, word);
+  }
+
+  // A read from the live query: a change in the table, or the island's own writes landing.
+  read(things: Thing[]): void {
+    if (this.writer.busy) return;
+    this.follow(things);
+    this.writer.observe(things);
+  }
+
+  private follow(things: Thing[]): void {
+    this.scene.reconcile(things);
+    const chain = settle(this.scene.target, this.world, this.player);
+    this.scene.play(chain.writes);
+  }
+
+  // A visitor action: show it and its whole chain now, and queue the real write behind it.
+  act(write: Write): void {
+    const after = applyWrite(this.scene.target, write);
+    const chain = settle(after, this.world, this.player);
+    this.scene.play([write, ...chain.writes]);
+    this.writer.act(write);
+  }
+
+  thing(line: number): Thing | undefined {
+    return this.scene.target.find((thing) => thing.line === line);
+  }
+
+  heldThing(): Thing | undefined {
+    return this.scene.target.find((thing) => thing.where === "pack");
+  }
+
+  // Input ------------------------------------------------------------------------------------------------------
+
+  press(direction: Facing): void {
+    if (!this.held.has(direction)) {
+      this.heldOrder.push(direction);
+      if (this.taps.length < 2) this.taps.push(direction);
+    }
+    this.held.add(direction);
+    this.visitor.path = [];
+    this.visitor.arrival = null;
+  }
+
+  release(direction: Facing): void {
+    this.held.delete(direction);
+    this.heldOrder = this.heldOrder.filter((d) => d !== direction);
+  }
+
+  releaseAll(): void {
+    this.held.clear();
+    this.heldOrder = [];
+    this.taps = [];
+  }
+
+  facingTile(): Tile {
+    const step = STEP[this.visitor.facing];
+    return { x: this.visitor.tile.x + step.x, y: this.visitor.tile.y + step.y };
+  }
+
+  // E, or a click on a thing once you're next to it.
+  interact(line: number | null = null): void {
+    const v = this.visitor;
+    if (v.crossing || v.swimming) return;
+    const held = this.heldThing();
+    if (!held) {
+      const target = line ?? this.reachableLine();
+      const face = this.facingTile();
+      // The keeper's board, by the hearth, lists the laws in plain words.
+      if (target === null && face.x === SPOT_TILES.board.x && face.y === SPOT_TILES.board.y)
+        return this.emit({ kind: "say", topic: "board" });
+      return this.pickUp(target);
+    }
+    const face = this.facingTile();
+    const water = waterAt(face.x, face.y);
+    if (water) return this.putIn(held, water);
+    const spot = this.dropSpot();
+    if (!spot) return this.emit({ kind: "say", topic: "nowhere" });
+    this.act(move(held, spot));
+  }
+
+  private pickUp(line: number | null): void {
+    if (line === null) return;
+    const thing = this.thing(line);
+    if (!thing) return;
+    const kind = this.kind(thing.word);
+    const island = this.island;
+    if (has(kind, "carries") && (thing.where === "north-shore" || thing.where === "islet-shore"))
+      return this.board(thing);
+    if (kind.rooted) return this.emit({ kind: "say", topic: "rooted", detail: kind.name });
+    const under = platformSpotAt(this.visitor.tile.x, this.visitor.tile.y);
+    if (under && thing.where === under) {
+      const heavy = island.at(under).filter((other) => island.is(other, "heavy"));
+      if (heavy.length === 1 && heavy[0]!.line === line)
+        return this.emit({ kind: "say", topic: "standing-on" });
+    }
+    if (!kind.known) this.emit({ kind: "parcel", line, word: thing.word });
+    this.act(move(thing, "pack"));
+  }
+
+  private putIn(held: Thing, water: Spot): void {
+    const kind = this.kind(held.word);
+    const v = this.visitor;
+    const shore = this.shoreUnder();
+    if (has(kind, "carries") && STRAIT.includes(water as never) && shore) {
+      // Push off: set the boat on the sand and climb in, in one motion.
+      this.act(move(held, shore));
+      v.arrival = null;
+      return this.board({ ...held, where: shore });
+    }
+    this.act(move(held, water));
+  }
+
+  private shoreUnder(): "north-shore" | "islet-shore" | null {
+    const { x, y } = this.visitor.tile;
+    const near = (tile: Tile) => Math.abs(tile.x - x) + Math.abs(tile.y - y) <= 6;
+    if (near(SPOT_TILES["north-shore"]) && regionAt(y) === "yard") return "north-shore";
+    if (near(SPOT_TILES["islet-shore"]) && regionAt(y) === "islet") return "islet-shore";
+    return null;
+  }
+
+  private board(boat: Thing): void {
+    const v = this.visitor;
+    const north = boat.where === "north-shore";
+    const to: Region = north ? "islet" : "yard";
+    const from = { ...v.tile };
+    v.path = [];
+    v.crossing = {
+      boat: boat.line,
+      from,
+      to: LANDINGS[to],
+      start: this.now,
+      end: this.now + 1900,
+      region: to,
+    };
+    this.emit({ kind: "sfx", name: "crossing" });
+    this.act(move(boat, north ? "islet-shore" : "north-shore"));
+    this.writer.nudge();
+  }
+
+  // The thing you'd pick up: the hovered one if it's within reach, else the nearest one in front of you.
+  // Something under your feet counts only when nothing is in front.
+  reachableLine(): number | null {
+    const face = this.facingTile();
+    const centre = { x: face.x * TILE + 8, y: face.y * TILE + 8 };
+    const here = { x: this.visitor.tile.x * TILE + 8, y: this.visitor.tile.y * TILE + 8 };
+    let best: { line: number; distance: number } | null = null;
+    for (const shown of this.shown) {
+      if (
+        shown.where === "pack" ||
+        shown.under ||
+        shown.where === "nest" ||
+        shown.where === "ledge"
+      )
+        continue;
+      const reach = Math.min(dist(shown, centre), dist(shown, here) + 10);
+      if (reach > 20) continue;
+      const distance = shown.line === this.hover ? -1 : reach;
+      if (!best || distance < best.distance) best = { line: shown.line, distance };
+    }
+    return best?.line ?? null;
+  }
+
+  private dropSpot(): Spot | null {
+    const face = this.facingTile();
+    const near = (tile: Tile, from: Tile) => Math.abs(tile.x - from.x) + Math.abs(tile.y - from.y);
+    let best: { spot: Spot; distance: number } | null = null;
+    for (const [spot, tile] of LAND_SPOTS) {
+      const distance = Math.min(near(tile, face), near(tile, this.visitor.tile) + 1);
+      if (distance <= 4 && (!best || distance < best.distance)) best = { spot, distance };
+    }
+    if (!best) return null;
+    // Only the keeper's side of the gate counts as the workshop.
+    const tile = SPOT_TILES[best.spot as keyof typeof SPOT_TILES];
+    if (insideWorkshop(tile.x, tile.y) !== insideWorkshop(this.visitor.tile.x, this.visitor.tile.y))
+      return null;
+    return best.spot;
+  }
+
+  // Click to walk, to a tile, a thing, or a body of water.
+  walkTo(goal: Tile, onArrive: (() => void) | null = null): boolean {
+    const v = this.visitor;
+    if (v.crossing || v.swimming) return false;
+    const ground = this.island.ground;
+    const candidates = walkable(goal.x, goal.y, ground)
+      ? [goal]
+      : neighbours(goal).filter((t) => walkable(t.x, t.y, ground));
+    let best: Tile[] | null = null;
+    for (const candidate of candidates) {
+      const path = findPath(v.tile, candidate, ground);
+      if (path && (!best || path.length < best.length)) best = path;
+    }
+    if (!best) return false;
+    v.path = best;
+    v.arrival = onArrive
+      ? () => {
+          this.faceToward(goal);
+          onArrive();
+        }
+      : null;
+    v.warned = false;
+    if (!best.length) {
+      v.arrival?.();
+      v.arrival = null;
+    }
+    return true;
+  }
+
+  // A click while carrying puts the thing down only where it can go: in water, or on a place things are kept.
+  // A click anywhere else just walks, so you can carry things across the island by clicking.
+  placesAt(tile: Tile): boolean {
+    if (waterAt(tile.x, tile.y)) return true;
+    return LAND_SPOTS.some(([, spot]) => spot.x === tile.x && spot.y === tile.y);
+  }
+
+  faceToward(goal: Tile): void {
+    const dx = goal.x - this.visitor.tile.x;
+    const dy = goal.y - this.visitor.tile.y;
+    if (!dx && !dy) return;
+    this.visitor.facing =
+      Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : dy > 0 ? "down" : "up";
+  }
+
+  // The frame --------------------------------------------------------------------------------------------------
+
+  update(now: number, dt: number): void {
+    this.now = now;
+    const v = this.visitor;
+    this.scene.hand = this.visitorPoint(now);
+    this.shown = this.scene.update(now, dt);
+    if (v.crossing) {
+      const boat = this.shown.findIndex((s) => s.line === v.crossing!.boat);
+      if (boat >= 0)
+        this.shown[boat] = { ...this.shown[boat]!, ...this.scene.hand, z: 0, under: false };
+      if (now >= v.crossing.end) {
+        const region = v.crossing.region;
+        v.tile = v.crossing.to;
+        v.from = v.tile;
+        v.crossing = null;
+        this.crossRegion(region);
+      }
+      return;
+    }
+    if (v.swimming) {
+      if (now >= v.swimming.end) v.swimming = null;
+      return;
+    }
+    const island = this.island;
+    if (now < v.moveEnd) return;
+    if (v.from.x !== v.tile.x || v.from.y !== v.tile.y) this.arrive(island);
+    v.from = v.tile;
+    const tap = v.path.length ? undefined : this.taps.shift();
+    const direction = v.path.length ? null : (tap ?? this.heldOrder.at(-1));
+    const next = v.path.length ? v.path[0]! : direction ? add(v.tile, STEP[direction]) : null;
+    if (!next) {
+      if (v.arrival) {
+        const arrival = v.arrival;
+        v.arrival = null;
+        arrival();
+      }
+      return;
+    }
+    if (direction) v.facing = direction;
+    else this.faceToward(next);
+    const ground = island.ground;
+    if (!walkable(next.x, next.y, ground, v.tile)) {
+      v.path = [];
+      v.arrival = null;
+      if (next.x === GATE_TILE.x && next.y === GATE_TILE.y)
+        this.emit({ kind: "say", topic: "gate-shut" });
+      if (next.x === SPOT_TILES.bank.x && next.y === SPOT_TILES.bank.y)
+        this.emit({ kind: "say", topic: "tree" });
+      return;
+    }
+    // The gull wakes when you come near open water with something shiny, and a walk stops at the edge once.
+    const held = this.heldThing();
+    const shinyNearWater =
+      held && island.is(held, "shiny") && !island.at("ledge").some((t) => island.is(t, "tasty"));
+    const nextSpot = platformSpotAt(next.x, next.y);
+    if (shinyNearWater && nextSpot && OPEN_WATER.has(nextSpot) && v.path.length && !v.warned) {
+      v.warned = true;
+      v.path = [];
+      v.arrival = null;
+      this.gullAlert = now;
+      this.emit({ kind: "sfx", name: "gull-cry" });
+      return;
+    }
+    if (v.path.length) v.path.shift();
+    const heavy = held && island.is(held, "heavy");
+    v.from = v.tile;
+    v.tile = next;
+    v.moveStart = now;
+    v.moveEnd = now + (heavy ? 150 : 110);
+  }
+
+  private arrive(island: Island): void {
+    const v = this.visitor;
+    const region = regionAt(v.tile.y);
+    if (region !== island.region) this.crossRegion(region);
+    const held = this.heldThing();
+    if (
+      held &&
+      island.is(held, "shiny") &&
+      nearOpenWater(v.tile) &&
+      !island.at("ledge").some((t) => island.is(t, "tasty"))
+    ) {
+      if (this.now - this.gullAlert > 2500) this.emit({ kind: "sfx", name: "gull-cry" });
+      this.gullAlert = this.now;
+    }
+    const spot = platformSpotAt(v.tile.x, v.tile.y);
+    if (spot && OPEN_WATER.has(spot)) this.writer.nudge();
+  }
+
+  private crossRegion(region: Region): void {
+    const visitor = this.thing(LINES.visitor);
+    if (!visitor || visitor.where === region) return;
+    this.act({
+      kind: "move",
+      line: LINES.visitor,
+      version: visitor.version,
+      from: visitor.where,
+      to: region,
+      law: "visitor",
+    });
+    this.emit({ kind: "region", region });
+  }
+
+  // Called each frame after the scene moves: if the thing you stand on is gone, you swim to your shore.
+  checkFooting(): void {
+    const v = this.visitor;
+    if (v.crossing || v.swimming || this.now < v.moveEnd) return;
+    const spot = platformSpotAt(v.tile.x, v.tile.y);
+    if (!spot || this.island.platforms.has(spot)) return;
+    const region = this.island.region;
+    v.swimming = { from: this.visitorPoint(this.now), start: this.now, end: this.now + 900 };
+    v.tile = LANDINGS[region];
+    v.from = v.tile;
+    v.path = [];
+    v.arrival = null;
+    this.emit({ kind: "sfx", name: "swim" });
+    this.emit({ kind: "say", topic: "swim" });
+  }
+
+  visitorPoint(now: number): Point {
+    const v = this.visitor;
+    if (v.crossing) {
+      const t = Math.min(1, (now - v.crossing.start) / (v.crossing.end - v.crossing.start));
+      const e = t * t * (3 - 2 * t);
+      const from = { x: SPOT_TILES["north-shore"].x, y: v.crossing.region === "islet" ? 11 : 7 };
+      const to = { x: from.x, y: v.crossing.region === "islet" ? 7 : 11 };
+      return { x: from.x * TILE + 8, y: (from.y + (to.y - from.y) * e) * TILE + 8 };
+    }
+    if (v.swimming) {
+      const t = Math.min(1, (now - v.swimming.start) / (v.swimming.end - v.swimming.start));
+      const to = { x: v.tile.x * TILE + 8, y: v.tile.y * TILE + 8 };
+      return {
+        x: v.swimming.from.x + (to.x - v.swimming.from.x) * t,
+        y: v.swimming.from.y + (to.y - v.swimming.from.y) * t,
+      };
+    }
+    const t =
+      v.moveEnd > v.moveStart ? Math.min(1, (now - v.moveStart) / (v.moveEnd - v.moveStart)) : 1;
+    return {
+      x: (v.from.x + (v.tile.x - v.from.x) * t) * TILE + 8,
+      y: (v.from.y + (v.tile.y - v.from.y) * t) * TILE + 8,
+    };
+  }
+
+  get moving(): boolean {
+    return this.now < this.visitor.moveEnd;
+  }
+
+  writeShore(): Spot {
+    return SHORE_OF[this.island.region];
+  }
+}
+
+function move(thing: Thing, to: string): Write {
+  return {
+    kind: "move",
+    line: thing.line,
+    version: thing.version,
+    from: thing.where,
+    to,
+    law: "visitor",
+  };
+}
+
+function add(a: Tile, b: Tile): Tile {
+  return { x: a.x + b.x, y: a.y + b.y };
+}
+
+function neighbours(tile: Tile): Tile[] {
+  return Object.values(STEP).map((step) => add(tile, step));
+}
+
+function nearOpenWater(tile: Tile): boolean {
+  for (let dy = -3; dy <= 3; dy++)
+    for (let dx = -3; dx <= 3; dx++) {
+      if (Math.abs(dx) + Math.abs(dy) > 3) continue;
+      const water = waterAt(tile.x + dx, tile.y + dy);
+      if (water && water !== "stream") return true;
+    }
+  return false;
+}
+
+function dist(a: Point, b: Point): number {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+export function messageOf(error: unknown): string {
+  if (error && typeof error === "object" && "message" in error && typeof error.message === "string")
+    return error.message;
+  return "The ledger didn't take that. Try again.";
+}

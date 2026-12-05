@@ -1,0 +1,317 @@
+:root {
+  --wi-sea: #0b1626;
+  --wi-card: rgba(250, 245, 232, 0.96);
+  --wi-card-ink: #2a2318;
+  --wi-card-muted: #6b604c;
+  --wi-card-line: rgba(60, 44, 20, 0.18);
+  --wi-accent: #b8721c;
+  --wi-accent-ink: #ffffff;
+  --wi-caption: rgba(16, 22, 34, 0.86);
+  --wi-caption-ink: #f6efdf;
+  --wi-focus: #f2c45a;
+  --wi-shadow: 0 10px 28px -12px rgba(0, 0, 0, 0.55), 0 1px 3px rgba(0, 0, 0, 0.25);
+  --wi-font: ui-rounded, "SF Pro Rounded", "Segoe UI", system-ui, sans-serif;
+  --wi-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --wi-card: rgba(28, 33, 44, 0.96);
+    --wi-card-ink: #efe8d8;
+    --wi-card-muted: #a59c88;
+    --wi-card-line: rgba(255, 240, 210, 0.14);
+    --wi-accent: #e3a144;
+    --wi-accent-ink: #1b1408;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --wi-card: rgba(28, 33, 44, 0.96);
+  --wi-card-ink: #efe8d8;
+  --wi-card-muted: #a59c88;
+  --wi-card-line: rgba(255, 240, 210, 0.14);
+  --wi-accent: #e3a144;
+  --wi-accent-ink: #1b1408;
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--wi-sea);
+  overflow: hidden;
+  font-family: var(--wi-font);
+}
+
+.island {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+}
+
+.island-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  outline: none;
+  touch-action: none;
+}
+
+.island-canvas:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--wi-focus);
+}
+
+.island button {
+  font: 600 13px/1 var(--wi-font);
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: var(--wi-accent);
+  color: var(--wi-accent-ink);
+  cursor: pointer;
+}
+
+.island button:focus-visible {
+  outline: 2px solid var(--wi-focus);
+  outline-offset: 2px;
+}
+
+.island button.quiet {
+  background: transparent;
+  color: var(--wi-card-muted);
+}
+
+/* The keeper's words sit low and centred, like subtitles. */
+.island-caption {
+  position: absolute;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  max-width: min(560px, calc(100% - 32px));
+  margin: 0;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: var(--wi-caption);
+  color: var(--wi-caption-ink);
+  font: 500 15px/1.4 var(--wi-font);
+  text-align: center;
+  text-wrap: balance;
+  box-shadow: var(--wi-shadow);
+  animation: wi-rise 220ms ease-out;
+  pointer-events: none;
+}
+
+/* Where to look in dohc: a chip at the left edge, pointing at the sidebar. */
+.island-pointer {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 24px);
+  padding: 6px 6px 6px 10px;
+  border-radius: 10px;
+  background: var(--wi-card);
+  color: var(--wi-card-ink);
+  font: 600 13px/1.2 var(--wi-font);
+  box-shadow: var(--wi-shadow);
+  animation: wi-nudge 1.6s ease-in-out infinite;
+}
+
+.island-pointer-arrow {
+  color: var(--wi-accent);
+  font-size: 11px;
+}
+
+.island-card {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: min(300px, calc(100% - 24px));
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--wi-card);
+  color: var(--wi-card-ink);
+  font: 400 14px/1.45 var(--wi-font);
+  box-shadow: var(--wi-shadow);
+  animation: wi-rise 220ms ease-out;
+}
+
+.island-card p {
+  margin: 0 0 12px;
+}
+
+.island-card h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+  text-wrap: balance;
+}
+
+.island-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.island-problems {
+  top: auto;
+  bottom: 84px;
+  font-size: 13px;
+}
+
+.island-problems ul {
+  margin: 0;
+  padding-left: 18px;
+  font-family: var(--wi-mono);
+  font-size: 12px;
+  color: var(--wi-card-muted);
+}
+
+.island-ending {
+  top: 50%;
+  right: auto;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(360px, calc(100% - 32px));
+  animation: wi-fade 600ms ease-out;
+}
+
+.island-title {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  color: #fff3d6;
+  text-shadow: 0 2px 0 rgba(0, 0, 0, 0.45), 0 0 24px rgba(255, 210, 120, 0.5);
+  pointer-events: none;
+  animation: wi-title 4.2s ease-in-out both;
+}
+
+.island-title h1 {
+  margin: 0;
+  font: 800 clamp(28px, 6vw, 52px) / 1 var(--wi-font);
+  letter-spacing: 0.02em;
+}
+
+.island-title p {
+  margin: 8px 0 0;
+  font: 500 15px/1 var(--wi-font);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.85;
+}
+
+.island-start {
+  position: absolute;
+  left: 50%;
+  bottom: 28%;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.island-start p {
+  margin: 0;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(10, 16, 28, 0.7);
+  color: #f6efdf;
+  font: 600 14px/1 var(--wi-font);
+  letter-spacing: 0.04em;
+  animation: wi-breathe 2.4s ease-in-out infinite;
+}
+
+.island-page {
+  inset: 0;
+  bottom: 0;
+  left: 0;
+  transform: none;
+  display: grid;
+  place-content: center;
+  background: radial-gradient(circle at 50% 50%, rgba(250, 240, 214, 0.18), rgba(8, 12, 22, 0.86));
+}
+
+.island-keys {
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(10, 16, 28, 0.6);
+  color: #f6efdf;
+  font: 500 12px/1 var(--wi-font);
+  pointer-events: none;
+}
+
+.island .island-mute {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  padding: 6px 10px;
+  background: rgba(10, 16, 28, 0.6);
+  color: #f6efdf;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+@keyframes wi-rise {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+@keyframes wi-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes wi-nudge {
+  50% {
+    translate: -3px 0;
+  }
+}
+
+@keyframes wi-breathe {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@keyframes wi-title {
+  0% {
+    opacity: 0;
+    translate: 0 -24px;
+  }
+  15%,
+  80% {
+    opacity: 1;
+    translate: 0 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .island *,
+  .island *::before {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+  }
+  .island .island-title {
+    animation: none !important;
+  }
+}
