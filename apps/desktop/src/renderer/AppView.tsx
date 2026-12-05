@@ -307,8 +307,8 @@ export function useAppView(options: {
           ...(event.detail ? { detail: event.detail } : {}),
         });
       } else if (event.kind === "app-open-collection") {
-        if (latest.current.visible && latest.current.focused && !hasBlockingModal())
-          latest.current.onOpenCollection?.(event);
+        // Main sends it only for a press in this app while it has focus, which leaves `focused` as it was.
+        if (latest.current.visible && !hasBlockingModal()) latest.current.onOpenCollection?.(event);
       } else if (event.kind === "external-link") {
         void openLinkExternally(event.url);
       } else if (event.kind === "shortcut") {

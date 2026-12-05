@@ -448,7 +448,7 @@ describe("an owner app in its tab", () => {
     expect(notices.report).not.toHaveBeenCalled();
   });
 
-  it("forwards a Collection open only from a visible, focused app with no modal", async () => {
+  it("forwards a Collection open only from a visible app with no modal", async () => {
     const onOpenCollection = vi.fn();
     const { rerender } = render(<Page onOpenCollection={onOpenCollection} />);
     await openedView();
@@ -472,9 +472,11 @@ describe("an owner app in its tab", () => {
     }
     rerender(<Page onOpenCollection={onOpenCollection} visible={false} />);
     emit(request);
+    expect(onOpenCollection).toHaveBeenCalledTimes(1);
+    // A press in the app leaves its group unfocused. Main sends the request only while the app has focus.
     rerender(<Page onOpenCollection={onOpenCollection} focused={false} />);
     emit(request);
-    expect(onOpenCollection).toHaveBeenCalledTimes(1);
+    expect(onOpenCollection).toHaveBeenCalledTimes(2);
   });
 
   it("leaves focus where it went if the tab lost focus before the app opened", async () => {

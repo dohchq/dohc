@@ -258,6 +258,35 @@ describe("an app's request to open its table", () => {
     expect(books.closest('[data-app-group-id="primary"]:not(.hidden)')).toBeTruthy();
     expect(document.activeElement).toBe(books);
   });
+
+  // A press in an app doesn't make its group the focused one, as the browser tells the window nothing of it.
+  it("opens History beside the app while the table beside it is the focused group", async () => {
+    const appTab = siteTabPath("apps/books");
+    collectionShell({
+      ...STORED_STATE,
+      activeEditorGroup: "right",
+      editorGroups: [
+        { id: "primary", tabs: [appTab], activeTab: appTab, size: 0.5 },
+        { id: "right", tabs: [budgetTab], activeTab: budgetTab, size: 0.5 },
+      ],
+    });
+    await screen.findByRole("button", { name: "Books app" });
+    const right = screen.getByTestId("editor-group-right");
+    expect(await within(right).findByTestId("collection-records")).toBeTruthy();
+
+    act(() =>
+      app.open!({
+        viewId: "books",
+        kind: "app-open-collection",
+        datasetPath: "budget/dataset.json",
+        datasetId: budget.datasetId,
+        tableId: id(2),
+        history: true,
+      }),
+    );
+    const history = await screen.findByRole("complementary", { name: "History of Budget" });
+    expect(right.contains(history)).toBe(true);
+  });
 });
 
 describe("the Collections section", () => {
