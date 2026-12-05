@@ -31,9 +31,8 @@ function rendererSearchResult(result: SearchResult): SearchResult {
   const previewBytes = Buffer.from(result.preview, "utf8");
   return {
     ...result,
-    // The Rust search runtime exposes byte-safe UTF-8 offsets. Electron's
-    // renderer consumes JavaScript UTF-16 string indexes, which is what the
-    // legacy TypeScript search contract returned.
+    // The Rust search runtime returns UTF-8 byte offsets. The renderer
+    // indexes JavaScript strings in UTF-16 code units.
     matchStart: utf8ByteOffsetToUtf16(previewBytes, result.matchStart),
     matchEnd: utf8ByteOffsetToUtf16(previewBytes, result.matchEnd),
   };

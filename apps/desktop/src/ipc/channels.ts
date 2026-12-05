@@ -249,7 +249,6 @@ export const CHANNELS = {
   agentThreadLines: "desktop:agent-thread-lines",
   agentsListening: "desktop:agents-listening",
   personalAgents: "desktop:personal-agents",
-  chatAgentRequestsChanged: "desktop:chat-agent-requests-changed",
   // Collection automations: main parses and writes automations.yaml.
   listCollectionAutomations: "desktop:list-collection-automations",
   switchCollectionAutomation: "desktop:switch-collection-automation",

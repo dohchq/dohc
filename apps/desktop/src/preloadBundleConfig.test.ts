@@ -33,7 +33,6 @@ describe("preload bundle config", () => {
       expect.arrayContaining([
         "@dohc/workspace-contracts",
         "@dohc/workspace-core",
-        "effect",
         "zod",
       ]),
     );

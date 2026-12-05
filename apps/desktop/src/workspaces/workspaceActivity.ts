@@ -16,10 +16,6 @@ import type {
 } from "./workspaceFileObservation";
 import type { WorkspaceActivityScope } from "../ipc/workspaceActivityBroadcast";
 
-// The legacy.dohc/history read/write surface is
-// gone from this layer — the engine capture is a workspace's only history.
-// Legacy history left on disk by pre-flip versions is a read-only relic.
-
 // How long syncNow keeps trying while the server answers that it is busy.
 const SYNC_NOW_BUSY_WAIT_MS = 15_000;
 

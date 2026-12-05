@@ -5,7 +5,6 @@ import type { ChatDispatchService } from "../agents/chatDispatchService";
 import { resolveDesktopIconDirectory, resolveSystemThemeIconPath } from "../systemThemeIcon";
 
 interface DesktopTrayImage {
-  isEmpty(): boolean;
   setTemplateImage(template: boolean): void;
 }
 
@@ -20,7 +19,6 @@ interface DesktopTrayInstance<Image, Menu> {
 export function createDesktopTray<Image extends DesktopTrayImage, Menu>(dependencies: {
   app: {
     readonly isPackaged: boolean;
-    getAppPath(): string;
     quit(): void;
   };
   process: Pick<NodeJS.Process, "platform"> & { resourcesPath?: string };
@@ -73,9 +71,6 @@ export function createDesktopTray<Image extends DesktopTrayImage, Menu>(dependen
     });
   }
 
-  function currentDesktopIconPath(): string | null {
-    return resolveSystemThemeIconPath(desktopIconDirectory(), nativeTheme.shouldUseDarkColors);
-  }
 
   function dispatchTrayIcon() {
     // The macOS menu bar draws a monochrome template image and tints it for
@@ -85,14 +80,9 @@ export function createDesktopTray<Image extends DesktopTrayImage, Menu>(dependen
       template.setTemplateImage(true);
       return template;
     }
-    const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
-    const themedPath = currentDesktopIconPath();
-    const packagedFallback = resourcesPath ? join(resourcesPath, "tray-icon.png") : "";
-    let icon = nativeImage.createFromPath(themedPath ?? packagedFallback);
-    if (icon.isEmpty()) {
-      icon = nativeImage.createFromPath(join(app.getAppPath(), "build/icon.png"));
-    }
-    return icon;
+    return nativeImage.createFromPath(
+      resolveSystemThemeIconPath(desktopIconDirectory(), nativeTheme.shouldUseDarkColors),
+    );
   }
 
   function rebuildDispatchTrayMenu(): void {

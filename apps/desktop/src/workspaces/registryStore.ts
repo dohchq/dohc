@@ -532,15 +532,13 @@ export function createRegistryStore(
   function updateWorkspaceEntry(
     workspaceId: string,
     update: (entry: Readonly<RegistryEntry>) => RegistryEntry | undefined,
-    missingMessage = "This workspace is not open. Open it again.",
   ): void {
     // Entry writers receive a read-only current value and return a replacement.
     // Only write() can publish that replacement to the cache, after rename.
     const registry = read();
     const index = registry.workspaces.findIndex((entry) => entry.workspaceId === workspaceId);
-    if (index < 0) throw new Error(missingMessage);
     const current = registry.workspaces[index];
-    if (!current) throw new Error(missingMessage);
+    if (!current) throw new Error("This workspace is not open. Open it again.");
     const updated = update(current);
     if (!updated) return;
     write({
@@ -703,19 +701,10 @@ export function createRegistryStore(
     },
 
     /**
-     * Mark a shared view ended, merging into whatever the record holds NOW.
-     *
-     * The caller learns a share ended from a pull, and that same pull may have
-     * recorded skipped ops on its way. Writing back the pre-pull snapshot it
-     * was holding would drop them, and the cursor has already committed past
-     * those ops. So the read-and-merge lives here, where a caller cannot pass
-     * a stale copy at all.
-     */
-    /**
      * Apply a relay listing to the workspace's received-share records. The
-     * same read-and-merge as markShareViewEnded: the reconcile runs on the
-     * record as it stands, so a pull that wrote between the caller's read and
-     * this write is not undone. Returns whether anything changed.
+     * reconcile runs on the record as it stands, so a pull that wrote between
+     * the caller's read and this write is not undone. Returns whether anything
+     * changed.
      */
     reconcileRecipientShares(
       workspaceId: string,
@@ -728,22 +717,6 @@ export function createRegistryStore(
         return next ?? undefined;
       });
       return changed;
-    },
-
-    markShareViewEnded(workspaceId: string): void {
-      updateWorkspaceEntry(
-        workspaceId,
-        (entry) => {
-          if (!entry.shareView) {
-            throw new Error(`Unknown shared view: ${workspaceId}`);
-          }
-          return {
-            ...entry,
-            shareView: { ...entry.shareView, ended: true },
-          };
-        },
-        `Unknown shared view: ${workspaceId}`,
-      );
     },
 
     // Replace the workspace's joined shared-channel set. Upserts and

@@ -1788,8 +1788,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
   // mount lanes), and a failed handshake
   // quits the app; this handle is nulled only on that
   // failure path. A later startup-smoke failure restarts the daemon without
-  // nulling it. A throw here would mean that invariant broke, which must be
-  // loud, not a silent drop to the legacy engine.
+  // nulling it. A throw here means that invariant broke.
   function requireEngineSessions(): EngineWorkspaceSessions {
     if (!rustEngineWorkspaceSessions) {
       throw new Error("Rust engine workspace sessions are unavailable.");

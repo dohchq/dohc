@@ -2430,9 +2430,6 @@ async function refreshSharedViewOnce(
     workspaceId: string;
     relay: SyncRelayConnection;
     shareId: string;
-    // Required at the factory boundary: every rooted caller must explicitly
-    // select its relay implementation, so no call can drift back to the legacy
-    // TypeScript SQLite path.
     pull: (input: {
       rootDir: string;
       workspaceId: string;

@@ -287,9 +287,6 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
   // channel this message landed in instead of waiting for the sync rotation.
   onMessagePosted(workspace: ChatDispatchWorkspace, threadId: string): void;
   onRunUpdated?(workspace: ChatDispatchWorkspace): void;
-  // A request to answer a message started waiting, started running, failed or
-  // finished. The group is the thread's; null when the change spans groups.
-  onAgentRequestsChanged?(workspace: ChatDispatchWorkspace, channelId: string | null): void;
   onPausedChanged?(paused: boolean): void;
   onDispatchNotice?(workspace: ChatDispatchWorkspace, notice: Omit<ChatDispatchNotice, "id">): void;
   // A paused thread resumed, so its pause notice is over.
@@ -573,28 +570,12 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     }
   }
 
-  function notifyRunUpdated(workspace: ChatDispatchWorkspace, threadId?: string): void {
+  function notifyRunUpdated(workspace: ChatDispatchWorkspace): void {
     try {
       options.onRunUpdated?.(workspace);
     } catch (error) {
       reportError(error);
     }
-    const onAgentRequestsChanged = options.onAgentRequestsChanged;
-    if (!onAgentRequestsChanged) return;
-    // A closed workspace's store throws before it returns a promise.
-    void (
-      threadId === undefined
-        ? Promise.resolve(null)
-        : Promise.resolve()
-            .then(() =>
-              options
-                .chatStoreFor(workspace)
-                .findThreadChannelId({ workspaceId: workspace.workspaceId, threadId }),
-            )
-            .catch(() => null)
-    )
-      .then((channelId) => onAgentRequestsChanged(workspace, channelId))
-      .catch(reportError);
   }
 
   function enqueue<Result>(
@@ -779,7 +760,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     if (current?.failureHandled) return;
     await dispatch.markFailureHandled(run.runId, durableDispatchRequest);
     // A completed run's request reads as failed from here.
-    notifyRunUpdated(workspace, run.threadId);
+    notifyRunUpdated(workspace);
   }
 
   async function clearLiveAttribution(live: LiveRun): Promise<void> {
@@ -899,7 +880,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           });
         }
         live.terminalDurable = true;
-        notifyRunUpdated(live.workspace, live.claim.run.threadId);
+        notifyRunUpdated(live.workspace);
         if (!quietEnd) await settleRunNotice(live.workspace, live.claim.run.runId);
       } catch (error) {
         reportError(error);
@@ -913,7 +894,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     await clearLiveAttribution(live);
     liveRuns.delete(live.workspace.workspaceId);
     // Try again waits for the process to exit, so read the run again.
-    notifyRunUpdated(live.workspace, live.claim.run.threadId);
+    notifyRunUpdated(live.workspace);
     await releaseLiveWorkspace(live);
     return true;
   }
@@ -1033,7 +1014,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         reason: `${RUN_TIMEOUT} ${live.timeoutMinutes}m`,
       });
       live.terminalDurable = true;
-      notifyRunUpdated(live.workspace, live.claim.run.threadId);
+      notifyRunUpdated(live.workspace);
       await settleRunNotice(live.workspace, live.claim.run.runId);
     } catch (error) {
       reportError(error);
@@ -1319,7 +1300,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       await markRunLogEnded(actualLogPath(runId, failure.claim.run.logPath), nowMs()).catch(
         reportError,
       );
-      notifyRunUpdated(workspace, failure.claim.run.threadId);
+      notifyRunUpdated(workspace);
     }
     const requeued =
       failure.requeue &&
@@ -1331,7 +1312,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         runId,
       })) === true;
     if (requeued) {
-      notifyRunUpdated(workspace, failure.claim.run.threadId);
+      notifyRunUpdated(workspace);
       await options.runNotices?.owed.remove(workspace.workspaceId, runId).catch(reportError);
     } else await settleRunNotice(workspace, runId);
   }
@@ -1493,7 +1474,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           }
         });
       });
-      notifyRunUpdated(workspace, claim.run.threadId);
+      notifyRunUpdated(workspace);
       const publishWorking = () =>
         presence(workingPresenceInput(workspace, claim.run.threadId, agent.name));
       void publishWorking();
@@ -1569,7 +1550,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         reason: "no-runner",
       });
       if (failedCount === 0) continue;
-      notifyRunUpdated(workspace, threadId);
+      notifyRunUpdated(workspace);
       const agent = agents.find(({ id }) => id === agentId);
       // An agent you run reads its requests itself, so nothing is wrong to tell.
       if (agent && !agent.launch) continue;
@@ -1661,7 +1642,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           paused: true,
           reason: "re-dispatch budget exceeded",
         });
-        notifyRunUpdated(workspace, candidate.threadId);
+        notifyRunUpdated(workspace);
         try {
           const { place, channelId } = await pausedThread(workspace, candidate.threadId);
           options.onDispatchNotice?.(workspace, {
@@ -1765,7 +1746,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       await markRunLogEnded(actualLogPath(claim.run.runId, claim.run.logPath), nowMs()).catch(
         reportError,
       );
-      notifyRunUpdated(workspace, claim.run.threadId);
+      notifyRunUpdated(workspace);
       await settleRunNotice(workspace, claim.run.runId);
     }
     const recoveries = (await options.listFailedRunRecoveries?.(workspace)) ?? [];
@@ -1973,7 +1954,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         reportError(error);
         await dispatch.markFailureHandled(live.claim.run.runId, durableDispatchRequest);
       }
-      notifyRunUpdated(live.workspace, live.claim.run.threadId);
+      notifyRunUpdated(live.workspace);
     });
     return stoppedRun;
   }
@@ -2052,7 +2033,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         threadId,
         paused: false,
       });
-      notifyRunUpdated(workspace, threadId);
+      notifyRunUpdated(workspace);
       try {
         options.onThreadResumed?.(workspace, threadId);
       } catch (error) {
@@ -2264,7 +2245,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           runId,
         })) === true;
       if (!requeued) return false;
-      notifyRunUpdated(workspace, threadId);
+      notifyRunUpdated(workspace);
       await scanAndDrain(workspace);
       return true;
     });
@@ -2622,7 +2603,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     const queued = await options
       .dispatchStoreFor(workspace)
       .recordTrigger({ workspaceId: workspace.workspaceId, ...input });
-    if (queued) notifyRunUpdated(workspace, input.threadId);
+    if (queued) notifyRunUpdated(workspace);
     return queued;
   }
 

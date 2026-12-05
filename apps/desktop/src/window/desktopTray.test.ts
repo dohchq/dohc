@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { MenuItemConstructorOptions } from "electron";
@@ -55,13 +54,9 @@ async function harness(platform: NodeJS.Platform = "win32", packaged = false) {
     setRunAttribution: () => undefined,
   });
   cleanups.push(() => service.stop());
-  const emptyPaths = new Set<string>();
   class Image {
     readonly setTemplateImage = vi.fn((_value: boolean) => undefined);
     constructor(readonly path: string) {}
-    isEmpty() {
-      return !existsSync(this.path) || emptyPaths.has(this.path);
-    }
   }
   const created: Tray[] = [];
   class Tray {
@@ -81,7 +76,7 @@ async function harness(platform: NodeJS.Platform = "win32", packaged = false) {
       return this;
     }
   }
-  const app = { isPackaged: packaged, getAppPath: () => root, quit: vi.fn() };
+  const app = { isPackaged: packaged, quit: vi.fn() };
   const runtime = { platform, resourcesPath: resourcesPath as string | undefined };
   const theme = { shouldUseDarkColors: false };
   const readSettings = vi.fn(readCachedUserSettingsFile);
@@ -139,7 +134,6 @@ async function harness(platform: NodeJS.Platform = "win32", packaged = false) {
     owner,
     readSettings,
     createImage,
-    emptyPaths,
     buildMenu,
     showWindow,
     configure,
@@ -384,40 +378,6 @@ describe("desktop tray owner", () => {
     expect(h.createImage).not.toHaveBeenCalled();
     expect(h.created).toEqual([]);
     expect(h.readSettings).not.toHaveBeenCalled();
-  });
-
-  it("uses the unthemed icon when the current themed file is absent", async () => {
-    const h = await harness();
-    const fallback = await h.asset("icon.png");
-    await h.owner.refreshDispatchTray();
-    expect(h.created[0]!.image.path).toBe(fallback);
-    expect(h.createImage).toHaveBeenCalledTimes(1);
-  });
-
-  it("uses packaged tray fallback bytes when no general icon exists", async () => {
-    const h = await harness("win32", true);
-    const fallback = await h.asset("tray-icon.png");
-    await h.owner.refreshDispatchTray();
-    expect(h.created[0]!.image.path).toBe(fallback);
-    h.owner.refreshTrayIcon();
-    expect(h.created[0]!.setImage.mock.calls[0]?.[0].path).toBe(fallback);
-  });
-
-  it("falls back to the app build icon when native decoding rejects the resolved image", async () => {
-    const h = await harness();
-    const light = await h.asset("icon-light.png");
-    const fallback = await h.asset("icon.png");
-    h.emptyPaths.add(light);
-    await h.owner.refreshDispatchTray();
-    expect(h.createImage.mock.calls).toEqual([[light], [fallback]]);
-    expect(h.created[0]!.image.path).toBe(fallback);
-  });
-
-  it("preserves the empty-path fallback when the process has no resources directory", async () => {
-    const h = await harness();
-    h.runtime.resourcesPath = undefined;
-    await h.owner.refreshDispatchTray();
-    expect(h.createImage.mock.calls).toEqual([[""], [join(h.root, "build/icon.png")]]);
   });
 
   it.each([false, true])(

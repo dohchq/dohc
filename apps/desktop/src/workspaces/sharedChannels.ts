@@ -359,8 +359,6 @@ export async function syncJoinedSharedChannels(input: {
   // addition to the rotation's rows. A channel, not a grant: the pass may wait
   // in a queue, and a revoke plus re-grant replaces the share id while it does.
   priorityChannelWireId?: string;
-  // Required factory-selected operations prevent a rooted sync pass from
-  // silently falling back to the legacy TypeScript relay client.
   pull: (input: {
     rootDir: string;
     workspaceId: string;
