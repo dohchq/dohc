@@ -72,7 +72,7 @@ pub use blob::{
     put_binary_blob_with_sha,
 };
 pub use checkpoint::{CheckpointWait, HeldReader, WalPressure};
-pub use diagnostics::{CorruptionKind, DiagnosticBundle, classify};
+pub use diagnostics::{CorruptionKind, classify};
 pub use error::{SpaceShortfall, StorageError};
 pub use faults::{FaultAction, FaultInjector, FaultPoint, NoFaults};
 #[cfg(all(

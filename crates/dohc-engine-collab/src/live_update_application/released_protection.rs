@@ -770,7 +770,7 @@ fn validate_committed(
         .filter(|generation| generation >= requested)
         .ok_or(ValidationError::Uncommitted)?;
     #[cfg(any(test, feature = "test-support"))]
-    gate(shared, &tx)?;
+    gate(shared)?;
     let tails = protected_tails(&tx, doc, lineage)
         .map_err(|_| ValidationError::Failed)?
         .map(Arc::new);
@@ -784,8 +784,7 @@ fn validate_committed(
 }
 
 /// What tests hold the worker with: a pause at each validation's committed
-/// snapshot, failures to report or panics to raise instead of validating,
-/// and a scan of many statements that waits for close after its first.
+/// snapshot, and failures to report or panics to raise instead of validating.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct Gate {
@@ -793,16 +792,12 @@ struct Gate {
     waiting: bool,
     failures: u64,
     panics: u64,
-    /// Statements the next validation's stalled scan runs.
-    stall: u64,
-    /// How many of them ran.
-    stalled: u64,
     /// Tasks waiting for a validation to hold at the pause.
     wakers: Vec<Waker>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn gate(shared: &Shared, conn: &Connection) -> Result<(), ValidationError> {
+fn gate(shared: &Shared) -> Result<(), ValidationError> {
     let mut state = lock(&shared.state);
     if state.gate.failures > 0 {
         state.gate.failures -= 1;
@@ -812,11 +807,6 @@ fn gate(shared: &Shared, conn: &Connection) -> Result<(), ValidationError> {
         state.gate.panics -= 1;
         drop(state);
         panic!("a released-tail validation panicked");
-    }
-    let statements = std::mem::take(&mut state.gate.stall);
-    if statements > 0 {
-        drop(state);
-        return stall(shared, conn, statements);
     }
     state.gate.waiting = true;
     shared.changed.notify_all();
@@ -832,29 +822,6 @@ fn gate(shared: &Shared, conn: &Connection) -> Result<(), ValidationError> {
     state.gate.waiting = false;
     if state.closed {
         return Err(ValidationError::Closed);
-    }
-    Ok(())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn stall(shared: &Shared, conn: &Connection, statements: u64) -> Result<(), ValidationError> {
-    for ran in 1..=statements {
-        conn.query_row(
-            "WITH RECURSIVE steps(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM steps WHERE n<200)
-             SELECT count(*) FROM steps",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .map_err(|_| ValidationError::Failed)?;
-        let mut state = lock(&shared.state);
-        state.gate.stalled = ran;
-        shared.changed.notify_all();
-        while ran == 1 && !state.closed {
-            state = shared
-                .changed
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
     }
     Ok(())
 }
@@ -1030,30 +997,6 @@ impl ReleasedTails {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn stall_validation(&self, statements: u64) {
-        if let Some(shared) = &self.0 {
-            lock(&shared.state).gate.stall = statements;
-        }
-    }
-
-    /// How many statements the stalled scan ran, once its first did.
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn stalled_statements(&self) -> u64 {
-        self.0.as_ref().map_or(0, |shared| {
-            let mut state = lock(&shared.state);
-            while state.gate.stalled == 0 {
-                state = shared
-                    .changed
-                    .wait(state)
-                    .unwrap_or_else(PoisonError::into_inner);
-            }
-            state.gate.stalled
-        })
-    }
-
     /// How many validations wait in the queue, none of them running.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
@@ -1215,8 +1158,6 @@ pub fn protection(
         Read::Tails(None) => return Ok(Protection::Unprotected),
         Read::Pending(pending) => return Ok(Protection::Pending(Box::new(pending))),
     };
-    #[cfg(any(test, feature = "test-support"))]
-    HEAD_LOADS_HERE.with(|loads| loads.set(loads.get() + 1));
     let head = durable::load_doc_in(conn, key.doc)?;
     let head_digest = hex_sha256(&head.encode_full_state());
     Ok(Protection::Protected {
@@ -1239,8 +1180,6 @@ pub fn lineage_protection(
     lineage: &str,
     tails: &ReleasedTails,
 ) -> Result<LineageProtection, ApplicationError> {
-    #[cfg(any(test, feature = "test-support"))]
-    LINEAGE_CHECKS_HERE.with(|checks| checks.set(checks.get() + 1));
     Ok(match tails.read(conn, doc, lineage)? {
         Read::Tails(Some(tails)) => LineageProtection::Protected(tails),
         Read::Tails(None) => LineageProtection::Unprotected,
@@ -1307,28 +1246,6 @@ fn bound_restore_generation(
     }
 }
 
-/// How many times the calling thread loaded a head to decide its protection.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn released_head_loads_on_this_thread() -> u64 {
-    HEAD_LOADS_HERE.with(std::cell::Cell::get)
-}
-
-/// How many times the calling thread decided a lineage's protection from its
-/// tails alone.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn lineage_protection_checks_on_this_thread() -> u64 {
-    LINEAGE_CHECKS_HERE.with(std::cell::Cell::get)
-}
-
-/// How many stored bindings the calling thread decoded.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn binding_decodes_on_this_thread() -> u64 {
-    BINDING_DECODES_HERE.with(std::cell::Cell::get)
-}
-
 /// How many times this process read a released window's tails from a store,
 /// on any connection, for measurements that compare revisions.
 #[cfg(any(test, feature = "test-support"))]
@@ -1353,14 +1270,6 @@ pub fn on_released_tail_reader(hook: Option<fn(&mut Connection)>) {
 #[cfg(any(test, feature = "test-support"))]
 static READER_HOOK: std::sync::Mutex<Option<fn(&mut Connection)>> = std::sync::Mutex::new(None);
 
-/// How many times the calling thread read a released window's tails: a
-/// thread that decides on a worker's validations reads none.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn released_tail_scans_on_this_thread() -> u64 {
-    SCANS_HERE.with(std::cell::Cell::get)
-}
-
 /// How many times the calling thread committed to a tail's unproven work:
 /// a thread that decides on a worker's validations commits to none.
 #[cfg(any(test, feature = "test-support"))]
@@ -1371,11 +1280,7 @@ pub fn released_tail_commitments_on_this_thread() -> u64 {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    static SCANS_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static COMMITMENTS_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static HEAD_LOADS_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static LINEAGE_CHECKS_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static BINDING_DECODES_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The tails of the released window that protect the document's lineage, or
@@ -1387,10 +1292,7 @@ fn protected_tails(
     lineage: &str,
 ) -> Result<Option<ProtectedTails>, ApplicationError> {
     #[cfg(any(test, feature = "test-support"))]
-    {
-        SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        SCANS_HERE.with(|scans| scans.set(scans.get() + 1));
-    }
+    SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(
         window_work(conn, doc, lineage, Stop::NEVER, &mut Stop::NEVER.working())?.map(|work| {
             match work {

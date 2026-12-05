@@ -431,9 +431,6 @@ impl VersionFence {
         operation: &str,
         pause_after_capture: bool,
     ) -> Result<WorkspaceBarriers, WireError> {
-        if pause_after_capture && let Some(probe) = &self.capture_apply_probe {
-            probe.observe_version_fence_wait_if_armed();
-        }
         let capture = match cancellation {
             Some(cancellation) => {
                 tokio::select! {
