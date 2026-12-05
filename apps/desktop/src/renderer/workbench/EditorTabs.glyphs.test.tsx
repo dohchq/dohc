@@ -84,7 +84,7 @@ const KIND_GLYPHS: Array<[string, string]> = [
   [chatTabPath({ kind: "dm", id: "person one" }), "message-circle"],
   [versionCompareTabPath("try"), "layers"],
   [momentDiffTabPath("moment"), "file-diff"],
-  [GRAPH_TAB_PATH, "workflow"],
+  [GRAPH_TAB_PATH, "waypoints"],
   [HISTORY_TAB_PATH, "rotate-ccw-clock"],
 ];
 

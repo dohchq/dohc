@@ -18,7 +18,7 @@ import {
   MessageCircle,
   PenTool,
   Table2,
-  Workflow,
+  Waypoints,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -113,7 +113,7 @@ export const OBJECT_GLYPHS: Record<ObjectKind, LucideIcon> = {
   agent: AgentGlyph,
   compare: Layers,
   change: FileDiff,
-  graph: Workflow,
+  graph: Waypoints,
   history: History,
   news: Gift,
 };

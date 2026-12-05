@@ -4,6 +4,7 @@
 // only from each entry's matchStart/matchEnd offsets.
 
 import type { SearchResultsEvent, SearchResultsEventEntry } from "../../ipc/bridgeContract";
+import { stripMarkdown } from "../markdown/stripMarkdown";
 
 export interface SearchGroup {
   path: string;
@@ -166,11 +167,56 @@ export function previewForRow(entry: {
   const markdown = entry.surface === "chat" || MARKDOWN_PATH.test(entry.path);
   const marker = markdown ? (BLOCK_MARKER.exec(entry.preview)?.[0].length ?? 0) : 0;
   const cut = marker <= entry.matchStart ? marker : 0;
-  return {
+  const raw = {
     lead: entry.preview.slice(cut, entry.matchStart),
     match: entry.preview.slice(entry.matchStart, entry.matchEnd),
     tail: entry.preview.slice(entry.matchEnd),
   };
+  if (!markdown) return raw;
+  const linked = unwrapPageLinks(
+    raw.lead + raw.match + raw.tail,
+    raw.lead.length,
+    raw.lead.length + raw.match.length,
+  );
+  const stripped = stripMarkdown(linked.text, [{ start: linked.start, end: linked.end }]);
+  const kept = stripped.atoms[0];
+  if (!kept) return raw;
+  const text = stripped.text.trimStart();
+  const shift = stripped.text.length - text.length;
+  if (shift > kept.start) return raw;
+  return {
+    lead: text.slice(0, kept.start - shift),
+    match: text.slice(kept.start - shift, kept.end - shift),
+    tail: text.slice(kept.end - shift),
+  };
+}
+
+// micromark reads dohc's page links as plain text.
+const PAGE_LINK = /\[\[([^[\]|]+)(?:\|([^[\]]+))?\]\]/g;
+
+function unwrapPageLinks(
+  source: string,
+  start: number,
+  end: number,
+): { text: string; start: number; end: number } {
+  let text = "";
+  let from = 0;
+  let shift = 0;
+  let matchShift = 0;
+  for (const link of source.matchAll(PAGE_LINK)) {
+    const at = link.index;
+    const close = at + link[0].length;
+    const shown = link[2] ?? link[1];
+    const shownAt = close - 2 - shown.length;
+    const inside = start >= shownAt && end <= shownAt + shown.length;
+    if (start < close && end > at && !inside) continue;
+    text += source.slice(from, at) + shown;
+    from = close;
+    if (inside) matchShift = shift + shownAt - at;
+    else if (start >= close) matchShift = shift + link[0].length - shown.length;
+    shift += link[0].length - shown.length;
+  }
+  return { text: text + source.slice(from), start: start - matchShift, end: end - matchShift };
 }
 
 // Wrap-around selection move (CommandPalette semantics). -1 means "nothing

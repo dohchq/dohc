@@ -5,7 +5,7 @@ import type { CustomizePart } from "../settings/customize";
 import { MoreMenu } from "../ui/MoreMenu";
 import type { RelayShareTarget } from "../RelayShareDialog";
 // Type-only: erased at compile time, so this chunk stays lazy.
-import type { SearchView } from "../workbench/SearchView";
+import type { SearchNames, SearchView } from "../workbench/SearchView";
 import { SidePanel } from "../workbench/SidePanel";
 import {
   isViewId,
@@ -33,6 +33,8 @@ export interface ShellSidePanelProps {
   explorerView: ReactNode;
   search: ComponentProps<typeof SearchView>["search"];
   openSearchResult: ComponentProps<typeof SearchView>["onOpenResult"];
+  files: SearchNames["files"];
+  listingVisibility: SearchNames["visibility"];
   workspaceId: string;
   activeDocumentPath: string | null;
   focusedTabPath: string | null;

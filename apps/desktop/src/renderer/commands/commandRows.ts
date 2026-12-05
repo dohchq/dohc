@@ -54,7 +54,7 @@ export type CommandIconId =
   | "panel-right"
   | "files"
   | "message-circle"
-  | "workflow"
+  | "waypoints"
   | "history"
   | "layers"
   | "app-window"
@@ -240,7 +240,7 @@ export const COMMAND_ROWS = {
     label: "Show Graph",
     availability: "always",
     group: "Views",
-    icon: "workflow",
+    icon: "waypoints",
     keywords: ["links", "backlinks", "network"],
   },
   "show-history": {

@@ -267,7 +267,7 @@ describe("Explorer kind glyphs", () => {
         [chatTabPath({ kind: "dm", id: "person" }), "lucide-message-circle"],
         [versionCompareTabPath("try"), "lucide-layers"],
         [momentDiffTabPath("moment"), "lucide-file-diff"],
-        [GRAPH_TAB_PATH, "lucide-workflow"],
+        [GRAPH_TAB_PATH, "lucide-waypoints"],
       ];
       openEditors(
         cases.map(([path]) => path),

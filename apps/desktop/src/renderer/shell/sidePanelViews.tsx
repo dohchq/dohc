@@ -91,7 +91,17 @@ export const SIDE_PANEL_VIEWS: Readonly<Record<ViewId, SidePanelView>> = {
   search: {
     ...VIEW_IDENTITY.search,
     render: (context) => (
-      <SearchView search={context.search} onOpenResult={context.openSearchResult} />
+      <SearchView
+        search={context.search}
+        onOpenResult={context.openSearchResult}
+        names={{
+          files: context.files,
+          visibility: context.listingVisibility,
+          recent: context.wb.recentFiles,
+          pinned: context.wb.pinned,
+          onOpen: context.openPathWithHeading,
+        }}
+      />
     ),
   },
   graph: {

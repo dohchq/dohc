@@ -63,6 +63,26 @@ async function noticeRows(user: ReturnType<typeof userEvent.setup>) {
   return within(await screen.findByTestId("notice-center"));
 }
 
+describe("recent palette commands", () => {
+  it("lists the commands the palette ran first, newest first, the next time it opens", async () => {
+    const { bridge, run, user, zoomAt } = await shellAt();
+    zoomAt(0, 1);
+    await run("Zoom in");
+    zoomAt(1, 0);
+    await run("Zoom out");
+    await waitFor(() => expect(bridge.stepWindowZoom).toHaveBeenCalledTimes(2));
+
+    act(() => bridge.emitMenuCommand("command-palette"));
+    const results = await screen.findByRole("listbox", { name: "Results" });
+    expect([...results.children].slice(0, 3).map((row) => row.textContent)).toEqual([
+      "Recent",
+      expect.stringContaining("Zoom out"),
+      expect.stringContaining("Zoom in"),
+    ]);
+    await user.keyboard("{Escape}");
+  });
+});
+
 describe("palette commands with no visible result", () => {
   it("says when a zoom step changed nothing, and a zoom change from anywhere takes it back", async () => {
     const { bridge, run, saved, zoomAt } = await shellAt();

@@ -932,6 +932,7 @@ function WorkspaceShell(props: {
     hasCommittedListing,
     newestFilesRequest,
     prepareRestoredTabPruning,
+    visibility: listingVisibility,
   } = useWorkspaceListing(props.workspace.workspaceId);
   // Main's single answer to "does anything record here": when the
   // open-time decision produced no recorder (a shared view or a failed
@@ -7494,10 +7495,16 @@ function WorkspaceShell(props: {
       toggleSource,
     ],
   );
+  const [recentCommands, setRecentCommands] = useState<readonly CommandId[]>([]);
   const runCommand = useCallback(
-    (id: CommandId) => {
-      if (!openingCoverShown.current || COMMANDS_RUN_UNDER_COVER.has(id)) commandHandlers[id]();
-      else if (!COMMANDS_DROPPED_UNDER_COVER.has(id)) heldCommands.current.push(id);
+    (id: CommandId, fromPalette = false) => {
+      if (!openingCoverShown.current || COMMANDS_RUN_UNDER_COVER.has(id)) {
+        commandHandlers[id]();
+        if (fromPalette)
+          setRecentCommands((recent) =>
+            [id, ...recent.filter((other) => other !== id)].slice(0, 5),
+          );
+      } else if (!COMMANDS_DROPPED_UNDER_COVER.has(id)) heldCommands.current.push(id);
     },
     [commandHandlers],
   );
@@ -7512,7 +7519,7 @@ function WorkspaceShell(props: {
       shortcut: Object.hasOwn(SHORTCUTS, row.id)
         ? shortcutText(row.id as ShortcutId, platform)
         : undefined,
-      run: () => runCommand(row.id),
+      run: () => runCommand(row.id, true),
     }));
   }, [commandContext, runCommand]);
   // The start surface's tiles: each kind's existing create action, where the
@@ -10074,6 +10081,8 @@ function WorkspaceShell(props: {
                                   cachedGraph={sidebarCache.graph}
                                   onGraphSnapshot={saveGraphSidebarSnapshot}
                                   openPathWithHeading={openPathWithHeading}
+                                  files={files}
+                                  listingVisibility={listingVisibility}
                                   openGraphChatThread={openGraphChatThread}
                                   captureAvailable={captureAvailable}
                                   chatsAvailable={chatsAvailable}
@@ -11541,6 +11550,7 @@ function WorkspaceShell(props: {
                         {paletteOpen ? (
                           <CommandPalette
                             commands={commands}
+                            recent={recentCommands}
                             onClose={() => setPaletteOpen(false)}
                           />
                         ) : null}

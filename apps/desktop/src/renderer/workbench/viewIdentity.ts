@@ -1,4 +1,4 @@
-import { Files, History, MessageCircle, Search, Workflow, type LucideIcon } from "lucide-react";
+import { Files, History, MessageCircle, Search, Waypoints, type LucideIcon } from "lucide-react";
 import type { ViewId } from "./workbenchState";
 
 // What the rail, the panel header, Settings and the palette call each of
@@ -12,6 +12,6 @@ export const VIEW_IDENTITY: Readonly<Record<ViewId, ViewIdentity>> = {
   explorer: { label: "Explorer", Icon: Files },
   chats: { label: "Chats", Icon: MessageCircle },
   search: { label: "Search", Icon: Search },
-  graph: { label: "Graph", Icon: Workflow },
+  graph: { label: "Graph", Icon: Waypoints },
   history: { label: "History", Icon: History },
 };

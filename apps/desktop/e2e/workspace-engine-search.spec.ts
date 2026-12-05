@@ -96,6 +96,7 @@ test("search finds file content and a chat message; .env.local content never sur
     await expect(chatGroup).toBeVisible({ timeout: 20_000 });
     await expect(chatGroup.getByText("Chat", { exact: true })).toBeVisible();
 
+    await expect(page.getByTestId("search-results")).not.toHaveAttribute("aria-busy", "true");
     await chatGroup.getByTestId("search-result-row").first().click();
     await expect(page.getByTestId("linked-chat-thread")).toBeVisible({
       timeout: 20_000,

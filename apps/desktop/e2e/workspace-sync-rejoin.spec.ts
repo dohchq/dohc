@@ -436,6 +436,7 @@ test("join flow: paste the sync code, pick a folder, and the workspace arrives w
       .locator('[data-testid="search-result-group"]')
       .filter({ hasText: "Roadmap sync" });
     await expect(chatGroup).toBeVisible();
+    await expect(page.getByTestId("search-results")).not.toHaveAttribute("aria-busy", "true");
     await chatGroup.getByTestId("search-result-row").first().click();
     await expect(page.getByTestId("linked-chat-thread")).toBeVisible({
       timeout: 15_000,

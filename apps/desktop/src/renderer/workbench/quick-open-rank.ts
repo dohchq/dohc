@@ -245,15 +245,17 @@ export function rankPreparedQuickOpenPaths(
   query: string,
   paths: readonly PreparedQuickOpenPath[],
   limit: number,
+  options: { scattered?: boolean; nameOnly?: boolean } = {},
 ): string[] {
   const boundedLimit = Math.max(0, Math.floor(limit));
   if (boundedLimit === 0) return [];
 
-  const match = queryMatcher(query);
+  const match = queryMatcher(query, options);
   const selected: ScoredQuickOpenPath[] = [];
   for (const path of paths) {
     const cutoff = selected.length === boundedLimit ? selected[boundedLimit - 1].tier : TIER_FUZZY;
-    const tier = match(path.lowercasePath, path.lowercaseBasename, cutoff);
+    const text = options.nameOnly ? path.lowercaseBasename : path.lowercasePath;
+    const tier = match(text, path.lowercaseBasename, cutoff);
     if (tier === null) continue;
     insertBounded(selected, path, tier, boundedLimit);
   }

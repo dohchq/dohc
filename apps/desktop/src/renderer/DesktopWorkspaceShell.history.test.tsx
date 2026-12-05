@@ -365,7 +365,7 @@ describe("history page", () => {
     await user.click(await screen.findByTestId("engine-diff-restore-file"));
     const toast = await screen.findByTestId("workspace-shell-error");
     const tab = screen.getByTestId("tab-dohc://moment-diff/m-1");
-    expect(tab.textContent).toContain("Diff: plan");
+    expect(tab.textContent).toContain("plan, changes");
 
     broken = true;
     act(() => {
