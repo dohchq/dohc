@@ -278,7 +278,7 @@ function History(props: CollectionHistoryPanelProps) {
                   </dl>
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <span className="max-w-80 text-muted">
-                      Undo restores these values only if the record has not changed since.
+                      Undo works only if the record hasn't been edited since.
                     </span>
                     <SecondaryButton
                       className="flex items-center gap-1.5"
