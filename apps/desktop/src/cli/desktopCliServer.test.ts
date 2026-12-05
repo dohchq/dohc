@@ -2990,6 +2990,38 @@ it("reads a drawing from the caller's folder and answers with the caller's path"
   expect(f.dependencies.reads.drawingRead).not.toHaveBeenCalled();
 });
 
+// Any verb's { ok: false } exits 1: its reason goes to stderr, or with --json
+// the whole reply prints, so a script sees the refusal either way.
+it("exits 1 on a refusal and keeps the reply under --json", async () => {
+  const f = fixture(await createTestScratch("refusal-exit-cli-"));
+  await f.create().startDesktopCliServer();
+  const token = "a".repeat(64);
+  const cli = (...argv: string[]) =>
+    executeCli({
+      argv,
+      cwd: f.workspace.rootPath,
+      env: {},
+      request: async (request) => {
+        const response = cliTransportResponseSchema.parse(
+          JSON.parse(
+            await handleCliRequestLine(JSON.stringify({ ...request, token }), token, f.options()),
+          ),
+        );
+        if (!response.ok) throw new Error(response.error);
+        return response.result;
+      },
+    });
+  const reason = "Automation controls are unavailable in this workspace.";
+  expect(await cli("automation", "list", "tasks")).toEqual({
+    exitCode: 1,
+    stdout: "",
+    stderr: `dohc: ${reason}\n`,
+  });
+  const json = await cli("automation", "list", "tasks", "--json");
+  expect(json).toMatchObject({ exitCode: 1, stderr: "" });
+  expect(JSON.parse(json.stdout)).toEqual({ schemaVersion: 3, ok: false, reason });
+});
+
 it("gives CLI and MCP the IPC link answer in a share without Chats capture", async () => {
   const f = fixture(await createTestScratch("links-share-cli-"));
   f.setCapture(null);
