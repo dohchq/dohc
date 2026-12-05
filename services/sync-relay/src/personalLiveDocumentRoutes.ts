@@ -45,6 +45,8 @@ const REFUSAL_MESSAGES: Record<string, string> = {
   live_host_full: "This server is hosting as many documents for agents as it can.",
   live_hosting_unsupported: "This server does not host live documents for agents.",
   "live-document-without-lineage": "The owner must open this document in dohc on a desktop first.",
+  "live-seed-fidelity-refused":
+    "Live editing would change this file's Markdown. The owner can edit the file and retry.",
   "live-edit-unadmitted": LINK_REFUSALS.link_live_stopped.error,
   "document-unavailable": "The document is no longer at this path.",
   "workspace-changed": "The workspace changed. The owner must open the document again.",

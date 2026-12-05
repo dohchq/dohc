@@ -415,6 +415,7 @@ const START_FAILED: Readonly<Record<LiveNoteStartFailure, string>> = {
 const RESUMABLE = new Set([
   "session-host-refused",
   "live-document-without-lineage",
+  "live-seed-fidelity-refused",
   "live-edit-unadmitted",
   "live-history-over-budget",
   "live-start-failing",
@@ -476,11 +477,13 @@ export function serviceHostReadiness(options: {
         reason:
           block === "without-lineage"
             ? "live-document-without-lineage"
-            : block === "live-edit-unadmitted"
-              ? "live-edit-unadmitted"
-              : block === "history-over-budget"
-                ? "live-history-over-budget"
-                : "session-host-refused",
+            : block === "seed-fidelity"
+              ? "live-seed-fidelity-refused"
+              : block === "live-edit-unadmitted"
+                ? "live-edit-unadmitted"
+                : block === "history-over-budget"
+                  ? "live-history-over-budget"
+                  : "session-host-refused",
       };
     if (host.holdReason(row) === "hosted-conflict-parent-withheld")
       return { ...base, status: "unavailable", reason: "conflict-parent-withheld" };

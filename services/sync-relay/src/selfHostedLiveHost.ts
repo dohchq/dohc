@@ -24,6 +24,7 @@ import type { ServiceKeptEdits } from "./storage/serviceKeptEdits";
 import { deriveServiceHostBearer } from "./serviceHostCredential";
 import type { LiveHostChanges } from "./relayWriteChanges";
 import { captureLiveHostRevision } from "./storage/readRevision";
+import { hostedSeedSource } from "./storage/objectIndex";
 import { startServiceLiveHost, type ServiceHostedSet } from "./serviceLiveHost";
 import { selfHostLiveProfile } from "./selfHostLiveProfile";
 import { discoverServiceHostDocuments } from "./serviceHostEnrollmentRoutes";
@@ -478,6 +479,13 @@ export async function startSelfHostedLiveHost(options: {
       storage.failLapsedLiveNoteStarts(options.nowMs?.() ?? Date.now(), (row) => {
         const block = current?.blocked(row);
         if (block === "refused") return "refused";
+        if (block === "seed-fidelity") return undefined;
+        if (
+          hostedSeedSource(storage, row) &&
+          storage.readServiceHostFeedScope(row.workspaceId)?.editShared.has(row.objectId) &&
+          !(block === "without-lineage" && storage.mainLiveLineageExists(row))
+        )
+          return current?.failing(row) ? "failing" : undefined;
         return storage.mainLiveLineageExists(row) ? "failing" : "no-lineage";
       });
       selected = selection();
@@ -538,16 +546,17 @@ export async function startSelfHostedLiveHost(options: {
         refused.add(key);
         const document = `Live editing of object ${row.objectId} in workspace ${row.workspaceId}`,
           store = `Its store ${storeName(row)} is kept.`;
-        // Until the session host can start a document's Y.Doc itself, a device must.
         options.onError?.(
           new ServerLogError(
             block === "without-lineage"
               ? `${document} cannot start: the document has no live-editing history. It starts once its owner opens it in dohc on a desktop. ${store}`
-              : block === "live-edit-unadmitted"
-                ? `${document} is held: the session host hasn't applied an edit to the document. Its owner can resume live editing in dohc to try again. ${store}`
-                : block === "history-over-budget"
-                  ? `${document} cannot start: its edit history is past what this server reads or checks. It tries again later, or when its owner resumes live editing in dohc. ${store}`
-                  : `${document} stopped until its owner tries again. ${store}`,
+              : block === "seed-fidelity"
+                ? `${document} cannot start because live editing would change the file's Markdown. ${store}`
+                : block === "live-edit-unadmitted"
+                  ? `${document} is held: the session host hasn't applied an edit to the document. Its owner can resume live editing in dohc to try again. ${store}`
+                  : block === "history-over-budget"
+                    ? `${document} cannot start: its edit history is past what this server reads or checks. It tries again later, or when its owner resumes live editing in dohc. ${store}`
+                    : `${document} stopped until its owner tries again. ${store}`,
           ),
         );
       }

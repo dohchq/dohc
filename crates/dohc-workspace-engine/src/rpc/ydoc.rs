@@ -339,6 +339,8 @@ struct YdocOpenParams {
     /// open.
     #[serde(default)]
     seed_limit_bytes: Option<usize>,
+    #[serde(default)]
+    require_exact_seed: bool,
 }
 
 #[derive(Serialize)]
@@ -1484,6 +1486,40 @@ impl EngineService {
         Ok(json!({ "retryDeliveryId": delivery_id }))
     }
 
+    pub(super) fn configured_seed_request(&self, request: &dohc_engine_protocol::Request) -> bool {
+        let params = &request.params;
+        if request.method == "ydoc.open" {
+            return params["requireExactSeed"] == true
+                && params["contentKind"] == "richdoc"
+                && params["versionId"] == "main"
+                && params["expectedObjectId"].is_string()
+                && params["allowLossySourceSha256"].is_null()
+                && params["seedFromArtifact"] != true;
+        }
+        if !matches!(
+            request.method.as_str(),
+            "versionedText.readBlob" | "ydoc.recordUpdate" | "ydoc.close" | "ydoc.evict"
+        ) {
+            return false;
+        }
+        let sessions = lock(&self.sessions);
+        sessions.iter().any(|(id, session)| {
+            Some(&session.workspace) == request.workspace.as_ref()
+                && session.owner_seed_source.as_ref().is_some_and(|source| {
+                    source.require_exact
+                        && match request.method.as_str() {
+                            "versionedText.readBlob" => params["sha256"] == source.blob_sha256,
+                            "ydoc.recordUpdate" => {
+                                params["sessionId"] == *id && params["seed"] == true
+                            }
+                            "ydoc.close" => params["sessionId"] == *id && params["settle"] == false,
+                            "ydoc.evict" => params["sessionId"] == *id,
+                            _ => false,
+                        }
+                })
+        })
+    }
+
     pub(super) async fn ydoc_open(
         &self,
         ctx: &RequestContext,
@@ -1501,6 +1537,12 @@ impl EngineService {
             .as_deref()
             .map(parse_ydoc_content_kind)
             .transpose()?;
+        if params.require_exact_seed && requested_kind != Some(ContentKind::Richdoc) {
+            return Err(WireError::new(
+                ErrorCode::InvalidParams,
+                "requireExactSeed requires contentKind richdoc",
+            ));
+        }
         if params.seed_from_artifact && requested_kind != Some(ContentKind::Scene) {
             return Err(WireError::new(
                 ErrorCode::InvalidParams,
@@ -1592,6 +1634,26 @@ impl EngineService {
                     }
                     other => map_runtime(RuntimeError::Collab(other)),
                 })?;
+        if params.require_exact_seed && self.configured_live_host.get().is_some() {
+            let held = open.actor.location();
+            let key = probe.key.clone();
+            let path = params.path.clone();
+            let ready = tokio::task::spawn_blocking(move || {
+                held.open_reader()
+                    .map_err(|_| workspace_unavailable())?
+                    .read_with(|conn| dohc_engine_sync::ready_seed_target(conn, &key, &path))
+                    .map_err(|_| workspace_unavailable())
+            })
+            .await
+            .map_err(|_| workspace_unavailable())??;
+            self.configured_ordinary_workspace(ctx, &handle)?;
+            if !ready {
+                return Err(WireError::new(
+                    ErrorCode::Conflict,
+                    "hosted-document-unready",
+                ));
+            }
+        }
         let mut state = open
             .actor
             .ydoc_open_state_with_artifact_seed(
@@ -1628,6 +1690,13 @@ impl EngineService {
         // automation triggers (ADR 0008).
         for facts in &state.record_facts {
             emit_record_events(&self.events, &open.workspace_id, facts);
+        }
+        if params.require_exact_seed
+            && (state.lineage_existing || state.owner_seed_source.is_none())
+        {
+            return Err(map_runtime(RuntimeError::Collab(
+                CollabError::SeedSourceChanged,
+            )));
         }
         // With no head, the session expects an empty file when it finds New
         // File's empty file, or when it continues a document whose file has
@@ -1845,7 +1914,10 @@ impl EngineService {
                 author_settlement: AuthorSettlementQueue::default(),
                 last_settled_sha: None,
                 open_head_sha,
-                owner_seed_source: state.owner_seed_source,
+                owner_seed_source: state.owner_seed_source.map(|mut source| {
+                    source.require_exact = params.require_exact_seed;
+                    source
+                }),
                 _lease: lease,
             },
         );

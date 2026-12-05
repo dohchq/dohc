@@ -134,6 +134,10 @@ export function isYdocUnsettledCloseRefusal(error: unknown): boolean {
   return refusalMessageOf(error) === "ydoc-unsettled-close";
 }
 
+export function isYdocSeedFidelityRefusal(error: unknown): boolean {
+  return causeChainHasRefusal(error, "INVALID_PARAMS", "ydoc-seed-fidelity-refused");
+}
+
 // The write reused an idempotency key that already recorded other content.
 // The engine recorded nothing of it, and resending under that key cannot land.
 export function isIdempotencyKeyReuseRefusal(error: unknown): boolean {

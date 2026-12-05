@@ -308,7 +308,14 @@ fn originate_ydoc_base_inner(
     // Check replication before the claim. A later refusal in the caller's
     // append or backfill transaction would otherwise roll back real work with
     // a claim that should never have started.
-    if !can_originate_local_bases_in_tx(tx, &key.workspace_id)? {
+    let can_originate = if seed.is_some_and(|source| source.require_exact)
+        && crate::hosted::is_hosted(tx, &key.workspace_id)?
+    {
+        crate::hosted::ready_seed_target(tx, key, path)?
+    } else {
+        can_originate_local_bases_in_tx(tx, &key.workspace_id)?
+    };
+    if !can_originate {
         return Ok(BaseOrigination::NothingToDo);
     }
     let catch_up: Option<String> = if marker.file_export_lane

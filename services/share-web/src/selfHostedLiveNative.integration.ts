@@ -1,4 +1,6 @@
 import { request as httpRequest } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
+import { chromium, expect as browserExpect } from "@playwright/test";
 import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -14,6 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve, toNamespacedPath } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { WebSocket } from "ws";
 import { getCookies, parseSetCookieHeader } from "better-auth/cookies";
@@ -25,6 +28,7 @@ import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidatio
 import { createLiveRooms } from "../../sync-relay/src/liveRoom.js";
 import { readOrdinaryActivationBasis } from "../../sync-relay/src/storage/ordinaryActivationBasis.js";
 import { createEngineClient } from "../../../packages/workspace-engine-client/src/daemon/engineClient.js";
+import { VersionedLiveAdapter } from "../../../packages/workspace-engine-client/src/versioned/versionedLiveAdapter.js";
 import { YdocLiveAdapter } from "../../../packages/workspace-engine-client/src/ydoc/ydocLiveAdapter.js";
 import { serveFetchHandler } from "@dohc/service-http";
 import { createWorkspaceAuth } from "@dohc/workspace-auth/betterAuth";
@@ -42,9 +46,16 @@ import { startServiceLiveHost } from "../../sync-relay/src/serviceLiveHost.js";
 import { startSelfHostedLiveHost } from "../../sync-relay/src/selfHostedLiveHost.js";
 import { authorizeServiceHostReplication } from "../../sync-relay/src/serviceHostCredential.js";
 import { createServiceHostReplication } from "../../sync-relay/src/serviceHostReplication.js";
-import { createServiceHostEnrollmentRoutes } from "../../sync-relay/src/serviceHostEnrollmentRoutes.js";
+import {
+  createServiceHostEnrollmentRoutes,
+  serviceHostReadiness,
+} from "../../sync-relay/src/serviceHostEnrollmentRoutes.js";
 import { selfHostLiveProfile } from "../../sync-relay/src/selfHostLiveProfile.js";
-import { RECLAIM_RETENTION_MS } from "../../sync-relay/src/liveHostingLimits.js";
+import {
+  LIVE_NOTE_START_MAX_MS,
+  RECLAIM_RETENTION_MS,
+} from "../../sync-relay/src/liveHostingLimits.js";
+import { LIVE_MARKDOWN_SEED_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { createSyncRelayHandler } from "../../sync-relay/src/server.js";
 import {
   createNamedLiveRoutes,
@@ -66,16 +77,19 @@ import {
   runNativeOwnerDeliveryPass,
 } from "../../../apps/desktop/src/workspaces/nativeOwnerDelivery.js";
 import { readyOwnerDeliveryDocuments } from "../../../apps/desktop/src/workspaces/serverOwnerDelivery.js";
+import { realDaemonReaderConfig } from "../../../apps/desktop/src/testing/realDaemonWorkspaceSessions.js";
 import { createLiveTickets } from "../../sync-relay/src/liveTickets.js";
 import { createLinkLiveHttp } from "../../sync-relay/src/linkLiveHttp.js";
 import { hashLinkBearer } from "../../sync-relay/src/linkSecurity.js";
 import { holderLinkAuthority } from "../../sync-relay/src/liveTickets.test-helper.js";
 import { linkRefusalBody } from "@dohc/security-contract/link-refusal";
+import { liveNoteStanding } from "../../sync-relay/src/linkRefusal.js";
 import { createLiveHostReports } from "../../sync-relay/src/namedLiveHostReports.js";
 import { createNamedFrameChanges } from "../../sync-relay/src/liveHostChanges.js";
 import { createShareWebApplication } from "./server.js";
 import { createLiveGateway } from "./liveGateway.js";
 import { createNamedLiveRelayRoute, namedLiveGatewayRequest } from "./namedLiveRelayRoute.js";
+import { ensureLocalhostTls } from "./testing/device-control/localhostTls.js";
 import {
   createNamedLiveBrowserTransport,
   type NamedLiveBrowserState,
@@ -196,6 +210,8 @@ const harness = vi.hoisted(() => ({
   unreachable: new Set<string>(),
   // While set, each push is answered as though nothing were left to push, and never reaches the engine.
   unpublished: false,
+  onRequest: undefined as undefined | ((method: string, params: unknown) => Promise<void> | void),
+  onReply: undefined as undefined | ((method: string, params: unknown) => Promise<void> | void),
   // While set, the owner's pushes reach the relay naming no seed, as an older engine or sync enrolment sends a base.
   unnamedSeeds: false,
   // The service host's hosted pull replies, in order.
@@ -304,6 +320,7 @@ vi.mock("../../../packages/workspace-engine-client/src/daemon/index.js", async (
                   params: loopback(args[0].params as { relay: { baseUrl: string } }),
                 };
               const response = await trace(method, async () => {
+                await harness.onRequest?.(method, args[0].params);
                 if (harness.unreachable.has(method))
                   throw new Error(`${method} did not reach the engine.`);
                 if (harness.unpublished && method === "sync.push") {
@@ -322,6 +339,7 @@ vi.mock("../../../packages/workspace-engine-client/src/daemon/index.js", async (
               });
               const result = response.result as Record<string, any>,
                 withheld = harness.withhold;
+              await harness.onReply?.(method, args[0].params);
               if (method === "sync.pullHosted") harness.pulls.push(result);
               if (method === "liveApplication.releaseActivation") harness.releases.push(result);
               if (withheld?.method === method && withheld.when(result)) {
@@ -1740,7 +1758,7 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
  * engine. The owner has pushed docs/a.md and shared docs/ with Edit, and the
  * host has completed the document's activation.
  */
-async function openSelfHostProof(name: string) {
+async function openSelfHostProof(name: string, useBrowser = false) {
   const { executable, expectedHash, output, connectionString } = proofInputs();
   const root = mkdtempSync(join(resolve(output), `${name}-`)),
     hostRoot = join(root, "service"),
@@ -1755,6 +1773,8 @@ async function openSelfHostProof(name: string) {
     holdApplication: undefined,
     unreachable: new Set(),
     unpublished: false,
+    onRequest: undefined,
+    onReply: undefined,
     pulls: [],
     releases: [],
     transforms: [],
@@ -1770,6 +1790,8 @@ async function openSelfHostProof(name: string) {
     connectionTimeoutMillis: 30_000,
   });
   const closes: (() => Promise<void>)[] = [];
+  let publicHttps: ReturnType<typeof createHttpsServer> | undefined;
+  let browserOrigin = audience;
   let schemaCreated = false,
     deployment: ReturnType<typeof openRelayDeployment> | undefined;
   let supervisor: Awaited<ReturnType<typeof startSelfHostedLiveHost>> | undefined,
@@ -1802,6 +1824,22 @@ async function openSelfHostProof(name: string) {
     if (errors.length) throw new AggregateError(errors, "Self-host proof cleanup failed.");
   }
   try {
+    if (useBrowser) {
+      vi.stubEnv("DOHC_ENGINE_READER_CONFIG", realDaemonReaderConfig());
+      closes.push(async () => {
+        vi.unstubAllEnvs();
+      });
+      const tls = await ensureLocalhostTls();
+      const https = createHttpsServer({
+        key: readFileSync(tls.key),
+        cert: readFileSync(tls.certificate),
+      });
+      https.listen(0, "127.0.0.1");
+      await once(https, "listening");
+      publicHttps = https;
+      browserOrigin = `https://127.0.0.1:${(https.address() as { port: number }).port}`;
+      closes.push(() => new Promise<void>((done) => https.close(() => done())));
+    }
     await admin.connect();
     await admin.query(`CREATE SCHEMA "${schema}"`);
     schemaCreated = true;
@@ -1819,7 +1857,7 @@ async function openSelfHostProof(name: string) {
       pool,
       baseURL: "https://auth.example.test",
       secret: "service-activation-proof-secret-at-least-32-characters",
-      trustedOrigins: [audience],
+      trustedOrigins: [browserOrigin],
       sendEmail: async () => undefined,
     });
     const password = "service-activation-proof-password";
@@ -1872,7 +1910,7 @@ async function openSelfHostProof(name: string) {
       });
       relayApp = createSyncRelayHandler({
         storage,
-        shareWebOrigin: audience,
+        shareWebOrigin: browserOrigin,
         relayExchangeKey: exchangeKey,
         resolveActor,
         namedBrowserSessionLimits: profile.browserSessions,
@@ -1883,17 +1921,20 @@ async function openSelfHostProof(name: string) {
     const relayRead = new DatabaseSync(join(root, "relay/relay.sqlite"), { readOnly: true });
     closes.push(async () => relayRead.close());
     let enrollment: ReturnType<typeof createServiceHostEnrollmentRoutes> | undefined;
+    let browserRoutes: ReturnType<typeof createNamedLiveRoutes> | undefined;
     const relayHttp = serveFetchHandler({
       handler: (request) =>
         request.headers.get("authorization")?.startsWith("Bearer dohc-service-v1.")
           ? serviceReplication(request)
           : new URL(request.url).pathname.endsWith("/live-host")
             ? enrollment!(request)
-            : harness.unnamedSeeds &&
-                request.method === "POST" &&
-                new URL(request.url).pathname.endsWith("/log")
-              ? withoutSeedNames(request).then(relayApp)
-              : relayApp(request),
+            : browserRoutes && new URL(request.url).pathname === "/sync/live/named-tickets"
+              ? browserRoutes.handle(request)
+              : harness.unnamedSeeds &&
+                  request.method === "POST" &&
+                  new URL(request.url).pathname.endsWith("/log")
+                ? withoutSeedNames(request).then(relayApp)
+                : relayApp(request),
       maxBodyBytes: () => 8_000_000,
       oversized: () => new Response(null, { status: 404 }),
       failure: () => new Response(null, { status: 500 }),
@@ -1964,26 +2005,31 @@ async function openSelfHostProof(name: string) {
     await rpc("sync.probe", { workspaceId: "workspace" });
     const mainVersionId = (await rpc("versions.ensureMain", {})).id as string;
     await push();
-    // A rich document the owner writes and edits ordinarily on their device, each change pushed to the relay.
-    // Unless `seeded`, it is only written as text, as an agent writes it, until `open` opens it as the desktop does.
-    // `firstVersion` changes the Y.Doc before it becomes the document's first version.
+    const writeOrdinary = async (path: string, text: string, agent = false) => {
+      mkdirSync(dirname(join(ownerRoot, path)), { recursive: true });
+      writeFileSync(join(ownerRoot, path), text);
+      const files = new VersionedLiveAdapter(owner!, handle, { workspaceId: "workspace" });
+      const written = await files.writeTextFile({
+        workspaceId: "workspace",
+        versionId: mainVersionId,
+        path,
+        text,
+        metadata: { origin: "api" },
+        ...(agent && { author: { kind: "agent", agentId: "writer", onBehalfOf: ownerUser.id } }),
+      });
+      return written.object.id;
+    };
+    // Unless seeded, publish only the ordinary file. The desktop open is separate.
     const ownerDocument = async (
       path: string,
       text: string,
       {
         seeded = true,
+        agent = false,
         firstVersion,
-      }: { seeded?: boolean; firstVersion?: (doc: Y.Doc) => void } = {},
+      }: { seeded?: boolean; agent?: boolean; firstVersion?: (doc: Y.Doc) => void } = {},
     ) => {
-      mkdirSync(dirname(join(ownerRoot, path)), { recursive: true });
-      writeFileSync(join(ownerRoot, path), text);
-      const objectId = (
-        await rpc(
-          "versionedText.write",
-          { workspaceId: "workspace", versionId: mainVersionId, path, text, origin: "api" },
-          randomUUID(),
-        )
-      ).object.id as string;
+      const objectId = await writeOrdinary(path, text, agent);
       // The owner's Y.Doc, as its engine holds it. It records no source, so `text` is in the engine's form, with its final newline.
       const doc = markdownToYDoc(text);
       firstVersion?.(doc);
@@ -2055,6 +2101,22 @@ async function openSelfHostProof(name: string) {
         markdown: () => yDocToMarkdown(doc),
         edit: (change: (doc: Y.Doc) => void, editPath = path) => edit(change, undefined, editPath),
         open,
+        async publishDesktopSeed() {
+          const session = await rpc("ydoc.open", {
+            versionId: mainVersionId,
+            path,
+            expectedObjectId: objectId,
+            contentKind: "richdoc",
+          });
+          await rpc("ydoc.recordUpdate", {
+            sessionId: session.sessionId,
+            updateBase64: Buffer.from(baseline).toString("base64"),
+            seed: true,
+            expectedLineageClaimId: session.lineageClaimId,
+          });
+          await rpc("ydoc.close", { sessionId: session.sessionId, settle: false });
+          await push();
+        },
       };
     };
     const first = await ownerDocument("docs/a.md", "Hello\n"),
@@ -2102,7 +2164,8 @@ async function openSelfHostProof(name: string) {
     // How many passes in a row the daemons of this proof ended idle. Below zero, the next pass to end does not count.
     // And how many reconciliations its supervisors ended.
     let idlePasses = 0,
-      reconciliations = 0;
+      reconciliations = 0,
+      restartTime: number | undefined;
     const startSupervisor = async () => {
       supervisor = await startSelfHostedLiveHost({
         trustedAccount: (accountId: string) => ({ accountId, name: accountId }),
@@ -2113,6 +2176,7 @@ async function openSelfHostProof(name: string) {
         engineExecutable: executable,
         relayOrigin: "https://service-activation-relay.example.test",
         key: Buffer.from(ticketKey),
+        nowMs: () => restartTime ?? Date.now(),
         onError: (error) => {
           reports.push(error instanceof Error ? error.message : String(error));
         },
@@ -2144,6 +2208,116 @@ async function openSelfHostProof(name: string) {
       const host = supervisor?.current();
       if (!host) throw new Error("No service daemon is running.");
       return host;
+    };
+    const browserShare = async () => {
+      if (!publicHttps) throw new Error("Browser proof was not enabled.");
+      const authHttp = serveFetchHandler({
+        handler: (request) => auth.handler(request),
+        maxBodyBytes: () => 8192,
+        oversized: () => new Response(null, { status: 404 }),
+        failure: () => new Response(null, { status: 500 }),
+      });
+      authHttp.listen(0, "127.0.0.1");
+      await once(authHttp, "listening");
+      closes.push(() => new Promise<void>((done) => authHttp.close(() => done())));
+      const authUrl = `http://127.0.0.1:${(authHttp.address() as { port: number }).port}`,
+        publicHosts = new Set([new URL(browserOrigin).host]),
+        captureNative: ReturnType<typeof live>["captureNative"] = (...args) =>
+          live().captureNative(...args);
+      const routes = createNamedLiveRoutes({
+        kind: "named",
+        storage,
+        publicOrigin: browserOrigin,
+        exchangeKey,
+        frames,
+        hosts: new Set([new URL(relayUrl).host]),
+        limits: routeLimits,
+        bounds: profile.namedLive.host,
+        validate,
+        captureNative,
+        sessionHostBlocked: (document) => supervisor?.sessionBlock(document),
+        liveNote(document) {
+          const row = storage.readServiceHostEnrollmentByObjectId(
+            document.workspaceId,
+            document.objectId,
+          );
+          if (!row || !supervisor) return undefined;
+          const readiness = serviceHostReadiness({
+            storage,
+            history,
+            host: supervisor,
+            activation: activations,
+          });
+          return liveNoteStanding(row.note.state, () => readiness.state(row));
+        },
+        sessions: { resolve: relayApp.resolveNamedBrowserSession },
+        tickets: createLiveTickets({
+          storage,
+          audience: browserOrigin,
+          key: ticketKey,
+          hostReports: createLiveHostReports({ storage, captureNative }),
+        }),
+      });
+      browserRoutes = routes;
+      closes.push(async () => routes.close());
+      relayHttp.on(
+        "upgrade",
+        (request, socket, head) => void routes.handleUpgrade(request, socket, head),
+      );
+      const app = createShareWebApplication({
+        relayUrl,
+        publicRelayUrl: browserOrigin,
+        relayExchangeKey: exchangeKey,
+        publicHosts,
+        accountAuth: { publicOrigin: browserOrigin, upstreamUrl: authUrl },
+        namedBrowserSessionLimits: browserLimits,
+        namedLiveTickets: true,
+        namedRecipientBrowserLimits: profile.editor,
+        viewerAssetsDir: fileURLToPath(new URL("../viewer/dist", import.meta.url)),
+      });
+      const gateway = createLiveGateway({
+        publicOrigin: browserOrigin,
+        publicHosts,
+        limits: profile.gateway,
+        resolveSession: async (request, discriminator, signal) => {
+          const authenticated = namedLiveGatewayRequest(request, browserOrigin, signal);
+          return authenticated
+            ? app.resolveNamedBrowserSession(authenticated, discriminator)
+            : null;
+        },
+        openHostRoute: createNamedLiveRelayRoute({
+          relayUrl,
+          publicOrigin: browserOrigin,
+          exchangeKey,
+          handshakeTimeoutMs: 30_000,
+        }),
+      });
+      closes.push(async () => gateway.close());
+      const http = serveFetchHandler({
+        handler: app.handle,
+        maxBodyBytes: () => 8192,
+        oversized: () => new Response(null, { status: 404 }),
+        failure: () => new Response(null, { status: 500 }),
+      });
+      publicHttps.on("request", (request, response) => http.emit("request", request, response));
+      publicHttps.on(
+        "upgrade",
+        (request, socket, head) => void gateway.handleUpgrade(request, socket, head),
+      );
+      const browser = await chromium.launch({ headless: true });
+      closes.push(() => browser.close());
+      return async (path: string) => {
+        const context = await browser.newContext({ ignoreHTTPSErrors: true });
+        const page = await context.newPage();
+        await page.goto(`${browserOrigin}/s/edit/grant`);
+        await page.getByLabel("Email", { exact: true }).fill(namedUser.email);
+        await page.getByLabel("Password", { exact: true }).fill(password);
+        await page.getByRole("button", { name: "Sign in", exact: true }).click();
+        await page.getByRole("button", { name: path, exact: true }).click();
+        const editor = page.getByRole("textbox", { name: "Shared file editor" });
+        await browserExpect(editor).toHaveAttribute("contenteditable", "true", { timeout: 30_000 });
+        return { context, page, editor };
+      };
     };
     const ownerFrameHost = async (document: typeof first.document, signal?: AbortSignal) => {
       const binding = storage.resolveCurrentLiveDocumentBinding({
@@ -2261,6 +2435,18 @@ async function openSelfHostProof(name: string) {
       relayRead,
       reports,
       ownerDocument,
+      async writeOrdinary(path: string, text: string) {
+        const objectId = await writeOrdinary(path, text);
+        await push();
+        return objectId;
+      },
+      browserShare,
+      async closeOwner() {
+        const closing = owner;
+        owner = undefined;
+        closing?.close();
+        await closing?.waitForExit();
+      },
       ownerFrameHost,
       validate,
       ownerEdit: first.edit,
@@ -2423,10 +2609,11 @@ async function openSelfHostProof(name: string) {
       },
       /** Stops the running daemon, as when it loses an engine reply. The supervisor starts another. */
       retire: () => live().close(),
-      restartRelay: async () => {
+      restartRelay: async (nowMs?: number) => {
         await stopSupervisor();
         deployment!.storage.close();
         openRelay();
+        restartTime = nowMs;
         await startSupervisor();
       },
       /** What browsers are told about live editing of the document, as the relay's `main.ts` decides it. */
@@ -2706,8 +2893,9 @@ async function withoutSeedNames(request: Request): Promise<Request> {
 async function withSelfHostProof(
   name: string,
   run: (proof: SelfHostProof) => Promise<Record<string, unknown>>,
+  useBrowser = false,
 ) {
-  const { proof, close } = await openSelfHostProof(name);
+  const { proof, close } = await openSelfHostProof(name, useBrowser);
   try {
     const results = await run(proof);
     expect(hash(readFileSync(proof.executable))).toBe(proof.expectedHash);
@@ -2754,10 +2942,12 @@ it.each(["names it", "names none"] as const)(
       await withSelfHostProof(
         `self-host-ordinary-seed-${naming.replace(" ", "-")}`,
         async (proof) => {
+          await proof.stopSupervisor();
           const page = await proof.ownerDocument("docs/seeded.md", "From a file\n", {
             seeded: false,
           });
           const seed = await page.open();
+          await proof.startSupervisor();
           const clients = [...Y.parseUpdateMeta(seed).to.keys()];
           expect(clients).toHaveLength(1);
           const [seedClientId] = clients as [number];
@@ -4401,73 +4591,440 @@ it(
   180000,
 );
 
-// Until the session host starts a document's Y.Doc itself, a file only
-// written as text has nothing to activate, so it blocks instead of retrying.
-// Its owner only opens it, as the Notice tells them, and the lineage that
-// reaches the relay gives it one more attempt, which activates it.
+const admittedBases = (proof: SelfHostProof, objectId: string) =>
+  proof.relayRead
+    .prepare(
+      `SELECT payload_json AS payload, blob.content AS bytes
+       FROM sync_relay_log row JOIN sync_relay_blobs blob ON blob.workspace_id=row.workspace_id
+         AND blob.sha256=json_extract(row.payload_json,'$.updateBlobSha256')
+      WHERE row.workspace_id='workspace' AND row.op_kind='ydoc.update' AND row.relay_admission IS NULL
+        AND json_extract(row.payload_json,'$.objectId')=? AND json_extract(row.payload_json,'$.isBaseState')=1`,
+    )
+    .all(objectId) as { payload: string; bytes: Uint8Array }[];
+
+const ordinaryHead = (proof: SelfHostProof, objectId: string) =>
+  proof.storage.objectMoment({ workspaceId: "workspace", versionId: "main", objectId });
+
+const refusedBases = (proof: SelfHostProof) =>
+  proof.relayRead
+    .prepare(
+      "SELECT COUNT(*) AS count FROM sync_relay_log WHERE op_kind='relay.refused' AND json_extract(payload_json,'$.opKind')='ydoc.update' AND origin_id LIKE 'service-host:%'",
+    )
+    .get()?.count;
+
+const readyFirstSeed = (proof: SelfHostProof, path: string) =>
+  vi.waitFor(
+    () => {
+      const ready = proof.activation(path);
+      expect(ready?.completed).toBe(true);
+      return ready!;
+    },
+    { timeout: 30_000 },
+  );
+
 it(
-  "blocks a document written only as text, and activates it once its owner opens it",
+  "opens an agent-written file in two Chromium Edit shares with the desktop offline",
+  { tags: ["chromium"], timeout: 120_000 },
   () =>
-    withSelfHostProof("self-host-without-lineage", async (proof) => {
-      const attempts = () => proof.started("captureOwnerActivation"),
-        from = harness.calls.length;
-      const failures = () =>
-        harness.calls
-          .slice(from)
-          .filter((call) => call.method === "captureOwnerActivation" && call.status === "failed")
-          .map((call) => call.message);
-      const plain = await proof.ownerDocument("docs/plain.md", "Written as text", {
-        seeded: false,
-      });
-      const refused = {
-        path: "docs/plain.md",
-        objectId: plain.objectId,
-        status: "unavailable",
-        reason: "live-document-without-lineage",
-        record: expect.objectContaining({ state: "starting" }),
-        actions: ["stop", "resume"],
-      };
-      await vi.waitFor(async () => expect(await proof.documents()).toContainEqual(refused), {
-        timeout: 30000,
-      });
-      expect(failures().at(-1)).toContain("live-document-without-lineage");
-      expect(failures().filter((message) => !message?.includes("hosted-document-unready"))).toEqual(
-        [expect.stringContaining("live-document-without-lineage")],
-      );
-      // Later passes leave it alone.
-      const blocked = attempts();
+    withSelfHostProof(
+      "self-host-browser-first-seed",
+      async (proof) => {
+        await proof.stopSupervisor();
+        const text = "Written as text";
+        const plain = await proof.ownerDocument("docs/plain.md", text, {
+          seeded: false,
+          agent: true,
+        });
+        const moment = ordinaryHead(proof, plain.objectId);
+        expect(moment?.blobSha256).toBe(hash(Buffer.from(text)));
+        expect(admittedBases(proof, plain.objectId)).toEqual([]);
+        await proof.closeOwner();
+        const open = await proof.browserShare();
+        await proof.startSupervisor();
+        const [first, second] = await Promise.all([open(plain.path), open(plain.path)]);
+        await browserExpect(first.editor).toHaveText(text);
+        await browserExpect(second.editor).toHaveText(text);
+        const bases = admittedBases(proof, plain.objectId);
+        expect(bases).toHaveLength(1);
+        const base = new Y.Doc();
+        try {
+          Y.applyUpdate(base, bases[0]!.bytes);
+          expect(base.getMap("meta").get("schemaVersion")).toBe(2);
+        } finally {
+          base.destroy();
+        }
+        expect(JSON.parse(bases[0]!.payload)).toMatchObject({
+          seedMomentId: moment!.momentId,
+          seedBlobSha256: moment!.blobSha256,
+        });
+        expect(ordinaryHead(proof, plain.objectId)).toEqual(moment);
+        expect(readFileSync(join(proof.store, plain.path), "utf8")).toBe(text);
+        await first.editor.press("End");
+        await first.page.keyboard.insertText(" and edited in a browser");
+        await browserExpect(first.page.getByRole("status")).toContainText("Changes saved");
+        await browserExpect(second.editor).toHaveText(text + " and edited in a browser");
+        await first.context.close();
+        await second.context.close();
+        const reopened = await open(plain.path);
+        await browserExpect(reopened.editor).toHaveText(text + " and edited in a browser");
+        await reopened.context.close();
+        const { workspaceId, mainVersionId, objectId, lineageClaimId } = (
+          await readyFirstSeed(proof, plain.path)
+        ).binding;
+        expect(
+          await proof.live().settle({ workspaceId, mainVersionId, objectId, lineageClaimId }),
+        ).toMatchObject({ materialized: true });
+        await vi.waitFor(
+          () => {
+            const file = readFileSync(join(proof.store, plain.path));
+            expect(file.toString()).toContain("edited in a browser");
+            expect(ordinaryHead(proof, plain.objectId)?.blobSha256).toBe(hash(file));
+          },
+          { timeout: 30_000 },
+        );
+        expect(admittedBases(proof, plain.objectId)).toHaveLength(1);
+        return { path: plain.path, moment, admittedBases: 1, editor: "Chromium" };
+      },
+      true,
+    ),
+);
+
+it(
+  "keeps a fidelity-refused file ordinary across the startup deadline and restart",
+  () =>
+    withSelfHostProof("self-host-seed-fidelity", async (proof) => {
+      const path = "docs/fidelity.md";
+      const source = "See www.e.example for details.\n";
+      const note = await proof.ownerDocument(path, source, { seeded: false });
+      const original = ordinaryHead(proof, note.objectId);
+      const expectRefused = () =>
+        vi.waitFor(
+          async () =>
+            expect(await proof.documents()).toContainEqual(
+              expect.objectContaining({
+                path,
+                status: "unavailable",
+                reason: "live-seed-fidelity-refused",
+                actions: ["stop", "resume"],
+              }),
+            ),
+          { timeout: 30_000 },
+        );
+      await expectRefused();
+      expect(admittedBases(proof, note.objectId)).toHaveLength(0);
+      expect(ordinaryHead(proof, note.objectId)).toEqual(original);
+      expect(readFileSync(join(proof.store, path), "utf8")).toBe(source);
+      const attempts = proof.started("ydoc.recordUpdate");
       await settledPasses(proof);
-      expect(attempts()).toBe(blocked);
-      expect(
-        proof.reports.filter((report) =>
-          report.startsWith(`Live editing of object ${plain.objectId} `),
-        ),
-      ).toEqual([
-        `Live editing of object ${plain.objectId} in workspace workspace cannot start: the document has no live-editing history. It starts once its owner opens it in dohc on a desktop. Its store ${basename(proof.store)} is kept.`,
-      ]);
-      // Its owner opens it on their device without changing it, which starts its Y.Doc and pushes it to the relay.
-      // The next pass pulls it into the host's replica and captures once more, with no Resume.
-      await plain.open();
-      await vi.waitFor(
-        async () =>
-          expect(await proof.documents()).toContainEqual(
-            expect.objectContaining({ path: "docs/plain.md", status: "ready" }),
-          ),
-        { timeout: 30000 },
-      );
-      expect(attempts()).toBe(blocked + 1);
-      const claim = proof.serviceRead((engine) =>
-        engine
-          .prepare(
-            "SELECT lineage_claim_status AS status, lineage_claim_id AS id FROM ydoc_docs WHERE workspace_id='workspace' AND object_id=?",
-          )
-          .get(plain.objectId),
-      ) as { status: string; id: string | null } | undefined;
-      expect(claim?.status).toBe("exact");
-      expect(proof.activation("docs/plain.md")?.source.lineageClaimId).toBe(claim!.id);
-      return { attemptsBeforeOpen: blocked, failures: failures(), reports: proof.reports };
+      expect(proof.started("ydoc.recordUpdate")).toBe(attempts);
+      await proof.restartRelay(Date.now() + LIVE_NOTE_START_MAX_MS + 1);
+      await expectRefused();
+      expect(admittedBases(proof, note.objectId)).toHaveLength(0);
+      await proof.ownerDocument(path, "Rewritten as ordinary text\n", { seeded: false });
+      const rewritten = ordinaryHead(proof, note.objectId);
+      expect(rewritten?.momentId).not.toBe(original?.momentId);
+      await readyFirstSeed(proof, path);
+      const bases = admittedBases(proof, note.objectId);
+      expect(bases).toHaveLength(1);
+      expect(JSON.parse(bases[0]!.payload).seedMomentId).toBe(rewritten?.momentId);
+      return { refusedMoment: original, admittedMoment: rewritten };
     }),
-  120000,
+  120_000,
+);
+
+it.each(["while starting", "after the deadline"] as const)(
+  "seeds an owner-opened file first shared for Edit %s",
+  (when) =>
+    withSelfHostProof(`self-host-seed-new-share-${when.replaceAll(" ", "-")}`, async (proof) => {
+      const path = "later/note.md";
+      const note = await proof.ownerDocument(path, "Ready when shared\n", {
+        seeded: false,
+        agent: true,
+      });
+      await proof.closeOwner();
+      expect(await proof.route("POST", { path, open: true })).toMatchObject({ status: 202 });
+      await vi.waitFor(
+        async () => {
+          expect(await proof.documents()).toContainEqual(
+            expect.objectContaining({ path, reason: "live-document-without-lineage" }),
+          );
+        },
+        { timeout: 30_000 },
+      );
+      expect(admittedBases(proof, note.objectId)).toHaveLength(0);
+      if (when === "after the deadline") {
+        await proof.restartRelay(Date.now() + LIVE_NOTE_START_MAX_MS + 1);
+        await vi.waitFor(
+          () => {
+            expect(proof.storage.readServiceHostEnrollment("workspace", path)?.note).toMatchObject({
+              state: "off",
+              cause: "no-lineage",
+            });
+          },
+          { timeout: 30_000 },
+        );
+      }
+      proof.shareFolder("later");
+      await readyFirstSeed(proof, path);
+      expect(admittedBases(proof, note.objectId)).toHaveLength(1);
+      return { path, when };
+    }),
+  120_000,
+);
+
+it(
+  "keeps files above the live seed size limit ordinary until they are shortened",
+  () =>
+    withSelfHostProof("self-host-seed-too-large", async (proof) => {
+      const path = "docs/large.md";
+      const objectId = await proof.writeOrdinary(
+        path,
+        "a".repeat(LIVE_MARKDOWN_SEED_MAX_BYTES + 1),
+      );
+      const source = ordinaryHead(proof, objectId);
+      await vi.waitFor(
+        async () => {
+          expect(await proof.documents()).toContainEqual(
+            expect.objectContaining({ path, reason: "live-document-without-lineage" }),
+          );
+        },
+        { timeout: 30_000 },
+      );
+      expect(admittedBases(proof, objectId)).toHaveLength(0);
+      expect(ordinaryHead(proof, objectId)).toEqual(source);
+      expect(await proof.writeOrdinary(path, "Within the size limit\n")).toBe(objectId);
+      await readyFirstSeed(proof, path);
+      expect(admittedBases(proof, objectId)).toHaveLength(1);
+      return { path, source };
+    }),
+  120_000,
+);
+
+it.each(["rewrite", "rename"] as const)(
+  "refuses an outdated local base when an ordinary %s wins before publication",
+  (change) =>
+    withSelfHostProof(`self-host-seed-stale-${change}`, async (proof) => {
+      await proof.stopSupervisor();
+      const path = "docs/racing.md",
+        nextPath = change === "rename" ? "docs/moved.md" : path,
+        before = "First file revision\n",
+        after = change === "rewrite" ? "Second file revision\n" : before;
+      const page = await proof.ownerDocument(path, before, { seeded: false });
+      const old = ordinaryHead(proof, page.objectId);
+      let changed = false;
+      harness.onRequest = async (method) => {
+        if (method !== "ydoc.recordUpdate" || changed) return;
+        changed = true;
+        if (change === "rename") await proof.ownerRename(path, nextPath);
+        else {
+          const current = await proof.ownerDocument(path, after, { seeded: false });
+          expect(current.objectId).toBe(page.objectId);
+        }
+      };
+      await proof.startSupervisor();
+      await vi.waitFor(() => expect(refusedBases(proof)).toBe(1), { timeout: 30_000 });
+      const now = ordinaryHead(proof, page.objectId);
+      expect(changed).toBe(true);
+      expect(now?.momentId).not.toBe(old?.momentId);
+      if (change === "rename") {
+        expect(now).toMatchObject({ path: nextPath, blobSha256: old?.blobSha256 });
+        expect(admittedBases(proof, page.objectId)).toHaveLength(0);
+        return { change, old, now };
+      }
+      await readyFirstSeed(proof, nextPath);
+      const bases = admittedBases(proof, page.objectId);
+      expect(bases).toHaveLength(1);
+      expect(JSON.parse(bases[0]!.payload)).toMatchObject({
+        seedMomentId: now?.momentId,
+        path: nextPath,
+      });
+      expect(readFileSync(join(proof.store, nextPath), "utf8")).toBe(after);
+      return { change, old, now };
+    }),
+  120_000,
+);
+
+it(
+  "activates the desktop's different base when it publishes before the hosted seed",
+  () =>
+    withSelfHostProof("self-host-seed-desktop-wins", async (proof) => {
+      await proof.stopSupervisor();
+      const path = "docs/desktop-wins.md",
+        text = "One file, two seeds\n";
+      const note = await proof.ownerDocument(path, text, { seeded: false });
+      const source = ordinaryHead(proof, note.objectId);
+      let desktopClaim: string | undefined;
+      harness.onReply = async (method) => {
+        if (method !== "ydoc.recordUpdate" || desktopClaim !== undefined) return;
+        expect(admittedBases(proof, note.objectId)).toHaveLength(0);
+        const hostedClaim = proof.serviceRead((engine) =>
+          engine.prepare("SELECT lineage_claim_id FROM ydoc_docs WHERE path=?").get(path),
+        )?.lineage_claim_id;
+        expect(typeof hostedClaim).toBe("string");
+        await note.publishDesktopSeed();
+        desktopClaim = JSON.parse(admittedBases(proof, note.objectId)[0]!.payload).lineageClaimId;
+        expect(desktopClaim).not.toBe(hostedClaim);
+      };
+      await proof.startSupervisor();
+      const ready = await readyFirstSeed(proof, path);
+      expect(refusedBases(proof)).toBe(1);
+      expect(admittedBases(proof, note.objectId)).toHaveLength(1);
+      expect(ready.source.lineageClaimId).toBe(desktopClaim);
+      expect(ordinaryHead(proof, note.objectId)).toEqual(source);
+      return { source, desktopClaim };
+    }),
+  120_000,
+);
+
+it(
+  "activates a technical Markdown file without changing its bytes",
+  () =>
+    withSelfHostProof("self-host-seed-technical", async (proof) => {
+      const path = "docs/technical.md";
+      const text = [
+        "[Spec](https://example.com/spec)",
+        "",
+        "| Key | Value |",
+        "| --- | --- |",
+        "| A | B |",
+        "",
+        "```text",
+        "<node> & ]:",
+        "```",
+        "",
+      ].join("\n");
+      const note = await proof.ownerDocument(path, text, { seeded: false });
+      const source = ordinaryHead(proof, note.objectId);
+      await readyFirstSeed(proof, path);
+      expect(admittedBases(proof, note.objectId)).toHaveLength(1);
+      expect(ordinaryHead(proof, note.objectId)).toEqual(source);
+      expect(readFileSync(join(proof.store, path), "utf8")).toBe(text);
+      return { path, source };
+    }),
+  120_000,
+);
+
+it.each(["stop", "revoke"] as const)(
+  "blocks a background push of a journaled first seed after %s",
+  (end) =>
+    withSelfHostProof(`self-host-seed-${end}`, async (proof) => {
+      await proof.stopSupervisor();
+      const path = "ending/a.md",
+        workspaceId = "workspace";
+      const page = await proof.ownerDocument(path, "Still an ordinary file\n", { seeded: false });
+      proof.shareFolder("ending");
+      const source = ordinaryHead(proof, page.objectId);
+      let ended = false;
+      harness.onReply = (method) => {
+        if (method !== "ydoc.recordUpdate" || ended) return;
+        ended = true;
+        expect(admittedBases(proof, page.objectId)).toHaveLength(0);
+        const standing = {
+          workspaceId,
+          path,
+          ownerUserId: proof.ownerUserId,
+          nowMs: Date.now(),
+          guard() {},
+        };
+        if (end === "stop") {
+          proof.storage.setServiceHostEnrollmentEnabled({
+            ...standing,
+            enabled: false,
+            retire: true,
+          });
+        } else {
+          proof.storage.ensureOwnedLiveDocument({ ...standing, intent: "owner-resume" });
+          expect(
+            proof.storage.revokeShareGrant({
+              shareId: "share-ending",
+              grantId: "grant-ending",
+              revokedAtMs: Date.now(),
+            }).ok,
+          ).toBe(true);
+          const scope = proof.storage.readServiceHostFeedScope(workspaceId)!;
+          expect(scope.shared.has(page.objectId)).toBe(true);
+          expect(scope.editShared.has(page.objectId)).toBe(false);
+        }
+      };
+      await proof.startSupervisor();
+      await vi.waitFor(() => expect(refusedBases(proof)).toBe(1), { timeout: 30_000 });
+      expect(ended).toBe(true);
+      expect(admittedBases(proof, page.objectId)).toHaveLength(0);
+      expect(ordinaryHead(proof, page.objectId)).toEqual(source);
+      await proof.restartRelay();
+      expect(admittedBases(proof, page.objectId)).toHaveLength(0);
+      return { end, source };
+    }),
+  120_000,
+);
+
+it.each(["append", "admission"] as const)(
+  "recovers a first seed after a relay restart following local %s",
+  (stage) =>
+    withSelfHostProof(`self-host-seed-restart-${stage}`, async (proof) => {
+      await proof.stopSupervisor();
+      const path = "docs/restart-seed.md";
+      const page = await proof.ownerDocument(path, "A seed survives restart\n", { seeded: false });
+      const source = ordinaryHead(proof, page.objectId);
+      const pause = Promise.withResolvers<void>();
+      if (stage === "append") {
+        harness.unpublished = true;
+        harness.onReply = (method) => {
+          if (method === "ydoc.recordUpdate") pause.resolve();
+        };
+      } else {
+        harness.withhold = {
+          method: "sync.push",
+          when: (result) => result.pushed > 0,
+          held: () => pause.resolve(),
+        };
+      }
+      await proof.startSupervisor();
+      await pause.promise;
+      expect(proof.activation(path)).toBeNull();
+      expect(admittedBases(proof, page.objectId)).toHaveLength(stage === "append" ? 0 : 1);
+      if (stage === "append") {
+        await proof.stopSupervisor();
+        harness.unpublished = false;
+      }
+      await proof.restartRelay();
+      await readyFirstSeed(proof, path);
+      expect(admittedBases(proof, page.objectId)).toHaveLength(1);
+      expect(ordinaryHead(proof, page.objectId)).toEqual(source);
+      return { path, source, stage };
+    }),
+  120_000,
+);
+
+it(
+  "never settles a hosted seed after losing its no-settlement close reply",
+  () =>
+    withSelfHostProof("self-host-seed-lost-close", async (proof) => {
+      await proof.stopSupervisor();
+      const path = "docs/lost-close.md";
+      const page = await proof.ownerDocument(path, "Keep my file bytes", { seeded: false });
+      const source = ordinaryHead(proof, page.objectId);
+      let lost = false;
+      const closes: unknown[] = [];
+      harness.onRequest = (method, params) => {
+        if (method === "ydoc.close") closes.push((params as { settle?: boolean }).settle);
+      };
+      harness.onReply = (method) => {
+        if (method !== "ydoc.close" || lost) return;
+        lost = true;
+        throw new Error("Lost the committed no-settlement close reply.");
+      };
+      await proof.startSupervisor();
+      await readyFirstSeed(proof, path);
+      expect(lost).toBe(true);
+      expect(closes.length).toBeGreaterThan(0);
+      expect(closes.every((settle) => settle === false)).toBe(true);
+      expect(admittedBases(proof, page.objectId)).toHaveLength(1);
+      expect(ordinaryHead(proof, page.objectId)).toEqual(source);
+      expect(readFileSync(join(proof.store, path), "utf8")).toBe("Keep my file bytes");
+      return { closes, source };
+    }),
+  120_000,
 );
 
 // The file writes a note's Y.Doc projections queued in the host's replica, counted by status.

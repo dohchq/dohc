@@ -10,6 +10,7 @@ use rusqlite::{params, OptionalExtension, Transaction};
 pub struct OwnerSeedSource {
     pub moment_id: String,
     pub blob_sha256: String,
+    pub require_exact: bool,
 }
 
 /// The file a base that names no seed was seeded from: one of the note's own
@@ -34,6 +35,7 @@ pub fn file_seed_source_in_tx(
         .map_err(durable::map_sql)?;
     while let Some(row) = rows.next().map_err(durable::map_sql)? {
         let source = OwnerSeedSource {
+            require_exact: false,
             moment_id: row.get(0).map_err(durable::map_sql)?,
             blob_sha256: row.get(1).map_err(durable::map_sql)?,
         };
@@ -70,6 +72,18 @@ pub fn retain_owner_base_source_in_tx(
     source: &OwnerSeedSource,
     resolver: Option<&crate::reader_resolver::ReaderResolver>,
 ) -> Result<bool, CollabError> {
+    if source.require_exact {
+        let current = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM snapshots s JOIN path_aliases a USING(workspace_id,version_id,object_id,path)
+               WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.object_id=?3 AND s.path=?4
+               AND s.content_kind='text' AND s.latest_moment_id=?5 AND s.blob_sha256=?6)",
+            params![key.workspace_id, key.version_id, key.object_id, path, source.moment_id, source.blob_sha256],
+            |row| row.get::<_, bool>(0),
+        ).map_err(durable::map_sql)?;
+        if !current {
+            return Err(CollabError::SeedSourceChanged);
+        }
+    }
     let marker = durable::read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
     if marker.content_kind != ContentKind::Richdoc
         || marker.regime != Regime::Replicated
@@ -89,7 +103,10 @@ pub fn retain_owner_base_source_in_tx(
     let baseline = durable::binary_blob_for_gate(tx, baseline_digest)?;
     let doc = Ydoc::wire();
     doc.apply(&baseline)?;
-    if doc.has_missing_updates() {
+    if doc.has_missing_updates()
+        || (source.require_exact
+            && (doc.note_schema_version() != 2 || doc.has_pending_dependencies()))
+    {
         return Ok(false);
     }
     let canonical = match doc.project(ContentKind::Richdoc) {
@@ -289,6 +306,7 @@ mod tests {
             )
             .unwrap();
             let source = OwnerSeedSource {
+                require_exact: false,
                 moment_id: "source".into(),
                 blob_sha256: hex_sha256(b"source"),
             };
@@ -343,6 +361,7 @@ mod tests {
         )
         .unwrap();
         let source = OwnerSeedSource {
+            require_exact: false,
             moment_id: "source".into(),
             blob_sha256: hex_sha256(text.as_bytes()),
         };
@@ -390,6 +409,7 @@ mod tests {
             })
             .unwrap();
         let source = OwnerSeedSource {
+            require_exact: false,
             moment_id: "original-moment".into(),
             blob_sha256: hex_sha256(text.as_bytes()),
         };
@@ -402,6 +422,7 @@ mod tests {
         assert!(rollback.is_err());
         assert_eq!(store.table_row_count("ydoc_owner_base_sources").unwrap(), 0);
         let missing = OwnerSeedSource {
+            require_exact: false,
             moment_id: "missing".into(),
             ..source.clone()
         };
@@ -424,6 +445,7 @@ mod tests {
         write(&mut store, "changed", "middle-moment", 3);
         write(&mut store, text, "later-same-digest", 4);
         let later = OwnerSeedSource {
+            require_exact: false,
             moment_id: "later-same-digest".into(),
             ..source.clone()
         };

@@ -1016,6 +1016,7 @@ fn lane_skips_every_retry_until_a_fresh_seed_then_claims_once() {
     }).unwrap();
     fresh_seed(&mut source, &key, "A");
     let seed = dohc_engine_collab::owner_base_source::OwnerSeedSource {
+        require_exact: false,
         moment_id: "a".to_owned(),
         blob_sha256: dohc_engine_storage::hex_sha256(b"A"),
     };

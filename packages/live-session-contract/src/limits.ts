@@ -1,4 +1,5 @@
 export const LIVE_MARKDOWN_MAX_BYTES = 2 * 1024 * 1024;
+export const LIVE_MARKDOWN_SEED_MAX_BYTES = 256 * 1024;
 
 // One walk of the UTF-8 encoding, stopping as soon as the count passes
 // `stopAbove`. UTF-8 spends one byte per ASCII unit, two below U+0800, four

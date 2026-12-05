@@ -56,10 +56,10 @@ export interface ServiceHostFeedScope {
   /** The hosted documents no longer at their enrolled path. Their publications project nowhere. */
   readonly departed: ReadonlySet<string>;
   /**
-   * The hosted documents at their path that an active Edit grant covers now
-   * and that their owner has not paused or stopped. The host may read only these.
+   * The hosted documents at their path reached by Edit access or recorded owner demand.
    */
   readonly shared: ReadonlyMap<string, string>;
+  readonly editShared: ReadonlySet<string>;
   /**
    * The documents whose activation has an open retirement obligation, by
    * object. They are neither hosted nor shared, even once Resume enabled
@@ -108,6 +108,7 @@ function readFeedScope(storage: StorageContext, workspaceId: string): ServiceHos
       hosted: new Map<string, string>(),
       departed: new Set<string>(),
       shared: new Map<string, string>(),
+      editShared: new Set<string>(),
       settling: settlingScope(storage, workspace.workspaceId),
       token,
     });
@@ -127,7 +128,8 @@ function readFeedScope(storage: StorageContext, workspaceId: string): ServiceHos
     );
   const hosted = new Map<string, string>(),
     departed = new Set<string>(),
-    shared = new Map<string, string>();
+    shared = new Map<string, string>(),
+    editShared = new Set<string>();
   for (const row of enrollments) {
     hosted.set(row.objectId, row.path);
     if (
@@ -138,8 +140,10 @@ function readFeedScope(storage: StorageContext, workspaceId: string): ServiceHos
     // A Pause cuts reads at once, like a revoked grant, while the enabled
     // enrollment takes the host's settled work until the host releases it.
     // Recorded demand keeps it shared.
-    else if (row.ownerStop === null && (row.demandAtMs !== null || covered(row.path))) {
-      shared.set(row.objectId, row.path);
+    else if (row.ownerStop === null) {
+      const edit = covered(row.path);
+      if (edit) editShared.add(row.objectId);
+      if (edit || row.demandAtMs !== null) shared.set(row.objectId, row.path);
     }
   }
   const token = createHash("sha256")
@@ -160,6 +164,7 @@ function readFeedScope(storage: StorageContext, workspaceId: string): ServiceHos
     hosted,
     departed,
     shared,
+    editShared,
     settling,
     token,
   });

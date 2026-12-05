@@ -777,12 +777,14 @@ fn map_collab_code(error: &CollabError) -> ErrorCode {
         | CollabError::MarkdownReaderCapacity
         | CollabError::MarkdownWitnessCheckPending { .. } => ErrorCode::Internal,
         CollabError::MarkdownReaderRetryable => ErrorCode::Overloaded,
+        CollabError::SeedSourceChanged => ErrorCode::Conflict,
         CollabError::ConfiguredByteBudgetExceeded
         | CollabError::AuthorCapacity
         | CollabError::AuthorEntryTooLarge => ErrorCode::LimitExceeded,
         CollabError::Corrupt { .. } | CollabError::Storage(_) => ErrorCode::Internal,
         CollabError::MalformedUpdate { .. }
         | CollabError::BaselineSchemaVersionMissing
+        | CollabError::SeedFidelityRefused
         | CollabError::FrontmatterEditRefused
         | CollabError::ReplayParityViolation { .. }
         | CollabError::EmptyUpdate

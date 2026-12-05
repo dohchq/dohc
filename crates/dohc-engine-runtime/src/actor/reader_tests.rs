@@ -83,6 +83,7 @@ async fn first_owner_append(crash: bool, available: bool) {
             None,
             true,
             Some(dohc_engine_collab::owner_base_source::OwnerSeedSource {
+                require_exact: false,
                 moment_id: "source".into(),
                 blob_sha256: dohc_engine_storage::hex_sha256(
                     data["source"].as_str().unwrap().as_bytes(),

@@ -163,6 +163,7 @@ function hostedWriter(
   documents: ReadonlyMap<string, string>,
   opKind: string,
   payload: unknown,
+  retiring = false,
 ): string | null {
   if (opKind === "conflict.resolve") return null;
   const record = asRecord(payload);
@@ -173,7 +174,14 @@ function hostedWriter(
   if (opKind === "live.audit.application") return objectId;
   const path = documents.get(objectId)!;
   if (claim!.path !== path) return null;
-  if (opKind === "ydoc.update") return record.contentKind === "richdoc" ? objectId : null;
+  // Retirement admission verifies any replay against the activation's retained baseline.
+  if (opKind === "ydoc.update")
+    return record.contentKind === "richdoc" &&
+      (retiring ||
+        record.isBaseState !== true ||
+        (scope.shared.get(objectId) === path && scope.editShared.has(objectId)))
+      ? objectId
+      : null;
   if (opKind !== "moment.append") return objectId;
   return record.operation === "write" &&
     record.payloadAfterPath === path &&
@@ -224,6 +232,7 @@ function hostedPublication(
     new Map([...scope.settling].map(([objectId, row]) => [objectId, row.path])),
     op.opKind,
     payload,
+    true,
   );
   const objectId = settling ?? hostedWriter(scope, scope.hosted, op.opKind, payload);
   if (objectId === null) return { kind: "refused", reason: "outside-hosted-documents" };
@@ -527,6 +536,7 @@ export function createServiceHostFeed(
             ops: new Map(ops.map((op) => [op.originSeq, op])),
             batched,
           };
+          const seeded = new Set<string>();
           for (const op of ops) {
             if (op.relayAdmission === "refused") continue;
             const decision = hostedPublication(scope, known, op);
@@ -537,6 +547,23 @@ export function createServiceHostFeed(
               else if (staysInPlace(decision.retirement) && !fileMovedSince(op)) staying.add(op);
               else op.relayAdmission = "departed";
             } else if (decision.kind === "departed") op.relayAdmission = "departed";
+            else if (op.opKind === "ydoc.update") {
+              const payload = asRecord(JSON.parse(op.payloadJson));
+              if (payload?.isBaseState !== true) continue;
+              const objectId = String(payload.objectId);
+              const document = { workspaceId, versionId: "main", objectId };
+              const source = storage.objectMoment(document);
+              if (
+                seeded.has(objectId) ||
+                storage.mainLiveLineageExists(document) ||
+                source?.contentKind !== "text" ||
+                source.path !== payload.path ||
+                source.momentId !== payload.seedMomentId ||
+                source.blobSha256 !== payload.seedBlobSha256
+              ) {
+                refuse(op, "outside-hosted-documents");
+              } else seeded.add(objectId);
+            }
           }
         },
         confirm(ops) {

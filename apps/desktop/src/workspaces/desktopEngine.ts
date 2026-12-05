@@ -175,6 +175,7 @@ type OwnerLiveDeliveryReason =
   | "session-host-refused"
   | "session-host-diverged"
   | "live-document-without-lineage"
+  | "live-seed-fidelity-refused"
   | "live-edit-unadmitted"
   | "conflict-parent-withheld"
   | "live-history-over-budget"
@@ -1320,31 +1321,28 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                       (row) => row.status === "ready" && "historyHeld" in row,
                     );
                     const reason =
-                      diverged === true || unavailableFor("session-host-diverged")
+                      diverged === true
                         ? "session-host-diverged"
-                        : unavailableFor("note-format-old")
-                          ? "note-format-old"
-                          : unavailableFor("live-document-without-lineage")
-                            ? "live-document-without-lineage"
-                            : unavailableFor("session-host-refused")
-                              ? "session-host-refused"
-                              : unavailableFor("live-edit-unadmitted")
-                                ? "live-edit-unadmitted"
-                                : unavailableFor("conflict-parent-withheld")
-                                  ? "conflict-parent-withheld"
-                                  : unavailableFor("live-history-over-budget")
-                                    ? "live-history-over-budget"
-                                    : unavailableFor("live-start-failing")
-                                      ? "live-start-failing"
-                                      : unavailableFor("workspace-changed")
-                                        ? "workspace-changed"
-                                        : unavailableFor("document-unavailable")
-                                          ? "document-unavailable"
-                                          : undefined;
+                        : (
+                            [
+                              "session-host-diverged",
+                              "note-format-old",
+                              "live-seed-fidelity-refused",
+                              "live-document-without-lineage",
+                              "session-host-refused",
+                              "live-edit-unadmitted",
+                              "conflict-parent-withheld",
+                              "live-history-over-budget",
+                              "live-start-failing",
+                              "workspace-changed",
+                              "document-unavailable",
+                            ] as const
+                          ).find(unavailableFor);
                     const ownerMustAct =
                       reason === "session-host-diverged" ||
                       reason === "note-format-old" ||
                       reason === "live-document-without-lineage" ||
+                      reason === "live-seed-fidelity-refused" ||
                       reason === "session-host-refused" ||
                       reason === "live-edit-unadmitted" ||
                       reason === "conflict-parent-withheld" ||

@@ -1,5 +1,11 @@
 import { type StorageContext } from "./context";
-import { type SyncRelayLogRow, type ThreadFileBinding, type ObjectMomentRow } from "./types";
+import type {
+  SyncRelayLogRow,
+  ThreadFileBinding,
+  ObjectMomentRow,
+  SyncRelayStorage,
+} from "./types";
+import { LIVE_MARKDOWN_SEED_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { SHARED_BLOB_CANDIDATE_LIMIT } from "./limits";
 import { rowToLogRow, rowToObjectMomentRow } from "./rows";
 import { asRecord } from "@dohc/workspace-core";
@@ -531,6 +537,21 @@ export function objectMoment(
     )
     .get(...params);
   return row ? rowToObjectMomentRow(row) : null;
+}
+
+export function hostedSeedSource(
+  storage: Pick<SyncRelayStorage, "objectMoment" | "currentFileBlobSha256">,
+  document: { workspaceId: string; objectId: string; path: string },
+): ObjectMomentRow | null {
+  const main = { ...document, versionId: "main" };
+  const source = storage.objectMoment(main);
+  return source?.path === document.path &&
+    source.contentKind === "text" &&
+    source.byteLength !== null &&
+    source.byteLength <= LIVE_MARKDOWN_SEED_MAX_BYTES &&
+    source.blobSha256 === storage.currentFileBlobSha256(main)
+    ? source
+    : null;
 }
 
 // The workspace's chat.thread.create rows that might name this threadId, in

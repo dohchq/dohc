@@ -689,6 +689,8 @@ export const LIVE_DOCUMENT_REASON_STEPS = {
     "The server's copy no longer matches the synced one. Resume and Stop can't help. Contact the server's operator.",
   "live-document-without-lineage":
     "Live editing can't start until the document is opened once in dohc. Open it, then Resume.",
+  "live-seed-fidelity-refused":
+    "Live editing would change the file's Markdown. The file is unchanged. Edit the Markdown or Resume to try again.",
   "live-document-too-large":
     "The note is larger than 256 KB, so it can't be edited live, and Resume can't start it. Make it smaller or split it, then open it in dohc and Resume.",
   "live-edit-unadmitted": "The server hasn't applied an edit. Resume tries again.",

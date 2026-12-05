@@ -453,6 +453,7 @@ export async function javascriptTasks({
             kind: "self-host-native",
             name: test.fullName,
             file: splitNativeFile,
+            requiresChromium: test.tags.includes("chromium"),
             native: true,
             weight: 15,
           });

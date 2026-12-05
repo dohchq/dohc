@@ -2716,6 +2716,7 @@ pub(super) fn ydoc_open_state_on_store(
     Ok(YdocOpenState {
         owner_seed_source: head.as_ref().map(|snapshot| {
             dohc_engine_collab::owner_base_source::OwnerSeedSource {
+                require_exact: false,
                 moment_id: snapshot.latest_moment_id.clone(),
                 blob_sha256: snapshot.blob_sha256.clone(),
             }
@@ -6017,6 +6018,7 @@ fn journal_local_append_in_tx(
     now_ms: i64,
 ) -> Result<bool, CollabError> {
     let update_sha = &hex_sha256(update);
+    let require_exact = seed_source.is_some_and(|source| source.require_exact);
     dohc_engine_collab::owner_outbox::append_adopted_local_update_in_tx(
         tx,
         key,
@@ -6049,20 +6051,33 @@ fn journal_local_append_in_tx(
     })? {
         dohc_engine_sync::BaseOrigination::Originated { base_snapshot_sha } => {
             if let Some(source) = seed_source {
-                dohc_engine_collab::owner_base_source::retain_owner_base_source_in_tx(
-                    tx,
-                    key,
-                    path,
-                    &base_snapshot_sha,
-                    source,
-                    resolver,
-                )?;
+                let retained =
+                    dohc_engine_collab::owner_base_source::retain_owner_base_source_in_tx(
+                        tx,
+                        key,
+                        path,
+                        &base_snapshot_sha,
+                        source,
+                        resolver,
+                    )?;
+                if require_exact && !retained {
+                    return Err(CollabError::SeedFidelityRefused);
+                }
             }
             true
         }
         dohc_engine_sync::BaseOrigination::Declined(reason) => {
+            if require_exact {
+                return Err(CollabError::UpdateTooLarge {
+                    actual: reason.observed_bytes,
+                    max: reason.limit_bytes,
+                });
+            }
             *sharing_declined = Some(reason);
             false
+        }
+        dohc_engine_sync::BaseOrigination::NothingToDo if require_exact => {
+            return Err(CollabError::SeedSourceChanged);
         }
         dohc_engine_sync::BaseOrigination::NothingToDo => false,
     };

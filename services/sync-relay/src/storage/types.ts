@@ -773,7 +773,7 @@ export interface SyncRelayStorage {
     nowMs: number,
     cause: (
       enrollment: import("./serviceHostEnrollment").ServiceHostEnrollment,
-    ) => import("./serviceHostEnrollment").LiveNoteStartFailure,
+    ) => import("./serviceHostEnrollment").LiveNoteStartFailure | undefined,
   ): readonly import("./serviceHostEnrollment").ServiceHostEnrollment[];
   /** Reclaims the documents only recorded demand keeps that went unused for the retention period. Returns those it reclaimed. */
   reclaimIdleLiveDocuments(

@@ -10,7 +10,11 @@ import {
   type NativeOwnerActivation,
   type RetainedPrefixBody,
 } from "@dohc/workspace-engine-client/daemon";
-import type { JsonValue } from "@dohc/workspace-engine-client";
+import {
+  isYdocSeedFidelityRefusal,
+  YdocAdapterError,
+  type JsonValue,
+} from "@dohc/workspace-engine-client";
 import { hostedWindowCovers, type HostedWindow } from "@dohc/workspace-engine-client/relay-wire";
 import {
   parseLiveDocumentKey,
@@ -24,7 +28,9 @@ import { configRecord } from "./deviceLiveHostConfig";
 import { OwnerCommittedDelivery } from "./ownerCommittedDelivery";
 import { settlementResponse, settlementPending, type CommittedSettlement } from "./liveSettlement";
 import { authorityInteger } from "./storage/liveDocumentAuthority";
+import { hostedSeedSource } from "./storage/objectIndex";
 import { liveValidation } from "./liveValidation.js";
+import { seedRichDocLineage } from "./accountFileWrites";
 import { serviceOwnerTransport } from "./serviceOwnerTransport";
 import {
   ServiceActivationBusy,
@@ -76,6 +82,7 @@ const keptKey = (workspaceId: string, objectId: string) => JSON.stringify([works
 type TargetBlock =
   | { reason: "refused" | "live-edit-unadmitted" }
   | { reason: "without-lineage"; update: number }
+  | { reason: "seed-fidelity"; update: number; moment: string }
   | { reason: "released-lineage-unsettled"; digest: string };
 type TargetFailure = {
   count: number;
@@ -144,6 +151,7 @@ export type ServiceActivationBlock =
   | "refused"
   | "live-edit-unadmitted"
   | "without-lineage"
+  | "seed-fidelity"
   | "history-over-budget";
 type Owner = {
   consumer: OwnerCommittedDelivery;
@@ -334,7 +342,11 @@ export class ServiceActivationDriver {
     const block = this.#blocked.get(targetKey(target)),
       failure = this.#failures.get(targetKey(target));
     const kept =
-      block?.reason === "refused" || block?.reason === "without-lineage" ? block : undefined;
+      block?.reason === "refused" ||
+      block?.reason === "without-lineage" ||
+      block?.reason === "seed-fidelity"
+        ? block
+        : undefined;
     if (kept || failure)
       this.#kept.set(keptKey(target.workspaceId, objectId), { block: kept, failure });
   }
@@ -574,6 +586,12 @@ export class ServiceActivationDriver {
           workspaceId: target.workspaceId,
           objectId,
         });
+  }
+  #seedSource(target: ServiceActivationTarget) {
+    const objectId = this.#objectId(target);
+    return objectId === undefined
+      ? null
+      : hostedSeedSource(this.options.storage, { ...target, objectId });
   }
   /**
    * Forgets a document the engine unloaded while it stays a target, and ends
@@ -1216,6 +1234,10 @@ export class ServiceActivationDriver {
       generation = this.#retirements.get(key);
     // A retirement that began while this pass waited keeps the activation from becoming ready.
     const retired = () => this.#retirements.get(key) !== generation;
+    const canSeed = (candidate?: string) =>
+      candidate !== undefined &&
+      !retired() &&
+      o.storage.readServiceHostFeedScope(target.workspaceId)?.editShared.has(candidate);
     const releaseStale = async () => {
       const lease = this.#staleLeases.get(key);
       if (!lease) return;
@@ -1237,10 +1259,16 @@ export class ServiceActivationDriver {
         reason: "Hosted document is held until its retained work is resolved.",
       };
     }
-    if (
-      block &&
-      !(block.reason === "without-lineage" && this.#latestUpdate(target) > block.update)
-    ) {
+    const sourceChanged =
+      block?.reason === "seed-fidelity" && this.#seedSource(target)?.momentId !== block.moment;
+    const lineageChanged =
+      (block?.reason === "without-lineage" || block?.reason === "seed-fidelity") &&
+      this.#latestUpdate(target) > block.update;
+    const nowShared =
+      block?.reason === "without-lineage" &&
+      this.#seedSource(target) !== null &&
+      canSeed(this.#objectId(target));
+    if (block && !sourceChanged && !lineageChanged && !nowShared) {
       return {
         kind: "pending" as const,
         reason: "Hosted document is blocked until the owner tries again.",
@@ -1275,13 +1303,19 @@ export class ServiceActivationDriver {
     // A failed activation waits before it captures or drains again. A document already live keeps draining on every pass.
     if (!owner?.completed && this.#waiting(key, owner !== undefined)) return backingOff;
     if (!owner) {
+      const candidate = saved ? undefined : this.#objectId(target);
       let update = this.#latestUpdate(target);
+      let pulledHead: number | undefined;
       if (catchUp || !saved) {
         let pulling = catchUp?.get(target.workspaceId);
         if (!pulling) {
-          // Read first: the pull brings every update through the head, so the capture has seen them all.
-          const head = o.storage.automationWorkspaceLogHead(target.workspaceId);
-          pulling = workspace.replica.pull(signal).then(({ hasMore }) => ({ head, hasMore }));
+          pulling = (async () => {
+            if (canSeed(candidate) && (await workspace.replica.publish(signal)).hasMore)
+              return { head: 0, hasMore: true };
+            const head = o.storage.automationWorkspaceLogHead(target.workspaceId);
+            const { hasMore } = await workspace.replica.pull(signal);
+            return { head, hasMore };
+          })();
           catchUp?.set(target.workspaceId, pulling);
         }
         const pulled = await pulling;
@@ -1290,6 +1324,7 @@ export class ServiceActivationDriver {
           return { kind: "pending" as const, reason: "Hosted replication has more pages." };
         // An update after the head is one the capture may not have seen.
         update = Math.min(this.#latestUpdate(target), pulled.head);
+        pulledHead = pulled.head;
       }
       // A capture that needs validation waits for a free slot, checked just before it captures, and the wait counts nothing against the document.
       if (!saved && c.validateActivation.hasCapacity?.() === false) {
@@ -1307,6 +1342,67 @@ export class ServiceActivationDriver {
           saved?.activationId,
         );
       } catch (error) {
+        if (candidate !== undefined && canSeed(candidate) && isLiveDocumentWithoutLineage(error)) {
+          const source = this.#seedSource(target);
+          if (
+            source &&
+            !o.storage.mainLiveLineageExists({
+              workspaceId: target.workspaceId,
+              objectId: candidate,
+            })
+          ) {
+            const unchanged = () =>
+              pulledHead === o.storage.automationWorkspaceLogHead(target.workspaceId);
+            if (unchanged()) {
+              try {
+                await seedRichDocLineage(
+                  o.storage,
+                  { client: o.client, workspace: workspace.handle },
+                  {
+                    ...target,
+                    objectId: candidate,
+                    buildExactRichdocSeed: async (markdown, clientId) => {
+                      const built = await liveValidation.buildSeed(markdown, clientId, signal);
+                      if (built.kind === "retry") throw new ServiceActivationBusy();
+                      if (built.kind === "seed-does-not-fit")
+                        throw new YdocAdapterError(
+                          "note-does-not-fit",
+                          "The note exceeds the seed builder's capacity.",
+                        );
+                      check();
+                      if (!canSeed(candidate)) throw new ServiceActivationStaleCut();
+                      return built.update;
+                    },
+                  },
+                );
+              } catch (failure) {
+                if (failure instanceof ServiceActivationBusy) {
+                  this.#awaitCapacity();
+                  return validationBusy;
+                }
+                if (
+                  !isYdocSeedFidelityRefusal(failure) &&
+                  !(failure instanceof YdocAdapterError && failure.code === "note-does-not-fit")
+                )
+                  throw failure;
+                if (canSeed(candidate) && this.#seedSource(target)?.momentId === source.momentId)
+                  this.#blocked.set(key, {
+                    reason: "seed-fidelity",
+                    moment: source.momentId,
+                    update,
+                  });
+                return {
+                  kind: "pending" as const,
+                  reason: "The file could not be preserved exactly.",
+                };
+              }
+              check();
+              if (canSeed(candidate)) await workspace.replica.publish(signal);
+            }
+            catchUp?.delete(target.workspaceId);
+            return { kind: "pending" as const, reason: "Hosted activation needs a fresh pull." };
+          }
+        }
         this.#refused(key, saved !== null, update, error);
         throw error;
       }

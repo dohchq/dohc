@@ -878,6 +878,14 @@ function liveDeliveryCopy(
       Icon: AlertTriangle,
     };
   }
+  if (reason === "live-seed-fidelity-refused") {
+    return {
+      title: "Live editing cannot start",
+      body: "Live editing would change a file's Markdown. The file is unchanged. Edit the Markdown to try again, or open Live documents to resume live editing.",
+      recovery: "live-documents",
+      Icon: AlertTriangle,
+    };
+  }
   // The server's copy is missing an owner edit. Resume in Live documents
   // retries it, as it does for a refused document.
   if (reason === "live-edit-unadmitted") {

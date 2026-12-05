@@ -121,6 +121,7 @@ mod tests {
                 })
                 .unwrap();
             let source = OwnerSeedSource {
+                require_exact: false,
                 moment_id: "original".into(),
                 blob_sha256: hex_sha256(text.as_bytes()),
             };

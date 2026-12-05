@@ -3421,11 +3421,11 @@ pub struct LineageOrigin {
 }
 
 /// Whether the row at `origin_id`/`origin_seq` began `lineage_claim_id` for
-/// `key`, and with `imported` came back from the relay.
+/// `key`, and with `from_relay` was imported or confirmed by a hosted pull.
 pub fn is_lineage_origin_in(
     conn: &Connection,
     key: &DocKey,
-    imported: bool,
+    from_relay: bool,
     content_kind: ContentKind,
     lineage_claim_id: &str,
     origin_id: &str,
@@ -3433,7 +3433,16 @@ pub fn is_lineage_origin_in(
 ) -> Result<bool, CollabError> {
     conn.query_row(
         &format!(
-            "SELECT EXISTS(SELECT 1 FROM replication_log WHERE workspace_id=?1 AND origin_id=?6 AND origin_seq=?7 AND (?8=0 OR imported=1) AND ((op_kind='ydoc.update' AND apply_disposition='applied' AND json_extract(payload_json,'$.versionId')=?2 AND json_extract(payload_json,'$.objectId')=?3 AND json_extract(payload_json,'$.lineageClaimId')=?4 AND json_extract(payload_json,'$.updateBlobSha256')=?4 AND json_extract(payload_json,'$.contentKind')=?5 AND json_extract(payload_json,'$.isBaseState')=1) OR ({LOGGED_SUCCESSORS} AND {SUCCESSOR_IS})))"
+            "SELECT EXISTS(SELECT 1 FROM replication_log WHERE workspace_id=?1 AND origin_id=?6 AND origin_seq=?7
+             AND ((op_kind='ydoc.update' AND apply_disposition='applied' AND json_extract(payload_json,'$.versionId')=?2
+               AND json_extract(payload_json,'$.objectId')=?3 AND json_extract(payload_json,'$.lineageClaimId')=?4
+               AND json_extract(payload_json,'$.updateBlobSha256')=?4 AND json_extract(payload_json,'$.contentKind')=?5
+               AND json_extract(payload_json,'$.isBaseState')=1
+               AND (?8=0 OR imported=1 OR EXISTS (
+                 SELECT 1 FROM ydoc_docs d JOIN hosted_replicas h USING(workspace_id)
+                 WHERE d.workspace_id=?1 AND d.version_id=?2 AND d.object_id=?3 AND d.lineage_claim_id=?4
+                   AND d.base_origin_id=?6 AND d.base_origin_seq=?7 AND d.base_relay_seq IS NOT NULL)))
+             OR ({LOGGED_SUCCESSORS} AND {SUCCESSOR_IS} AND (?8=0 OR imported=1))))"
         ),
         rusqlite::params![
             key.workspace_id,
@@ -3443,7 +3452,7 @@ pub fn is_lineage_origin_in(
             content_kind.as_str(),
             origin_id,
             origin_seq,
-            imported
+            from_relay
         ],
         |row| row.get(0),
     )

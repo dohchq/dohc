@@ -18,13 +18,19 @@ pub enum CollabError {
     MarkdownReaderPending(std::sync::Arc<crate::reader_resolver::PendingProof>),
     #[error("dohc could not verify this file. Try again.")]
     MarkdownReaderUnavailable,
+    #[error("The file changed while live editing was starting.")]
+    SeedSourceChanged,
+    #[error("Live editing would change this file's Markdown.")]
+    SeedFidelityRefused,
     /// The reader failed in a way that clears on its own, and this proof still
     /// has retries left. Asking again after a backoff starts the next one.
     #[error("dohc could not verify this file. Try again.")]
     MarkdownReaderRetryable,
     /// The reader refused this note as larger than it can check.
     /// Asking again gives the same answer until the note shrinks.
-    #[error("This note is too large or too dense for dohc to check. Split it, or make its tables smaller.")]
+    #[error(
+        "This note is too large or too dense for dohc to check. Split it, or make its tables smaller."
+    )]
     MarkdownReaderCapacity,
     #[error(
         "dohc can't change one property in this file without rewriting the others. Edit the file's text instead."
@@ -262,6 +268,8 @@ impl CollabError {
             CollabError::MarkdownWitnessCheckPending { .. } => "markdown-witness-check-pending",
             CollabError::MarkdownReaderPending(_) => "markdown-reader-pending",
             CollabError::MarkdownReaderUnavailable => "markdown-reader-unavailable",
+            CollabError::SeedSourceChanged => "ydoc-seed-source-changed",
+            CollabError::SeedFidelityRefused => "ydoc-seed-fidelity-refused",
             CollabError::MarkdownReaderRetryable => "markdown-reader-retryable",
             CollabError::MarkdownReaderCapacity => "document-too-dense",
             CollabError::FrontmatterEditRefused => "frontmatter-edit-refused",

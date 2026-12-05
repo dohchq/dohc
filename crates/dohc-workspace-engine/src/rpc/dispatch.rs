@@ -152,6 +152,9 @@ impl EngineService {
         {
             return Ok(());
         }
+        if self.configured_ordinary_request(ctx, request) && self.configured_seed_request(request) {
+            return Ok(());
+        }
         if self.configured_live_host.get().is_some()
             && !matches!(
                 method,

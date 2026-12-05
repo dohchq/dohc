@@ -241,6 +241,7 @@ export interface OpenYdocAdapterSessionInput {
   // into a populated doc appends a second copy of the file instead of
   // resuming it. Callers that pass false own re-establishing the content.
   seedAbsentLineage?: boolean;
+  buildExactRichdocSeed?: (markdown: string, clientId: number) => Promise<Uint8Array>;
   // A seed past the engine's in-band cap arrives as a blob, read in this
   // workspace, when it is at most `maxBytes`. Without it, such a seed refuses
   // the open.
@@ -250,6 +251,30 @@ export interface OpenYdocAdapterSessionInput {
 export interface LargeSeedReading {
   workspaceId: string;
   maxBytes: number;
+}
+
+export function buildRichdocSeed(markdown: string, clientID: number): Uint8Array {
+  const doc = markdownToYDoc(markdown, { clientID });
+  try {
+    let projection: string | undefined;
+    try {
+      projection = yDocToMarkdown(doc);
+    } catch {
+      // Imports the serializer cannot read carry no source witness.
+    }
+    if (projection !== undefined && projection !== markdown) {
+      const meta = doc.getMap("meta");
+      meta.set("dohcMarkdownSource", markdown);
+      meta.set("dohcMarkdownSourceSha256", createHash("sha256").update(markdown).digest("hex"));
+      meta.set(
+        "dohcMarkdownSourceProjectionSha256",
+        createHash("sha256").update(projection).digest("hex"),
+      );
+    }
+    return Y.encodeStateAsUpdate(doc);
+  } finally {
+    doc.destroy();
+  }
 }
 
 export interface ApplyLocalUpdateOptions {
@@ -1614,6 +1639,7 @@ export class YdocLiveAdapter {
         ? { seedFromArtifact: input.seedAbsentLineage !== false }
         : {}),
       ...(input.largeSeed ? { seedLimitBytes: input.largeSeed.maxBytes } : {}),
+      ...(input.buildExactRichdocSeed ? { requireExactSeed: true } : {}),
     };
     const startedAtMs = performance.now();
     let delivery: Awaited<ReturnType<YdocLiveAdapter["requestWithBlob"]>>;
@@ -1680,43 +1706,19 @@ export class YdocLiveAdapter {
             "The engine returned seed content without a valid seed client id.",
           );
         }
-        const seedDoc =
-          result.contentKind === "plaintext"
-            ? createPlaintextSeedDoc(seedContent, clientID)
-            : markdownToYDoc(seedContent, { clientID });
-        try {
-          if (result.contentKind === "richdoc") {
-            let projection: string | undefined;
-            try {
-              projection = yDocToMarkdown(seedDoc);
-            } catch {
-              // The serializer rejects some accepted imports. They can still
-              // open, but cannot carry an exact-source witness yet.
-            }
-            if (projection !== undefined && projection !== seedContent) {
-              // The first replicated base must still match the captured file.
-              // The engine validates this source against the projection witness.
-              const meta = seedDoc.getMap("meta");
-              meta.set("dohcMarkdownSource", seedContent);
-              meta.set(
-                "dohcMarkdownSourceSha256",
-                createHash("sha256").update(seedContent).digest("hex"),
-              );
-              meta.set(
-                "dohcMarkdownSourceProjectionSha256",
-                createHash("sha256").update(projection).digest("hex"),
-              );
-            }
+        let update: Uint8Array;
+        if (result.contentKind === "plaintext") {
+          const seedDoc = createPlaintextSeedDoc(seedContent, clientID);
+          try {
+            update = Y.encodeStateAsUpdate(seedDoc);
+          } finally {
+            seedDoc.destroy();
           }
-          await session.applySeedUpdate(Y.encodeStateAsUpdate(seedDoc));
-          // The exposed initial state must include the seed: consumers (the
-          // desktop bridge) forward session.initialUpdate to the renderer,
-          // and the pre-seed encoding would render an empty document and
-          // baseline subsequent edits wrongly.
-          session.initialUpdate = Y.encodeStateAsUpdate(session.doc);
-        } finally {
-          seedDoc.destroy();
+        } else {
+          update = await (input.buildExactRichdocSeed ?? buildRichdocSeed)(seedContent, clientID);
         }
+        await session.applySeedUpdate(update);
+        session.initialUpdate = Y.encodeStateAsUpdate(session.doc);
       } catch (error) {
         // A failed seed must not leak the registered session (and with it
         // the daemon lease). settle:false is refused precisely when the
@@ -1731,10 +1733,12 @@ export class YdocLiveAdapter {
             settle: false,
           });
         } catch {
-          await this.request(input.workspace, YDOC_METHOD.close, {
-            sessionId: result.sessionId,
-            settle: true,
-          }).catch(() => undefined);
+          if (input.buildExactRichdocSeed) await session.evict().catch(() => undefined);
+          else
+            await this.request(input.workspace, YDOC_METHOD.close, {
+              sessionId: result.sessionId,
+              settle: true,
+            }).catch(() => undefined);
         }
         if (error instanceof NoteDoesNotFitError)
           throw new YdocAdapterError("note-does-not-fit", error.message);
