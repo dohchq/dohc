@@ -1,8 +1,9 @@
 import { Database, Play, RefreshCcw, Terminal, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { DatasetResult } from "@dohc/cli/dataset";
 import { collectionsRefusalError } from "../ipc/errorWords";
 import { bridge } from "./bridge";
+import { CopyButton } from "./ui/CopyButton";
 import { ipcErrorMessage } from "./ipcError";
 import { EmptyState, IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
@@ -241,34 +242,57 @@ export function AppInspectorDrawer({
               </thead>
               <tbody>
                 {traceEntries.map((entry, index) => (
-                  <tr
-                    key={`${entry.atMs}-${entry.operation}-${index}`}
-                    data-testid="app-inspector-trace-row"
-                    className="border-b border-line/60 hover:bg-hover"
-                  >
-                    <td className="px-3 py-1 font-mono text-ink">{entry.operation}</td>
-                    <td
-                      className={`px-2 py-1 ${entry.status === "ok" ? "text-success" : "text-danger"}`}
+                  <Fragment key={`${entry.atMs}-${entry.operation}-${index}`}>
+                    <tr
+                      data-testid="app-inspector-trace-row"
+                      className={`${entry.diagnostic ? "" : "border-b border-line/60 "}hover:bg-hover`}
                     >
-                      {entry.refusalCode ? `${entry.status} (${entry.refusalCode})` : entry.status}
-                    </td>
-                    <td className="px-2 py-1 text-right tabular-nums text-muted">
-                      {entry.durationMs} ms
-                    </td>
-                    <td className="px-2 py-1 text-right tabular-nums text-muted">
-                      {entry.statementCount}
-                    </td>
-                    <td className="px-2 py-1 text-right tabular-nums text-muted">
-                      {entry.rowsRead}
-                    </td>
-                    <td className="px-2 py-1 text-right tabular-nums text-muted">
-                      {formatBytes(entry.changesetBytes)}
-                    </td>
-                    <td className="px-2 py-1 text-muted">{entry.callerKind}</td>
-                    <td className="px-3 py-1 text-right tabular-nums text-subtle">
-                      {entry.revision === null ? "-" : `r${entry.revision}`}
-                    </td>
-                  </tr>
+                      <td className="px-3 py-1 font-mono text-ink">{entry.operation}</td>
+                      <td
+                        className={`px-2 py-1 ${entry.status === "ok" ? "text-success" : "text-danger"}`}
+                      >
+                        {entry.refusalCode
+                          ? `${entry.status} (${entry.refusalCode})`
+                          : entry.status}
+                      </td>
+                      <td className="px-2 py-1 text-right tabular-nums text-muted">
+                        {entry.durationMs} ms
+                      </td>
+                      <td className="px-2 py-1 text-right tabular-nums text-muted">
+                        {entry.statementCount}
+                      </td>
+                      <td className="px-2 py-1 text-right tabular-nums text-muted">
+                        {entry.rowsRead}
+                      </td>
+                      <td className="px-2 py-1 text-right tabular-nums text-muted">
+                        {formatBytes(entry.changesetBytes)}
+                      </td>
+                      <td className="px-2 py-1 text-muted">{entry.callerKind}</td>
+                      <td className="px-3 py-1 text-right tabular-nums text-subtle">
+                        {entry.revision === null ? "-" : `r${entry.revision}`}
+                      </td>
+                    </tr>
+                    {entry.diagnostic ? (
+                      <tr
+                        data-testid="app-inspector-trace-diagnostic"
+                        className="border-b border-line/60"
+                      >
+                        <td colSpan={8} className="px-3 pb-1.5 font-mono text-[11px] text-danger">
+                          <div className="flex items-start gap-1">
+                            <span className="min-w-0 wrap-anywhere select-text">
+                              {entry.diagnostic}
+                            </span>
+                            <CopyButton
+                              label="Copy"
+                              pinName
+                              iconOnly
+                              getText={() => entry.diagnostic ?? ""}
+                            />
+                          </div>
+                        </td>
+                      </tr>
+                    ) : null}
+                  </Fragment>
                 ))}
               </tbody>
             </table>

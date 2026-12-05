@@ -415,6 +415,7 @@ export const DatasetTracePage = z
             revision: z.number().int().nonnegative().nullable(),
             status: z.enum(["ok", "refused", "error"]),
             refusalCode: z.string().max(128).nullable(),
+            diagnostic: z.string().max(300).optional(),
           })
           .strict(),
       )

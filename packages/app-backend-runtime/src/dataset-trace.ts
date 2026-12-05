@@ -1,4 +1,4 @@
-import { isAppBackendRuntimeError } from "./protocol.js";
+import { diagnosticOf, isAppBackendRuntimeError } from "./protocol.js";
 import { AppBackendLimitError } from "@dohc/security-contract/app-backend";
 import { DatasetHostError } from "@dohc/app-backend-runtime/dataset-error";
 import type { OperationMetrics } from "./persistent-protocol.js";
@@ -19,6 +19,8 @@ export interface DatasetTraceEntry {
   revision: number | null;
   status: "ok" | "refused" | "error";
   refusalCode: string | null;
+  /** What a failed operation's code threw, such as `TypeError: x is undefined`. Only the owner reads a trace. */
+  diagnostic?: string;
 }
 
 export function traceSuccess(
@@ -56,6 +58,7 @@ export function traceFailure(
       : error instanceof DatasetHostError
         ? error.code
         : null;
+  const diagnostic = diagnosticOf(error);
   return {
     atMs: Date.now(),
     operation,
@@ -67,6 +70,7 @@ export function traceFailure(
     revision: null,
     status: refusalCode ? "refused" : "error",
     refusalCode,
+    ...(diagnostic === undefined ? {} : { diagnostic }),
   };
 }
 

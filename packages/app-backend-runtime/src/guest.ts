@@ -9,7 +9,13 @@ import {
   StaticLifetime,
 } from "quickjs-emscripten";
 import type { JSValue, JSValuePointer, QuickJSContext, QuickJSHandle } from "quickjs-emscripten";
-import { AppBackendRuntimeError, boundedText, SQLITE_HARD_HEAP_LIMIT_BYTES } from "./protocol.js";
+import {
+  AppBackendRuntimeError,
+  boundedText,
+  DIAGNOSTIC_CHARS,
+  SQLITE_HARD_HEAP_LIMIT_BYTES,
+  withDiagnostic,
+} from "./protocol.js";
 import { AppBackendLimitError, appBackendLimit } from "@dohc/security-contract/app-backend";
 import type { AppOperationRefusal, ChildRequest } from "./protocol.js";
 import type { OperationMetrics } from "./persistent-protocol.js";
@@ -274,6 +280,20 @@ const BOOTSTRAP = `(() => {
   const bind = params => { if (!isArray(params)) return 'null'; const bound = []; for (let i = 0; i < params.length; i++) { const value = params[i]; bound[i] = value === undefined ? null : scalar(value) ? value : {}; } return stringify(bound); };
   const db = freeze({ query: (sql, params = []) => parse(q(sql, bind(params))), execute: (sql, params = []) => parse(e(sql, bind(params))) }), files = freeze({ attach: id => deepFreeze(parse(attach(id))) }), localDateFn = zone => localDate(zone);
   let currentCtx, currentInput;
+  // Captured before any app code runs. A thrown value is read only as a string or through a genuine Error's own
+  // data properties, so none of the app's getters, Proxy traps, or conversions run.
+  const ownProperty = Object.getOwnPropertyDescriptor, prototypeOf = Object.getPrototypeOf, isError = Error.isError;
+  const slice = Function.prototype.call.bind(String.prototype.slice);
+  const types = [Error, TypeError, RangeError, ReferenceError, SyntaxError, EvalError, URIError, AggregateError, InternalError].map(type => [type.prototype, type.name]);
+  const text = (error, key) => { const property = ownProperty(error, key); return property === undefined ? '' : hasOwn(property, 'value') && typeof property.value === 'string' ? slice(property.value, 0, ${DIAGNOSTIC_CHARS}) : undefined; };
+  const describe = error => {
+    if (typeof error === 'string') return stringify(slice(error, 0, ${DIAGNOSTIC_CHARS}));
+    if (!isError(error)) return;
+    let name = text(error, 'name'); const message = text(error, 'message'), prototype = prototypeOf(error);
+    if (name === undefined || message === undefined) return;
+    for (let i = 0; !name && i < types.length; i++) if (prototype === types[i][0]) name = types[i][1];
+    return stringify(slice((name || 'Error') + (message && ': ' + message), 0, ${DIAGNOSTIC_CHARS}));
+  };
   globalThis.__guestHooks = [
     (callerJson, inputJson, nowMs, requestId, secret) => { currentInput = deepFreeze(parse(inputJson)); currentCtx = freeze({ caller: deepFreeze(parse(callerJson)), db, refuse, files, localDate: localDateFn, nowMs, requestId, secret }); },
     operation => {
@@ -282,6 +302,7 @@ const BOOTSTRAP = `(() => {
       const result = operations[operation](ctx, input); if (result && typeof result.then === 'function') throw JsError('App operations must be synchronous.');
       const output = stringify(result); if (typeof output !== 'string') throw JsError('App operation must return JSON.'); return output;
     },
+    describe,
   ];
 })();`;
 
@@ -422,7 +443,7 @@ async function createQuickJSInstance(memoryBytes: number, cacheable: boolean) {
   boot.value.dispose();
   const hooks = vm
     .getProp(vm.global, "__guestHooks")
-    .consume((a) => [vm.getProp(a, 0), vm.getProp(a, 1)] as const);
+    .consume((a) => [vm.getProp(a, 0), vm.getProp(a, 1), vm.getProp(a, 2)] as const);
   vm.evalCode("delete globalThis.__guestHooks;").dispose();
   const raw = new Uint8Array(wasmMemory.buffer),
     randomState = cacheable ? locateRandomState(vm, raw) : undefined;
@@ -506,7 +527,7 @@ function run(
   authState: AuthorizerState,
 ): { resultJson: string; attachedFileIds: string[]; metrics: OperationMetrics } {
   const { runtime, vm, limitError, room, memoryLimit, hooks, state } = instance,
-    [initContext, runOperation] = hooks,
+    [initContext, runOperation, describe] = hooks,
     persistent = Boolean(options.persistentConnection),
     knownSource =
       persistent &&
@@ -529,6 +550,23 @@ function run(
           : message,
     );
   const failGuest = (message: string) => ((cleanExit = true), guestFailure(message));
+  // The caller's error is chosen first: describing a thrown value can fill the memory or reach the deadline.
+  const failThrown = (thrownValue: QuickJSHandle, message: string) => {
+    const error = failGuest(message);
+    let diagnostic: unknown;
+    try {
+      if (!interrupted && !state.exhausted) {
+        const described = vm.callFunction(describe, vm.undefined, thrownValue);
+        // JSON keeps a NUL in the message, which QuickJS's string copy would stop at.
+        if (!described.error && vm.typeof(described.value) === "string")
+          diagnostic = JSON.parse(vm.getString(described.value));
+      }
+    } catch {
+      // A failed QuickJS assertion ends the instance. The operation has already failed.
+      cleanExit = false;
+    }
+    return withDiagnostic(error, diagnostic);
+  };
   let statements = 0;
   let rowsRead = 0;
   let resourceLimit: AppBackendLimitError | undefined;
@@ -726,7 +764,7 @@ function run(
       const clockBefore = state.clockCalls,
         randBefore = instance.randomState?.getBigUint64(0, true) ?? 0n,
         loaded = vm.evalCode(request.source, "app-backend.js");
-      if (loaded.error) throw failGuest("App operation source failed.");
+      if (loaded.error) throw failThrown(loaded.error, "App operation source failed.");
       loaded.value.dispose();
       if (persistent && !knownSource && instance.bootSnap && !state.tainted) {
         const deterministic =
@@ -769,7 +807,7 @@ function run(
         if (resourceLimit) throw resourceLimit;
         if (escaped) throw new AppBackendRuntimeError(escaped);
       }
-      throw failGuest("App operation failed.");
+      throw failThrown(result.error, "App operation failed.");
     }
     if (vm.typeof(result.value) !== "string") {
       cleanExit = true;

@@ -116,6 +116,23 @@ export function isAppBackendRuntimeError(error: unknown): error is AppBackendRun
   );
 }
 
+/** The most characters of what an operation's code threw that its owner's trace keeps. */
+export const DIAGNOSTIC_CHARS = 300;
+/**
+ * Keeps what an operation's code threw on the error that ends it, for the owner's trace. The property is not
+ * enumerable, so copies of the error leave it out, and the caller sees only the error's message.
+ */
+export function withDiagnostic<E extends Error>(error: E, diagnostic: unknown): E {
+  // The worker's reply crosses a process boundary, so its bound is checked again here.
+  return typeof diagnostic === "string" && diagnostic
+    ? Object.defineProperty(error, "diagnostic", { value: diagnostic.slice(0, DIAGNOSTIC_CHARS) })
+    : error;
+}
+export function diagnosticOf(error: unknown): string | undefined {
+  const value = error instanceof Error ? (error as { diagnostic?: unknown }).diagnostic : undefined;
+  return typeof value === "string" ? value : undefined;
+}
+
 export interface InitializeAppDatabaseInput {
   schemaSql: string;
   tables: string[];

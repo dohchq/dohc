@@ -2529,14 +2529,14 @@ Returns `{ kind: "sql", columns, rows, truncated, durationMs, revision, explain,
 
 Show recent operation timings and SQL metrics for a Collection.
 
-Owner only. Keeps the last 200 invocations in memory per Collection.
+Owner only. Keeps the last 200 invocations in memory per Collection. A failed entry's diagnostic is what the operation's code threw, such as TypeError: x is undefined, cut to 300 characters. Callers see only that it failed.
 
 - `workspaceId`: `string`. Required.
 - `datasetPath`: `string`. Required.
 - `expectedDatasetId`: `UUID`
 - `limit`: `integer`
 
-Returns `{ kind: "trace", entries: { atMs, operation, durationMs, statementCount, rowsRead, changesetBytes, callerKind, revision, status, refusalCode }[], limit }`.
+Returns `{ kind: "trace", entries: { atMs, operation, durationMs, statementCount, rowsRead, changesetBytes, callerKind, revision, status, refusalCode, diagnostic? }[], limit }`.
 
 #### `dohc dataset history`
 
