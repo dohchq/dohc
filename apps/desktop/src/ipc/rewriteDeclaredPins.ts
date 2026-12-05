@@ -72,7 +72,7 @@ for (const row of rows)
     guard: row.guard,
     scope: row.scope,
     handlerCheck: null,
-    capability: row.capabilityId!,
+    capability: row.capabilityId ?? row.capabilityIdsByAction,
   };
 writeFileSync(
   admissionPath,
