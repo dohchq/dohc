@@ -2200,10 +2200,13 @@ export function createSyncRelayHandler({
       if (
         route.route === "shares-list" ||
         route.route === "share" ||
+        route.route === "share-move-path" ||
         route.route === "share-access" ||
         route.route === "share-copy"
       ) {
-        return await respondToShareInventory(request, route, actor);
+        const response = await respondToShareInventory(request, route, actor);
+        if (route.route === "share-move-path") terminateLinkStreamsForShare(route.shareId);
+        return response;
       }
 
       if (

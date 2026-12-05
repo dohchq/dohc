@@ -34,7 +34,13 @@ import {
   rowToShareWithGrantRow,
 } from "./rows";
 import { LINK_SESSION_RENEWAL_GRACE_MS } from "../linkSecurity";
-import { linkAccessLevels, parseStoredAnyShareSelectorJson } from "../shareFilter";
+import {
+  linkAccessLevels,
+  parseStoredAnyShareSelectorJson,
+  validateShareSelector,
+} from "../shareFilter";
+import { notFound, relayError } from "../errors";
+import { withdrawMovedLinkPublications } from "./publications";
 import {
   RETIRED_LINK_CREDENTIAL_HISTORY_LIMIT,
   GRANTED_INVENTORY_PAGE_SIZE,
@@ -324,6 +330,81 @@ export function rotateLinkGrant(
     pruneRetiredLinkCredentials(storage, grant.grantId);
     incrementActiveDependentGenerations(storage, grant.grantId);
     return { ok: true, grant: storage.getShareGrant(grant.grantId)! };
+  });
+}
+
+export function moveSharePath(
+  storage: StorageContext,
+  shareId: string,
+  actorUserId: string,
+  from: string,
+  to: string,
+  expectedSelectorJson: string,
+  nowMs: number,
+): void {
+  storage.tx(() => {
+    const share = storage.getShare(shareId);
+    if (
+      !share ||
+      share.granterUserId !== actorUserId ||
+      !storage.workspaceIsOwnedBy(share.workspaceId, actorUserId)
+    )
+      throw notFound();
+    if (share.selectorJson !== expectedSelectorJson) throw relayError("conflict");
+    const selector = parseStoredAnyShareSelectorJson(share.selectorJson);
+    const grants = storage.db
+      .prepare(
+        "SELECT DISTINCT principal_kind,access FROM sync_relay_share_grants WHERE share_id=? AND status='active' AND revoked_at_ms IS NULL",
+      )
+      .all(shareId);
+    const files = (path: string) =>
+      storage.db
+        .prepare(
+          "SELECT 1 FROM sync_relay_current_files WHERE workspace_id=? AND version_id='main' AND (path=?2 OR substr(path,1,length(?2)+1)=?2||'/') LIMIT 1",
+        )
+        .get(share.workspaceId, path);
+    if (!selector || "kind" in selector || selector.versionId !== null)
+      throw relayError("conflict");
+    if (
+      grants.length !== 1 ||
+      grants[0]?.principal_kind !== "link" ||
+      grants[0].access !== "view" ||
+      files(from) ||
+      !files(to)
+    )
+      throw relayError("conflict");
+    const paths = selector.paths.map((path) =>
+      path === from || path.startsWith(`${from}/`) ? to + path.slice(from.length) : path,
+    );
+    if (
+      paths.every((path, index) => path === selector.paths[index]) ||
+      from.startsWith(`${to}/`) ||
+      to.startsWith(`${from}/`)
+    )
+      throw relayError("conflict");
+    const validation = validateShareSelector({ paths });
+    if (!validation.ok) throw relayError(validation.code, validation.message);
+    const selectorJson = JSON.stringify(validation.selector);
+    const covered = serviceHostEnrollmentsCoveredByShare(storage, shareId);
+    storage.db
+      .prepare("UPDATE sync_relay_shares SET selector_json=? WHERE share_id=?")
+      .run(selectorJson, shareId);
+    if (storage.getShareLabels(shareId, "owner").subjectName === from.split("/").at(-1))
+      storage.setShareLabels(shareId, { subjectName: to.split("/").at(-1)! }, nowMs);
+    storage.db
+      .prepare("UPDATE sync_relay_share_removals SET voided=1 WHERE share_id=?")
+      .run(shareId);
+    nextShareDiscussionRevision(storage, shareId);
+    retireUncoveredServiceActivations(storage, covered, Math.trunc(nowMs));
+    pauseIncomingWebhooksForShareInTx(storage, {
+      ...share,
+      principalKind: "link",
+      principalUserId: null,
+      selectorJson,
+      access: "view",
+      nowMs,
+    });
+    withdrawMovedLinkPublications(storage, share, from, to);
   });
 }
 

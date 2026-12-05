@@ -47,3 +47,69 @@ it("real relay checks grants, known profile blocks after reexchange, and withdra
     f.close();
   }
 });
+
+it("opens a copied app link after a move and keeps the previous launch ended", async () => {
+  const f = actualAppLaunchFixture(Buffer.from("document.body.textContent='moved app'"));
+  const viewer = "https://viewer.example.com";
+  const send = (url: string, body: string, headers: Record<string, string>) =>
+    f.application.handle(
+      new Request(url, {
+        method: "POST",
+        headers: { host: new URL(url).host, ...headers },
+        body,
+      }),
+    );
+  const viewerPost = (path: string, body: unknown, cookie = "") =>
+    send(viewer + path, JSON.stringify(body), {
+      origin: viewer,
+      "content-type": "application/json",
+      cookie,
+    });
+  try {
+    const exchanged = await viewerPost("/api/exchange", { secret: f.secret });
+    expect(exchanged.status).toBe(200);
+    const { session } = await exchanged.json();
+    const cookie = exchanged.headers
+      .getSetCookie()
+      .map((value) => value.split(";")[0])
+      .join("; ");
+    const issue = () =>
+      viewerPost(
+        "/api/apps/launch",
+        {
+          discriminator: session,
+          publicationId: f.publicationId,
+        },
+        cookie,
+      );
+    const launch = async () => {
+      const issued = await issue();
+      expect(issued.status).toBe(200);
+      const { action, handoff } = await issued.json();
+      const redeemed = await send(action, new URLSearchParams({ handoff }).toString(), {
+        origin: viewer,
+        "content-type": "application/x-www-form-urlencoded",
+      });
+      expect(redeemed.status).toBe(200);
+      const proof = /const proof="([A-Za-z0-9_-]{43})"/.exec(await redeemed.text())![1]!;
+      const origin = new URL(action).origin;
+      return (path: string) =>
+        send(origin + path, "", {
+          origin,
+          cookie: redeemed.headers.get("set-cookie")!.split(";")[0]!,
+          "x-dohc-app-proof": proof,
+        });
+    };
+    const old = await launch();
+    expect((await old("/status")).status).toBe(204);
+    f.moveApp("renamed");
+    expect((await old("/status")).status).toBe(404);
+    expect((await issue()).status).toBe(404);
+    f.publish("renamed");
+    const current = await launch();
+    expect((await current("/document")).status).toBe(200);
+    expect((await old("/status")).status).toBe(404);
+  } finally {
+    f.close();
+  }
+});

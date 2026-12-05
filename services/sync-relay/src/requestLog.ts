@@ -51,6 +51,7 @@ export const RELAY_ROUTE_PATTERNS = {
   "named-dataset": "/sync/shares/:shareId/datasets/*",
   share: "/sync/shares/:shareId",
   "share-access": "/sync/shares/:shareId/access",
+  "share-move-path": "/sync/shares/:shareId/move-path",
   "share-undo": "/sync/shares/:shareId/undo",
   "share-leave": "/sync/shares/:shareId/leave",
   "share-revoke": "/sync/shares/:shareId/revoke",

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listRosterGrants, ownerRoster } from "@dohc/automation-executor/roster-listing";
+import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import type { SyncRelayStorage } from "./storage";
 import {
   closeTestStorages,
@@ -58,6 +59,231 @@ function seed(
 function claim(storage: SyncRelayStorage, workspaceId = WORKSPACE, ownerUserId = OWNER) {
   storage.claimWorkspace({ workspaceId, ownerUserId, createdAtMs: 1 });
 }
+
+describe("moving a link share path", () => {
+  const shareId = "move-share";
+  const route = `/sync/shares/${shareId}/move-path`;
+  const paths = { paths: ["app/panel"], versionId: null };
+  const grant = {
+    grantId: "move-link",
+    shareId,
+    principalKind: "link",
+    principalUserId: null,
+    principalEmail: null,
+    access: "view",
+    generation: 1,
+    status: "active",
+    createdAtMs: 1,
+    revokedAtMs: null,
+    parentGrantId: null,
+  } as const;
+  const credential = {
+    credentialId: "move-credential",
+    grantId: grant.grantId,
+    secretHash: "move-secret-hash",
+    secretSealed: null,
+    generation: 1,
+    mintedAtMs: 1,
+    retiredAtMs: null,
+  };
+  function seedLink(storage: SyncRelayStorage, selector: unknown, subjectName = "app") {
+    const selectorJson = JSON.stringify(selector);
+    expect(
+      storage.createFileLinkShare({
+        share: {
+          shareId,
+          workspaceId: WORKSPACE,
+          granterUserId: OWNER,
+          selectorJson,
+          createdAtMs: 1,
+          labels: { subjectName },
+        },
+        grant,
+        credential,
+        guard() {},
+      }),
+    ).toBe(true);
+    return selectorJson;
+  }
+  function place(storage: SyncRelayStorage, path: string, remove = false) {
+    const db = inspectDatabase(storagePath(storage));
+    db.prepare(
+      "INSERT OR IGNORE INTO sync_relay_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,relay_seq) VALUES (?,'owner',9000,'moment.append','{}',1,9000)",
+    ).run(WORKSPACE);
+    if (remove)
+      db.prepare("DELETE FROM sync_relay_current_files WHERE workspace_id=? AND path=?").run(
+        WORKSPACE,
+        path,
+      );
+    else
+      db.prepare("INSERT INTO sync_relay_current_files VALUES (?,'main',?,?,'text',9000)").run(
+        WORKSPACE,
+        path,
+        "b".repeat(64),
+      );
+  }
+  const move = (expectedSelectorJson: string, overrides = {}) => ({
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ from: "app", to: "renamed", expectedSelectorJson, ...overrides }),
+  });
+
+  it("compares the exact selector, dedupes moved paths, and preserves the link grant", async () => {
+    const storage = await testStorage();
+    claim(storage);
+    const selectorJson = seedLink(storage, {
+      paths: ["app/panel", "apple", "renamed/panel"],
+      versionId: null,
+    });
+    const h = testHandler(storage);
+    expect((await h(request("recipient", route, move(selectorJson)))).status).toBe(404);
+    expect((await h(request(OWNER, route))).status).toBe(405);
+    expect((await h(request(OWNER, route, move(selectorJson + " ")))).status).toBe(409);
+    expect((await h(request(OWNER, route, move(selectorJson, { to: ".env" })))).status).toBe(400);
+    expect(
+      (await h(request(OWNER, route, move(selectorJson, { from: "app/panel", to: "app" })))).status,
+    ).toBe(409);
+    expect(storage.getShare(shareId)?.selectorJson).toBe(selectorJson);
+    expect((await h(request(OWNER, route, move(selectorJson)))).status).toBe(409);
+    place(storage, "app/panel/index.ts");
+    place(storage, "renamed/panel/index.ts");
+    expect((await h(request(OWNER, route, move(selectorJson)))).status).toBe(409);
+    place(storage, "app/panel/index.ts", true);
+    expect((await h(request(OWNER, route, move(selectorJson)))).status).toBe(200);
+    const moved = JSON.parse(storage.getShare(shareId)!.selectorJson);
+    expect(moved).toEqual({ paths: ["apple", "renamed/panel"], versionId: null });
+    expect(visibleSharePath(moved, "renamed/panel/index.ts")).toBe("renamed/panel/index.ts");
+    for (const path of ["app/panel/index.ts", "renamed/sibling.ts", "other/index.ts"])
+      expect(visibleSharePath(moved, path)).toBeNull();
+    expect(storage.getShareGrant(grant.grantId)).toEqual(grant);
+    expect(storage.getCurrentLinkCredential(grant.grantId)).toEqual(credential);
+    expect(storage.getShareLabels(shareId, "owner").subjectName).toBe("renamed");
+    expect((await h(request(OWNER, route, move(selectorJson)))).status).toBe(409);
+    storage.setShareLabels(shareId, { subjectName: "Custom app label" }, 2);
+    place(storage, "renamed/panel/index.ts", true);
+    place(storage, "final/panel/index.ts");
+    expect(
+      (
+        await h(
+          request(OWNER, route, move(JSON.stringify(moved), { from: "renamed", to: "final" })),
+        )
+      ).status,
+    ).toBe(200);
+    expect(storage.getShareLabels(shareId, "owner").subjectName).toBe("Custom app label");
+  });
+
+  it.each([
+    { paths: ["app"], versionId: "snapshot" },
+    { kind: "chat", channelWireId: "wire-trip" },
+    { kind: "group", channelWireId: "wire-trip", paths: ["app"], versionId: null },
+    { kind: "workspace" },
+  ])("refuses selectors outside live file shares (%j)", async (selector) => {
+    const storage = await testStorage();
+    claim(storage);
+    const selectorJson = seedLink(storage, selector);
+    place(storage, "renamed/index.ts");
+    expect((await testHandler(storage)(request(OWNER, route, move(selectorJson)))).status).toBe(
+      409,
+    );
+    expect(storage.getShare(shareId)?.selectorJson).toBe(selectorJson);
+  });
+
+  it("refuses an edit link, so a move never shows the destination's history", async () => {
+    const storage = await testStorage();
+    claim(storage);
+    const selectorJson = JSON.stringify(paths);
+    expect(
+      storage.createFileLinkShare({
+        share: {
+          shareId,
+          workspaceId: WORKSPACE,
+          granterUserId: OWNER,
+          selectorJson,
+          createdAtMs: 1,
+          labels: { subjectName: "app" },
+        },
+        grant: { ...grant, access: "edit" },
+        credential,
+        guard() {},
+      }),
+    ).toBe(true);
+    place(storage, "renamed/panel/index.ts");
+    expect((await testHandler(storage)(request(OWNER, route, move(selectorJson)))).status).toBe(
+      409,
+    );
+    expect(storage.getShare(shareId)?.selectorJson).toBe(selectorJson);
+  });
+
+  it("voids an earlier removal's undo, so it can't restore a person onto the moved path", async () => {
+    const storage = await testStorage();
+    claim(storage);
+    seed(storage, shareId, WORKSPACE, paths);
+    expect(storage.createLinkGrant({ grant, credential })).toBe(true);
+    const h = testHandler(storage);
+    const revoked = await h(
+      request(OWNER, `/sync/shares/${shareId}/grants/grant-${shareId}/revoke`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ workspaceId: WORKSPACE }),
+      }),
+    );
+    expect(revoked.status).toBe(200);
+    const { undo } = (await revoked.json()) as { undo: { undoId: string } };
+    place(storage, "renamed/panel/index.ts");
+    expect((await h(request(OWNER, route, move(JSON.stringify(paths))))).status).toBe(200);
+    const undone = await h(
+      request(OWNER, `/sync/shares/${shareId}/undo`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ undoId: undo.undoId }),
+      }),
+    );
+    expect(undone.status).not.toBe(200);
+    expect(storage.getShareGrant(`grant-${shareId}`)?.status).not.toBe("active");
+  });
+
+  it("refuses a path share that has both a link and a named grant", async () => {
+    const storage = await testStorage();
+    claim(storage);
+    seed(storage, shareId, WORKSPACE, paths);
+    expect(storage.createLinkGrant({ grant, credential })).toBe(true);
+    const selectorJson = JSON.stringify(paths);
+    place(storage, "renamed/panel/index.ts");
+    expect((await testHandler(storage)(request(OWNER, route, move(selectorJson)))).status).toBe(
+      409,
+    );
+    expect(storage.getShare(shareId)?.selectorJson).toBe(selectorJson);
+  });
+
+  it("refuses a move when the last link is revoked while the request body is in flight", async () => {
+    const storage = await testStorage();
+    claim(storage);
+    const selectorJson = seedLink(storage, paths);
+    const reading = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull: (controller) => {
+          reading.resolve(controller);
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const reply = testHandler(storage)(
+      request(OWNER, route, {
+        ...move(selectorJson),
+        body,
+        duplex: "half",
+      } as RequestInit),
+    );
+    const controller = await reading.promise;
+    expect(storage.revokeShare(shareId, 2)).toBe(true);
+    controller.enqueue(new TextEncoder().encode(move(selectorJson).body));
+    controller.close();
+    expect((await reply).status).toBe(409);
+    expect(storage.getShare(shareId)?.selectorJson).toBe(selectorJson);
+  });
+});
+
 function seedInventory(storage: SyncRelayStorage, count: number, ended = false) {
   const db = inspectDatabase(storagePath(storage));
   try {

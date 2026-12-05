@@ -4,6 +4,7 @@ import { createReceivedIdentity } from "./receivedIdentity";
 import { readCurrentShareGrant } from "./storage/currentShareGrant";
 import { RelayShareCopyResult } from "@dohc/workspace-contracts/share-copy";
 import { normalizeShareLabel } from "@dohc/security-contract/share-labels";
+import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { parseWorkspaceId, readJsonObject } from "./requestInputs";
 import { jsonResponse, TokenBucketLimiter } from "@dohc/service-http";
 import type { PublicEditRelease } from "@dohc/security-contract";
@@ -35,6 +36,7 @@ import type {
 export type ShareInventoryRoute =
   | { route: "share-copy"; workspaceId: string; shareId: string; grantId: string }
   | { route: "shares-list" }
+  | { route: "share-move-path"; shareId: string }
   | { route: "share-access"; shareId: string }
   | { route: "share"; shareId: string };
 
@@ -55,6 +57,7 @@ export function createShareInventoryRoutes(
     | "listReceivedShareIdsPage"
     | "listRemovedSharesInRecipientList"
     | "getShare"
+    | "moveSharePath"
     | "setShareLabels"
     | "shareHasActiveGrants"
     | "getShareGrant"
@@ -313,6 +316,19 @@ export function createShareInventoryRoutes(
       });
     }
     if (route.route === "shares-list") throw relayError("method_not_allowed");
+
+    if (route.route === "share-move-path") {
+      if (request.method !== "POST") throw relayError("method_not_allowed");
+      const { from, to, expectedSelectorJson } = await readJsonObject(request);
+      if (
+        !isShareablePath(from) ||
+        !isShareablePath(to) ||
+        typeof expectedSelectorJson !== "string"
+      )
+        throw badRequest("A share move requires two shareable paths and the expected selector.");
+      storage.moveSharePath(route.shareId, actor.userId, from, to, expectedSelectorJson, nowMs());
+      return jsonResponse({ ok: true });
+    }
 
     if (route.route === "share" && request.method === "PUT") {
       const input = await readJsonObject(request);
