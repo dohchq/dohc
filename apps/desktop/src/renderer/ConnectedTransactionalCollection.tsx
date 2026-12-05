@@ -194,6 +194,8 @@ function ScopedCollection({
   const [recordsVersion, setRecordsVersion] = useState(0);
   // Rises when automations changed records; the table reads them again in place.
   const [recordsChanged, setRecordsChanged] = useState(0);
+  // Rises with each change this page makes, which History beside the table shows.
+  const [writes, setWrites] = useState(0);
   const [deletion, setDeletion] = useState<TransactionalRow | null>(null);
   const deleteResult = useRef<((confirmed: boolean) => void) | null>(null);
   const request = useRef(0);
@@ -325,6 +327,10 @@ function ScopedCollection({
       });
     if (result.kind !== "invoked") throw Error("dohc could not confirm the Collection action.");
     if (sequence === request.current && !signal.aborted) setCopy(result.copy);
+    if (
+      dataset?.operations.some((item) => item.operationId === input.operationId && !item.readOnly)
+    )
+      setWrites((value) => value + 1);
     return result;
   };
   const invokeAction = (input: TransactionalInvoke, signal: AbortSignal) =>
@@ -858,7 +864,7 @@ function ScopedCollection({
         }}
         pendingUndo={historyUndo.pending}
         undoBusy={historyUndo.busy}
-        refreshVersion={recordsVersion}
+        refreshVersion={recordsVersion + recordsChanged + writes}
         onClose={() => setHistory(null)}
         onLoad={async (input, signal) => {
           signal.throwIfAborted();

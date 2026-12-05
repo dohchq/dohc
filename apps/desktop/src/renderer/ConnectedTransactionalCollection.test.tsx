@@ -862,6 +862,73 @@ it("opens wrapped history in the real panel and reverses the saved edit", async 
   expect(onNotice).toHaveBeenCalledWith("Reversed the edit");
   expect(onError).not.toHaveBeenCalled();
 });
+it("reloads History beside the table after the page's own change, and not after a read", async () => {
+  const current: DatasetDescription = {
+    ...dataset,
+    operations: [
+      ...dataset.operations,
+      {
+        operationId: id(6),
+        tableId: id(2),
+        name: "list",
+        label: "View records",
+        kind: "read",
+        access: "owner",
+        readOnly: true,
+        fieldIds: [id(3)],
+      },
+    ],
+  };
+  backend.dataset.mockImplementation(async (input) => {
+    if (input.action === "describe") return { kind: "description", dataset: current };
+    if (input.action === "history")
+      return {
+        kind: "history",
+        place: { kind: "local" },
+        datasetId: id(1),
+        headRevision: 0,
+        nextBeforeRevision: null,
+        entries: [],
+      };
+    if (input.action === "invoke")
+      return {
+        kind: "invoked",
+        result: { id: "record", version: 1 },
+        revision: 1,
+        replayed: false,
+      };
+    throw Error("Unexpected request");
+  });
+  render(
+    <ConnectedTransactionalCollection
+      workspaceId="workspace-a"
+      datasetPath="data/dataset.json"
+      tableId={id(2)}
+      onError={vi.fn()}
+      onFormCreated={vi.fn()}
+      onOpenFile={vi.fn()}
+      onOpenScheduleSettings={vi.fn()}
+    />,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "History" }));
+  await screen.findByText("No saved actions on this page. Refresh to check for changes.");
+  const reads = () =>
+    backend.dataset.mock.calls.filter(([request]) => request.action === "history").length;
+  const before = reads();
+  const request = (operationId: string) => ({
+    workspaceId: "workspace-a",
+    datasetId: id(1),
+    revision: 1,
+    revisionSha256: current.revisionSha256,
+    operationId,
+    input: {},
+    idempotencyKey: crypto.randomUUID(),
+  });
+  await act(() => pageInvoke.current!(request(id(6)), new AbortController().signal));
+  expect(reads()).toBe(before);
+  await act(() => pageInvoke.current!(request(id(4)), new AbortController().signal));
+  await waitFor(() => expect(reads()).toBe(before + 1));
+});
 it.each([
   ["opens History, with focus, on the Collection it names", id(1), true],
   ["opens nothing for another Collection that took the path", id(9), false],
