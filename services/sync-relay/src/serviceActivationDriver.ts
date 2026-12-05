@@ -1384,7 +1384,7 @@ export class ServiceActivationDriver {
                   !(failure instanceof YdocAdapterError && failure.code === "note-does-not-fit")
                 )
                   throw failure;
-                if (unchanged())
+                if (canSeed() && this.#seedSource(target)?.momentId === source.momentId)
                   this.#blocked.set(key, {
                     reason: "seed-fidelity",
                     moment: source.momentId,

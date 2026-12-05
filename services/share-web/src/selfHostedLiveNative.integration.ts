@@ -45,7 +45,10 @@ import { startServiceLiveHost } from "../../sync-relay/src/serviceLiveHost.js";
 import { startSelfHostedLiveHost } from "../../sync-relay/src/selfHostedLiveHost.js";
 import { authorizeServiceHostReplication } from "../../sync-relay/src/serviceHostCredential.js";
 import { createServiceHostReplication } from "../../sync-relay/src/serviceHostReplication.js";
-import { createServiceHostEnrollmentRoutes } from "../../sync-relay/src/serviceHostEnrollmentRoutes.js";
+import {
+  createServiceHostEnrollmentRoutes,
+  serviceHostReadiness,
+} from "../../sync-relay/src/serviceHostEnrollmentRoutes.js";
 import { selfHostLiveProfile } from "../../sync-relay/src/selfHostLiveProfile.js";
 import { RECLAIM_RETENTION_MS } from "../../sync-relay/src/liveHostingLimits.js";
 import { createSyncRelayHandler } from "../../sync-relay/src/server.js";
@@ -74,6 +77,7 @@ import { createLinkLiveHttp } from "../../sync-relay/src/linkLiveHttp.js";
 import { hashLinkBearer } from "../../sync-relay/src/linkSecurity.js";
 import { holderLinkAuthority } from "../../sync-relay/src/liveTickets.test-helper.js";
 import { linkRefusalBody } from "@dohc/security-contract/link-refusal";
+import { liveNoteStanding } from "../../sync-relay/src/linkRefusal.js";
 import { createLiveHostReports } from "../../sync-relay/src/namedLiveHostReports.js";
 import { createNamedFrameChanges } from "../../sync-relay/src/liveHostChanges.js";
 import { createShareWebApplication } from "./server.js";
@@ -2198,6 +2202,21 @@ async function openSelfHostProof(name: string, useBrowser = false) {
         bounds: profile.namedLive.host,
         validate,
         captureNative,
+        sessionHostBlocked: (document) => supervisor?.sessionBlock(document),
+        liveNote(document) {
+          const row = storage.readServiceHostEnrollmentByObjectId(
+            document.workspaceId,
+            document.objectId,
+          );
+          if (!row || !supervisor) return undefined;
+          const readiness = serviceHostReadiness({
+            storage,
+            history,
+            host: supervisor,
+            activation: activations,
+          });
+          return liveNoteStanding(row.note.state, () => readiness.state(row));
+        },
         sessions: { resolve: relayApp.resolveNamedBrowserSession },
         tickets: createLiveTickets({
           storage,
@@ -4598,6 +4617,7 @@ it(
         await second.context.close();
         const reopened = await open(plain.path);
         await browserExpect(reopened.editor).toHaveText(text + " and edited in a browser");
+        await reopened.context.close();
         expect(readFileSync(join(proof.store, plain.path), "utf8")).toContain(
           "edited in a browser",
         );

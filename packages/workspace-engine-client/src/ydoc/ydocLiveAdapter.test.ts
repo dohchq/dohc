@@ -6529,55 +6529,74 @@ describe("YdocLiveAdapter", () => {
     adapter.dispose();
   });
 
-  it("escalates seed-failure cleanup to a settling close when the plain close refuses", async () => {
-    // A seed apply can fail after the daemon committed it (request timeout on
-    // an applied update): close settle:false then refuses UnsettledClose. The
-    // cleanup must fall back to a settling close so the daemon entry releases
-    // instead of wedging until workspace close.
-    const engine = seedPlaintextEngine("seeded body");
-    const seedFailure = new Error("injected seed timeout");
-    const refusal = new Error("unsettled-close");
-    const closes: Array<boolean | undefined> = [];
-    const transport: EngineTransport = {
-      ...forwardYdocBlobEgress(engine),
-      onEvent: (handler) => engine.onEvent(handler),
-      async sendRequest(request) {
-        if (request.method === YDOC_METHOD.open) {
-          const response = await engine.sendRequest(request);
-          return {
-            id: response.id,
-            result: {
-              ...(response.result as Record<string, unknown>),
-              lineage: "absent",
-              seedContent: "seeded body",
-            },
-          };
-        }
-        if (request.method === YDOC_METHOD.recordUpdate) throw seedFailure;
-        if (request.method === YDOC_METHOD.close) {
-          const params = request.params as { settle?: boolean };
-          closes.push(params.settle);
-          if (params.settle === false) throw refusal;
-          return { id: request.id, result: null };
-        }
-        return engine.sendRequest(request);
-      },
-    };
-    const adapter = new YdocLiveAdapter(transport);
-    await expect(
-      adapter.openSession({
-        workspace: WORKSPACE,
-        versionId: VERSION,
-        path: PATH,
-        contentKind: "plaintext",
-      }),
-    ).rejects.toMatchObject({
-      message: expect.stringContaining(seedFailure.message),
-      cause: seedFailure,
-    });
-    expect(closes).toEqual([false, true]);
-    adapter.dispose();
-  });
+  it.each([false, true])(
+    "releases a failed seed without a settling close when exact is %s",
+    async (exact) => {
+      // A seed apply can fail after the daemon committed it (request timeout on
+      // an applied update): close settle:false then refuses UnsettledClose. The
+      // cleanup must fall back to a settling close so the daemon entry releases
+      // instead of wedging until workspace close.
+      const engine = seedPlaintextEngine("seeded body");
+      const seedFailure = new Error("injected seed timeout");
+      const refusal = new Error("unsettled-close");
+      const closes: Array<boolean | undefined> = [];
+      let evicted = false;
+      const transport: EngineTransport = {
+        ...forwardYdocBlobEgress(engine),
+        onEvent: (handler) => engine.onEvent(handler),
+        async sendRequest(request) {
+          if (request.method === YDOC_METHOD.open) {
+            const response = await engine.sendRequest(request);
+            return {
+              id: response.id,
+              result: {
+                ...(response.result as Record<string, unknown>),
+                lineage: "absent",
+                seedContent: "seeded body",
+                ...(exact ? { contentKind: "richdoc" } : {}),
+              },
+            };
+          }
+          if (request.method === YDOC_METHOD.recordUpdate) throw seedFailure;
+          if (request.method === YDOC_METHOD.evict) evicted = true;
+          if (request.method === YDOC_METHOD.close) {
+            const params = request.params as { settle?: boolean };
+            closes.push(params.settle);
+            if (params.settle === false) throw refusal;
+            return { id: request.id, result: null };
+          }
+          return engine.sendRequest(request);
+        },
+      };
+      const adapter = new YdocLiveAdapter(transport);
+      await expect(
+        adapter.openSession({
+          workspace: WORKSPACE,
+          versionId: VERSION,
+          path: PATH,
+          contentKind: exact ? "richdoc" : "plaintext",
+          ...(exact
+            ? {
+                buildExactRichdocSeed: async (markdown, clientID) => {
+                  const doc = ydocProjection.markdownToYDoc(markdown, { clientID });
+                  try {
+                    return Y.encodeStateAsUpdate(doc);
+                  } finally {
+                    doc.destroy();
+                  }
+                },
+              }
+            : {}),
+        }),
+      ).rejects.toMatchObject({
+        message: expect.stringContaining(seedFailure.message),
+        cause: seedFailure,
+      });
+      expect(closes).toEqual(exact ? [false] : [false, true]);
+      expect(evicted).toBe(exact);
+      adapter.dispose();
+    },
+  );
 });
 
 describe("the ydoc.open deadline", () => {
