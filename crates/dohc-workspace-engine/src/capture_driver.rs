@@ -67,11 +67,7 @@ pub struct CaptureApplyProbe {
     #[cfg(test)]
     task_stop_panics: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
-    reconcile_refused: Arc<tokio::sync::Notify>,
-    #[cfg(test)]
     capture_batch_wait: Option<Arc<dyn Fn(std::time::Duration) + Send + Sync>>,
-    #[cfg(test)]
-    collection_committed: Option<dohc_engine_runtime::actor::CollectionCommitListener>,
     #[cfg(test)]
     pub(crate) observation_root: Option<PathBuf>,
     #[cfg(test)]
@@ -90,20 +86,6 @@ pub struct CaptureApplyProbe {
     open_budget_reached: Arc<tokio::sync::Notify>,
     #[cfg(any(test, feature = "harness"))]
     open_budget_release: Arc<tokio::sync::Notify>,
-}
-
-impl CaptureApplyProbe {
-    fn reconcile_refused(&self) {
-        #[cfg(test)]
-        self.reconcile_refused.notify_one();
-    }
-
-    fn collection_committed(&self, _step: &CollectionReconciliation) {
-        #[cfg(test)]
-        if let Some(listener) = &self.collection_committed {
-            listener(_step);
-        }
-    }
 }
 
 #[cfg(any(test, feature = "harness"))]
@@ -3358,7 +3340,6 @@ async fn apply_bound_run_with_handle(
                         let collection_provenance = provenance.clone();
                         let collection_cancel = cancel.clone();
                         let collection_events = events.clone();
-                        let collection_probe = apply_probe.clone();
                         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
                         let thread = std::thread::Builder::new()
                             .name("dohc-capture-collection-reconcile".to_owned())
@@ -3381,7 +3362,6 @@ async fn apply_bound_run_with_handle(
                                     &collection_cancel,
                                     &collection_events,
                                     &collection_workspace,
-                                    collection_probe.as_ref(),
                                 );
                                 let _ = done_tx.send(reconciled);
                             });
@@ -3578,7 +3558,6 @@ async fn apply_bound_run_with_handle(
                                 &apply_cancel,
                                 &apply_events,
                                 &apply_workspace,
-                                apply_probe.as_ref(),
                             ))
                         }
                         Ok(false) => None,
@@ -3885,7 +3864,6 @@ fn reconcile_collections_after_backfill(
     cancel: &CancellationToken,
     events: &EngineEvents,
     workspace_id: &str,
-    probe: Option<&CaptureApplyProbe>,
 ) -> Result<bool, CollectionReconcileFailure> {
     let deadline = std::time::Instant::now() + COLLECTION_BUSY_RETRY_LIMIT;
     let mut delay = std::time::Duration::from_millis(20);
@@ -3895,7 +3873,6 @@ fn reconcile_collections_after_backfill(
         }
         let committed = Arc::new(std::sync::Mutex::new(CollectionReconciliation::default()));
         let collected = Arc::clone(&committed);
-        let commit_probe = probe.cloned();
         let listener: dohc_engine_runtime::actor::CollectionCommitListener =
             Arc::new(move |step| {
                 let mut collected = collected.lock().expect("collection commit buffer");
@@ -3906,9 +3883,6 @@ fn reconcile_collections_after_backfill(
                     .automation_claims
                     .extend(step.automation_claims.iter().cloned());
                 drop(collected);
-                if let Some(probe) = &commit_probe {
-                    probe.collection_committed(step);
-                }
             });
         let result = sink.reconcile_collections_observed(Some(listener));
         // A refusal rolls back only its own step. Announce the committed prefix
@@ -3924,9 +3898,6 @@ fn reconcile_collections_after_backfill(
         drop(committed);
         match result {
             Err(error) if crate::rpc::error::store_busy(&error) => {
-                if let Some(probe) = probe {
-                    probe.reconcile_refused();
-                }
                 let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                 if remaining.is_zero() {
                     return Err(CollectionReconcileFailure::BusyBudgetExhausted);

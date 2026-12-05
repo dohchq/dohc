@@ -34,20 +34,6 @@ pub enum CorruptionKind {
     TransientLock,
 }
 
-impl CorruptionKind {
-    /// A stable kebab-case code (the machine surface a recovery tool switches on).
-    pub const fn code(self) -> &'static str {
-        match self {
-            CorruptionKind::UnsupportedFingerprint => "unsupported-fingerprint",
-            CorruptionKind::MigrationFailure => "migration-failure",
-            CorruptionKind::Corruption => "corruption",
-            CorruptionKind::Permission => "permission",
-            CorruptionKind::DiskFull => "disk-full",
-            CorruptionKind::TransientLock => "transient-lock",
-        }
-    }
-}
-
 /// Classify a storage failure into a recovery kind. The mapping is total and
 /// deliberately distinct per kind so a caller never misclassifies (e.g. a
 /// transient AV lock must not read as corruption).

@@ -150,9 +150,6 @@ thread_local! {
     /// Runs, in tests, once the source's WAL was looked for and before the source opens.
     static AFTER_WAL_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         std::cell::RefCell::new(None);
-    /// Answered, in tests, by the source's first read in place of reading.
-    static FIRST_READ_FAULT: std::cell::RefCell<Option<rusqlite::Error>> =
-        const { std::cell::RefCell::new(None) };
 }
 
 /// Open the store at `source` for recovery. `accept` checks its contents
@@ -325,10 +322,6 @@ fn open_source(path: &Path, cancelled: Arc<AtomicBool>) -> Result<Connection, St
 /// The source's first read. In WAL mode it takes the store exclusively before
 /// it opens or makes the WAL.
 fn first_read(conn: &Connection) -> Result<(), StorageError> {
-    #[cfg(test)]
-    if let Some(error) = FIRST_READ_FAULT.with(|fault| fault.borrow_mut().take()) {
-        return Err(StorageError::corrupt(error));
-    }
     conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
         .map(drop)
         .map_err(StorageError::corrupt)

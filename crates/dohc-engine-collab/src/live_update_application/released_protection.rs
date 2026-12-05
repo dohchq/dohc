@@ -1158,8 +1158,6 @@ pub fn protection(
         Read::Tails(None) => return Ok(Protection::Unprotected),
         Read::Pending(pending) => return Ok(Protection::Pending(Box::new(pending))),
     };
-    #[cfg(any(test, feature = "test-support"))]
-    HEAD_LOADS_HERE.with(|loads| loads.set(loads.get() + 1));
     let head = durable::load_doc_in(conn, key.doc)?;
     let head_digest = hex_sha256(&head.encode_full_state());
     Ok(Protection::Protected {
@@ -1182,8 +1180,6 @@ pub fn lineage_protection(
     lineage: &str,
     tails: &ReleasedTails,
 ) -> Result<LineageProtection, ApplicationError> {
-    #[cfg(any(test, feature = "test-support"))]
-    LINEAGE_CHECKS_HERE.with(|checks| checks.set(checks.get() + 1));
     Ok(match tails.read(conn, doc, lineage)? {
         Read::Tails(Some(tails)) => LineageProtection::Protected(tails),
         Read::Tails(None) => LineageProtection::Unprotected,
@@ -1250,28 +1246,6 @@ fn bound_restore_generation(
     }
 }
 
-/// How many times the calling thread loaded a head to decide its protection.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn released_head_loads_on_this_thread() -> u64 {
-    HEAD_LOADS_HERE.with(std::cell::Cell::get)
-}
-
-/// How many times the calling thread decided a lineage's protection from its
-/// tails alone.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn lineage_protection_checks_on_this_thread() -> u64 {
-    LINEAGE_CHECKS_HERE.with(std::cell::Cell::get)
-}
-
-/// How many stored bindings the calling thread decoded.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn binding_decodes_on_this_thread() -> u64 {
-    BINDING_DECODES_HERE.with(std::cell::Cell::get)
-}
-
 /// How many times this process read a released window's tails from a store,
 /// on any connection, for measurements that compare revisions.
 #[cfg(any(test, feature = "test-support"))]
@@ -1296,14 +1270,6 @@ pub fn on_released_tail_reader(hook: Option<fn(&mut Connection)>) {
 #[cfg(any(test, feature = "test-support"))]
 static READER_HOOK: std::sync::Mutex<Option<fn(&mut Connection)>> = std::sync::Mutex::new(None);
 
-/// How many times the calling thread read a released window's tails: a
-/// thread that decides on a worker's validations reads none.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn released_tail_scans_on_this_thread() -> u64 {
-    SCANS_HERE.with(std::cell::Cell::get)
-}
-
 /// How many times the calling thread committed to a tail's unproven work:
 /// a thread that decides on a worker's validations commits to none.
 #[cfg(any(test, feature = "test-support"))]
@@ -1314,11 +1280,7 @@ pub fn released_tail_commitments_on_this_thread() -> u64 {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    static SCANS_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static COMMITMENTS_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static HEAD_LOADS_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static LINEAGE_CHECKS_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static BINDING_DECODES_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The tails of the released window that protect the document's lineage, or
@@ -1330,10 +1292,7 @@ fn protected_tails(
     lineage: &str,
 ) -> Result<Option<ProtectedTails>, ApplicationError> {
     #[cfg(any(test, feature = "test-support"))]
-    {
-        SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        SCANS_HERE.with(|scans| scans.set(scans.get() + 1));
-    }
+    SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(
         window_work(conn, doc, lineage, Stop::NEVER, &mut Stop::NEVER.working())?.map(|work| {
             match work {
