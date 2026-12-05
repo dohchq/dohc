@@ -53,6 +53,26 @@ it("refuses a declared channel that repeats a CHANNELS entry", async () => {
   );
 });
 
+function renameLinksEdges(name: string) {
+  vi.resetModules();
+  vi.doMock("@dohc/workspace-contracts/links-declarations", async (importOriginal) => {
+    const {
+      LINKS_DECLARATIONS: { linksEdges, ...rest },
+    } = await importOriginal<{ LINKS_DECLARATIONS: typeof LINKS_DECLARATIONS }>();
+    return { LINKS_DECLARATIONS: { ...rest, [name]: linksEdges } };
+  });
+}
+
+it("refuses a declared operation named like a hand-written row", async () => {
+  renameLinksEdges("listChatMessages");
+  await expect(import("./operationTables")).rejects.toThrow("listChatMessages is declared twice.");
+});
+
+it("refuses a declared operation named like one in another family", async () => {
+  renameLinksEdges("chatLinks");
+  await expect(import("./operationTables")).rejects.toThrow("chatLinks is declared twice.");
+});
+
 it("refuses a listed family with no IPC table", async () => {
   vi.resetModules();
   vi.doMock("@dohc/workspace-contracts/all-declarations", async (importOriginal) => {
@@ -137,6 +157,21 @@ it("refuses a declared write's channel that repeats a hand-written row's channel
   await expect(import("./operationTables")).rejects.toThrow(
     "desktop:list-chat-messages is declared twice.",
   );
+});
+
+it("refuses a declared write named like a hand-written row", async () => {
+  vi.resetModules();
+  vi.doMock("@dohc/workspace-contracts/all-write-declarations", async (importOriginal) => {
+    const { WRITE_DECLARATION_FAMILIES: families } = await importOriginal<WriteFamilies>();
+    const { retryStoppedRun } = families.stoppedRun;
+    return {
+      WRITE_DECLARATION_FAMILIES: {
+        ...families,
+        stoppedRun: { listChatMessages: retryStoppedRun },
+      },
+    };
+  });
+  await expect(import("./operationTables")).rejects.toThrow("listChatMessages is declared twice.");
 });
 
 it("makes IPC rows only for a listed write family, and none for a write the app does not offer", async () => {

@@ -1059,7 +1059,6 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
         content: z.string(),
         encoding: z.enum(["utf8", "base64"]).optional(),
         expectedSha256: z.string().length(64).optional(),
-        summary: z.string().max(500).optional(),
       },
       annotations: CHANGE,
     },
@@ -1073,7 +1072,6 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
         "Create a visible workspace directory. Files later written inside it are captured as engine moments by the desktop watcher.",
       inputSchema: {
         path: z.string().min(1).max(4096),
-        summary: z.string().max(500).optional(),
       },
       annotations: ADD,
     },
@@ -1090,7 +1088,6 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
         toPath: z.string().min(1).max(4096),
         overwrite: z.boolean().optional(),
         confirmNotVersioned: z.boolean().optional(),
-        summary: z.string().max(500).optional(),
       },
       annotations: CHANGE,
     },
@@ -1105,7 +1102,6 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
       inputSchema: {
         path: z.string().min(1).max(4096),
         confirmNotVersioned: z.boolean().optional(),
-        summary: z.string().max(500).optional(),
       },
       annotations: CHANGE,
     },

@@ -40,9 +40,7 @@ export const DESKTOP_USAGE_COVERAGE = RENDERER_USAGE_COVERAGE.map((pair) => ({
     (pair.door === "automation" && automationCovered.has(pair.capabilityId)) ||
     (pair.door === "mcp" &&
       mcpCovered.has(pair.capabilityId) &&
-      Object.values(CAPABILITIES[pair.capabilityId].mcp).some(
-        (tools) => Array.isArray(tools) && tools.length > 0,
-      ))
+      Object.values(CAPABILITIES[pair.capabilityId].mcp).some((tools) => tools.length > 0))
       ? ("covered" as const)
       : pair.status,
 }));

@@ -50,9 +50,7 @@ describe("socket usage coverage", () => {
             pair.capabilityId as (typeof CLI_USAGE_ACTION_IDS)[number],
           ) &&
             pair.capabilityId !== "file.write" &&
-            Object.values(CAPABILITIES[pair.capabilityId].mcp).some(
-              (value) => Array.isArray(value) && value.length > 0,
-            ),
+            Object.values(CAPABILITIES[pair.capabilityId].mcp).some((value) => value.length > 0),
         );
       if (pair.door === "automation")
         expect(pair.status === "covered").toBe(

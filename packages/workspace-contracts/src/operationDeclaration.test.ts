@@ -21,16 +21,6 @@ afterEach(() => {
   vi.resetModules();
 });
 
-it("refuses a declared operation named like a hand-written IPC row", async () => {
-  changeLinks(({ linksEdges, ...rest }) => ({ ...rest, listChatMessages: linksEdges }));
-  await expect(import("./capabilities")).rejects.toThrow("listChatMessages is declared twice.");
-});
-
-it("refuses a declared operation named like one in another family", async () => {
-  changeLinks(({ linksEdges, ...rest }) => ({ ...rest, chatLinks: linksEdges }));
-  await expect(import("./capabilities")).rejects.toThrow("chatLinks is declared twice.");
-});
-
 it("refuses a declared MCP tool named like a hand-written tool", async () => {
   changeLinks((declarations) => ({
     ...declarations,
@@ -62,7 +52,6 @@ it("joins every listed family, and only those", async () => {
   });
   const { CAPABILITIES } = await import("./capabilities");
   expect(CAPABILITIES["links.edges"].mcp.view).toEqual(["dohc_links_edges"]);
-  expect(CAPABILITIES["chat.read"].ipc.operations).not.toContain("chatLinks");
   expect(CAPABILITIES["chat.read"].mcp.view).not.toContain("dohc_chat_links");
 });
 

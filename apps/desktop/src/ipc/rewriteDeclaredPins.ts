@@ -3,7 +3,6 @@
 // declaration, then review the diff. Other entries stay as reviewed by hand.
 // A declared channel's admission row is replaced, with handlerCheck null. A
 // declared tool's pin is deleted at a level its declaration no longer lists.
-// channelKeys.main.json lists CHANNELS keys, which no declaration adds.
 // Removing a declaration leaves its entries for you to delete.
 import { readFileSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
@@ -78,13 +77,8 @@ writeFileSync(
 );
 
 const ipcPath = here("./ipcExposure.main.json");
-const ipc = readJson<{ names: string[]; guards: Record<string, string> }>(ipcPath);
-for (const row of rows) {
-  if (!ipc.names.includes(row.channel)) {
-    ipc.names.push(row.channel);
-    ipc.guards[row.channel] = row.guard;
-  } else if (Object.hasOwn(ipc.guards, row.channel)) ipc.guards[row.channel] = row.guard;
-}
+const ipc = readJson<{ names: string[] }>(ipcPath);
+for (const row of rows) if (!ipc.names.includes(row.channel)) ipc.names.push(row.channel);
 writeJson(ipcPath, ipc);
 
 const cliPath = here("./cliExposure.main.json");

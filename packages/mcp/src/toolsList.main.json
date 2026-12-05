@@ -265,10 +265,6 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 4096
-          },
-          "summary": {
-            "type": "string",
-            "maxLength": 500
           }
         },
         "required": [
@@ -2742,10 +2738,6 @@
           },
           "confirmNotVersioned": {
             "type": "boolean"
-          },
-          "summary": {
-            "type": "string",
-            "maxLength": 500
           }
         },
         "required": [
@@ -4761,10 +4753,6 @@
           },
           "confirmNotVersioned": {
             "type": "boolean"
-          },
-          "summary": {
-            "type": "string",
-            "maxLength": 500
           }
         },
         "required": [
@@ -7453,10 +7441,6 @@
             "type": "string",
             "minLength": 64,
             "maxLength": 64
-          },
-          "summary": {
-            "type": "string",
-            "maxLength": 500
           }
         },
         "required": [
