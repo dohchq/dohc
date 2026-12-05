@@ -439,9 +439,9 @@ export function createShareRosters(dependencies: {
 
     /**
      * A relay sync pass succeeded, so the relay answers. `recovered` is true
-     * when the pass before it failed. The roster lists again at once then, and
-     * after a listing that got no answer, at most once a minute. Resolves when
-     * that listing ends.
+     * when the pass before it failed. The roster lists again then, and after a
+     * listing that got no answer, at most once a minute. Resolves
+     * when that listing ends.
      */
     pulled(workspaceId: string, recovered: boolean): Promise<void> {
       const state = stateFor(workspaceId);

@@ -3577,6 +3577,49 @@ it("loads the next page when focused on a share beyond the first page", async ()
   );
 });
 
+it("waits for the page a focused share is on when Sharing renders again meanwhile", async () => {
+  const page2 = deferred<AccessAnswer>();
+  bridgeMock.listSharingAccess.mockImplementation(async ({ lane, cursor }) =>
+    lane === "received"
+      ? answer("received")
+      : cursor === "page-2"
+        ? page2.promise
+        : answer("granted", {
+            rows: [granted({ shareId: "share-page-1", grantId: "grant-page-1" })],
+            nextCursor: "page-2",
+          }),
+  );
+  const focus: SharingFocus = { lane: "granted", shareId: "share-page-2" };
+  const { rerender } = render(<View focus={focus} />);
+  await waitFor(() =>
+    expect(bridgeMock.listSharingAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ lane: "granted", cursor: "page-2" }),
+    ),
+  );
+
+  rerender(<View focus={focus} />);
+  await act(async () => {});
+  expect(callbacks.onFocused).not.toHaveBeenCalled();
+
+  page2.resolve(
+    answer("granted", {
+      rows: [
+        granted({
+          shareId: "share-page-2",
+          grantId: "grant-page-2",
+          selector: { paths: ["notes/page-2.md"], versionId: null },
+        }),
+      ],
+    }),
+  );
+  await waitFor(() => {
+    const row = screen
+      .queryAllByTestId("sharing-granted-row")
+      .find((item) => (item.dataset.shareIds ?? "").split(" ").includes("share-page-2"));
+    expect(row?.contains(document.activeElement)).toBe(true);
+  });
+});
+
 it("falls back to lane focus instead of hanging when a stale cursor restarts onto the same nextCursor", async () => {
   bridgeMock.listSharingAccess.mockImplementation(async ({ lane, cursor }) => {
     if (lane === "received") return answer("received");

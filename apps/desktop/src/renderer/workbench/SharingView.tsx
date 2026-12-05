@@ -1931,6 +1931,7 @@ export function SharingPanel(props: {
       : received.ended.some((each) => each.shareId === focus.shareId));
   const endedOpen = focus ? open.has(endedGroupKey(focus.lane)) : false;
   const focusMoreRequested = useRef<{ focus: SharingFocus; cursors: Set<string> } | null>(null);
+  const focusMoreFrom = useRef<SharingLaneView | null>(null);
   useEffect(() => {
     if (!focus || !focusView || focusView.status === "loading") return;
     if (lane !== focus.lane) {
@@ -1969,9 +1970,11 @@ export function SharingPanel(props: {
         if (!attempted.has(cursor)) {
           attempted.add(cursor);
           focusMoreRequested.current = { focus, cursors: attempted };
+          focusMoreFrom.current = focusView;
           actions.more(focus.lane, focusView.answer);
           return;
         }
+        if (focusMoreFrom.current === focusView) return;
       }
     }
     focusMoreRequested.current = null;
@@ -2554,7 +2557,6 @@ export function SharingView(props: {
     refresh,
     sessionChanging,
   ]);
-  // Sync works again: a list not settled on a fresh answer reads again, and shows main's as it is.
   const reconnects = props.context.reconnects;
   const readReconnects = useRef(reconnects);
   const fresh = (lane: { view: SharingLaneView; refreshing: boolean }) =>
