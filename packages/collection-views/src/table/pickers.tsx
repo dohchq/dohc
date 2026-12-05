@@ -747,6 +747,8 @@ export function DatePicker({
             if (composing(event)) return;
             if (event.key !== "Enter") return;
             event.preventDefault();
+            // Untouched, the box still holds the date it opened on, so a date read since stays.
+            if (!edited) return close();
             const trimmed = draft.trim();
             if (trimmed === "") return pick(null);
             const valid = parseDateInput(trimmed, today);

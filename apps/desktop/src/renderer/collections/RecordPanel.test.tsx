@@ -182,6 +182,23 @@ describe("the record panel", () => {
     expect(onNameChange).toHaveBeenCalledTimes(2);
   });
 
+  it("saves nothing from a name left untouched, so a name an app wrote while it was open stays", () => {
+    const onNameChange = vi.fn();
+    const view = setup({ onNameChange, canRename: true, nameText: "Alice" });
+    const open = () => {
+      fireEvent.click(within(view.in.getByRole("heading")).getByRole("button"));
+      return view.in.getByRole<HTMLInputElement>("textbox", { name: "Name" });
+    };
+    let input = open();
+    view.rerender({ nameText: "Alicia" });
+    fireEvent.blur(input);
+    input = open();
+    view.rerender({ nameText: "Alicja" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onNameChange).not.toHaveBeenCalled();
+    expect(view.in.getByRole("heading").textContent).toBe("Alicja");
+  });
+
   it("starts the name's input from the field's own text, and says when a record has none", () => {
     const view = setup({ name: "record 7", nameText: "", onNameChange: vi.fn(), canRename: true });
     expect(view.panel.getAttribute("aria-label")).toBe("record 7");

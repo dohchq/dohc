@@ -513,6 +513,39 @@ describe("CollectionHistoryPanel", () => {
     expect(await screen.findByText("3")).toBeTruthy();
   });
 
+  it("still shows the older actions asked for when the Collection changes while they load", async () => {
+    let calls = 0;
+    const onLoad = vi.fn<CollectionHistoryPanelProps["onLoad"]>((input) =>
+      // The first ask for older actions is still loading when the change comes.
+      ++calls === 2
+        ? new Promise(() => {})
+        : Promise.resolve({
+            datasetId,
+            headRevision: 3,
+            entries: input.beforeRevision === undefined ? [entry(3), entry(2)] : [entry(1)],
+            nextBeforeRevision: input.beforeRevision === undefined ? 2 : null,
+          }),
+    );
+    const props = {
+      workspaceId: "a",
+      datasetId,
+      name: "Fundraiser",
+      focus: false,
+      onLoad,
+      onClose: vi.fn(),
+      onError: vi.fn(),
+    };
+    const view = render(<CollectionHistoryPanel {...props} opened={1} refreshVersion={0} />);
+    await screen.findByText("3");
+    fireEvent.click(screen.getByRole("button", { name: "Older actions" }));
+    view.rerender(<CollectionHistoryPanel {...props} opened={1} refreshVersion={1} />);
+    expect(onLoad).toHaveBeenCalledTimes(3);
+    expect(onLoad.mock.calls[2]![0].beforeRevision).toBe(2);
+    await waitFor(() =>
+      expect(screen.getAllByTitle("Revision").map((tag) => tag.textContent)).toEqual(["1"]),
+    );
+  });
+
   it.each([true, false])(
     "takes focus only when its open asks (focus: %s), and Escape closes it and goes back to the table",
     async (focus) => {

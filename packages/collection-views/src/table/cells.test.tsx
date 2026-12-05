@@ -1642,6 +1642,24 @@ describe("date picker", () => {
     expect(emit).toHaveBeenCalledExactlyOnceWith(null);
     expect(close).toHaveBeenCalledExactlyOnceWith();
   });
+
+  it("closes without saving on Enter in a date box left untouched, so a date an app wrote while it was open stays", () => {
+    const emit = writeEmitter();
+    const close = vi.fn();
+    const view = due("2026-11-20", { emit, close });
+    view.rerender(
+      <CellEditor
+        acknowledgedWriteId={0}
+        field={field("due")}
+        indexed={indexedValue("due", "2026-11-25")}
+        emit={emit}
+        close={close}
+      />,
+    );
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Date" }), { key: "Enter" });
+    expect(emit).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledExactlyOnceWith();
+  });
 });
 
 describe("people picker", () => {

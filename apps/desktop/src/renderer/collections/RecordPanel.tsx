@@ -195,7 +195,8 @@ function PanelName(
   const save = (value: string, focused: boolean) => {
     if (done.current) return;
     close(focused);
-    if (value !== name) onNameChange?.(value);
+    // Untouched, the input still holds the name it opened on, so a name read since stays.
+    if (typed.current && value !== name) onNameChange?.(value);
   };
   return (
     <h2 className={heading}>

@@ -52,7 +52,8 @@ function History(props: CollectionHistoryPanelProps) {
     [failed, setFailed] = useState<{ before?: number } | null>(null);
   const alive = useRef(true),
     request = useRef<AbortController | null>(null),
-    shown = useRef<number | undefined>(undefined),
+    // The page asked for last, so a change while it loads reloads that page.
+    wanted = useRef<number | undefined>(undefined),
     panel = useRef<HTMLElement | null>(null),
     openedShown = useRef<number | null>(null);
   const over = useNarrowPanelOverlay(panel, RECORD_PANEL_DEFAULT_WIDTH);
@@ -65,6 +66,7 @@ function History(props: CollectionHistoryPanelProps) {
   }, []);
   async function load(beforeRevision?: number) {
     if (!alive.current) return;
+    wanted.current = beforeRevision;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -90,7 +92,6 @@ function History(props: CollectionHistoryPanelProps) {
       )
         throw Error("The Collection returned an invalid history page.");
       if (alive.current && !controller.signal.aborted) {
-        shown.current = beforeRevision;
         setPage(result);
         setFailed(null);
       }
@@ -100,11 +101,11 @@ function History(props: CollectionHistoryPanelProps) {
       if (alive.current && !controller.signal.aborted) setBusy(false);
     }
   }
-  // An open shows the newest page. A change to the Collection keeps the page shown.
+  // An open shows the newest page. A change to the Collection keeps the page asked for.
   useEffect(() => {
     const fresh = openedShown.current !== props.opened;
     openedShown.current = props.opened;
-    void load(fresh ? undefined : shown.current);
+    void load(fresh ? undefined : wanted.current);
   }, [props.opened, props.refreshVersion]);
   useLayoutEffect(() => {
     if (props.focus) panel.current?.focus({ preventScroll: true });
@@ -133,7 +134,7 @@ function History(props: CollectionHistoryPanelProps) {
   useEffect(
     () =>
       window.dohcDesktop?.onHistoryNamesChanged?.((event) => {
-        if (event.workspaceId === props.workspaceId) void load(shown.current);
+        if (event.workspaceId === props.workspaceId) void load(wanted.current);
       }),
     [props.workspaceId],
   );
