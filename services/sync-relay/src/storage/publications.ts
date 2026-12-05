@@ -420,6 +420,8 @@ export function publishAppPublication(
       .prepare("SELECT active,owner_state FROM sync_relay_app_publications WHERE publication_id=?")
       .get(publicationId);
     if (existing) {
+      if (existing.active === 1)
+        linkMovedPredecessors(storage, owner, candidate.appRoot, publicationId);
       if (own && existing.active === 1 && head !== publicationId) {
         assertPublishingNotHeld(storage, owner.ownerUserId);
         if (existing.owner_state === "replaced") {

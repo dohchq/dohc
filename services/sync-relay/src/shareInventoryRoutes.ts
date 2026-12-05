@@ -330,6 +330,10 @@ export function createShareInventoryRoutes(
     if (route.route === "share-move-path") {
       if (request.method !== "POST") throw relayError("method_not_allowed");
       const { from, to, expectedSelectorJson, files } = await readJsonObject(request);
+      if (Array.isArray(files) && files.length > MOVED_FILES_MAX)
+        throw badRequest(
+          `A share move can name at most ${MOVED_FILES_MAX} files. This one names ${files.length}.`,
+        );
       const moved = new Map(
         isShareablePath(to) && Array.isArray(files) && files.length <= MOVED_FILES_MAX
           ? files.flatMap((file: unknown) =>
