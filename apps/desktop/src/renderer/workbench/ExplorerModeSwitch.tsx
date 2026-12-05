@@ -4,9 +4,9 @@ import { EXPLORER_MODES, type ExplorerMode } from "./workbenchState";
 // The panel id the Explorer's view carries, which the switch controls.
 export const EXPLORER_PANEL_ID = "explorer-panel";
 
-const LABELS: Record<ExplorerMode, string> = { home: "Home", files: "Files" };
+const LABELS: Record<ExplorerMode, string> = { home: "Home", files: "All files" };
 
-// Home | Files, in the side panel's header where the Explorer's title was.
+// Home | All files, in the side panel's header where the Explorer's title was.
 // Left and Right move between the two and show the one they land on.
 export function ExplorerModeSwitch(props: {
   mode: ExplorerMode;
@@ -28,7 +28,7 @@ export function ExplorerModeSwitch(props: {
   return (
     <div
       role="tablist"
-      aria-label="Explorer"
+      aria-label="Files"
       data-testid="explorer-mode"
       onKeyDown={onKeyDown}
       className="flex rounded-lg border border-line bg-panel-2 p-0.5"

@@ -786,7 +786,7 @@ const OBJECT_SAMPLES: Record<ObjectKind, string> = {
   app: "trip-planner",
   collection: "Registrations",
   group: "trip",
-  chat: "Home",
+  chat: "Posts",
   agent: "Nova",
   compare: "Compare with Main",
   change: "Diff: plan.md",
@@ -3388,7 +3388,7 @@ function Pane(props: { theme: "light" | "dark" }) {
       </Section>
 
       <Section part="native-controls" title="Native controls">
-        <Specimen label="checkboxes and radios in the theme's colors, checked ones in the accent (Explorer's archived toggle)">
+        <Specimen label="checkboxes and radios in the theme's colors, checked ones in the accent (the archived toggle in Files)">
           <div className="flex flex-col">
             <label className="flex h-7 items-center gap-2 px-2 text-[12px] text-muted">
               <input type="checkbox" defaultChecked={false} />
@@ -3495,7 +3495,7 @@ function Pane(props: { theme: "light" | "dark" }) {
         </div>
       </Section>
 
-      <Section part="explorer-menu-file" title="Explorer menu, file">
+      <Section part="explorer-menu-file" title="Files menu, file">
         <Specimen label="rows main returns; first row keyboard-active; shortcuts">
           <div
             className="flex h-60 w-72 items-start"
@@ -3519,7 +3519,7 @@ function Pane(props: { theme: "light" | "dark" }) {
         </Specimen>
       </Section>
 
-      <Section part="explorer-menu-folder" title="Explorer menu, folder">
+      <Section part="explorer-menu-folder" title="Files menu, folder">
         <Specimen label="create rows, then the row's own; destructive row hovered">
           <div
             className="flex h-[340px] w-72 items-start"
@@ -3542,7 +3542,7 @@ function Pane(props: { theme: "light" | "dark" }) {
         </Specimen>
       </Section>
 
-      <Section part="explorer-menu-mount" title="Explorer menu, shared with me">
+      <Section part="explorer-menu-mount" title="Files menu, shared with me">
         <Specimen label="a mount root: refresh and remove, no file changes">
           <div
             className="flex h-60 w-72 items-start"
@@ -4982,7 +4982,7 @@ function Pane(props: { theme: "light" | "dark" }) {
       </Section>
 
       {/* The Explorer's Home, at the sidebar's narrowest. */}
-      <Section part="explorer-home" title="Explorer Home" menusAtRest>
+      <Section part="explorer-home" title="Files, Home" menusAtRest>
         <Specimen label="open editors with one unsaved, apps, pinned, pages in folders, Collections, other files; a page open; a row hovered">
           <div
             className="w-60 rounded-lg border border-line bg-panel"

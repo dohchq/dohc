@@ -68,7 +68,7 @@ it("keeps a demo Explorer collision in Notices after the toast closes", async ()
   shadow.append(container);
   render(<ProductDemo />, { container });
   const demo = within(container);
-  fireEvent.click(demo.getByRole("tab", { name: "Files" }));
+  fireEvent.click(demo.getByRole("tab", { name: "All files" }));
   fireEvent.click(demo.getByRole("button", { name: "New folder" }));
   const input = demo.getByTestId("tree-edit-input");
   fireEvent.change(input, { target: { value: "Budget.md" } });
@@ -168,12 +168,12 @@ it("opens on the Graph at phone width, and a view from the bottom bar gives way 
   const bar = within(demo.getByRole("navigation", { name: "Views" }));
   const editor = container.querySelector("main")!;
   expect(editor.hasAttribute("inert")).toBe(false);
-  fireEvent.click(bar.getByRole("button", { name: "Explorer" }));
-  expect(bar.getByRole("button", { name: "Explorer" }).getAttribute("aria-current")).toBe("page");
+  fireEvent.click(bar.getByRole("button", { name: "Files" }));
+  expect(bar.getByRole("button", { name: "Files" }).getAttribute("aria-current")).toBe("page");
   expect(editor.hasAttribute("inert")).toBe(true);
   fireEvent.click(await demo.findByRole("button", { name: "Bookings" }));
   expect(demo.getByRole("tab", { name: /Bookings/, selected: true })).toBeTruthy();
-  expect(bar.getByRole("button", { name: "Explorer" }).getAttribute("aria-current")).toBeNull();
+  expect(bar.getByRole("button", { name: "Files" }).getAttribute("aria-current")).toBeNull();
   expect(editor.hasAttribute("inert")).toBe(false);
 
   // The Graph button comes back to the Graph even with a panel open over it.

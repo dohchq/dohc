@@ -14,7 +14,7 @@ export const explorerMenuOperations = {
     channel: "desktop:read-explorer-menu",
     scope: "workspace",
     guard: "active-workspace",
-    inactiveMessage: "Explorer action stopped because this window changed workspaces.",
+    inactiveMessage: "The menu didn't open because this window changed workspaces.",
     payload: ReadExplorerMenuPayload,
     result: ExplorerMenuEntries,
   },
@@ -23,7 +23,7 @@ export const explorerMenuOperations = {
     channel: "desktop:reveal-explorer-path",
     scope: "workspace",
     guard: "active-workspace",
-    inactiveMessage: "Explorer action stopped because this window changed workspaces.",
+    inactiveMessage: "The file wasn't shown because this window changed workspaces.",
     payload: RevealExplorerPathPayload,
   },
 } satisfies OperationTable;

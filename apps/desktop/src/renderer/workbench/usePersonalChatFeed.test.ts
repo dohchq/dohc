@@ -448,7 +448,7 @@ describe("usePersonalChatFeed keeps the reader's place", () => {
     await act(() => result.current.refreshPersonalFeed());
     expect(result.current.personalFeedLoading).toBe(false);
     expect(onError).toHaveBeenCalledWith(
-      "dohc could not load Home.",
+      "dohc could not load Posts.",
       failure,
       expect.any(Function),
     );
@@ -508,6 +508,7 @@ describe("usePersonalChatFeed keeps the reader's place", () => {
     await act(() => result.current.loadOlderPersonalFeed());
     expect(result.current.personalFeedOlderLoading).toBe(false);
     expect(result.current.personalFeedNextCursor).toBe("c2");
+    expect(onError.mock.calls[0]![0]).toBe("dohc could not load Posts.");
     const retry = onError.mock.calls[0]![2] as () => void;
     await act(async () => retry());
     await waitFor(() => expect(ids(result.current.personalFeed)).toEqual(["m2", "m1"]));

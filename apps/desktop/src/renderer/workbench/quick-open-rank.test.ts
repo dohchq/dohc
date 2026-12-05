@@ -162,6 +162,22 @@ describe("forgiving quick-open matches", () => {
     expect(queryMatcher("test")("bulleted list")).not.toBeNull();
     expect(queryMatcher("test", { scattered: false })("bulleted list")).toBeNull();
   });
+
+  it("ranks names alone without scattered letters when asked", () => {
+    const prepared = prepareQuickOpenPaths(
+      ["budget/notes.md", "b-u-d-g-e-t.md", "docs/budgte.md", "docs/budget.md"],
+      noContext,
+    );
+    expect(rankPreparedQuickOpenPaths("budget", prepared, 10)).toContain("b-u-d-g-e-t.md");
+    expect(rankPreparedQuickOpenPaths("budget", prepared, 10, { scattered: false })).toEqual([
+      "docs/budget.md",
+      "budget/notes.md",
+      "docs/budgte.md",
+    ]);
+    expect(
+      rankPreparedQuickOpenPaths("budget", prepared, 10, { scattered: false, nameOnly: true }),
+    ).toEqual(["docs/budget.md", "docs/budgte.md"]);
+  });
 });
 
 function legacyBasenameOf(path: string): string {

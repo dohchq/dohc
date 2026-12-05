@@ -99,7 +99,7 @@ describe("Chats in the left side panel", () => {
     await user.type(screen.getByTestId("chats-new-thread-composer"), "Random draft");
     await user.click(within(panel).getByTestId("chats-feed-link"));
     await screen.findByTestId("chats-personal-feed");
-    expect(screen.getByTestId("tab-dohc://chats").textContent).toContain("Home");
+    expect(screen.getByTestId("tab-dohc://chats").textContent).toContain("Posts");
     await user.click(within(panel).getAllByTestId("chats-channel")[0]!);
     await waitFor(() =>
       expect((screen.getByTestId("chats-new-thread-composer") as HTMLTextAreaElement).value).toBe(

@@ -725,9 +725,7 @@ function ProductDemoWindow() {
       entries.push(item("copy-path", "Copy path", () => copyPath(filePath)));
     }
     if (explorerPath) {
-      entries.push(
-        item("show-in-explorer", "Show in Explorer", () => showInExplorer(explorerPath)),
-      );
+      entries.push(item("show-in-explorer", "Show in Files", () => showInExplorer(explorerPath)));
     }
     return entries;
   };

@@ -30,7 +30,7 @@ const rows = [
   [
     "chat",
     "tab://chats",
-    ["Home", "Home", "Home"],
+    ["Posts", "Posts", "Posts"],
     ["folder/Label", "folder/Label", "folder/Label"],
   ],
   [
@@ -61,7 +61,7 @@ const rows = [
     "momentDiff",
     "tab://moment-diff/moment%20one",
     ["History change", "History change", "History change"],
-    ["Diff: Label", "History diff: folder/Label", "Diff: Label"],
+    ["Label, changes", "Changes to folder/Label", "Label, changes"],
   ],
   [
     "versionCompare",
@@ -119,7 +119,7 @@ describe("typed tab parity with the persisted ids and surface strings on main", 
     }
     const diff = parseTab("tab://moment-diff/x");
     expect(TAB_KINDS.momentDiff.title(diff, "folder/")).toBe("History change");
-    expect(TAB_KINDS.momentDiff.tooltip(diff, "folder/")).toBe("History diff: folder/");
+    expect(TAB_KINDS.momentDiff.tooltip(diff, "folder/")).toBe("Changes to folder/");
   });
   it.each([2, 3])("round-trips every surviving id from the v%s fixture", (version) => {
     const fixture = JSON.parse(

@@ -238,7 +238,7 @@ test("a panel click opens the conversation in the Chats tab and the panel keeps 
 
     await panel.getByTestId("chats-feed-link").click();
     const homeTab = page.getByTestId(editorTabTestId("tab://chats"));
-    await expect(homeTab).toContainText("Home");
+    await expect(homeTab).toContainText("Posts");
     await expect(chatsTab).toContainText("Expand me into a tab.");
     await expect(page.getByTestId("chats-personal-feed")).toBeVisible();
     await expect(page.getByTestId("chats-feed-back")).toHaveCount(0);
@@ -278,7 +278,7 @@ test("a panel click opens the conversation in the Chats tab and the panel keeps 
     await expect(
       page.getByTestId(editorTabPrefixPattern("tab://chats/channel/", true)),
     ).toContainText("general");
-    await expect(page.getByTestId(editorTabTestId("tab://chats"))).toContainText("Home");
+    await expect(page.getByTestId(editorTabTestId("tab://chats"))).toContainText("Posts");
     await page.getByTestId(editorTabTestId("tab://chats")).click();
     await expect(page.getByTestId("chats-personal-feed")).toBeVisible();
   } finally {

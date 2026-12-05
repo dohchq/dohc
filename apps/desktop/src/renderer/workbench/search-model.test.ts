@@ -163,6 +163,42 @@ describe("previewForRow", () => {
     });
   });
 
+  it("shows a Markdown line as plain text with the match where it lands", () => {
+    const cases = [
+      ["Pack **Kyoto** maps", "Kyoto", ["Pack ", "Kyoto", " maps"]],
+      ["**Pack** for Kyoto", "Kyoto", ["Pack for ", "Kyoto", ""]],
+      ["Run `pnpm dev` now", "pnpm", ["Run ", "pnpm", " dev now"]],
+      ["See [Kyoto guide](https://example.com/guide)", "Kyoto", ["See ", "Kyoto", " guide"]],
+      ["![Kyoto map](map.png) here", "Kyoto", ["", "Kyoto", " map here"]],
+      ["See [[Trip to Kyoto]] first", "Kyoto", ["See Trip to ", "Kyoto", " first"]],
+      ["See [[trip|Kyoto plan]] and [[Osaka]]", "Kyoto", ["See ", "Kyoto", " plan and Osaka"]],
+      ["[[Osaka]] then Kyoto", "Kyoto", ["Osaka then ", "Kyoto", ""]],
+      ["See [[notes/plan|Plan \\]\\] Kyoto]] here", "Kyoto", ["See Plan ]] ", "Kyoto", " here"]],
+      ["Type `[[trip|Kyoto plan]]` to link", "Kyoto", ["Type [[trip|", "Kyoto", " plan]] to link"]],
+      ["Use \\` then `[[trip|Kyoto plan]]`.", "Kyoto", ["Use ` then [[trip|", "Kyoto", " plan]]."]],
+      ["Use \\` by [[trip|Kyoto plan]] and \\`", "Kyoto", ["Use ` by ", "Kyoto", " plan and `"]],
+      ["Use \\``[[trip|Kyoto plan]]` here.", "Kyoto", ["Use `[[trip|", "Kyoto", " plan]] here."]],
+      ["See \\[[Kyoto]] as typed", "Kyoto", ["See [[", "Kyoto", "]] as typed"]],
+      ["| Fri | Kyoto | $180 |", "Kyoto", ["Fri · ", "Kyoto", " · $180 "]],
+      ["- **Kyoto** day", "Kyoto", ["", "Kyoto", " day"]],
+    ] as const;
+    for (const [preview, word, [lead, match, tail]] of cases) {
+      const at = preview.indexOf(word);
+      const entry = { path: "notes.md", preview, matchStart: at, matchEnd: at + word.length };
+      expect(previewForRow(entry), preview).toEqual({ lead, match, tail });
+    }
+  });
+
+  it("shows the line as written when the match sits in hidden syntax", () => {
+    const preview = "See [guide](https://example.com/kyoto)";
+    const at = preview.indexOf("kyoto");
+    expect(previewForRow({ path: "notes.md", preview, matchStart: at, matchEnd: at + 5 })).toEqual({
+      lead: "See [guide](https://example.com/",
+      match: "kyoto",
+      tail: ")",
+    });
+  });
+
   it("splits a line around its match", () => {
     const preview = "- line number 5 carries the jumptargettoken here";
     expect(

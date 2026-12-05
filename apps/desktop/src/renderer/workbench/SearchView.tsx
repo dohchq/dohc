@@ -1,4 +1,5 @@
-import { dirnameOf } from "../path";
+import { dirnameOf, sharedNameFolders } from "../path";
+import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import {
   CaseSensitive,
   ChevronDown,
@@ -14,12 +15,18 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import type { SearchResultsEventEntry } from "../../ipc/bridgeContract";
+import type { SearchResultsEventEntry, WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { rendererMarks } from "../../performance/rendererMarks";
-import { EmptyState, SecondaryButton, SectionLabel } from "../ui/controls";
+import { EmptyState, ROW_PRESS, SecondaryButton, SectionLabel } from "../ui/controls";
 import { isComposingKey } from "../ui/keys";
 import { FileGlyph, listedFileKind } from "../ui/KindGlyph";
+import { REVEAL_MS, useShownAfter } from "../ui/useShownAfter";
 import { EMPTY_ART } from "./EmptyArt";
+import {
+  prepareQuickOpenPaths,
+  rankPreparedQuickOpenPaths,
+  type GoToListing,
+} from "./quick-open-rank";
 import {
   GROUP_WINDOW_STEP,
   groupVisibleEntries,
@@ -57,11 +64,12 @@ function isBlankSearchQuery(value: string): boolean {
 }
 
 // The lead gives way first, cut at its start, so the match stays in view at
-// any panel width. The mark is the OPAQUE --dohc-match blue with paper text
-// (3:1+ vs every surface and the selected row in both themes, AA for the
-// text; one hue means "your match" here and in the editor).
-function HighlightedPreview({ entry }: { entry: SearchResultsEventEntry }) {
-  const { lead, match, tail } = previewForRow(entry);
+// any panel width. As in the editor's find bar, the match Enter opens is the
+// opaque --dohc-match blue with paper text and every other match is its 22%
+// tint; weight and padding stay the same, so moving the selection never
+// reflows a row.
+function HighlightedPreview(props: { entry: SearchResultsEventEntry; active: boolean }) {
+  const { lead, match, tail } = previewForRow(props.entry);
   return (
     <span className="flex min-w-0 text-[13px] leading-5 text-muted">
       {lead ? (
@@ -70,7 +78,11 @@ function HighlightedPreview({ entry }: { entry: SearchResultsEventEntry }) {
         </span>
       ) : null}
       <span className="min-w-0 truncate">
-        <mark className="rounded-[2px] bg-match px-px font-semibold text-bg">{match}</mark>
+        <mark
+          className={`rounded-[2px] px-px font-semibold ${props.active ? "bg-match text-bg" : "bg-match/22 text-ink"}`}
+        >
+          {match}
+        </mark>
         {tail}
       </span>
     </span>
@@ -166,7 +178,7 @@ const FileGroup = memo(function FileGroup(props: {
                 }`}
               >
                 <span className="min-w-0 flex-1">
-                  <HighlightedPreview entry={entry} />
+                  <HighlightedPreview entry={entry} active={index === props.selectedEntryIndex} />
                 </span>
               </button>
             </li>
@@ -224,6 +236,69 @@ function ToggleButton(props: {
   );
 }
 
+export interface SearchNames {
+  files: readonly WorkspaceFileEntry[];
+  visibility: GoToListing["visibility"];
+  onOpen: (path: string) => void;
+}
+
+function useNameSuggestions(
+  query: string | null,
+  names: SearchNames | undefined,
+): WorkspaceFileEntry[] {
+  const { files, visibility } = names ?? {};
+  return useMemo(() => {
+    if (query === null || !files || visibility?.status !== "ready") return [];
+    const visibilityFor = prepareVisibilityPolicy(visibility.rules);
+    const byPath = new Map(
+      files
+        .filter((file) => visibilityFor(file.path).visibility !== "hidden")
+        .map((file) => [file.path, file]),
+    );
+    const prepared = prepareQuickOpenPaths([...byPath.keys()], { recent: [], pinned: [] });
+    return rankPreparedQuickOpenPaths(query, prepared, 3, { scattered: false, nameOnly: true }).map(
+      (path) => byPath.get(path)!,
+    );
+  }, [files, visibility, query]);
+}
+
+function NameSuggestions(props: {
+  suggestions: readonly WorkspaceFileEntry[];
+  onOpen: (path: string) => void;
+}) {
+  const { suggestions } = props;
+  const folders = sharedNameFolders(
+    suggestions.map((file) => ({ path: file.path, name: fileDisplayName(file.path) })),
+  );
+  return (
+    <div data-testid="search-name-suggestions" className="flex w-60 min-w-0 flex-col text-left">
+      <SectionLabel className="px-1.5 pb-1">Files named like this</SectionLabel>
+      {suggestions.map((file) => (
+        <button
+          key={file.path}
+          type="button"
+          data-testid="search-name-suggestion"
+          onClick={() => props.onOpen(file.path)}
+          className={`dohc-focus-row flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-[13px] text-ink transition-colors hover:bg-hover ${ROW_PRESS}`}
+        >
+          <FileGlyph
+            kind={listedFileKind(file.path, file.kind)}
+            icon={file.icon}
+            size={13}
+            className="text-subtle"
+          />
+          <span className="truncate">{fileDisplayName(file.path)}</span>
+          {folders.get(file.path) ? (
+            <span className="min-w-0 truncate text-[12px] text-subtle">
+              {folders.get(file.path)}
+            </span>
+          ) : null}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function SearchView(props: {
   search: WorkspaceSearchApi;
   onOpenResult: (
@@ -232,6 +307,7 @@ export function SearchView(props: {
     column: number,
     entry?: SearchResultsEventEntry,
   ) => void;
+  names?: SearchNames;
 }) {
   // The criteria come from the shell (see useWorkspaceSearch): this view
   // unmounts on every panel toggle, and the form must keep describing the
@@ -244,6 +320,20 @@ export function SearchView(props: {
   const [showAllGroups, setShowAllGroups] = useState<ReadonlySet<string>>(new Set());
   const [groupWindow, setGroupWindow] = useState(GROUP_WINDOW_STEP);
   const [selected, setSelected] = useState(-1);
+  const [shown, setShown] = useState(model);
+  const waiting =
+    model.searchId !== null && model.status !== "complete" && model.totalMatches === 0;
+  if (shown !== model && !(waiting && shown.groups.length > 0)) {
+    if (shown.searchId !== model.searchId) {
+      setSelected(-1);
+      setCollapsed(new Set());
+      setShowAllGroups(new Set());
+      setGroupWindow(GROUP_WINDOW_STEP);
+    }
+    setShown(model);
+  }
+  const kept = waiting && shown !== model && shown.groups.length > 0;
+  const keptLong = useShownAfter(kept, REVEAL_MS);
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
@@ -259,16 +349,13 @@ export function SearchView(props: {
   }, []);
 
   // The one search-issuing seam: explicit values (state set in the same tick
-  // hasn't committed yet), debounce cancelled, selection/collapse reset.
+  // hasn't committed yet), debounce cancelled, selection reset.
   const { run, clear } = props.search;
   function issueNow(options: SearchRunOptions): void {
     if (debounceTimer.current) {
       clearTimeout(debounceTimer.current);
       debounceTimer.current = null;
     }
-    setCollapsed(new Set());
-    setShowAllGroups(new Set());
-    setGroupWindow(GROUP_WINDOW_STEP);
     setSelected(-1);
     if (isBlankSearchQuery(options.query)) {
       clear();
@@ -341,10 +428,10 @@ export function SearchView(props: {
   // window is full, later streamed batches change nothing but the summary —
   // commits stay small no matter how many thousand files match.
   const windowedGroups = useMemo(
-    () => (model.groups.length > groupWindow ? model.groups.slice(0, groupWindow) : model.groups),
-    [model.groups, groupWindow],
+    () => (shown.groups.length > groupWindow ? shown.groups.slice(0, groupWindow) : shown.groups),
+    [shown.groups, groupWindow],
   );
-  const hiddenGroupCount = model.groups.length - windowedGroups.length;
+  const hiddenGroupCount = shown.groups.length - windowedGroups.length;
   const flat = useMemo(
     () => visibleFlatEntries(windowedGroups, collapsed, showAllGroups),
     [windowedGroups, collapsed, showAllGroups],
@@ -382,9 +469,12 @@ export function SearchView(props: {
     }
   }
 
-  const groupCount = model.groups.length;
+  const groupCount = shown.groups.length;
   const hasGlobs = includeGlob.trim() !== "" || excludeGlob.trim() !== "";
   const narrowed = caseSensitive || wholeWord || regex || includeGlob !== "" || excludeGlob !== "";
+  const offerNames =
+    shown.status === "complete" && shown.totalMatches === 0 && !narrowed && !shown.notice;
+  const suggestions = useNameSuggestions(offerNames ? shown.query : null, props.names);
   const allCollapsed =
     windowedGroups.length > 0 && windowedGroups.every((group) => collapsed.has(group.path));
 
@@ -491,17 +581,18 @@ export function SearchView(props: {
         ) : null}
         <div className="flex items-center gap-1.5 px-0.5 text-[12px] text-subtle">
           <div role="status" className="min-w-0 flex-1">
-            {model.status === "idle" ? null : model.status === "searching" ||
-              model.status === "updating" ? (
+            {shown.status === "idle" ? null : shown.status === "searching" ||
+              shown.status === "updating" ||
+              keptLong ? (
               <span data-testid="search-spinner" className="flex items-center gap-1.5">
                 <span aria-hidden className="size-2 animate-pulse rounded-full bg-accent" />
                 {model.status === "updating" ? "Updating workspace…" : "Searching…"}
               </span>
             ) : (
               <span data-testid="search-summary">
-                {model.totalMatches === 0
+                {shown.totalMatches === 0
                   ? "No results"
-                  : `${model.totalMatches} result${model.totalMatches === 1 ? "" : "s"} in ${placesLabel(model.groups)}`}
+                  : `${shown.totalMatches} result${shown.totalMatches === 1 ? "" : "s"} in ${placesLabel(shown.groups)}`}
               </span>
             )}
           </div>
@@ -528,7 +619,7 @@ export function SearchView(props: {
         </div>
       </div>
 
-      {model.limitHit ? (
+      {shown.limitHit ? (
         <div
           data-testid="search-cap-notice"
           className="border-b border-line bg-panel-2 px-3 py-1.5 text-[12px] text-warning"
@@ -547,15 +638,17 @@ export function SearchView(props: {
         </div>
       ) : null}
 
-      {model.status === "idle" ? (
+      {shown.status === "idle" ? (
         <EmptyState icon={Search} title="Search files and chats" />
-      ) : model.status === "complete" && model.totalMatches === 0 ? (
+      ) : shown.status === "complete" && shown.totalMatches === 0 ? (
         <EmptyState
           data-testid="search-empty-state"
           picture={EMPTY_ART.search}
-          title={`No files or chats match "${model.query}".`}
+          title={`No files or chats match "${shown.query}".`}
         >
-          {narrowed ? (
+          {props.names && suggestions.length > 0 ? (
+            <NameSuggestions suggestions={suggestions} onOpen={props.names.onOpen} />
+          ) : narrowed ? (
             <SecondaryButton
               size="compact"
               className="inline-flex items-center gap-1.5"
@@ -581,7 +674,8 @@ export function SearchView(props: {
         <ul
           ref={listRef}
           data-testid="search-results"
-          className="m-0 min-h-0 flex-1 list-none overflow-y-auto p-1"
+          aria-busy={kept || undefined}
+          className={`m-0 min-h-0 flex-1 list-none overflow-y-auto p-1 ${keptLong ? "opacity-60" : ""}`}
         >
           {windowedGroups.map((group, groupIndex) => (
             <FileGroup

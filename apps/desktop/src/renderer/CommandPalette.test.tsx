@@ -164,6 +164,39 @@ describe("CommandPalette keyboard selection", () => {
   });
 });
 
+describe("CommandPalette recent commands", () => {
+  const commands: Command[] = ["alpha", "beta", "gamma", "delta"].map((id) => ({
+    id,
+    label: id,
+    group: "General",
+    run: () => {},
+  }));
+
+  function rows(): (string | null)[] {
+    return [...screen.getByRole("listbox", { name: "Results" }).children].map(
+      (row) => row.textContent,
+    );
+  }
+
+  it("lists the recent commands first under Recent, each once", () => {
+    render(<CommandPalette commands={commands} recent={["gamma", "alpha"]} onClose={() => {}} />);
+    expect(rows()).toEqual(["Recent", "gamma", "alpha", "General", "beta", "delta"]);
+    expect(selectedLabel()).toBe("gamma");
+  });
+
+  it("ranks a typed query as if nothing were recent", async () => {
+    render(<CommandPalette commands={commands} recent={["delta"]} onClose={() => {}} />);
+    const input = screen.getByRole("combobox", { name: "Command" });
+    await userEvent.type(input, "a");
+    expect(rows()[0]).toBe("alpha");
+    expect(rows()).not.toContain("Recent");
+
+    await userEvent.clear(input);
+    await userEvent.type(input, "rec");
+    expect(rows()).toEqual(['No commands match "rec".']);
+  });
+});
+
 describe("CommandPalette match highlight", () => {
   it("marks each word of a spaced query, and the letters in order unless every word is whole", async () => {
     const commands: Command[] = ["Show or hide sidebar", "Budget report q3"].map((label) => ({

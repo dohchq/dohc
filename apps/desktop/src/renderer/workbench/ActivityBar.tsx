@@ -2,6 +2,7 @@ import { desktopPins, activityPin } from "../../testPins";
 import { shortcutText } from "../../shortcuts/shortcutRegistry";
 import { Settings, Users, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import { ROW_PRESS } from "../ui/controls";
 import { pinnedAppInitial, type PinnedApp } from "./pinnedApps";
 import { VIEW_IDENTITY } from "./viewIdentity";
 import { appViewId, SHARING_VIEW_ID, type ActivityViewId, type ViewId } from "./workbenchState";
@@ -39,13 +40,13 @@ function RailButton(props: {
   // app draws its initial.
   icon: ReactNode;
 }) {
-  const className = `relative grid size-9 place-items-center rounded-lg transition-colors duration-100 ${
+  const className = `relative grid size-9 place-items-center rounded-lg transition-colors ${
     props.active
       ? "bg-selected text-ink font-medium"
       : props.onClick
         ? "text-subtle hover:bg-hover hover:text-ink"
         : "text-subtle"
-  }`;
+  } ${props.onClick ? ROW_PRESS : ""}`;
   const content = (
     <>
       {props.icon}
@@ -224,8 +225,8 @@ export function ActivityBar(props: {
         {props.notices}
         <RailButton
           testId={activityPin("settings")}
-          label="Open settings"
-          title={`Open settings (${settingsKey})`}
+          label="Settings"
+          title={`Settings (${settingsKey})`}
           onClick={props.onOpenSettings}
           icon={<RailGlyph Icon={Settings} />}
         />

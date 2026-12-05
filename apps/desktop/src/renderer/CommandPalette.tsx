@@ -28,7 +28,7 @@ import {
   Share2,
   SunMoon,
   Upload,
-  Workflow,
+  Waypoints,
   X,
   ZoomIn,
   ZoomOut,
@@ -38,6 +38,7 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode }
 import { rendererMarks } from "../performance/rendererMarks";
 import type { CommandIconId } from "./commands/commandRows";
 import { Overlay } from "./Overlay";
+import { ROW_PRESS } from "./ui/controls";
 import { MENU_ACTIVE_OPTION, movedPointer } from "./ui/Menu";
 import { OBJECT_GLYPHS } from "./ui/KindGlyph";
 import { PendingState } from "./ui/PendingState";
@@ -62,7 +63,7 @@ const COMMAND_ICONS: Record<CommandIconId, LucideIcon> = {
   "panel-right": PanelRight,
   files: Files,
   "message-circle": MessageCircle,
-  workflow: Workflow,
+  waypoints: Waypoints,
   history: History,
   layers: Layers,
   "app-window": AppWindow,
@@ -235,6 +236,7 @@ export function CommandPalette(props: {
   emptyText?: (query: string) => string;
   pending?: string;
   acceptLabel?: string;
+  recent?: readonly string[];
 }) {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -250,14 +252,23 @@ export function CommandPalette(props: {
   // Cap rendered rows: a workspace can have thousands of files (quick-open),
   // and rendering them all per keystroke is wasted work.
   const filterStart = performance.now();
-  const matches = useMemo(
+  const recent = useMemo(
     () =>
-      (props.rank ? props.rank(query, props.commands) : rankCommands(query, props.commands)).slice(
-        0,
-        MAX_COMMAND_PALETTE_MATCHES,
-      ),
-    [props.commands, props.rank, query],
+      query === ""
+        ? (props.recent ?? []).flatMap((id) => props.commands.find((row) => row.id === id) ?? [])
+        : [],
+    [props.commands, props.recent, query],
   );
+  const matches = useMemo(() => {
+    const ranked = props.rank
+      ? props.rank(query, props.commands)
+      : rankCommands(query, props.commands);
+    return [...recent, ...ranked.filter((row) => !recent.includes(row))].slice(
+      0,
+      MAX_COMMAND_PALETTE_MATCHES,
+    );
+  }, [props.commands, props.rank, query, recent]);
+  const groupOf = (index: number) => (index < recent.length ? "Recent" : matches[index]?.group);
   const filterMs = useRef(0);
   filterMs.current = performance.now() - filterStart;
 
@@ -385,11 +396,9 @@ export function CommandPalette(props: {
             </li>
           ) : (
             matches.map((command, index) => {
-              const previousGroup = index > 0 ? matches[index - 1]?.group : undefined;
+              const group = groupOf(index);
               const groupHeader =
-                showGroups && command.group && command.group !== previousGroup
-                  ? command.group
-                  : null;
+                showGroups && group && (index === 0 || group !== groupOf(index - 1)) ? group : null;
               const isRich =
                 command.icon !== undefined ||
                 command.subtitle !== undefined ||
@@ -422,7 +431,7 @@ export function CommandPalette(props: {
                         if (movedPointer(event)) setSelectedIndex(index);
                       }}
                       onClick={() => runCommand(command)}
-                      className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors duration-75 focus-visible:outline-none ${MENU_ACTIVE_OPTION} ${
+                      className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors focus-visible:outline-none ${ROW_PRESS} ${MENU_ACTIVE_OPTION} ${
                         index === selected ? "text-ink" : "text-muted"
                       }`}
                     >

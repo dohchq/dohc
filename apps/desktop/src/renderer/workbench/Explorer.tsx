@@ -3045,7 +3045,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         id={EXPLORER_PANEL_ID}
         data-testid="file-tree"
         data-mode={props.mode}
-        aria-label={home ? "Home" : "Files"}
+        aria-label={home ? "Home" : "All files"}
         onKeyDown={onTreeKeyDown}
         onScroll={home ? undefined : updateVirtualRange}
         onDragOver={home ? clearDragPreview : onContainerDragOver}
@@ -3298,13 +3298,10 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
               </button>
               <div className="flex shrink-0 items-center gap-0.5">
                 <span className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                  <SectionActionButton label="Refresh explorer" onClick={props.onRefresh}>
+                  <SectionActionButton label="Refresh files" onClick={props.onRefresh}>
                     <RefreshCw size={13} aria-hidden />
                   </SectionActionButton>
-                  <SectionActionButton
-                    label="Collapse folders in explorer"
-                    onClick={props.onCollapseFolders}
-                  >
+                  <SectionActionButton label="Collapse folders" onClick={props.onCollapseFolders}>
                     <ChevronsUp size={13} aria-hidden />
                   </SectionActionButton>
                 </span>
@@ -3361,7 +3358,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             menu.path === undefined
               ? menu.mode === "home"
                 ? "Home"
-                : "Files"
+                : "All files"
               : basenameOf(menu.path)
           }
           at={menu.at}

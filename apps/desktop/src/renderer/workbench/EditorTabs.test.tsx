@@ -219,8 +219,8 @@ describe("EditorTabs strip scrolling", () => {
       />,
     );
 
-    const tab = screen.getByRole("tab", { name: "Diff: plan" });
-    expect(tab.title).toBe("History diff: notes/plan.md");
+    const tab = screen.getByRole("tab", { name: "plan, changes" });
+    expect(tab.title).toBe("Changes to notes/plan.md");
     expect(tab.textContent).not.toContain("moment-ydoc");
   });
 

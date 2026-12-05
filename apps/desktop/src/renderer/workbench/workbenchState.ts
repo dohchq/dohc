@@ -321,11 +321,11 @@ const chatGlyph: TabGlyphRule = (tab) =>
 const chatTitle: TabTitle = (tab, label) => {
   if (label !== undefined) return label;
   if (tab.kind !== "chat") return "Chat";
-  return tab.target.kind === "home" ? "Home" : tab.target.kind === "new" ? "New message" : "Chat";
+  return tab.target.kind === "home" ? "Posts" : tab.target.kind === "new" ? "New message" : "Chat";
 };
 const diffTitle: TabTitle = (_tab, label) => {
   const name = label === undefined ? undefined : fileDisplayName(label);
-  return name ? `Diff: ${name}` : "History change";
+  return name ? `${name}, changes` : "History change";
 };
 const collectionTitle: TabTitle = (_tab, label) => label ?? "Collection";
 const appTitle: TabTitle = (tab, label) =>
@@ -398,7 +398,7 @@ export const TAB_KINDS: Record<ParsedTab["kind"], TabRules> = {
     virtual: true,
     singleton: false,
     title: diffTitle,
-    tooltip: (_tab, label) => (label ? `History diff: ${label}` : "History change"),
+    tooltip: (_tab, label) => (label ? `Changes to ${label}` : "History change"),
     explorerTitle: diffTitle,
     glyph: () => "change",
   },
