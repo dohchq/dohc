@@ -1,3 +1,4 @@
+import { act } from "@testing-library/react";
 import type {
   CollectionIndexedValue,
   CollectionQueryResult,
@@ -8,6 +9,7 @@ import type {
   CollectionValue,
   FieldValueReasonCode,
 } from "@dohc/workspace-contracts";
+import type { TableCellStatus, TableCellStatuses } from "./table/TableView";
 
 /** One field of every v1 type, for tests. */
 export const V1_FIELDS: CollectionSchema["fields"] = [
@@ -89,4 +91,23 @@ export function deferred<T>() {
     reject = nextReject;
   });
   return { promise, resolve, reject };
+}
+
+/** Cell statuses keyed `recordId:field`; `set` replaces them all and draws the subscribers. */
+export function statusStore(initial: Record<string, TableCellStatus> = {}) {
+  let statuses = new Map(Object.entries(initial));
+  const listeners = new Set<() => void>();
+  const store: TableCellStatuses = {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    get: (recordId, field) => statuses.get(`${recordId}:${field}`),
+  };
+  const set = (next: Record<string, TableCellStatus>) =>
+    act(() => {
+      statuses = new Map(Object.entries(next));
+      for (const listener of listeners) listener();
+    });
+  return { store, set };
 }

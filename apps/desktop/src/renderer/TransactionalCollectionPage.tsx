@@ -700,7 +700,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     awaitingRef = useRef<number | null>(null);
   const [formRefusal, setFormRefusal] = useState<string | null>(null);
   // The creates the table's new rows handed to the queue and it has not settled, by change. Several can be out at once.
-  const rowCreates = useRef(new Set<number>());
+  const rowCreates = useRef(new Map<number, (recordKey: string) => void>());
   // The records those rows made, each with the queue's count of outcomes when it was confirmed. A read that
   // started at or after that count shows the record.
   const rowMade = useRef<Array<{ key: string; at: number }>>([]);
@@ -1421,8 +1421,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     );
     if (awaitingRef.current === write.id) closeEditor();
     // A new row made the record. The page reads its records next, and the table then says whether a row on screen shows it.
+    const made = rowCreates.current.get(write.id);
     const key = rowCreates.current.delete(write.id) ? receiptKey(receipt) : null;
-    if (key !== null) rowMade.current.push({ key, at: view.readStarted() });
+    if (key === null) return;
+    rowMade.current.push({ key, at: view.readStarted() });
+    made?.(key);
   }
   /**
    * A change went unsaved. A new row's create is the queue's from the moment the row hands it over, so the
@@ -1499,7 +1502,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
    * is the queue's, and the row is gone.
    */
   const saveRow = useRef<TableNewRecord["save"]>(() => undefined);
-  saveRow.current = (values) => {
+  saveRow.current = (values, made) => {
     // The page stopped taking new records as its table closed, so what the row held is kept where the window can still show it.
     if (!create || !table)
       return keepUnsaved(
@@ -1536,7 +1539,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       typed[field.fieldId] = { value: given, under: field };
     }
     // The create is known as a row's from before it is queued, since the queue can answer as it takes the change.
-    rowCreates.current.add(queue.nextWrite);
+    rowCreates.current.set(queue.nextWrite, made);
     queue.enqueue(
       {
         kind: "create",
@@ -1863,7 +1866,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           if (tableSide.current === side) tableSide.current = null;
         };
       },
-      save: (values) => saveRow.current(values),
+      save: (values, made) => saveRow.current(values, made),
       // What the row held and did not save is kept in a notice, with all of it in its details. Nothing is created.
       onUnsaved: (row) => {
         const named = (fieldId: string) => knownFields.current.get(fieldId)?.name ?? "removed";
@@ -2511,8 +2514,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     rename: saved.rename,
     remove: saved.remove,
     onEdit: saved.edit,
-    // A deleted view comes back from its notice's Undo.
-    confirmDelete: false,
   };
   // A saved view keeps the field its board groups by and its calendar's date field. A layout that is not saved changes here only.
   const changeViewField = (field: { groupBy: string } | { dateField: string }) => {
@@ -2981,6 +2982,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                 refresh={visualRefresh}
                 changed={visualChanged}
                 rules={contractKey}
+                cellStatuses={view.statuses}
                 onReadInPlace={(rows) => {
                   const shows = Number.isFinite(visualRead.current) ? visualRead.current : -1;
                   visualRead.current = Number.POSITIVE_INFINITY;

@@ -87,8 +87,6 @@ export interface CollectionFrameViews {
   duplicate?: (id: string) => void;
   /** Deletes a view. The page reports a failure, and offers Undo where it has one. */
   remove: (id: string) => void;
-  /** Delete asks a second time in the menu, for a page whose deletion has no Undo. */
-  confirmDelete: boolean;
   /** Opens the page's editor for a view's search, sort and filters. */
   onEdit?: (id: string) => void;
 }
@@ -543,20 +541,14 @@ function ViewTabs(props: {
   const [adding, setAdding] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [menu, setMenu] = useState<TabMenu | null>(null);
-  // Delete asks a second time in the menu. Closing the menu takes the question back.
-  const [armed, setArmed] = useState(false);
   // A popover whose change is being saved stays until the answer comes, whatever is pressed, and no other opens.
   const [held, setHeld] = useState(false);
-  const closeMenu = () => {
-    setMenu(null);
-    setArmed(false);
-  };
+  const closeMenu = () => setMenu(null);
   // Controls that are held, or that this person no longer has, close what they opened.
   const gone = !views;
   useEffect(() => {
     if (!disabled && !gone) return;
     setMenu(null);
-    setArmed(false);
     // A popover whose change is being saved stays for its answer.
     if (held && !gone) return;
     setAdding(false);
@@ -629,14 +621,10 @@ function ViewTabs(props: {
       });
     items.push({
       id: "delete",
-      label: armed ? "Delete view" : "Delete",
+      label: "Delete",
       danger: true,
       icon: <Trash2 size={14} strokeWidth={1.9} aria-hidden />,
       onSelect: () => {
-        if (views.confirmDelete && !armed) {
-          setArmed(true);
-          return;
-        }
         picked(tab);
         deleted.current = tab.id;
         views.remove(tab.id);

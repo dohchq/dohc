@@ -18,7 +18,8 @@ import { deriveColumns } from "../columns";
 import { DATE_VALUE_FORMAT, day, nearestDay } from "./dates";
 import { recordLabel } from "../recordLabel";
 import { fieldDisplayText } from "../table/cells";
-import type { CollectionCellChange } from "../table/TableView";
+import type { CollectionCellChange, TableCellStatus, TableCellStatuses } from "../table/TableView";
+import { NO_STATUSES, shownValue, StatusMark, useStatusesChange } from "../table/TableView";
 import { optionColor, optionTone } from "../values";
 import "react-big-calendar/lib/css/react-big-calendar.css";
 import "react-big-calendar/lib/addons/dragAndDrop/styles.css";
@@ -69,6 +70,8 @@ export interface CalendarViewProps {
   nearbyDates?: readonly string[];
   /** More records are on their way. The calendar picks its opening month once they arrive. */
   recordsPending?: boolean;
+  /** Changes the host has not confirmed, shown in place of stored values, so an event stays where it was dropped. */
+  cellStatuses?: TableCellStatuses;
 }
 
 export interface CalendarRecordEvent {
@@ -77,6 +80,7 @@ export interface CalendarRecordEvent {
   start: Date;
   end: Date;
   dotClass?: string;
+  status?: TableCellStatus;
 }
 
 const localizer = dateFnsLocalizer({
@@ -95,11 +99,12 @@ const iconButtonClass =
 
 function CalendarEventPill({ event }: EventProps<CalendarRecordEvent>) {
   return (
-    <span className="flex w-full min-w-0 items-center gap-1.5 rounded-md border border-line bg-bg px-1.5 py-0.5 text-[12px] text-ink transition-colors duration-75 hover:bg-hover">
+    <span className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] text-ink transition-colors duration-75 hover:bg-hover">
       {event.dotClass ? (
         <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${event.dotClass}`} />
       ) : null}
       <span className="truncate">{event.title}</span>
+      {event.status ? <StatusMark status={event.status} still /> : null}
     </span>
   );
 }
@@ -130,7 +135,9 @@ export function CalendarView({
   onViewModeChange,
   nearbyDates,
   recordsPending = false,
+  cellStatuses: statuses = NO_STATUSES,
 }: CalendarViewProps) {
+  const changes = useStatusesChange(statuses);
   // The day's number, and before it the control that adds a record on that day. One component for the
   // calendar's life, so a host that builds its handler again draws no day again.
   const addRecord = useRef(onNewRecord);
@@ -209,14 +216,16 @@ export function CalendarView({
     const dated: CalendarRecordEvent[] = [];
     const missing: Array<{ record: CollectionRecord; title: string }> = [];
     for (const record of records) {
+      const shownAt = (field: string) =>
+        shownValue(
+          field,
+          record.values.find((entry) => entry.field === field),
+          statuses.get(record.id, field),
+        );
       const title = titleField
-        ? fieldDisplayText(
-            titleField,
-            record.values.find((entry) => entry.field === titleField.name),
-            personLabel,
-          )
+        ? fieldDisplayText(titleField, shownAt(titleField.name), personLabel)
         : record.id;
-      const indexed = record.values.find((entry) => entry.field === dateField);
+      const indexed = shownAt(dateField);
       const start =
         indexed && indexed.validation.status === "valid" && typeof indexed.value === "string"
           ? day(indexed.value)
@@ -227,7 +236,7 @@ export function CalendarView({
       }
       let dotClass: string | undefined;
       if (selectField) {
-        const selectIndexed = record.values.find((entry) => entry.field === selectField.name);
+        const selectIndexed = shownAt(selectField.name);
         if (
           selectIndexed &&
           selectIndexed.validation.status !== "flagged" &&
@@ -237,10 +246,11 @@ export function CalendarView({
           dotClass = optionTone(optionColor(selectField, selectIndexed.value)).dot;
         }
       }
-      dated.push({ record, title, start, end: start, dotClass });
+      const status = statuses.get(record.id, dateField);
+      dated.push({ record, title, start, end: start, dotClass, status });
     }
     return { events: dated, undated: missing };
-  }, [records, dateField, titleField, selectField, personLabel]);
+  }, [records, dateField, titleField, selectField, personLabel, statuses, changes]);
 
   const handleEventDrop = useCallback(
     (args: EventInteractionArgs<CalendarRecordEvent>) => {
@@ -248,9 +258,8 @@ export function CalendarView({
       const day = args.start instanceof Date ? args.start : new Date(args.start);
       if (!isValid(day)) return;
       const value = format(day, DATE_VALUE_FORMAT);
-      const { record } = args.event;
-      const current = record.values.find((entry) => entry.field === dateField)?.value;
-      if (value === current) return;
+      const { record, start } = args.event;
+      if (value === format(start, DATE_VALUE_FORMAT)) return;
       onCellChange({ recordId: record.id, recordPath: record.path, field: dateField, value });
     },
     [dateField, onCellChange],

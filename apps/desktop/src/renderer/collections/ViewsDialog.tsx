@@ -4,7 +4,6 @@ import { isComposingKey } from "../ui/keys";
 import type { CollectionSchema, ViewDefinition, ViewKind } from "@dohc/workspace-contracts";
 import { Overlay } from "../Overlay";
 import {
-  DangerButton,
   FieldError,
   IconButton,
   PrimaryButton,
@@ -16,6 +15,7 @@ import {
   deleteView,
   orderGroupFields,
   renameView,
+  viewPlace,
 } from "./schemaAuthoring";
 import { useSchemaRun, type SchemaApply } from "./FieldsDialog";
 import { inputClass, selectClass } from "./FieldForm";
@@ -42,14 +42,10 @@ export function ViewsDialog(props: {
   apply: SchemaApply;
   onClose: () => void;
   onRenamed: (from: string, to: string) => void;
-  onDeleted: (name: string) => void;
+  onDeleted: (view: ViewDefinition, index: number) => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
-  // Deleting a view drops its configuration with no reverse path, so the
-  // button arms on the first click and deletes on the second. Arming one
-  // row disarms any other; closing the dialog unmounts the armed state.
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
   const [newKind, setNewKind] = useState<ViewKind>("table");
   const [newGroupBy, setNewGroupBy] = useState("");
@@ -90,12 +86,15 @@ export function ViewsDialog(props: {
   }
 
   async function remove(name: string) {
+    let removed: [ViewDefinition, number] | null = null;
     await run(
       null,
-      (schema) => deleteView(schema, name),
+      (schema) => {
+        removed = viewPlace(schema, name);
+        return deleteView(schema, name);
+      },
       () => {
-        setConfirmDelete(null);
-        props.onDeleted(name);
+        if (removed) props.onDeleted(...removed);
       },
     );
   }
@@ -205,27 +204,14 @@ export function ViewsDialog(props: {
                 >
                   Rename
                 </SecondaryButton>
-                {confirmDelete === view.name ? (
-                  // Arming replaces the focused Delete, so the confirm takes
-                  // its focus. Fixed height: the row's secondaries are 30px.
-                  <DangerButton
-                    aria-label={`Delete view ${view.name}`}
-                    autoFocus
-                    disabled={pending}
-                    onClick={() => void remove(view.name)}
-                  >
-                    Delete view
-                  </DangerButton>
-                ) : (
-                  <SecondaryButton
-                    aria-label={`Delete view ${view.name}`}
-                    className="text-danger hover:text-danger"
-                    disabled={pending}
-                    onClick={() => setConfirmDelete(view.name)}
-                  >
-                    Delete
-                  </SecondaryButton>
-                )}
+                <SecondaryButton
+                  aria-label={`Delete view ${view.name}`}
+                  className="text-danger hover:text-danger"
+                  disabled={pending}
+                  onClick={() => void remove(view.name)}
+                >
+                  Delete
+                </SecondaryButton>
               </div>
             ),
           )}

@@ -391,6 +391,7 @@ function renderPage(
     activeViewName?: string | null;
     onActiveViewChange?: (viewName: string | null) => void;
     onError?: CollectionPageProps["onError"];
+    onNotice?: CollectionPageProps["onNotice"];
     onOpenRelatedRecord?: CollectionPageProps["onOpenRelatedRecord"];
     recordFocus?: CollectionPageProps["recordFocus"];
     onRecordFocused?: CollectionPageProps["onRecordFocused"];
@@ -1295,13 +1296,7 @@ describe("collection authoring", () => {
       "My board",
     ]);
 
-    // Deleting a view drops its configuration, so one click only arms the
-    // button; the confirming click runs the rewrite.
     fireEvent.click(await screen.findByLabelText("Delete view My board"));
-    const confirmButton = screen.getByLabelText("Delete view My board");
-    expect(confirmButton.textContent).toBe("Delete view");
-    expect(bridge.writeWorkspaceText).toHaveBeenCalledTimes(2);
-    fireEvent.click(confirmButton);
     await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalledTimes(3));
     expect(lastWrittenSchema(bridge).schema.views.map((view) => view.name)).toEqual(["Table"]);
   });
@@ -1406,12 +1401,14 @@ describe("collection authoring", () => {
     expect((within(fields).getByLabelText("Field type") as HTMLSelectElement).value).toBe("date");
   });
 
-  it("renames and deletes a view from its tab's menu through schema rewrites, and follows the open view", async () => {
+  it("renames and deletes a view from its tab's menu through schema rewrites, follows the open view, and puts it back from Undo", async () => {
     const bridge = makeBridge([record("rec-1", "Plan")], TWO_VIEW_SCHEMA);
-    const onActiveViewChange = vi.fn();
+    const onActiveViewChange = vi.fn(),
+      onNotice = vi.fn();
     const page = renderPage(bridge, undefined, undefined, {
       activeViewName: "Sorted",
       onActiveViewChange,
+      onNotice,
     });
     await screen.findByText("Plan");
 
@@ -1430,20 +1427,102 @@ describe("collection authoring", () => {
     ]);
     await waitFor(() => expect(onActiveViewChange).toHaveBeenCalledExactlyOnceWith("Newest"));
     page.rerender(
-      pageWithHost(undefined, undefined, { activeViewName: "Newest", onActiveViewChange }),
+      pageWithHost(undefined, undefined, {
+        activeViewName: "Newest",
+        onActiveViewChange,
+        onNotice,
+      }),
     );
     expect(
       (await screen.findByRole("button", { name: "Newest" })).getAttribute("aria-pressed"),
     ).toBe("true");
 
-    // Deleting drops the view's configuration, so the menu asks a second time.
     fireEvent.click(screen.getByRole("button", { name: "View actions" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
-    expect(bridge.writeWorkspaceText).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Delete view" }));
     await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalledTimes(2));
     expect(lastWrittenSchema(bridge).schema.views.map((view) => view.name)).toEqual(["All"]);
     await waitFor(() => expect(onActiveViewChange).toHaveBeenLastCalledWith(null));
+    expect(onNotice).toHaveBeenCalledExactlyOnceWith(
+      "Deleted the view Newest",
+      expect.any(Function),
+    );
+
+    act(() => onNotice.mock.calls[0]![1]());
+    await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalledTimes(3));
+    expect(lastWrittenSchema(bridge).schema.views.map((view) => view.name)).toEqual([
+      "All",
+      "Newest",
+    ]);
+    expect(lastWrittenSchema(bridge).schema.views[1]!.sort).toEqual([
+      { field: "title", direction: "desc" },
+    ]);
+    await waitFor(() => expect(onActiveViewChange).toHaveBeenLastCalledWith("Newest"));
+  });
+
+  it("puts a view deleted in the Views dialog back in its place, and says why when its name was taken meanwhile", async () => {
+    const bridge = makeBridge([record("rec-1", "Plan")], TWO_VIEW_SCHEMA);
+    const onNotice = vi.fn(),
+      onError = vi.fn();
+    renderPage(bridge, undefined, undefined, { onNotice, onError });
+    await screen.findByText("Plan");
+    openActions();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Views" }));
+    const dialog = within(screen.getByTestId("collection-views-dialog"));
+    fireEvent.click(dialog.getByRole("button", { name: "Delete view All" }));
+    await waitFor(() =>
+      expect(onNotice).toHaveBeenCalledExactlyOnceWith(
+        "Deleted the view All",
+        expect.any(Function),
+      ),
+    );
+    expect(lastWrittenSchema(bridge).schema.views.map((view) => view.name)).toEqual(["Sorted"]);
+    act(() => onNotice.mock.calls[0]![1]());
+    await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalledTimes(2));
+    expect(lastWrittenSchema(bridge).schema.views.map((view) => view.name)).toEqual([
+      "All",
+      "Sorted",
+    ]);
+
+    fireEvent.click(await dialog.findByRole("button", { name: "Delete view All" }));
+    await waitFor(() => expect(onNotice).toHaveBeenCalledTimes(2));
+    fireEvent.click(await dialog.findByRole("button", { name: "Rename view Sorted" }));
+    fireEvent.change(dialog.getByLabelText("New view name"), { target: { value: "All" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save view" }));
+    await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalledTimes(4));
+    act(() => onNotice.mock.calls[1]![1]());
+    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    expect(onError.mock.calls[0]![0]).toBe(
+      "dohc could not update this Collection. Another view is named All now.",
+    );
+    expect(bridge.writeWorkspaceText).toHaveBeenCalledTimes(4);
+  });
+
+  it("puts a deleted view back from Undo after the page closed, and leaves the shell as it is", async () => {
+    const bridge = makeBridge([record("rec-1", "Plan")], TWO_VIEW_SCHEMA);
+    const onNotice = vi.fn(),
+      onActiveViewChange = vi.fn(),
+      onError = vi.fn();
+    const page = renderPage(bridge, undefined, undefined, {
+      activeViewName: "Sorted",
+      onActiveViewChange,
+      onNotice,
+      onError,
+    });
+    await screen.findByText("Plan");
+    fireEvent.click(screen.getByRole("button", { name: "View actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+    await waitFor(() => expect(onNotice).toHaveBeenCalledOnce());
+    expect(onActiveViewChange).toHaveBeenCalledExactlyOnceWith(null);
+    page.unmount();
+    act(() => onNotice.mock.calls[0]![1]());
+    await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalledTimes(2));
+    await act(async () => undefined);
+    expect(lastWrittenSchema(bridge).schema.views.map((view) => view.name)).toEqual([
+      "All",
+      "Sorted",
+    ]);
+    expect(onActiveViewChange).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -1479,7 +1558,6 @@ describe("collection authoring", () => {
           fireEvent.click(screen.getByRole("button", { name: "Rename" }));
         } else {
           fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
-          fireEvent.click(screen.getByRole("menuitem", { name: "Delete view" }));
         }
       }
       await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalledOnce());
@@ -1513,7 +1591,6 @@ describe("collection authoring", () => {
         fireEvent.click(dialog.getByRole("button", { name: "Save view" }));
       } else {
         fireEvent.click(dialog.getByRole("button", { name: "Delete view Sorted" }));
-        fireEvent.click(dialog.getByRole("button", { name: "Delete view Sorted" }));
       }
       await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalledOnce());
       page.unmount();
@@ -1540,7 +1617,6 @@ describe("collection authoring", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "View actions" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Delete view" }));
     await waitFor(() => expect(onError).toHaveBeenCalledOnce());
     expect(onError.mock.calls[0]![0]).toBe(
       "This Collection changed while you were editing. Try again.",
@@ -1788,7 +1864,7 @@ describe("cell write queue", () => {
     expect(document.querySelector('[data-cell-status="pending"]')).not.toBeNull();
   });
 
-  it("shows a held change's receipt on its cell, and on the header of a view that draws no cells", async () => {
+  it("shows a held change's receipt on its cell, and on a board's header and card", async () => {
     const doc = new Y.Doc();
     doc.getMap("frontmatter").set("id", "rec-1");
     docMock.current = engineDocState({ available: true, doc });
@@ -1839,7 +1915,8 @@ describe("cell write queue", () => {
 
     page.rerender(pageWithHost(undefined, undefined, { activeViewName: "Board" }));
     await waitFor(() => expect(screen.queryByRole("grid")).toBeNull());
-    expect(screen.getByText(receipt)).toBeTruthy();
+    expect(document.querySelector('[data-cell-status="held"]')?.textContent).toBe(receipt);
+    expect(screen.getAllByText(receipt)).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(screen.queryByText(receipt)).toBeNull();
   });
@@ -3718,6 +3795,29 @@ describe("a new record in the table", () => {
       expect(onNotice).toHaveBeenCalledWith("Created 1 record. It is not shown in this view."),
     );
     expect(onNotice).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a record made from the new row where it was typed, with its arrival beat, though the read puts it first", async () => {
+    const bridge = makeBridge([record("rec-1", "Plan")], TWO_FIELDS);
+    const onNewRecord = vi.fn<CollectionPageProps["onNewRecord"]>();
+    vi.stubGlobal("dohcDesktop", bridge);
+    render(pageWithHost(onNewRecord));
+    await screen.findByText("Plan");
+    setCollectionFieldWriteAccess("ws-1", "Your access to this share ended.");
+    await startRow("Apple", "Enter");
+    bridge.queryCollectionRecords.mockResolvedValue({
+      collection: { path: "tasks", objectId: "object-test", status: "valid", reasons: [] },
+      records: [record("rec-apple", "Apple"), record("rec-1", "Plan")],
+      groups: null,
+      nextCursor: null,
+    });
+    act(() => onNewRecord.mock.calls[0]![1]!({ path: "tasks/Apple.md", recordId: "rec-apple" }));
+    await screen.findByText("Apple");
+    const rows = within(grid())
+      .getAllByRole("row")
+      .filter((row) => row.hasAttribute("data-index") && !row.hasAttribute("data-new-record"));
+    expect(rows.map((row) => row.textContent?.includes("Apple"))).toEqual([false, true]);
+    expect(rows[1]!.classList.contains("dohc-arrive")).toBe(true);
   });
 
   it("says nothing of a created record that a row on screen shows, and says one record where one is out of view", async () => {

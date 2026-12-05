@@ -358,7 +358,7 @@ export function useCollectionTableViews(props: {
         signal,
       );
     } catch (error) {
-      onError("dohc could not put this view back.", error);
+      onError("dohc could not put this view back.", error, () => void restoreDeleted(view));
       return;
     }
     if (controller.current.signal.aborted) return;
@@ -436,7 +436,12 @@ export function useCollectionTableViews(props: {
                         selected === view.viewId
                           ? null
                           : (views.find((item) => item.viewId === selected) ?? null),
-                        () => setUndo(view),
+                        () =>
+                          props.onNotice
+                            ? props.onNotice(`Deleted the view ${view.name}`, () => {
+                                void restoreDeleted(view);
+                              })
+                            : setUndo(view),
                       );
                     }}
                   >

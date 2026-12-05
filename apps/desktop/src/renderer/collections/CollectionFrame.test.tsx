@@ -33,7 +33,6 @@ function savedViews(overrides: Partial<CollectionFrameViews> = {}): CollectionFr
     create: vi.fn(async () => null),
     rename: vi.fn(async () => null),
     remove: vi.fn(),
-    confirmDelete: true,
     ...overrides,
   };
 }
@@ -439,7 +438,7 @@ describe("a tab's menu", () => {
           tabs={tabs}
           activeTabId={active}
           onSelectTab={setActive}
-          views={savedViews({ confirmDelete: false, remove })}
+          views={savedViews({ remove })}
           menuLabel="Collection actions"
           menu={MENU}
         >
@@ -470,7 +469,7 @@ describe("a tab's menu", () => {
         void Promise.resolve().then(() =>
           setTabs((current) => current.filter((entry) => entry.id !== id)),
         );
-      return <Frame tabs={tabs} views={savedViews({ confirmDelete: false, remove })} />;
+      return <Frame tabs={tabs} views={savedViews({ remove })} />;
     }
     render(<Deleting />);
     fireEvent.contextMenu(tab("By status"));
@@ -496,35 +495,10 @@ describe("a tab's menu", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("asks a second time before a delete that has no Undo", async () => {
-    const user = userEvent.setup();
-    const views = savedViews({ confirmDelete: true });
-    render(<Frame views={views} />);
-    await user.click(screen.getByRole("button", { name: "View actions" }));
-    await user.click(screen.getByRole("menuitem", { name: "Delete" }));
-    expect(views.remove).not.toHaveBeenCalled();
-    expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
-    await user.click(screen.getByRole("menuitem", { name: "Delete view" }));
-    expect(views.remove).toHaveBeenCalledExactlyOnceWith("all");
-    expect(screen.queryByRole("menu")).toBeNull();
-  });
-
-  it("takes the question back when the menu closes", async () => {
-    const user = userEvent.setup();
-    const views = savedViews({ confirmDelete: true });
-    render(<Frame views={views} />);
-    await user.click(screen.getByRole("button", { name: "View actions" }));
-    await user.click(screen.getByRole("menuitem", { name: "Delete" }));
-    await user.keyboard("{Escape}");
-    await user.click(screen.getByRole("button", { name: "View actions" }));
-    expect(screen.getByRole("menuitem", { name: "Delete" })).toBeTruthy();
-    expect(views.remove).not.toHaveBeenCalled();
-  });
-
-  it("deletes at once where the page offers Undo, and opens the page's editor from Edit view…", async () => {
+  it("deletes at once, and opens the page's editor from Edit view…", async () => {
     const user = userEvent.setup();
     const onEdit = vi.fn();
-    const views = savedViews({ confirmDelete: false, onEdit });
+    const views = savedViews({ onEdit });
     render(<Frame views={views} />);
     await user.click(screen.getByRole("button", { name: "View actions" }));
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
@@ -542,7 +516,7 @@ describe("a tab's menu", () => {
 
   it("opens the same menu from a right press on any tab, and from the context menu key", async () => {
     const user = userEvent.setup();
-    const views = savedViews({ confirmDelete: false });
+    const views = savedViews();
     render(<Frame views={views} />);
     expect(screen.getAllByRole("button", { name: "View actions" })).toHaveLength(1);
     fireEvent.contextMenu(tab("Schedule"));

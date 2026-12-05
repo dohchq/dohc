@@ -27,6 +27,7 @@ import {
   makeGroup,
   makeRecord,
   makeSchema,
+  statusStore,
   V1_FIELDS,
 } from "../testSupport";
 
@@ -634,6 +635,113 @@ describe("BoardView", () => {
       value: true,
     });
     expect(onOpenRecord).not.toHaveBeenCalled();
+  });
+
+  it("draws a moved card where it was dropped, with a still mark, and counts it there until the move is refused", () => {
+    const { store, set } = statusStore();
+    render(
+      <BoardView
+        schema={makeSchema()}
+        groups={makeGroups()}
+        groupBy="status"
+        cellStatuses={store}
+        groupCount={(group) => `${group.records.length} drawn`}
+      />,
+    );
+    const cards = (column: string) =>
+      within(screen.getByRole("list", { name: column })).queryAllByRole("listitem");
+    set({ "rec-a:status": { state: "waiting", value: "doing", reason: "Waiting for the file." } });
+    expect(cards("todo")).toHaveLength(0);
+    const [moved] = cards("doing");
+    expect(within(moved!).getByText("Write the spec")).toBeDefined();
+    expect(moved!.querySelector('[data-cell-status="waiting"]')?.textContent).toBe(
+      "Waiting for the file.",
+    );
+    expect(within(moved!).queryAllByRole("button", { name: /Try again|Dismiss|Discard/ })).toEqual(
+      [],
+    );
+    expect(
+      within(screen.getByRole("region", { name: "doing" })).getByText("2 drawn"),
+    ).toBeDefined();
+    expect(within(screen.getByRole("region", { name: "todo" })).getByText("0 drawn")).toBeDefined();
+
+    set({
+      "rec-a:status": {
+        state: "refused",
+        value: "doing",
+        reason: "The file is locked.",
+        dismiss: () => undefined,
+        stored: true,
+      },
+    });
+    expect(cards("doing")).toHaveLength(1);
+    expect(cards("todo")[0]!.querySelector('[data-cell-status="refused"]')?.textContent).toBe(
+      "The file is locked.",
+    );
+  });
+
+  it("shows a card's checkbox as its change shows it, and the change's mark after the card's title", () => {
+    const { store, set } = statusStore();
+    const groups = [
+      makeGroup("todo", [
+        makeRecord("rec-a", [
+          indexedValue("title", "Write the spec"),
+          indexedValue("status", "todo"),
+          indexedValue("done", false),
+        ]),
+      ]),
+    ];
+    render(
+      <BoardView
+        schema={makeSchema()}
+        groups={groups}
+        groupBy="status"
+        visibleFields={["title", "done"]}
+        cellStatuses={store}
+        onCellChange={() => undefined}
+      />,
+    );
+    set({
+      "rec-a:done": {
+        state: "unconfirmed",
+        value: true,
+        reason: "Not saved.",
+        retry: () => undefined,
+      },
+    });
+    expect(screen.getByRole("checkbox", { name: "done" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    const title = screen.getByText("Write the spec");
+    expect(
+      title.nextElementSibling?.querySelector('[data-cell-status="unconfirmed"]')?.textContent,
+    ).toBe("Not saved.");
+    expect(screen.queryByRole("button", { name: /Try again|Discard/ })).toBeNull();
+  });
+
+  it("draws a plain dot on a select column that has no color, so the labels line up", () => {
+    render(<BoardView schema={makeSchema()} groups={makeGroups()} groupBy="status" />);
+    const header = screen.getByRole("region", { name: "todo" }).querySelector("header, div");
+    expect(header?.querySelector("span.rounded-full.bg-muted")).not.toBeNull();
+  });
+
+  it("marks each card field with its type's icon, and leaves option pills and people as they are", () => {
+    const schema = makeSchema([...V1_FIELDS, { name: "notes", type: "text" }]);
+    const record = makeRecord("rec-a", [
+      indexedValue("title", "Write the spec"),
+      indexedValue("status", "todo"),
+      indexedValue("notes", "Bring tea"),
+      indexedValue("estimate", 3),
+      indexedValue("due", "2026-08-08"),
+      indexedValue("tags", ["alpha"]),
+      indexedValue("owner", "user-1"),
+    ]);
+    render(<BoardView schema={schema} groups={[makeGroup("todo", [record])]} groupBy="status" />);
+    const card = screen.getByRole("listitem", { name: "Write the spec" });
+    const icons = [...card.querySelectorAll("svg")].map((svg) =>
+      [...svg.classList].find((name) => name.startsWith("lucide-")),
+    );
+    expect(icons).toEqual(["lucide-type", "lucide-hash", "lucide-square", "lucide-calendar-days"]);
   });
 
   it("renders an elevated drag overlay while a card is lifted", async () => {

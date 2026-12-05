@@ -147,9 +147,11 @@ export function shortDate(value: string, today: Date = new Date()): string {
 /** A field type's icon. Dataset fields add types such as attachment. */
 export function FieldTypeIcon({
   type,
+  size = 14,
   className = "shrink-0 text-muted",
 }: {
   type: string;
+  size?: number;
   className?: string;
 }) {
   const Icon =
@@ -172,5 +174,5 @@ export function FieldTypeIcon({
                     : type === "button"
                       ? MousePointerClick
                       : Type;
-  return <Icon size={14} strokeWidth={1.9} aria-hidden className={className} />;
+  return <Icon size={size} strokeWidth={1.9} aria-hidden className={className} />;
 }

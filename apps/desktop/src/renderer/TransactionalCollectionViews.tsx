@@ -5,6 +5,7 @@ import {
   type CalendarViewMode,
   type CollectionCellChange,
 } from "@dohc/collection-views";
+import type { TableCellStatuses } from "@dohc/collection-views/table";
 import { nearestRecordDay } from "@dohc/collection-views/calendar-dates";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import type { CollectionRecordGroup } from "@dohc/workspace-contracts";
@@ -55,6 +56,7 @@ interface Props {
   openRecord?: string | null;
   onMove(row: TransactionalRow, fieldId: string, value: AppBackendJson): void;
   canMove(fieldId: string): boolean;
+  cellStatuses: TableCellStatuses;
   /** Starts a new record with a value in one field: a board column's value, or a calendar day. */
   onNew(fieldId: string, value: AppBackendJson): void;
   /** Whether a new record can be made with a value in this field. */
@@ -389,6 +391,7 @@ export function TransactionalCollectionViews(props: Props) {
           <div className="min-h-0 flex-1">
             <BoardView
               schema={schema}
+              cellStatuses={props.cellStatuses}
               groups={groups}
               groupBy={props.view.groupBy!}
               fieldLabel={fieldLabel}
@@ -408,8 +411,8 @@ export function TransactionalCollectionViews(props: Props) {
                   ? (value) => props.onNew(props.view.groupBy!, value as AppBackendJson)
                   : undefined
               }
-              groupCount={(_group, index) =>
-                `${loaded.columns[index]!.page.rows.length}${loaded.columns[index]!.page.nextCursor ? "+" : ""}`
+              groupCount={(group, index) =>
+                `${group.records.length}${loaded.columns[index]!.page.nextCursor ? "+" : ""}`
               }
               groupFooter={(_group, index) => {
                 const column = loaded.columns[index]!,
@@ -472,6 +475,7 @@ export function TransactionalCollectionViews(props: Props) {
           <div className="min-h-80 flex-1">
             <CalendarView
               schema={schema}
+              cellStatuses={props.cellStatuses}
               records={rows.map((row) => visualRecord(row, props.fields))}
               dateField={props.view.dateField!}
               visibleFields={visibleFields}

@@ -4,6 +4,7 @@ import {
   useId,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -190,9 +191,13 @@ export interface TableNewRecord {
    * with no value and no default has no key. The host answers a value that
    * stops the save, having sent nothing: the row stays, with the cursor on
    * that field. With no answer the save is the host's. The row leaves the
-   * table at once, and the host shows what becomes of the save.
+   * table at once, and the host shows what becomes of the save, and calls
+   * `made` with the record's id, so the table keeps it where it was typed.
    */
-  save(values: Readonly<Record<string, CollectionValue>>): TableNewRecordStop | void;
+  save(
+    values: Readonly<Record<string, CollectionValue>>,
+    made: (recordId: string) => void,
+  ): TableNewRecordStop | void;
   /**
    * Takes the table's side, and returns what gives it back. `start` starts
    * the new row, for the host's own New record control. A press on a control
@@ -390,6 +395,11 @@ export const NO_STATUSES: TableCellStatuses = {
   subscribe: () => () => undefined,
   get: () => undefined,
 };
+export function useStatusesChange(statuses: TableCellStatuses): number {
+  const [version, changed] = useReducer((count: number) => count + 1, 0);
+  useEffect(() => statuses.subscribe(changed), [statuses]);
+  return version;
+}
 const MARK_ICON = { size: 12, strokeWidth: 1.9, "aria-hidden": true } as const;
 /** A 16px control inside a cell's line. */
 const MARK_BUTTON =
@@ -616,9 +626,9 @@ function NewRowLead(props: {
  * The mark of a change the host has not confirmed, after the cell's value.
  * A pending change is a quiet dot. One that waits, could not be confirmed,
  * or was refused shows an icon, with its words on hover and for a screen
- * reader. The selected cell shows the same words under it.
+ * reader. The selected cell shows the same words under it. A `still` mark has no buttons.
  */
-export function StatusMark({ status }: { status: TableCellStatus }) {
+export function StatusMark({ status, still }: { status: TableCellStatus; still?: boolean }) {
   if (status.state === "pending") {
     return (
       <span data-cell-status="pending" className="ml-1 inline-flex shrink-0 items-center">
@@ -649,7 +659,7 @@ export function StatusMark({ status }: { status: TableCellStatus }) {
     >
       <Icon {...MARK_ICON} className={tone} />
       <span className="sr-only">{status.reason}</span>
-      {action ? (
+      {action && !still ? (
         <button
           type="button"
           // The grid is the Tab stop. Tab on the selected cell reaches the same action under it.
@@ -667,7 +677,7 @@ export function StatusMark({ status }: { status: TableCellStatus }) {
           {status.state === "unconfirmed" ? <RotateCw {...MARK_ICON} /> : <X {...MARK_ICON} />}
         </button>
       ) : null}
-      {status.state === "unconfirmed" && status.discard ? (
+      {!still && status.state === "unconfirmed" && status.discard ? (
         <button
           type="button"
           tabIndex={-1}
@@ -984,6 +994,27 @@ export function TableView({
   const hasDraft = draft !== null && newRecord !== undefined;
   const draftNote = hasDraft ? draft.note : null;
   const draftOpen = hasDraft && !editingDisabled;
+  const [pinned, setPinned] = useState<ReadonlyMap<string, number>>(new Map());
+  const pinRun = useRef(0);
+  const saves = useRef(0);
+  const arriving = useRef(new Set<string>());
+  const outside = useRef(false);
+  const unpin = () => {
+    pinRun.current += 1;
+    setPinned((pins) => (pins.size === 0 ? pins : new Map()));
+  };
+  const sortKey = JSON.stringify(sort ?? []);
+  useEffect(() => unpin(), [sortKey]);
+  const madeNow =
+    (run = pinRun.current, at = (saves.current += 1)) =>
+    (recordId: string) => {
+      arriving.current.add(recordId);
+      if (pinRun.current === run) setPinned((pins) => new Map(pins).set(recordId, at));
+    };
+  const ordered = useMemo(
+    () => records.toSorted((a, b) => (pinned.get(a.id) ?? 0) - (pinned.get(b.id) ?? 0)),
+    [records, pinned],
+  );
 
   // Selection stays out of the columns: a click or an arrow key must not
   // rebuild them.
@@ -1071,7 +1102,7 @@ export function TableView({
   const table = useTable({
     features: TABLE_FEATURES,
     columns,
-    data: records,
+    data: ordered,
     getRowId: (record) => record.id,
   });
   const rows = table.getRowModel().rows;
@@ -1238,7 +1269,7 @@ export function TableView({
     const typable = fieldsNow.current.filter(typesNew);
     const field = typable[0];
     // A table with no field to type in has no row to offer, so the host makes the record as it is.
-    if (!field) return void contract.current.save({});
+    if (!field) return void contract.current.save({}, madeNow());
     if (!newRow.row()) newRow.open(contract.current.defaults ?? {}, typable);
     setSelected({ recordId: NEW_RECORD_ROW, field: field.name });
     reveal.current = true;
@@ -1269,7 +1300,7 @@ export function TableView({
     if (!newRow.row() || !newRecord || !host) return "none";
     if (editingDisabled) return "kept";
     const typed = newRow.typed();
-    const stopped = typed ? host.save(newRow.values()) : undefined;
+    const stopped = typed ? host.save(newRow.values(), madeNow()) : undefined;
     if (stopped) {
       newRow.stop(stopped);
       const field = fieldsNow.current.find((entry) => entry.name === stopped.field);
@@ -1318,6 +1349,7 @@ export function TableView({
       // A press on another cell of the row, or on New record, stays with the row.
       if (away) {
         if (press.current === null && !leaveNewRow()) pressHeld.current = true;
+        else if (outside.current) unpin();
         return;
       }
       reveal.current = true;
@@ -1328,6 +1360,7 @@ export function TableView({
       if (next >= 0) select(newRowIndex, next);
       return;
     }
+    if (away && outside.current) unpin();
     if (away) return;
     reveal.current = true;
     if (!to || !editingField) return;
@@ -1383,9 +1416,9 @@ export function TableView({
       press.current = "row";
     // An open editor of the row saves what it holds, then closes, and the row is left then.
     else if (!editingNew && !leaveNewRow()) pressHeld.current = true;
+    outside.current = press.current === null && !scrollRef.current?.contains(target);
   };
   useEffect(() => {
-    if (!hasDraft) return;
     const down = (event: PointerEvent) => pressed.current(event);
     const up = () => {
       press.current = null;
@@ -1396,7 +1429,7 @@ export function TableView({
       document.removeEventListener("pointerdown", down, true);
       document.removeEventListener("pointerup", up, true);
     };
-  }, [hasDraft]);
+  }, []);
 
   // The row follows what a new record takes. Its defaults follow the host's. A typed value whose field left the
   // table, became another kind of field, or takes no value now goes back to the host to keep, and the row says so.
@@ -1429,7 +1462,7 @@ export function TableView({
     if (!held || !host) return;
     if (held.unparsed)
       return void host.onUnsaved({ values: held.values, text: held.unparsed, why: "closed" });
-    const stopped = held.typed ? host.save(held.values) : undefined;
+    const stopped = held.typed ? host.save(held.values, () => undefined) : undefined;
     if (stopped) host.onUnsaved({ values: held.values, stopped, why: "closed" });
   }).current;
   // A host that stops taking new records, as when a share's access ends, has no row.
@@ -1889,6 +1922,7 @@ export function TableView({
       // and never over a menu of the page that holds the table.
       className={`isolate h-full overflow-auto ${at ? "outline-none" : "focus-visible:-outline-offset-2"}`}
       onKeyDown={onGridKeyDown}
+      onFocus={() => (outside.current = false)}
       onBlur={(event) => {
         const from = event.target;
         const to = event.relatedTarget;
@@ -1904,15 +1938,16 @@ export function TableView({
             resetCellLinkScroll(fromCell);
           }
         }
-        // Focus that a key moved out of the table, as F6 does, leaves the new row. A press is taken as it lands.
+        // Focus moved out of the table, as F6 or a press outside does, leaves the new row, then sorts made rows.
         if (
-          !hasDraft ||
-          !(to instanceof Element) ||
+          !(to instanceof Element || outside.current) ||
           event.currentTarget.contains(to) ||
-          to.closest("[data-starts-new-record]")
+          to?.closest("[data-starts-new-record]")
         )
           return;
-        leaveNewRow();
+        const editorKeptRow = editingNew && !editingPickerWidth && newRow.row() !== null;
+        if (hasDraft && (editorKeptRow || !leaveNewRow())) return;
+        unpin();
       }}
     >
       <div className="w-max min-w-full pb-6 pr-5">
@@ -1979,7 +2014,10 @@ export function TableView({
                       role="row"
                       data-index={item.index}
                       aria-current={row.id === openRecordId ? "true" : undefined}
-                      className="group absolute left-0 top-0 flex bg-bg hover:bg-hover aria-[current=true]:bg-selected"
+                      className={`group absolute left-0 top-0 flex bg-bg hover:bg-hover aria-[current=true]:bg-selected ${arriving.current.has(row.id) ? "dohc-arrive" : ""}`}
+                      onAnimationEnd={(event) => {
+                        if (event.target === event.currentTarget) arriving.current.delete(row.id);
+                      }}
                       style={{
                         height: ROW_HEIGHT,
                         transform: `translateY(${item.start - HEADER_HEIGHT}px)`,

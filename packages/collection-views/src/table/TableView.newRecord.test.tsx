@@ -152,6 +152,12 @@ function press(element: Element) {
   fireEvent.pointerUp(element);
   fireEvent.click(element);
 }
+/** The titles of the rows records fill, top to bottom. */
+const madeTitles = () =>
+  screen
+    .getAllByRole("row")
+    .filter((row) => row.hasAttribute("data-index") && !row.hasAttribute("data-new-record"))
+    .map((row) => within(row).getAllByRole("gridcell")[1]!.textContent);
 function pressOutside() {
   const outside = document.body.appendChild(document.createElement("button"));
   press(outside);
@@ -462,6 +468,177 @@ describe("a new record's row", () => {
     expect(input.value).toBe("58");
     expect(document.activeElement).toBe(input);
     expect(saves).toHaveLength(0);
+  });
+
+  it("keeps records made here where and in the order they were typed, each arriving once, until focus leaves the table or the sort changes", () => {
+    const makes: ((recordId: string) => void)[] = [];
+    const sort = [{ field: "title", direction: "asc" as const }];
+    const { again } = setup({ sort }, { save: (_values, made) => void makes.push(made) });
+    const titled = (id: string, title: string) => makeRecord(id, [indexedValue("title", title)]);
+    const sorted = [titled("rec-ann", "Ann"), ...records(), titled("rec-zed", "Zed")];
+    const titles = () =>
+      screen
+        .getAllByRole("row")
+        .filter((row) => row.hasAttribute("data-index") && !row.hasAttribute("data-new-record"))
+        .map((row) => within(row).getAllByRole("gridcell")[1]!.textContent);
+    const rowOf = (title: string) =>
+      screen.getAllByRole("row").find((row) => row.textContent?.includes(title))!;
+
+    press(addRow());
+    type("Zed", "Enter");
+    type("Ann", "Enter");
+    act(() => {
+      makes[1]!("rec-ann");
+      makes[0]!("rec-zed");
+    });
+    again({ sort, records: sorted });
+    expect(titles()).toEqual(["Task a", "Task b", "Zed", "Ann"]);
+    expect(rowOf("Zed").classList.contains("dohc-arrive")).toBe(true);
+    expect(rowOf("Task a").classList.contains("dohc-arrive")).toBe(false);
+    // jsdom has no AnimationEvent, so React listens for the prefixed name.
+    fireEvent(rowOf("Zed"), new Event("webkitAnimationEnd", { bubbles: true }));
+    again({ sort, records: [...sorted] });
+    expect(rowOf("Zed").classList.contains("dohc-arrive")).toBe(false);
+    expect(rowOf("Ann").classList.contains("dohc-arrive")).toBe(true);
+
+    press(within(grid()).getAllByRole("gridcell")[1]!);
+    expect(titles()).toEqual(["Task a", "Task b", "Zed", "Ann"]);
+    const outside = document.body.appendChild(document.createElement("button"));
+    fireEvent.blur(grid(), { relatedTarget: outside });
+    outside.remove();
+    expect(titles()).toEqual(["Ann", "Task a", "Task b", "Zed"]);
+
+    press(addRow());
+    type("Bob", "Enter");
+    const desc = [{ field: "title", direction: "desc" as const }];
+    again({ sort: desc, records: [...sorted].reverse() });
+    act(() => makes[2]!("rec-bob"));
+    again({
+      sort: desc,
+      records: [
+        titled("rec-zed", "Zed"),
+        ...records(["b", "a"]),
+        titled("rec-bob", "Bob"),
+        titled("rec-ann", "Ann"),
+      ],
+    });
+    expect(titles()).toEqual(["Zed", "Task b", "Task a", "Bob", "Ann"]);
+  });
+
+  it("sorts a row that focus leaving the table saved", () => {
+    const makes: ((recordId: string) => void)[] = [];
+    const sort = [{ field: "title", direction: "asc" as const }];
+    const { again } = setup({ sort }, { save: (_values, made) => void makes.push(made) });
+    press(addRow());
+    type("Ann", "Tab");
+    const outside = document.body.appendChild(document.createElement("button"));
+    fireEvent.blur(grid(), { relatedTarget: outside });
+    outside.remove();
+    act(() => makes[0]!("rec-ann"));
+    again({ sort, records: [makeRecord("rec-ann", [indexedValue("title", "Ann")]), ...records()] });
+    expect(
+      screen
+        .getAllByRole("row")
+        .filter((row) => row.hasAttribute("data-index") && !row.hasAttribute("data-new-record"))
+        .map((row) => within(row).getAllByRole("gridcell")[1]!.textContent),
+    ).toEqual(["Ann", "Task a", "Task b"]);
+  });
+
+  it("sorts made rows once a press outside the table lands where focus cannot go", () => {
+    const makes: ((recordId: string) => void)[] = [];
+    const sort = [{ field: "title", direction: "asc" as const }];
+    const { again } = setup({ sort }, { save: (_values, made) => void makes.push(made) });
+    const ann = makeRecord("rec-ann", [indexedValue("title", "Ann")]);
+    press(addRow());
+    type("Ann", "Enter");
+    act(() => makes[0]!("rec-ann"));
+    again({ sort, records: [ann, ...records()] });
+    expect(madeTitles()).toEqual(["Task a", "Task b", "Ann"]);
+
+    const heading = document.body.appendChild(document.createElement("h1"));
+    press(heading);
+    heading.remove();
+    again({ sort, records: [ann, ...records()] });
+    expect(madeTitles()).toEqual(["Ann", "Task a", "Task b"]);
+
+    press(addRow());
+    type("Bob", "Enter");
+    act(() => (document.activeElement as HTMLElement).blur());
+    act(() => makes[1]!("rec-bob"));
+    const bob = makeRecord("rec-bob", [indexedValue("title", "Bob")]);
+    again({ sort, records: [ann, bob, ...records()] });
+    expect(madeTitles()).toEqual(["Ann", "Task a", "Task b", "Bob"]);
+  });
+
+  it("keeps made rows where they were typed while a value that stops the save keeps the new row", () => {
+    const makes: ((recordId: string) => void)[] = [];
+    const sort = [{ field: "title", direction: "asc" as const }];
+    const { again } = setup(
+      { sort },
+      {
+        save: (values, made) =>
+          values.title === "Bob" ? { field: "title", reason: "Not Bob." } : void makes.push(made),
+      },
+    );
+    press(addRow());
+    type("Ann", "Enter");
+    act(() => makes[0]!("rec-ann"));
+    const ann = makeRecord("rec-ann", [indexedValue("title", "Ann")]);
+    again({ sort, records: [ann, ...records()] });
+    type("Bob", "Tab");
+    const outside = document.body.appendChild(document.createElement("button"));
+    fireEvent.blur(grid(), { relatedTarget: outside });
+    outside.remove();
+    again({ sort, records: [ann, ...records()] });
+    expect(madeTitles()).toEqual(["Task a", "Task b", "Ann"]);
+    expect(newRow().textContent).toContain("Bob");
+  });
+
+  it("keeps the row and text its field cannot take through a press outside where focus cannot go", () => {
+    const { saves } = setup();
+    press(addRow());
+    type("Milk", "Tab");
+    key("a");
+    fireEvent.change(editorInput(), { target: { value: "abc" } });
+    const heading = document.body.appendChild(document.createElement("h1"));
+    press(heading);
+    heading.remove();
+    expect(saves).toHaveLength(0);
+    expect(editorInput().value).toBe("abc");
+    expect(screen.getByRole("alert")).toBeDefined();
+  });
+
+  it("sorts made rows, and the row it saves, once a press outside the table closes a picker", () => {
+    const makes: ((recordId: string) => void)[] = [];
+    const sort = [{ field: "title", direction: "asc" as const }];
+    const { again } = setup({ sort }, { save: (_values, made) => void makes.push(made) });
+    const ann = makeRecord("rec-ann", [indexedValue("title", "Ann")]);
+    const bob = makeRecord("rec-bob", [indexedValue("title", "Bob")]);
+    const pressHeading = () => {
+      const heading = document.body.appendChild(document.createElement("h1"));
+      press(heading);
+      heading.remove();
+    };
+    press(addRow());
+    type("Ann", "Enter");
+    act(() => makes[0]!("rec-ann"));
+    again({ sort, records: [ann, ...records()] });
+    const taskA = screen.getAllByRole("row").find((row) => row.textContent?.includes("Task a"))!;
+    press(within(taskA).getAllByRole("gridcell")[4]!);
+    within(document.querySelector<HTMLElement>("[data-cell-editor]")!).getByText("doing");
+    pressHeading();
+    again({ sort, records: [ann, ...records()] });
+    expect(madeTitles()).toEqual(["Ann", "Task a", "Task b"]);
+
+    press(addRow());
+    type("Bob", "Tab");
+    key("ArrowRight");
+    key("ArrowRight");
+    key("F2");
+    pressHeading();
+    act(() => makes[1]!("rec-bob"));
+    again({ sort, records: [ann, bob, ...records()] });
+    expect(madeTitles()).toEqual(["Ann", "Bob", "Task a", "Task b"]);
   });
 
   it("gives the host a value whose field went away, and keeps the rest", () => {
