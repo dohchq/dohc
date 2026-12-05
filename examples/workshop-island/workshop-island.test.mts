@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { nextReaction, settle } from "./game/laws.ts";
+import { LANDINGS, SPOT_TILES, findPath, regionAt, type Ground, type Tile } from "./game/map.ts";
 import { Island } from "./game/progress.ts";
 import { Scene } from "./game/scene.ts";
 import { applyWrite, ON_LAND, type PlayerState, type Thing, type Write } from "./game/types.ts";
@@ -13,6 +14,7 @@ import {
   parseWorld,
   type Flags,
   type Kind,
+  type Spot,
   type World,
 } from "./game/world.ts";
 
@@ -327,6 +329,46 @@ describe("Workshop Island beats", () => {
   it("puts embers out on wet sand", () => {
     const play = new Play().write("embers");
     expect(play.things.at(-1)!.word).toBe("ash");
+  });
+});
+
+describe("Workshop Island map", () => {
+  it("reaches every spot on foot as the beats allow, and crosses the rock wall only at the bank", () => {
+    const waters: Spot[] = ["stream", "bay", "strait-1", "strait-2", "strait-3"];
+    const open: Ground = { gateOpen: true, bankBlocked: false, platforms: new Set(waters) };
+    const without = (spot: Spot): Ground => ({
+      ...open,
+      platforms: new Set(waters.filter((water) => water !== spot)),
+    });
+    const reaches = (from: Tile, to: Tile, ground: Ground) => findPath(from, to, ground) !== null;
+    const beside = (t: Tile) => [
+      t,
+      ...[-1, 1].flatMap((d) => [
+        { x: t.x + d, y: t.y },
+        { x: t.x, y: t.y + d },
+      ]),
+    ];
+    // Standing on a spot, or next to it when it is furniture. Gull Rock's spots are out in the bay.
+    for (const [spot, tile] of Object.entries(SPOT_TILES)) {
+      const landing = LANDINGS[regionAt(tile.y)];
+      const atHand = beside(tile).some((t) => reaches(landing, t, open));
+      expect(atHand, spot).toBe(spot !== "nest" && spot !== "ledge");
+    }
+    expect(reaches(LANDINGS.south, LANDINGS.yard, open)).toBe(true);
+    expect(reaches(LANDINGS.south, LANDINGS.islet, open)).toBe(true);
+
+    // The tree at the bank is the only thing between the south and the ford.
+    const bank = SPOT_TILES.bank;
+    const blocked = { ...open, bankBlocked: true };
+    expect(findPath(LANDINGS.south, { x: bank.x, y: bank.y - 1 }, open)).toContainEqual(bank);
+    expect(reaches(LANDINGS.south, { x: bank.x, y: bank.y - 1 }, blocked)).toBe(false);
+    expect(reaches(LANDINGS.south, LANDINGS.yard, blocked)).toBe(false);
+    // The stream needs its ford, the strait all three stepping stones, the workshop its gate.
+    expect(reaches(LANDINGS.south, LANDINGS.yard, without("stream"))).toBe(false);
+    for (const step of ["strait-1", "strait-2", "strait-3"] as const)
+      expect(reaches(LANDINGS.yard, LANDINGS.islet, without(step)), step).toBe(false);
+    const inside = { x: SPOT_TILES.hearth.x - 1, y: SPOT_TILES.hearth.y };
+    expect(reaches(LANDINGS.yard, inside, { ...open, gateOpen: false })).toBe(false);
   });
 });
 

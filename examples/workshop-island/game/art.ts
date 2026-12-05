@@ -1,7 +1,7 @@
 // The island's pixel art, drawn from code: palettes for each light, word sprites, the actors, terrain, and water.
 // Nothing touches the DOM until a function is called, and every result is cached.
 
-import { GATE_TILE, HEIGHT, SPOT_TILES, TILE, WIDTH, at } from "./map.ts";
+import { GATE_TILE, HEIGHT, SPOT_TILES, TILE, WIDTH, at, type Tile } from "./map.ts";
 import type { Light } from "./progress.ts";
 import { PALETTE_LETTERS, type Art, type ArtName } from "./world.ts";
 
@@ -1368,7 +1368,7 @@ function ground(): Ground {
   const rockM = new Uint8Array(N);
   const grassF = new Float32Array(N);
   const tileOf = (px: number, py: number) => at(Math.floor(px / TILE), Math.floor(py / TILE));
-  const grassValue = (ch: string) => ("':LB|wG".includes(ch) ? 1 : ch === "#" ? 0.55 : 0);
+  const grassValue = (ch: string) => ("':LB|wG=O*".includes(ch) ? 1 : ch === "#" ? 0.55 : 0);
   const landValue = (ch: string) => (isWaterTile(ch) ? 0 : 1);
   const rockValue = (ch: string) => (ch === "#" ? 1 : 0);
   const { path, edge } = pathMask();
@@ -1525,6 +1525,17 @@ function decorate(layer: Ground, grassF: Float32Array, rockM: Uint8Array, path: 
     if (!grassy(x, y, 0.7)) continue;
     put(x, y + 1, "grassDeep");
     put(x, y, flowers[t % flowers.length]!);
+  }
+  // The ruined cottage's garden has gone wild. No yellow: it would glow all night.
+  const ruin = tilesOf("=");
+  const wild = ["w", "p", "v", "w", "c"];
+  for (let t = 0; t < 700 && ruin.length; t++) {
+    const near = ruin[t % ruin.length]!;
+    const x = near.x * TILE + 8 + Math.floor((hash(t, 7, 84) - 0.5) * 3 * TILE);
+    const y = near.y * TILE + 8 + Math.floor((hash(t, 8, 84) - 0.5) * 3 * TILE);
+    if (!grassy(x, y, 0.6)) continue;
+    put(x, y + 1, "grassDeep");
+    put(x, y, wild[t % wild.length]!);
   }
   // Pebbles and shells on dry sand.
   for (let t = 0; t < 500; t++) {
@@ -2165,6 +2176,121 @@ function gate(open: boolean): Pix {
   ]);
 }
 
+function tilesOf(ch: string): Tile[] {
+  const found: Tile[] = [];
+  for (let y = 0; y < HEIGHT; y++)
+    for (let x = 0; x < WIDTH; x++) if (at(x, y) === ch) found.push({ x, y });
+  return found;
+}
+
+// The ruined cottage: every = tile is a wall's footprint, joined to the = tiles beside it, raised to a broken height.
+function ruinWalls(tiles: readonly Tile[]): { pix: Pix; x0: number; y0: number } {
+  const x0 = Math.min(...tiles.map((t) => t.x)) * TILE;
+  const y0 = (Math.min(...tiles.map((t) => t.y)) - 1) * TILE;
+  const w = (Math.max(...tiles.map((t) => t.x)) + 1) * TILE - x0;
+  const h = (Math.max(...tiles.map((t) => t.y)) + 1) * TILE - y0;
+  const foot = new Uint8Array(w * h);
+  const box = (ax: number, ay: number, bx: number, by: number) => {
+    for (let y = ay; y < by; y++) for (let x = ax; x < bx; x++) foot[(y - y0) * w + x - x0] = 1;
+  };
+  for (const t of tiles) {
+    const px = t.x * TILE;
+    const py = t.y * TILE;
+    box(px + 5, py + 9, px + 11, py + 14);
+    if (at(t.x + 1, t.y) === "=") box(px + 8, py + 9, px + 16, py + 14);
+    if (at(t.x - 1, t.y) === "=") box(px, py + 9, px + 8, py + 14);
+    if (at(t.x, t.y - 1) === "=") box(px + 5, py, px + 11, py + 14);
+    if (at(t.x, t.y + 1) === "=") box(px + 5, py + 9, px + 11, py + 16);
+  }
+  const pix = new Pix(w, h);
+  // North to south, so each wall's cap covers the face of the wall behind it.
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      if (!foot[y * w + x]) continue;
+      const gx = x + x0;
+      const gy = y + y0;
+      const tall = Math.max(
+        1,
+        Math.round(noise(gx, gy, 9, 191) * 7 + hash(gx >> 2, gy >> 2, 192) * 2 - 1),
+      );
+      for (let k = 0; k < tall; k++) {
+        const fy = gy - k;
+        const joint = (gx + (Math.floor(fy / 3) % 2) * 3) % 6 === 0;
+        pix.set(x, y - k, k === 0 || fy % 3 === 0 || joint ? "D" : "S");
+      }
+      const cy = gy - tall;
+      const moss = noise(gx, cy, 5, 193) > 0.62 && hash(gx, cy, 194) < 0.7;
+      const mortar = cy % 3 === 0 || (gx + (Math.floor(cy / 3) % 2) * 4) % 8 === 0;
+      pix.set(x, y - tall, moss ? "grassLo" : mortar ? "S" : hash(gx, cy, 195) < 0.2 ? "W" : "s");
+    }
+  // Fallen stones at the walls' feet.
+  for (let t = 0; t < tiles.length * 2; t++) {
+    const near = tiles[t % tiles.length]!;
+    const x = near.x * TILE - x0 + 8 + Math.round((hash(t, 1, 196) - 0.5) * 26);
+    const y = near.y * TILE - y0 + 12 + Math.round((hash(t, 2, 196) - 0.5) * 14);
+    if (pix.get(x, y) !== "." || pix.get(x + 1, y) !== "." || foot[y * w + x]) continue;
+    pix.set(x, y, "S");
+    pix.set(x + 1, y, "D");
+  }
+  return { pix, x0, y0 };
+}
+
+// A round stone well under a little shingled roof, its bucket wound up.
+function well(): Pix {
+  return fromRows([
+    "...BTTTTTTTTB...",
+    "..BTttttttttTB..",
+    ".BTtTtTtTtTtTtB.",
+    ".BBBBBBBBBBBBBB.",
+    "...b........b...",
+    "...b..dddd..b...",
+    "...b....t...b...",
+    "...b...TTt..b...",
+    "..sWsSsBBsWsSs..",
+    ".sSDDDDDDDDDDSs.",
+    ".WDNNNNNNNNNNDW.",
+    ".sDNNNNNNCNNNDs.",
+    ".SsDDDDDDDDDDsS.",
+    ".SDSSDSSDSSDSSD.",
+    ".DSSDSSDSSDSSDD.",
+    "..DDDDDDDDDDDD..",
+  ]);
+}
+
+// A boulder in the grass, a little different on every tile. One against a cliff is bigger, and leans into it.
+function boulder(seed: number, big: boolean): Pix {
+  const p = new Pix(16, 16);
+  const rx = big ? 7.4 : 5.8 + hash(seed, 1, 197) * 1.6;
+  const ry = big ? 6 : 4.6 + hash(seed, 2, 197) * 1.2;
+  for (let y = 0; y < 16; y++)
+    for (let x = 0; x < 16; x++) {
+      const dx = (x + 0.5 - 8) / rx;
+      const dy = (y + 0.5 - 9) / ry;
+      if (dx * dx + dy * dy + (noise(x + seed * 16, y, 3, 198) - 0.5) * 0.6 > 1) continue;
+      const key =
+        dy > 0.4 ? (dy > 0.75 ? "rockDeep" : "rockFace") : dy + dx * 0.4 < -0.5 ? "rockHi" : "rock";
+      p.set(x, y, key === "rock" && dx > 0.5 ? "rockLo" : key);
+    }
+  return p;
+}
+
+function stampRuins(layer: Ground): void {
+  const walls = tilesOf("=");
+  if (walls.length) {
+    const { pix, x0, y0 } = ruinWalls(walls);
+    stamp(layer, pix, x0, y0);
+  }
+  for (const t of tilesOf("O")) {
+    shadowUnder(layer, t.x * TILE + 8, t.y * TILE + 14, 8, 2);
+    stamp(layer, well(), t.x * TILE, t.y * TILE - 2);
+  }
+  for (const t of tilesOf("*")) {
+    const lean = (at(t.x + 1, t.y) === "#" ? 3 : 0) - (at(t.x - 1, t.y) === "#" ? 3 : 0);
+    shadowUnder(layer, t.x * TILE + 9 + lean, t.y * TILE + 14, 7, 2);
+    stamp(layer, boulder(t.x * 31 + t.y, lean !== 0), t.x * TILE + lean, t.y * TILE + 1);
+  }
+}
+
 function pole(layer: Layer, x: number, fromY: number, toY: number): void {
   const ink = keyIndex("k");
   for (let y = fromY; y < toY; y++) {
@@ -2180,6 +2306,7 @@ function stampStatic(layer: Ground): void {
     x: SPOT_TILES[spot].x * TILE,
     y: SPOT_TILES[spot].y * TILE,
   });
+  stampRuins(layer);
   shadowUnder(layer, ROCK.x + 31, ROCK.y + 51, 26, 6);
   stamp(layer, gullRock(), ROCK.x, ROCK.y);
   stamp(layer, wreck(), WRECK.x, WRECK.y);
