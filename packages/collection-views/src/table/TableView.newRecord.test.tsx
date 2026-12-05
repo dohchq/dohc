@@ -623,12 +623,9 @@ describe("a new record's row", () => {
     type("Ann", "Enter");
     act(() => makes[0]!("rec-ann"));
     again({ sort, records: [ann, ...records()] });
-    press(screen.getByText("Task a"));
-    key("ArrowRight");
-    key("ArrowRight");
-    key("ArrowRight");
-    key("F2");
-    expect(document.querySelector("[data-cell-editor]")).not.toBeNull();
+    const taskA = screen.getAllByRole("row").find((row) => row.textContent?.includes("Task a"))!;
+    press(within(taskA).getAllByRole("gridcell")[4]!);
+    within(document.querySelector<HTMLElement>("[data-cell-editor]")!).getByText("doing");
     pressHeading();
     again({ sort, records: [ann, ...records()] });
     expect(madeTitles()).toEqual(["Ann", "Task a", "Task b"]);
