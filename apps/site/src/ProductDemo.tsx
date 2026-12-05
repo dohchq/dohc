@@ -40,6 +40,10 @@ import { GraphView } from "../../desktop/src/renderer/workbench/GraphView";
 import { graphChatOpenTarget } from "../../desktop/src/renderer/shell/chatOpenTarget";
 import { EmptyEditorGroup } from "../../desktop/src/renderer/workbench/EmptyEditorGroup";
 import { NoticeCenter } from "../../desktop/src/renderer/workbench/NoticeCenter";
+import {
+  PendingSendNotices,
+  PendingSendsProvider,
+} from "../../desktop/src/renderer/workbench/pendingSends";
 import { EditorGroupFrame } from "../../desktop/src/renderer/workbench/tabRowActions";
 import {
   GRAPH_TAB_PATH,
@@ -1298,39 +1302,46 @@ function ProductDemoWindow() {
           />
         )}
 
-        <DemoSidebar
-          activePanel={activeActivity}
-          visible={sidebarVisible}
-          documents={documents}
-          fixedFiles={FIXED_PATHS}
-          folders={emptyFolders}
-          activePath={activeTab}
-          openTabs={openTabs}
-          tabLabels={TAB_LABELS}
-          pinnedPages={pinnedPages}
-          pinnedApps={pinnedApps}
-          onTogglePinnedPage={togglePinnedPage}
-          onSetAppPinned={setAppPinned}
-          onNewCollection={newCollection}
-          onOpenDocument={openDocument}
-          onCloseTab={closeTab}
-          onCloseAllTabs={closeAllTabs}
-          onOpenTabsChange={setOpenTabs}
-          onCreateDocument={createDocument}
-          onBeforeChanges={async () => flushActiveDraft()}
-          onError={reportFailureMessage}
-          onNotice={showSuccessNotice}
-          revealPaths={explorerReveal}
-          onRevealed={clearExplorerReveal}
-          onViewError={viewError}
-          chatsNav={chatsNav}
-          userSettings={userSettings}
-          onOpenChatThread={openChatThread}
-          onOpenGraphTab={openGraphTab}
-          graphKey={graphKey(demo)}
-          history={history}
-          historyCollections={historyCollections}
-        />
+        <ShellErrorReporter.Provider value={reportShellFailure}>
+          <ShellNoticeClear.Provider value={clearIdentity}>
+            <PendingSendsProvider workspaceId={WORKSPACE_ID}>
+              <PendingSendNotices />
+              <DemoSidebar
+                activePanel={activeActivity}
+                visible={sidebarVisible}
+                documents={documents}
+                fixedFiles={FIXED_PATHS}
+                folders={emptyFolders}
+                activePath={activeTab}
+                openTabs={openTabs}
+                tabLabels={TAB_LABELS}
+                pinnedPages={pinnedPages}
+                pinnedApps={pinnedApps}
+                onTogglePinnedPage={togglePinnedPage}
+                onSetAppPinned={setAppPinned}
+                onNewCollection={newCollection}
+                onOpenDocument={openDocument}
+                onCloseTab={closeTab}
+                onCloseAllTabs={closeAllTabs}
+                onOpenTabsChange={setOpenTabs}
+                onCreateDocument={createDocument}
+                onBeforeChanges={async () => flushActiveDraft()}
+                onError={reportFailureMessage}
+                onNotice={showSuccessNotice}
+                revealPaths={explorerReveal}
+                onRevealed={clearExplorerReveal}
+                onViewError={viewError}
+                chatsNav={chatsNav}
+                userSettings={userSettings}
+                onOpenChatThread={openChatThread}
+                onOpenGraphTab={openGraphTab}
+                graphKey={graphKey(demo)}
+                history={history}
+                historyCollections={historyCollections}
+              />
+            </PendingSendsProvider>
+          </ShellNoticeClear.Provider>
+        </ShellErrorReporter.Provider>
 
         <main
           // On a phone the side panel covers the editor, so nothing behind it takes focus.

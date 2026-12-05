@@ -1,4 +1,5 @@
 import type { GraphNode } from "./workbench/graphData";
+import { PendingSendNotices } from "./workbench/pendingSends";
 import { useTypingRecoveryNotices } from "./shell/useTypingRecoveryNotices";
 import { useCommandNotices } from "./shell/commandNotices";
 import { useProtectedCopyNotices } from "./shell/useProtectedCopyNotices";
@@ -9706,6 +9707,7 @@ function WorkspaceShell(props: {
                         data-ready={workspaceIsReady ? "true" : "false"}
                         className="app-chrome relative flex h-screen flex-col bg-bg text-ink"
                       >
+                        <PendingSendNotices onAgentWaitsForTrust={trustForHeldAgent} />
                         <ShellTitlebar
                           update={<TitlebarUpdateButton update={desktopUpdate} />}
                           workspace={props.workspace}

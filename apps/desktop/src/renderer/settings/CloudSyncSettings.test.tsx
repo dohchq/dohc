@@ -41,6 +41,7 @@ vi.mock("../bridge", () => ({
 
 const SIGNED_IN: CloudStatusResult = {
   connected: true,
+  settled: true,
   email: "sam@hollis.studio",
   serverUrl: "https://dohc.hollis.studio",
   relayUrl: "https://relay.hollis.studio",
@@ -60,6 +61,7 @@ const PAUSE_BY_YOU: NonNullable<CloudStatusResult["syncPause"]> = {
 };
 const SIGNED_OUT_OWNED: CloudStatusResult = {
   connected: false,
+  settled: true,
   workspaceSyncOwned: true,
   workspaceSynced: false,
 };

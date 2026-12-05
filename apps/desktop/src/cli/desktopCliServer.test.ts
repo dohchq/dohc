@@ -272,6 +272,8 @@ function fixture(
     currentPathOf: async () => null,
     warmCredentials: async () => undefined,
     currentCredentialGeneration: () => 0,
+    currentSessionKey: () => null,
+    sessionChanging: () => false,
     currentCredentials: () => null,
     localUserDisplayName: () => "Local name",
     agentDisplayName: async () => "Agent",

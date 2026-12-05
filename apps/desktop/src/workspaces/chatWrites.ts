@@ -31,6 +31,7 @@ import {
   type ShareViewWritePlace,
 } from "./shareWriteGate";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
+import { CHAT_SESSION_HELD } from "../ipc/errorWords";
 import { AutomationChatSessionWait } from "@dohc/automation-executor/automation-chat";
 import { chatFileLinkScope, hasChatFileLink, refuseChatFileLinks } from "./chatFileLinkScope";
 import type {
@@ -122,6 +123,7 @@ interface Admission {
   inReach: boolean;
   place: TargetPlace;
   generation: number;
+  stamp: string | null | undefined;
   authorUserId: string | undefined;
   actorCredentials: Pick<CloudCredentials, "serverUrl" | "userId"> | null;
   installationId: string;
@@ -155,6 +157,7 @@ interface ChatMessageInput {
   // The automation executor names its message and the key a retry replays.
   messageId?: string;
   idempotencyKey?: string;
+  sessionKey?: string | null;
   // Ends the write before its row when a run stops, pauses, or times out.
   signal?: AbortSignal;
   // Hears of the message once the store holds it, before the work that
@@ -169,6 +172,7 @@ interface ChatMessageInput {
 // commands name none of it.
 export interface ChatHostBinding {
   writer: PersonWriter;
+  sessionKey?: string | null;
   work?: ChatWorkReport;
   resolveAttachments?(): Promise<ChatAttachments>;
   onSaved?(saved: ChatSavedNotice): void;
@@ -200,6 +204,8 @@ export function createChatWrites(dependencies: {
   currentCredentials(): CloudCredentials | null;
   // Changes whenever the credential cache sets, clears, or reloads a session.
   currentCredentialGeneration(): number;
+  currentSessionKey(): string | null;
+  sessionChanging(): boolean;
   localUserDisplayName(): string;
   agentDisplayName(agentId: string): Promise<string>;
   // The agents a person's message wakes, from its body, its DM's agent and
@@ -234,6 +240,8 @@ export function createChatWrites(dependencies: {
     warmCredentials,
     currentCredentials,
     currentCredentialGeneration,
+    currentSessionKey,
+    sessionChanging,
     localUserDisplayName,
     agentDisplayName,
     agentIdsToWake,
@@ -412,7 +420,11 @@ export function createChatWrites(dependencies: {
     channelWireId: string | null | undefined,
     generation: number,
     inReach: boolean,
+    stamp?: string | null,
   ): string | undefined {
+    if (stamp !== undefined && (sessionChanging() || currentSessionKey() !== stamp)) {
+      throw Object.assign(new Error(SESSION_CHANGED), { code: CHAT_SESSION_HELD });
+    }
     const workspace = writableWorkspace(place.workspaceId, inReach);
     const joinedChannel =
       channelWireId === undefined
@@ -440,7 +452,11 @@ export function createChatWrites(dependencies: {
 
   // Refuses a received share before any await, then fixes the session the
   // write runs under. A session replaced while the target resolves refuses.
-  async function admit(place: ChatWritePlace, target: ChatRelayIdentityTarget): Promise<Admission> {
+  async function admit(
+    place: ChatWritePlace,
+    target: ChatRelayIdentityTarget,
+    stamp?: string | null,
+  ): Promise<Admission> {
     const joinedWorkspace = shareViewIsPresent(chatWorkspace(place.workspaceId).shareView);
     await warmCredentials();
     const generation = currentCredentialGeneration();
@@ -453,7 +469,7 @@ export function createChatWrites(dependencies: {
       : null;
     const at = await levelPlaceOf(place.workspaceId, targetPlace);
     const inReach = joinedWorkspace && takesPostsAt(place.workspaceId, at);
-    const authorUserId = check(place, channelWireId, generation, inReach);
+    const authorUserId = check(place, channelWireId, generation, inReach, stamp);
     const credentials = currentCredentials();
     const actorCredentials =
       credentials === null
@@ -468,6 +484,7 @@ export function createChatWrites(dependencies: {
       inReach,
       place: targetPlace,
       generation,
+      stamp,
       authorUserId,
       actorCredentials,
       installationId: localInstallationId(),
@@ -494,7 +511,8 @@ export function createChatWrites(dependencies: {
     const at = admission.inReach ? await levelPlaceOf(place.workspaceId, admission.place) : null;
     const inReach = admission.inReach && takesPostsAt(place.workspaceId, at);
     if (
-      check(place, admission.channelWireId, admission.generation, inReach) !== expected.authorUserId
+      check(place, admission.channelWireId, admission.generation, inReach, admission.stamp) !==
+      expected.authorUserId
     ) {
       throw new Error(SESSION_CHANGED);
     }
@@ -579,7 +597,7 @@ export function createChatWrites(dependencies: {
         (workspace?.sharedChannels?.length ?? 0) > 0;
       if (synced && currentCredentials() === null) throw new AutomationChatSessionWait();
     }
-    const admission = await admit(place, target);
+    const admission = await admit(place, target, input.sessionKey);
     const { authorUserId } = admission;
     // A synced workspace's automation waits for a session: without one its
     // message would stay on this computer and reach nobody.
@@ -1024,6 +1042,7 @@ export function createChatWrites(dependencies: {
       resolveAttachments: bound.resolveAttachments ?? (async () => []),
       messageId: command.messageId,
       idempotencyKey: command.idempotencyKey,
+      sessionKey: bound.sessionKey,
       onSaved: bound.onSaved,
       checkTargets,
     });

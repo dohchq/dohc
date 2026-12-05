@@ -44,6 +44,7 @@ import {
 import type { NoticeTarget } from "../notices/noticeTarget";
 import { useStatesPageOpen } from "./dev/statesRoute";
 import { ReactionStoreProvider } from "./workbench/reactionStore";
+import { PendingSendsProvider } from "./workbench/pendingSends";
 import { useAccountDeletion } from "./shell/useAccountDeletion";
 import { useOldWindowState } from "./shell/oldWindowState";
 
@@ -652,72 +653,74 @@ export function DesktopRoot() {
   return (
     <WorkspacePathOpenFailures.Provider value={pathOpenFailures}>
       <ReactionStoreProvider workspaceId={workspace?.workspaceId ?? null}>
-        {!workspace ? (
-          <>
-            <WorkspaceManager
-              workspaces={workspaces}
-              current={null}
-              userSettings={userSettings}
-              onUserSettingsChange={acceptUserSettings}
-              handoffStatus={shareHandoffStatus}
-              onDismissShareHandoff={dismissShareHandoff}
-              onShareHandoffOpened={dismissShareHandoff}
-              connectServerUrl={connectServerUrl}
-              onConnectServerShown={connectServerShown}
-              onForgot={refreshWorkspaceRegistry}
-              onOpenWorkspace={(next) => {
-                setWorkspaces((known) =>
-                  known.some((entry) => entry.workspaceId === next.workspaceId)
-                    ? known
-                    : [...known, next],
-                );
-                setWorkspace(next);
-              }}
-            />
-            <DevPanel />
-          </>
-        ) : workspace.shareView?.updatingAccess ? (
-          <StandaloneNotices>
-            <UpdatingAccess key={workspace.workspaceId} workspace={workspace} />
-          </StandaloneNotices>
-        ) : (
-          <>
-            <DesktopWorkspaceShell
-              // Remount on switch: file list and selection are workspace-local and
-              // must never leak from workspace A into workspace B.
-              key={workspace.workspaceId}
-              workspace={workspace}
-              workspaces={workspaces}
-              userSettings={userSettings}
-              handoffStatus={shareHandoffStatus}
-              onDismissShareHandoff={dismissShareHandoff}
-              onShareHandoffOpened={dismissShareHandoff}
-              connectServerUrl={connectServerUrl}
-              onConnectServerShown={connectServerShown}
-              refreshWorkspaceRegistry={refreshWorkspaceRegistry}
-              onManageWorkspaces={() => bridge().openWorkspaceManager()}
-              sentNotices={sentNotices}
-              accountDeletion={accountDeletion.deletion}
-              oldWindow={oldWindow}
-              {...(openOnSwitch?.workspaceId === workspace.workspaceId
-                ? { openOnReady: openOnSwitch.open }
-                : {})}
-              onSwitchWorkspace={(next, open) => {
-                // File ▸ Open Workspace… can hand us a workspace the registry list
-                // didn't know yet — keep the switcher list complete.
-                setWorkspaces((known) =>
-                  known.some((entry) => entry.workspaceId === next.workspaceId)
-                    ? known
-                    : [...known, next],
-                );
-                setOpenOnSwitch(open ? { workspaceId: next.workspaceId, open } : null);
-                setWorkspace(next);
-              }}
-            />
-            <DevPanel workspaceId={workspace.workspaceId} />
-          </>
-        )}
-        {accountDeletion.dialog}
+        <PendingSendsProvider workspaceId={workspace?.workspaceId ?? null}>
+          {!workspace ? (
+            <>
+              <WorkspaceManager
+                workspaces={workspaces}
+                current={null}
+                userSettings={userSettings}
+                onUserSettingsChange={acceptUserSettings}
+                handoffStatus={shareHandoffStatus}
+                onDismissShareHandoff={dismissShareHandoff}
+                onShareHandoffOpened={dismissShareHandoff}
+                connectServerUrl={connectServerUrl}
+                onConnectServerShown={connectServerShown}
+                onForgot={refreshWorkspaceRegistry}
+                onOpenWorkspace={(next) => {
+                  setWorkspaces((known) =>
+                    known.some((entry) => entry.workspaceId === next.workspaceId)
+                      ? known
+                      : [...known, next],
+                  );
+                  setWorkspace(next);
+                }}
+              />
+              <DevPanel />
+            </>
+          ) : workspace.shareView?.updatingAccess ? (
+            <StandaloneNotices>
+              <UpdatingAccess key={workspace.workspaceId} workspace={workspace} />
+            </StandaloneNotices>
+          ) : (
+            <>
+              <DesktopWorkspaceShell
+                // Remount on switch: file list and selection are workspace-local and
+                // must never leak from workspace A into workspace B.
+                key={workspace.workspaceId}
+                workspace={workspace}
+                workspaces={workspaces}
+                userSettings={userSettings}
+                handoffStatus={shareHandoffStatus}
+                onDismissShareHandoff={dismissShareHandoff}
+                onShareHandoffOpened={dismissShareHandoff}
+                connectServerUrl={connectServerUrl}
+                onConnectServerShown={connectServerShown}
+                refreshWorkspaceRegistry={refreshWorkspaceRegistry}
+                onManageWorkspaces={() => bridge().openWorkspaceManager()}
+                sentNotices={sentNotices}
+                accountDeletion={accountDeletion.deletion}
+                oldWindow={oldWindow}
+                {...(openOnSwitch?.workspaceId === workspace.workspaceId
+                  ? { openOnReady: openOnSwitch.open }
+                  : {})}
+                onSwitchWorkspace={(next, open) => {
+                  // File ▸ Open Workspace… can hand us a workspace the registry list
+                  // didn't know yet — keep the switcher list complete.
+                  setWorkspaces((known) =>
+                    known.some((entry) => entry.workspaceId === next.workspaceId)
+                      ? known
+                      : [...known, next],
+                  );
+                  setOpenOnSwitch(open ? { workspaceId: next.workspaceId, open } : null);
+                  setWorkspace(next);
+                }}
+              />
+              <DevPanel workspaceId={workspace.workspaceId} />
+            </>
+          )}
+          {accountDeletion.dialog}
+        </PendingSendsProvider>
       </ReactionStoreProvider>
     </WorkspacePathOpenFailures.Provider>
   );

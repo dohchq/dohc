@@ -347,6 +347,7 @@ async function harness() {
       await cache.warm(login.credentials);
     },
     currentCredentials: () => cache.snapshot().credentials,
+    sessionChanging: () => false,
     loadAndCacheCurrentCredentials: async () => {
       const loaded = await cache.adoptCurrent(login.credentials);
       if (!loaded.current) throw new Error("Your server session changed. Try again.");
@@ -709,6 +710,7 @@ describe("registered cloud handlers", () => {
       serverUrl: credentials.serverUrl,
       relayUrl: credentials.relayUrl,
       sessionKey: chatShareSessionKey(credentials),
+      settled: true,
       workspaceSyncOwned: true,
       workspaceSynced: true,
       workspaceServerUrl: credentials.serverUrl,

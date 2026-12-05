@@ -4862,6 +4862,40 @@ describe("poll send payloads", () => {
   }
 });
 
+describe("renderer-named chat ids", () => {
+  const uuid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const base = { workspaceId: "workspace", body: "Hi" };
+  it("takes a fresh message and thread id with a session stamp", () => {
+    const named = { messageId: `message-${uuid}`, sessionKey: "user-1" };
+    expect(SendChatMessagePayload.parse({ ...base, threadId: "t", ...named })).toMatchObject(named);
+    expect(
+      StartChannelThreadPayload.parse({
+        ...base,
+        channelId: "c",
+        threadId: `thread-${uuid}`,
+        ...named,
+        sessionKey: null,
+      }),
+    ).toMatchObject({ threadId: `thread-${uuid}`, sessionKey: null });
+  });
+  it.each([`thread-${uuid}`, `automation-${uuid}`, "message-1", `message-${uuid}x`, uuid])(
+    "refuses %s as a new message id",
+    (messageId) => {
+      expect(SendChatMessagePayload.safeParse({ ...base, threadId: "t", messageId }).success).toBe(
+        false,
+      );
+      expect(
+        StartChannelThreadPayload.safeParse({ ...base, channelId: "c", messageId }).success,
+      ).toBe(false);
+    },
+  );
+  it("refuses an empty session stamp", () => {
+    expect(
+      SendChatMessagePayload.safeParse({ ...base, threadId: "t", sessionKey: "" }).success,
+    ).toBe(false);
+  });
+});
+
 describe("ImportWorkspaceFilesResult", () => {
   // On Windows, a skip deep in a dropped folder can pass the 4,096 characters
   // a landed path keeps to.

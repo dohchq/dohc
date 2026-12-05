@@ -161,12 +161,16 @@ it("loads the own hue before a workspace opens and retires stale account reads",
       return unsubscribe;
     },
   });
-  sessionChanged!({ sessionKey: null, phase: "changing" });
+  sessionChanged!({ sessionKey: null, phase: "changing", settled: false });
   expect(ownPresentation.hue).toBeNull();
   expect(cloudStatus).toHaveBeenCalledTimes(1);
-  sessionChanged!({ sessionKey: "session", phase: "ready" });
+  sessionChanged!({ sessionKey: "session", phase: "ready", settled: true });
   await vi.waitFor(() => expect(ownPresentation.hue).toBe("rose"));
-  stale.resolve({ connected: false, ownPresentation: { group: "own", hue: "teal", self: true } });
+  stale.resolve({
+    connected: false,
+    settled: true,
+    ownPresentation: { group: "own", hue: "teal", self: true },
+  });
   await stale.promise;
   expect(ownPresentation.hue).toBe("rose");
   stop();

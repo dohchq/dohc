@@ -191,6 +191,7 @@ function fixture() {
   let credentials: CloudCredentials | null = signedIn("user-1");
   // The credential cache bumps its generation whenever it replaces a session.
   let generation = 1;
+  const session: { key: string | null; changing: boolean } = { key: "user-1", changing: false };
   let displayName = "Sam";
   const warmCredentials = vi.fn(async () => {
     await reach("warm");
@@ -214,6 +215,8 @@ function fixture() {
     warmCredentials,
     currentCredentials: () => credentials,
     currentCredentialGeneration: () => generation,
+    currentSessionKey: () => session.key,
+    sessionChanging: () => session.changing,
     localUserDisplayName: () => displayName,
     agentDisplayName: async (agentId?: string) =>
       agentId === "codex" ? "Codex" : agentId === "terminal" ? "Terminal" : "Nova",
@@ -260,6 +263,7 @@ function fixture() {
     attachments,
     channel,
     currentPathOf,
+    session,
     setDisplayName: (name: string) => {
       displayName = name;
     },
@@ -1340,6 +1344,60 @@ describe("chat writes", () => {
       hold.held.resolve();
       expect(await outcome).toMatchObject({ message: "Your server session changed. Try again." });
       expectNothingWritten(test);
+    });
+
+    const stamped = (test: ReturnType<typeof fixture>, kind: "send" | "start") =>
+      kind === "send"
+        ? test.writes.sendMessage(test.place, {
+            writer: PERSON,
+            threadId: "thread",
+            body: "Hi",
+            sessionKey: "user-1",
+            resolveAttachments: test.attachments,
+          })
+        : test.writes.startThread(test.place, {
+            writer: PERSON,
+            channelId: "channel",
+            body: "Hi",
+            sessionKey: "user-1",
+            resolveAttachments: test.attachments,
+          });
+    const moves = {
+      "another session": (test: ReturnType<typeof fixture>) => {
+        test.session.key = "user-2";
+      },
+      "a session change still open": (test: ReturnType<typeof fixture>) => {
+        test.session.changing = true;
+      },
+    };
+
+    for (const kind of ["send", "start"] as const) {
+      for (const [move, apply] of Object.entries(moves)) {
+        it(`holds a ${kind} pressed under one session and admitted under ${move}`, async () => {
+          const test = fixture();
+          apply(test);
+          const outcome = stamped(test, kind).catch((error: unknown) => error);
+          expect(await outcome).toMatchObject({ code: "chat-session-held" });
+          expectNothingWritten(test);
+        });
+
+        it(`holds a ${kind} when ${move} arrives while it awaits attachments`, async () => {
+          const test = fixture();
+          const hold = test.holdAt("attachments");
+          const outcome = stamped(test, kind).catch((error: unknown) => error);
+          await hold.entered.promise;
+          apply(test);
+          hold.held.resolve();
+          expect(await outcome).toMatchObject({ code: "chat-session-held" });
+          expectNothingWritten(test);
+        });
+      }
+    }
+
+    it("writes an unstamped message while a session change is open", async () => {
+      const test = fixture();
+      test.session.changing = true;
+      await expect(test.writeEach.send()).resolves.toMatchObject({ authorUserId: "user-1" });
     });
   });
 

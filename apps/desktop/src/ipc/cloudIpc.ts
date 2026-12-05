@@ -68,6 +68,7 @@ export function registerCloudIpcHandlers<
   refreshCredentialCache(): Promise<void>;
   warmCredentialCache(): Promise<void>;
   currentCredentials(): CloudCredentials | null;
+  sessionChanging(): boolean;
   localInstallationId(): string;
   loadAndCacheCurrentCredentials(): Promise<CloudCredentials | null>;
   closeAllRelayTransportWorkspaces(options?: { accountChanged?: boolean }): Promise<void>;
@@ -246,10 +247,11 @@ export function registerCloudIpcHandlers<
         },
       ));
     }
-    const sessionKey = status.connected ? chatShareSessionKey(currentCredentials()) : null;
+    const sessionKey = chatShareSessionKey(currentCredentials());
     return CloudStatusResult.parse({
       ...status,
       ...(sessionKey === null ? {} : { sessionKey }),
+      settled: !dependencies.sessionChanging(),
       ownPresentation: ownActorPresentation(
         dependencies.localInstallationId(),
         currentCredentials(),

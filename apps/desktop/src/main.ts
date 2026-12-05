@@ -1631,7 +1631,11 @@ function notifyCloudSessionChangedWithKey(
   phase: "changing" | "ready",
 ): void {
   for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send(CHANNELS.cloudSessionChanged, { sessionKey, phase });
+    win.webContents.send(CHANNELS.cloudSessionChanged, {
+      sessionKey,
+      phase,
+      settled: !ownerDatasetCopies.sessionChanging(),
+    });
   }
   if (phase === "ready") directMessages.accountChanged();
 }
@@ -8336,6 +8340,8 @@ const chatWrites = createChatWrites({
   warmCredentials: warmCredentialCache,
   currentCredentials: () => cachedCredentials,
   currentCredentialGeneration: () => credentialCacheGeneration,
+  currentSessionKey: () => chatShareSessionKey(cachedCredentials),
+  sessionChanging: () => ownerDatasetCopies.sessionChanging(),
   localUserDisplayName,
   agentDisplayName: async (agentId) => {
     const { settings } = await readCachedUserSettingsFile(stateDir());
@@ -11324,6 +11330,7 @@ function registerIpcHandlers(): void {
     refreshCredentialCache,
     warmCredentialCache,
     currentCredentials: () => cachedCredentials,
+    sessionChanging: () => ownerDatasetCopies.sessionChanging(),
     localInstallationId,
     loadAndCacheCurrentCredentials,
     closeAllRelayTransportWorkspaces,

@@ -114,4 +114,6 @@ if (typeof window !== "undefined" && typeof globalThis.Worker === "undefined") {
 if (typeof window !== "undefined") {
   const { resetLossyNoteCheckForTests } = await import("./src/renderer/editor/lossyNote");
   afterEach(() => resetLossyNoteCheckForTests());
+  const { resetPendingSendsForTests } = await import("./src/renderer/workbench/pendingSends");
+  afterEach(() => resetPendingSendsForTests());
 }

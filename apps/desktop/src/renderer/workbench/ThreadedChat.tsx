@@ -44,6 +44,7 @@ import {
 } from "./MentionComposer";
 import { RunDetails } from "./ChatPosts";
 import { showChat } from "./chatsOnScreen";
+import { PendingSendRows } from "./pendingSends";
 
 // Within this distance of the end the reader is following the conversation.
 // Matches the list's own maintain-at-end threshold.
@@ -81,7 +82,7 @@ export function ThreadedChat(props: {
   replyNotice?: ReactNode;
   // Sends a reply in a message's thread; true once it's sent. `answers` is
   // the question the reply answers, after the reader pressed its Answer.
-  onSendReply: (rootId: string, body: string, answers?: string) => Promise<boolean>;
+  onSendReply: (rootId: string, body: string, answers?: string) => boolean | Promise<boolean>;
   replyDisabled?: boolean;
   mentionCandidates: readonly MentionCandidate[];
   fileCandidates?: readonly FileMentionCandidate[];
@@ -278,9 +279,7 @@ export function ThreadedChat(props: {
     const body = (rootId ? (replyDrafts.get(rootId) ?? "") : "").trim();
     if (!rootId || body.length === 0 || replying) return;
     const answers = answering?.rootId === rootId ? answering.messageId : undefined;
-    setReplying(true);
-    try {
-      if (!(await onSendReply(rootId, body, answers)) || !mounted.current) return;
+    const sent = () => {
       if (answers) setAnswering((current) => (current?.messageId === answers ? null : current));
       threadListRef.current?.scrollToEnd();
       setReplyDrafts((drafts) => {
@@ -288,6 +287,15 @@ export function ThreadedChat(props: {
         next.delete(rootId);
         return next;
       });
+    };
+    const sending = onSendReply(rootId, body, answers);
+    if (typeof sending === "boolean") {
+      if (sending) sent();
+      return;
+    }
+    setReplying(true);
+    try {
+      if ((await sending) && mounted.current) sent();
     } finally {
       if (mounted.current) setReplying(false);
     }
@@ -543,24 +551,31 @@ export function ThreadedChat(props: {
           }
           composer={
             props.replyNotice ?? (
-              <MentionComposer
-                key={openRootId}
-                pinned
-                testIdPrefix={`${prefix}-thread`}
-                composerId={`${prefix}-thread-composer`}
-                value={replyDraft}
-                sending={replying}
-                disabled={props.replyDisabled === true || props.loading}
-                placeholder="Reply…"
-                sendLabel="Send reply"
-                candidates={mentionCandidates}
-                fileCandidates={props.fileCandidates}
-                loadFileHeadings={props.loadFileHeadings}
-                onAddFiles={props.onAddFiles}
-                onChange={setReplyDraft}
-                onSend={() => void sendReply()}
-                inset={narrow ? "narrow" : "thread"}
-              />
+              <>
+                <PendingSendRows
+                  show={(row) => row.conversation === `reply:${openRootId}`}
+                  testIdPrefix={`${prefix}-thread`}
+                  className="mx-4 mb-2"
+                />
+                <MentionComposer
+                  key={openRootId}
+                  pinned
+                  testIdPrefix={`${prefix}-thread`}
+                  composerId={`${prefix}-thread-composer`}
+                  value={replyDraft}
+                  sending={replying}
+                  disabled={props.replyDisabled === true}
+                  placeholder="Reply…"
+                  sendLabel="Send reply"
+                  candidates={mentionCandidates}
+                  fileCandidates={props.fileCandidates}
+                  loadFileHeadings={props.loadFileHeadings}
+                  onAddFiles={props.onAddFiles}
+                  onChange={setReplyDraft}
+                  onSend={() => void sendReply()}
+                  inset={narrow ? "narrow" : "thread"}
+                />
+              </>
             )
           }
         />

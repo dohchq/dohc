@@ -1240,7 +1240,13 @@ describe("owner live documents", () => {
 // Connect server is one path: signed in, the account and the sync switch are
 // settings; signed out, connecting is the Cloud dialog.
 describe("Connect server", () => {
-  const SIGNED_OUT = { connected: false, email: "", serverUrl: "", workspaceSynced: false };
+  const SIGNED_OUT = {
+    connected: false,
+    settled: true,
+    email: "",
+    serverUrl: "",
+    workspaceSynced: false,
+  };
   const openFromPalette = async (user: ReturnType<typeof userEvent.setup>) => {
     await user.keyboard("{Control>}k{/Control}");
     await user.click(await screen.findByText("Connect server"));
@@ -1558,6 +1564,7 @@ it("signs in again from Notices, and sync resumes with no enable or pause", asyn
     bridge.getSyncStatus = vi.fn(async () => status);
     bridge.cloudStatus = vi.fn(async () => ({
       connected: true,
+      settled: true,
       email: "me@dohc.test",
       serverUrl: "https://cloud.dohc.test",
       workspaceSynced: true,
@@ -1622,6 +1629,7 @@ it.each([
     bridge.getSyncStatus = vi.fn(async () => status);
     bridge.cloudStatus = vi.fn(async () => ({
       connected: true,
+      settled: true,
       email: "me@dohc.test",
       serverUrl: "https://cloud.dohc.test",
       workspaceSynced: true,
