@@ -5312,13 +5312,6 @@ const chatDispatchService = createChatDispatchService({
     withWorkspaceAttachment(workspace, () =>
       notifyRenderer({ workspaceId: workspace.workspaceId }),
     ),
-  onAgentRequestsChanged: (workspace, channelId) =>
-    withWorkspaceAttachment(workspace, () =>
-      sendToWorkspaceWindows(CHANNELS.chatAgentRequestsChanged, {
-        workspaceId: workspace.workspaceId,
-        channelId,
-      }),
-    ),
   setRunAttribution: (workspace, run) =>
     withWorkspaceAttachmentAsync(workspace, async (lease) => {
       const workspaceId = workspace.workspaceId;

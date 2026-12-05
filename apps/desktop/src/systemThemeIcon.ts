@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 type SystemThemeIcon = "light" | "dark";
@@ -23,18 +22,10 @@ export function systemThemeIconFileName(shouldUseDarkColors: boolean): string {
   return `icon-${systemThemeIcon(shouldUseDarkColors)}.png`;
 }
 
-/**
- * Prefer the OS-theme-specific icon, while retaining icon.png as a safe
- * fallback for development trees and older packaged resources.
- */
+/** The OS-theme-specific icon. Both variants ship in build/ and in packaged resources. */
 export function resolveSystemThemeIconPath(
   directory: string,
   shouldUseDarkColors: boolean,
-  fileExists: (path: string) => boolean = existsSync,
-): string | null {
-  const themedPath = join(directory, systemThemeIconFileName(shouldUseDarkColors));
-  if (fileExists(themedPath)) return themedPath;
-
-  const fallbackPath = join(directory, "icon.png");
-  return fileExists(fallbackPath) ? fallbackPath : null;
+): string {
+  return join(directory, systemThemeIconFileName(shouldUseDarkColors));
 }

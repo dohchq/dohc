@@ -125,7 +125,6 @@ import {
   AgentsListeningEvent,
   personalAgentsOperations,
   PersonalAgentsEvent,
-  ChatAgentRequestsChangedEvent,
   sharedViewAccessOperations,
   ScheduleHostChangedEvent,
   ChatDispatchNoticesEvent,
@@ -643,8 +642,6 @@ const bridge: DohcDesktopBridge = {
     onEvent(CHANNELS.agentsListening, AgentsListeningEvent, listener),
   ...operationBridge(personalAgentsOperations, invoke),
   onPersonalAgents: (listener) => onEvent(CHANNELS.personalAgents, PersonalAgentsEvent, listener),
-  onChatAgentRequestsChanged: (listener) =>
-    onEvent(CHANNELS.chatAgentRequestsChanged, ChatAgentRequestsChangedEvent, listener),
   // Engine Y.Doc editor binding.
   // Updates cross as raw Uint8Array (structured clone); the sessionId
   // round-trips so the renderer applies forwarded deltas only for the bound

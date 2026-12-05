@@ -167,7 +167,6 @@ interface Fixture {
   killCalls: Array<{ pid: number; signal: NodeJS.Signals }>;
   postedWorkspaces: string[];
   runUpdatedWorkspaces: string[];
-  agentRequestGroups: Array<string | null>;
   syncRequests: string[];
   syncWorkspaces: ChatDispatchWorkspace[];
   presence: ChatDispatchPresenceInput[];
@@ -512,7 +511,6 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
   const { spawnRunner, spawnCalls, killCalls, killProcessGroup } = fakeRunner();
   const postedWorkspaces: string[] = [];
   const runUpdatedWorkspaces: string[] = [];
-  const agentRequestGroups: Array<string | null> = [];
   const syncRequests: string[] = [];
   const syncWorkspaces: ChatDispatchWorkspace[] = [];
   const presence: ChatDispatchPresenceInput[] = [];
@@ -622,7 +620,6 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
       : {}),
     onMessagePosted: (dispatchWorkspace) => postedWorkspaces.push(dispatchWorkspace.workspaceId),
     onRunUpdated: (dispatchWorkspace) => runUpdatedWorkspaces.push(dispatchWorkspace.workspaceId),
-    onAgentRequestsChanged: (_dispatchWorkspace, channelId) => agentRequestGroups.push(channelId),
     setRunAttribution: async (dispatchWorkspace, run) => {
       attributions.push({ workspaceId: dispatchWorkspace.workspaceId, run });
       await options.setRunAttribution?.(dispatchWorkspace.workspaceId, run);
@@ -695,7 +692,6 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     killCalls,
     postedWorkspaces,
     runUpdatedWorkspaces,
-    agentRequestGroups,
     syncRequests,
     syncWorkspaces,
     presence,

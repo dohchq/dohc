@@ -46,7 +46,6 @@ export const preloadBundledRuntimeDeps = [
   // whole script, and every window came up with no bridge at all — which is
   // every desktop e2e, silently, for as long as the import has existed.
   "@dohc/security-contract",
-  "effect",
   "zod",
 ];
 

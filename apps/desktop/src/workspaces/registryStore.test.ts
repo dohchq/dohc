@@ -101,10 +101,6 @@ describe("missing workspace messages", () => {
       expect(write).toThrow("This workspace is not open. Open it again.");
     }
   });
-
-  it("preserves the shared-view caller's missing message", () => {
-    expect(() => store.markShareViewEnded("missing")).toThrow("Unknown shared view: missing");
-  });
 });
 
 describe("received share reconciliation", () => {

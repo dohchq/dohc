@@ -537,7 +537,11 @@ function endedEntry(kind: string): RegistryEntry {
 
 function observeEnded(store: ReturnType<typeof createRegistryStore>, kind: string) {
   const current = store.find("ws")!;
-  if (kind === "view") store.markShareViewEnded("ws");
+  if (kind === "view")
+    store.reconcileRecipientShares("ws", (entry) => ({
+      ...entry,
+      shareView: { ...entry.shareView!, ended: true },
+    }));
   if (kind === "mount")
     store.setShareMounts(
       "ws",

@@ -30,12 +30,7 @@ describe("main bundle config", () => {
 describe("preload bundle config", () => {
   it("bundles runtime validators used by the sandboxed preload", () => {
     expect(preloadBundledRuntimeDeps).toEqual(
-      expect.arrayContaining([
-        "@dohc/workspace-contracts",
-        "@dohc/workspace-core",
-        "effect",
-        "zod",
-      ]),
+      expect.arrayContaining(["@dohc/workspace-contracts", "@dohc/workspace-core", "zod"]),
     );
   });
 

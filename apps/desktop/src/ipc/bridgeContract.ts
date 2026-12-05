@@ -8574,13 +8574,6 @@ export const agentRunStateOperations = {
 // wait while it is paused. The pause lasts until it is resumed or dohc quits.
 export const ChatDispatchPausedEvent = z.strictObject({ paused: z.boolean() });
 export type ChatDispatchPausedEvent = z.infer<typeof ChatDispatchPausedEvent>;
-// An agent request in this group started waiting, started running, failed or
-// finished. A null group means any group in the workspace.
-export const ChatAgentRequestsChangedEvent = z.strictObject({
-  workspaceId: z.string().min(1),
-  channelId: z.string().min(1).nullable(),
-});
-export type ChatAgentRequestsChangedEvent = z.infer<typeof ChatAgentRequestsChangedEvent>;
 export const chatDispatchPauseOperations = {
   readChatDispatchPaused: {
     capabilityId: "chat.dispatch.pause.read",
@@ -10025,9 +10018,6 @@ export interface DohcDesktopBridge
   onAgentsListening(listener: (event: AgentsListeningEvent) => void): () => void;
   // Main's cached personal agents changed: a read, a change, or another account.
   onPersonalAgents(listener: (event: PersonalAgentsEvent) => void): () => void;
-  // An agent request changed state in a group this window shows: re-read
-  // that group's page.
-  onChatAgentRequestsChanged(listener: (event: ChatAgentRequestsChangedEvent) => void): () => void;
   // A step started or stopped waiting for a current editor, or a share
   // stopped a step: re-list holds and stops.
   onAutomationHoldsChanged(listener: (event: { workspaceId: string }) => void): () => void;

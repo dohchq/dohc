@@ -648,7 +648,10 @@ it("keeps every ended copy ended when a local removal supersedes live acquisitio
     if (phase === "exact") {
       await lookupStarted.promise;
       acquisition.invalidate();
-      registry.markShareViewEnded("w");
+      registry.reconcileRecipientShares("w", (entry) => ({
+        ...entry,
+        shareView: { ...entry.shareView!, ended: true },
+      }));
     }
     exactReady.resolve({ ok: true, ...row() });
     await pending;

@@ -156,12 +156,6 @@ export async function setWorkspaceShareView(
   store().setShareView(workspaceId, shareView);
 }
 
-// A shared view ended: merged into the record as it stands, never written
-// back from a caller's pre-pull snapshot. See registryStore.markShareViewEnded.
-export function endWorkspaceShareView(workspaceId: string): void {
-  store().markShareViewEnded(workspaceId);
-}
-
 // Apply received-share changes against the current cached registry entry.
 export function reconcileWorkspaceRecipientShares(
   workspaceId: string,
