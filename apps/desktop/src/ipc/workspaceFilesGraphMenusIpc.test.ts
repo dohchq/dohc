@@ -1136,10 +1136,10 @@ describe("registered native menu handlers", () => {
     expect(objectIds).toEqual([
       "share",
       "rename",
-      "delete",
       "pin",
       "export-zip",
       "open-externally",
+      "delete",
     ]);
     // Another account's level is not this one's: no New page or New folder until Switch account succeeds.
     h.setSharedScope({ access: "edit", ended: false, membership: true, writer: "other" });
