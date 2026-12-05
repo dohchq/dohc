@@ -684,6 +684,7 @@ interface Mix {
   readonly reverb: number;
   readonly bpm: number;
   readonly hollow: boolean;
+  readonly crickets: number;
 }
 
 function mixOf(scene: Scene): Mix {
@@ -692,6 +693,7 @@ function mixOf(scene: Scene): Mix {
       waves: 1,
       wind: 0.55,
       chirps: 0,
+      crickets: 1,
       cut: 1500,
       warmth: 0.3,
       music: 0.85,
@@ -702,6 +704,7 @@ function mixOf(scene: Scene): Mix {
       waves: 0.9,
       wind: 0.45,
       chirps: 0,
+      crickets: 0.8,
       cut: 2600,
       warmth: 0.8,
       music: 1,
@@ -712,6 +715,7 @@ function mixOf(scene: Scene): Mix {
       waves: 0.45,
       wind: 0.12,
       chirps: 0,
+      crickets: 0,
       cut: 800,
       warmth: 0,
       music: 0.6,
@@ -722,6 +726,7 @@ function mixOf(scene: Scene): Mix {
       waves: 0.8,
       wind: 0.3,
       chirps: 1,
+      crickets: 0,
       cut: 5200,
       warmth: 1,
       music: 1,
@@ -730,9 +735,9 @@ function mixOf(scene: Scene): Mix {
     },
   }[scene.light];
   const region = {
-    south: { waves: 1, wind: 1, windPitch: 1, reverb: 1, cut: 1 },
-    yard: { waves: 0.6, wind: 0.8, windPitch: 0.9, reverb: 0.55, cut: 0.9 },
-    islet: { waves: 1.05, wind: 1.7, windPitch: 1.3, reverb: 1, cut: 1 },
+    south: { waves: 1, wind: 1, windPitch: 1, reverb: 1, cut: 1, crickets: 0.6 },
+    yard: { waves: 0.6, wind: 0.8, windPitch: 0.9, reverb: 0.55, cut: 0.9, crickets: 1 },
+    islet: { waves: 1.05, wind: 1.7, windPitch: 1.3, reverb: 1, cut: 1, crickets: 0.3 },
   }[scene.region];
   const layers = scene.light === "morning" ? 2 : scene.layers;
   return {
@@ -747,6 +752,7 @@ function mixOf(scene: Scene): Mix {
     reverb: light.reverb * region.reverb,
     bpm: light.bpm,
     hollow: scene.light === "grey",
+    crickets: light.crickets * region.crickets,
   };
 }
 
@@ -932,13 +938,14 @@ const SOUNDS: Readonly<Record<Sfx, (c: Cue) => void>> = {
     c.k.tone(c.out, c.t + 0.02, { f, to: f * 2, a: 0.005, d: 0.05, peak: 0.06 });
   },
   pickup: (c) => {
-    c.k.pluck(c.out, c.t, mtof(69), 0.09, 0.25);
-    c.k.pluck(c.out, c.t + 0.06, mtof(74), 0.08, 0.35);
+    const lift = rand(-0.6, 0.6);
+    c.k.pluck(c.out, c.t, mtof(69 + lift), 0.09, 0.25);
+    c.k.pluck(c.out, c.t + 0.06, mtof(74 + lift), 0.08, 0.35);
     c.k.hiss(c.out, c.t, { type: "bandpass", f: 3000, q: 0.8, a: 0.005, d: 0.05, peak: 0.03 });
   },
   putdown: (c) => {
-    thud(c, c.t, 150, 0.22, 0.12);
-    c.k.pluck(c.out, c.t + 0.02, mtof(62), 0.04, 0.2);
+    thud(c, c.t, rand(135, 165), 0.22, 0.12);
+    c.k.pluck(c.out, c.t + 0.02, mtof(62 + rand(-0.6, 0.6)), 0.04, 0.2);
   },
   throw: (c) => whoosh(c, c.t, 350, 1800, 0.09, 0.22, 0.16),
   // Floating: a bright, wide splash that settles into two little upward bobs.
@@ -1418,6 +1425,7 @@ class Engine implements IslandAudio {
   private readonly last = new Map<string, number>();
   private windNext = 0;
   private chirpNext = Number.POSITIVE_INFINITY;
+  private cricketNext = 0;
   private chimeAt = 0;
 
   get unlocked(): boolean {
@@ -1476,7 +1484,9 @@ class Engine implements IslandAudio {
     const now = this.admit(name, GAP[name] ?? 0.08);
     if (now === undefined) return;
     const pan = clamp((options?.pan ?? 0) + (STEPS.has(name) ? rand(-0.08, 0.08) : 0), -1, 1);
-    this.play(SOUNDS[name], now, this.graph!.sfx, clamp(options?.gain ?? 1, 0, 2), pan);
+    // No two plays of a cue at quite the same level.
+    const gain = (options?.gain ?? 1) * rand(0.85, 1.05);
+    this.play(SOUNDS[name], now, this.graph!.sfx, clamp(gain, 0, 2), pan);
   }
 
   chime(line: number): void {
@@ -1673,7 +1683,7 @@ class Engine implements IslandAudio {
     };
     to(g.waves.gain, 0.9 * mix.waves);
     to(g.wind.gain, 0.5 * mix.wind);
-    to(g.chirps.gain, mix.chirps);
+    to(g.chirps.gain, Math.max(mix.chirps, mix.crickets));
     to(g.tone.frequency, mix.cut);
     to(g.layer1.gain, mix.l1);
     to(g.layer2.gain, mix.l2);
@@ -1725,6 +1735,7 @@ class Engine implements IslandAudio {
     this.sea(now, horizon);
     this.windWalk(horizon);
     this.birds(horizon);
+    this.crickets(now, horizon);
     this.music(now, horizon);
   }
 
@@ -1784,6 +1795,22 @@ class Engine implements IslandAudio {
         at += d + (kind === 2 ? 0.025 : rand(0.04, 0.09));
       }
       this.chirpNext = t + rand(1.5, 6);
+    }
+  }
+
+  // Night insects in the grass: short trills at slightly different pitches, never in step.
+  private crickets(now: number, horizon: number): void {
+    if (!this.mix?.crickets) return;
+    const k = this.kit!;
+    if (this.cricketNext < now) this.cricketNext = now + rand(0.2, 1);
+    while (this.cricketNext < horizon) {
+      const t = this.cricketNext;
+      const dest = k.pan(this.graph!.chirps, rand(-0.9, 0.9));
+      const f = rand(4300, 5200);
+      const peak = rand(0.008, 0.016);
+      const count = 3 + Math.floor(Math.random() * 5);
+      for (let i = 0; i < count; i++) k.tone(dest, t + i * 0.045, { f, a: 0.004, d: 0.02, peak });
+      this.cricketNext = t + rand(0.5, 2.2);
     }
   }
 

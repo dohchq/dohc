@@ -1,13 +1,18 @@
 import {
   LIGHT_WASH,
   drawWater,
+  glow,
   gull,
   keeper,
   pennant,
   sprite,
   terrain,
+  tuft,
+  tuftSpots,
   visitor,
+  waterBase,
   type Facing,
+  type TerrainState,
 } from "./art.ts";
 import { bottles } from "./bottles.ts";
 import type { Game } from "./game.ts";
@@ -118,15 +123,32 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     w: Math.ceil(width / TILE) + 1,
     h: Math.ceil(height / TILE) + 1,
   };
-  drawWater(ctx, light, frame.reducedMotion ? 0 : now, view);
-  for (const shown of game.shown) if (shown.under) drawThing(ctx, game.world, shown, light, now);
+  const clock = frame.reducedMotion ? 0 : now;
   const state = {
     gateOpen: island.gateOpen,
     barrelBurst: frame.barrelBurst,
     lampLit: island.lampLit,
     beacon: { lit: island.beacon.lit, aimed: island.beacon.aimed },
   };
+  // A new light fades in over the last one, so dawn comes up rather than switching on.
+  if (grade.to !== light)
+    grade = { from: grade.to ?? light, to: light, at: grade.to ? now : 0, state: grade.state };
+  const fade = faded(now);
+  drawWater(ctx, light, clock, view);
+  if (fade < 1) fadeOver(ctx, waterBase(grade.from), 1 - fade);
+  drawFish(ctx, clock, game.visitorPoint(now));
+  for (const shown of game.shown) if (shown.under) drawThing(ctx, game.world, shown, light, now);
   ctx.drawImage(terrain(light, state), 0, 0);
+  if (fade < 1) fadeOver(ctx, terrain(grade.from, grade.state ?? state), 1 - fade);
+  else grade.state = state;
+  for (const spot of tuftSpots()) {
+    if (spot.x < left - 8 || spot.x > left + width + 8 || spot.y < top || spot.y > top + height + 8)
+      continue;
+    // A gust rolls east across the island; between gusts the grass leans a little with the breeze.
+    const gust = Math.sin(clock / 520 - spot.x / 40 + Math.sin(spot.y / 37));
+    const lean = !clock ? 0 : gust > 0.55 ? 1 : gust < -0.9 ? -1 : 0;
+    ctx.drawImage(tuft(lean, light), spot.x - 5, spot.y - 7);
+  }
   const flag = pennant((Math.floor(now / 260) % 3) as 0 | 1 | 2, light);
   ctx.drawImage(flag, 4 * TILE, 22 * TILE - 6);
   ctx.drawImage(flag, 16 * TILE, 23 * TILE - 8);
@@ -195,7 +217,7 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   if (frame.labels || focus !== null) drawLabels(ctx, game, frame.labels, focus, light, now);
 
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
-  drawSky(ctx, game.world, island, light, width, now);
+  drawSky(ctx, game.world, island, light, width, now, frame.reducedMotion);
   drawOffscreen(ctx, game.shown, left, top, width, height, now);
 }
 
@@ -351,6 +373,7 @@ function drawEffect(
 }
 
 // Night is a wash of dark blue with holes of light round anything that glows, and the lamp's sweeping light.
+// Then light adds back on top: warm halos, the lamp's shaft, and fireflies at night.
 let mask: HTMLCanvasElement | null = null;
 function drawLight(
   ctx: CanvasRenderingContext2D,
@@ -361,8 +384,13 @@ function drawLight(
   still: boolean,
   view: { left: number; top: number; width: number; height: number },
 ): void {
+  const fade = faded(now);
+  const before = LIGHT_WASH[grade.from];
   const wash = LIGHT_WASH[light];
-  if (wash.alpha <= 0) return;
+  const old = before.alpha * (1 - fade);
+  const dark = Math.min(1, (old + wash.alpha * fade) / 0.22);
+  const t = still ? 0 : now;
+  if (dark <= 0) return;
   mask ??= document.createElement("canvas");
   const w = Math.ceil(view.width);
   const h = Math.ceil(view.height);
@@ -373,8 +401,11 @@ function drawLight(
   const m = mask.getContext("2d")!;
   m.globalCompositeOperation = "source-over";
   m.clearRect(0, 0, w, h);
+  m.fillStyle = before.color;
+  m.globalAlpha = old;
+  m.fillRect(0, 0, w, h);
   m.fillStyle = wash.color;
-  m.globalAlpha = wash.alpha;
+  m.globalAlpha = wash.alpha * fade;
   m.fillRect(0, 0, w, h);
   m.globalAlpha = 1;
   m.globalCompositeOperation = "destination-out";
@@ -392,15 +423,15 @@ function drawLight(
     m.fillStyle = g;
     m.fillRect(x - view.left - radius, y - view.top - radius, radius * 2, radius * 2);
   };
-  for (const thing of shown) {
-    const kind = kindOf(island.world, thing.word);
-    if (kind.flags.glows || kind.flags.hot)
-      hole(thing.x, thing.y - thing.z, kind.flags.hot ? 46 : 38, 0.9);
-  }
+  const glows = (thing: Shown) => {
+    const flags = kindOf(island.world, thing.word).flags;
+    return flags.hot ? 46 : flags.glows ? 38 : 0;
+  };
+  for (const thing of shown) if (glows(thing)) hole(thing.x, thing.y - thing.z, glows(thing), 0.9);
+  const lamp = { x: SPOT_TILES.lamp.x * TILE + 16, y: 24 * TILE + 6 };
+  const angle = still ? -0.6 : now / 1400;
   if (island.lampLit) {
-    const lamp = { x: SPOT_TILES.lamp.x * TILE + 16, y: 24 * TILE + 6 };
     hole(lamp.x, lamp.y, 70, 0.75);
-    const angle = still ? -0.6 : now / 1400;
     m.save();
     m.translate(lamp.x - view.left, lamp.y - view.top);
     m.rotate(angle);
@@ -416,8 +447,125 @@ function drawLight(
     m.fill();
     m.restore();
   }
-  if (island.beacon.lit) hole(SPOT_TILES.beacon.x * TILE + 16, 3 * TILE, 60, 0.85);
+  const beacon = { x: SPOT_TILES.beacon.x * TILE + 16, y: 3 * TILE };
+  if (island.beacon.lit) hole(beacon.x, beacon.y, 60, 0.85);
   ctx.drawImage(mask, view.left, view.top);
+
+  // The light itself, added on top, so a lit lamp reads from across the island.
+  ctx.globalCompositeOperation = "lighter";
+  const warm = glow("255,190,100");
+  const halo = (x: number, y: number, r: number, a: number) => {
+    ctx.globalAlpha = a * dark;
+    ctx.drawImage(warm, x - r, y - r, r * 2, r * 2);
+  };
+  for (const thing of shown) if (glows(thing)) halo(thing.x, thing.y - thing.z - 4, 22, 0.3);
+  if (island.lampLit) {
+    halo(lamp.x, lamp.y, 30, 0.5);
+    ctx.save();
+    ctx.translate(lamp.x, lamp.y);
+    ctx.rotate(angle);
+    ctx.globalAlpha = 0.32 * dark;
+    ctx.drawImage(cone(), 0, -34);
+    ctx.restore();
+  }
+  if (island.beacon.lit) halo(beacon.x, beacon.y, 36, 0.6);
+  if (light === "night" || light === "lit") {
+    const firefly = glow("200,255,120");
+    FIREFLIES.forEach(([tx, ty], i) => {
+      const x =
+        tx * TILE + 8 + (t ? Math.sin(t / 1300 + i * 1.7) * 10 + Math.sin(t / 610 + i) * 3 : 0);
+      const y = ty * TILE + 4 + (t ? Math.cos(t / 1700 + i * 2.3) * 6 : 0);
+      if (x < view.left || y < view.top || x > view.left + w || y > view.top + h) return;
+      const blink = t ? Math.max(0, Math.sin(t / 700 + i * 2.9)) : 0.7;
+      ctx.globalAlpha = blink * dark * 0.7;
+      ctx.drawImage(firefly, x - 7, y - 7, 14, 14);
+      ctx.globalAlpha = blink * dark;
+      ctx.fillStyle = "#f4ffb0";
+      ctx.fillRect(Math.round(x), Math.round(y), 1, 1);
+    });
+  }
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = 1;
+}
+
+// Where fireflies hang at night, in tiles: the yard's long grass, the old garden, the islet, the south meadow.
+const FIREFLIES: readonly (readonly [number, number])[] = [
+  [17, 14],
+  [20, 13],
+  [23, 16],
+  [26, 15],
+  [29, 14],
+  [19, 17],
+  [27, 26],
+  [31, 27],
+  [29, 29],
+  [33, 25],
+  [26, 4],
+  [32, 4],
+  [21, 28],
+  [24, 25],
+];
+
+// The lamp's shaft: a warm wedge fading with distance, baked once.
+let shaft: HTMLCanvasElement | null = null;
+function cone(): HTMLCanvasElement {
+  if (shaft) return shaft;
+  shaft = document.createElement("canvas");
+  shaft.width = 220;
+  shaft.height = 68;
+  const c = shaft.getContext("2d")!;
+  const g = c.createLinearGradient(0, 0, 220, 0);
+  g.addColorStop(0, "rgba(255,214,140,0.9)");
+  g.addColorStop(0.5, "rgba(255,200,120,0.3)");
+  g.addColorStop(1, "rgba(255,200,120,0)");
+  c.fillStyle = g;
+  c.beginPath();
+  c.moveTo(0, 34);
+  c.lineTo(220, 0);
+  c.lineTo(220, 68);
+  c.closePath();
+  c.fill();
+  return shaft;
+}
+
+// Fish shadows under open water, in pixels. They dart on when the visitor comes near.
+const FISH = [
+  { x: 48, y: 464, rx: 36, ry: 10, v: 0.0007, a: 0 },
+  { x: 128, y: 352, rx: 24, ry: 6, v: -0.0009, a: 2 },
+  { x: 352, y: 152, rx: 60, ry: 6, v: 0.0005, a: 4 },
+  { x: 600, y: 504, rx: 40, ry: 5, v: -0.0006, a: 1 },
+];
+let fishAt = 0;
+function drawFish(ctx: CanvasRenderingContext2D, now: number, you: { x: number; y: number }): void {
+  const dt = now && fishAt ? Math.min(64, now - fishAt) : 0;
+  fishAt = now;
+  ctx.fillStyle = "rgba(2,14,30,0.5)";
+  for (const f of FISH) {
+    const x = Math.round(f.x + Math.cos(f.a) * f.rx);
+    const y = Math.round(f.y + Math.sin(f.a) * f.ry);
+    f.a += dt * f.v * (Math.hypot(x - you.x, y - you.y) < 56 ? 5 : 1);
+    const dir = -Math.sin(f.a) * f.v >= 0 ? 1 : -1;
+    ctx.fillRect(x - 2, y, 5, 2);
+    ctx.fillRect(x - dir * 3, y, 1, 1);
+    ctx.fillRect(x - dir * 4, y - 1, 1, 4);
+  }
+}
+
+// How far the current light has faded in over the last one, 0 to 1.
+let grade: { from: Light; to: Light | null; at: number; state: TerrainState | null } = {
+  from: "night",
+  to: null,
+  at: 0,
+  state: null,
+};
+function faded(now: number): number {
+  return Math.min(1, Math.max(0, (now - grade.at) / (grade.to === "morning" ? 3200 : 1200)));
+}
+
+function fadeOver(ctx: CanvasRenderingContext2D, image: HTMLCanvasElement, alpha: number): void {
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(image, 0, 0);
+  ctx.globalAlpha = 1;
 }
 
 function drawLabels(
@@ -457,17 +605,22 @@ function drawSky(
   light: Light,
   width: number,
   now: number,
+  still: boolean,
 ): void {
   const sky = island.line(LINES.sky);
   if (!sky) return;
   const kind = kindOf(world, sky.word);
   const image = sprite(kind.art, light);
   const x = width - 26;
-  const y = 22 + Math.sin(now / 1800) * 1;
-  const glow = ctx.createRadialGradient(x, y, 2, x, y, 22);
-  glow.addColorStop(0, light === "morning" ? "rgba(255,220,140,0.55)" : "rgba(220,230,255,0.35)");
-  glow.addColorStop(1, "rgba(0,0,0,0)");
-  ctx.fillStyle = glow;
+  // The first sun climbs out of the sea as the dawn fades in.
+  const night = grade.from === "night" || grade.from === "lit";
+  const day = light === "grey" || light === "morning";
+  const rise = !still && night && day ? (1 - faded(now)) ** 2 * 28 : 0;
+  const y = 22 + (still ? 0 : Math.sin(now / 1800)) + rise;
+  const aura = ctx.createRadialGradient(x, y, 2, x, y, 22);
+  aura.addColorStop(0, light === "morning" ? "rgba(255,220,140,0.55)" : "rgba(220,230,255,0.35)");
+  aura.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = aura;
   ctx.fillRect(x - 22, y - 22, 44, 44);
   ctx.drawImage(image, Math.round(x - image.width / 2), Math.round(y - image.height / 2));
 }

@@ -2421,6 +2421,54 @@ export function terrain(light: Light, state: TerrainState): HTMLCanvasElement {
   return canvas;
 }
 
+// Taller grass the wind can bend: three blades leaning by `lean`, baked once per light.
+export function tuft(lean: -1 | 0 | 1, light: Light): HTMLCanvasElement {
+  return cached(`tuft${lean}${light}`, () => {
+    const p = new Pix(9, 6);
+    for (const [x, h] of [
+      [2, 5],
+      [4, 6],
+      [6, 4],
+    ] as const)
+      for (let k = 0; k < h; k++)
+        p.set(x + Math.round(lean * (k / h) ** 2 * 2.4), 5 - k, k < h / 2 ? "e" : "g");
+    return bakeRows(p.rows(), light, false);
+  });
+}
+
+let tuftMemo: readonly Tile[] | null = null;
+
+// Where the tufts grow: deep in the grass, clear of paths, rock, and props, in pixels.
+export function tuftSpots(): readonly Tile[] {
+  if (tuftMemo) return tuftMemo;
+  const g = ground();
+  const grass = new Set(["grass", "grassLo", "grassHi", "grassDeep"].map(keyIndex));
+  const ok = (x: number, y: number) => grass.has(g.idx[y * PW + x]!) && g.toWater[y * PW + x]! > 8;
+  const out: Tile[] = [];
+  for (let t = 0; t < 1400 && out.length < 90; t++) {
+    const x = 6 + Math.floor(hash(t, 1, 91) * (PW - 12));
+    const y = 8 + Math.floor(hash(t, 2, 91) * (PH - 10));
+    if (ok(x - 4, y) && ok(x + 4, y) && ok(x - 4, y - 6) && ok(x + 4, y - 6)) out.push({ x, y });
+  }
+  tuftMemo = out;
+  return out;
+}
+
+// A soft round light, drawn with "lighter" for anything that glows.
+export function glow(rgb: string): HTMLCanvasElement {
+  return cached(`glow${rgb}`, () => {
+    const canvas = makeCanvas(64, 64);
+    const ctx = context(canvas);
+    const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    g.addColorStop(0, `rgba(${rgb},0.9)`);
+    g.addColorStop(0.35, `rgba(${rgb},0.35)`);
+    g.addColorStop(1, `rgba(${rgb},0)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    return canvas;
+  });
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Water: a still base per light, then foam drifting with each current, lapping shore foam, and glitter.
 // Every frame is a handful of drawImage calls over the view; nothing loops over pixels after the first bake.
@@ -2632,6 +2680,11 @@ function waterFor(light: Light): WaterLight {
   waterCache.set(light, made);
   if (waterCache.size > 2) waterCache.delete(waterCache.keys().next().value!);
   return made;
+}
+
+// The still water of one light, for fading from one light to the next.
+export function waterBase(light: Light): HTMLCanvasElement {
+  return waterFor(light).base;
 }
 
 // Draws the water under the tiles in view. `view` is in tiles; timeMs 0 holds the sea still.
