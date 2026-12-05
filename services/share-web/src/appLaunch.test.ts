@@ -2,15 +2,19 @@ import { expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { createAppLaunchHandler } from "./appLaunch";
 import { parse } from "tldts";
-const zlibHook = vi.hoisted(() => ({ onGzip: undefined as (() => void) | undefined }));
+// Runs before a compressed document is handed back, as slow compression of a large document would allow.
+const zlibHook = vi.hoisted(() => ({
+  beforeGzipDone: undefined as (() => Promise<void>) | undefined,
+}));
 vi.mock("node:zlib", async (importOriginal) => {
   const zlib = await importOriginal<typeof import("node:zlib")>();
   return {
     ...zlib,
-    gzip: (...args: unknown[]) => {
-      zlibHook.onGzip?.();
-      return Reflect.apply(zlib.gzip, zlib, args);
-    },
+    gzip: (input: string, done: (error: Error | null, result: Buffer) => void) =>
+      zlib.gzip(input, async (error, result) => {
+        await zlibHook.beforeGzipDone?.();
+        done(error, result);
+      }),
   };
 });
 const config = { viewerOrigin: "https://viewer.example.com", appDomain: "example.net" },
@@ -321,14 +325,18 @@ it("gzips the document only for a browser that accepts gzip, after the same chec
   revoked.revoke();
   expect((await app.read("/document", { "accept-encoding": "gzip" })).status).toBe(404);
 });
-it("refuses a document whose publication is revoked while it is being compressed", async () => {
+it("refuses a document whose publication is revoked before its compression finishes", async () => {
   const f = fixture(),
     app = await launch(f);
-  zlibHook.onGzip = () => f.revoke();
+  // Compression outlasts a relay check that runs beside it, then the owner revokes the link.
+  zlibHook.beforeGzipDone = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    f.revoke();
+  };
   try {
     expect((await app.read("/document", { "accept-encoding": "gzip" })).status).toBe(404);
   } finally {
-    zlibHook.onGzip = undefined;
+    zlibHook.beforeGzipDone = undefined;
   }
 });
 it("requires proof cookie host and exact non-null origin", async () => {

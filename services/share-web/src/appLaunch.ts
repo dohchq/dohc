@@ -921,14 +921,13 @@ export function createAppLaunchHandler(options: {
           return new Response(null, { status: 204, headers });
         }
         if (url.pathname !== "/document") return refusal();
-        // Compress during the relay check, so nothing waits between the checks below and the response.
+        // Compress before the relay check, so a revocation can't land between that check and the response.
         const staged = launch.staged;
-        const [compressed] = await Promise.all([
+        const compressed =
           staged && acceptsGzip(request.headers.get("accept-encoding"))
-            ? gzip(staged.html)
-            : undefined,
-          descriptor(launch, signal),
-        ]);
+            ? await gzip(staged.html)
+            : undefined;
+        await descriptor(launch, signal);
         signal.throwIfAborted();
         const doc = launch.staged;
         launch.staged = undefined;
