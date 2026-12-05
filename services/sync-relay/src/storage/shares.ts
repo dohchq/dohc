@@ -358,22 +358,18 @@ export function moveSharePath(
         "SELECT DISTINCT principal_kind,access FROM sync_relay_share_grants WHERE share_id=? AND status='active' AND revoked_at_ms IS NULL",
       )
       .all(shareId);
-    const files = (path: string) =>
+    const files = (path: string, limit: number) =>
       storage.db
         .prepare(
-          "SELECT path,blob_sha256 FROM sync_relay_current_files WHERE workspace_id=?1 AND version_id='main' AND (path=?2 OR (path>?2||'/' AND path<?2||'0'))",
+          "SELECT path,blob_sha256 FROM sync_relay_current_files WHERE workspace_id=?1 AND version_id='main' AND (path=?2 OR (path>?2||'/' AND path<?2||'0')) LIMIT ?3",
         )
-        .all(share.workspaceId, path);
-    const arrived = files(to);
+        .all(share.workspaceId, path, limit);
     if (!selector || "kind" in selector || selector.versionId !== null)
       throw relayError("conflict");
     if (
       grants.length !== 1 ||
       grants[0]?.principal_kind !== "link" ||
-      grants[0].access !== "view" ||
-      files(from).length > 0 ||
-      arrived.length !== moved.size ||
-      arrived.some((file) => moved.get(String(file.path)) !== file.blob_sha256)
+      grants[0].access !== "view"
     )
       throw relayError("conflict");
     const paths = selector.paths.map((path) =>
@@ -383,6 +379,13 @@ export function moveSharePath(
       paths.every((path, index) => path === selector.paths[index]) ||
       from.startsWith(`${to}/`) ||
       to.startsWith(`${from}/`)
+    )
+      throw relayError("conflict");
+    const arrived = files(to, moved.size + 1);
+    if (
+      files(from, 1).length > 0 ||
+      arrived.length !== moved.size ||
+      arrived.some((file) => moved.get(String(file.path)) !== file.blob_sha256)
     )
       throw relayError("conflict");
     const validation = validateShareSelector({ paths });

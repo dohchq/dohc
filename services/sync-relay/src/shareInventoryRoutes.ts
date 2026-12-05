@@ -33,7 +33,7 @@ import type {
   SyncRelayStorage,
 } from "./storage";
 
-const MOVED_FILES_MAX = 5000;
+const MOVED_FILES_MAX = 1000;
 const isMovedFile = (value: unknown): value is { path: string; sha256: string } =>
   typeof value === "object" &&
   value !== null &&
@@ -331,7 +331,7 @@ export function createShareInventoryRoutes(
       if (request.method !== "POST") throw relayError("method_not_allowed");
       const { from, to, expectedSelectorJson, files } = await readJsonObject(request);
       const moved = new Map(
-        Array.isArray(files) && files.length <= MOVED_FILES_MAX
+        isShareablePath(to) && Array.isArray(files) && files.length <= MOVED_FILES_MAX
           ? files.flatMap((file: unknown) =>
               isMovedFile(file) && (file.path === to || file.path.startsWith(`${to}/`))
                 ? [[file.path, file.sha256] as const]
