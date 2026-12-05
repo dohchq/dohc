@@ -949,6 +949,20 @@ describe("a Data Collection's table", () => {
     expect(document.activeElement).toBe(input);
   });
 
+  it("saves nothing from an editor left untouched, so a value an app wrote while it was open stays", async () => {
+    const { invoke, props, rerender } = setup();
+    await screen.findByText("Alice");
+    fireEvent.click(cell("Name"));
+    const input = editorInput();
+    invoke.mockResolvedValueOnce({ result: page("Alicia") });
+    rerender(<TransactionalCollectionPage {...props} recordsChanged={1} />);
+    await screen.findByText("Alicia");
+    fireEvent.blur(input);
+    expect(editor()).toBeNull();
+    expect(sent(invoke, edit)).toHaveLength(0);
+    expect(cell("Name").textContent).toContain("Alicia");
+  });
+
   it("refuses a change not yet sent when the Collection goes offline, shows the true value with why, and keeps nothing to send later", async () => {
     const first = deferred<{ result: AppBackendJson }>();
     const invoke = vi.fn((request: TransactionalInvoke): Promise<{ result: AppBackendJson }> =>

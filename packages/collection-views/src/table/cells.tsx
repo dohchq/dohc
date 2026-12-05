@@ -187,6 +187,7 @@ interface CellInputProps {
   invalid?: string;
   /** The edit began with a typed character, so the caret follows it. */
   caretAtEnd?: boolean;
+  fromRecord?: boolean;
   emit: (value: CollectionValue) => void;
   close: CellClose;
   /** Receives what was typed when the input leaves the page with it neither saved nor cancelled, and the value `parse` gives it. */
@@ -201,7 +202,10 @@ function CellInput({
   emit,
   close,
   abandon,
+  fromRecord,
 }: CellInputProps) {
+  // Whether the edit started from the record's value, as the editor opened.
+  const [clean] = useState(fromRecord);
   const [refused, setRefused] = useState(false);
   const errorId = useId();
   // Enter and Tab close the editor, which can blur the input. One edit saves once.
@@ -222,6 +226,11 @@ function CellInput({
   }, []);
   const save = (raw: string, move?: CellMove) => {
     if (done.current) return;
+    // The record's own text, left as it was, saves nothing, so a value read since stays.
+    if (clean && !typedInto.current) {
+      done.current = true;
+      return close(move);
+    }
     const value = parse(raw);
     if (value === undefined) return setRefused(true);
     done.current = true;
@@ -291,6 +300,11 @@ export interface CellEditorProps {
    * or typed person value, and starts the search in a picker.
    */
   typed?: string;
+  /**
+   * The edit starts from the record's saved value, with nothing kept on the cell. Closed with its text untouched, it
+   * saves nothing, so a newer value read while it was open stays.
+   */
+  fromRecord?: boolean;
   /** Highest saved edit id reflected in this indexed value; 0 before any edit. */
   acknowledgedWriteId: number;
   subscribeToDiscardedWrites?: (listener: (writeId: number) => void) => () => void;
@@ -333,6 +347,7 @@ export function CellEditor({
   label = field.name,
   indexed,
   typed,
+  fromRecord,
   acknowledgedWriteId,
   subscribeToDiscardedWrites,
   carried,
@@ -351,6 +366,7 @@ export function CellEditor({
   const textInput = {
     defaultValue: typed ?? asText(value),
     caretAtEnd: typed !== undefined,
+    fromRecord,
     emit,
     close,
     abandon,

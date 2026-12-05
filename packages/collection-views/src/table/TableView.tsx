@@ -2364,6 +2364,7 @@ export function TableView({
                               ? carriedSelection(editing)
                               : undefined
                           }
+                          fromRecord={!statuses.get(editing.recordId, editing.field)}
                           // The edit starts from what was typed, so a refused value is not typed twice.
                           indexed={editStart(
                             editingField,
