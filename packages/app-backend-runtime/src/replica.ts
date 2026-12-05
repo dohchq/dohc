@@ -80,6 +80,14 @@ interface ReplicaReadWorker {
 const readWorkers = createReplicaReadPool<ReplicaReadWorker>();
 const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex"),
   CHUNK = 1024 * 1024;
+async function sync(path: string, flags: "r" | "r+") {
+  const handle = await open(path, flags);
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
 const sameScope = (a: DatasetScope, b: DatasetScope) =>
   a.workspaceId === b.workspaceId && a.datasetId === b.datasetId;
 const sameEpoch = (a: DatasetCursor, b: DatasetCursor) =>
@@ -238,6 +246,14 @@ export async function createDatasetReplica(options: {
     await active.snapshot(path);
     const sha256 = await digestFile(path, signal),
       value = { snapshot, sha256, checkpoint, cursor, savedAtMs: Date.now() };
+    // The row below makes this file current and cleanup then deletes the previous one,
+    // so its bytes and its folder entry must reach the disk first.
+    await sync(path, "r+");
+    // Windows flushes a folder only through a handle opened for writing; POSIX cannot open one that way.
+    // As in SQLite, the folder flush is best effort: network shares and some mounts refuse it.
+    await sync(root, process.platform === "win32" ? "r+" : "r").catch((error) => {
+      if (!["EISDIR", "EINVAL", "ENOTSUP"].includes(error?.code)) throw error;
+    });
     await readWorkers.invalidate(readWorkerKey);
     authorize(signal);
     db.prepare(
