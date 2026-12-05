@@ -6,9 +6,6 @@
     "apps/desktop/src/renderer/CollectionPage.tsx": {
       "non-compositor": 1
     },
-    "apps/desktop/src/renderer/CommandPalette.tsx": {
-      "raw-duration": 1
-    },
     "apps/desktop/src/renderer/CsvView.tsx": {
       "raw-duration": 1
     },
@@ -86,9 +83,6 @@
     },
     "apps/desktop/src/renderer/useRelayShareLinkPane.tsx": {
       "raw-duration": 2
-    },
-    "apps/desktop/src/renderer/workbench/ActivityBar.tsx": {
-      "raw-duration": 1
     },
     "apps/desktop/src/renderer/workbench/ChatNavRow.tsx": {
       "raw-duration": 2
