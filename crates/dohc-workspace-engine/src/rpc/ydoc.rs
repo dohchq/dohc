@@ -1684,19 +1684,19 @@ impl EngineService {
                 "ydoc-session-busy",
             ));
         }
-        if params.require_exact_seed
-            && (state.lineage_existing || state.owner_seed_source.is_none())
-        {
-            return Err(map_runtime(RuntimeError::Collab(
-                CollabError::SeedSourceChanged,
-            )));
-        }
         // Post-commit: the open's drain committed these history rows, and no
         // other path fires a parked update's events. Never claims —
         // drained updates are synced, and only the origin device claims its
         // automation triggers (ADR 0008).
         for facts in &state.record_facts {
             emit_record_events(&self.events, &open.workspace_id, facts);
+        }
+        if params.require_exact_seed
+            && (state.lineage_existing || state.owner_seed_source.is_none())
+        {
+            return Err(map_runtime(RuntimeError::Collab(
+                CollabError::SeedSourceChanged,
+            )));
         }
         // With no head, the session expects an empty file when it finds New
         // File's empty file, or when it continues a document whose file has

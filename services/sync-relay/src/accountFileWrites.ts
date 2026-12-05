@@ -200,7 +200,9 @@ export async function seedRichDocLineage(
     onRemoteUpdate: () => undefined,
   });
   try {
-    await session.close({ settle: false, settleOnRefusal: false });
+    await session.close(
+      input.buildExactRichdocSeed ? { settle: false, settleOnRefusal: false } : { settle: false },
+    );
   } catch (error) {
     await session.evict().catch(() => undefined);
     throw error;

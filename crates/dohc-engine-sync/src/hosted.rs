@@ -416,6 +416,11 @@ fn discard_refused_hosted_seed(
     if deleted != 0 {
         dohc_engine_collab::author_coverage::reset_in(tx, &key, false)
             .map_err(SyncError::corrupt)?;
+        tx.execute(
+            "DELETE FROM ydoc_base_relay_candidates WHERE workspace_id=?1 AND version_id='main' AND object_id=?2 AND lineage_claim_id=?3",
+            params![workspace_id, object, claim],
+        )
+        .map_err(SyncError::persist)?;
     }
     Ok(())
 }
