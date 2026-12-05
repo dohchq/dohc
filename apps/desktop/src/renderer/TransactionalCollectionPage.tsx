@@ -1158,23 +1158,24 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     view.readShown(shows, rows);
     shownRead.current = shows;
   }
+  // A read that finds a record by this field and shows all the table shows: the table's own read if it can.
+  const findReadWith = (fieldId: string | undefined) =>
+    fieldId === undefined
+      ? undefined
+      : read?.fieldIds.includes(fieldId)
+        ? read
+        : operations.find(
+            (op) =>
+              op.kind === "read" &&
+              op.readOnly &&
+              op.fieldIds.includes(fieldId) &&
+              fields.every((field) => op.fieldIds.includes(field.fieldId)),
+          );
   async function readOpenRecord(
     key: string,
     lookup: TransactionalRecordLookup | null = null,
   ): Promise<void> {
     if (!read || !alive.current || locked.current) return;
-    const findReadWith = (fieldId: string | undefined) =>
-      fieldId === undefined
-        ? undefined
-        : read.fieldIds.includes(fieldId)
-          ? read
-          : operations.find(
-              (op) =>
-                op.kind === "read" &&
-                op.readOnly &&
-                op.fieldIds.includes(fieldId) &&
-                fields.every((field) => op.fieldIds.includes(field.fieldId)),
-            );
     const resolvingField = key.startsWith(FIELD_LOOKUP_PREFIX) && lookup?.kind === "field";
     let filterFieldId: string | undefined;
     let filterValue: string | number | undefined;
@@ -2201,16 +2202,19 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   async function openToEdit(key: string): Promise<void> {
     const mine = ++editAsked.current,
       before = openKeyRef.current,
-      fieldId = table?.primaryKeyFieldId;
+      fieldId = table?.primaryKeyFieldId,
+      byKey = findReadWith(fieldId);
     let row = (live.current?.rows ?? rows).get(key);
-    if (!row && read && fieldId && read.fieldIds.includes(fieldId)) {
+    if (!row && byKey && fieldId) {
       try {
         const filters = [{ fieldId, value: JSON.parse(key) as string | number }];
         const reply = await invoke(
-          request(read, { limit: 1, filters }, crypto.randomUUID()),
+          request(byKey, { limit: 1, filters }, crypto.randomUUID()),
           new AbortController().signal,
         );
-        row = parsePage(reply.result, read.fieldIds).rows.find((r) => JSON.stringify(r.id) === key);
+        row = parsePage(reply.result, byKey.fieldIds).rows.find(
+          (r) => JSON.stringify(r.id) === key,
+        );
       } catch {}
     }
     if (!row || row.id === NEW_RECORD || !alive.current || editAsked.current !== mine) return;
