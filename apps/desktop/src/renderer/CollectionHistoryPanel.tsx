@@ -109,12 +109,16 @@ function History(props: CollectionHistoryPanelProps) {
   useLayoutEffect(() => {
     if (props.focus) panel.current?.focus({ preventScroll: true });
   }, [props.opened]);
-  // Focus in the panel goes back to the page's table as the panel closes.
+  // Focus in the panel goes back to the page's table as the panel closes, or
+  // to the page's menu where the view has no table, as on a board.
   function close() {
-    if (panel.current?.contains(document.activeElement))
-      panel.current.parentElement
-        ?.querySelector<HTMLElement>('[role="grid"]')
-        ?.focus({ preventScroll: true });
+    if (panel.current?.contains(document.activeElement)) {
+      const page = panel.current.closest("section");
+      (
+        page?.querySelector<HTMLElement>('[role="grid"]') ??
+        page?.querySelector<HTMLElement>('button[aria-label="Manage Collection"]')
+      )?.focus({ preventScroll: true });
+    }
     props.onClose();
   }
   useEffect(
