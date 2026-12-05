@@ -186,7 +186,7 @@ const More = ({ children }: { children: ReactNode }) => (
 // access: the shell's workspace server connection, and that server's address, so a signed-out Publish box can say so.
 // forMembers prepares the app for Workspace members as soon as it can, as after Promote.
 // stageFirst makes a first review stage the app with its Collections, as
-// `dohc app stage` does, for an app whose Collection does not exist yet.
+// `dohc app stage` does, for an app whose Collection does not exist yet. onStaged says it has.
 type PublicationProps = {
   workspaceId: string;
   appRoot: string;
@@ -194,6 +194,7 @@ type PublicationProps = {
   localApproval?: "tab" | "browser" | null;
   forMembers?: boolean;
   stageFirst?: boolean;
+  onStaged?: () => void;
   reportError?: ReportPermissionError;
   onLocalChange?: () => void;
   onCollectionsChange?: () => void;
@@ -962,7 +963,7 @@ function PublicationDialog(
     preparing.current = mine;
     setCandidateState("loading");
     try {
-      if (props.stageFirst && !approval) {
+      if (props.stageFirst && !approval && versionId === "main") {
         const staged = await api.publishOwnerApp({
           action: "stage",
           workspaceId: props.workspaceId,
@@ -975,6 +976,7 @@ function PublicationDialog(
           value.status === "ready" ? { ...value, staged: staged.stage } : value,
         );
         setCandidateState("idle");
+        props.onStaged?.();
         return;
       }
       const result = await api.publishOwnerApp({

@@ -2622,7 +2622,7 @@ it("shows the failed review state instead of falling back when loading staged pr
   }
 });
 
-it("stages a first review for an app whose Collection does not exist yet, and stages again after a failure", async () => {
+it("stages a first review for an app whose Collection does not exist yet, stages again after a failure, and not after Discard", async () => {
   const user = userEvent.setup();
   const requests: OwnerAppPublicationRequest[] = [];
   let stageFails = true;
@@ -2637,6 +2637,8 @@ it("stages a first review for an app whose Collection does not exist yet, and st
         sourcePaths: ["workshop-island/index.tsx"],
       };
     if (request.action === "listStaged") return { kind: "stagedListed", stages: [] };
+    if (request.action === "discardStaged")
+      return { kind: "stagedDiscarded", stageId: request.stageId };
     if (request.action === "stage") {
       if (stageFails) throw new Error("The app compiler is busy.");
       return {
@@ -2671,14 +2673,20 @@ it("stages a first review for an app whose Collection does not exist yet, and st
   });
   vi.stubGlobal("dohcDesktop", api);
   try {
-    render(
-      <OwnerAppPublication
-        workspaceId="ws-island"
-        appRoot="workshop-island"
-        localApproval="tab"
-        stageFirst
-      />,
-    );
+    // As the shell does: staging once is enough.
+    function Seeded() {
+      const [first, setFirst] = useState(true);
+      return (
+        <OwnerAppPublication
+          workspaceId="ws-island"
+          appRoot="workshop-island"
+          localApproval="tab"
+          stageFirst={first}
+          onStaged={() => setFirst(false)}
+        />
+      );
+    }
+    render(<Seeded />);
     await user.click(screen.getByRole("button", { name: "Review app" }));
     expect((await screen.findByRole("alert")).textContent).toContain("The app compiler is busy.");
     stageFails = false;
@@ -2691,6 +2699,11 @@ it("stages a first review for an app whose Collection does not exist yet, and st
       { action: "stage", workspaceId: "ws-island", appRoot: "workshop-island" },
     ]);
     expect(requests.some((request) => request.action === "prepareLocal")).toBe(false);
+    await user.click(screen.getByTestId("staged-app-discard"));
+    await waitFor(() =>
+      expect(requests.some((request) => request.action === "prepareLocal")).toBe(true),
+    );
+    expect(requests.filter((request) => request.action === "stage")).toHaveLength(2);
   } finally {
     cleanup();
     vi.unstubAllGlobals();
