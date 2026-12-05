@@ -2932,6 +2932,10 @@ enum MdBlock<'src> {
     },
     Paragraph(String),
     Quote(Vec<MdBlock<'src>>),
+    Callout {
+        header: CalloutHeader<'src>,
+        children: Vec<MdBlock<'src>>,
+    },
     BulletList(MdBulletItems<'src>),
     OrderedList {
         start: i64,
@@ -2952,6 +2956,13 @@ enum MdBlock<'src> {
         row_heights: BTreeMap<usize, i64>,
         inline_cells: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CalloutHeader<'src> {
+    kind: &'src str,
+    fold: &'src str,
+    title: &'src str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3097,6 +3108,13 @@ fn blocks_read_alike(
             (MdBlock::Quote(source), MdBlock::Quote(projection)) => {
                 blocks_read_alike(source, projection, reading)
             }
+            (
+                MdBlock::Callout { header, children },
+                MdBlock::Callout {
+                    header: projected,
+                    children: projected_children,
+                },
+            ) => header == projected && blocks_read_alike(children, projected_children, reading),
             (MdBlock::BulletList(source), MdBlock::BulletList(projection)) => {
                 source.len() == projection.len()
                     && source.iter().zip(projection.iter()).all(
@@ -4498,6 +4516,13 @@ fn parse_markdown_blocks_at<'src>(
                 }
             }
         }
+        if sequence_fold && quote_marker(line).is_some() {
+            let (block, next) =
+                parse_sequence_quote(&lines[index..], depth, quote_depth, in_list, refused);
+            blocks.push(block);
+            index += next;
+            continue;
+        }
         if line == ">" || line.starts_with("> ") {
             let mut inner = Vec::new();
             let start = index;
@@ -4598,8 +4623,11 @@ fn parse_markdown_blocks_at<'src>(
             if blank_line(next)
                 || thematic_break(next)
                 || markdown_fence(next, source_fences).is_some()
-                || next == ">"
-                || next.starts_with("> ")
+                || if sequence_fold {
+                    quote_marker(next).is_some()
+                } else {
+                    next == ">" || next.starts_with("> ")
+                }
                 || list_marker(next, paragraph_reading).is_some_and(|marker| {
                     (!marker.text.trim().is_empty() || matches!(marker.kind, ListKind::Task(_)))
                         && (!matches!(marker.kind, ListKind::Ordered(_))
@@ -4693,6 +4721,173 @@ fn parse_markdown_blocks_at<'src>(
         blocks.push(MdBlock::Paragraph(paragraph));
     }
     blocks
+}
+
+fn quote_marker(line: &str) -> Option<&str> {
+    let rest = line.trim_start_matches(' ');
+    (line.len() - rest.len() <= 3)
+        .then(|| rest.strip_prefix('>'))
+        .flatten()
+}
+
+fn callout_header(line: &str) -> Option<CalloutHeader<'_>> {
+    let (kind, suffix) = line.strip_prefix("[!")?.split_once(']')?;
+    if kind.is_empty() {
+        return None;
+    }
+    let kind = trim_js(kind);
+    let (fold, title) = if suffix.starts_with(['+', '-']) {
+        suffix.split_at(1)
+    } else {
+        ("", suffix)
+    };
+    Some(CalloutHeader {
+        kind: if kind.is_empty() { "note" } else { kind },
+        fold,
+        title: trim_js(title),
+    })
+}
+
+fn callout_lazy_break(line: &str) -> bool {
+    let rest = line.trim_start_matches(' ');
+    line.len() - rest.len() <= 3
+        && (matches!(
+            block_start(line, true, false),
+            Some("heading" | "quote" | "fence" | "rule" | "list")
+        ) || rest.strip_prefix('<').is_some_and(|tail| {
+            tail.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '!' | '/'))
+        }))
+}
+
+fn parse_sequence_quote<'src>(
+    lines: &[&'src str],
+    depth: usize,
+    quote_depth: usize,
+    in_list: bool,
+    refused: &mut bool,
+) -> (MdBlock<'src>, usize) {
+    let first = quote_marker(lines[0]).expect("quote open");
+    let header = callout_header(first.strip_prefix(' ').unwrap_or(first));
+    let callout = header.is_some();
+    let mut count = usize::from(callout);
+    let mut inner: Vec<&str> = Vec::new();
+    let mut fence = None;
+    let mut continuable = callout;
+    let mut nested = false;
+    let mut nested_callout = false;
+    let mut lazy = false;
+    let mut has_table = false;
+    while let Some(&line) = lines.get(count) {
+        if let Some(marked) = quote_marker(line) {
+            let text = if callout {
+                marked.strip_prefix(' ')
+            } else {
+                marked.strip_prefix([' ', '\t'])
+            }
+            .unwrap_or(marked);
+            *refused |= !callout && lazy && nested;
+            lazy = false;
+            if let Some((delimiter, width)) = fence {
+                if markdown_fence(text, false).is_some_and(|(next, run, tail)| {
+                    next == delimiter && run >= width && blank_line(tail)
+                }) {
+                    fence = None;
+                }
+                continuable = false;
+            } else {
+                fence = markdown_fence(text, false).map(|(delimiter, width, _)| (delimiter, width));
+                if fence.is_none() {
+                    *refused |= html_block(text.trim_start_matches(' '));
+                    *refused |= blank_line(text) && text.contains('\t');
+                    nested |= quote_marker(text).is_some()
+                        || list_marker(text, MarkdownReading::SequenceFold).is_some();
+                    has_table |= !callout
+                        && inner
+                            .last()
+                            .is_some_and(|last| table_starts(&[last, text], true));
+                }
+                let mut tail = text;
+                nested_callout &= quote_marker(tail).is_some();
+                while let Some(rest) = quote_marker(tail) {
+                    nested_callout |=
+                        callout_header(rest.strip_prefix(' ').unwrap_or(rest)).is_some();
+                    tail = rest.strip_prefix([' ', '\t']).unwrap_or(rest);
+                }
+                continuable =
+                    fence.is_none() && !blank_line(tail) && (!callout || !callout_lazy_break(text));
+                if indented_code_line(text) && inner.last().is_none_or(|line| blank_line(line)) {
+                    *refused = true;
+                }
+            }
+            inner.push(text);
+        } else {
+            let marker = list_marker(line, MarkdownReading::ProjectedSource);
+            let interrupts = if callout {
+                callout_lazy_break(line)
+            } else {
+                html_block(line.trim_start_matches(' '))
+                    || matches!(
+                        block_start(line, false, false),
+                        Some("heading" | "fence" | "rule" | "math")
+                    )
+                    || marker.is_some_and(|marker| {
+                        line.len() > marker.indent + marker.spelling.len()
+                            && (!matches!(marker.kind, ListKind::Ordered(_))
+                                || matches!(marker.spelling, "1." | "1)"))
+                    })
+            };
+            if !continuable || blank_line(line) || interrupts {
+                break;
+            }
+            // Marked neutralizes an unquoted setext line before lexing a quote.
+            // A following explicit line can also change the extent of a nested list.
+            let starts_list = !callout && !lazy && marker.is_some();
+            *refused |= !callout
+                && (has_table
+                    || nested_callout
+                    || (!starts_list && setext_underline(line, true).is_some()));
+            if starts_list {
+                if let Some(marker) = marker {
+                    *refused |= nested || (marker.text.is_empty() && trim_js_end(line) != line);
+                    inner.push("");
+                    nested = true;
+                }
+            }
+            lazy = true;
+            let text = if callout || nested {
+                line
+            } else {
+                line.trim_start_matches([' ', '\t'])
+            };
+            *refused |= indented_code_line(line)
+                && text != line
+                && (block_start(text, true, true).is_some()
+                    || setext_underline(text, true).is_some());
+            inner.push(text);
+        }
+        count += 1;
+    }
+    if quote_depth >= QUOTE_FOLD_MAX_DEPTH || depth + 2 > MARKDOWN_XML_MAX_DEPTH {
+        *refused = true;
+        return (MdBlock::Paragraph(lines[..count].join("\n")), count);
+    }
+    let mut children = parse_markdown_blocks_at(
+        &inner,
+        depth + 1,
+        quote_depth + 1,
+        MarkdownReading::SequenceFold,
+        in_list,
+        refused,
+    );
+    let block = if let Some(header) = header {
+        if children.is_empty() {
+            children.push(MdBlock::Paragraph(String::new()));
+        }
+        MdBlock::Callout { header, children }
+    } else {
+        MdBlock::Quote(children)
+    };
+    (block, count)
 }
 
 const TABLE_ROW_HEIGHTS_PREFIX: &str = "<!-- dohc:table row-heights=";
@@ -5417,7 +5612,11 @@ fn parse_list<'src>(
                 continued.push(&line[content_indent..]);
             } else if !previous_ends_lazy
                 && !list_lazy_end(line, lazy_limit, true)
-                && block_start(line, false, false).is_none()
+                && match block_start(line, false, false) {
+                    None => true,
+                    Some("setext") => reading == MarkdownReading::SequenceFold,
+                    _ => false,
+                }
             {
                 continued.push(line);
             } else {
@@ -5483,7 +5682,13 @@ fn parse_list<'src>(
             if let Some(blocks) = &mut last.blocks {
                 let mut tail = blocks.last_mut();
                 if !last_body_ends_bare_quote {
-                    while let Some(MdBlock::Quote(inner)) = tail {
+                    while let Some(
+                        MdBlock::Quote(inner)
+                        | MdBlock::Callout {
+                            children: inner, ..
+                        },
+                    ) = tail
+                    {
                         tail = inner.last_mut();
                     }
                 }
@@ -5698,8 +5903,16 @@ fn insert_md_block<F: XmlFragment, const WIRE_DEFAULTS: bool>(
                 }
             }
         }
-        MdBlock::Quote(children) => {
-            let el = parent.insert(txn, index, XmlElementPrelim::empty("blockquote"));
+        MdBlock::Quote(children) | MdBlock::Callout { children, .. } => {
+            let el = if let MdBlock::Callout { header, .. } = block {
+                let el = parent.insert(txn, index, XmlElementPrelim::empty("callout"));
+                el.insert_attribute(txn, "calloutType", header.kind);
+                el.insert_attribute(txn, "fold", header.fold);
+                el.insert_attribute(txn, "title", header.title);
+                el
+            } else {
+                parent.insert(txn, index, XmlElementPrelim::empty("blockquote"))
+            };
             for child in children.iter().rev() {
                 insert_md_block::<_, WIRE_DEFAULTS>(txn, &el, 0, child, inline);
             }

@@ -195,6 +195,127 @@ fn unicode_emphasis_keeps_the_source_when_another_block_changes_spelling() {
 }
 
 #[test]
+fn a_lazy_quote_continuation_keeps_the_same_paragraph_and_original_source() {
+    let source = "> first\nsecond\n\nOutside.\n";
+    let doc = seeded(2, "Before\n");
+    doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some("Before\n"))
+        .unwrap();
+    let (body, canonical) = reading(&doc).unwrap();
+    assert_eq!(body["content"][0]["type"], "blockquote");
+    assert_eq!(
+        body["content"][0]["content"][0]["content"][0]["text"],
+        "first\nsecond"
+    );
+    assert_eq!(body["content"][1]["content"][0]["text"], "Outside.");
+    assert_eq!(canonical, "> first\n> second\n\nOutside.\n");
+    assert_eq!(
+        doc.preserved_markdown_source(&canonical).as_deref(),
+        Some(source)
+    );
+}
+
+#[test]
+fn an_empty_task_marker_starts_outside_the_quote() {
+    let source = "> first\n- [ ]\n";
+    let doc = seeded(2, "Before\n");
+    doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some("Before\n"))
+        .unwrap();
+    let (body, _) = reading(&doc).unwrap();
+    assert_eq!(body["content"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        body["content"][0]["content"][0]["content"][0]["text"],
+        "first"
+    );
+    assert_eq!(body["content"][0]["content"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn outside_callouts_keep_their_headers_and_nested_bodies() {
+    use serde_json::json;
+
+    let source = "> [!TIP]+  Heading\n> first\nsecond\n>\n> > [!note]-\n";
+    let doc = seeded(2, "Before\n");
+    doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some("Before\n"))
+        .unwrap();
+    let (body, canonical) = reading(&doc).unwrap();
+    let callout = &body["content"][0];
+    assert_eq!(callout["type"], "callout");
+    assert_eq!(
+        callout["attrs"],
+        json!({"calloutType":"TIP","title":"Heading","fold":"+"})
+    );
+    assert_eq!(callout["content"][0]["content"][0]["text"], "first\nsecond");
+    let nested = &callout["content"][1];
+    assert_eq!(nested["type"], "callout");
+    assert_eq!(
+        nested["attrs"],
+        json!({"calloutType":"note","title":"","fold":"-"})
+    );
+    assert_eq!(nested["content"], json!([{"type":"paragraph"}]));
+    assert_eq!(
+        doc.preserved_markdown_source(&canonical).as_deref(),
+        Some(source)
+    );
+}
+
+#[test]
+fn a_lazy_continuation_can_extend_a_quote_inside_a_list_item() {
+    let source = "- a\n   > quote\nbare\n";
+    let doc = seeded(2, "Before\n");
+    doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some("Before\n"))
+        .unwrap();
+    let (body, canonical) = reading(&doc).unwrap();
+    let quote = &body["content"][0]["content"][0]["content"][1];
+    assert_eq!(quote["type"], "blockquote");
+    assert_eq!(quote["content"][0]["content"][0]["text"], "quote\nbare");
+    assert_eq!(canonical, "- a\n  > quote\n  > bare\n");
+    assert_eq!(
+        doc.preserved_markdown_source(&canonical).as_deref(),
+        Some(source)
+    );
+}
+
+#[test]
+fn a_lazy_setext_underline_in_a_list_keeps_its_heading() {
+    let source = "- a\n===\n";
+    let doc = seeded(2, "Before\n");
+    doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some("Before\n"))
+        .unwrap();
+    let (body, canonical) = reading(&doc).unwrap();
+    let heading = &body["content"][0]["content"][0]["content"][1];
+    assert_eq!(heading["type"], "heading");
+    assert_eq!(heading["attrs"]["level"], 1);
+    assert_eq!(heading["content"][0]["text"], "a");
+    assert_eq!(
+        doc.preserved_markdown_source(&canonical).as_deref(),
+        Some(source)
+    );
+}
+
+#[test]
+fn an_ambiguous_lazy_quote_leaves_the_note_unchanged() {
+    for source in [
+        "> - first\nsecond\n> - last\n",
+        "> first\n===\n",
+        "> first\n--\n",
+        "> first\n    ===\n",
+        "> a|b\n> -|-\nbare\n",
+        "> a\n    - x\n",
+        "> > [!note]\n> > a\nlazy\n",
+        "> > [!note] t\nlazy\n",
+        "> [!note]\n>     code\n",
+    ] {
+        let doc = seeded(2, "Before\n");
+        let before = doc.encode_full_state();
+        assert!(matches!(
+            doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some("Before\n")),
+            Err(CollabError::MarkdownNotRepresentable)
+        ));
+        assert_eq!(doc.encode_full_state(), before, "{source:?}");
+    }
+}
+
+#[test]
 fn an_outside_table_save_keeps_the_table_and_a_peers_paragraph_edit() {
     use yrs::{Assoc, IndexedSequence};
 
