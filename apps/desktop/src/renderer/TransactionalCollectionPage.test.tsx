@@ -1687,6 +1687,38 @@ describe("a Data Collection's files and relations", () => {
     });
   });
 
+  it("saves nothing from a file editor left untouched, so a file an app attached while it was open stays", async () => {
+    const invoke = vi.fn(
+      async (request: TransactionalInvoke): Promise<{ result: AppBackendJson }> => ({
+        result: request.operationId === read ? stored() : { id: 1, version: 3 },
+      }),
+    );
+    const { props, rerender } = setup({
+      dataset: withResources(),
+      invoke,
+      uploadFile: vi.fn(),
+      readFile: vi.fn(),
+    });
+    await screen.findByText("Alice");
+    fireEvent.click(within(cell("Receipt")).getByRole("button", { name: "Change Receipt" }));
+    const save = within(editor()!).getByRole("button", { name: "Save" });
+    invoke.mockResolvedValueOnce({
+      result: {
+        rows: [
+          { id: 1, version: 3, values: { [name]: "Alicia", [receiptField]: "fedcba0987654321" } },
+        ],
+        nextCursor: null,
+      },
+    });
+    rerender(<TransactionalCollectionPage {...props} recordsChanged={1} />);
+    await screen.findByText("Alicia");
+    expect(save.dataset.unsaved).toBeUndefined();
+    fireEvent.click(save);
+    expect(editor()).toBeNull();
+    await act(async () => {});
+    expect(sent(invoke, edit)).toHaveLength(0);
+  });
+
   it("downloads a file from its cell through the table's read action, and leaves the record as it was on Cancel", async () => {
     const readFile = vi.fn<
       NonNullable<React.ComponentProps<typeof TransactionalCollectionPage>["readFile"]>
