@@ -474,8 +474,11 @@ test("surface observer sees a keydown-triggered palette on the next frame and pa
   );
   assert.equal(p.frames.size + p.timers.size, 0);
 });
-test("surface observer waits for the typed value, a focused input, and an in-order first row", async (t) => {
-  const p = fakePage(t, paletteHtml);
+test("surface observer waits for the typed value, a focused input, and a first row highlighting the whole prefix", async (t) => {
+  const p = fakePage(
+    t,
+    '<div data-testid="quick-open"><input aria-label="File"><ul role="listbox"><li role="option"><mark>a</mark>.<mark>m</mark>d</li><li role="option">b.md</li></ul></div>',
+  );
   const input = p.document.querySelector("input");
   input.focus();
   const typed = p.run(observeSurface, {
@@ -484,7 +487,7 @@ test("surface observer waits for the typed value, a focused input, and an in-ord
     target: "input",
     value: "x",
     focused: "input",
-    firstTextMatches: "AM",
+    highlightEquals: "AM",
     countSelector: '[role="option"]',
     timeoutMs: 1000,
   });
@@ -501,9 +504,10 @@ test("surface observer waits for the typed value, a focused input, and an in-ord
   const observed = await typed;
   assert.deepEqual([observed.matchedIn, observed.paintedMs - observed.matchedMs], ["focus", 16]);
   assert.deepEqual([observed.text, observed.firstText, observed.count], ["", "a.md", 2]);
+  // The first row still highlights the previous prefix, though its text contains the new one.
   const mismatch = p.run(observeSurface, {
     target: "input",
-    firstTextMatches: "zz",
+    highlightEquals: "a.m",
     countSelector: '[role="option"]',
     timeoutMs: 120,
   });
@@ -512,6 +516,66 @@ test("surface observer waits for the typed value, a focused input, and an in-ord
   p.step();
   p.step();
   await rejected;
+  assert.equal(p.frames.size + p.timers.size, 0);
+});
+test("surface observer keeps an earlier query's rows unmatched until the first highlight equals the typed query", async (t) => {
+  const p = fakePage(
+    t,
+    '<ol><li data-testid="row"><mark>F</mark>ixture-1.txt</li><li data-testid="row"><mark>f</mark>ixture-2.txt</li></ol>',
+  );
+  const typed = p.run(observeSurface, {
+    trigger: "keydown",
+    triggerKey: "i",
+    target: '[data-testid="row"] mark',
+    textEquals: "fi",
+    countSelector: '[data-testid="row"]',
+    timeoutMs: 1000,
+  });
+  p.keydown(p.document.body, "i");
+  p.frame();
+  assert.equal(p.frames.size, 1, "the rows for the earlier query do not match");
+  p.document.querySelector("mark").textContent = "Fi";
+  await mutations();
+  assert.equal(p.frames.size, 2, "the new highlight matched and started the one-frame wait");
+  p.frame();
+  const observed = await typed;
+  assert.deepEqual([observed.matchedIn, observed.text, observed.count], ["mutation", "Fi", 2]);
+});
+test("surface observer ends an unchanged highlight only when the attribute changed since the trigger and the other one holds", async (t) => {
+  const p = fakePage(
+    t,
+    '<section data-testid="view" data-search-id="s1" data-state="searching"><ol><li data-testid="row"><mark>fixture</mark> 1</li></ol></section>',
+  );
+  const view = p.document.querySelector("section");
+  const typed = p.run(observeSurface, {
+    trigger: "keydown",
+    triggerKey: " ",
+    target: '[data-testid="row"] mark',
+    textEquals: "fixture",
+    countSelector: '[data-testid="row"]',
+    attributeChanged: { selector: '[data-testid="view"]', name: "data-search-id" },
+    attributeEquals: { selector: '[data-testid="view"]', name: "data-state", value: "complete" },
+    timeoutMs: 1000,
+  });
+  // Changes before the trigger do not count: the trigger takes its own snapshot.
+  view.dataset.searchId = "s2";
+  await mutations();
+  p.keydown(p.document.body, " ");
+  view.dataset.state = "complete";
+  await mutations();
+  p.frame();
+  assert.equal(p.frames.size, 1, "the previous search completed, but its id is the trigger's");
+  view.dataset.searchId = "s3";
+  view.dataset.state = "searching";
+  await mutations();
+  p.frame();
+  assert.equal(p.frames.size, 1, "the new search has not completed");
+  view.dataset.state = "complete";
+  await mutations();
+  assert.equal(p.frames.size, 2, "the new search completed and started the one-frame wait");
+  p.frame();
+  const observed = await typed;
+  assert.deepEqual([observed.matchedIn, observed.text], ["mutation", "fixture"]);
   assert.equal(p.frames.size + p.timers.size, 0);
 });
 test("surface observer carries a first and a full milestone from one trigger and flags a full milestone that misses the deadline", async (t) => {
@@ -855,6 +919,16 @@ test("traced typing is a full-scenario option", () => {
   );
   assert.throws(() => parseOptions([...required, "--typing-trace", "yes"]), /typing-trace/);
 });
+test("profiling admission is opt-in except for presence", () => {
+  assert.equal(parseOptions(required).admission, false);
+  assert.equal(parseOptions([...required, "--admission", "true"]).admission, true);
+  assert.equal(parseOptions([...required, "--scenario", "presence"]).admission, true);
+  assert.equal(
+    parseOptions([...required, "--scenario", "presence", "--admission", "false"]).admission,
+    true,
+  );
+  assert.throws(() => parseOptions([...required, "--admission", "yes"]), /--admission/);
+});
 test("a package directory names the platform executable", () => {
   const options = parseOptions([
     "--package-dir",
@@ -985,11 +1059,30 @@ test("surface scenarios parse with their own sizes and defaults", () => {
     parseOptions([...required, "--scenario", "chat-history", "--chat-messages", "2"]).chatMessages,
     2,
   );
+  // chat-composer seeds top-level posts: 50 by default, at least 1.
+  const composer = (...extra) =>
+    parseOptions([...required, "--scenario", "chat-composer", ...extra]).chatMessages;
+  assert.equal(composer(), 50);
+  assert.equal(composer("--chat-messages", "120"), 120);
+  assert.equal(composer("--chat-messages", "1"), 1);
+  assert.throws(
+    () => composer("--chat-messages", "0"),
+    /--chat-messages must be an integer of at least 1/,
+  );
+  assert.throws(
+    () => parseOptions([...required, "--scenario", "chat-burst", "--chat-messages", "50"]),
+    /--chat-messages requires --scenario chat-history or chat-composer/,
+  );
   assert.equal(
     parseOptions([...required, "--scenario", "collection", "--records", "1"]).records,
     1,
   );
   assert.equal(parseOptions([...required, "--scenario", "collection", "--runs", "3"]).runCount, 3);
+  for (const scenario of ["chat-burst", "chat-composer"])
+    assert.deepEqual(
+      [parseOptions([...required, "--scenario", scenario]).fixtureFiles, scenario],
+      [5000, scenario],
+    );
 });
 
 test("evidence directory is exclusive even for concurrent starts", async (t) => {
@@ -1071,35 +1164,65 @@ test(
   },
 );
 test(
-  "missing package binary finalizes a CLI failure receipt",
+  "missing package binary finalizes a CLI failure receipt, and only an admitted run defers to a held build slot",
   { skip: process.platform !== "win32" },
   async (t) => {
     const root = await mkdtemp(join(tmpdir(), "dohc-release-setup-"));
     t.after(() => rm(root, { recursive: true, force: true }));
-    const output = join(root, "failed-run");
-    const result = spawnSync(
-      process.execPath,
-      [
-        "tools/perf-profiling/packaged-benchmark.mjs",
-        "--binary",
-        join(root, "missing.exe"),
-        "--package-commit",
-        "a".repeat(40),
-        "--output",
-        output,
-        "--label",
-        "baseline",
-      ],
-      { encoding: "utf8", timeout: 20_000 },
+    // Another session's build holds a slot in this run's slot root.
+    const slots = join(root, "slots");
+    await mkdir(join(slots, "build-slot-1"), { recursive: true });
+    await writeFile(
+      join(slots, "build-slot-1", "owner.json"),
+      JSON.stringify({
+        pid: process.pid,
+        start: new Date().toISOString(),
+        purpose: "fixture build",
+      }),
     );
-    assert.equal(result.status, 1, result.stderr);
-    const receipt = JSON.parse(await readFile(join(output, "result.json"), "utf8"));
+    const harness = (name, extra = []) => {
+      const output = join(root, name);
+      const result = spawnSync(
+        process.execPath,
+        [
+          "tools/perf-profiling/packaged-benchmark.mjs",
+          "--binary",
+          join(root, "missing.exe"),
+          "--package-commit",
+          "a".repeat(40),
+          "--output",
+          output,
+          "--label",
+          "baseline",
+          ...extra,
+        ],
+        {
+          encoding: "utf8",
+          timeout: 20_000,
+          env: { ...process.env, DOHC_BUILD_SLOT_ROOT: slots, DOHC_VERIFICATION_SLOT_ROOT: "" },
+        },
+      );
+      return { result, output };
+    };
+    // Without --admission the held slot does not matter: the run gets as far as the binary.
+    const plain = harness("failed-run");
+    assert.equal(plain.result.status, 1, plain.result.stderr);
+    const receipt = JSON.parse(await readFile(join(plain.output, "result.json"), "utf8"));
     assert.equal(receipt.status, "failed");
     assert.match(receipt.error, /ENOENT.*missing\.exe/);
+    assert.equal(receipt.settings.admission, false);
+    assert.equal(receipt.hostContext, undefined);
     assert.equal(receipt.packageCommit, "a".repeat(40));
     assert.ok(receipt.completedAt);
     assert.deepEqual(receipt.runs, []);
     assert.deepEqual(receipt.feedRequests, []);
+    const admitted = harness("admitted-run", ["--admission", "true"]);
+    assert.equal(admitted.result.status, 1, admitted.result.stderr);
+    const refused = JSON.parse(await readFile(join(admitted.output, "result.json"), "utf8"));
+    assert.equal(refused.status, "failed");
+    assert.match(refused.error, /Profiling deferred for registered host work: build-slot/);
+    assert.equal(refused.settings.admission, true);
+    assert.equal(refused.hostContext.observations.at(-1).lanes.at(-1).owners.length, 1);
   },
 );
 for (const selected of [true, false])
@@ -1427,6 +1550,46 @@ else console.log('replied th_seeded msg_' + args[3].slice(8));
     }).stderr,
     /usage/,
   );
+  // Posts mode makes that many top-level posts and no replies.
+  await rm(calls);
+  const posts = spawnSync(process.execPath, [seedScript, launcher, "Composer", "3", "posts"], {
+    cwd: root,
+    env: { ...process.env, DOHC_STATE_DIR: "state-dir" },
+    encoding: "utf8",
+    timeout: 60000,
+  });
+  assert.equal(posts.status, 0, posts.stderr);
+  const postsResult = JSON.parse(posts.stdout.trim().split(/\r?\n/).at(-1));
+  assert.deepEqual(
+    [postsResult.mode, postsResult.posts, postsResult.messages, postsResult.cliThreadIds.length],
+    ["posts", 3, 3, 3],
+  );
+  assert.deepEqual(
+    (await readFile(calls, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).args),
+    [1, 2, 3].map((n) => [
+      "--json",
+      "chat",
+      "post",
+      "general",
+      "--title",
+      `Composer ${n}`,
+      `Message ${n}`,
+    ]),
+  );
+  for (const args of [
+    ["Composer", "0", "posts"],
+    ["Composer", "3", "threads"],
+  ])
+    assert.match(
+      spawnSync(process.execPath, [seedScript, launcher, ...args], {
+        encoding: "utf8",
+        timeout: 60000,
+      }).stderr,
+      /usage/,
+    );
 });
 test("CDP shutdown timeout still stops its owned process", async () => {
   const instance = await ownedNode(`console.log('ready');setInterval(()=>{},1000);`);
@@ -1750,7 +1913,7 @@ const loadYaml = createRequire(new URL("../../apps/desktop/package.json", import
 ).load;
 const caseNamed = (cases, name) => cases.find((spec) => spec.name === name);
 
-test("automation limits default to the current ones and belong to the collection scenario", () => {
+test("automation limits and open-only default to the full run and belong to the collection scenario", () => {
   const collection = [...required, "--scenario", "collection"];
   assert.deepEqual(
     [parseOptions(collection).findCap, parseOptions(collection).writeCap],
@@ -1759,8 +1922,15 @@ test("automation limits default to the current ones and belong to the collection
   assert.deepEqual([500, 200], [DEFAULT_LIMITS.findCap, DEFAULT_LIMITS.writeCap]);
   const candidate = parseOptions([...collection, "--find-cap", "500", "--write-cap", "1000"]);
   assert.deepEqual([candidate.findCap, candidate.writeCap], [500, 1000]);
+  assert.equal(parseOptions(collection).collectionOpenOnly, false);
+  assert.equal(
+    parseOptions([...collection, "--collection-open-only", "true"]).collectionOpenOnly,
+    true,
+  );
   for (const extra of [
     ["--find-cap", "500"],
+    ["--collection-open-only", "true"],
+    ["--scenario", "collection", "--collection-open-only", "yes"],
     ["--scenario", "soak", "--write-cap", "10"],
     ["--scenario", "collection", "--find-cap", "0"],
     ["--scenario", "collection", "--write-cap", "1.5"],
@@ -1821,9 +1991,32 @@ test("automation cases expect the package limits to refuse only the cases over t
     ),
   );
   assert.equal(five.steps.length, 10);
+  // Refused at its second set, it keeps the first set's 200 fields.
+  const firstSet = five.refusedLeaves(five.seed);
+  assert.equal(verifyCase(five, "refused", firstSet).ok, true);
+  assert.equal(verifyCase(five, "refused", five.seed).problemCount, 200);
+  assert.equal(verifyCase(five, "failed", firstSet).problemCount, 200);
   const baseline = caseNamed(cases, "baseline");
   assert.deepEqual(baseline.seed[0], { Name: "baseline 1", Case: "baseline", N: 1 });
   assert.equal(baseline.matches * Object.keys(baseline.steps[1].set).length, baseline.assignments);
+});
+
+test("a refused five-finds run keeps the Sets both limits let land", () => {
+  const mark = (record, last) => ({ ...record, Hit: true, Last: last });
+  for (const [limits, landed, actual] of [
+    // Default limits: the first Set writes 200 fields, the whole write limit.
+    [DEFAULT_LIMITS, 1, (r) => (r.N <= 100 ? mark(r, 1) : r)],
+    // The first Find matches 100 records, over a Find limit of 50, so nothing lands.
+    [{ ...DEFAULT_LIMITS, findCap: 50 }, 0, (r) => r],
+    // 400 writes take two Sets; the second overwrites Last on the records both windows share.
+    [{ ...DEFAULT_LIMITS, writeCap: 400 }, 2, (r) => (r.N <= 150 ? mark(r, r.N > 50 ? 2 : 1) : r)],
+  ]) {
+    const five = caseNamed(automationCases(limits), "five-finds");
+    assert.equal(five.expected, "refused", JSON.stringify(limits));
+    const records = five.seed.map(actual);
+    assert.equal(verifyCase(five, "refused", records).ok, true, `${landed} Sets land`);
+    if (landed) assert.equal(verifyCase(five, "refused", five.seed).ok, false);
+  }
 });
 
 test("automation fixtures are deterministic, sort the trigger first, and pre-mint unique ids", () => {
@@ -2004,8 +2197,8 @@ test("dataset rows map back to field names and a list asks for one case", () => 
 test("settle texts distinguish automation outcomes and names", () => {
   const baseline = outcomeTexts("baseline", "Trigger");
   assert.deepEqual(baseline.done, ["Ran baseline on Trigger"]);
-  assert.deepEqual(baseline.skipped, ["baseline made no changes to Trigger"]);
-  assert.deepEqual(baseline.ended, ["baseline finished on Trigger"]);
+  assert.deepEqual(baseline.skipped, ["No changes from baseline on Trigger"]);
+  assert.deepEqual(baseline.ended, ["Finished baseline on Trigger"]);
   const typing = Object.values(outcomeTexts("baseline-typing", "Trigger")).flat();
   assert.ok(
     Object.values(baseline)
@@ -2399,6 +2592,8 @@ test("process accounting splits CPU and peaks by kind", () => {
   };
   assert.deepEqual(cpuByKind(before, after, 1), { main: 30, engine: 30, renderer: 57 });
   assert.equal(busyShare(before, after, 1), 60 / 2000);
+  // Chat-burst quiet also counts the renderers.
+  assert.equal(busyShare(before, after, 1, ["main", "renderer", "engine"]), 117 / 2000);
   assert.deepEqual(peakByKind([before, after], 1), {
     main: { workingSetBytes: 40, privateBytes: 20 },
     engine: { workingSetBytes: 20, privateBytes: 10 },
@@ -2430,7 +2625,21 @@ test("quiet wait needs consecutive quiet intervals and gives up at its deadline"
   let cpu = 0;
   await assert.rejects(
     waitForQuiet({ appPid: 1, timeoutMs: 50, sample: async () => snapshotAt((cpu += 1000)) }),
-    /did not settle within 50ms: main and engine used 100% of a core/,
+    /did not settle within 50ms: main, engine used 100% of a core/,
+  );
+  // A busy renderer keeps the wait going when the renderer is one of the kinds.
+  const renderer = (cpuMs) => ({
+    completedAtMs: (at += 1000),
+    processes: [proc(1, "dohc.exe", 0), proc(3, "dohc.exe", cpuMs, 0, "dohc.exe --type=renderer")],
+  });
+  await assert.rejects(
+    waitForQuiet({
+      appPid: 1,
+      kinds: ["main", "renderer", "engine"],
+      timeoutMs: 50,
+      sample: async () => renderer((cpu += 1000)),
+    }),
+    /did not settle within 50ms: main, renderer, engine used 100% of a core/,
   );
   const controller = new AbortController();
   controller.abort(Error("stop waiting"));
@@ -2533,6 +2742,30 @@ test("automation observer times a press on its own button to the painted settle 
   assert.ok(Number.isFinite(observed.installedEpochMs));
   assert.equal(observed.longTasks.length, 0);
   assert.equal(p.frames.size + p.timers.size, 0);
+});
+
+test("a done run that lands on screen settles on its own button's status, not another's", async (t) => {
+  const p = fakePage(
+    t,
+    '<main><span><button aria-label="baseline for Trigger">baseline</button><span role="status" id="own"></span></span><span><button aria-label="baseline for Other">baseline</button><span role="status" id="other"></span></span><div data-testid="notice-toasts"></div></main>',
+  );
+  const pending = p.run(observeAutomationRun, {
+    button: "baseline for Trigger",
+    texts: outcomeTexts("baseline", "Trigger"),
+    landed: "Ran baseline",
+    timeoutMs: 1000,
+  });
+  p.document
+    .querySelector('[aria-label="baseline for Trigger"]')
+    .dispatchEvent(new p.window.MouseEvent("mousedown", { bubbles: true }));
+  p.document.getElementById("other").textContent = "Ran baseline";
+  await mutations();
+  assert.equal(p.frames.size, 0, "another button's status is not this run");
+  p.document.getElementById("own").textContent = "Ran baseline";
+  await mutations();
+  p.frame();
+  const observed = await pending;
+  assert.deepEqual([observed.outcome, observed.text], ["done", "Ran baseline"]);
 });
 
 test("every document and dataset case settles on its failed-run toast, including a title without a reason", async (t) => {
@@ -2806,6 +3039,24 @@ test("summary reports automation cases per kind and keeps missing measurements m
   assert.equal(automations.document.baseline.typingDuringRun, null);
   assert.equal(automations.document.baseline.contention, false);
   assert.equal(automations.dataset["baseline-typing"].contention, true);
+  assert.deepEqual([automations.automationsRewritten, automations.notes], [0, undefined]);
+  const rewritten = (
+    await summarize({
+      label: "baseline",
+      status: "complete",
+      settings: {},
+      limits: [],
+      runs: [1, 2].map((index) => ({
+        index,
+        collectionAutomations: {
+          document: { seed: { automationsRewritten: index === 2 }, cases: [] },
+          dataset: { cases: [] },
+        },
+      })),
+    })
+  ).collectionAutomations;
+  assert.equal(rewritten.automationsRewritten, 1);
+  assert.match(rewritten.notes[0], /^1 of 2 runs wrote automations\.yaml again/);
   assert.equal(
     (
       await summarize({
@@ -3891,6 +4142,7 @@ for (const [name, scenario, abort, expectedCode] of [
         AbortController,
         AbortSignal,
         scenario,
+        admission: scenario === "presence",
         process,
         receipt,
         cleanup,
@@ -3923,6 +4175,7 @@ for (const [name, scenario, abort, expectedCode] of [
     assert.match(receipt.error, new RegExp(name));
     assert.match(receipt.shutdownError, /package cleanup/);
     assert.match(receipt.helperCleanupError, /helper cleanup/);
+    // Only presence takes admission here, so only presence releases a slot.
     assert.deepEqual(cleanup, [
       "package",
       "helper",

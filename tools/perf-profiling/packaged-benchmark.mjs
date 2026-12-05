@@ -57,7 +57,15 @@ import {
 } from "./packaged-process.mjs";
 import { snapshotMacProcesses } from "./packaged-process-snapshot.mjs";
 import { run as runOwnedCommand } from "../../scripts/verification/process.mjs";
-import { observeStartupReadiness, startupTargetFromRegistry } from "./startup-readiness.mjs";
+import { CLI_PATHS, packageDigest, PROCESS_RUNNER_PATHS } from "./paired-benchmark.mjs";
+import {
+  FIRST_MOUNT_PHASES,
+  observeStartupReadiness,
+  readStartupMarks,
+  STARTUP_MARKS,
+  startupSplits,
+  startupTargetFromRegistry,
+} from "./startup-readiness.mjs";
 import {
   observeSurface,
   observeSearchSubmit,
@@ -129,9 +137,15 @@ const mac = process.platform === "darwin";
 // Only Windows has a job object that owns every seeding descendant.
 if (
   mac &&
-  ["chat-history", "collection", "go-to-mixed", "presence", "document-size"].includes(
-    options.scenario,
-  )
+  [
+    "chat-history",
+    "chat-burst",
+    "chat-composer",
+    "collection",
+    "go-to-mixed",
+    "presence",
+    "document-size",
+  ].includes(options.scenario)
 )
   throw Error(`--scenario ${options.scenario} requires Windows`);
 const root = resolve(".");
@@ -147,6 +161,7 @@ const {
   profileRenderer,
   profileMain,
   typingTrace,
+  admission,
   fixtureFiles,
   soakMinutes,
   heapSnapshotMinutes,
@@ -154,6 +169,7 @@ const {
   records,
   findCap,
   writeCap,
+  collectionOpenOnly,
   presencePeers,
 } = options;
 await createEvidenceDirectory(output);
@@ -168,12 +184,13 @@ const settings = {
   profileRenderer,
   profileMain,
   typingTrace,
+  admission,
   fixtureFiles,
   soakMinutes,
   heapSnapshotMinutes,
   chatMessages,
   records,
-  ...(scenario === "collection" ? { findCap, writeCap } : {}),
+  ...(scenario === "collection" ? { findCap, writeCap, collectionOpenOnly } : {}),
   ...(scenario === "link-rename" ? { links: options.links } : {}),
   ...(scenario === "presence"
     ? { presencePeers, selectionHz: 20, peerTypingHz: 5, presenceTiming: "event-latency-v1" }
@@ -217,9 +234,11 @@ if (scenario === "document-size")
   cancellation.signal = AbortSignal.any([cancellation.signal, documentDeadline.signal]);
 
 try {
-  if (scenario === "presence")
+  // With admission, the run refuses to overlap registered builds and verification jobs. Presence
+  // always takes it; the paired runner asks for it on every run.
+  if (admission)
     profilingSlot = acquireProfilingSlot(process.env, {
-      metadata: { purpose: "packaged presence typing", checkout: root },
+      metadata: { purpose: `packaged ${scenario} benchmark`, checkout: root },
     });
   const benchmarkSignal = AbortSignal.any([
     cancellation.signal,
@@ -261,7 +280,7 @@ try {
   );
   const cli = join(root, "packages/cli");
   const cliLauncher = join(cli, "bin/dohc.js");
-  const cliHashedPaths = ["bin", "src", "package.json"];
+  const cliHashedPaths = CLI_PATHS;
   const seedScript = join(dirname(fileURLToPath(import.meta.url)), "seed-chat-cli.mjs");
   const automationsModule = join(
     dirname(fileURLToPath(import.meta.url)),
@@ -269,7 +288,7 @@ try {
   );
   const datasetCliScript = join(dirname(fileURLToPath(import.meta.url)), "dataset-cli.mjs");
   const processRunner = fileURLToPath(new URL("../../scripts/verification", import.meta.url));
-  const processRunnerPaths = ["process.mjs", "windows-job.ps1", "windows-command.mjs"];
+  const processRunnerPaths = PROCESS_RUNNER_PATHS;
   if (scenario === "document-size") {
     const patch = execFileSync(
       "git",
@@ -324,6 +343,13 @@ try {
     engineBinary,
     engineSha256: await sha256(engineBinary),
     engineCommit: options.engineCommit,
+    // The paired comparator checks each run against its planned side's digest.
+    ...(mac
+      ? {}
+      : await packageDigest(binary).then(({ packageSha256, files }) => ({
+          packageSha256,
+          packageFiles: files,
+        }))),
     packageDescription: `${mac ? "macOS" : "Windows"} packaged release; check companion build and signature receipt for ownership and signing status.`,
     harnessSha256: await sha256(fileURLToPath(import.meta.url)),
     ...(scenario === "document-size"
@@ -388,7 +414,9 @@ try {
     summarizerSha256: await sha256(
       join(dirname(fileURLToPath(import.meta.url)), "summarize-packaged-benchmark.mjs"),
     ),
-    ...(["chat-history", "collection", "go-to-mixed"].includes(scenario)
+    ...(["chat-history", "chat-burst", "chat-composer", "collection", "go-to-mixed"].includes(
+      scenario,
+    )
       ? {
           cli,
           cliHashedPaths,
@@ -425,7 +453,7 @@ try {
           presenceOwnerSha256: await sha256(join(root, "tools/perf-profiling/presence-owner.mjs")),
         }
       : {}),
-    ...(scenario === "chat-history"
+    ...(["chat-history", "chat-burst", "chat-composer"].includes(scenario)
       ? { cliLauncher, seedScript, seedScriptSha256: await sha256(seedScript) }
       : {}),
     ...(scenario === "collection"
@@ -743,6 +771,35 @@ try {
     };
     if (startup.renderer.testBridge !== "undefined")
       throw Error("Unexpected test bridge in release package");
+    // Only the startup journey reads the splits. The first mount's later phases can land after the
+    // editable paint. This wait is outside every timing; a mark that never lands stays null.
+    if (scenario === "startup") {
+      startup.splitsComplete = await page
+        .waitForFunction(
+          ({ phases, editorEditable }) => {
+            const names = performance.getEntriesByType("mark").map((mark) => mark.name);
+            return (
+              names.includes(editorEditable) &&
+              phases.every((phase) =>
+                names.some((name) => name.startsWith(`dohc:workspace-switch:1:${phase}`)),
+              )
+            );
+          },
+          { phases: FIRST_MOUNT_PHASES, editorEditable: STARTUP_MARKS.editorEditable },
+          { timeout: 30000, polling: 25 },
+        )
+        .then(
+          () => true,
+          () => false,
+        );
+      // The headline is splits.editorEditableMs: the app's own mark for the first editable editor
+      // mounting. The readiness observer and window check above validate the launch.
+      startup.splits = startupSplits(
+        await page.evaluate(readStartupMarks, STARTUP_MARKS),
+        startedAt,
+        startupTarget,
+      );
+    }
     await json(join(runDir, `${phase}-startup.json`), startup);
     return { ...active, startup };
   }
@@ -1300,8 +1357,12 @@ try {
     },
   };
   const GO_TO_QUERY = "fixture-004242";
+  // fixture-004242.txt holds `Workspace <n>, fixture 4242.`
+  const GO_TO_TEXT = "fixture 4242.";
   const CHAT_TITLE = "Long history";
+  const CHAT_BURST_MESSAGES = 30;
   const SEARCH_QUERIES = ["fixture", "fixture 4242."];
+  const TYPED_SEARCH_QUERY = "fixture 4242.";
   // Both editor documents contain this word, so the soak search hits with the default fixture.
   const SOAK_SEARCH_QUERY = "Performance";
   const fromTrigger = (observed) => ({
@@ -1351,13 +1412,15 @@ try {
     let typed = "";
     for (const character of query) {
       typed += character;
-      // Ready means the input echoes the prefix and the first ranked row contains its characters in order.
+      // Ready means the input echoes the prefix and the first row's highlight is the whole prefix.
+      // The palette ranks and highlights in one render, so a row still ranked for the previous
+      // prefix highlights fewer characters and cannot end the key.
       const settle = await armSurface(page, observeSurface, {
         trigger: "keydown",
         triggerKey: character,
         target: surface.input,
         value: typed,
-        firstTextMatches: typed,
+        highlightEquals: typed,
         countSelector: surface.option,
       });
       const started = performance.now();
@@ -1383,7 +1446,47 @@ try {
     await closePalette(page, surfaces.goTo);
     const warm = await openPalette(page, surfaces.goTo, "editable-input");
     await closePalette(page, surfaces.goTo);
-    return { query: GO_TO_QUERY, cold, keystrokes, firstOption, warm };
+    return {
+      query: GO_TO_QUERY,
+      cold,
+      keystrokes,
+      firstOption,
+      warm,
+      warmAfterOpen: await goToWarmAfterOpen(page),
+    };
+  }
+  // Opens the queried file through Go to and waits for its text, outside the timing, then times a
+  // warm reopen. The tab is selected before the file's text loads, so the tab alone is not enough.
+  async function goToWarmAfterOpen(page) {
+    await openPalette(page, surfaces.goTo, "editable-input");
+    await page.locator(surfaces.goTo.input).fill(GO_TO_QUERY);
+    const opened = `${GO_TO_QUERY}.txt`;
+    await page.waitForFunction(
+      ({ option, opened }) => document.querySelector(option)?.textContent?.includes(opened),
+      { option: surfaces.goTo.option, opened },
+      { timeout: 60000 },
+    );
+    await page.keyboard.press("Enter");
+    await page.locator(surfaces.goTo.palette).waitFor({ state: "detached", timeout: 10000 });
+    await page
+      .locator(
+        `[data-editor-group-id][data-active="true"] [role="tab"][aria-selected="true"][data-testid$="${opened}"]`,
+      )
+      .waitFor({ timeout: 60000 });
+    await page.waitForFunction(
+      (text) =>
+        document
+          .querySelector(
+            '[data-editor-group-id][data-active="true"] [data-testid="view-text-editor"]',
+          )
+          ?.textContent?.includes(text),
+      GO_TO_TEXT,
+      { timeout: 60000 },
+    );
+    await painted(page);
+    const warm = await openPalette(page, surfaces.goTo, "editable-input");
+    await closePalette(page, surfaces.goTo);
+    return { opened, ...warm };
   }
   async function commandPalette(page) {
     const cold = await openPalette(page, surfaces.commandPalette, "first-row");
@@ -1438,9 +1541,56 @@ try {
       results.push(await searchQuery(page, query, index === 0 ? open : null));
     return results;
   }
-  async function seedChatHistory(instance, workspace, runDir) {
-    const profile = instance.fixture.profile;
-    await waitUntil(
+  // Types the query one key at a time into a cleared Search input. Earlier rows stay on screen
+  // while a newer search runs, and the engine trims the query before it highlights. Every key waits
+  // for its own search, with a new search id. A key whose trimmed query is new ends when the first
+  // result's highlight equals it. A key that leaves the trimmed query unchanged, such as a space,
+  // shows the same rows and highlight, so it ends when that search completes. Both end at the first
+  // animation frame after.
+  async function typedSearch(page) {
+    const input = page.getByTestId("search-input");
+    const view = '[data-testid="search-view"]';
+    const row = `${view} [data-testid="search-result-row"]`;
+    await input.fill("");
+    await page.waitForFunction((row) => !document.querySelector(row), row, { timeout: 30000 });
+    await painted(page);
+    const keystrokes = [];
+    let typed = "",
+      highlighted = "";
+    for (const character of TYPED_SEARCH_QUERY) {
+      typed += character;
+      const trimmed = typed.trim();
+      const endedOn = trimmed === highlighted ? "complete" : "highlight";
+      highlighted = trimmed;
+      const settle = await armSurface(page, observeSurface, {
+        trigger: "keydown",
+        triggerKey: character,
+        target: `${row} mark`,
+        textEquals: trimmed,
+        countSelector: row,
+        attributeChanged: { selector: view, name: "data-search-id" },
+        ...(endedOn === "complete"
+          ? { attributeEquals: { selector: view, name: "data-state", value: "complete" } }
+          : {}),
+        timeoutMs: 120000,
+      });
+      const started = performance.now();
+      await page.keyboard.press(character === " " ? "Space" : character);
+      const observed = await settle();
+      keystrokes.push({
+        character,
+        typed,
+        observedMs: performance.now() - started,
+        keydownToResultsPaintedMs: observed.paintedMs - observed.triggerMs,
+        endedOn,
+        matchedIn: observed.matchedIn,
+        rowsRendered: observed.count,
+      });
+    }
+    return { query: TYPED_SEARCH_QUERY, keystrokes };
+  }
+  function cliReady(profile) {
+    return waitUntil(
       () =>
         Promise.all(
           ["dohc-cli-endpoint", "dohc-cli-token"].map((name) => stat(join(profile, name))),
@@ -1450,18 +1600,28 @@ try {
         ),
       60000,
     );
+  }
+  async function seedChat(
+    instance,
+    workspace,
+    runDir,
+    { title = CHAT_TITLE, messages = chatMessages, mode = "replies", log = "chat-seed.log" } = {},
+  ) {
+    const profile = instance.fixture.profile;
+    await cliReady(profile);
     // The benchmark runs only on Windows, so one job object holds every CLI launcher and worker the
     // seed script starts, and the job kills them when its owner exits. The runner settles after the
     // pipes close and ends the job on timeout or interrupt. It writes both streams to chat-seed.log,
     // and a failure rejects with that log's path.
     const { stdout } = await runOwnedCommand(
       process.execPath,
-      [seedScript, cliLauncher, CHAT_TITLE, String(chatMessages)],
+      [seedScript, cliLauncher, title, String(messages), mode],
       {
         cwd: workspace.rootPath,
         env: { ...env, DOHC_STATE_DIR: profile, NODE_NO_WARNINGS: "1" },
-        timeoutMs: chatMessages * 30000,
-        log: join(runDir, "chat-seed.log"),
+        timeoutMs: messages * 30000,
+        log: join(runDir, log),
+        signal: benchmarkSignal,
       },
     );
     return {
@@ -1470,14 +1630,175 @@ try {
       cliLauncher,
     };
   }
-  async function openChatHistory(page, seed) {
+  async function chatChannel(page, slug) {
     const rail = page.getByTestId("activity-chats");
     if ((await rail.getAttribute("aria-current")) !== "page") await rail.click();
     await page.getByTestId("side-panel").getByTestId("chats-view").waitFor({ timeout: 30000 });
-    const channel = page.locator(
-      `[data-testid="chats-channel"][data-channel-slug="${seed.channel}"]`,
-    );
+    const channel = page.locator(`[data-testid="chats-channel"][data-channel-slug="${slug}"]`);
     await channel.waitFor({ timeout: 60000 });
+    return channel;
+  }
+  // An agent posts through the CLI while a note is open: one post and its replies. CPU runs from a
+  // quiet app to the app settling again after the last post; the CLI processes are not the app's.
+  // Quiet includes the renderer, so the closing snapshot keeps its work on the last reply.
+  const CHAT_BURST_QUIET = ["main", "renderer", "engine"];
+  async function chatBurst(instance, runDir) {
+    const { fixture } = instance,
+      pid = instance.child.pid;
+    await cliReady(fixture.profile);
+    const quiet = await waitForQuiet({
+      sample: () => snapshot(pid),
+      appPid: pid,
+      kinds: CHAT_BURST_QUIET,
+      signal: benchmarkSignal,
+    });
+    const seed = await seedChat(instance, fixture.workspaces[0], runDir, {
+      title: "Burst",
+      messages: CHAT_BURST_MESSAGES,
+      log: "chat-burst.log",
+    });
+    const settled = await waitForQuiet({
+      sample: () => snapshot(pid),
+      appPid: pid,
+      kinds: CHAT_BURST_QUIET,
+      signal: benchmarkSignal,
+    });
+    return {
+      messages: CHAT_BURST_MESSAGES,
+      seed,
+      elapsedMs: settled.snapshot.completedAtMs - quiet.snapshot.completedAtMs,
+      cpuMs: cpuByKind(quiet.snapshot, settled.snapshot, pid),
+      quiet: {
+        kinds: CHAT_BURST_QUIET,
+        beforeWaitedMs: quiet.waitedMs,
+        afterWaitedMs: settled.waitedMs,
+      },
+    };
+  }
+  // Seeds `--chat-messages` top-level #general posts, opens the channel and waits until its feed has
+  // loaded all of them, then types into the channel's composer. A textarea's value change fires no
+  // mutation for a DOM observer to see, so each key is timed as presence typing is: its EventLatency
+  // trace slice, from the key's generation to the frame that presented it.
+  async function chatComposer(instance, runDir) {
+    const { page } = instance;
+    const seed = await seedChat(instance, instance.fixture.workspaces[0], runDir, {
+      title: "Composer",
+      messages: chatMessages,
+      mode: "posts",
+      log: "chat-composer-seed.log",
+    });
+    await (await chatChannel(page, seed.channel)).click();
+    const view = '[data-testid="chats-channel-view"]';
+    const feed = `${view} [data-testid="chats-feed-column"]`;
+    // The feed is virtualised and mounts only the rows near the viewport, so count the feed's
+    // length, which every row carries in aria-setsize, not its cards.
+    const loaded = await page
+      .waitForFunction(
+        ({ feed, posts }) =>
+          document.querySelector(`${feed} [role="listitem"]`)?.getAttribute("aria-setsize") ===
+            String(posts) && !document.querySelector(`${feed} [data-pending-state]`),
+        { feed, posts: seed.posts },
+        { timeout: 120000, polling: 50 },
+      )
+      .then(
+        () => true,
+        () => false,
+      );
+    if (!loaded) {
+      const listed = await page
+        .locator(`${feed} [role="listitem"]`)
+        .first()
+        .getAttribute("aria-setsize", { timeout: 1000 })
+        .catch(() => null);
+      throw Error(
+        `The #general feed never listed the ${seed.posts} seeded posts; it listed ${listed ?? "none"}`,
+      );
+    }
+    await painted(page);
+    const postCardsMounted = await page.locator(`${feed} [data-testid="chats-post-card"]`).count();
+    if (postCardsMounted < 1) throw Error("The #general feed loaded but mounted no post card");
+    const composer = `${view} textarea[data-testid$="-composer"]`;
+    await page.waitForFunction(
+      (composer) => document.querySelector(composer)?.disabled === false,
+      composer,
+      { timeout: 60000 },
+    );
+    await page.locator(composer).click();
+    await painted(page);
+    const trace = await startTypingTrace(page);
+    let traceResult;
+    try {
+      await page.evaluate(() => {
+        const keys = (window.__composerKeys = []);
+        window.__composerOnKey = (event) =>
+          keys.push({
+            timestamp: performance.now(),
+            eventTimestamp: event.timeStamp,
+            trusted: event.isTrusted,
+            key: event.key,
+          });
+        document.addEventListener("keydown", window.__composerOnKey, true);
+      });
+      const mark = (name) =>
+        page.evaluate((name) => {
+          performance.mark(name);
+          return performance.now();
+        }, name);
+      const samples = [];
+      let typed = "";
+      for (let index = 0; index < keystrokes; index++) {
+        typed += "x";
+        const start = await mark(typingTraceMark(index, "before"));
+        await page.keyboard.press("x");
+        // The after mark follows the frame that shows the key, so the key's slice ends between marks.
+        await page.waitForFunction(
+          ({ composer, typed }) =>
+            document.activeElement === document.querySelector(composer) &&
+            document.activeElement.value === typed,
+          { composer, typed },
+          { timeout: 30000, polling: "raf" },
+        );
+        await painted(page);
+        samples.push({ index, start, end: await mark(typingTraceMark(index, "after")) });
+        // An intentionally paced user workload, as in editor typing.
+        await delay(80, undefined, { signal: benchmarkSignal });
+      }
+      const keys = await page.evaluate(() => {
+        document.removeEventListener("keydown", window.__composerOnKey, true);
+        return window.__composerKeys;
+      });
+      traceResult = await stopTypingTraceAfterFrames(page, trace);
+      const tracePath = join(runDir, "chat-composer.trace.json");
+      await writeFile(tracePath, traceResult.raw);
+      const measured = measureTypingTrace(traceResult.events, samples, { keys, events: [] });
+      if (!measured.validation.pass)
+        throw Error(
+          "Composer typing trace validation failed: " + measured.validation.problems.join("; "),
+        );
+      return {
+        seed,
+        posts: seed.posts,
+        postCardsMounted,
+        composer: await page.locator(composer).getAttribute("data-testid"),
+        trace: {
+          source: "EventLatency",
+          categories: traceResult.categories,
+          browser: traceResult.browser,
+          path: tracePath,
+          validation: measured.validation,
+        },
+        samples: measured.samples.map((sample) => ({
+          index: sample.index,
+          keydownToPaintedMs: sample.inputToNextPaintMs,
+          trace: sample.trace,
+        })),
+      };
+    } finally {
+      if (!traceResult) await trace.stop();
+    }
+  }
+  async function openChatHistory(page, seed) {
+    const channel = await chatChannel(page, seed.channel);
     const card = '[data-testid="chats-channel-view"] [data-testid="chats-post-card"]';
     const channelSettle = await armSurface(page, observeSurface, {
       trigger: "click",
@@ -1579,7 +1900,7 @@ try {
     return JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
   }
   // A button can run once main has said which automation it runs.
-  async function buttonReady(page, name) {
+  async function buttonReady(page, name, timeout = 120000) {
     await page.waitForFunction(
       (name) => {
         const button = [...document.querySelectorAll("button[aria-label]")].find(
@@ -1588,7 +1909,7 @@ try {
         return Boolean(button) && !button.hasAttribute("aria-disabled");
       },
       name,
-      { timeout: 120000, polling: 100 },
+      { timeout, polling: 100 },
     );
   }
   // The engine indexes records a writer dropped on disk after the Collection appears. The table pages on
@@ -1597,12 +1918,10 @@ try {
     const started = performance.now();
     const scroll = (to) =>
       page.evaluate((to) => {
+        // The grid is the table's scroller; scrolling it near the end pages in more records.
         const grid = document.querySelector('[data-testid="collection-page"] [role="grid"]');
         if (!grid) return null;
-        const scroller = [...grid.querySelectorAll("div")].find((node) =>
-          ["auto", "scroll"].includes(getComputedStyle(node).overflowY),
-        );
-        if (scroller) scroller.scrollTop = to === "end" ? scroller.scrollHeight : 0;
+        grid.scrollTop = to === "end" ? grid.scrollHeight : 0;
         return Number(grid.getAttribute("aria-rowcount")) - 1;
       }, to);
     for (let held = await scroll("end"); held !== expected; held = await scroll("end")) {
@@ -1617,9 +1936,15 @@ try {
   }
   // Installs the observer, then presses with trusted input. Returns the pending observation in an object,
   // so awaiting the press does not also await the run.
-  async function press(page, name, texts) {
+  async function press(page, name, field, label) {
+    const options = {
+      button: name,
+      texts: outcomeTexts(field, label),
+      landed: `Ran ${field}`,
+      timeoutMs: CASE_TIMEOUT_MS,
+    };
     await page.evaluate(
-      `(() => { window.__dohcAutomation = (${observeAutomationRun.toString()})(${JSON.stringify({ button: name, texts, timeoutMs: CASE_TIMEOUT_MS })}); window.__dohcAutomation.catch(() => {}); })()`,
+      `(() => { window.__dohcAutomation = (${observeAutomationRun.toString()})(${JSON.stringify(options)}); window.__dohcAutomation.catch(() => {}); })()`,
     );
     await page.getByRole("button", { name, exact: true }).click();
     const settled = page.evaluate(() => window.__dohcAutomation);
@@ -1683,7 +2008,7 @@ try {
       signal: benchmarkSignal,
     });
     const before = quiet.snapshot;
-    const { settled } = await press(page, name, outcomeTexts(spec.name, surface.label));
+    const { settled } = await press(page, name, spec.name, surface.label);
     // The closing snapshot starts as the run settles, not after sampling or typing ends.
     const closing = settled.then(() => snapshot(pid));
     void closing.catch(() => {});
@@ -1825,18 +2150,26 @@ try {
       page,
       files.filter((file) => file.path.endsWith(".md")).length,
     );
+    // The app drops a reread of automations.yaml that waited over 30s for the engine to take in the
+    // records, and does not retry it, so the buttons stay disabled. Write it again once and record that.
+    const first = `${cases[0].name} for ${documents.label}`;
+    result.document.seed.automationsRewritten = await buttonReady(page, first, 30000).then(
+      () => false,
+      async () => {
+        benchmarkSignal.throwIfAborted();
+        const automations = files.find((file) => file.path.endsWith("automations.yaml"));
+        await writeFile(join(workspace.rootPath, automations.path), automations.content);
+        return true;
+      },
+    );
     await automationKind(instance, runDir, "document", cases, documents, result.document);
 
-    await waitUntil(
-      () =>
-        Promise.all(
-          ["dohc-cli-endpoint", "dohc-cli-token"].map((name) => stat(join(fixture.profile, name))),
-        ).then(
-          () => true,
-          () => false,
-        ),
-      60000,
-    );
+    await cliReady(fixture.profile);
+    // The fixture names no computer for the workspace's Collections, so no store opens until a person keeps them here.
+    await showExplorer(page, "home");
+    const collections = page.getByRole("region", { name: "Collections", exact: true });
+    await collections.getByRole("button", { name: "Use this computer", exact: true }).click();
+    await collections.getByTestId("collections-refusal").waitFor({ state: "hidden" });
     const setup = await datasetCli(
       instance,
       runDir,
@@ -1849,9 +2182,7 @@ try {
       join(workspace.rootPath, DATASET_FOLDER, "automations.yaml"),
       automationsYaml(cases, "dataset"),
     );
-    const opener = page
-      .getByRole("region", { name: "Collections", exact: true })
-      .getByRole("button", { name: DATASET_NAME, exact: true });
+    const opener = collections.getByRole("button", { name: DATASET_NAME, exact: true });
     const datasets = {
       label: TRIGGER.dataset.label,
       setup,
@@ -2416,9 +2747,13 @@ try {
                 data.goTo = await goTo(fresh.page);
               if (scenario === "command-palette")
                 data.commandPalette = await commandPalette(fresh.page);
-              if (scenario === "search") data.search = await search(fresh.page);
-              if (scenario === "collection") {
+              if (scenario === "search") {
+                data.search = await search(fresh.page);
+                data.searchTyped = await typedSearch(fresh.page);
+              }
+              if (scenario === "collection")
                 data.collection = await openCollection(fresh.page, "records");
+              if (scenario === "collection" && !collectionOpenOnly) {
                 data.typing = [await typing(fresh.page, "small.md")];
                 await json(join(output, "result.json"), receipt);
                 await automationPhase(fresh, runDir, data);
@@ -2442,8 +2777,17 @@ try {
               await json(join(output, "result.json"), receipt);
               continue;
             }
+            if (scenario === "chat-burst" || scenario === "chat-composer") {
+              data.listing = await filesListed(fresh.page, fixtureFiles);
+              if (scenario === "chat-burst") data.chatBurst = await chatBurst(fresh, runDir);
+              else data.chatComposer = await chatComposer(fresh, runDir);
+              await fresh.page.screenshot({ path: join(runDir, "completed.png") });
+              await shutdown(runDir, fresh);
+              await json(join(output, "result.json"), receipt);
+              continue;
+            }
             if (scenario === "chat-history") {
-              data.chatSeed = await seedChatHistory(fresh, f.workspaces[0], runDir);
+              data.chatSeed = await seedChat(fresh, f.workspaces[0], runDir);
               await json(join(output, "result.json"), receipt);
               await shutdown(runDir, fresh);
               const restart = await launch(runDir, f, "restart");
@@ -2603,6 +2947,9 @@ try {
           clearTimeout(deadlineTimer);
         }
         benchmarkSignal.throwIfAborted();
+        // Admission samples the host once more at completion, so work that began after the last poll
+        // still fails the run.
+        profilingSlot?.check();
         if (automationFailures.length)
           throw Error(`Collection automation cases failed: ${automationFailures.join("; ")}`);
         receipt.status = "complete";
@@ -2611,6 +2958,8 @@ try {
 } catch (error) {
   receipt.status = "failed";
   receipt.error = error.stack;
+  // Admission that refused the start attaches what it observed.
+  if (error.hostContext) receipt.hostContext = error.hostContext;
   console.error(error);
   if (active) {
     try {

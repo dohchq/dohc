@@ -4,7 +4,11 @@ import { createHash } from "node:crypto";
 // the renderer. Keep them self-contained: no module-scope references.
 
 // Waits until `target` has `minCount` matches, the first one visible, optionally focused, holding
-// `value`, or with the first `countSelector` element's text containing `firstTextMatches` in order.
+// `value`. Optional checks, ignoring case: the first match's text equals `textEquals`; the `mark`
+// texts inside the first `countSelector` element, joined, equal `highlightEquals`. Optional
+// attribute checks: `attributeEquals` ({ selector, name, value }) on the first element matching
+// its selector, and `attributeChanged` ({ selector, name }), whose value must differ from the one
+// it had at the trigger, or at installation without a trigger.
 // The predicate runs at installation, on DOM mutations, on focus changes and in every animation
 // frame, so a change without a mutation (an entrance animation's opacity, a focus from an effect)
 // is seen within one frame. A painted time is the first animation-frame callback after the
@@ -24,7 +28,10 @@ export function observeSurface({
   fullCount = null,
   focused = null,
   value = null,
-  firstTextMatches = null,
+  textEquals = null,
+  highlightEquals = null,
+  attributeEquals = null,
+  attributeChanged = null,
   countSelector = null,
   timeoutMs = 60000,
 }) {
@@ -40,7 +47,8 @@ export function observeSurface({
       triggerMs = null,
       triggerTrusted = null,
       found = null,
-      entranceAnimating = null;
+      entranceAnimating = null,
+      changedFrom = null;
     const frames = new Set();
     const first = { matchedMs: null, matchedIn: null, paintedMs: null },
       full = { matchedMs: null, matchedIn: null, paintedMs: null };
@@ -52,6 +60,7 @@ export function observeSurface({
         return;
       triggerMs = performance.now();
       triggerTrusted = event.isTrusted;
+      if (attributeChanged) changedFrom = attributeOf(attributeChanged);
     };
     const onFocus = () => check("focus");
     const observer = new MutationObserver(() => check("mutation"));
@@ -68,6 +77,8 @@ export function observeSurface({
       else resolve(result);
     };
     const firstOf = (selector) => document.querySelector(selector);
+    const attributeOf = ({ selector, name }) => firstOf(selector)?.getAttribute(name) ?? null;
+    if (attributeChanged && !eventName) changedFrom = attributeOf(attributeChanged);
     const result = (fullTimedOut) => ({
       timeOrigin: performance.timeOrigin,
       installedMs,
@@ -132,16 +143,8 @@ export function observeSurface({
       }
       return false;
     };
-    const inOrder = (text, characters) => {
-      const haystack = text.toLowerCase();
-      let at = 0;
-      for (const character of characters.toLowerCase()) {
-        at = haystack.indexOf(character, at);
-        if (at < 0) return false;
-        at++;
-      }
-      return true;
-    };
+    const highlight = (element) =>
+      [...(element?.querySelectorAll("mark") ?? [])].map((mark) => mark.textContent).join("");
     const matches = () => {
       if (document.visibilityState !== "visible" || (eventName && triggerMs === null)) return null;
       const nodes = document.querySelectorAll(target);
@@ -149,10 +152,18 @@ export function observeSurface({
       if (focused !== null && !document.activeElement?.matches(focused)) return null;
       if (value !== null && nodes[0].value !== value) return null;
       if (
-        firstTextMatches !== null &&
-        !inOrder(firstOf(countSelector ?? target)?.textContent ?? "", firstTextMatches)
+        textEquals !== null &&
+        (nodes[0].textContent ?? "").toLowerCase() !== textEquals.toLowerCase()
       )
         return null;
+      if (
+        highlightEquals !== null &&
+        highlight(firstOf(countSelector ?? target)).toLowerCase() !== highlightEquals.toLowerCase()
+      )
+        return null;
+      if (attributeEquals !== null && attributeOf(attributeEquals) !== attributeEquals.value)
+        return null;
+      if (attributeChanged !== null && attributeOf(attributeChanged) === changedFrom) return null;
       return nodes;
     };
     const fullReached = () => document.querySelectorAll(target).length >= fullCount;

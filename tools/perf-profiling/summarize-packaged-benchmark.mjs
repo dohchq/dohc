@@ -45,6 +45,8 @@ export async function summarize(data, readLog = async () => "") {
         windowControlObservedMs: startup.windowControlObservedMs,
         launchStages: startup.launchStages,
         rendererReadiness: startup.rendererReadiness,
+        splitsMsSinceHarnessSpawn: startup.splits ?? null,
+        splitsComplete: startup.splitsComplete ?? null,
         v8MainLogs: startup.v8MainLogs,
       });
     }
@@ -84,6 +86,26 @@ export async function summarize(data, readLog = async () => "") {
     ),
     warmSwitchEditableObservedMs: stats(
       data.runs.flatMap((r) => (r.switches ?? []).map((s) => s.editablePaintObservedMs)),
+    ),
+    startupSplitsMs: Object.fromEntries(
+      ["fresh", "restart"].map((phase) => {
+        const splits = startupEvidence
+          .filter((row) => row.phase === phase && row.splitsMsSinceHarnessSpawn)
+          .map((row) => row.splitsMsSinceHarnessSpawn);
+        const names = new Set(splits.flatMap((row) => Object.keys(row.firstMountMs)));
+        return [
+          phase,
+          {
+            editorEditableMs: stats(splits.map((row) => row.editorEditableMs)),
+            responseEndMs: stats(splits.map((row) => row.responseEndMs)),
+            bundleEvaluatedMs: stats(splits.map((row) => row.bundleEvaluatedMs)),
+            elapsedBootMs: stats(splits.map((row) => row.elapsedBootMs)),
+            firstMountMs: Object.fromEntries(
+              [...names].map((name) => [name, stats(splits.map((row) => row.firstMountMs[name]))]),
+            ),
+          },
+        ];
+      }),
     ),
     nativeSwitchPhasesMs: {},
     switchLongTasks: {},
@@ -155,7 +177,17 @@ function automationSummary(runs) {
   );
   if (!phases.length) return null;
   const unique = (values) => [...new Set(values.filter((value) => value !== undefined))];
+  // The harness writes automations.yaml again when the app left the document buttons disabled.
+  const rewritten = phases.filter((phase) => phase.document?.seed?.automationsRewritten).length;
   const summary = {
+    ...(rewritten
+      ? {
+          notes: [
+            `${rewritten} of ${phases.length} runs wrote automations.yaml again because the app left the document automation buttons disabled; their document cases ran on the second write.`,
+          ],
+        }
+      : {}),
+    automationsRewritten: rewritten,
     findCap: unique(phases.map((phase) => phase.findCap)),
     writeCap: unique(phases.map((phase) => phase.writeCap)),
     fixtureSha256: unique(phases.map((phase) => phase.fixtureSha256)),
@@ -242,6 +274,9 @@ function surfaceSummaries(runs) {
   const goTo = of("goTo"),
     palette = of("commandPalette"),
     searches = of("search").flat(),
+    typedSearches = of("searchTyped"),
+    bursts = of("chatBurst"),
+    composers = of("chatComposer"),
     chats = of("chatHistory"),
     collections = of("collection"),
     soaks = of("soak");
@@ -251,8 +286,11 @@ function surfaceSummaries(runs) {
           query: unique(goTo.map((g) => g.query)),
           coldOpenToEditableInputPaintedMs: stats(goTo.map((g) => g.cold.keydownToPaintedMs)),
           warmOpenToEditableInputPaintedMs: stats(goTo.map((g) => g.warm.keydownToPaintedMs)),
-          // Each keystroke ends when the input echoes the prefix and the first ranked row contains it in
-          // order. The other rows are not checked, so this is not a full re-ranking time.
+          warmOpenAfterFileOpenToEditableInputPaintedMs: stats(
+            goTo.map((g) => g.warmAfterOpen?.keydownToPaintedMs),
+          ),
+          // Each keystroke ends when the input echoes the prefix and the first row highlights the whole
+          // prefix, which only the ranking for that prefix does. Later rows are not checked.
           keystrokeToFirstMatchPaintedMs: stats(
             goTo.flatMap((g) => g.keystrokes.map((k) => k.keydownToPaintedMs)),
           ),
@@ -308,6 +346,37 @@ function surfaceSummaries(runs) {
             ];
           }),
         )
+      : null,
+    // Each key ends on its own search: the first result highlights the trimmed query, or, when the
+    // trimmed query is unchanged, that search completes.
+    searchTyped: typedSearches.length
+      ? {
+          query: unique(typedSearches.map((t) => t.query)),
+          keystrokeToResultsPaintedMs: stats(
+            typedSearches.flatMap((t) => t.keystrokes.map((k) => k.keydownToResultsPaintedMs)),
+          ),
+        }
+      : null,
+    chatBurst: bursts.length
+      ? {
+          messages: unique(bursts.map((b) => b.messages)),
+          cpuMs: Object.fromEntries(
+            ["main", "renderer", "engine", "gpu", "utility"].map((kind) => [
+              kind,
+              stats(bursts.map((b) => b.cpuMs?.[kind])),
+            ]),
+          ),
+        }
+      : null,
+    chatComposer: composers.length
+      ? {
+          composers: unique(composers.map((c) => c.composer)),
+          posts: unique(composers.map((c) => c.posts)),
+          postCardsMounted: stats(composers.map((c) => c.postCardsMounted)),
+          keystrokeToPaintedMs: stats(
+            composers.flatMap((c) => c.samples.map((sample) => sample.keydownToPaintedMs)),
+          ),
+        }
       : null,
     chatHistory: chats.length
       ? {

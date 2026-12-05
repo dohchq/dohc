@@ -4,7 +4,13 @@ import {
   resolveBuildBudget,
 } from "../rust-engine-program/build-slot.mjs";
 
-export function profilingHostContext(env = process.env) {
+export const PROFILING_SLOT = "profiling-slot";
+
+/**
+ * The registered host lanes. `profilers` adds the profiling slot itself, for a caller waiting to
+ * start a benchmark; a running benchmark leaves it out, since it holds that slot.
+ */
+export function profilingHostContext(env = process.env, { profilers = false } = {}) {
   const budget = resolveBuildBudget(env);
   const roots = budget
     ? [...new Set([budget.root, env.DOHC_VERIFICATION_SLOT_ROOT].filter(Boolean))]
@@ -12,7 +18,10 @@ export function profilingHostContext(env = process.env) {
   const lanes = roots.flatMap((root) => [
     buildQueueStatus({ root, slots: 2, kind: "verification-slot" }),
     ...(root === budget.root
-      ? [buildQueueStatus({ root, slots: budget.slots, kind: "build-slot" })]
+      ? [
+          buildQueueStatus({ root, slots: budget.slots, kind: "build-slot" }),
+          ...(profilers ? [buildQueueStatus({ root, slots: 1, kind: PROFILING_SLOT })] : []),
+        ]
       : []),
   ]);
   return { at: new Date().toISOString(), lanes };
@@ -68,7 +77,7 @@ export function acquireProfilingSlot(
     if (budget)
       lane = acquireExclusiveSlot({
         root: budget.root,
-        kind: "profiling-slot",
+        kind: PROFILING_SLOT,
         metadata,
         identityDelayMs: null,
       });

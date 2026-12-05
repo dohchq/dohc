@@ -120,6 +120,83 @@ export function observeStartupReadiness({ workspaceName, path, content, timeoutM
     check();
   });
 }
+
+export const FIRST_MOUNT_PHASES = [
+  "switch-start",
+  "session-admitted",
+  "files-painted",
+  "files-revalidated",
+  "history-ready",
+  "restored-active-surface-ready",
+];
+
+export const STARTUP_MARKS = {
+  bundleEvaluated: "dohc:boot:bundle-evaluated",
+  editorEditable: "dohc:launch:editor-editable",
+};
+
+// Serialized by Playwright into the renderer. The shell's first mount is workspace switch 1.
+export function readStartupMarks({ bundleEvaluated, editorEditable }) {
+  const navigation = performance.getEntriesByType("navigation")[0];
+  return {
+    timeOrigin: performance.timeOrigin,
+    responseEnd: navigation ? navigation.responseEnd : null,
+    marks: performance
+      .getEntriesByType("mark")
+      .filter(
+        (mark) =>
+          mark.name === bundleEvaluated ||
+          mark.name === editorEditable ||
+          mark.name.startsWith("dohc:workspace-switch:1:") ||
+          /^dohc:workspace-switch:\d+:switch-start$/.test(mark.name),
+      )
+      .map((mark) => ({
+        name: mark.name,
+        startTime: mark.startTime,
+        ...(mark.name === editorEditable ? { path: mark.detail?.path ?? null } : {}),
+      })),
+  };
+}
+
+// Converts renderer marks to milliseconds since the harness spawned the package, through the
+// renderer's timeOrigin. A mark the package never wrote stays null, and the comparator counts a
+// missing headline as a missing sample. The first-mount splits belong to switch 1 only while no
+// other switch has started, and a launch marks its editable editor at most once, for `path`.
+export function startupSplits({ timeOrigin, responseEnd, marks }, spawnedAtEpochMs, { path }) {
+  const count = (test) => marks.filter((mark) => test(mark.name)).length;
+  const switchStarts = count((name) => /^dohc:workspace-switch:\d+:switch-start$/.test(name));
+  if (switchStarts !== 1)
+    throw Error(`Expected one workspace switch before reading startup splits, saw ${switchStarts}`);
+  const editableMarks = count((name) => name === STARTUP_MARKS.editorEditable);
+  if (editableMarks > 1)
+    throw Error(`Expected at most one ${STARTUP_MARKS.editorEditable} mark, saw ${editableMarks}`);
+  const sinceSpawn = (startTime) => timeOrigin + startTime - spawnedAtEpochMs;
+  const find = (name) =>
+    marks.find((mark) => mark.name === name || mark.name.startsWith(`${name}:`));
+  const bundle = find(STARTUP_MARKS.bundleEvaluated);
+  const editable = find(STARTUP_MARKS.editorEditable);
+  if (editable && editable.path !== path)
+    throw Error(
+      `${STARTUP_MARKS.editorEditable} marked ${editable.path} before the restored ${path}`,
+    );
+  const phases = Object.fromEntries(
+    FIRST_MOUNT_PHASES.map((phase) => {
+      const mark = find(`dohc:workspace-switch:1:${phase}`);
+      return [phase, mark ? sinceSpawn(mark.startTime) : null];
+    }),
+  );
+  return {
+    // The J1 headline: the first editable rich editor mounting.
+    editorEditableMs: editable ? sinceSpawn(editable.startTime) : null,
+    responseEndMs: responseEnd === null ? null : sinceSpawn(responseEnd),
+    bundleEvaluatedMs: bundle ? sinceSpawn(bundle.startTime) : null,
+    // Elapsed boot time: loading, parsing and evaluating the module graph.
+    elapsedBootMs: bundle && responseEnd !== null ? bundle.startTime - responseEnd : null,
+    firstMountMs: phases,
+    listingSource: find("dohc:workspace-switch:1:files-painted")?.name.split(":")[4] ?? null,
+  };
+}
+
 export function startupTargetFromRegistry(registry, fixtureWorkspaces) {
   // A new process has no preferredWorkspaceId, so it opens the entry with the latest
   // lastOpenedAt, the first one on ties, else the first entry. This mirrors

@@ -16,6 +16,9 @@ import "@fontsource/ibm-plex-mono/500.css";
 import "katex/dist/katex.min.css";
 import "./styles.css";
 
+// Imports evaluate first, so this marks the end of bundle evaluation. The packaged benchmark reads it.
+performance.mark("dohc:boot:bundle-evaluated");
+
 // styles.css scopes platform chrome (scrollbars, cursors) by this attribute.
 if (window.dohcDesktop) document.documentElement.dataset.platform = window.dohcDesktop.platform;
 initTheme();

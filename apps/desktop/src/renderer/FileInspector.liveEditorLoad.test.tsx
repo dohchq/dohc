@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { FileInspector } from "./FileInspector";
+import { resetEditorEditableMarkForTests } from "./MarkdownView";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { stubEditorGlobals } from "./FileInspector.editor-fixture";
@@ -33,6 +34,24 @@ vi.mock("@dohc/ydoc-projection/body-sequence-tiptap", async (importOriginal) => 
 });
 
 const NOTE = "# Plan\n\nBase paragraph.\n";
+// The packaged benchmark's launch headline, with whether the editor was writable as it was marked.
+function watchEditableMarks() {
+  const mark = performance.mark.bind(performance);
+  const marked: Array<{ path: unknown; writable: boolean }> = [];
+  const spy = vi
+    .spyOn(performance, "mark")
+    .mockImplementation((name: string, options?: PerformanceMarkOptions) => {
+      if (name === "dohc:launch:editor-editable")
+        marked.push({
+          path: (options?.detail as { path?: unknown } | undefined)?.path,
+          writable: !!document.querySelector(
+            "[data-testid='view-markdown'] .ProseMirror[contenteditable='true']",
+          ),
+        });
+      return mark(name, options);
+    });
+  return { marked, restore: () => spy.mockRestore() };
+}
 
 function heldOpenBridge() {
   const serverDoc = markdownToYDoc(NOTE);
@@ -183,11 +202,13 @@ afterEach(async () => {
   await settleAfterUnmount();
   await disposeEngineDocLeasesForTests();
   resetSharedLocalDocumentsForTests();
+  resetEditorEditableMarkForTests();
   vi.unstubAllGlobals();
 });
 
 describe("a live note whose editor code loads after it opens", () => {
-  it("keeps its read-only text and its place until the editor replaces it, with no loading rows between", async () => {
+  // A restored tab passes no onEditorReady, unlike a new page.
+  it("keeps its read-only text and its place until the editor replaces it, with no loading rows between, and marks the editable editor once", async () => {
     stubEditorGlobals();
     const { bridge, bind } = heldOpenBridge();
     vi.stubGlobal("dohcDesktop", bridge);
@@ -204,6 +225,7 @@ describe("a live note whose editor code loads after it opens", () => {
     });
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
     const restoreLayout = stubPaneLayout();
+    const editable = watchEditableMarks();
     try {
       render(<FileInspector workspaceId="ws-1" path="a.md" />);
       await waitFor(() =>
@@ -219,6 +241,7 @@ describe("a live note whose editor code loads after it opens", () => {
       bind();
       await act(async () => {});
       expect(screen.getByTestId("view-markdown").textContent).toContain("Base paragraph.");
+      expect(editable.marked).toEqual([]);
 
       code.editor.release();
       await act(async () => {
@@ -226,21 +249,57 @@ describe("a live note whose editor code loads after it opens", () => {
       });
       await act(async () => {});
       expect(screen.getByTestId("view-markdown").textContent).toContain("Base paragraph.");
+      expect(editable.marked).toEqual([]);
 
       code.collaboration.release();
       await screen.findByTestId("markdown-editor");
       await waitFor(() =>
         expect(screen.getByTestId("view-markdown").textContent).toContain("Base paragraph."),
       );
+      expect(editable.marked).toEqual([{ path: "a.md", writable: true }]);
     } finally {
       observer.disconnect();
       restoreLayout();
+      editable.restore();
     }
 
     const shown = frames.findIndex((frame) => frame.text);
     expect(shown).toBeGreaterThanOrEqual(0);
     expect(frames.slice(shown).filter((frame) => frame.rows || !frame.text)).toEqual([]);
     expect(frames.find((frame) => frame.editor)?.top).toBe(600);
+  });
+
+  // The editor attaches while live editing is paused, so only the view's passive effect, after
+  // MarkdownEditor applies `editable`, can mark it.
+  it("marks the editor editable once, after a read-only editor becomes writable", async () => {
+    stubEditorGlobals();
+    const { bridge, bind } = heldOpenBridge();
+    vi.stubGlobal("dohcDesktop", bridge);
+    const restoreLayout = stubPaneLayout();
+    const editable = watchEditableMarks();
+    try {
+      const view = render(
+        <FileInspector workspaceId="ws-1" path="a.md" liveEditingPaused="refused" />,
+      );
+      await waitFor(() => expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(1));
+      bind();
+      await screen.findByTestId("markdown-editor");
+      await waitFor(() =>
+        expect(
+          screen.getByTestId("view-markdown").querySelector(".tiptap[contenteditable='false']"),
+        ).not.toBeNull(),
+      );
+      await act(async () => {});
+      expect(editable.marked).toEqual([]);
+
+      view.rerender(<FileInspector workspaceId="ws-1" path="a.md" />);
+      await waitFor(() => expect(editable.marked).toEqual([{ path: "a.md", writable: true }]));
+      await act(async () => {});
+      expect(editable.marked).toHaveLength(1);
+    } finally {
+      restoreLayout();
+      editable.restore();
+    }
   });
 
   it("moves the editor to where the person was reading once its content is tall enough", async () => {

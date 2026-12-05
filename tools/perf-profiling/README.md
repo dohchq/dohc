@@ -18,6 +18,9 @@ node tools/perf-profiling/summarize-packaged-benchmark.mjs C:/perf/baseline-1
 ```
 
 Use `--label candidate` for the candidate. Keep the workload settings identical. Alternate baseline and candidate runs.
+To alternate them for you and compare every journey pair by pair, use the [paired comparison](#paired-comparison).
+
+`--admission true` makes a run take profiling admission: the harness refuses to start while a registered build or verification job holds its lane, and stops if one starts during the run. Presence always takes admission. Other scenarios skip it by default, so a preview smoke on a shared host does not fail behind another session's build. The paired runner passes `--admission true` on every run.
 
 Each receipt records `settings.metricVersion`. Version 2 times a document open from the Explorer click; the harness first scrolls a virtualized row into view outside the timing. Version 1 receipts, which have no setting, included that scroll. The comparison refuses receipts of different versions.
 
@@ -70,10 +73,12 @@ The end rule is the same for all four. Visible means the first frame where no an
 entrance animation counts from that frame, and `entranceAnimating` records whether it was still running. The harness
 wall time sits beside each timing in the receipt.
 
-- `--files 5000 --scenario go-to`: Ctrl+P to a focused Go to input, then `fixture-004242` one keystroke at a time, then a warm reopen. Each keystroke ends when the input echoes the prefix and the first ranked row contains its characters in order. The summary calls this `keystrokeToFirstMatchPaintedMs`; it does not check the other rows, so it is not a full re-ranking time. After the last keystroke the first ranked row must be `fixture-004242.txt`.
+- `--files 5000 --scenario go-to`: Ctrl+P to a focused Go to input, then `fixture-004242` one keystroke at a time, then a warm reopen. Each keystroke ends when the input echoes the prefix and the first row's highlighted characters are the whole prefix. The palette ranks and highlights rows in one render, so that row is the one the ranking for this prefix puts first. A row still ranked for the previous prefix highlights fewer characters, even when its name contains the new prefix, so it never ends a key. The summary calls this `keystrokeToFirstMatchPaintedMs`. After the last keystroke the first ranked row must be `fixture-004242.txt`. The harness then opens `fixture-004242.txt` with Enter and waits until its tab is selected and its text `fixture 4242.` shows, outside any timing. It then times one more warm reopen (`warmOpenAfterFileOpenToEditableInputPaintedMs`).
 - `--scenario command-palette`: Ctrl+Shift+P to the first command row, then a warm reopen. Every palette close first waits until no animation runs on the palette or its ancestors. Go to's typing already outlasts the entrance animation; the wait gives the command palette's warm reopen the same settled start.
-- `--files 5000 --scenario search`: the Search rail button to a focused input, then `fixture` and `fixture 4242.` submitted with Enter, each to its first result row and to the complete state.
+- `--files 5000 --scenario search`: the Search rail button to a focused input, then `fixture` and `fixture 4242.` submitted with Enter, each to its first result row and to the complete state. The harness then clears the input and types `fixture 4242.` one key at a time. The engine trims the query before it highlights, so `fixture ` highlights `fixture`. A key that changes the trimmed query ends when the first result row's highlight equals that trimmed query. Search keeps the previous query's rows on screen, and their highlight shows an earlier prefix, so they never end such a key. Every key also waits for its own search, with a new search id. A key that leaves the trimmed query unchanged, such as the space, shows the same rows and highlight as the key before it, so it ends when that search completes. Each key records which rule ended it in `endedOn`: `highlight` or `complete`.
 - `--files 5000 --scenario go-to-mixed`: runs the same Go to samples after provisioning the admitted mixed-kind workload through a dedicated test relay. This arm signs in and relaunches. Use the signed-out `go-to` arm for Pass A comparisons.
+- `--files 5000 --scenario chat-burst`: with `small.md` open, an agent posts one #general message and 29 replies through the checkout CLI, after main, the renderer and the engine are quiet. The receipt records CPU per process kind from before the first post until main, the renderer and the engine are quiet again. Quiet includes the renderer, so the closing snapshot keeps the renderer's work on the last reply. The paired headline metrics are main and renderer CPU.
+- `--files 5000 --scenario chat-composer [--chat-messages 50]`: seeds `--chat-messages` top-level #general posts (not replies) through the checkout CLI, opens the channel, and waits until the feed has loaded them: a feed row's `aria-setsize` equals the posts seeded and no loading state shows. The feed is virtualised, so the harness counts its length, not its cards; a feed that never lists them fails the run. It then types `--keystrokes` keys in the composer. A textarea's value change fires no DOM mutation, so each key's `keydownToPaintedMs` is its EventLatency trace slice, as in presence typing, and a key the trace cannot match fails the run. The receipt records the posts seeded (`posts`, and `settings.chatMessages`), the post cards the loaded feed mounted (`postCardsMounted`, at least 1), and the trace's path and validation. The paired runner uses the default 50.
 - `--scenario chat-history [--chat-messages 200]`: seeds one #general post and its replies through `packages/cli/bin/dohc.js` against the running package, restarts, then opens the channel to its post card and the thread to its first and to all comment rows. One observer carries both comment milestones from the same click.
 - `--scenario collection [--records 500] [--find-cap 50] [--write-cap 200]`: seeds `records/collection.yaml` and Markdown records with pre-minted ids, waits for the Explorer to mark the folder as a Collection, then opens it to the first table rows. It then runs the typing workload in `small.md`, then the automation phase described below.
 - `--scenario presence [--presence-peers 2]`: owner typing at the end of rich documents with 100 and 5,000 paragraphs, first solo and then with admitted remote editors. See [Presence typing](#presence-typing).
@@ -132,8 +137,15 @@ A run refused before saving its first plan leaves its times and count missing. A
 Soak growth includes allocator and garbage-collector timing. It is not a leak proof.
 A chat lane with a long history has no seeding path outside the product UI or the engine daemon, so the benchmark does not measure it.
 
-Startup waits for a naturally visible app window and editable DOM, then two animation frames.
-Observed latency includes CDP, window verification, and scheduling. Window verification is not subtracted.
+Startup's headline is `startup.splits.editorEditableMs`: the app's own `dohc:launch:editor-editable` mark, converted through the renderer's `timeOrigin` to time since the harness spawned the package.
+MarkdownView records that mark once per process, at the first commit where a rich editor's own DOM is writable, with the document's path.
+The harness refuses a launch whose mark names another document, or whose renderer started more than one workspace switch.
+A launch without the mark keeps a null headline, and the paired comparison counts it as a missing sample.
+The harness still waits for a naturally visible app window and the expected editable document, then two animation frames.
+That wait validates the launch. Its observed latency, `editablePaintObservedMs`, includes CDP, window verification, and scheduling, and stays in the receipt as a secondary field.
+Only the startup journey reads the marks. `startup.splits` also holds the first mount's `dohc:workspace-switch:1:*` marks in milliseconds since spawn.
+It also holds `elapsedBootMs`, from Navigation Timing `responseEnd` to the `dohc:boot:bundle-evaluated` mark at the top of `main.tsx`.
+That interval covers loading, parsing, and evaluating the module graph.
 `spawnedObservedMs` includes synchronous spawn and receipt writes; it is not OS process birth.
 Native launch marks start at module evaluation. Renderer paint timestamps are aligned with the harness spawn wall clock.
 Workspace-switch phases come from production performance entries; external click-to-editable observations remain separate.
@@ -152,6 +164,48 @@ Main profiling must produce a log matching the recorded main PID.
 CPU-profiled runs and `--heap-snapshot-minutes` runs are marked diagnostic in summaries.
 The comparison command refuses diagnostic runs. Use separate uninstrumented soaks for the memory budgets.
 
+### Paired comparison
+
+The paired runner alternates the two packages one unprofiled run at a time. Pair 1 runs the baseline first, pair 2 the candidate first, and so on.
+Startup runs 10 pairs by default, and every other journey runs 5:
+
+```powershell
+node tools/perf-profiling/paired-benchmark.mjs --baseline-binary C:/packages/base/dohc.exe --baseline-commit <full-SHA> --candidate-binary C:/packages/next/dohc.exe --candidate-commit <full-SHA> --output C:/perf/paired-1
+node tools/perf-profiling/compare-paired-benchmark.mjs C:/perf/paired-1 --target go-to.keystrokeMs --noise C:/perf/noise.json
+```
+
+`--journeys` selects journeys, and `--pairs` and `--startup-pairs` change the pair counts. Each run is one `packaged-benchmark.mjs --runs 1 --admission true` invocation, which takes profiling admission itself.
+The runner writes `paired.json` after every run.
+
+When admission refuses a run, or stops it because a registered build or verification job started, the runner waits. Another benchmark holding the profiling slot counts the same way. Every 30 seconds it checks the host and logs the busy lane kinds, including `profiling-slot`. Once no lane has an owner or waiter, it redoes the whole pair from its first side, so a pair's two runs stay adjacent. The earlier attempt's directories move to `<directory>.attempt-<n>`. Refused runs and waits count toward `--max-wait-hours` (default 8). At the cap the runner stops with status `admission-timeout` and keeps completed pairs. Any other failed run stops the runner with status `failed`. A failed paired run cannot resume, since its failure stays in the sample; start a new paired run with a new `--output`.
+
+To resume, rerun the same command with the same `--output`. The runner keeps every complete pair, redoes a half-finished one, and continues the plan. It refuses to resume when the package paths, commits, package digests, pair counts, journeys, harness arguments, or harness files differ, or when the run is already complete or failed.
+A package digest is one SHA-256 over `dohc.exe`, `resources/app.asar`, and `resources/workspace-engine/dohc-workspace-engine.exe`, plus the capture reader when the package has one: every file under `resources/engine-reader` and the Node runtime it runs on, `resources/app-compiler/node.exe`. The runner refuses a package missing any of the first three. Each receipt records its package digest, and the comparator fails a run whose digest is not its planned side's.
+The harness fingerprint (`harnessSha256`) is one SHA-256 over every script in this directory except the tests and the comparator, the checkout CLI in `packages/cli`, the process runner in `scripts/verification`, and the build-slot and git modules the harness imports. A changed default workload refuses the resume too.
+
+The `collection` journey passes `--collection-open-only true`, so each run stops once the Collection's first rows paint; the comparator reads nothing after that.
+
+The comparator reads each journey's headline metrics and compares them pair by pair. It writes `paired-comparison.json` and exits 1 on failure.
+A difference is candidate minus baseline. Lower is better for every metric.
+
+- A `--target` metric, or every metric under a prefix such as `startup`, must improve. Its median difference must beat the largest of 5% of the baseline median, twice its noise floor, and 8 ms for times. The candidate must also win 80% of pairs: 4 of 5, or 8 of 10 in each startup phase.
+- Every other metric fails when its median difference exceeds the largest of 5%, twice its noise floor, and 17 ms for times. CPU, memory, and idle metrics use the percentage and the noise floor only.
+- A p90 keystroke only guards against regression, even under a target prefix.
+- A missing receipt or sample fails, including one key or one run of a journey: the comparator never computes a median or percentile from fewer samples than planned. A profiled receipt and an incomplete run also fail.
+- A run with a failed attempt fails even when a later attempt completed, since redoing only the failures would bias the sample.
+- A journey with fewer than 5 pairs, or startup with fewer than 10, is a smoke result: it fails with a problem that names the pairs it had.
+- The noise floor is required. A comparison fails without `--noise`, and fails for every compared metric the noise file has no floor for.
+
+To measure the noise floor, run the paired runner with the same package on both sides. Then write the floor:
+
+```powershell
+node tools/perf-profiling/compare-paired-benchmark.mjs C:/perf/noise-run --noise-out C:/perf/noise.json
+```
+
+The floor is the 80th percentile of the absolute per-pair differences for each metric. Pass the file to later comparisons with `--noise`.
+The noise file records the harness fingerprint and each journey's harness arguments. `--noise` refuses a file whose fingerprint differs from the paired run's, or whose arguments for any compared journey differ or are missing, and names the journey.
+`--noise-out` refuses two different package digests, an incomplete paired run, a smoke result, and a run with any missing receipt or sample. It checks all of these before writing any file, so a refusal writes nothing. With `--noise-out` the exit code reports only whether the noise file was written, since a noise run has no floor of its own to compare against.
+
 ### Presence typing
 
 Run each package in the reserved measurement slot. Use the same command settings on both sides:
@@ -163,7 +217,6 @@ node tools/perf-profiling/compare-packaged-benchmark.mjs <baseline-directory> <c
 ```
 
 Use `--label candidate` for the second package. Presence refuses fewer than five runs and accepts two to eight peers.
-It uses the existing profiling admission to refuse overlap with registered builds and verification jobs.
 
 Each run first opens both documents in the package, then closes it before reading their canonical engine snapshots.
 The desktop E2E helper `presenceBenchmark.ts` creates an isolated local relay deployment and a TLS endpoint using the checkout's test CA.
