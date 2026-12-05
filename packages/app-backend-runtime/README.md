@@ -88,7 +88,7 @@ The runtime pins `quickjs-emscripten` to `0.32.0`.
 The inspected upstream source is [commit df4efb9ef2cb25c417ecb57986da462d11b244ed](https://github.com/justjake/quickjs-emscripten/tree/df4efb9ef2cb25c417ecb57986da462d11b244ed), the published package's `gitHead`.
 Its `runtime.ts` and `c/interface.c` implement explicit stack, interrupt, and module-loader controls.
 Its `context.ts` implements host callbacks through QuickJS handles.
-This package uses an explicit runtime and context for those controls. One-shot snapshot evaluations instantiate the release build's Wasm with its own memory for each operation; persistent workers keep one Wasm instance for the current memory limit and restore its linear memory from a clean pre-operation snapshot before each operation.
+This package uses an explicit runtime and context for those controls. One-shot snapshot evaluations instantiate the release build's Wasm with its own memory for each operation; persistent workers keep one Wasm instance for the current memory limit and restore its linear memory from a clean pre-operation snapshot before each operation. Snapshot reseeding locates QuickJS's RNG state via `vm.ctx.value` at boot; recheck that probe when upgrading `quickjs-emscripten`.
 
 Focused tests cover candidate isolation, changesets, SQL access, read-only calls, loops, allocation pressure, serialization getters, native SQL timeouts, refusal, attachment scope, and cancellation.
 These tests do not establish shared commit, publication, or packaged desktop behavior.

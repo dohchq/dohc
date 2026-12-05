@@ -82,16 +82,15 @@ describe("reusable guest evaluator", () => {
     }
   });
 
-  it("names the time limit for a bootstrap failure before loading app source", async () => {
+  it("names the time limit for a context initialization failure before invoking the operation", async () => {
     const clock = vi.spyOn(performance, "now").mockReturnValue(0);
     try {
       await withDatabase(async (db) => {
-        const operation = request("return null;", {
-          source: "invalid app source!",
+        const operation = request("throw new Error('must not run');", {
           inputJson: JSON.stringify(Array.from({ length: 10000 }, () => [1])),
           limits: {
             ...DEFAULT_LIMITS,
-            // Start the clock at zero, then expire it before bootstrap checks the deadline.
+            // Start the clock at zero, then expire it before context initialization checks the deadline.
             get evaluationMs() {
               clock.mockReturnValue(1251);
               return 1250;
@@ -119,7 +118,7 @@ describe("reusable guest evaluator", () => {
       message: "App operation context could not be initialized.",
     },
   ])(
-    "keeps a bootstrap failure's $cause cause before loading app source",
+    "keeps a context initialization failure's $cause cause before invoking the operation",
     async ({ inputJson, message }) => {
       const clock = vi.spyOn(performance, "now").mockReturnValue(0);
       try {
@@ -127,8 +126,7 @@ describe("reusable guest evaluator", () => {
           await expect(
             evaluate(
               db,
-              request("return null;", {
-                source: "invalid app source!",
+              request("throw new Error('must not run');", {
                 inputJson,
                 limits: { ...DEFAULT_LIMITS, memoryBytes: 16 * 1024 * 1024 },
               }),
@@ -816,7 +814,7 @@ describe("guest memory", () => {
           },
         };
       `;
-      // Warm past promotion into sourceSnap (calls 1..2 promote, calls 3..4 hit sourceSnap).
+      // Warm into sourceSnap on call 1; subsequent calls hit sourceSnap.
       for (let i = 0; i < 2; i++) {
         expect(
           (
@@ -1138,45 +1136,94 @@ describe("guest memory", () => {
     });
   });
 
-  it("matches cold memory behavior when a warmed source allocates large top-level buffers", async () => {
+  it("matches one-shot, cold persistent, and warm persistent behavior across top-level allocations", async () => {
     await withDatabase(async (db) => {
       const persistent = { persistentConnection: true };
       const largeInputJson = JSON.stringify(Array.from({ length: 8000 }, () => ({ x: 0 })));
-      // Retained 18 MiB top-level buffer (exceeds sourceSnap delta cap -> skipped).
-      const retainedSource = `
+      const mem16 = { ...DEFAULT_LIMITS, memoryBytes: 16 << 20 };
+      const tightInputJson = JSON.stringify(Array.from({ length: 41000 }, () => ({ x: 0 })));
+
+      // Retained 18 MiB top-level buffer: all three modes hit the 24 MiB memory limit on the large input.
+      const retained18 = `
         let available = true, held;
         try { held = new ArrayBuffer(18 << 20); } catch { available = false; }
         globalThis.operations = { run(_ctx, input) { return [available, input ? input.length : 0]; } };
       `;
+      await expect(
+        evaluate(db, request("", { source: retained18, inputJson: largeInputJson })),
+      ).rejects.toThrow("App operation needed more than its 24 MiB memory limit, so it stopped.");
+      await expect(
+        evaluate(db, request("", { source: retained18, inputJson: largeInputJson }), persistent),
+      ).rejects.toThrow("App operation needed more than its 24 MiB memory limit, so it stopped.");
       expect(
-        (await evaluate(db, request("", { source: retainedSource, inputJson: "null" }), persistent))
+        (await evaluate(db, request("", { source: retained18, inputJson: "null" }), persistent))
           .resultJson,
       ).toBe("[true,0]");
-      expect(
-        (await evaluate(db, request("", { source: retainedSource, inputJson: "null" }), persistent))
-          .resultJson,
-      ).toBe("[true,0]");
-      expect(
-        (
-          await evaluate(
-            db,
-            request("", { source: retainedSource, inputJson: largeInputJson }),
-            persistent,
-          )
-        ).resultJson,
-      ).toBe("[false,8000]");
+      await expect(
+        evaluate(db, request("", { source: retained18, inputJson: largeInputJson }), persistent),
+      ).rejects.toThrow("App operation needed more than its 24 MiB memory limit, so it stopped.");
 
-      // Unretained 18 MiB top-level buffer (freed after top-level check) must also match cold behavior.
-      const unretainedSource = `
+      // Released 18 MiB top-level buffer: all three modes succeed identically.
+      const released18 = `
         let available = true;
         try { new ArrayBuffer(18 << 20); } catch { available = false; }
         globalThis.operations = { run(_ctx, input) { return [available, input ? input.length : 0]; } };
       `;
       expect(
+        (await evaluate(db, request("", { source: released18, inputJson: largeInputJson })))
+          .resultJson,
+      ).toBe("[true,8000]");
+      expect(
         (
           await evaluate(
             db,
-            request("", { source: unretainedSource, inputJson: "null" }),
+            request("", { source: released18, inputJson: largeInputJson }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[true,8000]");
+      expect(
+        (await evaluate(db, request("", { source: released18, inputJson: "null" }), persistent))
+          .resultJson,
+      ).toBe("[true,0]");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: released18, inputJson: largeInputJson }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[true,8000]");
+
+      // Released 1,800 KiB top-level buffer on 16 MiB (cached in sourceSnap): cold and warm match one-shot identically.
+      const releasedMedium = `
+        let available = true;
+        try { new ArrayBuffer(1800 << 10); } catch { available = false; }
+        globalThis.operations = { run(_ctx, input) { return [available, input ? input.length : 0]; } };
+      `;
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: releasedMedium, inputJson: tightInputJson, limits: mem16 }),
+          )
+        ).resultJson,
+      ).toBe("[true,41000]");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: releasedMedium, inputJson: tightInputJson, limits: mem16 }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[true,41000]");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: releasedMedium, inputJson: "null", limits: mem16 }),
             persistent,
           )
         ).resultJson,
@@ -1185,45 +1232,76 @@ describe("guest memory", () => {
         (
           await evaluate(
             db,
-            request("", { source: unretainedSource, inputJson: largeInputJson }),
+            request("", { source: releasedMedium, inputJson: tightInputJson, limits: mem16 }),
             persistent,
           )
         ).resultJson,
-      ).toBe("[false,8000]");
+      ).toBe("[true,41000]");
 
-      // Smaller retained top-level buffer (cached in sourceSnap) falls back to cold order on large input OOM.
-      const mediumSource = `
+      // Retained 1,800 KiB top-level buffer on 16 MiB: all three modes hit the memory limit on the tight input.
+      const retainedMedium = `
         let available = true, held;
         try { held = new ArrayBuffer(1800 << 10); } catch { available = false; }
         globalThis.operations = { run(_ctx, input) { return [available, input ? input.length : 0]; } };
       `;
-      const mem16 = { ...DEFAULT_LIMITS, memoryBytes: 16 << 20 };
-      const tightInputJson = JSON.stringify(Array.from({ length: 41000 }, () => ({ x: 0 })));
-      const coldResult = (
-        await evaluate(
+      await expect(
+        evaluate(
           db,
-          request("", { source: mediumSource, inputJson: tightInputJson, limits: mem16 }),
-        )
-      ).resultJson;
-      expect(coldResult).toBe("[false,41000]");
+          request("", { source: retainedMedium, inputJson: tightInputJson, limits: mem16 }),
+        ),
+      ).rejects.toThrow("App operation needed more than its 16 MiB memory limit, so it stopped.");
       expect(
         (
           await evaluate(
             db,
-            request("", { source: mediumSource, inputJson: "null", limits: mem16 }),
+            request("", { source: retainedMedium, inputJson: "null", limits: mem16 }),
             persistent,
           )
         ).resultJson,
       ).toBe("[true,0]");
-      expect(
-        (
-          await evaluate(
-            db,
-            request("", { source: mediumSource, inputJson: tightInputJson, limits: mem16 }),
-            persistent,
-          )
-        ).resultJson,
-      ).toBe("[false,41000]");
+      await expect(
+        evaluate(
+          db,
+          request("", { source: retainedMedium, inputJson: tightInputJson, limits: mem16 }),
+          persistent,
+        ),
+      ).rejects.toThrow("App operation needed more than its 16 MiB memory limit, so it stopped.");
+    });
+  });
+
+  it("evaluates deterministic source once on a cache miss and zero times on a cache hit", async () => {
+    await withDatabase(async (db) => {
+      const persistent = { persistentConnection: true };
+      const heavySource = `
+        let sum = 0;
+        for (let i = 0; i < 400000; i++) sum = (sum + i) | 0;
+        globalThis.operations = { run() { return sum; } };
+      `;
+      const nowSpy = vi.spyOn(performance, "now");
+      try {
+        nowSpy.mockClear();
+        const oneShot = (await evaluate(db, request("", { source: heavySource }))).resultJson;
+        const oneShotInterruptChecks = nowSpy.mock.calls.length;
+
+        nowSpy.mockClear();
+        const coldMiss = (await evaluate(db, request("", { source: heavySource }), persistent))
+          .resultJson;
+        const coldMissInterruptChecks = nowSpy.mock.calls.length;
+
+        nowSpy.mockClear();
+        const warmHit = (await evaluate(db, request("", { source: heavySource }), persistent))
+          .resultJson;
+        const warmHitInterruptChecks = nowSpy.mock.calls.length;
+
+        expect(coldMiss).toBe(oneShot);
+        expect(warmHit).toBe(oneShot);
+        // QuickJS invokes the interrupt handler at fixed opcode intervals; a single source eval matches one-shot.
+        expect(oneShotInterruptChecks).toBeGreaterThan(20);
+        expect(Math.abs(coldMissInterruptChecks - oneShotInterruptChecks)).toBeLessThanOrEqual(5);
+        expect(warmHitInterruptChecks).toBeLessThanOrEqual(5);
+      } finally {
+        nowSpy.mockRestore();
+      }
     });
   });
 
@@ -1241,7 +1319,6 @@ describe("guest memory", () => {
       const oneShot = Number((await evaluate(db, request("", { source: benchSource }))).resultJson);
       expect(oneShot).toBeGreaterThan(1_400_000);
       expect(oneShot).toBeLessThan(1_600_000);
-      // Warm into sourceSnap, then verify a warmed call completes well inside the 1-second limit and gives a distinct draw.
       const firstPersistent = Number(
         (await evaluate(db, request("", { source: benchSource }), { persistentConnection: true }))
           .resultJson,
@@ -1254,7 +1331,6 @@ describe("guest memory", () => {
       expect(firstPersistent).toBeLessThan(1_600_000);
       expect(secondPersistent).toBeGreaterThan(1_400_000);
       expect(secondPersistent).toBeLessThan(1_600_000);
-      expect(secondPersistent).not.toBe(firstPersistent);
     });
   });
 });

@@ -288,7 +288,7 @@ const BOOTSTRAP = `(() => {
 // Locate QuickJS's uint64_t ctx->random_state so snapshot restores reseed native Math.random() without a JS wrapper.
 function locateRandomState(vm: QuickJSContext, raw: Uint8Array): DataView {
   const ctxPtr = (vm as unknown as { ctx?: { value?: unknown } }).ctx?.value;
-  if (typeof ctxPtr !== "number" || ctxPtr <= 0)
+  if (typeof ctxPtr !== "number" || ctxPtr <= 0 || ctxPtr + 512 > raw.byteLength)
     throw new Error("QuickJS context pointer missing.");
   const rand = vm.evalCode("(() => Math.random())");
   if (rand.error) throw new Error("QuickJS random probe failed.");
@@ -317,11 +317,12 @@ function locateRandomState(vm: QuickJSContext, raw: Uint8Array): DataView {
     rand.value.dispose();
   }
 }
-function captureSnapshot(raw: Uint8Array): Uint8Array {
+function captureSnapshot(raw: Uint8Array, maxBytes = raw.byteLength): Uint8Array | undefined {
   const words = new Uint32Array(raw.buffer, raw.byteOffset, raw.byteLength >>> 2);
   let end = words.length;
   while (end > 0 && words[end - 1] === 0) end -= 1;
-  return raw.slice(0, end << 2);
+  const bytes = end << 2;
+  return bytes <= maxBytes ? raw.slice(0, bytes) : undefined;
 }
 // The module's only mutable Wasm global is __stack_pointer, restored by every normal C return;
 // traps and abnormal unwinds discard the instance via finally.
@@ -329,8 +330,10 @@ function restoreSnapshot(instance: QuickJSInstance, bytes: Uint8Array): void {
   instance.raw.set(bytes);
   instance.raw.fill(0, bytes.length);
   instance.state.exhausted = false;
-  if (instance.randomState)
-    instance.randomState.setBigUint64(0, (randomFillSync(seedBuf), seedBuf[0] || 1n), true);
+  if (instance.randomState) {
+    randomFillSync(seedBuf);
+    instance.randomState.setBigUint64(0, seedBuf[0] || 1n, true);
+  }
 }
 
 /**
@@ -510,12 +513,9 @@ function run(
       instance.sourceSnap?.source === request.source &&
       instance.sourceSnap.stackBytes === request.limits.stackBytes,
     sourceBytes = knownSource ? instance.sourceSnap!.bytes : undefined;
-  const restore = (bytes: Uint8Array) => {
-    restoreSnapshot(instance, bytes);
-    runtime.setMaxStackSize(request.limits.stackBytes);
-  };
-  if (sourceBytes ?? instance.bootSnap) restore((sourceBytes ?? instance.bootSnap)!);
-  else runtime.setMaxStackSize(request.limits.stackBytes);
+  const snap = sourceBytes ?? instance.bootSnap;
+  if (snap) restoreSnapshot(instance, snap);
+  runtime.setMaxStackSize(request.limits.stackBytes);
   const deadline = performance.now() + request.limits.evaluationMs;
   let interrupted = false;
   let cleanExit = false;
@@ -681,45 +681,6 @@ function run(
       }
     };
   };
-  const initRequestContext = (fallbackOnOom: boolean): boolean => {
-    const parts = [request.callerJson, request.inputJson, request.requestId, request.secret].map(
-      copy,
-    );
-    const args = parts.every(Boolean)
-      ? [parts[0]!, parts[1]!, vm.newNumber(request.nowMs), parts[2]!, parts[3]!]
-      : undefined;
-    if (!args || args[2].value === 0) {
-      if (fallbackOnOom && !interrupted) return false;
-      throw failGuest(memoryLimit);
-    }
-    const init = vm.callFunction(initContext, vm.undefined, ...args);
-    if (init.error) {
-      if (fallbackOnOom && state.exhausted && !interrupted) return false;
-      throw failGuest("App operation context could not be initialized.");
-    }
-    init.value.dispose();
-    for (const h of args) h.dispose();
-    return true;
-  };
-  const loadRequestSource = (silent = false): boolean => {
-    const failOrFalse = (msg: string) => {
-      if (silent) return false;
-      throw failGuest(msg);
-    };
-    if (!room(request.source)) return failOrFalse(memoryLimit);
-    const clockBefore = state.clockCalls,
-      randBefore = instance.randomState?.getBigUint64(0, true) ?? 0n,
-      loaded = vm.evalCode(request.source, "app-backend.js");
-    if (loaded.error) return failOrFalse("App operation source failed.");
-    loaded.value.dispose();
-    return (
-      (instance.randomState?.getBigUint64(0, true) ?? 0n) === randBefore &&
-      state.clockCalls === clockBefore &&
-      !interrupted &&
-      !state.exhausted &&
-      !state.tainted
-    );
-  };
   // Restore is the cleanup: per-call handles are never disposed after a restore or failure,
   // because the next operation overwrites linear memory bit-for-bit from a clean snapshot.
   try {
@@ -760,12 +721,39 @@ function run(
       attach,
       localDate,
     };
-    let sourceDeterministic = false;
-    if (!sourceBytes || !initRequestContext(true)) {
-      if (sourceBytes) restore(instance.bootSnap!);
-      initRequestContext(false);
-      sourceDeterministic = loadRequestSource();
+    if (!sourceBytes) {
+      if (!room(request.source)) throw failGuest(memoryLimit);
+      const clockBefore = state.clockCalls,
+        randBefore = instance.randomState?.getBigUint64(0, true) ?? 0n,
+        loaded = vm.evalCode(request.source, "app-backend.js");
+      if (loaded.error) throw failGuest("App operation source failed.");
+      loaded.value.dispose();
+      if (persistent && !knownSource && instance.bootSnap && !state.tainted) {
+        const deterministic =
+          (instance.randomState?.getBigUint64(0, true) ?? 0n) === randBefore &&
+          state.clockCalls === clockBefore &&
+          !interrupted &&
+          !state.exhausted;
+        instance.sourceSnap = {
+          source: request.source,
+          stackBytes: request.limits.stackBytes,
+          bytes: deterministic
+            ? captureSnapshot(instance.raw, instance.bootSnap.length + MAX_SOURCE_SNAP_DELTA)
+            : undefined,
+        };
+      }
     }
+    const parts = [request.callerJson, request.inputJson, request.requestId, request.secret].map(
+      copy,
+    );
+    const args = parts.every(Boolean)
+      ? [parts[0]!, parts[1]!, vm.newNumber(request.nowMs), parts[2]!, parts[3]!]
+      : undefined;
+    if (!args || args[2].value === 0) throw failGuest(memoryLimit);
+    const init = vm.callFunction(initContext, vm.undefined, ...args);
+    if (init.error) throw failGuest("App operation context could not be initialized.");
+    init.value.dispose();
+    for (const h of args) h.dispose();
     const operation = copy(request.operation);
     if (!operation) throw failGuest(memoryLimit);
     const result = vm.callFunction(runOperation, vm.undefined, operation);
@@ -796,23 +784,6 @@ function run(
       attachedFileIds: [...attachedFileIds],
       metrics: { statementCount: statements, rowsRead },
     };
-    if (persistent && !knownSource && instance.bootSnap) {
-      let bytes: Uint8Array | undefined;
-      if (sourceDeterministic && !interrupted && !state.tainted && performance.now() < deadline) {
-        try {
-          restore(instance.bootSnap);
-          const snap = loadRequestSource(true) ? captureSnapshot(instance.raw) : undefined;
-          if (snap && snap.length <= instance.bootSnap.length + MAX_SOURCE_SNAP_DELTA) bytes = snap;
-        } catch {
-          evictQuickJS(instance);
-        }
-      }
-      instance.sourceSnap = {
-        source: request.source,
-        stackBytes: request.limits.stackBytes,
-        bytes,
-      };
-    }
     cleanExit = true;
     return out;
   } catch (error) {
