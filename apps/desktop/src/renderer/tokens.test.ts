@@ -430,7 +430,6 @@ describe("styles.css mirrors tokens.ts", () => {
       "animation-duration: 60ms !important",
       "animation-duration: 60ms !important",
       "animation: dohc-gapcursor-blink 1.1s steps(2, start) infinite",
-      "animation: dohc-caret-label-fade 2.6s ease-out forwards",
       "animation: dohc-working-dot 1.2s ease-in-out infinite",
       "animation-delay: 0.2s",
       "animation-delay: 0.4s",
@@ -679,23 +678,6 @@ describe("the type stacks name the bundled families", () => {
     it(`${token} is the family ${specifier} declares`, () => {
       expect(declaredFamilies(specifier)).toEqual(new Set([firstFamily(fonts[token])]));
     });
-  }
-});
-
-it("keeps document caret labels at AA for every hue and neutral in both themes", () => {
-  const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
-  const label = css.match(/\.dohc-notion-editor \.collaboration-carets__label\s*\{([^}]+)\}/)![1]!;
-  expect(label.match(/\bcolor:\s*([^;]+);/)![1]!.trim()).toBe("var(--dohc-bg)");
-  for (const hue of [null, ...IDENTITY_HUES]) {
-    for (const mode of ["light", "dark"] as const) {
-      expect(
-        contrast(
-          palette[mode].bg,
-          presentationColor({ group: "label", hue, self: false }, "human", mode).stroke,
-        ),
-        `${hue ?? "neutral"} label (${mode})`,
-      ).toBeGreaterThanOrEqual(4.5);
-    }
   }
 });
 

@@ -22,7 +22,9 @@ import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import type { NativeOwnerActivation } from "../../workspace-engine-client/src/daemon/nativeOwnerActivation.js";
-import { formatOneNote } from "./import-export.js";
+import { boundary } from "./bodySequenceTestSupport.js";
+import { BODY_SEQUENCE_FIELD, BODY_SEQUENCE_SCHEMA_VERSION } from "./bodySequenceStore.js";
+import { markdownToYDoc } from "./import-export.js";
 import {
   createLiveMarkdownRegistrationValidator,
   createLiveMarkdownJournalValidator,
@@ -99,6 +101,19 @@ const host = {
 };
 const actor = { kind: "owner" as const, userId: "owner" };
 const bounds = { maxCaptureBytes: 1_000_000, maxBytesPerDrain: 1_000_000 };
+// A note with one paragraph per Markdown paragraph, written past the limits a new note must fit.
+function tooLargeToFit(markdown: string) {
+  const doc = new Y.Doc(),
+    sequence = doc.getText(BODY_SEQUENCE_FIELD);
+  doc.getMap("meta").set("schemaVersion", BODY_SEQUENCE_SCHEMA_VERSION);
+  sequence.applyDelta(
+    markdown
+      .split("\n\n")
+      .filter(Boolean)
+      .flatMap((line) => [{ insert: boundary() }, { insert: line }]),
+  );
+  return doc;
+}
 // A `large` note is not validated here; its projections are placeholders that only a finished validation would refuse.
 function fixture(note = "Original", large = false, clientID?: number, lineageEpoch?: string) {
   const root = mkdtempSync(join(tmpdir(), "dohc-service-activation-")),
@@ -107,7 +122,7 @@ function fixture(note = "Original", large = false, clientID?: number, lineageEpo
     raw = new DatabaseSync(path);
   const history = createLiveJournalHistoryAuthority({ namespace: "history", reconciled: true }),
     store = storage.createServiceActivationStore(history);
-  const doc = formatOneNote(note, { clientID });
+  const doc = large ? tooLargeToFit(note) : markdownToYDoc(note, { clientID });
   if (lineageEpoch) doc.getMap("meta").set("dohcLineageEpoch", lineageEpoch);
   const baselineBytes = Buffer.from(Y.encodeStateAsUpdate(doc));
   doc.getMap("frontmatter").set("title", "Edited");
@@ -410,7 +425,7 @@ it("refuses a full state that changes its lineage's tag", async () => {
 
 it("refuses a full state that does not contain its baseline even when its rendered Markdown matches", async () => {
   const f = fixture(),
-    other = formatOneNote("Original", { clientID: 9 });
+    other = markdownToYDoc("Original", { clientID: 9 });
   try {
     other.getMap("frontmatter").set("title", "Edited");
     const bytes = Y.encodeStateAsUpdate(other);
@@ -482,7 +497,7 @@ function append(
 // encodes it in different bytes, so its base names another lineage. The relay
 // ordered it after the winner, so native acknowledges it without applying it.
 function losingDevice(f: ReturnType<typeof fixture>) {
-  const doc = formatOneNote("Original"),
+  const doc = markdownToYDoc("Original"),
     base = Buffer.from(Y.encodeStateAsUpdate(doc)),
     lineageClaimId = hash(base);
   expect(lineageClaimId).not.toBe(f.document.lineageClaimId);
@@ -1307,7 +1322,7 @@ const pastBudget = {
 const backingOff = { kind: "pending", reason: "Hosted document waits before it tries again." };
 // The owner's device starts the note again from a new base, which names a new lineage. Its capture names that base.
 function rebaseOwner(f: ReturnType<typeof fixture>, originSeq: number) {
-  const doc = formatOneNote("Started again"),
+  const doc = markdownToYDoc("Started again"),
     baselineBytes = Buffer.from(Y.encodeStateAsUpdate(doc));
   doc.destroy();
   const lineageClaimId = hash(baselineBytes),
@@ -1434,20 +1449,15 @@ function typeNote(f: ReturnType<typeof fixture>, entries: number) {
   const doc = new Y.Doc();
   doc.clientID = 7;
   Y.applyUpdate(doc, f.capture.fullState);
-  const body = doc.getXmlFragment("body"),
+  const sequence = doc.getText(BODY_SEQUENCE_FIELD),
     words = "we should book early and keep a list of what each person brings ";
-  let text = (body.get(0) as Y.XmlElement).get(0) as Y.XmlText;
   f.raw.exec("BEGIN");
   // The base and the fixture's edit are the first two rows.
   for (let seq = 3; seq <= entries; seq++) {
     const before = Y.encodeStateVector(doc),
       typed = seq - 3;
-    if (typed > 0 && typed % 400 === 0) {
-      const paragraph = new Y.XmlElement("paragraph");
-      text = new Y.XmlText();
-      paragraph.insert(0, [text]);
-      body.insert(body.length, [paragraph]);
-    } else text.insert(text.length, words[typed % words.length]!);
+    if (typed > 0 && typed % 400 === 0) sequence.insertEmbed(sequence.length, boundary(), {});
+    else sequence.insert(sequence.length, words[typed % words.length]!, {});
     const update = Y.encodeStateAsUpdate(doc, before);
     append(
       f,

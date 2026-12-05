@@ -3,6 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { EXCALIDRAW_SCENE_ROOTS } from "@dohc/workspace-contracts/live-documents";
 import {
+  BLOCK_ELEMENT,
+  BODY_SEQUENCE_FIELD,
+  BODY_SEQUENCE_SCHEMA_VERSION,
+} from "@dohc/ydoc-projection/body-sequence-yjs";
+import {
   YDOC_PENDING_MAX_BYTES,
   YDOC_PENDING_MAX_RECORDS,
 } from "@dohc/workspace-engine-client/ydoc-limits";
@@ -38,7 +43,7 @@ it.each([false, true])(
       if (fail) throw new Error("adoption refused");
     };
     const binding = await bindEngineYDoc(fixture.transport);
-    const text = (binding.doc!.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    const text = firstLine(binding.doc!);
     text.insert(0, "before ");
     const adopted = binding.adoptOwner();
     const outcome = adopted.then(
@@ -53,9 +58,7 @@ it.each([false, true])(
     release();
     expect(await outcome).toBe(fail ? "refused" : "adopted");
     expect(fixture.shipped).toHaveLength(2);
-    expect(fixture.mainDoc.getXmlFragment("body").toString()).toBe(
-      binding.doc!.getXmlFragment("body").toString(),
-    );
+    expect(bodyText(fixture.mainDoc)).toBe(bodyText(binding.doc!));
     await binding.destroy();
     fixture.mainDoc.destroy();
   },
@@ -79,7 +82,7 @@ it.each([false, true])(
       if (fail) throw new Error("adoption refused");
     };
     const binding = await bindEngineYDoc(fixture.transport);
-    const text = (binding.doc!.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    const text = firstLine(binding.doc!);
     text.insert(0, "before ");
     const handoff = binding.adoptOwner().then(
       () => "adopted",
@@ -87,7 +90,7 @@ it.each([false, true])(
     );
     await entered;
     text.insert(0, "during ");
-    const expected = binding.doc!.getXmlFragment("body").toString();
+    const expected = bodyText(binding.doc!);
     const destroying = binding.destroy();
     expect(fixture.closed()).toBe(false);
     expect(fixture.shipped).toHaveLength(1);
@@ -95,7 +98,7 @@ it.each([false, true])(
     expect(await handoff).toBe("refused");
     await destroying;
     expect(fixture.shipped).toHaveLength(2);
-    expect(fixture.mainDoc.getXmlFragment("body").toString()).toBe(expected);
+    expect(bodyText(fixture.mainDoc)).toBe(expected);
     expect(fixture.events.at(-1)).toBe("close");
     expect(fixture.closed()).toBe(true);
     await binding.destroy();
@@ -133,14 +136,8 @@ function mockTransport(
 } {
   const mainDoc = new Y.Doc();
   mainDoc.transact(() => {
-    const frag = mainDoc.getXmlFragment("body");
-    for (const line of seedContentLines) {
-      const p = new Y.XmlElement("paragraph");
-      const t = new Y.XmlText();
-      t.insert(0, line);
-      p.insert(0, [t]);
-      frag.insert(frag.length, [p]);
-    }
+    mainDoc.getMap("meta").set("schemaVersion", BODY_SEQUENCE_SCHEMA_VERSION);
+    for (const line of seedContentLines) typeIntoBody(mainDoc, line);
   });
   const shipped: Uint8Array[] = [];
   const shippedSequences: number[] = [];
@@ -274,17 +271,23 @@ function manualBatchScheduler(): {
 
 function typeIntoBody(doc: Y.Doc, text: string): void {
   doc.transact(() => {
-    const frag = doc.getXmlFragment("body");
-    const p = new Y.XmlElement("paragraph");
-    const t = new Y.XmlText();
-    t.insert(0, text);
-    p.insert(0, [t]);
-    frag.insert(frag.length, [p]);
+    const sequence = doc.getText(BODY_SEQUENCE_FIELD);
+    const boundary = new Y.XmlElement(BLOCK_ELEMENT);
+    boundary.setAttribute("type", "paragraph");
+    boundary.setAttribute("path", [] as never);
+    sequence.insertEmbed(sequence.length, boundary, {});
+    sequence.insert(sequence.length, text, {});
   });
 }
 
+/** Types into the first line, at `index` within its letters. */
+function firstLine(doc: Y.Doc) {
+  const sequence = doc.getText(BODY_SEQUENCE_FIELD);
+  return { insert: (index: number, text: string) => sequence.insert(1 + index, text, {}) };
+}
+
 function bodyText(doc: Y.Doc): string {
-  return doc.getXmlFragment("body").toString();
+  return doc.getText(BODY_SEQUENCE_FIELD).toString();
 }
 
 async function measureProviderDelivery(kind: "text" | "scene"): Promise<{
@@ -1748,7 +1751,7 @@ it("holds only unresolved checkpoint debt after healthy typing is delivered", as
     checkpointForExit: checkpoint,
   });
   try {
-    const text = (binding.doc!.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    const text = firstLine(binding.doc!);
     text.insert(0, "typed ");
     await binding.flushPendingLocalUpdates();
     expect(hasPendingYDocDeliveries()).toBe(false);

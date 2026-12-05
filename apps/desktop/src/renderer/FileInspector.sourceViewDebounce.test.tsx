@@ -7,7 +7,9 @@ import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 import "./SourceCodeEditor";
-import { formatOneNote } from "@dohc/ydoc-projection";
+import { markdownToYDoc } from "@dohc/ydoc-projection";
+import { BODY_SEQUENCE_FIELD } from "@dohc/ydoc-projection/body-sequence-yjs";
+import { boundary } from "@dohc/ydoc-projection/body-sequence-testing";
 import { yDocToMarkdown } from "./editor/import-export";
 import { FileInspector } from "./FileInspector";
 import { replaceYDocWithMarkdown } from "./FileInspector.remote-fixture";
@@ -182,7 +184,7 @@ describe("FileInspector engine source update scheduling", () => {
   });
 
   it("renders the initial source projection without waiting for the update debounce", async () => {
-    const doc = formatOneNote(INITIAL_MARKDOWN);
+    const doc = markdownToYDoc(INITIAL_MARKDOWN);
     engineDocState = engineState(doc);
     render(<FileInspector workspaceId="ws-1" path="a.md" />);
     const toggle = await screen.findByTestId("markdown-source-toggle");
@@ -203,7 +205,7 @@ describe("FileInspector engine source update scheduling", () => {
   });
 
   it("bounds source serializations during a sustained update burst", async () => {
-    const doc = formatOneNote(INITIAL_MARKDOWN);
+    const doc = markdownToYDoc(INITIAL_MARKDOWN);
     await openSourceView(doc);
     const serialize = vi.mocked(yDocToMarkdown);
     serialize.mockClear();
@@ -222,7 +224,7 @@ describe("FileInspector engine source update scheduling", () => {
   });
 
   it("renders the latest update on the trailing edge", async () => {
-    const doc = formatOneNote(INITIAL_MARKDOWN);
+    const doc = markdownToYDoc(INITIAL_MARKDOWN);
     await openSourceView(doc);
     const serialize = vi.mocked(yDocToMarkdown);
     serialize.mockClear();
@@ -245,7 +247,7 @@ describe("FileInspector engine source update scheduling", () => {
   });
 
   it("never paints a queued projection after a document switch", async () => {
-    const firstDoc = formatOneNote(INITIAL_MARKDOWN);
+    const firstDoc = markdownToYDoc(INITIAL_MARKDOWN);
     const view = await openSourceView(firstDoc);
     const serialize = vi.mocked(yDocToMarkdown);
     serialize.mockClear();
@@ -255,7 +257,7 @@ describe("FileInspector engine source update scheduling", () => {
       replaceYDocWithMarkdown(firstDoc, "# Plan\n\nStale first document.\n");
     });
 
-    const secondDoc = formatOneNote("# Other\n\nCurrent document.\n");
+    const secondDoc = markdownToYDoc("# Other\n\nCurrent document.\n");
     engineDocState = engineState(secondDoc);
     view.rerender(<FileInspector workspaceId="ws-1" path="b.md" />);
     await act(async () => {
@@ -274,17 +276,17 @@ describe("FileInspector engine source update scheduling", () => {
   });
 
   it("keeps painting delayed replies during continuing edits with one proof in flight", async () => {
-    const doc = formatOneNote(INITIAL_MARKDOWN);
+    const doc = markdownToYDoc(INITIAL_MARKDOWN);
     const witness = {
       dohcMarkdownSource: INITIAL_MARKDOWN,
       dohcMarkdownSourceSha256: sha(INITIAL_MARKDOWN),
       dohcMarkdownSourceProjectionSha256: sha(yDocToMarkdown(doc)),
     };
     for (const [key, value] of Object.entries(witness)) doc.getMap("meta").set(key, value);
-    const paragraph = new Y.XmlElement("paragraph");
-    const text = new Y.XmlText("An unsettled edit.");
-    paragraph.insert(0, [text]);
-    doc.getXmlFragment("body").push([paragraph]);
+    const sequence = doc.getText(BODY_SEQUENCE_FIELD);
+    sequence.insertEmbed(sequence.length, boundary(), {});
+    const start = sequence.length;
+    sequence.insert(start, "An unsettled edit.", {});
     await openSourceView(doc);
     vi.useFakeTimers();
     delayedProof.delay = 750;
@@ -292,8 +294,8 @@ describe("FileInspector engine source update scheduling", () => {
     for (let t = 0; t < 2000; t += 100) {
       act(() =>
         doc.transact(() => {
-          text.delete(0, text.length);
-          text.insert(0, `Update at ${t} ms.`);
+          sequence.delete(start, sequence.length - start);
+          sequence.insert(start, `Update at ${t} ms.`, {});
         }),
       );
       await act(async () => vi.advanceTimersByTimeAsync(100));

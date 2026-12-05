@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { useLiveEditorSettled } from "./LazyMarkdownEditor";
 
 vi.mock("./MarkdownEditor", () => Promise.reject(new Error("editor chunk failed to load")));
-vi.mock("@tiptap/extension-collaboration", () => new Promise(() => {}));
+vi.mock("@dohc/ydoc-projection/body-sequence-tiptap", () => new Promise(() => {}));
 
 describe("useLiveEditorSettled", () => {
   it("settles once the editor's code has failed, without waiting for the collaboration code", async () => {

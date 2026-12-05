@@ -5,16 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Editor, JSONContent, TiptapEditorHTMLElement } from "@tiptap/core";
 import { undoDepth } from "@tiptap/pm/history";
 import { DOMParser as ProseMirrorDOMParser, DOMSerializer } from "@tiptap/pm/model";
-import { prosemirrorJSONToYXmlFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
 import {
   getDohcProseMirrorSchema,
-  getDohcYDocBodyFragment,
   parseRichdocMarkdown,
   serializeRichdocBody,
   yDocToMarkdown as projectYDocToMarkdown,
 } from "@dohc/ydoc-projection";
 import { escapeHighlightMarkdown } from "@dohc/ydoc-projection/markdown-extensions";
+import { createBodyReader } from "@dohc/ydoc-projection/body-sequence-reading";
+import {
+  BODY_CONTAINERS_FIELD,
+  BODY_SEQUENCE_FIELD,
+} from "@dohc/ydoc-projection/body-sequence-yjs";
 import rawHtml from "../../../../../packages/ydoc-projection/src/fixtures/raw-html.json";
 import { EDGE_FRONTMATTER, receivedYDoc } from "../markdown/frontmatter.edge-fixture";
 import { yDocToMarkdown } from "./import-export";
@@ -23,7 +26,7 @@ import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
 // The desktop editor binds the documents the projection writes, so its schema
 // has to read every node, mark, and attribute the projection writes. These
 // tests compare the schema the mounted editor actually builds with the
-// projection's, and move edge content between them through the Yjs wire.
+// projection's, on edge content that reached the editor through the Yjs wire.
 
 const canonical = getDohcProseMirrorSchema();
 
@@ -77,46 +80,18 @@ function marksOn(node: JSONContent, text: string): string[] | undefined {
   return undefined;
 }
 
-// A resized column carries its width on every cell of the column, as the
-// editor's column resizing writes it. The Markdown has no width syntax, so
-// the width enters through the Y.Doc, the only place it lives.
-function setFirstColumnWidth(doc: Y.Doc, width: number): void {
-  const table = getDohcYDocBodyFragment(doc)
-    .toArray()
-    .find(
-      (child): child is Y.XmlElement => child instanceof Y.XmlElement && child.nodeName === "table",
-    );
-  if (!table) throw new Error("the parity document has no table");
-  for (const row of table.toArray()) {
-    const cell = (row as Y.XmlElement).get(0) as Y.XmlElement<{ colwidth: number[] }>;
-    cell.setAttribute("colwidth", [width]);
-  }
+function noteReading(doc: Y.Doc): JSONContent {
+  return createBodyReader(
+    canonical,
+    doc.getText(BODY_SEQUENCE_FIELD),
+    doc.getMap(BODY_CONTAINERS_FIELD),
+  )
+    .reading()
+    .doc.toJSON() as JSONContent;
 }
 
-// No reader makes sealed pieces or loose lists yet, so they enter through the
-// Y.Doc, as a later reader will write them.
-function appendSealedPiecesAndLooseList(doc: Y.Doc): void {
-  const rawBlock = new Y.XmlElement("rawBlock");
-  rawBlock.setAttribute("source", "<details>\n<summary>More</summary>\n</details>");
-  const rawInline = new Y.XmlElement("rawInline");
-  rawInline.setAttribute("source", "<kbd>");
-  const paragraph = new Y.XmlElement("paragraph");
-  paragraph.insert(0, [new Y.XmlText("Press "), rawInline, new Y.XmlText("K")]);
-  const list = new Y.XmlElement("bulletList");
-  (list as unknown as Y.XmlElement<{ loose: boolean }>).setAttribute("loose", true);
-  list.insert(
-    0,
-    ["first", "second"].map((text) => {
-      const item = new Y.XmlElement("listItem");
-      const body = new Y.XmlElement("paragraph");
-      body.insert(0, [new Y.XmlText(text)]);
-      item.insert(0, [body]);
-      return item;
-    }),
-  );
-  const body = getDohcYDocBodyFragment(doc);
-  body.insert(body.length, [rawBlock, paragraph, list]);
-}
+const boundToNote = (editor: Editor) =>
+  editor.extensionManager.extensions.some((extension) => extension.name === "dohcBodySequence");
 
 function mountedEditor(): Editor {
   const { editor } = screen.getByTestId("markdown-editor") as TiptapEditorHTMLElement;
@@ -285,11 +260,7 @@ describe("raw HTML in a browser", () => {
         waitFor(() => {
           const bound = mountedEditor();
           expect(bound).not.toBe(previous);
-          expect(
-            bound.extensionManager.extensions.some(
-              (extension) => extension.name === "collaboration",
-            ),
-          ).toBe(true);
+          expect(boundToNote(bound)).toBe(true);
           expect(bound.getJSON()).toEqual(shared);
           return bound;
         });
@@ -368,14 +339,9 @@ describe("desktop editor schema parity", () => {
     expect(lists.map((list: JSONContent) => list.attrs?.loose)).toEqual([null, null, true]);
   });
 
-  it("carries edge content and shared frontmatter exactly through the wire and both schemas", async () => {
+  it("reads edge content and shared frontmatter from the wire exactly as the projection does", async () => {
     const doc = receivedYDoc(`${EDGE_FRONTMATTER}${PARITY_BODY}`);
-    setFirstColumnWidth(doc, 120);
-    appendSealedPiecesAndLooseList(doc);
-    const expected = yXmlFragmentToProseMirrorRootNode(
-      getDohcYDocBodyFragment(doc),
-      canonical,
-    ).toJSON() as JSONContent;
+    const expected = noteReading(doc);
     expect([...nodeTypes(expected)]).toEqual(
       expect.arrayContaining([
         "wikilink",
@@ -388,11 +354,8 @@ describe("desktop editor schema parity", () => {
         "image",
         "table",
         "codeBlock",
-        "rawBlock",
-        "rawInline",
       ]),
     );
-    expect(expected.content?.at(-1)?.attrs?.loose).toBe(true);
     // Text carrying two marks, whose order in the document is their rank.
     expect(marksOn(expected, "both")?.sort()).toEqual(["bold", "highlight"]);
     expect(marksOn(expected, "italic")?.sort()).toEqual(["highlight", "italic"]);
@@ -424,28 +387,12 @@ describe("desktop editor schema parity", () => {
       // it has, it reads the received document as the projection does.
       const editor = await waitFor(() => {
         const bound = mountedEditor();
-        expect(
-          bound.extensionManager.extensions.some((extension) => extension.name === "collaboration"),
-        ).toBe(true);
+        expect(boundToNote(bound)).toBe(true);
         expect(bound.getJSON()).toEqual(expected);
         return bound;
       });
       expect(updates).toEqual([]);
       doc.off("update", recordUpdate);
-
-      const written = new Y.Doc();
-      prosemirrorJSONToYXmlFragment(
-        editor.schema,
-        editor.getJSON(),
-        getDohcYDocBodyFragment(written),
-      );
-      const received = new Y.Doc();
-      Y.applyUpdate(received, Y.encodeStateAsUpdate(written));
-      expect(
-        yXmlFragmentToProseMirrorRootNode(getDohcYDocBodyFragment(received), canonical).toJSON(),
-      ).toEqual(expected);
-      written.destroy();
-      received.destroy();
 
       const projected = projectYDocToMarkdown(doc);
       expect(yDocToMarkdown(doc)).toBe(projected);

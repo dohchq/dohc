@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createHash } from "node:crypto";
-import { formatOneNote, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { isLossyMarkdown } from "@dohc/ydoc-projection/lossy-markdown";
 import { FileInspector } from "./FileInspector";
 import { replaceYDocWithMarkdown } from "./FileInspector.remote-fixture";
@@ -86,7 +86,7 @@ describe("engine markdown source view", () => {
   }
 
   function makeEngineBridge(markdown: string) {
-    const serverDoc = formatOneNote(markdown);
+    const serverDoc = markdownToYDoc(markdown);
     const remoteListeners = new Set<
       (event: { sessionId: string; update: Uint8Array; lineageGeneration: number }) => void
     >();
@@ -234,7 +234,7 @@ describe("engine markdown source view", () => {
 
   it("source view returns the witnessed settled file bytes", async () => {
     const source = '---\nzebra: last\ntitle: "Outside"\nalpha: first\n---\n\n- one\n- two\n\n';
-    const doc = formatOneNote(source);
+    const doc = markdownToYDoc(source);
     const sha = (text: string) => createHash("sha256").update(text).digest("hex");
     doc.getMap("meta").set("dohcMarkdownSource", source);
     doc.getMap("meta").set("dohcMarkdownSourceSha256", sha(source));
@@ -262,7 +262,7 @@ describe("engine markdown source view", () => {
 
   it("source view shows canonical Markdown when the witness proof fails", async () => {
     const source = '---\nzebra: last\ntitle: "Outside"\nalpha: first\n---\n\n- one\n- two\n\n';
-    const doc = formatOneNote(source);
+    const doc = markdownToYDoc(source);
     const sha = (text: string) => createHash("sha256").update(text).digest("hex");
     doc.getMap("meta").set("dohcMarkdownSource", source);
     doc.getMap("meta").set("dohcMarkdownSourceSha256", sha(source));
@@ -296,7 +296,7 @@ describe("engine markdown source view", () => {
   });
 
   it.each([forgedSources.at(-1)!])("source view keeps markup inert: %s", async (source) => {
-    const doc = formatOneNote(source);
+    const doc = markdownToYDoc(source);
     const sha = (text: string) => createHash("sha256").update(text).digest("hex");
     doc.getMap("meta").set("dohcMarkdownSource", source);
     doc.getMap("meta").set("dohcMarkdownSourceSha256", sha(source));

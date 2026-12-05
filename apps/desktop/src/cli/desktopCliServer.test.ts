@@ -1579,7 +1579,7 @@ describe("desktop CLI workspace context", () => {
       const created = new Map<string, Y.Doc>();
       edit.mockImplementation(async (input) => {
         expect(await readFile(join(root, input.path), "utf8")).toBe("");
-        const doc = new Y.Doc();
+        const doc = markdownToYDoc("");
         const update = await input.change(Y.encodeStateAsUpdate(doc), { keepBlocks: false });
         if (update) Y.applyUpdate(doc, update);
         created.set(input.path, doc);

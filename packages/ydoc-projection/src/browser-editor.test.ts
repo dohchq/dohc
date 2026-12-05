@@ -9,6 +9,7 @@ import {
   type LiveBodyEditorHandle,
   type LiveEditorToolbarState,
 } from "./browser-editor.js";
+import { oldFormatNote } from "./bodySequenceTestSupport.js";
 import {
   getDohcProseMirrorSchema,
   markdownToYDoc,
@@ -547,40 +548,6 @@ describe("mountLiveBodyEditor", () => {
     }
   });
 
-  it("takes Redo with nothing left to redo without bringing back a deleted paragraph", () => {
-    const ctx = setup("Start line.\n\nDoomed block.\n\nEnd line.");
-    try {
-      const [, doomed, end] = ctx.textbox.querySelectorAll("p");
-      ctx.editor.focus();
-      const range = document.createRange();
-      range.setStart(doomed!.firstChild!, 0);
-      range.setEnd(end!.firstChild!, 0);
-      window.getSelection()!.removeAllRanges();
-      window.getSelection()!.addRange(range);
-      document.dispatchEvent(new Event("selectionchange"));
-      ctx.dispatchKey("Backspace");
-      const edited = "Start line.\n\nEnd line.\n";
-      expect(yDocToMarkdown(ctx.doc)).toBe(edited);
-
-      ctx.dispatchKey("z", { ctrlKey: true, keyCode: 90 });
-      expect(yDocToMarkdown(ctx.doc)).toContain("Doomed block.");
-      ctx.dispatchKey("Z", { ctrlKey: true, shiftKey: true, keyCode: 90 });
-      expect(yDocToMarkdown(ctx.doc)).toBe(edited);
-
-      // Caps Lock reports a lowercase key under Shift.
-      for (const [key, mods] of [
-        ["z", { ctrlKey: true, shiftKey: true, keyCode: 90 }],
-        ["Z", { ctrlKey: true, shiftKey: true, keyCode: 90 }],
-        ["y", { ctrlKey: true, keyCode: 89 }],
-      ] as const) {
-        expect(ctx.dispatchKey(key, mods).defaultPrevented).toBe(true);
-        expect(yDocToMarkdown(ctx.doc)).toBe(edited);
-      }
-    } finally {
-      ctx.cleanup();
-    }
-  });
-
   it("refuses shortcuts, toolbar commands, and paste when read-only", () => {
     const ctx = setup("Locked text", { editable: false });
     try {
@@ -704,6 +671,24 @@ describe("mountLiveBodyEditor on a note in format 2", () => {
       expect(ctx.refusals.every((refusal) => refusal === undefined)).toBe(true);
     } finally {
       ctx.cleanup();
+    }
+  });
+
+  it("refuses to mount on a note in format 1", () => {
+    const doc = oldFormatNote();
+    const mount = document.createElement("div");
+    try {
+      expect(() =>
+        mountLiveBodyEditor(mount, {
+          doc,
+          label: "Shared file editor",
+          canEdit: () => true,
+          edit: () => true,
+        }),
+      ).toThrow("older format");
+      expect(mount.childElementCount).toBe(0);
+    } finally {
+      doc.destroy();
     }
   });
 

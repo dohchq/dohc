@@ -488,12 +488,17 @@ async function overtaken() {
   return live;
 }
 
-it("drops the notice when the note changes format and the editor mounts again", async () => {
+it("takes the editor and its notice down when the note turns out to be in format 1, and says it is rebuilt", async () => {
   const live = await overtaken();
   expect(unwrittenNotice()).not.toBeNull();
   await act(async () => live.doc.getMap("meta").set("schemaVersion", 1));
-  expect(textbox()).not.toBeNull();
+  expect(textbox()).toBeNull();
   expect(unwrittenNotice()).toBeNull();
+  expect(container.querySelector('[role="toolbar"]')).toBeNull();
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(
+    "Live editing is off because this file uses an old note format. It is rebuilt the next time its owner opens it in dohc.",
+  );
+  expect(container.querySelector("button")).toBeNull();
 });
 
 it("says when someone else's change reached a note in format 2 first, keeps that change, and lets the person dismiss the notice", async () => {

@@ -33,17 +33,7 @@ import {
 } from "@tiptap/pm/state";
 import { findWrapping } from "@tiptap/pm/transform";
 import { EditorView } from "@tiptap/pm/view";
-import {
-  defaultDeleteFilter,
-  defaultProtectedNodes,
-  redo,
-  undo,
-  ySyncPlugin,
-  ySyncPluginKey,
-  yUndoPlugin,
-} from "y-prosemirror";
-import * as Y from "yjs";
-import { getDohcYDocBodyFragment } from "./body-fragment.js";
+import type * as Y from "yjs";
 import { caretBeforeRemoteChanges } from "./caretBeforeRemoteChanges.js";
 import {
   bodySequencePlugin,
@@ -62,7 +52,6 @@ import { getDohcProseMirrorSchema } from "./import-export.js";
 /** A live page as Markdown, so a browser can hand back text it could not send. */
 export { yDocToMarkdown } from "./import-export.js";
 
-const EDITOR_CHANGE = "dohcEditorChange";
 const BLOB_IMAGE = /^\/api\/view\/blob\/[a-f0-9]{64}(?:\?session=[A-Za-z0-9_-]{12})?$/u;
 
 export type LiveEditorMark = "bold" | "italic" | "strike" | "code" | "highlight";
@@ -508,10 +497,10 @@ function buildMarkdownInputRules(schema: Schema, canEdit: () => boolean) {
 }
 
 /**
- * An editor on a note's body, in the format the note reads in when it mounts. Admission remains
- * the session owner's responsibility. `edit` runs `change` and nothing else: a transaction it
- * opens around `change` is recorded whole as this editor's undo step. `unwritten` hears why a
- * change to a note in format 2 was not written.
+ * An editor on the body of a note in format 2. It throws for a note that doesn't read in format 2.
+ * Admission remains the session owner's responsibility. `edit` runs `change` and nothing else: a
+ * transaction it opens around `change` is recorded whole as this editor's undo step. `unwritten`
+ * hears why a change was not written.
  */
 export function mountLiveBodyEditor(
   element: HTMLElement,
@@ -524,22 +513,12 @@ export function mountLiveBodyEditor(
     resolveImage?: (src: string) => string | null;
   },
 ) {
+  if (!readsBodySequence(input.doc))
+    throw new Error(
+      "The editor opens only notes in format 2, and this note is in an older format.",
+    );
   const schema = getDohcProseMirrorSchema();
-  const thisEditor = Symbol("this editor's change");
-  const sequence = readsBodySequence(input.doc);
-  const body = sequence ? null : getDohcYDocBodyFragment(input.doc);
-  const history = !body
-    ? createBodySequenceHistory(input.doc)
-    : new Y.UndoManager(body, {
-        trackedOrigins: new Set([ySyncPluginKey, null]),
-        deleteFilter: (item) => defaultDeleteFilter(item, defaultProtectedNodes),
-        captureTransaction: (transaction) =>
-          transaction.meta.get("addToHistory") !== false &&
-          (transaction.origin !== null || transaction.meta.get(EDITOR_CHANGE) === thisEditor),
-        ignoreRemoteMapChanges: true,
-      });
-  const stepBack: Command = sequence ? undoBodySequence : (state) => undo(state);
-  const stepForward: Command = sequence ? redoBodySequence : (state) => redo(state);
+  const history = createBodySequenceHistory(input.doc);
   const listeners = new Set<(state: LiveEditorToolbarState) => void>();
   let lastToolbar: LiveEditorToolbarState | null = null;
 
@@ -603,23 +582,18 @@ export function mountLiveBodyEditor(
     state: EditorState.create({
       schema,
       plugins: [
-        ...(body ? [ySyncPlugin(body), yUndoPlugin({ undoManager: history })] : []),
         keymap({
-          "Mod-z": historyKey(stepBack, false),
-          "Mod-Shift-z": historyKey(stepForward, true),
-          "Mod-y": historyKey(stepForward, true),
+          "Mod-z": historyKey(undoBodySequence, false),
+          "Mod-Shift-z": historyKey(redoBodySequence, true),
+          "Mod-y": historyKey(redoBodySequence, true),
         }),
-        ...(sequence
-          ? [
-              bodySequencePlugin({
-                sequence: input.doc.getText(BODY_SEQUENCE_FIELD),
-                containers: input.doc.getMap(BODY_CONTAINERS_FIELD),
-                history,
-                edit: input.edit,
-                ...(input.unwritten ? { unwritten: input.unwritten } : {}),
-              }),
-            ]
-          : []),
+        bodySequencePlugin({
+          sequence: input.doc.getText(BODY_SEQUENCE_FIELD),
+          containers: input.doc.getMap(BODY_CONTAINERS_FIELD),
+          history,
+          edit: input.edit,
+          ...(input.unwritten ? { unwritten: input.unwritten } : {}),
+        }),
         caretBeforeRemoteChanges(input.doc),
         buildMarkdownInputRules(schema, input.canEdit),
         keymap(formattingKeymap),
@@ -634,14 +608,7 @@ export function mountLiveBodyEditor(
     },
     editable: input.canEdit,
     dispatchTransaction(this: EditorView, transaction) {
-      const apply = () => this.updateState(this.state.apply(transaction));
-      const fromDocument = transaction.getMeta(ySyncPluginKey)?.isChangeOrigin === true;
-      if (!sequence && transaction.docChanged && !fromDocument)
-        input.edit(() => {
-          input.doc.transact((hosts) => hosts.meta.set(EDITOR_CHANGE, thisEditor));
-          apply();
-        });
-      else apply();
+      this.updateState(this.state.apply(transaction));
       notifyToolbar(this.state);
     },
     nodeViews: {
@@ -810,10 +777,10 @@ export function mountLiveBodyEditor(
       return runCommand(toggleCodeBlockCommand(schema));
     },
     undo(): boolean {
-      return runCommand(stepBack);
+      return runCommand(undoBodySequence);
     },
     redo(): boolean {
-      return runCommand(stepForward);
+      return runCommand(redoBodySequence);
     },
     refresh() {
       const editable = input.canEdit();
@@ -831,7 +798,7 @@ export function mountLiveBodyEditor(
       history.off("stack-item-updated", onUndoChange);
       listeners.clear();
       view.destroy();
-      if (sequence) history.destroy();
+      history.destroy();
     },
   };
 }

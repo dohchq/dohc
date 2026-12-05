@@ -2,7 +2,7 @@ import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { describe, expect, test } from "vitest";
 import * as Y from "yjs";
 import { BODY_SEQUENCE_FIELD, readsBodySequence } from "./bodySequenceStore.js";
-import { tokensOf } from "./bodySequenceTestSupport.js";
+import { oldFormatNote, tokensOf } from "./bodySequenceTestSupport.js";
 import { writeNewBody } from "./bodySequenceWriter.js";
 import { placedBoundaries, readBodySequence } from "./bodySequenceYjs.js";
 import {
@@ -426,56 +426,142 @@ describe("an edit to a note whose body is one sequence", () => {
 
   const TRIP = "# Kyoto\n\nDay one: temples.\n\nDay two: markets.";
   const TWO = "Day two: markets.";
+  const TRIP_WITH = (two: string) => `# Kyoto\n\nDay one: temples.\n\n${two}\n`;
   test.each([
-    ["replaces text", TRIP, { find: "temples", replacement: "shrines" }],
-    ["adds a block", TRIP, { find: "temples.", replacement: "temples.\n\nLunch." }],
-    ["adds at the end", TRIP, { replacement: "## Day three\n\nRest." }],
-    ["removes a block", TRIP, { find: "\n\nDay two: markets.", replacement: "" }],
-    ["joins two blocks", TRIP, { find: "temples.\n\nDay two", replacement: "temples. Day two" }],
-    ["splits a block", TRIP, { find: "one: temples", replacement: "one:\n\ntemples" }],
-    ["changes a heading's level", TRIP, { find: "# Kyoto", replacement: "## Kyoto" }],
-    ["wraps a block into a quote", TRIP, { find: "Day one", replacement: "> Day one" }],
-    ["turns text into a rule", TRIP, { find: TWO, replacement: "---" }],
-    ["turns text into math", TRIP, { find: TWO, replacement: "$$\nx^2\n$$" }],
-    ["turns text into raw HTML", TRIP, { find: TWO, replacement: "<aside>x</aside>" }],
+    [
+      "replaces text",
+      TRIP,
+      { find: "temples", replacement: "shrines" },
+      "# Kyoto\n\nDay one: shrines.\n\nDay two: markets.\n",
+    ],
+    [
+      "adds a block",
+      TRIP,
+      { find: "temples.", replacement: "temples.\n\nLunch." },
+      "# Kyoto\n\nDay one: temples.\n\nLunch.\n\nDay two: markets.\n",
+    ],
+    [
+      "adds at the end",
+      TRIP,
+      { replacement: "## Day three\n\nRest." },
+      `${TRIP}\n\n## Day three\n\nRest.\n`,
+    ],
+    [
+      "removes a block",
+      TRIP,
+      { find: "\n\nDay two: markets.", replacement: "" },
+      "# Kyoto\n\nDay one: temples.\n",
+    ],
+    [
+      "joins two blocks",
+      TRIP,
+      { find: "temples.\n\nDay two", replacement: "temples. Day two" },
+      "# Kyoto\n\nDay one: temples. Day two: markets.\n",
+    ],
+    [
+      "splits a block",
+      TRIP,
+      { find: "one: temples", replacement: "one:\n\ntemples" },
+      "# Kyoto\n\nDay one:\n\ntemples.\n\nDay two: markets.\n",
+    ],
+    [
+      "changes a heading's level",
+      TRIP,
+      { find: "# Kyoto", replacement: "## Kyoto" },
+      "## Kyoto\n\nDay one: temples.\n\nDay two: markets.\n",
+    ],
+    [
+      "wraps a block into a quote",
+      TRIP,
+      { find: "Day one", replacement: "> Day one" },
+      "# Kyoto\n\n> Day one: temples.\n\nDay two: markets.\n",
+    ],
+    ["turns text into a rule", TRIP, { find: TWO, replacement: "---" }, TRIP_WITH("---")],
+    [
+      "turns text into math",
+      TRIP,
+      { find: TWO, replacement: "$$\nx^2\n$$" },
+      TRIP_WITH("$$\nx^2\n$$"),
+    ],
+    [
+      "turns text into raw HTML",
+      TRIP,
+      { find: TWO, replacement: "<aside>x</aside>" },
+      TRIP_WITH("<aside>x</aside>"),
+    ],
     [
       "turns a marked paragraph with an item into code",
       "A **bold** [[Wiki]] plan.",
       { find: "A **bold** [[Wiki]] plan.", replacement: "```\nA bold plan.\n```" },
+      "```\nA bold plan.\n```\n",
     ],
-    ["turns a rule into text", "Above.\n\n---\n\nBelow.", { find: "---", replacement: "Plain." }],
-    ["turns a list item into a heading", "- foo", { find: "- foo", replacement: "# foo" }],
-    ["turns a heading into a list item", "# foo", { find: "# foo", replacement: "- foo" }],
+    [
+      "turns a rule into text",
+      "Above.\n\n---\n\nBelow.",
+      { find: "---", replacement: "Plain." },
+      "Above.\n\nPlain.\n\nBelow.\n",
+    ],
+    [
+      "turns a list item into a heading",
+      "- foo",
+      { find: "- foo", replacement: "# foo" },
+      "# foo\n",
+    ],
+    [
+      "turns a heading into a list item",
+      "# foo",
+      { find: "# foo", replacement: "- foo" },
+      "- foo\n",
+    ],
     [
       "changes a list's start number",
       "1. a\n2. b",
       { find: "1. a\n2. b", replacement: "3. a\n4. b" },
+      "3. a\n4. b\n",
     ],
     [
       "writes into a paragraph the reading added to a list item",
       "- ```\n  code\n  ```",
       { find: "- \n", replacement: "- intro\n" },
+      "- intro\n  ```\n  code\n  ```\n",
     ],
-    ["edits one table cell", "| a | b |\n| - | - |\n| c | d |", { find: "c", replacement: "xyz" }],
+    [
+      "edits one table cell",
+      "| a | b |\n| - | - |\n| c | d |",
+      { find: "c", replacement: "xyz" },
+      "| a   | b   |\n| --- | --- |\n| xyz | d   |\n",
+    ],
     [
       "edits beside a hard break in bold",
       "**a  \nb** and c",
       { find: "and c", replacement: "and d" },
+      "**a**  \n**b** and d\n",
     ],
-    ["edits beside a bold link", "**[[Wiki]]** and c", { find: "and c", replacement: "and d" }],
-    ["deletes the last list item", "- first\n- last", { find: "\n- last", replacement: "" }],
+    [
+      "edits beside a bold link",
+      "**[[Wiki]]** and c",
+      { find: "and c", replacement: "and d" },
+      "[[Wiki]] and d\n",
+    ],
+    [
+      "deletes the last list item",
+      "- first\n- last",
+      { find: "\n- last", replacement: "" },
+      "- first\n",
+    ],
     [
       "deletes the last table row",
       "| a | b |\n| - | - |\n| c | d |",
       { find: "\n| c   | d   |", replacement: "" },
+      "| a   | b   |\n| --- | --- |\n",
     ],
     [
       "turns multiline code into text with a hard break",
       "```\nA\nB\n```",
       { find: "```\nA\nB\n```", replacement: "A  \nB" },
+      "A  \nB\n",
     ],
-  ])("%s, as the first format does", (_case, markdown, edit) => {
-    const expected = markdownOf(edited(markdownToYDoc(markdown), edit, closed));
+  ])("%s", (_case, markdown, edit, expected) => {
     expect(markdownOf(editedNote(sequenceNote(markdown), edit))).toBe(expected);
   });
 
@@ -588,9 +674,10 @@ describe("an edit to a note whose body is one sequence", () => {
   test.each([
     ["starts", { find: "\uDE00 now", replacement: "later" }],
     ["ends", { find: "Smile \uD83D", replacement: "Hi" }],
-  ])("refuses a find that %s inside a character, in either format", (_case, edit) => {
-    for (const doc of [sequenceNote("Smile 😀 now"), markdownToYDoc("Smile 😀 now")])
-      expect(() => documentEditUpdate(state(doc), edit, open)).toThrow("half of a character");
+  ])("refuses a find that %s inside a character", (_case, edit) => {
+    expect(() => documentEditUpdate(state(sequenceNote("Smile 😀 now")), edit, open)).toThrow(
+      "half of a character",
+    );
   });
 
   test("finds the match in a note that holds the letter it probes with", () => {
@@ -624,9 +711,7 @@ describe("an edit to a note whose body is one sequence", () => {
     expect(() => documentEditUpdate(state(doc), { find, replacement: "a\\" }, open)).toThrow(
       "outside the text to replace",
     );
-    const edit = { find, replacement: "b" };
-    const expected = markdownOf(edited(markdownToYDoc(markdown), edit, closed));
-    expect(markdownOf(editedNote(doc, edit))).toBe(expected);
+    expect(markdownOf(editedNote(doc, { find, replacement: "b" }))).toBe("x b. y\n");
     expect(dot()).toBe(before);
   });
 
@@ -661,17 +746,32 @@ describe("an edit to a note whose body is one sequence", () => {
       "inserts a row",
       { find: "| c   | d   |", replacement: "| c   | d   |\n| x   | y   |" },
       "abcdef",
+      "| a   | b   |\n| --- | --- |\n| c   | d   |\n| x   | y   |\n| e   | f   |\n",
     ],
-    ["replaces a row", { find: "| c   | d   |", replacement: "| x   | y   |" }, "abef"],
-    ["replaces the header row", { find: "| a   | b   |", replacement: "| x   | y   |" }, "cdef"],
-    ["deletes a row", { find: "\n| c   | d   |", replacement: "" }, "abef"],
-  ])("%s of a table and keeps the other rows", (_case, edit, kept) => {
+    [
+      "replaces a row",
+      { find: "| c   | d   |", replacement: "| x   | y   |" },
+      "abef",
+      "| a   | b   |\n| --- | --- |\n| x   | y   |\n| e   | f   |\n",
+    ],
+    [
+      "replaces the header row",
+      { find: "| a   | b   |", replacement: "| x   | y   |" },
+      "cdef",
+      "| x   | y   |\n| --- | --- |\n| c   | d   |\n| e   | f   |\n",
+    ],
+    [
+      "deletes a row",
+      { find: "\n| c   | d   |", replacement: "" },
+      "abef",
+      "| a   | b   |\n| --- | --- |\n| e   | f   |\n",
+    ],
+  ])("%s of a table and keeps the other rows", (_case, edit, kept, expected) => {
     const doc = sequenceNote(TABLE);
     const letter = (text: string) =>
       tokens(doc).find((token) => token.kind === "letter" && token.text === text)?.id;
     const before = [...kept].map(letter);
     expect(before.every((id) => id !== undefined)).toBe(true);
-    const expected = markdownOf(edited(markdownToYDoc(TABLE), edit, closed));
     expect(markdownOf(editedNote(doc, edit))).toBe(expected);
     expect([...kept].map(letter)).toEqual(before);
   });
@@ -679,42 +779,53 @@ describe("an edit to a note whose body is one sequence", () => {
   const WIDEST = "| a   | b   |\n| --- | --- |\n| c   | d   |\n| ijk | lmn |";
   const COLUMNS = "| col1  | col2 | col3  |\n| ----- | ---- | ----- |\n| alpha | beta | gamma |";
   test.each([
-    ["edits inside inline code", "``a`b``", { find: "`b", replacement: "c" }, "a"],
+    ["edits inside inline code", "``a`b``", { find: "`b", replacement: "c" }, "a", "`ac`\n"],
     [
       "edits inside inline code beside a backtick",
       "``a`b``",
       { find: "`b", replacement: "`c" },
       "a`",
+      "``a`c``\n",
     ],
     [
       "edits the first letter of a table's widest cell",
       WIDEST,
       { find: "i", replacement: "z" },
       "abcdjklmn",
+      "| a   | b   |\n| --- | --- |\n| c   | d   |\n| zjk | lmn |\n",
     ],
-    ["replaces a table's widest cell", WIDEST, { find: "ijk", replacement: "xyz" }, "abcdlmn"],
-    ["replaces two whole table cells", TABLE, { find: "c   | d", replacement: "x   | y" }, "abef"],
-  ])(
-    "%s as the first format does and keeps the letters around it",
-    (_case, markdown, edit, kept) => {
-      const doc = sequenceNote(markdown);
-      const letter = (text: string) =>
-        tokens(doc).find((token) => token.kind === "letter" && token.text === text)?.id;
-      const before = [...kept].map(letter);
-      expect(before.every((id) => id !== undefined)).toBe(true);
-      const expected = markdownOf(edited(markdownToYDoc(markdown), edit, closed));
-      expect(markdownOf(editedNote(doc, edit))).toBe(expected);
-      expect([...kept].map(letter)).toEqual(before);
-    },
-  );
+    [
+      "replaces a table's widest cell",
+      WIDEST,
+      { find: "ijk", replacement: "xyz" },
+      "abcdlmn",
+      "| a   | b   |\n| --- | --- |\n| c   | d   |\n| xyz | lmn |\n",
+    ],
+    [
+      "replaces two whole table cells",
+      TABLE,
+      { find: "c   | d", replacement: "x   | y" },
+      "abef",
+      "| a   | b   |\n| --- | --- |\n| x   | y   |\n| e   | f   |\n",
+    ],
+  ])("%s and keeps the letters around it", (_case, markdown, edit, kept, expected) => {
+    const doc = sequenceNote(markdown);
+    const letter = (text: string) =>
+      tokens(doc).find((token) => token.kind === "letter" && token.text === text)?.id;
+    const before = [...kept].map(letter);
+    expect(before.every((id) => id !== undefined)).toBe(true);
+    expect(markdownOf(editedNote(doc, edit))).toBe(expected);
+    expect([...kept].map(letter)).toEqual(before);
+  });
 
   test("replaces a rule beside raw blocks in a quote and keeps every block", () => {
     const markdown = "> ---\n>\n> <aside>a</aside>\n>\n> <aside>b</aside>";
     const edit = { find: "> ---", replacement: "> x" };
     const doc = sequenceNote(markdown);
     const before = ids(doc);
-    const expected = markdownOf(edited(markdownToYDoc(markdown), edit, closed));
-    expect(markdownOf(editedNote(doc, edit))).toBe(expected);
+    expect(markdownOf(editedNote(doc, edit))).toBe(
+      "> x\n>\n> <aside>a</aside>\n>\n> <aside>b</aside>\n",
+    );
     expect(ids(doc)).toEqual(expect.arrayContaining(before));
   });
 
@@ -751,15 +862,20 @@ describe("an edit to a note whose body is one sequence", () => {
   });
 
   test("keeps a peer's edit to a cell that an edit to parts of several cells would retype", () => {
-    for (const peer of [
-      { find: "beta", replacement: "BEta" },
-      { find: "beta", replacement: "bXeta" },
-    ]) {
+    for (const [peer, expected] of [
+      [
+        { find: "beta", replacement: "BEta" },
+        "| col1  | col2 | col3  |\n| ----- | ---- | ----- |\n| alpha | BEta | gamma |\n",
+      ],
+      [
+        { find: "beta", replacement: "bXeta" },
+        "| col1  | col2  | col3  |\n| ----- | ----- | ----- |\n| alpha | bXeta | gamma |\n",
+      ],
+    ] as const) {
       const doc = sequenceNote(COLUMNS);
       const agent = () =>
         documentEditUpdate(state(doc), { find: "ta | gam", replacement: "TA | GAM" }, open);
       expect(agent).toThrow("editing parts of several table cells");
-      const expected = markdownOf(edited(markdownToYDoc(COLUMNS), peer, closed));
       expect(markdownOf(editedNote(doc, peer))).toBe(expected);
     }
   });
@@ -770,8 +886,21 @@ describe("an edit to a note whose body is one sequence", () => {
       documentEditUpdate(state(sequenceNote("Run it.")), { find: "it", replacement: link }, open),
     ).toThrow("a link on inline code");
     const edit = { find: "it", replacement: "**[[Wiki]]** and **a  \nb**" };
-    const expected = markdownOf(edited(markdownToYDoc("Run it."), edit, closed));
-    expect(markdownOf(editedNote(sequenceNote("Run it."), edit))).toBe(expected);
+    expect(markdownOf(editedNote(sequenceNote("Run it."), edit))).toBe(
+      "Run [[Wiki]] and **a**  \n**b**.\n",
+    );
+  });
+
+  test("refuses to read or edit a note in format 1, and says dohc rebuilds it", () => {
+    const old = oldFormatNote("Hi");
+    expect(() => documentMarkdownOf(old)).toThrow("rebuilds it");
+    expect(() => documentMarkdown(state(old))).toThrow("rebuilds it");
+    expect(() => documentEditUpdate(state(old), { find: "Hi", replacement: "Bye" }, open)).toThrow(
+      "older note format",
+    );
+    expect(() => documentEditUpdate(state(old), { replacement: "More" }, closed)).toThrow(
+      "older note format",
+    );
   });
 
   test("reads a note in the newer format without declaring the older body", () => {

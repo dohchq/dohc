@@ -68,15 +68,10 @@ import { PreloadableFallback } from "./preloadableLazy";
 import { LazyPropertiesPanel } from "./shell/lazyViews";
 import { preloadSourceEditor } from "./viewPreloads";
 import * as Y from "yjs";
-import {
-  bodySequenceReading,
-  declareBodySequence,
-  readsBodySequence,
-} from "@dohc/ydoc-projection/body-sequence-yjs";
+import { bodySequenceReading, declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { rendererMarks } from "../performance/rendererMarks";
 import { bridge } from "./bridge";
 import type { DocumentGoneCause } from "./collab/engineDocLease";
-import { notePaneAwareness } from "./collab/docPresence";
 import type { ExcalidrawPresenceFactory } from "./collab/excalidrawPresence";
 import { NoteFaces } from "./collab/PresenceIndicators";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
@@ -246,9 +241,7 @@ type NoteContent = { body: string; frontmatter: Record<string, unknown> };
 function noteContent(doc: Y.Doc | null): NoteContent | null {
   return doc
     ? {
-        body: readsBodySequence(doc)
-          ? bodySequenceReading(doc)
-          : doc.getXmlFragment("body").toString(),
+        body: bodySequenceReading(doc),
         frontmatter: frontmatterMapValues(doc.getMap("frontmatter")),
       }
     : null;
@@ -827,10 +820,6 @@ export function MarkdownView(props: {
   // and its editor mounts once, editable.
   const displayDoc =
     props.lossyNote === "checking" || awaitingEditor ? null : (engine.doc ?? readOnlyCopy);
-  const paneAwareness = useMemo(
-    () => (engine.doc ? notePaneAwareness(engine.doc) : undefined),
-    [engine.doc],
-  );
 
   const openingRef = useRef(opening);
   if (opening && !openingRef.current) {
@@ -2473,8 +2462,7 @@ export function MarkdownView(props: {
   // debounced settle in main; engine.db + the .md are the durable artifact).
   // There is no read/source/Edit gate here — the CRDT is canonical the whole
   // time the doc is open — but a settle indicator keeps the editing feel
-  // unchanged, and undo/redo stays intact through the Collaboration extension's
-  // Yjs UndoManager.
+  // unchanged, and undo/redo stays intact through the note's shared history.
   // "Source" flips to a read-only projection of the Y.Doc's markdown — a VIEW,
   // never a second editing surface (see the showSource comment above).
   if (displayDoc) {
@@ -2616,8 +2604,7 @@ export function MarkdownView(props: {
             the drop-zone comment in imagePaste.ts.
 
             Hidden (not unmounted) while source is shown: unmounting Tiptap
-            destroys the Collaboration extension's Yjs UndoManager and the
-            cursor/selection, and would leave the DocumentMenu serializing a
+            loses the cursor/selection, and would leave the DocumentMenu serializing a
             stale mount-time body. The hidden editor stays bound to the Y.Doc,
             so toggling back restores the exact editing state. */}
         <div
@@ -2677,7 +2664,6 @@ export function MarkdownView(props: {
                 status: "disabled",
                 peerCount: 0,
                 synced: true,
-                awareness: displayDoc === engine.doc ? paneAwareness : undefined,
               }}
             >
               <MarkdownRenderCommitted onRendered={onMarkdownRendered} />

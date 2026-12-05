@@ -168,6 +168,16 @@ export function note(...lines: string[]): Uint8Array {
   });
 }
 
+/** A note in format 1, which dohc no longer opens: one paragraph of `text` under the `body` root. */
+export function oldFormatNote(text = "Hello"): Y.Doc {
+  const doc = new Y.Doc();
+  doc.getMap("meta").set("schemaVersion", 1);
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText(text)]);
+  doc.getXmlFragment("body").insert(0, [paragraph]);
+  return doc;
+}
+
 /**
  * How the host runs a person's change: `bare` as the phone does, with no Yjs transaction of its
  * own, or `hosted` as the share page's session does, each change the editor asks for inside a

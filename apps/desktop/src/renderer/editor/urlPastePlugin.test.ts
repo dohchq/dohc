@@ -4,10 +4,17 @@ import { Editor, Extension } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { Slice } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
-import { Collaboration } from "@tiptap/extension-collaboration";
-import * as yTiptap from "@tiptap/y-tiptap";
 import * as Y from "yjs";
-import { yTiptapPositions } from "./collabPositions";
+import { markdownToYDoc } from "@dohc/ydoc-projection";
+import * as bodySequenceEditor from "@dohc/ydoc-projection/body-sequence-editor";
+import { boundary } from "@dohc/ydoc-projection/body-sequence-testing";
+import { BodySequence } from "@dohc/ydoc-projection/body-sequence-tiptap";
+import {
+  BODY_CONTAINERS_FIELD,
+  BODY_SEQUENCE_FIELD,
+  declareBodySequence,
+} from "@dohc/ydoc-projection/body-sequence-yjs";
+import { bodySequencePositions } from "./collabPositions";
 import {
   chooseUrlForm,
   makeUrlPasteOfferPlugin,
@@ -201,19 +208,38 @@ describe("URL paste offer", () => {
   });
 });
 
-// A collaborator's edits arrive through Y.js, which replaces the whole
-// document in the editor and restores the caret. The offer follows the pasted
-// characters themselves, and never moves to text the person didn't paste.
+// A collaborator's edits arrive through the note's sequence. The offer follows
+// the pasted characters themselves, and never moves to text the person didn't paste.
 describe("URL paste offer in a shared document", () => {
   const docs: Y.Doc[] = [];
   afterEach(() => {
     for (const doc of docs.splice(0)) doc.destroy();
   });
 
-  function setupShared(content: string) {
-    const ydoc = new Y.Doc();
-    const peer = new Y.Doc();
-    docs.push(ydoc, peer);
+  // The link a pasted URL carries in the sequence.
+  const LINK = {
+    link: {
+      href: URL_TEXT,
+      target: "_blank",
+      rel: "noopener noreferrer nofollow",
+      class: null,
+      title: null,
+    },
+  };
+
+  function sequenceDoc(seed: Uint8Array): Y.Doc {
+    const doc = new Y.Doc();
+    declareBodySequence(doc);
+    Y.applyUpdate(doc, seed);
+    docs.push(doc);
+    return doc;
+  }
+
+  // The caret starts on an empty line after the first, at 9.
+  function setupShared(markdown: string) {
+    const seed = Y.encodeStateAsUpdate(markdownToYDoc(markdown));
+    const ydoc = sequenceDoc(seed);
+    const peer = sequenceDoc(seed);
     const relay = (from: Y.Doc, to: Y.Doc) =>
       from.on("update", (update: Uint8Array, origin: unknown) => {
         if (origin !== "relay") Y.applyUpdate(to, update, "relay");
@@ -228,28 +254,51 @@ describe("URL paste offer in a shared document", () => {
           undoRedo: false,
           link: { openOnClick: false, linkOnPaste: false },
         }),
-        Collaboration.configure({ document: ydoc }),
+        BodySequence.configure({
+          sequence: ydoc.getText(BODY_SEQUENCE_FIELD),
+          containers: ydoc.getMap(BODY_CONTAINERS_FIELD),
+        }),
         Extension.create({
           name: "urlOffer",
           addProseMirrorPlugins: () => [
-            makeUrlPasteOfferPlugin(() => {}, yTiptapPositions(yTiptap)),
+            makeUrlPasteOfferPlugin(
+              () => {},
+              bodySequencePositions(ydoc, { BodySequence, editor: bodySequenceEditor }),
+            ),
           ],
         }),
       ],
     });
-    editor.commands.setContent(content);
-    editor.commands.setTextSelection(9);
-    const fragment = peer.getXmlFragment("default");
-    const peerText = (paragraph: number) =>
-      (fragment.get(paragraph) as Y.XmlElement).get(0) as Y.XmlText;
-    return { editor, fragment, peerText };
+    editor.commands.setTextSelection(7);
+    editor.commands.splitBlock();
+    expect(editor.state.selection.from).toBe(9);
+    const sequence = peer.getText(BODY_SEQUENCE_FIELD);
+    // The sequence index of the nth line's boundary, or of the nth match of a text.
+    const indexOf = (find: string | null, nth = 0) => {
+      let index = 0;
+      let seen = 0;
+      for (const { insert } of sequence.toDelta() as Array<{ insert: string | object }>) {
+        const at =
+          find === null
+            ? typeof insert === "string"
+              ? -1
+              : 0
+            : typeof insert === "string"
+              ? insert.indexOf(find)
+              : -1;
+        if (at >= 0 && seen++ === nth) return index + at;
+        index += typeof insert === "string" ? insert.length : 1;
+      }
+      throw new Error("The sequence holds nothing like that.");
+    };
+    return { editor, sequence, indexOf };
   }
 
   it("anchors the paste in the Y.Doc and keeps it through an edit elsewhere", () => {
-    const { editor, peerText } = setupShared("<p>Before</p><p></p><p>After</p>");
+    const { editor, sequence, indexOf } = setupShared("Before\n\nAfter");
     paste(editor);
     expect(offer(editor)?.anchors).not.toBeNull();
-    peerText(0).insert(6, ", edited");
+    sequence.insert(indexOf("Before") + 6, ", edited");
     expect(editor.state.doc.child(0).textContent).toBe("Before, edited");
     expect(offer(editor)).toMatchObject({ from: 17, to: 17 + URL_TEXT.length, form: "link" });
     chooseUrlForm(editor.view, "plain");
@@ -258,19 +307,17 @@ describe("URL paste offer in a shared document", () => {
   });
 
   it("leaves when a remote edit changes its text", () => {
-    const { editor, peerText } = setupShared("<p>Before</p><p></p><p>After</p>");
+    const { editor, sequence, indexOf } = setupShared("Before\n\nAfter");
     paste(editor);
-    peerText(1).delete(10, 1);
+    sequence.delete(indexOf(URL_TEXT) + 10, 1);
     expect(offer(editor)).toBeNull();
   });
 
   it("leaves when a remote edit deletes the pasted line, and never takes an identical one", () => {
-    const { editor, fragment } = setupShared(
-      `<p>Before</p><p></p><p><a href="${URL_TEXT}">${URL_TEXT}</a></p>`,
-    );
+    const { editor, sequence, indexOf } = setupShared(`Before\n\n[${URL_TEXT}](${URL_TEXT})`);
     paste(editor);
     expect(linkedTexts(editor)).toEqual([URL_TEXT, URL_TEXT]);
-    fragment.delete(1, 1);
+    sequence.delete(indexOf(null, 1), 1 + URL_TEXT.length);
     expect(editor.state.doc.childCount).toBe(2);
     expect(offer(editor)).toBeNull();
     chooseUrlForm(editor.view, "plain");
@@ -278,10 +325,11 @@ describe("URL paste offer in a shared document", () => {
   });
 
   it("keeps its own span when a collaborator adds a copy of the URL to its line", () => {
-    const { editor, peerText } = setupShared("<p>Before</p><p></p><p>After</p>");
+    const { editor, sequence, indexOf } = setupShared("Before\n\nAfter");
     paste(editor);
-    peerText(1).insert(URL_TEXT.length, " ", { link: null });
-    peerText(1).insert(URL_TEXT.length + 1, URL_TEXT, { link: { href: URL_TEXT } });
+    const end = indexOf(URL_TEXT) + URL_TEXT.length;
+    sequence.insert(end, " ", { link: null });
+    sequence.insert(end + 1, URL_TEXT, LINK);
     expect(linkedTexts(editor)).toEqual([URL_TEXT, URL_TEXT]);
     expect(offer(editor)).toMatchObject({ from: 9, to: 9 + URL_TEXT.length });
     chooseUrlForm(editor.view, "plain");
@@ -299,13 +347,13 @@ describe("URL paste offer in a shared document", () => {
   });
 
   it("leaves when the caret moves into another paragraph with the URL", () => {
-    const { editor, fragment } = setupShared("<p>Before</p><p></p><p>After</p>");
+    const { editor, sequence } = setupShared("Before\n\nAfter");
     paste(editor);
-    const text = new Y.XmlText();
-    const copy = new Y.XmlElement("paragraph");
-    copy.insert(0, [text]);
-    fragment.insert(3, [copy]);
-    text.insert(0, URL_TEXT, { link: { href: URL_TEXT } });
+    sequence.doc!.transact(() => {
+      sequence.insertEmbed(sequence.length, boundary(), {});
+      sequence.insert(sequence.length, URL_TEXT, LINK);
+    });
+    expect(editor.state.doc.childCount).toBe(4);
     expect(offer(editor)).not.toBeNull();
     editor.commands.setTextSelection(editor.state.doc.content.size - 1);
     expect(offer(editor)).toBeNull();

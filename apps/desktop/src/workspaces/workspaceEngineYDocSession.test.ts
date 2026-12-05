@@ -353,6 +353,7 @@ function typeIntoBody(doc: Y.Doc, text: string): void {
   paragraph.setAttribute("type", "paragraph");
   paragraph.setAttribute("path", []);
   doc.transact(() => {
+    doc.getMap("meta").set("schemaVersion", 2);
     sequence.insertEmbed(sequence.length, paragraph);
     sequence.insert(sequence.length, text);
   });

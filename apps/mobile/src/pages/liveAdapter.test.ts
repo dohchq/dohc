@@ -10,7 +10,6 @@ import {
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-import { getDohcYDocBodyFragment } from "@dohc/ydoc-projection/body-fragment";
 import { frontmatterMapValues, patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
 import {
   createLiveMarkdownJournalValidator,
@@ -42,15 +41,7 @@ const binding: LiveObjectBinding = {
 };
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
-function document(text: string) {
-  const doc = new Y.Doc();
-  const paragraph = new Y.XmlElement("paragraph");
-  const content = new Y.XmlText();
-  content.insert(0, text);
-  paragraph.insert(0, [content]);
-  getDohcYDocBodyFragment(doc).insert(0, [paragraph]);
-  return doc;
-}
+const document = (text: string) => markdownToYDoc(text);
 
 /** The page, and the app and relay behind each connection the app opens to it. */
 function page(limits = liveLimits()) {
@@ -161,10 +152,8 @@ function page(limits = liveLimits()) {
 }
 
 function type(provider: { doc: Y.Doc }, text: string) {
-  const content = (getDohcYDocBodyFragment(provider.doc).get(0) as Y.XmlElement).get(
-    0,
-  ) as Y.XmlText;
-  content.insert(content.length, text);
+  const sequence = provider.doc.getText("sequence");
+  sequence.insert(sequence.length, text, {});
 }
 
 /** Lets the page finish what it started: the provider's receive work and its sends. */
@@ -174,13 +163,11 @@ describe("the page's live connection", () => {
   it("never seeds the provider: it is empty and takes nothing ahead until the relay's sync", async () => {
     const t = page();
     const app = t.connect();
-    expect(getDohcYDocBodyFragment(t.provider().doc).length).toBe(0);
+    expect(t.provider().doc.store.clients.size).toBe(0);
     expect(t.provider().state()).toMatchObject({ status: "connecting", typingAhead: false });
     const doc = document("from the relay");
     await app.sync(doc);
-    expect(getDohcYDocBodyFragment(t.provider().doc).toString()).toBe(
-      getDohcYDocBodyFragment(doc).toString(),
-    );
+    expect(yDocToMarkdown(t.provider().doc)).toBe(yDocToMarkdown(doc));
     expect(t.reported(1)).toMatchObject({ facts: { status: "live", pendingUpdates: 0 } });
   });
 
@@ -263,9 +250,7 @@ describe("the page's live connection", () => {
     expect(t.provider().doc).not.toBe(old.doc);
     expect(old.state().status).toBe("closed");
     expect(t.provider().state()).toMatchObject({ status: "live", binding: successor });
-    expect(getDohcYDocBodyFragment(t.provider().doc).toString()).toBe(
-      getDohcYDocBodyFragment(doc).toString(),
-    );
+    expect(yDocToMarkdown(t.provider().doc)).toBe(yDocToMarkdown(doc));
     expect(t.reported(3)).toMatchObject({ facts: { status: "live", unsent: false } });
     type(t.provider(), " more");
     await vi.waitFor(() => expect(third.submissions).toHaveLength(1));
@@ -461,8 +446,8 @@ describe("the page's live connection", () => {
     });
     expect(t.provider().state()).toMatchObject({ status: "live", pendingUpdates: 0 });
 
-    const body = getDohcYDocBodyFragment(t.provider().doc);
-    const undo = new Y.UndoManager(body, { captureTimeout: 0 });
+    const undo = new Y.UndoManager(t.provider().doc.getText("sequence"), { captureTimeout: 0 });
+    const body = { toString: () => yDocToMarkdown(t.provider().doc) };
     type(t.provider(), " + member");
     await vi.waitFor(() => expect(app.submissions).toHaveLength(1));
     app.ack(app.submissions[0]!);

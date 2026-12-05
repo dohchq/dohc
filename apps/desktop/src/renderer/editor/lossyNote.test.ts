@@ -5,7 +5,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { BODY_SEQUENCE_FIELD } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { checkLossyNote, knownLossyNoteVerdict, useBoundNoteCheck } from "./lossyNote";
+
+// An edit in the note, as typing at its end makes one.
+function type(doc: Y.Doc): void {
+  const sequence = doc.getText(BODY_SEQUENCE_FIELD);
+  sequence.insert(sequence.length, " Typed.", {});
+}
 
 afterEach(() => {
   vi.useRealTimers();
@@ -139,9 +146,7 @@ describe("useBoundNoteCheck", () => {
     await waitFor(() => expect(view.result.current).toBe("clear"));
 
     const reopened = witnessed();
-    const paragraph = new Y.XmlElement("paragraph");
-    paragraph.insert(0, [new Y.XmlText("Typed.")]);
-    reopened.getXmlFragment("body").push([paragraph]);
+    type(reopened);
     view.rerender({ doc: reopened });
     await waitFor(() => expect(view.result.current).toBe("clear"));
   });
@@ -315,9 +320,7 @@ describe("useBoundNoteCheck", () => {
 
   it("checks a replacement document with the same source against its authoritative head", async () => {
     const edited = seeded();
-    const paragraph = new Y.XmlElement("paragraph");
-    paragraph.insert(0, [new Y.XmlText("Typed.")]);
-    edited.getXmlFragment("body").push([paragraph]);
+    type(edited);
     const view = renderHook(
       ({ doc, headSha256 }) => useBoundNoteCheck({ open: "a", doc, headSha256 }),
       {
@@ -334,9 +337,7 @@ describe("useBoundNoteCheck", () => {
 
   it("holds an expired lossy witness until the authoritative file head changes", async () => {
     const doc = seeded();
-    const paragraph = new Y.XmlElement("paragraph");
-    paragraph.insert(0, [new Y.XmlText("Typed.")]);
-    doc.getXmlFragment("body").push([paragraph]);
+    type(doc);
     const { result, rerender } = renderHook(
       ({ headSha256 }) => useBoundNoteCheck({ open: "a", doc, headSha256 }),
       {

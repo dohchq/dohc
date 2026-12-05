@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { Profiler, useLayoutEffect, useState } from "react";
 import * as Y from "yjs";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { formatOneNote, markdownToYDoc } from "@dohc/ydoc-projection";
+import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { FRONTMATTER_SOURCE_META_KEY } from "@dohc/ydoc-projection/frontmatter";
 import { Lexer } from "marked";
 import { PageIdentity } from "./PageIdentity";
@@ -110,7 +110,7 @@ describe("PageIdentity", () => {
         // Written on one line, the block cannot change one property without
         // rewriting the others.
         const body = "---\n{title: Plan, owner: Sam}\n---\n\n# Body\n";
-        const doc = formatOneNote(body);
+        const doc = markdownToYDoc(body);
         const onChange = vi.fn();
         try {
           render(
@@ -148,8 +148,8 @@ describe("PageIdentity", () => {
     );
 
     it("shows the title read-only when the block locks before the page listens", () => {
-      const doc = formatOneNote("---\ntitle: Plan\n---\n\n# Body\n");
-      const locked = formatOneNote("---\n{title: Plan, owner: Sam}\n---\n\n# Body\n");
+      const doc = markdownToYDoc("---\ntitle: Plan\n---\n\n# Body\n");
+      const locked = markdownToYDoc("---\n{title: Plan, owner: Sam}\n---\n\n# Body\n");
       // Another device's change lands after the title renders, before its effect listens.
       function LocksOnCommit() {
         useLayoutEffect(() => {
@@ -701,7 +701,7 @@ describe("PageIdentity", () => {
     // a title written from outside reaches it only then. The live document
     // writes that outside title.
     function renderComposing() {
-      const doc = formatOneNote("# Plan\n");
+      const doc = markdownToYDoc("# Plan\n");
       render(
         <>
           <PageIdentity ydoc={doc} filenameStem="plan" />
@@ -814,7 +814,7 @@ describe("PageIdentity", () => {
     });
 
     it("leaves a focused empty title folded when a title is written elsewhere, and opens it on blur", () => {
-      const doc = formatOneNote("# Plan\n");
+      const doc = markdownToYDoc("# Plan\n");
       render(
         <>
           <PageIdentity ydoc={doc} filenameStem="plan" />
@@ -923,40 +923,7 @@ describe("PageIdentity", () => {
     });
 
     describe("in a live document", () => {
-      function insertParagraph(doc: Y.Doc, index: number) {
-        const block = new Y.XmlElement("paragraph");
-        block.insert(0, [new Y.XmlText("Text")]);
-        doc.getXmlFragment("body").insert(index, [block]);
-      }
-
-      it("follows the first block and renders only when the answer changes", () => {
-        // The editor's own encoding, which keeps a heading's level as a number.
-        const doc = formatOneNote("# Plan\n\nBody\n");
-        const heading = doc.getXmlFragment("body").get(0) as Y.XmlElement;
-        let renders = 0;
-        render(
-          <Profiler id="identity" onRender={() => (renders += 1)}>
-            <PageIdentity ydoc={doc} filenameStem="plan" />
-          </Profiler>,
-        );
-        expect(folded()).toBe(true);
-        const before = renders;
-
-        // Typing in the H1, and a block after it, leave the answer alone.
-        act(() => (heading.get(0) as Y.XmlText).insert(4, " more"));
-        act(() => insertParagraph(doc, 1));
-        expect(renders).toBe(before);
-
-        // An H2, then a paragraph above the H1, unfold it.
-        act(() => heading.setAttribute("level", "2"));
-        expect(folded()).toBe(false);
-        act(() => heading.setAttribute("level", "1"));
-        expect(folded()).toBe(true);
-        act(() => insertParagraph(doc, 0));
-        expect(folded()).toBe(false);
-      });
-
-      it("follows a format-2 note's first block, and renders only when the answer changes", () => {
+      it("follows the first block, and renders only when the answer changes", () => {
         const doc = markdownToYDoc("# Plan\n\nBody\n");
         const sequence = doc.getText("sequence");
         const heading = sequence.toDelta()[0].insert as Y.XmlElement;
@@ -981,7 +948,7 @@ describe("PageIdentity", () => {
       });
 
       it("shows a title property instead of folding", () => {
-        const doc = formatOneNote("---\ntitle: Plan\n---\n\n# Plan\n");
+        const doc = markdownToYDoc("---\ntitle: Plan\n---\n\n# Plan\n");
         render(<PageIdentity ydoc={doc} filenameStem="plan" />);
         expect(folded()).toBe(false);
         expect(titleField().value).toBe("Plan");

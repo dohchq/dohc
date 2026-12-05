@@ -1,11 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import { blockForLine } from "./lineBlocks";
-import {
-  getDohcProseMirrorSchema,
-  getDohcYDocBodyFragment,
-  formatOneNote,
-} from "@dohc/ydoc-projection";
+import { noteEditorDoc } from "./testDocs";
 
 describe("blockForLine", () => {
   it("spans the block from its first line to its last", () => {
@@ -710,14 +705,11 @@ describe("blockForLine — the index", () => {
 });
 
 /** The top-level nodes the engine editor actually shows for this Markdown.
- *  `formatOneNote` Builds the Y.Doc the editor binds to, so this is the
+ *  `noteEditorDoc` builds the note the editor binds to, so this is the
  *  editor's own parse rather than a stand-in — which is the point: the
  *  mapping's only job is to agree with it. */
 function editorBlocks(body: string): string[] {
-  const root = yXmlFragmentToProseMirrorRootNode(
-    getDohcYDocBodyFragment(formatOneNote(body)),
-    getDohcProseMirrorSchema(),
-  );
+  const root = noteEditorDoc(body);
   const texts: string[] = [];
   // An atom (display math) carries no text children — what it shows the
   // reader is its `tex` attribute, so read that when there is no text.

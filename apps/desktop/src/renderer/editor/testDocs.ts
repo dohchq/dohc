@@ -5,9 +5,29 @@
 // document model instead of duck-typed fakes.
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { EditorState, Transaction } from "@tiptap/pm/state";
-import { getDohcProseMirrorSchema } from "@dohc/ydoc-projection";
+import { getDohcProseMirrorSchema, markdownToYDoc } from "@dohc/ydoc-projection";
+import { createBodyReader } from "@dohc/ydoc-projection/body-sequence-reading";
+import {
+  BODY_CONTAINERS_FIELD,
+  BODY_SEQUENCE_FIELD,
+} from "@dohc/ydoc-projection/body-sequence-yjs";
 
 export const schema = getDohcProseMirrorSchema();
+
+/** The document a live note's editor shows for `markdown`: the note dohc makes from it, read
+ *  back from its sequence. */
+export function noteEditorDoc(markdown: string): ProseMirrorNode {
+  const note = markdownToYDoc(markdown);
+  try {
+    return createBodyReader(
+      schema,
+      note.getText(BODY_SEQUENCE_FIELD),
+      note.getMap(BODY_CONTAINERS_FIELD),
+    ).reading().doc;
+  } finally {
+    note.destroy();
+  }
+}
 
 /** A `doc` node. Content is validated against the schema. */
 export function doc(...blocks: ProseMirrorNode[]): ProseMirrorNode {
@@ -47,7 +67,7 @@ export function hardBreak(): ProseMirrorNode {
 
 /** A seeded random edit of `state`: typing a fragment, deleting a span or a
  *  whole block, splitting or joining blocks, marking text as code, or
- *  replacing the whole document as y-tiptap does. A plugin that
+ *  replacing the whole document as a remote change can. A plugin that
  *  updates only what changed can be checked against a full rebuild after a
  *  long run of these. */
 export function randomEdit(
@@ -79,8 +99,8 @@ export function randomEdit(
   if (kind < 0.9) {
     return textblocks.length > 1 ? tr.delete(block.pos, block.pos + block.node.nodeSize) : tr;
   }
-  // y-tiptap applies a remote change or an undo as one replacement of the
-  // whole document, reusing the nodes that did not change.
+  // A remote change or an undo can arrive as one replacement of the whole
+  // document, reusing the nodes that did not change.
   if (kind < 0.93) {
     const typed = state.tr.insertText(pick(fragments), inBlock()).doc;
     return tr.replaceWith(0, state.doc.content.size, typed.content);

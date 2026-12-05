@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { BODY_SEQUENCE_FIELD } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { runDocumentProjection } from "./documentProjection";
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -24,7 +25,8 @@ it("gives a note's file text with the source its last read recorded", () => {
 
 it("keeps the frontmatter as written after an edit the recorded source no longer proves", () => {
   const doc = markdownToYDoc("---\n# metadata\n\n---\n# Body\n");
-  doc.getXmlFragment("body").insert(0, [new Y.XmlElement("paragraph")]);
+  const sequence = doc.getText(BODY_SEQUENCE_FIELD);
+  sequence.insert(sequence.length, " edited");
   const file = runDocumentProjection({ kind: "file", state: Y.encodeStateAsUpdate(doc) });
   doc.destroy();
   expect(file).toMatchObject({ markdown: expect.stringMatching(/^---\n# metadata\n/u) });
@@ -39,15 +41,4 @@ it("says the text leaves out an edit that waits for one the state lacks", () => 
   doc.destroy();
   expect(runDocumentProjection({ kind: "file", state: second })).toMatchObject({ leftOut: true });
   expect(runDocumentProjection({ kind: "file", state: first })).toMatchObject({ leftOut: false });
-});
-
-it("writes what people wrote under body when the copy says it is a note whose body is one sequence", () => {
-  const doc = markdownToYDoc("---\nstatus: draft\n---\n\nKept line\n");
-  doc.getMap("meta").set("schemaVersion", 2);
-  const state = Y.encodeStateAsUpdate(doc);
-  doc.destroy();
-  expect(runDocumentProjection({ kind: "file", state })).toEqual({
-    markdown: "---\nstatus: draft\n---\n\nKept line\n",
-    leftOut: false,
-  });
 });

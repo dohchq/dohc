@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { readBodySequence } from "./bodySequenceYjs.js";
@@ -9,40 +8,22 @@ import {
   openPerson,
   random,
   randomChange,
-  REMOTE,
   seededNote,
   storedReading,
   type Arrive,
   type Change,
   type Person,
 } from "./bodySequenceChecksTestSupport.js";
-import { getDohcProseMirrorSchema, formatOneNote, yDocToMarkdown } from "./import-export.js";
-import {
-  createLiveMarkdownJournalValidator,
-  createLiveMarkdownRegistrationValidator,
-  liveEditFitsCopy,
-} from "./liveDocumentValidation.js";
+import { getDohcProseMirrorSchema } from "./import-export.js";
+import { liveEditFitsCopy } from "./liveDocumentValidation.js";
 import { WORKER_LIVE_VALIDATION_POLICY } from "./liveValidationPolicy.js";
 import { validateOrderedLiveUpdateCut } from "./orderedLiveUpdateCut.js";
 import { BODY_CONTAINERS_FIELD, BODY_SEQUENCE_FIELD } from "./bodySequenceStore.js";
 
 const schema = getDohcProseMirrorSchema();
-const PATH = "notes/shared.md";
 const POLICY = WORKER_LIVE_VALIDATION_POLICY;
-const register = createLiveMarkdownRegistrationValidator(POLICY);
-const admit = createLiveMarkdownJournalValidator(POLICY);
 const CLEANUP_SEEDS = Number(process.env.BODY_SEQUENCE_CLEANUP_SEEDS ?? 20);
 
-const documentFor = (checkpoint: Uint8Array) => ({
-  workspaceId: "workspace",
-  mainVersionId: "main",
-  objectId: "object",
-  lineageClaimId: createHash("sha256").update(checkpoint).digest("hex"),
-});
-const said = (result: { kind: string; reason?: string; source?: string }) =>
-  result.kind === "refused"
-    ? `refused: ${String(result.reason)} (${String(result.source)})`
-    : result.kind;
 const sameBytes = (left: Uint8Array, right: Uint8Array) =>
   left.length === right.length && left.every((byte, index) => byte === right[index]);
 
@@ -497,48 +478,9 @@ describe("formatting that Yjs deletes on its own when changes meet", () => {
   });
 });
 
-function paragraphsOfLines(): Uint8Array {
-  const doc = formatOneNote(`${LINES.join("\n\n")}\n`, { clientID: 1 });
-  const baseline = Y.encodeStateAsUpdate(doc);
-  doc.destroy();
-  return baseline;
-}
-
 interface Page {
   readonly waiting: Change[];
   receive(bytes: Uint8Array): void;
-}
-
-function paragraphPage(clientID: number, baseline: Uint8Array) {
-  const doc = new Y.Doc();
-  doc.clientID = clientID;
-  const waiting: Change[] = [];
-  doc.on("update", (bytes: Uint8Array, origin: unknown) => {
-    if (origin !== REMOTE)
-      waiting.push({
-        bytes,
-        from: clientID,
-        kind: origin === null ? "formatting cleanup" : "typing",
-      });
-  });
-  Y.applyUpdate(doc, baseline, REMOTE);
-  return {
-    doc,
-    waiting,
-    receive: (bytes: Uint8Array) => Y.applyUpdate(doc, bytes, REMOTE),
-    change(change: LineChange) {
-      const paragraph = doc.getXmlFragment("body").toArray()[change.line];
-      const text = paragraph instanceof Y.XmlElement ? paragraph.toArray()[0] : undefined;
-      if (!(text instanceof Y.XmlText)) return;
-      const { offset, span } = within(text.length, change);
-      doc.transact(() => {
-        if (change.act === "type") text.insert(offset, change.letters);
-        else if (span < 1) return;
-        else if (change.act === "delete") text.delete(offset, span);
-        else text.format(offset, span, { [change.mark]: change.on ? {} : null });
-      }, "local");
-    },
-  };
 }
 
 function sendOneByOne(pages: readonly Page[], next: () => number, take: (row: Uint8Array) => void) {
@@ -552,21 +494,15 @@ function sendOneByOne(pages: readonly Page[], next: () => number, take: (row: Ui
   }
 }
 
-describe("the same letters and marks, in one text per paragraph and in one text for the note", () => {
+describe("letters and marks that people type and format at once in one text for the note", () => {
   it.each([
     ["mostly writing", 0.15],
     ["mostly formatting", 0.45],
   ] as const)(
-    "%s: the checks take every history for paragraphs, which saves as every page and the engine read it, and a sequence loses no formatting",
+    "%s: the checks take every history, and a sequence loses no formatting",
     (name, marks) => {
       const totals = {
         histories: 0,
-        paragraphs: {
-          todaysJournalRefusedAsInvalidUpdate: 0,
-          todaysJournalRefusedAsInvalidSchema: 0,
-          todaysJournalRefused: 0,
-          aReplayDeletedUnnamedFormatting: 0,
-        },
         sequence: {
           aReplayThatDeclaresDeletedUnnamedFormatting: 0,
           aReplayThatNeverDeclaresDeletedUnnamedFormatting: 0,
@@ -577,73 +513,6 @@ describe("the same letters and marks, in one text per paragraph and in one text 
         for (let seed = 1; seed <= CLEANUP_SEEDS; seed++) {
           const rounds = lineChanges(seed, people, 4, marks);
           totals.histories++;
-
-          const paragraphs = paragraphsOfLines();
-          const paragraphPages = Array.from({ length: people }, (_, index) =>
-            paragraphPage(10 * (index + 1), paragraphs),
-          );
-          const paragraphRows: Uint8Array[] = [];
-          const paragraphNamed = new NamedDeletes();
-          paragraphNamed.add(paragraphs);
-          const paragraphReplay = new Y.Doc({ gc: false });
-          Y.applyUpdate(paragraphReplay, paragraphs);
-          const refusals = new Set<string>();
-          let paragraphHit = false;
-          let saved: Uint8Array | undefined;
-          const paragraphOrder = random(seed);
-          for (const round of rounds) {
-            for (const change of round) paragraphPages[change.who]!.change(change);
-            sendOneByOne(paragraphPages, paragraphOrder, (row) => {
-              const verdict = admit({
-                document: documentFor(paragraphs),
-                currentPath: PATH,
-                checkpoint: paragraphs,
-                suffix: paragraphRows.slice(),
-                candidate: row,
-              });
-              if (verdict.kind === "refused") refusals.add(verdict.reason);
-              else saved = verdict.evidence.stateUpdate;
-              paragraphRows.push(row);
-              paragraphNamed.add(row);
-              Y.applyUpdate(paragraphReplay, row);
-              if (formatting(unnamedDeletes(paragraphReplay, paragraphNamed)) > 0)
-                paragraphHit = true;
-            });
-          }
-          expect(
-            [...refusals].filter(
-              (reason) => reason !== "invalid-update" && reason !== "invalid-schema",
-            ),
-          ).toEqual([]);
-          if (refusals.has("invalid-update"))
-            totals.paragraphs.todaysJournalRefusedAsInvalidUpdate++;
-          if (refusals.has("invalid-schema"))
-            totals.paragraphs.todaysJournalRefusedAsInvalidSchema++;
-          if (refusals.size > 0) totals.paragraphs.todaysJournalRefused++;
-          if (paragraphHit) totals.paragraphs.aReplayDeletedUnnamedFormatting++;
-          if (saved) {
-            const reopened = register({
-              document: documentFor(saved),
-              currentPath: PATH,
-              checkpoint: saved,
-            });
-            expect(said(reopened), "the saved state, reopened").toBe("accepted");
-            if (reopened.kind !== "accepted") return;
-            for (const page of paragraphPages)
-              expect(yDocToMarkdown(page.doc), "a page").toBe(reopened.evidence.projectedMarkdown);
-            const engine = new Y.Doc({ gc: false });
-            engine.on("beforeObserverCalls", (transaction: Y.Transaction) =>
-              Object.defineProperty(transaction, "_needFormattingCleanup", {
-                get: () => false,
-                set() {},
-              }),
-            );
-            for (const update of [paragraphs, ...paragraphRows]) Y.applyUpdate(engine, update);
-            expect(sameBytes(Y.encodeStateAsUpdate(engine), reopened.evidence.stateUpdate)).toBe(
-              true,
-            );
-            engine.destroy();
-          }
 
           const sequence = sequenceOfLines();
           const sequencePages = Array.from({ length: people }, (_, index) =>
@@ -687,14 +556,12 @@ describe("the same letters and marks, in one text per paragraph and in one text 
           if (declaredHit) totals.sequence.aReplayThatDeclaresDeletedUnnamedFormatting++;
           if (undeclaredHit) totals.sequence.aReplayThatNeverDeclaresDeletedUnnamedFormatting++;
           if (cutRefused) totals.sequence.todaysCutRefused++;
-          for (const page of [...paragraphPages, ...sequencePages]) page.doc.destroy();
-          for (const doc of [paragraphReplay, declares, neverDeclares]) doc.destroy();
+          for (const page of sequencePages) page.doc.destroy();
+          for (const doc of [declares, neverDeclares]) doc.destroy();
         }
       console.log(`${name}: ${JSON.stringify(totals, null, 1)}`);
       expect(totals.sequence.aReplayThatNeverDeclaresDeletedUnnamedFormatting).toBe(0);
       expect(totals.sequence.todaysCutRefused).toBe(0);
-      expect(totals.paragraphs.todaysJournalRefused).toBe(0);
-      expect(totals.paragraphs.aReplayDeletedUnnamedFormatting).toBeGreaterThan(0);
     },
     600_000,
   );

@@ -1,21 +1,9 @@
-type CollaborationExtension = typeof import("@tiptap/extension-collaboration").Collaboration;
-type CollaborationCaretExtension =
-  typeof import("@tiptap/extension-collaboration-caret").CollaborationCaret;
-type YTiptap = typeof import("@tiptap/y-tiptap");
 export type BodySequenceModules = {
   BodySequence: typeof import("@dohc/ydoc-projection/body-sequence-tiptap").BodySequence;
   editor: typeof import("@dohc/ydoc-projection/body-sequence-editor");
 };
 
-// Both extensions bind to the same ydoc/awareness pair and are only ever
-// used together, so they load as one lazy bundle — a caller with an
-// `awareness` never waits on a second dynamic import, and a caller without
-// one still pays for exactly the bytes it did before (CollaborationCaret is
-// tiny, and it's simply never configured into the editor's extensions).
 export type CollaborationExtensions = {
-  Collaboration: CollaborationExtension;
-  CollaborationCaret: CollaborationCaretExtension;
-  yTiptap: YTiptap;
   bodySequence: BodySequenceModules;
 };
 
@@ -42,17 +30,11 @@ export function currentCollaborationExtensionsLoad(): CollaborationExtensionsLoa
 
 export function loadCollaborationExtensions(): Promise<CollaborationExtensions> {
   collaborationExtensionsPromise ??= Promise.all([
-    import("@tiptap/extension-collaboration"),
-    import("@tiptap/extension-collaboration-caret"),
-    import("@tiptap/y-tiptap"),
     import("@dohc/ydoc-projection/body-sequence-tiptap"),
     import("@dohc/ydoc-projection/body-sequence-editor"),
   ]).then(
-    ([collaboration, collaborationCaret, yTiptap, bodySequenceTiptap, bodySequenceEditor]) => {
+    ([bodySequenceTiptap, bodySequenceEditor]) => {
       const extensions = {
-        Collaboration: collaboration.Collaboration,
-        CollaborationCaret: collaborationCaret.CollaborationCaret,
-        yTiptap,
         bodySequence: { BodySequence: bodySequenceTiptap.BodySequence, editor: bodySequenceEditor },
       };
       collaborationExtensionsLoad = { status: "ready", extensions };

@@ -3,86 +3,43 @@ import { expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { TableKit } from "@tiptap/extension-table";
-import { Collaboration } from "@tiptap/extension-collaboration";
-import { defaultDeleteFilter, ySyncPluginKey } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
 import {
   DohcMarkdownTable,
   DohcTaskItem,
+  MarkdownBulletList,
   MarkdownListItem,
   MarkdownOrderedList,
   MarkdownTaskList,
 } from "@dohc/ydoc-projection/markdown-extensions";
-import { formatOneNote, serializeRichdocBody, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { markdownToYDoc, serializeRichdocBody, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { createBodySequenceHistory } from "@dohc/ydoc-projection/body-sequence-editor";
+import { BodySequence } from "@dohc/ydoc-projection/body-sequence-tiptap";
+import {
+  BODY_CONTAINERS_FIELD,
+  BODY_SEQUENCE_FIELD,
+  declareBodySequence,
+} from "@dohc/ydoc-projection/body-sequence-yjs";
 import { bindEngineYDoc, type EngineYDocTransport } from "../collab/engineYDocProvider";
 import { desktopMarkdownExtensions } from "./extensions";
 import { ListConversions } from "./listEditing";
-import {
-  CollaborationHistoryInput,
-  createCollaborationHistoryHandle,
-} from "./sharedCollaborationHistory";
+import { CollaborationHistoryInput, sharedBodySequenceHistory } from "./sharedCollaborationHistory";
 
-it("keeps each view's listeners scoped to its shared history handle", () => {
-  const doc = new Y.Doc();
-  const body = doc.getXmlFragment("body");
-  const trackedOrigin = {};
-  const deleteFilter = () => true;
-  const first = createCollaborationHistoryHandle(doc, {
-    trackedOrigin,
-    deleteFilter,
+function noteHistory(doc: Y.Doc) {
+  return BodySequence.configure({
+    sequence: doc.getText(BODY_SEQUENCE_FIELD),
+    containers: doc.getMap(BODY_CONTAINERS_FIELD),
+    history: sharedBodySequenceHistory(doc, createBodySequenceHistory),
   });
-  const second = createCollaborationHistoryHandle(doc, {
-    trackedOrigin,
-    deleteFilter,
-  });
-  const firstListener = vi.fn();
-  const secondListener = vi.fn();
-  const originalTrackedOrigins = new Set(first.trackedOrigins);
-  const appendBlock = (name: string) => {
-    first.stopCapturing();
-    doc.transact(() => {
-      body.insert(body.length, [new Y.XmlElement(name)]);
-    }, trackedOrigin);
-  };
-
-  first.on("stack-item-added", firstListener);
-  second.on("stack-item-added", secondListener);
-  appendBlock("first");
-  expect(firstListener).toHaveBeenCalledTimes(1);
-  expect(secondListener).toHaveBeenCalledTimes(1);
-
-  first.off("stack-item-added", firstListener);
-  appendBlock("second");
-  expect(firstListener).toHaveBeenCalledTimes(1);
-  expect(secondListener).toHaveBeenCalledTimes(2);
-
-  first.on("stack-item-added", firstListener);
-  Reflect.set(first, "restore", vi.fn());
-  expect(Reflect.get(first, "restore")).toBeUndefined();
-  first.destroy();
-  appendBlock("third");
-  expect(firstListener).toHaveBeenCalledTimes(1);
-  expect(secondListener).toHaveBeenCalledTimes(3);
-  expect(first.trackedOrigins).toEqual(originalTrackedOrigins);
-  expect(Reflect.get(first, "restore")).toBeUndefined();
-
-  second.destroy();
-  appendBlock("fourth");
-  expect(firstListener).toHaveBeenCalledTimes(1);
-  expect(secondListener).toHaveBeenCalledTimes(3);
-  expect(second.trackedOrigins).toEqual(originalTrackedOrigins);
-  expect(Reflect.get(second, "restore")).toBeUndefined();
-
-  doc.destroy();
-});
+}
 
 it("answers the menu's Undo and Redo, which arrive as beforeinput, from the document's history", () => {
-  const doc = new Y.Doc();
+  const doc = markdownToYDoc("");
   const editor = new Editor({
     element: document.createElement("div"),
     extensions: [
       StarterKit.configure({ undoRedo: false, trailingNode: false }),
-      Collaboration.configure({ document: doc, field: "body" }),
+      noteHistory(doc),
       CollaborationHistoryInput,
     ],
   });
@@ -98,7 +55,7 @@ it("answers the menu's Undo and Redo, which arrive as beforeinput, from the docu
     const undo = input("historyUndo");
     expect(undo.defaultPrevented).toBe(true);
     expect(editor.getText()).toBe("");
-    expect(doc.getXmlFragment("body").toString()).not.toContain("Hello");
+    expect(yDocToMarkdown(doc)).not.toContain("Hello");
 
     expect(input("historyRedo").defaultPrevented).toBe(true);
     expect(editor.getText()).toBe("Hello");
@@ -111,12 +68,12 @@ it("answers the menu's Undo and Redo, which arrive as beforeinput, from the docu
 });
 
 it("leaves the keyboard's Undo and Redo to the editor's keys, which raise no beforeinput", () => {
-  const doc = new Y.Doc();
+  const doc = markdownToYDoc("");
   const editor = new Editor({
     element: document.createElement("div"),
     extensions: [
       StarterKit.configure({ undoRedo: false, trailingNode: false }),
-      Collaboration.configure({ document: doc, field: "body" }),
+      noteHistory(doc),
       CollaborationHistoryInput,
     ],
   });
@@ -150,6 +107,7 @@ async function desktop(baseline: Uint8Array) {
   const shipped: Uint8Array[] = [];
   let remote: ((update: Uint8Array, generation: number) => void) | null = null;
   const transport: EngineYDocTransport = {
+    initializeDoc: declareBodySequence,
     open: async () => ({ available: true, initialUpdate: baseline, lineageGeneration: 1 }),
     stageLocalUpdate: (() => {
       let sequence = 0;
@@ -170,7 +128,6 @@ async function desktop(baseline: Uint8Array) {
   const doc = binding.doc!;
   const element = document.createElement("div");
   document.body.append(element);
-  const protectedNodes = new Set(["paragraph"]);
   const editor = new Editor({
     element,
     extensions: [
@@ -178,26 +135,19 @@ async function desktop(baseline: Uint8Array) {
       StarterKit.configure({
         trailingNode: false,
         undoRedo: false,
+        bulletList: false,
         orderedList: false,
         listItem: false,
       }),
       ListConversions,
+      MarkdownBulletList,
       MarkdownListItem,
       MarkdownOrderedList,
       MarkdownTaskList,
       DohcTaskItem,
       TableKit.configure({ table: false }),
       DohcMarkdownTable,
-      Collaboration.configure({
-        document: doc,
-        field: "body",
-        yUndoOptions: {
-          undoManager: createCollaborationHistoryHandle(doc, {
-            trackedOrigin: ySyncPluginKey,
-            deleteFilter: (item) => defaultDeleteFilter(item, protectedNodes),
-          }),
-        },
-      }),
+      noteHistory(doc),
       CollaborationHistoryInput,
     ],
   });
@@ -219,7 +169,7 @@ async function desktop(baseline: Uint8Array) {
 
 it("undo brings a deleted heading back at its old level for everyone, after its level changed in the same undo step", async () => {
   const note = "first\n\n## title\n\nlast\n";
-  const seed = formatOneNote(note);
+  const seed = markdownToYDoc(note);
   const baseline = Y.encodeStateAsUpdate(seed);
   seed.destroy();
   const a = await desktop(baseline);

@@ -4,10 +4,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AnyExtension, Editor, Extension } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
-import { Collaboration } from "@tiptap/extension-collaboration";
-import * as yTiptap from "@tiptap/y-tiptap";
 import * as Y from "yjs";
-import { bodySequencePositions, yTiptapPositions } from "./collabPositions";
+import { bodySequencePositions } from "./collabPositions";
 import { TableKit } from "@tiptap/extension-table";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import {
@@ -170,14 +168,13 @@ describe("slash menu render stability", () => {
   });
 });
 
-function makeSlashEditor(ydoc?: Y.Doc, extra: AnyExtension[] = []) {
+function makeSlashEditor(extra: AnyExtension[] = []) {
   const stateRef: { current: SlashCommandState } = { current: CLOSED_SLASH_COMMAND_STATE };
   const editor = new Editor({
     element: document.createElement("div"),
     extensions: [
       StarterKit.configure({ trailingNode: false, undoRedo: false }),
       ...extra,
-      ...(ydoc ? [Collaboration.configure({ document: ydoc })] : []),
       Extension.create({
         name: "dohcTestSlash",
         addProseMirrorPlugins() {
@@ -188,13 +185,13 @@ function makeSlashEditor(ydoc?: Y.Doc, extra: AnyExtension[] = []) {
                 stateRef.current = typeof next === "function" ? next(stateRef.current) : next;
               },
               runCommandRef: { current: () => {} },
-              positions: ydoc ? yTiptapPositions(yTiptap) : null,
+              positions: null,
             }),
           ];
         },
       }),
     ],
-    ...(ydoc ? {} : { content: "<p></p>" }),
+    content: "<p></p>",
   });
   const press = (key: string): KeyboardEvent => {
     const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
@@ -252,7 +249,7 @@ describe("Escape on the slash menu", () => {
 describe("the slash trigger after an inline atom", () => {
   // A sealed piece's text is its source, so text offsets and positions differ.
   it.each(["<kbd>", "&nbsp;"])("finds the / after a sealed %s", (source) => {
-    const { editor, stateRef } = makeSlashEditor(undefined, [DohcRawInline]);
+    const { editor, stateRef } = makeSlashEditor([DohcRawInline]);
     editor.commands.insertContent([
       { type: "text", text: "Press " },
       { type: "rawInline", attrs: { source } },
@@ -275,83 +272,50 @@ describe("the slash trigger after an inline atom", () => {
   });
 });
 
-// A collaborator's edits arrive through Y.js, which replaces the whole
-// document in the editor and restores the caret.
+// A collaborator's edits arrive through the note's sequence while the menu is dismissed.
 describe("Escape on the slash menu in a shared document", () => {
-  const docs: Y.Doc[] = [];
-  afterEach(() => {
-    for (const doc of docs.splice(0)) doc.destroy();
-  });
-
-  function makeSharedSlashEditor() {
-    const ydoc = new Y.Doc();
-    const peer = new Y.Doc();
-    docs.push(ydoc, peer);
-    const relay = (from: Y.Doc, to: Y.Doc) =>
-      from.on("update", (update: Uint8Array, origin: unknown) => {
-        if (origin !== "relay") Y.applyUpdate(to, update, "relay");
-      });
-    relay(ydoc, peer);
-    relay(peer, ydoc);
-    const peerText = (paragraph: number) =>
-      (peer.getXmlFragment("default").get(paragraph) as Y.XmlElement).get(0) as Y.XmlText;
-    return { ...makeSlashEditor(ydoc), peerText };
+  function dismissedAtEnd(typed: string) {
+    const made = makeSequenceSlashEditor("Intro\n\nTail");
+    made.editor.commands.setTextSelection(made.editor.state.doc.content.size - 1);
+    made.editor.commands.insertContent(typed);
+    expect(made.stateRef.current.open).toBe(true);
+    made.press("Escape");
+    expect(made.stateRef.current.open).toBe(false);
+    return made;
   }
-
-  it("stays closed through a collaborator's edit elsewhere", () => {
-    const { editor, stateRef, press, peerText } = makeSharedSlashEditor();
-    editor.commands.setContent("<p>Intro</p><p>/he</p>");
-    editor.commands.setTextSelection(11);
-    expect(stateRef.current).toMatchObject({ open: true, from: 8 });
-    press("Escape");
-
-    peerText(0).insert(5, ", edited");
-    expect(editor.state.doc.textContent).toBe("Intro, edited/he");
-    expect(editor.state.selection.from).toBe(19);
-    expect(stateRef.current.open).toBe(false);
-
-    editor.commands.insertContent("a");
-    expect(stateRef.current.open).toBe(false);
-    editor.destroy();
-  });
+  const lastIndexOf = (text: Y.Text, needle: string) =>
+    sequenceIndexWhere(text, (insert) =>
+      typeof insert === "string" ? insert.lastIndexOf(needle) : -1,
+    );
 
   it("stays closed when a collaborator edits the dismissed query", () => {
-    const { editor, stateRef, press, peerText } = makeSharedSlashEditor();
-    editor.commands.insertContent("/he");
-    press("Escape");
-
-    peerText(0).insert(2, "x");
-    expect(editor.state.doc.textContent).toBe("/hxe");
-    expect(editor.state.selection.from).toBe(5);
+    const { editor, stateRef, peerText, destroy } = dismissedAtEnd(" /he");
+    peerText.insert(lastIndexOf(peerText, "/he") + 2, "x");
+    expect(editor.state.doc.child(1).textContent).toBe("Tail /hxe");
+    expect(editor.state.selection.from).toBe(editor.state.doc.content.size - 1);
     expect(stateRef.current.open).toBe(false);
-    editor.destroy();
+    destroy();
   });
 
   it("opens for a different trigger a collaborator puts in its place", () => {
-    const { editor, stateRef, press, peerText } = makeSharedSlashEditor();
-    editor.commands.insertContent("/he");
-    press("Escape");
-
-    const text = peerText(0);
-    text.doc!.transact(() => {
-      text.delete(0, 3);
-      text.insert(0, "/xx");
+    const { editor, stateRef, peerText, destroy } = dismissedAtEnd(" /he");
+    const at = lastIndexOf(peerText, "/he");
+    peerText.doc!.transact(() => {
+      peerText.delete(at, 3);
+      peerText.insert(at, "/xx");
     });
-    expect(editor.state.doc.textContent).toBe("/xx");
-    expect(stateRef.current).toMatchObject({ open: true, from: 1, query: "xx" });
-    editor.destroy();
+    expect(editor.state.doc.child(1).textContent).toBe("Tail /xx");
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    expect(stateRef.current).toMatchObject({ open: true, query: "xx" });
+    destroy();
   });
 
   it("opens for an identical trigger when a collaborator deletes the dismissed one", () => {
-    const { editor, stateRef, press, peerText } = makeSharedSlashEditor();
-    editor.commands.insertContent("/he /he");
-    expect(stateRef.current).toMatchObject({ open: true, from: 5 });
-    press("Escape");
-
-    peerText(0).delete(3, 4);
-    expect(editor.state.doc.textContent).toBe("/he");
-    expect(stateRef.current).toMatchObject({ open: true, from: 1, query: "he" });
-    editor.destroy();
+    const { editor, stateRef, peerText, destroy } = dismissedAtEnd(" /he /he");
+    peerText.delete(lastIndexOf(peerText, " /he"), 4);
+    expect(editor.state.doc.child(1).textContent).toBe("Tail /he");
+    expect(stateRef.current).toMatchObject({ open: true, query: "he" });
+    destroy();
   });
 });
 
@@ -559,16 +523,10 @@ describe("filterSlashCommands tiered scoring & code suppression", () => {
   });
 
   it("keeps gutter '+' in pure UI state with zero Y.Doc mutation until typing or picking a block", () => {
-    const ydoc = new Y.Doc();
-    const peerDoc = new Y.Doc();
+    const { editor, ydoc, stateRef, press, peerText, run, destroy } =
+      makeSequenceSlashEditor("Hello");
     const syncUpdates: Uint8Array[] = [];
-    ydoc.on("update", (update: Uint8Array) => {
-      syncUpdates.push(update);
-      Y.applyUpdate(peerDoc, update);
-    });
-    const { editor, stateRef, press } = makeSlashEditor(ydoc);
-    editor.commands.setContent("<p>Hello</p>");
-    syncUpdates.length = 0;
+    ydoc.on("update", (update: Uint8Array) => syncUpdates.push(update));
 
     // Clicking gutter '+' opens the slash menu without touching the document or emitting any Y.Doc update.
     insertBlockAfter(editor, 0);
@@ -578,10 +536,12 @@ describe("filterSlashCommands tiered scoring & code suppression", () => {
     expect(syncUpdates).toHaveLength(0);
 
     // A remote peer edit while the gutter menu is open followed by Escape leaves zero stray '/'.
-    const peerBody = peerDoc.getXmlFragment("default");
-    const peerParagraph = peerBody.get(0) as Y.XmlElement;
-    (peerParagraph.get(0) as Y.XmlText).insert(5, " peer");
-    Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peerDoc));
+    peerText.insert(
+      sequenceIndexWhere(peerText, (insert) =>
+        typeof insert === "string" && insert.includes("Hello") ? insert.indexOf("Hello") + 5 : -1,
+      ),
+      " peer",
+    );
     press("Escape");
     expect(stateRef.current.open).toBe(false);
     expect(editor.state.doc.textContent).toBe("Hello peer");
@@ -590,9 +550,7 @@ describe("filterSlashCommands tiered scoring & code suppression", () => {
     // Clicking gutter '+' and running a command inserts the new block cleanly after the target block.
     insertBlockAfter(editor, 0);
     expect(stateRef.current.open).toBe(true);
-    runSlashCommand(editor, "heading-1", stateRef.current, (next) => {
-      stateRef.current = typeof next === "function" ? next(stateRef.current) : next;
-    });
+    run("heading-1");
     expect(editor.state.doc.childCount).toBe(2);
     expect(editor.state.doc.child(0).textContent).toBe("Hello peer");
     expect(editor.state.doc.child(1).type.name).toBe("heading");
@@ -605,53 +563,16 @@ describe("filterSlashCommands tiered scoring & code suppression", () => {
     expect(stateRef.current).toMatchObject({ open: true, query: "h" });
     expect(editor.state.doc.child(1).textContent).toBe("/h");
 
-    // Outside-click dismiss on a fresh gutter open leaves zero doc edit, while manually typed '/' stays on Escape.
-    editor.commands.setContent("<p></p>");
+    // Outside-click dismiss on a fresh gutter open leaves zero doc edit.
+    const before = editor.state.doc;
+    press("Escape");
     insertBlockAfter(editor, 0);
     expect(stateRef.current.open).toBe(true);
     dismissSlashCommand(editor.view);
     expect(stateRef.current.open).toBe(false);
-    expect(editor.state.doc.textContent).toBe("");
+    expect(editor.state.doc.eq(before)).toBe(true);
 
-    editor.commands.insertContent("/");
-    expect(stateRef.current.open).toBe(true);
-    press("Escape");
-    expect(stateRef.current.open).toBe(false);
-    expect(editor.state.doc.textContent).toBe("/");
-
-    // Opening and escaping gutter '+' must preserve a previously dismissed typed '/' instead of reopening it.
-    insertBlockAfter(editor, 0);
-    expect(stateRef.current.open).toBe(true);
-    press("Escape");
-    expect(stateRef.current.open).toBe(false);
-
-    // Leaf atoms (divider) track their exact Y.js block identity across peer edits and close if deleted by a peer.
-    editor.commands.setContent("<p>Lead</p><hr><p>Tail</p>");
-    const hrPos = editor.state.doc.child(0).nodeSize;
-    insertBlockAfter(editor, hrPos);
-    expect(stateRef.current).toMatchObject({ open: true, gutterTarget: { blockPos: hrPos } });
-    const leadText = (peerBody.get(0) as Y.XmlElement).get(0) as Y.XmlText;
-    leadText.insert(4, " edited");
-    Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peerDoc));
-    const movedHrPos = editor.state.doc.child(0).nodeSize;
-    expect(stateRef.current).toMatchObject({ open: true, gutterTarget: { blockPos: movedHrPos } });
-    runSlashCommand(editor, "heading-1", stateRef.current, (next) => {
-      stateRef.current = typeof next === "function" ? next(stateRef.current) : next;
-    });
-    expect(editor.state.doc.child(0).type.name).toBe("paragraph");
-    expect(editor.state.doc.child(1).type.name).toBe("horizontalRule");
-    expect(editor.state.doc.child(2).type.name).toBe("heading");
-
-    // If a remote peer deletes the targeted divider, the gutter menu closes cleanly.
-    insertBlockAfter(editor, editor.state.doc.child(0).nodeSize);
-    expect(stateRef.current.open).toBe(true);
-    peerBody.delete(1, 1);
-    Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peerDoc));
-    expect(stateRef.current.open).toBe(false);
-
-    editor.destroy();
-    ydoc.destroy();
-    peerDoc.destroy();
+    destroy();
   });
 });
 
@@ -734,12 +655,17 @@ function makeSequenceSlashEditor(markdown: string) {
     runSlashCommand(editor, id, stateRef.current, (next) => {
       stateRef.current = typeof next === "function" ? next(stateRef.current) : next;
     });
+  const press = (key: string): KeyboardEvent => {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    editor.view.dom.dispatchEvent(event);
+    return event;
+  };
   const destroy = () => {
     editor.destroy();
     ydoc.destroy();
     peer.destroy();
   };
-  return { editor, stateRef, peerText, editLead, run, destroy };
+  return { editor, ydoc, stateRef, peerText, editLead, run, press, destroy };
 }
 
 describe("gutter '+' on a format-2 note", () => {

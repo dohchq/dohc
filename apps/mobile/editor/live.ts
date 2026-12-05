@@ -5,7 +5,6 @@ import type { FieldDefinition } from "@dohc/workspace-contracts/collection";
 import { validateFieldValue } from "@dohc/workspace-contracts/collection-values";
 import { yDocToMarkdown } from "@dohc/ydoc-projection";
 import { mountLiveBodyEditor } from "@dohc/ydoc-projection/browser-editor";
-import { readsBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { frontmatterEditsRefused } from "@dohc/ydoc-projection/frontmatter";
 import { patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
 import * as Y from "yjs";
@@ -115,24 +114,19 @@ export function followLive(input: {
       input.body.after(next);
     }
     const takesEdits = () => !refused && shown === made && made.state().status === "live";
-    let sequence = readsBodySequence(made.doc);
-    const mount = () => {
-      const mounted = mountLiveBodyEditor(next, {
-        doc: made.doc,
-        label: input.label,
-        canEdit: takesEdits,
-        edit(change) {
-          if (!takesEdits()) return false;
-          change();
-          return true;
-        },
-        unwritten: (why) => why !== "guarded" && post("unwritten", { why }),
-      });
-      input.toolbar?.attach(mounted, takesEdits);
-      return mounted;
-    };
     editor?.destroy();
-    editor = mount();
+    editor = mountLiveBodyEditor(next, {
+      doc: made.doc,
+      label: input.label,
+      canEdit: takesEdits,
+      edit(change) {
+        if (!takesEdits()) return false;
+        change();
+        return true;
+      },
+      unwritten: (why) => why !== "guarded" && post("unwritten", { why }),
+    });
+    input.toolbar?.attach(editor, takesEdits);
     unobserveProps?.();
     const frontmatter = made.doc.getMap("frontmatter");
     const meta = made.doc.getMap("meta");
@@ -148,11 +142,7 @@ export function followLive(input: {
     refreshProps();
     made.doc.on("update", () => {
       if (refused || shown !== made) return;
-      if (!opensFormat(made.doc)) return refuse();
-      if (readsBodySequence(made.doc) === sequence) return;
-      sequence = !sequence;
-      editor?.destroy();
-      editor = mount();
+      if (!opensFormat(made.doc)) refuse();
     });
     const settlePending = () => {
       if (!pendingSave || shown !== made) return;

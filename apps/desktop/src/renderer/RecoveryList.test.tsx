@@ -3,6 +3,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import {
+  BLOCK_ELEMENT,
+  BODY_CONTAINERS_FIELD,
+  BODY_SEQUENCE_FIELD,
+  BODY_SEQUENCE_SCHEMA_VERSION,
+} from "@dohc/ydoc-projection/body-sequence-yjs";
 import { DismissDraftControls, RecoveryList } from "./RecoveryList";
 import { ShellErrorReporter } from "./shell/useShellError";
 import { durableMarkdownFromSnapshot } from "./collab/recoverySnapshot";
@@ -93,33 +99,26 @@ function rowFor(text: string): OrphanedDraftRow {
 // ("My Heading") are told apart by one character.
 function encodedDraftText(): string {
   const doc = new Y.Doc();
-  const heading = new Y.XmlElement("heading");
-  heading.setAttribute("level", "1");
-  const headingText = new Y.XmlText();
-  headingText.insert(0, "My Heading");
-  heading.insert(0, [headingText]);
-
-  const list = new Y.XmlElement("bulletList");
-  const item = new Y.XmlElement("listItem");
-  const paragraph = new Y.XmlElement("paragraph");
-  const link = new Y.XmlText();
-  link.insert(0, "linked", { link: { href: "https://example.test" } });
-  paragraph.insert(0, [link]);
-  item.insert(0, [paragraph]);
-  list.insert(0, [item]);
-
-  const table = new Y.XmlElement("table");
-  const row = new Y.XmlElement("tableRow");
-  const cell = new Y.XmlElement("tableCell");
-  const cellParagraph = new Y.XmlElement("paragraph");
-  const cellText = new Y.XmlText();
-  cellText.insert(0, "Cell");
-  cellParagraph.insert(0, [cellText]);
-  cell.insert(0, [cellParagraph]);
-  row.insert(0, [cell]);
-  table.insert(0, [row]);
-
-  doc.getXmlFragment("body").insert(0, [heading, list, table]);
+  doc.getMap("meta").set("schemaVersion", BODY_SEQUENCE_SCHEMA_VERSION);
+  const containers = doc.getMap(BODY_CONTAINERS_FIELD);
+  containers.set("list", "bulletList");
+  containers.set("item", "listItem");
+  containers.set("table", "table");
+  containers.set("row", "tableRow");
+  containers.set("cell", "tableCell");
+  const sequence = doc.getText(BODY_SEQUENCE_FIELD);
+  const line = (attributes: Record<string, unknown>, text: string, marks = {}) => {
+    const boundary = new Y.XmlElement(BLOCK_ELEMENT);
+    for (const [key, value] of Object.entries(attributes))
+      boundary.setAttribute(key, value as string);
+    sequence.insertEmbed(sequence.length, boundary, {});
+    sequence.insert(sequence.length, text, marks);
+  };
+  line({ type: "heading", level: 1, path: [] }, "My Heading");
+  line({ type: "paragraph", path: ["list", "item"] }, "linked", {
+    link: { href: "https://example.test" },
+  });
+  line({ type: "paragraph", path: ["table", "row", "cell"] }, "Cell");
   // The producer's own output, so this pins the real contract and not a
   // hand-written imitation of it.
   return durableMarkdownFromSnapshot(doc, Y.encodeStateAsUpdate(doc));

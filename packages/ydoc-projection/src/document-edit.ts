@@ -1,15 +1,12 @@
 import { Fragment, Mark, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { ReplaceAroundStep, ReplaceStep, Transform, type Step } from "@tiptap/pm/transform";
-import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
-import { getDohcYDocBodyFragment } from "./body-fragment.js";
 import { keepsAttrs, keepsMarkup } from "./bodySequenceGrammar.js";
 import { createBodyReader } from "./bodySequenceReading.js";
 import {
   BODY_CONTAINERS_FIELD,
   BODY_SEQUENCE_FIELD,
   declareBodySequence,
-  holdsBodySequence,
   readsBodySequence,
 } from "./bodySequenceStore.js";
 import { LONE_HALF, writeNewBody } from "./bodySequenceWriter.js";
@@ -26,7 +23,6 @@ import { frontmatterYaml } from "./frontmatter.js";
 import {
   getDohcProseMirrorSchema,
   getDohcYDocFrontmatter,
-  deleteEmptyShells,
   markdownToYDoc,
   NoteDoesNotFitError,
   parseRichdocMarkdown,
@@ -49,14 +45,6 @@ import { bodySequenceEditRefusal } from "./liveDocumentValidation.js";
 // them away from the thread that holds the live document.
 
 const BLOCK_SEPARATOR = "\n\n";
-
-// What an agent can do when its edit would lose what a person types.
-export const DOCUMENT_OPEN_REFUSAL =
-  "Someone may be typing in this document, here or on a device it syncs to, and this edit " +
-  "would remove a block, join two blocks, or change a block's kind, such as a paragraph " +
-  "into a heading. Anything they type into that block meanwhile would be lost, so nothing " +
-  "changed. Instead, change only the text inside blocks and add new blocks; ask the person " +
-  "to make this change; or retry after they close the document.";
 
 const UNSAVED = "dohc can't save this edit in a live note, so nothing changed";
 const SHAPE_REFUSAL = `${UNSAVED}: it would nest a block more than 64 deep, set an attribute to a value a note can't hold, or put formatting together that a note can't hold, such as a link on inline code.`;
@@ -81,9 +69,9 @@ const STRUCTURE_REFUSAL =
 const UNLIKE_REFUSAL =
   "dohc couldn't write this edit into the note as asked, so nothing changed. Read the " +
   "document again and retry, or ask the person to make this change in dohc.";
-const MIXED_REFUSAL =
-  "dohc can't edit this note: it is marked as written in the newer note format, but its text " +
-  "is still in the older one. Nothing changed.";
+const OLD_FORMAT_REFUSAL =
+  "dohc can't read or edit this note here: its text is in the older note format. dohc " +
+  "rebuilds it in the newer format from its file the next time the note opens in dohc.";
 const limitRefusal = (limit: string) => `${UNSAVED}. ${limit} Split it into smaller edits.`;
 
 export interface DocumentEdit {
@@ -94,10 +82,8 @@ export interface DocumentEdit {
 
 export interface DocumentEditOptions {
   /**
-   * Someone may be typing in the document. Text typed into a block survives
-   * a change to the block's text, but not the block's removal or a change of
-   * its kind, so such an edit is refused. A note whose body is one sequence
-   * keeps such text, so there it refuses nothing.
+   * Someone may be typing in the document. A note's body is one sequence, which keeps what they
+   * type through any edit, so this refuses nothing.
    */
   keepBlocks: boolean;
 }
@@ -105,10 +91,6 @@ export interface DocumentEditOptions {
 interface Layout {
   frontmatter: string;
   root: ProseMirrorNode;
-  writing?: BodyWriting;
-  fragment?: Y.XmlFragment;
-  /** The fragment's top-level elements, and the block each one reads as. */
-  elements: Y.XmlElement[];
   blocks: ProseMirrorNode[];
   /** Each block's Markdown and where it sits in the body. */
   chunks: Array<{ markdown: string; start: number; end: number }>;
@@ -124,12 +106,10 @@ export function documentMarkdown(state: Uint8Array): string {
   return withDoc(state, documentMarkdownOf);
 }
 
-/** The same, for a doc the caller owns. Takes a first-format doc's empty shells out. */
+/** The same, for a doc the caller owns. */
 export function documentMarkdownOf(doc: Y.Doc): string {
-  if (readsBodySequence(doc))
-    return savedForm(layoutOf(doc, readBodySequence(getDohcProseMirrorSchema(), doc)));
-  deleteEmptyShells(getDohcYDocBodyFragment(doc));
-  return savedForm(layoutOf(doc));
+  if (!readsBodySequence(doc)) throw new Error(OLD_FORMAT_REFUSAL);
+  return savedForm(layoutOf(doc, readBodySequence(getDohcProseMirrorSchema(), doc)));
 }
 
 /** A settled Markdown file as the Markdown an edit to it would match against. */
@@ -161,45 +141,32 @@ function savedForm(layout: Layout): string {
 export function documentEditUpdate(
   state: Uint8Array,
   edit: DocumentEdit,
-  options: DocumentEditOptions,
+  _options: DocumentEditOptions,
 ): Uint8Array | null {
   return withDoc(state, (doc) => {
-    if (holdsBodySequence(doc) && !readsBodySequence(doc)) throw new Error(MIXED_REFUSAL);
-    const sequence = readsBodySequence(doc) ? doc.getText(BODY_SEQUENCE_FIELD) : null;
-    const writing = sequence
-      ? {
-          sequence,
-          reader: createBodyReader(
-            getDohcProseMirrorSchema(),
-            sequence,
-            doc.getMap(BODY_CONTAINERS_FIELD),
-          ),
-        }
-      : undefined;
-    // withDoc deleted the empty shells before the edit starts recording, so
-    // the update never carries that.
-    const change = planEdit({ ...layoutOf(doc, writing?.reader.reading().doc), writing }, edit);
+    if (!readsBodySequence(doc)) throw new Error(OLD_FORMAT_REFUSAL);
+    const sequence = doc.getText(BODY_SEQUENCE_FIELD);
+    const writing = {
+      sequence,
+      reader: createBodyReader(
+        getDohcProseMirrorSchema(),
+        sequence,
+        doc.getMap(BODY_CONTAINERS_FIELD),
+      ),
+    };
+    const change = planEdit(layoutOf(doc, writing.reader.reading().doc), writing, edit);
     if (!change) return null;
     let update: Uint8Array | null = null;
     const record = (next: Uint8Array): void => {
       update = update === null ? next : Y.mergeUpdates([update, next]);
     };
-    let removesBlock = false;
     doc.on("update", record);
     try {
-      if (writing) change(doc);
-      else
-        doc.transact((transaction) => {
-          change(doc);
-          if (options.keepBlocks) removesBlock = removesTextBlock(transaction);
-        });
+      change();
     } finally {
       doc.off("update", record);
     }
-    if (removesBlock) {
-      throw new Error(DOCUMENT_OPEN_REFUSAL);
-    }
-    if (writing && update) refuseWhatTheRoomRefuses(state, update);
+    if (update) refuseWhatTheRoomRefuses(state, update);
     return update;
   });
 }
@@ -227,50 +194,20 @@ function withDoc<T>(state: Uint8Array, read: (doc: Y.Doc) => T): T {
   try {
     declareBodySequence(doc);
     Y.applyUpdate(doc, state);
-    // The blocks pair with the elements, and a reading leaves empty shells out.
-    if (!readsBodySequence(doc)) deleteEmptyShells(getDohcYDocBodyFragment(doc));
     return read(doc);
   } finally {
     doc.destroy();
   }
 }
 
-// Whether the transaction deleted a type that holds text or could: every
-// XmlText, and every element except a leaf such as an image or a line break.
-// Deleting characters inside a text keeps what others type around them.
-function removesTextBlock(transaction: Y.Transaction): boolean {
-  const schema = getDohcProseMirrorSchema();
-  let removes = false;
-  Y.iterateDeletedStructs(transaction, transaction.deleteSet, (struct) => {
-    if (!(struct instanceof Y.Item) || !(struct.content instanceof Y.ContentType)) return;
-    const type = struct.content.type;
-    const leaf = type instanceof Y.XmlElement && schema.nodes[type.nodeName]?.isLeaf === true;
-    if (!leaf) removes = true;
-  });
-  return removes;
-}
-
-function layoutOf(doc: Y.Doc, read?: ProseMirrorNode): Layout {
+function layoutOf(doc: Y.Doc, root: ProseMirrorNode): Layout {
   const values = getDohcYDocFrontmatter(doc);
   const frontmatter =
     Object.keys(values).length > 0 ? `---\n${frontmatterYaml(values)}---\n\n` : "";
-  const fragment = read ? undefined : getDohcYDocBodyFragment(doc);
-  const root = read ?? yXmlFragmentToProseMirrorRootNode(fragment!, getDohcProseMirrorSchema());
   const blocks: ProseMirrorNode[] = [];
   root.forEach((block) => {
     blocks.push(block);
   });
-  const elements = fragment?.toArray() ?? [];
-  if (
-    !read &&
-    (elements.length !== blocks.length ||
-      elements.some(
-        (element, index) =>
-          !(element instanceof Y.XmlElement) || element.nodeName !== blocks[index]!.type.name,
-      ))
-  ) {
-    throw new Error("dohc could not read the blocks of this document.");
-  }
   const chunks: Layout["chunks"] = [];
   let start = 0;
   for (const [index, block] of blocks.entries()) {
@@ -279,15 +216,7 @@ function layoutOf(doc: Y.Doc, read?: ProseMirrorNode): Layout {
     start += markdown.length + BLOCK_SEPARATOR.length;
   }
   const body = chunks.map((chunk) => chunk.markdown).join(BLOCK_SEPARATOR);
-  return {
-    frontmatter,
-    root,
-    fragment,
-    elements: elements as Y.XmlElement[],
-    blocks,
-    chunks,
-    body,
-  };
+  return { frontmatter, root, blocks, chunks, body };
 }
 
 function blockMarkdown(block: ProseMirrorNode, first: boolean): string {
@@ -296,7 +225,7 @@ function blockMarkdown(block: ProseMirrorNode, first: boolean): string {
   return serializeRichdocBody(root).replace(/\n+$/u, "");
 }
 
-function planEdit(layout: Layout, edit: DocumentEdit): ((doc: Y.Doc) => void) | null {
+function planEdit(layout: Layout, writing: BodyWriting, edit: DocumentEdit): (() => void) | null {
   const replacement = edit.replacement.replaceAll("\r\n", "\n");
   if (LONE_HALF.test(replacement)) throw new Error(HALF_REFUSAL);
   if (edit.find === undefined) {
@@ -305,7 +234,7 @@ function planEdit(layout: Layout, edit: DocumentEdit): ((doc: Y.Doc) => void) | 
     // paragraph the person's cursor may sit in.
     let lastWithText = layout.chunks.length - 1;
     while (lastWithText >= 0 && layout.chunks[lastWithText]!.markdown === "") lastWithText -= 1;
-    return blockChange(layout, lastWithText + 1, lastWithText, replacement);
+    return blockChange(layout, writing, lastWithText + 1, lastWithText, replacement);
   }
   const find = edit.find.replaceAll("\r\n", "\n");
   const at = uniqueMatch(savedForm(layout), find) - layout.frontmatter.length;
@@ -315,7 +244,7 @@ function planEdit(layout: Layout, edit: DocumentEdit): ((doc: Y.Doc) => void) | 
     );
   }
   if (find === replacement) return null;
-  return planBlockEdit(layout, at, at + find.length, replacement);
+  return planBlockEdit(layout, writing, at, at + find.length, replacement);
 }
 
 function uniqueMatch(markdown: string, find: string): number {
@@ -345,10 +274,11 @@ const splitsPair = (text: string, at: number) =>
 // always has a block at or beside it.
 function planBlockEdit(
   layout: Layout,
+  writing: BodyWriting,
   start: number,
   end: number,
   replacement: string,
-): (doc: Y.Doc) => void {
+): () => void {
   if (splitsPair(layout.body, start) || splitsPair(layout.body, end)) throw new Error(HALF_REFUSAL);
   const first = layout.chunks.findIndex((chunk) => chunk.end >= start);
   let last = first;
@@ -356,23 +286,20 @@ function planBlockEdit(
   const from = Math.min(layout.chunks[first]!.start, start);
   const to = Math.max(layout.chunks[last]!.end, end);
   const markdown = layout.body.slice(from, start) + replacement + layout.body.slice(end, to);
-  return blockChange(layout, first, last, markdown, start, end);
+  return blockChange(layout, writing, first, last, markdown, start, end);
 }
 
 // Replaces blocks first..last with the blocks `markdown` parses to; with
-// last < first it inserts them before block `first`. y-prosemirror then
-// changes the Y.Doc into that document. Every block outside the range is
-// mapped to its own element, so y-prosemirror passes over it without
-// comparing it, and a block whose Markdown reads back a little differently
-// is never rewritten.
+// last < first it inserts them before block `first`.
 function blockChange(
   layout: Layout,
+  writing: BodyWriting,
   first: number,
   last: number,
   markdown: string,
   start = -1,
   end = -1,
-): (doc: Y.Doc) => void {
+): () => void {
   const schema = getDohcProseMirrorSchema();
   const note = [
     ...layout.chunks.slice(0, first).map((chunk) => chunk.markdown),
@@ -394,16 +321,8 @@ function blockChange(
     null,
     blocks.length > 0 ? blocks : [schema.nodes.paragraph!.create()],
   );
-  const { writing } = layout;
-  if (writing && !replacement.every(holdsMarkup)) throw new Error(SHAPE_REFUSAL);
-  if (writing) return () => writeSequenceEdit(writing, layout, target, { first, last, start, end });
-  const mapping = new Map<Y.XmlElement, ProseMirrorNode>();
-  layout.elements.forEach((element, index) => {
-    if (index < first || index > last) mapping.set(element, layout.blocks[index]!);
-  });
-  return (doc) => {
-    updateYFragment(doc, layout.fragment!, target, { mapping, isOMark: new Map() });
-  };
+  if (!replacement.every(holdsMarkup)) throw new Error(SHAPE_REFUSAL);
+  return () => writeSequenceEdit(writing, layout, target, { first, last, start, end });
 }
 
 function writeSequenceEdit(

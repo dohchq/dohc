@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { serveFetchHandler } from "@dohc/service-http";
 import { streamsRequestBody } from "./server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
 import { TokenBucketLimiter } from "@dohc/service-http";
 import {
   UnauthorizedError,
@@ -33,6 +34,7 @@ import {
   registered,
 } from "../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport";
 import { seededNote } from "../../../packages/ydoc-projection/src/bodySequenceChecksTestSupport";
+import { oldFormatNote } from "../../../packages/ydoc-projection/src/bodySequenceTestSupport";
 
 import { phoneWriteIds, runPhoneWrite, type PhoneWrite } from "./accountChatWrites";
 import { ACCOUNT_FEED_WAITS_PER_ACCOUNT, currentAccountFeedCursor } from "./accountFeed";
@@ -1159,6 +1161,19 @@ describe("pages the relay hosts live", () => {
     const { read } = await livePage(undefined, seededNote());
     const { markdown } = (await answer(await read())) as { markdown: string };
     expect(markdown).toMatch(/^---\nstatus: draft\n---\n\n# Trip plan\n/);
+  });
+
+  it("reads a note in an older format as its file, without the edit the relay accepted", async () => {
+    const old = oldFormatNote("Old text");
+    const { read, edit } = await livePage(undefined, Y.encodeStateAsUpdate(old));
+    old.destroy();
+    edit();
+    expect(await answer(await read())).toEqual({
+      ok: true,
+      path: "docs/a.md",
+      markdown: "Hello\n",
+      objectId: "object",
+    });
   });
 });
 

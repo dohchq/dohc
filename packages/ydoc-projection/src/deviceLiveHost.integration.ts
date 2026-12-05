@@ -10,6 +10,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { BODY_SEQUENCE_FIELD } from "./bodySequenceStore.js";
 import { markdownToYDoc, yDocToMarkdown } from "./import-export.js";
 import {
   createLiveMarkdownRegistrationValidator,
@@ -408,9 +409,8 @@ syncBuiltinESMExports();\n`,
     const admit = (deliveryId: string) => {
       const before = Y.encodeStateVector(doc);
       doc.getMap("frontmatter").set("title", deliveryId);
-      const paragraph = doc.getXmlFragment("body").get(0) as Y.XmlElement;
-      const text = paragraph.get(0) as Y.XmlText;
-      text.insert(text.length, ` ${deliveryId}`);
+      const sequence = doc.getText(BODY_SEQUENCE_FIELD);
+      sequence.insert(sequence.length, ` ${deliveryId}`, {});
       const update = Y.encodeStateAsUpdate(doc, before),
         store = deployment.storage;
       const current = store.resolveCurrentLiveDocumentBinding({ document, actor });
