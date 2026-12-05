@@ -708,8 +708,6 @@ impl<K, T> Proof<K, T> {
         }
         self.job.halt.stop(ProofStop::Cancelled);
         drop(outcome);
-        #[cfg(any(test, feature = "test-support"))]
-        self.job.gate.leaving();
         self.job.wake();
         true
     }
@@ -1316,10 +1314,6 @@ struct GateState {
     inside_open: usize,
     /// Readers proofs opened.
     opened: u64,
-    /// Whether a last caller holds once it stopped its proof, until resumed.
-    pause_leave: bool,
-    /// Callers holding there.
-    leaving: usize,
     /// Whether the next proof runs, once its snapshot is fixed, a statement
     /// only its progress handler ends.
     stall: bool,
@@ -1413,24 +1407,6 @@ impl Gate {
 
     fn opened(&self) {
         lock(&self.state).opened += 1;
-    }
-
-    /// Hold a last caller once it stopped its proof, while callers pause
-    /// there.
-    fn leaving(&self) {
-        let mut state = lock(&self.state);
-        if !state.pause_leave {
-            return;
-        }
-        state.leaving += 1;
-        self.changed.notify_all();
-        while state.pause_leave {
-            state = self
-                .changed
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-        state.leaving -= 1;
     }
 
     fn passed(&self) {
@@ -1540,14 +1516,7 @@ impl<K, T> HeldProofs<K, T> {
         lock(&self.0.gate.state).pause_inside_open = true;
     }
 
-    /// Hold the last caller of a proof once it stopped the proof, outside
-    /// the lock joining takes, until [`Self::resume_proofs`].
-    #[doc(hidden)]
-    pub fn pause_last_leaves(&self) {
-        lock(&self.0.gate.state).pause_leave = true;
-    }
-
-    /// Let every held proof and caller go on, and stopped proofs end.
+    /// Let every held proof go on, and stopped proofs end.
     #[doc(hidden)]
     pub fn resume_proofs(&self) {
         {
@@ -1556,7 +1525,6 @@ impl<K, T> HeldProofs<K, T> {
             state.skip = 0;
             state.pause_open = false;
             state.pause_inside_open = false;
-            state.pause_leave = false;
             state.linger = false;
         }
         self.0.gate.wake();
@@ -1579,12 +1547,6 @@ impl<K, T> HeldProofs<K, T> {
     #[doc(hidden)]
     pub fn wait_for_paused_inside_open(&self) {
         self.0.gate.block_until(|state| state.inside_open > 0);
-    }
-
-    /// Block until a last caller holds once it stopped its proof.
-    #[doc(hidden)]
-    pub fn wait_for_leaving(&self) {
-        self.0.gate.block_until(|state| state.leaving > 0);
     }
 
     /// How many readers proofs opened.
