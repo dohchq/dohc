@@ -796,7 +796,7 @@ it("checks only tables with deferred foreign keys after a write and still refuse
     const immediate = await open(
       {
         schemaSql:
-          "CREATE TABLE parents(id INTEGER PRIMARY KEY); CREATE TABLE items(id INTEGER PRIMARY KEY,parent INTEGER REFERENCES parents(id));",
+          "CREATE TABLE parents(id INTEGER PRIMARY KEY); CREATE TABLE items(id INTEGER PRIMARY KEY,parent INTEGER REFERENCES parents(id) /* not DEFERRABLE */ CHECK(typeof(parent) <> 'deferrable'));",
         tables: ["parents", "items"],
       },
       launch,
@@ -847,12 +847,14 @@ it("checks only tables with deferred foreign keys after a write and still refuse
       },
       launch,
     );
-    await expect(
-      hidden.prepare({
-        ...write("ctx.db.execute('INSERT INTO items VALUES(1,9)')"),
-        tables: ["parents", "items"],
-      }),
-    ).rejects.toMatchObject({ code: "invalid_changeset" });
+    for (const sql of [
+      "ctx.db.execute('INSERT INTO items VALUES(1,9)')",
+      // A write to the parent table breaks the deferred key held by items.
+      "ctx.db.execute('INSERT INTO parents VALUES(1)');ctx.db.execute('INSERT INTO items VALUES(1,1)');ctx.db.execute('DELETE FROM parents')",
+    ])
+      await expect(
+        hidden.prepare({ ...write(sql), tables: ["parents", "items"] }),
+      ).rejects.toMatchObject({ code: "invalid_changeset" });
   });
 });
 

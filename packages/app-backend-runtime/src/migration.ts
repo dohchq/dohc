@@ -41,7 +41,7 @@ function predicatesReadRowid(sql: string): boolean {
 
 export function assertReplayableSchema(schemaSql: string): void {
   const code = schemaSql.replace(
-    /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|--[^\r\n]*|\/\*[\s\S]*?\*\//g,
+    /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?\*\//g,
     " ",
   );
   if (/\bAUTOINCREMENT\b/i.test(code))
