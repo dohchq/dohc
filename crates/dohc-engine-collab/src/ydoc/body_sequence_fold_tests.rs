@@ -93,6 +93,140 @@ fn shared_folds() -> Vec<Fold> {
 }
 
 #[test]
+fn an_outside_table_save_keeps_the_table_and_a_peers_paragraph_edit() {
+    use yrs::{Assoc, IndexedSequence};
+
+    let before = "Before\n\nAfter\n";
+    let file = "Before\n\n| h | a |\n| :- | -: |\n| **bold** | `x|y` |\n| &#32; left \\| right | x |\n| `C:\\Users` | `, ` |\n\nAfter\n";
+    let doc = seeded(2, before);
+    doc.fold_outside_save_derived(ContentKind::Richdoc, file, Some(before))
+        .unwrap();
+    assert_eq!(doc.note_schema_version(), 2);
+    let (body, canonical) = reading(&doc).unwrap();
+    let table = &body["content"][1];
+    assert_eq!(table["type"], "table");
+    assert_eq!(table["content"][0]["content"][0]["attrs"]["align"], "left");
+    assert_eq!(table["content"][0]["content"][1]["attrs"]["align"], "right");
+    let first_row = &table["content"][1]["content"];
+    assert_eq!(
+        first_row[0]["content"][0]["content"][0],
+        serde_json::json!({"type": "text", "text": "bold", "marks": [{"type": "bold"}]})
+    );
+    assert_eq!(
+        first_row[1]["content"][0]["content"][0],
+        serde_json::json!({"type": "text", "text": "x|y", "marks": [{"type": "code"}]})
+    );
+    assert_eq!(
+        table["content"][2]["content"][0]["content"][0]["content"][0]["text"],
+        "&#32; left | right"
+    );
+    let code = &table["content"][3]["content"];
+    assert_eq!(
+        code[0]["content"][0]["content"][0],
+        serde_json::json!({"type": "text", "text": "C:\\Users", "marks": [{"type": "code"}]})
+    );
+    assert_eq!(
+        code[1]["content"][0]["content"][0],
+        serde_json::json!({"type": "text", "text": ", ", "marks": [{"type": "code"}]})
+    );
+    assert_eq!(
+        doc.settled_markdown_source(&canonical, || Ok::<_, ()>(Some(file.to_owned())))
+            .unwrap()
+            .as_deref()
+            .unwrap_or(&canonical),
+        file
+    );
+
+    let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
+    let after_id = || {
+        let txn = doc.doc.transact();
+        let start = sequence.len(&txn) - 5;
+        sequence
+            .sticky_index(&txn, start, Assoc::After)
+            .and_then(|position| position.id().copied())
+            .unwrap()
+    };
+    let kept_id = after_id();
+    let peer = copy(&doc, CLIENTS[1]);
+    let peer_file = file.replace("\nAfter\n", "\nAfter!\n");
+    let peer_edit = peer
+        .fold_outside_save_derived(ContentKind::Richdoc, &peer_file, Some(file))
+        .unwrap();
+    let edited_file = file.replace("| x |", "| z |");
+    doc.fold_outside_save_derived(ContentKind::Richdoc, &edited_file, Some(file))
+        .unwrap();
+    assert_eq!(after_id(), kept_id);
+    let (_, edited_canonical) = reading(&doc).unwrap();
+    doc.apply(&peer_edit).unwrap();
+    let (merged, markdown) = reading(&doc).unwrap();
+    let mut edited_table = table.clone();
+    edited_table["content"][2]["content"][1]["content"][0]["content"][0]["text"] =
+        serde_json::json!("z");
+    assert_eq!(merged["content"][1], edited_table);
+    assert_eq!(
+        markdown,
+        edited_canonical.replace("\nAfter\n", "\nAfter!\n")
+    );
+}
+
+#[test]
+fn a_table_fold_keeps_text_outside_the_table() {
+    let doc = seeded(2, "Before\n");
+    let source = "| a |\n| ::- |\n\n| h |\n| --- |\n| cell |\n| stays | outside |\n";
+    doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some("Before\n"))
+        .unwrap();
+    let (body, canonical) = reading(&doc).unwrap();
+    assert_eq!(body["content"][0]["type"], "paragraph");
+    assert_eq!(body["content"][1]["type"], "table");
+    assert_eq!(body["content"][1]["content"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        body["content"][2]["content"][0]["text"],
+        "| stays | outside |"
+    );
+    assert_eq!(
+        doc.settled_markdown_source(&canonical, || Ok::<_, ()>(Some(source.to_owned())))
+            .unwrap()
+            .as_deref()
+            .unwrap_or(&canonical),
+        source
+    );
+}
+
+#[test]
+fn only_a_valid_minimal_table_delimiter_starts_a_table() {
+    let before = "Before\n";
+    for source in ["| a |\n    | - |\n", "| a | b |  \n|-\t|-|\n"] {
+        let doc = seeded(2, before);
+        doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some(before))
+            .unwrap();
+        assert_eq!(reading(&doc).unwrap().0["content"][0]["type"], "paragraph");
+    }
+    let doc = seeded(2, before);
+    let source = "a|b\n-|-\nx|y\n";
+    doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some(before))
+        .unwrap();
+    let (body, canonical) = reading(&doc).unwrap();
+    assert_eq!(body["content"][0]["type"], "table");
+    assert_eq!(
+        doc.preserved_markdown_source(&canonical).as_deref(),
+        Some(source)
+    );
+}
+
+#[test]
+fn an_unsupported_table_link_leaves_the_note_unchanged() {
+    let before = "Before\n";
+    let doc = seeded(2, before);
+    let old_state = doc.encode_full_state();
+    let source = "| h |\n| --- |\n| [guide](../guide.md) |\n";
+    assert!(matches!(
+        doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some(before)),
+        Err(CollabError::MarkdownNotRepresentable)
+    ));
+    assert_eq!(doc.encode_full_state(), old_state);
+}
+
+#[test]
 fn an_outside_save_format_two_cannot_hold_keeps_its_file_as_the_source() {
     let file = "Run [`npm install`](https://example.com) first\n";
     let doc = note(&shared_folds()[0].before);

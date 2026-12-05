@@ -7,6 +7,7 @@ use super::*;
 
 const LINK_REL: &str = "noopener noreferrer nofollow";
 
+#[derive(PartialEq)]
 pub(super) enum InlinePiece {
     Text(TextRun),
     Image(BTreeMap<String, Value>),
@@ -19,10 +20,36 @@ type Read<T> = Result<T, Unsure>;
 /// The block's inline content as the editor reads `text`, when this reader
 /// follows that reading and the projector writes it back as `text`.
 pub(super) fn read_inline(text: &str, paragraph: bool) -> Option<Vec<InlinePiece>> {
+    let (pieces, written) = read_and_write(text, paragraph, false)?;
+    (written == text).then_some(pieces)
+}
+
+pub(super) fn read_table_inline(text: &str) -> Option<Vec<InlinePiece>> {
+    let (pieces, written) = read_and_write(text, true, true)?;
+    if pieces.iter().any(|piece| {
+        matches!(piece, InlinePiece::Text(run) if run.marks.len() > 1
+            && run.marks.iter().any(|mark| mark.kind == MarkKind::Code))
+    }) {
+        return None;
+    }
+    if written != text {
+        if outside_code_spans(text) != outside_code_spans(&written) {
+            return None;
+        }
+        let (reopened, _) = read_and_write(&written, true, true)?;
+        if reopened != pieces {
+            return None;
+        }
+    }
+    Some(pieces)
+}
+
+fn read_and_write(text: &str, paragraph: bool, table: bool) -> Option<(Vec<InlinePiece>, String)> {
     if !text
         .bytes()
         .any(|byte| matches!(byte, b'*' | b'_' | b'`' | b'~' | b'[' | b'!' | b'&'))
-        || unsure_text(text)
+        || (unsure_text(text)
+            && (!table || !text.contains('`') || unsure_text(&outside_code_spans(text))))
         || (!paragraph && text.trim() != text)
     {
         return None;
@@ -54,7 +81,19 @@ pub(super) fn read_inline(text: &str, paragraph: bool) -> Option<Vec<InlinePiece
         })
         .collect();
     let written = render_inline(&read, false, paragraph, false, false).ok()?;
-    (written == text).then_some(pieces)
+    Some((pieces, written))
+}
+
+fn outside_code_spans(text: &str) -> String {
+    let mut outside = String::with_capacity(text.len());
+    let mut start = 0;
+    for span in inline_code_spans(text) {
+        outside.push_str(&text[start..span.start]);
+        outside.push('x');
+        start = span.end;
+    }
+    outside.push_str(&text[start..]);
+    outside
 }
 
 const SCAN_WORK_PER_UNIT: usize = 32;
