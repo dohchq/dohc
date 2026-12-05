@@ -72,6 +72,7 @@ import {
   runNativeOwnerDeliveryPass,
 } from "../../../apps/desktop/src/workspaces/nativeOwnerDelivery.js";
 import { readyOwnerDeliveryDocuments } from "../../../apps/desktop/src/workspaces/serverOwnerDelivery.js";
+import { realDaemonReaderConfig } from "../../../apps/desktop/src/testing/realDaemonWorkspaceSessions.js";
 import { createLiveTickets } from "../../sync-relay/src/liveTickets.js";
 import { createLinkLiveHttp } from "../../sync-relay/src/linkLiveHttp.js";
 import { hashLinkBearer } from "../../sync-relay/src/linkSecurity.js";
@@ -1819,6 +1820,10 @@ async function openSelfHostProof(name: string, useBrowser = false) {
   }
   try {
     if (useBrowser) {
+      vi.stubEnv("DOHC_ENGINE_READER_CONFIG", realDaemonReaderConfig());
+      closes.push(async () => {
+        vi.unstubAllEnvs();
+      });
       const tls = await ensureLocalhostTls();
       const https = createHttpsServer({
         key: readFileSync(tls.key),
@@ -2781,28 +2786,6 @@ async function openSelfHostProof(name: string, useBrowser = false) {
               )
               .get(object) as { state: string; reason: string | null } | undefined,
         ),
-      seedTrace: () => {
-        const relay = relayRead
-          .prepare(
-            "SELECT origin_id, origin_seq, relay_seq, op_kind, payload_json FROM sync_relay_log WHERE origin_id LIKE 'service-host:%' AND op_kind IN ('ydoc.update','relay.refused') ORDER BY relay_seq DESC LIMIT 10",
-          )
-          .all();
-        try {
-          return {
-            relay,
-            ...serviceRead((engine) => ({
-              documents: engine
-                .prepare(
-                  "SELECT path, regime, lineage_claim_status, base_origin_id, base_origin_seq, base_relay_seq, head_update_seq FROM ydoc_docs",
-                )
-                .all(),
-              hosted: engine.prepare("SELECT * FROM hosted_documents").all(),
-            })),
-          };
-        } catch (error) {
-          return { relay, error: String(error) };
-        }
-      },
       started: (method: string) =>
         harness.calls.filter((call) => call.method === method && call.status === "started").length,
       /**
@@ -2931,7 +2914,6 @@ async function withSelfHostProof(
           pulls: harness.pulls,
           calls: harness.calls,
           reports: proof.reports,
-          seeds: proof.seedTrace(),
         },
         null,
         2,
