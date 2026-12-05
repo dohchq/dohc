@@ -366,11 +366,7 @@ export function moveSharePath(
         .all(share.workspaceId, path, limit);
     if (!selector || "kind" in selector || selector.versionId !== null)
       throw relayError("conflict");
-    if (
-      grants.length !== 1 ||
-      grants[0]?.principal_kind !== "link" ||
-      grants[0].access !== "view"
-    )
+    if (grants.length !== 1 || grants[0]?.principal_kind !== "link" || grants[0].access !== "view")
       throw relayError("conflict");
     const paths = selector.paths.map((path) =>
       path === from || path.startsWith(`${from}/`) ? to + path.slice(from.length) : path,

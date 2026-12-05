@@ -147,11 +147,19 @@ describe("moving a link share path", () => {
     expect((await h(request(OWNER, route, move(selectorJson + " ")))).status).toBe(409);
     expect((await h(request(OWNER, route, move(selectorJson, { to: ".env" })))).status).toBe(400);
     expect(
-      (await h(request(OWNER, route, move(selectorJson, {
+      (
+        await h(
+          request(
+            OWNER,
+            route,
+            move(selectorJson, {
               from: "app/panel",
               to: "app",
               files: [{ path: "app/index.ts", sha256: "b".repeat(64) }],
-            })))).status,
+            }),
+          ),
+        )
+      ).status,
     ).toBe(409);
     expect(storage.getShare(shareId)?.selectorJson).toBe(selectorJson);
     expect((await h(request(OWNER, route, move(selectorJson)))).status).toBe(409);
@@ -179,11 +187,15 @@ describe("moving a link share path", () => {
     expect(
       (
         await h(
-          request(OWNER, route, move(JSON.stringify(moved), {
+          request(
+            OWNER,
+            route,
+            move(JSON.stringify(moved), {
               from: "renamed",
               to: "final",
               files: [{ path: "final/panel/index.ts", sha256: "b".repeat(64) }],
-            })),
+            }),
+          ),
         )
       ).status,
     ).toBe(200);
