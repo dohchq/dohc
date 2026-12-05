@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { Platform, View } from "react-native";
 import { useWorkspaces, WorkspacesProvider } from "../../src/chats/Workspaces";
 import { demoMode } from "../../src/demo";
-import { useNotices } from "../../src/notices/NoticesState";
+import { useNoticesUnread } from "../../src/notices/NoticesState";
 import { sampleBuild } from "../../src/sampleBuild";
 import { views } from "../../src/server/workspaceData";
 import { FeedNotice } from "../../src/workspace/FeedNotice";
@@ -33,7 +33,7 @@ function Tabs() {
     );
   }, []);
   const theme = useTheme();
-  const { unread } = useNotices();
+  const unread = useNoticesUnread();
   const { current } = useWorkspaces();
   const unreadCount =
     (current?.sections ?? [])

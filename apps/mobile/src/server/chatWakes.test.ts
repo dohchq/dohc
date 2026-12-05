@@ -21,7 +21,8 @@ import {
   WAKE_HOLD_MS,
 } from "./chatWakes";
 import { createServerClient, ServerError } from "./client";
-import { testServer } from "./testServer";
+import { deferred, testServer, type Answer } from "./testServer";
+import { readStreamLanes } from "./workspaceReads";
 
 // The phone reads a conversation's wakes from the server's context, and the account's wake changes, each checked against
 // the relay's contract before it keeps any of it. A thread's pages are followed to its first message.
@@ -145,6 +146,32 @@ describe("readChatContext", () => {
     await expect(readChatContext(client, "w1", target, signal, 120)).rejects.toMatchObject({
       problem: "invalid",
     });
+  });
+
+  it("coalesces an in-flight stream chatContext shared by lanes and wakes, and keeps it alive if one caller aborts", async () => {
+    const { server, client } = serve();
+    const pending = deferred<Answer>();
+    server.on("POST", CONTEXT, () => pending.promise);
+    const lanesAbort = new AbortController();
+    const wakesAbort = new AbortController();
+
+    const lanesPromise = readStreamLanes(client, "w1", "g-1", lanesAbort.signal);
+    const wakesPromise = readChatContext(
+      client,
+      "w1",
+      { kind: "stream", groupId: "g-1" },
+      wakesAbort.signal,
+    );
+    expect(server.calls).toHaveLength(1);
+
+    // Aborting the lanes caller rejects only lanes, leaving the shared HTTP request running for wakes.
+    lanesAbort.abort();
+    await expect(lanesPromise).rejects.toMatchObject({ problem: "cancelled" });
+    expect(server.calls[0]?.signal.aborted).toBe(false);
+
+    pending.resolve(answered(context(stream, [wake(1)], "7")));
+    await expect(wakesPromise).resolves.toMatchObject({ kind: "context", wakeCursor: "7" });
+    expect(server.calls).toHaveLength(1);
   });
 });
 

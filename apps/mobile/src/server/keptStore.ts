@@ -96,14 +96,29 @@ CREATE TABLE IF NOT EXISTS captures (
 ) STRICT`;
 
 /** Raise it when a table's layout, or the shape of a view's value, changes: an older cache.db is then deleted unread. */
-export const CACHE_FORMAT = 10;
+export const CACHE_FORMAT = 11;
 
-/** `views`: each workspace's saved views, as JSON, and their size. `lists`: each account's workspace list. */
-export const CACHE_SCHEMA = `CREATE TABLE IF NOT EXISTS views (
+/**
+ * `scopes`: each workspace scope's last use and total cached bytes.
+ * `view_rows`: one row per view, split into eager listings (`listing = 1`) and on-demand bodies (`listing = 0`).
+ * `lists`: each account's workspace list and chosen workspace.
+ */
+export const CACHE_SCHEMA = `CREATE TABLE IF NOT EXISTS scopes (
   scope TEXT PRIMARY KEY,
+  used_at INTEGER NOT NULL,
+  bytes INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS view_rows (
+  scope TEXT NOT NULL,
+  view_id TEXT NOT NULL,
   value TEXT NOT NULL,
+  cursor TEXT,
+  stale INTEGER NOT NULL,
+  prefetched INTEGER NOT NULL,
   bytes INTEGER NOT NULL,
-  used_at INTEGER NOT NULL
+  listing INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (scope, view_id)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS lists (scope TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT`;
 

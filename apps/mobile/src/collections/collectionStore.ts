@@ -140,8 +140,8 @@ export interface WorkspaceCollections {
   subscribe(listener: () => void): () => void;
   /** Reads the list again. Only the latest read lands. */
   refresh(): Promise<void>;
-  /** Joins a list read still running, or starts one. */
-  check(): Promise<void>;
+  /** Joins a list read still running, or starts one unless read within `maxAgeMs`. */
+  check(maxAgeMs?: number): Promise<void>;
   /** Reads the list quietly in the background when empty, without reporting failures unless `check` joins it. */
   warm(): Promise<void>;
   /** Starts reading `datasetId` before it opens, so `open` joins it. */
@@ -233,6 +233,7 @@ export function createWorkspaceCollections(
   const listed = cachedList(cache, signIn, workspaceId, views.collections, role);
   let list: CollectionsState = { ...NO_LIST, collections: listed.value() };
   let listReading: { promise: Promise<void>; report: boolean } | null = null;
+  let lastListFreshAt: number | null = null;
   let warmed = false;
   let view: CollectionView | null = null;
   const held = new Map<string, CollectionView>();
@@ -268,6 +269,7 @@ export function createWorkspaceCollections(
     recordReads.next();
     list = NO_LIST;
     listReading = null;
+    lastListFreshAt = null;
     warmed = false;
     view = null;
     held.clear();
@@ -437,6 +439,7 @@ export function createWorkspaceCollections(
         if (listReads.isLatest(request)) listReading = null;
         if (!lands()) return;
         listed.save(collections);
+        lastListFreshAt = Date.now();
         list = { collections, problem: null, failures: list.failures };
         emit();
       },
@@ -603,11 +606,13 @@ export function createWorkspaceCollections(
       return () => void listeners.delete(listener);
     },
     refresh,
-    check() {
+    check(maxAgeMs = 0) {
       if (listReading) {
         listReading.report = true;
         return listReading.promise;
       }
+      if (maxAgeMs > 0 && lastListFreshAt !== null && Date.now() - lastListFreshAt < maxAgeMs)
+        return Promise.resolve();
       return refresh();
     },
     warm() {

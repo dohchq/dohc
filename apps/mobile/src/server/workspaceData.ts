@@ -1,7 +1,7 @@
 import type { ServerProblemKind } from "@dohc/interface-words/account";
 import type { AccountState, SignIn } from "./account";
 import { accountWorkspace, each, selectOpenWorkspace, type WorkspaceRole } from "./api";
-import type { CacheRows, SavedView } from "./cacheRows";
+import type { CacheRows, SavedView, SavedViewMeta } from "./cacheRows";
 import { requestGenerations, ServerError, shownProblem, type ServerClient } from "./client";
 import { sleep } from "./deviceFlow";
 import { appOperations, type PhoneApp } from "./phoneApps";
@@ -10,6 +10,7 @@ import {
   readDocumentCollections,
   type DocumentCollectionSummary,
 } from "./phoneDocumentCollections";
+import { readSketch, type SketchReadResult } from "./phoneSketches";
 import { readLane } from "./readLane";
 import {
   earlierCursor,
@@ -247,6 +248,15 @@ export const views = {
       },
     };
   },
+
+  sketch(path: string): View<SketchReadResult> {
+    return {
+      id: `sketch:${path}`,
+      ownerOnly: true,
+      read: (client, workspaceId, signal) => readSketch(client, workspaceId, path, signal),
+      affectedBy: (changes) => changes.files !== undefined,
+    };
+  },
 };
 
 /** The view a saved view's id names, or null for an id this build doesn't know. */
@@ -264,6 +274,7 @@ export function viewOf(id: string): View<unknown> | null {
   if (kind === "thread") return views.thread(key);
   if (kind === "fileChats") return views.fileChats(key);
   if (kind === "page") return views.page(key);
+  if (kind === "sketch") return views.sketch(key);
   return null;
 }
 
@@ -276,6 +287,13 @@ export interface Cached {
   readonly prefetched?: boolean;
 }
 
+export interface LazyCached {
+  readonly view: View<unknown>;
+  readonly cursor: string | null;
+  readonly stale: boolean;
+  readonly prefetched?: boolean;
+}
+
 /**
  * Views read for each server, account and workspace, in memory and, given `files`, in cache.db (cacheRows.ts), with
  * each account's workspace list there too. It empties whenever the sign-in changes or ends, deleting cache.db. Each
@@ -283,13 +301,19 @@ export interface Cached {
  */
 export interface ReadCache {
   entries(scope: string): readonly Cached[];
+  lazyEntries?(scope: string): readonly LazyCached[];
   get(scope: string, viewId: string): Cached | undefined;
   set(scope: string, cached: Cached): void;
+  /** Marks a view (in memory or still resting on disk) stale and queues a lightweight stale update. */
+  markStale?(scope: string, viewId: string): void;
+  /** Hydrates one non-listing view from disk by primary key, returning null if absent or overtaken. */
+  hydrate?(scope: string, viewId: string): Promise<Cached | null> | null;
   drop(scope: string): void;
   clear(): void;
   /**
-   * Reads the scope's saved views into memory, unless a drop or clear overtakes the read. Null when there is nothing
-   * to read: the scope already has views in memory, which are newer, or the cache keeps nothing on disk.
+   * Reads the scope's listing views (and metadata for non-listing views) into memory, unless a drop or clear
+   * overtakes the read. Null when there is nothing to read: the scope already has views in memory, which are newer,
+   * or the cache keeps nothing on disk.
    */
   restore(scope: string): Promise<void> | null;
   preload(signIn: Pick<SignIn, "origin" | "userId">): void;
@@ -327,6 +351,10 @@ const choiceScope = (signIn: Pick<SignIn, "origin" | "userId">) =>
 
 export function createReadCache(files?: CacheRows): ReadCache {
   const scopes = new Map<string, Map<string, Cached>>();
+  const lazyScopes = new Map<string, Map<string, LazyCached>>();
+  const dirtyViews = new Map<string, Set<string>>();
+  const dirtyStale = new Map<string, Set<string>>();
+  const hydrating = new Map<string, Promise<Cached | null>>();
   // A drop moves its scope's generation on, and a clear every scope's, so a restore that a delete overtakes adds nothing.
   let epoch = 0;
   const drops = new Map<string, number>();
@@ -338,29 +366,117 @@ export function createReadCache(files?: CacheRows): ReadCache {
   function forget(scope: string) {
     drops.set(scope, (drops.get(scope) ?? 0) + 1);
     scopes.delete(scope);
+    lazyScopes.delete(scope);
+    dirtyViews.delete(scope);
+    dirtyStale.delete(scope);
   }
 
-  // Listings first, so a scope over its cap keeps Home and Chats, then the views set most recently.
-  const saved = (scope: string): readonly SavedView[] =>
-    [...(scopes.get(scope)?.values() ?? [])]
-      .reverse()
-      .sort((a, b) => Number(isListing(b.view)) - Number(isListing(a.view)))
-      .map((cached) => ({
-        id: cached.view.id,
-        value: cached.value,
-        cursor: cached.cursor,
-        stale: cached.stale,
-        prefetched: cached.prefetched,
-      }));
+  const toSaved = (cached: Cached): SavedView => ({
+    id: cached.view.id,
+    value: cached.value,
+    cursor: cached.cursor,
+    stale: cached.stale,
+    prefetched: cached.prefetched,
+  });
+  const scheduleDirty = (scope: string) => {
+    if (!files) return;
+    files.write(scope, () => {
+      const ids = dirtyViews.get(scope);
+      const staleSet = dirtyStale.get(scope);
+      dirtyViews.delete(scope);
+      dirtyStale.delete(scope);
+      const map = scopes.get(scope);
+      const viewsList: SavedView[] = [];
+      if (ids && map) {
+        for (const id of ids) {
+          const item = map.get(id);
+          if (item) viewsList.push(toSaved(item));
+        }
+      }
+      const staleIds = staleSet ? [...staleSet].filter((id) => !ids?.has(id)) : [];
+      return { views: viewsList, staleIds };
+    });
+  };
   const cache: ReadCache = {
     entries: (scope) => [...(scopes.get(scope)?.values() ?? [])],
+    lazyEntries: (scope) => [...(lazyScopes.get(scope)?.values() ?? [])],
     get: (scope, viewId) => scopes.get(scope)?.get(viewId),
     set(scope, cached) {
-      const views = scopes.get(scope) ?? new Map<string, Cached>();
-      scopes.set(scope, views);
-      views.delete(cached.view.id);
-      views.set(cached.view.id, cached);
-      files?.write(scope, () => saved(scope));
+      const viewsMap = scopes.get(scope) ?? new Map<string, Cached>();
+      scopes.set(scope, viewsMap);
+      viewsMap.delete(cached.view.id);
+      viewsMap.set(cached.view.id, cached);
+      lazyScopes.get(scope)?.delete(cached.view.id);
+      dirtyStale.get(scope)?.delete(cached.view.id);
+      let dirty = dirtyViews.get(scope);
+      if (!dirty) {
+        dirty = new Set();
+        dirtyViews.set(scope, dirty);
+      }
+      dirty.delete(cached.view.id);
+      dirty.add(cached.view.id);
+      scheduleDirty(scope);
+    },
+    markStale(scope, viewId) {
+      const existing = scopes.get(scope)?.get(viewId);
+      if (existing) {
+        if (!existing.stale) cache.set(scope, { ...existing, stale: true });
+        return;
+      }
+      const lazyMap = lazyScopes.get(scope);
+      const meta = lazyMap?.get(viewId);
+      if (!meta || meta.stale) return;
+      lazyMap!.set(viewId, { ...meta, stale: true });
+      let staleSet = dirtyStale.get(scope);
+      if (!staleSet) {
+        staleSet = new Set();
+        dirtyStale.set(scope, staleSet);
+      }
+      staleSet.add(viewId);
+      scheduleDirty(scope);
+    },
+    hydrate(scope, viewId) {
+      if (!files || scopes.get(scope)?.has(viewId)) return null;
+      const meta = lazyScopes.get(scope)?.get(viewId);
+      if (!meta) return null;
+      const key = `${scope}\0${viewId}`;
+      const pending = hydrating.get(key);
+      if (pending) return pending;
+      const expected = generation(scope);
+      const done = files
+        .readView(scope, viewId)
+        .catch(() => null)
+        .then((found) => {
+          hydrating.delete(key);
+          if (generation(scope) !== expected) return null;
+          const currentLoaded = scopes.get(scope)?.get(viewId);
+          if (currentLoaded) return currentLoaded;
+          const latestMeta = lazyScopes.get(scope)?.get(viewId);
+          if (!latestMeta || !found) {
+            lazyScopes.get(scope)?.delete(viewId);
+            return null;
+          }
+          const view = viewOf(found.id);
+          if (!view || (found.cursor !== null && !isCursor(found.cursor))) {
+            lazyScopes.get(scope)?.delete(viewId);
+            return null;
+          }
+          const hydrated: Cached = {
+            view,
+            value: found.value,
+            cursor: found.cursor,
+            // Honor any feed invalidation that landed while SQLite read this row.
+            stale: found.stale || latestMeta.stale,
+            prefetched: latestMeta.prefetched ?? found.prefetched,
+          };
+          lazyScopes.get(scope)?.delete(viewId);
+          const viewsMap = scopes.get(scope) ?? new Map<string, Cached>();
+          scopes.set(scope, viewsMap);
+          viewsMap.set(view.id, hydrated);
+          return hydrated;
+        });
+      hydrating.set(key, done);
+      return done;
     },
     drop(scope) {
       forget(scope);
@@ -369,26 +485,43 @@ export function createReadCache(files?: CacheRows): ReadCache {
     clear() {
       epoch += 1;
       scopes.clear();
+      lazyScopes.clear();
+      dirtyViews.clear();
+      dirtyStale.clear();
       preloads.clear();
       void files?.removeAll();
     },
     restore(scope) {
-      if (!files || scopes.has(scope)) return null;
+      if (!files || scopes.has(scope) || lazyScopes.has(scope)) return null;
       const pending = restoring.get(scope);
       if (pending) return pending;
       const expected = generation(scope);
+      const takeMeta = (items: readonly SavedViewMeta[]) => {
+        const lazy = new Map<string, LazyCached>();
+        for (const item of items) {
+          const view = viewOf(item.id);
+          if (view && (item.cursor === null || isCursor(item.cursor)))
+            lazy.set(view.id, {
+              view,
+              cursor: item.cursor,
+              stale: item.stale,
+              prefetched: item.prefetched,
+            });
+        }
+        return lazy;
+      };
       const done = files
-        .read(scope)
-        .catch(() => [])
-        .then((found) => {
+        .readListings(scope)
+        .catch(() => ({ views: [], lazy: [] }))
+        .then(({ views: found, lazy: lazyFound }) => {
           restoring.delete(scope);
           // A delete since the read began wins, and views read into memory meanwhile are newer.
-          if (generation(scope) !== expected || scopes.has(scope)) return;
-          const views = new Map<string, Cached>();
+          if (generation(scope) !== expected || scopes.has(scope) || lazyScopes.has(scope)) return;
+          const viewsMap = new Map<string, Cached>();
           for (const item of found) {
             const view = viewOf(item.id);
             if (view && (item.cursor === null || isCursor(item.cursor)))
-              views.set(view.id, {
+              viewsMap.set(view.id, {
                 view,
                 value: item.value,
                 cursor: item.cursor,
@@ -396,7 +529,9 @@ export function createReadCache(files?: CacheRows): ReadCache {
                 prefetched: item.prefetched,
               });
           }
-          if (views.size > 0) scopes.set(scope, views);
+          const lazyMap = takeMeta(lazyFound);
+          if (viewsMap.size > 0) scopes.set(scope, viewsMap);
+          if (lazyMap.size > 0) lazyScopes.set(scope, lazyMap);
         });
       restoring.set(scope, done);
       return done;
@@ -445,7 +580,11 @@ export function createReadCache(files?: CacheRows): ReadCache {
               .filter((entry) => entry.showOnPhone && entry.canOpen)
               .map((entry) => cacheScope(signIn, entry.workspaceId, entry.role)),
           );
-          for (const known of new Set([...scopes.keys(), ...restoring.keys()]))
+          for (const known of new Set([
+            ...scopes.keys(),
+            ...lazyScopes.keys(),
+            ...restoring.keys(),
+          ]))
             if (!kept.has(known)) forget(known);
           void files.keep([...kept]);
         },
@@ -477,11 +616,6 @@ export function createReadCache(files?: CacheRows): ReadCache {
   };
   return cache;
 }
-
-const isListing = (view: View<unknown>) =>
-  [views.files, views.chats, views.apps, views.collections, views.documentCollections].some(
-    (each) => each.id === view.id,
-  );
 
 export function cachedList<T>(
   cache: ReadCache,
@@ -555,6 +689,7 @@ export const FEED_RETRY_MAX_MS = 30_000;
 export const FEED_FAILURES_SHOWN = 3;
 export const PREFETCH_MAX = 10;
 export const PROBE_TIMEOUT_MS = 3000;
+export const SLOW_PROBE_TIMEOUT_MS = 7000;
 
 let instances = 0;
 
@@ -564,6 +699,9 @@ interface Entry {
   readonly listeners: Set<() => void>;
   stale: boolean;
   prefetched?: boolean;
+  /** True while this view's body rests on disk in cache.db and has not yet been hydrated into memory. */
+  onDisk?: boolean;
+  hydrating?: boolean;
   ahead?: { promote(): boolean } | null;
   readonly reads: ReturnType<typeof requestGenerations>;
 }
@@ -667,10 +805,11 @@ export function createWorkspaceData(options: {
     found.taken = true;
     void store.refresh(views.chats);
   }
-  function seed(found: readonly Cached[]) {
-    const reaches = new Set(
-      found.flatMap((cached) => (cached.cursor ? [reachOf(cached.cursor)] : [])),
-    );
+  function seed(found: readonly Cached[], lazy: readonly LazyCached[] = []) {
+    const reaches = new Set([
+      ...found.flatMap((cached) => (cached.cursor ? [reachOf(cached.cursor)] : [])),
+      ...lazy.flatMap((meta) => (meta.cursor ? [reachOf(meta.cursor)] : [])),
+    ]);
     if (reaches.size > 1) {
       cache.drop(scope);
       return;
@@ -680,6 +819,7 @@ export function createWorkspaceData(options: {
       const target = entries.get(cached.view.id);
       const value = received(cached.view, cached.value);
       if (target) {
+        target.onDisk = false;
         target.state = { ...target.state, value, fromCache: true };
         target.stale = cached.stale;
         target.prefetched = cached.prefetched;
@@ -703,12 +843,88 @@ export function createWorkspaceData(options: {
       if (cached.cursor !== null)
         cursor = cursor === null ? cached.cursor : earlierCursor(cursor, cached.cursor);
     }
+    for (const meta of lazy) {
+      if (meta.stale && meta.prefetched) continue;
+      const target = entries.get(meta.view.id);
+      if (target) {
+        if (target.state.value === null) {
+          target.onDisk = true;
+          target.stale = meta.stale;
+          target.prefetched = meta.prefetched;
+        }
+      } else {
+        entries.set(meta.view.id, {
+          view: meta.view,
+          state: {
+            value: null,
+            loading: false,
+            problem: null,
+            failures: 0,
+          },
+          listeners: new Set(),
+          stale: meta.stale,
+          prefetched: meta.prefetched,
+          onDisk: true,
+          reads: requestGenerations(),
+        });
+      }
+      if (meta.cursor !== null)
+        cursor = cursor === null ? meta.cursor : earlierCursor(cursor, meta.cursor);
+    }
   }
-  seed(cache.entries(scope));
+  seed(cache.entries(scope), cache.lazyEntries?.(scope) ?? []);
 
-  // A scope with nothing in memory, as at launch, reads its file first. Until it has, every view shows as loading and
-  // nothing reads from the server; then each open view without a fresh value reads, and the feed starts from the
-  // cursors of what the file held.
+  function hydrateTarget(target: Entry): boolean {
+    if (!target.onDisk || target.hydrating) return Boolean(target.hydrating);
+    const pending = cache.hydrate?.(scope, target.view.id);
+    if (!pending) {
+      target.onDisk = false;
+      return false;
+    }
+    target.hydrating = true;
+    if (target.listeners.size > 0 && target.state.value === null && !target.state.loading)
+      set(target, { ...target.state, loading: true });
+    void pending.then((hydrated) => {
+      target.hydrating = false;
+      if (stopped) return;
+      // A newer network read, replace, or drop already superseded this disk hydration.
+      if (!target.onDisk || target.state.value !== null) return;
+      target.onDisk = false;
+      if (hydrated) {
+        target.stale = target.stale || hydrated.stale;
+        target.prefetched = hydrated.prefetched;
+        const value = received(target.view, hydrated.value);
+        set(target, {
+          ...target.state,
+          value,
+          loading: false,
+          fromCache: true,
+        });
+        shown(target);
+        if (
+          target.listeners.size > 0 &&
+          live() &&
+          !(target.view.ownerOnly && role !== "owner") &&
+          target.stale
+        )
+          void read(target);
+        return;
+      }
+      if (
+        target.listeners.size > 0 &&
+        live() &&
+        !(target.view.ownerOnly && role !== "owner") &&
+        target.state.value === null
+      )
+        void read(target);
+      else if (target.state.loading) set(target, { ...target.state, loading: false });
+    });
+    return true;
+  }
+
+  // A scope with nothing in memory, as at launch, reads its listing rows + non-listing metadata first. Until it has,
+  // every view shows as loading and nothing reads from the server; then each open view without a fresh value reads
+  // (hydrating from disk first if present), and the feed starts from the cursors of what the file held.
   let restoring = false;
   const restored = cache.restore(scope);
   if (restored) {
@@ -717,8 +933,9 @@ export function createWorkspaceData(options: {
       restoring = false;
       if (stopped) return;
       // What the cache holds now, so a drop or clear since the file was read wins here too.
-      seed(cache.entries(scope));
+      seed(cache.entries(scope), cache.lazyEntries?.(scope) ?? []);
       for (const target of entries.values()) {
+        if (target.listeners.size > 0 && target.onDisk && hydrateTarget(target)) continue;
         if (
           target.listeners.size > 0 &&
           live() &&
@@ -748,13 +965,16 @@ export function createWorkspaceData(options: {
     hasGone = true;
     cache.drop(scope);
     store.stop();
-    for (const target of entries.values())
+    for (const target of entries.values()) {
+      target.onDisk = false;
+      target.hydrating = false;
       set(target, {
         value: null,
         loading: false,
         problem: "refused",
         failures: target.state.failures + 1,
       });
+    }
     options.onGone?.();
   }
 
@@ -774,6 +994,7 @@ export function createWorkspaceData(options: {
     live() &&
     !(target.view.ownerOnly && role !== "owner") &&
     !target.state.loading &&
+    !target.hydrating &&
     (target.state.value === null || target.stale);
 
   function set(target: Entry, state: ViewState<unknown>) {
@@ -809,7 +1030,11 @@ export function createWorkspaceData(options: {
       for (const [threadId, found] of retiring)
         if (clearing.get(threadId) === found) clearing.delete(threadId);
     };
-    if (!isAhead) set(target, { ...target.state, loading: true });
+    if (!isAhead) {
+      target.onDisk = false;
+      target.hydrating = false;
+      set(target, { ...target.state, loading: true });
+    }
     const reading = ahead
       ? target.view.read(signIn.client, workspaceId, ahead.signal)
       : lane.screen(
@@ -832,6 +1057,8 @@ export function createWorkspaceData(options: {
         if (target.reads.isLatest(request)) target.ahead = null;
         if (live()) answered();
         if (!live() || !target.reads.isLatest(request)) return;
+        target.onDisk = false;
+        target.hydrating = false;
         target.stale = false;
         const previous = unseen ? null : target.state.value;
         const value = target.view.carry ? target.view.carry(previous, answer.value) : answer.value;
@@ -896,7 +1123,8 @@ export function createWorkspaceData(options: {
           (found.listeners.size > 0 ||
             found.state.loading ||
             found.ahead ||
-            (found.state.value !== null && !found.stale))
+            found.hydrating ||
+            ((found.state.value !== null || found.onDisk) && !found.stale))
         )
           continue;
         const target = found ?? entry(item.view);
@@ -932,6 +1160,8 @@ export function createWorkspaceData(options: {
         found &&
         (found.listeners.size > 0 ||
           found.state.value !== null ||
+          found.onDisk ||
+          found.hydrating ||
           found.state.loading ||
           found.ahead)
       )
@@ -996,7 +1226,8 @@ export function createWorkspaceData(options: {
       let answer: FeedAnswer;
       const seen = responses;
       const hold = quick || (failures > 0 && options.probes) ? 0 : holdMs;
-      const ask = { holdMs: hold, signal, timeoutMs: quick ? PROBE_TIMEOUT_MS : undefined };
+      const probeTimeout = signIn.client.slowLink?.() ? SLOW_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS;
+      const ask = { holdMs: hold, signal, timeoutMs: quick ? probeTimeout : undefined };
       quick = false;
       try {
         answer = await readChanges(signIn.client, workspaceId, cursor, ask);
@@ -1058,6 +1289,8 @@ export function createWorkspaceData(options: {
       chatsRead = null;
       for (const [id, target] of entries) {
         if (target.listeners.size > 0) {
+          target.onDisk = false;
+          target.hydrating = false;
           target.stale = false;
           set(target, {
             value: null,
@@ -1068,6 +1301,8 @@ export function createWorkspaceData(options: {
           void read(target, "feed");
           continue;
         }
+        target.onDisk = false;
+        target.hydrating = false;
         forget(target);
         entries.delete(id);
       }
@@ -1079,15 +1314,25 @@ export function createWorkspaceData(options: {
       chats: (entries.get(views.chats.id)?.state.value as readonly ChatGroup[] | null) ?? null,
     };
     for (const target of entries.values()) {
-      if (!target.view.affectedBy(answer.changed, known, target.state.value)) continue;
+      const affected =
+        target.view.affectedBy(answer.changed, known, target.state.value) ||
+        // An unloaded member thread may be a file-comment thread whose access depends on files.
+        (target.onDisk === true &&
+          role !== "owner" &&
+          answer.changed.files !== undefined &&
+          target.view.id.startsWith("thread:"));
+      if (!affected) continue;
       if (target.listeners.size > 0) {
         void read(target, "feed");
         continue;
       }
       forget(target);
       target.stale = true;
-      const cached = cache.get(scope, target.view.id);
-      if (cached) cache.set(scope, { ...cached, stale: true });
+      if (cache.markStale) cache.markStale(scope, target.view.id);
+      else {
+        const cached = cache.get(scope, target.view.id);
+        if (cached) cache.set(scope, { ...cached, stale: true });
+      }
     }
   }
 
@@ -1101,12 +1346,16 @@ export function createWorkspaceData(options: {
     subscribe(view, listener) {
       const target = entry(view);
       target.listeners.add(listener);
-      if (target.listeners.size === 1 && !target.ahead?.promote() && due(target)) void read(target);
+      if (target.listeners.size === 1) {
+        if (!(target.onDisk && hydrateTarget(target)) && !target.ahead?.promote() && due(target))
+          void read(target);
+      }
       shown(target);
       return () => void target.listeners.delete(listener);
     },
     prefetch(view) {
       const target = entry(view);
+      if (target.onDisk && hydrateTarget(target)) return;
       if (!target.ahead?.promote() && due(target)) void read(target);
     },
     prefetchAhead(list) {
@@ -1156,9 +1405,16 @@ export function createWorkspaceData(options: {
     invalidate(view, drop = false) {
       if (view.id.startsWith("page:")) tried.delete(view.id.slice("page:".length));
       const target = entries.get(view.id);
-      const cached = cache.get(scope, view.id);
-      if (cached) cache.set(scope, { ...cached, stale: true });
+      if (cache.markStale) cache.markStale(scope, view.id);
+      else {
+        const cached = cache.get(scope, view.id);
+        if (cached) cache.set(scope, { ...cached, stale: true });
+      }
       if (!target) return;
+      if (drop) {
+        target.onDisk = false;
+        target.hydrating = false;
+      }
       if (target.listeners.size > 0) {
         if (drop) forget(target);
         target.stale = true;

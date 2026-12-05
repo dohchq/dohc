@@ -26,7 +26,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { AccountGate, AccountProvider, useAccount } from "../src/account/AccountProvider";
 import { demoMode } from "../src/demo";
-import { NoticesProvider, useOptionalNotices } from "../src/notices/NoticesState";
+import { NoticesProvider, useOptionalNoticesActions } from "../src/notices/NoticesState";
 import { HideToast, ShowToast, Toast, useShowToast, type ToastMessage } from "../src/notices/Toast";
 import {
   clearUndoToast,
@@ -62,7 +62,7 @@ const sampleToast: ToastMessage | null =
 function SignedInToastEffects({ clearUndo }: { clearUndo(): void }) {
   const { currentWorkspaceId, captureQueue } = useAccount();
   const show = useShowToast();
-  const notices = useOptionalNotices();
+  const notices = useOptionalNoticesActions();
   const prevWorkspace = useRef(currentWorkspaceId);
   useEffect(() => {
     if (prevWorkspace.current !== currentWorkspaceId) {

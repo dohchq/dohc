@@ -1,7 +1,7 @@
 import { SymbolView } from "expo-symbols";
 import { useRouter } from "expo-router";
 import { Check, Copy, MessageSquare, Reply, SmilePlus, X } from "lucide-react-native";
-import { memo, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   Pressable,
@@ -531,16 +531,16 @@ const quiet = { sendable: true, discardsPending: false };
 
 function CopyButton({ message, theme }: { message: Message; theme: Theme }) {
   const [copied, markCopied] = useCopiedMark();
-  const text = [message.title, message.body]
-    .map((segments) => segments?.map(segmentWords).join("") ?? "")
-    .filter((part) => part.trim() !== "")
-    .join("\n");
   return (
     <RipplePressable
       radius={13}
       hitSlop={{ ...slopTo(26), left: 4, right: 4 }}
       android_ripple={ripple(theme)}
       onPress={() => {
+        const text = [message.title, message.body]
+          .map((segments) => segments?.map(segmentWords).join("") ?? "")
+          .filter((part) => part.trim() !== "")
+          .join("\n");
         copyText(text);
         markCopied();
       }}
@@ -814,11 +814,14 @@ function AgentTarget({ author, top, name }: { author: Author; top: number; name:
 }
 
 function Body({ segments, theme }: { segments: readonly Segment[]; theme: Theme }) {
-  if (!segments.some((segment) => "file" in segment))
-    return <Words segments={segments} theme={theme} />;
+  const blocks = useMemo(
+    () => (segments.some((segment) => "file" in segment) ? bodyBlocks(segments) : null),
+    [segments],
+  );
+  if (!blocks) return <Words segments={segments} theme={theme} />;
   return (
     <>
-      {bodyBlocks(segments).map((block, index) =>
+      {blocks.map((block, index) =>
         block.kind === "picture" ? (
           <FilePicture key={index} path={block.path} theme={theme} />
         ) : block.kind === "files" ? (

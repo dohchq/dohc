@@ -2046,7 +2046,9 @@ describe("Sign out on disk", () => {
     await ready(outbox);
     const rows = createCacheRows(disk.cache.launch());
     const page = { kind: "page", markdown: "x".repeat(8 * 1024 * 1024) };
-    rows.write("scope", () => [{ id: "page:a.md", value: page, cursor: "0.1.1", stale: false }]);
+    rows.write("scope", () => ({
+      views: [{ id: "page:a.md", value: page, cursor: "0.1.1", stale: false }],
+    }));
     const release = disk.cache.holdCommits();
     const saving = rows.flush();
     await vi.waitFor(() => expect(disk.cache.waiting()).toBe(1));

@@ -11,7 +11,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { View } from "react-native";
+import { View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { unsentChats } from "../conversation/outboxMessages";
 import { useOutboxState } from "../conversation/useOutbox";
@@ -42,6 +42,9 @@ type Item =
     }
   | { type: "row"; key: string; row: ChatRowData }
   | { type: "state"; key: string };
+
+const keyOf = (item: Item) => item.key;
+const typeOf = (item: Item) => item.type;
 
 // Chats in a signed-in build, from the server's reads. A sample build feeds ChatsScreen its own sections instead
 // (app/(tabs)/(chats)/index.tsx).
@@ -180,6 +183,14 @@ export function ChatsScreen({
   const listRef = list ?? own;
   useScrollToTop(listRef as RefObject<LegendListRef>);
   const [scrolled, setScrolled] = useState(false);
+  const scrolledRef = useRef(false);
+  const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const next = event.nativeEvent.contentOffset.y > 0;
+    if (next !== scrolledRef.current) {
+      scrolledRef.current = next;
+      setScrolled(next);
+    }
+  }, []);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set(["archived"]));
   const items = useMemo<Item[]>(() => {
     if (!sections?.length) return [{ type: "state", key: "state" }];
@@ -211,12 +222,33 @@ export function ChatsScreen({
       router.push({ pathname: "/chat/[id]", params: { id: row.id, name: row.name } }),
     [router],
   );
-  const placeholder = failure ? (
-    <RetryRow label={failure.label} onRetry={failure.onRetry} />
-  ) : sections ? (
-    <EmptyLine text={workspaceWords.noChats} />
-  ) : (
-    <HoldRow />
+  const placeholder = useMemo(
+    () =>
+      failure ? (
+        <RetryRow label={failure.label} onRetry={failure.onRetry} />
+      ) : sections ? (
+        <EmptyLine text={workspaceWords.noChats} />
+      ) : (
+        <HoldRow />
+      ),
+    [failure, sections],
+  );
+  const renderItem = useCallback(
+    ({ item }: { item: Item }) =>
+      item.type === "header" ? (
+        <SectionHeader
+          title={item.title}
+          collapsed={item.collapsed}
+          unread={item.unread}
+          first={item.first}
+          onToggle={() => toggle(item.key.slice(2))}
+        />
+      ) : item.type === "row" ? (
+        <ChatRow row={item.row} onPress={open} onPressIn={onPressIn} />
+      ) : (
+        placeholder
+      ),
+    [toggle, open, onPressIn, placeholder],
   );
   return (
     <View style={{ flex: 1, backgroundColor: theme.bg }}>
@@ -227,29 +259,15 @@ export function ChatsScreen({
         <LegendList
           ref={listRef}
           data={items}
-          keyExtractor={(item) => item.key}
-          getItemType={(item) => item.type}
+          keyExtractor={keyOf}
+          getItemType={typeOf}
           estimatedItemSize={44}
           recycleItems
           scrollEventThrottle={32}
-          onScroll={(event) => setScrolled(event.nativeEvent.contentOffset.y > 0)}
+          onScroll={onScroll}
           contentContainerStyle={{ paddingTop: 0, paddingBottom: 120 }}
           {...(refresh ?? {})}
-          renderItem={({ item }) =>
-            item.type === "header" ? (
-              <SectionHeader
-                title={item.title}
-                collapsed={item.collapsed}
-                unread={item.unread}
-                first={item.first}
-                onToggle={() => toggle(item.key.slice(2))}
-              />
-            ) : item.type === "row" ? (
-              <ChatRow row={item.row} onPress={open} onPressIn={onPressIn} />
-            ) : (
-              placeholder
-            )
-          }
+          renderItem={renderItem}
         />
       ) : null}
     </View>

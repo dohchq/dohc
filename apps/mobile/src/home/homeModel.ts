@@ -57,6 +57,23 @@ type Folder = {
   readonly pages: WorkspaceFile[];
 };
 
+type SortedFolder = {
+  readonly path: string;
+  readonly name: string;
+  readonly folders: readonly SortedFolder[];
+  readonly pages: readonly {
+    readonly path: string;
+    readonly objectId: string;
+    readonly name: string;
+  }[];
+};
+
+export interface HomeTree {
+  readonly root: SortedFolder;
+  readonly sketches: FirstFiles;
+  readonly othersSorted: readonly HomeRow[];
+}
+
 const LANES = ["owner", "workspace", "link"] as const;
 const lane = (app: PhoneApp) => LANES.indexOf(app.audience);
 
@@ -126,24 +143,41 @@ export function revealedPages(rows: readonly HomeRow[], passed: Set<string>): st
   return fresh;
 }
 
-export function homeRows(
+function sortFolder(name: string, folder: Folder): SortedFolder {
+  return {
+    path: folder.path,
+    name,
+    folders: [...folder.folders]
+      .sort(([a], [b]) => collator.compare(a, b))
+      .map(([childName, child]) => sortFolder(childName, child)),
+    pages: folder.pages
+      .map((page) => ({ path: page.path, objectId: page.objectId, name: pageTitle(page.path) }))
+      .sort((a, b) => collator.compare(a.name, b.name) || collator.compare(a.path, b.path)),
+  };
+}
+
+/** Pre-builds and sorts Home's folder tree and file lists once per `files` change, so folder toggles do no sorting. */
+export function buildHomeTree(
   files: readonly WorkspaceFile[],
-  expanded: ReadonlySet<string>,
-  options?: {
-    readonly showAllOthers?: boolean;
-    readonly documentCollections?: ReadonlySet<string>;
-  },
-): { pages: HomeRow[]; sketches: FirstFiles; others: FirstFiles } {
-  const owners = new Set(
-    files
-      .filter((file) => basename(file.path) === "dataset.json")
-      .map((file) => dirname(file.path)),
-  );
-  const docCollections = options?.documentCollections;
+  documentCollections?: ReadonlySet<string>,
+): HomeTree {
+  const owners = new Set<string>();
+  for (const file of files) {
+    if (basename(file.path) === "dataset.json") owners.add(dirname(file.path));
+  }
+  const ownedByDataset = (path: string) => {
+    if (owners.size === 0) return false;
+    if (owners.has(path)) return true;
+    let slash = path.indexOf("/");
+    while (slash !== -1) {
+      if (owners.has(path.slice(0, slash))) return true;
+      slash = path.indexOf("/", slash + 1);
+    }
+    return false;
+  };
   const owned = (file: WorkspaceFile) => {
-    if ([...owners].some((owner) => file.path === owner || file.path.startsWith(`${owner}/`)))
-      return true;
-    if (!docCollections?.size || !docCollections.has(dirname(file.path))) return false;
+    if (ownedByDataset(file.path)) return true;
+    if (!documentCollections?.size || !documentCollections.has(dirname(file.path))) return false;
     const name = basename(file.path);
     return name === "collection.yaml" || (/\.md$/i.test(name) && !name.startsWith("."));
   };
@@ -169,25 +203,49 @@ export function homeRows(
     }
     folder.pages.push(file);
   }
+  const sortedRows = (kind: "sketch" | "other", list: WorkspaceFile[]): HomeRow[] =>
+    list
+      .sort(
+        (a, b) =>
+          collator.compare(basename(a.path), basename(b.path)) || collator.compare(a.path, b.path),
+      )
+      .map((file): HomeRow => ({
+        kind,
+        key: `${kind}:${file.path}`,
+        path: file.path,
+        objectId: file.objectId,
+        name: basename(file.path),
+        folder: dirname(file.path),
+      }));
+  const sketchesAll = sortedRows("sketch", sketches);
+  return {
+    root: sortFolder("", root),
+    sketches: { shown: sketchesAll.slice(0, FILES_SHOWN), count: sketchesAll.length },
+    othersSorted: sortedRows("other", others),
+  };
+}
 
+/** Flattens visible rows from a pre-sorted `HomeTree` for the current `expanded` folders and `showAllOthers`. */
+export function flattenHomeTree(
+  tree: HomeTree,
+  expanded: ReadonlySet<string>,
+  showAllOthers = false,
+): { pages: HomeRow[]; sketches: FirstFiles; others: FirstFiles } {
   const pages: HomeRow[] = [];
-  const walk = (folder: Folder, depth: number) => {
-    for (const [name, child] of [...folder.folders].sort(([a], [b]) => collator.compare(a, b))) {
+  const walk = (folder: SortedFolder, depth: number) => {
+    for (const child of folder.folders) {
       const open = expanded.has(child.path);
       pages.push({
         kind: "folder",
         key: `folder:${child.path}`,
         path: child.path,
-        name,
+        name: child.name,
         depth,
         open,
       });
       if (open) walk(child, depth + 1);
     }
-    const titled = folder.pages
-      .map((page) => ({ path: page.path, objectId: page.objectId, name: pageTitle(page.path) }))
-      .sort((a, b) => collator.compare(a.name, b.name) || collator.compare(a.path, b.path));
-    for (const page of titled)
+    for (const page of folder.pages) {
       pages.push({
         kind: "page",
         key: `page:${page.path}`,
@@ -196,29 +254,30 @@ export function homeRows(
         name: page.name,
         depth,
       });
+    }
   };
-  walk(root, 0);
-
-  const first = (kind: "sketch" | "other", list: WorkspaceFile[], showAll = false): FirstFiles => ({
-    shown: list
-      .sort(
-        (a, b) =>
-          collator.compare(basename(a.path), basename(b.path)) || collator.compare(a.path, b.path),
-      )
-      .slice(0, showAll ? list.length : FILES_SHOWN)
-      .map((file): HomeRow => ({
-        kind,
-        key: `${kind}:${file.path}`,
-        path: file.path,
-        objectId: file.objectId,
-        name: basename(file.path),
-        folder: dirname(file.path),
-      })),
-    count: list.length,
-  });
+  walk(tree.root, 0);
   return {
     pages,
-    sketches: first("sketch", sketches),
-    others: first("other", others, options?.showAllOthers),
+    sketches: tree.sketches,
+    others: {
+      shown: showAllOthers ? [...tree.othersSorted] : tree.othersSorted.slice(0, FILES_SHOWN),
+      count: tree.othersSorted.length,
+    },
   };
+}
+
+export function homeRows(
+  files: readonly WorkspaceFile[],
+  expanded: ReadonlySet<string>,
+  options?: {
+    readonly showAllOthers?: boolean;
+    readonly documentCollections?: ReadonlySet<string>;
+  },
+): { pages: HomeRow[]; sketches: FirstFiles; others: FirstFiles } {
+  return flattenHomeTree(
+    buildHomeTree(files, options?.documentCollections),
+    expanded,
+    options?.showAllOthers,
+  );
 }

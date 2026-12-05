@@ -4,7 +4,13 @@ import type { OutboxRecord } from "../conversation/conversationWrites";
 import type { AccountWorkspace } from "../server/api";
 import type { NoticeRecord } from "../server/notices";
 import type { WorkspaceList } from "../server/workspaceList";
-import type { ChatMessage, ChatThread, MissingChat, Read } from "../server/workspaceReads";
+import type {
+  ChatGroup,
+  ChatMessage,
+  ChatThread,
+  MissingChat,
+  Read,
+} from "../server/workspaceReads";
 import {
   answerCandidate,
   createNoticeTargets,
@@ -257,6 +263,29 @@ describe("the reads behind Reply", () => {
     const { targets, calls } = harness();
     targets.want([T1, { ...T1, workspaceId: "w2" }]);
     expect(calls).toHaveLength(2);
+  });
+
+  it("caps concurrent target reads at 2 and drains the rest in order", async () => {
+    const { targets, calls } = harness();
+    targets.want([
+      { workspaceId: "w1", threadId: "t1", messageId: "m1" },
+      { workspaceId: "w1", threadId: "t2", messageId: "m1" },
+      { workspaceId: "w1", threadId: "t3", messageId: "m1" },
+      { workspaceId: "w1", threadId: "t4", messageId: "m1" },
+    ]);
+    expect(calls).toHaveLength(2);
+    expect(calls.map((c) => c.threadId)).toEqual(["t1", "t2"]);
+
+    calls[0]?.answer.resolve(answer(thread([message()])));
+    await settle();
+    expect(calls).toHaveLength(3);
+    expect(calls[2]?.threadId).toBe("t3");
+
+    calls[1]?.answer.resolve(answer(thread([message()])));
+    calls[2]?.answer.resolve(answer(thread([message()])));
+    await settle();
+    expect(calls).toHaveLength(4);
+    expect(calls[3]?.threadId).toBe("t4");
   });
 
   it("records a failed read, and Try again reads again", async () => {
@@ -558,34 +587,72 @@ describe("the reads behind Answer", () => {
   const ANSWER = { ...T1, answer: true as const };
 
   function answerHarness(isCurrent = () => true) {
-    const threads: ReturnType<typeof deferred<Read<ChatThread | MissingChat>>>[] = [];
-    const lists: ReturnType<typeof deferred<boolean>>[] = [];
+    const threads: {
+      readonly threadId: string;
+      readonly signal: AbortSignal;
+      readonly deferred: ReturnType<typeof deferred<Read<ChatThread | MissingChat>>>;
+    }[] = [];
+    const lists: {
+      readonly workspaceId: string;
+      readonly signal: AbortSignal;
+      readonly deferred: ReturnType<typeof deferred<Read<readonly ChatGroup[]>>>;
+    }[] = [];
     const handed: { workspaceId: string; messages: readonly ChatMessage[] }[] = [];
     const targets = createNoticeTargets({
       signIn: { isCurrent },
-      read: () => {
+      read: (_workspaceId, threadId, signal) => {
         const next = deferred<Read<ChatThread | MissingChat>>();
-        threads.push(next);
+        threads.push({ threadId, signal, deferred: next });
         return next.promise;
       },
-      readPost: () => {
-        const next = deferred<boolean>();
-        lists.push(next);
+      readChats: (workspaceId, signal) => {
+        const next = deferred<Read<readonly ChatGroup[]>>();
+        lists.push({ workspaceId, signal, deferred: next });
         return next.promise;
       },
       onThread: (workspaceId, shown) => void handed.push({ workspaceId, messages: shown.messages }),
     });
-    return { targets, threads, lists, handed };
+    return {
+      targets,
+      threads: threads.map((t) => t.deferred),
+      threadCalls: threads,
+      listCalls: lists,
+      lists: new Proxy(lists, {
+        get(target, prop) {
+          if (typeof prop === "string" && /^\d+$/u.test(prop))
+            return target[Number(prop)]?.deferred;
+          return Reflect.get(target, prop);
+        },
+      }) as unknown as ReturnType<typeof deferred<Read<readonly ChatGroup[]>>>[],
+      handed,
+    };
   }
 
+  const postGroups = (...threadIds: string[]): Read<readonly ChatGroup[]> => ({
+    cursor: "0.1.1",
+    value: [
+      {
+        id: "g1",
+        name: "planning",
+        kind: "group",
+        threadIds,
+        postThreadIds: threadIds,
+        unreadCount: 0,
+        unreadThreadIds: [],
+        unreadByThread: {},
+        messagesByThread: {},
+      },
+    ],
+  });
+
   it("reads the chat list with an answer's thread, and offers Answer only once both answer", async () => {
-    const { targets, threads, lists } = answerHarness();
+    const { targets, threadCalls, lists } = answerHarness();
     targets.want([ANSWER]);
     expect(lists).toHaveLength(1);
-    threads[0]?.resolve(answer(thread([question()])));
+    threadCalls[0]?.deferred.resolve(answer(thread([question()])));
     await settle();
     expect(targets.state().get(KEY)).toEqual({ kind: "reading" });
-    lists[0]?.resolve(true);
+    lists[0]?.resolve(postGroups("t1"));
     await settle();
     expect(targets.state().get(KEY)).toMatchObject({ kind: "read", post: true });
     expect(actionFor(asked, targets.state().get(KEY))).toMatchObject({
@@ -595,48 +662,159 @@ describe("the reads behind Answer", () => {
   });
 
   it("counts a failed chat list as a failed read, with Try again", async () => {
-    const { targets, threads, lists } = answerHarness();
+    const { targets, threadCalls, lists } = answerHarness();
     targets.want([ANSWER]);
-    threads[0]?.resolve(answer(thread([question()])));
+    threadCalls[0]?.deferred.resolve(answer(thread([question()])));
     lists[0]?.reject(new Error("offline"));
     await settle();
     expect(targets.state().get(KEY)).toEqual({ kind: "failed" });
   });
 
   it("reads a mention's thread again with its list once an answer needs it too", async () => {
-    const { targets, threads, lists } = answerHarness();
+    const { targets, threadCalls, lists } = answerHarness();
     targets.want([T1]);
     expect(lists).toHaveLength(0);
-    threads[0]?.resolve(answer(thread([question()])));
+    threadCalls[0]?.deferred.resolve(answer(thread([question()])));
     await settle();
     targets.want([T1, ANSWER]);
-    expect(threads).toHaveLength(2);
+    expect(threadCalls).toHaveLength(2);
     expect(lists).toHaveLength(1);
     // Once read with its list, the same rows read nothing more.
     targets.want([ANSWER, T1]);
-    expect(threads).toHaveLength(2);
+    expect(threadCalls).toHaveLength(2);
+  });
+
+  it("reads a fresh chat list for a later wave so a newly created post is classified as a post", async () => {
+    const { targets, threadCalls, lists } = answerHarness();
+    targets.want([ANSWER]);
+    threadCalls[0]?.deferred.resolve(answer(thread([question()])));
+    lists[0]?.resolve(postGroups("t1"));
+    await settle();
+    expect(targets.state().get(KEY)).toMatchObject({ kind: "read", post: true });
+
+    // A new post arrives while the first Notice stays visible: wave 2 must fetch a fresh catalog.
+    const second = { workspaceId: "w1", threadId: "t2", messageId: "m2", answer: true as const };
+    targets.want([ANSWER, second]);
+    expect(lists).toHaveLength(2);
+    threadCalls[1]?.deferred.resolve(answer(thread([question({ id: "m2", threadId: "t2" })])));
+    lists[1]?.resolve(postGroups("t1", "t2"));
+    await settle();
+    expect(targets.state().get(targetKey(second))).toMatchObject({ kind: "read", post: true });
+  });
+
+  it("holds slots until sibling thread reads settle when the shared chat list fails", async () => {
+    const { targets, threadCalls, lists } = answerHarness();
+    targets.want([
+      { workspaceId: "w1", threadId: "t1", messageId: "m1", answer: true },
+      { workspaceId: "w1", threadId: "t2", messageId: "m1", answer: true },
+      { workspaceId: "w1", threadId: "t3", messageId: "m1", answer: true },
+      { workspaceId: "w1", threadId: "t4", messageId: "m1", answer: true },
+    ]);
+    expect(threadCalls).toHaveLength(2);
+    expect(lists).toHaveLength(1);
+
+    // Reject the shared catalog while both thread reads are still pending: slots must NOT release early.
+    lists[0]?.reject(new Error("offline"));
+    await settle();
+    expect(threadCalls[0]?.signal.aborted).toBe(true);
+    expect(threadCalls[1]?.signal.aborted).toBe(true);
+    expect(threadCalls).toHaveLength(2);
+
+    // Once the aborted thread reads settle, the queued wave advances cleanly.
+    threadCalls[0]?.deferred.reject(new Error("cancelled"));
+    threadCalls[1]?.deferred.reject(new Error("cancelled"));
+    await settle();
+    expect(threadCalls).toHaveLength(4);
+    expect(lists).toHaveLength(2);
+  });
+
+  it("retains the first batch's settled catalog for its queued rows even after a second batch arrives", async () => {
+    const { targets, threadCalls, listCalls } = answerHarness();
+    const row = (id: string) => ({
+      workspaceId: "w1",
+      threadId: id,
+      messageId: "m1",
+      answer: true as const,
+    });
+    const batch1 = [row("t1"), row("t2"), row("t3"), row("t4")];
+    targets.want(batch1);
+    expect(threadCalls).toHaveLength(2);
+    expect(listCalls).toHaveLength(1);
+
+    // Batch 1's catalog settles while t3 and t4 are still queued.
+    listCalls[0]?.deferred.resolve(postGroups("t1", "t3"));
+    await settle();
+
+    // Batch 2 arrives with a brand new post t5 before t3 and t4 start.
+    const t5 = row("t5");
+    targets.want([...batch1, t5]);
+    expect(listCalls).toHaveLength(1);
+
+    // Finishing t1 and t2 launches queued t3 and t4, which MUST reuse batch 1's catalog without refetching.
+    threadCalls[0]?.deferred.resolve(answer(thread([question()], "t1")));
+    threadCalls[1]?.deferred.resolve(answer(thread([question({ threadId: "t2" })], "t2")));
+    await settle();
+    expect(threadCalls).toHaveLength(4);
+    expect(listCalls).toHaveLength(1);
+
+    // Finishing t3 launches t5 from batch 2, which fetches a fresh second catalog.
+    threadCalls[2]?.deferred.resolve(answer(thread([question({ threadId: "t3" })], "t3")));
+    threadCalls[3]?.deferred.resolve(answer(thread([question({ threadId: "t4" })], "t4")));
+    await settle();
+    expect(threadCalls).toHaveLength(5);
+    expect(listCalls).toHaveLength(2);
+    threadCalls[4]?.deferred.resolve(answer(thread([question({ threadId: "t5" })], "t5")));
+    listCalls[1]?.deferred.resolve(postGroups("t1", "t3", "t5"));
+    await settle();
+    expect(targets.state().get(targetKey(row("t3")))).toMatchObject({ kind: "read", post: true });
+    expect(targets.state().get(targetKey(t5))).toMatchObject({ kind: "read", post: true });
+  });
+
+  it("holds a slot after a thread failure until the cancelled shared catalog upstream request settles", async () => {
+    const { targets, threadCalls, listCalls } = answerHarness();
+    targets.want([
+      { workspaceId: "w1", threadId: "t1", messageId: "m1", answer: true },
+      { workspaceId: "w2", threadId: "t2", messageId: "m1", answer: true },
+      { workspaceId: "w3", threadId: "t3", messageId: "m1", answer: true },
+    ]);
+    expect(threadCalls).toHaveLength(2);
+    expect(listCalls).toHaveLength(2);
+
+    // Fail w1's thread while w1's catalog upstream request is still in flight: w3 must NOT start yet.
+    threadCalls[0]?.deferred.reject(new Error("offline"));
+    await settle();
+    expect(listCalls[0]?.signal.aborted).toBe(true);
+    expect(threadCalls).toHaveLength(2);
+    expect(listCalls).toHaveLength(2);
+
+    // Once w1's cancelled upstream catalog settles, the slot frees and w3 starts cleanly.
+    listCalls[0]?.deferred.reject(new Error("cancelled"));
+    await settle();
+    expect(threadCalls).toHaveLength(3);
+    expect(listCalls).toHaveLength(3);
+    expect(listCalls[2]?.workspaceId).toBe("w3");
   });
 
   it("hands each current read's messages to the outbox, for its own workspace, and drops a late one", async () => {
     let signedIn = true;
-    const { targets, threads, lists, handed } = answerHarness(() => signedIn);
+    const { targets, threadCalls, lists, handed } = answerHarness(() => signedIn);
     targets.want([ANSWER, { ...ANSWER, workspaceId: "w2" }]);
-    threads[0]?.resolve(answer(thread([question()])));
-    lists[0]?.resolve(false);
+    threadCalls[0]?.deferred.resolve(answer(thread([question()])));
+    lists[0]?.resolve(postGroups());
     await settle();
     expect(handed).toEqual([{ workspaceId: "w1", messages: [question()] }]);
     signedIn = false;
-    threads[1]?.resolve(answer(thread([question()])));
-    lists[1]?.resolve(false);
+    threadCalls[1]?.deferred.resolve(answer(thread([question()])));
+    lists[1]?.resolve(postGroups());
     await settle();
     expect(handed).toHaveLength(1);
   });
 
   it("drops a workspace's threads once it stops showing, and every thread at a sign-in change", async () => {
-    const { targets, threads, lists } = answerHarness();
+    const { targets, threadCalls, lists } = answerHarness();
     targets.want([ANSWER]);
-    threads[0]?.resolve(answer(thread([question()])));
-    lists[0]?.resolve(false);
+    threadCalls[0]?.deferred.resolve(answer(thread([question()])));
+    lists[0]?.resolve(postGroups());
     await settle();
     expect(targets.state().size).toBe(1);
     // Show on phone turned off, here or elsewhere: the screen's next want names no target in that workspace.

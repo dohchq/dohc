@@ -11,6 +11,17 @@ const fonts = pageFonts.map((font) => ({ file: new File(folder, font.name), base
 
 let pending: Promise<string> | null = null;
 
+/** Synchronous check for an already-prepared editor bundle on disk, so WebView can mount on frame 0. */
+export function cachedEditorHtmlUri(): string | null {
+  try {
+    return folder.exists && file.exists && script.exists && fonts.every((font) => font.file.exists)
+      ? file.uri
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The file URI of the editor page. The files are checked on every call and written when missing: iOS can clear the
  * cache folder while the app runs, and Try again must then write them again. Callers at the same moment share one
  * check. */

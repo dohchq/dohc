@@ -3,7 +3,7 @@ import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { AGENT_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { each, isFields, okAnswer, segment, text, type Fields } from "./api";
-import { REQUEST_TIMEOUT_MS, ServerError, type ServerClient } from "./client";
+import { createSharedFlights, REQUEST_TIMEOUT_MS, ServerError, type ServerClient } from "./client";
 
 /** A read's value, and the feed's cursor for what the server's copy had synced when it answered. */
 export interface Read<T> {
@@ -437,9 +437,50 @@ export interface StreamLanes {
   readonly canSend: boolean;
 }
 
+const streamContextFlights = new WeakMap<
+  ServerClient,
+  ReturnType<typeof createSharedFlights<unknown>>
+>();
+
 /**
- * The lanes of a chat's stream, from the server's context for the phone (`chatContext`, its stream form). The same
- * answer names who can be mentioned and the latest wakes of its messages; the phone doesn't read those yet.
+ * Shares one in-flight `POST /sync/<ws>/ops/chatContext` (`{ group }`) request
+ * between concurrent stream-lanes and wake-context readers.
+ */
+export async function fetchSharedStreamContext<T>(
+  client: ServerClient,
+  workspaceId: string,
+  groupId: string,
+  parse: (body: unknown) => T | null,
+  signal: AbortSignal,
+  fresh = false,
+): Promise<T> {
+  const send = (sharedSignal: AbortSignal) =>
+    client.send(
+      "POST",
+      `/sync/${segment(workspaceId)}/ops/chatContext`,
+      (body) => (body === undefined ? null : body),
+      { group: groupId },
+      { signal: sharedSignal },
+    );
+  let raw: unknown;
+  if (fresh) {
+    raw = await send(signal);
+  } else {
+    let flights = streamContextFlights.get(client);
+    if (!flights) {
+      flights = createSharedFlights<unknown>();
+      streamContextFlights.set(client, flights);
+    }
+    raw = await flights.get(JSON.stringify([workspaceId, groupId]), signal, send);
+  }
+  const parsed = parse(raw);
+  if (parsed === null) throw new ServerError("invalid", 200);
+  return parsed;
+}
+
+/**
+ * The lanes of a chat's stream, from the server's context for the phone (`chatContext`, its stream form).
+ * Shares an in-flight request with `readChatContext` when both ask for the same stream.
  */
 export function readStreamLanes(
   client: ServerClient,
@@ -447,14 +488,17 @@ export function readStreamLanes(
   groupId: string,
   signal: AbortSignal,
 ): Promise<Read<StreamLanes | MissingChat>> {
-  return operation<StreamLanes | MissingChat>(
+  return fetchSharedStreamContext<Read<StreamLanes | MissingChat>>(
     client,
     workspaceId,
-    "chatContext",
-    { group: groupId },
-    (result) => {
+    groupId,
+    (body) => {
+      const answer = okAnswer(body);
+      if (!answer || !isCursor(answer.cursor)) return null;
+      const result = answer.result;
       const missing = missingChat(result);
-      if (missing) return missing;
+      if (missing) return { value: missing, cursor: answer.cursor };
+      if (isFields(result) && result.ok === false) throw new ServerError("refused", 200);
       if (!isFields(result) || result.ok !== true || !isFields(result.conversation)) return null;
       const stream = result.conversation;
       return stream.kind === "stream" &&
@@ -463,10 +507,13 @@ export function readStreamLanes(
         typeof stream.canPost === "boolean" &&
         typeof stream.canSend === "boolean"
         ? {
-            kind: "lanes",
-            groupKind: stream.groupKind,
-            canPost: stream.canPost,
-            canSend: stream.canSend,
+            value: {
+              kind: "lanes",
+              groupKind: stream.groupKind,
+              canPost: stream.canPost,
+              canSend: stream.canSend,
+            },
+            cursor: answer.cursor,
           }
         : null;
     },
@@ -680,7 +727,11 @@ export function readChanges(
       };
     },
     undefined,
-    { signal: options.signal, timeoutMs: options.timeoutMs ?? options.holdMs + REQUEST_TIMEOUT_MS },
+    {
+      signal: options.signal,
+      timeoutMs: options.timeoutMs ?? options.holdMs + REQUEST_TIMEOUT_MS,
+      held: options.holdMs > 0,
+    },
   );
 }
 

@@ -45,6 +45,7 @@ describe("phone sketch server operations", () => {
       status: 200,
       body: {
         ok: true,
+        cursor: "0.1.1",
         result: {
           ok: true,
           path: "notes/flow.excalidraw",
@@ -58,14 +59,17 @@ describe("phone sketch server operations", () => {
       },
     });
     expect(await readSketch(client, "ws-1", "notes/flow.excalidraw", signal)).toEqual({
-      kind: "sketch",
-      path: "notes/flow.excalidraw",
-      objectId: "obj-1",
-      elements: [sampleElement],
-      appState: { viewBackgroundColor: "#fff" },
-      files: { "file-1": sampleFile },
-      missingAssets: 0,
-      readOnly: true,
+      cursor: "0.1.1",
+      value: {
+        kind: "sketch",
+        path: "notes/flow.excalidraw",
+        objectId: "obj-1",
+        elements: [sampleElement],
+        appState: { viewBackgroundColor: "#fff" },
+        files: { "file-1": sampleFile },
+        missingAssets: 0,
+        readOnly: true,
+      },
     });
 
     for (const refusal of ["missing", "too-large", "invalid"] as const) {
@@ -73,7 +77,10 @@ describe("phone sketch server operations", () => {
         status: 200,
         body: { ok: true, result: { ok: false, refusal, reason: "nope" } },
       });
-      expect(await readSketch(client, "ws-1", "a.excalidraw", signal)).toEqual({ kind: refusal });
+      expect(await readSketch(client, "ws-1", "a.excalidraw", signal)).toEqual({
+        cursor: null,
+        value: { kind: refusal },
+      });
     }
   });
 

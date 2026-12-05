@@ -39,7 +39,6 @@ import {
   answerCandidate,
   candidateOf,
   createNoticeTargets,
-  isPost,
   noticeAction,
   shownQuestion,
   targetKey,
@@ -79,7 +78,16 @@ interface NoticesState {
   see(ids: readonly string[] | null): void;
 }
 
+interface NoticesActions {
+  /** A new failure held on this phone goes on top, unread, replacing an earlier one with its id. */
+  add(notice: PhoneNotice): void;
+  /** Done for a Notice from the server, with Undo on a toast; Dismiss for a failure held on this phone. */
+  dismiss(id: string): void;
+}
+
 const State = createContext<NoticesState | null>(null);
+const Unread = createContext<number>(0);
+const Actions = createContext<NoticesActions | null>(null);
 
 /** Failures held on this phone, newest first. */
 function useLocalNotices(initial: readonly PhoneNotice[]) {
@@ -124,10 +132,15 @@ function SampleNoticesState({ children }: { children: ReactNode }) {
             : sample.sampleNotices,
   );
   const notices = useSampleAnswers(local.notices);
+  const unread = useMemo(() => notices.filter((notice) => !notice.read).length, [notices]);
+  const actionsValue = useMemo<NoticesActions>(
+    () => ({ add: local.add, dismiss: local.remove }),
+    [local.add, local.remove],
+  );
   const value = useMemo<NoticesState>(
     () => ({
       notices,
-      unread: notices.filter((notice) => !notice.read).length,
+      unread,
       confirmed: true,
       readFailed: false,
       add: local.add,
@@ -137,12 +150,16 @@ function SampleNoticesState({ children }: { children: ReactNode }) {
       refresh: () => Promise.resolve(),
       see: () => undefined,
     }),
-    [notices, local],
+    [notices, unread, local],
   );
   const [pollDrafts] = useState(() => createPollDraftStore());
   return (
     <PollDrafts value={pollDrafts}>
-      <State value={value}>{children}</State>
+      <Actions value={actionsValue}>
+        <Unread value={unread}>
+          <State value={value}>{children}</State>
+        </Unread>
+      </Actions>
     </PollDrafts>
   );
 }
@@ -254,8 +271,7 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
             signIn,
             read: (workspaceId, threadId, signal) =>
               readThread(signIn.client, workspaceId, threadId, signal),
-            readPost: async (workspaceId, threadId, signal) =>
-              isPost((await readChats(signIn.client, workspaceId, signal)).value, threadId),
+            readChats: (workspaceId, signal) => readChats(signIn.client, workspaceId, signal),
             onThread: (workspaceId, thread) => outbox.handoff(signIn, workspaceId, thread.messages),
           })
         : null,
@@ -641,10 +657,15 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   useReport("notices:marks", noticesWords.marksFailed, relay.marks, instance, retryMarks, local);
 
   const readFailed = relay.reads.problem !== null;
+  const unread = useMemo(() => notices.filter((notice) => !notice.read).length, [notices]);
+  const actionsValue = useMemo<NoticesActions>(
+    () => ({ add: local.add, dismiss }),
+    [local.add, dismiss],
+  );
   const value = useMemo<NoticesState>(
     () => ({
       notices,
-      unread: notices.filter((notice) => !notice.read).length,
+      unread,
       confirmed: relay.confirmed,
       readFailed,
       add: local.add,
@@ -654,12 +675,27 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
       refresh,
       see,
     }),
-    [notices, relay.confirmed, readFailed, local.add, dismiss, setRead, markAllRead, refresh, see],
+    [
+      notices,
+      unread,
+      relay.confirmed,
+      readFailed,
+      local.add,
+      dismiss,
+      setRead,
+      markAllRead,
+      refresh,
+      see,
+    ],
   );
   const pollDrafts = useMemo(() => createPollDraftStore(), [signIn]);
   return (
     <PollDrafts value={pollDrafts}>
-      <State value={value}>{children}</State>
+      <Actions value={actionsValue}>
+        <Unread value={unread}>
+          <State value={value}>{children}</State>
+        </Unread>
+      </Actions>
     </PollDrafts>
   );
 }
@@ -724,6 +760,14 @@ function useReport(
 }
 
 export const useOptionalNotices = (): NoticesState | null => useContext(State);
+export const useOptionalNoticesActions = (): NoticesActions | null => useContext(Actions);
+export const useNoticesUnread = (): number => useContext(Unread);
+
+export function useNoticesActions(): NoticesActions {
+  const actions = useContext(Actions);
+  if (!actions) throw new Error("useNoticesActions needs NoticesProvider");
+  return actions;
+}
 
 export function useNotices(): NoticesState {
   const state = useContext(State);

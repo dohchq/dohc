@@ -4,7 +4,19 @@ import { sketchAssets, sketchVersion } from "./sketchAssets.generated";
 
 const folder = new Directory(Paths.cache, `sketch-${sketchVersion}`);
 const htmlFile = new File(folder, "sketch.html");
+const assetFiles = sketchAssets.map((entry) => new File(folder, entry.target));
 let pending: Promise<string> | null = null;
+
+/** Synchronous check for an already-prepared sketch bundle on disk, so WebView can mount on frame 0. */
+export function cachedSketchHtmlUri(): string | null {
+  try {
+    return folder.exists && htmlFile.exists && assetFiles.every((file) => file.exists)
+      ? htmlFile.uri
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 export function sketchHtmlUri(): Promise<string> {
   pending ??= (async () => {

@@ -5,7 +5,7 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import * as Crypto from "expo-crypto";
 import { Stack, useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
 import { EllipsisVertical } from "lucide-react-native";
-import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Alert, Platform, StyleSheet, useColorScheme, View } from "react-native";
 import { WebView } from "react-native-webview";
 import { useAccount, useSignIn } from "../account/AccountProvider";
@@ -19,24 +19,16 @@ import { canWriteFiles, isLifecycleManagedPath } from "../server/fileWrites";
 import {
   nextSaveAttempt,
   preserveLostElements,
-  readSketch,
   saveSketch,
-  type SketchReadResult,
   type SketchScene,
 } from "../server/phoneSketches";
 import { writesIn } from "../server/phoneWrites";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListStates";
-import { useProblemText } from "../workspace/useView";
-import { sketchFolderUri, sketchHtmlUri } from "./sketchFile";
+import { useProblemText, useView } from "../workspace/useView";
+import { cachedSketchHtmlUri, sketchFolderUri, sketchHtmlUri } from "./sketchFile";
 import { sketchTitle } from "./sketchList";
-
-type ReadState =
-  | { kind: "loading" }
-  | { kind: "ready"; scene: SketchScene }
-  | { kind: "refused"; refusal: Exclude<SketchReadResult["kind"], "sketch"> }
-  | { kind: "failed"; cause: string };
 
 const CLEAN_EDIT = {
   dirty: false,
@@ -79,9 +71,14 @@ function SketchScreen({ path }: { path: string }) {
   const gap = useWorkspaceGap();
   const web = useRef<ComponentRef<typeof WebView>>(null);
 
-  const [uri, setUri] = useState<string | null>(null);
+  const sketchView = useMemo(() => views.sketch(path), [path]);
+  const { state: viewState, retry: retryView } = useView(sketchView);
+  const [uri, setUri] = useState<string | null>(() => cachedSketchHtmlUri());
   const [assetError, setAssetError] = useState<false | "failed" | "noSpace">(false);
-  const [readState, setReadState] = useState<ReadState>({ kind: "loading" });
+  const [latchedScene, setLatchedScene] = useState<SketchScene | null>(() =>
+    viewState.value?.kind === "sketch" ? viewState.value : null,
+  );
+  const [savedScene, setSavedScene] = useState<SketchScene | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [webPhase, setWebPhase] = useState<"idle" | "started" | "painted">("idle");
   const [edit, setEdit] = useState(CLEAN_EDIT);
@@ -90,11 +87,17 @@ function SketchScreen({ path }: { path: string }) {
   const mutatingRef = useRef(false);
   const dirtyRef = useRef(false);
   dirtyRef.current = edit.dirty;
-  const conflictReadOnly = readState.kind === "ready" && readState.scene.readOnly === true;
+  const latchedNeedsFresh = useRef(viewState.value?.kind === "sketch" && viewState.loading);
+  const activeScene = savedScene ?? latchedScene;
+  const refusal =
+    viewState.value && viewState.value.kind !== "sketch" ? viewState.value.kind : null;
+  const remoteGone = activeScene !== null && refusal !== null;
+  const conflictReadOnly = activeScene?.readOnly === true;
   const editable = writesIn(data) && !conflictReadOnly && !mutating;
 
   const sceneRef = useRef<SketchScene | null>(null);
   const loadedIntoWeb = useRef(false);
+  const savedOnMountRef = useRef(false);
   const collectToken = useRef(0);
   const pendingCollect = useRef<{
     token: number;
@@ -120,50 +123,23 @@ function SketchScreen({ path }: { path: string }) {
     () => () => {
       cancelCollect("unmounted");
       saveAbortRef.current?.abort();
+      if (savedOnMountRef.current && data?.isOpen()) data.invalidate(sketchView);
     },
-    [cancelCollect],
+    [cancelCollect, data, sketchView],
   );
 
   useEffect(() => {
     let active = true;
     setAssetError(false);
-    setUri(null);
+    if (attempt > 0) setUri(null);
     sketchHtmlUri().then(
-      (found) => active && setUri(found),
+      (found) => active && setUri((cur) => (cur === found ? cur : found)),
       (err: unknown) => active && setAssetError(isOutOfSpace(err) ? "noSpace" : "failed"),
     );
     return () => {
       active = false;
     };
   }, [attempt]);
-
-  useEffect(() => {
-    if (!data) return;
-    const controller = new AbortController();
-    setReadState({ kind: "loading" });
-    loadedIntoWeb.current = false;
-    saveAttemptRef.current = null;
-    setWebPhase("idle");
-    setEdit(CLEAN_EDIT);
-    readSketch(signIn.client, data.workspaceId, path, controller.signal).then(
-      (answer) => {
-        if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return;
-        if (answer.kind === "sketch") {
-          sceneRef.current = answer;
-          setEdit((prev) => ({ ...prev, missingAssets: answer.missingAssets }));
-          setReadState({ kind: "ready", scene: answer });
-        } else {
-          setReadState({ kind: "refused", refusal: answer.kind });
-        }
-      },
-      (err: unknown) => {
-        if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return;
-        const problem = shownProblem(err);
-        if (problem !== null) setReadState({ kind: "failed", cause: problemText(problem) });
-      },
-    );
-    return () => controller.abort();
-  }, [attempt, data, path, problemText, signIn]);
 
   const sendScene = useCallback(
     (
@@ -176,19 +152,63 @@ function SketchScreen({ path }: { path: string }) {
           elements: scene.elements,
           appState: scene.appState,
           files: scene.files,
-          readOnly: !editable,
+          readOnly: !writesIn(data) || scene.readOnly === true || mutatingRef.current,
           theme: scheme,
           ...(preserved?.length ? { preserved } : {}),
         })}); true;`,
       ),
-    [editable, scheme],
+    [data, scheme],
   );
 
   useEffect(() => {
-    if (webPhase === "idle" || readState.kind !== "ready" || loadedIntoWeb.current) return;
+    if (viewState.value?.kind !== "sketch") return;
+    if (latchedScene === null) {
+      latchedNeedsFresh.current = viewState.loading;
+      setLatchedScene(viewState.value);
+      return;
+    }
+    if (!latchedNeedsFresh.current || viewState.loading) return;
+    latchedNeedsFresh.current = false;
+    if (
+      dirtyRef.current ||
+      edit.saving ||
+      savedScene !== null ||
+      mutatingRef.current ||
+      viewState.value === latchedScene
+    )
+      return;
+    const nextScene = viewState.value;
+    setLatchedScene(nextScene);
+    if (webPhase !== "idle") {
+      sceneRef.current = nextScene;
+      setEdit((prev) =>
+        prev.missingAssets === nextScene.missingAssets
+          ? prev
+          : { ...prev, missingAssets: nextScene.missingAssets },
+      );
+      sendScene(nextScene, "__dohcSketchLoad");
+    }
+  }, [
+    edit.saving,
+    latchedScene,
+    savedScene,
+    sendScene,
+    viewState.loading,
+    viewState.value,
+    webPhase,
+  ]);
+
+  useEffect(() => {
+    if (webPhase === "idle" || activeScene === null || loadedIntoWeb.current) return;
     loadedIntoWeb.current = true;
-    sendScene(readState.scene, "__dohcSketchLoad");
-  }, [webPhase, readState, sendScene]);
+    sceneRef.current = activeScene;
+    setEdit((prev) =>
+      prev.missingAssets === activeScene.missingAssets
+        ? prev
+        : { ...prev, missingAssets: activeScene.missingAssets },
+    );
+    sendScene(activeScene, "__dohcSketchLoad");
+  }, [webPhase, activeScene, sendScene]);
 
   useEffect(() => {
     if (webPhase !== "idle")
@@ -240,6 +260,9 @@ function SketchScreen({ path }: { path: string }) {
       saveAttemptRef.current = null;
       if (answer.kind === "saved") {
         sceneRef.current = answer;
+        loadedIntoWeb.current = true;
+        savedOnMountRef.current = true;
+        setSavedScene(answer);
         const preserved = preserveLostElements(elements, answer);
         const hasConflicts = answer.lostElementIds.length > 0;
         setEdit({
@@ -290,11 +313,19 @@ function SketchScreen({ path }: { path: string }) {
     setEdit((prev) => ({ ...prev, dirty: false, conflicts: 0, error: null }));
   }, [sendScene]);
 
-  const retry = () => setAttempt((n) => n + 1);
+  const retry = () => {
+    if (assetError) {
+      loadedIntoWeb.current = false;
+      setWebPhase("idle");
+      setAttempt((n) => n + 1);
+    }
+    if (viewState.problem !== null || (activeScene === null && refusal !== null)) retryView();
+  };
   const webFailed = () => {
     cancelCollect("webview-error");
     saveAbortRef.current?.abort();
     saveAttemptRef.current = null;
+    loadedIntoWeb.current = false;
     setWebPhase("idle");
     setEdit(CLEAN_EDIT);
     setAssetError("failed");
@@ -308,22 +339,26 @@ function SketchScreen({ path }: { path: string }) {
       cause={assetError === "noSpace" ? documentWords.notEnoughStorage : undefined}
       onRetry={retry}
     />
-  ) : readState.kind === "refused" ? (
+  ) : activeScene === null && refusal !== null ? (
     <ScreenFailure
       text={
-        readState.refusal === "too-large"
+        refusal === "too-large"
           ? documentWords.tooLargeToOpen
-          : readState.refusal === "invalid"
+          : refusal === "invalid"
             ? workspaceWords.sketchInvalid
             : documentWords.noLongerAvailable
       }
     />
-  ) : readState.kind === "failed" ? (
-    <ScreenFailure text={workspaceWords.sketchReadFailed} cause={readState.cause} onRetry={retry} />
+  ) : activeScene === null && viewState.problem !== null ? (
+    <ScreenFailure
+      text={workspaceWords.sketchReadFailed}
+      cause={problemText(viewState.problem)}
+      onRetry={retry}
+    />
   ) : null;
 
-  const webShown = failure === null && uri !== null && readState.kind === "ready";
-  const webReady = webShown && webPhase === "painted";
+  const webShown = failure === null && uri !== null;
+  const webReady = webShown && activeScene !== null && webPhase === "painted";
   const canSave = editable && webReady && (edit.dirty || edit.saving);
 
   usePreventRemove(editable && webReady && edit.dirty && !leaving, ({ repeat }) => {
@@ -365,6 +400,15 @@ function SketchScreen({ path }: { path: string }) {
   };
 
   const strips = [
+    remoteGone
+      ? {
+          key: "remote-gone",
+          icon: "lock" as const,
+          text: workspaceWords.sketchChangedElsewhere,
+          action: undefined,
+          onAction: undefined,
+        }
+      : null,
     conflictReadOnly
       ? {
           key: "conflict-ro",
@@ -408,7 +452,7 @@ function SketchScreen({ path }: { path: string }) {
       : null,
   ].filter((s): s is NonNullable<typeof s> => s !== null);
 
-  const objectId = readState.kind === "ready" ? readState.scene.objectId : null;
+  const objectId = activeScene?.objectId ?? null;
   const canEditFiles =
     canWriteFiles(data, currentWorkspace) &&
     isLifecycleManagedPath(path) &&

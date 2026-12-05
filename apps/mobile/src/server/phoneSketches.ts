@@ -1,6 +1,7 @@
 import type { ElementSnapshot, JsonObject } from "@dohc/excalidraw-scene";
 import { each, isFields, okAnswer, segment, text } from "./api";
 import type { ServerClient } from "./client";
+import { isCursor } from "./workspaceReads";
 
 const SKETCH_TIMEOUT_MS = 45_000;
 const isCount = (v: unknown): v is number =>
@@ -142,24 +143,34 @@ const postSketch = <T>(
     { signal, timeoutMs: SKETCH_TIMEOUT_MS },
   );
 
+/** Reads a sketch along with the server's cursor for workspaceData caching and feed invalidation. */
 export const readSketch = (
   client: ServerClient,
   workspaceId: string,
   path: string,
   signal: AbortSignal,
-) =>
-  postSketch<SketchReadResult>(
-    client,
-    workspaceId,
-    "readSketch",
+): Promise<{ readonly value: SketchReadResult; readonly cursor: string | null }> =>
+  client.send(
+    "POST",
+    `/sync/${segment(workspaceId)}/ops/readSketch`,
+    (raw) => {
+      const answer = okAnswer(raw);
+      const result = answer?.result;
+      if (!isFields(result)) return null;
+      const value: SketchReadResult | null =
+        result.ok === true
+          ? ((scene) => (scene ? { kind: "sketch", ...scene } : null))(readScene(result))
+          : result.refusal === "missing" ||
+              result.refusal === "too-large" ||
+              result.refusal === "invalid"
+            ? { kind: result.refusal }
+            : null;
+      if (!value) return null;
+      const cursor = isCursor(answer?.cursor) ? answer.cursor : null;
+      return { value, cursor };
+    },
     { path },
-    (r) =>
-      r.ok === true
-        ? ((scene) => (scene ? { kind: "sketch", ...scene } : null))(readScene(r))
-        : r.refusal === "missing" || r.refusal === "too-large" || r.refusal === "invalid"
-          ? { kind: r.refusal }
-          : null,
-    signal,
+    { signal, timeoutMs: SKETCH_TIMEOUT_MS },
   );
 
 export const createSketch = (

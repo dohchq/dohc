@@ -75,9 +75,12 @@ describe("the editor files", () => {
   });
 
   it("are written again when the cache was cleared after they were written", async () => {
-    const { editorHtmlUri } = await import("./editorFile");
+    const { cachedEditorHtmlUri, editorHtmlUri } = await import("./editorFile");
+    expect(cachedEditorHtmlUri()).toBeNull();
     await expect(editorHtmlUri()).resolves.toMatch(/page\.html$/);
+    expect(cachedEditorHtmlUri()).toMatch(/page\.html$/);
     disk.paths.clear();
+    expect(cachedEditorHtmlUri()).toBeNull();
     await expect(editorHtmlUri()).resolves.toMatch(/page\.html$/);
     expect([...disk.paths].some((path) => path.endsWith("page.js"))).toBe(true);
     for (const name of [

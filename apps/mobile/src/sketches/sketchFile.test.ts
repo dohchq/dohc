@@ -83,9 +83,12 @@ describe("sketch static native asset loader", () => {
   });
 
   it("re-populates static assets if the OS clears the cache directory", async () => {
-    const { sketchHtmlUri } = await import("./sketchFile");
+    const { cachedSketchHtmlUri, sketchHtmlUri } = await import("./sketchFile");
+    expect(cachedSketchHtmlUri()).toBeNull();
     await expect(sketchHtmlUri()).resolves.toBe("cache/sketch-testver/sketch.html");
+    expect(cachedSketchHtmlUri()).toBe("cache/sketch-testver/sketch.html");
     disk.paths.clear();
+    expect(cachedSketchHtmlUri()).toBeNull();
     await expect(sketchHtmlUri()).resolves.toBe("cache/sketch-testver/sketch.html");
     expect(disk.paths.has("cache/sketch-testver/sketch.js")).toBe(true);
   });
