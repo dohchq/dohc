@@ -921,13 +921,14 @@ export function createAppLaunchHandler(options: {
           return new Response(null, { status: 204, headers });
         }
         if (url.pathname !== "/document") return refusal();
-        // Compress first, so nothing waits between the checks below and the response.
+        // Compress during the relay check, so nothing waits between the checks below and the response.
         const staged = launch.staged;
-        const gzipped =
+        const [compressed] = await Promise.all([
           staged && acceptsGzip(request.headers.get("accept-encoding"))
-            ? new Uint8Array(await gzip(staged.html))
-            : undefined;
-        await descriptor(launch, signal);
+            ? gzip(staged.html)
+            : undefined,
+          descriptor(launch, signal),
+        ]);
         signal.throwIfAborted();
         const doc = launch.staged;
         launch.staged = undefined;
@@ -935,16 +936,15 @@ export function createAppLaunchHandler(options: {
         if (!doc) return refusal();
         if (launch.expires <= now()) return refusal();
         if (launches.get(host) !== launch) return refusal();
-        const documentHeaders = {
-          ...headers,
-          "content-type": "text/html; charset=utf-8",
-          vary: "Accept-Encoding",
-        };
-        if (gzipped && doc === staged)
-          return new Response(gzipped, {
-            headers: { ...documentHeaders, "content-encoding": "gzip" },
-          });
-        return new Response(doc.html, { headers: documentHeaders });
+        const gzipped = doc === staged ? compressed : undefined;
+        return new Response(gzipped ? new Uint8Array(gzipped) : doc.html, {
+          headers: {
+            ...headers,
+            "content-type": "text/html; charset=utf-8",
+            vary: "Accept-Encoding",
+            ...(gzipped && { "content-encoding": "gzip" }),
+          },
+        });
       } catch (error) {
         const launch = launches.get(host);
         if (error instanceof RelayRateLimited) return rateLimited();

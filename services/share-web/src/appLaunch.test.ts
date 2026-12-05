@@ -1,7 +1,18 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { createAppLaunchHandler } from "./appLaunch";
 import { parse } from "tldts";
+const zlibHook = vi.hoisted(() => ({ onGzip: undefined as (() => void) | undefined }));
+vi.mock("node:zlib", async (importOriginal) => {
+  const zlib = await importOriginal<typeof import("node:zlib")>();
+  return {
+    ...zlib,
+    gzip: (...args: unknown[]) => {
+      zlibHook.onGzip?.();
+      return Reflect.apply(zlib.gzip, zlib, args);
+    },
+  };
+});
 const config = { viewerOrigin: "https://viewer.example.com", appDomain: "example.net" },
   publicationId = "a".repeat(64);
 function fixture(hold: () => Promise<void> = async () => {}, appDomain = config.appDomain) {
@@ -309,6 +320,16 @@ it("gzips the document only for a browser that accepts gzip, after the same chec
     app = await launch(revoked);
   revoked.revoke();
   expect((await app.read("/document", { "accept-encoding": "gzip" })).status).toBe(404);
+});
+it("refuses a document whose publication is revoked while it is being compressed", async () => {
+  const f = fixture(),
+    app = await launch(f);
+  zlibHook.onGzip = () => f.revoke();
+  try {
+    expect((await app.read("/document", { "accept-encoding": "gzip" })).status).toBe(404);
+  } finally {
+    zlibHook.onGzip = undefined;
+  }
 });
 it("requires proof cookie host and exact non-null origin", async () => {
   const f = fixture(),
