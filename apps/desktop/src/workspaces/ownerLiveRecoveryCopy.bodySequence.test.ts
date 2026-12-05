@@ -37,7 +37,7 @@ function conflict(
   seen = false,
   { note = NOTE, before, owner = 1 }: { note?: string; before?: Step; owner?: number } = {},
 ): OwnerYDocOutboxRecovery {
-  const start = markdownToYDoc(note, { bodySequence: true });
+  const start = markdownToYDoc(note);
   let baseUpdate = Y.encodeStateAsUpdate(start);
   start.destroy();
   if (before) {

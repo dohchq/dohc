@@ -673,7 +673,7 @@ function sequenceIndexWhere(text: Y.Text, found: (insert: string | object) => nu
 }
 
 function makeSequenceSlashEditor(markdown: string) {
-  const seed = Y.encodeStateAsUpdate(markdownToYDoc(markdown, { bodySequence: true }));
+  const seed = Y.encodeStateAsUpdate(markdownToYDoc(markdown));
   const ydoc = sequenceDoc(seed);
   const peer = sequenceDoc(seed);
   ydoc.on("update", (update: Uint8Array, origin: unknown) => {

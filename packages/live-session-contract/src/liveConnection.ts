@@ -19,11 +19,11 @@ export function liveConnectionLimitMessage(value: unknown): string | undefined {
     : undefined;
 }
 export const TRY_AGAIN_LATER_CLOSE_CODE = 1013;
-export const NOTE_FORMAT_OFF = "note_format_off";
+export const NOTE_FORMAT_OLD = "note_format_old";
 export function forwardedLiveClose(code: number, reason: string): boolean {
   return code === LIVE_CONNECTION_LIMIT_CLOSE_CODE
     ? liveConnectionLimitMessage(reason) !== undefined
-    : code === TRY_AGAIN_LATER_CLOSE_CODE && reason === NOTE_FORMAT_OFF;
+    : code === TRY_AGAIN_LATER_CLOSE_CODE && reason === NOTE_FORMAT_OLD;
 }
 export class LiveConnectionLimitError extends Error {
   constructor(readonly code: LiveConnectionLimitCode) {

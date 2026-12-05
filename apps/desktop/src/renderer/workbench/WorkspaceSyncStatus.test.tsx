@@ -381,7 +381,7 @@ describe("sync status surface", () => {
     },
     {
       delivery: "retrying" as const,
-      reason: "note-format-off" as const,
+      reason: "note-format-old" as const,
       label: "Live editing stopped",
     },
     {

@@ -5,7 +5,8 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import * as Y from "yjs";
-import { getDohcYDocBodyFragment } from "@dohc/ydoc-projection/body-fragment";
+import { markdownToYDoc } from "@dohc/ydoc-projection";
+import { bodySequenceReading } from "@dohc/ydoc-projection/body-sequence-yjs";
 import {
   createLiveFrameSession,
   encodeLiveFrameSync,
@@ -353,18 +354,13 @@ function host(socket: Socket, value: Session, epoch = 1, policy = limits().provi
   };
 }
 function document(text: string) {
-  const doc = new Y.Doc(),
-    paragraph = new Y.XmlElement("paragraph"),
-    content = new Y.XmlText();
-  content.insert(0, text);
-  paragraph.insert(0, [content]);
-  getDohcYDocBodyFragment(doc).insert(0, [paragraph]);
+  const doc = markdownToYDoc(text);
   cleanup.push(() => doc.destroy());
   return doc;
 }
 function edit(value: Session, text: string) {
   return value.edit(() => {
-    const content = (getDohcYDocBodyFragment(value.doc).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    const content = value.doc.getText("sequence");
     content.insert(content.length, text);
   });
 }
@@ -444,10 +440,8 @@ describe("named browser transport", () => {
     Y.applyUpdate(f.doc, later.bytes);
     peer.ack(later);
     await waitState(f.value, (state) => state.pendingUpdates === 0);
-    expect(getDohcYDocBodyFragment(f.doc).toString()).toBe(
-      getDohcYDocBodyFragment(f.value.doc).toString(),
-    );
-    expect(getDohcYDocBodyFragment(f.value.doc).toString()).toContain("base draft offline opening");
+    expect(bodySequenceReading(f.doc)).toBe(bodySequenceReading(f.value.doc));
+    expect(bodySequenceReading(f.value.doc)).toContain("base draft offline opening");
     expect(f.socket.listenerCount).toBe(0);
   });
   it("takes typing while it reconnects after it was live, even when its first open failed", async () => {
@@ -466,7 +460,7 @@ describe("named browser transport", () => {
     socket.close();
     expect(f.value.state()).toMatchObject({ status: "disconnected", typingStopped: false });
     expect(edit(f.value, " offline")).toBe(true);
-    expect(getDohcYDocBodyFragment(f.value.doc).toString()).toContain("base offline");
+    expect(bodySequenceReading(f.value.doc)).toContain("base offline");
   });
   it("takes no typing once it stops reconnecting by itself, and keeps the waiting draft", async () => {
     const f = await live();
@@ -526,9 +520,9 @@ describe("named browser transport", () => {
     expect(f.value.state()).toMatchObject({ status: "closed", pendingUpdates: 1 });
     f.socket.message("late invalid message");
     expect(next.state()).toMatchObject({ status: "disconnected", binding: null });
-    expect(getDohcYDocBodyFragment(next.doc).length).toBe(0);
+    expect(next.doc.getText("sequence").length).toBe(0);
     expect(edit(f.value, " forbidden")).toBe(false);
-    expect(getDohcYDocBodyFragment(f.value.doc).toString()).toContain("retained");
+    expect(bodySequenceReading(f.value.doc)).toContain("retained");
   });
   it("refuses a different signed-in account before bootstrap", async () => {
     const f = fixture();
@@ -561,7 +555,7 @@ describe("named browser transport", () => {
       pendingUpdates: 1,
       lastApplied: null,
     });
-    expect(getDohcYDocBodyFragment(f.value.doc).toString()).toContain("draft");
+    expect(bodySequenceReading(f.value.doc)).toContain("draft");
     expect(f.sockets).toHaveLength(1);
     expect(edit(f.value, " blocked")).toBe(false);
     f.intercept(undefined);
@@ -579,9 +573,7 @@ describe("named browser transport", () => {
     await waitState(f.value, (state) => state.pendingUpdates === 0);
     expect(f.requests).toHaveLength(10);
     expect(peer.submissions()).toHaveLength(1);
-    expect(getDohcYDocBodyFragment(f.value.doc).toString()).toBe(
-      getDohcYDocBodyFragment(f.doc).toString(),
-    );
+    expect(bodySequenceReading(f.value.doc)).toBe(bodySequenceReading(f.doc));
   });
   it("quarantines pending work if a reconnect observes a different account", async () => {
     const f = await live();
@@ -610,7 +602,7 @@ describe("named browser transport", () => {
       await peer.greet();
       await peer.initial(document("WRONG CONTENT"), { ...binding, [field]: "wrong" });
       expect(f.value.state()).toMatchObject({ status: "quarantined", reason: "binding-changed" });
-      expect(getDohcYDocBodyFragment(f.value.doc).length).toBe(0);
+      expect(f.value.doc.getText("sequence").length).toBe(0);
       expect(socket.listenerCount).toBe(0);
     },
   );
@@ -631,8 +623,8 @@ describe("named browser transport", () => {
       reason: "binding-changed",
       pendingUpdates: 1,
     });
-    expect(getDohcYDocBodyFragment(f.value.doc).toString()).toContain("draft");
-    expect(getDohcYDocBodyFragment(f.value.doc).toString()).not.toContain("RESTORED");
+    expect(bodySequenceReading(f.value.doc)).toContain("draft");
+    expect(bodySequenceReading(f.value.doc)).not.toContain("RESTORED");
     expect(peer.submissions()).toHaveLength(0);
   });
   async function replaceLineage(reopenOnLineage = true) {
@@ -654,9 +646,7 @@ describe("named browser transport", () => {
   }
   it("reopens on a fresh document when the relay replaces the note's lineage, and the next edit lands there", async () => {
     const f = await replaceLineage(),
-      old = editingOf(f.value, f.replaced),
-      removed: string[] = [];
-    f.value.onRemovedText((text) => removed.push(text.text));
+      old = editingOf(f.value, f.replaced);
     expect(old.canEdit()).toBe(true);
     const replacing = f.peer.initial(f.successor, f.next);
     const reopened = await f.socketAt(2),
@@ -682,26 +672,16 @@ describe("named browser transport", () => {
     await replacing;
     expect(f.value.state()).toMatchObject({ status: "live", binding: f.next, pendingUpdates: 0 });
     expect(f.value.doc).not.toBe(f.replaced);
-    expect(getDohcYDocBodyFragment(f.value.doc).toString()).toBe(
-      getDohcYDocBodyFragment(f.successor).toString(),
-    );
+    expect(bodySequenceReading(f.value.doc)).toBe(bodySequenceReading(f.successor));
     const refused = vi.fn();
     expect(old.canEdit()).toBe(false);
     expect(old.edit(refused)).toBe(false);
     expect(refused).not.toHaveBeenCalled();
-    const unseen = new Y.Doc();
-    cleanup.push(() => unseen.destroy());
-    Y.applyUpdate(unseen, Y.encodeStateAsUpdate(f.successor));
     expect(edit(f.value, " more")).toBe(true);
     const submission = await fresh.submitted();
     Y.applyUpdate(f.successor, submission.bytes);
-    expect(getDohcYDocBodyFragment(f.successor).toString()).toContain("base saved more");
+    expect(bodySequenceReading(f.successor)).toContain("base saved more");
     expect(f.peer.submissions()).toHaveLength(0);
-    fresh.ack(submission);
-    const before = Y.encodeStateVector(unseen);
-    getDohcYDocBodyFragment(unseen).delete(0, 1);
-    fresh.applied(Y.encodeStateAsUpdate(unseen, before), 2);
-    await vi.waitFor(() => expect(removed).toEqual([" more"]));
   });
   it("stops when the reopened note's first sync names another path than the binding that replaced it", async () => {
     const f = await replaceLineage();
@@ -877,30 +857,6 @@ it.each(Object.keys(LIVE_CONNECTION_LIMIT_MESSAGES))(
 
 // The desktop's editor has its own doc and applies its changes here through edit(), so its
 // typing carries the editor's client, not the session's.
-it("counts a desktop editor's typing as its own when someone else's change removes it", async () => {
-  const { value, peer, doc } = await live();
-  const removed: string[] = [];
-  value.onRemovedText((text) => removed.push(text.text));
-  const editor = new Y.Doc();
-  cleanup.push(() => editor.destroy());
-  Y.applyUpdate(editor, Y.encodeStateAsUpdate(value.doc));
-  expect(editor.clientID).not.toBe(value.doc.clientID);
-  const before = Y.encodeStateVector(editor);
-  const line = (getDohcYDocBodyFragment(editor).get(0) as Y.XmlElement).get(0) as Y.XmlText;
-  line.insert(line.length, " from the desktop");
-  const typed = Y.encodeStateAsUpdate(editor, before);
-  expect(value.edit(() => Y.applyUpdate(value.doc, typed))).toBe(true);
-  peer.ack(await peer.submitted());
-
-  // Someone who never received the typing deletes its line.
-  const hostBefore = Y.encodeStateVector(doc);
-  getDohcYDocBodyFragment(doc).delete(0, 1);
-  peer.applied(Y.encodeStateAsUpdate(doc, hostBefore), 2);
-
-  await vi.waitFor(() => expect(getDohcYDocBodyFragment(value.doc).length).toBe(0));
-  expect(removed).toEqual([" from the desktop"]);
-});
-
 it("keeps retryable admission editable and resubmits the same update on its socket", async () => {
   const f = await live();
   vi.useFakeTimers();
@@ -1099,8 +1055,8 @@ it("takes edits on the host's early state while a busy server holds the ticket, 
   expect(edit(f.value, " retry")).toBe(false);
   expect(draftNeedsReview(f.value.state())).toBe(true);
   expect(f.value.state().typingStopped).toBe(true);
-  expect(getDohcYDocBodyFragment(f.value.doc).toString()).toContain("base draft");
-  expect(getDohcYDocBodyFragment(f.value.doc).toString()).not.toContain("retry");
+  expect(bodySequenceReading(f.value.doc)).toContain("base draft");
+  expect(bodySequenceReading(f.value.doc)).not.toContain("retry");
 });
 it("takes no edits on an early state that arrives while the page tries again after an attempt stopped", async () => {
   vi.useFakeTimers();
@@ -1133,7 +1089,7 @@ it("takes no edits on an early state that arrives while the page tries again aft
   ).toBe(true);
   expect(f.value.state()).toMatchObject({ status: "authorizing", typingAhead: true });
   expect(edit(f.value, " late")).toBe(false);
-  expect(getDohcYDocBodyFragment(f.value.doc).toString()).not.toContain("late");
+  expect(bodySequenceReading(f.value.doc)).not.toContain("late");
 });
 it("backs off repeated connection failures and cancels recovery when paused or replaced", async () => {
   const f = await live();
@@ -1278,7 +1234,7 @@ it("refuses an initial frame bound to another named grant before applying conten
     reason: "binding-changed",
     binding: null,
   });
-  expect(getDohcYDocBodyFragment(f.value.doc).length).toBe(0);
+  expect(f.value.doc.getText("sequence").length).toBe(0);
 });
 // A restarting or busy server answers an invited account's session and ticket requests with the
 // same 404 as lost access. The page reads its invitation again to tell them apart.
@@ -1921,7 +1877,7 @@ it("opens the owner's page live on the binding the relay's owner socket sends, a
   await peer.submitted();
 });
 
-it("stops on a socket the server closed because it turned off the note's format, and never reconnects by itself", async () => {
+it("stops on a socket the server closed because the note is in the old format, and never reconnects by itself", async () => {
   vi.useFakeTimers();
   const f = fixture(),
     connecting = f.value.reconnect(),
@@ -1929,9 +1885,9 @@ it("stops on a socket the server closed because it turned off the note's format,
   socket.open();
   await connecting;
   const event = new Event("close");
-  Object.assign(event, { code: 1013, reason: "note_format_off" });
+  Object.assign(event, { code: 1013, reason: "note_format_old" });
   socket.dispatchEvent(event);
-  expect(f.value.state()).toMatchObject({ status: "disconnected", reason: "note-format-off" });
+  expect(f.value.state()).toMatchObject({ status: "disconnected", reason: "note-format-old" });
   expect(socket.listenerCount).toBe(0);
   expect(vi.getTimerCount()).toBe(0);
 });

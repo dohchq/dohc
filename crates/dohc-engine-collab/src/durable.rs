@@ -878,7 +878,6 @@ pub(crate) fn append_validated_and_index_update(
     // The one choke point every durable update write passes, local or remote:
     // an out-of-bounds attribution never reaches a row.
     validate_attribution(attribution)?;
-    base.refuse_a_newer_format()?;
     put_binary_blob_with_sha(conn, update, sha)?;
     let seq = append_row(
         conn,
@@ -2125,6 +2124,37 @@ fn index_successor_frontmatter(
         author.source,
         now_ms,
     )
+}
+
+/// Keep an unclaimed lineage's state as an inactive lineage named by its full state, so a reset
+/// that reseeds the note from its file never deletes the only copy of its edits.
+pub fn set_aside_unclaimed_lineage_in_tx(
+    tx: &Transaction<'_>,
+    key: &DocKey,
+    now_ms: i64,
+) -> Result<(), CollabError> {
+    let marker = read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
+    let doc = load_doc_in(tx, key)?;
+    let full_state_sha256 = put_binary_blob(tx, &doc.encode_full_state())?;
+    let state_vector_sha256 = put_binary_blob(tx, &doc.encode_state_vector())?;
+    tx.execute(
+        "INSERT OR IGNORE INTO ydoc_inactive_lineages (workspace_id, version_id, object_id, \
+         lineage_claim_id, disposition, content_kind, path, full_state_blob_sha256, \
+         state_vector_blob_sha256, recorded_at_ms, updated_at_ms) \
+         VALUES (?1, ?2, ?3, ?4, 'superseded-predecessor', ?5, ?6, ?4, ?7, ?8, ?8)",
+        rusqlite::params![
+            key.workspace_id,
+            key.version_id,
+            key.object_id,
+            full_state_sha256,
+            marker.content_kind.as_str(),
+            marker.path,
+            state_vector_sha256,
+            now_ms,
+        ],
+    )
+    .map_err(map_sql)?;
+    Ok(())
 }
 
 /// Archive an exact active lineage without installing a text successor.
@@ -3877,21 +3907,13 @@ mod successor_validation_tests {
             },
             2,
         );
-        crate::ydoc::reading_body_sequence_here(|| crate::fresh_successor_base(&identity, artifact))
-            .expect("format-2 successor")
+        crate::fresh_successor_base(&identity, artifact).expect("format-2 successor")
     }
 
     #[test]
-    fn an_engine_that_does_not_read_format_two_refuses_a_format_two_successor_base() {
+    fn a_format_two_successor_base_is_valid() {
         let base = format_two_successor("A note.\n");
-        crate::ydoc::reading_body_sequence_here(|| validate_successor_base(&base, None))
-            .expect("an engine that reads format 2 takes the base");
-        let error = validate_successor_base(&base, None).expect_err("refused");
-        assert_eq!(
-            error.code(),
-            "ydoc-note-uses-a-newer-body-format",
-            "{error:?}"
-        );
+        validate_successor_base(&base, None).expect("the base is valid");
     }
 
     #[test]
@@ -3913,7 +3935,7 @@ mod successor_validation_tests {
         let update = raw
             .transact()
             .encode_state_as_update_v1(&yrs::StateVector::default());
-        let error = crate::ydoc::reading_body_sequence_here(|| {
+        let error = {
             let loaded = Ydoc::wire();
             loaded.apply(&update).expect("load crafted successor");
             let tampered = SuccessorBase {
@@ -3923,7 +3945,7 @@ mod successor_validation_tests {
                 ..valid
             };
             validate_successor_base(&tampered, None)
-        })
+        }
         .expect_err("refused");
         assert!(
             error.code() == "ydoc-update-outside-format-two-roots",
@@ -4302,89 +4324,87 @@ mod append_compaction_query_tests {
         use yrs::updates::decoder::Decode;
         use yrs::{Map, ReadTxn, Transact, XmlFragment};
 
-        crate::ydoc::reading_body_sequence_here(|| {
-            let scratch = ScratchDir::new_named("format-two-append-under-body").expect("scratch");
-            let mut store = EngineStore::open(&scratch.join("engine.db"), 1).expect("open store");
-            let key = DocKey::new("ws", "main", "object").expect("key");
-            store
-                .write_with(&NoFaults, |tx| -> Result<(), CollabError> {
-                    tx.execute_batch(
-                        "INSERT INTO versioned_workspaces (workspace_id, main_version_id) \
-                         VALUES ('ws', 'main'); \
-                         INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
-                         VALUES ('ws', 'object', 1);",
-                    )
-                    .map_err(map_sql)
-                })
-                .expect("seed parents");
-            ensure_marker(
-                &mut store,
-                &key,
-                ContentKind::Richdoc,
-                Regime::LocalOnly,
-                &NoFaults,
-                2,
-            )
-            .expect("ensure marker");
-            let marked = yrs::Doc::new();
-            let meta = marked.get_or_insert_map(crate::ROOT_META);
-            meta.insert(&mut marked.transact_mut(), "schemaVersion", 2.0);
-            let note = Ydoc::wire();
-            note.apply(
-                &marked
-                    .transact()
-                    .encode_state_as_update_v1(&yrs::StateVector::default()),
-            )
-            .expect("format 2");
-            note.rewrite_content_to_markdown(ContentKind::Richdoc, "Text\n")
-                .expect("format-2 note");
-            assert_eq!(note.note_schema_version(), 2);
-            let mut warm = WriterDocCache::new();
-            let append = |store: &mut EngineStore, cache: &mut WriterDocCache, update: &[u8]| {
-                record_local_update(
-                    store,
-                    cache,
-                    &key,
-                    update,
-                    LocalAppend::default(),
-                    &NoFaults,
-                    3,
-                    |_tx, _outcome, _update_sha| Ok(()),
+        let scratch = ScratchDir::new_named("format-two-append-under-body").expect("scratch");
+        let mut store = EngineStore::open(&scratch.join("engine.db"), 1).expect("open store");
+        let key = DocKey::new("ws", "main", "object").expect("key");
+        store
+            .write_with(&NoFaults, |tx| -> Result<(), CollabError> {
+                tx.execute_batch(
+                    "INSERT INTO versioned_workspaces (workspace_id, main_version_id) \
+                     VALUES ('ws', 'main'); \
+                     INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
+                     VALUES ('ws', 'object', 1);",
                 )
-            };
-            let seeded = append(&mut store, &mut warm, &note.encode_full_state()).expect("seed");
-            assert!(matches!(seeded, TxnOutcome::Committed(_)));
-            let typed = yrs::Doc::with_client_id(7);
-            let body = typed.get_or_insert_xml_fragment(crate::ROOT_BODY);
-            typed
-                .transact_mut()
-                .apply_update(yrs::Update::decode_v1(&note.encode_full_state()).expect("decode"))
-                .expect("load note");
-            let before = typed.transact().state_vector();
-            body.insert(
-                &mut typed.transact_mut(),
-                0,
-                yrs::XmlTextPrelim::new("Typed"),
+                .map_err(map_sql)
+            })
+            .expect("seed parents");
+        ensure_marker(
+            &mut store,
+            &key,
+            ContentKind::Richdoc,
+            Regime::LocalOnly,
+            &NoFaults,
+            2,
+        )
+        .expect("ensure marker");
+        let marked = yrs::Doc::new();
+        let meta = marked.get_or_insert_map(crate::ROOT_META);
+        meta.insert(&mut marked.transact_mut(), "schemaVersion", 2.0);
+        let note = Ydoc::wire();
+        note.apply(
+            &marked
+                .transact()
+                .encode_state_as_update_v1(&yrs::StateVector::default()),
+        )
+        .expect("format 2");
+        note.rewrite_content_to_markdown(ContentKind::Richdoc, "Text\n")
+            .expect("format-2 note");
+        assert_eq!(note.note_schema_version(), 2);
+        let mut warm = WriterDocCache::new();
+        let append = |store: &mut EngineStore, cache: &mut WriterDocCache, update: &[u8]| {
+            record_local_update(
+                store,
+                cache,
+                &key,
+                update,
+                LocalAppend::default(),
+                &NoFaults,
+                3,
+                |_tx, _outcome, _update_sha| Ok(()),
+            )
+        };
+        let seeded = append(&mut store, &mut warm, &note.encode_full_state()).expect("seed");
+        assert!(matches!(seeded, TxnOutcome::Committed(_)));
+        let typed = yrs::Doc::with_client_id(7);
+        let body = typed.get_or_insert_xml_fragment(crate::ROOT_BODY);
+        typed
+            .transact_mut()
+            .apply_update(yrs::Update::decode_v1(&note.encode_full_state()).expect("decode"))
+            .expect("load note");
+        let before = typed.transact().state_vector();
+        body.insert(
+            &mut typed.transact_mut(),
+            0,
+            yrs::XmlTextPrelim::new("Typed"),
+        );
+        let under_body = typed.transact().encode_state_as_update_v1(&before);
+        let stored = |store: &EngineStore| {
+            let marker = read_marker(store, &key)
+                .expect("marker")
+                .expect("marker row");
+            let note = load_persisted(store, &key).expect("load").expect("note");
+            (marker.head_update_seq, note.doc.encode_full_state())
+        };
+        let kept = stored(&store);
+        for mut cache in [warm, WriterDocCache::new()] {
+            let refused = append(&mut store, &mut cache, &under_body);
+            assert!(
+                refused.as_ref().err().map(CollabError::code)
+                    == Some("ydoc-update-outside-format-two-roots"),
+                "{refused:?}"
             );
-            let under_body = typed.transact().encode_state_as_update_v1(&before);
-            let stored = |store: &EngineStore| {
-                let marker = read_marker(store, &key)
-                    .expect("marker")
-                    .expect("marker row");
-                let note = load_persisted(store, &key).expect("load").expect("note");
-                (marker.head_update_seq, note.doc.encode_full_state())
-            };
-            let kept = stored(&store);
-            for mut cache in [warm, WriterDocCache::new()] {
-                let refused = append(&mut store, &mut cache, &under_body);
-                assert!(
-                    refused.as_ref().err().map(CollabError::code)
-                        == Some("ydoc-update-outside-format-two-roots"),
-                    "{refused:?}"
-                );
-                assert_eq!(stored(&store), kept);
-            }
-        });
+            assert_eq!(stored(&store), kept);
+        }
     }
 
     #[test]
@@ -4392,84 +4412,80 @@ mod append_compaction_query_tests {
         use yrs::updates::decoder::Decode;
         use yrs::{Map, ReadTxn, Text, Transact};
 
-        crate::ydoc::reading_body_sequence_here(|| {
-            let scratch = ScratchDir::new_named("format-two-released-edits").expect("scratch");
-            let mut store = EngineStore::open(&scratch.join("engine.db"), 1).expect("open store");
-            let key = DocKey::new("ws", "main", "object").expect("key");
-            store
-                .write_with(&NoFaults, |tx| -> Result<(), CollabError> {
-                    tx.execute_batch(
-                        "INSERT INTO versioned_workspaces (workspace_id, main_version_id) \
-                         VALUES ('ws', 'main'); \
-                         INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
-                         VALUES ('ws', 'object', 1);",
-                    )
-                    .map_err(map_sql)
-                })
-                .expect("seed parents");
-            ensure_marker(
-                &mut store,
-                &key,
-                ContentKind::Richdoc,
-                Regime::LocalOnly,
-                &NoFaults,
-                2,
-            )
-            .expect("ensure marker");
-            let marked = yrs::Doc::new();
-            let meta = marked.get_or_insert_map(crate::ROOT_META);
-            meta.insert(&mut marked.transact_mut(), "schemaVersion", 2.0);
-            let note = Ydoc::wire();
-            note.apply(
-                &marked
-                    .transact()
-                    .encode_state_as_update_v1(&yrs::StateVector::default()),
-            )
-            .expect("format 2");
-            note.rewrite_content_to_markdown(ContentKind::Richdoc, "ab\n\ncd\n")
-                .expect("format-2 note");
-            let seeded = record_local_update(
-                &mut store,
-                &mut WriterDocCache::new(),
-                &key,
-                &note.encode_full_state(),
-                LocalAppend::default(),
-                &NoFaults,
-                3,
-                |_tx, _outcome, _update_sha| Ok(()),
-            )
-            .expect("seed");
-            assert!(matches!(seeded, TxnOutcome::Committed(_)));
-            let head = store
-                .read_with(|conn| load_doc_in(conn, &key))
-                .expect("the stored head");
-            let device = |edit: &dyn Fn(&mut yrs::TransactionMut, &yrs::TextRef)| {
-                let other = yrs::Doc::with_client_id(7);
-                let sequence = other.get_or_insert_text(crate::ydoc::ROOT_SEQUENCE);
-                other
-                    .transact_mut()
-                    .apply_update(
-                        yrs::Update::decode_v1(&head.encode_full_state()).expect("decode"),
-                    )
-                    .expect("load note");
-                let before = other.transact().state_vector();
-                edit(&mut other.transact_mut(), &sequence);
-                let after = other.transact();
-                after.encode_state_as_update_v1(&before)
-            };
-            let bold = yrs::types::Attrs::from([(
-                std::sync::Arc::from("bold"),
-                yrs::Any::from(std::collections::HashMap::<String, yrs::Any>::new()),
-            )]);
-            let bolded = device(&|txn, sequence| sequence.format(txn, 1, 2, bold.clone()));
-            let joined = device(&|txn, sequence| sequence.remove_range(txn, 3, 1));
-            for update in [bolded, joined] {
-                assert_eq!(
-                    crate::inspect_update(&head, &update),
-                    crate::UpdateInspection::Admissible
-                );
-            }
-        });
+        let scratch = ScratchDir::new_named("format-two-released-edits").expect("scratch");
+        let mut store = EngineStore::open(&scratch.join("engine.db"), 1).expect("open store");
+        let key = DocKey::new("ws", "main", "object").expect("key");
+        store
+            .write_with(&NoFaults, |tx| -> Result<(), CollabError> {
+                tx.execute_batch(
+                    "INSERT INTO versioned_workspaces (workspace_id, main_version_id) \
+                     VALUES ('ws', 'main'); \
+                     INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
+                     VALUES ('ws', 'object', 1);",
+                )
+                .map_err(map_sql)
+            })
+            .expect("seed parents");
+        ensure_marker(
+            &mut store,
+            &key,
+            ContentKind::Richdoc,
+            Regime::LocalOnly,
+            &NoFaults,
+            2,
+        )
+        .expect("ensure marker");
+        let marked = yrs::Doc::new();
+        let meta = marked.get_or_insert_map(crate::ROOT_META);
+        meta.insert(&mut marked.transact_mut(), "schemaVersion", 2.0);
+        let note = Ydoc::wire();
+        note.apply(
+            &marked
+                .transact()
+                .encode_state_as_update_v1(&yrs::StateVector::default()),
+        )
+        .expect("format 2");
+        note.rewrite_content_to_markdown(ContentKind::Richdoc, "ab\n\ncd\n")
+            .expect("format-2 note");
+        let seeded = record_local_update(
+            &mut store,
+            &mut WriterDocCache::new(),
+            &key,
+            &note.encode_full_state(),
+            LocalAppend::default(),
+            &NoFaults,
+            3,
+            |_tx, _outcome, _update_sha| Ok(()),
+        )
+        .expect("seed");
+        assert!(matches!(seeded, TxnOutcome::Committed(_)));
+        let head = store
+            .read_with(|conn| load_doc_in(conn, &key))
+            .expect("the stored head");
+        let device = |edit: &dyn Fn(&mut yrs::TransactionMut, &yrs::TextRef)| {
+            let other = yrs::Doc::with_client_id(7);
+            let sequence = other.get_or_insert_text(crate::ydoc::ROOT_SEQUENCE);
+            other
+                .transact_mut()
+                .apply_update(yrs::Update::decode_v1(&head.encode_full_state()).expect("decode"))
+                .expect("load note");
+            let before = other.transact().state_vector();
+            edit(&mut other.transact_mut(), &sequence);
+            let after = other.transact();
+            after.encode_state_as_update_v1(&before)
+        };
+        let bold = yrs::types::Attrs::from([(
+            std::sync::Arc::from("bold"),
+            yrs::Any::from(std::collections::HashMap::<String, yrs::Any>::new()),
+        )]);
+        let bolded = device(&|txn, sequence| sequence.format(txn, 1, 2, bold.clone()));
+        let joined = device(&|txn, sequence| sequence.remove_range(txn, 3, 1));
+        for update in [bolded, joined] {
+            assert_eq!(
+                crate::inspect_update(&head, &update),
+                crate::UpdateInspection::Admissible
+            );
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 use crate::EngineService;
-use dohc_engine_collab::{ContentKind, DocKey, Ydoc, reader_resolver};
+use dohc_engine_collab::{ContentKind, DocKey, reader_resolver};
 use dohc_engine_domain::{VersionedTextStore, WriteText};
 use dohc_engine_protocol::{
     transport::RequestContext,
@@ -56,7 +56,7 @@ async fn held_drop_rpc_preserves_history_and_undo_without_writing_the_file() {
     let source = "- parent\n  - child\n";
     let waiting = "Waiting edits to preserve in History";
     let key = DocKey::new("drop-proof", "main", "note").unwrap();
-    let doc = Ydoc::wire();
+    let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
     doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, source)
         .unwrap();
     doc.richdoc_append_paragraph(waiting);

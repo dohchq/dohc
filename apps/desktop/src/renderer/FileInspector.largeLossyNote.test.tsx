@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
-import { isLossyMarkdown } from "@dohc/ydoc-projection/lossy-markdown";
+import { markdownVerdict } from "@dohc/ydoc-projection/lossy-markdown";
 import { FileInspector } from "./FileInspector";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import { WORKSPACE_TEXT_EDITOR_MAX_BYTES, utf8ByteLength } from "../workspaces/workspaceTextLimits";
@@ -39,7 +39,9 @@ class HeldWorker {
 const answerChecks = () =>
   act(() => {
     for (const check of pending.splice(0))
-      check.worker.onmessage?.({ data: { id: check.id, lossy: isLossyMarkdown(check.markdown) } });
+      check.worker.onmessage?.({
+        data: { id: check.id, verdict: markdownVerdict(check.markdown) },
+      });
   });
 
 beforeAll(async () => {

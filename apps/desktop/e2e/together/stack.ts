@@ -36,10 +36,6 @@ const VIEWER_ORIGIN = `https://${VIEWER_HOST}`;
 const WORKSPACE_ID = "together";
 const OWNER_TOKEN = "test:together-owner";
 const shareWebRoot = fileURLToPath(new URL("../../../../services/share-web/", import.meta.url));
-const FORMAT_TWO_ENGINE = {
-  DOHC_ENGINE_NOTE_BODY_SEQUENCE: "1",
-  DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE: "1",
-};
 
 /** A note its owner shared with an Edit link. */
 export interface SharedNote {
@@ -313,14 +309,11 @@ export async function startTogetherStack(): Promise<TogetherStack> {
             NODE_EXTRA_CA_CERTS: ca.caPath,
             DOHC_ENGINE_TEST_RELAY_CA_MODE: "1",
             DOHC_ENGINE_TEST_RELAY_CA_FILE: ca.caPath,
-            ...FORMAT_TWO_ENGINE,
           },
         },
         linkBoundary: { linkKey, relayExchangeKey: exchangeKey, publicViewerOrigin: VIEWER_ORIGIN },
         env: {
           DOHC_RELAY_ENGINE_API_MIN: "2",
-          DOHC_RELAY_BODY_SEQUENCE_NOTES: "1",
-          ...FORMAT_TWO_ENGINE,
         },
       });
     let relay: SyncRelayHandle = await openRelay();
@@ -354,10 +347,10 @@ export async function startTogetherStack(): Promise<TogetherStack> {
     const owner = { baseUrl: relay.baseUrl, token: OWNER_TOKEN };
     let claimed = false;
     const shareNote = async (path: string, markdown: string): Promise<SharedNote> => {
-      const daemon = await openLiveDaemonWorkspace(
-        { workspaceId: WORKSPACE_ID, rootPath: workspaceRoot },
-        { noteBodySequence: "1", newNoteBodySequence: "1" },
-      );
+      const daemon = await openLiveDaemonWorkspace({
+        workspaceId: WORKSPACE_ID,
+        rootPath: workspaceRoot,
+      });
       const capture = createWorkspaceEngineCapture({
         ...daemon.workspace,
         rustEngineSessions: daemon.sessions,

@@ -2,8 +2,13 @@ import { exceedsLiveMarkdownLimit } from "@dohc/live-session-contract/limits";
 import { digest } from "lib0/hash/sha256";
 import { Marked } from "marked";
 import * as Y from "yjs";
-import { getDohcYDocBodyFragment } from "./body-fragment.js";
-import { markdownToYDoc, yDocToMarkdown } from "./import-export.js";
+import { readBodySequence } from "./bodySequenceYjs.js";
+import {
+  getDohcProseMirrorSchema,
+  markdownToYDoc,
+  NoteDoesNotFitError,
+  yDocToMarkdown,
+} from "./import-export.js";
 
 const reader = new Marked();
 
@@ -30,7 +35,17 @@ export function sameMarkdownMeaning(left: string, right: string): boolean {
  * than the engine checks.
  */
 export function isLossyMarkdown(markdown: string): boolean {
-  if (exceedsLiveMarkdownLimit(markdown)) return true;
+  return markdownVerdict(markdown) !== "clear";
+}
+
+/**
+ * "unfit" is Markdown a note cannot hold at all, so it is edited as its file. "lossy" is a note
+ * whose save from the editor would change its meaning.
+ */
+export type NoteVerdict = "clear" | "lossy" | "unfit";
+
+export function markdownVerdict(markdown: string): NoteVerdict {
+  if (exceedsLiveMarkdownLimit(markdown)) return "lossy";
   let canonical: string;
   try {
     const doc = markdownToYDoc(markdown);
@@ -39,11 +54,11 @@ export function isLossyMarkdown(markdown: string): boolean {
     } finally {
       doc.destroy();
     }
-  } catch {
-    return true;
+  } catch (error) {
+    return error instanceof NoteDoesNotFitError ? "unfit" : "lossy";
   }
-  if (canonical === markdown) return false;
-  return !sameMarkdownMeaning(markdown, canonical);
+  if (canonical === markdown) return "clear";
+  return sameMarkdownMeaning(markdown, canonical) ? "clear" : "lossy";
 }
 
 const VERDICT_LIMIT = 256;
@@ -140,13 +155,12 @@ export function checkMarkdownWitness(
 }
 
 function holdsSealedPieces(doc: Y.Doc): boolean {
-  return !getDohcYDocBodyFragment(doc)
-    .createTreeWalker(
-      (node) =>
-        node instanceof Y.XmlElement &&
-        (node.nodeName === "rawBlock" || node.nodeName === "rawInline"),
-    )
-    .next().done;
+  let sealed = false;
+  readBodySequence(getDohcProseMirrorSchema(), doc).descendants((node) => {
+    if (node.type.name === "rawBlock" || node.type.name === "rawInline") sealed = true;
+    return !sealed;
+  });
+  return sealed;
 }
 
 /** What an agent, the CLI or an automation is told when dohc can't read a note to check it. */

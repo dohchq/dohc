@@ -3608,7 +3608,8 @@ mod collection_relation_cleanup_tests {
             "restart replays the same client and clocks"
         );
         let receiver = Doc::new();
-        receiver.get_or_insert_xml_fragment("body");
+        receiver.get_or_insert_text("sequence");
+        receiver.get_or_insert_map("containers");
         let meta = receiver.get_or_insert_map("meta");
         receiver
             .transact_mut()
@@ -3616,7 +3617,7 @@ mod collection_relation_cleanup_tests {
             .unwrap();
         assert_eq!(
             meta.get(&receiver.transact(), "schemaVersion"),
-            Some(yrs::Out::Any(Any::Number(1.0)))
+            Some(yrs::Out::Any(Any::Number(2.0)))
         );
         assert_eq!(
             reopened.doc.frontmatter_json(),

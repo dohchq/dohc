@@ -116,3 +116,12 @@ export function runtimeEstimate() {
       " sequential seed validations at the 50 ms CPU budget (a slower size stops before or during seeding); 90 min for timed relay arms, native/socket proofs, churn and churned arms; one 60 min soak. At most one extension per size adds 17-30 pairs. A fallback soak adds 60 min and fits only when the calibrated normal run is under five hours. Baseline: 65 pairs plus 2 MiB relay and soak, about 3 h. Hard deadline 360 min; unfinished receipts are inconclusive.",
   };
 }
+
+export function churnIndex(sequence) {
+  let index = 0;
+  for (const { insert } of sequence.toDelta()) {
+    if (typeof insert === "string" && insert.length > 8) return index;
+    index += typeof insert === "string" ? insert.length : 1;
+  }
+  throw Error("No churn text");
+}

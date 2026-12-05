@@ -348,13 +348,13 @@ function mirrorEditor(session: Awaited<ReturnType<typeof capture.openYDocSession
 }
 
 function typeIntoBody(doc: Y.Doc, text: string): void {
+  const sequence = doc.getText("sequence");
+  const paragraph = new Y.XmlElement<Record<string, string | string[]>>("block");
+  paragraph.setAttribute("type", "paragraph");
+  paragraph.setAttribute("path", []);
   doc.transact(() => {
-    const paragraph = new Y.XmlElement("paragraph");
-    const body = new Y.XmlText();
-    body.insert(0, text);
-    paragraph.insert(0, [body]);
-    const fragment = doc.getXmlFragment("body");
-    fragment.insert(fragment.length, [paragraph]);
+    sequence.insertEmbed(sequence.length, paragraph);
+    sequence.insert(sequence.length, text);
   });
 }
 
@@ -1562,7 +1562,7 @@ it("reports a likely secret token in the settled file, and none once it goes", a
   expect(await readFile(join(root, PATH), "utf8")).toContain(token);
   expect(secrets).toEqual(["xoxp-"]);
 
-  editor.getXmlFragment("body").delete(0, editor.getXmlFragment("body").length);
+  editor.getText("sequence").delete(0, editor.getText("sequence").length);
   typeIntoBody(editor, "Moved to .env.");
   await session.settleNow();
   expect(secrets).toEqual(["xoxp-", null]);
@@ -1631,7 +1631,7 @@ it("writes nothing and reports the error when a retained document reopens over a
   const settlesBeforeOpen = methodCount("ydoc.settle");
   const { opened, states } = await openRecordingStates();
   expect(states).toEqual(["error"]);
-  expect(opened.doc.getXmlFragment("body").toString()).toContain("Retained human edit.");
+  expect(opened.doc.getText("sequence").toString()).toContain("Retained human edit.");
   await releaseWithoutSettling(opened);
   expect(methodCount("ydoc.settle")).toBe(settlesBeforeOpen);
   expect(await readFile(join(root, PATH), "utf8")).toBe("Outside edit.\n");
@@ -1678,7 +1678,7 @@ describe("a crash-kept draft of a file capture never recorded", () => {
     await rm(join(root, DRAFT));
     const settlesBeforeOpen = methodCount("ydoc.settle");
     const { opened, states } = await openRecordingStates(DRAFT);
-    expect(opened.doc.getXmlFragment("body").toString()).toContain("Typed into the new file.");
+    expect(opened.doc.getText("sequence").toString()).toContain("Typed into the new file.");
     await releaseWithoutSettling(opened);
     expect(states).toEqual(["error"]);
     expect(methodCount("ydoc.settle")).toBe(settlesBeforeOpen);
@@ -1731,7 +1731,7 @@ it("opens a crash-orphaned draft the daemon resurrects, head absent and all", as
 
   const recovered = new Y.Doc();
   Y.applyUpdate(recovered, session.initialUpdate);
-  expect(recovered.getXmlFragment("body").toString()).toContain("Typed before the crash.");
+  expect(recovered.getText("sequence").toString()).toContain("Typed before the crash.");
   await session.close({ settle: false });
 });
 
@@ -1777,15 +1777,14 @@ it("merges an agent's edit with typing the editor had not sent yet, through a re
   const editor = new Y.Doc();
   Y.applyUpdate(editor, opened.initialUpdate!);
 
-  // The person types at the end of the paragraph. The editor holds the
+  // The person types at the start of the paragraph. The editor holds the
   // update, as it does while its send batch is open.
   let typed: Uint8Array | null = null;
   editor.once("update", (update: Uint8Array) => {
     typed = update;
   });
-  const paragraph = editor.getXmlFragment("body").get(1) as Y.XmlElement;
-  const run = paragraph.get(0) as Y.XmlText;
-  run.insert(run.length, " PERSON");
+  const sequence = editor.getText("sequence");
+  sequence.insert(sequence.length - "Start here.".length, "PERSON ");
 
   const origin = {
     actorOriginId: "claude-code",
@@ -1826,7 +1825,7 @@ it("merges an agent's edit with typing the editor had not sent yet, through a re
     }
   }
 
-  const expected = "# Solo\n\nStart over here. PERSON\n\n## Added\n";
+  const expected = "# Solo\n\nPERSON Start over here.\n\n## Added\n";
   expect(documentMarkdown(Y.encodeStateAsUpdate(editor))).toBe(expected);
   await expect
     .poll(async () => {
@@ -1835,7 +1834,7 @@ it("merges an agent's edit with typing the editor had not sent yet, through a re
     })
     .toBe(expected);
   await ipc.close(sender, { sessionId: "editor" });
-  expect(await readFile(join(root, PATH), "utf8")).toContain("Start over here. PERSON");
+  expect(await readFile(join(root, PATH), "utf8")).toContain("PERSON Start over here.");
   expect(
     requests.some((request) => {
       const params = request.params as {

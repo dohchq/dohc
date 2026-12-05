@@ -1265,19 +1265,19 @@ const relayAdapters: [string, (relayUrl: string) => LiveGatewayOptions["openHost
 ];
 
 it.each(relayAdapters)(
-  "forwards the relay's format-off close through the %s route with its code and reason",
+  "forwards the relay's old-format close through the %s route with its code and reason",
   async (_route, adapter) => {
     const state = await fixture();
     state.open.mockImplementation(adapter(state.hostUrl));
     const client = state.browser({ cookie: accountCookie });
     expect(await client.status).toBe(101);
-    state.hosts[0]!.close(1013, "note_format_off");
-    expect(await client.closed).toEqual([1013, "note_format_off"]);
+    state.hosts[0]!.close(1013, "note_format_old");
+    expect(await client.closed).toEqual([1013, "note_format_old"]);
   },
 );
 
 it.each(relayAdapters)(
-  "forwards the relay's format-off close through the %s route when the browser's hello arrives while the relay closes",
+  "forwards the relay's old-format close through the %s route when the browser's hello arrives while the relay closes",
   async (_route, adapter) => {
     const state = await fixture({ limits: { ...limits, drainTimeoutMs: 10_000 } });
     state.open.mockImplementation(adapter(state.hostUrl));
@@ -1285,7 +1285,7 @@ it.each(relayAdapters)(
     expect(await client.status).toBe(101);
     const relay = state.hostTransports[0]!;
     relay.pause();
-    state.hosts[0]!.close(1013, "note_format_off");
+    state.hosts[0]!.close(1013, "note_format_old");
     await vi.waitFor(() => expect(relay.readableLength).toBeGreaterThan(0));
     client.socket.send(
       encodeLiveFrame(
@@ -1304,7 +1304,7 @@ it.each(relayAdapters)(
     client.socket.ping(Buffer.from("after hello"));
     await Promise.race([once(client.socket, "pong"), client.closed]);
     relay.resume();
-    expect(await client.closed).toEqual([1013, "note_format_off"]);
+    expect(await client.closed).toEqual([1013, "note_format_old"]);
   },
 );
 

@@ -3,13 +3,14 @@ import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import commonmark from "./fixtures/commonmark-edit-meaning.json";
-import { markdownToYDoc, yDocToMarkdown } from "./import-export.js";
+import { markdownToYDoc, NoteDoesNotFitError, yDocToMarkdown } from "./import-export.js";
 import {
   isLossyDocument,
   isLossyDocumentState,
   isLossyMarkdown,
   isLossyMarkdownCached,
   lossyNoteRefusal,
+  markdownVerdict,
   sameMarkdownMeaning,
   unreadNoteRefusal,
   witnessKeepsMeaning,
@@ -32,6 +33,15 @@ it("flags every CommonMark example whose meaning an edit would change", () => {
     .map((example) => example.example);
   const extra = commonmark.examples
     .filter((example) => !changed.includes(example) && isLossyMarkdown(example.markdown))
+    .filter((example) => {
+      try {
+        markdownToYDoc(example.markdown).destroy();
+        return true;
+      } catch (error) {
+        if (error instanceof NoteDoesNotFitError) return false;
+        throw error;
+      }
+    })
     .map((example) => example.example);
   expect(commonmark.examples).toHaveLength(646);
   expect(changed).toHaveLength(115);
@@ -44,6 +54,7 @@ it("flags every CommonMark example whose meaning an edit would change", () => {
 const lossySource = "1. Run this:\n\n       pnpm install\n\n2. Done\n";
 
 it.each([
+  ["inline code under a link", "[`code`](/reference)\n"],
   ["an image with a root-relative path", "![logo](/docs/logo.png)\n"],
   ["code indented under a list item", lossySource],
   ["a comment that never closes", "<!-- draft\n\nNotes\n"],
@@ -87,6 +98,13 @@ it("does not flag spaces after the last words of a note", () => {
 
 it("flags a note the editor cannot import", () => {
   expect(isLossyMarkdown("- a\n - b\n  - c\n   - d\n    - e\n")).toBe(true);
+});
+
+it("tells a note its format cannot hold from one a save would change", () => {
+  expect(markdownVerdict("A **`flag`** here.\n")).toBe("unfit");
+  expect(isLossyMarkdown("A **`flag`** here.\n")).toBe(true);
+  expect(markdownVerdict("- a\n - b\n  - c\n   - d\n    - e\n")).toBe("lossy");
+  expect(markdownVerdict("# Plan\n\nPack the tent.\n")).toBe("clear");
 });
 
 it("remembers a verdict by the digest it was given", () => {

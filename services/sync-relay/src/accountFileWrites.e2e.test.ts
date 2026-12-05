@@ -18,7 +18,7 @@ import {
 } from "@dohc/workspace-auth/session";
 import { ChatsLiveAdapter, VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { documentEditUpdate } from "@dohc/ydoc-projection";
-import { admitBodySequenceNotes } from "@dohc/ydoc-projection/live-journal-validation";
+
 import { createNamedLiveProvider } from "@dohc/ydoc-projection/named-live-provider";
 import { mintLocalhostCa } from "../../share-web/src/testing/localhostCa";
 import { openLiveDaemonWorkspace } from "../../../apps/desktop/e2e/helpers/daemonSeed";
@@ -80,14 +80,12 @@ let sharedCa: Awaited<ReturnType<typeof mintLocalhostCa>>;
 let previousRoots: readonly string[];
 beforeAll(async () => {
   if (engine.missing) return;
-  admitBodySequenceNotes(true);
   sharedCaRoot = await realpath(await mkdtemp(join(tmpdir(), "dohc-file-writes-ca-")));
   sharedCa = await mintLocalhostCa(sharedCaRoot);
   previousRoots = getCACertificates("default");
   setDefaultCACertificates([...previousRoots, sharedCa.ca]);
 });
 afterAll(async () => {
-  admitBodySequenceNotes(false);
   if (previousRoots) setDefaultCACertificates(previousRoots);
   if (sharedCaRoot) await rm(sharedCaRoot, { recursive: true, force: true });
 });

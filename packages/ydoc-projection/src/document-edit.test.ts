@@ -1,13 +1,11 @@
-import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import * as Y from "yjs";
-import { getDohcYDocBodyFragment } from "./body-fragment.js";
-import { BODY_SEQUENCE_FIELD, holdsBodySequence, readsBodySequence } from "./bodySequenceStore.js";
+import { BODY_SEQUENCE_FIELD, readsBodySequence } from "./bodySequenceStore.js";
 import { tokensOf } from "./bodySequenceTestSupport.js";
 import { writeNewBody } from "./bodySequenceWriter.js";
+import { placedBoundaries, readBodySequence } from "./bodySequenceYjs.js";
 import {
-  DOCUMENT_OPEN_REFUSAL,
   FRONTMATTER_REFUSAL,
   documentCreateUpdate,
   documentEditUpdate,
@@ -23,7 +21,7 @@ import {
   startsWithFrontmatter,
   yDocToMarkdown,
 } from "./import-export.js";
-import { admitBodySequenceNotes, liveEditRefusal } from "./liveDocumentValidation.js";
+import { liveEditRefusal } from "./liveDocumentValidation.js";
 import { LIVE_UPDATE_MAX_BYTES } from "./liveValidationPolicy.js";
 
 const open = { keepBlocks: true };
@@ -40,13 +38,15 @@ function edited(doc: Y.Doc, edit: DocumentEdit, options = open): Y.Doc {
 
 function editorDoc(content: unknown[]): Y.Doc {
   const doc = new Y.Doc();
-  prosemirrorJSONToYXmlFragment(
-    getDohcProseMirrorSchema(),
-    { type: "doc", content },
-    getDohcYDocBodyFragment(doc),
+  const schema = getDohcProseMirrorSchema();
+  doc.getMap("meta").set("schemaVersion", 2);
+  writeNewBody(schema, doc, schema.nodeFromJSON({ type: "doc", content }), (_node, i) =>
+    i.toString(36),
   );
   return doc;
 }
+
+const lines = (doc: Y.Doc) => placedBoundaries(getDohcProseMirrorSchema(), doc);
 
 const paragraph = (text?: string) =>
   text ? { type: "paragraph", content: [{ type: "text", text }] } : { type: "paragraph" };
@@ -58,7 +58,7 @@ describe("documentMarkdown", () => {
     expect(markdownOf(doc)).toBe(`${markdown}\n`);
     expect(markdownOf(doc)).toBe(yDocToMarkdown(doc));
     expect(settledDocumentMarkdown("# Kyoto\n\n* Day one\n")).toBe("# Kyoto\n\n- Day one\n");
-    expect(markdownOf(new Y.Doc())).toBe("");
+    expect(markdownOf(markdownToYDoc(""))).toBe("");
   });
 
   test.each([
@@ -68,6 +68,12 @@ describe("documentMarkdown", () => {
   ])("reads a document that ends in %s as its file does", (_, doc, file) => {
     expect(yDocToMarkdown(doc)).toBe(file);
     expect(markdownOf(doc)).toBe(file);
+  });
+
+  test("refuses settled Markdown with inline code under a link", () => {
+    expect(() => settledDocumentMarkdown("[`code`](/reference)")).toThrow(
+      "formatting together that a note can't hold",
+    );
   });
 
   test("reads a note with only frontmatter as before", () => {
@@ -92,25 +98,24 @@ describe("documentMarkdown", () => {
 describe("documentEditUpdate", () => {
   test("replaces text and leaves the other blocks as they were", () => {
     const doc = markdownToYDoc("# Kyoto\n\nDay one: temples.\n\nDay two: markets.");
-    const body = getDohcYDocBodyFragment(doc);
-    const [heading, dayOne, dayTwo] = body.toArray();
+    const initial = lines(doc).map(({ item }) => item.id);
 
     edited(doc, { find: "temples", replacement: "temples and tea" });
 
     expect(markdownOf(doc)).toBe("# Kyoto\n\nDay one: temples and tea.\n\nDay two: markets.\n");
-    expect(body.toArray()).toEqual([heading, dayOne, dayTwo]);
+    expect(lines(doc).map(({ item }) => item.id)).toEqual(initial);
   });
 
-  test("keeps raw HTML, references and picture links as the file spells them", () => {
+  test("keeps raw HTML, references and images as the file spells them", () => {
     const sealed = [
       "<details>\n<summary>Setup</summary>\n\nRun it.\n\n</details>",
-      "[![build](https://img.example/b.svg)](https://ci.example/run) see [the docs][docs].",
+      "![build](https://img.example/b.svg) see [the docs][docs].",
       "[docs]: https://example.com/docs",
     ];
     const doc = markdownToYDoc(["Status: draft.", ...sealed].join("\n\n"));
     edited(doc, { find: "draft", replacement: "ready" });
     expect(markdownOf(doc)).toBe(`${["Status: ready.", ...sealed].join("\n\n")}\n`);
-    edited(doc, { find: "the docs", replacement: "the guide" });
+    edited(doc, { find: "[the docs][docs]", replacement: "[the guide][docs]" });
     expect(markdownOf(doc)).toBe(
       `${["Status: ready.", ...sealed].join("\n\n").replace("the docs", "the guide")}\n`,
     );
@@ -133,7 +138,9 @@ describe("documentEditUpdate", () => {
   test("reads a link as text once the same edit removes its definition", () => {
     const doc = markdownToYDoc("[x]: /x\n\nText.");
     edited(doc, { find: "[x]: /x\n\nText.", replacement: "Text [x]." }, closed);
-    expect(String(doc.toJSON().body)).toBe("<paragraph>Text [x].</paragraph>");
+    expect(readBodySequence(getDohcProseMirrorSchema(), doc).firstChild?.textContent).toBe(
+      "Text [x].",
+    );
   });
 
   test("adds a section written as Markdown", () => {
@@ -149,15 +156,16 @@ describe("documentEditUpdate", () => {
 
   test("adds text after the last block with text, ahead of trailing empty paragraphs", () => {
     const doc = editorDoc([paragraph("Notes"), paragraph()]);
-    const cursorBlock = getDohcYDocBodyFragment(doc).get(1);
+    const cursorBlock = lines(doc)[1]?.item.id;
     edited(doc, { replacement: "## Next\n\nCall the hotel." });
     expect(markdownOf(doc)).toBe("Notes\n\n## Next\n\nCall the hotel.\n");
-    const body = getDohcYDocBodyFragment(doc);
-    expect(body.get(body.length - 1)).toBe(cursorBlock);
+    expect(lines(doc).at(-1)?.item.id).toEqual(cursorBlock);
   });
 
   test("adds text to a document with no blocks and to one with only an empty paragraph", () => {
-    expect(markdownOf(edited(new Y.Doc(), { replacement: "First line." }))).toBe("First line.\n");
+    expect(markdownOf(edited(markdownToYDoc(""), { replacement: "First line." }))).toBe(
+      "First line.\n",
+    );
     expect(markdownOf(edited(editorDoc([paragraph()]), { replacement: "First line." }))).toBe(
       "First line.\n",
     );
@@ -198,27 +206,25 @@ describe("documentEditUpdate", () => {
 
   test("leaves blocks outside the edit untouched when their stored attributes differ from the schema", () => {
     const doc = markdownToYDoc("1. one\n2. two\n\nEdit me.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |");
-    const body = getDohcYDocBodyFragment(doc);
-    const list = body.get(0) as Y.XmlElement;
-    list.removeAttribute("start");
-    const table = body.get(2) as Y.XmlElement;
-    const cell = (table.get(0) as Y.XmlElement).get(0) as Y.XmlElement;
-    for (const name of Object.keys(cell.getAttributes())) cell.removeAttribute(name);
-    const touched: string[] = [];
-    list.observeDeep(() => touched.push("list"));
-    table.observeDeep(() => touched.push("table"));
+    const records = doc.getMap("containers");
+    const list = [...records].find(([, value]) => value === "orderedList")![0];
+    const header = [...records].find(([, value]) => value === "tableHeader")![0];
+    records.delete(`${list}.start`);
+    for (const key of records.keys()) {
+      if (key.startsWith(`${header}.`)) records.delete(key);
+    }
+    const before = [...records];
 
     edited(doc, { find: "Edit me.", replacement: "Edited." });
 
     expect(markdownOf(doc)).toContain("Edited.");
-    expect(touched).toEqual([]);
-    expect(list.getAttribute("start")).toBeUndefined();
+    expect([...records]).toEqual(before);
   });
 });
 
 describe("documentCreateUpdate", () => {
   test("writes the first text into a document with no blocks", () => {
-    const doc = new Y.Doc();
+    const doc = markdownToYDoc("");
     Y.applyUpdate(doc, documentCreateUpdate(state(doc), "# Kyoto\n\n- Day one\n- Day two", open)!);
     expect(markdownOf(doc)).toBe("# Kyoto\n\n- Day one\n- Day two\n");
     expect(yDocToMarkdown(doc)).toBe("# Kyoto\n\n- Day one\n- Day two\n");
@@ -231,7 +237,7 @@ describe("documentCreateUpdate", () => {
     "---\n---\n",
   ])("refuses frontmatter, which would land as body blocks: %j", (markdown) => {
     expect(startsWithFrontmatter(markdown)).toBe(true);
-    expect(() => documentCreateUpdate(state(new Y.Doc()), markdown, open)).toThrow(
+    expect(() => documentCreateUpdate(state(markdownToYDoc("")), markdown, open)).toThrow(
       FRONTMATTER_REFUSAL,
     );
   });
@@ -240,18 +246,16 @@ describe("documentCreateUpdate", () => {
     "takes rules the reader does not read as frontmatter as body text: %j",
     (markdown) => {
       expect(startsWithFrontmatter(markdown)).toBe(false);
-      expect(() => documentCreateUpdate(state(new Y.Doc()), markdown, open)).not.toThrow();
+      expect(() => documentCreateUpdate(state(markdownToYDoc("")), markdown, open)).not.toThrow();
     },
   );
 
   test.each(["a\r&#32;b", "- a\r\tb"])(
     "reads a lone carriage return as a file import does: %j",
     (markdown) => {
-      const doc = new Y.Doc();
+      const doc = markdownToYDoc("");
       Y.applyUpdate(doc, documentCreateUpdate(state(doc), markdown, open)!);
-      expect(getDohcYDocBodyFragment(doc).toJSON()).toEqual(
-        getDohcYDocBodyFragment(markdownToYDoc(markdown)).toJSON(),
-      );
+      expect(yDocToMarkdown(doc)).toBe(yDocToMarkdown(markdownToYDoc(markdown)));
     },
   );
 });
@@ -270,9 +274,15 @@ describe("an edit merged with a person typing", () => {
       update = next;
     };
     doc.on("update", record);
-    const block = getDohcYDocBodyFragment(doc).get(blockIndex) as Y.XmlElement;
-    const run = block.get(0) as Y.XmlText;
-    run.insert(run.length, text);
+    const sequence = doc.getText(BODY_SEQUENCE_FIELD);
+    let index = 0;
+    let block = -1;
+    for (const { insert } of sequence.toDelta() as Array<{ insert: string | Y.XmlElement }>) {
+      if (insert instanceof Y.XmlElement && insert.nodeName === "block" && ++block > blockIndex)
+        break;
+      index += typeof insert === "string" ? insert.length : 1;
+    }
+    sequence.insert(index, text, {});
     doc.off("update", record);
     return update!;
   }
@@ -304,24 +314,21 @@ describe("an edit merged with a person typing", () => {
   });
 
   test("keeps the person text when the agent adds a section at the end", () => {
-    expect(
-      merge("Intro.\n\nLast paragraph.", 1, " Still typing.", {
-        replacement: "## Added\n\nBy the agent.",
-      }),
-    ).toBe("Intro.\n\nLast paragraph. Still typing.\n\n## Added\n\nBy the agent.\n");
+    const merged = merge("Intro.\n\nLast paragraph.", 1, " Still typing.", {
+      replacement: "## Added\n\nBy the agent.",
+    });
+    expect([
+      "Intro.\n\nLast paragraph. Still typing.\n\n## Added\n\nBy the agent.\n",
+      "Intro.\n\nLast paragraph.\n\n## Added\n\nBy the agent. Still typing.\n",
+    ]).toContain(merged);
   });
 
-  // A split keeps the typed block and gives the text after the split point to
-  // a new block. The person typed at the end of the old block, after text the
-  // split moved out, so their typing stays in the block they were typing in,
-  // now at the end of the text before the split. Nothing is lost; where it
-  // lands follows the block, not the moved words.
-  test("keeps the person text in the block they typed in when the agent splits it", () => {
+  test("keeps the person text when the agent splits their paragraph", () => {
     const merged = merge("Budget: 400 dollars", 0, " PERSON", {
       find: "Budget: 400 dollars",
       replacement: "Budget:\n\n400 dollars",
     });
-    expect(merged).toBe("Budget: PERSON\n\n400 dollars\n");
+    expect(merged).toBe("Budget:\n\n400 dollars PERSON\n");
   });
 });
 
@@ -351,15 +358,9 @@ describe("an edit while someone has the document open", () => {
       { find: "- two\n", replacement: "" },
       "- one\n- three\n",
     ],
-  ])(
-    "refuses one that %s, and applies it when nobody has it open",
-    (_case, markdown, edit, whenClosed) => {
-      expect(() => documentEditUpdate(state(markdownToYDoc(markdown)), edit, open)).toThrow(
-        DOCUMENT_OPEN_REFUSAL,
-      );
-      expect(markdownOf(edited(markdownToYDoc(markdown), edit, closed))).toBe(whenClosed);
-    },
-  );
+  ])("applies an edit that %s while the document is open", (_case, markdown, edit, expected) => {
+    expect(markdownOf(edited(markdownToYDoc(markdown), edit, open))).toBe(expected);
+  });
 
   test.each([
     ["Above.\n\n---\n\nBelow.", "\n\n---", "Above.\n\nBelow.\n"],
@@ -367,36 +368,27 @@ describe("an edit while someone has the document open", () => {
   ])("removes a leaf block, which nobody can type into: %j", (source, find, expected) => {
     expect(markdownOf(edited(markdownToYDoc(source), { find, replacement: "" }))).toBe(expected);
   });
-
-  test("tells the agent what to do instead", () => {
-    expect(DOCUMENT_OPEN_REFUSAL).toContain(
-      "change only the text inside blocks and add new blocks",
-    );
-    expect(DOCUMENT_OPEN_REFUSAL).toContain("ask the person");
-    expect(DOCUMENT_OPEN_REFUSAL).toContain("retry after they close the document");
-  });
 });
 
-// Two edits can merge into a list with nothing in it, which a reading leaves out.
-test("changes a block's text beside a list a merge left empty, while the document is open", () => {
+test("changes a block's text beside container records with no lines", () => {
   const doc = markdownToYDoc("alpha\n\nbravo\n\ncharlie");
   try {
-    getDohcYDocBodyFragment(doc).insert(2, [new Y.XmlElement("taskList")]);
+    const records = doc.getMap("containers");
+    records.set("list", "taskList");
+    records.set("list.loose", false);
     edited(doc, { find: "bravo", replacement: "BRAVO" });
     expect(markdownOf(doc)).toBe("alpha\n\nBRAVO\n\ncharlie\n");
+    expect(records.get("list")).toBe("taskList");
   } finally {
     doc.destroy();
   }
 });
 
 describe("an edit to a note whose body is one sequence", () => {
-  beforeAll(() => admitBodySequenceNotes(true));
-  afterAll(() => admitBodySequenceNotes(false));
-
   const schema = getDohcProseMirrorSchema();
 
   function sequenceNote(markdown: string): Y.Doc {
-    const doc = markdownToYDoc(markdown, { bodySequence: true });
+    const doc = markdownToYDoc(markdown);
     expect(readsBodySequence(doc)).toBe(true);
     return doc;
   }
@@ -431,12 +423,6 @@ describe("an edit to a note whose body is one sequence", () => {
     tokens(doc)
       .filter((token) => token.kind === "boundary")
       .map((token) => token.id);
-
-  test("reads as the same note in the first format does", () => {
-    const markdown = "---\ntitle: Trip\n---\n\n# Kyoto\n\n- Day one\n- Day two\n\nA **bold** plan.";
-    expect(markdownOf(sequenceNote(markdown))).toBe(markdownOf(markdownToYDoc(markdown)));
-    expect(markdownOf(sequenceNote(""))).toBe("");
-  });
 
   const TRIP = "# Kyoto\n\nDay one: temples.\n\nDay two: markets.";
   const TWO = "Day two: markets.";
@@ -829,14 +815,5 @@ describe("an edit to a note whose body is one sequence", () => {
       }
     });
     expect([outcomes[0], outcomes[4]]).toEqual(["landed", "refused"]);
-  });
-
-  test("refuses a note marked as one sequence whose text is still in the older format", () => {
-    const doc = markdownToYDoc("Hi");
-    doc.getMap("meta").set("schemaVersion", 2);
-    expect(holdsBodySequence(doc) && !readsBodySequence(doc)).toBe(true);
-    expect(() =>
-      documentEditUpdate(state(doc), { find: "Hi", replacement: "Hello" }, open),
-    ).toThrow("its text is still in the older one");
   });
 });

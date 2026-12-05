@@ -76,7 +76,7 @@ pub(crate) fn kept_candidate(
     envelope: &ReplicationEnvelope,
     hosted: bool,
 ) -> Result<bool, SyncError> {
-    let replaying = REPLAYING.get() || (hosted && dohc_engine_collab::ydoc::reads_body_sequence());
+    let replaying = REPLAYING.get() || hosted;
     Ok(replaying && kept_row::<i64>(conn, "1", CANDIDATE, envelope)?.is_some())
 }
 
@@ -151,8 +151,7 @@ pub(crate) fn rewinds_before(
     let (Some(object), Some(seq)) = (crate::hosted::hosted_document(op), op.relay_seq) else {
         return Ok(false);
     };
-    let reading = REPLAYING.get() || dohc_engine_collab::ydoc::reads_body_sequence();
-    Ok(reading && retry_from(conn, &op.workspace_id, object, seq - 1)?.is_some())
+    Ok(retry_from(conn, &op.workspace_id, object, seq - 1)?.is_some())
 }
 
 pub(crate) fn hosted_retry_in_tx(
@@ -378,9 +377,6 @@ pub fn replay_kept_format_two(
     cache: &mut WriterDocCache,
     faults: &dyn FaultInjector,
 ) -> Result<usize, SyncError> {
-    if !dohc_engine_collab::ydoc::reads_body_sequence() {
-        return Ok(0);
-    }
     restart_hosted_reads(store, faults)?;
     let mut replayed = 0;
     for note in kept_claims(store)?.chunk_by(|a, b| a.0 == b.0) {

@@ -37,7 +37,7 @@ export type LiveDocumentRow = {
     | "conflict-parent-withheld"
     | "live-history-over-budget"
     | "live-start-failing"
-    | "note-format-off";
+    | "note-format-old";
   /** The server's word for why the row isn't live, and since when, as an ISO time. A live-start-failing row has it. */
   failure?: { word: string; since: string };
   /** A live row whose History save the server holds over its read budget, since when as an ISO time. */
@@ -266,7 +266,7 @@ function statusLabel(row: LiveDocumentRow): string {
   if (row.reason === "conflict-parent-withheld") return "Cannot resume";
   if (row.reason === "live-history-over-budget") return "History too long";
   if (row.reason === "live-start-failing") return "Cannot start";
-  if (row.reason === "note-format-off") return "Turned off on server";
+  if (row.reason === "note-format-old") return "Old note format";
   switch (row.status) {
     case "ready":
       return row.historyHeld ? historyHeldWords.row : "Live";
@@ -1115,12 +1115,11 @@ export function LiveDocumentsDialog({
                     Resume live editing to try again.
                   </p>
                 ) : null}
-                {row.reason === "note-format-off" &&
+                {row.reason === "note-format-old" &&
                 !pendingStops.has(row.objectId) &&
                 !(busy?.kind === "stop" && busy.objectId === row.objectId) ? (
                   <p className="m-0 basis-full text-[12px] text-muted">
-                    This page uses a newer format that is turned off on the server. Ask the server's
-                    operator to turn it back on.
+                    This page uses an old note format. dohc rebuilds it the next time you open it.
                   </p>
                 ) : null}
                 {/* The server keeps trying it. Resume tries now, and Stop ends live editing for it. */}

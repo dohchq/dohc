@@ -30,7 +30,7 @@ const pressed = (page: Page, name: string, value: boolean) =>
 test("a note in format 2 opens once it syncs, takes every kind of edit the save takes, and keeps an unsent draft for review", async ({
   browser,
 }) => {
-  const host = await openNamedRecipient(browser, note, { bodySequence: true, holdSync: true });
+  const host = await openNamedRecipient(browser, note, { holdSync: true });
   const { doc, page, editor } = host;
   const markdown = () => yDocToMarkdown(doc);
   try {
@@ -121,7 +121,7 @@ test("a note in format 2 opens once it syncs, takes every kind of edit the save 
 test("a Tab that would nest a list item past the deepest a note holds writes nothing and says why", async ({
   browser,
 }) => {
-  const host = await openNamedRecipient(browser, deepNote, { bodySequence: true });
+  const host = await openNamedRecipient(browser, deepNote);
   const { doc, page, editor } = host;
   const markdown = () => yDocToMarkdown(doc);
   try {

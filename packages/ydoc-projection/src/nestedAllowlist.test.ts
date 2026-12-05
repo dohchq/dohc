@@ -6,7 +6,7 @@ import type { JSONContent } from "@tiptap/core";
 import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import {
   getDohcProseMirrorSchema,
-  markdownToYDoc,
+  formatOneNote,
   serializeRichdocBody,
   yDocToMarkdown,
 } from "./import-export.js";
@@ -132,7 +132,7 @@ it("compares production successor and relation seed trees and witnesses with des
     const row = cases.find((row) => row.source === source)!;
     expect(row, source).toBeDefined();
     for (const builder of row.builders) {
-      const imported = markdownToYDoc(row.source, { reading: "source" });
+      const imported = formatOneNote(row.source, { reading: "source" });
       const native = new Y.Doc();
       try {
         Y.applyUpdate(native, Buffer.from(builder.nativeBase64, "base64"));

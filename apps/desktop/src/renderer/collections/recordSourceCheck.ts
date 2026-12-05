@@ -24,7 +24,8 @@ export function useRecordSourceCheck(workspaceId: string, path: string): RecordS
       .then(
         async (read): Promise<RecordSourceCheck> => {
           if (read.truncated || read.contentHash === null) return { state: "unreadable" };
-          const lossy = await checkLossyNote(read.contentHash, read.text).catch(() => true);
+          const lossy =
+            (await checkLossyNote(read.contentHash, read.text).catch(() => "lossy")) !== "clear";
           return lossy ? { state: "lossy" } : { state: "clear", contentHash: read.contentHash };
         },
         (): RecordSourceCheck => ({ state: "unreadable" }),

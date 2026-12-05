@@ -36,7 +36,7 @@ const FINAL = [
   "live-starting",
   "live-stopped",
   "document-gone",
-  "note-format-off",
+  "note-format-old",
 ];
 export const LIVE_OFF = "Live editing of this file is off. Only its owner can start it again.";
 /** Editing stopped with a change the page will not send again by itself. */
@@ -89,8 +89,8 @@ function statusText(state: NamedLiveBrowserState, link: boolean, band: boolean):
     return link ? `${LIVE_OFF} You can still read and comment here.` : LIVE_OFF;
   if (state.reason === "document-gone")
     return "This file moved or was removed. Ask its owner to share it again.";
-  if (state.reason === "note-format-off")
-    return `Live editing is off because the server turned off the newer note format this file uses. Ask the server's operator to turn it back on.${link ? " You can still read and comment here." : ""}`;
+  if (state.reason === "note-format-old")
+    return `Live editing is off because this file uses an old note format. It is rebuilt the next time its owner opens it in dohc.${link ? " You can still read and comment here." : ""}`;
   if (state.reason === "host-unavailable")
     return "The server could not open the file for editing. dohc keeps trying.";
   return takesEdits

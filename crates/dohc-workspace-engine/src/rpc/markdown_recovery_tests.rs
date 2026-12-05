@@ -1369,7 +1369,7 @@ async fn markdown_recovery_notifies_when_reopened_local_consent_clears_the_old_s
     crate::root_binding::write_root_binding(scratch.path(), token).unwrap();
     let db = engine_db_path(&scratch).unwrap();
     let source = "- parent\n  - child\n";
-    let doc = Ydoc::wire();
+    let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
     doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, source)
         .unwrap();
     doc.richdoc_append_paragraph("Local edit awaiting consent");

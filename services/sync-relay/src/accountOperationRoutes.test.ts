@@ -33,7 +33,7 @@ import {
   registered,
 } from "../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport";
 import { seededNote } from "../../../packages/ydoc-projection/src/bodySequenceChecksTestSupport";
-import { admitBodySequenceNotes } from "@dohc/ydoc-projection/live-journal-validation";
+
 import { phoneWriteIds, runPhoneWrite, type PhoneWrite } from "./accountChatWrites";
 import { ACCOUNT_FEED_WAITS_PER_ACCOUNT, currentAccountFeedCursor } from "./accountFeed";
 import { ACCOUNT_READ_DEADLINE_MS } from "./accountOperations";
@@ -1156,8 +1156,6 @@ describe("pages the relay hosts live", () => {
   });
 
   it("reads a format-2 note the relay hosts as its text", async () => {
-    admitBodySequenceNotes(true);
-    cleanup.push(async () => admitBodySequenceNotes(false));
     const { read } = await livePage(undefined, seededNote());
     const { markdown } = (await answer(await read())) as { markdown: string };
     expect(markdown).toMatch(/^---\nstatus: draft\n---\n\n# Trip plan\n/);

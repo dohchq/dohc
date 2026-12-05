@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { notifyDesktopReadiness, observeDesktopReadiness } from "./desktopReadinessChanges";
 import { notifyRelayWrite } from "./relayWriteChanges";
-import { fixture, binding, host, scope } from "./liveTickets.test-helper";
+import { baselineBytes, fixture, binding, host, scope } from "./liveTickets.test-helper";
 import type { LiveDocumentBaselineRegistrationInput } from "./storage";
 import type { StorageContext } from "./storage/context";
 
@@ -49,7 +49,7 @@ it("wakes baseline waits from validated registration, refusals and transaction e
   const stop = observeDesktopReadiness(f.storage, { ...scope, path: binding.currentPath }, changed);
   const input: LiveDocumentBaselineRegistrationInput = {
     host,
-    baselineBytes: new Uint8Array([0, 0]),
+    baselineBytes,
     registeredAtMs: 10,
     evidence: {
       version: 1,

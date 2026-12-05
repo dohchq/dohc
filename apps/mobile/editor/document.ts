@@ -4,7 +4,7 @@ import {
   RECORD_ID_FRONTMATTER_KEY,
   type FieldDefinition,
 } from "@dohc/workspace-contracts/collection";
-import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { markdownToYDoc, NoteDoesNotFitError, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { mountLiveBodyEditor } from "@dohc/ydoc-projection/browser-editor";
 import {
   frontmatterEditsRefused,
@@ -266,7 +266,7 @@ export function mountDocument(page: PageConfig) {
     readOnly?.destroy();
     readOnly = null;
     body.replaceChildren();
-    const doc = page.large ? null : markdownToYDoc(markdown);
+    const doc = page.large ? null : fittingNote(markdown);
     if (doc === null) {
       activeDoc = null;
       activeLive = false;
@@ -433,4 +433,13 @@ function followCaretAboveKeyboard(toolbar: EditorToolbar) {
   window.visualViewport?.addEventListener("resize", syncViewport);
   window.visualViewport?.addEventListener("scroll", syncViewport);
   return { reveal, syncLayout };
+}
+
+function fittingNote(markdown: string): Y.Doc | null {
+  try {
+    return markdownToYDoc(markdown);
+  } catch (error) {
+    if (error instanceof NoteDoesNotFitError) return null;
+    throw error;
+  }
 }

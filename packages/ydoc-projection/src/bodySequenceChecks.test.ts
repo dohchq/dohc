@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { readBodySequence } from "./bodySequenceYjs.js";
 import {
@@ -16,10 +16,8 @@ import {
   type Change,
   type Person,
 } from "./bodySequenceChecksTestSupport.js";
-import { getDohcProseMirrorSchema, markdownToYDoc, yDocToMarkdown } from "./import-export.js";
+import { getDohcProseMirrorSchema, formatOneNote, yDocToMarkdown } from "./import-export.js";
 import {
-  admitBodySequenceNotes,
-  createLiveMarkdownHistoryValidator,
   createLiveMarkdownJournalValidator,
   createLiveMarkdownRegistrationValidator,
   liveEditFitsCopy,
@@ -33,9 +31,6 @@ const PATH = "notes/shared.md";
 const POLICY = WORKER_LIVE_VALIDATION_POLICY;
 const register = createLiveMarkdownRegistrationValidator(POLICY);
 const admit = createLiveMarkdownJournalValidator(POLICY);
-const engineReaderAdmit = createLiveMarkdownJournalValidator(POLICY, true);
-const activate = createLiveMarkdownHistoryValidator(POLICY);
-const SEEDS = Number(process.env.BODY_SEQUENCE_CHECK_SEEDS ?? 3);
 const CLEANUP_SEEDS = Number(process.env.BODY_SEQUENCE_CLEANUP_SEEDS ?? 20);
 
 const documentFor = (checkpoint: Uint8Array) => ({
@@ -93,107 +88,8 @@ function relay(baseline: Uint8Array, seen?: (row: Seen) => void) {
   };
 }
 
-const OFF = {
-  room: false,
-  cut: "accepted",
-  journal: "refused: invalid-schema (admitted-cut)",
-  engineReader: "refused: invalid-schema (final)",
-  registration: "refused: invalid-schema (registration-input)",
-};
-
 const COUNTS = [2, 3, 4];
 const SETUPS = COUNTS.flatMap((people) => ARRIVALS.map((arrive) => [people, arrive] as const));
-
-describe("with the relay's setting off, a format-2 note that people edit as section 4 says", () => {
-  it("is refused at registration", () => {
-    const baseline = seededNote();
-    expect(
-      said(register({ document: documentFor(baseline), currentPath: PATH, checkpoint: baseline })),
-    ).toBe(OFF.registration);
-  });
-
-  it.each(SETUPS)(
-    "%i people, changes arriving %s: every check but the ordered cut refuses every change",
-    (people, arrive) => {
-      for (let seed = 1; seed <= SEEDS; seed++)
-        for (const gc of [true, false]) {
-          const baseline = seededNote();
-          const document = documentFor(baseline);
-          const next = random(seed * 7919 + people);
-          const hub = relay(baseline, ({ change, taken, room, earlier }) => {
-            const input = {
-              document,
-              currentPath: PATH,
-              checkpoint: baseline,
-              suffix: [...earlier],
-              candidate: taken,
-            };
-            const cut = validateOrderedLiveUpdateCut(
-              {
-                mode: "journal-candidate",
-                checkpoint: baseline,
-                suffix: [...earlier],
-                candidate: taken,
-              },
-              POLICY,
-            );
-            if (cut.kind === "accepted") cut.cut.document.destroy();
-            const replay = new Y.Doc({ gc: false });
-            Y.applyUpdate(replay, baseline);
-            for (const row of [...earlier, taken]) Y.applyUpdate(replay, row);
-            const state = Y.encodeStateAsUpdate(replay);
-            replay.destroy();
-            expect(
-              {
-                room,
-                cut:
-                  cut.kind === "accepted"
-                    ? "accepted"
-                    : `refused: ${cut.reason} at ${JSON.stringify(cut.stage)}`,
-                journal: said(admit(input)),
-                engineReader: said(engineReaderAdmit(input)),
-                registration: said(
-                  register({ document: documentFor(state), currentPath: PATH, checkpoint: state }),
-                ),
-              },
-              `seed ${String(seed)}, gc ${String(gc)}, ${change.kind} from ${String(change.from)}`,
-            ).toEqual(OFF);
-          });
-          const team = Array.from({ length: people }, (_, index) =>
-            openPerson(baseline, 10 * (index + 1), { gc }),
-          );
-          for (let round = 0; round < 3; round++) {
-            for (const each of team)
-              for (let changes = 1 + Math.floor(next() * 3); changes > 0; changes--)
-                randomChange(each, next);
-            deliver(team, hub, arrive, next);
-            const stored = storedReading(hub.room);
-            for (const each of team)
-              expect(readBodySequence(schema, each.doc).toJSON(), `seed ${String(seed)}`).toEqual(
-                stored,
-              );
-          }
-          expect(
-            said(
-              activate(
-                {
-                  document,
-                  currentPath: PATH,
-                  checkpoint: baseline,
-                  suffix: hub.rows.slice(0, -1),
-                  candidate: hub.rows.at(-1)!,
-                },
-                { from: 0, visit: () => {} },
-              ),
-            ),
-          ).toBe("refused: invalid-schema (admitted-cut)");
-          for (const each of team) each.doc.destroy();
-          hub.room.destroy();
-        }
-    },
-    600_000,
-  );
-});
 
 interface Unnamed {
   readonly client: number;
@@ -505,10 +401,7 @@ function boldAgainstDelete(yjsCleanup: boolean) {
   return { hub, bolder, deleter, typist, reader, bold };
 }
 
-describe("formatting that Yjs deletes on its own when changes meet, on a relay that admits format-2 notes", () => {
-  beforeAll(() => admitBodySequenceNotes(true));
-  afterAll(() => admitBodySequenceNotes(false));
-
+describe("formatting that Yjs deletes on its own when changes meet", () => {
   it.each(EDITS)(
     "%s, by pages that let Yjs clean: a document that never declares the sequence deletes none of it, and every page that sends ends as the stored note",
     (edits) => {
@@ -605,7 +498,7 @@ describe("formatting that Yjs deletes on its own when changes meet, on a relay t
 });
 
 function paragraphsOfLines(): Uint8Array {
-  const doc = markdownToYDoc(`${LINES.join("\n\n")}\n`, { clientID: 1 });
+  const doc = formatOneNote(`${LINES.join("\n\n")}\n`, { clientID: 1 });
   const baseline = Y.encodeStateAsUpdate(doc);
   doc.destroy();
   return baseline;

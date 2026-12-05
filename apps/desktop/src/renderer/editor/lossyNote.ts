@@ -1,3 +1,4 @@
+import type { NoteVerdict } from "@dohc/ydoc-projection/lossy-markdown";
 import { useEffect, useRef, useState } from "react";
 import * as Y from "yjs";
 import checkerUrl from "./lossyNote.worker.ts?worker&url";
@@ -19,9 +20,10 @@ const STORED_VERDICTS = "dohc.lossyNoteVerdicts";
 // the Chromium whose Unicode tables the parser uses. A dev server's file name
 // doesn't change with its contents, so it stores none.
 const checker = `${checkerUrl.slice(checkerUrl.lastIndexOf("/") + 1)} ${navigator.userAgent}`;
+const VERDICTS: readonly unknown[] = ["clear", "lossy", "unfit"] satisfies NoteVerdict[];
 const verdicts = storedVerdicts();
-const checks = new Map<string, Promise<boolean>>();
-type Answer = { lossy: boolean };
+const checks = new Map<string, Promise<NoteVerdict>>();
+type Answer = { verdict: NoteVerdict };
 const requests = new Map<
   number,
   {
@@ -34,7 +36,7 @@ let worker: Worker | null = null;
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
 let nextId = 0;
 
-function storedVerdicts(): Map<string, boolean> {
+function storedVerdicts(): Map<string, NoteVerdict> {
   if (import.meta.env.DEV) return new Map();
   try {
     const stored: unknown = JSON.parse(localStorage.getItem(STORED_VERDICTS) ?? "null");
@@ -44,8 +46,8 @@ function storedVerdicts(): Map<string, boolean> {
     return new Map(
       entries
         .filter(
-          (entry): entry is [string, boolean] =>
-            Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "boolean",
+          (entry): entry is [string, NoteVerdict] =>
+            Array.isArray(entry) && typeof entry[0] === "string" && VERDICTS.includes(entry[1]),
         )
         .slice(-VERDICT_LIMIT),
     );
@@ -54,9 +56,9 @@ function storedVerdicts(): Map<string, boolean> {
   }
 }
 
-function remember(contentHash: string, lossy: boolean): void {
+function remember(contentHash: string, verdict: NoteVerdict): void {
   verdicts.delete(contentHash);
-  verdicts.set(contentHash, lossy);
+  verdicts.set(contentHash, verdict);
   if (verdicts.size > VERDICT_LIMIT) verdicts.delete(verdicts.keys().next().value!);
   if (import.meta.env.DEV) return;
   try {
@@ -91,13 +93,15 @@ function startWorker(): Worker {
   started.onerror = () => {
     if (worker === started) stop(new Error("The note check stopped."));
   };
-  started.onmessage = ({ data }: MessageEvent<{ id: number; lossy?: boolean; error?: string }>) => {
+  started.onmessage = ({
+    data,
+  }: MessageEvent<{ id: number; verdict?: NoteVerdict; error?: string }>) => {
     if (worker !== started) return;
     const request = requests.get(data.id);
     if (!request) return;
     requests.delete(data.id);
     clearTimeout(request.timer);
-    if (typeof data.lossy === "boolean") request.resolve({ lossy: data.lossy });
+    if (VERDICTS.includes(data.verdict)) request.resolve({ verdict: data.verdict! });
     else request.reject(new Error(data.error ?? "The note check failed."));
     if (!requests.size) idle();
   };
@@ -114,7 +118,7 @@ export function warmLossyNoteCheck(): void {
   }
 }
 
-export function knownLossyNoteVerdict(contentHash: string): boolean | undefined {
+export function knownLossyNoteVerdict(contentHash: string): NoteVerdict | undefined {
   return verdicts.get(contentHash);
 }
 
@@ -140,15 +144,15 @@ function ask(
 }
 
 /** Rejects when the worker fails; the caller treats that note as lossy. */
-export function checkLossyNote(contentHash: string, markdown: string): Promise<boolean> {
+export function checkLossyNote(contentHash: string, markdown: string): Promise<NoteVerdict> {
   const known = verdicts.get(contentHash);
   if (known !== undefined) return Promise.resolve(known);
   const running = checks.get(contentHash);
   if (running) return running;
   const check = ask({ markdown })
-    .then(({ lossy }) => {
-      remember(contentHash, lossy);
-      return lossy;
+    .then(({ verdict }) => {
+      remember(contentHash, verdict);
+      return verdict;
     })
     .finally(() => {
       checks.delete(contentHash);
@@ -157,7 +161,7 @@ export function checkLossyNote(contentHash: string, markdown: string): Promise<b
   return check;
 }
 
-export type LossyNoteCheck = "checking" | "lossy" | "clear";
+export type LossyNoteCheck = "checking" | NoteVerdict;
 
 /**
  * The check for one open of one version of a note. It judges only a read that
@@ -184,7 +188,7 @@ export function useLossyNote(input: {
     note: input.note,
     readSeq: input.readSeq,
     clear: null as string | null,
-    lossy: false,
+    refused: null as "lossy" | "unfit" | null,
     carried: null as string | null,
   });
   if (opened.current.open !== input.open) {
@@ -198,7 +202,7 @@ export function useLossyNote(input: {
       note: input.note,
       readSeq: input.readSeq,
       clear: null,
-      lossy: false,
+      refused: null,
       carried,
     };
   }
@@ -208,7 +212,7 @@ export function useLossyNote(input: {
   const hash =
     input.applies &&
     current.clear === null &&
-    (!input.waiting || current.lossy) &&
+    (!input.waiting || current.refused !== null) &&
     input.readSeq !== current.readSeq &&
     input.markdown !== null
       ? input.contentHash
@@ -219,13 +223,15 @@ export function useLossyNote(input: {
     hash,
     hash === null ? undefined : knownLossyNoteVerdict(hash),
     () =>
-      hash === null || markdown === null ? Promise.resolve(true) : checkLossyNote(hash, markdown),
+      hash === null || markdown === null
+        ? Promise.resolve("lossy")
+        : checkLossyNote(hash, markdown),
   );
   if (!input.applies) return { state: "clear", checkedHash: null };
-  if (verdict === false && hash !== null) current.clear = hash;
+  if (verdict === "clear" && hash !== null) current.clear = hash;
   if (current.clear !== null) return { state: "clear", checkedHash: current.clear };
-  if (verdict === true) current.lossy = true;
-  if (current.lossy) return { state: "lossy", checkedHash: null };
+  if (verdict === "lossy" || verdict === "unfit") current.refused = verdict;
+  if (current.refused !== null) return { state: current.refused, checkedHash: null };
   if (current.carried !== null && (input.readSeq === current.readSeq || input.markdown === null)) {
     return { state: "clear", checkedHash: current.carried };
   }
@@ -271,13 +277,13 @@ export function useBoundNoteCheck(input: {
   const doc = useRef(input.doc);
   doc.current = input.doc;
   const verdict = useVerdict(input.open, key, undefined, () => {
-    if (!doc.current || input.headSha256 === undefined) return Promise.resolve(true);
+    if (!doc.current || input.headSha256 === undefined) return Promise.resolve("lossy");
     return ask({ state: Y.encodeStateAsUpdate(doc.current), headSha256: input.headSha256 }).then(
-      (answer) => answer.lossy,
+      (answer) => answer.verdict,
     );
   });
   if (!asks) return "clear";
-  return verdict === undefined ? "checking" : verdict ? "lossy" : "clear";
+  return verdict ?? "checking";
 }
 
 const docIds = new WeakMap<Y.Doc, number>();
@@ -294,12 +300,16 @@ function docId(doc: Y.Doc): number {
 function useVerdict(
   open: string,
   key: string | null,
-  known: boolean | undefined,
-  check: () => Promise<boolean>,
-): boolean | undefined {
-  const [answer, setAnswer] = useState<{ open: string; key: string; lossy: boolean } | null>(null);
+  known: NoteVerdict | undefined,
+  check: () => Promise<NoteVerdict>,
+): NoteVerdict | undefined {
+  const [answer, setAnswer] = useState<{
+    open: string;
+    key: string;
+    verdict: NoteVerdict;
+  } | null>(null);
   const verdict =
-    key === null ? undefined : answer?.open === open && answer.key === key ? answer.lossy : known;
+    key === null ? undefined : answer?.open === open && answer.key === key ? answer.verdict : known;
   const run = useRef(check);
   run.current = check;
   const unanswered = key !== null && verdict === undefined;
@@ -308,9 +318,9 @@ function useVerdict(
     let live = true;
     void run
       .current()
-      .catch(() => true)
-      .then((lossy) => {
-        if (live) setAnswer({ open, key, lossy });
+      .catch((): NoteVerdict => "lossy")
+      .then((verdict) => {
+        if (live) setAnswer({ open, key, verdict });
       });
     return () => {
       live = false;

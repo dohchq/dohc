@@ -2632,13 +2632,10 @@ describe("private baseline upload", () => {
     const encode = (length: number) => {
       const doc = new Y.Doc({ gc: false });
       doc.clientID = 1;
-      doc.getMap("meta").set("schemaVersion", 1);
-      const paragraph = new Y.XmlElement("paragraph"),
-        text = new Y.XmlText();
-      paragraph.insert(0, [text]);
-      doc.getXmlFragment("body").insert(0, [paragraph]);
-      text.insert(0, "x".repeat(length));
-      text.delete(0, text.length);
+      doc.getMap("meta").set("schemaVersion", 2);
+      const sequence = doc.getText("sequence");
+      sequence.insert(0, "x".repeat(length), {});
+      sequence.delete(0, sequence.length);
       const update = Y.encodeStateAsUpdate(doc);
       doc.destroy();
       return update;

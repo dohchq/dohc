@@ -136,7 +136,7 @@ function note(format?: number, words = "Packing list") {
   return doc;
 }
 
-const sequenceNote = () => markdownToYDoc("Packing list", { bodySequence: true });
+const sequenceNote = () => markdownToYDoc("Packing list");
 
 function writes(doc: Y.Doc) {
   let count = 0;
@@ -309,7 +309,7 @@ describe("the live document", () => {
     const { changed } = follow();
     changed(provider(sequenceNote()));
     const [first] = hoisted.mounted;
-    const next = markdownToYDoc("Converted list", { bodySequence: true });
+    const next = markdownToYDoc("Converted list");
     changed(provider(next));
     const [, second] = hoisted.mounted;
     expect(hoisted.mounted).toHaveLength(2);

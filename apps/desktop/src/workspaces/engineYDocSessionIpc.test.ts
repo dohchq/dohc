@@ -18,6 +18,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   documentEditUpdate,
   documentMarkdown,
+  formatOneNote,
   markdownToYDoc,
   type DocumentEdit,
 } from "@dohc/ydoc-projection";
@@ -35,6 +36,8 @@ import {
   DOCUMENT_EDIT_PENDING_WARNING,
   EngineYDocArrivals,
   LiveDocumentEditAppliedError,
+  NOTE_FORMAT_ONE_LIVE_MESSAGE,
+  NOTE_FORMAT_ONE_WAITING_MESSAGE,
   type EngineYDocIpcSender,
   type EngineYDocSessionCapture,
   type EngineYDocSessionProvider,
@@ -163,7 +166,9 @@ interface TestHarnessOptions {
   ownerDraftState?: Parameters<typeof createEngineYDocSessionIpc>[0]["ownerDraftState"];
   onPendingShareMayChange?: (workspaceId: string) => void;
   onOwnerOpened?: (workspaceId: string, path: string) => void;
-  onOwnerClosed?: (workspace: { workspaceId: string; attachmentId: symbol }, path: string) => void;
+  releaseIdleLiveHosting?: Parameters<
+    typeof createEngineYDocSessionIpc
+  >[0]["releaseIdleLiveHosting"];
   livePaused?: (
     workspaceId: string,
     binding: { readonly objectId: string; readonly lineageClaimId: string },
@@ -228,7 +233,7 @@ function harness(session = providerSession(), options: TestHarnessOptions = {}) 
     ownerDraftState: options.ownerDraftState,
     onPendingShareMayChange: options.onPendingShareMayChange,
     onOwnerOpened: options.onOwnerOpened,
-    onOwnerClosed: options.onOwnerClosed,
+    releaseIdleLiveHosting: options.releaseIdleLiveHosting,
     livePaused: options.livePaused,
     resolveDocumentPath,
     onError,
@@ -322,63 +327,6 @@ describe("engine Y.Doc IPC adapter", () => {
       } finally {
         await h.ipc.shutdown();
       }
-    }
-  });
-
-  it.each([
-    ["an owner-bound note", { ownerBound: true }, false, true],
-    ["a plain unshared note", { ownerBound: false }, false, true],
-    ["a shared view's note", { ownerBound: true }, true, false],
-    [
-      "a close the engine refused",
-      {
-        ownerBound: true,
-        close: vi.fn(async () => {
-          throw new Error("still held");
-        }),
-      },
-      false,
-      false,
-    ],
-  ])(
-    "reports the owner's close of %s only once its release succeeds",
-    async (_name, input, shared, reported) => {
-      const onOwnerClosed = vi.fn();
-      const h = harness(providerSession(input), { onOwnerClosed });
-      const sender = new FakeSender(7);
-      try {
-        await h.ipc.open(sender, openPayload);
-        h.setReadOnly(shared);
-        expect(onOwnerClosed).not.toHaveBeenCalled();
-        await h.ipc.close(sender, { sessionId: openPayload.sessionId });
-        expect(onOwnerClosed.mock.calls).toEqual(
-          reported
-            ? [
-                [
-                  expect.objectContaining({
-                    workspaceId: DOCUMENT.workspaceId,
-                    attachmentId: AUTHORITY_ID,
-                  }),
-                  DOCUMENT.path,
-                ],
-              ]
-            : [],
-        );
-      } finally {
-        await h.ipc.shutdown();
-      }
-      expect(onOwnerClosed).toHaveBeenCalledTimes(reported ? 1 : 0);
-    },
-  );
-
-  it("does not report an owner's close when the app shuts down or the workspace detaches", async () => {
-    for (const end of ["shutdown", "detach"] as const) {
-      const onOwnerClosed = vi.fn();
-      const h = harness(providerSession({ ownerBound: true }), { onOwnerClosed });
-      await h.ipc.open(new FakeSender(7), openPayload);
-      if (end === "detach") await h.ipc.retireAuthority(AUTHORITY_ID);
-      await h.ipc.shutdown();
-      expect(onOwnerClosed).not.toHaveBeenCalled();
     }
   });
 
@@ -2579,6 +2527,88 @@ describe("engine Y.Doc IPC adapter", () => {
     },
   );
 
+  const formatOneRefusal = (reason: "live" | "waiting") =>
+    new DaemonRefusalError(
+      { code: "OVERLOADED", message: `ydoc-note-format-one-${reason}`, retry: "afterBackoff" },
+      undefined,
+    );
+
+  it("has the server let go of an owner's old-format note, then opens it once", async () => {
+    const releaseIdleLiveHosting = vi.fn(async () => true);
+    const h = harness(providerSession(), { releaseIdleLiveHosting });
+    vi.mocked(h.capture.openYDocSession).mockRejectedValueOnce(formatOneRefusal("live"));
+    await expect(h.ipc.open(new FakeSender(7), openPayload)).resolves.toMatchObject({
+      available: true,
+    });
+    expect(releaseIdleLiveHosting).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ workspaceId: DOCUMENT.workspaceId, rootPath: "C:/workspace" }),
+      DOCUMENT.path,
+    );
+    expect(h.capture.openYDocSession).toHaveBeenCalledTimes(2);
+    await h.ipc.shutdown();
+  });
+
+  it("holds an old-format note read-only and says why when the server keeps hosting it", async () => {
+    const releaseIdleLiveHosting = vi.fn(async () => false);
+    const h = harness(providerSession(), { releaseIdleLiveHosting });
+    vi.mocked(h.capture.openYDocSession).mockRejectedValue(formatOneRefusal("live"));
+    await expect(h.ipc.open(new FakeSender(7), openPayload)).resolves.toEqual({
+      available: false,
+      engineRefusedOpen: {
+        detail: "OVERLOADED ydoc-note-format-one-live",
+        message: NOTE_FORMAT_ONE_LIVE_MESSAGE,
+      },
+    });
+    expect(releaseIdleLiveHosting).toHaveBeenCalledOnce();
+    expect(h.capture.openYDocSession).toHaveBeenCalledOnce();
+    await h.ipc.shutdown();
+  });
+
+  it("keeps the server hosting an old-format note whose changes haven't synced, and says so", async () => {
+    const releaseIdleLiveHosting = vi.fn(async () => true);
+    const h = harness(providerSession(), { releaseIdleLiveHosting });
+    vi.mocked(h.capture.openYDocSession).mockRejectedValue(formatOneRefusal("waiting"));
+    await expect(h.ipc.open(new FakeSender(7), openPayload)).resolves.toEqual({
+      available: false,
+      engineRefusedOpen: {
+        detail: "OVERLOADED ydoc-note-format-one-waiting",
+        message: NOTE_FORMAT_ONE_WAITING_MESSAGE,
+      },
+    });
+    expect(releaseIdleLiveHosting).not.toHaveBeenCalled();
+    expect(h.capture.openYDocSession).toHaveBeenCalledOnce();
+    await h.ipc.shutdown();
+  });
+
+  it("opens again only once when the rebuilt note is still refused", async () => {
+    const releaseIdleLiveHosting = vi.fn(async () => true);
+    const h = harness(providerSession(), { releaseIdleLiveHosting });
+    vi.mocked(h.capture.openYDocSession).mockRejectedValue(formatOneRefusal("live"));
+    await expect(h.ipc.open(new FakeSender(7), openPayload)).resolves.toMatchObject({
+      available: false,
+      engineRefusedOpen: { detail: "OVERLOADED ydoc-note-format-one-live" },
+    });
+    expect(releaseIdleLiveHosting).toHaveBeenCalledOnce();
+    expect(h.capture.openYDocSession).toHaveBeenCalledTimes(2);
+    await h.ipc.shutdown();
+  });
+
+  it("does not ask the server to let go of a note a shared view opens", async () => {
+    const releaseIdleLiveHosting = vi.fn(async () => true);
+    const sharedCapture: EngineYDocSessionCapture = {
+      openYDocSession: vi.fn(() => Promise.reject(formatOneRefusal("live"))),
+    };
+    const h = harness(providerSession(), {
+      releaseIdleLiveHosting,
+      sharedCaptureFor: async () => sharedCapture,
+    });
+    h.setReadOnly(true);
+    await h.ipc.open(new FakeSender(7), openPayload);
+    expect(releaseIdleLiveHosting).not.toHaveBeenCalled();
+    expect(sharedCapture.openYDocSession).toHaveBeenCalledOnce();
+    await h.ipc.shutdown();
+  });
+
   // Each of these notes edits its file directly: a note too large to seed, a
   // path the engine keeps out of live sessions, and answers no retry clears.
   it.each([
@@ -2740,9 +2770,9 @@ describe("engine Y.Doc IPC adapter", () => {
     function editableSession(
       trace: string[] = [],
       markdown = "# Plan\n\nBefore.",
-      bodySequence = false,
+      makeNote = formatOneNote,
     ) {
-      const doc = markdownToYDoc(markdown, { bodySequence });
+      const doc = makeNote(markdown);
       const session = providerSession({
         doc,
         applyDecidedLocalUpdate: vi.fn(async (decide, onArmed) => {
@@ -2995,7 +3025,7 @@ describe("engine Y.Doc IPC adapter", () => {
     });
 
     it("tells the agent when a person's join took a kind change but not the text", async () => {
-      const session = editableSession([], "# Plan\n\nBefore.", true);
+      const session = editableSession([], "# Plan\n\nBefore.", markdownToYDoc);
       const h = harness(session);
       await h.ipc.open(new FakeSender(7), openPayload);
       const join = documentEditUpdate(

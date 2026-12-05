@@ -30,7 +30,7 @@ function opensWithH1(doc: Y.Doc): boolean {
   return answer;
 }
 
-const note = (markdown: string) => markdownToYDoc(markdown, { bodySequence: true });
+const note = (markdown: string) => markdownToYDoc(markdown);
 
 describe("bodySequenceOpensWithH1", () => {
   it.each([

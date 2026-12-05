@@ -98,7 +98,7 @@ it.each([
   ["live", { status: "preparing" }, "starting"],
   ["live", { status: "unavailable", reason: "live-start-failing" }, "starting"],
   ["live", { status: "unavailable" }, undefined],
-  ["live", { status: "unavailable", reason: "note-format-off" }, undefined],
+  ["live", { status: "unavailable", reason: "note-format-old" }, undefined],
   ["live", { status: "unavailable", reason: "session-host-refused" }, "off"],
   ["starting", { status: "unavailable", reason: "live-document-without-lineage" }, "off"],
   ["starting", { status: "unavailable" }, "starting"],

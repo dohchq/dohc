@@ -492,8 +492,8 @@ export function serviceHostReadiness(options: {
       if (!(error instanceof ServiceActivationDamaged)) throw error;
       return { ...base, status: "unavailable", reason: "session-host-diverged" };
     }
-    if (saved && storage.liveNoteFormatOff(saved.binding))
-      return { ...base, status: "unavailable", reason: "note-format-off" };
+    if (saved && storage.liveNoteFormatOld(saved.binding))
+      return { ...base, status: "unavailable", reason: "note-format-old" };
     if (row.note.state !== "live" || !saved?.completed) return starting();
     const document = {
       workspaceId: row.workspaceId,

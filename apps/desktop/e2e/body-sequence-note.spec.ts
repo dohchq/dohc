@@ -21,8 +21,6 @@ type Bridge = Pick<DohcDesktopBridge, "cloudEnableSync">;
 const WORKSPACE_ID = "body-sequence-note";
 const PATH = "plan.md";
 const env = {
-  DOHC_ENGINE_NOTE_BODY_SEQUENCE: "1",
-  DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE: "1",
   DOHC_TEST_SYNC_DEBOUNCE_MS: "150",
   DOHC_TEST_SYNC_BACKOFF_MS: "250",
 };
@@ -69,7 +67,7 @@ test("a format-2 note edits, undoes, saves, splits, reloads and restarts @body-s
     await writeWorkspaceFiles(temp, [{ path: PATH, contents: "# Plan\n\nPack bags.\n" }]);
     relay = await spawnSyncRelay({
       dbPath: join(temp.baseDir, "relay", "relay.sqlite"),
-      env: { DOHC_RELAY_ENGINE_API_MIN: "2", DOHC_RELAY_BODY_SEQUENCE_NOTES: "1" },
+      env: { DOHC_RELAY_ENGINE_API_MIN: "2" },
     });
     await seedWorkspaceRegistry(temp, [{ workspaceId: WORKSPACE_ID, rootPath: temp.rootPath }]);
     await seedCloudCredentials(temp, {

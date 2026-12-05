@@ -17,12 +17,7 @@ import { spawnSyncRelay } from "../helpers/syncRelay";
 const WORKSPACE_ID = "server-seeded";
 const OWNER = "server-seeded-owner";
 const TOKEN = `test:${OWNER}`;
-const FORMAT_TWO = {
-  DOHC_RELAY_ENGINE_API_MIN: "2",
-  DOHC_RELAY_BODY_SEQUENCE_NOTES: "1",
-  DOHC_ENGINE_NOTE_BODY_SEQUENCE: "1",
-  DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE: "1",
-};
+const FORMAT_TWO = { DOHC_RELAY_ENGINE_API_MIN: "2" };
 const NOTE = "Alpha.md";
 
 test("the server's copy writes a note it opens first in format 2", async () => {

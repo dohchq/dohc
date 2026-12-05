@@ -15,6 +15,8 @@ import {
   type LiveDocumentKind,
 } from "@dohc/workspace-contracts/live-documents";
 import {
+  isNoteFormatOneLiveRefusal,
+  isNoteFormatOneWaitingRefusal,
   isOwnerOutboxFrozenRefusal,
   isRestoreFencedRefusal,
   isYdocArtifactAssetsInvalidRefusal,
@@ -193,9 +195,9 @@ interface EngineYDocSessionIpcOptions {
   ) => boolean;
   /** The owner opened a document of their own workspace in an editor here, not a shared view's, that the engine holds an owner binding for. */
   onOwnerOpened?: (workspaceId: string, path: string) => void;
-  onOwnerClosed?: (workspace: EngineYDocWorkspace, path: string) => void;
   // An owner's edit of a shared note is in its queue for the server.
   onOwnerEdit?: (workspaceId: string) => void;
+  releaseIdleLiveHosting?: (workspace: EngineYDocWorkspace, path: string) => Promise<boolean>;
   /** The person typing on this computer: the account, or this installation's id when signed out. */
   localPersonId: () => string;
 }
@@ -575,8 +577,8 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
   readonly #onLiveEditsPaused: EngineYDocSessionIpcOptions["onLiveEditsPaused"];
   readonly #livePaused: EngineYDocSessionIpcOptions["livePaused"];
   readonly #onOwnerOpened: EngineYDocSessionIpcOptions["onOwnerOpened"];
-  readonly #onOwnerClosed: EngineYDocSessionIpcOptions["onOwnerClosed"];
   readonly #onOwnerEdit: EngineYDocSessionIpcOptions["onOwnerEdit"];
+  readonly #releaseIdleLiveHosting: EngineYDocSessionIpcOptions["releaseIdleLiveHosting"];
   readonly #localPersonId: EngineYDocSessionIpcOptions["localPersonId"];
   readonly #arrivals = new EngineYDocArrivals();
   readonly #admissionWaits = new Map<EngineYDocIpcSender, Map<string, SharedAdmissionWait>>();
@@ -604,8 +606,8 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
     this.#onLiveEditsPaused = options.onLiveEditsPaused;
     this.#livePaused = options.livePaused;
     this.#onOwnerOpened = options.onOwnerOpened;
-    this.#onOwnerClosed = options.onOwnerClosed;
     this.#onOwnerEdit = options.onOwnerEdit;
+    this.#releaseIdleLiveHosting = options.releaseIdleLiveHosting;
     this.#localPersonId = options.localPersonId;
     this.#documentReservations = new DocumentMutationReservations();
     this.#owner = new EngineYDocSessionOwner({
@@ -830,7 +832,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
         let recordWriteHeld: () => boolean = () => false;
         let markObjectChanged: () => void = () => undefined;
         try {
-          provider = await capture.openYDocSession({
+          const openInput: Parameters<EngineYDocSessionCapture["openYDocSession"]>[0] = {
             ...(!shared && input.allowLossySourceSha256
               ? { allowLossySourceSha256: input.allowLossySourceSha256 }
               : {}),
@@ -935,6 +937,15 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
                 }),
               );
             },
+          };
+          provider = await capture.openYDocSession(openInput).catch(async (error: unknown) => {
+            if (
+              shared ||
+              !isNoteFormatOneLiveRefusal(error) ||
+              !(await this.#releaseIdleLiveHosting?.(workspace, canonicalPath))
+            )
+              throw error;
+            return capture.openYDocSession(openInput);
           });
         } catch (error) {
           delivery = "discarded";
@@ -1014,6 +1025,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
         ...(owned.provider.versionId ? { versionId: owned.provider.versionId } : {}),
         artifactAssets: owned.provider.artifactAssets ?? [],
         lineageGeneration: opened.lineageGeneration,
+        ...(owned.provider.keptEditsPath ? { keptEditsPath: owned.provider.keptEditsPath } : {}),
       });
     }
     if (opened.kind === "cancelled") {
@@ -1773,15 +1785,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
   async close(sender: EngineYDocIpcSender, payload: ClosePayload): Promise<void> {
     const input = CloseEngineYDocSessionPayload.parse(payload);
     this.#admissionWaits.get(sender)?.get(input.sessionId)?.cancel.abort();
-    const caller = this.#caller(sender, input.sessionId);
-    const open = this.#owner.accessSession(caller, ({ workspace, path, provider }) => ({
-      workspace,
-      path,
-      owned: provider.contentKind === "richdoc" && !this.#isSharedView(workspace),
-    }));
-    const release = await this.#owner.release(caller);
-    if (release.kind === "released" && open.kind === "available" && open.value.owned)
-      this.#onOwnerClosed?.(open.value.workspace, open.value.path);
+    await this.#owner.release(this.#caller(sender, input.sessionId));
   }
 
   async waitForAdmission(sender: EngineYDocIpcSender, payload: OpenPayload): Promise<boolean> {
@@ -1970,15 +1974,40 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
     }
     const held = OPEN_REFUSALS_THAT_HOLD_EDITING.find(({ refused }) => refused(error));
     return held
-      ? unavailableOpen({ engineRefusedOpen: { detail: held.detail } })
+      ? unavailableOpen({
+          engineRefusedOpen: {
+            detail: held.detail,
+            ...(held.message ? { message: held.message } : {}),
+          },
+        })
       : unavailableOpen();
   }
 }
 
-const OPEN_REFUSALS_THAT_HOLD_EDITING = [
+export const NOTE_FORMAT_ONE_LIVE_MESSAGE =
+  "dohc could not rebuild this note in the new note format because live editing still holds it. Try again once nobody is editing it live.";
+
+export const NOTE_FORMAT_ONE_WAITING_MESSAGE =
+  "dohc could not rebuild this note in the new note format because changes to it haven't finished syncing. Try again once they sync.";
+
+const OPEN_REFUSALS_THAT_HOLD_EDITING: readonly {
+  refused: (error: unknown) => boolean;
+  detail: string;
+  message?: string;
+}[] = [
   { refused: isOwnerOutboxFrozenRefusal, detail: "INVALID_PARAMS owner-outbox-frozen" },
   { refused: isRestoreFencedRefusal, detail: "INVALID_PARAMS restore-fenced" },
-] as const;
+  {
+    refused: isNoteFormatOneLiveRefusal,
+    detail: "OVERLOADED ydoc-note-format-one-live",
+    message: NOTE_FORMAT_ONE_LIVE_MESSAGE,
+  },
+  {
+    refused: isNoteFormatOneWaitingRefusal,
+    detail: "OVERLOADED ydoc-note-format-one-waiting",
+    message: NOTE_FORMAT_ONE_WAITING_MESSAGE,
+  },
+];
 
 export const DOCUMENT_EDIT_PENDING_WARNING =
   "Saved locally. The shared file update is pending. Do not repeat this edit.";

@@ -70,7 +70,7 @@ describe("engine-seeded documents", () => {
       const doc = new Y.Doc({ gc: false });
       try {
         Y.applyUpdate(doc, Uint8Array.from(bytes));
-        expect(doc.getMap("meta").get("schemaVersion")).toBe(1);
+        expect(doc.getMap("meta").get("schemaVersion")).toBe(2);
         expect(getDohcYDocFrontmatter(doc)).toEqual({ id: cleanup.sourceId });
         expect(admitted(bytes).projectedMarkdown).not.toContain(cleanup.targetId);
       } finally {
@@ -106,11 +106,7 @@ describe("engine-seeded documents", () => {
       Y.applyUpdate(right, seed, "engine");
       expect(right.clientID).not.toBe(seedClients[0]);
       const vector = Y.encodeStateVector(left);
-      const paragraph = new Y.XmlElement("paragraph");
-      const text = new Y.XmlText();
-      paragraph.insert(0, [text]);
-      text.insert(0, "Editor after seed");
-      left.getXmlFragment("body").push([paragraph]);
+      left.getText("sequence").insert(1, "Editor after seed", {});
       right.getMap("frontmatter").set("reviewed", true);
       const edits = [
         Y.encodeStateAsUpdate(left, vector),

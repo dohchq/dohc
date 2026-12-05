@@ -192,23 +192,16 @@ describe("sync relay startup guards", () => {
     expect(await codeFor("/sync/account/sessions")).not.toMatch(/^api_version/);
   });
 
-  it.each([
-    [{ DOHC_RELAY_ENGINE_API_MIN: "2", DOHC_RELAY_BODY_SEQUENCE_NOTES: "1" }, "1"],
-    [{ DOHC_RELAY_ENGINE_API_MIN: "2" }, null],
-    [{ DOHC_RELAY_BODY_SEQUENCE_NOTES: "1" }, null],
-  ])(
-    "vouches for format-2 notes only when it requires version 2 and admits them: %o",
-    async (env, vouches) => {
-      const relay = await spawnRunningRelay(
-        join(await tempRoot("format-two-notes"), "relay.sqlite"),
-        env,
-      );
-      const answer = await fetch(`${relay.baseUrl}/sync/ws-a/log`, {
-        headers: { [RELAY_API_VERSION_HEADER]: "2" },
-      });
-      expect(answer.headers.get(FORMAT_TWO_NOTES_HEADER)).toBe(vouches);
-    },
-  );
+  it("tells older desktops to write new notes in format 2", async () => {
+    const relay = await spawnRunningRelay(
+      join(await tempRoot("format-two-notes"), "relay.sqlite"),
+      {},
+    );
+    const answer = await fetch(`${relay.baseUrl}/sync/ws-a/log`, {
+      headers: { [RELAY_API_VERSION_HEADER]: "2" },
+    });
+    expect(answer.headers.get(FORMAT_TWO_NOTES_HEADER)).toBe("1");
+  });
 
   it.each([
     {

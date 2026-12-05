@@ -580,7 +580,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
       (kind === "markdown" || kind === "drawing") &&
       readAnswered &&
       (!truncated || liveDocumentKind === "scene") &&
-      (large ? allowed !== "lossy" : allowed === "clear") &&
+      (allowed === "clear" || (large && allowed === "checking")) &&
       !props.readOnly,
     kind: liveDocumentKind ?? undefined,
     allowLossySourceSha256: consented && editAnyway?.source ? editAnyway.source : undefined,
@@ -594,6 +594,14 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     if (engine.documentUnavailable || engine.readOnlyWhileEditing) retryEngineOpen();
   }
   useEffect(() => setBound(engine.available), [engine.available]);
+  const keptEditsPath = engine.keptEditsPath;
+  const onButtonNotice = props.onButtonNotice;
+  useEffect(() => {
+    if (keptEditsPath)
+      onButtonNotice?.(
+        `dohc opened this note again from its file. Edits the file didn't have are in ${keptEditsPath}.`,
+      );
+  }, [keptEditsPath]);
   const boundSource = engine.doc?.getMap("meta").get("dohcMarkdownSourceSha256");
   const editingAnyway =
     consented &&
@@ -738,7 +746,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     engine.documentUnavailable ||
     engine.liveHostUnavailable ||
     engine.opening ||
-    lossyNote !== "clear" ||
+    (lossyNote !== "clear" && lossyNote !== "unfit") ||
     engine.engineMayHoldDocument ||
     engine.artifactAssetsInvalid ||
     switchUnresyncedRef.current ||

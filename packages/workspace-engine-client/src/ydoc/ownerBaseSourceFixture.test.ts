@@ -43,17 +43,20 @@ it("the daemon source fixture comes from the real captured Markdown seeder", asy
     expect(seed.seed).toBe(true);
     expect(seed.expectedLineageClaimId).toBeNull();
     const bytes = Array.from(Buffer.from(seed.updateBase64, "base64"));
-    if (process.env.UPDATE_OWNER_SOURCE_FIXTURE === "1") {
-      writeFileSync(fixture, `${JSON.stringify({ markdown, canonical, bytes })}\n`);
-    }
     const retained = JSON.parse(readFileSync(fixture, "utf8")) as {
       markdown: string;
       canonical: string;
       bytes: number[];
+      formatTwoBytes: number[];
     };
+    if (process.env.UPDATE_OWNER_SOURCE_FIXTURE === "1") {
+      writeFileSync(fixture, `${JSON.stringify({ ...retained, formatTwoBytes: bytes })}\n`);
+      retained.formatTwoBytes = bytes;
+    }
     expect(retained.markdown).toBe(markdown);
     expect(retained.canonical).toBe(canonical);
-    for (const update of [bytes, retained.bytes]) {
+    expect(retained.formatTwoBytes).toEqual(bytes);
+    for (const update of [bytes, retained.bytes, retained.formatTwoBytes]) {
       const doc = new Y.Doc();
       try {
         Y.applyUpdate(doc, Uint8Array.from(update));

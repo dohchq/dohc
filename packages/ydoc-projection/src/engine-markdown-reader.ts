@@ -4,6 +4,8 @@ import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
 import { readMarkdownSourceWitness } from "./artifact-markdown.js";
+import { readsBodySequence } from "./bodySequenceStore.js";
+import { readBodySequence } from "./bodySequenceYjs.js";
 import { omitsFinalMarkdownNewline } from "./artifact-markdown-guard.js";
 import {
   sameFrontmatterValue,
@@ -14,10 +16,12 @@ import { recordFrontmatterSourceItems, writeFrontmatterMap } from "./frontmatter
 import {
   DOHC_SCHEMA_VERSION,
   deleteEmptyShells,
+  formatOneNote,
   getDohcProseMirrorSchema,
   getDohcYDocFrontmatter,
   MarkdownCapacityError,
   markdownToYDoc,
+  NoteDoesNotFitError,
   yDocToMarkdown,
 } from "./import-export.js";
 import {
@@ -39,7 +43,10 @@ const sha = (bytes: Uint8Array) =>
   Array.from(digest(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
 const textSha = (text: string) => sha(utf8.encode(text));
 const schema = getDohcProseMirrorSchema();
-const root = (doc: Y.Doc) => yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment("body"), schema);
+const root = (doc: Y.Doc) =>
+  readsBodySequence(doc)
+    ? readBodySequence(schema, doc)
+    : yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment("body"), schema);
 function checkRoot(node: ReturnType<typeof root>): void {
   try {
     if (node.childCount > 0) node.check();
@@ -128,12 +135,15 @@ function checkCapacity(doc: Y.Doc, policy: OrderedLiveUpdateCutPolicy): void {
 }
 /** Each element is also a struct, so a source past this many elements is over capacity before it is built. */
 const MAX_SOURCE_ELEMENTS = Math.floor(LIVE_NOTE_CAPACITY / (LIVE_NOTE_ELEMENT_WEIGHT + 1));
-function importSource(source: string, policy: OrderedLiveUpdateCutPolicy): Y.Doc {
+function importSource(source: string, policy: OrderedLiveUpdateCutPolicy, like: Y.Doc): Y.Doc {
   let doc: Y.Doc;
   try {
-    doc = markdownToYDoc(source, { maxElements: MAX_SOURCE_ELEMENTS });
+    doc = (readsBodySequence(like) ? markdownToYDoc : formatOneNote)(source, {
+      maxElements: MAX_SOURCE_ELEMENTS,
+    });
   } catch (error) {
     if (error instanceof MarkdownCapacityError) throw new Refusal("capacity-refused");
+    if (error instanceof NoteDoesNotFitError) throw new Refusal("invalid-source");
     throw error;
   }
   try {
@@ -222,7 +232,7 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
       doc.on("update", (update: Uint8Array) => updates.push(update));
       // The blocks pair with the elements, and a reading leaves empty shells out.
       deleteEmptyShells(doc.getXmlFragment("body"));
-      imported = importSource(source, policy);
+      imported = importSource(source, policy, doc);
       const target = root(imported);
       checkRoot(target);
       const beforeRoot = root(doc),
@@ -342,7 +352,7 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
         const witness = readMarkdownSourceWitness(Object.fromEntries(doc.getMap("meta").entries()));
         requireReading(witness !== "absent" && witness !== "invalid", "witness-mismatch");
         const canonical = yDocToMarkdown(doc);
-        imported = importSource(source, policy);
+        imported = importSource(source, policy, doc);
         if (
           doc.getMap("meta").get("dohcMarkdownSourceReader") === 1 &&
           (witness.source !== source ||
@@ -358,7 +368,7 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
           if (witness.source !== source) {
             imported.destroy();
             imported = undefined;
-            earlier = importSource(witness.source, policy);
+            earlier = importSource(witness.source, policy, doc);
           }
           requireReading(
             textSha(yDocToMarkdown(earlier ?? imported!)) === witness.projectionSha,

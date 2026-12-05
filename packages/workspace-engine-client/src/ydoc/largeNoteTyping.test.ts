@@ -19,25 +19,30 @@ async function keystrokeMedianMs(paragraphs: number, words = 1): Promise<number>
   });
   const editor = new Y.Doc();
   Y.applyUpdate(editor, provider.initialUpdate);
-  const body = editor.getXmlFragment("body");
+  const sequence = editor.getText("sequence");
   const seeded = Y.encodeStateVector(editor);
-  body.insert(
-    0,
-    Array.from({ length: paragraphs }, (_, index) => {
-      const paragraph = new Y.XmlElement("paragraph");
-      const text = new Y.XmlText(`Paragraph ${index} keeps 😀 ordinary prose and `);
+  let target = 0;
+  editor.transact(() => {
+    for (let index = 0; index < paragraphs; index++) {
+      const paragraph = new Y.XmlElement("block");
+      paragraph.setAttribute("type", "paragraph");
+      paragraph.setAttribute("path", [] as never);
+      sequence.insertEmbed(sequence.length, paragraph, {});
+      sequence.insert(sequence.length, `Paragraph ${index} keeps 😀 ordinary prose and `, {});
       for (let word = 0; word < words; word++)
-        text.insert(text.length, `bold word ${word} 😀 `, { bold: word % 2 === 0 });
-      paragraph.insert(0, [text]);
-      return paragraph;
-    }),
-  );
+        sequence.insert(
+          sequence.length,
+          `bold word ${word} 😀 `,
+          word % 2 === 0 ? { bold: {} } : {},
+        );
+      if (index === Math.floor(paragraphs / 2)) target = sequence.length;
+    }
+  });
   await provider.applyLocalUpdate(Y.encodeStateAsUpdate(editor, seeded), { armSettle: false });
-  const target = (body.get(Math.floor(paragraphs / 2)) as Y.XmlElement).get(0) as Y.XmlText;
   const samples: number[] = [];
   for (let key = 0; key < KEYS + 5; key++) {
     const before = Y.encodeStateVector(editor);
-    target.insert(target.length, "x");
+    sequence.insert(target++, "x", {});
     const update = Y.encodeStateAsUpdate(editor, before);
     const startedAt = performance.now();
     const recorded = provider.applyLocalUpdate(update, { armSettle: false });

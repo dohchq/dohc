@@ -606,7 +606,7 @@ mod tests {
     }
 
     fn opened(update: &str) -> Ydoc {
-        let doc = Ydoc::wire().reading_body_sequence();
+        let doc = Ydoc::wire();
         let update = base64::engine::general_purpose::STANDARD
             .decode(update)
             .expect("the note's update is base64");
@@ -624,7 +624,7 @@ mod tests {
     }
 
     fn written(body: &[MarkdownNode]) -> Ydoc {
-        let doc = Ydoc::with_client_id(9).reading_body_sequence();
+        let doc = Ydoc::with_client_id(9);
         let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
         let containers = doc.doc.get_or_insert_map(ROOT_CONTAINERS);
         let meta = doc.doc.get_or_insert_map(ROOT_META);
@@ -866,7 +866,7 @@ mod tests {
     #[test]
     fn writes_to_a_sequence_that_came_through_an_update() {
         let first = written(&reading_of("- a\n- b\n"));
-        let second = Ydoc::with_client_id(10).reading_body_sequence();
+        let second = Ydoc::with_client_id(10);
         second
             .apply(&first.encode_full_state())
             .expect("the note applies");
@@ -874,7 +874,7 @@ mod tests {
         let containers = second.doc.get_or_insert_map(ROOT_CONTAINERS);
         let heading = new_body(&reading_of("# Title\n")).expect("the heading can be written");
         let edit = second.with_delta(|txn| write(txn, &sequence, &containers, heading));
-        let third = Ydoc::wire().reading_body_sequence();
+        let third = Ydoc::wire();
         third
             .apply(&first.encode_full_state())
             .expect("the note applies");

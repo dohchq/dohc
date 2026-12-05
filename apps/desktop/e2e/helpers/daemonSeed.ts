@@ -64,12 +64,10 @@ export async function openLiveDaemonWorkspace(
     maxRestarts?: number;
     allowInsecureLoopbackForTests?: boolean;
     privateOwnerHost?: EngineDaemonLifecycleOptions["privateOwnerHost"];
-  } & Pick<EngineDaemonLifecycleOptions, "noteBodySequence" | "newNoteBodySequence"> = {},
+  } = {},
 ): Promise<LiveDaemonWorkspace> {
   const lifecycle = createRealDaemonLifecycle({
     command: resolveEngineBinary(),
-    noteBodySequence: options.noteBodySequence,
-    newNoteBodySequence: options.newNoteBodySequence,
     ...(options.privateOwnerHost ? { privateOwnerHost: options.privateOwnerHost } : {}),
     ...(options.maxRestarts !== undefined ? { maxRestarts: options.maxRestarts } : {}),
   });

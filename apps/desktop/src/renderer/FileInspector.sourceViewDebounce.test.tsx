@@ -7,7 +7,7 @@ import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 import "./SourceCodeEditor";
-import { markdownToYDoc } from "@dohc/ydoc-projection";
+import { formatOneNote } from "@dohc/ydoc-projection";
 import { yDocToMarkdown } from "./editor/import-export";
 import { FileInspector } from "./FileInspector";
 import { replaceYDocWithMarkdown } from "./FileInspector.remote-fixture";
@@ -60,6 +60,7 @@ function engineState(doc: Y.Doc): UseEngineDoc {
     liveHostUnavailable: false,
     engineMayHoldDocument: false,
     artifactAssetsInvalid: false,
+    keptEditsPath: null,
     deletedWhileEditing: false,
     goneCause: null,
     deletedDraftId: null,
@@ -181,7 +182,7 @@ describe("FileInspector engine source update scheduling", () => {
   });
 
   it("renders the initial source projection without waiting for the update debounce", async () => {
-    const doc = markdownToYDoc(INITIAL_MARKDOWN);
+    const doc = formatOneNote(INITIAL_MARKDOWN);
     engineDocState = engineState(doc);
     render(<FileInspector workspaceId="ws-1" path="a.md" />);
     const toggle = await screen.findByTestId("markdown-source-toggle");
@@ -202,7 +203,7 @@ describe("FileInspector engine source update scheduling", () => {
   });
 
   it("bounds source serializations during a sustained update burst", async () => {
-    const doc = markdownToYDoc(INITIAL_MARKDOWN);
+    const doc = formatOneNote(INITIAL_MARKDOWN);
     await openSourceView(doc);
     const serialize = vi.mocked(yDocToMarkdown);
     serialize.mockClear();
@@ -221,7 +222,7 @@ describe("FileInspector engine source update scheduling", () => {
   });
 
   it("renders the latest update on the trailing edge", async () => {
-    const doc = markdownToYDoc(INITIAL_MARKDOWN);
+    const doc = formatOneNote(INITIAL_MARKDOWN);
     await openSourceView(doc);
     const serialize = vi.mocked(yDocToMarkdown);
     serialize.mockClear();
@@ -244,7 +245,7 @@ describe("FileInspector engine source update scheduling", () => {
   });
 
   it("never paints a queued projection after a document switch", async () => {
-    const firstDoc = markdownToYDoc(INITIAL_MARKDOWN);
+    const firstDoc = formatOneNote(INITIAL_MARKDOWN);
     const view = await openSourceView(firstDoc);
     const serialize = vi.mocked(yDocToMarkdown);
     serialize.mockClear();
@@ -254,7 +255,7 @@ describe("FileInspector engine source update scheduling", () => {
       replaceYDocWithMarkdown(firstDoc, "# Plan\n\nStale first document.\n");
     });
 
-    const secondDoc = markdownToYDoc("# Other\n\nCurrent document.\n");
+    const secondDoc = formatOneNote("# Other\n\nCurrent document.\n");
     engineDocState = engineState(secondDoc);
     view.rerender(<FileInspector workspaceId="ws-1" path="b.md" />);
     await act(async () => {
@@ -273,7 +274,7 @@ describe("FileInspector engine source update scheduling", () => {
   });
 
   it("keeps painting delayed replies during continuing edits with one proof in flight", async () => {
-    const doc = markdownToYDoc(INITIAL_MARKDOWN);
+    const doc = formatOneNote(INITIAL_MARKDOWN);
     const witness = {
       dohcMarkdownSource: INITIAL_MARKDOWN,
       dohcMarkdownSourceSha256: sha(INITIAL_MARKDOWN),

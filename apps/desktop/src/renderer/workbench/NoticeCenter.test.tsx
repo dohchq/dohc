@@ -1003,9 +1003,9 @@ describe("notice center", () => {
       icon: "refresh-cw",
     },
     {
-      reason: "note-format-off" as const,
+      reason: "note-format-old" as const,
       title: "Live editing stopped",
-      body: "The server turned off the newer note format a document in this workspace uses, so live editing stopped. Your copy and its History are unchanged. Ask the server's operator to turn the format back on.",
+      body: "A document in this workspace uses an old note format, so live editing stopped. dohc rebuilds it the next time you open it. Your copy and its History are unchanged.",
     },
     {
       reason: "conflict-parent-withheld" as const,

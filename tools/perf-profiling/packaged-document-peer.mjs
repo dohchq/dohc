@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
-import { sha256 } from "./document-size-fixtures.mjs";
+import { churnIndex, sha256 } from "./document-size-fixtures.mjs";
 
 // A second real IPC session shares the canonical engine Y.Doc with the GUI.
 // Named/Edit-link transport is measured separately by the socket probes.
@@ -45,24 +45,14 @@ export async function connectDocumentPeer(page, workspaceId, checkout, churnEdit
     assert.ok(initial.available && initial.initialUpdate, "Peer admission");
     Y.applyUpdate(doc, Uint8Array.from(initial.initialUpdate));
     if (churnEdits) {
-      const queue = [doc.getXmlFragment("body")];
-      let target;
-      while (queue.length) {
-        const node = queue.shift();
-        if (node instanceof Y.XmlText && node.length > 8) {
-          target = node;
-          break;
-        }
-        if (node.toArray)
-          queue.push(...node.toArray().filter((value) => typeof value === "object"));
-      }
-      assert.ok(target);
+      const target = doc.getText("sequence");
+      const at = churnIndex(target);
       const before = Y.encodeStateVector(doc);
       for (let n = 0; n < churnEdits; n++) {
         doc.clientID = 987654 + (n % 8);
         doc.transact(() => {
-          target.delete(0, 1);
-          target.insert(0, n % 2 ? "q" : "x");
+          target.delete(at, 1);
+          target.insert(at, n % 2 ? "q" : "x");
         });
       }
       const update = Array.from(Y.encodeStateAsUpdate(doc, before));

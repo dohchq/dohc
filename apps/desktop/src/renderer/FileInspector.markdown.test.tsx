@@ -39,6 +39,7 @@ const engineDocState: UseEngineDoc = {
   liveHostUnavailable: false,
   engineMayHoldDocument: false,
   artifactAssetsInvalid: false,
+  keptEditsPath: null,
   deletedWhileEditing: false,
   goneCause: null,
   deletedDraftId: null,

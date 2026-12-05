@@ -1,23 +1,21 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { getDohcYDocBodyFragment } from "./body-fragment.js";
 import { flattenBody, recordsOfContainer } from "./bodySequenceGrammar.js";
 import { newBodyWeight, writeNewBody } from "./bodySequenceWriter.js";
 import { boundaryOf, readBodySequence } from "./bodySequenceYjs.js";
 import { engineReadOfFrontmatter } from "./frontmatter-map.js";
+import { parseFrontmatter } from "./frontmatter.js";
 import {
   getDohcProseMirrorSchema,
   getDohcYDocFrontmatter,
   markdownToYDoc,
+  NoteDoesNotFitError,
+  parseRichdocMarkdown,
   yDocToMarkdown,
 } from "./import-export.js";
-import {
-  admitBodySequenceNotes,
-  createLiveMarkdownRegistrationValidator,
-} from "./liveDocumentValidation.js";
+import { createLiveMarkdownRegistrationValidator } from "./liveDocumentValidation.js";
 import {
   fitsNewNote,
   LIVE_NOTE_CAPACITY,
@@ -45,8 +43,6 @@ import {
 
 const schema = getDohcProseMirrorSchema();
 const register = createLiveMarkdownRegistrationValidator(WORKER_LIVE_VALIDATION_POLICY);
-beforeAll(() => admitBodySequenceNotes(true));
-afterAll(() => admitBodySequenceNotes(false));
 
 const made: Y.Doc[] = [];
 afterEach(() => {
@@ -59,16 +55,12 @@ const kept = (doc: Y.Doc) => {
   made.push(doc);
   return doc;
 };
-const inFormat1 = (markdown: string, reading: Reading = "source") =>
-  kept(markdownToYDoc(markdown, { clientID: CLIENT, reading }));
 const inFormat2 = (markdown: string, reading: Reading = "source") =>
-  kept(markdownToYDoc(markdown, { clientID: CLIENT, reading, bodySequence: true }));
+  kept(markdownToYDoc(markdown, { clientID: CLIENT, reading }));
 const byNumber = (_container: unknown, index: number) => index.toString(36);
 const marker = (doc: Y.Doc) => storedValue(doc.share.get("meta"), "schemaVersion");
 
 const sha = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
-const underBody = (doc: Y.Doc) =>
-  yXmlFragmentToProseMirrorRootNode(getDohcYDocBodyFragment(doc), schema).toJSON() as unknown;
 const inSequence = (doc: Y.Doc) => readBodySequence(schema, doc).toJSON() as unknown;
 
 function registered(doc: Y.Doc) {
@@ -132,7 +124,9 @@ function oneRead(doc: Y.Doc): OrderedLiveUpdateCutUsage {
 }
 
 const parsedBody = (markdown: string, reading: Reading = "source") =>
-  yXmlFragmentToProseMirrorRootNode(getDohcYDocBodyFragment(inFormat1(markdown, reading)), schema);
+  schema.nodeFromJSON(
+    parseRichdocMarkdown(parseFrontmatter(markdown, markdown.includes("\r\n")).body, reading),
+  );
 
 function formatTwoProperties(): Y.Doc {
   const doc = kept(new Y.Doc());
@@ -171,18 +165,12 @@ function expectTheCountsOfWhatIsWritten(markdown: string, reading: Reading): voi
 
 const ONE_EMPTY_LINE = { type: "doc", content: [{ type: "paragraph" }] };
 
-function expectTheSameNote(markdown: string, reading: Reading = "source"): string {
-  const first = inFormat1(markdown, reading);
+function expectNoteRoundTrip(markdown: string, reading: Reading = "source"): string {
   const second = inFormat2(markdown, reading);
   expect(holdsBodySequence(second)).toBe(true);
   expect(second.share.has("body")).toBe(false);
   expectTheCountsOfWhatIsWritten(markdown, reading);
-  const held = underBody(first);
-  expect(inSequence(second)).toEqual(
-    getDohcYDocBodyFragment(first).length === 0 ? ONE_EMPTY_LINE : held,
-  );
-  const written = yDocToMarkdown(first);
-  expect(yDocToMarkdown(second)).toBe(written);
+  const written = yDocToMarkdown(second);
   expect(registered(second)).toEqual({ kind: "accepted", markdown: written });
   return written;
 }
@@ -258,14 +246,11 @@ describe("the Markdown each stored fixture note is written as, read into a forma
     expect(fixtures).toHaveLength(22);
   });
 
-  it.each(fixtures)(
-    "%s: reads as the document format 1 holds, is written as the same Markdown, and is registered",
-    (name, markdown) => {
-      const written = expectTheSameNote(markdown);
-      if (!Object.hasOwn(NOT_GIVEN_BACK, name)) expect(written).toBe(markdown);
-      else expect(written).not.toBe(markdown);
-    },
-  );
+  it.each(fixtures)("%s: round-trips through Markdown and registers", (name, markdown) => {
+    const written = expectNoteRoundTrip(markdown);
+    if (!Object.hasOwn(NOT_GIVEN_BACK, name)) expect(written).toBe(markdown);
+    else expect(written).not.toBe(markdown);
+  });
 });
 
 const corpus = JSON.parse(
@@ -295,7 +280,7 @@ describe("the shared Markdown corpus, read into format-2 notes", () => {
   });
 
   it.each(corpus.cases)(
-    "$name: the contract's Markdown, or its refusal, as for format 1",
+    "$name: the contract's Markdown or its refusal",
     ({ name, source, canonical, sourceCanonical, refuse, projected }) => {
       const reading = projected ? "projection" : "source";
       if (refuse) {
@@ -303,12 +288,10 @@ describe("the shared Markdown corpus, read into format-2 notes", () => {
         return;
       }
       if (Object.hasOwn(NOT_HELD, name)) {
-        const doc = inFormat2(source, reading);
-        expect(marker(doc)).toBe(1);
-        expect(yDocToMarkdown(doc)).toBe(sourceCanonical ?? canonical);
+        expect(() => inFormat2(source, reading)).toThrow(NoteDoesNotFitError);
         return;
       }
-      expect(expectTheSameNote(source, reading)).toBe(sourceCanonical ?? canonical);
+      expect(expectNoteRoundTrip(source, reading)).toBe(sourceCanonical ?? canonical);
     },
   );
 });
@@ -412,19 +395,16 @@ describe("a format-2 note made from Markdown", () => {
     const once = Y.encodeStateAsUpdate(inFormat2(SEVERAL_KINDS));
     const again = Y.encodeStateAsUpdate(inFormat2(SEVERAL_KINDS));
     expect(sha(again)).toBe(sha(once));
-    expect(sha(Y.encodeStateAsUpdate(inFormat1(SEVERAL_KINDS)))).not.toBe(sha(once));
   });
 
-  it("holds the same properties and metadata as a format-1 note, but for the marker, also for a file with CRLF line ends", () => {
+  it("keeps properties and line endings", () => {
     for (const markdown of [SEVERAL_KINDS, SEVERAL_KINDS.replaceAll("\n", "\r\n")]) {
-      const first = inFormat1(markdown);
-      const second = inFormat2(markdown);
-      expect(getDohcYDocFrontmatter(second)).toEqual(getDohcYDocFrontmatter(first));
-      expect(Object.fromEntries(second.getMap("meta").entries())).toEqual({
-        ...Object.fromEntries(first.getMap("meta").entries()),
-        schemaVersion: 2,
-      });
-      expect(expectTheSameNote(markdown)).toBe(markdown);
+      const doc = inFormat2(markdown);
+      expect(getDohcYDocFrontmatter(doc)).toEqual({ status: "draft" });
+      expect(doc.getMap("meta").get("dohcMarkdownCrlf")).toBe(
+        markdown.includes("\r\n") ? true : undefined,
+      );
+      expect(expectNoteRoundTrip(markdown)).toBe(markdown);
     }
   });
 
@@ -445,43 +425,33 @@ describe("a format-2 note made from Markdown", () => {
       const doc = inFormat2(markdown);
       expect(doc.share.get(BODY_SEQUENCE_FIELD)?._start ?? null).toBeNull();
       expect(inSequence(doc)).toEqual(ONE_EMPTY_LINE);
-      expect(expectTheSameNote(markdown)).toBe(markdown);
+      expect(expectNoteRoundTrip(markdown)).toBe(markdown);
     }
   });
 });
 
 const TABLE = "| a   |\n| --- |\n| 1   |\n";
 
-function expectFormat1(markdown: string): void {
-  const asked = inFormat2(markdown);
-  expect(marker(asked)).toBe(1);
-  expect(sha(Y.encodeStateAsUpdate(asked))).toBe(sha(Y.encodeStateAsUpdate(inFormat1(markdown))));
-}
-
-describe("what format 2 cannot hold as the Markdown says it, made in format 1", () => {
+describe("what format 2 cannot hold", () => {
   it.each([
     ["inline code under a link", "Run [`npm install`](https://docs.example/install) first.\n"],
     ["inline code under bold", "A **`flag`** here.\n"],
     ["a row height over the limit", `<!-- dohc:table row-heights=1:1000001 -->\n${TABLE}`],
     ["a callout type that holds a line separator", "> [!no te] Title\n> body\n"],
-  ])("%s: format 1 keeps it, and format 2 would read it otherwise", (_what, markdown) => {
-    const first = inFormat1(markdown);
-    expect(yDocToMarkdown(first)).toBe(markdown);
-    const parsed = yXmlFragmentToProseMirrorRootNode(getDohcYDocBodyFragment(first), schema);
-    expect(newBodyWeight(schema, parsed, byNumber)).toBeNull();
-    expectFormat1(markdown);
+  ])("refuses %s", (_what, markdown) => {
+    expect(newBodyWeight(schema, parsedBody(markdown), byNumber)).toBeNull();
+    expect(() => inFormat2(markdown)).toThrow(NoteDoesNotFitError);
   });
 
   it("a row height at the limit is held", () => {
     const markdown = `<!-- dohc:table row-heights=1:1000000 -->\n${TABLE}`;
-    expect(expectTheSameNote(markdown)).toBe(markdown);
+    expect(expectNoteRoundTrip(markdown)).toBe(markdown);
   });
 
   it("a line inside 65 quotes, where one inside 64 is held", () => {
     const quoted = (depth: number) => `${"> ".repeat(depth)}deep\n`;
-    expect(expectTheSameNote(quoted(64))).toBe(quoted(64));
-    expect(yDocToMarkdown(inFormat1(quoted(65)))).toBe(quoted(65));
-    expectFormat1(quoted(65));
+    expect(expectNoteRoundTrip(quoted(64))).toBe(quoted(64));
+    expect(() => inFormat2(quoted(65))).toThrow(NoteDoesNotFitError);
   });
 });
 
@@ -504,9 +474,7 @@ function expectTheLastThatFits(fits: string, over: string) {
   expect(marker(held)).toBe(BODY_SEQUENCE_SCHEMA_VERSION);
   const { registered: result, usage } = registeredWithVisits(withItsSource(held, fits));
   expect(result).toEqual({ kind: "accepted", markdown: fits });
-  expectFormat1(over);
-  const first = withItsSource(inFormat1(over), over);
-  expect(registered(first)).toEqual({ kind: "accepted", markdown: over });
+  expect(() => inFormat2(over)).toThrow(NoteDoesNotFitError);
   return { fits: held, usage: usage!, over: inFormat2ByHand(over) };
 }
 
@@ -548,7 +516,7 @@ describe("a note made in format 2 only where the save's check and the engine's M
     expect(registered(over)).toEqual({ kind: "refused: capacity-refused" });
   }, 120_000);
 
-  it("a table in 61 quotes, over the engine's node budget, made in format 1", () => {
+  it("a table in 61 quotes, over the engine's node budget", () => {
     const row = `|${" a |".repeat(64)}\n`;
     const quoted = "> ".repeat(61);
     const markdown = `${quoted}${row}${quoted}|${" - |".repeat(64)}\n${`${quoted}${row}`.repeat(64)}`;
@@ -562,12 +530,11 @@ describe("a note made in format 2 only where the save's check and the engine's M
       cells * cellAndAttributes;
     expect(newBodyWeight(schema, parsedBody(markdown), byNumber)?.engineNodes).toBe(nodes);
     expect(nodes).toBe(295_552);
-    expectFormat1(markdown);
-    expect(registered(withItsSource(inFormat1(markdown), markdown)).kind).toBe("accepted");
+    expect(() => inFormat2(markdown)).toThrow(NoteDoesNotFitError);
     expect(registered(inFormat2ByHand(markdown))).toEqual({ kind: "refused: capacity-refused" });
   });
 
-  it("headings in 32 lists, past the save's value visits and the engine's node budget, made in format 1", () => {
+  it("headings in 32 lists, past the save's value visits and the engine's node budget", () => {
     const lists = Array.from({ length: 32 }, (_, level) => `${"  ".repeat(level)}- a\n`).join("");
     const markdown = lists + `\n${"  ".repeat(32)}# a\n`.repeat(19_000);
     const counts = newBodyWeight(schema, parsedBody(markdown), byNumber)!;
@@ -575,8 +542,7 @@ describe("a note made in format 2 only where the save's check and the engine's M
       WORKER_LIVE_VALIDATION_POLICY.maxValueNodeVisits,
     );
     expect(counts.engineNodes).toBeGreaterThan(MAX_PROJECTION_NODES);
-    expectFormat1(markdown);
-    expect(registered(withItsSource(inFormat1(markdown), markdown)).kind).toBe("accepted");
+    expect(() => inFormat2(markdown)).toThrow(NoteDoesNotFitError);
   }, 120_000);
 
   it("is refused one value, one byte of text, one engine node or one key sort past each limit", () => {
@@ -617,18 +583,6 @@ describe("a note made in format 2 only where the save's check and the engine's M
       fits({ engineBytes: MAX_PROJECTION_BYTES + 1 }),
     ]).toEqual([true, false]);
     expect([fits({ keySorts: 30_286_363 }), fits({ keySorts: 30_286_364 })]).toEqual([true, false]);
-  });
-});
-
-describe("the format a note is made in", () => {
-  it("is format 1 unless format 2 is asked for", () => {
-    const markdown = "# Title\n\nBody\n";
-    const byDefault = inFormat1(markdown);
-    expect(marker(byDefault)).toBe(1);
-    expect(byDefault.share.get("body")?._start ?? null).not.toBeNull();
-    expect(byDefault.share.has(BODY_SEQUENCE_FIELD)).toBe(false);
-    const asked = kept(markdownToYDoc(markdown, { clientID: CLIENT, bodySequence: false }));
-    expect(sha(Y.encodeStateAsUpdate(asked))).toBe(sha(Y.encodeStateAsUpdate(byDefault)));
   });
 });
 

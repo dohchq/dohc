@@ -72,9 +72,11 @@ pub struct YdocOpenState {
     /// The Yjs client the seed of `seed_content` must use. Present exactly
     /// when `seed_content` is; see [`dohc_engine_collab::seed_client_id`].
     pub seed_client_id: Option<u32>,
-    /// The rich-document schema version the seed of `seed_content` is
-    /// written in; see [`WriterDocCache::relay_vouches_format_two`].
+    /// The schema version the seed of `seed_content` is written in.
     pub seed_schema_version: u8,
+    /// Where this open kept edits an old-format note held but its file never
+    /// received, before the note opened again from that file.
+    pub kept_edits_path: Option<String>,
     pub artifact_assets: Vec<ArtifactAssetDescriptor>,
     pub seed_materialization_jobs: Vec<String>,
     /// Record facts the open's deferred drain committed, in drain order. The
@@ -1407,53 +1409,6 @@ impl ActorHandle {
         .await
     }
 
-    /// Convert the next main note after `after` to format 2, skipping it when
-    /// it is open under `here` or live on the relay in `elsewhere`.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn convert_next_note(
-        &self,
-        workspace_id: String,
-        root_dir: PathBuf,
-        after: Option<String>,
-        only: Option<String>,
-        here: dohc_engine_collab::LeaseRegistry,
-        elsewhere: Option<std::sync::Arc<HashSet<String>>>,
-        now_ms: i64,
-    ) -> Result<dohc_engine_sync::FormatTwoPass, RuntimeError> {
-        self.run(move |store, cache| {
-            convert_notes_on_store(
-                store,
-                cache,
-                &workspace_id,
-                after.as_deref(),
-                only.as_deref(),
-                1,
-                &here,
-                elsewhere.as_deref(),
-                &root_dir,
-                now_ms,
-            )
-        })
-        .await
-    }
-
-    /// How many notes the workspace's main version holds.
-    pub async fn main_note_count(&self, workspace_id: String) -> Result<i64, RuntimeError> {
-        self.run(move |store, _cache| {
-            store
-                .read_with(|conn| {
-                    conn.query_row(
-                        "SELECT COUNT(*) FROM ydoc_docs WHERE workspace_id=?1 \
-                         AND version_id='main' AND content_kind='richdoc'",
-                        [&workspace_id],
-                        |row| row.get(0),
-                    )
-                })
-                .map_err(|error| RuntimeError::Storage(StorageError::persist_public(error)))
-        })
-        .await
-    }
-
     pub async fn ydoc_close_session(
         &self,
         key: DocKey,
@@ -2280,6 +2235,89 @@ fn ydoc_file_has_existed_on_store(
     })?)
 }
 
+fn retired_artifact(store: &EngineStore, key: &DocKey, absent: bool) -> Result<bool, RuntimeError> {
+    Ok(absent
+        && dohc_engine_collab::read_marker(store, key)?
+            .is_some_and(|marker| marker.regime == Regime::LocalOnly)
+        && dohc_engine_collab::read_last_settled_sha(store, key)?.is_some())
+}
+
+fn synced_format_one(store: &EngineStore, key: &DocKey) -> Result<bool, RuntimeError> {
+    Ok(
+        dohc_engine_collab::read_marker(store, key)?.is_some_and(|marker| {
+            marker.regime == Regime::Replicated
+                && marker.lineage_claim_status == LineageClaimStatus::Exact
+                && marker.content_kind == ContentKind::Richdoc
+        }) && dohc_engine_collab::load_persisted(store, key)?
+            .is_some_and(|persisted| persisted.doc.note_schema_version() != 2),
+    )
+}
+
+fn rebuild_synced_format_one(
+    store: &mut EngineStore,
+    doc_cache: &mut WriterDocCache,
+    key: &DocKey,
+    now_ms: i64,
+) -> Result<(Option<String>, Vec<String>), RuntimeError> {
+    use dohc_engine_sync::FormatTwoConversion::{DoesNotFit, NotNow};
+    doc_cache.remove(key);
+    match store.write_with(&NoFaults, |tx| {
+        dohc_engine_sync::convert_note_to_format_two_in_tx(tx, key, now_ms)
+    })? {
+        TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
+        TxnOutcome::Committed((NotNow(reason), ..)) => Err(RuntimeError::Sync(
+            dohc_engine_sync::SyncError::RetryableState {
+                reason: if reason == "open-elsewhere" {
+                    "ydoc-note-format-one-live"
+                } else {
+                    "ydoc-note-format-one-waiting"
+                },
+            },
+        )),
+        TxnOutcome::Committed((DoesNotFit(_), ..)) => Err(RuntimeError::Collab(
+            dohc_engine_collab::CollabError::MarkdownNotRepresentable,
+        )),
+        TxnOutcome::Committed((_, kept)) => {
+            let jobs = store.read_with(|conn| {
+                pending_jobs_at(conn, &key.workspace_id, kept.as_deref())
+                    .map_err(StorageError::persist_public)
+            })?;
+            Ok((kept, jobs))
+        }
+    }
+}
+
+fn pending_jobs_at(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+    path: Option<&str>,
+) -> rusqlite::Result<Vec<String>> {
+    let Some(path) = path else {
+        return Ok(Vec::new());
+    };
+    conn.prepare(
+        "SELECT job_id FROM materialization_jobs          WHERE workspace_id=?1 AND target_path=?2 AND status='pending'",
+    )?
+    .query_map(params![workspace_id, path], |row| row.get(0))?
+    .collect()
+}
+
+fn local_format_one(
+    store: &EngineStore,
+    key: &DocKey,
+    present: bool,
+) -> Result<bool, RuntimeError> {
+    Ok(present
+        && dohc_engine_collab::read_marker(store, key)?.is_some_and(|marker| {
+            marker.regime == Regime::LocalOnly
+                && marker.lineage_claim_status == LineageClaimStatus::Unclaimed
+                && marker.content_kind == ContentKind::Richdoc
+                && ydoc_marker_has_durable_state(&marker)
+        })
+        && dohc_engine_collab::load_persisted(store, key)?
+            .is_some_and(|persisted| persisted.doc.note_schema_version() != 2))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ydoc_open_state_on_store(
     store: &mut EngineStore,
@@ -2392,17 +2430,38 @@ pub(super) fn ydoc_open_state_on_store(
     // stay side-effect-free — a second opener's probe running this clear
     // while the first session still holds the lease would delete the live
     // session's unmaterialized CRDT state out from under it.
+    let mut kept_edits_path = None;
+    let mut kept_edits_jobs = Vec::new();
     if drain_deferred
         && expected_key_matches
-        && head.is_none()
-        && dohc_engine_collab::read_marker(store, &key)?
-            .is_some_and(|marker| marker.regime == dohc_engine_collab::Regime::LocalOnly)
-        && dohc_engine_collab::read_last_settled_sha(store, &key)?.is_some()
+        && (retired_artifact(store, &key, head.is_none())?
+            || local_format_one(store, &key, head.is_some())?)
     {
+        let unsaved = match head.as_ref() {
+            Some(snapshot) if !ydoc_file_holds_head(store, &key, Some(snapshot))? => {
+                dohc_engine_collab::load_persisted(store, &key)?
+                    .and_then(|persisted| persisted.doc.project(ContentKind::Richdoc).ok())
+                    .map(|projection| (snapshot.path.clone(), projection.content))
+            }
+            _ => None,
+        };
         // Invalidate before the reset. A committed crash returns before the
         // actor can run any post-transaction hook.
         doc_cache.remove(&key);
         let cleared = store.write_with(&NoFaults, |tx| {
+            if head.is_some() {
+                dohc_engine_collab::set_aside_unclaimed_lineage_in_tx(tx, &key, now_ms)
+                    .map_err(StorageError::persist_public)?;
+            }
+            let kept = match &unsaved {
+                Some((path, markdown)) => dohc_engine_sync::keep_rebuilt_note_edits_in_tx(
+                    tx, &key, path, markdown, now_ms,
+                )
+                .map_err(StorageError::persist_public)?,
+                None => None,
+            };
+            let kept_jobs = pending_jobs_at(tx, &key.workspace_id, kept.as_deref())
+                .map_err(StorageError::persist_public)?;
             dohc_engine_collab::author_coverage::reset_in(tx, &key, false)
                 .map_err(StorageError::persist_public)?;
             tx.execute(
@@ -2420,10 +2479,14 @@ pub(super) fn ydoc_open_state_on_store(
                 params![key.workspace_id, key.version_id, key.object_id, now_ms],
             )
             .map_err(StorageError::persist_public)?;
-            Ok::<_, StorageError>(())
+            Ok::<_, StorageError>((kept, kept_jobs))
         })?;
-        if matches!(cleared, TxnOutcome::Crashed { .. }) {
-            return Err(RuntimeError::OperationCrashed);
+        match cleared {
+            TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
+            TxnOutcome::Committed((kept, jobs)) => {
+                kept_edits_path = kept;
+                kept_edits_jobs = jobs;
+            }
         }
     }
     // Re-converge before loading state: an envelope acked-but-deferred while
@@ -2469,6 +2532,14 @@ pub(super) fn ydoc_open_state_on_store(
                 .map(|drained| drained.record_facts)
                 .unwrap_or_default(),
         });
+    }
+    if drain_deferred
+        && restore_generation.is_none()
+        && expected_key_matches
+        && synced_format_one(store, &key)?
+    {
+        (kept_edits_path, kept_edits_jobs) =
+            rebuild_synced_format_one(store, doc_cache, &key, now_ms)?;
     }
     let record_facts = match drained {
         Some(drained) => {
@@ -2626,17 +2697,13 @@ pub(super) fn ydoc_open_state_on_store(
         }
         pending_asset_jobs
     } else {
-        Vec::new()
+        kept_edits_jobs
     };
     let lineage_originated_here = lineage_originated_here_on_store(store, &key)?;
     let seed = (content_kind != ContentKind::Scene && !lineage_existing)
         .then_some(head.as_ref())
         .flatten();
-    let seed_schema_version = if writes_new_notes_in_format_two(store, doc_cache, workspace_id)? {
-        dohc_engine_collab::new_note_schema_version(content_kind)
-    } else {
-        1
-    };
+    let seed_schema_version = dohc_engine_collab::new_note_schema_version(content_kind);
     let seed_client_id = seed.map(|snapshot| {
         dohc_engine_collab::seed_client_id(
             &key,
@@ -2666,6 +2733,7 @@ pub(super) fn ydoc_open_state_on_store(
         seed_content: seed_client_id.and(head).map(|snapshot| snapshot.text),
         seed_client_id,
         seed_schema_version,
+        kept_edits_path,
         artifact_assets,
         seed_materialization_jobs,
         record_facts,
@@ -4577,10 +4645,6 @@ impl ActorHandle {
 #[path = "markdown_hold_tests.rs"]
 mod markdown_hold_tests;
 
-#[cfg(test)]
-#[path = "note_format_tests.rs"]
-mod note_format_tests;
-
 pub(super) fn refresh_head_materialized_in(
     conn: &rusqlite::Connection,
     key: &DocKey,
@@ -4775,77 +4839,6 @@ fn materialized_seed_proof(
             ProjectionTargetState::Text { sha256 } if sha256 == seed_source
         );
     Ok(on_disk.then_some(seed_source))
-}
-
-fn writes_new_notes_in_format_two(
-    store: &EngineStore,
-    cache: &WriterDocCache,
-    workspace_id: &str,
-) -> Result<bool, RuntimeError> {
-    if cache.relay_vouches_format_two {
-        return Ok(true);
-    }
-    Ok(store.read_with(|conn| dohc_engine_sync::workspace_is_local_only(conn, workspace_id))?)
-}
-
-struct OpenElsewhere<'a>(&'a HashSet<String>);
-
-impl dohc_engine_sync::LeaseProbe for OpenElsewhere<'_> {
-    fn is_live(&self, key: &DocKey) -> bool {
-        self.0.contains(&key.object_id)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn convert_notes_on_store(
-    store: &mut EngineStore,
-    cache: &mut WriterDocCache,
-    workspace_id: &str,
-    after: Option<&str>,
-    only: Option<&str>,
-    budget: usize,
-    here: &dohc_engine_collab::LeaseRegistry,
-    elsewhere: Option<&HashSet<String>>,
-    root_dir: &std::path::Path,
-    now_ms: i64,
-) -> Result<dohc_engine_sync::FormatTwoPass, RuntimeError> {
-    let unchecked = HashSet::new();
-    let elsewhere = match elsewhere {
-        Some(elsewhere) => elsewhere,
-        None => {
-            if store.read_with(|conn| {
-                dohc_engine_sync::workspace_replicates_with_relay(conn, workspace_id)
-            })? {
-                return Err(RuntimeError::NoteConversionRelayUnchecked);
-            }
-            &unchecked
-        }
-    };
-    let new_notes_in_format_two = writes_new_notes_in_format_two(store, cache, workspace_id)?
-        && dohc_engine_collab::new_note_schema_version(ContentKind::Richdoc) == 2;
-    let pass = dohc_engine_sync::convert_notes_to_format_two(
-        store,
-        workspace_id,
-        after,
-        only,
-        budget,
-        here,
-        &OpenElsewhere(elsewhere),
-        &|store, key, path| materialized_seed_proof(store, key, path, root_dir),
-        new_notes_in_format_two,
-        &NoFaults,
-        now_ms,
-    );
-    match &pass {
-        Ok(pass) => {
-            for key in &pass.converted {
-                cache.remove(key);
-                cache.unpin(key);
-            }
-        }
-        Err(_) => cache.clear(),
-    }
-    Ok(pass?)
 }
 
 /// Name the settlement work an unload must wait for: the condition a
@@ -6738,5 +6731,172 @@ mod settle_preimage_tests {
             preimage(Some(&taken)),
             Ok(Some(Preimage::Present(sha))) if sha == taken
         ));
+    }
+}
+
+#[cfg(test)]
+mod format_one_rebuild_tests {
+    use super::*;
+    use dohc_engine_collab::ydoc::seed_for_test;
+    use dohc_engine_collab::{LocalAppend, MarkerCreation, seed_client_id};
+    use dohc_engine_domain::WriteText;
+    use dohc_engine_testkit::ScratchDir;
+
+    const TEXT: &str = "# Plan\n\nPack the tent.\n";
+
+    fn open(store: &mut EngineStore, cache: &mut WriterDocCache) -> YdocOpenState {
+        ydoc_open_state_on_store(
+            store,
+            cache,
+            "workspace",
+            3,
+            true,
+            None,
+            "main",
+            "plan.md",
+            Some(ContentKind::Richdoc),
+            false,
+            &CancellationToken::new(),
+        )
+        .unwrap()
+    }
+
+    fn format_one_note(scratch: &ScratchDir) -> (EngineStore, DocKey) {
+        let mut store =
+            EngineStore::open(&dohc_engine_testkit::engine_db_path(scratch).unwrap(), 1).unwrap();
+        ensure_mutation_version_on_store(&mut store, "workspace", "main", 1, &NoFaults).unwrap();
+        VersionedTextStore::new(&mut store)
+            .write_text(
+                &WriteText {
+                    workspace_id: "workspace".into(),
+                    version_id: "main".into(),
+                    object_id: "plan".into(),
+                    path: "plan.md".into(),
+                    text: TEXT.into(),
+                    moment_id: "moment-plan".into(),
+                    request_id: None,
+                    metadata_origin: "test".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 2,
+                },
+                &NoFaults,
+            )
+            .unwrap();
+        let key = DocKey::new("workspace", "main", "plan").unwrap();
+        let sha = dohc_engine_storage::hex_sha256(TEXT.as_bytes());
+        let client = seed_client_id(&key, ContentKind::Richdoc, 1, "moment-plan", &sha);
+        dohc_engine_collab::record_local_update(
+            &mut store,
+            &mut WriterDocCache::new(),
+            &key,
+            &seed_for_test(client, 1, TEXT),
+            LocalAppend {
+                marker: Some(MarkerCreation {
+                    path: Some("plan.md"),
+                    content_kind: ContentKind::Richdoc,
+                    regime: Regime::LocalOnly,
+                }),
+                is_seed: true,
+                seed_source_sha256: Some(&sha),
+                require_empty_lineage: true,
+                ..Default::default()
+            },
+            &NoFaults,
+            2,
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+        let held = dohc_engine_collab::load_persisted(&store, &key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(held.doc.note_schema_version(), 1);
+        (store, key)
+    }
+
+    fn count(store: &EngineStore, sql: &str) -> i64 {
+        store
+            .read_with(|conn| conn.query_row(sql, [], |row| row.get::<_, i64>(0)))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_local_format_one_note_reopens_as_a_format_two_seed_of_its_file() {
+        let scratch = ScratchDir::new().unwrap();
+        let (mut store, _) = format_one_note(&scratch);
+
+        let opened = open(&mut store, &mut WriterDocCache::new());
+        assert!(opened.kept_edits_path.is_none());
+        assert!(!opened.lineage_existing);
+        assert_eq!(opened.seed_content.as_deref(), Some(TEXT));
+        assert_eq!(opened.seed_schema_version, 2);
+        assert_eq!(
+            count(
+                &store,
+                "SELECT COUNT(*) FROM ydoc_updates WHERE object_id='plan'"
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &store,
+                "SELECT COUNT(*) FROM ydoc_inactive_lineages l JOIN binary_blobs b                  ON b.sha256=l.full_state_blob_sha256 WHERE l.object_id='plan'"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn a_format_one_note_keeps_edits_its_file_never_got_when_it_reopens() {
+        let scratch = ScratchDir::new().unwrap();
+        let (mut store, key) = format_one_note(&scratch);
+        let held = dohc_engine_collab::load_persisted(&store, &key)
+            .unwrap()
+            .unwrap();
+        dohc_engine_collab::record_local_update(
+            &mut store,
+            &mut WriterDocCache::new(),
+            &key,
+            &held.doc.richdoc_append_paragraph("Buy a stove."),
+            LocalAppend::default(),
+            &NoFaults,
+            3,
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+
+        let opened = open(&mut store, &mut WriterDocCache::new());
+        assert_eq!(opened.seed_content.as_deref(), Some(TEXT));
+        assert_eq!(opened.seed_schema_version, 2);
+        let kept = opened.kept_edits_path.expect("a recovery copy");
+        assert_ne!(kept, "plan.md");
+        let text = VersionedTextStore::new(&mut store)
+            .read_text("workspace", "main", &kept)
+            .unwrap()
+            .expect("the recovery copy's text")
+            .text;
+        assert!(text.contains("Pack the tent."), "{text}");
+        assert!(text.contains("Buy a stove."), "{text}");
+        let [job] = opened.seed_materialization_jobs.as_slice() else {
+            panic!("{:?}", opened.seed_materialization_jobs);
+        };
+        assert_eq!(
+            count(
+                &store,
+                &format!(
+                    "SELECT COUNT(*) FROM materialization_jobs WHERE job_id='{job}' \
+                     AND target_path='{kept}' AND status='pending'"
+                )
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &store,
+                "SELECT COUNT(*) FROM moments WHERE metadata_summary LIKE 'Kept unsaved edits from %'"
+            ),
+            1
+        );
     }
 }

@@ -1,10 +1,7 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-import {
-  admitBodySequenceNotes,
-  liveEditRefusal,
-} from "@dohc/ydoc-projection/live-journal-validation";
+import { liveEditRefusal } from "@dohc/ydoc-projection/live-journal-validation";
 import { replaceLiveText } from "./liveTextEdit";
 
 type Part = { insert?: unknown };
@@ -60,10 +57,7 @@ it.each(["**bold** plain", "**bold** plain **tail**"])(
 );
 
 describe("a format-2 note", () => {
-  beforeAll(() => admitBodySequenceNotes(true));
-  afterAll(() => admitBodySequenceNotes(false));
-
-  const note = (markdown: string) => markdownToYDoc(markdown, { bodySequence: true });
+  const note = (markdown: string) => markdownToYDoc(markdown);
   /** Replaces in the note, and checks each change it makes as the relay checks a page's edit. */
   function replaced(
     markdown: string,
@@ -174,11 +168,7 @@ describe("a format-2 note", () => {
     refused(markdown, find, "new", words);
   });
 
-  it("refuses a match across an image as a format-1 note does", () => {
-    const markdown = "See ![a](a.png) here.";
-    const formatOne = markdownToYDoc(markdown);
-    expect(() => replace(formatOne, "See \uFFFC here", "new")).toThrow(/exactly once/);
-    formatOne.destroy();
-    refused(markdown, "See \uFFFC here", "new", /exactly once/);
+  it("refuses a match across an image", () => {
+    refused("See ![a](a.png) here.", "See \uFFFC here", "new", /exactly once/);
   });
 });

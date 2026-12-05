@@ -18,6 +18,7 @@ import {
 import { waitForPathMoments } from "./waitForPathMoments";
 import { SECRET_FILE_STORE_RELATIVE_PATH } from "./workspaceDataKey";
 import { RESTORER, engine, openRealCapture } from "./workspaceEngineCaptureRust.fixture";
+import { appendParagraph } from "../testing/noteLines";
 
 const AGENT = {
   actorOriginId: "test-agent",
@@ -42,11 +43,7 @@ async function editNoteAsAgent(opened: Opened, path: string, kind: NoteKind): Pr
   Y.applyUpdate(editor, session.initialUpdate);
   const vector = Y.encodeStateVector(editor);
   if (kind === "plaintext") editor.getText("plainText").insert(0, "Agent line\n");
-  else {
-    const paragraph = new Y.XmlElement("paragraph");
-    paragraph.insert(0, [new Y.XmlText("Agent line")]);
-    editor.getXmlFragment("body").push([paragraph]);
-  }
+  else appendParagraph(editor, "Agent line");
   session.applyLocalUpdate(Y.encodeStateAsUpdate(editor, vector), undefined, AGENT);
   await session.settleNow();
   await session.close();

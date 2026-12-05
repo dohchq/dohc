@@ -5,7 +5,7 @@ import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import {
   getDohcProseMirrorSchema,
   getDohcYDocBodyFragment,
-  markdownToYDoc,
+  formatOneNote,
 } from "@dohc/ydoc-projection";
 import { IncrementalMarkdownDocument } from "./IncrementalMarkdownDocument";
 import { MARKDOWN_COMPONENTS } from "./markdownComponents";
@@ -24,7 +24,7 @@ type Rows = { heights: string[]; comment: boolean };
 
 function editorRows(markdown: string): Rows {
   const body = yXmlFragmentToProseMirrorRootNode(
-    getDohcYDocBodyFragment(markdownToYDoc(markdown)),
+    getDohcYDocBodyFragment(formatOneNote(markdown)),
     getDohcProseMirrorSchema(),
   );
   const heights: string[] = [];

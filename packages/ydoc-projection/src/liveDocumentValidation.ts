@@ -30,6 +30,7 @@ import {
   getDohcProseMirrorSchema,
   getDohcYDocFrontmatter,
   markdownToYDoc,
+  NoteDoesNotFitError,
   isEmptyShell,
   yDocPropertiesToMarkdown,
   yDocToMarkdown,
@@ -101,20 +102,6 @@ const ENGINE_META_KEYS = new Set(["dohcLineageEpoch", "dohcMarkdownSourceReader"
 const LINEAGE_EPOCH_META_KEY = "dohcLineageEpoch";
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
-let bodySequenceNotesAdmitted = false;
-
-/**
- * The relay's one setting for notes whose body is one sequence. While it is off, which is how
- * every process starts, each check in this module refuses such a note and every change to one.
- */
-export function admitBodySequenceNotes(admitted: boolean): void {
-  bodySequenceNotesAdmitted = admitted;
-}
-
-export function bodySequenceNotesRefused(): boolean {
-  return !bodySequenceNotesAdmitted;
-}
-
 export function baselineHoldsBodySequence(baseline: Uint8Array): boolean {
   const doc = new Y.Doc();
   try {
@@ -155,8 +142,7 @@ const ROOM_METADATA = bodySequenceMetadata(false);
 function bodySequenceCut(
   policy: OrderedLiveUpdateCutPolicy,
   engineReader: boolean,
-): BodySequenceCut | undefined {
-  if (!bodySequenceNotesAdmitted) return undefined;
+): BodySequenceCut {
   const rules = { policy, metadata: bodySequenceMetadata(engineReader) };
   const stateRules = { policy, metadata: bodySequenceMetadata(engineReader, true) };
   return {
@@ -1026,7 +1012,6 @@ export function liveEditRefusal(
 ): LiveEditRefusal | undefined {
   const invalid: LiveEditRefusal = { reason: "invalid-update" };
   if (!holdsBodySequence(copy)) return editFitsFormat1(copy, update) ? undefined : invalid;
-  if (!bodySequenceNotesAdmitted) return invalid;
   return bodySequenceEditRefusal(copy, update, policy, work);
 }
 
@@ -1525,6 +1510,15 @@ function writtenMarkdown(scratch: Y.Doc): string {
   }
 }
 
+function reimportMarkdown(markdown: string): Y.Doc {
+  try {
+    return markdownToYDoc(markdown);
+  } catch (error) {
+    if (error instanceof NoteDoesNotFitError) refuse("invalid-schema");
+    throw error;
+  }
+}
+
 function validatePublicState(
   scratch: Y.Doc,
   policy: OrderedLiveUpdateCutPolicy,
@@ -1534,7 +1528,7 @@ function validatePublicState(
 ): string {
   // Projection and reimport are the costliest steps, so a note too dense for them is refused first.
   if (!withinLiveNoteCapacity(scratch, policy)) refuse("capacity-refused");
-  const bodySequence = bodySequenceNotesAdmitted && holdsBodySequence(scratch);
+  const bodySequence = holdsBodySequence(scratch);
   const roots = bodySequence ? BODY_SEQUENCE_NOTE_ROOTS : PUBLIC_ROOTS;
   if (
     [...PUBLIC_ROOTS].some((key) => !scratch.share.has(key)) ||
@@ -1590,7 +1584,7 @@ function validatePublicState(
     refuse("invalid-schema");
   if (bodySequence) {
     // What the body holds never decides this: the properties are written with no body and read back.
-    const written = markdownToYDoc(yDocPropertiesToMarkdown(scratch));
+    const written = reimportMarkdown(yDocPropertiesToMarkdown(scratch));
     try {
       if (!semanticEqual(frontmatterSnapshot, getDohcYDocFrontmatter(written)))
         refuse("invalid-schema");
@@ -1598,12 +1592,13 @@ function validatePublicState(
       written.destroy();
     }
   } else if (!zeroStructSeed) {
-    const reimported = markdownToYDoc(projectedMarkdown);
+    const reimported = reimportMarkdown(projectedMarkdown);
     try {
       if (!semanticEqual(frontmatterSnapshot, getDohcYDocFrontmatter(reimported)))
         refuse("invalid-schema");
       const withoutSources = (values: Record<string, unknown>) => {
         const kept = { ...values };
+        delete kept.schemaVersion;
         delete kept[LINEAGE_EPOCH_META_KEY];
         if (emptied) delete kept.dohcMarkdownCrlf;
         if (engineReader) delete kept.dohcMarkdownSourceReader;

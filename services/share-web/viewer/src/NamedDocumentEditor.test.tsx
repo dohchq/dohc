@@ -12,12 +12,8 @@ import type { RemovedText, UnsentText } from "@dohc/ydoc-projection/removed-text
 import { DraftReview, NamedDocumentEditor } from "./NamedDocumentEditor";
 
 let container: HTMLDivElement, root: Root;
-function session(
-  markdown: string,
-  reported: Partial<NamedLiveBrowserState> = {},
-  options: { bodySequence?: boolean } = {},
-) {
-  const doc = markdownToYDoc(markdown, { bodySequence: options.bodySequence ?? false });
+function session(markdown: string, reported: Partial<NamedLiveBrowserState> = {}) {
+  const doc = markdownToYDoc(markdown);
   let state: NamedLiveBrowserState = {
     status: "live",
     reason: null,
@@ -410,7 +406,7 @@ it("keeps a file the server refused an edit to for capacity open to read, and sa
 });
 
 it("edits a note in format 2 from the toolbar", async () => {
-  const live = session("Packing list", {}, { bodySequence: true });
+  const live = session("Packing list");
   await act(async () =>
     root.render(<NamedDocumentEditor session={live} path="docs/a.md" onState={() => {}} />),
   );
@@ -425,10 +421,10 @@ it("edits a note in format 2 from the toolbar", async () => {
 });
 
 it("reads unsent text from the document the session reopened on", async () => {
-  const live = session("Old text", {}, { bodySequence: true });
+  const live = session("Old text");
   const review = () => root.render(<DraftReview session={live} className="draft-recovery" />);
   await act(async () => review());
-  const successor = markdownToYDoc("New text", { bodySequence: true });
+  const successor = markdownToYDoc("New text");
   live.doc = successor;
   await act(async () => review());
   expect(container.textContent).toContain("Nothing you typed is waiting to be saved.");
@@ -444,9 +440,9 @@ function quote() {
 }
 
 it("takes no edit from an editor still on the document the session left", async () => {
-  const live = session("Old text", {}, { bodySequence: true });
+  const live = session("Old text");
   const replaced = live.doc,
-    successor = markdownToYDoc("New text", { bodySequence: true });
+    successor = markdownToYDoc("New text");
   await act(async () =>
     root.render(<NamedDocumentEditor session={live} path="docs/a.md" onState={() => {}} />),
   );
@@ -457,12 +453,12 @@ it("takes no edit from an editor still on the document the session left", async 
 });
 
 it("mounts the editor again on the note's new lineage, in format 2", async () => {
-  const live = session("Old text", {}, { bodySequence: true });
+  const live = session("Old text");
   await act(async () =>
     root.render(<NamedDocumentEditor session={live} path="docs/a.md" onState={() => {}} />),
   );
   expect(textbox()?.textContent).toBe("Old text");
-  const successor = markdownToYDoc("New text", { bodySequence: true });
+  const successor = markdownToYDoc("New text");
   live.doc = successor;
   await act(async () => live.report({ status: "live" }));
   expect(textbox()?.textContent).toBe("New text");
@@ -471,7 +467,7 @@ it("mounts the editor again on the note's new lineage, in format 2", async () =>
 });
 
 async function overtaken() {
-  const live = session("Zero\n\nOne", {}, { bodySequence: true });
+  const live = session("Zero\n\nOne");
   live.doc.getText("sequence").delete(0, 1);
   const peer = new Y.Doc();
   Y.applyUpdate(peer, Y.encodeStateAsUpdate(live.doc));
@@ -516,7 +512,7 @@ it("says when someone else's change reached a note in format 2 first, keeps that
 });
 
 it("shows no notice when the page itself refused a change to a note in format 2", async () => {
-  const live = session("One", {}, { bodySequence: true });
+  const live = session("One");
   const written = yDocToMarkdown(live.doc);
   live.edit = () => false;
   await act(async () =>
@@ -536,13 +532,13 @@ it.each([
   [false, ""],
   [true, " You can still read and comment here."],
 ])(
-  "says the server turned off the note's format and who can turn it on, with no retry (link: %s)",
+  "says the note is in the old format and who rebuilds it, with no retry (link: %s)",
   async (link, suffix) => {
     const live = session("Body");
     const off: NamedLiveBrowserState = {
       ...live.state(),
       status: "disconnected",
-      reason: "note-format-off",
+      reason: "note-format-old",
     };
     await act(async () =>
       root.render(
@@ -555,7 +551,7 @@ it.each([
       ),
     );
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      `Live editing is off because the server turned off the newer note format this file uses. Ask the server's operator to turn it back on.${suffix}`,
+      `Live editing is off because this file uses an old note format. It is rebuilt the next time its owner opens it in dohc.${suffix}`,
     );
     expect(container.querySelector("button")).toBeNull();
   },

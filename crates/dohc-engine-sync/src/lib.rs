@@ -64,9 +64,8 @@ pub use apply::{
 };
 pub use conflict_apply::{ConflictApplyResult, apply_conflict_envelope};
 pub use conflict_resolve_v1::{
-    FormatTwoConversion, FormatTwoPass, PreparedLocalConflictResolveV1,
-    commit_local_conflict_resolve_v1_in_tx, convert_note_to_format_two_in_tx,
-    convert_notes_to_format_two, prepare_local_conflict_resolve_v1_in_tx,
+    FormatTwoConversion, PreparedLocalConflictResolveV1, commit_local_conflict_resolve_v1_in_tx,
+    convert_note_to_format_two_in_tx, prepare_local_conflict_resolve_v1_in_tx,
 };
 pub use cursor::{
     CursorCommit, CursorKind, OrdinaryPullCompletion, RelayCursor, ShareCursor, SharedPeerPosition,
@@ -176,7 +175,8 @@ pub use ydoc_origination::{
 pub use ydoc_recovery::{
     CopyPublication, CopyPublicationState, CopyResolutionOutcome, KeepRetainedVersion,
     KeptRetainedVersion, RELEASED_COPY_MOMENT_PREFIX, RedundantRecovery,
-    YdocRecoveryMaterialization, keep_retained_version, repair_conflicted_ydoc_recoveries,
+    YdocRecoveryMaterialization, keep_rebuilt_note_edits_in_tx, keep_retained_version,
+    repair_conflicted_ydoc_recoveries,
 };
 
 pub use dohc_engine_collab::WriterDocCache;
