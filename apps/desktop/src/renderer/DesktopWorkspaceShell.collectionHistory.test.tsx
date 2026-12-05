@@ -12,9 +12,11 @@ import type {
 } from "../ipc/bridgeContract";
 import { deferred } from "../testing/deferred";
 import { timelinePage } from "../testing/historyPageFixture";
+import type { AppOpenCollection } from "./AppView";
+import { consumeTransactionalRecordFocus } from "./collections/transactionalRecordFocus";
 import type { ConnectedTransactionalCollectionProps } from "./ConnectedTransactionalCollection";
 import type { TransactionalCollectionPageProps } from "./TransactionalCollectionPage";
-import { transactionalCollectionTabPath } from "./workbench/workbenchState";
+import { siteTabPath, transactionalCollectionTabPath } from "./workbench/workbenchState";
 import {
   HOME_STATE,
   STORED_STATE,
@@ -24,6 +26,13 @@ import {
 } from "./DesktopWorkspaceShell.testHarness";
 
 const page = vi.hoisted(() => ({ loading: null as Promise<void> | null }));
+const app = vi.hoisted(() => ({ open: null as ((request: AppOpenCollection) => void) | null }));
+vi.mock("./SitePreviewPage", () => ({
+  SitePreviewPage: (props: { onOpenCollection?(request: AppOpenCollection): void }) => {
+    app.open = props.onOpenCollection ?? null;
+    return <button type="button">Books app</button>;
+  },
+}));
 vi.mock("./TransactionalCollectionPage", () => ({
   TransactionalCollectionPage: (props: TransactionalCollectionPageProps) => (
     <div data-testid="collection-records">{props.panel}</div>
@@ -215,6 +224,106 @@ describe("a Collection change in the History timeline", () => {
       page.loading = null;
       loading.resolve();
     }
+  });
+});
+
+describe("an app's request to open its table", () => {
+  it("shows the table beside the app, then opens its History there without taking focus", async () => {
+    const appTab = siteTabPath("apps/books");
+    collectionShell({
+      ...STORED_STATE,
+      editorGroups: [{ id: "primary", tabs: [appTab], activeTab: appTab, size: 1 }],
+    });
+    const books = await screen.findByRole("button", { name: "Books app" });
+    await screen.findByTestId("titlebar-about-sidebar");
+    books.focus();
+    const request = (history: boolean): AppOpenCollection => ({
+      viewId: "books",
+      kind: "app-open-collection",
+      datasetPath: "budget/dataset.json",
+      datasetId: budget.datasetId,
+      tableId: id(2),
+      history,
+    });
+
+    act(() => app.open!(request(false)));
+    const groups = await screen.findAllByTestId(/^editor-group-[0-9a-f]{8}-/);
+    expect(groups).toHaveLength(1);
+    expect(await within(groups[0]!).findByTestId("collection-records")).toBeTruthy();
+    expect(screen.queryByRole("complementary", { name: "History of Budget" })).toBeNull();
+
+    act(() => app.open!(request(true)));
+    const history = await screen.findByRole("complementary", { name: "History of Budget" });
+    expect(groups[0]!.contains(history)).toBe(true);
+    // The app's page lies over its group's slot, outside the group's element.
+    expect(books.closest('[data-app-group-id="primary"]:not(.hidden)')).toBeTruthy();
+    expect(document.activeElement).toBe(books);
+  });
+
+  // A press in an app doesn't make its group the focused one, as the browser tells the window nothing of it.
+  it("opens History beside the app while the table beside it is the focused group", async () => {
+    const appTab = siteTabPath("apps/books");
+    collectionShell({
+      ...STORED_STATE,
+      activeEditorGroup: "right",
+      editorGroups: [
+        { id: "primary", tabs: [appTab], activeTab: appTab, size: 0.5 },
+        { id: "right", tabs: [budgetTab], activeTab: budgetTab, size: 0.5 },
+      ],
+    });
+    await screen.findByRole("button", { name: "Books app" });
+    const right = screen.getByTestId("editor-group-right");
+    expect(await within(right).findByTestId("collection-records")).toBeTruthy();
+
+    act(() =>
+      app.open!({
+        viewId: "books",
+        kind: "app-open-collection",
+        datasetPath: "budget/dataset.json",
+        datasetId: budget.datasetId,
+        tableId: id(2),
+        history: true,
+      }),
+    );
+    const history = await screen.findByRole("complementary", { name: "History of Budget" });
+    expect(right.contains(history)).toBe(true);
+  });
+
+  it("asks the table it shows beside the app to open the record the app asks to edit", async () => {
+    const appTab = siteTabPath("apps/books");
+    collectionShell({
+      ...STORED_STATE,
+      editorGroups: [{ id: "primary", tabs: [appTab], activeTab: appTab, size: 1 }],
+    });
+    await screen.findByRole("button", { name: "Books app" });
+    await screen.findByTestId("titlebar-about-sidebar");
+
+    act(() =>
+      app.open!({
+        viewId: "books",
+        kind: "app-open-collection",
+        datasetPath: "budget/dataset.json",
+        datasetId: budget.datasetId,
+        tableId: id(2),
+        history: false,
+        recordKey: "7",
+      }),
+    );
+    const [beside] = await screen.findAllByTestId(/^editor-group-[0-9a-f]{8}-/);
+    const scope = {
+      workspaceId: WORKSPACE.workspaceId,
+      datasetPath: "budget/dataset.json",
+      tableId: id(2),
+      datasetId: budget.datasetId,
+    };
+    expect(consumeTransactionalRecordFocus({ ...scope, groupId: "primary" })).toBeNull();
+    expect(
+      consumeTransactionalRecordFocus({
+        ...scope,
+        groupId: beside!.dataset.testid!.slice("editor-group-".length),
+      }),
+    ).toMatchObject({ lookup: { kind: "key", recordKey: "7" }, edit: true });
+    expect(screen.queryByRole("complementary", { name: "History of Budget" })).toBeNull();
   });
 });
 

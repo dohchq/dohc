@@ -9,6 +9,7 @@ export type AppBrokerOp =
   | "host.copy"
   | "host.print"
   | "host.notice"
+  | "host.openCollection"
   | "unknown";
 
 export type AppBrokerLocalRejectionReason =
@@ -55,6 +56,17 @@ export interface AppBrokerHostActions {
   copyText?(text: string): Promise<void>;
   print?(options: { height?: number }): Promise<void>;
   notice?(notice: { message: string; detail?: string }): Promise<boolean>;
+  openCollection?(
+    request: AppOpenCollectionRequest,
+    activation: { activated: boolean },
+  ): Promise<boolean>;
+}
+
+export interface AppOpenCollectionRequest {
+  table: string;
+  dataset?: string;
+  history: boolean;
+  record?: string | number;
 }
 
 export interface AppBrokerHandle {
@@ -102,7 +114,9 @@ export function attachAppCollectionBroker(
     nextCopyAt = 0,
     printing = false,
     nextPrintAt = 0,
-    noticing = false;
+    noticing = false,
+    openingCollection = false,
+    nextCollectionOpenAt = 0;
   const channel = new MessageChannel(),
     controller = new AbortController(),
     ids = new Set<string>();
@@ -130,7 +144,8 @@ export function attachAppCollectionBroker(
     v === "backend.external" ||
     v === "host.copy" ||
     v === "host.print" ||
-    v === "host.notice"
+    v === "host.notice" ||
+    v === "host.openCollection"
       ? v
       : "unknown";
   const knownOperation = (v: unknown): string | undefined =>
@@ -419,6 +434,59 @@ export function attachAppCollectionBroker(
       } finally {
         if (owns) noticing = false;
         ids.delete(id);
+      }
+      return;
+    }
+    if (body.op === "host.openCollection") {
+      if (
+        Object.keys(body).some(
+          (key) => !["id", "op", "table", "dataset", "history", "record"].includes(key),
+        ) ||
+        typeof body.table !== "string" ||
+        body.table.length !== 36 ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+          body.table,
+        ) ||
+        (Object.hasOwn(body, "dataset") && (!body.dataset || !validDatasetKey(body.dataset))) ||
+        (Object.hasOwn(body, "history") && typeof body.history !== "boolean") ||
+        (body.record !== undefined &&
+          (body.history === true ||
+            !(typeof body.record === "string"
+              ? body.record !== "" && body.record.length <= 1024
+              : Number.isSafeInteger(body.record))))
+      )
+        return rejectLocal("invalid_keys", 400);
+      const now = Date.now();
+      let accepted = false;
+      emit({ kind: "started", id, op });
+      if (
+        hostActions?.openCollection &&
+        activated &&
+        !openingCollection &&
+        now >= nextCollectionOpenAt
+      ) {
+        openingCollection = true;
+        nextCollectionOpenAt = now + 1000;
+        try {
+          accepted = await hostActions.openCollection(
+            {
+              table: body.table,
+              history: body.history === true,
+              ...(typeof body.dataset === "string" ? { dataset: body.dataset } : {}),
+              ...(body.record === undefined ? {} : { record: body.record as string | number }),
+            },
+            { activated },
+          );
+        } catch {
+        } finally {
+          openingCollection = false;
+        }
+      }
+      if (closed) {
+        emit({ kind: "aborted", id, op });
+      } else {
+        channel.port1.postMessage({ id, ok: true, value: accepted === true });
+        emit({ kind: "completed", id, op, status: 200, ok: true });
       }
       return;
     }

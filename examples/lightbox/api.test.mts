@@ -142,6 +142,7 @@ function makeThrottledBroker(
     external: async () => {
       throw new Error("unused");
     },
+    openCollection: async () => false,
     close: () => undefined,
     dataset: () => client,
   };

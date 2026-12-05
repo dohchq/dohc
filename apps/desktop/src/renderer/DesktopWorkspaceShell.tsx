@@ -15,6 +15,7 @@ import { AgentColorContext, saveAgentColor } from "./workbench/AgentColorPicker"
 import { EngineMomentDiffPage } from "./workbench/EngineMomentDiffPage";
 import { StopAndRestoreDialog, useStopAndRestore } from "./StopAndRestoreDialog";
 import { useRecordHistory } from "./collections/useRecordHistory";
+import { requestTransactionalRecordFocus } from "./collections/transactionalRecordFocus";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
 import {
   SHORTCUTS,
@@ -110,7 +111,7 @@ import {
   LazySitePreviewPage,
   LazyTransactionalCollection,
 } from "./shell/lazyViews";
-import type { AppViewNotices } from "./AppView";
+import type { AppOpenCollection, AppViewNotices } from "./AppView";
 import { ShellAboutRail, type AboutSearchHit } from "./shell/ShellAboutRail";
 import { FileCommentsReader } from "./workbench/FileCommentsReader";
 import { onFileCommentRequest } from "./workbench/fileComments";
@@ -452,6 +453,7 @@ import {
   openTab,
   openTabInBackground,
   openTabOnce,
+  openTabToRight,
   resizeEditorGroups,
   moveTabToNewGroup,
   newPageTabPath,
@@ -5466,27 +5468,32 @@ function WorkspaceShell(props: {
     },
     [openVirtualTab],
   );
-  // A History timeline row opens its Collection on that Collection's
-  // History. The ask names the tab instance the row opened, in the focused
-  // group: the same Collection in another group is another instance, and a
-  // closed instance never returns. It names the Collection, so History never
-  // opens on another one that took its path, and says whether History takes
-  // focus. Its page takes the ask once and clears it.
+  // A History timeline row, or an app, opens a Collection on its History.
+  // The ask names the tab instance just opened, in the row's focused group or
+  // beside the app: the same Collection in another group is another instance,
+  // and a closed instance never returns. It names the Collection, so History
+  // never opens on another one that took its path, and says whether History
+  // takes focus. Its page takes the ask once and clears it.
   const [collectionHistoryTab, setCollectionHistoryTab] = useState<{
     tab: WorkbenchTab;
     datasetId: string;
     focus: boolean;
   } | null>(null);
+  const askCollectionHistory = useCallback(
+    (groupId: string, path: string, datasetId: string, focus: boolean) => {
+      const group = wbRef.current.editorGroups.find((candidate) => candidate.id === groupId);
+      const tab = group?.tabs.find((candidate) => candidate.path === path);
+      setCollectionHistoryTab(tab ? { tab, datasetId, focus } : null);
+    },
+    [],
+  );
   const openCollectionHistory = useCallback(
     (datasetPath: string, tableId: string, datasetId: string) => {
       const path = transactionalCollectionTabPath(datasetPath, tableId);
       openVirtualTab(path);
-      const { editorGroups, activeEditorGroup } = wbRef.current;
-      const group = editorGroups.find((candidate) => candidate.id === activeEditorGroup);
-      const tab = group?.tabs.find((candidate) => candidate.path === path);
-      setCollectionHistoryTab(tab ? { tab, datasetId, focus: true } : null);
+      askCollectionHistory(wbRef.current.activeEditorGroup, path, datasetId, true);
     },
-    [openVirtualTab],
+    [askCollectionHistory, openVirtualTab],
   );
   const clearCollectionHistory = useCallback(() => setCollectionHistoryTab(null), []);
   const onMoreDataCollections = useCallback(() => {
@@ -9577,6 +9584,44 @@ function WorkspaceShell(props: {
     [],
   );
   const currentVersionId = versionPreview?.id ?? "main";
+  const openAppCollection = (groupId: string, appPath: string, target: AppOpenCollection) => {
+    const { datasetPath, datasetId, tableId, history, recordKey } = target;
+    if (
+      workspaceIdRef.current !== workspaceId ||
+      !workspaceIsReady ||
+      workspaceStopped ||
+      shareView ||
+      versionPending ||
+      currentVersionId !== "main" ||
+      isMountedSharePath(datasetPath)
+    )
+      return;
+    const current = wbRef.current;
+    const sourceIndex = current.editorGroups.findIndex((group) => group.id === groupId);
+    // A press in the app leaves the focused group as it was, so only main's check that the app has focus counts.
+    if (current.editorGroups[sourceIndex]?.activeTab !== appPath) return;
+    const path = transactionalCollectionTabPath(datasetPath, tableId);
+    const right = current.editorGroups[sourceIndex + 1];
+    const next = openTabToRight(current, groupId, path, crypto.randomUUID());
+    if (next !== current) {
+      if (right) invalidateDeferredFileOpen(right.id);
+      preloadViewForTab(path);
+      mutateWb(() => next);
+    } else if (right?.activeTab !== path) return;
+    // A table already shown beside the app still opens History when asked.
+    const rightId = wbRef.current.editorGroups[sourceIndex + 1]?.id;
+    if (history && rightId) askCollectionHistory(rightId, path, datasetId, false);
+    if (recordKey && rightId)
+      requestTransactionalRecordFocus({
+        workspaceId,
+        datasetPath,
+        expectedDatasetId: datasetId,
+        tableId,
+        lookup: { kind: "key", recordKey },
+        targetGroupId: rightId,
+        edit: true,
+      });
+  };
   const isAppReviewValid = (review: AppReviewSession | null, isPaused: boolean): boolean =>
     Boolean(
       review &&
@@ -11130,6 +11175,9 @@ function WorkspaceShell(props: {
                                         workspaceId={workspaceId}
                                         reportError={reportShellError}
                                         notices={appNotices}
+                                        onOpenCollection={(target) =>
+                                          openAppCollection(groupId, path, target)
+                                        }
                                         visible={shown}
                                         focused={shown && groupId === wb.activeEditorGroup}
                                         focusRequest={

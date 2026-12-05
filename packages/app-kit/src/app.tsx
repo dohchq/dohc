@@ -46,6 +46,13 @@ export interface AppNotice {
   readonly detail?: string;
 }
 
+export interface OpenCollectionOptions {
+  readonly table: string;
+  readonly history?: boolean;
+  /** A record to open for editing, by its ID as the app reads it. Not with `history`. */
+  readonly record?: string | number;
+}
+
 export interface FileReply {
   readonly file: UploadedFileMeta;
   readonly bytes: ArrayBuffer;
@@ -134,6 +141,7 @@ export interface AppClient {
   copyText?(text: string): Promise<void>;
   print?(options?: PrintOptions): Promise<void>;
   notice?(notice: AppNotice): Promise<boolean>;
+  openCollection(options: OpenCollectionOptions): Promise<boolean>;
   dataset(alias: string): AppClient;
   subscribe?(listener: (event: DatasetChangeEvent) => void): () => void;
   close(): void;
@@ -714,6 +722,25 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
         );
         return (reply as { recorded: boolean }).recorded;
       },
+      async openCollection(options: OpenCollectionOptions): Promise<boolean> {
+        const table = options?.table;
+        if (
+          typeof table !== "string" ||
+          table.length !== 36 ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(table)
+        )
+          return false;
+        const { history, record } = options;
+        return send(
+          { op: "host.openCollection", ...scope, table, history: history === true, record },
+          invokeTimeoutMs,
+          (value) => typeof value === "boolean",
+          { immediate: true },
+        ).then(
+          (value) => value === true,
+          () => false,
+        );
+      },
       dataset(alias: string): AppClient {
         const checked = assertDatasetAlias(alias);
         let scoped = scopedViews.get(checked);
@@ -787,6 +814,10 @@ export function print(options?: PrintOptions): Promise<void> {
 
 export function notice(notice: AppNotice): Promise<boolean> {
   return getSharedAppClient().notice!(notice);
+}
+
+export function openCollection(options: OpenCollectionOptions): Promise<boolean> {
+  return getSharedAppClient().openCollection(options);
 }
 
 const AppClientContext = createContext<AppClient | null>(null);

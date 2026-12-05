@@ -1214,6 +1214,9 @@ describe("dohc/ui and dohc/charts", () => {
     let expenseAttempt = 0;
 
     const makeClient = (alias?: string): AppClient => ({
+      async openCollection() {
+        return false;
+      },
       async invoke<T>(operation: string, _input?: unknown, idempotencyKey?: string) {
         if (operation === "list") {
           queryInvocations += 1;
@@ -2057,6 +2060,55 @@ describe("dohc/ui and dohc/charts", () => {
       value: { result: "ok", revision: 1, replayed: false },
     });
     await expect(slowRead).resolves.toBe("ok");
+    client.close();
+  });
+
+  it("validates Collection table IDs and returns false for an older broker", async () => {
+    const fake = makeFakePort();
+    const client = createAppClient({ port: fake.port });
+    const table = "00000000-0000-4000-8000-000000000001";
+    await expect(client.openCollection({ table: "Inventory" })).resolves.toBe(false);
+    expect(fake.sent).toEqual([]);
+    const old = client.openCollection({ table });
+    expect(fake.sent[0]).toEqual({
+      id: expect.any(String),
+      op: "host.openCollection",
+      table,
+      history: false,
+    });
+    fake.reply({ id: fake.sent[0]!.id, ok: false, status: 400 });
+    await expect(old).resolves.toBe(false);
+
+    const scoped = client.dataset("inventory").openCollection({ table, history: true });
+    expect(fake.sent[1]).toEqual({
+      id: expect.any(String),
+      op: "host.openCollection",
+      table,
+      history: true,
+      dataset: "inventory",
+    });
+    fake.reply({ id: fake.sent[1]!.id, ok: true, value: true });
+    await expect(scoped).resolves.toBe(true);
+    client.close();
+  });
+
+  it("sends the record an app asks to edit, and answers false when the broker refuses it", async () => {
+    const fake = makeFakePort();
+    const client = createAppClient({ port: fake.port });
+    const table = "00000000-0000-4000-8000-000000000001";
+    const opened = client.openCollection({ table, record: 7 });
+    expect(fake.sent[0]).toEqual({
+      id: expect.any(String),
+      op: "host.openCollection",
+      table,
+      history: false,
+      record: 7,
+    });
+    fake.reply({ id: fake.sent[0]!.id, ok: true, value: true });
+    await expect(opened).resolves.toBe(true);
+    const refused = client.openCollection({ table, record: 7.5 });
+    fake.reply({ id: fake.sent[1]!.id, ok: false, status: 400 });
+    await expect(refused).resolves.toBe(false);
     client.close();
   });
 });

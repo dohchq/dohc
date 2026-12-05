@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createAppDocument } from "@dohc/app-browser/document";
-import { attachAppCollectionBroker } from "@dohc/app-browser/broker";
+import { attachAppCollectionBroker, type AppOpenCollectionRequest } from "@dohc/app-browser/broker";
 import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { parseDatasetAttemptRequest } from "@dohc/security-contract/dataset-attempts";
 import {
@@ -27,6 +27,7 @@ import {
   parseAppCollectionCreateRequest,
 } from "@dohc/security-contract/app-publication";
 import { isAppCollectionPageRequest } from "@dohc/security-contract/app-collection-checks";
+import { encodeTransactionalRecordKey } from "../ipc/bridgeContract";
 import { palette } from "../renderer/tokens";
 const BULK_INVOKE_REPLY_BYTES = APP_BACKEND_BULK_LIMITS.resultBytes + 4096;
 export type LocalAppAction = "invoke" | "query" | "upload" | "attempt" | "list" | "create";
@@ -85,15 +86,33 @@ export interface LocalAppLaunchBackend {
     authorityRevision: number,
     onWake: () => void,
   ): () => void;
+  openCollection?(
+    publicationId: string,
+    authorityRevision: number,
+    input: AppOpenCollectionRequest,
+    signal: AbortSignal,
+    show: (target: AppCollectionTarget) => boolean,
+  ): Promise<boolean>;
   localBudget?(): boolean;
 }
+export interface AppCollectionTarget {
+  datasetPath: string;
+  datasetId: string;
+  tableId: string;
+  history: boolean;
+  recordKey?: string;
+}
+export type AppLaunchActions = {
+  onNotice?(notice: AppNotice): void;
+  beginOpenCollection?(): ((target: AppCollectionTarget) => boolean) | undefined;
+};
 export interface LocalAppLaunchHost {
   launch(publicationId: string, signal: AbortSignal): Promise<string>;
   /** keepAlive: dohc's own tab, which renews the session, gates the app frame's navigations in main, and credits a click in the frame. Main returns its URL only to the window that asked, and admits only a webview loading it; `/session` accepts only this origin. */
   launchSession(
     publicationId: string,
     signal: AbortSignal,
-    options?: { keepAlive?: boolean; observeBroker?: boolean; onNotice?(notice: AppNotice): void },
+    options?: AppLaunchActions & { keepAlive?: boolean; observeBroker?: boolean },
   ): Promise<LocalAppLaunchSession>;
   close(): Promise<void>;
 }
@@ -129,6 +148,7 @@ const MAX_SESSIONS = 16,
   FILE_BURST = 120,
   FILE_REFILL_MS = 250,
   NOTICE_COOLDOWN_MS = 5_000,
+  OPEN_COLLECTION_COOLDOWN_MS = 5_000,
   MAX_EVENTS_PENDING = 2,
   MAX_EVENTS_HOLD_MS = 25_000;
 const validEventAlias = (key: string) =>
@@ -323,12 +343,17 @@ export async function createLocalAppLaunchHost(options: {
         const callBudget = { burst: backendBurst, refillMs: backendRefillMs, tokens: backendBurst },
           fileBudget = { burst: FILE_BURST, refillMs: fileRefillMs, tokens: FILE_BURST };
         const onNotice = launchOptions?.keepAlive ? launchOptions.onNotice : undefined;
+        const beginOpenCollection =
+          launchOptions?.keepAlive && options.backend.openCollection
+            ? launchOptions.beginOpenCollection
+            : undefined;
         let handoffDigest: string | null = digest(handoff),
           origin = "",
           pending = 0,
           eventsPending = 0,
           updated = Date.now(),
-          nextNoticeAt = 0;
+          nextNoticeAt = 0,
+          nextOpenAt = 0;
         let expires = Date.now() + HANDOFF_MS,
           hardExpires = expires;
         const common = {
@@ -373,9 +398,16 @@ export async function createLocalAppLaunchHost(options: {
           invokeResultBytes: BULK_INVOKE_REPLY_BYTES,
           trustRateLimitDetails: true,
         });
-        const hostActions = onNotice
-          ? "{notice:n=>fetch('/notice',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof},body:JSON.stringify(n),signal:lifetime.signal}).then(async r=>r.ok&&(await r.json()).recorded===true)}"
-          : "undefined";
+        const hostActions = [
+          onNotice
+            ? "notice:n=>fetch('/notice',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof},body:JSON.stringify(n),signal:lifetime.signal}).then(async r=>r.ok&&(await r.json()).recorded===true)"
+            : "",
+          beginOpenCollection
+            ? "openCollection:(n,a)=>fetch('/open',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':a.activated?'1':'0'},body:JSON.stringify(n),signal:lifetime.signal}).then(async r=>r.ok&&(await r.json())===true)"
+            : "",
+        ]
+          .filter(Boolean)
+          .join(",");
         const hasEvents = Boolean(
           options.backend.datasetRevisions &&
           options.backend.subscribeDatasetChanges &&
@@ -396,7 +428,7 @@ export async function createLocalAppLaunchHost(options: {
           const request=proof?fetch('/resume',{method:'POST',headers:{'x-dohc-app-proof':proof},signal:lifetime.signal}):fetch('/session',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({handoff}),signal:lifetime.signal});
           request.then(async r=>{if(!r.ok)throw Error();const value=await r.json();if(stopped)return;proof=value.proof;saveProof(proof);
             frame=document.createElement('iframe');frame.title='Local app';frame.sandbox='allow-scripts allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';frame.style='display:block;border:0;width:100%;height:100vh';
-            const broker=(${attachAppCollectionBroker.toString()})(frame,(body,signal,request)=>{if(body.op==='backend.upload'){const{bytes,...meta}=body;return fetch('/backend',{method:'POST',headers:{'content-type':'application/octet-stream','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0','x-dohc-app-meta':encodeURIComponent(JSON.stringify(meta))},body:bytes,signal});}return fetch(body.op==='backend.file'?'/file':'/backend',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0'},body:JSON.stringify(body),signal});},lifetime.signal,${observe},${brokerLimits},${hostActions});
+            const broker=(${attachAppCollectionBroker.toString()})(frame,(body,signal,request)=>{if(body.op==='backend.upload'){const{bytes,...meta}=body;return fetch('/backend',{method:'POST',headers:{'content-type':'application/octet-stream','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0','x-dohc-app-meta':encodeURIComponent(JSON.stringify(meta))},body:bytes,signal});}return fetch(body.op==='backend.file'?'/file':'/backend',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':request.activated?'1':'0'},body:JSON.stringify(body),signal});},lifetime.signal,${observe},${brokerLimits},{${hostActions}});
             addEventListener('message',event=>{const scheme=event.data?.kind==='dohc-color-scheme'?event.data.scheme:null;if(event.source===frame.contentWindow&&(scheme==='light'||scheme==='dark'))frame.style.colorScheme=scheme;},{signal:lifetime.signal});
             frame.srcdoc=value.html;document.body.append(frame);const status=document.getElementById('status');status.textContent='';status.style.margin='0';
             ${eventLoop}
@@ -443,6 +475,7 @@ export async function createLocalAppLaunchHost(options: {
                 "/events",
                 "/status",
                 "/notice",
+                "/open",
                 "/close",
               ].includes(url.pathname)
             )
@@ -497,6 +530,51 @@ export async function createLocalAppLaunchHost(options: {
               ? Infinity
               : Math.min(hardExpires, Date.now() + IDLE_MS);
             if (url.pathname === "/status") return reply(response, 204);
+            if (url.pathname === "/open") {
+              if (!beginOpenCollection || !options.backend.openCollection)
+                return reply(response, 404);
+              if (request.headers["x-dohc-app-activated"] !== "1")
+                return reply(response, 200, false);
+              const now = Date.now();
+              if (now < nextOpenAt) return reply(response, 200, false);
+              nextOpenAt = now + OPEN_COLLECTION_COOLDOWN_MS;
+              let accepted = false;
+              try {
+                const show = beginOpenCollection();
+                if (!show) return reply(response, 200, false);
+                const body = await readJson(request, 4096, activeSignal);
+                if (
+                  exact(body, ["table", "history"], ["dataset", "record"]) &&
+                  typeof body.table === "string" &&
+                  typeof body.history === "boolean" &&
+                  (!Object.hasOwn(body, "dataset") ||
+                    (typeof body.dataset === "string" &&
+                      body.dataset !== "" &&
+                      validEventAlias(body.dataset))) &&
+                  // A record opens in the side panel, which History would take.
+                  (!Object.hasOwn(body, "record") ||
+                    (!body.history && encodeTransactionalRecordKey(body.record) !== undefined))
+                ) {
+                  const recordKey = encodeTransactionalRecordKey(body.record);
+                  accepted = await options.backend.openCollection(
+                    publicationId,
+                    authorityRevision,
+                    {
+                      table: body.table,
+                      history: body.history,
+                      ...(typeof body.dataset === "string" ? { dataset: body.dataset } : {}),
+                    },
+                    activeSignal,
+                    (target) => {
+                      activeSignal.throwIfAborted();
+                      current();
+                      return show(recordKey ? { ...target, recordKey } : target);
+                    },
+                  );
+                }
+              } catch {}
+              return reply(response, 200, accepted === true);
+            }
             if (url.pathname === "/notice") {
               if (!onNotice) return reply(response, 404);
               const body = await readJson(request, 4096, activeSignal);

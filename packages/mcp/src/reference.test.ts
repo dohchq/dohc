@@ -216,11 +216,17 @@ describe("CLI, MCP, and app channel reference", () => {
     frame.dispatchEvent(new Event("load"));
     try {
       for (const [index, { example }] of APP_CHANNEL_REQUESTS.entries()) {
+        const transportCount = forwarded.length;
         const bytes = example.bytes instanceof ArrayBuffer ? example.bytes.slice(0) : undefined;
         const body = { id: `request-${index}`, ...example, ...(bytes ? { bytes } : {}) };
         const reply = once(port!, "message");
         port!.postMessage(body, bytes ? [bytes] : []);
         const received = (await reply)[0] as { id: string; ok: boolean; value?: unknown };
+        if (example.op === "host.openCollection") {
+          expect(received).toEqual({ id: body.id, ok: true, value: false });
+          expect(forwarded).toHaveLength(transportCount);
+          continue;
+        }
         if (example.op === "backend.file") {
           expect(received.id).toBe(body.id);
           expect(received.ok).toBe(true);

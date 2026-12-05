@@ -16,6 +16,8 @@ export class DatasetAddressUnavailableError extends Error {
   }
 }
 type Address = { sha256: string; datasetId: string | null };
+const catalogKey = (adapter: Adapter, workspaceId: string, versionId: string) =>
+  JSON.stringify([adapter.workspace, workspaceId, versionId]);
 // Content hashes come from the current authorized engine listing, never from the caller.
 const identities = new Map<string, string | null>();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -31,7 +33,7 @@ export function invalidateDatasetAddresses(scope?: { workspaceId?: string }) {
 
 function addresses(adapter: Adapter, workspaceId: string, versionId: string, signal: AbortSignal) {
   signal.throwIfAborted();
-  const key = JSON.stringify([adapter.workspace, workspaceId, versionId]);
+  const key = catalogKey(adapter, workspaceId, versionId);
   const cached = catalogs.get(key);
   if (cached) return cached.value;
   // Concurrent callers share the read, but retain their own cancellation checks.
@@ -151,7 +153,10 @@ export async function datasetPathOf(
   datasetId: string,
   signal: AbortSignal,
 ): Promise<string | null> {
-  const catalog = await addresses(adapter, workspaceId, "main", signal);
+  const pending = addresses(adapter, workspaceId, "main", signal);
+  const catalog = await pending;
+  signal.throwIfAborted();
+  if (catalogs.get(catalogKey(adapter, workspaceId, "main"))?.value !== pending) return null;
   const paths = [...catalog].filter(([, value]) => value.datasetId === datasetId);
   return paths.length === 1 ? paths[0]![0] : null;
 }
