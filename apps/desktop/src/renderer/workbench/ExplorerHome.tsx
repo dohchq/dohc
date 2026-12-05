@@ -23,6 +23,7 @@ import { PendingState } from "../ui/PendingState";
 import { AppMarks } from "./AppsSection";
 import {
   CollectionsRefusalRow,
+  dropFill,
   RANGE_KEYS,
   rangeBetween,
   type ExplorerProps,
@@ -85,6 +86,8 @@ export interface ExplorerHomeProps {
     end: () => void;
   };
   dropPreviewFor: (path: string) => RowDropPreview | null;
+  // Pages a move just put in place, which wash once.
+  landed: ReadonlySet<string>;
 }
 
 type Section = {
@@ -564,16 +567,20 @@ export function ExplorerHome(props: ExplorerHomeProps) {
     };
   }, [scrollerRef, updateRange, windowed]);
 
+  // A row reached without taking focus only scrolls into view.
+  const pendingTakesFocus = useRef(true);
   const focusKey = useCallback(
-    (key: string) => {
-      setFocusedKey(key);
+    (key: string, take = true) => {
+      if (take) setFocusedKey(key);
       const element = rowRefs.current.get(key);
       if (element) {
         pendingFocus.current = null;
-        element.focus();
+        if (take) element.focus();
+        else element.scrollIntoView({ block: "nearest" });
         return;
       }
       pendingFocus.current = key;
+      pendingTakesFocus.current = take;
       const index = pagesIndex.get(key);
       if (index !== undefined) {
         const start = Math.max(0, index - VIRTUALIZE_ABOVE / 2);
@@ -589,7 +596,8 @@ export function ExplorerHome(props: ExplorerHomeProps) {
     const element = rowRefs.current.get(key);
     if (!element) return;
     pendingFocus.current = null;
-    element.focus();
+    if (pendingTakesFocus.current) element.focus();
+    else element.scrollIntoView({ block: "nearest" });
   });
 
   const toggleSection = useCallback((id: HomeSectionId, open?: boolean) => {
@@ -632,6 +640,22 @@ export function ExplorerHome(props: ExplorerHomeProps) {
   // through this ref.
   const live = useRef({ props, focusKey, pathsBetween, toggleCollectionGroup });
   live.current = { props, focusKey, pathsBetween, toggleCollectionGroup };
+
+  // A moved page's first row comes into view once, without focus. Pages opens
+  // if it was closed while the move ran.
+  const firstLanded =
+    props.landed.size > 0 ? pages.find((row) => props.landed.has(row.menu!.path))?.key : undefined;
+  const pagesOpen = !collapsed.has("pages");
+  const shownLanding = useRef<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    if (!firstLanded || shownLanding.current === props.landed) return;
+    if (!pagesOpen) {
+      toggleSection("pages", true);
+      return;
+    }
+    shownLanding.current = props.landed;
+    live.current.focusKey(firstLanded, false);
+  }, [firstLanded, pagesOpen, props.landed, toggleSection]);
 
   // As in Files, a selection that is only the open row goes when another
   // editor becomes active. Files clears a file's own path; this also clears
@@ -858,14 +882,13 @@ export function ExplorerHome(props: ExplorerHomeProps) {
       );
     }
     if (row.section === "pages") {
-      const preview = props.dropPreviewFor(row.menu!.path);
       return (
         <HomeRow
           key={row.key}
           {...common}
           chevronSlot
-          dropKind={preview?.kind}
-          dropRole={preview?.role}
+          drop={props.dropPreviewFor(row.menu!.path)}
+          landed={props.landed.has(row.menu!.path)}
           drag={props.drag}
         />
       );
@@ -1063,8 +1086,8 @@ const HomeRow = memo(function HomeRow(props: {
   pinned?: boolean;
   onSetPinned?: (appRoot: string, pinned: boolean) => void;
   chevronSlot?: boolean;
-  dropKind?: RowDropPreview["kind"];
-  dropRole?: RowDropPreview["role"];
+  drop?: RowDropPreview | null;
+  landed?: boolean;
   drag?: ExplorerHomeProps["drag"];
   registerRef: (key: string, element: HTMLElement | null) => void;
   onFocus: (key: string) => void;
@@ -1079,12 +1102,8 @@ const HomeRow = memo(function HomeRow(props: {
   const pinned = props.pinned ?? false;
   const pinLabel = pinned ? "Unpin" : "Pin to sidebar";
   const notVersioned = useNotVersionedMark(path ?? "", row.menu?.kind === "file");
-  const fill = props.dropKind
-    ? props.dropKind === "blocked"
-      ? "bg-danger/10 text-danger"
-      : props.dropRole === "target"
-        ? "bg-success/16 text-ink"
-        : "bg-line/35 text-ink"
+  const fill = props.drop
+    ? dropFill(props.drop)
     : picked
       ? `bg-selected text-ink${active ? " font-medium" : ""}`
       : active
@@ -1094,12 +1113,7 @@ const HomeRow = memo(function HomeRow(props: {
         : notVersioned
           ? "text-subtle hover:bg-hover hover:text-muted"
           : "text-muted hover:bg-hover hover:text-ink";
-  const glyphTone =
-    props.dropKind && props.dropKind !== "blocked" && props.dropRole === "target"
-      ? "text-success"
-      : active || picked
-        ? "text-ink"
-        : "text-subtle";
+  const glyphTone = props.drop ? "" : active || picked ? "text-ink" : "text-subtle";
   const trailing = (onSetPinned ? 1 : 0) + (row.menu || row.fix ? 1 : 0);
   const [reached, setReached] = useState(false);
   const [fixMenu, setFixMenu] = useState<"pointer" | "keyboard" | null>(null);
@@ -1121,9 +1135,9 @@ const HomeRow = memo(function HomeRow(props: {
                 if (row.open) props.onPoint?.(row.open, false);
               }
         }
-        className={`group relative flex items-center rounded-md transition-colors duration-75 ${cause ? "" : "h-7"} ${fill}`}
+        className={`group relative flex items-center rounded-md transition-colors duration-75 ${cause ? "" : "h-7"} ${fill}${props.landed && !props.drop && !picked && !active ? " dohc-target-flash" : ""}`}
       >
-        {!props.dropKind && props.pickedElsewhere && active ? (
+        {!props.drop && props.pickedElsewhere && active ? (
           <span
             aria-hidden
             data-testid="home-row-open-edge"
@@ -1216,7 +1230,7 @@ const HomeRow = memo(function HomeRow(props: {
           {row.glyph ? (
             <HomeGlyph
               glyph={row.glyph}
-              tone={notVersioned && !props.dropKind ? `${glyphTone} opacity-60` : glyphTone}
+              tone={notVersioned && !props.drop ? `${glyphTone} opacity-60` : glyphTone}
             />
           ) : null}
           {/* The folder hint gives way before the name; the title holds the whole path.

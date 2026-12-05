@@ -44,27 +44,21 @@ describe("planDrop — drag-and-drop target computation", () => {
 
   it("NO-OP: dropping into the current parent", () => {
     const r = planDrop({ path: "team/anna.md", kind: "file" }, { parentDir: "team" });
-    expect(r.kind).toBe("noop");
+    expect(r).toEqual({ kind: "noop", reason: "here" });
   });
 
   it("NO-OP: folder dropped onto itself", () => {
     const r = planDrop({ path: "team", kind: "folder" }, { parentDir: "team" });
-    expect(r.kind).toBe("noop");
-    if (r.kind === "noop") {
-      expect(r.reason).toMatch(/itself|target folder/);
-    }
+    expect(r).toEqual({ kind: "noop", reason: "inside-itself" });
   });
 
   it("NO-OP: folder dropped onto a DESCENDANT (would create unreachable cycle)", () => {
     const r = planDrop({ path: "team", kind: "folder" }, { parentDir: "team/leads" });
-    expect(r.kind).toBe("noop");
-    if (r.kind === "noop") {
-      expect(r.reason).toMatch(/itself|cycle|self/);
-    }
+    expect(r).toEqual({ kind: "noop", reason: "inside-itself" });
   });
 
   it("root-level folder → root: no-op (already there)", () => {
     const r = planDrop({ path: "team", kind: "folder" }, { parentDir: "" });
-    expect(r.kind).toBe("noop");
+    expect(r).toEqual({ kind: "noop", reason: "here" });
   });
 });

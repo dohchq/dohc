@@ -12,8 +12,8 @@ import { basenameOf, dirnameOf } from "../path";
 //   • Target = root (no row, just the tree container) ⇒ move to
 //     the workspace root.
 //
-// planDrop returns 'noop' with a reason, which the caller may
-// announce or alert, in three cases:
+// planDrop returns 'noop' with a reason the Explorer words beside the
+// pointer, in three cases:
 //   • The source is already in the target folder under the same
 //     leaf name.
 //   • A folder is dropped onto itself or a descendant. The backend
@@ -41,7 +41,7 @@ type DropTarget = {
 type DropAction =
   | { kind: "move-file"; fromPath: string; toPath: string }
   | { kind: "move-folder"; fromPath: string; toPath: string }
-  | { kind: "noop"; reason: string };
+  | { kind: "noop"; reason: "here" | "inside-itself" };
 
 export function planDrop(source: DragSource, target: DropTarget): DropAction {
   const sourceParent = dirnameOf(source.path);
@@ -50,7 +50,7 @@ export function planDrop(source: DragSource, target: DropTarget): DropAction {
   // Same parent ⇒ no-op (nothing to do; the item is already where
   // the user is asking).
   if (sourceParent === target.parentDir) {
-    return { kind: "noop", reason: "already in target folder" };
+    return { kind: "noop", reason: "here" };
   }
 
   // Folder dropped onto itself or a descendant ⇒ no-op. The
@@ -59,7 +59,7 @@ export function planDrop(source: DragSource, target: DropTarget): DropAction {
   // feedback without round-tripping the error.
   if (source.kind === "folder") {
     if (target.parentDir === source.path || target.parentDir.startsWith(`${source.path}/`)) {
-      return { kind: "noop", reason: "cannot move a folder into itself" };
+      return { kind: "noop", reason: "inside-itself" };
     }
   }
 

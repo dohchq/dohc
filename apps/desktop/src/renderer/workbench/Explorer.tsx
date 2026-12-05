@@ -33,6 +33,7 @@ import {
 import { basenameOf, dirnameOf } from "../path";
 import { writeAppConfig } from "../appConfig";
 import { IconPicker } from "../IconPicker";
+import { renderCommandIcon } from "../CommandPalette";
 import {
   AppWindow,
   ChevronsUp,
@@ -45,9 +46,14 @@ import {
   Laptop,
   ListX,
   PenLine,
+  Pencil,
+  Pin,
+  PinOff,
   RefreshCw,
+  Smile,
   Trash2,
   TriangleAlert,
+  Unlink,
   X,
 } from "lucide-react";
 import {
@@ -107,6 +113,7 @@ import type { ExplorerApps } from "./AppsSection";
 import { ExplorerHome } from "./ExplorerHome";
 import type { DataCollection } from "./explorerHomeModel";
 import { EXPLORER_PANEL_ID } from "./ExplorerModeSwitch";
+import { TARGET_FLASH_MS } from "./landOnMessage";
 import { useCommitOnRelease } from "./useCommitOnRelease";
 import { ipcErrorMessage } from "../ipcError";
 import { fileManagerName } from "../../workspaces/explorerMenu";
@@ -331,16 +338,27 @@ function topLevelPaths(paths: Iterable<string>): string[] {
 const CHEVRON_TONE = "text-subtle dark:text-muted";
 
 type DropPreview = {
-  targetPath: string | null;
-  targetDir: string;
+  // The folder the drop lands in; "" is the workspace's top level.
+  dir: string;
   kind: "move" | "copy" | "blocked";
-  targetIsFolder: boolean;
+  // Where it goes, or why it cannot, beside the pointer.
+  words: string;
 };
 
 export type RowDropPreview = {
   kind: DropPreview["kind"];
   role: "target" | "contained";
 };
+
+// The folder a drop lands in takes the selected fill and a ring, what it
+// holds a tint, and a folder that would refuse the drop dims. Home's page rows
+// draw the same.
+export function dropFill(preview: RowDropPreview): string {
+  if (preview.kind === "blocked") return "bg-hover text-subtle";
+  return preview.role === "target"
+    ? "bg-selected text-ink ring-1 ring-inset ring-ink/45"
+    : "bg-line/35 text-ink";
+}
 
 function ancestorsOf(path: string): string[] {
   const segments = path.split("/");
@@ -512,6 +530,8 @@ export const TreeRow = memo(function TreeRow(props: {
   active: boolean;
   tabbable: boolean;
   dropPreview: RowDropPreview | null;
+  // A move just put it here, so it washes once.
+  landed?: boolean;
   // The row can be dragged to move it. Absent means it can.
   movable?: boolean;
   registerRef: (path: string, el: HTMLButtonElement | null) => void;
@@ -534,25 +554,12 @@ export const TreeRow = memo(function TreeRow(props: {
   // In a version, a file it does not track. Main and every version share its
   // one copy, so the row is dimmed and says so.
   const notVersioned = useNotVersionedMark(row.fullPath, !row.isFolder);
-  const blocked = props.dropPreview?.kind === "blocked";
-  const target = props.dropPreview?.role === "target";
-  const glyphClass = props.dropPreview
-    ? target && !blocked
-      ? "text-success"
-      : ""
-    : glyphTone(props.picked || props.active);
+  const glyphClass = props.dropPreview ? "" : glyphTone(props.picked || props.active);
   const openEdge = !props.dropPreview && props.pickedElsewhere === true && props.active;
   // The view's code loads while the pointer travels to the click.
   const preloadView = () => {
     if (props.collection || !row.isFolder) props.onRowPointed?.(row.fullPath, props.collection);
   };
-  const dropClass = blocked
-    ? target
-      ? "bg-danger/10 text-danger ring-1 ring-inset ring-danger/30"
-      : "bg-danger/5 text-danger"
-    : target
-      ? "bg-success/16 text-ink"
-      : "bg-line/35 text-ink";
   return (
     <li role="none" className="px-1">
       <button
@@ -605,7 +612,7 @@ export const TreeRow = memo(function TreeRow(props: {
         style={{ height: TREE_ROW_HEIGHT }}
         className={`relative flex w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors duration-75 dohc-focus-row ${
           props.dropPreview
-            ? dropClass
+            ? dropFill(props.dropPreview)
             : props.picked
               ? `bg-selected text-ink${props.active ? " font-medium" : ""}`
               : props.active
@@ -615,14 +622,8 @@ export const TreeRow = memo(function TreeRow(props: {
                 : notVersioned
                   ? "text-subtle hover:bg-hover hover:text-muted"
                   : "text-muted hover:bg-hover hover:text-ink"
-        }`}
+        }${props.landed && !props.dropPreview && !props.picked && !props.active ? " dohc-target-flash" : ""}`}
       >
-        {blocked && target ? (
-          <span
-            aria-hidden
-            className="absolute bottom-1 left-0 top-1 w-0.5 rounded-full bg-danger"
-          />
-        ) : null}
         {openEdge ? (
           <span
             aria-hidden
@@ -729,9 +730,27 @@ function explorerMenuShortcut(
   return undefined;
 }
 
-// The Menu rows for the entries main returned, in main's order and words. A
-// row that removes something reads in the danger color. Exported for the
-// states page, which draws the same rows.
+const MENU_ICONS: Record<ExplorerMenuCommand, ReactNode> = {
+  "new-file": renderCommandIcon("file-plus"),
+  "new-folder": renderCommandIcon("folder-plus"),
+  "new-collection": renderCommandIcon("collection"),
+  "import-files": renderCommandIcon("upload"),
+  "export-zip": renderCommandIcon("download"),
+  share: renderCommandIcon("share"),
+  "open-externally": renderCommandIcon("folder-open"),
+  "refresh-share-mount": renderCommandIcon("refresh"),
+  rename: <Pencil size={14} aria-hidden />,
+  "set-icon": <Smile size={14} aria-hidden />,
+  pin: <Pin size={14} aria-hidden />,
+  unpin: <PinOff size={14} aria-hidden />,
+  delete: <Trash2 size={14} aria-hidden />,
+  "unmount-share": <Unlink size={14} aria-hidden />,
+};
+
+// The Menu rows for the entries main returned, in main's order and words,
+// each with its command's icon, the palette's where it has one. A row that
+// removes something reads in the danger color. Exported for the states page,
+// which draws the same rows.
 export function explorerMenuItems(
   entries: readonly ExplorerMenuEntry[],
   pick: (id: ExplorerMenuCommand) => void,
@@ -743,6 +762,7 @@ export function explorerMenuItems(
       id: entry.id,
       label: entry.label,
       testId: `explorer-menu-item-${entry.id}`,
+      icon: MENU_ICONS[entry.id],
       ...(entry.id === "delete" || entry.id === "unmount-share" ? { danger: true } : {}),
       ...(shortcut ? { shortcut } : {}),
       onSelect: () => pick(entry.id),
@@ -750,8 +770,9 @@ export function explorerMenuItems(
   });
 }
 
-// Room for the longest label main returns, "Remove share from workspace".
-export const EXPLORER_MENU_WIDTH = 232;
+// Room for the longest label main returns, "Remove share from workspace",
+// beside its icon.
+export const EXPLORER_MENU_WIDTH = 256;
 
 // Renames, moves and deletes are History operations; creates are not.
 function undoableKind(change: PendingTreeChange): change is RecordedTreeChange["change"] {
@@ -942,6 +963,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   // Internal drag state: HTML5 DnD dataTransfer is unreadable during
   // dragover, so the dragged selection rides in a ref for the whole gesture.
   const dragSources = useRef<DragSource[] | null>(null);
+  // A picked row inside a dragged folder is dragged too, though only the folder moves.
+  const draggedRows = useRef<ReadonlySet<string>>(new Set());
   // Keep the actual drag-origin element mounted while Chromium owns the
   // gesture. A virtualized source that disappears during auto-scroll does not
   // receive dragend, which can otherwise leave a stale internal move armed.
@@ -1184,16 +1207,20 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     else rowRefs.current.delete(path);
   }, []);
 
+  // A row reached without taking focus only scrolls into view.
+  const pendingTakesFocus = useRef(true);
   const focusRow = useCallback(
-    (path: string) => {
-      setFocusedPath(path);
+    (path: string, take = true) => {
+      if (take) setFocusedPath(path);
       const element = rowRefs.current.get(path);
       if (element) {
         pendingFocusPath.current = null;
-        element.focus();
+        if (take) element.focus();
+        else element.scrollIntoView({ block: "nearest" });
         return;
       }
       pendingFocusPath.current = path;
+      pendingTakesFocus.current = take;
       const index = renderIndexByPath.get(path);
       if (index !== undefined) {
         setVirtualRange(rangeAroundIndex(index, renderItems.length));
@@ -1204,11 +1231,13 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
 
   useLayoutEffect(() => {
     const path = pendingFocusPath.current;
-    if (!path || path !== focusedPath) return;
+    const take = pendingTakesFocus.current;
+    if (!path || (take && path !== focusedPath)) return;
     const element = rowRefs.current.get(path);
     if (!element) return;
     pendingFocusPath.current = null;
-    element.focus();
+    if (take) element.focus();
+    else element.scrollIntoView({ block: "nearest" });
   }, [focusedPath, virtualRange]);
 
   const beginCreateFolder = useCallback(
@@ -1674,6 +1703,30 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     [notVersionedMarks, queueNotVersioned, workspaceId],
   );
 
+  // Home's Show in Files asks for a reveal of its own, and so does a move that
+  // lands; the shell's comes in revealPaths. All but a landing switch to Files.
+  const [homeReveal, setHomeReveal] = useState<readonly string[] | null>(null);
+  const quietReveal = useRef<readonly string[] | null>(null);
+  // A move lands where it went: its folders open, the first moved row comes
+  // into view, and every moved row washes once. Home stays Home.
+  const [landed, setLanded] = useState<ReadonlySet<string>>(() => new Set());
+  const landedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(landedTimer.current), []);
+  const land = useCallback(
+    (done: { change: PendingTreeChange }[]) => {
+      const paths = done.flatMap(({ change }) => ("toPath" in change ? [change.toPath] : []));
+      if (paths.length === 0) return;
+      for (const path of paths)
+        for (const ancestor of ancestorsOf(path)) onSetFolderExpanded(ancestor, true);
+      setLanded(new Set(paths));
+      clearTimeout(landedTimer.current);
+      landedTimer.current = setTimeout(() => setLanded(new Set()), TARGET_FLASH_MS);
+      quietReveal.current = paths;
+      setHomeReveal(paths);
+    },
+    [onSetFolderExpanded],
+  );
+
   const performMoves = useCallback(
     function performMovesAs(sources: DragSource[], targetDir: string, confirmed = false) {
       const changes: PendingTreeChange[] = [];
@@ -1706,10 +1759,16 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                 ...(accessConfirmedRun ? { confirmAccessChange: true as const } : {}),
               })
             : Promise.resolve(undefined),
-        { answered: announce, confirmed },
+        {
+          answered: (done) => {
+            announce(done);
+            land(done);
+          },
+          confirmed,
+        },
       );
     },
-    [announce, askedNotVersioned, runChanges, workspaceId],
+    [announce, askedNotVersioned, land, runChanges, workspaceId],
   );
 
   const commitRename = useCallback(
@@ -1869,15 +1928,15 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   const selectionIsOpenFile =
     activeRow !== null && selection.size === 1 && selection.has(activeRow);
 
-  // Home's Show in Files asks for a reveal of its own; the shell's comes in
-  // revealPaths. Either one switches to Files first.
-  const [homeReveal, setHomeReveal] = useState<readonly string[] | null>(null);
   const reveal = revealPaths ?? homeReveal;
   const { onModeChange } = props;
   useEffect(() => {
     if (!reveal) return;
+    // A landing move neither selects nor takes focus from outside the tree.
+    const quiet = reveal === quietReveal.current;
     if (home) {
-      onModeChange("files");
+      if (quiet) setHomeReveal(null);
+      else onModeChange("files");
       return;
     }
     const done = () => {
@@ -1896,9 +1955,12 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       renderIndexByPath.get(a)! <= renderIndexByPath.get(b)! ? a : b,
     );
     setFilesExpanded(true);
-    setSelection(new Set(shown));
-    setAnchorPath(first);
-    focusRow(first);
+    const focus = document.activeElement;
+    if (!quiet) {
+      setSelection(new Set(shown));
+      setAnchorPath(first);
+    }
+    focusRow(first, !quiet || focus === document.body || !!fileTreeRef.current?.contains(focus));
     done();
   }, [
     fileByPath,
@@ -2309,6 +2371,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     (path: string, event: DragEvent) => {
       const selected = selectionRef.current;
       const paths = selected.has(path) ? topLevelPaths(selected) : [path];
+      draggedRows.current = selected.has(path) ? selected : new Set([path]);
       dragSources.current = paths.map((p) => ({
         path: p,
         kind: isFolderPath(p) ? "folder" : "file",
@@ -2334,66 +2397,80 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     [isFolderPath],
   );
 
+  // A drag over a file lands in its folder, so that folder lights and is
+  // named. Over a row being dragged, nothing lights or is said.
   const previewForDrop = useCallback(
-    (
-      event: DragEvent,
-      targetPath: string | null,
-      targetDir: string,
-      targetIsFolder: boolean,
-    ): DropPreview | null => {
+    (event: DragEvent, dir: string, over: string | null): DropPreview | null => {
       // Nothing moves or imports here, so no row or folder takes a drop.
       if (!changes) return null;
+      const place = dir === "" ? "Files" : basenameOf(dir);
       const sources = dragSources.current;
-      if (sources) {
-        const actions = sources.map((source) => planDrop(source, { parentDir: targetDir }));
-        const moveCount = actions.filter((action) => action.kind !== "noop").length;
-        const kind: DropPreview["kind"] = moveCount > 0 ? "move" : "blocked";
-        return {
-          targetPath,
-          targetDir,
-          kind,
-          targetIsFolder,
-        };
+      if (!sources) {
+        return externalDragHasFiles(event)
+          ? { dir, kind: "copy", words: `Import to ${place}` }
+          : null;
       }
-
-      if (!externalDragHasFiles(event)) return null;
+      if (over !== null && draggedRows.current.has(over)) return null;
+      const actions = sources.map((source) => planDrop(source, { parentDir: dir }));
+      const moving = actions.filter((action) => action.kind !== "noop").length;
+      if (moving > 0) {
+        const words = moving === 1 ? `Move to ${place}` : `Move ${moving} items to ${place}`;
+        return { dir, kind: "move", words };
+      }
+      const inside = actions.some(
+        (action) => action.kind === "noop" && action.reason === "inside-itself",
+      );
       return {
-        targetPath,
-        targetDir,
-        kind: "copy",
-        targetIsFolder,
+        dir,
+        kind: "blocked",
+        words: inside ? "A folder can't go inside itself" : `Already in ${place}`,
       };
     },
     [changes],
   );
 
-  const showDropPreview = useCallback((preview: DropPreview | null) => {
-    setDropPreview((current) =>
-      current?.targetPath === preview?.targetPath &&
-      current?.targetDir === preview?.targetDir &&
-      current?.kind === preview?.kind &&
-      current?.targetIsFolder === preview?.targetIsFolder
-        ? current
-        : preview,
-    );
+  // The words sit below and right of the pointer, so they never cover the
+  // row aimed at, and above or left of it where the window ends.
+  const dropWords = useRef<HTMLDivElement | null>(null);
+  const pointerAt = useRef({ x: 0, y: 0 });
+  const placeDropWords = useCallback((element: HTMLDivElement | null = dropWords.current) => {
+    dropWords.current = element;
+    if (!element) return;
+    const { x, y } = pointerAt.current;
+    const width = element.offsetWidth;
+    const height = element.offsetHeight;
+    const beside = x + 14 + width > window.innerWidth ? x - 14 - width : x + 14;
+    const left = Math.max(8, Math.min(beside, window.innerWidth - 8 - width));
+    const top = y + 20 + height > window.innerHeight ? y - 8 - height : y + 20;
+    element.style.transform = `translate(${left}px, ${top}px)`;
   }, []);
+  useLayoutEffect(() => placeDropWords(), [placeDropWords, dropPreview?.words]);
+
+  const showDropPreview = useCallback(
+    (event: DragEvent, preview: DropPreview | null) => {
+      if (preview) event.preventDefault();
+      event.dataTransfer.dropEffect =
+        !preview || preview.kind === "blocked" ? "none" : preview.kind === "copy" ? "copy" : "move";
+      pointerAt.current = { x: event.clientX, y: event.clientY };
+      placeDropWords();
+      setDropPreview((current) =>
+        current?.dir === preview?.dir &&
+        current?.kind === preview?.kind &&
+        current?.words === preview?.words
+          ? current
+          : preview,
+      );
+    },
+    [placeDropWords],
+  );
 
   const onRowDragOver = useCallback(
     (path: string, event: DragEvent) => {
       event.stopPropagation();
-      const dir = targetDirFor(path);
-      const preview = previewForDrop(event, path, dir, isFolderPath(path));
-      if (!preview) {
-        event.dataTransfer.dropEffect = "none";
-        showDropPreview(null);
-        return;
-      }
-      event.preventDefault();
-      event.dataTransfer.dropEffect =
-        preview.kind === "blocked" ? "none" : preview.kind === "copy" ? "copy" : "move";
-      showDropPreview(preview);
+      const preview = previewForDrop(event, targetDirFor(path), path);
+      showDropPreview(event, preview);
       // Auto-expand a collapsed folder under a hovering drag.
-      if (preview.kind !== "blocked" && isFolderPath(path) && !expandedSet.has(path)) {
+      if (preview && preview.kind !== "blocked" && isFolderPath(path) && !expandedSet.has(path)) {
         if (hoverExpandTimer.current) clearTimeout(hoverExpandTimer.current);
         hoverExpandTimer.current = setTimeout(() => {
           onSetFolderExpanded(path, true);
@@ -2467,18 +2544,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   );
 
   const onContainerDragOver = useCallback(
-    (event: DragEvent) => {
-      const preview = previewForDrop(event, null, "", false);
-      if (!preview) {
-        event.dataTransfer.dropEffect = "none";
-        showDropPreview(null);
-        return;
-      }
-      event.preventDefault();
-      event.dataTransfer.dropEffect =
-        preview.kind === "blocked" ? "none" : preview.kind === "copy" ? "copy" : "move";
-      showDropPreview(preview);
-    },
+    (event: DragEvent) => showDropPreview(event, previewForDrop(event, "", null)),
     [previewForDrop, showDropPreview],
   );
 
@@ -2744,13 +2810,11 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
 
   // Two or more selected rows take the selection's tint and the count bar.
   const multi = selection.size > 1;
-  const rootDropPreview = dropPreview?.targetPath === null ? dropPreview : null;
+  const rootDropTarget = dropPreview?.dir === "" && dropPreview.kind !== "blocked";
   const dropPreviewFor = (path: string): RowDropPreview | null => {
-    if (!dropPreview || dropPreview.targetPath === null) return null;
-    if (dropPreview.targetPath === path) {
-      return { kind: dropPreview.kind, role: "target" };
-    }
-    if (dropPreview.targetIsFolder && path.startsWith(`${dropPreview.targetPath}/`)) {
+    if (!dropPreview || dropPreview.dir === "") return null;
+    if (dropPreview.dir === path) return { kind: dropPreview.kind, role: "target" };
+    if (dropPreview.kind !== "blocked" && path.startsWith(`${dropPreview.dir}/`)) {
       return { kind: dropPreview.kind, role: "contained" };
     }
     return null;
@@ -2816,6 +2880,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           active={activeRow === row.fullPath}
           tabbable={tabbablePath === row.fullPath}
           dropPreview={dropPreviewFor(row.fullPath)}
+          landed={landed.has(row.fullPath)}
           registerRef={registerRef}
           onRowFocus={setFocusedPath}
           onRowPointed={props.onRowPointed}
@@ -2858,16 +2923,12 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         aria-label={home ? "Home" : "Files"}
         onKeyDown={onTreeKeyDown}
         onScroll={home ? undefined : updateVirtualRange}
-        onDragOver={home ? undefined : onContainerDragOver}
+        onDragOver={home ? clearDragPreview : onContainerDragOver}
         onDrop={home ? undefined : onContainerDrop}
-        onDragLeave={home ? undefined : onContainerDragLeave}
+        onDragLeave={onContainerDragLeave}
         onContextMenu={onContainerContextMenu}
         className={`min-h-0 flex-1 overflow-y-auto py-2 ${
-          rootDropPreview
-            ? `outline outline-1 -outline-offset-2 ${
-                rootDropPreview.kind === "blocked" ? "outline-danger/30" : "outline-ink/30"
-              }`
-            : ""
+          rootDropTarget ? "outline outline-2 -outline-offset-2 outline-ink/40" : ""
         }`}
       >
         <section data-testid="open-editors-section" aria-label="Open editors" className="relative">
@@ -3088,6 +3149,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             onShowInFiles={showInFiles}
             drag={changes ? homeDrag : undefined}
             dropPreviewFor={dropPreviewFor}
+            landed={landed}
           />
         ) : (
           <section data-testid="explorer-files-section" aria-label="Files" className="mt-4">
@@ -3190,6 +3252,19 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           menuTestId="explorer-menu"
         />
       ) : null}
+      {dropPreview
+        ? createPortal(
+            <div
+              ref={placeDropWords}
+              data-testid="explorer-drop-words"
+              aria-hidden
+              className="dohc-popover pointer-events-none fixed left-0 top-0 z-50 max-w-[min(20rem,calc(100vw-1rem))] truncate rounded-lg border border-line bg-panel px-2 py-1 text-[12px] text-ink"
+            >
+              {dropPreview.words}
+            </div>,
+            document.body,
+          )
+        : null}
       {iconPicker && iconPicker.workspaceId === workspaceId
         ? createPortal(
             <IconPicker

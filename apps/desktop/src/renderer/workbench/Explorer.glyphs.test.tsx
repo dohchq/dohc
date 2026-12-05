@@ -320,29 +320,32 @@ describe("Explorer kind glyphs", () => {
     return [...row.children].find((child) => child.classList.contains("absolute"));
   }
 
+  function classesOf(element: Element): string[] {
+    return [element, ...element.querySelectorAll("*")].flatMap((node) => [...node.classList]);
+  }
+
   it("lets a drop preview color the glyph with its row", () => {
     const row = renderDropRow({ kind: "blocked", role: "target" });
-    expect(row.classList.contains("text-danger")).toBe(true);
+    expect(row.classList.contains("text-subtle")).toBe(true);
     const glyph = glyphOf(row);
     expect(glyph.classList.contains("text-ink")).toBe(false);
     expect(glyph.classList.contains("text-subtle")).toBe(false);
   });
 
-  it("tints an allowed drop target with the success color and draws no focus marks", () => {
+  it("marks an allowed drop target with the selected fill and a ring, in no green", () => {
     const row = renderDropRow({ kind: "move", role: "target" }, "Trip", true);
-    expect(row.classList.contains("bg-success/16")).toBe(true);
+    expect(row.classList.contains("bg-selected")).toBe(true);
     expect(row.classList.contains("text-ink")).toBe(true);
-    expect([...row.classList].some((name) => name.startsWith("ring-"))).toBe(false);
+    expect(row.classList.contains("ring-1")).toBe(true);
     expect(dropBar(row)).toBeUndefined();
-    expect(row.querySelector("svg.lucide-folder")?.classList.contains("text-success")).toBe(true);
+    expect(classesOf(row).filter((name) => name.includes("success"))).toEqual([]);
   });
 
-  it("keeps a blocked drop target's danger tint, ring and bar", () => {
+  it("dims a blocked drop target, in no red and with no stripe", () => {
     const row = renderDropRow({ kind: "blocked", role: "target" }, "Trip", true);
-    expect(row.classList.contains("bg-danger/10")).toBe(true);
-    expect(row.classList.contains("ring-danger/30")).toBe(true);
-    expect(dropBar(row)?.classList.contains("bg-danger")).toBe(true);
-    expect(row.querySelector("svg.lucide-folder")?.classList.contains("text-success")).toBe(false);
+    expect(row.classList.contains("bg-hover")).toBe(true);
+    expect(dropBar(row)).toBeUndefined();
+    expect(classesOf(row).filter((name) => /danger|success|ring-/.test(name))).toEqual([]);
   });
 
   it("opens a new page in the selected folder, with no row until its file exists", () => {

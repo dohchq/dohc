@@ -109,16 +109,18 @@ describe("demoExplorerMenu", () => {
   it("offers the desktop's rows the demo can run, and no others", () => {
     expect(rows({ kind: "file", surface: "files", path: "Budget.md", pinned: false })).toEqual([
       "Rename",
-      "Delete",
       "Pin",
+      "—",
+      "Delete",
     ]);
     expect(rows({ kind: "folder", surface: "files", path: "Days", pinned: true })).toEqual([
       "New page",
       "New folder",
       "—",
       "Rename",
-      "Delete",
       "Unpin",
+      "—",
+      "Delete",
     ]);
     expect(rows({ kind: "root", surface: "files", pinned: false })).toEqual([
       "New page",
@@ -127,7 +129,7 @@ describe("demoExplorerMenu", () => {
     expect(rows({ kind: "root", surface: "home", pinned: false })).toEqual(["New page"]);
     expect(
       rows({ kind: "file", surface: "files", path: "Budget.md", pinned: false, count: 2 }),
-    ).toEqual(["Delete 2 items", "Pin 2 items"]);
+    ).toEqual(["Pin 2 items", "—", "Delete 2 items"]);
   });
 
   it("offers no rename or delete for the app and Collection the demo keeps", () => {
