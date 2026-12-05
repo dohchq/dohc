@@ -2096,6 +2096,22 @@ async function openSelfHostProof(name: string, useBrowser = false) {
         markdown: () => yDocToMarkdown(doc),
         edit: (change: (doc: Y.Doc) => void, editPath = path) => edit(change, undefined, editPath),
         open,
+        async publishDesktopSeed() {
+          const session = await rpc("ydoc.open", {
+            versionId: mainVersionId,
+            path,
+            expectedObjectId: objectId,
+            contentKind: "richdoc",
+          });
+          await rpc("ydoc.recordUpdate", {
+            sessionId: session.sessionId,
+            updateBase64: Buffer.from(baseline).toString("base64"),
+            seed: true,
+            expectedLineageClaimId: session.lineageClaimId,
+          });
+          await rpc("ydoc.close", { sessionId: session.sessionId, settle: false });
+          await push();
+        },
       };
     };
     const first = await ownerDocument("docs/a.md", "Hello\n"),
@@ -4599,6 +4615,13 @@ const admittedBases = (proof: SelfHostProof, objectId: string) =>
 const ordinaryHead = (proof: SelfHostProof, objectId: string) =>
   proof.storage.objectMoment({ workspaceId: "workspace", versionId: "main", objectId });
 
+const refusedBases = (proof: SelfHostProof) =>
+  proof.relayRead
+    .prepare(
+      "SELECT COUNT(*) AS count FROM sync_relay_log WHERE op_kind='relay.refused' AND json_extract(payload_json,'$.opKind')='ydoc.update' AND origin_id LIKE 'service-host:%'",
+    )
+    .get()?.count;
+
 const readyFirstSeed = (proof: SelfHostProof, path: string) =>
   vi.waitFor(
     () => {
@@ -4654,6 +4677,12 @@ it(
         const reopened = await open(plain.path);
         await browserExpect(reopened.editor).toHaveText(text + " and edited in a browser");
         await reopened.context.close();
+        const { workspaceId, mainVersionId, objectId, lineageClaimId } = (
+          await readyFirstSeed(proof, plain.path)
+        ).binding;
+        expect(
+          await proof.live().settle({ workspaceId, mainVersionId, objectId, lineageClaimId }),
+        ).toMatchObject({ materialized: true });
         await vi.waitFor(
           () => {
             const file = readFileSync(join(proof.store, plain.path));
@@ -4730,10 +4759,16 @@ it.each(["rewrite", "rename"] as const)(
         }
       };
       await proof.startSupervisor();
-      await readyFirstSeed(proof, nextPath);
+      await vi.waitFor(() => expect(refusedBases(proof)).toBe(1), { timeout: 30_000 });
       const now = ordinaryHead(proof, page.objectId);
       expect(changed).toBe(true);
       expect(now?.momentId).not.toBe(old?.momentId);
+      if (change === "rename") {
+        expect(now).toMatchObject({ path: nextPath, blobSha256: old?.blobSha256 });
+        expect(admittedBases(proof, page.objectId)).toHaveLength(0);
+        return { change, old, now };
+      }
+      await readyFirstSeed(proof, nextPath);
       const bases = admittedBases(proof, page.objectId);
       expect(bases).toHaveLength(1);
       expect(JSON.parse(bases[0]!.payload)).toMatchObject({
@@ -4742,6 +4777,38 @@ it.each(["rewrite", "rename"] as const)(
       });
       expect(readFileSync(join(proof.store, nextPath), "utf8")).toBe(after);
       return { change, old, now };
+    }),
+  120_000,
+);
+
+it(
+  "activates the desktop's different base when it publishes before the hosted seed",
+  () =>
+    withSelfHostProof("self-host-seed-desktop-wins", async (proof) => {
+      await proof.stopSupervisor();
+      const path = "docs/desktop-wins.md",
+        text = "One file, two seeds\n";
+      const note = await proof.ownerDocument(path, text, { seeded: false });
+      const source = ordinaryHead(proof, note.objectId);
+      let desktopClaim: string | undefined;
+      harness.onReply = async (method) => {
+        if (method !== "ydoc.recordUpdate" || desktopClaim !== undefined) return;
+        expect(admittedBases(proof, note.objectId)).toHaveLength(0);
+        const hostedClaim = proof.serviceRead((engine) =>
+          engine.prepare("SELECT lineage_claim_id FROM ydoc_docs WHERE path=?").get(path),
+        )?.lineage_claim_id;
+        expect(typeof hostedClaim).toBe("string");
+        await note.publishDesktopSeed();
+        desktopClaim = JSON.parse(admittedBases(proof, note.objectId)[0]!.payload).lineageClaimId;
+        expect(desktopClaim).not.toBe(hostedClaim);
+      };
+      await proof.startSupervisor();
+      const ready = await readyFirstSeed(proof, path);
+      expect(refusedBases(proof)).toBe(1);
+      expect(admittedBases(proof, note.objectId)).toHaveLength(1);
+      expect(ready.source.lineageClaimId).toBe(desktopClaim);
+      expect(ordinaryHead(proof, note.objectId)).toEqual(source);
+      return { source, desktopClaim };
     }),
   120_000,
 );
@@ -4817,17 +4884,7 @@ it.each(["stop", "revoke"] as const)(
         }
       };
       await proof.startSupervisor();
-      await vi.waitFor(
-        () =>
-          expect(
-            proof.relayRead
-              .prepare(
-                "SELECT COUNT(*) AS count FROM sync_relay_log WHERE op_kind='relay.refused' AND json_extract(payload_json,'$.opKind')='ydoc.update' AND origin_id LIKE 'service-host:%'",
-              )
-              .get()?.count,
-          ).toBe(1),
-        { timeout: 30_000 },
-      );
+      await vi.waitFor(() => expect(refusedBases(proof)).toBe(1), { timeout: 30_000 });
       expect(ended).toBe(true);
       expect(admittedBases(proof, page.objectId)).toHaveLength(0);
       expect(ordinaryHead(proof, page.objectId)).toEqual(source);
