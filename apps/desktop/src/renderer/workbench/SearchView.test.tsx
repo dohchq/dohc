@@ -251,6 +251,9 @@ describe("SearchView", () => {
     expect(
       screen.getAllByTestId("search-group-toggle").map((toggle) => toggle.ariaExpanded),
     ).toEqual(["true", "true"]);
+    expect(
+      screen.getAllByTestId("search-result-row").filter((row) => row.dataset.selected),
+    ).toEqual([]);
   });
 
   it("dims kept results and says Searching only once the wait shows", () => {
@@ -282,6 +285,22 @@ describe("SearchView", () => {
 
     expect(screen.queryByTestId("search-results")).toBeNull();
     expect(screen.getByTestId("search-empty-state").textContent).toContain('"kyotq"');
+  });
+
+  it("replaces kept results at once when the next search carries a notice", () => {
+    const notice = "Some files were skipped because a visibility rule could not be read.";
+    const { rerender } = render(
+      <SearchView search={searchOver(found("s1", "kyoto", ["a.md"]))} onOpenResult={vi.fn()} />,
+    );
+    rerender(
+      <SearchView
+        search={searchOver({ ...beginSearch("s2", "kyot"), notice })}
+        onOpenResult={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryAllByTestId("search-result-row")).toEqual([]);
+    expect(screen.getByTestId("search-policy-notice").textContent).toBe(notice);
   });
 
   it("fills the selected row's match and tints the others", async () => {

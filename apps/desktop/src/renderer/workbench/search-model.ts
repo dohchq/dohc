@@ -191,8 +191,9 @@ export function previewForRow(entry: {
   };
 }
 
-// micromark reads dohc's page links as plain text.
-const PAGE_LINK = /\[\[([^[\]|]+)(?:\|([^[\]]+))?\]\]/g;
+// micromark reads dohc's page links as plain text. Code spans stay as written.
+const PAGE_LINK =
+  /(`+)[^`][\s\S]*?(?<!`)\1(?!`)|\[\[((?:\\.|\](?!\])|[^\\\]|])+)(?:\|((?:\\.|\](?!\])|[^\\\]])+))?\]\]/g;
 
 function unwrapPageLinks(
   source: string,
@@ -204,9 +205,10 @@ function unwrapPageLinks(
   let shift = 0;
   let matchShift = 0;
   for (const link of source.matchAll(PAGE_LINK)) {
+    if (link[1]) continue;
     const at = link.index;
     const close = at + link[0].length;
-    const shown = link[2] ?? link[1];
+    const shown = link[3] ?? link[2];
     const shownAt = close - 2 - shown.length;
     const inside = start >= shownAt && end <= shownAt + shown.length;
     if (start < close && end > at && !inside) continue;

@@ -324,9 +324,13 @@ export function SearchView(props: {
   const [selected, setSelected] = useState(-1);
   const [shown, setShown] = useState(model);
   const waiting =
-    model.searchId !== null && model.status !== "complete" && model.totalMatches === 0;
+    model.searchId !== null &&
+    model.status !== "complete" &&
+    model.totalMatches === 0 &&
+    !model.notice;
   if (shown !== model && !(waiting && shown.groups.length > 0)) {
     if (shown.searchId !== model.searchId) {
+      setSelected(-1);
       setCollapsed(new Set());
       setShowAllGroups(new Set());
       setGroupWindow(GROUP_WINDOW_STEP);
@@ -587,7 +591,7 @@ export function SearchView(props: {
               keptLong ? (
               <span data-testid="search-spinner" className="flex items-center gap-1.5">
                 <span aria-hidden className="size-2 animate-pulse rounded-full bg-accent" />
-                {shown.status === "updating" ? "Updating workspace…" : "Searching…"}
+                {model.status === "updating" ? "Updating workspace…" : "Searching…"}
               </span>
             ) : (
               <span data-testid="search-summary">
@@ -620,7 +624,7 @@ export function SearchView(props: {
         </div>
       </div>
 
-      {shown.limitHit ? (
+      {model.limitHit ? (
         <div
           data-testid="search-cap-notice"
           className="border-b border-line bg-panel-2 px-3 py-1.5 text-[12px] text-warning"
@@ -629,13 +633,13 @@ export function SearchView(props: {
         </div>
       ) : null}
 
-      {shown.notice ? (
+      {model.notice ? (
         <div
           data-testid="search-policy-notice"
           role="status"
           className="border-b border-line bg-panel-2 px-3 py-1.5 text-[12px] text-warning"
         >
-          {shown.notice}
+          {model.notice}
         </div>
       ) : null}
 
