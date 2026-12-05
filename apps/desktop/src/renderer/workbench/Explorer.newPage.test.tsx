@@ -120,6 +120,16 @@ describe("an open new page in Files", () => {
     expect(openEditorFilled()).toBe(false);
   });
 
+  it("gives the fill to rows picked on purpose, keeping an edge", async () => {
+    const user = userEvent.setup();
+    render(<Explorer {...explorerProps(open(untitled, untitled))} />);
+    const trips = screen.getAllByRole("treeitem").find((row) => row.dataset.path === "trips")!;
+    await user.click(trips);
+    expect(trips.className).toContain("bg-selected");
+    expect(newPageRow(untitled).className).not.toContain("bg-selected");
+    expect(newPageRow(untitled).firstElementChild?.className).toContain("w-0.5");
+  });
+
   it("leaves the fill to the tree while the active file is renamed", async () => {
     render(<Explorer {...explorerProps(open("notes.md", "notes.md"))} />);
     const row = screen.getAllByRole("treeitem").find((item) => item.dataset.path === "notes.md")!;
@@ -177,7 +187,9 @@ describe("an open new page in Files", () => {
           data-active="true"
           tabIndex={-1}
           aria-label="Left"
-        />
+        >
+          <textarea aria-label="Left page" />
+        </section>
         <section
           data-focus-surface="editor"
           data-editor-group-id="group-2"
@@ -189,6 +201,10 @@ describe("an open new page in Files", () => {
     screen.getAllByRole("treeitem")[1]!.focus();
     await user.click(newPageRow(untitled));
     expect(onActivateTab).toHaveBeenLastCalledWith("group-2", untitled);
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Right" }));
+
+    screen.getByRole("textbox", { name: "Left page" }).focus();
+    await user.click(newPageRow(untitled));
     expect(document.activeElement).toBe(screen.getByRole("region", { name: "Right" }));
 
     view.rerender(
@@ -217,6 +233,24 @@ describe("an open new page in Files", () => {
     view.rerender(<Explorer {...props} {...open(untitled, "notes.md", untitled)} />);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(treeRows()[0]).toBe("new: Untitled");
+
+    // Shut again, Files stays shut as the page is written, and its file's row
+    // scrolls in when Files opens.
+    await user.click(toggle);
+    view.rerender(
+      <Explorer
+        {...props}
+        {...open("groceries.md", "notes.md", "groceries.md")}
+        bornPages={new Map([["groceries.md", { id: "page-1" }]])}
+      />,
+    );
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const scrolled = vi.mocked(Element.prototype.scrollIntoView);
+    scrolled.mockClear();
+    await user.click(toggle);
+    expect(scrolled.mock.contexts).toEqual([
+      screen.getAllByRole("treeitem").find((row) => row.dataset.path === "groceries.md"),
+    ]);
   });
 
   it("scrolls into view once as it opens", () => {

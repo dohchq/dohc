@@ -1240,7 +1240,10 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       if (element) {
         pendingFocusPath.current = null;
         if (take) element.focus();
-        else element.scrollIntoView({ block: "nearest" });
+        else {
+          element.scrollIntoView({ block: "nearest" });
+          updateVirtualRange();
+        }
         return;
       }
       pendingFocusPath.current = path;
@@ -1250,7 +1253,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         setVirtualRange(rangeAroundIndex(index, renderItems.length));
       }
     },
-    [renderIndexByPath, renderItems.length],
+    [renderIndexByPath, renderItems.length, updateVirtualRange],
   );
 
   useLayoutEffect(() => {
@@ -1290,7 +1293,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     const once = item?.kind === "new-page" ? item.key : props.bornPages?.get(item?.key ?? "")?.id;
     if (!item || !once || home || shownPages.current.has(once)) return;
     if (!filesExpanded) {
-      setFilesExpanded(true);
+      if (item.kind === "new-page") setFilesExpanded(true);
       return;
     }
     shownPages.current.add(once);
@@ -2960,17 +2963,21 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                 ) ?? props.editorGroups.find(holds);
               if (!group) return;
               props.onActivateTab(group.id, key);
-              // Keys must not act on a row that had focus before.
-              if (fileTreeRef.current?.contains(document.activeElement))
-                focusSurface(
-                  document.querySelector<HTMLElement>(`[data-editor-group-id="${group.id}"]`),
-                );
+              // Keys go to the page's split, not a row or page focused before.
+              const split = document.querySelector<HTMLElement>(
+                `[data-editor-group-id="${group.id}"]`,
+              );
+              if (!split?.contains(document.activeElement)) focusSurface(split);
             }}
             onDragOver={(event) => onRowDragOver(folder, event)}
             onDrop={(event) => onRowDrop(folder, event)}
             style={{ height: TREE_ROW_HEIGHT }}
-            className={`flex items-center gap-2 rounded-md px-2 text-[13px] ${active ? "bg-selected font-medium text-ink" : "text-muted hover:bg-hover hover:text-ink"}`}
+            className={`relative flex items-center gap-2 rounded-md px-2 text-[13px] ${!active ? "text-muted hover:bg-hover hover:text-ink" : selection.size > 0 ? "font-medium text-ink hover:bg-hover" : "bg-selected font-medium text-ink"}`}
           >
+            {/* Picked rows hold the fill, as for an open file's row. */}
+            {active && selection.size > 0 ? (
+              <span className="absolute bottom-1.5 left-0.5 top-1.5 w-0.5 rounded-full bg-ink" />
+            ) : null}
             <IndentGuides depth={item.depth} />
             <span className="-ml-1 w-5 shrink-0" />
             <FileGlyph
