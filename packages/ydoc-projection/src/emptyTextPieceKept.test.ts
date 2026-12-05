@@ -8,7 +8,7 @@ import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirro
 import { getDohcYDocBodyFragment } from "./body-fragment.js";
 import { getDohcProseMirrorSchema, formatOneNote, yDocToMarkdown } from "./import-export.js";
 
-// Agent and CLI edits and the engine's Markdown reader write through this same call.
+// The engine's Markdown reader writes a format-1 note through this same call.
 it("an edit that puts a line break into an empty line keeps what someone types there", () => {
   const writer = formatOneNote("One.\n");
   const line = new Y.XmlElement("paragraph");

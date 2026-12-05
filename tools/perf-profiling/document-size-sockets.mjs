@@ -28,7 +28,6 @@ export async function startDocumentSocketProbe(
     { createLinkLiveBrowserResolver },
     { createNamedLiveProvider },
     { selfHostLiveProfile },
-    { getDohcYDocBodyFragment },
   ] = await Promise.all([
     import(pathToFileURL(require.resolve("@dohc/service-http")).href),
     load("services/sync-relay/src/namedLiveRoutes.ts"),
@@ -38,7 +37,6 @@ export async function startDocumentSocketProbe(
     load("services/sync-relay/src/linkLiveBrowserAuth.ts"),
     load("packages/ydoc-projection/src/namedLiveProvider.ts"),
     load("services/sync-relay/src/selfHostLiveProfile.ts"),
-    load("packages/ydoc-projection/src/body-fragment.ts"),
   ]);
   const { WebSocket } = require("ws"),
     profile = selfHostLiveProfile();
@@ -266,24 +264,23 @@ export async function startDocumentSocketProbe(
           const joinMs = performance.now() - started,
             initialTransferBytes = inboundBytes + outboundBytes;
           // A real provider edit must receive a durable native application ACK.
-          const queue = [getDohcYDocBodyFragment(provider.doc)];
-          let target;
-          while (queue.length) {
-            const node = queue.shift();
-            if (node instanceof Y.XmlText && /[a-zA-Z]/.test(node.toString())) {
-              target = node;
+          const sequence = provider.doc.getText("sequence");
+          let at = 0,
+            letter;
+          for (const part of sequence.toDelta()) {
+            const found = typeof part.insert === "string" ? part.insert.search(/[a-zA-Z]/) : -1;
+            if (found >= 0) {
+              letter = { at: at + found, attributes: part.attributes ?? {} };
               break;
             }
-            if (node.toArray)
-              queue.push(...node.toArray().filter((value) => typeof value === "object"));
+            at += typeof part.insert === "string" ? part.insert.length : 1;
           }
-          assert.ok(target);
+          assert.ok(letter);
           const applyStarted = performance.now(),
             beforeAck = provider.state().lastApplied?.journalCursor;
           provider.doc.transact(() => {
-            const at = target.toString().search(/[a-zA-Z]/);
-            target.delete(at, 1);
-            target.insert(at, "n");
+            sequence.delete(letter.at, 1);
+            sequence.insert(letter.at, "n", letter.attributes);
           });
           await wait(
             (state) =>

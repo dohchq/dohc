@@ -32,8 +32,6 @@ overrides:
   "baseline-browser-mapping@>=2.0.0 <2.11.0": "2.11.0"
   "js-yaml@>=4.0.0 <4.3.2": "4.3.2"
   "@tiptap/core": "3.30.5"
-  "@tiptap/extension-collaboration": "3.30.5"
-  "@tiptap/extension-collaboration-caret": "3.30.5"
   "@tiptap/extension-table": "3.30.5"
   "@tiptap/markdown": "3.30.5"
   "@tiptap/react": "3.30.5"
@@ -63,7 +61,6 @@ overrides:
   "@tiptap/extension-underline": "3.30.5"
   "@tiptap/extensions": "3.30.5"
   "@tiptap/pm": "3.30.5"
-  "@tiptap/y-tiptap": "3.0.8"
   "@excalidraw/excalidraw>nanoid": "3.3.18"
   "@excalidraw/mermaid-to-excalidraw>nanoid": "5.1.16"
   "mermaid>katex": "^0.18.1"
@@ -87,7 +84,6 @@ packageExtensions:
 
 patchedDependencies:
   '@legendapp/list@3.3.11': patches/@legendapp__list@3.3.11.patch
-  '@tiptap/y-tiptap@3.0.8': patches/@tiptap__y-tiptap@3.0.8.patch
   app-builder-lib@26.15.3: patches/app-builder-lib@26.15.3.patch
   electron-updater@6.8.9: patches/electron-updater@6.8.9.patch
   prosemirror-view@1.42.2: patches/prosemirror-view@1.42.2.patch

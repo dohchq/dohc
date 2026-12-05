@@ -43,10 +43,7 @@ import {
 } from "lucide-react";
 import { shortcutText, type ShortcutId } from "../../shortcuts/shortcutRegistry";
 import type * as Y from "yjs";
-import type { Awareness } from "y-protocols/awareness";
-import { caretRender, caretSelectionRender } from "../collab/caretPresence";
 import { desktopMarkdownExtensions, type DohcImageStorage } from "./extensions";
-import { getDohcYDocSelectionSeed } from "./import-export";
 import type { ImageSrcContext } from "./imageSrc";
 import {
   documentReplacementMap,
@@ -154,12 +151,8 @@ import {
   useFileComments,
   type CommentAnchor,
 } from "../workbench/fileComments";
-import {
-  CollaborationHistoryInput,
-  createCollaborationHistoryHandle,
-  sharedBodySequenceHistory,
-} from "./sharedCollaborationHistory";
-import { bodySequencePositions, yTiptapPositions } from "./collabPositions";
+import { CollaborationHistoryInput, sharedBodySequenceHistory } from "./sharedCollaborationHistory";
+import { bodySequencePositions } from "./collabPositions";
 import {
   BODY_CONTAINERS_FIELD,
   BODY_SEQUENCE_FIELD,
@@ -185,7 +178,6 @@ type MarkdownEditorCollab = {
   status: "disabled" | "connecting" | "connected" | "disconnected";
   peerCount: number;
   synced: boolean;
-  awareness?: Awareness;
 };
 
 type MarkdownEditorPendingUndo = {
@@ -607,16 +599,13 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     reportErrorRef.current = reportError;
     const pathRef = useRef(path);
     pathRef.current = path;
-    const noteFormat = useMemo(
-      () => (collab?.ydoc ? (readsBodySequence(collab.ydoc) ? 2 : 1) : null),
-      [collab?.ydoc],
+    const positions = useMemo(
+      () =>
+        collab?.ydoc && collaborationExtensions
+          ? bodySequencePositions(collab.ydoc, collaborationExtensions.bodySequence)
+          : null,
+      [collab?.ydoc, collaborationExtensions],
     );
-    const positions = useMemo(() => {
-      if (!collab?.ydoc || !collaborationExtensions) return null;
-      return noteFormat === 2
-        ? bodySequencePositions(collab.ydoc, collaborationExtensions.bodySequence)
-        : yTiptapPositions(collaborationExtensions.yTiptap);
-    }, [collab?.ydoc, collaborationExtensions, noteFormat]);
 
     // ProseMirror invokes menu handlers outside React's render cycle. Keep the
     // imperative ref current in the same tick as the visual state so rapid
@@ -790,24 +779,19 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       [],
     );
 
-    const collaborationHistory = useMemo(() => {
-      if (!collab?.ydoc || !collaborationExtensions) return null;
-      if (noteFormat === 2)
-        return sharedBodySequenceHistory(
-          collab.ydoc,
-          collaborationExtensions.bodySequence.editor.createBodySequenceHistory,
-        );
-      const protectedNodes = new Set(["paragraph"]);
-      return createCollaborationHistoryHandle(collab.ydoc, {
-        trackedOrigin: collaborationExtensions.yTiptap.ySyncPluginKey,
-        deleteFilter: (item) =>
-          collaborationExtensions.yTiptap.defaultDeleteFilter(item, protectedNodes),
-      });
-    }, [collab?.ydoc, collaborationExtensions, noteFormat]);
+    const collaborationHistory = useMemo(
+      () =>
+        collab?.ydoc && collaborationExtensions
+          ? sharedBodySequenceHistory(
+              collab.ydoc,
+              collaborationExtensions.bodySequence.editor.createBodySequenceHistory,
+            )
+          : null,
+      [collab?.ydoc, collaborationExtensions],
+    );
 
     const extensions = useMemo(() => {
       const collabYDoc = collab?.ydoc ?? null;
-      const awareness = collab?.awareness ?? null;
       const isCollab = Boolean(collabYDoc && collaborationExtensions);
       return [
         ...desktopMarkdownExtensions,
@@ -817,40 +801,25 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
         ...(includePlaceholdersRef.current ? [PLACEHOLDER_EXTENSION] : []),
         ...(isCollab
           ? [
-              noteFormat === 2
-                ? collaborationExtensions!.bodySequence.BodySequence.configure({
-                    sequence: collabYDoc!.getText(BODY_SEQUENCE_FIELD),
-                    containers: collabYDoc!.getMap(BODY_CONTAINERS_FIELD),
-                    history: collaborationHistory!,
-                    unwritten: (why) =>
-                      reportErrorRef.current?.({
-                        message:
-                          why === "overtaken"
-                            ? "Someone else's change reached the note first, so dohc put it back as it was. Make your change again."
-                            : "dohc can't save this change in a live note yet, so it put the note back as it was.",
-                        retry: null,
-                        identity: `unwritten-note-change:${pathRef.current}`,
-                      }),
-                  })
-                : collaborationExtensions!.Collaboration.configure({
-                    document: collabYDoc,
-                    field: "body",
-                    yUndoOptions: { undoManager: collaborationHistory! },
+              collaborationExtensions!.bodySequence.BodySequence.configure({
+                sequence: collabYDoc!.getText(BODY_SEQUENCE_FIELD),
+                containers: collabYDoc!.getMap(BODY_CONTAINERS_FIELD),
+                history: collaborationHistory!,
+                unwritten: (why) =>
+                  reportErrorRef.current?.({
+                    message:
+                      why === "overtaken"
+                        ? "Someone else's change reached the note first, so dohc put it back as it was. Make your change again."
+                        : "dohc can't save this change in a live note yet, so it put the note back as it was.",
+                    retry: null,
+                    identity: `unwritten-note-change:${pathRef.current}`,
                   }),
+              }),
               CollaborationHistoryInput,
               Extension.create({
                 name: "dohcCaretBeforeRemoteChanges",
                 addProseMirrorPlugins: () => [caretBeforeRemoteChanges(collabYDoc!)],
               }),
-              ...(awareness && noteFormat !== 2
-                ? [
-                    collaborationExtensions!.CollaborationCaret.configure({
-                      provider: { awareness },
-                      render: caretRender,
-                      selectionRender: caretSelectionRender,
-                    }),
-                  ]
-                : []),
             ]
           : [TRAILING_NODE_EXTENSION]),
         dohcPlugins,
@@ -858,40 +827,17 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       ];
     }, [
       collab?.ydoc,
-      collab?.awareness,
       collaborationExtensions,
       collaborationHistory,
       dohcPlugins,
       linkMenuExtension,
-      noteFormat,
     ]);
 
     const collabActive = Boolean(collab?.ydoc && collaborationExtensions);
-    // Recomputed on the same deps as useEditor's own rebuild trigger below
-    // ([extensions, collabActive]), not just [collab?.ydoc]: extensions
-    // changes (and useEditor tears down and rebuilds the editor) whenever
-    // awareness is added, removed, or swapped — a stale seed keyed on ydoc
-    // identity alone would reseed the rebuild from the doc's shape at MOUNT
-    // time, recreating the invalid-selection bug on a doc whose leading
-    // structure has since changed to a taskList.
-    const collabInitialContent = useMemo(
-      () => (collab?.ydoc && noteFormat !== 2 ? getDohcYDocSelectionSeed(collab.ydoc) : undefined),
-      [collab?.ydoc, extensions, collabActive, noteFormat],
-    );
-
     const editor = useEditor(
       {
         extensions,
-        // y-tiptap preserves the initial numeric selection without finding a
-        // valid text cursor. This structural seed (first-node path only, not
-        // the full body) puts Selection.atStart at the same inline depth as
-        // the bound document, so the selection y-tiptap restores after sync
-        // still resolves into inline content there too — trimmed to one path
-        // rather than the whole document so mounting doesn't build the full
-        // DOM twice per open (once for the seed, once for the synced body).
-        // undefined (empty/frontmatter-only body) falls back to the normal
-        // empty-doc path below, same as non-collab mounts.
-        content: collabActive ? collabInitialContent : value,
+        content: collabActive ? undefined : value,
         editable: !readOnly,
         // Register the image node view's per-editor context before the
         // ProseMirror view is built (createView reads the extension's storage),
@@ -914,7 +860,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
           attributes: {
             class: "dohc-notion-editor",
             "data-testid": "markdown-editor",
-            ...(noteFormat ? { "data-note-format": String(noteFormat) } : {}),
+            ...(collab?.ydoc ? { "data-note-format": "2" } : {}),
           },
           handlePaste: (view, event) => handleImagePaste(view, event, pasteContextRef.current),
           handleDrop: (view, event) =>
@@ -1454,9 +1400,27 @@ const MarkdownEditorCollabLoader = forwardRef<MarkdownEditorHandle, MarkdownEdit
   },
 );
 
+// dohc edits only format-2 notes, and the engine rebuilds an older note from its file when it
+// opens. A document that still reads as an older note gets this line, never an editor.
+function OldNoteFormat() {
+  return (
+    <div
+      className="flex min-h-48 flex-1 flex-col items-center justify-center px-6 text-center"
+      data-testid="old-note-format"
+      role="status"
+    >
+      <p className="max-w-md text-sm text-muted">
+        This page uses an old note format, so dohc can't edit it here. dohc rebuilds it the next
+        time you open it.
+      </p>
+    </div>
+  );
+}
+
 export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
   function MarkdownEditor(props, ref) {
     if (props.collab?.ydoc) {
+      if (!readsBodySequence(props.collab.ydoc)) return <OldNoteFormat />;
       return <MarkdownEditorCollabLoader {...props} ref={ref} />;
     }
     return <MarkdownEditorInner {...props} ref={ref} collaborationExtensions={null} />;

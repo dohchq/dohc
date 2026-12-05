@@ -2047,7 +2047,7 @@ it("checks the part of an edit it keeps, not the edit as sent", async () => {
   // Each list is an edit's bytes without its count of editors and its removals, which are none yet.
   const listed = (bytes: Uint8Array) => bytes.slice(1, -1);
   const bogus = listed(
-    edit(7, (page) => page.getXmlFragment("body").push([new Y.XmlElement("bogus")])),
+    edit(7, (page) => page.getText("sequence").insertEmbed(0, new Y.XmlElement("bogus"))),
   );
   const ok = listed(edit(7, (page) => page.getMap("frontmatter").set("k", "ok")));
   const twice = new Uint8Array([2, ...bogus, ...ok, 0]);

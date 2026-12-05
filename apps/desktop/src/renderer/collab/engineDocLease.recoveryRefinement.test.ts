@@ -2,6 +2,11 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import {
+  BLOCK_ELEMENT,
+  BODY_SEQUENCE_FIELD,
+  BODY_SEQUENCE_SCHEMA_VERSION,
+} from "@dohc/ydoc-projection/body-sequence-yjs";
 import { resetOrphanedDrafts, useOrphanedDrafts } from "../orphanedDrafts";
 import { disposeEngineDocLeasesForTests } from "./engineDocLease";
 import { retainObservedEngineDocLease } from "./engineDocLeaseTestHarness";
@@ -72,14 +77,19 @@ function refusingBridge(initialUpdate: Uint8Array) {
   };
 }
 
+function block(type: string, attributes: Record<string, unknown> = {}): Y.XmlElement {
+  const boundary = new Y.XmlElement(BLOCK_ELEMENT);
+  for (const [key, value] of Object.entries({ type, path: [], ...attributes }))
+    boundary.setAttribute(key, value as string);
+  return boundary;
+}
+
 function richInitialUpdate(): Uint8Array {
   const doc = new Y.Doc();
-  const heading = new Y.XmlElement("heading");
-  heading.setAttribute("level", "1");
-  const text = new Y.XmlText();
-  text.insert(0, "My Heading");
-  heading.insert(0, [text]);
-  doc.getXmlFragment("body").insert(0, [heading]);
+  doc.getMap("meta").set("schemaVersion", BODY_SEQUENCE_SCHEMA_VERSION);
+  const sequence = doc.getText(BODY_SEQUENCE_FIELD);
+  sequence.insertEmbed(0, block("heading", { level: 1 }), {});
+  sequence.insert(1, "My Heading", {});
   return Y.encodeStateAsUpdate(doc);
 }
 
@@ -89,12 +99,9 @@ function appendBlock(doc: Y.Doc) {
   appendedBlocks += 1;
   const label = `edit-${appendedBlocks}`;
   doc.transact(() => {
-    const body = doc.getXmlFragment("body");
-    const paragraph = new Y.XmlElement("paragraph");
-    const text = new Y.XmlText();
-    text.insert(0, label);
-    paragraph.insert(0, [text]);
-    body.insert(body.length, [paragraph]);
+    const sequence = doc.getText(BODY_SEQUENCE_FIELD);
+    sequence.insertEmbed(sequence.length, block("paragraph"), {});
+    sequence.insert(sequence.length, label, {});
   });
 }
 

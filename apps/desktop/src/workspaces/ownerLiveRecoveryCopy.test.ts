@@ -3,7 +3,12 @@ import { access, lstat, open as openFile, readFile, rm, writeFile } from "node:f
 import { join, relative } from "node:path";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { formatOneNote, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import {
+  BODY_CONTAINERS_FIELD,
+  BODY_SEQUENCE_FIELD,
+} from "@dohc/ydoc-projection/body-sequence-yjs";
+import { oldFormatNote } from "@dohc/ydoc-projection/body-sequence-testing";
 import type { OwnerYDocOutboxEntry, OwnerYDocOutboxRecovery } from "@dohc/workspace-engine-client";
 import {
   existsInWorkspace,
@@ -40,7 +45,7 @@ function queue(
   accepted = 0,
   attribution: (sequence: number) => Partial<OwnerYDocOutboxEntry> = () => ({}),
 ): { recovery: OwnerYDocOutboxRecovery; markdown: string } {
-  const doc = formatOneNote("# Plan\n\nStart here.");
+  const doc = markdownToYDoc("# Plan\n\nStart here.");
   const baseUpdate = Y.encodeStateAsUpdate(doc);
   let checkpoint: Uint8Array | null = null;
   const entries = [];
@@ -407,28 +412,32 @@ it("keeps who wrote each edit: a declaration, a person, and the author a native 
  * A kept edit that conflicts with a change the server already accepted from
  * someone else. The person (client 1) and the other editor (client 2) both
  * start from the same note; the other editor's change is in the checkpoint.
- * Each of `mine` is one kept update.
+ * Each of `mine` is one kept update. With `seen`, the other editor has the
+ * kept updates before making its change, and keeps what it deletes, as an
+ * editor with undo history does, or lets Yjs collect it.
  */
 function conflict(
   mine: ((doc: Y.Doc) => void) | readonly ((doc: Y.Doc) => void)[],
   theirs: (doc: Y.Doc) => void,
+  seen?: "kept" | "collected",
 ): OwnerYDocOutboxRecovery {
-  const start = formatOneNote("# Plan\n\nStart here.\n\nKeep this.\n\n- [ ] tick me");
+  const start = markdownToYDoc("# Plan\n\nStart here.\n\nKeep this.\n\n- [ ] tick me");
   const baseUpdate = Y.encodeStateAsUpdate(start);
   start.destroy();
-  const editor = (clientID: number) => {
-    const doc = new Y.Doc();
+  const editor = (clientID: number, gc = false) => {
+    const doc = new Y.Doc({ gc });
     doc.clientID = clientID;
     Y.applyUpdate(doc, baseUpdate);
     return doc;
   };
   const person = editor(1),
-    other = editor(2);
+    other = editor(2, seen === "collected");
   const updates = (typeof mine === "function" ? [mine] : mine).map((edit) => {
     const before = Y.encodeStateVector(person);
     edit(person);
     return Y.encodeStateAsUpdate(person, before);
   });
+  if (seen !== undefined) for (const update of updates) Y.applyUpdate(other, update);
   theirs(other);
   const checkpoint = Y.encodeStateAsUpdate(other);
   person.destroy();
@@ -458,22 +467,42 @@ function conflict(
   };
 }
 
-const body = (doc: Y.Doc) => doc.getXmlFragment("body");
-const paragraph = (doc: Y.Doc) => (body(doc).get(1) as Y.XmlElement).get(0) as Y.XmlText;
-const task = (doc: Y.Doc) => (body(doc).get(3) as Y.XmlElement).get(0) as Y.XmlElement;
+const sequence = (doc: Y.Doc) => doc.getText(BODY_SEQUENCE_FIELD);
+
+/** Each line's place in the sequence: the index of its boundary, and its letters. */
+function lines(doc: Y.Doc): { at: number; text: string }[] {
+  const found: { at: number; text: string }[] = [];
+  let at = 0;
+  for (const { insert } of sequence(doc).toDelta() as { insert: unknown }[]) {
+    if (typeof insert === "string") found.at(-1)!.text += insert;
+    else if (insert instanceof Y.XmlElement && insert.nodeName === "block")
+      found.push({ at, text: "" });
+    at += typeof insert === "string" ? insert.length : 1;
+  }
+  return found;
+}
+
+/** The sequence index of the letter at `offset` in "Start here.". */
+const paragraph = (doc: Y.Doc, offset: number) => lines(doc)[1]!.at + 1 + offset;
+const typeIn = (offset: number, text: string) => (doc: Y.Doc) =>
+  sequence(doc).insert(paragraph(doc, offset), text);
+const cut = (offset: number, length: number) => (doc: Y.Doc) =>
+  sequence(doc).delete(paragraph(doc, offset), length);
+const removeParagraph = (doc: Y.Doc) => {
+  const [, line, next] = lines(doc);
+  sequence(doc).delete(line!.at, next!.at - line!.at);
+};
+const tick = (checked: boolean) => (doc: Y.Doc) => {
+  const containers = doc.getMap(BODY_CONTAINERS_FIELD);
+  const [item] = [...containers.entries()].find(([, type]) => type === "taskItem")!;
+  containers.set(`${item}.checked`, checked);
+};
 const LISTED =
   "***\n\n## Kept edits that aren't in this copy\n\nThese edits were kept on the computer that made them. A change saved at the same moment removed or replaced the place they were made, so the note above doesn't have them.\n\n";
 
 type Edit = (doc: Y.Doc) => void;
 
-it.each<[string, Edit | readonly Edit[], Edit, string, string]>([
-  [
-    "text typed into a paragraph someone else deleted",
-    (doc: Y.Doc) => paragraph(doc).insert("Start here.".length, " Typed *sentence* [1]."),
-    (doc: Y.Doc) => body(doc).delete(1, 1),
-    "# Plan\n\nKeep this.\n\n- [ ] tick me\n",
-    "Text added to a part that was deleted:\n\n> Typed *sentence* [1].\n",
-  ],
+it.each<[string, Edit | readonly Edit[], Edit, string, string, seen?: "kept"]>([
   [
     "a field someone else set at the same moment",
     (doc: Y.Doc) => doc.getMap("frontmatter").set("status", "mine"),
@@ -521,53 +550,34 @@ it.each<[string, Edit | readonly Edit[], Edit, string, string]>([
   ],
   [
     "a to-do someone else set at the same moment",
-    (doc: Y.Doc) => task(doc).setAttribute("checked", true as never),
-    (doc: Y.Doc) => task(doc).setAttribute("checked", false as never),
+    tick(true),
+    tick(false),
     "# Plan\n\nStart here.\n\nKeep this.\n\n- [ ] tick me\n",
     'Ticked "tick me". The note has it unticked.\n',
   ],
   [
-    "the words a later kept edit left, of text typed into a paragraph someone else deleted",
-    [
-      (doc: Y.Doc) => paragraph(doc).insert("Start here.".length, " Kept words."),
-      (doc: Y.Doc) => paragraph(doc).delete("Start here.".length, " Kept".length),
-    ],
-    (doc: Y.Doc) => body(doc).delete(1, 1),
+    "the words a later kept edit left, of text typed into a paragraph someone else saw and deleted",
+    [typeIn("Start here.".length, " Kept words."), cut("Start here.".length, " Kept".length)],
+    removeParagraph,
     "# Plan\n\nKeep this.\n\n- [ ] tick me\n",
     "Text added to a part that was deleted:\n\n> words.\n",
+    "kept",
   ],
   [
-    "the words a later kept edit left at the start, of text typed into a paragraph someone else deleted",
+    "the words a later kept edit left at the start, of text typed into a paragraph someone else saw and deleted",
     [
-      (doc: Y.Doc) => paragraph(doc).insert("Start here.".length, " Kept words."),
-      (doc: Y.Doc) => paragraph(doc).delete("Start here. Kept".length, " words.".length),
+      typeIn("Start here.".length, " Kept words."),
+      cut("Start here. Kept".length, " words.".length),
     ],
-    (doc: Y.Doc) => body(doc).delete(1, 1),
+    removeParagraph,
     "# Plan\n\nKeep this.\n\n- [ ] tick me\n",
     "Text added to a part that was deleted:\n\n> Kept\n",
+    "kept",
   ],
-  [
-    "a tick on a to-do someone else deleted",
-    (doc: Y.Doc) => task(doc).setAttribute("checked", true as never),
-    (doc: Y.Doc) => body(doc).delete(3, 1),
-    "# Plan\n\nStart here.\n\nKeep this.\n",
-    "Ticked a to-do that was deleted.\n",
-  ],
-  [
-    "an image added to a to-do someone else deleted",
-    (doc: Y.Doc) => {
-      const image = new Y.XmlElement("image");
-      image.setAttribute("src", "photo.png");
-      task(doc).insert(task(doc).length, [image]);
-    },
-    (doc: Y.Doc) => body(doc).delete(3, 1),
-    "# Plan\n\nStart here.\n\nKeep this.\n",
-    "1 more kept edit, such as an image, can't be shown as text.\n",
-  ],
-])("lists %s at the end of the readable copy", async (_case, mine, theirs, note, listed) => {
+])("lists %s at the end of the readable copy", async (_case, mine, theirs, note, listed, seen) => {
   const { root, writes } = await workspace();
   const saved = await saveLiveRecoveryCopy(
-    liveRecoveryPackage(conflict(mine, theirs), source),
+    liveRecoveryPackage(conflict(mine, theirs, seen), source),
     writes,
     directDocumentProjection,
   );
@@ -577,21 +587,9 @@ it.each<[string, Edit | readonly Edit[], Edit, string, string]>([
 
 it("counts each kept edit someone else saw and then collected with a deleted paragraph", async () => {
   const { root, writes } = await workspace();
-  const typed = [
-    (doc: Y.Doc) => paragraph(doc).insert(0, "AB"),
-    (doc: Y.Doc) => paragraph(doc).insert(2, "CD"),
-  ];
   const saved = await saveLiveRecoveryCopy(
     liveRecoveryPackage(
-      conflict(typed, (doc) => {
-        const person = new Y.Doc();
-        person.clientID = 1;
-        Y.applyUpdate(person, Y.encodeStateAsUpdate(doc));
-        for (const edit of typed) edit(person);
-        Y.applyUpdate(doc, Y.encodeStateAsUpdate(person));
-        person.destroy();
-        body(doc).delete(1, 1);
-      }),
+      conflict([typeIn(0, "AB"), typeIn(2, "CD")], removeParagraph, "collected"),
       source,
     ),
     writes,
@@ -603,14 +601,81 @@ it("counts each kept edit someone else saw and then collected with a deleted par
   );
 });
 
+it("counts a bold kept edit someone else saw and collected as one edit, not its formatting", async () => {
+  const { root, writes } = await workspace();
+  const bold = (doc: Y.Doc) => sequence(doc).insert(paragraph(doc, 0), "AB", { bold: true });
+  const saved = await saveLiveRecoveryCopy(
+    liveRecoveryPackage(conflict(bold, removeParagraph, "collected"), source),
+    writes,
+    directDocumentProjection,
+  );
+  expect(saved.notInNote).toBe(1);
+  expect(await readFile(join(root, saved.copyPath!), "utf8")).toBe(
+    `# Plan
+
+Keep this.
+
+- [ ] tick me
+
+${LISTED}1 more kept edit, such as an image, can't be shown as text.
+`,
+  );
+});
+
+it("keeps only the package for an old-format note, whose kept edits a copy can't list", async () => {
+  const { writes } = await workspace();
+  const start = oldFormatNote("Start here.");
+  const baseUpdate = Y.encodeStateAsUpdate(start);
+  const other = new Y.Doc();
+  Y.applyUpdate(other, baseUpdate);
+  const person = new Y.Doc();
+  Y.applyUpdate(person, baseUpdate);
+  const before = Y.encodeStateVector(person);
+  const text = (person.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText;
+  text.insert(0, "Mine. ");
+  const update = Y.encodeStateAsUpdate(person, before);
+  other.getXmlFragment("body").delete(0, 1);
+  const recovery = conflict(
+    () => {},
+    () => {},
+  );
+  const checkpoint = Y.encodeStateAsUpdate(other);
+  const saved = await saveLiveRecoveryCopy(
+    liveRecoveryPackage(
+      {
+        ...recovery,
+        baseUpdate,
+        baseUpdateDigest: sha256(baseUpdate),
+        checkpoint,
+        checkpointDigest: sha256(checkpoint),
+        pendingBytes: update.byteLength,
+        entries: [
+          {
+            ...recovery.entries[0]!,
+            update,
+            updateDigest: sha256(update),
+            byteLength: update.byteLength,
+          },
+        ],
+      },
+      source,
+    ),
+    writes,
+    directDocumentProjection,
+  );
+  for (const doc of [start, other, person]) doc.destroy();
+  expect(saved).toMatchObject({ copyPath: null, notInNote: 0 });
+  expect(saved.packagePath).not.toBeNull();
+});
+
 it("lists nothing when a kept edit's own later edit removed it", async () => {
   const { root, writes } = await workspace();
   const saved = await saveLiveRecoveryCopy(
     liveRecoveryPackage(
       conflict(
         (doc) => {
-          paragraph(doc).insert(0, "Gone ");
-          paragraph(doc).delete(0, "Gone ".length);
+          typeIn(0, "Gone ")(doc);
+          cut(0, "Gone ".length)(doc);
           doc.getMap("frontmatter").set("status", "first");
           doc.getMap("frontmatter").set("status", "second");
         },
@@ -630,11 +695,9 @@ it("lists nothing when a kept edit's own later edit removed it", async () => {
 it("quotes text once when a later kept update repeats an earlier one", async () => {
   const { root, writes } = await workspace();
   const recovery = conflict(
-    [
-      (doc) => paragraph(doc).insert("Start here.".length, " Kept"),
-      (doc) => paragraph(doc).insert("Start here. Kept".length, " words."),
-    ],
-    (doc) => body(doc).delete(1, 1),
+    [typeIn("Start here.".length, " Kept"), typeIn("Start here. Kept".length, " words.")],
+    removeParagraph,
+    "kept",
   );
   const [first, second] = recovery.entries;
   const both = Y.mergeUpdates([first!.update, second!.update]);
@@ -660,7 +723,7 @@ it("quotes text once when a later kept update repeats an earlier one", async () 
 it("lists nothing when someone else set the same value at the same moment", async () => {
   const { root, writes } = await workspace();
   const same = (doc: Y.Doc) => {
-    task(doc).setAttribute("checked", true as never);
+    tick(true)(doc);
     doc.getMap("frontmatter").set("status", "done");
     doc.getMap("frontmatter").set("count", 9007199254740993n);
   };

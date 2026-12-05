@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import { seedClientId } from "@dohc/live-session-contract/seed-client";
+import { yDocToMarkdown } from "@dohc/ydoc-projection";
 import { EXCALIDRAW_SCENE_ROOTS } from "@dohc/workspace-contracts/live-documents";
 import type { CompletedDaemonBlob } from "../live/daemonLiveAdapter";
 import type { Event, JsonValue, Request, Response } from "../protocol";
@@ -261,21 +262,7 @@ function project(session: LoopbackSession, richdoc?: (doc: Y.Doc) => string): st
       "The Y.Doc loopback cannot project scene documents. Use the workspace engine to settle scenes.",
     );
   }
-  if (richdoc) return richdoc(session.doc);
-  return session.doc
-    .getXmlFragment("body")
-    .toArray()
-    .map((node) => {
-      if (node instanceof Y.XmlText) return node.toString();
-      if (node instanceof Y.XmlElement) {
-        return node
-          .toArray()
-          .map((child) => child.toString())
-          .join("");
-      }
-      return node.toString();
-    })
-    .join("\n\n");
+  return (richdoc ?? yDocToMarkdown)(session.doc);
 }
 
 export interface YdocLoopbackEngineOptions {

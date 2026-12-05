@@ -2,6 +2,12 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import {
+  BLOCK_ELEMENT,
+  BODY_CONTAINERS_FIELD,
+  BODY_SEQUENCE_FIELD,
+  BODY_SEQUENCE_SCHEMA_VERSION,
+} from "@dohc/ydoc-projection/body-sequence-yjs";
 import { resetOrphanedDrafts, useOrphanedDrafts } from "../orphanedDrafts";
 import { disposeEngineDocLeasesForTests } from "./engineDocLease";
 import { retainObservedEngineDocLease } from "./engineDocLeaseTestHarness";
@@ -24,50 +30,66 @@ function armProjectionGate(): () => void {
   return release;
 }
 
+function block(attributes: Record<string, unknown>): Y.XmlElement {
+  const boundary = new Y.XmlElement(BLOCK_ELEMENT);
+  for (const [key, value] of Object.entries(attributes))
+    boundary.setAttribute(key, value as string);
+  return boundary;
+}
+
 // A rich-text doc, so the crude walk (raw text, no markdown syntax) and the
 // faithful projection (real heading syntax) visibly differ — the only way to
 // prove an upgrade happened rather than the same value read twice.
 function richTextInitialUpdate(): Uint8Array {
   const doc = new Y.Doc();
-  const frag = doc.getXmlFragment("body");
-  const heading = new Y.XmlElement("heading");
-  heading.setAttribute("level", "1");
-  const text = new Y.XmlText();
-  text.insert(0, "My Heading");
-  heading.insert(0, [text]);
-  frag.insert(0, [heading]);
+  doc.getMap("meta").set("schemaVersion", BODY_SEQUENCE_SCHEMA_VERSION);
+  const sequence = doc.getText(BODY_SEQUENCE_FIELD);
+  sequence.insertEmbed(0, block({ type: "heading", level: 1, path: [] }), {});
+  sequence.insert(1, "My Heading", {});
   return Y.encodeStateAsUpdate(doc);
 }
 
 function editRichDocument(doc: Y.Doc) {
   doc.transact(() => {
-    const body = doc.getXmlFragment("body");
-    const list = new Y.XmlElement("bulletList");
-    const item = new Y.XmlElement("listItem");
-    const paragraph = new Y.XmlElement("paragraph");
-    const link = new Y.XmlText();
-    link.insert(0, "linked", {
-      link: { href: "https://example.test" },
-    });
+    const containers = doc.getMap(BODY_CONTAINERS_FIELD);
+    containers.set("list", "bulletList");
+    containers.set("item", "listItem");
+    containers.set("table", "table");
+    containers.set("row", "tableRow");
+    containers.set("cell", "tableCell");
+    const sequence = doc.getText(BODY_SEQUENCE_FIELD);
+    sequence.insertEmbed(sequence.length, block({ type: "paragraph", path: ["list", "item"] }), {});
+    sequence.insert(sequence.length, "linked", { link: { href: "https://example.test" } });
     const image = new Y.XmlElement("image");
     image.setAttribute("src", "assets/diagram.png");
     image.setAttribute("alt", "Diagram");
-    paragraph.insert(0, [link, image]);
-    item.insert(0, [paragraph]);
-    list.insert(0, [item]);
-
-    const table = new Y.XmlElement("table");
-    const row = new Y.XmlElement("tableRow");
-    const cell = new Y.XmlElement("tableCell");
-    const cellParagraph = new Y.XmlElement("paragraph");
-    const cellText = new Y.XmlText();
-    cellText.insert(0, "Cell");
-    cellParagraph.insert(0, [cellText]);
-    cell.insert(0, [cellParagraph]);
-    row.insert(0, [cell]);
-    table.insert(0, [row]);
-    body.insert(body.length, [list, table]);
+    sequence.insertEmbed(sequence.length, image, {});
+    sequence.insertEmbed(
+      sequence.length,
+      block({ type: "paragraph", path: ["table", "row", "cell"] }),
+      {},
+    );
+    sequence.insert(sequence.length, "Cell", {});
   });
+}
+
+function expectRichStructure(recovered: Y.Doc) {
+  expect(Object.values(recovered.getMap(BODY_CONTAINERS_FIELD).toJSON())).toEqual(
+    expect.arrayContaining(["bulletList", "table"]),
+  );
+  const delta = recovered.getText(BODY_SEQUENCE_FIELD).toDelta() as {
+    insert: unknown;
+    attributes?: unknown;
+  }[];
+  expect(delta).toContainEqual({
+    insert: "linked",
+    attributes: { link: { href: "https://example.test" } },
+  });
+  const image = delta.find(
+    ({ insert }) => insert instanceof Y.XmlElement && insert.nodeName === "image",
+  )?.insert as Y.XmlElement | undefined;
+  expect(image?.getAttributes()).toEqual({ alt: "Diagram", src: "assets/diagram.png" });
+  expect(delta).toContainEqual({ insert: "Cell" });
 }
 
 let observer: ReturnType<typeof retainObservedEngineDocLease> | null = null;
@@ -139,11 +161,7 @@ it("persists a lossless rich snapshot when delivery and projection fail", async 
   const snapshot = Uint8Array.from(binary, (character) => character.charCodeAt(0));
   const recovered = new Y.Doc();
   Y.applyUpdate(recovered, snapshot);
-  const body = recovered.getXmlFragment("body").toString();
-  expect(body).toContain("<bulletlist>");
-  expect(body).toContain('href="https://example.test"');
-  expect(body).toContain('<image alt="Diagram" src="assets/diagram.png"></image>');
-  expect(body).toContain("<table>");
+  expectRichStructure(recovered);
   expect(consoleError).toHaveBeenCalledWith(
     expect.stringContaining("could not refine the recovery draft"),
     expect.any(Error),
@@ -189,11 +207,7 @@ it("persists a lossless rich snapshot when a deletion's projection fails", async
   const snapshot = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));
   const recovered = new Y.Doc();
   Y.applyUpdate(recovered, snapshot);
-  const body = recovered.getXmlFragment("body").toString();
-  expect(body).toContain("<bulletlist>");
-  expect(body).toContain('href="https://example.test"');
-  expect(body).toContain('<image alt="Diagram" src="assets/diagram.png"></image>');
-  expect(body).toContain("<table>");
+  expectRichStructure(recovered);
   expect(consoleError).toHaveBeenCalledWith(
     expect.stringContaining("could not write a recovery draft"),
     expect.any(Error),

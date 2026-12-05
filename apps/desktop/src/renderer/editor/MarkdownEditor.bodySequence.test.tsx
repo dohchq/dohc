@@ -6,7 +6,7 @@ import { Plugin } from "@tiptap/pm/state";
 import { createRef } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { formatOneNote, markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { ShellErrorReporter, type ReportShellFailure } from "../shell/useShellError";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
@@ -159,11 +159,16 @@ describe("MarkdownEditor on a format-2 note", () => {
     expect(yDocToMarkdown(ydoc)).toBe("Pack light\n");
   });
 
-  it("mounts again with the note's format when its document is replaced", async () => {
-    const first = formatOneNote("Old body");
+  it("shows a note in the old format as such, with no editor, until a format-2 note replaces it", async () => {
+    const first = new Y.Doc();
     docs.push(first);
+    first.getMap("meta").set("schemaVersion", 1);
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText("Old body")]);
+    first.getXmlFragment("body").insert(0, [paragraph]);
     const view = render(<LiveEditor ydoc={first} />);
-    expect((await editorIn()).view.dom.getAttribute("data-note-format")).toBe("1");
+    expect(view.getByTestId("old-note-format").textContent).toContain("old note format");
+    expect(document.querySelector('[data-testid="markdown-editor"]')).toBeNull();
 
     view.rerender(<LiveEditor ydoc={note("New body")} />);
     await waitFor(async () => {
@@ -348,115 +353,84 @@ describe("MarkdownEditor with a peer's change", () => {
     });
   });
 
-  function noteWithPeer(markdown: string, format: number): { ydoc: Y.Doc; peer: Y.Doc } {
-    if (format === 2) {
-      const ydoc = note(markdown);
-      return { ydoc, peer: withPeer(ydoc) };
-    }
-    const ydoc = formatOneNote(markdown);
-    const peer = new Y.Doc();
-    Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
-    docs.push(ydoc, peer);
-    peer.on("update", (update: Uint8Array) => Y.applyUpdate(ydoc, update, "relay"));
-    return { ydoc, peer };
+  function noteWithPeer(markdown: string): { ydoc: Y.Doc; peer: Y.Doc } {
+    const ydoc = note(markdown);
+    return { ydoc, peer: withPeer(ydoc) };
   }
 
-  function appendToFirstLine(peer: Y.Doc, format: number, inserted: string): void {
-    if (format === 2) insertAfter(peer.getText("sequence"), "Alpha line", inserted);
-    else {
-      const paragraph = peer.getXmlFragment("body").get(0) as Y.XmlElement;
-      const text = paragraph.get(0) as Y.XmlText;
-      text.insert(text.length, inserted);
-    }
+  function appendToFirstLine(peer: Y.Doc, inserted: string): void {
+    insertAfter(peer.getText("sequence"), "Alpha line", inserted);
   }
 
-  it.each([1, 2])(
-    "keeps a caret the browser moved just before the change arrived, in format %i",
-    async (format) => {
-      const { ydoc, peer } = noteWithPeer("Alpha line\n\nBravo line\n\nCharlie line", format);
-      render(<LiveEditor ydoc={ydoc} />);
-      const editor = await editorIn();
-      await waitFor(() =>
-        expect(editor.view.dom.getAttribute("data-note-format")).toBe(String(format)),
-      );
-      const [, bravo, charlie] = editor.view.dom.querySelectorAll("p");
-      act(() => {
-        editor.view.focus();
-        window.getSelection()!.collapse(charlie!.firstChild!, 12);
-        document.dispatchEvent(new Event("selectionchange"));
-      });
+  it("keeps a caret the browser moved just before the change arrived", async () => {
+    const { ydoc, peer } = noteWithPeer("Alpha line\n\nBravo line\n\nCharlie line");
+    render(<LiveEditor ydoc={ydoc} />);
+    const editor = await editorIn();
+    expect(editor.view.dom.getAttribute("data-note-format")).toBe("2");
+    const [, bravo, charlie] = editor.view.dom.querySelectorAll("p");
+    act(() => {
+      editor.view.focus();
+      window.getSelection()!.collapse(charlie!.firstChild!, 12);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
 
-      act(() => {
-        window.getSelection()!.collapse(bravo!.firstChild!, 0);
-        appendToFirstLine(peer, format, " Z");
-        document.dispatchEvent(new Event("selectionchange"));
-      });
-      key(editor, { key: "Backspace", keyCode: 8, ctrlKey: false });
+    act(() => {
+      window.getSelection()!.collapse(bravo!.firstChild!, 0);
+      appendToFirstLine(peer, " Z");
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    key(editor, { key: "Backspace", keyCode: 8, ctrlKey: false });
 
-      expect(yDocToMarkdown(ydoc)).toBe("Alpha line ZBravo line\n\nCharlie line\n");
-    },
-  );
+    expect(yDocToMarkdown(ydoc)).toBe("Alpha line ZBravo line\n\nCharlie line\n");
+  });
 
-  it.each([1, 2])(
-    "keeps a caret the browser moved away from a selected rule just before the change arrived, in format %i",
-    async (format) => {
-      const { ydoc, peer } = noteWithPeer(
-        "Alpha line\n\n---\n\nBravo line\n\nCharlie line",
-        format,
-      );
-      render(<LiveEditor ydoc={ydoc} />);
-      const editor = await editorIn();
-      await waitFor(() =>
-        expect(editor.view.dom.getAttribute("data-note-format")).toBe(String(format)),
-      );
-      let rule = -1;
-      editor.state.doc.descendants((node, pos) => {
-        if (node.type.name === "horizontalRule") rule = pos;
-      });
-      act(() => {
-        editor.view.focus();
-        editor.commands.setNodeSelection(rule);
-      });
-      const charlie = editor.view.dom.querySelectorAll("p")[2]!;
+  it("keeps a caret the browser moved away from a selected rule just before the change arrived", async () => {
+    const { ydoc, peer } = noteWithPeer("Alpha line\n\n---\n\nBravo line\n\nCharlie line");
+    render(<LiveEditor ydoc={ydoc} />);
+    const editor = await editorIn();
+    expect(editor.view.dom.getAttribute("data-note-format")).toBe("2");
+    let rule = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "horizontalRule") rule = pos;
+    });
+    act(() => {
+      editor.view.focus();
+      editor.commands.setNodeSelection(rule);
+    });
+    const charlie = editor.view.dom.querySelectorAll("p")[2]!;
 
-      act(() => {
-        window.getSelection()!.collapse(charlie.firstChild!, 0);
-        appendToFirstLine(peer, format, " Z");
-        document.dispatchEvent(new Event("selectionchange"));
-      });
-      key(editor, { key: "Backspace", keyCode: 8, ctrlKey: false });
+    act(() => {
+      window.getSelection()!.collapse(charlie.firstChild!, 0);
+      appendToFirstLine(peer, " Z");
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    key(editor, { key: "Backspace", keyCode: 8, ctrlKey: false });
 
-      expect(yDocToMarkdown(ydoc)).toBe("Alpha line Z\n\n---\n\nBravo lineCharlie line\n");
-    },
-  );
+    expect(yDocToMarkdown(ydoc)).toBe("Alpha line Z\n\n---\n\nBravo lineCharlie line\n");
+  });
 
-  it.each([1, 2])(
-    "keeps a math source someone is editing open when the change arrives, in format %i",
-    async (format) => {
-      const { ydoc, peer } = noteWithPeer("Alpha line\n\nBravo $x$ line", format);
-      render(<LiveEditor ydoc={ydoc} />);
-      const editor = await editorIn();
-      await waitFor(() =>
-        expect(editor.view.dom.getAttribute("data-note-format")).toBe(String(format)),
-      );
-      let math = -1;
-      editor.state.doc.descendants((node, pos) => {
-        if (node.type.name === "mathInline") math = pos;
-      });
-      act(() => {
-        editor.view.focus();
-        editor.commands.setNodeSelection(math);
-      });
-      const field = editor.view.dom.querySelector<HTMLInputElement>(".dohc-math__source")!;
-      field.value = "edited";
-      window.getSelection()!.collapse(field.parentNode!, 0);
+  it("keeps a math source someone is editing open when the change arrives", async () => {
+    const { ydoc, peer } = noteWithPeer("Alpha line\n\nBravo $x$ line");
+    render(<LiveEditor ydoc={ydoc} />);
+    const editor = await editorIn();
+    expect(editor.view.dom.getAttribute("data-note-format")).toBe("2");
+    let math = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "mathInline") math = pos;
+    });
+    act(() => {
+      editor.view.focus();
+      editor.commands.setNodeSelection(math);
+    });
+    const field = editor.view.dom.querySelector<HTMLInputElement>(".dohc-math__source")!;
+    field.value = "edited";
+    window.getSelection()!.collapse(field.parentNode!, 0);
 
-      act(() => appendToFirstLine(peer, format, " Z"));
+    act(() => appendToFirstLine(peer, " Z"));
 
-      expect(field.isConnected).toBe(true);
-      expect(yDocToMarkdown(ydoc)).toBe("Alpha line Z\n\nBravo $x$ line\n");
-      act(() => field.blur());
-      expect(yDocToMarkdown(ydoc)).toBe("Alpha line Z\n\nBravo $edited$ line\n");
-    },
-  );
+    expect(field.isConnected).toBe(true);
+    expect(yDocToMarkdown(ydoc)).toBe("Alpha line Z\n\nBravo $x$ line\n");
+    act(() => field.blur());
+    expect(yDocToMarkdown(ydoc)).toBe("Alpha line Z\n\nBravo $edited$ line\n");
+  });
 });

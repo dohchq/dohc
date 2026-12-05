@@ -27,7 +27,7 @@ vi.mock("./editor/MarkdownEditor", async (importOriginal) => {
   await code.editor.loaded;
   return importOriginal();
 });
-vi.mock("@tiptap/extension-collaboration", async (importOriginal) => {
+vi.mock("@dohc/ydoc-projection/body-sequence-tiptap", async (importOriginal) => {
   await code.collaboration.loaded;
   return importOriginal();
 });

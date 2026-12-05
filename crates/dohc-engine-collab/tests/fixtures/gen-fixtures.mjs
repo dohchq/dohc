@@ -75,12 +75,14 @@ const projectionUrl = pathToFileURL(
   join(repoRoot, "packages/ydoc-projection/src/index.ts"),
 ).href;
 const unregisterTsx = register();
-const {
-  getDohcProseMirrorSchema,
-  getDohcYDocBodyFragment,
-  formatOneNote,
-  yDocToMarkdown,
-} = await import(projectionUrl);
+const { getDohcProseMirrorSchema, yDocToMarkdown } = await import(projectionUrl);
+// These fixtures pin the Rust format-1 reader that rebuilds an old note, so they still build format 1.
+const { formatOneNote } = await import(
+  pathToFileURL(join(repoRoot, "packages/ydoc-projection/src/import-export.ts")).href
+);
+const { getDohcYDocBodyFragment } = await import(
+  pathToFileURL(join(repoRoot, "packages/ydoc-projection/src/body-fragment.ts")).href
+);
 const Y = await import(pathToFileURL(join(dirname(yjsPath), "yjs.mjs")).href);
 await unregisterTsx();
 // marked as the projection package pins it, 17.0.6.

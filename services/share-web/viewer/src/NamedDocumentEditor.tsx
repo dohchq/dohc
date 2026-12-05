@@ -275,15 +275,16 @@ export function NamedDocumentEditor({
     editorRef = useRef<LiveBodyEditorHandle | null>(null),
     resolveImageRef = useRef(resolveImage),
     autoFocusedRef = useRef(false),
-    [state, setState] = useState(session.state()),
-    [format, setFormat] = useState<1 | 2 | null>(null),
+    [reported, setState] = useState(session.state()),
+    [format, setFormat] = useState<"current" | "old" | null>(null),
     [unwritten, setUnwritten] = useState<BodySequenceUnwritten | null>(null),
     [toolbar, setToolbar] = useState<LiveEditorToolbarState | null>(null);
   resolveImageRef.current = resolveImage;
   const doc = session.doc;
   const frontmatter = useFrontmatterAsWritten(doc);
   useEffect(() => {
-    const read = () => setFormat(session.state().holds ? (readsBodySequence(doc) ? 2 : 1) : null);
+    const read = () =>
+      setFormat(session.state().holds ? (readsBodySequence(doc) ? "current" : "old") : null);
     const receive = (value: NamedLiveBrowserState) => {
       setState(value);
       read();
@@ -299,7 +300,7 @@ export function NamedDocumentEditor({
     };
   }, [session, doc, onState]);
   useEffect(() => {
-    if (!element.current || format === null) return;
+    if (!element.current || format !== "current") return;
     autoFocusedRef.current = false;
     const editor = mountLiveBodyEditor(element.current, {
       doc,
@@ -315,8 +316,14 @@ export function NamedDocumentEditor({
       editorRef.current = null;
       editor.destroy();
       setUnwritten(null);
+      setToolbar(null);
     };
   }, [session, doc, format]);
+  // The relay serves no note in format 1, so this note reaching the page is the same refusal.
+  const state: NamedLiveBrowserState =
+    format === "old"
+      ? { ...reported, status: "disconnected", reason: "note-format-old" }
+      : reported;
   const editable = namedLiveEditable(state);
   useEffect(() => {
     if (!link || !editable || bodyHidden || autoFocusedRef.current || !editorRef.current) return;

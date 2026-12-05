@@ -38,7 +38,7 @@ import {
   type FilesHost,
   type TextReadResult,
 } from "@dohc/workspace-operations/documents";
-import { documentMarkdownOf, settledDocumentMarkdown, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { settledDocumentMarkdown, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { readsBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { isLossyMarkdown } from "@dohc/ydoc-projection/lossy-markdown";
 import * as Y from "yjs";
@@ -669,12 +669,15 @@ function withoutSecretFiles(
   };
 }
 
-/** A hosted note's accepted state as Markdown. A format-2 note reads as the engine writes it. */
-function acceptedMarkdown(state: Uint8Array): string {
+/**
+ * A hosted note's accepted state as Markdown, as the engine writes it, or null for a note in an
+ * older format. The relay serves no such note live, and the engine rebuilds it from its file.
+ */
+function acceptedMarkdown(state: Uint8Array): string | null {
   const doc = new Y.Doc();
   try {
     Y.applyUpdate(doc, state);
-    return readsBodySequence(doc) ? yDocToMarkdown(doc) : documentMarkdownOf(doc);
+    return readsBodySequence(doc) ? yDocToMarkdown(doc) : null;
   } finally {
     doc.destroy();
   }
@@ -684,7 +687,8 @@ function acceptedMarkdown(state: Uint8Array): string {
  * Pages as the copy holds them. While the copy's active version is main, a
  * page the relay hosts live reads as its accepted state, the journal's
  * checkpoint and the updates after it, so an edit the relay accepted reads
- * before it settles into the file. Any other page reads as its settled file in the active version.
+ * before it settles into the file. Any other page, and a note in an older format, reads as its
+ * settled file in the active version.
  * A lossy note reads as its file, as on the desktop. A page whose file is
  * over the desktop's editor limit is refused before its body is fetched.
  * Nothing here writes to the copy or sends anything.
@@ -725,15 +729,16 @@ function serverDocuments(
         version?.kind === "main"
           ? storage.readAcceptedLiveDocument(workspaceId, path)
           : { kind: "none" as const };
-      if (live.kind === "cut" && live.cut.document.objectId === file.objectId) {
-        return {
-          path,
-          markdown: acceptedMarkdown(
-            Y.mergeUpdates([live.cut.checkpoint.bytes, ...live.cut.suffix.map((row) => row.bytes)]),
-          ),
-        };
-      }
-      return { path, markdown: settledDocumentMarkdown(file.text) };
+      const accepted =
+        live.kind === "cut" && live.cut.document.objectId === file.objectId
+          ? acceptedMarkdown(
+              Y.mergeUpdates([
+                live.cut.checkpoint.bytes,
+                ...live.cut.suffix.map((row) => row.bytes),
+              ]),
+            )
+          : null;
+      return { path, markdown: accepted ?? settledDocumentMarkdown(file.text) };
     },
   };
 }

@@ -9,7 +9,7 @@ import { MarkdownEditor } from "./MarkdownEditor";
 
 const collaborationModule = vi.hoisted(() => ({ loads: 0 }));
 
-vi.mock("@tiptap/extension-collaboration", () => {
+vi.mock("@dohc/ydoc-projection/body-sequence-tiptap", () => {
   collaborationModule.loads += 1;
   throw "collaboration module failed to load";
 });

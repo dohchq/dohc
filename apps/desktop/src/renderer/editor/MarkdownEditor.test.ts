@@ -3,8 +3,6 @@ import { createElement, createRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as Y from "yjs";
-import { Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
-import { ACTOR_HUES } from "@dohc/workspace-contracts/actor-presentation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor, type TiptapEditorHTMLElement } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
@@ -13,17 +11,11 @@ import { marked } from "marked";
 import { TaskList } from "@tiptap/extension-list";
 import { NodeSelection } from "@tiptap/pm/state";
 import { closeHistory } from "@tiptap/pm/history";
-import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 import { DohcTaskItem } from "@dohc/ydoc-projection/markdown-extensions";
 import { desktopMarkdownExtensions } from "./extensions";
-import {
-  getDohcProseMirrorSchema,
-  getDohcYDocBodyFragment,
-  formatOneNote,
-} from "@dohc/ydoc-projection";
+import { markdownToYDoc } from "@dohc/ydoc-projection";
+import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
-import { joinNotePresence, notePaneAwareness } from "../collab/docPresence";
-import type { PresencePeer, PresenceSnapshot } from "../collab/presenceChannel";
 import { sendToFocusedEditor } from "./editorMenuCommands";
 import { findReplaceKey } from "./findReplace";
 import { makeCodeBlockContinuationPlugin } from "./codeBlockChrome";
@@ -46,6 +38,14 @@ async function flushAnimationFrames(count = 2): Promise<void> {
       });
     }
   });
+}
+
+// A live note as the engine hands it to the editor.
+function liveNote(markdown: string): Y.Doc {
+  const doc = new Y.Doc();
+  declareBodySequence(doc);
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(markdownToYDoc(markdown)));
+  return doc;
 }
 
 function editorBehind(surface: HTMLElement): Editor {
@@ -106,14 +106,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// prosemirror-state's TextSelection construction warning is a module-level,
-// once-per-process latch (`warnedAboutTextSelection` in prosemirror-state's
-// checkTextSelection) — it logs at most once for the life of this test
-// process. These pins are only honest while this describe block is the
-// first one in this file to construct a collab editor: if some earlier suite
-// already tripped the latch, `console.warn` assertions below would pass
-// vacuously (the warning simply never fires again) whether or not the fix
-// still works. Keep this describe first in the file.
 it("keeps editor tokenizers out of the process-wide Markdown registry", async () => {
   const registrations = () => {
     const extensions = marked.defaults.extensions;
@@ -141,100 +133,6 @@ it("keeps editor tokenizers out of the process-wide Markdown registry", async ()
     view.unmount();
     expect(registrations()).toEqual(before);
   }
-});
-
-describe("MarkdownEditor collaboration selection", () => {
-  // The selection seed must be recomputed on every editor rebuild, not just
-  // when collab.ydoc's own identity changes. useEditor rebuilds (destroys
-  // and reconstructs the tiptap Editor) whenever `extensions` changes
-  // identity — which happens when awareness is added, removed, or swapped,
-  // since CollaborationCaret is only registered when awareness is present.
-  // A seed memoized on [collab?.ydoc] alone would survive that rebuild
-  // holding the doc's shape from MOUNT time — reseeding the fresh editor
-  // with a stale (here: paragraph-first) path even though the doc's real
-  // leading node is now a taskList, recreating the invalid selection.
-  it("recomputes the selection seed on a rebuild, not the mount-time doc shape", async () => {
-    const selectionWarning = /TextSelection endpoint not pointing into a node with inline content/;
-    const warn = vi.spyOn(console, "warn");
-    const ydoc = formatOneNote("First paragraph.");
-    const view = render(
-      createElement(MarkdownEditor, {
-        value: "First paragraph.",
-        onDirty: vi.fn(),
-        workspaceId: "workspace-1",
-        path: "notes/rebuild.md",
-        knownFiles: [],
-        collab: { ydoc, status: "connected", peerCount: 0, synced: true },
-      }),
-    );
-
-    let awareness: Awareness | undefined;
-    try {
-      await screen.findByTestId("markdown-editor");
-      await waitFor(() =>
-        expect(screen.getByTestId("markdown-editor").textContent).toContain("First paragraph."),
-      );
-
-      // Rewrite the same Y.Doc's body to a taskList-first shape — an
-      // external actor replacing content, not typed through the bound
-      // editor (which would apply incrementally and never exercise a fresh
-      // mount's seed path at all). The fragment is cleared first:
-      // prosemirrorJSONToYXmlFragment reconciles against existing content
-      // (the same diff it uses for live typing) rather than hard-replacing
-      // it, so writing a taskList over an already-populated paragraph
-      // fragment without clearing it first collapses onto the old
-      // paragraph's structure instead of truly becoming a taskList.
-      const bodyFragment = getDohcYDocBodyFragment(ydoc);
-      ydoc.transact(() => {
-        bodyFragment.delete(0, bodyFragment.length);
-      });
-      prosemirrorJSONToYXmlFragment(
-        getDohcProseMirrorSchema(),
-        {
-          type: "doc",
-          content: [
-            {
-              type: "taskList",
-              content: [
-                {
-                  type: "taskItem",
-                  attrs: { checked: false },
-                  content: [{ type: "paragraph", content: [{ type: "text", text: "parent" }] }],
-                },
-              ],
-            },
-          ],
-        },
-        bodyFragment,
-      );
-
-      // Adding awareness changes `extensions`' identity — one of
-      // useEditor's own rebuild deps — which destroys the bound editor and
-      // constructs a fresh one, exercising the same y-tiptap
-      // _forceRerender path as the initial mount.
-      awareness = new Awareness(ydoc);
-      view.rerender(
-        createElement(MarkdownEditor, {
-          value: "First paragraph.",
-          onDirty: vi.fn(),
-          workspaceId: "workspace-1",
-          path: "notes/rebuild.md",
-          knownFiles: [],
-          collab: { ydoc, awareness, status: "connected", peerCount: 0, synced: true },
-        }),
-      );
-
-      await waitFor(() =>
-        expect(screen.getByTestId("markdown-editor").textContent).toContain("parent"),
-      );
-      expect(warn).not.toHaveBeenCalledWith(expect.stringMatching(selectionWarning));
-    } finally {
-      view.unmount();
-      awareness?.destroy();
-      ydoc.destroy();
-      warn.mockRestore();
-    }
-  });
 });
 
 describe("MarkdownEditor selection toolbar", () => {
@@ -391,7 +289,7 @@ describe.each(["local", "collaboration"])(
     });
 
     async function mount(markdown: string) {
-      ydoc = mode === "collaboration" ? formatOneNote(markdown) : undefined;
+      ydoc = mode === "collaboration" ? liveNote(markdown) : undefined;
       render(
         createElement(MarkdownEditor, {
           value: markdown,
@@ -655,7 +553,7 @@ describe("MarkdownEditor block menu", () => {
 
 describe("MarkdownEditor history", () => {
   it("shares one ordered undo history across duplicate collaboration views", async () => {
-    const ydoc = formatOneNote("seed");
+    const ydoc = liveNote("seed");
     const user = userEvent.setup();
     const collab = {
       ydoc,
@@ -777,133 +675,6 @@ describe("MarkdownEditor history", () => {
     } finally {
       view.unmount();
       ydoc.destroy();
-    }
-  });
-});
-
-describe("MarkdownEditor remote carets", () => {
-  it("draws a collaborator's caret in their name and colour, without rebuilding as they come and go", async () => {
-    const docA = new Y.Doc();
-    const docB = new Y.Doc();
-    const bridge = (from: Y.Doc, to: Y.Doc): void => {
-      from.on("update", (update: Uint8Array, origin: unknown) => {
-        if (origin === "bridge") return;
-        Y.applyUpdate(to, update, "bridge");
-      });
-    };
-    bridge(docA, docB);
-    bridge(docB, docA);
-    const awarenessB = new Awareness(docB);
-
-    let notify: ((snapshot: PresenceSnapshot) => void) | null = null;
-    let version = 0;
-    let current: PresencePeer[] = [];
-    const push = async (peers: PresencePeer[]) => {
-      await waitFor(() => expect(notify).not.toBeNull());
-      current = peers;
-      const fire = notify!;
-      notify = null;
-      act(() => fire({ version: ++version, peers }));
-    };
-    const bob = (paletteSlot: number): PresencePeer => ({
-      faceToken: "bob",
-      sessionToken: "bob-1",
-      isSelf: false,
-      displayName: "Bob",
-      paletteSlot,
-      updatedAtMs: 0,
-      state: {
-        yc: awarenessB.clientID,
-        update: Buffer.from(encodeAwarenessUpdate(awarenessB, [awarenessB.clientID])).toString(
-          "base64",
-        ),
-      },
-    });
-
-    const user = userEvent.setup();
-    const collab = (ydoc: Y.Doc, awareness: Awareness) => ({
-      ydoc,
-      status: "connected" as const,
-      peerCount: 1,
-      synced: true,
-      awareness,
-    });
-    const viewA = render(
-      createElement(MarkdownEditor, {
-        value: "",
-        onDirty: vi.fn(),
-        workspaceId: "workspace-1",
-        path: "notes/collab-caret.md",
-        knownFiles: [],
-        collab: collab(docA, notePaneAwareness(docA)),
-      }),
-    );
-    const viewB = render(
-      createElement(MarkdownEditor, {
-        value: "",
-        onDirty: vi.fn(),
-        workspaceId: "workspace-1",
-        path: "notes/collab-caret.md",
-        knownFiles: [],
-        collab: collab(docB, awarenessB),
-      }),
-    );
-    let leave = () => {};
-
-    try {
-      const editorA = await within(viewA.container).findByTestId("markdown-editor");
-      const editorB = await within(viewB.container).findByTestId("markdown-editor");
-      const mounted = editorBehind(editorA);
-
-      editorB.focus();
-      await user.keyboard("hi from b");
-      await waitFor(() => expect(editorA.textContent).toBe("hi from b"));
-      await waitFor(() => expect(awarenessB.getLocalState()?.cursor).toBeDefined());
-
-      leave = joinNotePresence(
-        docA,
-        {
-          transport: {
-            publish: async () => ({ version, peers: current }),
-            leave: async () => {},
-            poll: ({ signal }) =>
-              new Promise((resolve) => {
-                notify = resolve;
-                signal.addEventListener("abort", () => resolve({ version, peers: current }), {
-                  once: true,
-                });
-              }),
-          },
-          topic: "notes/collab-caret.md",
-          clientId: "a",
-          user: { name: "Alice" },
-        },
-        () => {},
-      );
-      await push([bob(2)]);
-
-      const caret = () =>
-        viewA.container.querySelector<HTMLElement>(".collaboration-carets__caret");
-      await waitFor(() => expect(caret()).not.toBeNull());
-      expect(caret()!.textContent).toBe("Bob");
-      expect(caret()!.style.borderColor).toBe(`var(--dohc-hue-${ACTOR_HUES[2]})`);
-
-      editorB.focus();
-      await user.keyboard("!");
-      await waitFor(() => expect(editorA.textContent?.replace("Bob", "")).toBe("hi from b!"));
-      await push([bob(2)]);
-      await waitFor(() => expect(caret()).not.toBeNull());
-
-      await push([]);
-      await waitFor(() => expect(caret()).toBeNull());
-      expect(editorBehind(editorA)).toBe(mounted);
-    } finally {
-      leave();
-      viewA.unmount();
-      viewB.unmount();
-      awarenessB.destroy();
-      docA.destroy();
-      docB.destroy();
     }
   });
 });
@@ -1179,7 +950,7 @@ describe("MarkdownEditor dirty tracking", () => {
     holdAnimationFrames();
     const onDirty = vi.fn();
     const user = userEvent.setup();
-    const ydoc = formatOneNote(BODY);
+    const ydoc = liveNote(BODY);
     const view = render(
       createElement(MarkdownEditor, {
         ...editorProps(onDirty),

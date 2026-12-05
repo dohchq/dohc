@@ -1,12 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
-import {
-  getDohcProseMirrorSchema,
-  getDohcYDocBodyFragment,
-  formatOneNote,
-} from "@dohc/ydoc-projection";
+import { noteEditorDoc } from "../editor/testDocs";
 import { IncrementalMarkdownDocument } from "./IncrementalMarkdownDocument";
 import { MARKDOWN_COMPONENTS } from "./markdownComponents";
 import { splitMarkdownBlocks } from "./splitMarkdownBlocks";
@@ -23,10 +18,7 @@ afterEach(() => {
 type Rows = { heights: string[]; comment: boolean };
 
 function editorRows(markdown: string): Rows {
-  const body = yXmlFragmentToProseMirrorRootNode(
-    getDohcYDocBodyFragment(formatOneNote(markdown)),
-    getDohcProseMirrorSchema(),
-  );
+  const body = noteEditorDoc(markdown);
   const heights: string[] = [];
   body.descendants((node) => {
     const height: unknown = node.attrs.height;

@@ -28,7 +28,7 @@ export function throughEdit(steps: Mappable, range: Mappable): Mappable {
 }
 
 /** Whether a step replaced the whole document, as a remote update or an undo
- *  through y-tiptap does. Its steps then place nothing. */
+ *  can. Its steps then place nothing. */
 export function replacesDocument(tr: Transform): boolean {
   return tr.steps.some(
     (step, index) =>

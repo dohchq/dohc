@@ -1082,12 +1082,15 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           // Markdown, which leaves out the parts dohc can't show.
           const file = await lossyNoteText(workspace.rootPath, live.path);
           if (file !== null) return { path: live.path, markdown: file };
-          const markdown = live.state
-            ? await documentProjection.run({ kind: "read", state: live.state })
-            : await documentProjection.run({
-                kind: "read-settled",
-                markdown: await settledMarkdown(workspace.rootPath, live.path),
-              });
+          // An old-format note reads as its file, which the engine rebuilds it from when it opens.
+          const markdown =
+            (live.state
+              ? await documentProjection.run({ kind: "read", state: live.state })
+              : null) ??
+            (await documentProjection.run({
+              kind: "read-settled",
+              markdown: await settledMarkdown(workspace.rootPath, live.path),
+            }));
           return { path: live.path, markdown };
         },
         edit: async ({ path, edit, origin, allowLossySourceSha256 }) => {

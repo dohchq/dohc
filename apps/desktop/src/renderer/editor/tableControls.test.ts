@@ -1,15 +1,30 @@
 // @vitest-environment jsdom
-import { Editor, Extension, getSchema } from "@tiptap/core";
-import { Collaboration } from "@tiptap/extension-collaboration";
+import { Editor, Extension } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { TableKit } from "@tiptap/extension-table";
 import { closeHistory } from "@tiptap/pm/history";
 import { columnResizingPluginKey } from "@tiptap/pm/tables";
-import { prosemirrorJSONToYXmlFragment } from "@tiptap/y-tiptap";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { makeTableControlsPlugin } from "./tableControls";
-import { DohcTableRowHeight } from "@dohc/ydoc-projection/markdown-extensions";
+import { markdownToYDoc } from "@dohc/ydoc-projection";
+import { createBodySequenceHistory } from "@dohc/ydoc-projection/body-sequence-editor";
+import { BodySequence } from "@dohc/ydoc-projection/body-sequence-tiptap";
+import {
+  BODY_CONTAINERS_FIELD,
+  BODY_SEQUENCE_FIELD,
+  declareBodySequence,
+} from "@dohc/ydoc-projection/body-sequence-yjs";
+import {
+  DohcMarkdownTable,
+  DohcTableRowHeight,
+  DohcTaskItem,
+  MarkdownBulletList,
+  MarkdownListItem,
+  MarkdownOrderedList,
+  MarkdownTaskList,
+} from "@dohc/ydoc-projection/markdown-extensions";
+import { desktopMarkdownExtensions } from "./extensions";
 
 // ProseMirror's resize/drop plugins ask the browser for a hit-test while these
 // tests dispatch synthetic pointer/drag events. jsdom has no layout engine, so
@@ -93,32 +108,63 @@ function createLabeledTableEditor(intro?: string): Editor {
   });
 }
 
-const collabExtensions = (document: Y.Doc) => [
-  StarterKit.configure({ undoRedo: false }),
-  DohcTableRowHeight,
-  TableKit.configure({ table: { resizable: true } }),
-  testTableControls,
-  Collaboration.configure({ document, field: "body" }),
-];
+// The note `labeledTableDoc("Intro")` shows, as Markdown.
+const LABELED_TABLE_NOTE = [
+  "Intro",
+  "",
+  "| A1 | A2 | A3 |",
+  "| --- | --- | --- |",
+  "| B1 | B2 | B3 |",
+  "| C1 | C2 | C3 |",
+].join("\n");
+
+function liveEditor(seed: Uint8Array): { editor: Editor; doc: Y.Doc } {
+  const doc = new Y.Doc();
+  declareBodySequence(doc);
+  Y.applyUpdate(doc, seed);
+  const history = createBodySequenceHistory(doc);
+  const editor = new Editor({
+    extensions: [
+      ...desktopMarkdownExtensions,
+      StarterKit.configure({
+        trailingNode: false,
+        undoRedo: false,
+        bulletList: false,
+        orderedList: false,
+        listItem: false,
+      }),
+      MarkdownBulletList,
+      MarkdownListItem,
+      MarkdownOrderedList,
+      MarkdownTaskList,
+      DohcTaskItem,
+      TableKit.configure({ table: false }),
+      DohcMarkdownTable.configure({ resizable: true }),
+      testTableControls,
+      BodySequence.configure({
+        sequence: doc.getText(BODY_SEQUENCE_FIELD),
+        containers: doc.getMap(BODY_CONTAINERS_FIELD),
+        history,
+      }),
+    ],
+  });
+  editor.on("destroy", () => {
+    history.destroy();
+    doc.destroy();
+  });
+  return { editor, doc };
+}
 
 async function createSyncedEditors(): Promise<{ local: Editor; peer: Editor }> {
-  const localDoc = new Y.Doc();
-  const peerDoc = new Y.Doc();
-  prosemirrorJSONToYXmlFragment(
-    getSchema(collabExtensions(localDoc)),
-    labeledTableDoc("Intro"),
-    localDoc.getXmlFragment("body"),
-  );
-  Y.applyUpdate(peerDoc, Y.encodeStateAsUpdate(localDoc));
+  const seed = Y.encodeStateAsUpdate(markdownToYDoc(LABELED_TABLE_NOTE));
+  const { editor: local, doc: localDoc } = liveEditor(seed);
+  const { editor: peer, doc: peerDoc } = liveEditor(seed);
   localDoc.on("update", (update: Uint8Array, origin: unknown) => {
     if (origin !== peerDoc) Y.applyUpdate(peerDoc, update, localDoc);
   });
   peerDoc.on("update", (update: Uint8Array, origin: unknown) => {
     if (origin !== localDoc) Y.applyUpdate(localDoc, update, peerDoc);
   });
-  const local = new Editor({ extensions: collabExtensions(localDoc) });
-  const peer = new Editor({ extensions: collabExtensions(peerDoc) });
-  // The sync plugin renders the Y.Doc after the editor is created.
   await vi.waitFor(() => {
     expect(local.view.dom.querySelector("table")).not.toBeNull();
     expect(peer.view.dom.querySelector("table")).not.toBeNull();
@@ -429,32 +475,24 @@ describe("table gestures while the note changes", () => {
     );
   }
 
-  it("cancels a column width resize after a synced edit in its table", async () => {
+  // A synced edit reaches the editor as the steps it made, so prosemirror-tables
+  // keeps the resize's handle on its cell, as it does for a local edit.
+  it("finishes a column width resize on the same column after a synced edit in another column of its table", async () => {
     const { editor, collaborator } = await setup();
-    const table = editor.view.dom.querySelector("table")!;
-    const beforeSize = [table.style.width, table.style.minWidth];
     startColumnResize(editor);
 
     editCell(collaborator, "C3");
-    const before = tableNode(editor);
-    expect(tableTextGrid(editor)[2]![2]).toBe("xC3");
+    const before = tableTextGrid(editor);
+    expect(before[2]![2]).toBe("xC3");
     mouse(window, "mousemove", 259);
     mouse(window, "mouseup", 259);
 
     expect(errors).toEqual([]);
     expect(columnResizingPluginKey.getState(editor.state)?.dragging).toBeFalsy();
-    expect(tableNode(editor)).toEqual(before);
-    expect(tableNode(collaborator)).toEqual(before);
-    expect(Array.from(editor.view.dom.querySelectorAll("col"), (col) => col.style.width)).toEqual([
-      "",
-      "",
-      "",
-    ]);
-    const currentTable = editor.view.dom.querySelector("table")!;
-    expect([currentTable.style.width, currentTable.style.minWidth]).toEqual(beforeSize);
-    expect(
-      editor.view.dom.querySelector(".column-resize-dragging, .column-resize-handle"),
-    ).toBeNull();
+    expect(widths(editor)).toEqual(Array.from({ length: 3 }, () => [null, [160], null]));
+    expect(widths(collaborator)).toEqual(widths(editor));
+    expect(tableTextGrid(editor)).toEqual(before);
+    expect(tableTextGrid(collaborator)).toEqual(before);
   });
 
   it.each(["synced"])(

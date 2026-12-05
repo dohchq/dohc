@@ -1,13 +1,24 @@
 // @vitest-environment jsdom
 import { EditorView } from "@tiptap/pm/view";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { mountLiveBodyEditor } from "./browser-editor.js";
-import { formatOneNote, serializeRichdocBody, yDocToMarkdown } from "./import-export.js";
+import { markdownToYDoc, serializeRichdocBody, yDocToMarkdown } from "./import-export.js";
 
 const REMOTE = Symbol("remote");
 const NOTE = "first\n\n## title\n\nlast\n";
 const stops: (() => void)[] = [];
+
+// jsdom lays nothing out, and the editor scrolls the caret into view after Undo and Redo.
+beforeAll(() => {
+  for (const prototype of [Range.prototype, Element.prototype]) {
+    Object.defineProperty(prototype, "getClientRects", { configurable: true, value: () => [] });
+    Object.defineProperty(prototype, "getBoundingClientRect", {
+      configurable: true,
+      value: () => new DOMRect(),
+    });
+  }
+});
 
 afterEach(() => {
   for (const stop of stops.splice(0).reverse()) stop();
@@ -56,7 +67,7 @@ function editorOn(doc: Y.Doc, host: Host) {
 }
 
 function twoPeople(host: Host) {
-  const seed = formatOneNote(NOTE);
+  const seed = markdownToYDoc(NOTE);
   const baseline = Y.encodeStateAsUpdate(seed);
   seed.destroy();
   return [person(baseline, host), person(baseline, host)] as const;

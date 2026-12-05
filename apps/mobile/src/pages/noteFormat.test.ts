@@ -1,5 +1,5 @@
-import { getDohcYDocBodyFragment } from "@dohc/ydoc-projection/body-fragment";
 import type { BodySequenceUnwritten } from "@dohc/ydoc-projection/body-sequence-editor";
+import { oldFormatNote } from "@dohc/ydoc-projection/body-sequence-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { createLiveAdapter, LiveProvider } from "../../editor/liveAdapter";
@@ -125,18 +125,15 @@ class FakeElement {
   }
 }
 
-function note(format?: number, words = "Packing list") {
-  const doc = new Y.Doc();
-  const paragraph = new Y.XmlElement("paragraph");
-  const text = new Y.XmlText();
-  text.insert(0, words);
-  paragraph.insert(0, [text]);
-  getDohcYDocBodyFragment(doc).insert(0, [paragraph]);
-  if (format !== undefined) doc.getMap("meta").set("schemaVersion", format);
+/** A note that says it is in `format`, or in none, with its text under `body` as format 1 kept it. */
+function note(format: number | undefined) {
+  const doc = oldFormatNote("Packing list");
+  if (format === undefined) doc.getMap("meta").delete("schemaVersion");
+  else doc.getMap("meta").set("schemaVersion", format);
   return doc;
 }
 
-const sequenceNote = () => markdownToYDoc("Packing list");
+const sequenceNote = (words = "Packing list") => markdownToYDoc(words);
 
 function writes(doc: Y.Doc) {
   let count = 0;
@@ -188,25 +185,31 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-describe("the text the app read", () => {
-  it("binds no editor to a note in a format it doesn't know, writes nothing, and tells the app", () => {
-    hoisted.readDoc = note(3);
-    const written = writes(hoisted.readDoc);
-    mountDocument(page);
-    expect(hoisted.mounted).toHaveLength(0);
-    expect(written()).toBe(0);
-    expect(hoisted.posted).toContain("unsupportedFormat");
-  });
+const OLD_OR_UNKNOWN = [
+  ["format 1", 1],
+  ["no format, which is format 1", undefined],
+  ["a format it doesn't know", 3],
+] as const;
 
-  it("binds the editor to a note in format 1, with no format, which is 1, or in format 2", () => {
-    for (const made of [() => note(1), () => note(), sequenceNote]) {
-      hoisted.mounted.length = 0;
-      hoisted.readDoc = made();
+describe("the text the app read", () => {
+  it.each(OLD_OR_UNKNOWN)(
+    "binds no editor to a note in %s, writes nothing, and tells the app",
+    (_case, format) => {
+      hoisted.readDoc = note(format);
+      const written = writes(hoisted.readDoc);
       mountDocument(page);
-      expect(hoisted.mounted).toHaveLength(1);
-      expect(hoisted.mounted[0]?.doc).toBe(hoisted.readDoc);
-      expect(yDocToMarkdown(hoisted.mounted[0]!.doc)).toBe("Packing list\n");
-    }
+      expect(hoisted.mounted).toHaveLength(0);
+      expect(written()).toBe(0);
+      expect(hoisted.posted).toContain("unsupportedFormat");
+    },
+  );
+
+  it("binds the editor to a note in format 2", () => {
+    hoisted.readDoc = sequenceNote();
+    mountDocument(page);
+    expect(hoisted.mounted).toHaveLength(1);
+    expect(hoisted.mounted[0]?.doc).toBe(hoisted.readDoc);
+    expect(yDocToMarkdown(hoisted.mounted[0]!.doc)).toBe("Packing list\n");
     expect(hoisted.posted).not.toContain("unsupportedFormat");
   });
 });
@@ -223,17 +226,20 @@ describe("the live document", () => {
     return { changed: hoisted.adapter!.changed, endEditing };
   };
 
-  it("binds no editor to a note in a format it doesn't know, writes nothing, and tells the app", () => {
-    const doc = note(3);
-    const written = writes(doc);
-    const { changed, endEditing } = follow();
-    changed(provider(doc));
-    changed(provider(doc));
-    expect(hoisted.mounted).toHaveLength(0);
-    expect(written()).toBe(0);
-    expect(hoisted.posted.filter((kind) => kind === "unsupportedFormat")).toHaveLength(1);
-    expect(endEditing).toHaveBeenCalled();
-  });
+  it.each(OLD_OR_UNKNOWN)(
+    "binds no editor to a note in %s, writes nothing, and tells the app",
+    (_case, format) => {
+      const doc = note(format);
+      const written = writes(doc);
+      const { changed, endEditing } = follow();
+      changed(provider(doc));
+      changed(provider(doc));
+      expect(hoisted.mounted).toHaveLength(0);
+      expect(written()).toBe(0);
+      expect(hoisted.posted.filter((kind) => kind === "unsupportedFormat")).toHaveLength(1);
+      expect(endEditing).toHaveBeenCalled();
+    },
+  );
 
   it("binds the editor to a note in format 2 and tells the app why a change was not saved, unless the page refused it", () => {
     const doc = sequenceNote();
@@ -252,53 +258,34 @@ describe("the live document", () => {
     expect(written()).toBe(0);
   });
 
-  it("binds the editor again, in place, once another computer moves the note to format 2", () => {
-    const doc = note(1);
-    const { changed, endEditing } = follow();
-    changed(provider(doc));
-    const [first] = hoisted.mounted;
-    const elsewhere = new Y.Doc();
-    Y.applyUpdate(elsewhere, Y.encodeStateAsUpdate(doc));
-    const before = Y.encodeStateVector(elsewhere);
-    elsewhere.transact(() => {
-      elsewhere.getMap("meta").set("schemaVersion", 2);
-      elsewhere.getText("sequence").insert(0, "Packing list");
-    });
-    Y.applyUpdate(doc, Y.encodeStateAsUpdate(elsewhere, before));
-    const written = writes(doc);
-    const [, second] = hoisted.mounted;
-    expect(first?.destroy).toHaveBeenCalledOnce();
-    expect(hoisted.mounted).toHaveLength(2);
-    expect(second?.doc).toBe(doc);
-    expect(second?.canEdit()).toBe(true);
-    expect(second?.destroy).not.toHaveBeenCalled();
-    expect(endEditing).not.toHaveBeenCalled();
-    expect(hoisted.posted).not.toContain("unsupportedFormat");
-    expect(written()).toBe(0);
-  });
+  it.each([
+    ["format 1", 1],
+    ["a format it doesn't know", 3],
+  ])(
+    "unbinds the editor and takes no edits once another computer moves the note to %s",
+    (_case, format) => {
+      const doc = sequenceNote();
+      const { changed } = follow();
+      changed(provider(doc));
+      const [editor] = hoisted.mounted;
+      expect(editor?.canEdit()).toBe(true);
 
-  it("unbinds the editor and takes no edits once another computer moves the note to a format it doesn't know", () => {
-    const doc = note(1);
-    const { changed } = follow();
-    changed(provider(doc));
-    const [editor] = hoisted.mounted;
-    expect(editor?.canEdit()).toBe(true);
+      const elsewhere = new Y.Doc();
+      Y.applyUpdate(elsewhere, Y.encodeStateAsUpdate(doc));
+      const before = Y.encodeStateVector(elsewhere);
+      elsewhere.getMap("meta").set("schemaVersion", format);
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(elsewhere, before));
 
-    const elsewhere = new Y.Doc();
-    Y.applyUpdate(elsewhere, Y.encodeStateAsUpdate(doc));
-    const before = Y.encodeStateVector(elsewhere);
-    elsewhere.getMap("meta").set("schemaVersion", 3);
-    Y.applyUpdate(doc, Y.encodeStateAsUpdate(elsewhere, before));
-
-    const written = writes(doc);
-    const change = vi.fn();
-    expect(editor?.destroy).toHaveBeenCalled();
-    expect(editor?.canEdit()).toBe(false);
-    expect(editor?.edit(change)).toBe(false);
-    expect(change).not.toHaveBeenCalled();
-    expect(written()).toBe(0);
-    expect(hoisted.posted).toContain("unsupportedFormat");
-  });
+      const written = writes(doc);
+      const change = vi.fn();
+      expect(editor?.destroy).toHaveBeenCalled();
+      expect(editor?.canEdit()).toBe(false);
+      expect(editor?.edit(change)).toBe(false);
+      expect(change).not.toHaveBeenCalled();
+      expect(written()).toBe(0);
+      expect(hoisted.posted).toContain("unsupportedFormat");
+    },
+  );
 
   const copy = () => {
     (window as unknown as { __dohcCopyMarkdown(): void }).__dohcCopyMarkdown();
@@ -342,9 +329,9 @@ describe("a newer read of the page", () => {
     };
 
   it("replaces the read text in the same page, and copying and editing follow the new text", () => {
-    hoisted.readDoc = note(1);
+    hoisted.readDoc = sequenceNote();
     mountDocument(page);
-    hoisted.readDoc = note(1, "Packing list and passports");
+    hoisted.readDoc = sequenceNote("Packing list and passports");
     app().__dohcReplaceRead("Packing list and passports");
     const [first, second] = hoisted.mounted;
     expect(hoisted.mounted).toHaveLength(2);
@@ -359,7 +346,7 @@ describe("a newer read of the page", () => {
   });
 
   it("binds no editor to a newer read in a format it doesn't know, leaves no copy or edit bound, and tells the app", () => {
-    hoisted.readDoc = note(1);
+    hoisted.readDoc = sequenceNote();
     mountDocument(page);
     hoisted.readDoc = note(3);
     app().__dohcReplaceRead("Packing list");
@@ -395,7 +382,7 @@ describe("the formatting toolbar and keyboard caret reveal", () => {
   }
 
   it("keeps the toolbar hidden on read-only pages and excludes toolbar height from caret scroll", () => {
-    hoisted.readDoc = note(1);
+    hoisted.readDoc = sequenceNote();
     mountDocument({ ...page, editable: false, live: false, touchSize: 48 });
     const bar = rootEl.siblings[0]!;
     bar.offsetHeight = 57;
@@ -410,7 +397,7 @@ describe("the formatting toolbar and keyboard caret reveal", () => {
   });
 
   it("shows the toolbar only once a live page is live with keyboard visible, and includes its height in caret reveal", () => {
-    hoisted.readDoc = note(1);
+    hoisted.readDoc = sequenceNote();
     mountDocument({ ...page, editable: false, live: true, touchSize: 44 });
     const bar = rootEl.siblings[0]!;
     bar.offsetHeight = 53;
@@ -422,7 +409,7 @@ describe("the formatting toolbar and keyboard caret reveal", () => {
     // Once the live session becomes live, the toolbar appears and caret reveal clears both keyboard and toolbar.
     let status = "live";
     const subscribers: (() => void)[] = [];
-    const liveDoc = note(1);
+    const liveDoc = sequenceNote();
     const liveProvider = {
       doc: liveDoc,
       state: () => ({ status }),
@@ -448,7 +435,7 @@ describe("the formatting toolbar and keyboard caret reveal", () => {
   });
 
   it("falls back to the focused block element when a collapsed caret rect has zero height", () => {
-    hoisted.readDoc = note(1);
+    hoisted.readDoc = sequenceNote();
     mountDocument({ ...page, editable: true, live: false, touchSize: 44 });
     const bar = rootEl.siblings[0]!;
     bar.offsetHeight = 53;

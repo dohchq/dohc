@@ -1,18 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import { blockTargetForLine, intraBlockRange } from "./intraBlock";
-import {
-  getDohcProseMirrorSchema,
-  getDohcYDocBodyFragment,
-  formatOneNote,
-} from "@dohc/ydoc-projection";
-
-function editorDoc(body: string) {
-  return yXmlFragmentToProseMirrorRootNode(
-    getDohcYDocBodyFragment(formatOneNote(body)),
-    getDohcProseMirrorSchema(),
-  );
-}
+import { noteEditorDoc as editorDoc } from "./testDocs";
 
 function revealed(body: string, line: number): string | null {
   const doc = editorDoc(body);

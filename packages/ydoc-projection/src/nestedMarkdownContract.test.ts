@@ -20,6 +20,7 @@ import {
 } from "./liveDocumentValidation.js";
 import {
   formatOneNote,
+  markdownToYDoc,
   yDocToMarkdown,
   serializeRichdocBody,
   parseRichdocMarkdown,
@@ -216,10 +217,10 @@ it.each([
   "~~~\ncode\n~~~",
   "\tliteral",
 ])("fix1 accepts ordinary block lines: %s", (source) => {
-  const doc = formatOneNote(source);
+  const doc = markdownToYDoc(source);
   try {
     const canonical = yDocToMarkdown(doc);
-    const replay = formatOneNote(canonical);
+    const replay = markdownToYDoc(canonical);
     try {
       expect(yDocToMarkdown(replay)).toBe(canonical);
     } finally {
@@ -230,13 +231,13 @@ it.each([
   }
 });
 it("fix1 refuses inline nesting before marked can overflow its stack", () => {
-  expect(() => formatOneNote("- ".repeat(5000) + "x")).toThrow(/not representable/);
+  expect(() => markdownToYDoc("- ".repeat(5000) + "x")).toThrow(/not representable/);
 });
 
 it.each(["- Mr. Smith arrived.\n", "- I. Overview\n", "- a. child\n"])(
   "accepts projected item prose unchanged: %s",
   (source) => {
-    const doc = formatOneNote(source, { reading: "projection" });
+    const doc = markdownToYDoc(source, { reading: "projection" });
     try {
       expect(yDocToMarkdown(doc)).toBe(source);
     } finally {
@@ -270,7 +271,7 @@ it.each([
   "1.   a\n       " + "- ".repeat(5000) + "x",
   "-   a\n      - 1. \n\n          x",
 ])("refuses child nesting at the padded marker content column", (source) => {
-  expect(() => formatOneNote(source)).toThrow(/not representable/);
+  expect(() => markdownToYDoc(source)).toThrow(/not representable/);
 });
 
 it.each(["- a\n     &#32;b", "- a\n &#32;b", "a\n  &#32;x", "a\n  &#9;x", "- a\n  b &#32;c"])(
@@ -378,7 +379,7 @@ it.each(["source", "projection"] as const)(
 it.each(corpus.cases.filter((item) => item.name.startsWith("r24-")))(
   "keeps Marked item boundaries for $name in projected reading",
   (item) => {
-    const doc = formatOneNote(item.source, { reading: "projection" });
+    const doc = markdownToYDoc(item.source, { reading: "projection" });
     try {
       expect(yDocToMarkdown(doc)).toBe(
         (item as typeof item & { projectedCanonical: string }).projectedCanonical,
@@ -393,12 +394,12 @@ it.each(corpus.cases.filter((item) => item.name.startsWith("r25-")))(
   "keeps round 25 boundaries for $name in projected reading",
   (item) => {
     if (item.refuse) {
-      expect(() => formatOneNote(item.source, { reading: "projection" })).toThrow(
+      expect(() => markdownToYDoc(item.source, { reading: "projection" })).toThrow(
         /not representable/,
       );
       return;
     }
-    const doc = formatOneNote(item.source, { reading: "projection" });
+    const doc = markdownToYDoc(item.source, { reading: "projection" });
     try {
       expect(yDocToMarkdown(doc)).toBe(
         (item as typeof item & { projectedCanonical: string }).projectedCanonical,
@@ -423,7 +424,7 @@ it.each(corpus.cases.filter((item) => item.rereadCanonical))(
 it.each(corpus.cases.filter((item) => item.name.startsWith("r26-")))(
   "keeps round 26 boundaries for $name in projected reading",
   (item) => {
-    const doc = formatOneNote(item.source, { reading: "projection" });
+    const doc = markdownToYDoc(item.source, { reading: "projection" });
     try {
       expect(yDocToMarkdown(doc)).toBe(item.projectedCanonical ?? item.canonical);
     } finally {

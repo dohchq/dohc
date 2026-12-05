@@ -29,6 +29,7 @@ import type { StorageContext } from "./storage/context.js";
 import { createLiveConnectionAdmission } from "./liveConnectionAdmission";
 import { once } from "node:events";
 import * as Y from "yjs";
+import { yDocToMarkdown } from "@dohc/ydoc-projection";
 import { WebSocket } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -152,6 +153,11 @@ it.each(["held", "stopped"] as const)(
     expect((await f.post("/sync/live/desktop-open", body)).status).toBe(200);
   },
 );
+
+/** An edit any note takes, whatever its format: these fixtures host a note with no body yet. */
+function writeLine(doc: Y.Doc, text: string) {
+  doc.getMap("frontmatter").set("line", text);
+}
 
 function readinessRequest(user = "reader", path = binding.currentPath) {
   return new Request(`https://${relayHost}/sync/live/desktop-ready`, {
@@ -1469,11 +1475,9 @@ describe("an owner's phone", () => {
       await openProductionSync(f, browser);
       return { f, browser };
     };
-    const paragraph = (text: string) => {
-      const doc = new Y.Doc(),
-        line = new Y.XmlElement("paragraph");
-      line.insert(0, [new Y.XmlText(text)]);
-      doc.getXmlFragment("body").insert(0, [line]);
+    const lineEdit = (text: string) => {
+      const doc = new Y.Doc();
+      writeLine(doc, text);
       return Y.encodeStateAsUpdate(doc);
     };
     const submit = (
@@ -1502,7 +1506,7 @@ describe("an owner's phone", () => {
       const desktop = f.connect("");
       expect(await desktop.status).toBe(101);
       await openProductionSync(f, desktop);
-      submit(f, desktop, paragraph("From the desktop"));
+      submit(f, desktop, lineEdit("From the desktop"));
       await desktop.until(() => desktop.received.some((frame) => frame.kind === "result"));
       expect(desktop.received.find((frame) => frame.kind === "result")).toMatchObject({
         result: "success",
@@ -1517,7 +1521,7 @@ describe("an owner's phone", () => {
 
     it("refuses an edit from the browser that names an agent, with the note's room on", async () => {
       const { f, browser } = await roomFixture();
-      submit(f, browser, paragraph("Written by a helper"), {
+      submit(f, browser, lineEdit("Written by a helper"), {
         kind: "account",
         accountId: "owner-1",
         agent: { agentId: "helper", agentName: "Helper", depth: 0 },
@@ -2959,18 +2963,12 @@ it("keeps delivering live room edits after quiet idle cycles and keeps editing a
   await editorBPeer.until(() => editorBPeer.provider.state().status === "live");
   const editorB = { socket: editorBSocket, ...editorBPeer };
 
-  const appendParagraph = (doc: Y.Doc, text: string) => {
-    const paragraph = new Y.XmlElement("paragraph");
-    paragraph.insert(0, [new Y.XmlText(text)]);
-    const body = doc.getXmlFragment("body");
-    body.insert(body.length, [paragraph]);
-  };
   const waitForText = (doc: Y.Doc, needle: string) =>
-    doc.getXmlFragment("body").toString().includes(needle)
+    yDocToMarkdown(doc).includes(needle)
       ? Promise.resolve()
       : new Promise<void>((resolve) => {
           const onUpdate = () => {
-            if (doc.getXmlFragment("body").toString().includes(needle)) {
+            if (yDocToMarkdown(doc).includes(needle)) {
               doc.off("update", onUpdate);
               resolve();
             }
@@ -2978,13 +2976,13 @@ it("keeps delivering live room edits after quiet idle cycles and keeps editing a
           doc.on("update", onUpdate);
         });
 
-  editorA.provider.doc.transact(() => appendParagraph(editorA.provider.doc, "ZERO_QUIET"));
+  editorA.provider.doc.transact(() => writeLine(editorA.provider.doc, "ZERO_QUIET"));
   await waitForText(editorB.provider.doc, "ZERO_QUIET");
 
   await Promise.all([waitForPings(editorA.socket.ws, 6), waitForPings(editorB.socket.ws, 6)]);
   expect(editorA.socket.ws.readyState).toBe(WebSocket.OPEN);
   expect(editorB.socket.ws.readyState).toBe(WebSocket.OPEN);
-  editorA.provider.doc.transact(() => appendParagraph(editorA.provider.doc, "AFTER_QUIET"));
+  editorA.provider.doc.transact(() => writeLine(editorA.provider.doc, "AFTER_QUIET"));
   await waitForText(editorB.provider.doc, "AFTER_QUIET");
 
   f.raw
@@ -2992,9 +2990,9 @@ it("keeps delivering live room edits after quiet idle cycles and keeps editing a
       "UPDATE sync_relay_share_grants SET access = 'view', generation = generation + 1 WHERE grant_id = ?",
     )
     .run(scope.grantId);
-  editorB.provider.doc.transact(() => appendParagraph(editorB.provider.doc, "DURING_VIEW"));
+  editorB.provider.doc.transact(() => writeLine(editorB.provider.doc, "DURING_VIEW"));
   await editorB.socket.closed;
-  expect(editorA.provider.doc.getXmlFragment("body").toString()).not.toContain("DURING_VIEW");
+  expect(yDocToMarkdown(editorA.provider.doc)).not.toContain("DURING_VIEW");
   expect(
     (await f.post("/sync/live/desktop-open", { shareId: scope.shareId, path: binding.currentPath }))
       .status,
@@ -3009,7 +3007,7 @@ it("keeps delivering live room edits after quiet idle cycles and keeps editing a
   await waitForPings(editorB2.socket.ws, 4);
   expect(editorB2.socket.ws.readyState).toBe(WebSocket.OPEN);
   expect(editorB2.provider.state().status).toBe("live");
-  editorB2.provider.doc.transact(() => appendParagraph(editorB2.provider.doc, "AFTER_ROUNDTRIP"));
+  editorB2.provider.doc.transact(() => writeLine(editorB2.provider.doc, "AFTER_ROUNDTRIP"));
   await waitForText(editorA.provider.doc, "AFTER_ROUNDTRIP");
 });
 
@@ -3558,7 +3556,7 @@ describe("a joined member's phone", () => {
       ).count;
 
       const doc = new Y.Doc();
-      doc.getXmlFragment("body").insert(0, [new Y.XmlElement("paragraph")]);
+      writeLine(doc, "Racing");
       const update = Y.encodeStateAsUpdate(doc);
       client.send({
         kind: "begin",

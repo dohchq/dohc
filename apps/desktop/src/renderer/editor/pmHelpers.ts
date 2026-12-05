@@ -37,9 +37,9 @@ const documentChangeCache = new WeakMap<
 >();
 
 /** What changed between two documents, found by comparing them rather than
- *  reading the transaction's steps: y-tiptap applies every remote change and
- *  undo as one replacement of the whole document that reuses the unchanged
- *  nodes, so its own mapping would move nothing. Unchanged blocks keep their
+ *  reading the transaction's steps: a remote change or an undo can arrive as
+ *  one replacement of the whole document that reuses the unchanged nodes, so
+ *  its own mapping would move nothing. Unchanged blocks keep their
  *  node identity, so the comparison is a walk over blocks to the change, not
  *  a read of the note's text. `textblocks` are the blocks of `doc` the change
  *  touched, in document order with their positions, and every textblock

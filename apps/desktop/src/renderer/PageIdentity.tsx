@@ -20,7 +20,6 @@ import {
   BODY_CONTAINERS_FIELD,
   BODY_SEQUENCE_FIELD,
   bodySequenceOpensWithH1,
-  readsBodySequence,
 } from "@dohc/ydoc-projection/body-sequence-yjs";
 import type { Lexer } from "marked";
 import {
@@ -38,8 +37,6 @@ import { IconPicker } from "./IconPicker";
 // are reserved keys the document system owns — this
 // surface edits them directly instead of exposing them as user properties.
 const FRONTMATTER_FIELD = "frontmatter";
-// The body editor's fragment in a live document.
-const BODY_FIELD = "body";
 
 // One title: a page with no `title` whose body opens with an H1 shows that
 // H1 as its title, and the title field folds into the row beside the icon.
@@ -88,62 +85,24 @@ function useLocalOpensWithH1(markdown: string | null): boolean {
   return typeof decided === "boolean" ? decided : lexed;
 }
 
-function isH1(node: unknown): boolean {
-  return (
-    node instanceof Y.XmlElement &&
-    node.nodeName === "heading" &&
-    Number(node.getAttribute("level")) === 1
-  );
-}
-
-// In a live document, the body fragment's first child. The fragment reports
-// blocks added or removed, and the first block reports its own attributes;
-// typing inside a block reports to neither. The snapshot is a boolean, so a
-// report that leaves the answer unchanged renders nothing.
+// In a live document, whether the body sequence opens with an H1. A note
+// still in format 1 has no sequence, so it reads as not opening with one.
 function useLiveOpensWithH1(ydoc: Y.Doc | null): boolean {
   const subscribe = useCallback(
     (onChange: () => void) => {
       if (!ydoc) return () => undefined;
-      if (readsBodySequence(ydoc)) {
-        const sequence = ydoc.getText(BODY_SEQUENCE_FIELD);
-        const containers = ydoc.getMap(BODY_CONTAINERS_FIELD);
-        sequence.observeDeep(onChange);
-        containers.observe(onChange);
-        return () => {
-          sequence.unobserveDeep(onChange);
-          containers.unobserve(onChange);
-        };
-      }
-      const body = ydoc.getXmlFragment(BODY_FIELD);
-      let first: Y.XmlElement | null = null;
-      const watchFirst = () => {
-        const next = body.get(0);
-        const element = next instanceof Y.XmlElement ? next : null;
-        if (element === first) return;
-        first?.unobserve(onChange);
-        first = element;
-        first?.observe(onChange);
-      };
-      const onBody = () => {
-        watchFirst();
-        onChange();
-      };
-      watchFirst();
-      body.observe(onBody);
+      const sequence = ydoc.getText(BODY_SEQUENCE_FIELD);
+      const containers = ydoc.getMap(BODY_CONTAINERS_FIELD);
+      sequence.observeDeep(onChange);
+      containers.observe(onChange);
       return () => {
-        body.unobserve(onBody);
-        first?.unobserve(onChange);
+        sequence.unobserveDeep(onChange);
+        containers.unobserve(onChange);
       };
     },
     [ydoc],
   );
-  return useSyncExternalStore(subscribe, () =>
-    !ydoc
-      ? false
-      : readsBodySequence(ydoc)
-        ? bodySequenceOpensWithH1(ydoc)
-        : isH1(ydoc.getXmlFragment(BODY_FIELD).get(0)),
-  );
+  return useSyncExternalStore(subscribe, () => (ydoc ? bodySequenceOpensWithH1(ydoc) : false));
 }
 
 const TITLE_FIELD =

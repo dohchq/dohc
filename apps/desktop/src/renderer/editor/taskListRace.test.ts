@@ -5,18 +5,24 @@ import * as Y from "yjs";
 import { Editor } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { TableKit } from "@tiptap/extension-table";
-import { Collaboration } from "@tiptap/extension-collaboration";
 import { TextSelection } from "@tiptap/pm/state";
 import { EditorView } from "@tiptap/pm/view";
 import {
   DohcMarkdownTable,
   DohcTaskItem,
+  MarkdownBulletList,
   MarkdownListItem,
   MarkdownOrderedList,
   MarkdownTaskList,
 } from "@dohc/ydoc-projection/markdown-extensions";
-import { getDohcYDocBodyFragment, formatOneNote, yDocToMarkdown } from "@dohc/ydoc-projection";
-import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { createBodySequenceHistory } from "@dohc/ydoc-projection/body-sequence-editor";
+import { BodySequence } from "@dohc/ydoc-projection/body-sequence-tiptap";
+import {
+  BODY_CONTAINERS_FIELD,
+  BODY_SEQUENCE_FIELD,
+  declareBodySequence,
+} from "@dohc/ydoc-projection/body-sequence-yjs";
 import {
   createLiveMarkdownJournalValidator,
   WORKER_LIVE_VALIDATION_POLICY,
@@ -24,6 +30,7 @@ import {
 import { bindEngineYDoc, type EngineYDocTransport } from "../collab/engineYDocProvider";
 import { desktopMarkdownExtensions } from "./extensions";
 import { ListConversions } from "./listEditing";
+import { noteEditorDoc } from "./testDocs";
 
 const admit = createLiveMarkdownJournalValidator(WORKER_LIVE_VALIDATION_POLICY);
 const stops: (() => Promise<void> | void)[] = [];
@@ -43,6 +50,7 @@ async function desktop(baseline: Uint8Array): Promise<Person> {
   const shipped: Uint8Array[] = [];
   let remote: ((update: Uint8Array, generation: number) => void) | null = null;
   const transport: EngineYDocTransport = {
+    initializeDoc: declareBodySequence,
     open: async () => ({ available: true, initialUpdate: baseline, lineageGeneration: 1 }),
     stageLocalUpdate: (() => {
       let sequence = 0;
@@ -61,6 +69,7 @@ async function desktop(baseline: Uint8Array): Promise<Person> {
   };
   const binding = await bindEngineYDoc(transport);
   const doc = binding.doc!;
+  const history = createBodySequenceHistory(doc);
   const element = window.document.createElement("div");
   window.document.body.append(element);
   const editor = new Editor({
@@ -70,21 +79,28 @@ async function desktop(baseline: Uint8Array): Promise<Person> {
       StarterKit.configure({
         trailingNode: false,
         undoRedo: false,
+        bulletList: false,
         orderedList: false,
         listItem: false,
       }),
       ListConversions,
+      MarkdownBulletList,
       MarkdownListItem,
       MarkdownOrderedList,
       MarkdownTaskList,
       DohcTaskItem,
       TableKit.configure({ table: false }),
       DohcMarkdownTable,
-      Collaboration.configure({ document: doc, field: "body" }),
+      BodySequence.configure({
+        sequence: doc.getText(BODY_SEQUENCE_FIELD),
+        containers: doc.getMap(BODY_CONTAINERS_FIELD),
+        history,
+      }),
     ],
   });
   stops.push(async () => {
     editor.destroy();
+    history.destroy();
     element.remove();
     await binding.destroy();
   });
@@ -153,6 +169,7 @@ function shown(doc: EditorView["state"]["doc"]) {
  */
 async function throughServer(baseline: Uint8Array, people: Person[]) {
   const server = new Y.Doc();
+  declareBodySequence(server);
   Y.applyUpdate(server, baseline);
   const accepted: Uint8Array[] = [];
   const refused = new Set<Person>();
@@ -182,17 +199,14 @@ async function throughServer(baseline: Uint8Array, people: Person[]) {
   return { note, refused };
 }
 
-function read(note: string, view: EditorView) {
-  const doc = formatOneNote(note);
-  const node = yXmlFragmentToProseMirrorRootNode(getDohcYDocBodyFragment(doc), view.state.schema);
-  doc.destroy();
-  return shown(node);
+function read(note: string) {
+  return shown(noteEditorDoc(note));
 }
 
-// Backspace at the start of a to-do on the desktop turns it into a plain line. When two people do
-// that to neighbouring to-dos at once, the merged list keeps an empty to-do list between them.
+// Backspace at the start of a to-do on the desktop turns it into a plain line. Two people do that
+// to neighbouring to-dos at once.
 it("shows each person the note's to-do boxes after two people turn neighbouring to-dos into plain lines at once", async () => {
-  const seed = formatOneNote(TASKS);
+  const seed = markdownToYDoc(TASKS);
   const baseline = Y.encodeStateAsUpdate(seed);
   seed.destroy();
   const a = await desktop(baseline),
@@ -202,7 +216,6 @@ it("shows each person the note's to-do boxes after two people turn neighbouring 
   caretAtLineStart(b, 2);
   backspace(b);
   const { note, refused } = await throughServer(baseline, [a, b]);
-  for (const person of [a, b])
-    expect(shown(person.view.state.doc)).toEqual(read(note, person.view));
+  for (const person of [a, b]) expect(shown(person.view.state.doc)).toEqual(read(note));
   expect(refused.size).toBe(0);
 });

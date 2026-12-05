@@ -718,12 +718,11 @@ export async function createPresenceFixture(options: {
           for (const [index, peer] of peers.entries()) {
             if (!prime && !running) break;
             assert.equal(peer.session.state().status, "live");
-            const block = peer.session.doc.getXmlFragment("body").get(0) as Y.XmlElement,
-              text = block.get(0) as Y.XmlText;
-            assert.ok(text instanceof Y.XmlText, "First paragraph text");
+            const text = peer.session.doc.getText("sequence");
+            assert.ok(text.length > 0, "The note's body sequence");
             const edited = !prime && peer.selections % 4 === 0;
             if (edited) {
-              peer.session.edit(() => text.insert(text.length, PEER_EDIT));
+              peer.session.edit(() => text.insert(text.length, PEER_EDIT, {}));
               peer.edits++;
             }
             const cursor = {

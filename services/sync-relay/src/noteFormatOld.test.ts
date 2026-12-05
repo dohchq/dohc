@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { formatOneNote } from "@dohc/ydoc-projection";
 import { seededNote } from "../../../packages/ydoc-projection/src/bodySequenceChecksTestSupport.js";
+import { oldFormatNote } from "../../../packages/ydoc-projection/src/bodySequenceTestSupport.js";
 import {
   cleanupLiveDeliveryFixtures,
   registered,
@@ -26,7 +26,7 @@ afterEach(async () => {
 });
 
 function formatOne(): Uint8Array {
-  const doc = formatOneNote("Hello\n");
+  const doc = oldFormatNote();
   try {
     return Y.encodeStateAsUpdate(doc);
   } finally {

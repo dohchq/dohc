@@ -1,10 +1,6 @@
 import { bytesToBase64, base64ToBytes } from "../base64";
 import * as Y from "yjs";
-import {
-  BLOCK_ELEMENT,
-  BODY_SEQUENCE_FIELD,
-  readsBodySequence,
-} from "@dohc/ydoc-projection/body-sequence-yjs";
+import { BLOCK_ELEMENT, BODY_SEQUENCE_FIELD } from "@dohc/ydoc-projection/body-sequence-yjs";
 
 // Both halves of the recovery snapshot contract: the encoder the
 // deletion/delivery boundaries write, and the decoder every recovery surface
@@ -69,16 +65,7 @@ function crudeMarkdownFromDoc(doc: Y.Doc): string {
   }
   const frontmatterText =
     frontmatterLines.length > 0 ? `---\n${frontmatterLines.join("\n")}\n---\n\n` : "";
-  const blockText = (node: Y.XmlText | Y.XmlElement | Y.XmlHook): string => {
-    if (node instanceof Y.XmlText) return node.toString();
-    if (node instanceof Y.XmlElement) {
-      return node.toArray().map(blockText).join("");
-    }
-    return "";
-  };
-  const blocks = readsBodySequence(doc)
-    ? sequenceBlocks(doc)
-    : doc.getXmlFragment("body").toArray().map(blockText);
+  const blocks = sequenceBlocks(doc);
   return frontmatterText + blocks.filter((text) => text.length > 0).join("\n\n");
 }
 

@@ -15,6 +15,8 @@ afterEach(() => {
 import { createLiveJournalHistoryAuthority } from "../../../services/sync-relay/src/storage/liveJournalHistory.js";
 import { liveDeliveryBookkeepingBytes } from "./liveDeliveryQuotaTestSupport.js";
 import { observeRelayWrites } from "../../../services/sync-relay/src/relayWriteChanges.js";
+import { boundary } from "./bodySequenceTestSupport.js";
+import { BODY_SEQUENCE_FIELD, BODY_SEQUENCE_SCHEMA_VERSION } from "./bodySequenceStore.js";
 
 function registered(...args: Parameters<typeof registeredFixture>) {
   const f = registeredFixture(...args);
@@ -486,13 +488,11 @@ function deletedPayload(targetLength: number): Uint8Array {
     const doc = new Y.Doc({ gc: false });
     doc.clientID = 1001;
     try {
-      doc.getMap("meta").set("schemaVersion", 1);
-      const paragraph = new Y.XmlElement("paragraph"),
-        text = new Y.XmlText();
-      paragraph.insert(0, [text]);
-      doc.getXmlFragment("body").insert(0, [paragraph]);
-      text.insert(0, "b".repeat(length));
-      text.delete(0, text.length);
+      doc.getMap("meta").set("schemaVersion", BODY_SEQUENCE_SCHEMA_VERSION);
+      const sequence = doc.getText(BODY_SEQUENCE_FIELD);
+      sequence.insertEmbed(0, boundary(), {});
+      sequence.insert(1, "b".repeat(length), {});
+      sequence.delete(1, length);
       const bytes = Y.encodeStateAsUpdate(doc);
       if (bytes.byteLength === targetLength) return bytes;
       length += targetLength - bytes.byteLength;

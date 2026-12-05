@@ -2,7 +2,6 @@ import * as Y from "yjs";
 import type { JSONContent } from "@tiptap/core";
 import {
   getDohcProseMirrorSchema,
-  getDohcYDocBodyFragment,
   getDohcYDocFrontmatter,
   placedBoundaries,
   serializeRichdocBody,
@@ -44,31 +43,6 @@ type Span = readonly [from: number, to: number];
 
 const QUOTE_LIMIT = 80;
 
-function rootOf(type: Y.AbstractType<unknown>): Y.AbstractType<unknown> {
-  let current = type;
-  while (current._item) current = current._item.parent as Y.AbstractType<unknown>;
-  return current;
-}
-
-function contentValue(item: Y.Item): unknown {
-  const [value] = item.content.getContent();
-  return value instanceof Y.AbstractType ? value.toJSON() : value;
-}
-
-function plainText(type: Y.AbstractType<unknown>): string {
-  if (type instanceof Y.XmlText)
-    return (type.toDelta() as { insert: unknown }[])
-      .map(({ insert }) => (typeof insert === "string" ? insert : ""))
-      .join("");
-  if (type instanceof Y.XmlElement || type instanceof Y.XmlFragment)
-    return type
-      .toArray()
-      .map((child) => plainText(child as Y.AbstractType<unknown>))
-      .filter((text) => text !== "")
-      .join(" ");
-  return "";
-}
-
 /** The parts of `from`..`to` on `client` that `deletes` does not name. */
 function notDeleted(
   deletes: ReturnType<typeof Y.mergeDeleteSets>,
@@ -108,99 +82,13 @@ function equal(left: unknown, right: unknown): boolean {
 
 const same = (left: unknown, right: unknown) => equal(left ?? null, right ?? null);
 
-/**
- * The kept edits a rebuilt document dropped. Yjs merges a kept edit with
- * changes already accepted, and drops it from what a person sees when it was
- * typed into a block someone else deleted, or when it set a field or a
- * block's setting that someone else set at the same moment and theirs was
- * kept. Such content is in the document but deleted, and no kept update
- * deleted it. Formatting a kept edit added is not listed.
- */
-function editsNotInNote(
-  doc: Y.Doc,
-  base: Uint8Array | undefined,
-  kept: readonly Uint8Array[],
-): NotInNote[] {
-  const dropped = droppedEdits(doc, kept);
-  const frontmatter = doc.getMap("frontmatter");
-  if (readsBodySequence(doc)) return sequenceEditsNotInNote(doc, base, frontmatter, dropped);
-  const { lost, found } = dropped;
-  const body = getDohcYDocBodyFragment(doc);
-
-  const parentsWithText = new Set<Y.AbstractType<unknown>>();
-  const elementsWithText = new Set<Y.Item>();
-  for (const item of lost.keys()) {
-    const parent = item.parent as Y.AbstractType<unknown>;
-    if (item.parentSub !== null) {
-      const value = contentValue(item);
-      if (parent === frontmatter) found.push(...fieldNotInNote(doc, item.parentSub, value));
-      else if (
-        parent instanceof Y.XmlElement &&
-        rootOf(parent as Y.AbstractType<unknown>) === body &&
-        // A setting of a block the kept edits added goes with that block.
-        !(parent._item !== null && lost.has(parent._item))
-      ) {
-        const deleted = parent._item?.deleted === true;
-        const now = deleted ? undefined : parent.getAttribute(item.parentSub);
-        if (deleted || !same(value, now))
-          found.push({
-            kind: "attribute",
-            block: deleted ? null : plainText(parent as Y.AbstractType<unknown>),
-            nodeName: parent.nodeName,
-            name: item.parentSub,
-            value,
-            now,
-          });
-      }
-      continue;
-    }
-    if (rootOf(parent) !== body || item.content instanceof Y.ContentFormat) continue;
-    if (item.content instanceof Y.ContentString) {
-      parentsWithText.add(parent);
-      for (let up = parent._item; up; up = (up.parent as Y.AbstractType<unknown>)._item)
-        elementsWithText.add(up);
-    }
-  }
-  // Text in each block, in document order, one quote per unbroken run.
-  for (const parent of parentsWithText) {
-    const quotes = new Quotes(found);
-    for (let item = parent._start; item; item = item.right) {
-      if (item.content instanceof Y.ContentFormat) continue;
-      const spans = item.content instanceof Y.ContentString ? lost.get(item) : undefined;
-      if (spans === undefined || !(item.content instanceof Y.ContentString)) quotes.flush();
-      else quotes.add(item.content.str, spans);
-    }
-    quotes.flush();
-  }
-  // Something added with settings but no text, such as an image, a formula or
-  // an embed. Its settings were deleted with it, so they are read from the
-  // entries Yjs keeps. An empty paragraph is not listed.
-  for (const item of lost.keys()) {
-    if (item.parentSub !== null || rootOf(item.parent as Y.AbstractType<unknown>) !== body)
-      continue;
-    const { content } = item;
-    if (
-      content instanceof Y.ContentString ||
-      content instanceof Y.ContentFormat ||
-      content instanceof Y.ContentDeleted ||
-      elementsWithText.has(item)
-    )
-      continue;
-    if (
-      content instanceof Y.ContentType &&
-      !(content.type instanceof Y.XmlElement && content.type._map.size > 0)
-    )
-      continue;
-    found.push({ kind: "other" });
-  }
-  return found;
-}
-
 type Dropped = {
   lost: Map<Y.Item, Span[]>;
   live: Y.Item[];
   keptDeletes: ReturnType<typeof Y.mergeDeleteSets>;
   isKept: (id: Y.ID) => boolean;
+  /** Whether a kept edit put formatting at this clock. Collected content keeps no kind. */
+  isFormat: (client: number, clock: number) => boolean;
   found: NotInNote[];
 };
 
@@ -213,9 +101,12 @@ function droppedEdits(doc: Y.Doc, kept: readonly Uint8Array[]): Dropped {
   const live: Y.Item[] = [];
   const found: NotInNote[] = [];
   const keptClocks = new Map<number, Span[]>();
+  const formats = new Set<string>();
   for (const { structs } of decoded)
     for (const struct of structs)
       if (struct instanceof Y.Item) {
+        if (struct.content instanceof Y.ContentFormat)
+          formats.add(`${struct.id.client}:${struct.id.clock}`);
         const spans = keptClocks.get(struct.id.client) ?? [];
         spans.push([struct.id.clock, struct.id.clock + struct.length]);
         keptClocks.set(struct.id.client, spans);
@@ -258,7 +149,8 @@ function droppedEdits(doc: Y.Doc, kept: readonly Uint8Array[]): Dropped {
     }
     return low < spans.length && spans[low]![0] <= clock;
   };
-  return { lost, live, keptDeletes, isKept, found };
+  const isFormat = (client: number, clock: number) => formats.has(`${client}:${clock}`);
+  return { lost, live, keptDeletes, isKept, isFormat, found };
 }
 
 function fieldNotInNote(doc: Y.Doc, field: string, value: unknown): NotInNote[] {
@@ -304,12 +196,21 @@ function setLast(holder: Stored | undefined, key: string): unknown {
   return item ? valueAt(item, item.length - 1) : undefined;
 }
 
-function sequenceEditsNotInNote(
+/**
+ * The kept edits a rebuilt document dropped. Yjs merges a kept edit with
+ * changes already accepted, and drops it from what a person sees when it was
+ * typed into a block someone else deleted, or when it set a field or a
+ * block's setting that someone else set at the same moment and theirs was
+ * kept. Such content is in the document but deleted, and no kept update
+ * deleted it. Formatting a kept edit added is not listed.
+ */
+function editsNotInNote(
   doc: Y.Doc,
   base: Uint8Array | undefined,
-  frontmatter: Y.Map<unknown>,
-  { lost, live, keptDeletes, isKept, found }: Dropped,
+  kept: readonly Uint8Array[],
 ): NotInNote[] {
+  const { lost, live, keptDeletes, isKept, isFormat, found } = droppedEdits(doc, kept);
+  const frontmatter = doc.getMap("frontmatter");
   const schema = getDohcProseMirrorSchema();
   const sequence = doc.share.get(BODY_SEQUENCE_FIELD);
   const records = doc.share.get(BODY_CONTAINERS_FIELD);
@@ -481,7 +382,17 @@ function sequenceEditsNotInNote(
     if (content instanceof Y.ContentFormat) continue;
     if (spans === undefined) quotes.flush();
     else if (content instanceof Y.ContentString) quotes.add(content.str, spans);
-    else if (content instanceof Y.ContentType && content.type instanceof Y.XmlElement) {
+    else if (content instanceof Y.ContentDeleted) {
+      // Someone else's Yjs collected it, so only its length is left. Formatting isn't an edit.
+      quotes.flush();
+      const { client, clock } = item.id;
+      for (const [from, to] of spans)
+        for (let at = from; at < to; at += 1)
+          if (!isFormat(client, clock + at)) {
+            found.push({ kind: "other" });
+            break;
+          }
+    } else if (content instanceof Y.ContentType && content.type instanceof Y.XmlElement) {
       const element = content.type;
       const boundary = element.nodeName === BLOCK_ELEMENT;
       const type = boundary ? setLast(element, "type") : undefined;
@@ -625,7 +536,8 @@ function notInNoteSection(edits: readonly NotInNote[]): string {
 /**
  * The document `accepted` then `kept` rebuild, with a closing list of the
  * kept edits it has no place for. `accepted` starts with the queue's base. Null when an update still waits on what it depends on,
- * which would leave its edit out.
+ * which would leave its edit out, or when the queue is of an old-format note, whose kept edits
+ * this can't find.
  */
 export function recoveredDocument(
   accepted: readonly Uint8Array[],
@@ -636,6 +548,7 @@ export function recoveredDocument(
   try {
     for (const update of [...accepted, ...kept]) Y.applyUpdate(doc, update);
     if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null) return null;
+    if (!readsBodySequence(doc)) return null;
     const markdown = yDocToMarkdown(doc);
     const edits = editsNotInNote(doc, accepted[0], kept);
     if (edits.length === 0) return { markdown, notInNote: 0 };

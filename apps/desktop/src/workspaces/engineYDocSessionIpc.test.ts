@@ -18,7 +18,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   documentEditUpdate,
   documentMarkdown,
-  formatOneNote,
   markdownToYDoc,
   type DocumentEdit,
 } from "@dohc/ydoc-projection";
@@ -2767,12 +2766,8 @@ describe("engine Y.Doc IPC adapter", () => {
 
     // A session over a real document: an applied update lands in its doc, the
     // way the capture's canonical doc takes a journaled update.
-    function editableSession(
-      trace: string[] = [],
-      markdown = "# Plan\n\nBefore.",
-      makeNote = formatOneNote,
-    ) {
-      const doc = makeNote(markdown);
+    function editableSession(trace: string[] = [], markdown = "# Plan\n\nBefore.") {
+      const doc = markdownToYDoc(markdown);
       const session = providerSession({
         doc,
         applyDecidedLocalUpdate: vi.fn(async (decide, onArmed) => {
@@ -2980,52 +2975,8 @@ describe("engine Y.Doc IPC adapter", () => {
       await h.ipc.shutdown();
     });
 
-    it("tells the agent when a person's change to the block took the edit's text", async () => {
-      const session = editableSession();
-      const h = harness(session);
-      await h.ipc.open(new FakeSender(7), openPayload);
-      const heading = documentEditUpdate(
-        Y.encodeStateAsUpdate(session.doc),
-        { find: "Before.", replacement: "## Before." },
-        { keepBlocks: false },
-      )!;
-      vi.mocked(session.settleNow).mockImplementationOnce(async () => {
-        Y.applyUpdate(session.doc, heading);
-        return { materialized: true } as SettleResult;
-      });
-
-      const lost = h.ipc.editDocument(edit({ find: "Before.", replacement: "Before and after." }));
-      await expect(lost).rejects.toThrow("some or all of its text is not in notes/a.md");
-      // The edit reached the document, so a resent request must not apply it again.
-      await expect(lost).rejects.toBeInstanceOf(LiveDocumentEditAppliedError);
-      expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toBe("# Plan\n\n## Before.\n");
-
-      const typed = new Y.Doc();
-      Y.applyUpdate(typed, Y.encodeStateAsUpdate(session.doc));
-      const otherBlock = documentEditUpdate(
-        Y.encodeStateAsUpdate(typed),
-        { find: "# Plan", replacement: "# Plan for May" },
-        { keepBlocks: true },
-      )!;
-      vi.mocked(session.settleNow).mockImplementationOnce(async () => {
-        Y.applyUpdate(session.doc, otherBlock);
-        return { materialized: true } as SettleResult;
-      });
-      await expect(
-        h.ipc.editDocument(edit({ find: "## Before.", replacement: "## Before noon." })),
-      ).resolves.toEqual({
-        path: "notes/a.md",
-        changed: true,
-        warning: DOCUMENT_EDIT_SHARED_WARNING,
-      });
-      expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toBe(
-        "# Plan for May\n\n## Before noon.\n",
-      );
-      await h.ipc.shutdown();
-    });
-
     it("tells the agent when a person's join took a kind change but not the text", async () => {
-      const session = editableSession([], "# Plan\n\nBefore.", markdownToYDoc);
+      const session = editableSession();
       const h = harness(session);
       await h.ipc.open(new FakeSender(7), openPayload);
       const join = documentEditUpdate(
@@ -3071,17 +3022,6 @@ describe("engine Y.Doc IPC adapter", () => {
       expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toBe(
         "# Plan\n\nBefore and afte.\n",
       );
-      await h.ipc.shutdown();
-    });
-
-    it("refuses an edit that would remove a block the person may be typing in", async () => {
-      const session = editableSession();
-      const h = harness(session);
-      await h.ipc.open(new FakeSender(7), openPayload);
-      await expect(
-        h.ipc.editDocument(edit({ find: "Before.", replacement: "# Before." })),
-      ).rejects.toThrow("this edit would remove a block");
-      expect(session.applyLocalUpdate).not.toHaveBeenCalled();
       await h.ipc.shutdown();
     });
 
@@ -3135,10 +3075,10 @@ describe("engine Y.Doc IPC adapter", () => {
       keepBlocksSeen.length = 0;
       await expect(
         h.ipc.editDocument(edit({ find: "Before.", replacement: "# Before." })),
-      ).rejects.toThrow("this edit would remove a block");
+      ).resolves.toMatchObject({ path: "notes/a.md", changed: true });
       expect(keepBlocksSeen).toEqual([true]);
-      expect(session.applyLocalUpdate).not.toHaveBeenCalled();
       expect(session.close).toHaveBeenCalledOnce();
+      expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toBe("# Plan\n\n# Before.\n");
     });
 
     it("runs two edits to one document in turn, so the second reads the first one's result", async () => {

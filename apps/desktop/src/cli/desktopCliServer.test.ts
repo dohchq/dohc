@@ -44,6 +44,7 @@ import {
   yDocToMarkdown,
 } from "@dohc/ydoc-projection";
 import { readsBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
+import { oldFormatNote } from "@dohc/ydoc-projection/body-sequence-testing";
 import { directDocumentProjection } from "../workspaces/documentProjection";
 import { WORKSPACE_METHOD, type VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { executeCli } from "@dohc/cli";
@@ -1452,6 +1453,32 @@ describe("desktop CLI workspace context", () => {
     }
   });
 
+  it("reads an old-format note, such as a shared note's unopened draft, as its file", async () => {
+    const root = await mkdtemp(join(tmpdir(), "dohc-cli-old-format-read-"));
+    const note = oldFormatNote("Day one, unsaved.");
+    try {
+      await writeFile(
+        join(root, "plan.md"),
+        `${PLAN}
+`,
+      );
+      const f = fixture(root);
+      const context = await f.create().openCliWorkspace(f.workspace);
+      vi.mocked(f.dependencies.liveDocuments.readDocument).mockResolvedValueOnce({
+        path: "plan.md",
+        state: Y.encodeStateAsUpdate(note),
+      });
+      expect(await context.documents!.read("plan.md")).toEqual({
+        path: "plan.md",
+        markdown: `${PLAN}
+`,
+      });
+    } finally {
+      note.destroy();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("edits a note whose body is one sequence", async () => {
     const note = markdownToYDoc(PLAN);
     const { root, f, context } = await sequenceContext("dohc-cli-sequence-edit-", note);
@@ -1579,7 +1606,7 @@ describe("desktop CLI workspace context", () => {
       const created = new Map<string, Y.Doc>();
       edit.mockImplementation(async (input) => {
         expect(await readFile(join(root, input.path), "utf8")).toBe("");
-        const doc = new Y.Doc();
+        const doc = markdownToYDoc("");
         const update = await input.change(Y.encodeStateAsUpdate(doc), { keepBlocks: false });
         if (update) Y.applyUpdate(doc, update);
         created.set(input.path, doc);

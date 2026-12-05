@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { oldFormatNote } from "@dohc/ydoc-projection/body-sequence-testing";
 import { liveEditRefusal } from "@dohc/ydoc-projection/live-journal-validation";
 import { replaceLiveText } from "./liveTextEdit";
 
@@ -37,6 +38,14 @@ it.each(["missing", "repeat", ""])(
     doc.destroy();
   },
 );
+
+it("refuses a note in format 1 without changing it, and says it is rebuilt", () => {
+  const doc = oldFormatNote("Hello world");
+  const before = Y.encodeStateAsUpdate(doc);
+  expect(() => replace(doc, "world", "friend")).toThrow(/old note format.*rebuilt/);
+  expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
+  doc.destroy();
+});
 
 it("refuses a match across marks before changing the document", () => {
   const doc = markdownToYDoc("Hello **world**.");

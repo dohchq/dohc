@@ -1,43 +1,39 @@
 import { describe, expect, it } from "vitest";
 import type { JSONContent } from "@tiptap/core";
-import { prosemirrorJSONToYXmlFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
 import {
-  getDohcProseMirrorSchema,
-  getDohcYDocBodyFragment,
   getDohcYDocFrontmatter,
   getDohcYDocMeta,
   getDohcYDocPlainText,
-  formatOneNote,
+  markdownToYDoc,
   plainTextToYDoc,
+  serializeRichdocBody,
   yDocToMarkdown as projectYDocToMarkdown,
 } from "@dohc/ydoc-projection";
+import { readsBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
+import { escapeHighlightMarkdown } from "@dohc/ydoc-projection/markdown-extensions";
 import {
   EDGE_FRONTMATTER,
   EDGE_MARKDOWN,
   receivedYDoc,
   recordedYDoc,
 } from "../markdown/frontmatter.edge-fixture";
-import { getDohcYDocSelectionSeed, yDocToMarkdown } from "./import-export";
+import { yDocToMarkdown } from "./import-export";
+import { noteEditorDoc } from "./testDocs";
 
 type ExpectedMarkdownFragment = string | RegExp;
 
-function yDocFromBody(content: JSONContent[]): Y.Doc {
-  const doc = new Y.Doc();
-  prosemirrorJSONToYXmlFragment(
-    getDohcProseMirrorSchema(),
-    { type: "doc", content },
-    getDohcYDocBodyFragment(doc),
-  );
-  return doc;
+// The Markdown the editor writes for a body, as a saved note ends it.
+function bodyMarkdown(content: JSONContent[]): string {
+  return `${serializeRichdocBody(escapeHighlightMarkdown({ type: "doc", content })).trimEnd()}\n`;
 }
 
 function expectStableMarkdownRoundTrip(
   input: string,
   expectedFragments: ExpectedMarkdownFragment[],
 ): string {
-  const once = yDocToMarkdown(formatOneNote(input));
-  const twice = yDocToMarkdown(formatOneNote(once));
+  const once = yDocToMarkdown(markdownToYDoc(input));
+  const twice = yDocToMarkdown(markdownToYDoc(once));
   expect(twice).toBe(once);
   for (const fragment of expectedFragments) {
     if (typeof fragment === "string") {
@@ -52,44 +48,35 @@ function expectStableMarkdownRoundTrip(
 describe("desktop editor markdown round-trip", () => {
   it("widens a code fence when the block content contains a fence", () => {
     const content = "before\n```\nafter";
-    const doc = yDocFromBody([
-      {
-        type: "codeBlock",
-        attrs: { language: "js" },
-        content: [{ type: "text", text: content }],
-      },
-    ]);
-
-    const once = yDocToMarkdown(doc);
+    const once = serializeRichdocBody({
+      type: "doc",
+      content: [
+        {
+          type: "codeBlock",
+          attrs: { language: "js" },
+          content: [{ type: "text", text: content }],
+        },
+      ],
+    });
     expect(once).toMatch(/^`{4,}js$/m);
 
-    const roundTripped = formatOneNote(once);
-    const roundTrippedBody = yXmlFragmentToProseMirrorRootNode(
-      getDohcYDocBodyFragment(roundTripped),
-      getDohcProseMirrorSchema(),
-    ).toJSON() as JSONContent;
-    const codeBlock = roundTrippedBody.content?.[0];
+    const codeBlock = (noteEditorDoc(once).toJSON() as JSONContent).content?.[0];
     expect(codeBlock?.type).toBe("codeBlock");
     expect(codeBlock?.content?.map((child) => child.text ?? "").join("")).toBe(content);
-    expect(yDocToMarkdown(roundTripped)).toBe(once);
+    expect(yDocToMarkdown(markdownToYDoc(once))).toBe(`${once.trimEnd()}\n`);
   });
 
   it("matches the projection exporter for collision-free code delimiters", () => {
-    const doc = yDocFromBody([
-      {
-        type: "codeBlock",
-        attrs: { language: "js" },
-        content: [{ type: "text", text: "before\n```\nafter" }],
-      },
-    ]);
+    const doc = markdownToYDoc(["````js", "before", "```", "after", "````"].join("\n"));
 
     expect(yDocToMarkdown(doc)).toBe(["````js", "before", "```", "after", "````", ""].join("\n"));
+    expect(yDocToMarkdown(doc)).toBe(projectYDocToMarkdown(doc));
   });
 
   it("keeps malformed frontmatter visible instead of dropping it", () => {
     const input = ["---", "id: atom_1", "bad: [unclosed", "---", "# Body"].join("\n");
 
-    const doc = formatOneNote(input);
+    const doc = markdownToYDoc(input);
     const output = yDocToMarkdown(doc);
 
     expect(getDohcYDocFrontmatter(doc)).toEqual({});
@@ -120,14 +107,14 @@ describe("desktop editor markdown round-trip", () => {
 
   it("keeps a blank separator between frontmatter and rich markdown body", () => {
     const input = ["---", "id: note-1", "---", "", "# Plan", ""].join("\n");
-    expect(yDocToMarkdown(formatOneNote(input))).toBe(input);
+    expect(yDocToMarkdown(markdownToYDoc(input))).toBe(input);
   });
 
   // Copy as Markdown and the source view fall back to this exporter when the
   // worker fails, so it must give the worker's bytes, line endings included.
   it("keeps a CRLF note CRLF, as the projection exporter does", () => {
     const input = ["---", "status: open", "---", "", "# Body", "", "body text", ""].join("\r\n");
-    const doc = formatOneNote(input);
+    const doc = markdownToYDoc(input);
 
     expect(yDocToMarkdown(doc)).toBe(input);
     expect(yDocToMarkdown(doc)).toBe(projectYDocToMarkdown(doc));
@@ -147,7 +134,7 @@ describe("desktop editor markdown round-trip", () => {
       "",
     ].join("\n");
 
-    expect(yDocToMarkdown(formatOneNote(input))).toBe(input);
+    expect(yDocToMarkdown(markdownToYDoc(input))).toBe(input);
   });
 
   it("is idempotent: a second round-trip is a no-op (the byte-stable-on-disk gate)", () => {
@@ -178,15 +165,15 @@ describe("desktop editor markdown round-trip", () => {
       "```",
     ].join("\n");
 
-    const once = yDocToMarkdown(formatOneNote(input));
-    const twice = yDocToMarkdown(formatOneNote(once));
+    const once = yDocToMarkdown(markdownToYDoc(input));
+    const twice = yDocToMarkdown(markdownToYDoc(once));
     expect(twice).toBe(once);
   });
 
   it("orders frontmatter id/title/icon first, then the rest alphabetically", () => {
     // The canonical writer keeps a block's text as written, so only values
     // with no kept text show the order, as after a property edit.
-    const doc = formatOneNote("body");
+    const doc = markdownToYDoc("body");
     const frontmatter = doc.getMap("frontmatter");
     for (const [key, value] of [
       ["zeta", 1],
@@ -208,7 +195,7 @@ describe("desktop editor markdown round-trip", () => {
 
   it("preserves wikilinks, inline atoms, and ordinary brace text across the round-trip", () => {
     const output = yDocToMarkdown(
-      formatOneNote("See [[notes/today|Today]] — budget {rate: 150} and {estimate pending}."),
+      markdownToYDoc("See [[notes/today|Today]] — budget {rate: 150} and {estimate pending}."),
     );
     expect(output).toContain("[[notes/today|Today]]");
     expect(output).toContain("{rate: 150}");
@@ -217,15 +204,15 @@ describe("desktop editor markdown round-trip", () => {
 
   it("preserves task lists instead of degrading them to plain bullets", () => {
     const input = ["- [ ] write migration test", "- [x] keep checked item"].join("\n");
-    const output = yDocToMarkdown(formatOneNote(input));
+    const output = yDocToMarkdown(markdownToYDoc(input));
     expect(output).toContain("- [ ] write migration test");
     expect(output).toContain("- [x] keep checked item");
-    expect(yDocToMarkdown(formatOneNote(output))).toBe(output);
+    expect(yDocToMarkdown(markdownToYDoc(output))).toBe(output);
   });
 
-  it("exposes the body fragment (rich) and the plain-text field (plain) — the collab edit handles", () => {
-    const rich = formatOneNote("# Rich body\n");
-    expect(getDohcYDocBodyFragment(rich).length).toBeGreaterThan(0);
+  it("exposes the body sequence (rich) and the plain-text field (plain) — the collab edit handles", () => {
+    const rich = markdownToYDoc("# Rich body\n");
+    expect(readsBodySequence(rich)).toBe(true);
     expect(getDohcYDocPlainText(rich)).toBeNull();
 
     const plain = plainTextToYDoc("plain body text");
@@ -301,43 +288,41 @@ describe("desktop editor markdown round-trip", () => {
   });
 
   it("escapes line breaks inside inline markdown node attributes", () => {
-    const output = yDocToMarkdown(
-      yDocFromBody([
-        {
-          type: "paragraph",
-          content: [
-            {
-              type: "image",
-              attrs: {
-                alt: "alt\ntext",
-                src: "assets/a\nb.png",
-                title: "title\r\nquote",
-              },
+    const output = bodyMarkdown([
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "image",
+            attrs: {
+              alt: "alt\ntext",
+              src: "assets/a\nb.png",
+              title: "title\r\nquote",
             },
-            { type: "text", text: " " },
-            { type: "escapedPunctuation", attrs: { value: "\n" } },
-          ],
-        },
-      ]),
-    );
+          },
+          { type: "text", text: " " },
+          { type: "escapedPunctuation", attrs: { value: "\n" } },
+        ],
+      },
+    ]);
 
     expect(output).toBe('![alt\\ntext](assets/a\\nb.png "title\\r\\nquote") \\\\n\n');
   });
 
   it("keeps a workspace-relative image byte-identical through the round-trip", () => {
     const input = '![alt](assets/pic.png "t")';
-    const once = yDocToMarkdown(formatOneNote(input));
+    const once = yDocToMarkdown(markdownToYDoc(input));
     expect(once).toBe(`${input}\n`);
     // And a second pass is stable.
-    expect(yDocToMarkdown(formatOneNote(once))).toBe(`${input}\n`);
+    expect(yDocToMarkdown(markdownToYDoc(once))).toBe(`${input}\n`);
   });
 
   it("round-trips a relative image path containing spaces via angle brackets", () => {
     const input = "![alt](<my folder/pic 1.png>)";
-    const once = yDocToMarkdown(formatOneNote(input));
+    const once = yDocToMarkdown(markdownToYDoc(input));
     expect(once).toBe(`${input}\n`);
     // And a second pass is stable.
-    expect(yDocToMarkdown(formatOneNote(once))).toBe(`${input}\n`);
+    expect(yDocToMarkdown(markdownToYDoc(once))).toBe(`${input}\n`);
   });
 
   it("strips unsafe image protocols while PRESERVING relative parent-traversal (lossless), http, and relative images", () => {
@@ -369,19 +354,17 @@ describe("desktop editor markdown round-trip", () => {
       ],
     );
     expect(
-      yDocToMarkdown(
-        yDocFromBody([
-          {
-            type: "paragraph",
-            content: [
-              {
-                type: "image",
-                attrs: { alt: "split", src: "java\nscript:alert", title: null },
-              },
-            ],
-          },
-        ]),
-      ),
+      bodyMarkdown([
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "image",
+              attrs: { alt: "split", src: "java\nscript:alert", title: null },
+            },
+          ],
+        },
+      ]),
     ).toBe("![split]()\n");
     // Backslash traversal (a Windows-style `..\secret\pic.png`) stays blocked:
     // backslashes are folded to '/' before the check and a `..` backslash path
@@ -389,19 +372,17 @@ describe("desktop editor markdown round-trip", () => {
     // which is now preserved above). Driven through the node attrs directly so
     // the raw backslashes reach the sanitizer verbatim.
     expect(
-      yDocToMarkdown(
-        yDocFromBody([
-          {
-            type: "paragraph",
-            content: [
-              {
-                type: "image",
-                attrs: { alt: "backslash", src: "..\\secret\\pic.png", title: null },
-              },
-            ],
-          },
-        ]),
-      ),
+      bodyMarkdown([
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "image",
+              attrs: { alt: "backslash", src: "..\\secret\\pic.png", title: null },
+            },
+          ],
+        },
+      ]),
     ).toBe("![backslash]()\n");
   });
 
@@ -439,14 +420,12 @@ describe("desktop editor markdown round-trip", () => {
   it("pins the image-src contract through the desktop adapter", () => {
     for (const { src, markdown } of IMAGE_SRC_CONTRACT) {
       expect(
-        yDocToMarkdown(
-          yDocFromBody([
-            {
-              type: "paragraph",
-              content: [{ type: "image", attrs: { alt: "x", src, title: null } }],
-            },
-          ]),
-        ),
+        bodyMarkdown([
+          {
+            type: "paragraph",
+            content: [{ type: "image", attrs: { alt: "x", src, title: null } }],
+          },
+        ]),
       ).toBe(`${markdown}\n`);
     }
   });
@@ -484,7 +463,7 @@ describe("desktop editor markdown round-trip", () => {
       "| apples | 10    |",
       "",
     ].join("\n");
-    expect(yDocToMarkdown(formatOneNote(annotated))).toBe(annotated);
+    expect(yDocToMarkdown(markdownToYDoc(annotated))).toBe(annotated);
   });
 
   it("round-trips per-column GFM alignment (left/center/right) losslessly", () => {
@@ -623,53 +602,53 @@ describe("desktop editor markdown round-trip", () => {
 
   it("round-trips a callout nested inside a list item without dropping it", () => {
     const input = ["- item", "  > [!note] In list", "  > body", ""].join("\n");
-    const once = yDocToMarkdown(formatOneNote(input));
+    const once = yDocToMarkdown(markdownToYDoc(input));
     expect(once).toBe(input);
-    const twice = yDocToMarkdown(formatOneNote(once));
+    const twice = yDocToMarkdown(markdownToYDoc(once));
     expect(twice).toBe(once);
   });
 
   it("keeps a list item and a following callout distinct (nested callout survives)", () => {
     const input = ["- item", "  > [!note] In list", "  > body", "", "- second"].join("\n");
-    const once = yDocToMarkdown(formatOneNote(input));
+    const once = yDocToMarkdown(markdownToYDoc(input));
     expect(once).toContain("> [!note] In list");
     expect(once).toContain("> body");
     expect(once).toContain("- item");
     expect(once).toContain("- second");
-    const twice = yDocToMarkdown(formatOneNote(once));
+    const twice = yDocToMarkdown(markdownToYDoc(once));
     expect(twice).toBe(once);
   });
 
   it("emits a title-only callout without a stray trailing > line", () => {
-    expect(yDocToMarkdown(formatOneNote("> [!note] Just a title"))).toBe(
+    expect(yDocToMarkdown(markdownToYDoc("> [!note] Just a title"))).toBe(
       "> [!note] Just a title\n",
     );
-    expect(yDocToMarkdown(formatOneNote("> [!tip]"))).toBe("> [!tip]\n");
-    expect(yDocToMarkdown(formatOneNote("> [!warning]- Folded title"))).toBe(
+    expect(yDocToMarkdown(markdownToYDoc("> [!tip]"))).toBe("> [!tip]\n");
+    expect(yDocToMarkdown(markdownToYDoc("> [!warning]- Folded title"))).toBe(
       "> [!warning]- Folded title\n",
     );
   });
 
   it("absorbs a lazy-continuation line into the callout instead of reflowing it out", () => {
     const input = ["> [!note] Title", "> first line", "lazy continuation"].join("\n");
-    const once = yDocToMarkdown(formatOneNote(input));
+    const once = yDocToMarkdown(markdownToYDoc(input));
     expect(once).toBe(["> [!note] Title", "> first line", "> lazy continuation", ""].join("\n"));
-    const twice = yDocToMarkdown(formatOneNote(once));
+    const twice = yDocToMarkdown(markdownToYDoc(once));
     expect(twice).toBe(once);
   });
 
   it("losslessly round-trips a highlight applied over text containing ==", () => {
-    const highlighted = (text: string): Y.Doc =>
-      yDocFromBody([
+    const highlighted = (text: string): string =>
+      bodyMarkdown([
         {
           type: "paragraph",
           content: [{ type: "text", text, marks: [{ type: "highlight" }] }],
         },
       ]);
-    expect(yDocToMarkdown(highlighted("a==b"))).toBe("==a\\=\\=b==\n");
+    expect(highlighted("a==b")).toBe("==a\\=\\=b==\n");
     // A lone `=` adjacent to the closing delimiter must also be escaped, or the
     // mark would close one char early (`==a=` → `==a===`).
-    expect(yDocToMarkdown(highlighted("a="))).toBe("==a\\===\n");
+    expect(highlighted("a=")).toBe("==a\\===\n");
     for (const text of [
       "a==b",
       "a ==b== c",
@@ -682,8 +661,8 @@ describe("desktop editor markdown round-trip", () => {
       "a=b=",
       "plain",
     ]) {
-      const once = yDocToMarkdown(highlighted(text));
-      const twice = yDocToMarkdown(formatOneNote(once));
+      const once = highlighted(text);
+      const twice = yDocToMarkdown(markdownToYDoc(once));
       expect(twice, `text=${JSON.stringify(text)}`).toBe(once);
       expect(once.startsWith("=="), `text=${JSON.stringify(text)}`).toBe(true);
       expect(once.endsWith("==\n"), `text=${JSON.stringify(text)}`).toBe(true);
@@ -692,9 +671,9 @@ describe("desktop editor markdown round-trip", () => {
 
   it("keeps adversarial raw == sequences literal and byte-stable", () => {
     for (const input of ["==a ==b== c==", "a ==b==c== d", "==x==y==z=="]) {
-      const once = yDocToMarkdown(formatOneNote(input));
+      const once = yDocToMarkdown(markdownToYDoc(input));
       expect(once, `input=${JSON.stringify(input)}`).toBe(`${input}\n`);
-      const twice = yDocToMarkdown(formatOneNote(once));
+      const twice = yDocToMarkdown(markdownToYDoc(once));
       expect(twice, `input=${JSON.stringify(input)}`).toBe(once);
     }
   });
@@ -713,14 +692,14 @@ describe("desktop editor markdown round-trip", () => {
 
   it("round-trips a multi-line $$...$$ block byte-for-byte", () => {
     const input = ["$$", "\\sum_{i=0}^n i = \\frac{n(n+1)}{2}", "E = mc^2", "$$"].join("\n");
-    const once = yDocToMarkdown(formatOneNote(input));
+    const once = yDocToMarkdown(markdownToYDoc(input));
     expect(once).toBe(`${input}\n`);
-    const twice = yDocToMarkdown(formatOneNote(once));
+    const twice = yDocToMarkdown(markdownToYDoc(once));
     expect(twice).toBe(once);
   });
 
   it("escapes wikilink delimiters in a mention label so it round-trips", () => {
-    const doc = yDocFromBody([
+    const once = bodyMarkdown([
       {
         type: "paragraph",
         content: [
@@ -733,9 +712,9 @@ describe("desktop editor markdown round-trip", () => {
     ]);
     // `]` and `|` in the label are backslash-escaped so the closing `]]` and the
     // target/label separator aren't matched early.
-    const once = yDocToMarkdown(doc);
+
     expect(once).toBe("[[notes/plan|Plan \\]\\] Draft \\| v2]]\n");
-    const twice = yDocToMarkdown(formatOneNote(once));
+    const twice = yDocToMarkdown(markdownToYDoc(once));
     expect(twice).toBe(once);
   });
 
@@ -775,7 +754,7 @@ describe("desktop editor markdown round-trip", () => {
   });
 
   it("detects a mid-line wikilink whose label contains an escaped delimiter", () => {
-    const doc = yDocFromBody([
+    const once = bodyMarkdown([
       {
         type: "paragraph",
         content: [
@@ -785,27 +764,27 @@ describe("desktop editor markdown round-trip", () => {
         ],
       },
     ]);
-    const once = yDocToMarkdown(doc);
+
     expect(once).toBe("See [[notes/plan|Plan \\]\\] Draft]] here\n");
-    const twice = yDocToMarkdown(formatOneNote(once));
+    const twice = yDocToMarkdown(markdownToYDoc(once));
     expect(twice).toBe(once);
   });
 
   it("does not absorb text after a fenced code block inside a callout", () => {
     const input = ["> [!note]", "> ```", "> code", "> ```", "outside"].join("\n");
-    const once = yDocToMarkdown(formatOneNote(input));
+    const once = yDocToMarkdown(markdownToYDoc(input));
     expect(once).toMatch(/^outside$/m);
     expect(once).not.toContain("> outside");
-    const twice = yDocToMarkdown(formatOneNote(once));
+    const twice = yDocToMarkdown(markdownToYDoc(once));
     expect(twice).toBe(once);
   });
 
   it("does not absorb text after a heading inside a callout", () => {
     const input = ["> [!note]", "> # Section", "outside"].join("\n");
-    const once = yDocToMarkdown(formatOneNote(input));
+    const once = yDocToMarkdown(markdownToYDoc(input));
     expect(once).toMatch(/^outside$/m);
     expect(once).not.toContain("> outside");
-    const twice = yDocToMarkdown(formatOneNote(once));
+    const twice = yDocToMarkdown(markdownToYDoc(once));
     expect(twice).toBe(once);
   });
 });
@@ -871,7 +850,7 @@ describe("a list nested inside a task item", () => {
 
   for (const [kind, markdown] of CASES) {
     it(`survives the Y.Doc round-trip as a ${kind} list`, () => {
-      expect(yDocToMarkdown(formatOneNote(markdown))).toBe(`${markdown}\n`);
+      expect(yDocToMarkdown(markdownToYDoc(markdown))).toBe(`${markdown}\n`);
     });
   }
 });
@@ -883,10 +862,7 @@ describe("a list nested inside a task item", () => {
 // deletion back to disk when such a document opens and settles.
 describe("desktop editor markdown import: indented code fences", () => {
   function bodyBlocks(markdown: string): JSONContent[] {
-    const root = yXmlFragmentToProseMirrorRootNode(
-      getDohcYDocBodyFragment(formatOneNote(markdown)),
-      getDohcProseMirrorSchema(),
-    ).toJSON() as JSONContent;
+    const root = noteEditorDoc(markdown).toJSON() as JSONContent;
     return root.content ?? [];
   }
 
@@ -933,12 +909,12 @@ describe("desktop editor markdown import: indented code fences", () => {
   });
 
   it("normalizes an indented fence to column 0 on export", () => {
-    const once = yDocToMarkdown(formatOneNote(" ```js\ncode\n ```"));
+    const once = yDocToMarkdown(markdownToYDoc(" ```js\ncode\n ```"));
     expect(once).toBe("```js\ncode\n```\n");
   });
 
   // An empty fence has no body. The codeBlock must be built with no content at
-  // all: a text node holding '' is schema-invalid, so formatOneNote would
+  // all: a text node holding '' is schema-invalid, so markdownToYDoc would
   // throw `RangeError: Empty text nodes are not allowed` and the document would
   // fail to open.
   it("imports an empty indented fence as a codeBlock with no text node", () => {
@@ -948,9 +924,9 @@ describe("desktop editor markdown import: indented code fences", () => {
     expect(blocks[0]?.attrs?.language).toBe("js");
     expect(codeText(blocks[0])).toBe("");
 
-    const once = yDocToMarkdown(formatOneNote(input));
+    const once = yDocToMarkdown(markdownToYDoc(input));
     expect(once).toBe("```js\n\n```\n");
-    expect(yDocToMarkdown(formatOneNote(once))).toBe(once);
+    expect(yDocToMarkdown(markdownToYDoc(once))).toBe(once);
   });
 
   // Boundary: four spaces is an indented code block, not a fence.
@@ -975,71 +951,6 @@ describe("desktop editor markdown import: indented code fences", () => {
   // tokenizer with a fence inside it.
   it("keeps a fence inside a plain blockquote quoted", () => {
     const input = ["> ```", "> code", "> ```"].join("\n");
-    expect(yDocToMarkdown(formatOneNote(input))).toBe(`${input}\n`);
-  });
-});
-
-describe("getDohcYDocSelectionSeed", () => {
-  it("walks only the first-node path, never a later sibling", () => {
-    const ydoc = new Y.Doc();
-    const bodyFragment = getDohcYDocBodyFragment(ydoc);
-    const firstParagraph = new Y.XmlElement("paragraph");
-    const bogusSibling = new Y.XmlElement("totallyNotARealNodeType");
-    // Types must be integrated into the doc (via the fragment) before their
-    // own content is populated, or Yjs logs an "Invalid access" advisory.
-    ydoc.transact(() => {
-      bodyFragment.push([firstParagraph, bogusSibling]);
-      firstParagraph.push([new Y.XmlText("first")]);
-      bogusSibling.push([new Y.XmlText("should never be read")]);
-    });
-
-    let seed: ReturnType<typeof getDohcYDocSelectionSeed>;
-    expect(() => {
-      seed = getDohcYDocSelectionSeed(ydoc);
-    }).not.toThrow();
-    expect(seed).toEqual({ type: "doc", content: [{ type: "paragraph" }] });
-
-    ydoc.destroy();
-  });
-
-  it("returns the first-node path only, dropping later top-level siblings", () => {
-    const ydoc = formatOneNote("First paragraph.\n\nSecond paragraph.");
-    expect(getDohcYDocSelectionSeed(ydoc)).toEqual({
-      type: "doc",
-      content: [{ type: "paragraph" }],
-    });
-    ydoc.destroy();
-  });
-
-  it("descends attrs and nested element paths, e.g. a task list", () => {
-    const ydoc = formatOneNote("- [ ] parent\n  - child one");
-    expect(getDohcYDocSelectionSeed(ydoc)).toEqual({
-      type: "doc",
-      content: [
-        {
-          type: "taskList",
-          content: [
-            {
-              type: "taskItem",
-              attrs: { checked: false },
-              content: [{ type: "paragraph" }],
-            },
-          ],
-        },
-      ],
-    });
-    ydoc.destroy();
-  });
-
-  it("returns undefined for an empty body", () => {
-    const ydoc = formatOneNote("");
-    expect(getDohcYDocSelectionSeed(ydoc)).toBeUndefined();
-    ydoc.destroy();
-  });
-
-  it("returns undefined for a frontmatter-only body", () => {
-    const ydoc = formatOneNote("---\ntitle: Plan\n---\n");
-    expect(getDohcYDocSelectionSeed(ydoc)).toBeUndefined();
-    ydoc.destroy();
+    expect(yDocToMarkdown(markdownToYDoc(input))).toBe(`${input}\n`);
   });
 });
