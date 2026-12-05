@@ -566,6 +566,8 @@ describe("CLI socket server", () => {
           token: "token",
         }),
         currentCredentialGeneration: () => 0,
+        currentSessionKey: () => null,
+        sessionChanging: () => false,
         localUserDisplayName: () => "Sam",
         agentDisplayName: async (agentId) =>
           listAgents(agentSettings).find((agent) => agent.id === agentId)?.name ?? "Agent",

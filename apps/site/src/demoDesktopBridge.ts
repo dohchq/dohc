@@ -287,6 +287,7 @@ type DemoDesktopBridge = Pick<
   | "getWorkspaceSettings"
   | "onWorkspaceActivity"
   | "onCloudSessionChanged"
+  | "cloudStatus"
   | "listChatChannels"
   | "listChatUnread"
   | "listChatChannelShares"
@@ -801,6 +802,9 @@ const demoBridge = {
   onCloudSessionChanged() {
     return () => {};
   },
+  async cloudStatus() {
+    return { connected: false, settled: true };
+  },
   async listChatChannels() {
     return { channels: demoChannelRecords(chat()), fileThreads: demoFileThreadRecords(chat()) };
   },
@@ -939,6 +943,7 @@ const demoBridge = {
         "you",
         payload.body,
         Date.now(),
+        { threadId: payload.threadId, messageId: payload.messageId },
       );
       const thread = demoThreadRecord(posted.chat, findDemoThread(posted.chat, posted.threadId));
       return {
@@ -959,6 +964,7 @@ const demoBridge = {
         "you",
         payload.body,
         Date.now(),
+        { messageId: payload.messageId },
       );
       return { chat: posted.chat, value: { message: demoMessageRecord(posted.message) } };
     });

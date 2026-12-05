@@ -97,6 +97,7 @@ import {
   type Workspace,
 } from "./DesktopWorkspaceShell";
 import { ReactionStoreProvider } from "./workbench/reactionStore";
+import { PendingSendsProvider } from "./workbench/pendingSends";
 import { resetOrphanedDrafts, useAllOrphanedDrafts } from "./orphanedDrafts";
 import { disposeEngineDocLeasesForTests } from "./collab/engineDocLease";
 import {
@@ -117,8 +118,10 @@ export function DesktopWorkspaceShell(
   const accountDeletion = useAccountDeletion();
   return (
     <ReactionStoreProvider workspaceId={props.workspace.workspaceId}>
-      <ProductionDesktopWorkspaceShell {...props} accountDeletion={accountDeletion.deletion} />
-      {accountDeletion.dialog}
+      <PendingSendsProvider workspaceId={props.workspace.workspaceId}>
+        <ProductionDesktopWorkspaceShell {...props} accountDeletion={accountDeletion.deletion} />
+        {accountDeletion.dialog}
+      </PendingSendsProvider>
     </ReactionStoreProvider>
   );
 }
@@ -715,6 +718,7 @@ function makeBaseBridge(
     getDroppedFilePaths: vi.fn((_files: File[]): string[] => []),
     cloudStatus: vi.fn(async (): Promise<CloudStatusResult> => ({
       connected: true,
+      settled: true,
       email: "me@dohc.test",
       serverUrl: "https://cloud.dohc.test",
       workspaceSynced: true,

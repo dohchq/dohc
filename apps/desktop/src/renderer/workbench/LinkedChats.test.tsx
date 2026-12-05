@@ -10,6 +10,7 @@ import { AgentThreadLinesProvider } from "./AgentThreadLines";
 import { deferred, type Deferred } from "../../testing/deferred";
 import { LinkedChatsPanel as ProductionLinkedChatsPanel } from "./LinkedChats";
 import { ReactionStoreProvider } from "./reactionStore";
+import { PendingSendsProvider } from "./pendingSends";
 import type { AboutFile } from "./About";
 import type { AccessContext } from "./accessReason";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -75,12 +76,14 @@ function LinkedChatsPanel(
   return (
     <WorkspaceSessionProvider workspaceId={props.workspaceId}>
       <ReactionStoreProvider workspaceId={props.workspaceId}>
-        <ProductionLinkedChatsPanel
-          notices={notices}
-          accessContext={accessContext}
-          links={links}
-          {...props}
-        />
+        <PendingSendsProvider workspaceId={props.workspaceId}>
+          <ProductionLinkedChatsPanel
+            notices={notices}
+            accessContext={accessContext}
+            links={links}
+            {...props}
+          />
+        </PendingSendsProvider>
       </ReactionStoreProvider>
     </WorkspaceSessionProvider>
   );
@@ -106,6 +109,8 @@ const bridgeMock = {
   readAgentThreadLines: vi.fn(),
   onAgentThreadLines: vi.fn(),
   onWorkspaceActivity: vi.fn(),
+  cloudStatus: vi.fn(),
+  onCloudSessionChanged: vi.fn(),
 };
 const activity = new Set<(event: { workspaceId?: string }) => void>();
 
@@ -128,6 +133,8 @@ beforeEach(() => {
     },
   );
   bridgeMock.markChatThreadRead.mockResolvedValue(undefined);
+  bridgeMock.cloudStatus.mockResolvedValue({ connected: false, settled: true });
+  bridgeMock.onCloudSessionChanged.mockReturnValue(() => undefined);
   bridgeMock.getObjectAccess.mockImplementation(async (input: { ref: unknown }) => ({
     ref: input.ref,
     rows: [],
@@ -752,12 +759,7 @@ describe("LinkedChatsPanel thread and file reads", () => {
     expect(await screen.findByTestId("linked-chats-panel")).toBeTruthy();
   });
 
-  it("opens a saved message's chat again from Try again only while About shows that chat", async () => {
-    const other = { ...searchThread, id: "thread-2", title: "Other" };
-    bridgeMock.listFileChats.mockResolvedValue({
-      fileObjectId: "object-1",
-      threads: [searchThread, other],
-    });
+  it("reads a chat again when a sent message saved but could not show", async () => {
     bridgeMock.listChatMessages.mockImplementation(async ({ threadId }: { threadId: string }) => ({
       messages: [{ ...message, id: `${threadId}-message`, threadId, body: `In ${threadId}` }],
     }));
@@ -766,7 +768,7 @@ describe("LinkedChatsPanel thread and file reads", () => {
       failure: "Error: The bookmark projection stopped.",
     });
     const onError = vi.fn();
-    const view = render(
+    render(
       <LinkedChatsPanel workspaceId="workspace-1" filePath="docs/plan.md" onError={onError} />,
     );
     const reads = (threadId: string) =>
@@ -780,25 +782,10 @@ describe("LinkedChatsPanel thread and file reads", () => {
     await openThread("thread-1");
     fireEvent.change(screen.getByTestId("linked-chat-composer"), { target: { value: "Ship it" } });
     fireEvent.click(screen.getByTestId("linked-chat-send"));
-    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
-    const again = onError.mock.lastCall?.[2] as () => void;
+    expect((screen.getByTestId("linked-chat-composer") as HTMLTextAreaElement).value).toBe("");
     await waitFor(() => expect(reads("thread-1")).toBe(2));
-
-    await userEvent.click(screen.getByTestId("linked-chat-back"));
-    await openThread("thread-2");
-    await act(async () => again());
-    expect(reads("thread-1")).toBe(2);
-    expect(screen.getByTestId("linked-chat-title").textContent).toBe("Other");
-    expect(screen.getByText("In thread-2")).toBeTruthy();
-
-    await userEvent.click(screen.getByTestId("linked-chat-back"));
-    await openThread("thread-1");
-    await act(async () => again());
-    expect(reads("thread-1")).toBe(4);
-
-    view.unmount();
-    again();
-    expect(reads("thread-1")).toBe(4);
+    await waitFor(() => expect(screen.queryByTestId("linked-chat-pending")).toBeNull());
+    expect(onError).not.toHaveBeenCalled();
   });
 });
 
@@ -963,8 +950,10 @@ describe("LinkedChats reactions through the workspace store", () => {
     const writes = controlledWrites();
     render(
       <ReactionStoreProvider workspaceId="workspace-1">
-        {openPanel("first")}
-        {openPanel("second")}
+        <PendingSendsProvider workspaceId="workspace-1">
+          {openPanel("first")}
+          {openPanel("second")}
+        </PendingSendsProvider>
       </ReactionStoreProvider>,
     );
     await ready("first");
@@ -1008,7 +997,9 @@ describe("LinkedChats reactions through the workspace store", () => {
     controlledWrites();
     render(
       <ReactionStoreProvider workspaceId="workspace-1">
-        {openPanel("panel", undefined, null)}
+        <PendingSendsProvider workspaceId="workspace-1">
+          {openPanel("panel", undefined, null)}
+        </PendingSendsProvider>
       </ReactionStoreProvider>,
     );
     const openThread = async (threadId: string) => {
@@ -1093,6 +1084,7 @@ describe("LinkedChatsPanel comment on the file", () => {
       workspaceId: "workspace-1",
       threadId: "thread-new",
       body: "Tighten the intro\nIt runs long.",
+      sessionKey: null,
     });
   });
 
@@ -1209,6 +1201,7 @@ describe("LinkedChatsPanel comment on a passage", () => {
         workspaceId: "workspace-1",
         threadId: "thread-new",
         body: "> the \\*launch\\* plan\n\nToo soon?",
+        sessionKey: null,
       }),
     );
     bridgeMock.listFileChats.mockResolvedValue({
@@ -1315,6 +1308,7 @@ describe("LinkedChatsPanel comment on a passage", () => {
         workspaceId: "workspace-1",
         threadId: "thread-new",
         body: "> plan\n\nToo soon?",
+        sessionKey: null,
       }),
     );
     expect(screen.getByTestId("linked-chat-title").textContent).toBe("Why Monday?");

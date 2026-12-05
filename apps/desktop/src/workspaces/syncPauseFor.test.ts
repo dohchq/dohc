@@ -47,6 +47,7 @@ it.each([
   expect(status.syncPause).toBeUndefined();
   const cloudStatus = CloudStatusResult.parse({
     connected: false,
+    settled: true,
     workspaceSyncOwned: true,
     workspaceSynced: !!entry.remote,
     syncPause: syncPauseFor(entry, "local"),

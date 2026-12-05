@@ -248,13 +248,13 @@ describe("Schedules run on", () => {
       .mockResolvedValueOnce(relay({ hostInstallId: "desk" }));
     install({ readScheduleHost });
     render(<ScheduleHostRow workspaceId="ws" />);
-    act(() => listeners.session?.({ sessionKey: "bo", phase: "changing" }));
+    act(() => listeners.session?.({ sessionKey: "bo", phase: "changing", settled: false }));
     await act(async () => first.resolve(relay()));
     expect(
       screen.queryByTestId("settings-row-schedule-host"),
       "the old account's answer",
     ).toBeNull();
-    act(() => listeners.session?.({ sessionKey: "bo", phase: "ready" }));
+    act(() => listeners.session?.({ sessionKey: "bo", phase: "ready", settled: true }));
     expect((await screen.findByTestId("schedule-host-desk")).getAttribute("aria-pressed")).toBe(
       "true",
     );

@@ -29,7 +29,8 @@ const bridgeMock = {
 
 function changeSession(sessionKey: string | null) {
   act(() => {
-    for (const listener of [...sessionListeners]) listener({ sessionKey, phase: "ready" });
+    for (const listener of [...sessionListeners])
+      listener({ sessionKey, phase: "ready", settled: true });
   });
 }
 

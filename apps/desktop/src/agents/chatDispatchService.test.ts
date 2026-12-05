@@ -2613,6 +2613,8 @@ describe("chatDispatchService", () => {
         warmCredentials: async () => undefined,
         currentCredentials: () => null,
         currentCredentialGeneration: () => 0,
+        currentSessionKey: () => null,
+        sessionChanging: () => false,
         localUserDisplayName: () => "Sam",
         agentDisplayName: async () => "Nova",
         agentIdsToWake: async (_body, dmAgentId) => (dmAgentId === null ? [] : [dmAgentId]),

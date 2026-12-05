@@ -32,7 +32,7 @@ const choiceValues = (prefix: string) =>
 
 describe("ChatsView polls", () => {
   it.each(["sent", "failed"] as const)(
-    "asks a poll in a comment and keeps it until it has %s",
+    "asks a poll in a comment and clears it at the press when the send %s",
     async (outcome) => {
       const user = userEvent.setup();
       bridgeMock.listChannelThreads.mockResolvedValue({ threads: [thread()] });
@@ -58,19 +58,24 @@ describe("ChatsView polls", () => {
           body: "Lunch?",
           needsDecision: true,
           options: ["Soup", "Salad"],
+          messageId: expect.stringMatching(/^message-/),
+          sessionKey: null,
         }),
       );
+      expect(screen.queryByTestId("chats-poll")).toBeNull();
+      expect((screen.getByTestId("chats-composer") as HTMLTextAreaElement).value).toBe("");
       if (outcome === "sent") {
-        await waitFor(() => expect(screen.queryByTestId("chats-poll")).toBeNull());
         expect(
           (await screen.findAllByTestId("chats-comment-poll-option")).map(
             (option) => option.textContent,
           ),
         ).toEqual(["Soup", "Salad"]);
       } else {
-        await waitFor(() => expect(onError).toHaveBeenCalledOnce());
-        expect(choiceValues("chats")).toEqual(["Soup", "Salad"]);
-        expect((screen.getByTestId("chats-composer") as HTMLTextAreaElement).value).toBe("Lunch?");
+        await waitFor(() =>
+          expect(screen.getByTestId("chats-pending-row").dataset.state).toBe("failed"),
+        );
+        expect(screen.getByTestId("chats-pending-row").textContent).toContain("Lunch?");
+        expect(onError).not.toHaveBeenCalled();
       }
     },
   );
@@ -312,7 +317,7 @@ describe("ChatsView sends that saved before a later step failed", () => {
   const threadReads = (threadId: string) =>
     bridgeMock.listChatMessages.mock.calls.filter(([input]) => input.threadId === threadId).length;
 
-  it("gives a comment that saved a Try again that reloads its thread, only while the window shows it", async () => {
+  it("reads a comment's thread again when the comment saved but could not show", async () => {
     const user = userEvent.setup();
     bridgeMock.listChannelThreads.mockResolvedValue({ threads: [thread()] });
     bridgeMock.listChatMessages.mockResolvedValue({ messages: [message()] });
@@ -324,23 +329,15 @@ describe("ChatsView sends that saved before a later step failed", () => {
     await user.click(await screen.findByTestId("chats-channel"));
     await user.click(await screen.findByTestId("chats-thread"));
     await user.type(screen.getByTestId("chats-composer"), "Lunch?");
-    fireEvent.keyDown(screen.getByTestId("chats-composer"), { key: "Enter" });
-    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
-    const again = onError.mock.lastCall?.[2] as () => void;
-
     bridgeMock.listChatMessages.mockResolvedValue({
       messages: [message(), message({ id: "message-2", body: "Lunch?" })],
     });
     const before = threadReads("thread-1");
-    act(() => again());
-    expect(threadReads("thread-1")).toBe(before + 1);
+    fireEvent.keyDown(screen.getByTestId("chats-composer"), { key: "Enter" });
+    await waitFor(() => expect(threadReads("thread-1")).toBe(before + 1));
     await waitFor(() => expect(bodies()).toContain("Lunch?"));
-
-    await user.click(screen.getByTestId("chats-thread-back"));
-    await screen.findByTestId("chats-channel-view");
-    const left = threadReads("thread-1");
-    act(() => again());
-    expect(threadReads("thread-1")).toBe(left);
+    expect(screen.queryByTestId("chats-pending")).toBeNull();
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it("clears a saved post and its poll and reloads the Group to list it, without opening it", async () => {
@@ -360,16 +357,11 @@ describe("ChatsView sends that saved before a later step failed", () => {
     onNavCommand.mockClear();
     fireEvent.click(screen.getByTestId("chats-new-thread-send"));
 
-    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
-    expect(onError).toHaveBeenCalledWith(
-      "Posted your message. dohc could not open it yet.",
-      failure,
-      expect.any(Function),
-    );
-    expect(onThreadStarted).toHaveBeenCalledOnce();
+    await waitFor(() => expect(onThreadStarted).toHaveBeenCalledOnce());
+    expect(onError).not.toHaveBeenCalled();
     expect((screen.getByTestId("chats-new-thread-composer") as HTMLTextAreaElement).value).toBe("");
     expect(screen.queryByTestId("chats-new-thread-poll")).toBeNull();
-    expect(groupReads()).toBe(before + 1);
+    await waitFor(() => expect(groupReads()).toBe(before + 1));
     expect((await screen.findByTestId("chats-thread")).dataset.threadId).toBe("thread-1");
     expect(screen.getByTestId("chats-channel-view")).toBeTruthy();
     expect(screen.queryByTestId("chats-thread-view")).toBeNull();
@@ -412,7 +404,7 @@ describe("ChatsView sends that saved before a later step failed", () => {
   });
 
   it.each(["post", "comment"] as const)(
-    "keeps a %s's draft when its send saved nothing",
+    "keeps a %s that saved nothing on its own row, out of the composer",
     async (kind) => {
       const user = userEvent.setup();
       const refusal = new Error("Engine busy");
@@ -427,9 +419,11 @@ describe("ChatsView sends that saved before a later step failed", () => {
       await user.type(await screen.findByTestId(composerId), "Lunch?");
       fireEvent.keyDown(screen.getByTestId(composerId), { key: "Enter" });
 
-      await waitFor(() => expect(onError).toHaveBeenCalledOnce());
-      expect(onError).toHaveBeenCalledWith(expect.any(String), refusal);
-      expect((screen.getByTestId(composerId) as HTMLTextAreaElement).value).toBe("Lunch?");
+      const rowId = kind === "post" ? "chats-new-thread-pending-row" : "chats-pending-row";
+      await waitFor(() => expect(screen.getByTestId(rowId).dataset.state).toBe("failed"));
+      expect(screen.getByTestId(rowId).textContent).toContain("Lunch?");
+      expect((screen.getByTestId(composerId) as HTMLTextAreaElement).value).toBe("");
+      expect(onError).not.toHaveBeenCalled();
     },
   );
 });

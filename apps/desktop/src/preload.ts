@@ -547,7 +547,11 @@ const bridge: DohcDesktopBridge = {
     return () => ipcRenderer.removeListener(CHANNELS.workspaceActivity, handler);
   },
   onCloudSessionChanged: (
-    listener: (event: { sessionKey: string | null; phase: "changing" | "ready" }) => void,
+    listener: (event: {
+      sessionKey: string | null;
+      phase: "changing" | "ready";
+      settled: boolean;
+    }) => void,
   ) => {
     // Validate the payload at the boundary like every main-sent event: the
     // listener only ever sees a string key or null, and one of the two
@@ -556,11 +560,11 @@ const bridge: DohcDesktopBridge = {
     const handler = (_event: unknown, payload: unknown) => {
       const record =
         payload !== null && typeof payload === "object"
-          ? (payload as { sessionKey?: unknown; phase?: unknown })
+          ? (payload as { sessionKey?: unknown; phase?: unknown; settled?: unknown })
           : {};
       const sessionKey = typeof record.sessionKey === "string" ? record.sessionKey : null;
       const phase = record.phase === "ready" ? ("ready" as const) : ("changing" as const);
-      listener({ sessionKey, phase });
+      listener({ sessionKey, phase, settled: record.settled === true });
     };
     ipcRenderer.on(CHANNELS.cloudSessionChanged, handler);
     return () => ipcRenderer.removeListener(CHANNELS.cloudSessionChanged, handler);

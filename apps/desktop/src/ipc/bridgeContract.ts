@@ -241,6 +241,11 @@ import {
 // The renderer never sees raw Electron APIs.
 
 const OPAQUE_ID = z.string().min(1).max(200);
+const newChatId = (kind: "message" | "thread") =>
+  z
+    .string()
+    .regex(new RegExp(`^${kind}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`));
+const SESSION_STAMP = z.string().min(1).max(1024).nullable();
 const CHAT_CHANNEL_SLUG = z
   .string()
   .min(1)
@@ -2946,6 +2951,8 @@ export type ChatResolveFailure = z.infer<typeof ChatResolveFailure>;
 export const SendChatMessagePayload = z.object({
   workspaceId: WORKSPACE_ID,
   threadId: OPAQUE_ID,
+  messageId: newChatId("message").optional(),
+  sessionKey: SESSION_STAMP.optional(),
   parentMessageId: OPAQUE_ID.optional(),
   body: CHAT_BODY,
   needsDecision: z.boolean().optional(),
@@ -3372,6 +3379,9 @@ export type ListChannelThreadsResult = z.infer<typeof ListChannelThreadsResult>;
 export const StartChannelThreadPayload = z.object({
   workspaceId: WORKSPACE_ID,
   channelId: OPAQUE_ID,
+  threadId: newChatId("thread").optional(),
+  messageId: newChatId("message").optional(),
+  sessionKey: SESSION_STAMP.optional(),
   body: CHAT_BODY,
   needsDecision: z.boolean().optional(),
   // A poll's choices. Implies needsDecision. The engine normalizes them.
@@ -4624,6 +4634,7 @@ export const CloudStatusResult = z.object({
   connected: z.boolean(),
   // The signed-in account (server and user id), as onCloudSessionChanged names it. Read from this computer.
   sessionKey: z.string().optional(),
+  settled: z.boolean(),
   email: z.string().optional(),
   serverUrl: z.string().optional(),
   relayUrl: z.string().optional(),
@@ -10063,7 +10074,11 @@ export interface DohcDesktopBridge
   // credential cache is mid-transition), "ready" is adoption end (run the
   // one revalidation against the settled session).
   onCloudSessionChanged(
-    listener: (event: { sessionKey: string | null; phase: "changing" | "ready" }) => void,
+    listener: (event: {
+      sessionKey: string | null;
+      phase: "changing" | "ready";
+      settled: boolean;
+    }) => void,
   ): () => void;
   // Application-menu clicks, validated against MenuCommand in the preload
   // before they reach renderer code. Returns an unsubscribe function.

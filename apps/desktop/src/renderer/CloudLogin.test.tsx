@@ -26,6 +26,7 @@ vi.mock("./bridge", () => ({
 
 const CONNECTED: CloudStatusResult = {
   connected: true,
+  settled: true,
   email: "ice@dohc.dev",
   serverUrl: "https://dohc.example.test",
 };

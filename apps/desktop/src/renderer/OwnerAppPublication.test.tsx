@@ -149,6 +149,7 @@ const api = {
   openExternalUrl: vi.fn(async () => undefined),
   cloudStatus: vi.fn(async (): Promise<CloudStatusResult> => ({
     connected: true,
+    settled: true,
     workspaceSynced: true,
   })),
   getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => syncedStatus),
@@ -205,7 +206,7 @@ describe("owner app publication", () => {
     vi.resetAllMocks();
     api.listRelayShareLinks.mockResolvedValue(page);
     api.publishOwnerApp.mockImplementation(answer);
-    api.cloudStatus.mockResolvedValue({ connected: true, workspaceSynced: true });
+    api.cloudStatus.mockResolvedValue({ connected: true, settled: true, workspaceSynced: true });
     api.getSyncStatus.mockResolvedValue(syncedStatus);
     api.getUserSettings.mockResolvedValue(phoneSettings(true));
     api.onLocalAppsChanged.mockImplementation(() => () => {});
@@ -1096,7 +1097,7 @@ describe("owner app publication", () => {
       await openLocal();
       await waitFor(() => expect(actions("prepareLocal")).toHaveLength(1));
       await expect(ready()).rejects.toThrow();
-      status({ connected: true, workspaceSynced: true });
+      status({ connected: true, settled: true, workspaceSynced: true });
       await ready();
     });
 

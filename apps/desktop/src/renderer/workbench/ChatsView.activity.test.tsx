@@ -829,7 +829,7 @@ describe("ChatsView read cursors", () => {
 });
 
 describe("ChatsView liveness", () => {
-  it("keeps a newer send busy when an abandoned thread send settles", async () => {
+  it("keeps the composer usable while sends are out, and shows each send only in its own thread", async () => {
     const user = userEvent.setup();
     const firstThread = thread({ id: "thread-1", title: "First thread" });
     const secondThread = thread({ id: "thread-2", title: "Second thread" });
@@ -859,9 +859,10 @@ describe("ChatsView liveness", () => {
     await user.click((await screen.findAllByTestId("chats-thread"))[1]!);
     const nextComposer = await screen.findByTestId("chats-composer");
     await user.clear(nextComposer);
+    expect(screen.queryByText("First send")).toBeNull();
     await user.type(nextComposer, "Second send{Enter}");
     await waitFor(() => expect(bridgeMock.sendChatMessage).toHaveBeenCalledTimes(2));
-    expect((screen.getByTestId("chats-composer") as HTMLTextAreaElement).disabled).toBe(true);
+    expect((screen.getByTestId("chats-composer") as HTMLTextAreaElement).disabled).toBe(false);
 
     await act(async () => {
       resolveFirstSend({
@@ -874,7 +875,6 @@ describe("ChatsView liveness", () => {
       await firstSend;
     });
 
-    expect((screen.getByTestId("chats-composer") as HTMLTextAreaElement).disabled).toBe(true);
     expect(screen.queryByText("First send")).toBeNull();
 
     await act(async () => {
@@ -888,14 +888,12 @@ describe("ChatsView liveness", () => {
       await secondSend;
     });
 
-    await waitFor(() =>
-      expect((screen.getByTestId("chats-composer") as HTMLTextAreaElement).disabled).toBe(false),
-    );
+    await waitFor(() => expect(screen.queryByTestId("chats-pending")).toBeNull());
     expect(bridgeMock.sendChatMessage).toHaveBeenCalledTimes(2);
     expect(screen.getByText("Second send")).toBeTruthy();
   });
 
-  it("keeps a preserved draft locked when returning to its in-flight thread", async () => {
+  it("shows a send still out on its row, with an empty composer, when returning to its thread", async () => {
     const user = userEvent.setup();
     bridgeMock.listChannelThreads.mockResolvedValue({ threads: [thread()] });
 
@@ -914,8 +912,9 @@ describe("ChatsView liveness", () => {
     await user.click(screen.getByTestId("chats-thread-back"));
     await user.click(await screen.findByTestId("chats-thread"));
     const restoredComposer = await screen.findByTestId("chats-composer");
-    expect((restoredComposer as HTMLTextAreaElement).value).toBe("Still sending");
-    expect((restoredComposer as HTMLTextAreaElement).disabled).toBe(true);
+    expect((restoredComposer as HTMLTextAreaElement).value).toBe("");
+    expect((restoredComposer as HTMLTextAreaElement).disabled).toBe(false);
+    expect(screen.getByTestId("chats-pending-row").textContent).toContain("Still sending");
 
     fireEvent.submit(restoredComposer.closest("form")!);
     expect(bridgeMock.sendChatMessage).toHaveBeenCalledTimes(1);
@@ -930,9 +929,7 @@ describe("ChatsView liveness", () => {
       await pendingSend;
     });
 
-    await waitFor(() =>
-      expect((screen.getByTestId("chats-composer") as HTMLTextAreaElement).disabled).toBe(false),
-    );
+    await waitFor(() => expect(screen.queryByTestId("chats-pending")).toBeNull());
     expect((screen.getByTestId("chats-composer") as HTMLTextAreaElement).value).toBe("");
     expect(bridgeMock.sendChatMessage).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Still sending")).toBeTruthy();

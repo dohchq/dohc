@@ -46,6 +46,7 @@ import { ChatLane } from "./ChatLane";
 import { focusMessage, TARGET_FLASH_MS } from "./landOnMessage";
 import { usePersonalChatFeed } from "./usePersonalChatFeed";
 import { useReactions, type ReactionView } from "./reactionStore";
+import { groupRows, PendingSendRows, usePendingSaved, usePendingSends } from "./pendingSends";
 import {
   AgentPresenceHint,
   UnreadPill,
@@ -745,7 +746,6 @@ export function ChatsView(props: {
     if (nav.level === "channel" && newThreadPoll && newThreadPoll.channelId !== nav.channel.id)
       setNewThreadPoll(null);
   }, [nav, poll, newThreadPoll]);
-  const [startingThread, setStartingThread] = useState(false);
   const [creatingGroup, setCreatingGroup] = useState(false);
   // A failed create the dialog showed and no retry fixed.
   const unreportedCreateFailure = useRef<{
@@ -803,7 +803,6 @@ export function ChatsView(props: {
   // conversation whose original promise is still in flight.
   const sendRequestGeneration = useRef(0);
   const inFlightSendByContext = useRef(new Map<string, number>());
-  const startingThreadRef = useRef(false);
   const liveToken = useRef(0);
   // Every reaction surface in this view (thread, DM, chat lane, post
   // previews, Home) writes and paints through the workspace's one store.
@@ -2346,90 +2345,86 @@ export function ChatsView(props: {
 
   // The anti-forum move: typing in the channel composer starts the chat.
   // One Enter = thread + first message; no title prompt exists on this path.
-  const startThread = useCallback(async () => {
+  const pending = usePendingSends();
+  const startThread = useCallback(() => {
     if (nav.level !== "channel") return;
     const body = newThreadBody.trim();
-    if (body.length === 0 || startingThread || startingThreadRef.current) return;
+    if (body.length === 0) return;
     const asked = openPollChoices(newThreadPoll);
     const options = asked ? pollChoicesToSend(asked) : null;
     if (asked && !options) return;
+    const references = extractChatFileReferences(body);
+    pending.send({
+      conversation: `posts:${nav.channel.id}`,
+      start: { channelId: nav.channel.id, lane: "posts" },
+      body,
+      ...(options ? { options } : {}),
+      ...(references.length > 0 ? { fileReferences: references } : {}),
+      target: { to: "chat-channel", channel: nav.channel.id },
+    });
+    setNewThreadBody("");
+    setNewThreadPoll(null);
+  }, [nav, newThreadBody, newThreadPoll, pending]);
+  usePendingSaved((saved) => {
+    const thread = nav.level === "thread" ? nav.thread.id : null;
+    if (saved.conversation === `thread:${thread}`) {
+      const sent = saved.message;
+      if (!sent) return refreshForActivity();
+      setMessages((current) =>
+        current.some((message) => message.id === sent.id) ? current : [...current, sent],
+      );
+      const asked = saved.decision;
+      if (asked)
+        setDecisions((current) =>
+          current.some((decision) => decision.messageId === asked.messageId)
+            ? current
+            : [...current, asked],
+        );
+      return;
+    }
+    if (!saved.conversation.startsWith("posts:")) return;
+    props.onThreadStarted?.();
+    const started = saved.thread;
+    const message = saved.message;
+    if (
+      !started ||
+      !message ||
+      nav.level !== "channel" ||
+      shownLane !== null ||
+      `posts:${nav.channel.id}` !== saved.conversation ||
+      newThreadBody.trim().length > 0 ||
+      newThreadPoll !== null ||
+      pending
+        .rows()
+        .some((row) => row.conversation === saved.conversation && row.state !== "failed")
+    )
+      return refreshForActivity();
     const channel = nav.channel;
-    const token = liveToken.current;
-    const context = activeSendContext.current;
-    startingThreadRef.current = true;
-    setStartingThread(true);
-    try {
-      const ticket = reactions.ticket();
-      const result = await bridge().startChannelThread({
-        workspaceId,
-        channelId: channel.id,
-        body,
-        ...(options ? { needsDecision: true, options } : {}),
-        ...(extractChatFileReferences(body).length > 0
-          ? { fileReferences: extractChatFileReferences(body) }
-          : {}),
-      });
-      if ("failure" in result) {
-        if (token !== liveToken.current) return;
-        // The post saved, so it is not posted again. The Group reloads to list it.
-        props.onThreadStarted?.();
-        setNewThreadBody("");
-        setNewThreadPoll(null);
-        reportUnshown("Posted your message. dohc could not open it yet.", result.failure, context);
-        return;
-      }
-      // The new message has no reactions yet; the start names the viewer.
+    if (saved.viewerAuthorId)
       reactions.ingest([
         {
-          threadId: result.thread.id,
-          messageIds: [result.message.id],
+          threadId: started.id,
+          messageIds: [message.id],
           reactions: [],
-          viewerAuthorId: result.viewerAuthorId,
-          ticket,
+          viewerAuthorId: saved.viewerAuthorId,
+          ticket: reactions.ticket(),
         },
       ]);
-      if (token !== liveToken.current) return;
-      if (result.waitsForTrust) props.onAgentWaitsForTrust?.(workspaceId);
-      props.onThreadStarted?.();
-      setNewThreadBody("");
-      setNewThreadPoll(null);
-      // The completion is the user's command landing: report it through the
-      // seam in the same tick as the nav write (see openConversation).
-      props.onNavCommand?.({ level: "thread", channel, thread: result.thread });
-      setNav({ level: "thread", channel, thread: result.thread });
-      setMessages([result.message]);
-      // A poll comes with its message, so it shows wherever the message does.
-      setDecisions(result.decision ? [result.decision] : []);
-      setAttachments(result.message.attachments ?? []);
-      setRunRecords({});
-      setDispatchState(NEW_CONVERSATION);
-      setDispatchActionBusy(false);
-      setReplyTarget(null);
-      setResolveTargetMessageId(null);
-      setPollOptionsSelected(new Map());
-      setPollOtherDrafts(new Map());
-      messageNodes.current.clear();
-      setChannelThreads((current) => [result.thread, ...current]);
-    } catch (error) {
-      if (token !== liveToken.current) return;
-      props.onError(ipcErrorMessage(error, "dohc could not start that chat."), error);
-    } finally {
-      startingThreadRef.current = false;
-      setStartingThread(false);
-    }
-  }, [
-    nav,
-    newThreadBody,
-    newThreadPoll,
-    props.onAgentWaitsForTrust,
-    props.onError,
-    props.onNavCommand,
-    props.onThreadStarted,
-    reactions,
-    reportUnshown,
-    startingThread,
-    workspaceId,
-  ]);
+    props.onNavCommand?.({ level: "thread", channel, thread: started });
+    setNav({ level: "thread", channel, thread: started });
+    setMessages([message]);
+    setDecisions(saved.decision ? [saved.decision] : []);
+    setAttachments(message.attachments ?? []);
+    setRunRecords({});
+    setDispatchState(NEW_CONVERSATION);
+    setDispatchActionBusy(false);
+    setReplyTarget(null);
+    setResolveTargetMessageId(null);
+    setPollOptionsSelected(new Map());
+    setPollOtherDrafts(new Map());
+    messageNodes.current.clear();
+    setChannelThreads((current) => [started, ...current]);
+  });
 
   const sendMessage = useCallback(async () => {
     if (nav.level !== "thread") return;
@@ -2451,6 +2446,24 @@ export function ChatsView(props: {
     const options = asked ? pollChoicesToSend(asked) : null;
     if (asked && (!options || trimmedBody.length === 0)) return;
     const parentMessageId = replyTarget?.messageId;
+    if (resolvingMessageId === null) {
+      const thread = nav.thread.id;
+      const references = extractChatFileReferences(body);
+      pending.send({
+        conversation: `thread:${thread}`,
+        threadId: thread,
+        ...(parentMessageId ? { parentMessageId } : {}),
+        body,
+        ...(options ? { options } : {}),
+        ...(references.length > 0 ? { fileReferences: references } : {}),
+        target: { to: "chat", thread, channel: nav.channel.id },
+      });
+      setComposer("");
+      setPoll(null);
+      setReplyTarget(null);
+      threadEndRef.current?.scrollIntoView({ block: "end" });
+      return;
+    }
     const request = ++sendRequestGeneration.current;
     inFlightSendByContext.current.set(sendContextKey, request);
     const requestOwnsActiveContext = () =>
@@ -4939,6 +4952,11 @@ export function ChatsView(props: {
             </ComposerNotice>
           ) : (
             <div ref={threadComposerRef} className="mx-auto w-full max-w-[640px] px-2 pt-2">
+              <PendingSendRows
+                show={(row) => row.conversation === `thread:${nav.thread.id}`}
+                testIdPrefix="chats"
+                className="mx-3 mb-2"
+              />
               <MentionComposer
                 inset="thread"
                 above={
@@ -5461,13 +5479,18 @@ export function ChatsView(props: {
               </ComposerNotice>
             ) : (
               <div className="mx-auto max-h-[60%] w-full max-w-[640px] shrink-0 overflow-y-auto px-2 pt-2">
+                <PendingSendRows
+                  show={groupRows(`posts:${nav.channel.id}`, nav.channel.id)}
+                  testIdPrefix="chats-new-thread"
+                  className="mx-3 mb-2"
+                />
                 <MentionComposer
                   inset="thread"
                   pinned
                   testIdPrefix="chats-new-thread"
                   composerId="chats-new-thread-composer"
                   value={newThreadBody}
-                  sending={startingThread}
+                  sending={false}
                   placeholder={`Post to #${nav.channel.name}`}
                   sendLabel="Start post"
                   candidates={mentionCandidates}
@@ -5479,7 +5502,7 @@ export function ChatsView(props: {
                   onPollChange={(next) =>
                     setNewThreadPoll(next && { ...next, channelId: nav.channel.id })
                   }
-                  onSend={() => void startThread()}
+                  onSend={startThread}
                   onRosterPick={agentOffer.onRosterPick}
                   rosterScope={agentOffer.scope}
                   agentOffer={agentOffer.offer}

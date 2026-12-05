@@ -10,6 +10,7 @@ import type {
 } from "../../ipc/bridgeContract";
 import { ChatsView as ProductionChatsView, type ChatPresenceCollaboration } from "./ChatsView";
 import { ReactionStoreProvider } from "./reactionStore";
+import { PendingSendsProvider } from "./pendingSends";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import type { DesktopUserSettings } from "../../settings/userSettings";
 import { settingsWithAgent } from "../../testing/agentSettings";
@@ -21,7 +22,9 @@ function ChatsView(props: TestChatsViewProps) {
   return (
     <WorkspaceSessionProvider workspaceId={props.workspaceId}>
       <ReactionStoreProvider workspaceId={props.workspaceId}>
-        <ProductionChatsView {...props} />
+        <PendingSendsProvider workspaceId={props.workspaceId}>
+          <ProductionChatsView {...props} />
+        </PendingSendsProvider>
       </ReactionStoreProvider>
     </WorkspaceSessionProvider>
   );
@@ -88,6 +91,7 @@ const bridgeMock = {
   // the presence tests must stub it even though they exercise a solo view.
   listChatChannelShares: vi.fn(),
   onCloudSessionChanged: vi.fn(),
+  cloudStatus: vi.fn(),
   shareChatChannel: vi.fn(),
   joinSharedChannel: vi.fn(),
   leaveSharedChannel: vi.fn(),
@@ -182,6 +186,7 @@ beforeEach(() => {
   bridgeMock.readChatDispatchPaused.mockResolvedValue({ paused: false });
   bridgeMock.onChatDispatchPaused.mockReturnValue(() => undefined);
   bridgeMock.onCloudSessionChanged.mockReturnValue(() => undefined);
+  bridgeMock.cloudStatus.mockResolvedValue({ connected: false, settled: true });
   bridgeMock.markChatThreadRead.mockResolvedValue({ lastReadSequence: 1, revision: 1 });
   bridgeMock.listChatReactions.mockResolvedValue({ reactions: [], viewerAuthorId: "you" });
   bridgeMock.listChatUnread.mockResolvedValue({ chats: [] });

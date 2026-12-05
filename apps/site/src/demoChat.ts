@@ -331,6 +331,7 @@ export function postDemoMessage(
   author: DemoMessage["author"],
   body: string,
   now: number,
+  ids: { threadId?: string; messageId?: string } = {},
 ): { chat: DemoChat; threadId: string; message: DemoMessage } {
   let threads = chat.threads;
   let threadId: string;
@@ -340,7 +341,7 @@ export function postDemoMessage(
   } else {
     if (!chat.channels.some((channel) => channel.id === to.channelId))
       throw new Error("This Group is no longer in the workspace.");
-    threadId = `thread-${now.toString(36)}-${chat.threads.length + 1}`;
+    threadId = ids.threadId ?? `thread-${now.toString(36)}-${chat.threads.length + 1}`;
     threads = [
       ...threads,
       {
@@ -355,6 +356,7 @@ export function postDemoMessage(
     ];
   }
   const posted = message(threadId, chat.messages.length, author, body, now);
+  if (ids.messageId) posted.id = ids.messageId;
   if ("parentMessageId" in to && to.parentMessageId) posted.parentMessageId = to.parentMessageId;
   const count = threadMessages(chat, threadId).length + 1;
   const next = {

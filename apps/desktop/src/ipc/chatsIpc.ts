@@ -595,11 +595,13 @@ export function registerChatsIpcHandlers<
       const scope = await requireChatScope(input.workspaceId);
       const host = chatWrites.host(chatWritePlace(scope), {
         writer: RENDERER,
+        ...(input.sessionKey === undefined ? {} : { sessionKey: input.sessionKey }),
         resolveAttachments: () => resolveChatFileReferences(scope, input.fileReferences),
         onSaved,
       });
       const reply = {
         threadId: input.threadId,
+        ...(input.messageId ? { messageId: input.messageId } : {}),
         ...(input.parentMessageId ? { parentMessageId: input.parentMessageId } : {}),
         body: input.body,
         ...(input.needsDecision !== undefined ? { needsDecision: input.needsDecision } : {}),
@@ -1234,6 +1236,7 @@ export function registerChatsIpcHandlers<
       const { workspace, store } = scope;
       const host = chatWrites.host(chatWritePlace(scope), {
         writer: RENDERER,
+        ...(input.sessionKey === undefined ? {} : { sessionKey: input.sessionKey }),
         resolveAttachments: () => resolveChatFileReferences(scope, input.fileReferences),
         onSaved,
       });
@@ -1241,6 +1244,8 @@ export function registerChatsIpcHandlers<
       // snippet.
       const message = {
         channelId: input.channelId,
+        ...(input.threadId ? { threadId: input.threadId } : {}),
+        ...(input.messageId ? { messageId: input.messageId } : {}),
         body: input.body,
         ...(input.needsDecision !== undefined ? { needsDecision: input.needsDecision } : {}),
         ...(input.options !== undefined ? { options: input.options } : {}),

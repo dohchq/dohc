@@ -303,3 +303,45 @@ describe("Chats Home", () => {
     });
   });
 });
+
+describe("a send that names its ids", () => {
+  it("keeps the thread and message ids the composer chose, and says the session is settled", async () => {
+    configureDemoDesktopBridge({
+      documents: [],
+      folders: [],
+      fixedPaths: [],
+      createFile: () => undefined,
+      createFolder: () => undefined,
+      movePath: () => undefined,
+      deletePath: () => () => undefined,
+    });
+    const bridge = window.dohcDesktop!;
+    const workspaceId = "marketing-demo";
+    await expect(bridge.cloudStatus({})).resolves.toMatchObject({ settled: true });
+    const channel = (await bridge.listChatChannels({ workspaceId })).channels[0]!;
+    const threadId = "thread-0f8fad5b-d9cb-469f-a165-70867728950e";
+    const started = await bridge.startChannelThread({
+      workspaceId,
+      channelId: channel.id,
+      threadId,
+      messageId: "message-0f8fad5b-d9cb-469f-a165-70867728950e",
+      body: "Ferry at noon.",
+    });
+    expect(started.message).toMatchObject({
+      id: "message-0f8fad5b-d9cb-469f-a165-70867728950e",
+      threadId,
+    });
+    const reply = await bridge.sendChatMessage({
+      workspaceId,
+      threadId,
+      messageId: "message-7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      body: "On it.",
+    });
+    expect(reply.message.id).toBe("message-7c9e6679-7425-40de-944b-e07fc1f90ae7");
+    const { messages } = await bridge.listChatMessages({ workspaceId, threadId });
+    expect(messages.map((message) => message.id)).toEqual([
+      "message-0f8fad5b-d9cb-469f-a165-70867728950e",
+      "message-7c9e6679-7425-40de-944b-e07fc1f90ae7",
+    ]);
+  });
+});

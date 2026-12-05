@@ -13,6 +13,11 @@ import { Overlay } from "./Overlay";
 import { atRiskOrphanedDraftIds, useAllOrphanedDrafts } from "./orphanedDrafts";
 import { RecoveryList } from "./RecoveryList";
 import { subscribeToTableChanges, tableChangesAtRisk } from "./transactionalWriteQueue";
+import {
+  pausePendingSends,
+  pendingSendsAtRisk,
+  subscribeToPendingSends,
+} from "./workbench/pendingSends";
 import { CopyButton } from "./ui/CopyButton";
 import { DangerButton, SecondaryButton } from "./ui/controls";
 import {
@@ -232,6 +237,7 @@ type ExitRisk = {
   reason: string;
   settling: boolean;
   text?: string;
+  copyLabel?: string;
   discard?: () => void;
 };
 
@@ -247,6 +253,7 @@ function changesAtRisk(): ExitRisk[] {
     ...(hasPendingYDocDeliveries() || hasPendingEditorDrafts() ? [DOCUMENTS] : []),
     ...collectionFieldWritesAtRisk(),
     ...tableChangesAtRisk(),
+    ...pendingSendsAtRisk(),
   ];
 }
 
@@ -281,10 +288,18 @@ async function settleWritesForExit(): Promise<void> {
       settlePendingEditorDrafts(),
       new Promise<void>((resolve) => {
         const check = () => {
-          const risks = [...collectionFieldWritesAtRisk(), ...tableChangesAtRisk()];
+          const risks = [
+            ...collectionFieldWritesAtRisk(),
+            ...tableChangesAtRisk(),
+            ...pendingSendsAtRisk(),
+          ];
           if (!risks.some((risk) => risk.settling && unapproved(risk))) resolve();
         };
-        stops = [subscribeToCollectionFieldWrites(check), subscribeToTableChanges(check)];
+        stops = [
+          subscribeToCollectionFieldWrites(check),
+          subscribeToTableChanges(check),
+          subscribeToPendingSends(check),
+        ];
         check();
       }),
     ]),
@@ -440,7 +455,11 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
   const [, refresh] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
     if (!warningOpen) return;
-    const stops = [subscribeToCollectionFieldWrites(refresh), subscribeToTableChanges(refresh)];
+    const stops = [
+      subscribeToCollectionFieldWrites(refresh),
+      subscribeToTableChanges(refresh),
+      subscribeToPendingSends(refresh),
+    ];
     return () => stops.forEach((stop) => stop());
   }, [warningOpen]);
   const changes = warningOpen ? changesAtRisk() : [];
@@ -457,6 +476,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
     if (active instanceof HTMLElement && !warningRef.current?.contains(active)) {
       returnFocusRef.current = active;
     }
+    pausePendingSends(true);
     setCloseWarning((current) =>
       current?.round !== undefined && warning.round === undefined ? current : warning,
     );
@@ -468,7 +488,10 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
     // is still deciding, resuming answers this window's part of it.
     const resume = closeWarning?.resume;
     setCloseWarning(null);
-    void resume?.();
+    const request = exitRequest;
+    void resume?.().then((unloading) => {
+      if (!unloading && request === exitRequest) pausePendingSends(false);
+    });
     // closeWarning is read once, at the moment the count reaches zero.
   }, [warningOpen, liveCount]);
   useEffect(() => {
@@ -555,6 +578,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
         if (exit === null) return;
         if (exit === "update") for (const listener of restartStoppedListeners) listener();
         rearmGuard();
+        pausePendingSends(false);
         setCloseWarning((current) => (current?.round === message.roundId ? null : current));
         return;
       }
@@ -668,7 +692,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
                       {risk.text === undefined ? null : (
                         <CopyButton
                           testId="recovery-change-copy"
-                          label="Copy value"
+                          label={risk.copyLabel ?? "Copy value"}
                           getText={() => risk.text ?? null}
                         />
                       )}
@@ -703,6 +727,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
                   const exit = round === undefined ? null : forgetRoundIntent(round);
                   if (closeWarning.kind === "update" || exit === "update")
                     for (const listener of restartStoppedListeners) listener();
+                  pausePendingSends(false);
                   setCloseWarning(null);
                   if (round !== undefined && exit !== null) {
                     rearmGuard();
@@ -757,6 +782,7 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
                     // silence, exactly as before: nothing new is at stake.
                     const uncovered = hasUnapprovedRisks();
                     rearmGuard();
+                    pausePendingSends(false);
                     if (uncovered) showCloseWarning({ kind, resume });
                   });
                 }}

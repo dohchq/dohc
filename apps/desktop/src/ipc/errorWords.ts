@@ -892,6 +892,8 @@ export function isT3CodeCannotAllowHere(error: unknown): boolean {
   return parse(error).code === T3_CODE_CANNOT_ALLOW_HERE;
 }
 
+export const CHAT_SESSION_HELD = "chat-session-held";
+
 /** The code an error carries, read back from the string main's IPC boundary sends. */
 export function refusalCode(error: unknown): string | undefined {
   return parse(error).code;

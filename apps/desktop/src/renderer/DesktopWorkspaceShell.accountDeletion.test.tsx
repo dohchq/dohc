@@ -39,11 +39,18 @@ function announceSession(sessionKey: string | null) {
 const server = "https://cloud.dohc.test";
 const SIGNED_IN = {
   connected: true,
+  settled: true,
   email: "me@dohc.test",
   serverUrl: server,
   workspaceSynced: false,
 };
-const SIGNED_OUT = { connected: false, email: "", serverUrl: "", workspaceSynced: false };
+const SIGNED_OUT = {
+  connected: false,
+  settled: true,
+  email: "",
+  serverUrl: "",
+  workspaceSynced: false,
+};
 const preview: ServerAccountDeletionPreview = {
   email: "me@dohc.test",
   server,

@@ -74,6 +74,7 @@ const memberView = (): WorkspaceMembersView => ({
 
 const status = (overrides: Partial<CloudStatusResult> = {}): CloudStatusResult => ({
   connected: true,
+  settled: true,
   email: "ice@test",
   serverUrl: "https://sync.test",
   workspaceSynced: true,

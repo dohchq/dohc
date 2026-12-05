@@ -16,6 +16,7 @@ describe("a dohc://connect link in an open workspace", () => {
     const bridge = makeBridge(Promise.resolve(null));
     bridge.cloudStatus.mockResolvedValue({
       connected: false,
+      settled: true,
       email: "",
       serverUrl: "",
       workspaceSynced: false,

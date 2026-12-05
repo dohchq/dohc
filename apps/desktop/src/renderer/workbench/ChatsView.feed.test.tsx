@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ChatsView as ProductionChatsView, type ChatsNav } from "./ChatsView";
 import { LinkedChatsPanel } from "./LinkedChats";
 import { ReactionStoreProvider } from "./reactionStore";
+import { PendingSendsProvider } from "./pendingSends";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import type { AboutNotices } from "./About";
 import type { AccessContext } from "./accessReason";
@@ -1330,24 +1331,31 @@ describe("Home and a file's chat share one reaction store", () => {
       .mockImplementationOnce(() => refused.promise);
     render(
       <ReactionStoreProvider workspaceId="workspace-a">
-        <WorkspaceSessionProvider workspaceId="workspace-a">
-          <ProductionChatsView
-            workspaceId="workspace-a"
-            onOpenFileChat={vi.fn()}
-            onError={onError}
-          />
-        </WorkspaceSessionProvider>
-        <div data-testid="file-chat">
-          <LinkedChatsPanel
-            workspaceId="workspace-a"
-            filePath="notes/topic.md"
-            initialThread={{ id: "thread-1", title: "Thread", createdAtMs: NOW, updatedAtMs: NOW }}
-            onError={onError}
-            notices={ABOUT_NOTICES}
-            accessContext={ACCESS_CONTEXT}
-            links={{ revision: 0, onOpenLink: vi.fn() }}
-          />
-        </div>
+        <PendingSendsProvider workspaceId="workspace-a">
+          <WorkspaceSessionProvider workspaceId="workspace-a">
+            <ProductionChatsView
+              workspaceId="workspace-a"
+              onOpenFileChat={vi.fn()}
+              onError={onError}
+            />
+          </WorkspaceSessionProvider>
+          <div data-testid="file-chat">
+            <LinkedChatsPanel
+              workspaceId="workspace-a"
+              filePath="notes/topic.md"
+              initialThread={{
+                id: "thread-1",
+                title: "Thread",
+                createdAtMs: NOW,
+                updatedAtMs: NOW,
+              }}
+              onError={onError}
+              notices={ABOUT_NOTICES}
+              accessContext={ACCESS_CONTEXT}
+              links={{ revision: 0, onOpenLink: vi.fn() }}
+            />
+          </div>
+        </PendingSendsProvider>
       </ReactionStoreProvider>,
     );
     await userEvent.click(await screen.findByTestId("chats-feed-link"));

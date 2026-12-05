@@ -32,6 +32,13 @@ import {
   type ChatMessageListHandle,
 } from "./chatMessages";
 import { useReactions, type ReactionView } from "./reactionStore";
+import {
+  PendingSendRows,
+  sessionAtPress,
+  sessionMovedSince,
+  usePendingSaved,
+  usePendingSends,
+} from "./pendingSends";
 import { CopyMessageLink } from "./messageLinks";
 import { useMessageDelete } from "./messageDelete";
 import { AgentThreadLines } from "./AgentThreadLines";
@@ -480,8 +487,27 @@ export function LinkedChatsPanel(props: {
       const body = quote === null ? trimmed : quotedCommentBody(quote, trimmed);
       const token = ++liveToken.current;
       const key = threadsKey;
+      const pressed = sessionAtPress();
+      const putBack = () => {
+        if (token !== liveToken.current) return;
+        const kept = !sessionMovedSince(pressed.epoch);
+        setCommenting(kept ? words : null);
+        setCommentQuote(kept ? quote : null);
+      };
       setSending(true);
+      setCommenting("");
+      setCommentQuote(null);
       try {
+        const stamp = await pressed.stamp;
+        if (stamp === undefined) {
+          putBack();
+          props.onError(
+            sessionMovedSince(pressed.epoch)
+              ? "dohc did not post your comment. Your account changed while it waited."
+              : "dohc could not check who is signed in.",
+          );
+          return;
+        }
         const created = await bridge().createFileChat({ workspaceId, path: filePath });
         const thread = quote === null ? created.thread : { ...created.thread, quote };
         setThreadsState((current) =>
@@ -490,12 +516,12 @@ export function LinkedChatsPanel(props: {
             : current,
         );
         setCommenting(null);
-        setCommentQuote(null);
         try {
           const result = await bridge().sendChatMessage({
             workspaceId,
             threadId: thread.id,
             body,
+            sessionKey: stamp,
           });
           if (token !== liveToken.current) return;
           // The comment saved, so its words stay out of the composer. Opening the chat shows it.
@@ -507,13 +533,14 @@ export function LinkedChatsPanel(props: {
             );
           else if (result.waitsForTrust) props.onAgentWaitsForTrust?.(workspaceId);
         } catch (error) {
-          if (token === liveToken.current) setComposer(body);
+          if (token === liveToken.current && !sessionMovedSince(pressed.epoch)) setComposer(body);
           props.onError(ipcErrorMessage(error, "dohc could not post that comment."), error);
           if (token !== liveToken.current) return;
         }
         void openThread(thread);
       } catch (error) {
         if (token !== liveToken.current) return;
+        putBack();
         props.onError(ipcErrorMessage(error, "dohc could not comment on this file."), error);
       } finally {
         setSending(false);
@@ -578,55 +605,30 @@ export function LinkedChatsPanel(props: {
     setCommenting((current) => current ?? "");
   }, [canComment, filePath, listedThreads, openThread, request, sending, workspaceId]);
 
-  const sendMessage = useCallback(async () => {
+  const pending = usePendingSends();
+  const sendMessage = useCallback(() => {
     const thread = activeThread;
     const body = composer.trim();
-    if (!thread || body.length === 0 || sending) return;
-    const token = liveToken.current;
-    setSending(true);
-    try {
-      const result = await bridge().sendChatMessage({
-        workspaceId,
-        threadId: thread.id,
-        body,
-      });
-      if (token !== liveToken.current) return;
-      setComposer("");
-      if ("failure" in result) {
-        // The message saved, so the chat reloads to show it.
-        reportUnshown("Sent your message. dohc could not show it yet.", result.failure, thread);
-        void openThread(thread);
-        return;
-      }
-      if (result.waitsForTrust) props.onAgentWaitsForTrust?.(workspaceId);
-      // A read after the save may already show it, maybe deleted since.
-      setMessages((current) =>
-        current.some((message) => message.id === result.message.id)
-          ? current
-          : [...current, result.message],
-      );
-      listRef.current?.scrollToEnd();
-    } catch (error) {
-      if (token !== liveToken.current) return;
-      props.onError(ipcErrorMessage(error, "dohc could not send that message."), error);
-    } finally {
-      // Reset unconditionally: switching threads/files bumps liveToken
-      // without resetting `sending`, so a token-gated reset could leave this
-      // panel instance's composer disabled forever. The token guard on the
-      // `sending` Read (line above the IPC call) already prevents concurrent
-      // sends, so an unconditional reset is race-free.
-      setSending(false);
-    }
-  }, [
-    activeThread,
-    composer,
-    openThread,
-    props.onAgentWaitsForTrust,
-    props.onError,
-    reportUnshown,
-    sending,
-    workspaceId,
-  ]);
+    if (!thread || body.length === 0) return;
+    pending.send({
+      conversation: `thread:${thread.id}`,
+      threadId: thread.id,
+      body,
+      target: { to: "chat", thread: thread.id },
+    });
+    setComposer("");
+    listRef.current?.scrollToEnd();
+  }, [activeThread, composer, pending]);
+  usePendingSaved((saved) => {
+    const thread = activeThread;
+    if (!thread || saved.conversation !== `thread:${thread.id}`) return;
+    const message = saved.message;
+    if (!message) return void openThread(thread);
+    // A read after the save may already show it, maybe deleted since.
+    setMessages((current) =>
+      current.some((each) => each.id === message.id) ? current : [...current, message],
+    );
+  });
 
   // Reactions go through the workspace's reaction store, shared
   // with every Chats surface: this thread's rows as the store knows them.
@@ -799,17 +801,24 @@ export function LinkedChatsPanel(props: {
         {readOnly ? (
           <ReadOnlyNotice reason={readOnlyReason!} />
         ) : (
-          <ChatComposer
-            pinned
-            testIdPrefix="linked-chat"
-            composerId="linked-chat-composer"
-            value={composer}
-            sending={sending}
-            placeholder="Write a message…"
-            sendLabel="Send message"
-            onChange={setComposer}
-            onSend={() => void sendMessage()}
-          />
+          <>
+            <PendingSendRows
+              show={(row) => row.conversation === `thread:${activeThread.id}`}
+              testIdPrefix="linked-chat"
+              className="mx-3 mb-2"
+            />
+            <ChatComposer
+              pinned
+              testIdPrefix="linked-chat"
+              composerId="linked-chat-composer"
+              value={composer}
+              sending={false}
+              placeholder="Write a message…"
+              sendLabel="Send message"
+              onChange={setComposer}
+              onSend={sendMessage}
+            />
+          </>
         )}
       </div>
     );
