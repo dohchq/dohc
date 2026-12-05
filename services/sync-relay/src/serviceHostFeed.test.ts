@@ -1640,6 +1640,7 @@ it("admits the engine's own settlement batch for its hosted document, both ways"
     hosted: held,
     departed: new Set<string>(),
     shared: held,
+    editShared: new Set(held.keys()),
     settling: new Map(),
     token: "token",
   };

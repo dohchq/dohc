@@ -1,4 +1,6 @@
 import { createLiveMarkdownRegistrationValidator } from "@dohc/ydoc-projection/live-journal-validation";
+import { NoteDoesNotFitError } from "@dohc/ydoc-projection";
+import { buildRichdocSeed } from "@dohc/workspace-engine-client";
 import {
   createLiveMarkdownJournalValidator,
   type LiveMarkdownJournalTiming,
@@ -10,6 +12,18 @@ const send = process.send?.bind(process);
 if (!send) throw new Error("Live validation requires a child process.");
 process.on("message", (message) => {
   const work = message as LiveValidationWork;
+  if (work.kind === "seed") {
+    try {
+      send({ kind: "seed", update: buildRichdocSeed(work.input.markdown, work.input.clientId) });
+    } catch (error) {
+      send(
+        error instanceof NoteDoesNotFitError
+          ? { kind: "seed-does-not-fit" }
+          : { kind: "failed", errorClass: error instanceof Error ? error.name : typeof error },
+      );
+    }
+    return;
+  }
   if (work.kind === "activation") {
     send(validateOrdinaryActivation(work.input, work.policy));
     return;

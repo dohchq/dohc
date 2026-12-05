@@ -49,6 +49,7 @@ export type YdocOpenParams = JsonObject & {
   // The largest seed this client reads as a blob when it is past the engine's
   // in-band cap. Without it, such a seed refuses the open.
   seedLimitBytes?: number;
+  requireExactSeed?: boolean;
 };
 
 // Declared write provenance beside the actor origin: the kind of actor that

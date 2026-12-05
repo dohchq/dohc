@@ -45,7 +45,9 @@ export type LiveValidationWork = { policy: OrderedLiveUpdateCutPolicy } & (
   | { kind: "journal"; input: Parameters<OwnerOutboxAdmission["validate"]>[0] }
   | { kind: "settlement"; input: SettlementNormalizationInput }
   | { kind: "activation"; input: OrdinaryActivationWork }
+  | { kind: "seed"; input: { markdown: string; clientId: number } }
 );
+type SeedBuild = { kind: "seed"; update: Uint8Array } | { kind: "seed-does-not-fit" };
 /** What the worker adds to a journal verdict about its own time. */
 type WorkerTiming = { replayMs?: number; projectionMs?: number; workerMs: number };
 type CapacityRetry = {
@@ -250,7 +252,7 @@ export function createLiveValidationExecutor(
   ): Promise<Result | CapacityRetry> {
     signal?.throwIfAborted();
     if (closed) throw new Error("Live validation closed.");
-    const auxiliary = work.kind === "activation";
+    const auxiliary = work.kind === "activation" || work.kind === "seed";
     const slot =
       auxiliary && [...slots].some((slot) => slot.auxiliary)
         ? undefined
@@ -336,10 +338,13 @@ export function createLiveValidationExecutor(
         fail(error);
       }
       // A malformed input still reaches the child, which fails it.
-      if (timed?.input?.document)
+      if (timed?.input?.document || work.kind === "seed")
         void slot.ready.then(() => {
           if (done) return;
-          timer = setTimeout(() => overrun(checkedInput(timed)), checkTimeLimitMs);
+          timer = setTimeout(() => {
+            if (timed) overrun(checkedInput(timed));
+            else fail(new LiveValidatorFailure("SeedBuildOverrun"));
+          }, checkTimeLimitMs);
           // The busy child keeps the relay alive; the timer need not.
           timer.unref();
         });
@@ -410,6 +415,13 @@ export function createLiveValidationExecutor(
   return {
     validator,
     ordinaryActivation,
+    buildSeed(markdown: string, clientId: number, signal: AbortSignal) {
+      return submit<SeedBuild>(
+        { kind: "seed", policy: WORKER_LIVE_VALIDATION_POLICY, input: { markdown, clientId } },
+        { kind: "seed-does-not-fit" },
+        signal,
+      );
+    },
     async normalizeSettlement(input: SettlementNormalizationInput, signal?: AbortSignal) {
       return submit<SettlementNormalizationResult>(
         { kind: "settlement", policy: WORKER_LIVE_VALIDATION_POLICY, input },

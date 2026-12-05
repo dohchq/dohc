@@ -32,6 +32,7 @@ export type LiveDocumentRow = {
     | "session-host-refused"
     | "session-host-diverged"
     | "live-document-without-lineage"
+    | "live-seed-fidelity-refused"
     | "live-document-too-large"
     | "live-edit-unadmitted"
     | "conflict-parent-withheld"
@@ -261,6 +262,7 @@ function statusLabel(row: LiveDocumentRow): string {
     return row.record?.reason === "start-failed" ? "Cannot start" : "Stopped by the server";
   if (row.reason === "session-host-diverged") return "Out of sync with server";
   if (row.reason === "live-document-without-lineage") return "Not started";
+  if (row.reason === "live-seed-fidelity-refused") return "Markdown needs changes";
   if (row.reason === "live-document-too-large") return "Too large";
   if (row.reason === "live-edit-unadmitted") return "Edit not applied";
   if (row.reason === "conflict-parent-withheld") return "Cannot resume";
@@ -1066,6 +1068,14 @@ export function LiveDocumentsDialog({
                 !(busy?.kind === "stop" && busy.objectId === row.objectId) ? (
                   <p className="m-0 basis-full text-[12px] text-muted">
                     Open this page once in dohc so it can sync live, then resume live editing.
+                  </p>
+                ) : null}
+                {row.reason === "live-seed-fidelity-refused" &&
+                !row.stopping &&
+                !pendingStops.has(row.objectId) ? (
+                  <p className="m-0 basis-full text-[12px] text-muted">
+                    Live editing would change this file's Markdown. The file is unchanged. Edit the
+                    Markdown to try again, or choose Resume live editing.
                   </p>
                 ) : null}
                 {row.reason === "live-document-too-large" ? (

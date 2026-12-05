@@ -508,7 +508,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     nowMs: number,
     cause: (
       enrollment: serviceHostEnrollmentStorage.ServiceHostEnrollment,
-    ) => serviceHostEnrollmentStorage.LiveNoteStartFailure,
+    ) => serviceHostEnrollmentStorage.LiveNoteStartFailure | undefined,
   ) {
     return serviceHostEnrollmentStorage.failLapsedLiveNoteStarts(this, nowMs, cause);
   }

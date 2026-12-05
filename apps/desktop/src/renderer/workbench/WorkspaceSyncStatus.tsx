@@ -103,6 +103,7 @@ function liveDeliveryLabel(
     return "Live editing stopped";
   if (
     reason === "live-document-without-lineage" ||
+    reason === "live-seed-fidelity-refused" ||
     reason === "live-history-over-budget" ||
     reason === "live-start-failing"
   )

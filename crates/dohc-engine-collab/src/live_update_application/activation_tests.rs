@@ -11,6 +11,7 @@ fn reader_owner_base_and_activation_hold_without_a_reader() {
     let mut f = reader_imported_fixture();
     let before = f.doc.canonical_content_sha256();
     let source = OwnerSeedSource {
+        require_exact: false,
         moment_id: "original".into(),
         blob_sha256: f.cut.source_digest.clone(),
     };
@@ -855,6 +856,7 @@ fn prove_owner(
     resolver: &crate::reader_resolver::ReaderResolver,
 ) -> Result<bool, CollabError> {
     let source = OwnerSeedSource {
+        require_exact: false,
         moment_id: f.cut.source_moment_id.clone(),
         blob_sha256: f.cut.source_digest.clone(),
     };

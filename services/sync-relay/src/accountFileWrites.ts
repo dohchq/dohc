@@ -13,6 +13,7 @@ import {
   workspaceNameError,
 } from "@dohc/workspace-contracts/workspace-paths";
 import { meetsEnginePathBounds, validateUserWritePath } from "@dohc/workspace-core";
+import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import {
   DaemonRefusalError,
   openEngineYdocProviderSession,
@@ -176,6 +177,7 @@ export async function seedRichDocLineage(
     readonly path: string;
     readonly objectId: string;
     readonly force?: boolean;
+    readonly buildExactRichdocSeed?: (markdown: string, clientId: number) => Promise<Uint8Array>;
   },
 ): Promise<void> {
   if (
@@ -191,10 +193,14 @@ export async function seedRichDocLineage(
     expectedObjectId: input.objectId,
     contentKind: "richdoc",
     seedAbsentLineage: true,
+    ...(input.buildExactRichdocSeed && {
+      buildExactRichdocSeed: input.buildExactRichdocSeed,
+      largeSeed: { workspaceId: input.workspaceId, maxBytes: LIVE_MARKDOWN_MAX_BYTES },
+    }),
     onRemoteUpdate: () => undefined,
   });
   try {
-    await session.close({ settle: false });
+    await session.close({ settle: false, settleOnRefusal: false });
   } catch (error) {
     await session.evict().catch(() => undefined);
     throw error;

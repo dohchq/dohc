@@ -80,6 +80,7 @@ export interface EngineYdocProviderSessionOptions {
   // Forwarded to the adapter: false when the caller already holds the
   // document's canonical state and will replay it into this generation.
   seedAbsentLineage?: boolean;
+  buildExactRichdocSeed?: (markdown: string, clientId: number) => Promise<Uint8Array>;
   // Forwarded to the adapter: reads a seed past the in-band cap as a blob.
   largeSeed?: LargeSeedReading;
   // `head` comes with a resync's state and with this session's own settle.
@@ -223,6 +224,9 @@ export async function openEngineYdocProviderSession(
         ? { seedAbsentLineage: options.seedAbsentLineage }
         : {}),
       ...(options.largeSeed ? { largeSeed: options.largeSeed } : {}),
+      ...(options.buildExactRichdocSeed
+        ? { buildExactRichdocSeed: options.buildExactRichdocSeed }
+        : {}),
     });
   } catch (error) {
     if (ownsAdapter) adapter.dispose();

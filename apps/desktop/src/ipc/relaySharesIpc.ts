@@ -308,6 +308,7 @@ function ownerLiveDocumentCanResume(document: {
   return (
     document.reason === "session-host-refused" ||
     document.reason === "live-document-without-lineage" ||
+    document.reason === "live-seed-fidelity-refused" ||
     document.reason === "live-edit-unadmitted" ||
     document.reason === "live-start-failing" ||
     document.reason === "live-history-over-budget" ||

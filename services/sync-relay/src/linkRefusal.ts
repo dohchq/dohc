@@ -37,6 +37,7 @@ export type LiveNoteStanding = "starting" | "off";
 const OWNER_CLEARED_REASONS = new Set([
   "session-host-refused",
   "live-document-without-lineage",
+  "live-seed-fidelity-refused",
   "live-edit-unadmitted",
 ]);
 

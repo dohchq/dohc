@@ -339,6 +339,8 @@ struct YdocOpenParams {
     /// open.
     #[serde(default)]
     seed_limit_bytes: Option<usize>,
+    #[serde(default)]
+    require_exact_seed: bool,
 }
 
 #[derive(Serialize)]
@@ -1501,6 +1503,12 @@ impl EngineService {
             .as_deref()
             .map(parse_ydoc_content_kind)
             .transpose()?;
+        if params.require_exact_seed && requested_kind != Some(ContentKind::Richdoc) {
+            return Err(WireError::new(
+                ErrorCode::InvalidParams,
+                "requireExactSeed requires contentKind richdoc",
+            ));
+        }
         if params.seed_from_artifact && requested_kind != Some(ContentKind::Scene) {
             return Err(WireError::new(
                 ErrorCode::InvalidParams,
@@ -1845,7 +1853,10 @@ impl EngineService {
                 author_settlement: AuthorSettlementQueue::default(),
                 last_settled_sha: None,
                 open_head_sha,
-                owner_seed_source: state.owner_seed_source,
+                owner_seed_source: state.owner_seed_source.map(|mut source| {
+                    source.require_exact = params.require_exact_seed;
+                    source
+                }),
                 _lease: lease,
             },
         );

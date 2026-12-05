@@ -758,7 +758,7 @@ export function liveNoteStarted(
 export function failLapsedLiveNoteStarts(
   storage: StorageContext,
   nowMs: number,
-  cause: (enrollment: ServiceHostEnrollment) => LiveNoteStartFailure,
+  cause: (enrollment: ServiceHostEnrollment) => LiveNoteStartFailure | undefined,
 ): readonly ServiceHostEnrollment[] {
   const now = timestamp(nowMs);
   storage.captureStanding();
@@ -771,13 +771,15 @@ export function failLapsedLiveNoteStarts(
     .filter((enrollment) => covered(storage, enrollment, now));
   return lapsed.flatMap((enrollment) => {
     const { workspaceId, objectId } = enrollment;
+    const failure = cause(enrollment);
+    if (failure === undefined) return [];
     return storage.moveLiveNote({
       workspaceId,
       objectId,
       generation: enrollment.note.generation,
       nowMs: now,
       move: "start-failed",
-      cause: cause(enrollment),
+      cause: failure,
     }).moved
       ? [readByObject(storage, workspaceId, objectId)!]
       : [];

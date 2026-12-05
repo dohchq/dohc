@@ -328,10 +328,10 @@ pub(crate) fn record_push_refusals_in_tx(
         });
     }
     for refusal in refusals {
-        let journaled: bool = tx
+        let journaled: Option<String> = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM replication_log WHERE workspace_id=?1 \
-                 AND origin_id=?2 AND origin_seq=?3 AND op_kind=?4 AND imported=0)",
+                "SELECT payload_json FROM replication_log WHERE workspace_id=?1 \
+                 AND origin_id=?2 AND origin_seq=?3 AND op_kind=?4 AND imported=0",
                 params![
                     workspace_id,
                     refusal.origin_id,
@@ -340,9 +340,13 @@ pub(crate) fn record_push_refusals_in_tx(
                 ],
                 |row| row.get(0),
             )
+            .optional()
             .map_err(SyncError::corrupt)?;
-        if !journaled {
+        let Some(journaled) = journaled else {
             return Err(SyncError::CoordinateDiverged);
+        };
+        if refusal.op_kind == "ydoc.update" {
+            discard_refused_hosted_seed(tx, workspace_id, refusal, &journaled)?;
         }
         let reason = push_refusal(workspace_id, refusal).reason;
         tx.execute(
@@ -359,6 +363,44 @@ pub(crate) fn record_push_refusals_in_tx(
             ],
         )
         .map_err(SyncError::persist)?;
+    }
+    Ok(())
+}
+
+fn discard_refused_hosted_seed(
+    tx: &rusqlite::Transaction<'_>,
+    workspace_id: &str,
+    refusal: &crate::HostedPushRefusal,
+    payload: &str,
+) -> Result<(), SyncError> {
+    let payload: serde_json::Value = serde_json::from_str(payload).map_err(SyncError::corrupt)?;
+    let (Some(object), Some(claim), Some(digest)) = (
+        payload["objectId"].as_str(),
+        payload["lineageClaimId"].as_str(),
+        payload["seedBlobSha256"].as_str(),
+    ) else {
+        return Ok(());
+    };
+    if payload["isBaseState"] != true || payload["versionId"] != "main" {
+        return Ok(());
+    }
+    let key = dohc_engine_collab::DocKey::new(workspace_id, "main", object)
+        .map_err(SyncError::corrupt)?;
+    if dohc_engine_collab::pristine_seed_lineage_source(tx, &key)
+        .map_err(SyncError::corrupt)?
+        .as_deref()
+        != Some(digest)
+    {
+        return Ok(());
+    }
+    let deleted = tx.execute(
+        "DELETE FROM ydoc_docs WHERE workspace_id=?1 AND version_id='main' AND object_id=?2
+           AND lineage_claim_id=?3 AND base_origin_id=?4 AND base_origin_seq=?5 AND base_relay_seq IS NULL",
+        params![workspace_id, object, claim, refusal.origin_id, refusal.origin_seq],
+    ).map_err(SyncError::persist)?;
+    if deleted != 0 {
+        dohc_engine_collab::author_coverage::reset_in(tx, &key, false)
+            .map_err(SyncError::corrupt)?;
     }
     Ok(())
 }
