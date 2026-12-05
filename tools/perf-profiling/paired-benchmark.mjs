@@ -1,10 +1,15 @@
 // Runs a baseline and a candidate package alternately, one unprofiled packaged-benchmark run per
 // invocation, in ABBA order: pair 1 runs baseline first, pair 2 candidate first, and so on. Each
-// invocation takes profiling admission itself. compare-paired-benchmark.mjs reads the result.
+// invocation takes profiling admission itself. A run that admission refuses or interrupts waits for
+// the host and redoes its whole pair. compare-paired-benchmark.mjs reads the result.
 import { spawn } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { createReadStream, existsSync } from "node:fs";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { profilingHostContext } from "./admission.mjs";
 import { createEvidenceDirectory } from "./packaged-benchmark-options.mjs";
 
 // The harness arguments for each journey's scenario. Every run passes `--runs 1`.
@@ -21,7 +26,7 @@ export const JOURNEYS = {
   "chat-composer": ["--scenario", "chat-composer", "--files", "5000"],
 };
 
-const usage = `node tools/perf-profiling/paired-benchmark.mjs --baseline-binary <dohc.exe> --baseline-commit <40-digit SHA> --candidate-binary <dohc.exe> --candidate-commit <40-digit SHA> --output <new directory> [--pairs 5] [--startup-pairs 10] [--journeys ${Object.keys(JOURNEYS).join(",")}]`;
+const usage = `node tools/perf-profiling/paired-benchmark.mjs --baseline-binary <dohc.exe> --baseline-commit <40-digit SHA> --candidate-binary <dohc.exe> --candidate-commit <40-digit SHA> --output <new directory, or one holding paired.json to resume> [--pairs 5] [--startup-pairs 10] [--journeys ${Object.keys(JOURNEYS).join(",")}] [--max-wait-hours 8]`;
 
 export function parsePairedOptions(argv) {
   const args = new Map();
@@ -39,6 +44,7 @@ export function parsePairedOptions(argv) {
         "pairs",
         "startup-pairs",
         "journeys",
+        "max-wait-hours",
       ].includes(key)
     )
       throw Error(`Unknown option: ${argv[index]}\n${usage}`);
@@ -70,6 +76,9 @@ export function parsePairedOptions(argv) {
   for (const journey of journeys)
     if (!Object.hasOwn(JOURNEYS, journey)) throw Error(`Unknown journey ${journey}\n${usage}`);
   if (new Set(journeys).size !== journeys.length) throw Error("--journeys repeats a journey");
+  const maxWaitHours = Number(args.get("max-wait-hours") ?? 8);
+  if (!Number.isFinite(maxWaitHours) || maxWaitHours <= 0)
+    throw Error("--max-wait-hours must be a positive number");
   return {
     baseline: { binary: resolve(args.get("baseline-binary")), commit: args.get("baseline-commit") },
     candidate: {
@@ -80,6 +89,7 @@ export function parsePairedOptions(argv) {
     pairs,
     startupPairs,
     journeys,
+    maxWaitHours,
   };
 }
 
@@ -109,6 +119,11 @@ export function pairedPlan({ pairs, startupPairs, journeys }) {
   return plan;
 }
 
+/** Every run's harness settings for a journey: one run with profiling admission. */
+export function harnessSettings(journey) {
+  return ["--runs", "1", "--admission", "true", ...JOURNEYS[journey]];
+}
+
 export function harnessArgs(options, planned) {
   const side = options[planned.side];
   return [
@@ -121,10 +136,194 @@ export function harnessArgs(options, planned) {
     join(options.output, planned.directory),
     "--label",
     planned.side,
-    "--runs",
-    "1",
-    ...JOURNEYS[planned.journey],
+    ...harnessSettings(planned.journey),
   ];
+}
+
+export const ADMISSION_REFUSAL = "Profiling deferred for registered host work";
+const busyLanes = (context) =>
+  (context?.lanes ?? []).filter((lane) => lane.owners.length || lane.waiters.length);
+
+/**
+ * Whether profiling admission refused or interrupted a failed run, from its receipt. Admission
+ * aborts the run whenever it observes registered host work, so a busy observation counts even when
+ * the abort surfaced as another error.
+ */
+export function admissionRefused(receipt) {
+  return Boolean(
+    receipt?.error?.includes(ADMISSION_REFUSAL) ||
+    receipt?.hostContext?.observations?.some((context) => busyLanes(context).length),
+  );
+}
+
+/** The plan's runs grouped by pair: both sides of one journey's pair, in run order. */
+export function pairUnits(plan) {
+  const units = [];
+  for (const planned of plan) {
+    const last = units.at(-1);
+    if (last?.[0].pair === planned.pair && last[0].journey === planned.journey) last.push(planned);
+    else units.push([planned]);
+  }
+  return units;
+}
+
+const sameUnit = (a, b) => a.pair === b.pair && a.journey === b.journey;
+function unitComplete(manifest, unit) {
+  const attempts = new Set(
+    manifest.runs.filter((run) => sameUnit(run, unit[0])).map((run) => run.attempt),
+  );
+  return [...attempts].some((attempt) =>
+    unit.every((planned) =>
+      manifest.runs.some(
+        (run) =>
+          run.attempt === attempt &&
+          run.directory === planned.directory &&
+          run.outcome === "complete",
+      ),
+    ),
+  );
+}
+
+/**
+ * What would change if `manifest` resumed with `fresh`, the manifest a new run would write. Resuming
+ * is refused unless the packages, their digests, the plan and each journey's harness arguments match.
+ */
+export function resumeProblems(manifest, fresh) {
+  if (manifest.kind !== "dohc-paired-benchmark") return ["The directory holds no paired benchmark"];
+  if (manifest.status === "complete") return ["The paired run is already complete"];
+  const fields = ["baseline", "candidate", "pairs", "startupPairs", "journeys", "harness", "plan"];
+  return fields.flatMap((field) =>
+    JSON.stringify(manifest[field]) === JSON.stringify(fresh[field])
+      ? []
+      : [`${field} differs from the paired run being resumed`],
+  );
+}
+
+/**
+ * Runs every pair the manifest does not already hold complete, appending each run to
+ * `manifest.runs` and saving after each. A failed run that admission refused or interrupted waits
+ * until the host has no registered owners or waiters, polling every `pollMs`, then redoes its whole
+ * pair from the first side so the pair's runs stay adjacent. The refused runs and the waits count
+ * toward `maxWaitMs`; reaching it stops with status `admission-timeout`. Any other failure stops.
+ * `setAside(directory)` moves an earlier attempt's evidence out of the planned directory.
+ */
+export async function runPairedPlan(manifest, deps) {
+  const {
+    run,
+    observeHost,
+    sleep,
+    save,
+    setAside,
+    log = () => {},
+    now = Date.now,
+    stopping = () => null,
+    pollMs = 30_000,
+    maxWaitMs,
+  } = deps;
+  manifest.admissionWaits ??= [];
+  let admissionMs = 0;
+  const finish = async (status, reason) => {
+    manifest.status = status;
+    if (reason) manifest.stopReason = reason;
+    manifest.completedAt = new Date(now()).toISOString();
+    await save();
+    return manifest;
+  };
+  const capReached = () =>
+    `Admission waits reached the ${maxWaitMs / 3_600_000}-hour cap (--max-wait-hours). Completed pairs are kept; rerun with the same --output to resume.`;
+  for (const unit of pairUnits(manifest.plan)) {
+    if (unitComplete(manifest, unit)) continue;
+    for (;;) {
+      const attempt =
+        1 +
+        Math.max(
+          0,
+          ...manifest.runs.filter((row) => sameUnit(row, unit[0])).map((row) => row.attempt),
+        );
+      let refused = false;
+      for (const planned of unit) {
+        await setAside(planned.directory);
+        const startedAt = now();
+        log({ phase: "paired-run", ...planned, attempt });
+        const { exitCode, signal, receipt } = await run(planned);
+        const interrupted = stopping();
+        const outcome =
+          exitCode === 0 && !signal
+            ? "complete"
+            : interrupted
+              ? "interrupted"
+              : admissionRefused(receipt)
+                ? "admission"
+                : "failed";
+        manifest.runs.push({
+          ...planned,
+          attempt,
+          startedAt: new Date(startedAt).toISOString(),
+          completedAt: new Date(now()).toISOString(),
+          exitCode,
+          signal,
+          outcome,
+        });
+        await save();
+        if (interrupted) return finish("interrupted");
+        if (outcome === "failed") return finish("failed");
+        if (outcome === "admission") {
+          admissionMs += now() - startedAt;
+          refused = true;
+          break;
+        }
+      }
+      if (!refused) break;
+      const waitStarted = now();
+      let kinds = [];
+      for (;;) {
+        const busy = busyLanes(observeHost());
+        if (!busy.length) break;
+        kinds = [...new Set(busy.map((lane) => lane.kind))];
+        const waitedMs = admissionMs + now() - waitStarted;
+        if (waitedMs >= maxWaitMs) {
+          admissionMs = waitedMs;
+          log({ phase: "admission-timeout", waitedMs });
+          return finish("admission-timeout", capReached());
+        }
+        log({
+          phase: "admission-wait",
+          pair: unit[0].pair,
+          journey: unit[0].journey,
+          kinds,
+          waitedMs,
+        });
+        await sleep(pollMs);
+        if (stopping()) return finish("interrupted");
+      }
+      admissionMs += now() - waitStarted;
+      manifest.admissionWaits.push({
+        pair: unit[0].pair,
+        journey: unit[0].journey,
+        attempt,
+        waitedMs: now() - waitStarted,
+        kinds,
+      });
+      // A run refused while the host already looked idle still spends from the cap.
+      if (admissionMs >= maxWaitMs) return finish("admission-timeout", capReached());
+    }
+  }
+  return finish("complete");
+}
+
+async function sha256File(path) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+// Moves an earlier attempt's directory to the first free `<directory>.attempt-<n>`.
+async function setAsideAttempt(output, directory) {
+  const path = join(output, directory);
+  if (!existsSync(path)) return;
+  let n = 1;
+  while (existsSync(`${path}.attempt-${n}`)) n++;
+  await rename(path, `${path}.attempt-${n}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -133,55 +332,74 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     process.exit(0);
   }
   const options = parsePairedOptions(process.argv.slice(2));
-  await createEvidenceDirectory(options.output);
-  const manifest = {
+  const side = async (name) => ({
+    ...options[name],
+    sha256: await sha256File(options[name].binary),
+  });
+  const fresh = {
     kind: "dohc-paired-benchmark",
     version: 1,
     startedAt: new Date().toISOString(),
-    baseline: options.baseline,
-    candidate: options.candidate,
+    baseline: await side("baseline"),
+    candidate: await side("candidate"),
     pairs: options.pairs,
     startupPairs: options.startupPairs,
     journeys: options.journeys,
+    harness: Object.fromEntries(
+      options.journeys.map((journey) => [journey, harnessSettings(journey)]),
+    ),
     plan: pairedPlan(options),
     runs: [],
     status: "running",
   };
-  const save = () =>
-    writeFile(join(options.output, "paired.json"), JSON.stringify(manifest, null, 2));
+  const manifestPath = join(options.output, "paired.json");
+  let manifest = fresh;
+  if (existsSync(manifestPath)) {
+    manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    const problems = resumeProblems(manifest, fresh);
+    if (problems.length)
+      throw Error(`Refusing to resume ${options.output}: ${problems.join("; ")}`);
+    manifest.status = "running";
+    delete manifest.stopReason;
+    delete manifest.completedAt;
+    (manifest.resumedAt ??= []).push(new Date().toISOString());
+  } else await createEvidenceDirectory(options.output);
+  const save = () => writeFile(manifestPath, JSON.stringify(manifest, null, 2));
   await save();
   // Ctrl-C reaches the running harness through the console, which stops its own package. The
-  // runner records that run and starts no other.
+  // runner records that run and starts no other; a wait for the host ends at once.
   let stopping = null;
-  for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => (stopping ??= signal));
+  const stop = new AbortController();
+  for (const signal of ["SIGINT", "SIGTERM"])
+    process.on(signal, () => {
+      stopping ??= signal;
+      stop.abort();
+    });
   // The harness reads the checkout from its working directory.
   const checkout = fileURLToPath(new URL("../..", import.meta.url));
-  for (const planned of manifest.plan) {
-    const startedAt = new Date().toISOString();
-    console.log(JSON.stringify({ phase: "paired-run", ...planned }));
-    const child = spawn(process.execPath, harnessArgs(options, planned), {
-      cwd: checkout,
-      stdio: "inherit",
-    });
-    const [exitCode, signal] = await new Promise((done) =>
-      child.once("exit", (code, signal) => done([code, signal])),
-    );
-    manifest.runs.push({
-      ...planned,
-      startedAt,
-      completedAt: new Date().toISOString(),
-      exitCode,
-      signal,
-    });
-    if (exitCode !== 0 || stopping) {
-      manifest.status = stopping ? "interrupted" : "failed";
-      break;
-    }
-    await save();
-  }
-  if (manifest.status === "running") manifest.status = "complete";
-  manifest.completedAt = new Date().toISOString();
-  await save();
+  await runPairedPlan(manifest, {
+    async run(planned) {
+      const child = spawn(process.execPath, harnessArgs(options, planned), {
+        cwd: checkout,
+        stdio: "inherit",
+      });
+      const [exitCode, signal] = await new Promise((done) =>
+        child.once("exit", (code, signal) => done([code, signal])),
+      );
+      const receipt = await readFile(join(options.output, planned.directory, "result.json"), "utf8")
+        .then(JSON.parse)
+        .catch(() => null);
+      return { exitCode, signal, receipt };
+    },
+    observeHost: () => profilingHostContext(),
+    sleep: (ms) => delay(ms, undefined, { signal: stop.signal }).catch(() => {}),
+    save,
+    setAside: (directory) => setAsideAttempt(options.output, directory),
+    log: (entry) => console.log(JSON.stringify({ at: new Date().toISOString(), ...entry })),
+    stopping: () => stopping,
+    maxWaitMs: options.maxWaitHours * 3_600_000,
+  });
+  if (manifest.stopReason) console.error(manifest.stopReason);
   console.log(JSON.stringify({ phase: "paired-complete", status: manifest.status }));
   if (manifest.status !== "complete") process.exitCode = 1;
 }

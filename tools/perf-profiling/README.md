@@ -20,7 +20,7 @@ node tools/perf-profiling/summarize-packaged-benchmark.mjs C:/perf/baseline-1
 Use `--label candidate` for the candidate. Keep the workload settings identical. Alternate baseline and candidate runs.
 To alternate them for you and compare every journey pair by pair, use the [paired comparison](#paired-comparison).
 
-Every scenario takes profiling admission. The harness refuses to start while a registered build or verification job holds its lane, and stops if one starts during the run.
+`--admission true` makes a run take profiling admission: the harness refuses to start while a registered build or verification job holds its lane, and stops if one starts during the run. Presence always takes admission. Other scenarios skip it by default, so a preview smoke on a shared host does not fail behind another session's build. The paired runner passes `--admission true` on every run.
 
 Each receipt records `settings.metricVersion`. Version 2 times a document open from the Explorer click; the harness first scrolls a virtualized row into view outside the timing. Version 1 receipts, which have no setting, included that scroll. The comparison refuses receipts of different versions.
 
@@ -174,8 +174,12 @@ node tools/perf-profiling/paired-benchmark.mjs --baseline-binary C:/packages/bas
 node tools/perf-profiling/compare-paired-benchmark.mjs C:/perf/paired-1 --target go-to.keystrokeMs --noise C:/perf/noise.json
 ```
 
-`--journeys` selects journeys, and `--pairs` and `--startup-pairs` change the pair counts. Each run is one `packaged-benchmark.mjs --runs 1` invocation, which takes profiling admission itself.
-The runner writes `paired.json` and stops at the first failed run.
+`--journeys` selects journeys, and `--pairs` and `--startup-pairs` change the pair counts. Each run is one `packaged-benchmark.mjs --runs 1 --admission true` invocation, which takes profiling admission itself.
+The runner writes `paired.json` after every run.
+
+When admission refuses a run, or stops it because a registered build or verification job started, the runner waits. Every 30 seconds it checks the host and logs the busy lane kinds. Once no lane has an owner or waiter, it redoes the whole pair from its first side, so a pair's two runs stay adjacent. The earlier attempt's directories move to `<directory>.attempt-<n>`. Refused runs and waits count toward `--max-wait-hours` (default 8). At the cap the runner stops with status `admission-timeout` and keeps completed pairs. Any other failed run stops the runner with status `failed`.
+
+To resume, rerun the same command with the same `--output`. The runner keeps every complete pair, redoes a half-finished one, and continues the plan. It refuses to resume when the package paths, commits, binary SHA-256 digests, pair counts, journeys, or harness arguments differ, or when the run is already complete.
 
 The comparator reads each journey's headline metrics and compares them pair by pair. It writes `paired-comparison.json` and exits 1 on failure.
 A difference is candidate minus baseline. Lower is better for every metric.

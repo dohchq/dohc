@@ -161,6 +161,7 @@ const {
   profileRenderer,
   profileMain,
   typingTrace,
+  admission,
   fixtureFiles,
   soakMinutes,
   heapSnapshotMinutes,
@@ -182,6 +183,7 @@ const settings = {
   profileRenderer,
   profileMain,
   typingTrace,
+  admission,
   fixtureFiles,
   soakMinutes,
   heapSnapshotMinutes,
@@ -231,11 +233,16 @@ if (scenario === "document-size")
   cancellation.signal = AbortSignal.any([cancellation.signal, documentDeadline.signal]);
 
 try {
-  // Every scenario refuses to overlap registered builds and verification jobs.
-  profilingSlot = acquireProfilingSlot(process.env, {
-    metadata: { purpose: `packaged ${scenario} benchmark`, checkout: root },
-  });
-  const benchmarkSignal = AbortSignal.any([cancellation.signal, profilingSlot.signal]);
+  // With admission, the run refuses to overlap registered builds and verification jobs. Presence
+  // always takes it; the paired runner asks for it on every run.
+  if (admission)
+    profilingSlot = acquireProfilingSlot(process.env, {
+      metadata: { purpose: `packaged ${scenario} benchmark`, checkout: root },
+    });
+  const benchmarkSignal = AbortSignal.any([
+    cancellation.signal,
+    ...(profilingSlot ? [profilingSlot.signal] : []),
+  ]);
   await json(join(output, "result.json"), receipt);
   const require = createRequire(join(root, "apps/desktop/package.json"));
   const exec = promisify(execFile);
@@ -2862,6 +2869,8 @@ try {
 } catch (error) {
   receipt.status = "failed";
   receipt.error = error.stack;
+  // Admission that refused the start attaches what it observed.
+  if (error.hostContext) receipt.hostContext = error.hostContext;
   console.error(error);
   if (active) {
     try {

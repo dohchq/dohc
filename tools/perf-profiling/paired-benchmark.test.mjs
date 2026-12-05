@@ -15,11 +15,16 @@ import {
   readPairedRuns,
 } from "./compare-paired-benchmark.mjs";
 import {
+  admissionRefused,
   harnessArgs,
+  harnessSettings,
   JOURNEYS,
   pairedPlan,
   pairOrder,
+  pairUnits,
   parsePairedOptions,
+  resumeProblems,
+  runPairedPlan,
 } from "./paired-benchmark.mjs";
 import { editableReadyMs, startupSplits } from "./startup-readiness.mjs";
 
@@ -69,7 +74,17 @@ test("pairs alternate in ABBA order and every run is one unprofiled harness run"
     "--package-commit",
     sha("b"),
   ]);
-  assert.deepEqual(args.slice(7), ["--label", "candidate", "--runs", "1", ...JOURNEYS.startup]);
+  // The paired runner always asks for profiling admission.
+  assert.deepEqual(args.slice(7), [
+    "--label",
+    "candidate",
+    "--runs",
+    "1",
+    "--admission",
+    "true",
+    ...JOURNEYS.startup,
+  ]);
+  assert.deepEqual(args.slice(9), harnessSettings("startup"));
   assert.ok(!args.some((arg) => arg.startsWith("--profile")));
 });
 
@@ -661,4 +676,276 @@ test("paired receipts are read from the manifest's plan and refuse failed, misla
     ],
   );
   assert.equal(comparePairs(runs, { noise: { "collection.openMs": 0 } }).pass, false);
+});
+
+const lane = (kind, owners = 0, waiters = 0) => ({
+  kind,
+  owners: Array.from({ length: owners }, (_, n) => ({ name: `${kind}-${n + 1}` })),
+  waiters: Array.from({ length: waiters }, (_, n) => ({ name: `${kind}-waiter-${n + 1}` })),
+});
+const idleHost = { lanes: [lane("verification-slot"), lane("build-slot")] };
+const busyHost = { lanes: [lane("verification-slot", 0, 1), lane("build-slot", 1)] };
+const refusal = {
+  status: "failed",
+  error:
+    "Error: Profiling deferred for registered host work: build-slot. Rerun after gates and builds finish.",
+};
+
+// A paired run against injected runs and a fake clock: each run takes a minute and each sleep
+// advances the clock by its length. `outcomes` maps "<pair>:<journey>:<side>#<nth call>" to a run
+// result; every other run completes.
+function pairedHarness({ plan, outcomes = {}, hosts = [], maxWaitMs = 8 * 3_600_000, manifest }) {
+  let clock = Date.UTC(2026, 11, 6);
+  const calls = [],
+    logs = [],
+    asides = [],
+    seen = new Map();
+  manifest ??= { kind: "dohc-paired-benchmark", plan, runs: [], status: "running" };
+  const deps = {
+    now: () => clock,
+    async run(planned) {
+      const key = `${planned.pair}:${planned.journey}:${planned.side}`;
+      const nth = (seen.get(key) ?? 0) + 1;
+      seen.set(key, nth);
+      calls.push(`${key}#${nth}`);
+      clock += 60_000;
+      return (
+        outcomes[`${key}#${nth}`] ?? { exitCode: 0, signal: null, receipt: { status: "complete" } }
+      );
+    },
+    observeHost: () => hosts.shift() ?? idleHost,
+    async sleep(ms) {
+      clock += ms;
+    },
+    save: async () => {},
+    async setAside(directory) {
+      asides.push(directory);
+    },
+    log: (entry) => logs.push(entry),
+    maxWaitMs,
+  };
+  return { manifest, deps, calls, logs, asides, run: () => runPairedPlan(manifest, deps) };
+}
+
+test("admission refusals are told apart from other failed runs by the receipt", () => {
+  assert.equal(admissionRefused(refusal), true);
+  // An interruption mid-run can surface as an abort, but admission observed the busy host.
+  assert.equal(
+    admissionRefused({
+      status: "failed",
+      error: "AbortError: This operation was aborted",
+      hostContext: { observations: [idleHost, busyHost] },
+    }),
+    true,
+  );
+  assert.equal(
+    admissionRefused({
+      status: "failed",
+      error: "Error: Go to ranked a.txt first",
+      hostContext: { observations: [idleHost] },
+    }),
+    false,
+  );
+  assert.equal(admissionRefused(null), false);
+  assert.deepEqual(
+    pairUnits(pairedPlan({ pairs: 2, startupPairs: 2, journeys: ["startup", "search"] })).map(
+      (unit) => unit.map((run) => `${run.pair}:${run.journey}:${run.side}`).join(" "),
+    ),
+    [
+      "1:startup:baseline 1:startup:candidate",
+      "1:search:baseline 1:search:candidate",
+      "2:startup:candidate 2:startup:baseline",
+      "2:search:candidate 2:search:baseline",
+    ],
+  );
+});
+
+test("a run admission refuses waits for an idle host and redoes its whole pair from the first side", async () => {
+  const plan = pairedPlan({ pairs: 2, startupPairs: 2, journeys: ["search"] });
+  const h = pairedHarness({
+    plan,
+    // Pair 2's second side is interrupted by a build; the host stays busy for two polls.
+    outcomes: { "2:search:baseline#1": { exitCode: 1, signal: null, receipt: refusal } },
+    hosts: [busyHost, busyHost, idleHost],
+  });
+  const manifest = await h.run();
+  assert.equal(manifest.status, "complete");
+  assert.deepEqual(h.calls, [
+    "1:search:baseline#1",
+    "1:search:candidate#1",
+    "2:search:candidate#1",
+    "2:search:baseline#1",
+    "2:search:candidate#2",
+    "2:search:baseline#2",
+  ]);
+  assert.deepEqual(
+    manifest.runs.map((run) => [run.directory, run.attempt, run.outcome]),
+    [
+      ["search/pair-01-baseline", 1, "complete"],
+      ["search/pair-01-candidate", 1, "complete"],
+      ["search/pair-02-candidate", 1, "complete"],
+      ["search/pair-02-baseline", 1, "admission"],
+      ["search/pair-02-candidate", 2, "complete"],
+      ["search/pair-02-baseline", 2, "complete"],
+    ],
+  );
+  // The redo moves the first attempt's evidence aside before each run.
+  assert.deepEqual(
+    h.asides,
+    plan.map((run) => run.directory).concat(plan.slice(2).map((run) => run.directory)),
+  );
+  const waits = h.logs.filter((entry) => entry.phase === "admission-wait");
+  assert.deepEqual(
+    waits.map((entry) => [entry.pair, entry.kinds, entry.waitedMs]),
+    [
+      [2, ["verification-slot", "build-slot"], 60_000],
+      [2, ["verification-slot", "build-slot"], 90_000],
+    ],
+  );
+  assert.deepEqual(manifest.admissionWaits, [
+    {
+      pair: 2,
+      journey: "search",
+      attempt: 1,
+      waitedMs: 60_000,
+      kinds: ["verification-slot", "build-slot"],
+    },
+  ]);
+});
+
+test("any other failure stops the paired run without waiting", async () => {
+  const plan = pairedPlan({ pairs: 2, startupPairs: 2, journeys: ["search"] });
+  const h = pairedHarness({
+    plan,
+    outcomes: {
+      "1:search:candidate#1": {
+        exitCode: 1,
+        signal: null,
+        receipt: { status: "failed", error: "Error: Search did not settle within 180000ms" },
+      },
+    },
+    hosts: [busyHost],
+  });
+  const manifest = await h.run();
+  assert.equal(manifest.status, "failed");
+  assert.deepEqual(h.calls, ["1:search:baseline#1", "1:search:candidate#1"]);
+  assert.equal(manifest.runs.at(-1).outcome, "failed");
+  assert.equal(h.logs.filter((entry) => entry.phase === "admission-wait").length, 0);
+});
+
+test("admission waiting stops cleanly at its cap, counting refused runs and waits", async () => {
+  const plan = pairedPlan({ pairs: 1, startupPairs: 1, journeys: ["search"] });
+  const h = pairedHarness({
+    plan,
+    outcomes: { "1:search:baseline#1": { exitCode: 1, signal: null, receipt: refusal } },
+    hosts: Array(1000).fill(busyHost),
+    maxWaitMs: 3_600_000,
+  });
+  const manifest = await h.run();
+  assert.equal(manifest.status, "admission-timeout");
+  assert.match(
+    manifest.stopReason,
+    /Admission waits reached the 1-hour cap \(--max-wait-hours\)\. Completed pairs are kept; rerun with the same --output to resume\./,
+  );
+  // One refused minute, then 59 minutes of 30-second polls.
+  assert.equal(h.logs.at(-1).phase, "admission-timeout");
+  assert.equal(h.logs.at(-1).waitedMs, 3_600_000);
+  assert.deepEqual(h.calls, ["1:search:baseline#1"]);
+  // A run refused while every poll looks idle still spends from the cap.
+  const flapping = pairedHarness({
+    plan,
+    outcomes: Object.fromEntries(
+      Array.from({ length: 10 }, (_, n) => [
+        `1:search:baseline#${n + 1}`,
+        { exitCode: 1, signal: null, receipt: refusal },
+      ]),
+    ),
+    maxWaitMs: 180_000,
+  });
+  assert.equal((await flapping.run()).status, "admission-timeout");
+  assert.deepEqual(flapping.calls, [
+    "1:search:baseline#1",
+    "1:search:baseline#2",
+    "1:search:baseline#3",
+  ]);
+});
+
+test("a resumed paired run keeps complete pairs and redoes a half-finished pair", async () => {
+  const plan = pairedPlan({ pairs: 3, startupPairs: 3, journeys: ["search"] });
+  const done = (planned, attempt, outcome = "complete") => ({ ...planned, attempt, outcome });
+  const manifest = {
+    kind: "dohc-paired-benchmark",
+    plan,
+    status: "interrupted",
+    runs: [
+      done(plan[0], 1),
+      done(plan[1], 1, "admission"),
+      done(plan[0], 2),
+      done(plan[1], 2),
+      // Pair 2 stopped after its first side.
+      done(plan[2], 1),
+    ],
+  };
+  const h = pairedHarness({ plan, manifest });
+  await h.run();
+  assert.equal(manifest.status, "complete");
+  assert.deepEqual(h.calls, [
+    "2:search:candidate#1",
+    "2:search:baseline#1",
+    "3:search:baseline#1",
+    "3:search:candidate#1",
+  ]);
+  assert.deepEqual(
+    manifest.runs.slice(5).map((run) => [run.directory, run.attempt]),
+    [
+      ["search/pair-02-candidate", 2],
+      ["search/pair-02-baseline", 2],
+      ["search/pair-03-baseline", 1],
+      ["search/pair-03-candidate", 1],
+    ],
+  );
+});
+
+test("resuming is refused when the packages, digests, plan or harness settings differ", () => {
+  const options = { pairs: 2, startupPairs: 2, journeys: ["search"] };
+  const fresh = {
+    kind: "dohc-paired-benchmark",
+    baseline: { binary: "C:/base/dohc.exe", commit: sha("a"), sha256: "1".repeat(64) },
+    candidate: { binary: "C:/next/dohc.exe", commit: sha("b"), sha256: "2".repeat(64) },
+    ...options,
+    harness: { search: harnessSettings("search") },
+    plan: pairedPlan(options),
+    status: "running",
+  };
+  assert.deepEqual(resumeProblems({ ...fresh, status: "interrupted", runs: [] }, fresh), []);
+  assert.deepEqual(
+    resumeProblems(
+      {
+        ...fresh,
+        candidate: { ...fresh.candidate, sha256: "3".repeat(64) },
+        harness: { search: ["--runs", "1", ...JOURNEYS.search] },
+      },
+      fresh,
+    ),
+    [
+      "candidate differs from the paired run being resumed",
+      "harness differs from the paired run being resumed",
+    ],
+  );
+  assert.deepEqual(
+    resumeProblems({ ...fresh, pairs: 3, plan: pairedPlan({ ...options, pairs: 3 }) }, fresh),
+    [
+      "pairs differs from the paired run being resumed",
+      "plan differs from the paired run being resumed",
+    ],
+  );
+  assert.deepEqual(resumeProblems({ ...fresh, status: "complete" }, fresh), [
+    "The paired run is already complete",
+  ]);
+  assert.equal(parsePairedOptions(required).maxWaitHours, 8);
+  assert.equal(parsePairedOptions([...required, "--max-wait-hours", "0.5"]).maxWaitHours, 0.5);
+  assert.throws(
+    () => parsePairedOptions([...required, "--max-wait-hours", "0"]),
+    /--max-wait-hours must be a positive number/,
+  );
 });

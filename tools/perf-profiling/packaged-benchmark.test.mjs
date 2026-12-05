@@ -919,6 +919,16 @@ test("traced typing is a full-scenario option", () => {
   );
   assert.throws(() => parseOptions([...required, "--typing-trace", "yes"]), /typing-trace/);
 });
+test("profiling admission is opt-in except for presence", () => {
+  assert.equal(parseOptions(required).admission, false);
+  assert.equal(parseOptions([...required, "--admission", "true"]).admission, true);
+  assert.equal(parseOptions([...required, "--scenario", "presence"]).admission, true);
+  assert.equal(
+    parseOptions([...required, "--scenario", "presence", "--admission", "false"]).admission,
+    true,
+  );
+  assert.throws(() => parseOptions([...required, "--admission", "yes"]), /--admission/);
+});
 test("a package directory names the platform executable", () => {
   const options = parseOptions([
     "--package-dir",
@@ -1140,44 +1150,65 @@ test(
   },
 );
 test(
-  "missing package binary finalizes a CLI failure receipt",
+  "missing package binary finalizes a CLI failure receipt, and only an admitted run defers to a held build slot",
   { skip: process.platform !== "win32" },
   async (t) => {
     const root = await mkdtemp(join(tmpdir(), "dohc-release-setup-"));
     t.after(() => rm(root, { recursive: true, force: true }));
-    const output = join(root, "failed-run");
-    const result = spawnSync(
-      process.execPath,
-      [
-        "tools/perf-profiling/packaged-benchmark.mjs",
-        "--binary",
-        join(root, "missing.exe"),
-        "--package-commit",
-        "a".repeat(40),
-        "--output",
-        output,
-        "--label",
-        "baseline",
-      ],
-      {
-        encoding: "utf8",
-        timeout: 20_000,
-        // Every scenario takes profiling admission; an empty slot root keeps host work out of it.
-        env: {
-          ...process.env,
-          DOHC_BUILD_SLOT_ROOT: join(root, "slots"),
-          DOHC_VERIFICATION_SLOT_ROOT: "",
-        },
-      },
+    // Another session's build holds a slot in this run's slot root.
+    const slots = join(root, "slots");
+    await mkdir(join(slots, "build-slot-1"), { recursive: true });
+    await writeFile(
+      join(slots, "build-slot-1", "owner.json"),
+      JSON.stringify({
+        pid: process.pid,
+        start: new Date().toISOString(),
+        purpose: "fixture build",
+      }),
     );
-    assert.equal(result.status, 1, result.stderr);
-    const receipt = JSON.parse(await readFile(join(output, "result.json"), "utf8"));
+    const harness = (name, extra = []) => {
+      const output = join(root, name);
+      const result = spawnSync(
+        process.execPath,
+        [
+          "tools/perf-profiling/packaged-benchmark.mjs",
+          "--binary",
+          join(root, "missing.exe"),
+          "--package-commit",
+          "a".repeat(40),
+          "--output",
+          output,
+          "--label",
+          "baseline",
+          ...extra,
+        ],
+        {
+          encoding: "utf8",
+          timeout: 20_000,
+          env: { ...process.env, DOHC_BUILD_SLOT_ROOT: slots, DOHC_VERIFICATION_SLOT_ROOT: "" },
+        },
+      );
+      return { result, output };
+    };
+    // Without --admission the held slot does not matter: the run gets as far as the binary.
+    const plain = harness("failed-run");
+    assert.equal(plain.result.status, 1, plain.result.stderr);
+    const receipt = JSON.parse(await readFile(join(plain.output, "result.json"), "utf8"));
     assert.equal(receipt.status, "failed");
     assert.match(receipt.error, /ENOENT.*missing\.exe/);
+    assert.equal(receipt.settings.admission, false);
+    assert.equal(receipt.hostContext, undefined);
     assert.equal(receipt.packageCommit, "a".repeat(40));
     assert.ok(receipt.completedAt);
     assert.deepEqual(receipt.runs, []);
     assert.deepEqual(receipt.feedRequests, []);
+    const admitted = harness("admitted-run", ["--admission", "true"]);
+    assert.equal(admitted.result.status, 1, admitted.result.stderr);
+    const refused = JSON.parse(await readFile(join(admitted.output, "result.json"), "utf8"));
+    assert.equal(refused.status, "failed");
+    assert.match(refused.error, /Profiling deferred for registered host work: build-slot/);
+    assert.equal(refused.settings.admission, true);
+    assert.equal(refused.hostContext.observations.at(-1).lanes.at(-1).owners.length, 1);
   },
 );
 for (const selected of [true, false])
@@ -3985,6 +4016,7 @@ for (const [name, scenario, abort, expectedCode] of [
         AbortController,
         AbortSignal,
         scenario,
+        admission: scenario === "presence",
         process,
         receipt,
         cleanup,
@@ -4017,5 +4049,11 @@ for (const [name, scenario, abort, expectedCode] of [
     assert.match(receipt.error, new RegExp(name));
     assert.match(receipt.shutdownError, /package cleanup/);
     assert.match(receipt.helperCleanupError, /helper cleanup/);
-    assert.deepEqual(cleanup, ["package", "helper", "release", "dispose"]);
+    // Only presence takes admission here, so only presence releases a slot.
+    assert.deepEqual(cleanup, [
+      "package",
+      "helper",
+      ...(scenario === "presence" ? ["release"] : []),
+      "dispose",
+    ]);
   });
