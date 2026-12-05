@@ -229,6 +229,21 @@ describe("pending sends", () => {
     expect(store.rows()).toEqual([]);
   });
 
+  it("keeps a chat's next send waiting while a discarded send is still going", async () => {
+    await mount();
+    const first = deferred<unknown>();
+    bridgeMock.sendChatMessage
+      .mockReturnValueOnce(first.promise)
+      .mockImplementation(async (payload) => ({ message: message(payload.messageId) }));
+    const a1 = send("thread:a", "A1");
+    send("thread:a", "A2");
+    act(() => store.discard(a1.id));
+    act(() => pausePendingSends(false));
+    expect(sentBodies()).toEqual(["A1"]);
+    await act(async () => first.resolve({ message: message(a1.id) }));
+    await waitFor(() => expect(sentBodies()).toEqual(["A1", "A2"]));
+  });
+
   it("keeps Try again for the account the message was written in", async () => {
     await mount();
     bridgeMock.sendChatMessage.mockRejectedValueOnce(new Error("Server said no."));

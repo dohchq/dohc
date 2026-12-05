@@ -154,6 +154,8 @@ export function resetPendingSendsForTests(): void {
 function createStore(workspaceId: string) {
   let rows: PendingSend[] = [];
   const savedListeners = new Set<(saved: PendingSaved) => void>();
+  const inFlight = new Set<string>();
+  const queueOf = (row: PendingSend) => row.queue ?? row.conversation;
   const dropIfDone = () => {
     if (openWorkspace !== workspaceId && rows.length === 0) stores.delete(workspaceId);
   };
@@ -163,6 +165,7 @@ function createStore(workspaceId: string) {
   };
   const remove = (id: string) => {
     rows = rows.filter((row) => row.id !== id);
+    announced.delete(id);
     changed();
     dropIfDone();
   };
@@ -230,6 +233,7 @@ function createStore(workspaceId: string) {
   };
 
   const attempt = async (row: PendingSend) => {
+    inFlight.add(queueOf(row));
     update(row.id, { state: "sending" });
     const at = session.epoch;
     try {
@@ -245,16 +249,15 @@ function createStore(workspaceId: string) {
         update(row.id, release(row));
       else update(row.id, { state: "held" });
     }
+    inFlight.delete(queueOf(row));
     pump();
   };
 
   const pump = () => {
     if (openWorkspace !== workspaceId || !issuing()) return;
-    const queueOf = (row: PendingSend) => row.queue ?? row.conversation;
-    const busy = new Set(rows.filter((row) => row.state === "sending").map(queueOf));
     for (const row of rows) {
-      if (row.state !== "queued" || busy.has(queueOf(row)) || row.stamp !== session.key) continue;
-      busy.add(queueOf(row));
+      if (row.state !== "queued" || inFlight.has(queueOf(row)) || row.stamp !== session.key)
+        continue;
       void attempt(row);
     }
   };

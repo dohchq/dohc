@@ -2393,7 +2393,10 @@ export function ChatsView(props: {
       shownLane !== null ||
       `posts:${nav.channel.id}` !== saved.conversation ||
       newThreadBody.trim().length > 0 ||
-      pending.rows().some((row) => row.conversation === saved.conversation)
+      newThreadPoll !== null ||
+      pending
+        .rows()
+        .some((row) => row.conversation === saved.conversation && row.state !== "failed")
     )
       return refreshForActivity();
     const channel = nav.channel;

@@ -392,6 +392,60 @@ describe("RecoveryCloseGuard", () => {
     expect(sendChatMessage).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps chat sends waiting when a newer warning opens before the emptied one's exit fails", async () => {
+    const user = userEvent.setup();
+    const failed = deferred<undefined>();
+    const reloadRenderer = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(failed.promise)
+      .mockResolvedValue(undefined);
+    const sendChatMessage = vi.fn(() => new Promise(() => {}));
+    stubBridge({
+      reloadRenderer,
+      sendChatMessage,
+      cloudStatus: async () => ({ connected: false, settled: true }),
+      onCloudSessionChanged: () => () => undefined,
+    });
+    captureOrphanedDraft("ws-1", "a.md", "Kept!");
+    let send = () => {};
+    function Composer() {
+      const pending = usePendingSends();
+      send = () =>
+        pending.send({
+          conversation: "thread:a",
+          threadId: "a",
+          body: "Hi",
+          target: { to: "chat", thread: "a" },
+        });
+      return null;
+    }
+    render(
+      <RecoveryCloseGuard>
+        <PendingSendsProvider workspaceId="ws-1">
+          <Composer />
+        </PendingSendsProvider>
+      </RecoveryCloseGuard>,
+    );
+    requestGuardedReload();
+    act(() => {
+      window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    });
+    await screen.findByTestId("recovery-close-warning");
+    await user.click(screen.getByTestId("recovery-dismiss"));
+    await user.click(screen.getByTestId("recovery-dismiss-confirm"));
+    await waitFor(() => expect(reloadRenderer).toHaveBeenCalledTimes(2));
+    captureOrphanedDraft("ws-1", "b.md", "Also kept!");
+    requestGuardedReload();
+    act(() => {
+      window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    });
+    await screen.findByTestId("recovery-close-warning");
+    await act(async () => failed.reject(new Error("No.")));
+    act(() => send());
+    expect(sendChatMessage).not.toHaveBeenCalled();
+  });
+
   const READY_STATE = {
     status: "ready" as const,
     message: "Update 1.2.4 is ready.",

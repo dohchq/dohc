@@ -488,8 +488,9 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
     // is still deciding, resuming answers this window's part of it.
     const resume = closeWarning?.resume;
     setCloseWarning(null);
+    const request = exitRequest;
     void resume?.().then((unloading) => {
-      if (!unloading) pausePendingSends(false);
+      if (!unloading && request === exitRequest) pausePendingSends(false);
     });
     // closeWarning is read once, at the moment the count reaches zero.
   }, [warningOpen, liveCount]);

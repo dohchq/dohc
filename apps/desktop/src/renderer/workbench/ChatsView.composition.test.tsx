@@ -157,6 +157,53 @@ describe("ChatsView composer-first threads (anti-forum)", () => {
     expect(screen.getByTestId("chats-new-thread-composer")).toBeTruthy();
   });
 
+  it("opens a new post when an older post of the Group failed", async () => {
+    bridgeMock.startChannelThread
+      .mockRejectedValueOnce(new Error("Server said no."))
+      .mockResolvedValueOnce({
+        thread: thread(),
+        message: message(),
+        viewerAuthorId: "you@example.com",
+      });
+    renderView();
+    fireEvent.click(await screen.findByTestId("chats-channel"));
+    const composer = await screen.findByTestId("chats-new-thread-composer");
+    fireEvent.change(composer, { target: { value: "One" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await waitFor(() =>
+      expect(screen.getByTestId("chats-new-thread-pending-row").dataset.state).toBe("failed"),
+    );
+    fireEvent.change(composer, { target: { value: "Two" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    expect(await screen.findByTestId("chats-thread-title")).toBeTruthy();
+  });
+
+  it("stays on the Group while a poll is being written when a post saves", async () => {
+    const start = deferred<{
+      thread: ReturnType<typeof thread>;
+      message: ReturnType<typeof message>;
+      viewerAuthorId: string;
+    }>();
+    bridgeMock.startChannelThread.mockReturnValueOnce(start.promise);
+    renderView();
+    fireEvent.click(await screen.findByTestId("chats-channel"));
+    const composer = await screen.findByTestId("chats-new-thread-composer");
+    fireEvent.change(composer, { target: { value: "One" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    fireEvent.click(screen.getByTestId("chats-new-thread-add"));
+    fireEvent.click(screen.getByTestId("chats-new-thread-poll-toggle"));
+    fireEvent.change(screen.getAllByTestId("chats-new-thread-poll-choice")[0]!, {
+      target: { value: "Soup" },
+    });
+    await act(async () =>
+      start.resolve({ thread: thread(), message: message(), viewerAuthorId: "you@example.com" }),
+    );
+    expect(screen.queryByTestId("chats-thread-title")).toBeNull();
+    expect(
+      (screen.getAllByTestId("chats-new-thread-poll-choice")[0] as HTMLInputElement).value,
+    ).toBe("Soup");
+  });
+
   it("can react to a newly started thread before any reload", async () => {
     const user = userEvent.setup();
     const startedThread = thread();
