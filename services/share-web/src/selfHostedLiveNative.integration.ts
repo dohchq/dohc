@@ -2768,7 +2768,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
       seedTrace: () => {
         const relay = relayRead
           .prepare(
-            "SELECT origin_id, origin_seq, relay_seq, op_kind, payload_json FROM sync_relay_log WHERE origin_id LIKE 'service-host:%' ORDER BY relay_seq DESC LIMIT 10",
+            "SELECT origin_id, origin_seq, relay_seq, op_kind, payload_json FROM sync_relay_log WHERE origin_id LIKE 'service-host:%' AND op_kind IN ('ydoc.update','relay.refused') ORDER BY relay_seq DESC LIMIT 10",
           )
           .all();
         try {
@@ -4654,8 +4654,13 @@ it(
         const reopened = await open(plain.path);
         await browserExpect(reopened.editor).toHaveText(text + " and edited in a browser");
         await reopened.context.close();
-        expect(readFileSync(join(proof.store, plain.path), "utf8")).toContain(
-          "edited in a browser",
+        await vi.waitFor(
+          () => {
+            const file = readFileSync(join(proof.store, plain.path));
+            expect(file.toString()).toContain("edited in a browser");
+            expect(ordinaryHead(proof, plain.objectId)?.blobSha256).toBe(hash(file));
+          },
+          { timeout: 30_000 },
         );
         expect(admittedBases(proof, plain.objectId)).toHaveLength(1);
         return { path: plain.path, moment, admittedBases: 1, editor: "Chromium" };
@@ -4703,33 +4708,68 @@ it(
   120_000,
 );
 
-it(
-  "refuses an outdated local base when an ordinary rewrite wins before publication",
-  () =>
-    withSelfHostProof("self-host-seed-stale-head", async (proof) => {
+it.each(["rewrite", "rename"] as const)(
+  "refuses an outdated local base when an ordinary %s wins before publication",
+  (change) =>
+    withSelfHostProof(`self-host-seed-stale-${change}`, async (proof) => {
       await proof.stopSupervisor();
-      const path = "docs/racing.md";
-      const page = await proof.ownerDocument(path, "First file revision\n", { seeded: false });
+      const path = "docs/racing.md",
+        nextPath = change === "rename" ? "docs/moved.md" : path,
+        before = "First file revision\n",
+        after = change === "rewrite" ? "Second file revision\n" : before;
+      const page = await proof.ownerDocument(path, before, { seeded: false });
       const old = ordinaryHead(proof, page.objectId);
-      let rewrites = 0;
+      let changed = false;
       harness.onRequest = async (method) => {
-        if (method !== "ydoc.recordUpdate" || rewrites !== 0) return;
-        rewrites++;
-        const current = await proof.ownerDocument(path, "Second file revision\n", {
-          seeded: false,
-        });
-        expect(current.objectId).toBe(page.objectId);
+        if (method !== "ydoc.recordUpdate" || changed) return;
+        changed = true;
+        if (change === "rename") await proof.ownerRename(path, nextPath);
+        else {
+          const current = await proof.ownerDocument(path, after, { seeded: false });
+          expect(current.objectId).toBe(page.objectId);
+        }
       };
       await proof.startSupervisor();
-      await readyFirstSeed(proof, path);
+      await readyFirstSeed(proof, nextPath);
       const now = ordinaryHead(proof, page.objectId);
-      expect(rewrites).toBe(1);
+      expect(changed).toBe(true);
       expect(now?.momentId).not.toBe(old?.momentId);
       const bases = admittedBases(proof, page.objectId);
       expect(bases).toHaveLength(1);
-      expect(JSON.parse(bases[0]!.payload).seedMomentId).toBe(now?.momentId);
-      expect(readFileSync(join(proof.store, path), "utf8")).toBe("Second file revision\n");
-      return { old, now };
+      expect(JSON.parse(bases[0]!.payload)).toMatchObject({
+        seedMomentId: now?.momentId,
+        path: nextPath,
+      });
+      expect(readFileSync(join(proof.store, nextPath), "utf8")).toBe(after);
+      return { change, old, now };
+    }),
+  120_000,
+);
+
+it(
+  "activates a technical Markdown file without changing its bytes",
+  () =>
+    withSelfHostProof("self-host-seed-technical", async (proof) => {
+      const path = "docs/technical.md";
+      const text = [
+        "[Spec](https://example.com/spec)",
+        "",
+        "| Key | Value |",
+        "| --- | --- |",
+        "| A | B |",
+        "",
+        "```text",
+        "<node> & ]:",
+        "```",
+        "",
+      ].join("\n");
+      const note = await proof.ownerDocument(path, text, { seeded: false });
+      const source = ordinaryHead(proof, note.objectId);
+      await readyFirstSeed(proof, path);
+      expect(admittedBases(proof, note.objectId)).toHaveLength(1);
+      expect(ordinaryHead(proof, note.objectId)).toEqual(source);
+      expect(readFileSync(join(proof.store, path), "utf8")).toBe(text);
+      return { path, source };
     }),
   120_000,
 );
