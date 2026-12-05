@@ -413,7 +413,7 @@ function setColumnAlign(view: EditorView, cellPos: number, align: CellAlign): vo
   const selection = CellSelection.colSelection($cell);
   let tr = state.tr;
   selection.forEachCell((cell, pos) => {
-    tr = tr.setNodeMarkup(pos, undefined, { ...cell.attrs, align });
+    if (cell.attrs.align !== align) tr = tr.setNodeMarkup(pos, undefined, { ...cell.attrs, align });
   });
   if (tr.docChanged) view.dispatch(tr);
   view.focus();
@@ -693,7 +693,10 @@ function openGripMenu(
   menu.style.maxHeight = `${menuMaxHeight}px`;
   menu.style.visibility = "hidden";
 
-  let selected = 0;
+  let selected = Math.max(
+    0,
+    items.findIndex((item) => item.checked),
+  );
   const labels = items.map((item) => item.label);
   const highlight = () => {
     buttons.forEach((button, index) => button.toggleAttribute("data-active", index === selected));
@@ -714,7 +717,7 @@ function openGripMenu(
   buttons.forEach((button, index) => {
     button.addEventListener("mousedown", (event) => event.preventDefault());
     // Only a pointer that moves picks the active row, so a menu that opens
-    // under a still pointer keeps its first row.
+    // under a still pointer keeps the row it opened on.
     button.addEventListener("mousemove", (event) => {
       if (!movedPointer(event) || selected === index) return;
       selected = index;

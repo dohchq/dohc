@@ -636,15 +636,20 @@ describe("MarkdownEditor block menu", () => {
     expect(editor.state.doc.eq(before)).toBe(true);
   });
 
-  it("turns a block a collaborator changed while its menu was open", async () => {
-    const { editor, menu, checked } = await openBlockMenuOn("Plain", "p");
-    expect(checked.textContent).toContain("Text");
-    editor.view.dispatch(
-      editor.state.tr.setNodeMarkup(0, editor.schema.nodes.heading, { level: 2 }),
-    );
+  it("closes when a collaborator changes the note while it is open", async () => {
+    const { editor } = await openBlockMenuOn("Plain", "p");
+    act(() => editor.view.dispatch(editor.state.tr.setMeta("addToHistory", false)));
+    expect(screen.getByRole("menu", { name: "Block actions" })).toBeTruthy();
 
-    fireEvent.keyDown(menu, { key: "Enter" });
-    expect(editor.state.doc.firstChild?.type.name).toBe("paragraph");
+    act(() =>
+      editor.view.dispatch(
+        editor.state.tr.insert(
+          0,
+          editor.schema.nodes.paragraph.create(null, editor.schema.text("Above")),
+        ),
+      ),
+    );
+    expect(screen.queryByRole("menu", { name: "Block actions" })).toBeNull();
   });
 });
 
