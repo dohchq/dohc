@@ -490,25 +490,28 @@ describe("CollectionHistoryPanel", () => {
       const onClose = vi.fn(),
         pageKey = vi.fn();
       render(
-        // The page around the panel, with its table.
-        <div onKeyDown={pageKey}>
-          <div role="grid" tabIndex={0} aria-label="Records" />
-          <CollectionHistoryPanel
-            opened={1}
-            focus={focus}
-            workspaceId="a"
-            datasetId={datasetId}
-            name="Fundraiser"
-            onLoad={async () => ({
-              datasetId,
-              headRevision: 0,
-              entries: [],
-              nextBeforeRevision: null,
-            })}
-            onClose={onClose}
-            onError={vi.fn()}
-          />
-        </div>,
+        // The page around the panel, with its menu and table.
+        <section onKeyDown={pageKey}>
+          <button type="button" aria-label="Manage Collection" />
+          <div>
+            <div role="grid" tabIndex={0} aria-label="Records" />
+            <CollectionHistoryPanel
+              opened={1}
+              focus={focus}
+              workspaceId="a"
+              datasetId={datasetId}
+              name="Fundraiser"
+              onLoad={async () => ({
+                datasetId,
+                headRevision: 0,
+                entries: [],
+                nextBeforeRevision: null,
+              })}
+              onClose={onClose}
+              onError={vi.fn()}
+            />
+          </div>
+        </section>,
       );
       const panel = screen.getByRole("complementary", { name: "History of Fundraiser" });
       expect(document.activeElement === panel).toBe(focus);
@@ -519,4 +522,32 @@ describe("CollectionHistoryPanel", () => {
       expect(document.activeElement).toBe(screen.getByRole("grid"));
     },
   );
+
+  it("goes back to the page's menu on Escape where the view has no table, as on a board", async () => {
+    render(
+      <section>
+        <button type="button" aria-label="Manage Collection" />
+        <div>
+          <ul aria-label="Cards" />
+          <CollectionHistoryPanel
+            opened={1}
+            focus
+            workspaceId="a"
+            datasetId={datasetId}
+            name="Fundraiser"
+            onLoad={async () => ({
+              datasetId,
+              headRevision: 0,
+              entries: [],
+              nextBeforeRevision: null,
+            })}
+            onClose={vi.fn()}
+            onError={vi.fn()}
+          />
+        </div>
+      </section>,
+    );
+    fireEvent.keyDown(screen.getByRole("complementary"), { key: "Escape" });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Manage Collection" }));
+  });
 });
