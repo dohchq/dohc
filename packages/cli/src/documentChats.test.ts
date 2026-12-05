@@ -81,7 +81,13 @@ describe("document chats", () => {
         argv: ["document", "chats", "plan.md", ...(json ? ["--json"] : [])],
         request: async () => ({ ok: false, reason: "File access denied." }),
       }),
-    ).toEqual({ exitCode: 1, stdout: "", stderr: "dohc: File access denied.\n" });
+    ).toEqual({
+      exitCode: 1,
+      stdout: json
+        ? `${JSON.stringify({ schemaVersion: 3, ok: false, reason: "File access denied." }, null, 2)}\n`
+        : "",
+      stderr: json ? "" : "dohc: File access denied.\n",
+    });
   });
 
   it("rejects an incomplete desktop response", async () => {

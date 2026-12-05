@@ -206,10 +206,12 @@ describe("dataset CLI", () => {
           request: async () => ({ kind: "collections-refused", refusal }),
         });
       const words = "Choose which computer keeps this workspace's Collections.";
-      expect(await list({ kind: "unclaimed", words })).toEqual({
+      const refusal = { kind: "unclaimed", words };
+      const reply = { schemaVersion: 3, kind: "collections-refused", refusal };
+      expect(await list(refusal)).toEqual({
         exitCode: 1,
-        stdout: "",
-        stderr: `dohc: ${words}\n`,
+        stdout: json ? `${JSON.stringify(reply, null, 2)}\n` : "",
+        stderr: json ? "" : `dohc: ${words}\n`,
       });
     },
   );

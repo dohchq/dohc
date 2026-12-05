@@ -1280,7 +1280,7 @@ Agent prompts and scripts depend on these names. Before launch, a rename replace
 - \`--json\` output carries \`schemaVersion: ${CLI_JSON_SCHEMA_VERSION}\`. A change to the shape of that output raises it.
 - The CLI and the app must be the same build. Otherwise the CLI stops with \`CLI/app version mismatch — restart the app\`.
 
-A tool or command that cannot do what was asked returns \`{ ok: false, reason }\`, or exits with status 1 and prints the reason. MCP marks such a result as an error.
+A tool or command that cannot do what was asked returns \`{ ok: false, reason }\`. MCP marks such a result as an error. The CLI exits with status 1 and prints the reason to stderr, or the whole reply with \`--json\`.
 
 A desktop MCP tool refuses an argument it does not take. The error names that argument and lists the ones the tool takes.
 

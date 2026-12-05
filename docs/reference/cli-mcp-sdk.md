@@ -20,7 +20,7 @@ Agent prompts and scripts depend on these names. Before launch, a rename replace
 - `--json` output carries `schemaVersion: 3`. A change to the shape of that output raises it.
 - The CLI and the app must be the same build. Otherwise the CLI stops with `CLI/app version mismatch — restart the app`.
 
-A tool or command that cannot do what was asked returns `{ ok: false, reason }`, or exits with status 1 and prints the reason. MCP marks such a result as an error.
+A tool or command that cannot do what was asked returns `{ ok: false, reason }`. MCP marks such a result as an error. The CLI exits with status 1 and prints the reason to stderr, or the whole reply with `--json`.
 
 A desktop MCP tool refuses an argument it does not take. The error names that argument and lists the ones the tool takes.
 
@@ -1278,7 +1278,7 @@ dohc <command> <verb> [arguments] [options]
 - `--as-agent`: Post and read chat as an agent.
 - `--agent-id <id>`: Work as this agent you run, by its id in Settings › Agents. Implies --as-agent.
 - `--workspace <id>`: Work in this workspace, by its id, instead of the one this folder is in. Relative paths then start at the workspace's folder.
-- `--json`: Print the result as JSON.
+- `--json`: Print the result as JSON, even for a refusal.
 - `--help`: Show help. -h does the same.
 
 Two environment variables also change what the CLI does:
@@ -1927,7 +1927,7 @@ With `--json`, prints `{ schemaVersion, status: "ready", view: { workspaceId, wo
 
 Read, edit, and create live Markdown documents. List and start chats on tracked files. List, stop, and resume live documents, and recover edits the server refused.
 
-Paths resolve from your current folder. Changes are recorded as an agent's, as with MCP. A refusal exits with status 1 and prints its reason to stderr, including with --json.
+Paths resolve from your current folder. Changes are recorded as an agent's, as with MCP.
 
 #### `dohc document read`
 

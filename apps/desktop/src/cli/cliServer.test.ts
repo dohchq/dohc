@@ -5266,10 +5266,12 @@ describe("CLI socket server", () => {
     await expect(comment(once.path, once.title, once.body, retryFlags)).resolves.toEqual(
       firstOutput,
     );
-    await expect(comment(once.path, once.title, "Another.", retryFlags)).resolves.toEqual({
-      exitCode: 1,
-      stdout: "",
-      stderr: "dohc: request id req-1 was already used for a different request\n",
+    const reused = await comment(once.path, once.title, "Another.", retryFlags);
+    expect(reused).toMatchObject({ exitCode: 1, stderr: "" });
+    expect(JSON.parse(reused.stdout)).toEqual({
+      schemaVersion: 3,
+      ok: false,
+      reason: "request id req-1 was already used for a different request",
     });
     await expect(invoke("fileChatStart", { ...once, body: "Another." })).resolves.toEqual({
       ok: false,
@@ -5295,10 +5297,10 @@ describe("CLI socket server", () => {
       [".dohc/private.md", "path rejected (reserved): .dohc/private.md"],
     ] as const) {
       const denied = await comment(path, "T", "B");
-      expect(denied).toEqual({
-        exitCode: 1,
-        stdout: "",
-        stderr: `${reason.startsWith("dohc ") ? reason : `dohc: ${reason}`}\n`,
+      expect(denied).toMatchObject({ exitCode: 1, stderr: "" });
+      expect(JSON.parse(denied.stdout)).toMatchObject({
+        ok: false,
+        reason: reason.startsWith("dohc ") ? reason : `dohc: ${reason}`,
       });
     }
     const beforeReadOnly = calls.writes;

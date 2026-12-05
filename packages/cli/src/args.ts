@@ -3162,7 +3162,6 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
       "Read, edit, and create live Markdown documents. List and start chats on tracked files. List, stop, and resume live documents, and recover edits the server refused.",
     notes: [
       "Paths resolve from your current folder. Changes are recorded as an agent's, as with MCP.",
-      "A refusal exits with status 1 and prints its reason to stderr, including with --json.",
     ],
     verbs: DOCUMENT_VERBS,
   },
@@ -3452,7 +3451,7 @@ export const GLOBAL_FLAGS: readonly CliFlag[] = [
     value: "id",
     text: "Work in this workspace, by its id, instead of the one this folder is in. Relative paths then start at the workspace's folder.",
   },
-  { name: "--json", text: "Print the result as JSON." },
+  { name: "--json", text: "Print the result as JSON, even for a refusal." },
   { name: "--help", text: "Show help. -h does the same." },
 ];
 

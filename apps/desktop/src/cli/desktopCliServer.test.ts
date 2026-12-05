@@ -2075,7 +2075,7 @@ async function shareCopyFixture() {
       env: {},
       request: transport,
     });
-    if (result.exitCode !== 0) return { ok: false, reason: result.stderr };
+    if (!result.stdout) return { ok: false, reason: result.stderr };
     const { schemaVersion: _schemaVersion, ...details } = JSON.parse(result.stdout);
     return details;
   };
@@ -2196,7 +2196,7 @@ async function linkAgentsFixture() {
       env: {},
       request: transport,
     });
-    if (result.exitCode !== 0) return { ok: false, reason: result.stderr };
+    if (!result.stdout) return { ok: false, reason: result.stderr };
     const { schemaVersion: _schemaVersion, ...answer } = JSON.parse(result.stdout);
     return answer;
   };
@@ -2348,7 +2348,7 @@ async function keptEditsFixture(options: { engine?: boolean; caller?: string } =
       env: {},
       request: transport,
     });
-    if (result.exitCode !== 0) return { ok: false, reason: result.stderr };
+    if (!result.stdout) return { ok: false, reason: result.stderr };
     const { schemaVersion: _schemaVersion, ...answer } = JSON.parse(result.stdout);
     return answer;
   };
@@ -2680,7 +2680,7 @@ async function liveDocumentsFixture(
       env: {},
       request: transport,
     });
-    if (result.exitCode !== 0) return { ok: false, reason: result.stderr };
+    if (!result.stdout) return { ok: false, reason: result.stderr };
     const { schemaVersion: _schemaVersion, ...answer } = JSON.parse(result.stdout);
     return answer;
   };

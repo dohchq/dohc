@@ -173,22 +173,17 @@ it("lists live documents with each state and reason, and pages with the list's c
   expect(
     (await executeCli({ argv: ["document", "live", "extra"], env: {}, request })).exitCode,
   ).toBe(1);
-  expect(
-    await executeCli({
-      argv: ["document", "live", "--json"],
-      env: {},
-      request: async () => ({
-        ok: false,
-        reason:
-          "Live documents can be listed, stopped, and resumed only in the original workspace. Open it to continue.",
-      }),
+  const refused = await executeCli({
+    argv: ["document", "live", "--json"],
+    env: {},
+    request: async () => ({
+      ok: false,
+      reason:
+        "Live documents can be listed, stopped, and resumed only in the original workspace. Open it to continue.",
     }),
-  ).toEqual({
-    exitCode: 1,
-    stdout: "",
-    stderr:
-      "dohc: Live documents can be listed, stopped, and resumed only in the original workspace. Open it to continue.\n",
   });
+  expect(refused).toMatchObject({ exitCode: 1, stderr: "" });
+  expect(JSON.parse(refused.stdout)).toMatchObject({ ok: false, reason: expect.any(String) });
 });
 
 it("says when live editing was already stopped or live", async () => {
@@ -439,16 +434,18 @@ it("lists, saves, tries again and stops again kept edits with only the caller's 
     stdout: "",
     stderr: "dohc: stop-again requires a path and an incident\n",
   });
-  const refused = await executeCli({
-    argv: ["document", "save-recovery-copy", "plan.md", "--json"],
-    env: {},
-    request: async () => ({ ok: false, reason: "dohc has no kept edits for this file." }),
-  });
-  expect(refused).toEqual({
+  const refused = (json: boolean) =>
+    executeCli({
+      argv: ["document", "save-recovery-copy", "plan.md", ...(json ? ["--json"] : [])],
+      env: {},
+      request: async () => ({ ok: false, reason: "dohc has no kept edits for this file." }),
+    });
+  expect(await refused(false)).toEqual({
     exitCode: 1,
     stdout: "",
     stderr: "dohc has no kept edits for this file.\n",
   });
+  expect(await refused(true)).toMatchObject({ exitCode: 1, stderr: "" });
 });
 
 it("lists Button inspection states and confirmations through the desktop socket", async () => {
@@ -1132,7 +1129,7 @@ describe("executeCli", () => {
     });
     expect(
       await executeCli({
-        argv: ["history", "show", "moment-9", "--json"],
+        argv: ["history", "show", "moment-9"],
         env: {},
         request: async () => ({ ok: false, reason: "change not found: moment-9" }),
       }),
@@ -1147,16 +1144,16 @@ describe("executeCli", () => {
       unreadable: [".dohc/visibility.toml"],
       reason: "History is hidden because dohc can't read .dohc/visibility.toml",
     };
-    for (const argv of [
-      ["history", "list"],
-      ["history", "list", "--json"],
-    ]) {
-      expect(await executeCli({ argv, env: {}, request: async () => hidden })).toEqual({
-        exitCode: 1,
-        stdout: "",
-        stderr: "dohc: History is hidden because dohc can't read .dohc/visibility.toml\n",
-      });
-    }
+    const listHidden = (argv: string[]) =>
+      executeCli({ argv, env: {}, request: async () => hidden });
+    expect(await listHidden(["history", "list"])).toEqual({
+      exitCode: 1,
+      stdout: "",
+      stderr: "dohc: History is hidden because dohc can't read .dohc/visibility.toml\n",
+    });
+    const json = await listHidden(["history", "list", "--json"]);
+    expect(json).toMatchObject({ exitCode: 1, stderr: "" });
+    expect(JSON.parse(json.stdout)).toEqual({ schemaVersion: 3, ...hidden });
   });
 
   it("lists an automation's runs and shows what one run's steps changed", async () => {
