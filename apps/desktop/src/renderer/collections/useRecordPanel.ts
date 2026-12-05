@@ -24,10 +24,10 @@ export interface RecordPanelHost {
 
 export interface RecordPanelOptions extends RecordPanelHost {
   /**
-   * The ⚡ panel, which has the same place. `close` asks it to close, then runs `then`. A person who keeps a
-   * draft there keeps the panel, and `then` never runs.
+   * The other panel that has the same place while it is open, the ⚡ panel or History. `close` asks it to close,
+   * then runs `then`. A person who keeps a draft there keeps the panel, and `then` never runs.
    */
-  automations?: { open: boolean; close(then: () => void): void };
+  otherPanel?: { open: boolean; close(then: () => void): void };
   /**
    * Runs `then` once what the open record holds unsaved is saved, as before the record leaves the panel. A
    * save that fails keeps the record, and `then` never runs. Absent, the record holds nothing of its own.
@@ -94,9 +94,9 @@ export function useRecordPanel(options: RecordPanelOptions) {
       setOpenKey(key);
       latest.current.onOpenRecordChange?.(key);
     };
-    // One side panel shows at a time. Automations closes first, and keeps its place if the person keeps a draft there.
+    // One side panel shows at a time. The other panel closes first, and keeps its place if the person keeps a draft there.
     const take = () => {
-      if (latest.current.automations?.open) latest.current.automations.close(show);
+      if (latest.current.otherPanel?.open) latest.current.otherPanel.close(show);
       else show();
     };
     // The record this one replaces keeps the panel until what it holds is saved.
@@ -149,11 +149,11 @@ export function useRecordPanel(options: RecordPanelOptions) {
     if (keptRecord === null && openKeyRef.current !== null)
       latest.current.onOpenRecordChange?.(openKeyRef.current);
   }, [keptRecord]);
-  // The ⚡ panel takes the side panel's place when it opens. The record has left the page by then, so nothing of it waits to be saved.
-  const automationsOpen = options.automations?.open ?? false;
+  // The other panel takes the side panel's place when it opens. The record has left the page by then, so nothing of it waits to be saved.
+  const otherPanelOpen = options.otherPanel?.open ?? false;
   useLayoutEffect(() => {
-    if (automationsOpen) closeNow("none");
-  }, [automationsOpen]);
+    if (otherPanelOpen) closeNow("none");
+  }, [otherPanelOpen]);
 
   /**
    * The page's own Escape. An editor, a picker, a menu and a popover each take
@@ -188,7 +188,7 @@ export function useRecordPanel(options: RecordPanelOptions) {
     open,
     close,
     afterSettled,
-    automationsOpen,
+    otherPanelOpen,
     onPageKeyDown,
   };
 }

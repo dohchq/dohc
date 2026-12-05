@@ -15,16 +15,7 @@ import {
 import type { FieldDefinition } from "@dohc/workspace-contracts";
 import { nextDue } from "@dohc/workspace-contracts/automation-schedule";
 import { AUTOMATION_SERVER_OFF } from "@dohc/workspace-contracts/relay";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type {
   ListCollectionAutomationsResult,
   ScheduleHostResult,
@@ -38,6 +29,7 @@ import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { EmptyState, IconButton, SecondaryButton } from "../ui/controls";
 import { MoreMenu } from "../ui/MoreMenu";
 import { useRequestSequence } from "../useRequestSequence";
+import { useNarrowPanelOverlay } from "./useNarrowPanelOverlay";
 import { AutomationBuilder } from "./AutomationBuilder";
 import { AutomationRuns } from "./AutomationRuns";
 import { newAutomation, type AutomationTable } from "./automationDraft";
@@ -146,22 +138,6 @@ export function automationsFileMade(file: ListCollectionAutomationsResult | null
 }
 
 const AUTOMATIONS_PANEL_WIDTH = 320;
-const AUTOMATIONS_VIEW_MIN_WIDTH = 360;
-
-function useNarrowPanelOverlay(panel: RefObject<HTMLElement | null>): boolean {
-  const [room, setRoom] = useState<number | null>(null);
-  useLayoutEffect(() => {
-    const row = panel.current?.parentElement;
-    if (!row) return;
-    const measure = () => setRoom(row.clientWidth > 0 ? row.clientWidth : null);
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(row);
-    return () => observer.disconnect();
-  }, [panel]);
-  return room !== null && room < AUTOMATIONS_PANEL_WIDTH + AUTOMATIONS_VIEW_MIN_WIDTH;
-}
 
 /**
  * The panel in place of the list when dohc has no automations file to show
@@ -170,7 +146,7 @@ function useNarrowPanelOverlay(panel: RefObject<HTMLElement | null>): boolean {
  */
 export function AutomationsNote(props: { children?: ReactNode; onClose: () => void }) {
   const panel = useRef<HTMLElement | null>(null);
-  const over = useNarrowPanelOverlay(panel);
+  const over = useNarrowPanelOverlay(panel, AUTOMATIONS_PANEL_WIDTH);
   return (
     <aside
       ref={panel}
@@ -674,7 +650,7 @@ function OwnerAutomationsPanel(props: {
 }) {
   const { workspaceId, collectionPath, table, onError, onNotice } = props;
   const panel = useRef<HTMLElement | null>(null);
-  const over = useNarrowPanelOverlay(panel);
+  const over = useNarrowPanelOverlay(panel, AUTOMATIONS_PANEL_WIDTH);
   const { file, holdsUnreadable, version, reload: load } = props.automations;
   const nextRuns = useNextRuns(file);
   const fileRef = useRef(file);

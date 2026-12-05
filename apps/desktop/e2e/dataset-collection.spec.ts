@@ -144,14 +144,14 @@ test("@dataset-collection owner creates a Collection and form, submits, edits, a
     await expect(await fieldCells(reopened, "Name")).toHaveText("Reviewed before restart");
     await expect(reopened.getByRole("button", { name: "Undo last edit" })).toHaveCount(0);
     await (await collectionCommand(reopened, "History")).click();
-    const history = desktop.page.getByRole("dialog", { name: "Collection history", exact: true });
+    const history = desktop.page.getByTestId("collection-history-panel");
     const latest = history.locator("details").first();
     await latest.locator(":scope > summary").click();
     await expect(latest.getByText('"Synthetic participant"', { exact: true })).toBeVisible();
     await desktop.page.screenshot({ path: test.info().outputPath("collection-durable-undo.png") });
     await latest.getByRole("button", { name: "Undo edit", exact: true }).click();
     await expect(await fieldCells(reopened, "Name")).toHaveText("Synthetic participant");
-    await history.getByRole("button", { name: "Close", exact: true }).click();
+    await history.getByRole("button", { name: "Close history", exact: true }).click();
     await expect(history).toBeHidden();
     await expect(await fieldCells(reopened, "Name")).toHaveText("Synthetic participant");
     const reversed = await sendCliRequest(
