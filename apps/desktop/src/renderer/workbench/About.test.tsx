@@ -1203,10 +1203,13 @@ it("checks again when sync reaches the server again while Access may be out of d
   // Main listed on its way back, though another view took the check: its answer shows as it is.
   listed = answer({ rows: [sam] });
   rerender(<Access reconnects={1} />);
-  await waitFor(() => expect(screen.queryByTestId("about-access-freshness")).toBeNull());
-  expect(screen.getAllByTestId("about-access-row").map((row) => row.textContent)).toEqual([
-    "Ssam@example.comCan comment",
-  ]);
+  // A membership row reads the workspace's members before it shows, so the note can go first.
+  await waitFor(() =>
+    expect(screen.getAllByTestId("about-access-row").map((row) => row.textContent)).toEqual([
+      "Ssam@example.comCan comment",
+    ]),
+  );
+  expect(screen.queryByTestId("about-access-freshness")).toBeNull();
   expect(bridgeMock.requestAccessRefresh.mock.calls).toEqual([
     [{ workspaceId: "workspace-a", reason: "access-expand" }],
     [{ workspaceId: "workspace-a", reason: "access-expand", wait: true }],
