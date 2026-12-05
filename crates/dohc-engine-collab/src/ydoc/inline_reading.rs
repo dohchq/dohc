@@ -33,6 +33,10 @@ pub(super) fn read_inline(text: &str, paragraph: bool) -> Option<Vec<InlinePiece
 }
 
 pub(super) fn read_sequence_inline(text: &str, paragraph: bool) -> Option<Vec<InlinePiece>> {
+    // marked masks escaped backticks before it masks code for emphasis.
+    if text.contains("\\`") {
+        return None;
+    }
     let (pieces, written) = read_and_write(text, paragraph, Reading::Sequence)?;
     if written != text {
         let has_break = pieces.contains(&InlinePiece::HardBreak);

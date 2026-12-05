@@ -1015,14 +1015,7 @@ impl Ydoc {
         [MarkdownReading::Source, MarkdownReading::Projection]
             .into_iter()
             .chain((!reads_alike).then_some(MarkdownReading::Successor))
-            .chain(
-                (format_two
-                    && (canonical_projection.contains(['|', '#', '`'])
-                        || canonical_projection.contains("  \n")
-                        || canonical_projection.contains("  \r\n")
-                        || (source.contains('_') && canonical_projection.contains('*'))))
-                .then_some(MarkdownReading::SequenceFold),
-            )
+            .chain(format_two.then_some(MarkdownReading::SequenceFold))
             .any(|reading| {
                 let staged = Ydoc::wire();
                 if format_two {

@@ -167,6 +167,34 @@ fn outside_inline_syntax_keeps_its_editor_reading_and_original_bytes() {
 }
 
 #[test]
+fn an_escaped_backtick_does_not_hide_an_emphasis_delimiter_in_an_outside_save() {
+    for source in [r"*a `b*\` c*", r"_a `b_\` c_", r"~~a `b~~\` c~~"] {
+        assert!(
+            inline_reading::read_sequence_inline(source, true).is_none(),
+            "{source:?}"
+        );
+    }
+}
+
+#[test]
+fn unicode_emphasis_keeps_the_source_when_another_block_changes_spelling() {
+    let doc = seeded(2, "Before\n");
+    let source = "* x\n\n*«a»*\n";
+    doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some("Before\n"))
+        .unwrap();
+    let (body, canonical) = reading(&doc).unwrap();
+    assert_eq!(canonical, "- x\n\n*«a»*\n");
+    assert_eq!(
+        body["content"][1]["content"][0]["marks"][0]["type"],
+        "italic"
+    );
+    assert_eq!(
+        doc.preserved_markdown_source(&canonical).as_deref(),
+        Some(source)
+    );
+}
+
+#[test]
 fn an_outside_table_save_keeps_the_table_and_a_peers_paragraph_edit() {
     use yrs::{Assoc, IndexedSequence};
 
