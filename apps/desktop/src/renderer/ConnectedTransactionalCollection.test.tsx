@@ -154,7 +154,7 @@ vi.mock("./TransactionalCollectionPage", () => ({
     rulesNotice?: ReactNode;
     onRefresh?(): void;
     onCreateForm?(): void;
-    onHistory?(): void;
+    history?: { open: boolean; onOpen(): void; close(then: () => void): void };
     onReviewSchema?(): void;
     onTransferCsv?(): void;
     onPendingResponses?(): void;
@@ -180,7 +180,8 @@ vi.mock("./TransactionalCollectionPage", () => ({
         {props.automations && (
           <button
             onClick={() =>
-              props.automations!.close(() => {
+              // The page's hand-over: whichever of History and the ⚡ panel is open closes first.
+              (props.history?.open ? props.history : props.automations!).close(() => {
                 handoff.opened += 1;
               })
             }
@@ -227,7 +228,7 @@ vi.mock("./TransactionalCollectionPage", () => ({
         />
         <button onClick={props.onRefresh}>Refresh records</button>
         {props.onCreateForm && <button onClick={props.onCreateForm}>Create form</button>}
-        {props.onHistory && <button onClick={props.onHistory}>History</button>}
+        {props.history && <button onClick={props.history.onOpen}>History</button>}
         {props.onReviewSchema && <button onClick={props.onReviewSchema}>Fields and names</button>}
         {props.onTransferCsv && <button onClick={props.onTransferCsv}>Import or export CSV</button>}
         {props.onPendingResponses && (
@@ -766,7 +767,7 @@ describe("a dataset table's buttons", () => {
     expect(screen.queryByRole("button", { name: /for record/ })).toBeNull();
   });
 });
-it("opens wrapped history through the real dialog and reverses the saved edit", async () => {
+it("opens wrapped history in the real panel and reverses the saved edit", async () => {
   let undone = false;
   const current: DatasetDescription = {
     ...dataset,
@@ -842,7 +843,7 @@ it("opens wrapped history through the real dialog and reverses the saved edit", 
     />,
   );
   fireEvent.click(await screen.findByRole("button", { name: "History" }));
-  const history = within(screen.getByRole("dialog", { name: "Collection history" }));
+  const history = within(screen.getByTestId("collection-history-panel"));
   fireEvent.click(await history.findByText("edit", { exact: true }));
   expect(history.getByText('"Original name"')).toBeTruthy();
   fireEvent.click(history.getByRole("button", { name: "Undo edit" }));
@@ -860,6 +861,109 @@ it("opens wrapped history through the real dialog and reverses the saved edit", 
   });
   expect(onNotice).toHaveBeenCalledWith("Reversed the edit");
   expect(onError).not.toHaveBeenCalled();
+});
+it("reloads History beside the table after the page's own change, and not after a read", async () => {
+  const current: DatasetDescription = {
+    ...dataset,
+    operations: [
+      ...dataset.operations,
+      {
+        operationId: id(6),
+        tableId: id(2),
+        name: "list",
+        label: "View records",
+        kind: "read",
+        access: "owner",
+        readOnly: true,
+        fieldIds: [id(3)],
+      },
+    ],
+  };
+  backend.dataset.mockImplementation(async (input) => {
+    if (input.action === "describe") return { kind: "description", dataset: current };
+    if (input.action === "history")
+      return {
+        kind: "history",
+        place: { kind: "local" },
+        datasetId: id(1),
+        headRevision: 0,
+        nextBeforeRevision: null,
+        entries: [],
+      };
+    if (input.action === "invoke")
+      return {
+        kind: "invoked",
+        result: { id: "record", version: 1 },
+        revision: 1,
+        replayed: false,
+      };
+    throw Error("Unexpected request");
+  });
+  render(
+    <ConnectedTransactionalCollection
+      workspaceId="workspace-a"
+      datasetPath="data/dataset.json"
+      tableId={id(2)}
+      onError={vi.fn()}
+      onFormCreated={vi.fn()}
+      onOpenFile={vi.fn()}
+      onOpenScheduleSettings={vi.fn()}
+    />,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "History" }));
+  await screen.findByText("No saved actions on this page. Refresh to check for changes.");
+  const reads = () =>
+    backend.dataset.mock.calls.filter(([request]) => request.action === "history").length;
+  const before = reads();
+  const request = (operationId: string) => ({
+    workspaceId: "workspace-a",
+    datasetId: id(1),
+    revision: 1,
+    revisionSha256: current.revisionSha256,
+    operationId,
+    input: {},
+    idempotencyKey: crypto.randomUUID(),
+  });
+  await act(() => pageInvoke.current!(request(id(6)), new AbortController().signal));
+  expect(reads()).toBe(before);
+  await act(() => pageInvoke.current!(request(id(4)), new AbortController().signal));
+  await waitFor(() => expect(reads()).toBe(before + 1));
+});
+it.each([
+  ["opens History, with focus, on the Collection it names", id(1), true],
+  ["opens nothing for another Collection that took the path", id(9), false],
+])("an ask from a History timeline row %s", async (_, datasetId, shown) => {
+  backend.dataset.mockImplementation(async (input) =>
+    input.action === "history"
+      ? {
+          kind: "history",
+          place: { kind: "local" },
+          datasetId: id(1),
+          headRevision: 0,
+          nextBeforeRevision: null,
+          entries: [],
+        }
+      : { kind: "description", dataset },
+  );
+  const onHistoryShown = vi.fn();
+  render(
+    <ConnectedTransactionalCollection
+      workspaceId="workspace-a"
+      datasetPath="data/dataset.json"
+      tableId={id(2)}
+      historyRequest={{ focus: true, datasetId }}
+      onHistoryShown={onHistoryShown}
+      onError={vi.fn()}
+      onFormCreated={vi.fn()}
+      onOpenFile={vi.fn()}
+      onOpenScheduleSettings={vi.fn()}
+    />,
+  );
+  await waitFor(() => expect(onHistoryShown).toHaveBeenCalledOnce());
+  await screen.findByRole("button", { name: "History" });
+  const panel = screen.queryByTestId("collection-history-panel");
+  expect(panel !== null).toBe(shown);
+  if (panel) expect(document.activeElement).toBe(panel);
 });
 it("reads the Collection again when a change to its fields applies elsewhere, and not for another Collection or workspace", async () => {
   const rulesChanged: Array<(event: { workspaceId: string; datasetId: string }) => void> = [];
@@ -2208,6 +2312,88 @@ describe("a dataset table's ⚡ panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open a record" }));
     await waitFor(() => expect(screen.queryByTestId("collection-automations-panel")).toBeNull());
     expect(handoff.opened).toBe(2);
+  });
+
+  it("takes turns with History: each closes for the other and for a record, and a draft keeps the ⚡ panel", async () => {
+    const withButton: DatasetDescription = {
+      ...dataset,
+      tables: [
+        {
+          ...dataset.tables[0]!,
+          fields: [
+            ...dataset.tables[0]!.fields,
+            { fieldId: id(6), name: "Confirm", type: "button" },
+          ],
+        },
+      ],
+    };
+    backend.dataset.mockImplementation(async (input: { action: string }) =>
+      input.action === "history"
+        ? {
+            kind: "history",
+            place: { kind: "local" },
+            datasetId: id(1),
+            headRevision: 0,
+            nextBeforeRevision: null,
+            entries: [],
+          }
+        : { kind: "description", dataset: withButton },
+    );
+    backend.findDatasetCollection.mockResolvedValue({
+      status: "found",
+      collectionPath: "Fundraiser",
+    });
+    backend.listCollectionAutomations.mockResolvedValue({
+      status: "read",
+      contentHash: "b".repeat(64),
+      addsStay: [],
+      automations: [],
+    });
+    backend.onAutomationRunSettled.mockImplementation(() => () => undefined);
+    backend.listAutomationButtons.mockResolvedValue({
+      buttons: [
+        {
+          field: "Confirm",
+          table: "Registrations",
+          state: { kind: "no-automation", reason: "No automation uses this button." },
+        },
+      ],
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "History" }));
+    await screen.findByTestId("collection-history-panel");
+    fireEvent.click(screen.getByTestId("collection-automations-button"));
+    await screen.findByTestId("collection-automations-panel");
+    expect(screen.queryByTestId("collection-history-panel")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    await screen.findByTestId("collection-history-panel");
+    expect(screen.queryByTestId("collection-automations-panel")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open a record" }));
+    expect(handoff.opened).toBe(1);
+    expect(screen.queryByTestId("collection-history-panel")).toBeNull();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Fields and names" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose action: Confirm" }));
+    const panel = await screen.findByTestId("collection-automations-panel");
+    fireEvent.change(within(panel).getByRole("textbox", { name: "Name" }), {
+      target: { value: "Confirm twice" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    fireEvent.click(
+      within(await screen.findByTestId("automation-unsaved")).getByRole("button", {
+        name: "Keep editing",
+      }),
+    );
+    expect(screen.queryByTestId("collection-history-panel")).toBeNull();
+    expect(screen.getByTestId("collection-automations-panel")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    fireEvent.click(
+      within(await screen.findByTestId("automation-unsaved")).getByRole("button", {
+        name: "Discard",
+      }),
+    );
+    await screen.findByTestId("collection-history-panel");
+    expect(screen.queryByTestId("collection-automations-panel")).toBeNull();
   });
 
   it("adds an action as a button, closes Fields after approval, and opens the builder on it, saving nothing before Save", async () => {

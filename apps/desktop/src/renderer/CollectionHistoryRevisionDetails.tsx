@@ -99,7 +99,7 @@ export function CollectionHistoryRevisionDetails(
             Current records and access stay unchanged. Conflicting changes must be edited in source.
             Restoring a source file does not apply its rules.
           </p>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3">
             {versions.map((version, index) => (
               <section
                 key={version.revision.revisionSha256}
