@@ -1984,6 +1984,11 @@ test("automation cases expect the package limits to refuse only the cases over t
     ),
   );
   assert.equal(five.steps.length, 10);
+  // Refused at its second set, it keeps the first set's 200 fields.
+  const firstSet = five.refusedLeaves(five.seed);
+  assert.equal(verifyCase(five, "refused", firstSet).ok, true);
+  assert.equal(verifyCase(five, "refused", five.seed).problemCount, 200);
+  assert.equal(verifyCase(five, "failed", firstSet).problemCount, 200);
   const baseline = caseNamed(cases, "baseline");
   assert.deepEqual(baseline.seed[0], { Name: "baseline 1", Case: "baseline", N: 1 });
   assert.equal(baseline.matches * Object.keys(baseline.steps[1].set).length, baseline.assignments);
@@ -2167,8 +2172,8 @@ test("dataset rows map back to field names and a list asks for one case", () => 
 test("settle texts distinguish automation outcomes and names", () => {
   const baseline = outcomeTexts("baseline", "Trigger");
   assert.deepEqual(baseline.done, ["Ran baseline on Trigger"]);
-  assert.deepEqual(baseline.skipped, ["baseline made no changes to Trigger"]);
-  assert.deepEqual(baseline.ended, ["baseline finished on Trigger"]);
+  assert.deepEqual(baseline.skipped, ["No changes from baseline on Trigger"]);
+  assert.deepEqual(baseline.ended, ["Finished baseline on Trigger"]);
   const typing = Object.values(outcomeTexts("baseline-typing", "Trigger")).flat();
   assert.ok(
     Object.values(baseline)
@@ -2712,6 +2717,30 @@ test("automation observer times a press on its own button to the painted settle 
   assert.ok(Number.isFinite(observed.installedEpochMs));
   assert.equal(observed.longTasks.length, 0);
   assert.equal(p.frames.size + p.timers.size, 0);
+});
+
+test("a done run that lands on screen settles on its own button's status, not another's", async (t) => {
+  const p = fakePage(
+    t,
+    '<main><span><button aria-label="baseline for Trigger">baseline</button><span role="status" id="own"></span></span><span><button aria-label="baseline for Other">baseline</button><span role="status" id="other"></span></span><div data-testid="notice-toasts"></div></main>',
+  );
+  const pending = p.run(observeAutomationRun, {
+    button: "baseline for Trigger",
+    texts: outcomeTexts("baseline", "Trigger"),
+    landed: "Ran baseline",
+    timeoutMs: 1000,
+  });
+  p.document
+    .querySelector('[aria-label="baseline for Trigger"]')
+    .dispatchEvent(new p.window.MouseEvent("mousedown", { bubbles: true }));
+  p.document.getElementById("other").textContent = "Ran baseline";
+  await mutations();
+  assert.equal(p.frames.size, 0, "another button's status is not this run");
+  p.document.getElementById("own").textContent = "Ran baseline";
+  await mutations();
+  p.frame();
+  const observed = await pending;
+  assert.deepEqual([observed.outcome, observed.text], ["done", "Ran baseline"]);
 });
 
 test("every document and dataset case settles on its failed-run toast, including a title without a reason", async (t) => {

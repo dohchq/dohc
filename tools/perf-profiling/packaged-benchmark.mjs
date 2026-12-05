@@ -1891,7 +1891,7 @@ try {
     return JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
   }
   // A button can run once main has said which automation it runs.
-  async function buttonReady(page, name) {
+  async function buttonReady(page, name, timeout = 120000) {
     await page.waitForFunction(
       (name) => {
         const button = [...document.querySelectorAll("button[aria-label]")].find(
@@ -1900,7 +1900,7 @@ try {
         return Boolean(button) && !button.hasAttribute("aria-disabled");
       },
       name,
-      { timeout: 120000, polling: 100 },
+      { timeout, polling: 100 },
     );
   }
   // The engine indexes records a writer dropped on disk after the Collection appears. The table pages on
@@ -1909,12 +1909,10 @@ try {
     const started = performance.now();
     const scroll = (to) =>
       page.evaluate((to) => {
+        // The grid is the table's scroller; scrolling it near the end pages in more records.
         const grid = document.querySelector('[data-testid="collection-page"] [role="grid"]');
         if (!grid) return null;
-        const scroller = [...grid.querySelectorAll("div")].find((node) =>
-          ["auto", "scroll"].includes(getComputedStyle(node).overflowY),
-        );
-        if (scroller) scroller.scrollTop = to === "end" ? scroller.scrollHeight : 0;
+        grid.scrollTop = to === "end" ? grid.scrollHeight : 0;
         return Number(grid.getAttribute("aria-rowcount")) - 1;
       }, to);
     for (let held = await scroll("end"); held !== expected; held = await scroll("end")) {
@@ -1929,9 +1927,15 @@ try {
   }
   // Installs the observer, then presses with trusted input. Returns the pending observation in an object,
   // so awaiting the press does not also await the run.
-  async function press(page, name, texts) {
+  async function press(page, name, field, label) {
+    const options = {
+      button: name,
+      texts: outcomeTexts(field, label),
+      landed: `Ran ${field}`,
+      timeoutMs: CASE_TIMEOUT_MS,
+    };
     await page.evaluate(
-      `(() => { window.__dohcAutomation = (${observeAutomationRun.toString()})(${JSON.stringify({ button: name, texts, timeoutMs: CASE_TIMEOUT_MS })}); window.__dohcAutomation.catch(() => {}); })()`,
+      `(() => { window.__dohcAutomation = (${observeAutomationRun.toString()})(${JSON.stringify(options)}); window.__dohcAutomation.catch(() => {}); })()`,
     );
     await page.getByRole("button", { name, exact: true }).click();
     const settled = page.evaluate(() => window.__dohcAutomation);
@@ -1995,7 +1999,7 @@ try {
       signal: benchmarkSignal,
     });
     const before = quiet.snapshot;
-    const { settled } = await press(page, name, outcomeTexts(spec.name, surface.label));
+    const { settled } = await press(page, name, spec.name, surface.label);
     // The closing snapshot starts as the run settles, not after sampling or typing ends.
     const closing = settled.then(() => snapshot(pid));
     void closing.catch(() => {});
@@ -2137,6 +2141,17 @@ try {
       page,
       files.filter((file) => file.path.endsWith(".md")).length,
     );
+    // The app drops a reread of automations.yaml that waited over 30s for the engine to take in the
+    // records, and does not retry it, so the buttons stay disabled. Write it again once and record that.
+    const first = `${cases[0].name} for ${documents.label}`;
+    result.document.seed.automationsRewritten = await buttonReady(page, first, 30000).then(
+      () => false,
+      async () => {
+        const automations = files.find((file) => file.path.endsWith("automations.yaml"));
+        await writeFile(join(workspace.rootPath, automations.path), automations.content);
+        return true;
+      },
+    );
     await automationKind(instance, runDir, "document", cases, documents, result.document);
 
     await waitUntil(
@@ -2149,6 +2164,11 @@ try {
         ),
       60000,
     );
+    // The fixture names no computer for the workspace's Collections, so no store opens until a person keeps them here.
+    await showExplorer(page, "home");
+    const collections = page.getByRole("region", { name: "Collections", exact: true });
+    await collections.getByRole("button", { name: "Use this computer", exact: true }).click();
+    await collections.getByTestId("collections-refusal").waitFor({ state: "hidden" });
     const setup = await datasetCli(
       instance,
       runDir,
@@ -2161,9 +2181,7 @@ try {
       join(workspace.rootPath, DATASET_FOLDER, "automations.yaml"),
       automationsYaml(cases, "dataset"),
     );
-    const opener = page
-      .getByRole("region", { name: "Collections", exact: true })
-      .getByRole("button", { name: DATASET_NAME, exact: true });
+    const opener = collections.getByRole("button", { name: DATASET_NAME, exact: true });
     const datasets = {
       label: TRIGGER.dataset.label,
       setup,

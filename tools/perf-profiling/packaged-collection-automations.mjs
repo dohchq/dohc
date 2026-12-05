@@ -61,7 +61,8 @@ const windows = [1, 2, 3, 4, 5].map((k) => ({ k, from: (k - 1) * 50 + 1, to: (k 
  * returns every record's final values after a run that did its work, for the step visibility the run
  * showed: 'run-start' reads records as they were when the run started, 'stepwise' reads each step's
  * input after the steps before it. Only set-then-find and add-then-find tell the two apart. A case
- * the package refuses must leave every record as seeded and add none.
+ * the package refuses must leave every record as seeded and add none, unless `refusedLeaves` returns
+ * the records as the steps before the refused one left them: a failed run keeps what they changed.
  */
 export function automationCases({ findCap, writeCap }) {
   const baseline = (name, contention = false) => ({
@@ -124,6 +125,8 @@ export function automationCases({ findCap, writeCap }) {
         find(`f${k}`, `F${k}`, true),
         set(`f${k}`, { Hit: true, Last: k }),
       ]),
+      // The first set writes 200 fields, the run's limit, so the second set is refused after it.
+      refusedLeaves: (records) => records.map(changed((r) => (r.F1 ? { Hit: true, Last: 1 } : {}))),
       expect: (records) => ({
         records: records.map(
           changed((r) => ({
@@ -514,7 +517,9 @@ function compareRecords(expected, actual) {
  */
 export function verifyCase(spec, outcome, actual) {
   if (outcome !== "done") {
-    const problems = compareRecords(spec.seed, actual);
+    const left =
+      outcome === "refused" && spec.refusedLeaves ? spec.refusedLeaves(spec.seed) : spec.seed;
+    const problems = compareRecords(left, actual);
     return {
       ok: problems.length === 0,
       visibility: null,
@@ -571,8 +576,8 @@ export function runForPress(runs, previousRuns) {
 export function outcomeTexts(field, label) {
   return {
     done: [`Ran ${field} on ${label}`],
-    skipped: [`${field} made no changes to ${label}`],
-    ended: [`${field} finished on ${label}`],
+    skipped: [`No changes from ${field} on ${label}`],
+    ended: [`Finished ${field} on ${label}`],
     failed: [
       `Automation "${field}" failed`,
       `Automation "${field}" did not finish`,
@@ -866,9 +871,11 @@ export async function waitForQuiet({
 // Installed before the press. It records the first mousedown on the button named `button`, then waits
 // for text that says how the run settled: a node added after the press, or text that changed, inside the
 // toast stack or the Notices panel, that contains one of `texts`. Text elsewhere on the page, such as
-// a record whose value names the case, does not count. The completion time is the first animation-frame callback after that match.
+// a record whose value names the case, does not count. A done run that lands while its button is on screen
+// shows no toast: the pressed button's own status reads exactly `landed` instead. The completion time is
+// the first animation-frame callback after that match.
 // Long tasks between installation and completion are returned with the result.
-export function observeAutomationRun({ button, texts, timeoutMs }) {
+export function observeAutomationRun({ button, texts, landed, timeoutMs }) {
   const SETTLE_SCOPE = '[data-testid="notice-toasts"], [data-testid="notice-center"]';
   const installedMs = performance.now(),
     installedEpochMs = Date.now();
@@ -923,9 +930,13 @@ export function observeAutomationRun({ button, texts, timeoutMs }) {
     const check = (node) => {
       if (finished || matched || triggerMs === null) return;
       const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
-      if (!element?.closest?.(SETTLE_SCOPE)) return;
-      const text = element.textContent ?? "";
-      const outcome = outcomeOf(text);
+      const status = element?.closest?.('[role="status"]');
+      const own = [...(status?.parentElement?.children ?? [])].some(
+        (child) => child.tagName === "BUTTON" && child.getAttribute("aria-label") === button,
+      );
+      if (!own && !element?.closest?.(SETTLE_SCOPE)) return;
+      const text = (own ? status : element).textContent ?? "";
+      const outcome = own ? (text.trim() === landed ? "done" : null) : outcomeOf(text);
       if (!outcome) return;
       matched = { outcome, matchedMs: performance.now(), text: text.trim().slice(0, 500) };
       frame = requestAnimationFrame(() => {
