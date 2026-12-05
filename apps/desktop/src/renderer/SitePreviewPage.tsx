@@ -152,6 +152,7 @@ export function SitePreviewPage(props: {
   onOpenApp?: (siteRoot: string) => void;
   // Notices by identity, so a later success takes back an app's failure.
   notices?: AppViewNotices;
+  onOpenCollection?: Parameters<typeof useAppView>[0]["onOpenCollection"];
   // The tab shows this page. A hidden page stays mounted, so its app keeps running.
   visible?: boolean;
   // The tab is the focused group's active tab, so focus belongs in the app.
@@ -774,6 +775,7 @@ export function SitePreviewPage(props: {
     approvals: localApprovals + (reviewHost?.localApprovals(props.siteRoot, versionId) ?? 0),
     holdFocus: reviewOpen,
     notices: props.notices,
+    onOpenCollection: props.onOpenCollection,
     reportError: props.reportError,
   });
   const showPublication = !props.sharedView && site?.authority.kind === "workspace";

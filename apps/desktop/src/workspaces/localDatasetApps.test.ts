@@ -34,6 +34,7 @@ import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler"
 import { unguardedCollections } from "../testing/collectionsHolder";
 import { recordNewCollectionsHolder, type CollectionsHolderCheck } from "./collectionsHolder";
 import { writeDatasetRecoveryExport } from "./datasetRecoveryExport";
+import { createServerCollectionsTransport } from "./serverDatasetApps";
 
 const compileFixture = createDatasetFixtureCompiler();
 
@@ -121,7 +122,15 @@ async function fixture(
     customRead = true,
     schema = "",
     external,
-  }: { customRead?: boolean; schema?: string; external?: LocalAppExternal } = {},
+    firstTable,
+    datasetPath,
+    collectionsServer,
+  }: {
+    customRead?: boolean;
+    schema?: string;
+    external?: LocalAppExternal;
+    firstTable?: DatasetDefinition["tables"][number];
+  } & Pick<Parameters<typeof createLocalDatasetHost>[0], "datasetPath" | "collectionsServer"> = {},
 ) {
   const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-dataset-app-"));
   roots.push(workspaceRoot);
@@ -137,9 +146,13 @@ async function fixture(
     compile: compileFixture,
     ...(agentRun ? { agentRun } : {}),
     ...(external ? { external } : {}),
+    ...(datasetPath ? { datasetPath } : {}),
+    ...(collectionsServer ? { collectionsServer } : {}),
   });
   hosts.push(host);
-  const generated = generateDatasetSources(definition);
+  const generated = generateDatasetSources(
+    firstTable ? { ...definition, tables: [firstTable, ...definition.tables] } : definition,
+  );
   const files = new Map(Object.entries(generated.files));
   if (customRead)
     files.set(
@@ -205,6 +218,105 @@ async function fixture(
 }
 
 describe("local approved dataset apps", () => {
+  it("opens only a table used by the app's approved operations, and refuses after sync starts", async () => {
+    const firstTable = {
+      tableId: id(20),
+      name: "Private notes",
+      sqlName: "private_notes",
+      primaryKey: "id",
+      fields: [
+        {
+          fieldId: id(21),
+          name: "ID",
+          sqlColumn: "id",
+          type: "text",
+          required: true,
+          unique: true,
+        },
+      ],
+    } satisfies DatasetDefinition["tables"][number];
+    const datasetPath = vi.fn(async () => "data/dataset.json");
+    const relay = vi.fn();
+    const server = createServerCollectionsTransport("w", relay);
+    let synced = false;
+    const f = await fixture(undefined, undefined, {
+      firstTable,
+      datasetPath,
+      collectionsServer: () => (synced ? server : null),
+    });
+    expect(f.revision.definition.tables.map((table) => table.tableId)).toEqual([id(20), id(2)]);
+    const show = vi.fn(() => true);
+    const life = new AbortController();
+    const launcher = await createLocalAppLaunchHost({
+      backend: f.host.apps,
+      lifetime: life.signal,
+    });
+    launchers.push(launcher);
+    const open = async (table: string, dataset?: string) => {
+      const session = await launcher.launchSession(f.published.publicationId, life.signal, {
+        keepAlive: true,
+        beginOpenCollection: () => show,
+      });
+      try {
+        const url = new URL(session.url);
+        const post = (path: string, body: unknown, extra?: Record<string, string>) =>
+          fetch(url.origin + path, {
+            method: "POST",
+            headers: { origin: url.origin, "content-type": "application/json", ...extra },
+            body: JSON.stringify(body),
+          });
+        const handoff = await post("/session", { handoff: url.hash.slice(1) });
+        const { proof } = await handoff.json();
+        const response = await post(
+          "/open",
+          { table, history: true, ...(dataset && { dataset }) },
+          {
+            "x-dohc-app-proof": proof,
+            "x-dohc-app-activated": "1",
+          },
+        );
+        expect(response.status).toBe(200);
+        return await response.json();
+      } finally {
+        await session.stop();
+      }
+    };
+    expect(await open(id(20))).toBe(false);
+    expect(await open(id(2), "elsewhere")).toBe(false);
+    expect(datasetPath).not.toHaveBeenCalled();
+    expect(show).not.toHaveBeenCalled();
+    expect(await open(id(2))).toBe(true);
+    expect(show).toHaveBeenCalledExactlyOnceWith({
+      datasetPath: "data/dataset.json",
+      tableId: id(2),
+      history: true,
+    });
+    synced = true;
+    expect(await open(id(2))).toBe(false);
+    expect(datasetPath).toHaveBeenCalledTimes(1);
+    expect(show).toHaveBeenCalledTimes(1);
+    expect(relay).not.toHaveBeenCalled();
+
+    synced = false;
+    const lookup = Promise.withResolvers<string>();
+    const started = Promise.withResolvers<void>();
+    datasetPath.mockImplementationOnce(() => {
+      started.resolve();
+      return lookup.promise;
+    });
+    const inFlight = open(id(2));
+    await Promise.race([
+      started.promise,
+      inFlight.then(() => {
+        throw Error("Path lookup did not start");
+      }),
+    ]);
+    await f.host.apps.withdraw(f.published.publicationId, f.published.authorityRevision);
+    lookup.resolve("data/dataset.json");
+    expect(await inFlight).toBe(false);
+    expect(show).toHaveBeenCalledTimes(1);
+  });
+
   it("holds a non-Main version's app as a read-only preview beside Main's approval", async () => {
     const f = await fixture();
     expect(

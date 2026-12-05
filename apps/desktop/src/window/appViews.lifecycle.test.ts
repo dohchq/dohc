@@ -12,7 +12,7 @@ import { app, BrowserWindow, session, type IpcMainInvokeEvent, type WebContents 
 import { appViewOperations, AppViewRequest } from "../ipc/bridgeContract";
 import { CHANNELS } from "../ipc/channels";
 import { registerOperations } from "../ipc/operationTable";
-import { LocalAppNeedsApprovalError } from "../workspaces/localAppLaunch";
+import { LocalAppNeedsApprovalError, type AppLaunchActions } from "../workspaces/localAppLaunch";
 import { appViewPartition, installAppViewEmbedder, registerAppViews } from "./appViews";
 
 let nextId = 1000;
@@ -49,7 +49,7 @@ function fixture() {
     isDestroyed: () => false,
     send: vi.fn(),
   });
-  const window = Object.assign(new EventEmitter(), { webContents: owner });
+  const window = Object.assign(new EventEmitter(), { webContents: owner, isFocused: () => true });
   vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(
     window as unknown as Electron.BrowserWindow,
   );
@@ -65,7 +65,7 @@ function fixture() {
     stop: ReturnType<typeof vi.fn>;
     isAlive(): boolean;
     end(reason: string): void;
-    notice(notice: { message: string; detail?: string }): void;
+    actions: AppLaunchActions;
   }> = [];
   const activePublication = vi.fn(
     async () =>
@@ -76,14 +76,10 @@ function fixture() {
   );
   let handler!: (event: IpcMainInvokeEvent, payload: unknown) => Promise<unknown>;
   const launch = vi.fn(
-    async (
-      _operation: unknown,
-      _publicationId: string,
-      notice: (notice: { message: string; detail?: string }) => void,
-    ) => {
+    async (_operation: unknown, _publicationId: string, actions: AppLaunchActions) => {
       const ended = new AbortController();
       const launch = {
-        notice,
+        actions,
         url: `http://127.0.0.1:${43000 + launches.length}/bootstrap#${"a".repeat(43)}`,
         ended: ended.signal,
         stop: vi.fn(async () => {
@@ -144,6 +140,7 @@ it("opens the version's approved app in that version's partition", async () => {
   })) as { partition: string };
   expect(f.activePublication).toHaveBeenCalledWith(expect.anything(), "app", "feature");
   expect(result.partition).toBe(appViewPartition("w", "app", "feature"));
+  expect(f.launches[0]!.actions.beginOpenCollection).toBeUndefined();
   const main = (await f.open("two")) as { partition: string };
   expect(f.activePublication).toHaveBeenLastCalledWith(expect.anything(), "app", undefined);
   expect(main.partition).toBe(appViewPartition("w", "app", "main"));
@@ -208,7 +205,7 @@ it("clears an admission that Electron didn't use in the same task", async () => 
 it("sends an app's notice to the window that owns its tab, and none after the tab closes", async () => {
   const f = fixture();
   await f.open();
-  f.launches[0]!.notice({
+  f.launches[0]!.actions.onNotice!({
     message: "Bank import stopped at row 40",
     detail: "Row 40 has no date.",
   });
@@ -220,8 +217,49 @@ it("sends an app's notice to the window that owns its tab, and none after the ta
   });
   await f.invoke({ action: "close", workspaceId: "w", viewId: "one" });
   const sent = f.owner.send.mock.calls.length;
-  f.launches[0]!.notice({ message: "Too late" });
+  f.launches[0]!.actions.onNotice!({ message: "Too late" });
   expect(f.owner.send).toHaveBeenCalledTimes(sent);
+});
+
+it("uses one current press to open a Collection from a focused app view", async () => {
+  const f = fixture();
+  const opened = (await f.open()) as { url: string };
+  let focused = true;
+  const guest = Object.assign(new EventEmitter(), {
+    id: nextId++,
+    hostWebContents: f.owner,
+    session: f.isolated,
+    getType: () => "webview",
+    isDestroyed: () => false,
+    isFocused: () => focused,
+    close: vi.fn(),
+    setWindowOpenHandler: vi.fn(),
+    debugger: fakeDebugger(),
+  });
+  f.owner.emit("will-attach-webview", { preventDefault: vi.fn() }, {}, { src: opened.url });
+  app.emit("web-contents-created", {}, guest);
+  const begin = f.launches[0]!.actions.beginOpenCollection!;
+  const target = {
+    datasetPath: "orders/dataset.json",
+    tableId: "00000000-0000-4000-8000-000000000001",
+    history: true,
+  };
+  expect(begin()).toBeUndefined();
+  guest.emit("before-input-event", {}, { type: "keyDown", key: "Enter", code: "Enter" });
+  const show = begin()!;
+  focused = false;
+  expect(begin()).toBeUndefined();
+  expect(show(target)).toBe(false);
+  expect(f.owner.send).not.toHaveBeenCalled();
+  focused = true;
+  expect(begin()!(target)).toBe(true);
+  expect(f.owner.send).toHaveBeenCalledExactlyOnceWith(CHANNELS.appViewEvent, {
+    kind: "app-open-collection",
+    viewId: "one",
+    ...target,
+  });
+  expect(begin()).toBeUndefined();
+  expect(show(target)).toBe(false);
 });
 it("creates no launch or guest authorization without an active approval", async () => {
   const f = fixture();

@@ -77,6 +77,7 @@ import {
 import { describeAutomationDataset } from "./workspaces/automationDatasetDescription";
 import {
   addressDatasets,
+  datasetPathOf,
   invalidateDatasetAddresses,
   isDatasetDescriptor,
   unclaimedDatasetFolders,
@@ -8192,6 +8193,10 @@ const localDatasetHostFor = async (
         workspaceId: workspace.workspaceId,
         workspaceRoot,
         attachmentId: attachment.attachmentId,
+        datasetPath: (datasetId, signal) =>
+          withEngineAdapter({ ...attachment, rootPath: workspaceRoot }, (adapter) =>
+            datasetPathOf(adapter, workspace.workspaceId, datasetId, signal),
+          ),
         localPersonId: localUserId,
         holder: collectionsHolderCheck(workspace.workspaceId),
         collectionsServer: () => serverCollectionsTransport(workspace.workspaceId),
@@ -12371,11 +12376,11 @@ function registerIpcHandlers(): void {
           : undefined;
       return active ? { publicationId: active.publicationId, versionId: active.versionId } : null;
     },
-    launch: async (operation, publicationId, onNotice) =>
+    launch: async (operation, publicationId, actions) =>
       (await localAppLauncher(operation.workspace, operation.signal)).launchSession(
         publicationId,
         operation.signal,
-        { keepAlive: true, onNotice },
+        { keepAlive: true, ...actions },
       ),
   });
   registerOperations(operationBoundary, appViewOperations, { appView: appViews.appView });
