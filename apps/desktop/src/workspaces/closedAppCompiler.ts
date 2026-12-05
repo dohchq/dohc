@@ -557,10 +557,21 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
             key.startsWith(pageNamespace + ":") &&
             page.inline.has(key.slice(pageNamespace.length + 1));
     const locked = new Set(page?.used.keys());
+    // esbuild lists an import that TypeScript drops, such as one used only as a type, as external.
+    // It never reaches the output, so only an external import an output keeps is refused.
+    const retained = new Set(
+      Object.values(result.metafile.outputs).flatMap((output) =>
+        output.imports.map((imported) => imported.path),
+      ),
+    );
     for (const [key, input] of Object.entries(result.metafile.inputs)) {
       if (!known(key)) throw new Error("App compiler used an undeclared input.");
       for (const imported of input.imports)
-        if (imported.external ? !writtenAsIs(imported) : !known(imported.path))
+        if (
+          imported.external
+            ? !writtenAsIs(imported) && retained.has(imported.path)
+            : !known(imported.path)
+        )
           throw new Error("App compiler retained an external import.");
       if (key.startsWith(namespace + ":")) locked.add(key.slice(namespace.length + 1));
     }
