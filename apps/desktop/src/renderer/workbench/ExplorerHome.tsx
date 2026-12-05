@@ -567,16 +567,20 @@ export function ExplorerHome(props: ExplorerHomeProps) {
     };
   }, [scrollerRef, updateRange, windowed]);
 
+  // A row reached without taking focus only scrolls into view.
+  const pendingTakesFocus = useRef(true);
   const focusKey = useCallback(
-    (key: string) => {
-      setFocusedKey(key);
+    (key: string, take = true) => {
+      if (take) setFocusedKey(key);
       const element = rowRefs.current.get(key);
       if (element) {
         pendingFocus.current = null;
-        element.focus();
+        if (take) element.focus();
+        else element.scrollIntoView({ block: "nearest" });
         return;
       }
       pendingFocus.current = key;
+      pendingTakesFocus.current = take;
       const index = pagesIndex.get(key);
       if (index !== undefined) {
         const start = Math.max(0, index - VIRTUALIZE_ABOVE / 2);
@@ -592,7 +596,8 @@ export function ExplorerHome(props: ExplorerHomeProps) {
     const element = rowRefs.current.get(key);
     if (!element) return;
     pendingFocus.current = null;
-    element.focus();
+    if (pendingTakesFocus.current) element.focus();
+    else element.scrollIntoView({ block: "nearest" });
   });
 
   const toggleSection = useCallback((id: HomeSectionId, open?: boolean) => {
@@ -635,6 +640,12 @@ export function ExplorerHome(props: ExplorerHomeProps) {
   // through this ref.
   const live = useRef({ props, focusKey, pathsBetween, toggleCollectionGroup });
   live.current = { props, focusKey, pathsBetween, toggleCollectionGroup };
+
+  // A moved page's first row comes into view, without focus.
+  const firstLanded = pages.find((row) => props.landed.has(row.menu!.path))?.key;
+  useEffect(() => {
+    if (firstLanded) live.current.focusKey(firstLanded, false);
+  }, [firstLanded, props.landed]);
 
   // As in Files, a selection that is only the open row goes when another
   // editor becomes active. Files clears a file's own path; this also clears
@@ -1098,9 +1109,6 @@ const HomeRow = memo(function HomeRow(props: {
   const [fixMenu, setFixMenu] = useState<"pointer" | "keyboard" | null>(null);
   const rowButton = useRef<HTMLButtonElement | null>(null);
   const rowBox = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (props.landed) rowBox.current?.scrollIntoView({ block: "nearest" });
-  }, [props.landed]);
   const dragPath = drag && path ? path : null;
   // A cause takes its own line under the name, so the name never gives way to
   // it. The first line keeps the row's 28px, so the mark and ••• stay on it.

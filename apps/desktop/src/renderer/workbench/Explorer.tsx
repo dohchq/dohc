@@ -1205,16 +1205,20 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     else rowRefs.current.delete(path);
   }, []);
 
+  // A row reached without taking focus only scrolls into view.
+  const pendingTakesFocus = useRef(true);
   const focusRow = useCallback(
-    (path: string) => {
-      setFocusedPath(path);
+    (path: string, take = true) => {
+      if (take) setFocusedPath(path);
       const element = rowRefs.current.get(path);
       if (element) {
         pendingFocusPath.current = null;
-        element.focus();
+        if (take) element.focus();
+        else element.scrollIntoView({ block: "nearest" });
         return;
       }
       pendingFocusPath.current = path;
+      pendingTakesFocus.current = take;
       const index = renderIndexByPath.get(path);
       if (index !== undefined) {
         setVirtualRange(rangeAroundIndex(index, renderItems.length));
@@ -1225,11 +1229,13 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
 
   useLayoutEffect(() => {
     const path = pendingFocusPath.current;
-    if (!path || path !== focusedPath) return;
+    const take = pendingTakesFocus.current;
+    if (!path || (take && path !== focusedPath)) return;
     const element = rowRefs.current.get(path);
     if (!element) return;
     pendingFocusPath.current = null;
-    element.focus();
+    if (take) element.focus();
+    else element.scrollIntoView({ block: "nearest" });
   }, [focusedPath, virtualRange]);
 
   const beginCreateFolder = useCallback(
@@ -1952,8 +1958,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       setSelection(new Set(shown));
       setAnchorPath(first);
     }
-    if (!quiet || focus === document.body || fileTreeRef.current?.contains(focus)) focusRow(first);
-    else rowRefs.current.get(first)?.scrollIntoView({ block: "nearest" });
+    focusRow(first, !quiet || focus === document.body || !!fileTreeRef.current?.contains(focus));
     done();
   }, [
     fileByPath,
@@ -2402,13 +2407,13 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           ? { dir, kind: "copy", words: `Import to ${place}` }
           : null;
       }
+      if (sources.some((source) => source.path === over)) return null;
       const actions = sources.map((source) => planDrop(source, { parentDir: dir }));
       const moving = actions.filter((action) => action.kind !== "noop").length;
       if (moving > 0) {
         const words = moving === 1 ? `Move to ${place}` : `Move ${moving} items to ${place}`;
         return { dir, kind: "move", words };
       }
-      if (sources.some((source) => source.path === over)) return null;
       const inside = actions.some(
         (action) => action.kind === "noop" && action.reason === "inside-itself",
       );
@@ -3248,7 +3253,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
               ref={placeDropWords}
               data-testid="explorer-drop-words"
               aria-hidden
-              className="dohc-popover pointer-events-none fixed left-0 top-0 z-50 whitespace-nowrap rounded-lg border border-line bg-panel px-2 py-1 text-[12px] text-ink"
+              className="dohc-popover pointer-events-none fixed left-0 top-0 z-50 max-w-80 truncate rounded-lg border border-line bg-panel px-2 py-1 text-[12px] text-ink"
             >
               {dropPreview.words}
             </div>,

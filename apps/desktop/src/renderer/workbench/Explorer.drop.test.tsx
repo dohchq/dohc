@@ -122,6 +122,17 @@ describe("Explorer drop look", () => {
     expect(words()).toBeNull();
   });
 
+  it("says nothing over a dragged row when other rows are dragged with it", () => {
+    render(<Explorer {...explorerProps()} />);
+    fireEvent.click(row("drafts"), { ctrlKey: true });
+    fireEvent.click(row("notes.md"), { ctrlKey: true });
+    const dataTransfer = moving();
+    fireEvent.dragStart(row("drafts"), { dataTransfer });
+    fireEvent.dragOver(row("drafts"), { dataTransfer });
+    expect(words()).toBeNull();
+    expect(row("drafts").dataset.dropState).toBeUndefined();
+  });
+
   it("puts the words above the pointer at the window's bottom edge", () => {
     render(<Explorer {...explorerProps()} />);
     const dataTransfer = moving();
@@ -176,6 +187,42 @@ describe("Explorer move landing", () => {
     expect(props.onModeChange).not.toHaveBeenCalled();
   });
 
+  it("scrolls a landed row in a long list into view without taking focus from the editor", async () => {
+    const pages = Array.from({ length: 250 }, (_, index) => ({
+      path: `a/p${String(index).padStart(3, "0")}.md`,
+      kind: "file" as const,
+    }));
+    const props = explorerProps({
+      files: [...pages, { path: "b/zz.md", kind: "file" }],
+      folders: ["a", "b"],
+      expandedFolders: ["b"],
+    });
+    const { rerender } = render(
+      <>
+        <input data-testid="editor" />
+        <Explorer {...props} />
+      </>,
+    );
+    const editor = screen.getByTestId("editor");
+    editor.focus();
+    const dataTransfer = moving();
+    fireEvent.dragStart(row("b/zz.md"), { dataTransfer });
+    fireEvent.dragOver(row("a"), { dataTransfer });
+    fireEvent.drop(row("a"), { dataTransfer });
+    await waitFor(() => expect(props.onSetFolderExpanded).toHaveBeenCalledWith("a", true));
+    rerender(
+      <>
+        <input data-testid="editor" />
+        <Explorer {...props} expandedFolders={["a", "b"]} />
+      </>,
+    );
+    await waitFor(() =>
+      expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(row("a/zz.md")),
+    );
+    expect(row("a/zz.md").classList.contains("dohc-target-flash")).toBe(true);
+    expect(document.activeElement).toBe(editor);
+  });
+
   it("washes nothing when the move is refused", async () => {
     moveWorkspacePath.mockRejectedValueOnce(new Error("disk full"));
     const props = explorerProps();
@@ -204,5 +251,31 @@ describe("Explorer move landing", () => {
       ).toBe(true),
     );
     expect(props.onModeChange).not.toHaveBeenCalled();
+  });
+
+  it("brings a page landed far down Home's long Pages list into view and washes it", async () => {
+    const pages = Array.from({ length: 250 }, (_, index) => ({
+      path: `a/p${String(index).padStart(3, "0")}.md`,
+      kind: "file" as const,
+    }));
+    const props = explorerProps({
+      mode: "home",
+      files: [...pages, { path: "b/zz.md", kind: "file" }],
+      folders: ["a", "b"],
+      expandedFolders: ["b"],
+    });
+    const { rerender } = render(<Explorer {...props} />);
+    const homeRow = (path: string) =>
+      screen.getAllByTestId("home-row").find((each) => each.dataset.path === path);
+    const dataTransfer = moving();
+    fireEvent.dragStart(homeRow("b/zz.md")!, { dataTransfer });
+    fireEvent.dragOver(homeRow("a")!, { dataTransfer });
+    fireEvent.drop(homeRow("a")!, { dataTransfer });
+    await waitFor(() => expect(props.onSetFolderExpanded).toHaveBeenCalledWith("a", true));
+    rerender(<Explorer {...props} expandedFolders={["a", "b"]} />);
+    await waitFor(() => expect(homeRow("a/zz.md")).toBeDefined());
+    const landed = homeRow("a/zz.md")!;
+    expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(landed);
+    expect(landed.parentElement!.classList.contains("dohc-target-flash")).toBe(true);
   });
 });
