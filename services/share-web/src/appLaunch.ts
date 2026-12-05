@@ -300,7 +300,10 @@ export function createAppLaunchHandler(options: {
       const value = await readBoundedJson(response, 4096, signal);
       if (
         !exact(value, "authorityRevision,files,publicationId") ||
-        value.publicationId !== launch.publicationId ||
+        typeof value.publicationId !== "string" ||
+        !PUBLICATION.test(value.publicationId) ||
+        (value.publicationId !== launch.publicationId &&
+          (launch.revision !== undefined || namedMaterial(launch.material))) ||
         !Number.isSafeInteger(value.authorityRevision) ||
         (value.authorityRevision as number) < 1 ||
         (launch.revision !== undefined && launch.revision !== value.authorityRevision) ||
@@ -339,7 +342,7 @@ export function createAppLaunchHandler(options: {
       }
       if (!paths.has("bundle.js") || total > MAX_BUNDLE) throw new Error("Invalid bundle size.");
       return {
-        publicationId: launch.publicationId,
+        publicationId: value.publicationId,
         authorityRevision: value.authorityRevision as number,
         files,
       };
@@ -700,7 +703,7 @@ export function createAppLaunchHandler(options: {
           const handoff = token();
           launches.set(launchHost, {
             origin: `https://${launchHost}`,
-            publicationId: body.publicationId,
+            publicationId: current.publicationId,
             material,
             revision: current.authorityRevision,
             expires: now() + HANDOFF_MS,

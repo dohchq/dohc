@@ -1280,6 +1280,15 @@ export interface SyncRelayStorage {
   settleAutomationPress(
     input: Parameters<typeof import("./automationPresses").settleAutomationPress>[1],
   ): import("@dohc/workspace-contracts/relay").RelayAutomationPressReceipt;
+  moveSharePath(
+    shareId: string,
+    actorUserId: string,
+    from: string,
+    to: string,
+    expectedSelectorJson: string,
+    moved: ReadonlyMap<string, string>,
+    nowMs: number,
+  ): void;
   publishAppPublication(
     input: import("./publications").PublishAppPublicationInput,
   ): import("./publications").AppPublicationRow;

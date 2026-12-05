@@ -4,6 +4,7 @@ import { createReceivedIdentity } from "./receivedIdentity";
 import { readCurrentShareGrant } from "./storage/currentShareGrant";
 import { RelayShareCopyResult } from "@dohc/workspace-contracts/share-copy";
 import { normalizeShareLabel } from "@dohc/security-contract/share-labels";
+import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { parseWorkspaceId, readJsonObject } from "./requestInputs";
 import { jsonResponse, TokenBucketLimiter } from "@dohc/service-http";
 import type { PublicEditRelease } from "@dohc/security-contract";
@@ -32,9 +33,20 @@ import type {
   SyncRelayStorage,
 } from "./storage";
 
+const MOVED_FILES_MAX = 1000;
+const isMovedFile = (value: unknown): value is { path: string; sha256: string } =>
+  typeof value === "object" &&
+  value !== null &&
+  "path" in value &&
+  "sha256" in value &&
+  isShareablePath(value.path) &&
+  typeof value.sha256 === "string" &&
+  /^[0-9a-f]{64}$/.test(value.sha256);
+
 export type ShareInventoryRoute =
   | { route: "share-copy"; workspaceId: string; shareId: string; grantId: string }
   | { route: "shares-list" }
+  | { route: "share-move-path"; shareId: string }
   | { route: "share-access"; shareId: string }
   | { route: "share"; shareId: string };
 
@@ -55,6 +67,7 @@ export function createShareInventoryRoutes(
     | "listReceivedShareIdsPage"
     | "listRemovedSharesInRecipientList"
     | "getShare"
+    | "moveSharePath"
     | "setShareLabels"
     | "shareHasActiveGrants"
     | "getShareGrant"
@@ -313,6 +326,45 @@ export function createShareInventoryRoutes(
       });
     }
     if (route.route === "shares-list") throw relayError("method_not_allowed");
+
+    if (route.route === "share-move-path") {
+      if (request.method !== "POST") throw relayError("method_not_allowed");
+      const { from, to, expectedSelectorJson, files } = await readJsonObject(request);
+      if (Array.isArray(files) && files.length > MOVED_FILES_MAX)
+        throw badRequest(
+          `A share move can name at most ${MOVED_FILES_MAX} files. This one names ${files.length}.`,
+        );
+      const moved = new Map(
+        isShareablePath(to) && Array.isArray(files) && files.length <= MOVED_FILES_MAX
+          ? files.flatMap((file: unknown) =>
+              isMovedFile(file) && (file.path === to || file.path.startsWith(`${to}/`))
+                ? [[file.path, file.sha256] as const]
+                : [],
+            )
+          : [],
+      );
+      if (
+        !isShareablePath(from) ||
+        !isShareablePath(to) ||
+        typeof expectedSelectorJson !== "string" ||
+        !Array.isArray(files) ||
+        files.length === 0 ||
+        moved.size !== files.length
+      )
+        throw badRequest(
+          "A share move requires two shareable paths, the expected selector, and the moved files.",
+        );
+      storage.moveSharePath(
+        route.shareId,
+        actor.userId,
+        from,
+        to,
+        expectedSelectorJson,
+        moved,
+        nowMs(),
+      );
+      return jsonResponse({ ok: true });
+    }
 
     if (route.route === "share" && request.method === "PUT") {
       const input = await readJsonObject(request);

@@ -1736,6 +1736,11 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return sharesStorage.rotateLinkGrant(this, input);
   }
 
+  moveSharePath(...args: Parameters<SyncRelayStorage["moveSharePath"]>): void {
+    sharesStorage.moveSharePath(this, ...args);
+    notifyDesktopReadiness(this, { shareId: args[0] });
+  }
+
   retuneShareGrant(input: {
     shareId: string;
     grantId: string;

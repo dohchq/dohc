@@ -222,6 +222,17 @@ export function initializeOwnerAppPublications(db: SqliteDb): void {
 
 const ROLLBACK_MIGRATION = "owner-app-rollback-v1";
 
+export function initializeLinkPublicationMoves(db: SqliteDb): void {
+  const migration = "app-publication-link-move-v1";
+  if (db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id=?").get(migration)) return;
+  db.exec(`ALTER TABLE ${PUBLICATIONS} ADD COLUMN moved_to_root TEXT;
+    ALTER TABLE ${PUBLICATIONS} ADD COLUMN successor_publication_id TEXT;`);
+  db.prepare("INSERT INTO sync_relay_migrations(migration_id,completed_at_ms) VALUES(?,?)").run(
+    migration,
+    Date.now(),
+  );
+}
+
 export function initializeOwnerAppRollback(db: SqliteDb): void {
   const hasColumn = () =>
     db

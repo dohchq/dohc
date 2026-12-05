@@ -143,30 +143,41 @@ export function actualAppLaunchFixture(
       ],
     });
   }
-  candidate.sourceDigest = record("dohc-app-source-v2", {
-    entry: candidate.entryPath,
-    files: candidate.inputs,
-    packages: [],
-  });
-  candidate.dependencyLockDigest = record("dohc-app-dependencies-v1", candidate.inputs);
-  candidate.bundleDigest = record("dohc-app-bundle-v1", candidate.files);
-  candidate.buildDigest = record("dohc-app-build-v1", {
-    sourceDigest: candidate.sourceDigest,
-    dependencyLockDigest: candidate.dependencyLockDigest,
-    compiler: candidate.compilerIdentity,
-    bundleDigest: candidate.bundleDigest,
-  });
-  const published = storage.publishAppPublication({
-    workspaceId: "w",
-    shareId: "g",
-    grantId: "g",
-    generation: 1,
-    ownerUserId: "owner",
-    candidate,
-    limits,
-    nowMs: Date.now(),
-    blobs: [{ sha256: digest(script), bytes: script }],
-  });
+  function publish(appRoot: string) {
+    const entryPath = `${appRoot}/index.js`;
+    const app = {
+      ...candidate,
+      appRoot,
+      entryPath,
+      dependencies: [entryPath],
+      inputs: candidate.inputs.map((input) => ({ ...input, path: entryPath })),
+    };
+    app.sourceDigest = record("dohc-app-source-v2", {
+      entry: entryPath,
+      files: app.inputs,
+      packages: [],
+    });
+    app.dependencyLockDigest = record("dohc-app-dependencies-v1", app.inputs);
+    app.bundleDigest = record("dohc-app-bundle-v1", app.files);
+    app.buildDigest = record("dohc-app-build-v1", {
+      sourceDigest: app.sourceDigest,
+      dependencyLockDigest: app.dependencyLockDigest,
+      compiler: app.compilerIdentity,
+      bundleDigest: app.bundleDigest,
+    });
+    return storage.publishAppPublication({
+      workspaceId: "w",
+      shareId: "g",
+      grantId: "g",
+      generation: 1,
+      ownerUserId: "owner",
+      candidate: app,
+      limits,
+      nowMs: Date.now(),
+      blobs: [{ sha256: digest(script), bytes: script }],
+    });
+  }
+  const published = publish("app");
   if (collection)
     storage.approveAppCollection({
       workspaceId: "w",
@@ -198,6 +209,26 @@ export function actualAppLaunchFixture(
   });
   return {
     application,
+    publish,
+    moveApp(to: string) {
+      const { db } = storage as StorageContext;
+      db.prepare(
+        "INSERT OR IGNORE INTO sync_relay_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,relay_seq) VALUES ('w','owner',9000,'moment.append','{}',1,9000)",
+      ).run();
+      db.prepare("INSERT INTO sync_relay_current_files VALUES ('w','main',?,?,'text',9000)").run(
+        `${to}/index.js`,
+        digest(script),
+      );
+      storage.moveSharePath(
+        "g",
+        "owner",
+        "app",
+        to,
+        storage.getShare("g")!.selectorJson,
+        new Map([[`${to}/index.js`, digest(script)]]),
+        Date.now(),
+      );
+    },
     publicationId: published.publicationId,
     secret,
     wrongSecret,
