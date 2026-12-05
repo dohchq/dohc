@@ -88,9 +88,11 @@ import {
   addView,
   addViewPreservingTable,
   deleteView,
+  insertViewAt,
   orderGroupFields,
   renameView,
   setOptionColor,
+  viewPlace,
 } from "./collections/schemaAuthoring";
 import { withErrorWords } from "../ipc/errorWords";
 import { openLink } from "./linkActivation";
@@ -816,7 +818,7 @@ export function CollectionPage({
           made ? reason : `dohc did not create this record. ${reason}`,
         );
     };
-    const save: TableNewRecord["save"] = (values) => {
+    const save: TableNewRecord["save"] = (values, made) => {
       const now = rowHost.current;
       const entries = Object.entries(values).map(([field, value]) => ({ field, value }));
       const named = labelField(entries);
@@ -854,6 +856,7 @@ export function CollectionPage({
       now.onNewRecord(
         collectionPath,
         (record) => {
+          made(record.recordId);
           // The file is made. Each typed value is written as an edit of a cell is, whether or not the page is still
           // open. A write that fails is in the list of unsaved changes, with its value and its Try again.
           // The creation ends once its values are written, or kept in that list: a read before then finds the record
@@ -886,7 +889,7 @@ export function CollectionPage({
               values,
               typed,
               failure.reason,
-              failure.retry ?? (failure.partial ? null : () => void save(values)),
+              failure.retry ?? (failure.partial ? null : () => void save(values, made)),
               undefined,
               failure.partial,
             );
@@ -1345,21 +1348,39 @@ export function CollectionPage({
     },
     [applySchemaChange, onActiveViewChange, schemaWrites],
   );
+  const viewDeleted = useCallback(
+    (view: ViewDefinition, index: number) => {
+      if (openViewName.current === view.name) onActiveViewChange(null);
+      onNotice(`Deleted the view ${view.name}`, function undo() {
+        const dialog = currentSchemaDialog.current;
+        void applySchemaChange((current) => insertViewAt(current, view, index)).then((failure) => {
+          if (failure === null && pageOpen.current) onActiveViewChange(view.name);
+          else if (failure !== null && currentSchemaDialog.current === dialog)
+            onError(failure, new Error(failure), undo);
+        });
+      });
+    },
+    [applySchemaChange, onActiveViewChange, onError, onNotice],
+  );
   const removeView = useCallback(
     function remove(name: string) {
       const dialog = currentSchemaDialog.current;
       const request = schemaWrites.current();
-      void applySchemaChange((current) => deleteView(current, name)).then((failure) => {
+      let removed: [ViewDefinition, number] | null = null;
+      void applySchemaChange((current) => {
+        removed = viewPlace(current, name);
+        return deleteView(current, name);
+      }).then((failure) => {
         if (!schemaWrites.isCurrent(request)) return;
         if (failure === null) {
-          if (openViewName.current === name) onActiveViewChange(null);
+          if (removed) viewDeleted(...removed);
           // applySchemaChange reports a failure itself only when a dialog changed.
         } else if (currentSchemaDialog.current === dialog) {
           onError(failure, new Error(failure), () => remove(name));
         }
       });
     },
-    [applySchemaChange, onActiveViewChange, onError, schemaWrites],
+    [applySchemaChange, viewDeleted, onError, schemaWrites],
   );
   const duplicateView = useCallback(
     function duplicate(name: string) {
@@ -1562,8 +1583,6 @@ export function CollectionPage({
         rename: renameOpenView,
         duplicate: duplicateView,
         remove: removeView,
-        // Deleting a view drops its configuration with no reverse path, so the menu asks twice.
-        confirmDelete: true,
       };
 
   const orderedRecords =
@@ -2054,6 +2073,7 @@ export function CollectionPage({
         ) : boardReady ? (
           <BoardView
             schema={schema}
+            cellStatuses={cells}
             groups={state.groups ?? []}
             groupBy={activeView?.groupBy ?? ""}
             visibleFields={activeView?.visibleFields ?? null}
@@ -2067,6 +2087,7 @@ export function CollectionPage({
         ) : calendarReady ? (
           <CalendarView
             schema={schema}
+            cellStatuses={cells}
             records={state.records}
             dateField={calendarReady}
             visibleFields={activeView?.visibleFields ?? null}
@@ -2156,9 +2177,8 @@ export function CollectionPage({
             if (schemaWrites.isCurrent(pageWrites) && openViewName.current === from)
               onActiveViewChange(to);
           }}
-          onDeleted={(name) => {
-            if (schemaWrites.isCurrent(pageWrites) && openViewName.current === name)
-              onActiveViewChange(null);
+          onDeleted={(view, index) => {
+            if (schemaWrites.isCurrent(pageWrites)) viewDeleted(view, index);
           }}
         />
       ) : null}

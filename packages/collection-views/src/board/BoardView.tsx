@@ -17,8 +17,16 @@ import { deriveColumns } from "../columns";
 import { OptionColorPicker } from "../colorPicker";
 import { recordLabel } from "../recordLabel";
 import { asText, FieldValue, fieldDisplayText } from "../table/cells";
-import type { CollectionCellChange } from "../table/TableView";
-import { groupedNumber, OptionPill, optionColor, optionTone, shortDate } from "../values";
+import type { CollectionCellChange, TableCellStatuses } from "../table/TableView";
+import { NO_STATUSES, shownValue, StatusMark, useStatusesChange } from "../table/TableView";
+import {
+  FieldTypeIcon,
+  groupedNumber,
+  OptionPill,
+  optionColor,
+  optionTone,
+  shortDate,
+} from "../values";
 
 export interface BoardViewProps {
   schema: CollectionSchema;
@@ -58,7 +66,10 @@ export interface BoardViewProps {
    * shows only the groups it was given, not every option.
    */
   groupFooter?: (group: CollectionRecordGroup, index: number) => ReactNode;
+  /** Receives the records the column draws, which include cards moved there and not yet read. */
   groupCount?: (group: CollectionRecordGroup, index: number) => string;
+  /** Changes the host has not confirmed, shown in place of stored values, so a card stays where it was dropped. */
+  cellStatuses?: TableCellStatuses;
 }
 
 type PersonLabel = (userId: string) => string | null;
@@ -105,6 +116,24 @@ function boardColumns(
   for (const column of fromQuery)
     if (!used.has(valueKey(column.value)) && column.value !== null) columns.push(column);
   return columns;
+}
+
+function withMoves(columns: BoardColumnModel[], groupBy: string, statuses: TableCellStatuses) {
+  const at = new Map(columns.map((column, index) => [valueKey(column.value), index]));
+  const placed = columns.flatMap((column, from) =>
+    column.records.map((record) => {
+      const status = statuses.get(record.id, groupBy);
+      const stored = record.values.find((entry) => entry.field === groupBy);
+      const to = status && at.get(valueKey(shownValue(groupBy, stored, status)?.value ?? null));
+      return { record, from, to: to ?? from };
+    }),
+  );
+  return columns.map((column, index) => {
+    const here = placed
+      .filter(({ to }) => to === index)
+      .sort((a, b) => +(a.from === index) - +(b.from === index));
+    return { ...column, records: here.map(({ record }) => record) };
+  });
 }
 
 function columnLabel(
@@ -178,14 +207,19 @@ function CardProperty({
     indexed?.validation.status !== "flagged"
   ) {
     return (
-      <span title={label} className="text-[12px] text-muted">
+      <span title={label} className="inline-flex items-center gap-1 text-[12px] text-muted">
+        <FieldTypeIcon type="date" size={12} className="shrink-0 text-subtle" />
         {shortDate(value)}
       </span>
     );
   }
   if (field.type === "number") {
     return (
-      <span title={label} className="text-[12px] tabular-nums text-muted">
+      <span
+        title={label}
+        className="inline-flex items-center gap-1 text-[12px] tabular-nums text-muted"
+      >
+        <FieldTypeIcon type="number" size={12} className="shrink-0 text-subtle" />
         {groupedNumber(value)}
       </span>
     );
@@ -200,13 +234,20 @@ function CardProperty({
   }
   if (indexed?.validation.status === "flagged") {
     return (
-      <span title={label} className="truncate text-[12px] text-warning">
-        {fieldDisplayText(field, indexed, personLabel)}
+      <span
+        title={label}
+        className="inline-flex min-w-0 items-center gap-1 text-[12px] text-warning"
+      >
+        <FieldTypeIcon type={field.type} size={12} className="shrink-0 text-subtle" />
+        <span className="truncate">{fieldDisplayText(field, indexed, personLabel)}</span>
       </span>
     );
   }
   return (
-    <span title={label} className="inline-flex min-w-0">
+    <span title={label} className="inline-flex min-w-0 items-center gap-1">
+      {field.type === "select" || field.type === "multi-select" ? null : (
+        <FieldTypeIcon type={field.type} size={12} className="shrink-0 text-subtle" />
+      )}
       <FieldValue field={field} indexed={indexed} personLabel={personLabel} />
     </span>
   );
@@ -215,6 +256,8 @@ function CardProperty({
 interface BoardCardProps {
   record: CollectionRecord;
   fields: FieldDefinition[];
+  groupBy: string;
+  statuses: TableCellStatuses;
   onOpen?: (record: CollectionRecord) => void;
   onCellChange?: (change: CollectionCellChange) => void;
   personLabel?: PersonLabel;
@@ -228,33 +271,31 @@ interface BoardCardProps {
 function BoardCardBody({
   record,
   fields,
+  groupBy,
+  statuses,
   onOpen,
   onCellChange,
   personLabel,
   fieldLabel,
   recordName,
   interactive,
-}: {
-  record: CollectionRecord;
-  fields: FieldDefinition[];
-  onOpen?: (record: CollectionRecord) => void;
-  onCellChange?: (change: CollectionCellChange) => void;
-  personLabel?: PersonLabel;
-  fieldLabel?: FieldLabel;
-  recordName?: RecordName;
-  interactive: boolean;
-}) {
+}: Omit<BoardCardProps, "canDrag" | "open"> & { interactive: boolean }) {
+  const shownAt = (field: string) =>
+    shownValue(
+      field,
+      record.values.find((entry) => entry.field === field),
+      statuses.get(record.id, field),
+    );
+  const marks = [groupBy, ...fields.map((field) => field.name)].flatMap(
+    (field) => statuses.get(record.id, field) ?? [],
+  );
   const [titleField, ...rest] = fields;
   const title = titleField
-    ? fieldDisplayText(
-        titleField,
-        record.values.find((entry) => entry.field === titleField.name),
-        personLabel,
-      )
+    ? fieldDisplayText(titleField, shownAt(titleField.name), personLabel)
     : "";
   const shown = rest.flatMap((field) => {
     if (field.type === "button") return [];
-    const indexed = record.values.find((entry) => entry.field === field.name);
+    const indexed = shownAt(field.name);
     if (field.type !== "checkbox" && (indexed === undefined || indexed.value === null)) return [];
     if (Array.isArray(indexed?.value) && indexed.value.length === 0) return [];
     return [{ field, indexed }];
@@ -280,6 +321,13 @@ function BoardCardBody({
         >
           {title || "Untitled"}
         </span>
+        {marks.length > 0 ? (
+          <span className="flex h-5 shrink-0 items-center">
+            {marks.map((status, index) => (
+              <StatusMark key={index} status={status} still />
+            ))}
+          </span>
+        ) : null}
       </div>
       {interactive && onOpen ? (
         <button
@@ -336,6 +384,8 @@ function BoardCardBody({
 function BoardCard({
   record,
   fields,
+  groupBy,
+  statuses,
   onOpen,
   onCellChange,
   personLabel,
@@ -391,6 +441,8 @@ function BoardCard({
       <BoardCardBody
         record={record}
         fields={fields}
+        groupBy={groupBy}
+        statuses={statuses}
         onOpen={onOpen}
         onCellChange={onCellChange}
         personLabel={personLabel}
@@ -482,6 +534,8 @@ interface BoardColumnProps {
   /** The column's option color; null for a column that is not an option. */
   color: OptionColor | null;
   fields: FieldDefinition[];
+  groupBy: string;
+  statuses: TableCellStatuses;
   /** The record being dragged, so its source column keeps it mounted. */
   draggingId: string | null;
   onOpen?: (record: CollectionRecord) => void;
@@ -507,6 +561,8 @@ function BoardColumn({
   label,
   color,
   fields,
+  groupBy,
+  statuses,
   draggingId,
   onOpen,
   onCellChange,
@@ -558,6 +614,9 @@ function BoardColumn({
       }`}
     >
       <div className="flex h-10 shrink-0 items-center gap-2">
+        {color === "gray" ? (
+          <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-muted" />
+        ) : null}
         {color ? (
           <OptionPill label={label} color={color} dot />
         ) : (
@@ -604,6 +663,8 @@ function BoardColumn({
                 <BoardCard
                   record={record}
                   fields={fields}
+                  groupBy={groupBy}
+                  statuses={statuses}
                   onOpen={onOpen}
                   onCellChange={onCellChange}
                   personLabel={personLabel}
@@ -648,7 +709,9 @@ export function BoardView({
   recordName,
   groupFooter,
   groupCount,
+  cellStatuses: statuses = NO_STATUSES,
 }: BoardViewProps) {
+  const changes = useStatusesChange(statuses);
   // The grouped field names every column, so cards leave it off.
   const fields = useMemo(
     () => deriveColumns(schema, visibleFields).filter((field) => field.name !== groupBy),
@@ -660,8 +723,8 @@ export function BoardView({
   );
   const paged = groupFooter !== undefined;
   const columns = useMemo(
-    () => boardColumns(groups, groupField, paged),
-    [groups, groupField, paged],
+    () => withMoves(boardColumns(groups, groupField, paged), groupBy, statuses),
+    [groups, groupField, paged, groupBy, statuses, changes],
   );
   const cardIndex = useMemo(() => {
     const map = new Map<string, { record: CollectionRecord; columnIndex: number }>();
@@ -719,6 +782,8 @@ export function BoardView({
               label={label}
               color={option !== null && groupField ? optionColor(groupField, option) : null}
               fields={fields}
+              groupBy={groupBy}
+              statuses={statuses}
               draggingId={draggingId}
               onOpen={onOpenRecord}
               onCellChange={onCellChange}
@@ -743,7 +808,7 @@ export function BoardView({
               }
               count={
                 group && column.groupIndex !== null
-                  ? groupCount?.(group, column.groupIndex)
+                  ? groupCount?.({ ...group, records: column.records }, column.groupIndex)
                   : undefined
               }
               canDrag={!!onCellChange}
@@ -763,6 +828,8 @@ export function BoardView({
               <BoardCardBody
                 record={entry.record}
                 fields={fields}
+                groupBy={groupBy}
+                statuses={statuses}
                 personLabel={personLabel}
                 fieldLabel={fieldLabel}
                 recordName={recordName}

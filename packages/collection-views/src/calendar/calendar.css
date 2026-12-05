@@ -43,7 +43,7 @@
 }
 
 .dohc-collection-calendar .rbc-off-range-bg {
-  background: var(--dohc-panel-2);
+  background: transparent;
 }
 
 .dohc-collection-calendar .rbc-off-range {

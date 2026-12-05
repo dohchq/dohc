@@ -464,6 +464,61 @@ describe("a new record's row", () => {
     expect(saves).toHaveLength(0);
   });
 
+  it("keeps records made here where and in the order they were typed, each arriving once, until focus leaves the table or the sort changes", () => {
+    const makes: ((recordId: string) => void)[] = [];
+    const sort = [{ field: "title", direction: "asc" as const }];
+    const { again } = setup({ sort }, { save: (_values, made) => void makes.push(made) });
+    const titled = (id: string, title: string) => makeRecord(id, [indexedValue("title", title)]);
+    const sorted = [titled("rec-ann", "Ann"), ...records(), titled("rec-zed", "Zed")];
+    const titles = () =>
+      screen
+        .getAllByRole("row")
+        .filter((row) => row.hasAttribute("data-index") && !row.hasAttribute("data-new-record"))
+        .map((row) => within(row).getAllByRole("gridcell")[1]!.textContent);
+    const rowOf = (title: string) =>
+      screen.getAllByRole("row").find((row) => row.textContent?.includes(title))!;
+
+    press(addRow());
+    type("Zed", "Enter");
+    type("Ann", "Enter");
+    act(() => {
+      makes[1]!("rec-ann");
+      makes[0]!("rec-zed");
+    });
+    again({ sort, records: sorted });
+    expect(titles()).toEqual(["Task a", "Task b", "Zed", "Ann"]);
+    expect(rowOf("Zed").classList.contains("dohc-arrive")).toBe(true);
+    expect(rowOf("Task a").classList.contains("dohc-arrive")).toBe(false);
+    // jsdom has no AnimationEvent, so React listens for the prefixed name.
+    fireEvent(rowOf("Zed"), new Event("webkitAnimationEnd", { bubbles: true }));
+    again({ sort, records: [...sorted] });
+    expect(rowOf("Zed").classList.contains("dohc-arrive")).toBe(false);
+    expect(rowOf("Ann").classList.contains("dohc-arrive")).toBe(true);
+
+    press(within(grid()).getAllByRole("gridcell")[1]!);
+    expect(titles()).toEqual(["Task a", "Task b", "Zed", "Ann"]);
+    const outside = document.body.appendChild(document.createElement("button"));
+    fireEvent.blur(grid(), { relatedTarget: outside });
+    outside.remove();
+    expect(titles()).toEqual(["Ann", "Task a", "Task b", "Zed"]);
+
+    press(addRow());
+    type("Bob", "Enter");
+    const desc = [{ field: "title", direction: "desc" as const }];
+    again({ sort: desc, records: [...sorted].reverse() });
+    act(() => makes[2]!("rec-bob"));
+    again({
+      sort: desc,
+      records: [
+        titled("rec-zed", "Zed"),
+        ...records(["b", "a"]),
+        titled("rec-bob", "Bob"),
+        titled("rec-ann", "Ann"),
+      ],
+    });
+    expect(titles()).toEqual(["Zed", "Task b", "Task a", "Bob", "Ann"]);
+  });
+
   it("gives the host a value whose field went away, and keeps the rest", () => {
     const { again, unsaved } = setup();
     press(addRow());

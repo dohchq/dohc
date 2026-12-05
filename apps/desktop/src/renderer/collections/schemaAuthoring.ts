@@ -6,6 +6,7 @@ import {
   type OptionColor,
   type ViewDefinition,
 } from "@dohc/workspace-contracts";
+import { parseCollectionSchema } from "@dohc/workspace-contracts/collection-values";
 
 export { serializeCollectionSchema };
 
@@ -136,6 +137,21 @@ export function renameView(schema: CollectionSchema, from: string, to: string): 
     ...schema,
     views: schema.views.map((view) => (view.name === from ? { ...view, name: to } : view)),
   };
+}
+
+/** A view and its place among the views, so its deletion can be undone. */
+export function viewPlace(schema: CollectionSchema, name: string): [ViewDefinition, number] | null {
+  const index = schema.views.findIndex((view) => view.name === name);
+  return index < 0 ? null : [schema.views[index]!, index];
+}
+
+/** Puts a deleted view back at its place, or throws why it cannot. */
+export function insertViewAt(schema: CollectionSchema, view: ViewDefinition, index: number) {
+  if (schema.views.some((other) => other.name === view.name))
+    throw new Error(`Another view is named ${view.name} now.`);
+  const next = { ...schema, views: schema.views.toSpliced(index, 0, view) };
+  if (parseCollectionSchema(serializeCollectionSchema(next)).status === "valid") return next;
+  throw new Error("A field it uses has changed since.");
 }
 
 export function deleteView(schema: CollectionSchema, name: string): CollectionSchema {

@@ -48,7 +48,14 @@ vi.mock("react-big-calendar/lib/addons/dragAndDrop", async () => {
 });
 
 import { CalendarView } from "./CalendarView";
-import { flaggedValue, indexedValue, makeRecord, makeSchema, V1_FIELDS } from "../testSupport";
+import {
+  flaggedValue,
+  indexedValue,
+  makeRecord,
+  makeSchema,
+  statusStore,
+  V1_FIELDS,
+} from "../testSupport";
 
 afterEach(() => {
   cleanup();
@@ -113,6 +120,34 @@ describe("CalendarView", () => {
       recordPath: "tasks/rec-dated.md",
       field: "due",
       value: "2026-08-12",
+    });
+  });
+
+  it("draws an event at its change's date with a still mark, and takes a drop back to the stored day", () => {
+    const { store, set } = statusStore();
+    const onCellChange = vi.fn();
+    render(
+      <CalendarView
+        schema={makeSchema()}
+        records={makeRecords()}
+        dateField="due"
+        defaultDate={AUGUST}
+        cellStatuses={store}
+        onCellChange={onCellChange}
+      />,
+    );
+    set({
+      "rec-dated:due": { state: "waiting", value: "2026-08-08", reason: "Waiting for the file." },
+    });
+    expect(document.querySelector('[data-cell-status="waiting"]')?.textContent).toBe(
+      "Waiting for the file.",
+    );
+    fireEvent.click(screen.getByTestId("drop-rec-dated"));
+    expect(onCellChange).toHaveBeenCalledExactlyOnceWith({
+      recordId: "rec-dated",
+      recordPath: "tasks/rec-dated.md",
+      field: "due",
+      value: "2026-08-10",
     });
   });
 

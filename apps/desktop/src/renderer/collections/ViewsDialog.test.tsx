@@ -30,7 +30,7 @@ it("closes from its X", () => {
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-it("keeps keyboard focus on the delete control while it arms, then deletes", async () => {
+it("deletes a view at once and hands the page the view and its place", async () => {
   const apply = vi.fn(async (mutate: (schema: CollectionSchema) => CollectionSchema) => {
     mutate(schema);
     return null;
@@ -45,20 +45,8 @@ it("keeps keyboard focus on the delete control while it arms, then deletes", asy
       onDeleted={onDeleted}
     />,
   );
-
-  const arm = screen.getByRole("button", { name: "Delete view Board" });
-  arm.focus();
-  fireEvent.click(arm);
-
-  // Arming swaps the control for the danger confirm; focus must follow it,
-  // or a keyboard user is dropped at the top of the dialog.
-  const confirm = screen.getByRole("button", { name: "Delete view Board" });
-  expect(confirm).not.toBe(arm);
-  expect(confirm.textContent).toBe("Delete view");
-  expect(document.activeElement).toBe(confirm);
-
-  fireEvent.click(confirm);
-  await waitFor(() => expect(onDeleted).toHaveBeenCalledWith("Board"));
+  fireEvent.click(screen.getByRole("button", { name: "Delete view Board" }));
+  await waitFor(() => expect(onDeleted).toHaveBeenCalledExactlyOnceWith(schema.views[0], 0));
   expect(apply).toHaveBeenCalledOnce();
 });
 

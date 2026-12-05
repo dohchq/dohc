@@ -2796,6 +2796,37 @@ describe("a Data Collection's record panel and forms", () => {
     expect(sent(invoke, create)).toHaveLength(1);
   });
 
+  it("keeps a record made from the new row where it was typed, with its arrival beat, though the read puts it first", async () => {
+    let made = false;
+    const alice = { id: 1, version: 2, values: { [name]: "Alice", [amount]: 5, [status]: "New" } };
+    const aaron = {
+      id: 2,
+      version: 1,
+      values: { [name]: "Aaron", [amount]: null, [status]: "New" },
+    };
+    const invoke = vi.fn(
+      async (request: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+        if (request.operationId !== read) made = true;
+        return {
+          result:
+            request.operationId === read
+              ? { rows: made ? [aaron, alice] : [alice], nextCursor: null }
+              : { id: 2, version: 1 },
+        };
+      },
+    );
+    setup({ invoke });
+    await screen.findByText("Alice");
+    typeNewRow("Aaron");
+    await waitFor(() => expect(screen.queryByText("Aaron")).not.toBeNull());
+    const rows = within(grid())
+      .getAllByRole("row")
+      .filter((row) => row.hasAttribute("data-index") && !row.hasAttribute("data-new-record"));
+    expect(rows.map((row) => row.textContent?.includes("Aaron"))).toEqual([false, true]);
+    expect(rows[1]!.classList.contains("dohc-arrive")).toBe(true);
+    expect(rows[0]!.classList.contains("dohc-arrive")).toBe(false);
+  });
+
   it("stops the save at a required field left empty, says so on its cell, and sends one create with every value once it is filled", async () => {
     const { invoke } = setup();
     await screen.findByText("Alice");
