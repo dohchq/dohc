@@ -287,6 +287,12 @@ export function useSentNoticeProps(input: {
         return (
           notice.target?.thread !== undefined && chatOnScreen(directScreenKey(notice.target.thread))
         );
+      if (notice.kind === "agent-run" && notice.target?.run === undefined)
+        return (
+          notice.workspaceId === workspaceId &&
+          notice.target?.thread !== undefined &&
+          chatOnScreen(notice.target.thread)
+        );
       const message = notice.kind === "chat-message" ? notice.target?.message : undefined;
       const placed =
         notice.workspaceId === null

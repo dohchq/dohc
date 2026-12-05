@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
-import { bridgeMock, channel, message, thread } from "./ChatsView.testHarness";
+import { bridgeMock, channel, message, NOW, thread } from "./ChatsView.testHarness";
 import { ChatLane } from "./ChatLane";
 import { emptyChatViewCache } from "./chatViewCache";
 import { ipcErrorMessage } from "../ipcError";
@@ -410,26 +410,29 @@ describe("ChatLane", () => {
     Object.defineProperty(list, "clientHeight", { configurable: true, value: 500 });
     list.scrollTop = 200;
     fireEvent.scroll(list);
-    expect(screen.queryByTestId("chats-lane-new-messages")).toBeNull();
+    expect(screen.getByRole("button", { name: "Jump to latest" }).textContent).toBe("Latest");
     bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 1 });
     bridgeMock.listChatMessages.mockResolvedValue({
       messages: [
         message({ body: "Old message" }),
-        message({ id: "m2", body: "Arrived" }),
-        message({ id: "m3", body: "Arrived too" }),
+        message({ id: "m2", body: "Arrived", createdAtMs: NOW + 1 }),
+        message({ id: "m3", body: "Arrived too", createdAtMs: NOW + 2 }),
       ],
     });
     await act(async () => activity({ workspaceId: "workspace-a" }));
     await screen.findByText("Arrived too");
-    const pill = screen.getByTestId("chats-lane-new-messages");
-    expect(pill.textContent).toBe("2new messages");
+    const pill = screen.getByTestId("chats-lane-scroll-to-end");
+    expect(screen.getByRole("button", { name: "2 new messages" })).toBe(pill);
+    expect(screen.getAllByRole("status").map((status) => status.textContent)).toContain(
+      "2 new messages",
+    );
     const scrollIntoView = vi.fn();
     list.lastElementChild!.scrollIntoView = scrollIntoView;
     fireEvent.click(pill);
     expect(scrollIntoView).toHaveBeenCalledWith({ block: "end" });
     list.scrollTop = 1500;
     fireEvent.scroll(list);
-    expect(screen.queryByTestId("chats-lane-new-messages")).toBeNull();
+    expect(screen.queryByTestId("chats-lane-scroll-to-end")).toBeNull();
   });
 
   it("marks the poll answered from Try again on a choice that posted while it stayed open, and never sends again", async () => {
@@ -688,7 +691,7 @@ describe("ChatLane", () => {
         threadId === "thread-first"
           ? [message({ id: "a", threadId, body: "From the laptop", createdAtMs: 1_000 })]
           : [
-              message({ id: "b", threadId, body: "From the phone", createdAtMs: 2_000 }),
+              message({ id: "b", threadId, body: "From the phone", createdAtMs: NOW + 1 }),
               message({
                 id: "b-reply",
                 threadId,

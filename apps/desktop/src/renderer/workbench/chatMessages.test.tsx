@@ -317,6 +317,35 @@ describe("chat authorship display", () => {
         formatClock(createdAtMs),
       );
     }
+    for (const at of [0, 2]) {
+      const time = items[at]!.querySelector("time")!;
+      expect(time.getAttribute("title")).toBe(formatChatTime(messages[at]!.createdAtMs).label);
+    }
+  });
+
+  it("marks where unread messages start in ink, not in the color of a failure", () => {
+    const messages = ["m0", "m1"].map((id, index): ChatMessageRecord => ({
+      id,
+      threadId: "thread",
+      presentation: { group: "Ana", hue: null, self: false },
+      authorKind: "human",
+      authorDisplayName: "Ana",
+      body: "Hello",
+      createdAtMs: index,
+    }));
+    render(
+      <ChatMessageList
+        testIdPrefix="test-chat"
+        messages={messages}
+        loading={false}
+        emptyLabel="No messages"
+        listRef={createRef<ChatMessageListHandle>()}
+        firstUnreadMessageId="m1"
+      />,
+    );
+    const divider = screen.getByTestId("test-chat-new-divider");
+    expect(divider.className.split(/\s+/)).toEqual(expect.arrayContaining(["text-ink"]));
+    expect(divider.className).not.toContain("danger");
   });
 
   it("names another person's unnamed agent by whose it is", () => {
@@ -1040,6 +1069,49 @@ describe("message reactions (WS-MU-C2)", () => {
       emoji: "👍",
       nextState: "removed",
     });
+  });
+
+  it("lands the viewer's own added reaction with the landed beat, each time, and no one else's", () => {
+    const yours = (emoji: string) =>
+      reaction({ reactionId: `you-${emoji}`, emoji, authorId: "you@x", authorDisplayName: "You" });
+    function Live() {
+      const [reactions, setReactions] = useState([reaction()]);
+      return (
+        <ChatMessageList
+          testIdPrefix="test-chat"
+          messages={[message]}
+          loading={false}
+          emptyLabel="No messages"
+          listRef={createRef<ChatMessageListHandle>()}
+          reactionControls={{
+            reactions,
+            viewerAuthorId: "you@x",
+            onToggle: ({ emoji, nextState }) =>
+              setReactions((current) =>
+                nextState === "added"
+                  ? [...current, yours(emoji)]
+                  : current.filter((record) => record.reactionId !== `you-${emoji}`),
+              ),
+          }}
+        />
+      );
+    }
+    render(<Live />);
+    const pill = () => screen.getByTestId("test-chat-reaction-pill");
+    const face = () => pill().firstElementChild!;
+    expect(face().className).not.toContain("dohc-landed");
+
+    fireEvent.click(pill());
+    expect(pill().textContent).toContain("2");
+    expect(face().className).toContain("dohc-landed");
+    const first = face();
+
+    fireEvent.click(pill());
+    expect(face().className).not.toContain("dohc-landed");
+
+    fireEvent.click(pill());
+    expect(face().className).toContain("dohc-landed");
+    expect(face()).not.toBe(first);
   });
 
   it("adds a reaction from the quick-pick (reacting to an agent message)", () => {

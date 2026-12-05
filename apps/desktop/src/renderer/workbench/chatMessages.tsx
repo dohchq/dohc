@@ -262,6 +262,22 @@ export interface ChatReactionControls {
   readOnly?: boolean;
 }
 
+export function useLandedReaction() {
+  const [landed, setLanded] = useState({ key: "", beat: 0 });
+  const mark = useCallback(
+    (key: string, nextState: "added" | "removed") =>
+      setLanded((current) =>
+        nextState === "added"
+          ? { key, beat: current.beat + 1 }
+          : current.key === key
+            ? { key: "", beat: 0 }
+            : current,
+      ),
+    [],
+  );
+  return { mark, beat: (key: string) => (landed.key === key ? landed.beat : 0) };
+}
+
 function reactionerNames(records: readonly ChatReactionRecord[]): string {
   return records.map((record) => chatAuthorLabel(record)).join(", ");
 }
@@ -438,12 +454,11 @@ export function MessageReactions(props: {
       group.mine = true;
   }
 
+  const landed = useLandedReaction();
   const toggle = (emoji: string, mine: boolean) => {
-    props.controls.onToggle({
-      messageId: props.messageId,
-      emoji,
-      nextState: mine ? "removed" : "added",
-    });
+    const nextState = mine ? "removed" : "added";
+    landed.mark(emoji, nextState);
+    props.controls.onToggle({ messageId: props.messageId, emoji, nextState });
   };
 
   const trigger = (
@@ -665,8 +680,13 @@ export function MessageReactions(props: {
                 : "border-line bg-bg text-muted hover:border-ink/40 hover:text-ink"
             }`}
           >
-            <span aria-hidden>{group.emoji}</span>
-            <span className="tabular-nums">{group.records.length}</span>
+            <span
+              key={landed.beat(group.emoji)}
+              className={`inline-flex items-center gap-1 ${group.mine && landed.beat(group.emoji) > 0 ? "dohc-landed" : ""}`}
+            >
+              <span aria-hidden>{group.emoji}</span>
+              <span className="tabular-nums">{group.records.length}</span>
+            </span>
           </button>
         ))}
       {props.hoverToolbar ? (
@@ -1173,7 +1193,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
           {message.id === props.firstUnreadMessageId ? (
             <span
               data-testid={`${props.testIdPrefix}-new-divider`}
-              className={`${sizes.divider} my-1.5 flex items-center gap-3 text-[12px] font-medium text-danger before:h-px before:flex-1 before:bg-danger/40 after:h-px after:flex-1 after:bg-danger/40`}
+              className={`${sizes.divider} my-1.5 flex items-center gap-3 text-[12px] font-semibold text-ink before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line`}
             >
               New
             </span>
@@ -1264,7 +1284,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
                     ) : null}
                     <time
                       dateTime={time.iso}
-                      title={time.iso}
+                      title={time.label}
                       className="shrink-0 text-[12px] tabular-nums text-subtle"
                     >
                       {formatClock(message.createdAtMs)}

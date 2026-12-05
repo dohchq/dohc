@@ -176,10 +176,41 @@ function RepliesLine(props: {
   );
 }
 
+function useShowing(node: RefObject<Element | null>): boolean {
+  const [showing, setShowing] = useState(() => document.visibilityState !== "hidden");
+  useEffect(() => {
+    let onScreen = true;
+    const update = () => setShowing(onScreen && document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", update);
+    const observer =
+      typeof IntersectionObserver === "undefined"
+        ? null
+        : new IntersectionObserver((entries) => {
+            const seen = entries.at(-1)?.isIntersecting;
+            if (seen === undefined) return;
+            onScreen = seen;
+            update();
+          });
+    if (node.current) observer?.observe(node.current);
+    return () => {
+      document.removeEventListener("visibilitychange", update);
+      observer?.disconnect();
+    };
+  }, [node]);
+  return showing;
+}
+
 export function WorkingDots(props: { presentation: ActorPresentation }) {
   const ink = useAgentInk(props.presentation);
+  const node = useRef<HTMLSpanElement | null>(null);
+  const showing = useShowing(node);
   return (
-    <span aria-hidden className={`dohc-working-dots ${ink}`}>
+    <span
+      ref={node}
+      aria-hidden
+      data-paused={showing ? undefined : ""}
+      className={`dohc-working-dots ${ink}`}
+    >
       <i />
       <i />
       <i />
@@ -195,40 +226,21 @@ const HOUR_MS = 3_600_000;
 export function Elapsed(props: { sinceMs: number; testId: string }) {
   const { sinceMs } = props;
   const node = useRef<HTMLSpanElement | null>(null);
+  const showing = useShowing(node);
   const [nowMs, setNowMs] = useState(Date.now);
   useEffect(() => {
+    if (!showing) return;
     let timer = 0;
-    let onScreen = true;
-    const schedule = () => {
-      window.clearTimeout(timer);
-      if (!onScreen || document.visibilityState === "hidden") return;
+    const tick = () => {
+      setNowMs(Date.now());
       const lasted = Math.max(0, Date.now() - sinceMs);
       const step = lasted < HOUR_MS ? 1_000 : 60_000;
       // The words round to the second, so they change half a second before each step.
-      timer = window.setTimeout(resume, step - ((lasted + 500) % step));
+      timer = window.setTimeout(tick, step - ((lasted + 500) % step));
     };
-    const resume = () => {
-      setNowMs(Date.now());
-      schedule();
-    };
-    schedule();
-    document.addEventListener("visibilitychange", resume);
-    const observer =
-      typeof IntersectionObserver === "undefined"
-        ? null
-        : new IntersectionObserver((entries) => {
-            const seen = entries.at(-1)?.isIntersecting;
-            if (seen === undefined || seen === onScreen) return;
-            onScreen = seen;
-            resume();
-          });
-    if (node.current) observer?.observe(node.current);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", resume);
-      observer?.disconnect();
-    };
-  }, [sinceMs]);
+    tick();
+    return () => window.clearTimeout(timer);
+  }, [showing, sinceMs]);
   return (
     <span
       ref={node}

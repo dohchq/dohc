@@ -130,6 +130,7 @@ import {
   hasChatLinks,
   AgentPerson,
   chatAuthorLabel,
+  useLandedReaction,
   usePersonalAgentNames,
   type ChatReactionControls,
 } from "./chatMessages";
@@ -2705,6 +2706,8 @@ export function ChatsView(props: {
   // once, under the name the composer shows for you, never an id. An item
   // that names no viewer still writes, and its listing names them.
   const viewerLabel = collaboration?.displayName || props.agentSetup?.preferredName || "You";
+  const homeLanded = useLandedReaction();
+  const landHome = homeLanded.mark;
   const toggleHomeReaction = useCallback(
     (
       item: ChatFeedItemRecord,
@@ -2713,6 +2716,7 @@ export function ChatsView(props: {
       nextState: "added" | "removed",
     ) => {
       if (nav.level !== "feed") return;
+      landHome(`${item.message.id}:${emoji}`, nextState);
       toggleInView({
         threadId: item.thread.id,
         messageId: item.message.id,
@@ -2722,7 +2726,7 @@ export function ChatsView(props: {
         viewerLabel,
       });
     },
-    [nav.level, toggleInView, viewerLabel],
+    [landHome, nav.level, toggleInView, viewerLabel],
   );
 
   const toggleFeedReaction = useCallback(
@@ -4663,6 +4667,7 @@ export function ChatsView(props: {
                               emoji={emoji}
                               count={count}
                               mine={mine}
+                              beat={homeLanded.beat(`${item.message.id}:${emoji}`)}
                               disabled={locked}
                               onClick={(event) => {
                                 // Removing the only row unmounts this pill. Focus
@@ -4869,6 +4874,7 @@ export function ChatsView(props: {
           resetKey={goneIn === nav.thread.id ? `${nav.thread.id}:gone` : nav.thread.id}
           hold={nav.focusMessageId !== undefined}
           testId="chats-thread-scroller"
+          messages={messages.filter((message) => message.threadId === nav.thread.id)}
         >
           <div
             data-testid="chats-thread-column"

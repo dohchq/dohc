@@ -282,6 +282,28 @@ it("keeps no timer while the window is hidden, and catches up when it shows", as
   expect(vi.getTimerCount()).toBe(1);
 });
 
+it("pauses the working dots while the window is hidden", () => {
+  const { push } = stubDesktop();
+  render(chat());
+  push([line()]);
+  const dots = () => screen.getByTestId("agent-thread-line").querySelector(".dohc-working-dots")!;
+  expect(dots().hasAttribute("data-paused")).toBe(false);
+  hideWindow(true);
+  expect(dots().hasAttribute("data-paused")).toBe(true);
+  hideWindow(false);
+  expect(dots().hasAttribute("data-paused")).toBe(false);
+});
+
+it("puts the words of a thread waiting for the person in ink", () => {
+  const { push } = stubDesktop();
+  render(chat());
+  const words = () => within(screen.getByRole("status")).getByText(/T3 Code/);
+  push([line({ state: "in-line" })]);
+  expect(words().className).not.toContain("text-ink");
+  push([line({ state: "waiting-in-tool", threadWaiting: true, questionId: "q-1" })]);
+  expect(words().className).toContain("text-ink");
+});
+
 it("repaints each minute once a state has lasted an hour", async () => {
   vi.useFakeTimers({ now: NOW });
   const { push } = stubDesktop();

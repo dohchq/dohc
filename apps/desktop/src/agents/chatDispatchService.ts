@@ -116,7 +116,7 @@ function canRepeatFailedRun(outcome: FailedOutcome, posted: boolean): boolean {
 
 // The agent's Settings name at 32 characters. An agent no longer in
 // Settings is "Your agent".
-function noticeAgentName(agentName: string | undefined): string {
+export function noticeAgentName(agentName: string | undefined): string {
   return agentName === undefined ? "Your agent" : cutText(agentName, NOTICE_AGENT_NAME_MAX_CHARS);
 }
 

@@ -1544,6 +1544,35 @@ describe("an agent run's notice while its chat is on screen", () => {
     expect(result.current.sentNoticeToast?.notice).toBe(reply);
     expect(sentNotices.dismiss).not.toHaveBeenCalled();
   });
+
+  const waiting = (thread: string) =>
+    ran(
+      { thread },
+      { noticeId: "agent-waiting:q", title: "Nova is waiting for your answer", body: "" },
+    );
+
+  it("reads a waiting question's row and skips its toast while its chat is on screen", async () => {
+    const question = waiting("thread-1");
+    const { result, sentNotices } = setup([question], [workspace("notes")], "notes", {
+      toast: question,
+    });
+    expect(result.current.sentNoticeToast).toBeNull();
+    await waitFor(() =>
+      expect(sentNotices.read).toHaveBeenCalledWith([
+        { store: "local", noticeId: "agent-waiting:q" },
+      ]),
+    );
+    expect(sentNotices.dismiss).not.toHaveBeenCalled();
+  });
+
+  it("toasts a waiting question whose chat isn't on screen", () => {
+    const question = waiting("thread-2");
+    const { result, sentNotices } = setup([question], [workspace("notes")], "notes", {
+      toast: question,
+    });
+    expect(result.current.sentNoticeToast?.notice).toBe(question);
+    expect(sentNotices.read).not.toHaveBeenCalled();
+  });
 });
 
 // "Sam mentioned you in #events" and "Sam replied in #events": the owner's

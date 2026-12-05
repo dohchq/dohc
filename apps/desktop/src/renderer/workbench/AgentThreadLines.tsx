@@ -269,7 +269,9 @@ function Line(props: {
             Narrow, the state's words give way before the agent's name. */}
         <span role="status" className="flex min-w-0 items-center gap-2">
           <span className={`min-w-0 truncate font-semibold ${ink}`}>{agent.name}</span>
-          <span className="min-w-12 shrink-[100] truncate">
+          <span
+            className={`min-w-12 shrink-[100] truncate ${line.threadWaiting && current ? "text-ink" : ""}`}
+          >
             {current
               ? agentThreadLineWords(line.state, tool, line.threadWaiting)
               : `dohc cannot check ${tool}`}
