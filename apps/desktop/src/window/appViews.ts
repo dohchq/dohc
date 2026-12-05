@@ -561,19 +561,19 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
             emit(entry, { kind: "app-notice", viewId: entry.viewId, ...notice }),
           ...(active.versionId === "main" &&
             input.inEditorTab === true && {
-            beginOpenCollection: () => {
-              if (!focusedPress()) return;
-              const press = entry.lastPress;
-              // The open's operation has ended by now. The tab's own lifetime guards a request.
-              return (target) => {
-                if (entry.lastPress !== press || !focusedPress() || entry.owner.isDestroyed())
-                  return false;
-                entry.lastPress = undefined;
-                emit(entry, { kind: "app-open-collection", viewId: entry.viewId, ...target });
-                return true;
-              };
-            },
-          }),
+              beginOpenCollection: () => {
+                if (!focusedPress()) return;
+                const press = entry.lastPress;
+                // The open's operation has ended by now. The tab's own lifetime guards a request.
+                return (target) => {
+                  if (entry.lastPress !== press || !focusedPress() || entry.owner.isDestroyed())
+                    return false;
+                  entry.lastPress = undefined;
+                  emit(entry, { kind: "app-open-collection", viewId: entry.viewId, ...target });
+                  return true;
+                };
+              },
+            }),
         });
         entry.launch = launch;
         if (entry.closed) {
