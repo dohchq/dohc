@@ -328,13 +328,17 @@ it("gzips the document only for a browser that accepts gzip, after the same chec
 it("refuses a document whose publication is revoked before its compression finishes", async () => {
   const f = fixture(),
     app = await launch(f);
-  // Compression outlasts a relay check that runs beside it, then the owner revokes the link.
+  // The compression callback runs after every microtask, so a relay check started beside it has
+  // already asked the relay by then. The owner revokes the link as compression finishes.
+  const before = f.requests.length;
+  let relayCallsWhileCompressing: number | undefined;
   zlibHook.beforeGzipDone = async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    relayCallsWhileCompressing = f.requests.length - before;
     f.revoke();
   };
   try {
     expect((await app.read("/document", { "accept-encoding": "gzip" })).status).toBe(404);
+    expect(relayCallsWhileCompressing).toBe(0);
   } finally {
     zlibHook.beforeGzipDone = undefined;
   }
