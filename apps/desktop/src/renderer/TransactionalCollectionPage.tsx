@@ -1268,7 +1268,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     } catch {
       if (current()) {
         setPendingLookup(null);
-        editWanted.current = null;
         if (detailsRef.current === null)
           setDetailsUnavailable({
             id: key,
@@ -1305,6 +1304,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   function openPanel(
     row: TransactionalRow,
     fieldLookup: Extract<TransactionalRecordLookup, { kind: "field" }> | null = null,
+    then?: () => void,
   ): void {
     const key = JSON.stringify(row.id);
     if (fieldLookup) {
@@ -1319,6 +1319,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       setDetailsUnavailable(null);
       // A by-key read of the record this one replaces changes nothing now.
       if (changed) openRecordRead.current?.abort();
+      then?.();
     });
   }
   // What changed elsewhere waits for a full read in flight to end, then shows in place. The lock is
@@ -2193,10 +2194,32 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     [nameFieldId],
   );
   const applyFocusRef = useRef<(focusRequest: TransactionalRecordFocusRequest) => void>(() => {});
-  const editWanted = useRef<string | null>(null);
+  // A record an app asks to edit opens once it is found, with its first field that edits focused. One
+  // not here, or a read that fails, changes nothing, and focus stays in the app.
+  const editAsked = useRef(0),
+    [editShown, showEdit] = useState(0);
+  async function openToEdit(key: string): Promise<void> {
+    const mine = ++editAsked.current,
+      before = openKeyRef.current,
+      fieldId = table?.primaryKeyFieldId;
+    let row = (live.current?.rows ?? rows).get(key);
+    if (!row && read && fieldId && read.fieldIds.includes(fieldId)) {
+      try {
+        const filters = [{ fieldId, value: JSON.parse(key) as string | number }];
+        const reply = await invoke(
+          request(read, { limit: 1, filters }, crypto.randomUUID()),
+          new AbortController().signal,
+        );
+        row = parsePage(reply.result, read.fieldIds).rows.find((r) => JSON.stringify(r.id) === key);
+      } catch {}
+    }
+    if (!row || row.id === NEW_RECORD || !alive.current || editAsked.current !== mine) return;
+    if (openKeyRef.current !== before || editorRef.current !== null) return;
+    openPanel(row, null, () => showEdit((shown) => shown + 1));
+  }
   applyFocusRef.current = ({ lookup, edit }) => {
     if (!table || !read || editorRef.current !== null) return;
-    editWanted.current = edit && lookup.kind === "key" ? lookup.recordKey : null;
+    if (edit && lookup.kind === "key") return void openToEdit(lookup.recordKey);
     const candidateRows = live.current?.rows ?? rows;
     const found =
       lookup.kind === "key"
@@ -2254,17 +2277,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       void readOpenRecord(openKey, pendingLookup);
     }
   }, [pendingLookup, openKey, busy, details, detailsUnavailable, visual, page]);
-  // As the record an app asked to edit shows, its first field that edits takes focus. One not here
-  // closes before it paints, and focus goes back to the app.
   useLayoutEffect(() => {
-    const key = editWanted.current;
-    const shown = details !== null && JSON.stringify(details.id) === key;
-    if (key === null || key !== openKey || (!shown && detailsUnavailable?.id !== key)) return;
-    editWanted.current = null;
-    if (!shown) return closePanel("opener");
-    const fields = "h2 button, .dohc-row-open button";
+    if (editShown === 0) return;
+    const fields =
+      'h2 button, .dohc-row-open .dohc-row-open-target, [data-property-value] input[type="checkbox"]:not(:disabled)';
     recordPanel.element.current?.querySelector<HTMLElement>(fields)?.focus({ preventScroll: true });
-  }, [openKey, details, detailsUnavailable]);
+  }, [editShown]);
 
   if (!table || !read)
     return (
