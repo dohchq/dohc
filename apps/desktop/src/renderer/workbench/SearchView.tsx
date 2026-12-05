@@ -239,8 +239,6 @@ function ToggleButton(props: {
 export interface SearchNames {
   files: readonly WorkspaceFileEntry[];
   visibility: GoToListing["visibility"];
-  recent: readonly string[];
-  pinned: readonly string[];
   onOpen: (path: string) => void;
 }
 
@@ -248,20 +246,20 @@ function useNameSuggestions(
   query: string | null,
   names: SearchNames | undefined,
 ): WorkspaceFileEntry[] {
-  const { files, visibility, recent, pinned } = names ?? {};
+  const { files, visibility } = names ?? {};
   return useMemo(() => {
-    if (query === null || !files || !recent || !pinned || visibility?.status !== "ready") return [];
+    if (query === null || !files || visibility?.status !== "ready") return [];
     const visibilityFor = prepareVisibilityPolicy(visibility.rules);
     const byPath = new Map(
       files
         .filter((file) => visibilityFor(file.path).visibility !== "hidden")
         .map((file) => [file.path, file]),
     );
-    const prepared = prepareQuickOpenPaths([...byPath.keys()], { recent, pinned });
+    const prepared = prepareQuickOpenPaths([...byPath.keys()], { recent: [], pinned: [] });
     return rankPreparedQuickOpenPaths(query, prepared, 3, { scattered: false, nameOnly: true }).map(
       (path) => byPath.get(path)!,
     );
-  }, [files, visibility, recent, pinned, query]);
+  }, [files, visibility, query]);
 }
 
 function NameSuggestions(props: {
@@ -290,7 +288,7 @@ function NameSuggestions(props: {
             className="text-subtle"
           />
           <span className="truncate">{fileDisplayName(file.path)}</span>
-          {folders.has(file.path) ? (
+          {folders.get(file.path) ? (
             <span className="min-w-0 truncate text-[12px] text-subtle">
               {folders.get(file.path)}
             </span>
@@ -324,10 +322,7 @@ export function SearchView(props: {
   const [selected, setSelected] = useState(-1);
   const [shown, setShown] = useState(model);
   const waiting =
-    model.searchId !== null &&
-    model.status !== "complete" &&
-    model.totalMatches === 0 &&
-    !model.notice;
+    model.searchId !== null && model.status !== "complete" && model.totalMatches === 0;
   if (shown !== model && !(waiting && shown.groups.length > 0)) {
     if (shown.searchId !== model.searchId) {
       setSelected(-1);
@@ -624,7 +619,7 @@ export function SearchView(props: {
         </div>
       </div>
 
-      {model.limitHit ? (
+      {shown.limitHit ? (
         <div
           data-testid="search-cap-notice"
           className="border-b border-line bg-panel-2 px-3 py-1.5 text-[12px] text-warning"

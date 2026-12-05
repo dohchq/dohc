@@ -288,19 +288,31 @@ describe("SearchView", () => {
   });
 
   it("replaces kept results at once when the next search carries a notice", () => {
-    const notice = "Some files were skipped because a visibility rule could not be read.";
+    const notice = "Search is paused because dohc could not apply the workspace policy.";
     const { rerender } = render(
       <SearchView search={searchOver(found("s1", "kyoto", ["a.md"]))} onOpenResult={vi.fn()} />,
     );
     rerender(
       <SearchView
-        search={searchOver({ ...beginSearch("s2", "kyot"), notice })}
+        search={searchOver({ ...found("s2", "kyot", []), notice })}
         onOpenResult={vi.fn()}
       />,
     );
 
     expect(screen.queryAllByTestId("search-result-row")).toEqual([]);
     expect(screen.getByTestId("search-policy-notice").textContent).toBe(notice);
+  });
+
+  it("keeps a capped search's notice while its results stay on screen", () => {
+    const { rerender } = render(
+      <SearchView
+        search={searchOver({ ...found("s1", "kyoto", ["a.md"]), limitHit: true })}
+        onOpenResult={vi.fn()}
+      />,
+    );
+    rerender(<SearchView search={searchOver(beginSearch("s2", "kyot"))} onOpenResult={vi.fn()} />);
+
+    expect(screen.getByTestId("search-cap-notice")).toBeTruthy();
   });
 
   it("fills the selected row's match and tints the others", async () => {
@@ -331,8 +343,6 @@ describe("SearchView", () => {
     return {
       files,
       visibility: { status: "ready", rules: [{ path: "private/**", visibility: "hidden" }] },
-      recent: [],
-      pinned: [],
       onOpen: vi.fn(),
       ...overrides,
     };
@@ -353,6 +363,18 @@ describe("SearchView", () => {
     expect(rows.map((row) => row.textContent)).toEqual(["kyototrips", "kyotoarchive"]);
     await userEvent.setup().click(rows[1]);
     expect(names.onOpen).toHaveBeenCalledExactlyOnceWith("archive/kyoto.md");
+  });
+
+  it("names the folder of a same-named file, and nothing for one at the top", () => {
+    const names = namesFor({
+      files: ["kyoto.md", "trips/kyoto.md"].map((path) => ({ path, kind: "file" as const })),
+    });
+    render(<SearchView search={nothingFound()} onOpenResult={vi.fn()} names={names} />);
+
+    const labels = screen
+      .getAllByTestId("search-name-suggestion")
+      .map((row) => [...row.querySelectorAll("span")].map((span) => span.textContent));
+    expect(labels).toEqual([["kyoto"], ["kyoto", "trips"]]);
   });
 
   it("offers no names for a folder match, a hidden file, a filter, or an unread policy", () => {

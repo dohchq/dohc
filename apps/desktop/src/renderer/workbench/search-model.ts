@@ -191,9 +191,10 @@ export function previewForRow(entry: {
   };
 }
 
-// micromark reads dohc's page links as plain text. Code spans stay as written.
+// micromark reads dohc's page links as plain text. Code spans and escaped
+// openers stay as written.
 const PAGE_LINK =
-  /(`+)[^`][\s\S]*?(?<!`)\1(?!`)|\[\[((?:\\.|\](?!\])|[^\\\]|])+)(?:\|((?:\\.|\](?!\])|[^\\\]])+))?\]\]/g;
+  /(?<=(?:^|[^\\])(?:\\\\)*)(?:(?<!`)(`+)[^`][\s\S]*?(?<!`)\1(?!`)|\[\[((?:\\.|\](?!\])|[^\\\]|])+)(?:\|((?:\\.|\](?!\])|[^\\\]])+))?\]\])/g;
 
 function unwrapPageLinks(
   source: string,

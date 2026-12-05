@@ -97,8 +97,6 @@ export const SIDE_PANEL_VIEWS: Readonly<Record<ViewId, SidePanelView>> = {
         names={{
           files: context.files,
           visibility: context.listingVisibility,
-          recent: context.wb.recentFiles,
-          pinned: context.wb.pinned,
           onOpen: context.openPathWithHeading,
         }}
       />

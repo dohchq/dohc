@@ -175,6 +175,9 @@ describe("previewForRow", () => {
       ["[[Osaka]] then Kyoto", "Kyoto", ["Osaka then ", "Kyoto", ""]],
       ["See [[notes/plan|Plan \\]\\] Kyoto]] here", "Kyoto", ["See Plan ]] ", "Kyoto", " here"]],
       ["Type `[[trip|Kyoto plan]]` to link", "Kyoto", ["Type [[trip|", "Kyoto", " plan]] to link"]],
+      ["Use \\` then `[[trip|Kyoto plan]]`.", "Kyoto", ["Use ` then [[trip|", "Kyoto", " plan]]."]],
+      ["Use \\` by [[trip|Kyoto plan]] and \\`", "Kyoto", ["Use ` by ", "Kyoto", " plan and `"]],
+      ["See \\[[Kyoto]] as typed", "Kyoto", ["See [[", "Kyoto", "]] as typed"]],
       ["| Fri | Kyoto | $180 |", "Kyoto", ["Fri · ", "Kyoto", " · $180 "]],
       ["- **Kyoto** day", "Kyoto", ["", "Kyoto", " day"]],
     ] as const;
