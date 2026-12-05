@@ -1,0 +1,544 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  compareMetric,
+  comparePairs,
+  DEFAULT_THRESHOLDS,
+  headlineMetrics,
+  median,
+  noiseFloor,
+  percentile,
+  readPairedRuns,
+} from "./compare-paired-benchmark.mjs";
+import {
+  harnessArgs,
+  JOURNEYS,
+  pairedPlan,
+  pairOrder,
+  parsePairedOptions,
+} from "./paired-benchmark.mjs";
+import { editableReadyMs, startupSplits } from "./startup-readiness.mjs";
+
+const sha = (digit) => digit.repeat(40);
+const required = [
+  "--baseline-binary",
+  "base/dohc.exe",
+  "--baseline-commit",
+  sha("a"),
+  "--candidate-binary",
+  "next/dohc.exe",
+  "--candidate-commit",
+  sha("b"),
+  "--output",
+  "out",
+];
+
+test("pairs alternate in ABBA order and every run is one unprofiled harness run", () => {
+  assert.deepEqual([1, 2, 3, 4].map(pairOrder), [
+    ["baseline", "candidate"],
+    ["candidate", "baseline"],
+    ["baseline", "candidate"],
+    ["candidate", "baseline"],
+  ]);
+  // Startup runs its own number of pairs; the other journeys stop after theirs.
+  const plan = pairedPlan({ pairs: 1, startupPairs: 3, journeys: ["startup", "search"] });
+  assert.deepEqual(
+    plan.map((run) => `${run.pair}:${run.journey}:${run.side}`),
+    [
+      "1:startup:baseline",
+      "1:startup:candidate",
+      "1:search:baseline",
+      "1:search:candidate",
+      "2:startup:candidate",
+      "2:startup:baseline",
+      "3:startup:baseline",
+      "3:startup:candidate",
+    ],
+  );
+  assert.equal(plan[4].directory, "startup/pair-02-candidate");
+  const options = parsePairedOptions([...required, "--pairs", "2", "--journeys", "startup,search"]);
+  const args = harnessArgs(options, plan[4]);
+  assert.match(args[0], /packaged-benchmark\.mjs$/);
+  assert.deepEqual(args.slice(1, 5), [
+    "--binary",
+    options.candidate.binary,
+    "--package-commit",
+    sha("b"),
+  ]);
+  assert.deepEqual(args.slice(7), ["--label", "candidate", "--runs", "1", ...JOURNEYS.startup]);
+  assert.ok(!args.some((arg) => arg.startsWith("--profile")));
+});
+
+test("paired options require both packages with full commits and known journeys", () => {
+  const options = parsePairedOptions(required);
+  assert.deepEqual([options.pairs, options.startupPairs], [5, 10]);
+  assert.equal(pairedPlan(options).filter((run) => run.journey === "startup").length, 20);
+  assert.equal(pairedPlan(options).filter((run) => run.journey === "search").length, 10);
+  assert.deepEqual(options.journeys, Object.keys(JOURNEYS));
+  assert.throws(() => parsePairedOptions(required.slice(2)), /--baseline-binary/);
+  assert.throws(
+    () => parsePairedOptions([...required.slice(0, 3), "abc", ...required.slice(4)]),
+    /full Git commit/,
+  );
+  assert.throws(() => parsePairedOptions([...required, "--journeys", "idle"]), /Unknown journey/);
+  assert.throws(() => parsePairedOptions([...required, "--journeys", "full,full"]), /repeats/);
+  assert.throws(() => parsePairedOptions([...required, "--pairs", "0"]), /positive integer/);
+  assert.throws(() => parsePairedOptions([...required, "--runs", "3"]), /Unknown option/);
+});
+
+test("median averages the middle pair and percentiles use the nearest rank", () => {
+  assert.equal(median([4, 1, 3, 2]), 2.5);
+  assert.equal(median([3, null, 1, 2]), 2);
+  assert.equal(median([]), null);
+  assert.equal(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0.9), 9);
+  assert.equal(percentile([5, 1, 4, 2, 3], 0.8), 4);
+});
+
+test("startup splits convert renderer marks to time since spawn and report elapsed boot time", () => {
+  const target = { path: "small.md" };
+  const splits = startupSplits(
+    {
+      timeOrigin: 1000,
+      responseEnd: 40,
+      marks: [
+        { name: "dohc:boot:bundle-evaluated", startTime: 140 },
+        { name: "dohc:workspace-switch:1:switch-start", startTime: 200 },
+        { name: "dohc:workspace-switch:1:files-painted:cached", startTime: 260 },
+        { name: "dohc:launch:editor-editable", startTime: 410, path: "small.md" },
+      ],
+    },
+    900,
+    target,
+  );
+  assert.deepEqual(splits, {
+    editorEditableMs: 510,
+    responseEndMs: 140,
+    bundleEvaluatedMs: 240,
+    elapsedBootMs: 100,
+    firstMountMs: {
+      "switch-start": 300,
+      "session-admitted": null,
+      "files-painted": 360,
+      "files-revalidated": null,
+      "history-ready": null,
+      "restored-active-surface-ready": null,
+    },
+    listingSource: "cached",
+  });
+  // A package without the boot and editor marks has neither time.
+  const start = { name: "dohc:workspace-switch:1:switch-start", startTime: 200 };
+  const old = startupSplits({ timeOrigin: 1000, responseEnd: 40, marks: [start] }, 900, target);
+  assert.deepEqual(
+    [old.bundleEvaluatedMs, old.elapsedBootMs, old.editorEditableMs],
+    [null, null, null],
+  );
+  // Splits from switch 1 are refused once another switch has started, or before any has.
+  for (const marks of [
+    [],
+    [start, { name: "dohc:workspace-switch:2:switch-start", startTime: 900 }],
+  ])
+    assert.throws(
+      () => startupSplits({ timeOrigin: 1000, responseEnd: 40, marks }, 900, target),
+      new RegExp(`one workspace switch before reading startup splits, saw ${marks.length}`),
+    );
+  const editable = { name: "dohc:launch:editor-editable", startTime: 300, path: "small.md" };
+  const splitsOf = (marks) =>
+    startupSplits({ timeOrigin: 1000, responseEnd: 40, marks }, 900, target);
+  assert.throws(
+    () => splitsOf([start, editable, editable]),
+    /at most one dohc:launch:editor-editable mark, saw 2/,
+  );
+  // The mark must belong to the restored document, never another one.
+  assert.throws(
+    () => splitsOf([start, { ...editable, path: "other.md" }]),
+    /marked other\.md before the restored small\.md/,
+  );
+});
+
+test("editable-ready time is the renderer's second frame after the editor was editable, since spawn", () => {
+  const readiness = { alreadyReady: false, timeOrigin: 1000.5, secondAnimationFrameMs: 700 };
+  assert.equal(editableReadyMs(readiness, 900), 800.5);
+  assert.equal(editableReadyMs({ ...readiness, alreadyReady: true }, 900), null);
+  assert.equal(editableReadyMs(undefined, 900), null);
+});
+
+const launch = (ms, alreadyReady = false) => ({
+  editablePaintObservedMs: ms + 400,
+  rendererReadiness: { alreadyReady },
+  splits: { editorEditableMs: ms, firstMountMs: { "restored-active-surface-ready": ms - 50 } },
+});
+
+test("headline metrics read each journey from its receipt; startup reads the app's editor-editable mark", () => {
+  const startup = headlineMetrics({
+    settings: { scenario: "startup" },
+    runs: [
+      { freshStartup: launch(900), restartStartup: launch(500, true) },
+      { freshStartup: launch(1000), restartStartup: launch(600, true) },
+    ],
+  });
+  // An editor that was ready before the observer attached is still a valid launch.
+  assert.deepEqual(startup, {
+    "startup.fresh.editorEditableMs": { unit: "ms", value: 950 },
+    "startup.restart.editorEditableMs": { unit: "ms", value: 550 },
+  });
+  // A launch without the mark has no sample.
+  const unmarked = headlineMetrics({
+    settings: { scenario: "startup" },
+    runs: [{ freshStartup: { splits: { editorEditableMs: null, firstMountMs: {} } } }],
+  });
+  assert.equal(unmarked["startup.fresh.editorEditableMs"].value, null);
+
+  const keys = Array.from({ length: 10 }, (_, n) => ({
+    dispatchToTwoRafMs: 100 + n,
+    inputToNextPaintMs: n === 9 ? 90 : 10 + n,
+  }));
+  const idle = (state, cpuMs) => ({
+    state,
+    elapsedMs: 30000,
+    deltas: { cpuMs },
+    totals: [{ privateBytes: 10 }, { privateBytes: 30 }, { privateBytes: 20 }],
+  });
+  const full = (typingTrace) =>
+    headlineMetrics({
+      settings: { scenario: "full", typingTrace },
+      runs: [
+        {
+          typing: [
+            { name: "small.md", samples: keys },
+            { name: "large.md", samples: [{ dispatchToTwoRafMs: 999 }] },
+          ],
+          idle: [idle("visible", 1500), idle("minimized", 300)],
+        },
+      ],
+    });
+  const traced = full(true);
+  assert.equal(traced["full.typing.p50Ms"].value, 14.5);
+  assert.deepEqual(traced["full.typing.p90Ms"], { unit: "ms", value: 18, guard: true });
+  assert.equal(full(false)["full.typing.p90Ms"].value, 108);
+  assert.deepEqual(traced["full.idle.visible.cpuSecondsPerMinute"], {
+    unit: "cpu-s/min",
+    value: 3,
+  });
+  assert.equal(traced["full.idle.minimized.cpuSecondsPerMinute"].value, 0.6);
+  assert.deepEqual(traced["full.idle.visible.privateBytes"], { unit: "bytes", value: 20 });
+
+  const goTo = headlineMetrics({
+    settings: { scenario: "go-to" },
+    runs: [
+      {
+        goTo: {
+          cold: { keydownToPaintedMs: 50 },
+          keystrokes: [{ keydownToPaintedMs: 10 }, { keydownToPaintedMs: 30 }],
+          warm: { keydownToPaintedMs: 20 },
+          warmAfterOpen: { keydownToPaintedMs: 25 },
+        },
+      },
+    ],
+  });
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(goTo).map(([name, metric]) => [name, metric.value])),
+    {
+      "go-to.coldOpenMs": 50,
+      "go-to.keystrokeMs": 20,
+      "go-to.warmOpenMs": 20,
+      "go-to.warmAfterOpenMs": 25,
+    },
+  );
+
+  const search = headlineMetrics({
+    settings: { scenario: "search" },
+    runs: [
+      {
+        search: [{ open: { clickToPaintedMs: 40 } }, { open: null }],
+        searchTyped: {
+          keystrokes: [{ keydownToResultsPaintedMs: 200 }, { keydownToResultsPaintedMs: 220 }],
+        },
+      },
+    ],
+  });
+  assert.deepEqual(
+    [search["search.openMs"].value, search["search.typedKeystrokeMs"].value],
+    [40, 210],
+  );
+
+  const burst = headlineMetrics({
+    settings: { scenario: "chat-burst" },
+    runs: [{ chatBurst: { cpuMs: { main: 800, renderer: 300, engine: 50 } } }],
+  });
+  assert.deepEqual(burst, {
+    "chat-burst.mainCpuMs": { unit: "cpu-ms", value: 800 },
+    "chat-burst.rendererCpuMs": { unit: "cpu-ms", value: 300 },
+  });
+
+  const composer = headlineMetrics({
+    settings: { scenario: "chat-composer" },
+    runs: [
+      {
+        chatComposer: {
+          samples: keys.map((key) => ({ keydownToPaintedMs: key.inputToNextPaintMs })),
+        },
+      },
+    ],
+  });
+  assert.deepEqual(
+    [
+      composer["chat-composer.keystrokeP50Ms"].value,
+      composer["chat-composer.keystrokeP90Ms"].value,
+    ],
+    [14.5, 18],
+  );
+
+  // A run that never produced a sample leaves its metric missing, not zero.
+  const failed = headlineMetrics({ settings: { scenario: "collection" }, runs: [{}] });
+  assert.deepEqual(failed["collection.openMs"], { unit: "ms", value: null });
+});
+
+const rows = (pairs) =>
+  pairs.map(([baseline, candidate], index) => ({ pair: index + 1, baseline, candidate }));
+
+test("a target must beat 5%, twice the noise and 8 ms by its median per-pair difference, winning 4 of 5", () => {
+  const improved = compareMetric(
+    "go-to.keystrokeMs",
+    "ms",
+    rows([
+      [100, 88],
+      [110, 95],
+      [100, 90],
+      [105, 107],
+      [100, 80],
+    ]),
+    DEFAULT_THRESHOLDS,
+    { target: true },
+  );
+  assert.deepEqual(
+    [
+      improved.medianDifference,
+      improved.wins,
+      improved.winsNeeded,
+      improved.allowance,
+      improved.verdict,
+    ],
+    [-12, 4, 4, 8, "improved"],
+  );
+  assert.deepEqual(improved.spread, { min: -20, max: 2 });
+  assert.equal(improved.medianDifferencePercent, -12);
+  // Twice the noise floor raises the bar above the median improvement.
+  assert.equal(
+    compareMetric(
+      "go-to.keystrokeMs",
+      "ms",
+      improved.differences.map((d, i) => ({ pair: i + 1, baseline: 100, candidate: 100 + d })),
+      DEFAULT_THRESHOLDS,
+      { target: true, noise: 7 },
+    ).verdict,
+    "not-improved",
+  );
+  // Three wins of five is not enough even with a large median improvement.
+  assert.equal(
+    compareMetric(
+      "go-to.keystrokeMs",
+      "ms",
+      rows([
+        [100, 50],
+        [100, 50],
+        [100, 50],
+        [100, 120],
+        [100, 120],
+      ]),
+      DEFAULT_THRESHOLDS,
+      { target: true },
+    ).verdict,
+    "not-improved",
+  );
+});
+
+test("another metric may not regress by more than 5%, twice the noise or 17 ms; idle uses no millisecond floor", () => {
+  const within = rows([
+    [100, 115],
+    [100, 116],
+    [100, 110],
+  ]);
+  assert.equal(compareMetric("search.openMs", "ms", within, DEFAULT_THRESHOLDS).verdict, "pass");
+  assert.equal(
+    compareMetric("search.openMs", "ms", within, { ...DEFAULT_THRESHOLDS, regressMs: 10 }).verdict,
+    "regressed",
+  );
+  const idle = rows([
+    [1, 1.1],
+    [1, 1.08],
+    [1, 1.2],
+  ]);
+  const cpu = compareMetric(
+    "full.idle.visible.cpuSecondsPerMinute",
+    "cpu-s/min",
+    idle,
+    DEFAULT_THRESHOLDS,
+  );
+  assert.ok(Math.abs(cpu.allowance - 0.05) < 1e-9);
+  assert.equal(cpu.verdict, "regressed");
+  assert.equal(
+    compareMetric("full.idle.visible.cpuSecondsPerMinute", "cpu-s/min", idle, DEFAULT_THRESHOLDS, {
+      noise: 0.06,
+    }).verdict,
+    "pass",
+  );
+});
+
+const run = (pair, side, journey, metrics, problem) => ({
+  pair,
+  side,
+  journey,
+  metrics,
+  ...(problem ? { problem } : {}),
+});
+const value = (unit, v, extra = {}) => ({ unit, value: v, ...extra });
+
+test("the paired comparison fails on a missing sample, a failed receipt or a target that names nothing", () => {
+  const ok = comparePairs([
+    run(1, "baseline", "search", { "search.openMs": value("ms", 40) }),
+    run(1, "candidate", "search", { "search.openMs": value("ms", 41) }),
+  ]);
+  assert.equal(ok.pass, true);
+  assert.equal(ok.metrics[0].verdict, "pass");
+
+  const missing = comparePairs([
+    run(1, "baseline", "search", { "search.openMs": value("ms", 40) }),
+    run(1, "candidate", "search", { "search.openMs": value("ms", null) }),
+    run(2, "candidate", "search", { "search.openMs": value("ms", 40) }),
+    run(2, "baseline", "search", undefined, "no receipt (ENOENT)"),
+  ]);
+  assert.equal(missing.pass, false);
+  assert.deepEqual(missing.problems, [
+    "Pair 2 search baseline: no receipt (ENOENT)",
+    "search.openMs: pair 1 is missing a sample",
+    "search.openMs: pair 2 is missing a sample",
+  ]);
+
+  const target = comparePairs(
+    [
+      run(1, "baseline", "search", { "search.openMs": value("ms", 40) }),
+      run(1, "candidate", "search", { "search.openMs": value("ms", 40) }),
+    ],
+    { targets: ["full.typing"] },
+  );
+  assert.deepEqual(target.problems, [
+    "Target full.typing names no measured metric that can be a target (a p90 keystroke only guards against regression)",
+  ]);
+});
+
+test("a journey target makes its p50 keystroke must-improve while its p90 only guards against regression", () => {
+  const composer = (p90Offset) => {
+    const runs = [];
+    for (let pair = 1; pair <= 5; pair++)
+      for (const [side, offset] of [
+        ["baseline", 0],
+        ["candidate", 1],
+      ])
+        runs.push(
+          run(pair, side, "chat-composer", {
+            "chat-composer.keystrokeP50Ms": value("ms", 50 - 20 * offset),
+            "chat-composer.keystrokeP90Ms": value("ms", 120 + p90Offset * offset, { guard: true }),
+          }),
+        );
+    return comparePairs(runs, { targets: ["chat-composer"] });
+  };
+  // An unchanged p90 is no reason to fail.
+  const steady = composer(0);
+  assert.deepEqual(
+    steady.metrics.map((row) => [row.metric, row.target, row.guard ?? false, row.verdict]),
+    [
+      ["chat-composer.keystrokeP50Ms", true, false, "improved"],
+      ["chat-composer.keystrokeP90Ms", false, true, "pass"],
+    ],
+  );
+  assert.equal(steady.pass, true);
+  // The guard allows max(5%, 2x noise, 17 ms): 17 ms passes, 18 ms fails.
+  assert.equal(composer(17).pass, true);
+  assert.deepEqual(composer(18).problems, ["chat-composer.keystrokeP90Ms: regressed"]);
+});
+
+test("startup must win 8 of 10 pairs in each launch phase, and a launch without the mark fails", () => {
+  const startup = (freshWins, restartWins, unmarkedPair = null) => {
+    const runs = [];
+    for (let pair = 1; pair <= 10; pair++)
+      for (const side of ["baseline", "candidate"]) {
+        const faster = (wins) => (side === "candidate" ? (pair <= wins ? 850 : 1010) : 1000);
+        runs.push(
+          run(pair, side, "startup", {
+            "startup.fresh.editorEditableMs": value("ms", faster(freshWins)),
+            "startup.restart.editorEditableMs": value(
+              "ms",
+              pair === unmarkedPair && side === "candidate" ? null : faster(restartWins),
+            ),
+          }),
+        );
+      }
+    return comparePairs(runs, { targets: ["startup"] });
+  };
+  assert.equal(startup(8, 8).pass, true);
+  assert.deepEqual(startup(8, 7).problems, ["startup.restart.editorEditableMs: not-improved"]);
+  const restart = startup(8, 7).metrics.find(
+    (row) => row.metric === "startup.restart.editorEditableMs",
+  );
+  assert.deepEqual([restart.wins, restart.winsNeeded], [7, 8]);
+  assert.deepEqual(startup(10, 10, 4).problems, [
+    "startup.restart.editorEditableMs: pair 4 is missing a sample",
+  ]);
+});
+
+test("the noise floor is the 80th percentile of absolute per-pair differences", () => {
+  const comparison = comparePairs(
+    [1, 2, 3, 4, 5].flatMap((pair) => [
+      run(pair, "baseline", "search", { "search.openMs": value("ms", 100) }),
+      run(pair, "candidate", "search", {
+        "search.openMs": value("ms", 100 + [-1, 4, -3, 2, -9][pair - 1]),
+      }),
+    ]),
+  );
+  assert.deepEqual(noiseFloor(comparison), { "search.openMs": 4 });
+});
+
+test("paired receipts are read from the manifest's plan and refuse failed, mislabelled or profiled receipts", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "dohc-paired-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const plan = pairedPlan({ pairs: 2, startupPairs: 10, journeys: ["collection"] });
+  await writeFile(
+    join(directory, "paired.json"),
+    JSON.stringify({ kind: "dohc-paired-benchmark", plan, status: "complete" }),
+  );
+  const receipt = (label, extra = {}) => ({
+    label,
+    status: "complete",
+    settings: { scenario: "collection" },
+    runs: [{ collection: { clickToRowsPaintedMs: 300 } }],
+    ...extra,
+  });
+  const receipts = [
+    receipt("baseline"),
+    receipt("candidate", { status: "failed" }),
+    receipt("candidate", { settings: { scenario: "collection", profileRenderer: true } }),
+  ];
+  for (const [index, body] of receipts.entries()) {
+    await mkdir(join(directory, plan[index].directory), { recursive: true });
+    await writeFile(join(directory, plan[index].directory, "result.json"), JSON.stringify(body));
+  }
+  const { runs } = await readPairedRuns(directory);
+  assert.deepEqual(
+    runs.map((row) => [
+      row.pair,
+      row.side,
+      row.problem ?? null,
+      row.metrics?.["collection.openMs"]?.value ?? null,
+    ]),
+    [
+      [1, "baseline", null, 300],
+      [1, "candidate", "receipt is failed", 300],
+      [2, "candidate", "a profiled receipt cannot serve as a performance comparison", 300],
+      [2, "baseline", "no receipt (ENOENT)", null],
+    ],
+  );
+  assert.equal(comparePairs(runs).pass, false);
+});

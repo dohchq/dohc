@@ -41,10 +41,14 @@ export async function summarize(data, readLog = async () => "") {
             name: p.name,
             ms: startup.renderer.timeOrigin + p.startTime - startup.startedAt,
           })) ?? [],
+        editorEditableMs: startup.editorEditableMs ?? null,
+        editableReadyMs: startup.editableReadyMs ?? null,
         observedEditableMs: startup.editablePaintObservedMs,
         windowControlObservedMs: startup.windowControlObservedMs,
         launchStages: startup.launchStages,
         rendererReadiness: startup.rendererReadiness,
+        splitsMsSinceHarnessSpawn: startup.splits ?? null,
+        splitsComplete: startup.splitsComplete ?? null,
         v8MainLogs: startup.v8MainLogs,
       });
     }
@@ -69,6 +73,18 @@ export async function summarize(data, readLog = async () => "") {
     freshEditableObservedMs: stats(
       data.runs.flatMap((r) => (r.freshStartup ? [r.freshStartup.editablePaintObservedMs] : [])),
     ),
+    freshEditorEditableMs: stats(
+      data.runs.flatMap((r) => (r.freshStartup ? [r.freshStartup.editorEditableMs] : [])),
+    ),
+    restartEditorEditableMs: stats(
+      data.runs.flatMap((r) => (r.restartStartup ? [r.restartStartup.editorEditableMs] : [])),
+    ),
+    freshEditableReadyMs: stats(
+      data.runs.flatMap((r) => (r.freshStartup ? [r.freshStartup.editableReadyMs] : [])),
+    ),
+    restartEditableReadyMs: stats(
+      data.runs.flatMap((r) => (r.restartStartup ? [r.restartStartup.editableReadyMs] : [])),
+    ),
     restartEditableObservedMs: stats(
       data.runs.flatMap((r) =>
         r.restartStartup ? [r.restartStartup.editablePaintObservedMs] : [],
@@ -84,6 +100,26 @@ export async function summarize(data, readLog = async () => "") {
     ),
     warmSwitchEditableObservedMs: stats(
       data.runs.flatMap((r) => (r.switches ?? []).map((s) => s.editablePaintObservedMs)),
+    ),
+    startupSplitsMs: Object.fromEntries(
+      ["fresh", "restart"].map((phase) => {
+        const splits = startupEvidence
+          .filter((row) => row.phase === phase && row.splitsMsSinceHarnessSpawn)
+          .map((row) => row.splitsMsSinceHarnessSpawn);
+        const names = new Set(splits.flatMap((row) => Object.keys(row.firstMountMs)));
+        return [
+          phase,
+          {
+            editorEditableMs: stats(splits.map((row) => row.editorEditableMs)),
+            responseEndMs: stats(splits.map((row) => row.responseEndMs)),
+            bundleEvaluatedMs: stats(splits.map((row) => row.bundleEvaluatedMs)),
+            elapsedBootMs: stats(splits.map((row) => row.elapsedBootMs)),
+            firstMountMs: Object.fromEntries(
+              [...names].map((name) => [name, stats(splits.map((row) => row.firstMountMs[name]))]),
+            ),
+          },
+        ];
+      }),
     ),
     nativeSwitchPhasesMs: {},
     switchLongTasks: {},
@@ -242,6 +278,9 @@ function surfaceSummaries(runs) {
   const goTo = of("goTo"),
     palette = of("commandPalette"),
     searches = of("search").flat(),
+    typedSearches = of("searchTyped"),
+    bursts = of("chatBurst"),
+    composers = of("chatComposer"),
     chats = of("chatHistory"),
     collections = of("collection"),
     soaks = of("soak");
@@ -251,6 +290,9 @@ function surfaceSummaries(runs) {
           query: unique(goTo.map((g) => g.query)),
           coldOpenToEditableInputPaintedMs: stats(goTo.map((g) => g.cold.keydownToPaintedMs)),
           warmOpenToEditableInputPaintedMs: stats(goTo.map((g) => g.warm.keydownToPaintedMs)),
+          warmOpenAfterFileOpenToEditableInputPaintedMs: stats(
+            goTo.map((g) => g.warmAfterOpen?.keydownToPaintedMs),
+          ),
           // Each keystroke ends when the input echoes the prefix and the first ranked row contains it in
           // order. The other rows are not checked, so this is not a full re-ranking time.
           keystrokeToFirstMatchPaintedMs: stats(
@@ -308,6 +350,40 @@ function surfaceSummaries(runs) {
             ];
           }),
         )
+      : null,
+    // Each key ends when the first result highlights that key's whole query.
+    searchTyped: typedSearches.length
+      ? {
+          query: unique(typedSearches.map((t) => t.query)),
+          keystrokeToResultsPaintedMs: stats(
+            typedSearches.flatMap((t) => t.keystrokes.map((k) => k.keydownToResultsPaintedMs)),
+          ),
+        }
+      : null,
+    chatBurst: bursts.length
+      ? {
+          messages: unique(bursts.map((b) => b.messages)),
+          postsObservedMs: stats(bursts.map((b) => b.postsObservedMs)),
+          cpuMs: Object.fromEntries(
+            ["main", "renderer", "engine", "gpu", "utility"].map((kind) => [
+              kind,
+              stats(bursts.map((b) => b.cpuMs?.[kind])),
+            ]),
+          ),
+          listWorkspaceFilesCalls: stats(
+            bursts.map((b) =>
+              b.listWorkspaceFiles?.observable ? b.listWorkspaceFiles.calls : null,
+            ),
+          ),
+        }
+      : null,
+    chatComposer: composers.length
+      ? {
+          composers: unique(composers.map((c) => c.composer)),
+          keystrokeToPaintedMs: stats(
+            composers.flatMap((c) => c.samples.map((sample) => sample.keydownToPaintedMs)),
+          ),
+        }
       : null,
     chatHistory: chats.length
       ? {

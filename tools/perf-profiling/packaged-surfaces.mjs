@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 // the renderer. Keep them self-contained: no module-scope references.
 
 // Waits until `target` has `minCount` matches, the first one visible, optionally focused, holding
-// `value`, or with the first `countSelector` element's text containing `firstTextMatches` in order.
+// `value`, with the first `countSelector` element's text containing `firstTextMatches` in order, or
+// with the first match's text equal to `textEquals`, ignoring case.
 // The predicate runs at installation, on DOM mutations, on focus changes and in every animation
 // frame, so a change without a mutation (an entrance animation's opacity, a focus from an effect)
 // is seen within one frame. A painted time is the first animation-frame callback after the
@@ -25,6 +26,7 @@ export function observeSurface({
   focused = null,
   value = null,
   firstTextMatches = null,
+  textEquals = null,
   countSelector = null,
   timeoutMs = 60000,
 }) {
@@ -148,6 +150,11 @@ export function observeSurface({
       if (nodes.length < minCount || !visible(nodes[0])) return null;
       if (focused !== null && !document.activeElement?.matches(focused)) return null;
       if (value !== null && nodes[0].value !== value) return null;
+      if (
+        textEquals !== null &&
+        (nodes[0].textContent ?? "").toLowerCase() !== textEquals.toLowerCase()
+      )
+        return null;
       if (
         firstTextMatches !== null &&
         !inOrder(firstOf(countSelector ?? target)?.textContent ?? "", firstTextMatches)
@@ -380,6 +387,30 @@ export function observeSearchSubmit({ timeoutMs = 120000 } = {}) {
     check("install");
     if (!finished) loop = requestAnimationFrame(frameLoop);
   });
+}
+
+// Counts the renderer's listWorkspaceFiles calls in `window.__dohcListingCalls` when the preload
+// bridge lets the harness wrap that method. A read-only bridge reports `observable: false`.
+export function countListWorkspaceFiles() {
+  const api = window.dohcDesktop;
+  const original = api?.listWorkspaceFiles;
+  const counter = (window.__dohcListingCalls = { observable: false, calls: 0, reason: null });
+  if (typeof original !== "function") {
+    counter.reason = "The bridge has no listWorkspaceFiles method";
+    return counter;
+  }
+  try {
+    api.listWorkspaceFiles = (...args) => {
+      counter.calls++;
+      return original(...args);
+    };
+  } catch (error) {
+    counter.reason = `The bridge refused the wrapper: ${error.message}`;
+    return counter;
+  }
+  counter.observable = api.listWorkspaceFiles !== original;
+  if (!counter.observable) counter.reason = "The bridge kept its own listWorkspaceFiles";
+  return counter;
 }
 
 // The CLI reports its own `th_` handle for a thread while the DOM carries the engine id, so the

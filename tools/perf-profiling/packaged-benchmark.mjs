@@ -57,8 +57,17 @@ import {
 } from "./packaged-process.mjs";
 import { snapshotMacProcesses } from "./packaged-process-snapshot.mjs";
 import { run as runOwnedCommand } from "../../scripts/verification/process.mjs";
-import { observeStartupReadiness, startupTargetFromRegistry } from "./startup-readiness.mjs";
 import {
+  editableReadyMs,
+  FIRST_MOUNT_PHASES,
+  observeStartupReadiness,
+  readStartupMarks,
+  STARTUP_MARKS,
+  startupSplits,
+  startupTargetFromRegistry,
+} from "./startup-readiness.mjs";
+import {
+  countListWorkspaceFiles,
   observeSurface,
   observeSearchSubmit,
   seededPostThreadId,
@@ -129,9 +138,15 @@ const mac = process.platform === "darwin";
 // Only Windows has a job object that owns every seeding descendant.
 if (
   mac &&
-  ["chat-history", "collection", "go-to-mixed", "presence", "document-size"].includes(
-    options.scenario,
-  )
+  [
+    "chat-history",
+    "chat-burst",
+    "chat-composer",
+    "collection",
+    "go-to-mixed",
+    "presence",
+    "document-size",
+  ].includes(options.scenario)
 )
   throw Error(`--scenario ${options.scenario} requires Windows`);
 const root = resolve(".");
@@ -217,14 +232,11 @@ if (scenario === "document-size")
   cancellation.signal = AbortSignal.any([cancellation.signal, documentDeadline.signal]);
 
 try {
-  if (scenario === "presence")
-    profilingSlot = acquireProfilingSlot(process.env, {
-      metadata: { purpose: "packaged presence typing", checkout: root },
-    });
-  const benchmarkSignal = AbortSignal.any([
-    cancellation.signal,
-    ...(profilingSlot ? [profilingSlot.signal] : []),
-  ]);
+  // Every scenario refuses to overlap registered builds and verification jobs.
+  profilingSlot = acquireProfilingSlot(process.env, {
+    metadata: { purpose: `packaged ${scenario} benchmark`, checkout: root },
+  });
+  const benchmarkSignal = AbortSignal.any([cancellation.signal, profilingSlot.signal]);
   await json(join(output, "result.json"), receipt);
   const require = createRequire(join(root, "apps/desktop/package.json"));
   const exec = promisify(execFile);
@@ -388,7 +400,9 @@ try {
     summarizerSha256: await sha256(
       join(dirname(fileURLToPath(import.meta.url)), "summarize-packaged-benchmark.mjs"),
     ),
-    ...(["chat-history", "collection", "go-to-mixed"].includes(scenario)
+    ...(["chat-history", "chat-burst", "chat-composer", "collection", "go-to-mixed"].includes(
+      scenario,
+    )
       ? {
           cli,
           cliHashedPaths,
@@ -425,7 +439,7 @@ try {
           presenceOwnerSha256: await sha256(join(root, "tools/perf-profiling/presence-owner.mjs")),
         }
       : {}),
-    ...(scenario === "chat-history"
+    ...(["chat-history", "chat-burst", "chat-composer"].includes(scenario)
       ? { cliLauncher, seedScript, seedScriptSha256: await sha256(seedScript) }
       : {}),
     ...(scenario === "collection"
@@ -726,6 +740,9 @@ try {
     const startup = {
       phase,
       startedAt,
+      // Secondary: null when the editor was ready before the observer attached. The headline is
+      // editorEditableMs below.
+      editableReadyMs: editableReadyMs(rendererReadiness, startedAt),
       editablePaintObservedMs: performance.now() - started,
       pid: child.pid,
       windowState,
@@ -743,6 +760,35 @@ try {
     };
     if (startup.renderer.testBridge !== "undefined")
       throw Error("Unexpected test bridge in release package");
+    // The first mount's later phases can land after the editable paint. This wait is outside every
+    // timing; a mark that never lands stays null.
+    startup.splitsComplete = await page
+      .waitForFunction(
+        ({ phases, editorEditable }) => {
+          const names = performance.getEntriesByType("mark").map((mark) => mark.name);
+          return (
+            names.includes(editorEditable) &&
+            phases.every((phase) =>
+              names.some((name) => name.startsWith(`dohc:workspace-switch:1:${phase}`)),
+            )
+          );
+        },
+        { phases: FIRST_MOUNT_PHASES, editorEditable: STARTUP_MARKS.editorEditable },
+        { timeout: 30000, polling: 25 },
+      )
+      .then(
+        () => true,
+        () => false,
+      );
+    startup.splits = startupSplits(
+      await page.evaluate(readStartupMarks, STARTUP_MARKS),
+      startedAt,
+      startupTarget,
+    );
+    // The headline: the app's own mark for the first editable editor mounting. It exists whether or
+    // not the readiness observer attached in time; the observer and window check above validate
+    // the launch.
+    startup.editorEditableMs = startup.splits.editorEditableMs;
     await json(join(runDir, `${phase}-startup.json`), startup);
     return { ...active, startup };
   }
@@ -1301,7 +1347,9 @@ try {
   };
   const GO_TO_QUERY = "fixture-004242";
   const CHAT_TITLE = "Long history";
+  const CHAT_BURST_MESSAGES = 30;
   const SEARCH_QUERIES = ["fixture", "fixture 4242."];
+  const TYPED_SEARCH_QUERY = "fixture 4242.";
   // Both editor documents contain this word, so the soak search hits with the default fixture.
   const SOAK_SEARCH_QUERY = "Performance";
   const fromTrigger = (observed) => ({
@@ -1383,7 +1431,36 @@ try {
     await closePalette(page, surfaces.goTo);
     const warm = await openPalette(page, surfaces.goTo, "editable-input");
     await closePalette(page, surfaces.goTo);
-    return { query: GO_TO_QUERY, cold, keystrokes, firstOption, warm };
+    return {
+      query: GO_TO_QUERY,
+      cold,
+      keystrokes,
+      firstOption,
+      warm,
+      warmAfterOpen: await goToWarmAfterOpen(page),
+    };
+  }
+  // Opens the queried file through Go to, outside the timing, then times a warm reopen.
+  async function goToWarmAfterOpen(page) {
+    await openPalette(page, surfaces.goTo, "editable-input");
+    await page.locator(surfaces.goTo.input).fill(GO_TO_QUERY);
+    const opened = `${GO_TO_QUERY}.txt`;
+    await page.waitForFunction(
+      ({ option, opened }) => document.querySelector(option)?.textContent?.includes(opened),
+      { option: surfaces.goTo.option, opened },
+      { timeout: 60000 },
+    );
+    await page.keyboard.press("Enter");
+    await page.locator(surfaces.goTo.palette).waitFor({ state: "detached", timeout: 10000 });
+    await page
+      .locator(
+        `[data-editor-group-id][data-active="true"] [role="tab"][aria-selected="true"][data-testid$="${opened}"]`,
+      )
+      .waitFor({ timeout: 60000 });
+    await painted(page);
+    const warm = await openPalette(page, surfaces.goTo, "editable-input");
+    await closePalette(page, surfaces.goTo);
+    return { opened, ...warm };
   }
   async function commandPalette(page) {
     const cold = await openPalette(page, surfaces.commandPalette, "first-row");
@@ -1438,9 +1515,43 @@ try {
       results.push(await searchQuery(page, query, index === 0 ? open : null));
     return results;
   }
-  async function seedChatHistory(instance, workspace, runDir) {
-    const profile = instance.fixture.profile;
-    await waitUntil(
+  // Types the query one key at a time into a cleared Search input. Earlier rows stay on screen
+  // while a newer search runs, so each key ends when the first result's highlight is that key's
+  // whole query, at the first animation frame after it showed.
+  async function typedSearch(page) {
+    const input = page.getByTestId("search-input");
+    const row = '[data-testid="search-view"] [data-testid="search-result-row"]';
+    await input.fill("");
+    await page.waitForFunction((row) => !document.querySelector(row), row, { timeout: 30000 });
+    await painted(page);
+    const keystrokes = [];
+    let typed = "";
+    for (const character of TYPED_SEARCH_QUERY) {
+      typed += character;
+      const settle = await armSurface(page, observeSurface, {
+        trigger: "keydown",
+        triggerKey: character,
+        target: `${row} mark`,
+        textEquals: typed,
+        countSelector: row,
+        timeoutMs: 120000,
+      });
+      const started = performance.now();
+      await page.keyboard.press(character === " " ? "Space" : character);
+      const observed = await settle();
+      keystrokes.push({
+        character,
+        typed,
+        observedMs: performance.now() - started,
+        keydownToResultsPaintedMs: observed.paintedMs - observed.triggerMs,
+        matchedIn: observed.matchedIn,
+        rowsRendered: observed.count,
+      });
+    }
+    return { query: TYPED_SEARCH_QUERY, keystrokes };
+  }
+  function cliReady(profile) {
+    return waitUntil(
       () =>
         Promise.all(
           ["dohc-cli-endpoint", "dohc-cli-token"].map((name) => stat(join(profile, name))),
@@ -1450,18 +1561,27 @@ try {
         ),
       60000,
     );
+  }
+  async function seedChat(
+    instance,
+    workspace,
+    runDir,
+    { title = CHAT_TITLE, messages = chatMessages, log = "chat-seed.log" } = {},
+  ) {
+    const profile = instance.fixture.profile;
+    await cliReady(profile);
     // The benchmark runs only on Windows, so one job object holds every CLI launcher and worker the
     // seed script starts, and the job kills them when its owner exits. The runner settles after the
     // pipes close and ends the job on timeout or interrupt. It writes both streams to chat-seed.log,
     // and a failure rejects with that log's path.
     const { stdout } = await runOwnedCommand(
       process.execPath,
-      [seedScript, cliLauncher, CHAT_TITLE, String(chatMessages)],
+      [seedScript, cliLauncher, title, String(messages)],
       {
         cwd: workspace.rootPath,
         env: { ...env, DOHC_STATE_DIR: profile, NODE_NO_WARNINGS: "1" },
-        timeoutMs: chatMessages * 30000,
-        log: join(runDir, "chat-seed.log"),
+        timeoutMs: messages * 30000,
+        log: join(runDir, log),
       },
     );
     return {
@@ -1470,14 +1590,101 @@ try {
       cliLauncher,
     };
   }
-  async function openChatHistory(page, seed) {
+  async function chatChannel(page, slug) {
     const rail = page.getByTestId("activity-chats");
     if ((await rail.getAttribute("aria-current")) !== "page") await rail.click();
     await page.getByTestId("side-panel").getByTestId("chats-view").waitFor({ timeout: 30000 });
-    const channel = page.locator(
-      `[data-testid="chats-channel"][data-channel-slug="${seed.channel}"]`,
-    );
+    const channel = page.locator(`[data-testid="chats-channel"][data-channel-slug="${slug}"]`);
     await channel.waitFor({ timeout: 60000 });
+    return channel;
+  }
+  // An agent posts through the CLI while a note is open: one post and its replies. CPU runs from a
+  // quiet app to the app settling again after the last post; the CLI processes are not the app's.
+  async function chatBurst(instance, runDir) {
+    const { page, fixture } = instance,
+      pid = instance.child.pid;
+    await cliReady(fixture.profile);
+    const listing = await page.evaluate(countListWorkspaceFiles);
+    const quiet = await waitForQuiet({
+      sample: () => snapshot(pid),
+      appPid: pid,
+      signal: benchmarkSignal,
+    });
+    const started = performance.now();
+    const seed = await seedChat(instance, fixture.workspaces[0], runDir, {
+      title: "Burst",
+      messages: CHAT_BURST_MESSAGES,
+      log: "chat-burst.log",
+    });
+    const posted = await snapshot(pid);
+    const postsObservedMs = performance.now() - started;
+    const settled = await waitForQuiet({
+      sample: () => snapshot(pid),
+      appPid: pid,
+      signal: benchmarkSignal,
+    });
+    return {
+      messages: CHAT_BURST_MESSAGES,
+      seed,
+      postsObservedMs,
+      elapsedMs: settled.snapshot.completedAtMs - quiet.snapshot.completedAtMs,
+      cpuMs: cpuByKind(quiet.snapshot, settled.snapshot, pid),
+      cpuMsUntilLastPost: cpuByKind(quiet.snapshot, posted, pid),
+      quiet: { beforeWaitedMs: quiet.waitedMs, afterWaitedMs: settled.waitedMs },
+      listWorkspaceFiles: listing.observable
+        ? await page.evaluate(() => window.__dohcListingCalls)
+        : listing,
+    };
+  }
+  // Types into #general's composer. Each key ends at the first animation frame after the
+  // focused composer holds the typed text.
+  async function chatComposer(instance, runDir) {
+    const { page } = instance;
+    const seed = await seedChat(instance, instance.fixture.workspaces[0], runDir, {
+      title: "Composer",
+      messages: 2,
+      log: "chat-composer-seed.log",
+    });
+    await (await chatChannel(page, seed.channel)).click();
+    const composer = '[data-testid="chats-channel-view"] textarea[data-testid$="-composer"]';
+    await page.waitForFunction(
+      (composer) => document.querySelector(composer)?.disabled === false,
+      composer,
+      { timeout: 60000 },
+    );
+    await page.locator(composer).click();
+    await painted(page);
+    const samples = [];
+    let typed = "";
+    for (let index = 0; index < keystrokes; index++) {
+      typed += "x";
+      const settle = await armSurface(page, observeSurface, {
+        trigger: "keydown",
+        triggerKey: "x",
+        target: composer,
+        focused: composer,
+        value: typed,
+      });
+      const started = performance.now();
+      await page.keyboard.press("x");
+      const observed = await settle();
+      samples.push({
+        index,
+        observedMs: performance.now() - started,
+        keydownToPaintedMs: observed.paintedMs - observed.triggerMs,
+        matchedIn: observed.matchedIn,
+      });
+      // An intentionally paced user workload, as in editor typing.
+      await delay(80, undefined, { signal: benchmarkSignal });
+    }
+    return {
+      seed,
+      composer: await page.locator(composer).getAttribute("data-testid"),
+      samples,
+    };
+  }
+  async function openChatHistory(page, seed) {
+    const channel = await chatChannel(page, seed.channel);
     const card = '[data-testid="chats-channel-view"] [data-testid="chats-post-card"]';
     const channelSettle = await armSurface(page, observeSurface, {
       trigger: "click",
@@ -2416,7 +2623,10 @@ try {
                 data.goTo = await goTo(fresh.page);
               if (scenario === "command-palette")
                 data.commandPalette = await commandPalette(fresh.page);
-              if (scenario === "search") data.search = await search(fresh.page);
+              if (scenario === "search") {
+                data.search = await search(fresh.page);
+                data.searchTyped = await typedSearch(fresh.page);
+              }
               if (scenario === "collection") {
                 data.collection = await openCollection(fresh.page, "records");
                 data.typing = [await typing(fresh.page, "small.md")];
@@ -2442,8 +2652,17 @@ try {
               await json(join(output, "result.json"), receipt);
               continue;
             }
+            if (scenario === "chat-burst" || scenario === "chat-composer") {
+              data.listing = await filesListed(fresh.page, fixtureFiles);
+              if (scenario === "chat-burst") data.chatBurst = await chatBurst(fresh, runDir);
+              else data.chatComposer = await chatComposer(fresh, runDir);
+              await fresh.page.screenshot({ path: join(runDir, "completed.png") });
+              await shutdown(runDir, fresh);
+              await json(join(output, "result.json"), receipt);
+              continue;
+            }
             if (scenario === "chat-history") {
-              data.chatSeed = await seedChatHistory(fresh, f.workspaces[0], runDir);
+              data.chatSeed = await seedChat(fresh, f.workspaces[0], runDir);
               await json(join(output, "result.json"), receipt);
               await shutdown(runDir, fresh);
               const restart = await launch(runDir, f, "restart");

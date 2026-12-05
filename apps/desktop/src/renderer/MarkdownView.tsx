@@ -312,6 +312,19 @@ function TopMatter(props: { hidden?: boolean; children: React.ReactNode }) {
   return props.hidden ? null : <div className="group/topmatter shrink-0">{props.children}</div>;
 }
 
+// The packaged benchmark's launch headline: the first time in this process a rich editor's own DOM
+// is writable. "Restored surface ready" can fire while loading rows still show.
+let editorEditableMarked = false;
+function markEditorEditable(panes: Array<HTMLElement | null>, path: string) {
+  if (
+    editorEditableMarked ||
+    !panes.some((pane) => pane?.querySelector('.tiptap[contenteditable="true"]'))
+  )
+    return;
+  editorEditableMarked = true;
+  performance.mark("dohc:launch:editor-editable", { detail: { path } });
+}
+
 function MarkdownRenderCommitted(props: { onRendered: () => void }) {
   useEffect(() => props.onRendered(), [props.onRendered]);
   return null;
@@ -1209,6 +1222,17 @@ export function MarkdownView(props: {
   const onEditorReadyRef = useRef(onEditorReady);
   onEditorReadyRef.current = onEditorReady;
   const [pageEditor, setPageEditor] = useState<MarkdownEditorHandle | null>(null);
+  // Whichever comes last marks the editor editable: the handle attaching, or this becoming true.
+  // MarkdownEditor applies a change of `editable` in a passive effect, which runs before this
+  // view's own passive effect.
+  const marksEditable = !opening && !readOnly && !props.recordBody;
+  const editableMark = useRef({ marksEditable, path: props.path });
+  editableMark.current = { marksEditable, path: props.path };
+  const markIfEditorEditable = useCallback(() => {
+    const { marksEditable, path } = editableMark.current;
+    if (marksEditable)
+      markEditorEditable([engineDocPaneRef.current, localDocPaneRef.current], path);
+  }, []);
   // A replaced document mounts a new editor. If the old one had the caret and
   // focus went nowhere else since, the new one gets it back. Focus left on the
   // page or on the surface holding this note (focusReturn.ts moves it there
@@ -1219,6 +1243,7 @@ export function MarkdownView(props: {
   const attachEditor = useCallback((handle: MarkdownEditorHandle | null) => {
     const previous = wysiwygRef.current;
     wysiwygRef.current = handle;
+    if (handle) markIfEditorEditable();
     if (onEditorReadyRef.current) setPageEditor(handle);
     if (handle === null) {
       const at = previous?.caret() ?? null;
@@ -1243,6 +1268,8 @@ export function MarkdownView(props: {
     document.addEventListener("pointerdown", drop, true);
     return () => document.removeEventListener("pointerdown", drop, true);
   }, []);
+  useLayoutEffect(() => markIfEditorEditable(), [marksEditable, markIfEditorEditable]);
+  useEffect(() => markIfEditorEditable(), [marksEditable, markIfEditorEditable]);
   useEffect(() => {
     if (!onEditorReady || opening) return;
     if (readOnly || (!displayDoc && surfaceMode !== "wysiwyg")) {

@@ -33,6 +33,24 @@ vi.mock("@dohc/ydoc-projection/body-sequence-tiptap", async (importOriginal) => 
 });
 
 const NOTE = "# Plan\n\nBase paragraph.\n";
+// The packaged benchmark's launch headline, with whether the editor was writable as it was marked.
+function watchEditableMarks() {
+  const mark = performance.mark.bind(performance);
+  const marked: Array<{ path: unknown; writable: boolean }> = [];
+  const spy = vi
+    .spyOn(performance, "mark")
+    .mockImplementation((name: string, options?: PerformanceMarkOptions) => {
+      if (name === "dohc:launch:editor-editable")
+        marked.push({
+          path: (options?.detail as { path?: unknown } | undefined)?.path,
+          writable: !!document.querySelector(
+            "[data-testid='view-markdown'] .ProseMirror[contenteditable='true']",
+          ),
+        });
+      return mark(name, options);
+    });
+  return { marked, restore: () => spy.mockRestore() };
+}
 
 function heldOpenBridge() {
   const serverDoc = markdownToYDoc(NOTE);
@@ -187,7 +205,8 @@ afterEach(async () => {
 });
 
 describe("a live note whose editor code loads after it opens", () => {
-  it("keeps its read-only text and its place until the editor replaces it, with no loading rows between", async () => {
+  // A restored tab passes no onEditorReady, unlike a new page.
+  it("keeps its read-only text and its place until the editor replaces it, with no loading rows between, and marks the editable editor once", async () => {
     stubEditorGlobals();
     const { bridge, bind } = heldOpenBridge();
     vi.stubGlobal("dohcDesktop", bridge);
@@ -204,6 +223,7 @@ describe("a live note whose editor code loads after it opens", () => {
     });
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
     const restoreLayout = stubPaneLayout();
+    const editable = watchEditableMarks();
     try {
       render(<FileInspector workspaceId="ws-1" path="a.md" />);
       await waitFor(() =>
@@ -219,6 +239,7 @@ describe("a live note whose editor code loads after it opens", () => {
       bind();
       await act(async () => {});
       expect(screen.getByTestId("view-markdown").textContent).toContain("Base paragraph.");
+      expect(editable.marked).toEqual([]);
 
       code.editor.release();
       await act(async () => {
@@ -226,15 +247,18 @@ describe("a live note whose editor code loads after it opens", () => {
       });
       await act(async () => {});
       expect(screen.getByTestId("view-markdown").textContent).toContain("Base paragraph.");
+      expect(editable.marked).toEqual([]);
 
       code.collaboration.release();
       await screen.findByTestId("markdown-editor");
       await waitFor(() =>
         expect(screen.getByTestId("view-markdown").textContent).toContain("Base paragraph."),
       );
+      expect(editable.marked).toEqual([{ path: "a.md", writable: true }]);
     } finally {
       observer.disconnect();
       restoreLayout();
+      editable.restore();
     }
 
     const shown = frames.findIndex((frame) => frame.text);

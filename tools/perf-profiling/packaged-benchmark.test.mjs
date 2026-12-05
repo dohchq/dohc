@@ -514,6 +514,29 @@ test("surface observer waits for the typed value, a focused input, and an in-ord
   await rejected;
   assert.equal(p.frames.size + p.timers.size, 0);
 });
+test("surface observer keeps an earlier query's rows unmatched until the first highlight equals the typed query", async (t) => {
+  const p = fakePage(
+    t,
+    '<ol><li data-testid="row"><mark>F</mark>ixture-1.txt</li><li data-testid="row"><mark>f</mark>ixture-2.txt</li></ol>',
+  );
+  const typed = p.run(observeSurface, {
+    trigger: "keydown",
+    triggerKey: "i",
+    target: '[data-testid="row"] mark',
+    textEquals: "fi",
+    countSelector: '[data-testid="row"]',
+    timeoutMs: 1000,
+  });
+  p.keydown(p.document.body, "i");
+  p.frame();
+  assert.equal(p.frames.size, 1, "the rows for the earlier query do not match");
+  p.document.querySelector("mark").textContent = "Fi";
+  await mutations();
+  assert.equal(p.frames.size, 2, "the new highlight matched and started the one-frame wait");
+  p.frame();
+  const observed = await typed;
+  assert.deepEqual([observed.matchedIn, observed.text, observed.count], ["mutation", "Fi", 2]);
+});
 test("surface observer carries a first and a full milestone from one trigger and flags a full milestone that misses the deadline", async (t) => {
   const p = fakePage(t, "<button>Open</button><ol></ol>");
   const pending = p.run(observeSurface, {
@@ -990,6 +1013,11 @@ test("surface scenarios parse with their own sizes and defaults", () => {
     1,
   );
   assert.equal(parseOptions([...required, "--scenario", "collection", "--runs", "3"]).runCount, 3);
+  for (const scenario of ["chat-burst", "chat-composer"])
+    assert.deepEqual(
+      [parseOptions([...required, "--scenario", scenario]).fixtureFiles, scenario],
+      [5000, scenario],
+    );
 });
 
 test("evidence directory is exclusive even for concurrent starts", async (t) => {
@@ -1090,7 +1118,16 @@ test(
         "--label",
         "baseline",
       ],
-      { encoding: "utf8", timeout: 20_000 },
+      {
+        encoding: "utf8",
+        timeout: 20_000,
+        // Every scenario takes profiling admission; an empty slot root keeps host work out of it.
+        env: {
+          ...process.env,
+          DOHC_BUILD_SLOT_ROOT: join(root, "slots"),
+          DOHC_VERIFICATION_SLOT_ROOT: "",
+        },
+      },
     );
     assert.equal(result.status, 1, result.stderr);
     const receipt = JSON.parse(await readFile(join(output, "result.json"), "utf8"));
@@ -3923,10 +3960,5 @@ for (const [name, scenario, abort, expectedCode] of [
     assert.match(receipt.error, new RegExp(name));
     assert.match(receipt.shutdownError, /package cleanup/);
     assert.match(receipt.helperCleanupError, /helper cleanup/);
-    assert.deepEqual(cleanup, [
-      "package",
-      "helper",
-      ...(scenario === "presence" ? ["release"] : []),
-      "dispose",
-    ]);
+    assert.deepEqual(cleanup, ["package", "helper", "release", "dispose"]);
   });
