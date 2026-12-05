@@ -1059,6 +1059,20 @@ test("surface scenarios parse with their own sizes and defaults", () => {
     parseOptions([...required, "--scenario", "chat-history", "--chat-messages", "2"]).chatMessages,
     2,
   );
+  // chat-composer seeds top-level posts: 50 by default, at least 1.
+  const composer = (...extra) =>
+    parseOptions([...required, "--scenario", "chat-composer", ...extra]).chatMessages;
+  assert.equal(composer(), 50);
+  assert.equal(composer("--chat-messages", "120"), 120);
+  assert.equal(composer("--chat-messages", "1"), 1);
+  assert.throws(
+    () => composer("--chat-messages", "0"),
+    /--chat-messages must be an integer of at least 1/,
+  );
+  assert.throws(
+    () => parseOptions([...required, "--scenario", "chat-burst", "--chat-messages", "50"]),
+    /--chat-messages requires --scenario chat-history or chat-composer/,
+  );
   assert.equal(
     parseOptions([...required, "--scenario", "collection", "--records", "1"]).records,
     1,
@@ -1536,6 +1550,46 @@ else console.log('replied th_seeded msg_' + args[3].slice(8));
     }).stderr,
     /usage/,
   );
+  // Posts mode makes that many top-level posts and no replies.
+  await rm(calls);
+  const posts = spawnSync(process.execPath, [seedScript, launcher, "Composer", "3", "posts"], {
+    cwd: root,
+    env: { ...process.env, DOHC_STATE_DIR: "state-dir" },
+    encoding: "utf8",
+    timeout: 60000,
+  });
+  assert.equal(posts.status, 0, posts.stderr);
+  const postsResult = JSON.parse(posts.stdout.trim().split(/\r?\n/).at(-1));
+  assert.deepEqual(
+    [postsResult.mode, postsResult.posts, postsResult.messages, postsResult.cliThreadIds.length],
+    ["posts", 3, 3, 3],
+  );
+  assert.deepEqual(
+    (await readFile(calls, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).args),
+    [1, 2, 3].map((n) => [
+      "--json",
+      "chat",
+      "post",
+      "general",
+      "--title",
+      `Composer ${n}`,
+      `Message ${n}`,
+    ]),
+  );
+  for (const args of [
+    ["Composer", "0", "posts"],
+    ["Composer", "3", "threads"],
+  ])
+    assert.match(
+      spawnSync(process.execPath, [seedScript, launcher, ...args], {
+        encoding: "utf8",
+        timeout: 60000,
+      }).stderr,
+      /usage/,
+    );
 });
 test("CDP shutdown timeout still stops its owned process", async () => {
   const instance = await ownedNode(`console.log('ready');setInterval(()=>{},1000);`);

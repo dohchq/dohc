@@ -1601,7 +1601,7 @@ try {
     instance,
     workspace,
     runDir,
-    { title = CHAT_TITLE, messages = chatMessages, log = "chat-seed.log" } = {},
+    { title = CHAT_TITLE, messages = chatMessages, mode = "replies", log = "chat-seed.log" } = {},
   ) {
     const profile = instance.fixture.profile;
     await cliReady(profile);
@@ -1611,7 +1611,7 @@ try {
     // and a failure rejects with that log's path.
     const { stdout } = await runOwnedCommand(
       process.execPath,
-      [seedScript, cliLauncher, title, String(messages)],
+      [seedScript, cliLauncher, title, String(messages), mode],
       {
         cwd: workspace.rootPath,
         env: { ...env, DOHC_STATE_DIR: profile, NODE_NO_WARNINGS: "1" },
@@ -1675,13 +1675,15 @@ try {
       },
     };
   }
-  // Types into #general's composer. Each key ends at the first animation frame after the
-  // focused composer holds the typed text.
+  // Seeds `--chat-messages` top-level #general posts, so the feed mounts that many post cards, then
+  // types into the channel's composer. Each key ends at the first animation frame after the focused
+  // composer holds the typed text.
   async function chatComposer(instance, runDir) {
     const { page } = instance;
     const seed = await seedChat(instance, instance.fixture.workspaces[0], runDir, {
       title: "Composer",
-      messages: 2,
+      messages: chatMessages,
+      mode: "posts",
       log: "chat-composer-seed.log",
     });
     await (await chatChannel(page, seed.channel)).click();
@@ -1718,6 +1720,10 @@ try {
     }
     return {
       seed,
+      posts: seed.posts,
+      postCardsMounted: await page
+        .locator('[data-testid="chats-channel-view"] [data-testid="chats-post-card"]')
+        .count(),
       composer: await page.locator(composer).getAttribute("data-testid"),
       samples,
     };

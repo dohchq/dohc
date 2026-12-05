@@ -120,7 +120,11 @@ export function parseOptions(argv) {
     presencePeers: integer("presence-peers", 2, 2),
     heapSnapshotMinutes: [],
     soakMinutes: integer("soak-minutes", scenario === "document-size" ? 60 : 10),
-    chatMessages: integer("chat-messages", 200, 2),
+    // chat-history: one post and its replies. chat-composer: top-level posts mounted in the feed.
+    chatMessages:
+      scenario === "chat-composer"
+        ? integer("chat-messages", 50, 1)
+        : integer("chat-messages", 200, 2),
     records: integer("records", 500),
     findCap: integer("find-cap", DEFAULT_LIMITS.findCap),
     writeCap: integer("write-cap", DEFAULT_LIMITS.writeCap),
@@ -184,7 +188,6 @@ export function parseOptions(argv) {
   for (const [key, requiredScenario] of [
     ["presence-peers", "presence"],
     ["soak-minutes", "soak"],
-    ["chat-messages", "chat-history"],
     ["records", "collection"],
     ["find-cap", "collection"],
     ["write-cap", "collection"],
@@ -196,6 +199,8 @@ export function parseOptions(argv) {
     )
       throw Error(`--${key} requires --scenario ${requiredScenario}`);
   }
+  if (args.has("chat-messages") && !["chat-history", "chat-composer"].includes(scenario))
+    throw Error("--chat-messages requires --scenario chat-history or chat-composer");
   if (scenario === "presence" && options.runCount < 5)
     throw Error("--scenario presence needs at least 5 runs");
   if (args.has("links") && scenario !== "link-rename")

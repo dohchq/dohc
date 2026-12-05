@@ -375,6 +375,8 @@ function surfaceSummaries(runs) {
     chatComposer: composers.length
       ? {
           composers: unique(composers.map((c) => c.composer)),
+          posts: unique(composers.map((c) => c.posts)),
+          postCardsMounted: stats(composers.map((c) => c.postCardsMounted)),
           keystrokeToPaintedMs: stats(
             composers.flatMap((c) => c.samples.map((sample) => sample.keydownToPaintedMs)),
           ),
