@@ -40,6 +40,13 @@ type AppViewEvent =
   | { viewId: string; kind: "app-notice"; message: string; detail?: string }
   | {
       viewId: string;
+      kind: "app-open-collection";
+      datasetPath: string;
+      tableId: string;
+      history: boolean;
+    }
+  | {
+      viewId: string;
       kind: "shortcut";
       key: string;
       code: string;
@@ -438,6 +445,34 @@ describe("an owner app in its tab", () => {
       detail: "Row 40 has no date.",
     });
     expect(notices.report).not.toHaveBeenCalled();
+  });
+
+  it("forwards a Collection open only from a visible, focused app with no modal", async () => {
+    const onOpenCollection = vi.fn();
+    const { rerender } = render(<Page onOpenCollection={onOpenCollection} />);
+    await openedView();
+    const request = {
+      viewId: viewIdOf(),
+      kind: "app-open-collection",
+      datasetPath: "data/dataset.json",
+      tableId: "00000000-0000-4000-8000-000000000001",
+      history: true,
+    } as const;
+    emit(request);
+    expect(onOpenCollection).toHaveBeenCalledExactlyOnceWith(request);
+    const modal = document.createElement("div");
+    modal.setAttribute("aria-modal", "true");
+    document.body.append(modal);
+    try {
+      emit(request);
+    } finally {
+      modal.remove();
+    }
+    rerender(<Page onOpenCollection={onOpenCollection} visible={false} />);
+    emit(request);
+    rerender(<Page onOpenCollection={onOpenCollection} focused={false} />);
+    emit(request);
+    expect(onOpenCollection).toHaveBeenCalledTimes(1);
   });
 
   it("leaves focus where it went if the tab lost focus before the app opened", async () => {

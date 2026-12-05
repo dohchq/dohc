@@ -20,7 +20,7 @@ import { CHANNELS } from "../ipc/channels";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import {
   LocalAppNeedsApprovalError,
-  type AppNotice,
+  type AppLaunchActions,
   type LocalAppLaunchSession,
 } from "../workspaces/localAppLaunch";
 
@@ -259,7 +259,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   launch(
     operation: AppViewOperation<Workspace>,
     publicationId: string,
-    onNotice: (notice: AppNotice) => void,
+    actions: AppLaunchActions,
   ): Promise<LocalAppLaunchSession>;
 }) {
   const partitions = new Map<string, Map<number, Entry>>();
@@ -267,9 +267,10 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   const emit = (entry: Entry, event: AppViewEvent) => {
     if (!entry.closed && !entry.owner.isDestroyed()) entry.owner.send(CHANNELS.appViewEvent, event);
   };
+  const recentlyPressed = (entry: Entry) =>
+    entry.lastPress !== undefined && Date.now() - entry.lastPress <= EXTERNAL_LINK_ACTIVATION_MS;
   const external = (entry: Entry, raw: string) => {
-    const pressed =
-      entry.lastPress !== undefined && Date.now() - entry.lastPress <= EXTERNAL_LINK_ACTIVATION_MS;
+    const pressed = recentlyPressed(entry);
     entry.lastPress = undefined;
     const url = appViewExternalUrl(raw);
     if (url && pressed) emit(entry, { kind: "external-link", viewId: entry.viewId, url });
@@ -553,9 +554,26 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         const { publicationId } = active;
         entry.partition = appViewPartition(input.workspaceId, input.appRoot, active.versionId);
         partitionEntries(entry.partition);
-        const launch = await dependencies.launch(operation, publicationId, (notice) =>
-          emit(entry, { kind: "app-notice", viewId: entry.viewId, ...notice }),
-        );
+        const focusedPress = () =>
+          !entry.closed && window.isFocused() && entry.guest?.isFocused() && recentlyPressed(entry);
+        const launch = await dependencies.launch(operation, publicationId, {
+          onNotice: (notice) =>
+            emit(entry, { kind: "app-notice", viewId: entry.viewId, ...notice }),
+          ...(active.versionId === "main" && {
+            beginOpenCollection: () => {
+              if (!focusedPress()) return;
+              const press = entry.lastPress;
+              return (target) => {
+                operation.assertCurrent();
+                if (entry.lastPress !== press || !focusedPress() || entry.owner.isDestroyed())
+                  return false;
+                entry.lastPress = undefined;
+                emit(entry, { kind: "app-open-collection", viewId: entry.viewId, ...target });
+                return true;
+              };
+            },
+          }),
+        });
         entry.launch = launch;
         if (entry.closed) {
           await launch.stop();

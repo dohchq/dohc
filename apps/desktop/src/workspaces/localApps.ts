@@ -1,6 +1,7 @@
 import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
 import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
+import { parseDatasetPath } from "@dohc/security-contract/dataset";
 import type { LocalAppExternal } from "./localAppExternal";
 import type { LocalAppLaunchBackend } from "./localAppLaunch";
 import type { LocalAppPrepared, LocalAppRow, LocalAppStore } from "./localAppStore";
@@ -20,6 +21,7 @@ export function createLocalApps(
   localBudget?: () => boolean,
   external?: LocalAppExternal,
   onServer?: () => Pick<ReturnType<typeof createServerDatasetApps>, "external"> | null,
+  datasetPath?: (datasetId: string, signal: AbortSignal) => Promise<string | null>,
 ) {
   const kind = (publicationId: string, expected?: number) => {
     const row = store.row(publicationId, expected);
@@ -97,6 +99,30 @@ export function createLocalApps(
   };
   return {
     ...backend,
+    async openCollection(
+      ...[id, revision, input, signal, show]: Parameters<
+        NonNullable<LocalAppLaunchBackend["openCollection"]>
+      >
+    ) {
+      try {
+        if (!datasetPath || store.row(id, revision).kind !== "dataset") return false;
+        const datasetId = dataset.collectionForTable(id, revision, input);
+        if (!datasetId) return false;
+        const path = await datasetPath(datasetId, signal);
+        signal.throwIfAborted();
+        return (
+          !!path &&
+          dataset.collectionForTable(id, revision, input) === datasetId &&
+          show({
+            datasetPath: parseDatasetPath(path),
+            tableId: input.table,
+            history: input.history,
+          })
+        );
+      } catch {
+        return false;
+      }
+    },
     async activate(
       prepared: LocalAppPrepared,
       signal: AbortSignal,
@@ -184,6 +210,7 @@ export function routeLocalApps(main: LocalApps, preview: LocalApps): LocalApps {
     checkBrowserPublication: async (id, revision, signal) =>
       of(id).checkBrowserPublication?.(id, revision, signal),
     request: (id, ...rest) => of(id).request(id, ...rest),
+    openCollection: (id, ...rest) => of(id).openCollection(id, ...rest),
     external: (id, input, signal) => of(id).external!(id, input, signal),
     readBrowserFile: (id, input, signal) => of(id).readBrowserFile(id, input, signal),
     datasetRevisions: (id, revision) => of(id).datasetRevisions?.(id, revision) ?? null,

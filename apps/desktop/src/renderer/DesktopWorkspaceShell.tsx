@@ -110,7 +110,7 @@ import {
   LazySitePreviewPage,
   LazyTransactionalCollection,
 } from "./shell/lazyViews";
-import type { AppViewNotices } from "./AppView";
+import type { AppOpenCollection, AppViewNotices } from "./AppView";
 import { ShellAboutRail, type AboutSearchHit } from "./shell/ShellAboutRail";
 import { FileCommentsReader } from "./workbench/FileCommentsReader";
 import { onFileCommentRequest } from "./workbench/fileComments";
@@ -453,6 +453,7 @@ import {
   openTab,
   openTabInBackground,
   openTabOnce,
+  openTabToRight,
   resizeEditorGroups,
   moveTabToNewGroup,
   newPageTabPath,
@@ -9563,6 +9564,33 @@ function WorkspaceShell(props: {
     [],
   );
   const currentVersionId = versionPreview?.id ?? "main";
+  const openAppCollection = (groupId: string, appPath: string, target: AppOpenCollection) => {
+    const { datasetPath, tableId } = target;
+    if (
+      workspaceIdRef.current !== workspaceId ||
+      !workspaceIsReady ||
+      workspaceStopped ||
+      shareView ||
+      versionPending ||
+      currentVersionId !== "main" ||
+      isMountedSharePath(datasetPath)
+    )
+      return;
+    const current = wbRef.current;
+    const sourceIndex = current.editorGroups.findIndex((group) => group.id === groupId);
+    if (
+      current.activeEditorGroup !== groupId ||
+      current.editorGroups[sourceIndex]?.activeTab !== appPath
+    )
+      return;
+    const path = transactionalCollectionTabPath(datasetPath, tableId);
+    const rightId = current.editorGroups[sourceIndex + 1]?.id;
+    const next = openTabToRight(current, groupId, path, crypto.randomUUID());
+    if (next === current) return;
+    if (rightId) invalidateDeferredFileOpen(rightId);
+    preloadViewForTab(path);
+    mutateWb(() => next);
+  };
   const isAppReviewValid = (review: AppReviewSession | null, isPaused: boolean): boolean =>
     Boolean(
       review &&
@@ -11114,6 +11142,9 @@ function WorkspaceShell(props: {
                                         workspaceId={workspaceId}
                                         reportError={reportShellError}
                                         notices={appNotices}
+                                        onOpenCollection={(target) =>
+                                          openAppCollection(groupId, path, target)
+                                        }
                                         visible={shown}
                                         focused={shown && groupId === wb.activeEditorGroup}
                                         focusRequest={
