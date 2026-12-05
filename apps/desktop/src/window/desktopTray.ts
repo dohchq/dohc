@@ -71,7 +71,6 @@ export function createDesktopTray<Image extends DesktopTrayImage, Menu>(dependen
     });
   }
 
-
   function dispatchTrayIcon() {
     // The macOS menu bar draws a monochrome template image and tints it for
     // its own appearance; the app icon would draw as a dark blob there.

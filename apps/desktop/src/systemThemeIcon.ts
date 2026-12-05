@@ -23,6 +23,9 @@ export function systemThemeIconFileName(shouldUseDarkColors: boolean): string {
 }
 
 /** The OS-theme-specific icon. Both variants ship in build/ and in packaged resources. */
-export function resolveSystemThemeIconPath(directory: string, shouldUseDarkColors: boolean): string {
+export function resolveSystemThemeIconPath(
+  directory: string,
+  shouldUseDarkColors: boolean,
+): string {
   return join(directory, systemThemeIconFileName(shouldUseDarkColors));
 }
