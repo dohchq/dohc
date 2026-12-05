@@ -923,7 +923,6 @@ export async function writeWorkspaceFile(
     content: string;
     encoding?: "utf8" | "base64";
     expectedSha256?: string;
-    summary?: string;
   },
   agent?: string,
 ) {
@@ -951,10 +950,7 @@ export async function writeWorkspaceFile(
   };
 }
 
-export async function createWorkspaceDirectory(
-  ctx: ToolContext,
-  args: { path: string; summary?: string },
-) {
+export async function createWorkspaceDirectory(ctx: ToolContext, args: { path: string }) {
   const resolved = await safeResolve(ctx, args.path);
   if (!resolved.ok) return { ok: false as const, reason: resolved.reason };
   const recordable = await ensureRecordable(ctx);
@@ -998,7 +994,6 @@ export async function moveWorkspacePath(
     toPath: string;
     overwrite?: boolean;
     confirmNotVersioned?: boolean;
-    summary?: string;
   },
   agent?: string,
 ) {
@@ -1044,7 +1039,7 @@ export async function duplicateWorkspaceFile(
 
 export async function deleteWorkspacePath(
   ctx: ToolContext,
-  args: { path: string; confirmNotVersioned?: boolean; summary?: string },
+  args: { path: string; confirmNotVersioned?: boolean },
   agent?: string,
 ) {
   // A link is deleted as a link, not followed.

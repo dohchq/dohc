@@ -365,7 +365,6 @@ Changes the workspace, so a shared view does not offer it.
 - `content`: `string`. Required.
 - `encoding`: `"utf8" | "base64"`
 - `expectedSha256`: `string`
-- `summary`: `string`
 
 Returns `{ ok: true, path, bytes, sha256 }`. Uses the desktop `fileWrite` verb. On failure: `{ ok: false, reason, written?, path?, currentSha256? }`. `written` lists published files in a partial batch.
 
@@ -376,7 +375,6 @@ Create a visible workspace directory. Files later written inside it are captured
 Changes the workspace, so a shared view does not offer it.
 
 - `path`: `string`. Required.
-- `summary`: `string`
 
 Returns `{ ok: true, path }`, or `{ ok: true, path, unchanged: true }` when the folder exists.
 
@@ -400,7 +398,6 @@ Changes the workspace, so a shared view does not offer it.
 - `toPath`: `string`. Required.
 - `overwrite`: `boolean`
 - `confirmNotVersioned`: `boolean`
-- `summary`: `string`
 
 Returns `{ ok: true, operationId, fromPath, toPath, withoutHistory?, replaced? }`. Uses the desktop `fileMove` verb. `withoutHistory` lists moved files with no History row: oversized files or non-UTF-8 text that History cannot keep as binary. `replaced` describes the old destination separately: `{ path, trashed, trashPath?, withoutHistory }`. `trashed` is true when the system trash took it; otherwise `trashPath` names its workspace trash entry. `replaced.withoutHistory` lists replaced files without History copies; other replaced files can be restored in History. On failure: `{ ok: false, reason, path?, deleted?, withoutHistory?, replaced? }`. The reason reports rollback's outcome. `withoutHistory` names moved files without History rows after rollback. `replaced` reports any old destination files retained in the workspace trash. `deleted` lists files History records as deleted after the failed move. They stay in the workspace's .dohc/local/trash.
 
@@ -412,7 +409,6 @@ Changes the workspace, so a shared view does not offer it.
 
 - `path`: `string`. Required.
 - `confirmNotVersioned`: `boolean`
-- `summary`: `string`
 
 Returns `{ ok: true, operationId, undo, path, trashed, trashPath?, withoutHistory? }`. Uses the desktop `fileDelete` verb. `trashed` is true when the system trash took the entry; otherwise `trashPath` names its workspace trash entry. `withoutHistory` lists files deleted without History rows: oversized files or non-UTF-8 text that History cannot keep as binary. On failure: `{ ok: false, reason, deleted?, path?, withoutHistory? }`. `deleted` lists files History recorded as deleted before it refused `path`. `withoutHistory` names files already removed without History rows. The reason names their workspace trash location.
 

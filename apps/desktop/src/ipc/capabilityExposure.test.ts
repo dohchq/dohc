@@ -71,253 +71,91 @@ function assertAdmission(
 }
 
 describe("main inventories", () => {
-  it("preserves every IPC wire name and the enforced table guards", () => {
+  it("preserves every IPC wire name", () => {
     expect([...Object.values(CHANNELS), ...rows.map((row) => row.channel)].sort()).toEqual(
       [...mainIpc.names].sort(),
     );
-    const guards = Object.fromEntries(rows.map((row) => [row.channel, row.guard]));
-    expect(
-      Object.fromEntries(Object.keys(mainIpc.guards).map((channel) => [channel, guards[channel]])),
-    ).toEqual(mainIpc.guards);
   });
-  it("records the 13 migrated file operations", () => {
-    const channels = [
-      "list-workspace-files",
-      "create-workspace-file",
-      "create-workspace-folder",
-      "move-workspace-path",
-      "delete-workspace-path",
-      "export-workspace-zip",
-      "export-document-file",
-      "import-workspace-files",
-      "read-workspace-text",
-      "write-workspace-text",
-      "write-workspace-asset",
-      "pick-image-files",
-      "open-file-externally",
-    ].map((name) => `desktop:${name}`);
-    expect(rows.filter((row) => channels.includes(row.channel))).toHaveLength(13);
-  });
-  it("records the 16 settings operations", () => {
-    const channels = [
-      "get-user-settings",
-      "reload-user-settings",
-      "set-user-settings",
-      "set-app-pinned",
-      "order-agents",
-      "set-agent-color",
-      "reset-user-settings",
-      "get-user-settings-file-path",
-      "open-user-settings-file",
-      "open-workspace-settings-file",
-      "open-workspace-policy-file",
-      "get-workspace-settings",
-      "set-workspace-settings",
-      "reset-workspace-settings",
-      "get-workspace-ui-state",
-      "set-workspace-ui-state",
-    ].map((name) => `desktop:${name}`);
-    expect(rows.filter((row) => channels.includes(row.channel))).toHaveLength(16);
-  });
-  it("records all 24 chat operations with their sender-workspace admission", () => {
-    const channels = [
-      "list-file-chats",
-      "chat-file-mentions-page",
-      "chat-links",
-      "list-chat-bookmarks",
-      "save-chat-bookmark",
-      "archive-chat-bookmark",
-      "create-file-chat",
-      "list-chat-messages",
-      "get-chat-thread-revision",
-      "send-chat-message",
-      "resolve-chat-decision",
-      "list-chat-thread-decisions",
-      "list-chat-thread-attachments",
-      "list-chat-channels",
-      "list-chat-follows",
-      "set-chat-follow",
-      "list-personal-chat-feed",
-      "mark-personal-chat-feed-seen",
-      "create-chat-channel",
-      "list-channel-threads",
-      "start-channel-thread",
-      "mark-chat-thread-read",
-      "list-chat-reactions",
-      "set-chat-reaction",
-    ].map((name) => `desktop:${name}`);
-    const chatRows = rows.filter((row) => channels.includes(row.channel));
-    expect(chatRows.map((row) => row.channel).sort()).toEqual(channels.sort());
-    expect(CAPABILITIES["chat.decision.resolve"].ipc.operations).toEqual(["resolveChatDecision"]);
-    const sends = [
-      "desktop:send-chat-message",
-      "desktop:start-channel-thread",
-      "desktop:resolve-chat-decision",
-    ];
-    for (const row of chatRows) {
-      if (sends.includes(row.channel)) {
-        expect(row, row.channel).toMatchObject({
-          guard: "trusted-sender",
-          scope: "workspace",
-          handlerCheck: { check: "chatsIpc.withRendererWorkspaceOperation" },
-        });
-        expect(row).not.toHaveProperty("inactiveMessage");
-        continue;
-      }
-      const chatRefusal = [
-        "desktop:list-chat-channels",
-        "desktop:chat-file-mentions-page",
-        "desktop:chat-links",
-        "desktop:list-chat-messages",
-        "desktop:list-personal-chat-feed",
-        "desktop:list-channel-threads",
-      ].includes(row.channel);
-      expect(row, row.channel).toMatchObject({
-        guard: "active-workspace",
-        scope: "workspace",
-        inactiveMessage: chatRefusal
-          ? "Chats stopped because this window changed workspaces."
-          : "This workspace is no longer active.",
-      });
-    }
-  });
-  it("records the eight small share operations with their existing admission", () => {
-    const deviceChannels = [
-      "get-share-handoff-status",
-      "accept-share-handoff",
-      "retry-share-handoff",
-      "dismiss-share-handoff",
-      "open-shared-view",
-    ].map((name) => `desktop:${name}`);
-    const mountChannels = ["mount-share", "refresh-share-mounts", "unmount-share"].map(
-      (name) => `desktop:${name}`,
-    );
-    const channels = [...deviceChannels, ...mountChannels];
-    const shareRows = rows.filter((row) => channels.includes(row.channel));
-    expect(shareRows.map((row) => row.channel).sort()).toEqual(channels.sort());
-    for (const row of shareRows) {
-      expect(row, row.channel).toMatchObject(
-        mountChannels.includes(row.channel)
-          ? {
-              guard: "active-workspace",
-              scope: "workspace",
-              inactiveMessage: "Share update stopped because this window changed workspaces.",
-            }
-          : { guard: "trusted-sender", scope: "device" },
-      );
-      expect(row).not.toHaveProperty("handlerCheck");
-    }
-  });
-  it("records the 14 proposal and Group operations with their existing admission", () => {
-    const messages = {
-      "desktop:list-share-proposals":
-        "Share changes stopped because this window changed workspaces.",
-      "desktop:read-share-proposal-changes":
-        "Share changes stopped because this window changed workspaces.",
-      "desktop:read-share-proposal-file-content":
-        "Share changes stopped because this window changed workspaces.",
-      "desktop:settle-share-proposal":
-        "Share changes stopped because this window changed workspaces.",
-      "desktop:submit-share-changes":
-        "Share changes stopped because this window changed workspaces.",
-      "desktop:push-share-direct-writes":
-        "Share changes stopped because this window changed workspaces.",
-      "desktop:list-my-share-changes":
-        "Share changes stopped because this window changed workspaces.",
-      "desktop:withdraw-share-changes":
-        "Share changes stopped because this window changed workspaces.",
-      "desktop:share-chat-channel": "Sharing stopped because this window changed workspaces.",
-      "desktop:list-joined-shared-channels":
-        "Sharing stopped because this window changed workspaces.",
-      "desktop:list-chat-channel-shares": "Sharing stopped because this window changed workspaces.",
-      "desktop:join-shared-channel": "Joining stopped because this window changed workspaces.",
-      "desktop:leave-shared-channel": "Leaving stopped because this window changed workspaces.",
-      "desktop:dismiss-share-skips":
-        "Share warning update stopped because this window changed workspaces.",
+  // Admission and the wire names hold the rest of these rows' facts.
+  it("words each workspace-switch refusal", () => {
+    const stopped = (what: string) => `${what} stopped because this window changed workspaces.`;
+    const refusals: Record<string, readonly string[]> = {
+      [stopped("Chats")]: [
+        "list-chat-channels",
+        "chat-file-mentions-page",
+        "chat-links",
+        "list-chat-messages",
+        "list-personal-chat-feed",
+        "list-channel-threads",
+      ],
+      "This workspace is no longer active.": [
+        "list-file-chats",
+        "list-chat-bookmarks",
+        "save-chat-bookmark",
+        "archive-chat-bookmark",
+        "create-file-chat",
+        "get-chat-thread-revision",
+        "list-chat-thread-decisions",
+        "list-chat-thread-attachments",
+        "list-chat-follows",
+        "set-chat-follow",
+        "mark-personal-chat-feed-seen",
+        "create-chat-channel",
+        "mark-chat-thread-read",
+        "list-chat-reactions",
+        "set-chat-reaction",
+      ],
+      [stopped("Share update")]: ["mount-share", "refresh-share-mounts", "unmount-share"],
+      [stopped("Share changes")]: [
+        "list-share-proposals",
+        "read-share-proposal-changes",
+        "read-share-proposal-file-content",
+        "settle-share-proposal",
+        "submit-share-changes",
+        "push-share-direct-writes",
+        "list-my-share-changes",
+        "withdraw-share-changes",
+      ],
+      [stopped("Sharing")]: [
+        "share-chat-channel",
+        "list-joined-shared-channels",
+        "list-chat-channel-shares",
+        "list-owner-live-documents",
+        "list-owner-live-refusals",
+        "retry-owner-live-share",
+        "create-relay-share",
+        "create-relay-share-link",
+        "add-relay-share-link",
+        "list-relay-share-links",
+        "retune-relay-share-link",
+        "rotate-relay-share-link",
+        "revoke-relay-share-link",
+        "list-relay-share-link-agents",
+        "disconnect-relay-share-link-agent",
+        "list-relay-share-discussion",
+        "append-relay-share-discussion",
+        "delete-relay-share-discussion-message",
+        "block-relay-share-discussion-principal",
+        "unblock-relay-share-discussion-principal",
+        "pause-relay-share-discussion",
+        "resume-relay-share-discussion",
+        "promote-relay-share-grant",
+        "retune-relay-share-grant",
+        "resend-relay-share-invitation",
+        "revoke-relay-share-grant",
+        "poll-relay-share-discussion-activity",
+        "undo-relay-share",
+      ],
+      [stopped("Joining")]: ["join-shared-channel"],
+      [stopped("Leaving")]: ["leave-shared-channel"],
+      [stopped("Share warning update")]: ["dismiss-share-skips"],
+      [stopped("Live editing")]: ["stop-owner-live-document", "resume-owner-live-document"],
     };
-    const channels = Object.keys(messages);
-    const shareRows = rows.filter((row) => channels.includes(row.channel));
-    expect(shareRows.map((row) => row.channel).sort()).toEqual(channels.sort());
-    for (const row of shareRows) {
-      expect(row, row.channel).toMatchObject({
-        guard: "active-workspace",
-        scope: "workspace",
-        inactiveMessage: messages[row.channel as keyof typeof messages],
-      });
-      expect(row).not.toHaveProperty("handlerCheck");
-    }
-  });
-  it("records the 21 owner relay operations with their existing admission", () => {
-    const channels = [
-      "desktop:list-owner-live-documents",
-      "desktop:list-owner-live-refusals",
-      "desktop:retry-owner-live-share",
-      "desktop:create-relay-share",
-      "desktop:create-relay-share-link",
-      "desktop:add-relay-share-link",
-      "desktop:list-relay-share-links",
-      "desktop:retune-relay-share-link",
-      "desktop:rotate-relay-share-link",
-      "desktop:revoke-relay-share-link",
-      "desktop:list-relay-share-link-agents",
-      "desktop:disconnect-relay-share-link-agent",
-      "desktop:list-relay-share-discussion",
-      "desktop:append-relay-share-discussion",
-      "desktop:delete-relay-share-discussion-message",
-      "desktop:block-relay-share-discussion-principal",
-      "desktop:unblock-relay-share-discussion-principal",
-      "desktop:pause-relay-share-discussion",
-      "desktop:resume-relay-share-discussion",
-      "desktop:promote-relay-share-grant",
-      "desktop:retune-relay-share-grant",
-      "desktop:resend-relay-share-invitation",
-      "desktop:revoke-relay-share-grant",
-    ];
-    const ownerRows = rows.filter((row) => channels.includes(row.channel));
-    expect(ownerRows.map((row) => row.channel)).toEqual(channels);
-    for (const row of ownerRows) {
-      expect(row, row.channel).toMatchObject({
-        guard: "active-workspace",
-        scope: "workspace",
-        inactiveMessage: "Sharing stopped because this window changed workspaces.",
-      });
-      expect(row).not.toHaveProperty("handlerCheck");
-    }
-  });
-  it("records the eight remaining relay operation rows with their existing admission", () => {
-    const workspaceChannels = [
-      "stop-owner-live-document",
-      "resume-owner-live-document",
-      "poll-relay-share-discussion-activity",
-      "undo-relay-share",
-    ].map((name) => `desktop:${name}`);
-    const deviceChannels = [
-      "list-relay-shares",
-      "get-relay-received-share",
-      "revoke-relay-share",
-      "cancel-relay-share-discussion-activity",
-    ].map((name) => `desktop:${name}`);
-    const channels = [...workspaceChannels, ...deviceChannels];
-    const migrated = rows.filter((row) => channels.includes(row.channel));
-    expect(migrated.map((row) => row.channel).sort()).toEqual(channels.sort());
-    for (const row of migrated) {
-      if (workspaceChannels.includes(row.channel)) {
-        expect(row, row.channel).toMatchObject({
-          guard: "active-workspace",
-          scope: "workspace",
-          inactiveMessage: [
-            "desktop:stop-owner-live-document",
-            "desktop:resume-owner-live-document",
-          ].includes(row.channel)
-            ? "Live editing stopped because this window changed workspaces."
-            : "Sharing stopped because this window changed workspaces.",
-        });
-      } else {
-        expect(row, row.channel).toMatchObject({ guard: "trusted-sender", scope: "device" });
-        expect(row).not.toHaveProperty("inactiveMessage");
-      }
-      expect(row).not.toHaveProperty("handlerCheck");
-    }
+    const words = new Map(
+      rows.map((row) => [row.channel, "inactiveMessage" in row ? row.inactiveMessage : null]),
+    );
+    for (const [message, names] of Object.entries(refusals))
+      for (const name of names) expect(words.get(`desktop:${name}`), name).toBe(message);
   });
   it("preserves socket verbs, public verbs, and all public help", () => {
     expect(socketVerbs).toEqual(mainCli.socketVerbs);
@@ -337,7 +175,7 @@ describe("main inventories", () => {
     };
     expect(help).toEqual(expectedHelp);
   });
-  it("pins each row's guard, scope, and handler check to the hand-edited admission record", () => {
+  it("pins each row's guard, scope, handler check, and capability to the hand-edited admission record", () => {
     expect(
       Object.fromEntries(
         rows.map((row) => [
@@ -346,10 +184,12 @@ describe("main inventories", () => {
             guard: row.guard,
             scope: row.scope,
             handlerCheck: "handlerCheck" in row ? { check: row.handlerCheck.check } : null,
+            capability: row.capabilityId ?? row.capabilityIdsByAction,
           },
         ]),
       ),
     ).toEqual(admission);
+    for (const row of rows) assertAdmission(row);
   });
 });
 
@@ -513,22 +353,10 @@ describe("capability identities and exposure", () => {
     expect(internalVerbs).toEqual(mainCli.internalVerbs);
   });
 
-  it("matches IPC and MCP exposure to their actual rows and advertised tools", async () => {
+  it("matches MCP exposure to the advertised tools", async () => {
     const entries = Object.entries(CAPABILITIES);
     const sorted = (values: readonly (readonly string[])[]) =>
       values.map((value) => value.join(":")).sort();
-    const actualIpc = OPERATION_TABLES.flatMap((table) =>
-      Object.entries<OperationDefinition>(table).flatMap(([name, row]) =>
-        (row.capabilityId ? [row.capabilityId] : Object.values(row.capabilityIdsByAction)).map(
-          (id) => [name, id],
-        ),
-      ),
-    );
-    const expectedIpc = entries.flatMap(([id, meta]) =>
-      meta.ipc.operations.map((name) => [name, id]),
-    );
-    expect(sorted(actualIpc)).toEqual(sorted(expectedIpc));
-    for (const row of rows) assertAdmission(row);
     const offeredTools = new Set<string>();
     for (const level of ["owner", "view", "comment", "edit"] as const) {
       const tools = await advertisedTools(level === "owner" ? undefined : level);
@@ -545,9 +373,6 @@ describe("capability identities and exposure", () => {
       );
     }
     expect(Object.keys(MCP_TOOL_CAPABILITIES).sort()).toEqual([...offeredTools].sort());
-    for (const [, meta] of entries) {
-      expect(meta.description).toBeTruthy();
-      for (const door of [meta.ipc, meta.mcp]) expect(door.reason).toBeTruthy();
-    }
+    for (const [, meta] of entries) expect(meta.description).toBeTruthy();
   });
 });

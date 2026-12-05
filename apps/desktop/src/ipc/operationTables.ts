@@ -155,13 +155,17 @@ export const OPERATION_TABLES = [
   memberAppsWriteOperations,
 ] as const satisfies readonly OperationTable[];
 
-// Each channel names one row or one CHANNELS entry. A repeat fails when this module loads.
+// Each channel names one row or one CHANNELS entry, and each row's name is its
+// own: the preload joins every table into one bridge. A repeat fails when this
+// module loads.
 const rowChannels = OPERATION_TABLES.flatMap((table) =>
   Object.values<OperationDefinition>(table).map((row) => row.channel),
 );
-const channels = [...Object.values(CHANNELS), ...rowChannels];
-const repeated = channels.find((channel, index) => channels.indexOf(channel) !== index);
-if (repeated) throw new Error(`${repeated} is declared twice.`);
+const rowNames = OPERATION_TABLES.flatMap((table) => Object.keys(table));
+for (const names of [[...Object.values(CHANNELS), ...rowChannels], rowNames]) {
+  const repeated = names.find((name, index) => names.indexOf(name) !== index);
+  if (repeated) throw new Error(`${repeated} is declared twice.`);
+}
 for (const family of Object.values<OperationFamily>(DECLARATION_FAMILIES)) {
   for (const [name, { ipc }] of Object.entries(family))
     if (!rowChannels.includes(ipc.channel)) throw new Error(`${name} has no IPC row.`);

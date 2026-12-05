@@ -518,6 +518,8 @@ import {
   type WorkspaceSecretWriteInput,
 } from "@dohc/workspace-contracts/workspace-secrets";
 import { registerOperations, type OperationBoundary } from "./ipc/operationTable";
+// Refuses a repeated channel or operation name before any window opens.
+import "./ipc/operationTables";
 import { createUsageStore, USAGE_SNAPSHOT_NAME } from "./usage/usageStore";
 import { createRendererUsage } from "./usage/rendererUsage";
 import { DESKTOP_USAGE_COVERAGE } from "./usage/cliUsage";

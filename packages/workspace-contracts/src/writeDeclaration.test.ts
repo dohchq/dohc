@@ -25,40 +25,26 @@ afterEach(() => {
   vi.resetModules();
 });
 
-it("adds a declared write's IPC row and MCP tool to its capability, with its reason", async () => {
+it("adds a declared write's MCP tool to its capability", async () => {
   const { CAPABILITIES } = await import("./capabilities");
-  expect(CAPABILITIES["agent.run.retry"]).toMatchObject({
-    ipc: { operations: ["retryStoppedRun"] },
-    mcp: {
-      owner: ["dohc_retry_chat_run"],
-      view: [],
-      comment: [],
-      edit: [],
-      reason: "Only the computer that ran a request can run it again. Shared profiles omit it.",
-    },
+  expect(CAPABILITIES["agent.run.retry"].mcp).toEqual({
+    owner: ["dohc_retry_chat_run"],
+    view: [],
+    comment: [],
+    edit: [],
   });
-  expect(CAPABILITIES["file.protected.restore"]).toMatchObject({
-    ipc: { operations: ["restoreProtectedCopy"] },
-    mcp: { owner: ["dohc_restore_protected_copy"], view: [], comment: [], edit: [] },
+  expect(CAPABILITIES["file.protected.restore"].mcp).toEqual({
+    owner: ["dohc_restore_protected_copy"],
+    view: [],
+    comment: [],
+    edit: [],
   });
 });
 
-it("gives the reason of a door a write is not offered at", async () => {
-  changeRetry((declaration) => ({
-    ...declaration,
-    ipc: { none: "The app has no command for it." },
-    mcp: { none: "Agents use the CLI." },
-  }));
+it("adds no tool for a write agents are not offered", async () => {
+  changeRetry((declaration) => ({ ...declaration, mcp: { none: "Agents use the CLI." } }));
   const { CAPABILITIES } = await import("./capabilities");
-  expect(CAPABILITIES["agent.run.retry"]).toMatchObject({
-    ipc: { operations: [], reason: "The app has no command for it." },
-    mcp: { owner: [], reason: "Agents use the CLI." },
-  });
-});
-
-it("refuses a declared write named like a hand-written IPC row", async () => {
-  changeStoppedRun(({ retryStoppedRun }) => ({ listChatMessages: retryStoppedRun }));
-  await expect(import("./capabilities")).rejects.toThrow("listChatMessages is declared twice.");
+  expect(Object.values(CAPABILITIES["agent.run.retry"].mcp).flat()).toEqual([]);
 });
 
 it("refuses a declared write's MCP tool named like a hand-written tool", async () => {

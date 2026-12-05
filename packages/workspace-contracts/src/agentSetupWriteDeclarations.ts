@@ -15,7 +15,7 @@ const admission: SocketAdmission = {
   paths: "none",
 };
 const failed = z.object({ ok: z.literal(false), reason: z.string() }).strict();
-export const OWNER_SETUP_REASON =
+const OWNER_SETUP_REASON =
   "Only the owner's own agents set up the workspace, so shared profiles omit it. The handler refuses a shared view, a workspace the caller doesn't own, and any dohc agent run.";
 
 const webhookIdOperand = { webhookId: IncomingWebhookId };

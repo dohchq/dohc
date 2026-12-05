@@ -926,7 +926,6 @@ describe("mcp tools operate on allowed paths", () => {
       const written = await writeWorkspaceFile(ctx, {
         path: "docs/report.html",
         content: "<h1>I ate 10 apples</h1>\n",
-        summary: "Created report",
       });
       expect(written).toMatchObject({ ok: true, path: "docs/report.html" });
 
