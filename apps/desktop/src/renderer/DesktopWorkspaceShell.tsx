@@ -977,9 +977,10 @@ function WorkspaceShell(props: {
   const [workspaceAppsOpen, setWorkspaceAppsOpen] = useState(false);
   // The folder a Member app was just promoted into: its app page opens Review app for Workspace members.
   const [promotedApp, setPromotedApp] = useState<string | null>(null);
-  // The app Play Workshop Island put here: its first review stages it with
-  // its Collection, once. `open` opens its tab once the saved layout applies,
-  // and `review` its review once the tab loads.
+  // The app Play Workshop Island put here: its review stages it with its
+  // Collection for as long as this window shows the workspace. `open` opens
+  // its tab once the saved layout applies, and `review` its review once the
+  // tab loads.
   const [seededApp, setSeededApp] = useState<{
     root: string;
     open: boolean;
@@ -12131,11 +12132,6 @@ function WorkspaceShell(props: {
                             localApproval={review.localApproval}
                             forMembers={review.forMembers}
                             stageFirst={review.appRoot === seededApp?.root}
-                            onStaged={() =>
-                              setSeededApp((seeded) =>
-                                seeded?.root === review.appRoot ? null : seeded,
-                              )
-                            }
                             visible={visible}
                             reportError={reportShellError}
                             access={appAccess}

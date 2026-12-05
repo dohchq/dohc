@@ -2622,7 +2622,7 @@ it("shows the failed review state instead of falling back when loading staged pr
   }
 });
 
-it("stages a first review for an app whose Collection does not exist yet, stages again after a failure, and not after Discard", async () => {
+it("stages a first review for an app whose Collection does not exist yet, stages again after a failure, and closes on Discard", async () => {
   const user = userEvent.setup();
   const requests: OwnerAppPublicationRequest[] = [];
   let stageFails = true;
@@ -2673,20 +2673,14 @@ it("stages a first review for an app whose Collection does not exist yet, stages
   });
   vi.stubGlobal("dohcDesktop", api);
   try {
-    // As the shell does: staging once is enough.
-    function Seeded() {
-      const [first, setFirst] = useState(true);
-      return (
-        <OwnerAppPublication
-          workspaceId="ws-island"
-          appRoot="workshop-island"
-          localApproval="tab"
-          stageFirst={first}
-          onStaged={() => setFirst(false)}
-        />
-      );
-    }
-    render(<Seeded />);
+    render(
+      <OwnerAppPublication
+        workspaceId="ws-island"
+        appRoot="workshop-island"
+        localApproval="tab"
+        stageFirst
+      />,
+    );
     await user.click(screen.getByRole("button", { name: "Review app" }));
     expect((await screen.findByRole("alert")).textContent).toContain("The app compiler is busy.");
     stageFails = false;
@@ -2700,10 +2694,10 @@ it("stages a first review for an app whose Collection does not exist yet, stages
     ]);
     expect(requests.some((request) => request.action === "prepareLocal")).toBe(false);
     await user.click(screen.getByTestId("staged-app-discard"));
-    await waitFor(() =>
-      expect(requests.some((request) => request.action === "prepareLocal")).toBe(true),
-    );
+    // The review closes: the island cannot open without the Collection it declined.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Close" })).toBeNull());
     expect(requests.filter((request) => request.action === "stage")).toHaveLength(2);
+    expect(requests.some((request) => request.action === "prepareLocal")).toBe(false);
   } finally {
     cleanup();
     vi.unstubAllGlobals();
