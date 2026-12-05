@@ -389,7 +389,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
         }
       }
       tallyLook(key);
-      if (lines.get(key) !== before) changed.add(first.workspaceId);
+      if (lines.get(key) !== before || !rows.has(key)) changed.add(first.workspaceId);
     }
     for (const workspaceId of changed) {
       try {
@@ -493,6 +493,13 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
         const line = lines.get(key);
         return row.workspaceId === workspaceId && line ? [line] : [];
       });
+    },
+    pending(workspaceId: string): string[] {
+      return [...rows.entries()].flatMap(([key, row]) =>
+        row.workspaceId === workspaceId && !lines.has(key)
+          ? [`${row.agentId}:${row.chatThreadId}`]
+          : [],
+      );
     },
     /** Forgets every row that matches, such as a workspace's when it leaves this computer or an agent's when it is removed. */
     async forget(match: (row: ForwardRow) => boolean): Promise<void> {

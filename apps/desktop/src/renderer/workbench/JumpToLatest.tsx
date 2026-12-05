@@ -10,22 +10,50 @@ const AT_END_PX = 40;
 const fromEnd = (node: HTMLElement) => node.scrollHeight - node.scrollTop - node.clientHeight;
 
 // Over the composer while the reader is scrolled up. Its parent places it.
-export function JumpToLatest(props: { testId: string; onJump: () => void }) {
+export function JumpToLatest(props: {
+  testId: string;
+  shown: boolean;
+  count: number;
+  onJump: () => void;
+}) {
+  const arrived =
+    props.count > 0 ? `${props.count} ${props.count === 1 ? "new message" : "new messages"}` : "";
   return (
     <div className="relative h-0">
-      <button
-        type="button"
-        data-testid={props.testId}
-        aria-label={chatWords.jumpToLatest}
-        title={chatWords.jumpToLatest}
-        onClick={props.onJump}
-        className={`dohc-popover dohc-pop-in absolute bottom-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full border border-line bg-panel px-2.5 py-1 text-[12px] font-medium text-muted transition-colors hover:bg-hover hover:text-ink active:bg-selected ${PRESS}`}
-      >
-        <ArrowDown size={13} aria-hidden />
-        {chatWords.latest}
-      </button>
+      <span role="status" aria-live="polite" className="sr-only">
+        {arrived}
+      </span>
+      {props.shown ? (
+        <button
+          type="button"
+          data-testid={props.testId}
+          aria-label={arrived ? undefined : chatWords.jumpToLatest}
+          title={chatWords.jumpToLatest}
+          onClick={props.onJump}
+          className={`dohc-popover dohc-pop-in absolute bottom-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full border border-line bg-panel px-2.5 py-1 text-[12px] font-medium transition-colors hover:bg-hover hover:text-ink active:bg-selected ${arrived ? "text-ink tabular-nums" : "text-muted"} ${PRESS}`}
+        >
+          <ArrowDown size={13} aria-hidden />
+          {arrived || chatWords.latest}
+        </button>
+      ) : null}
     </div>
   );
+}
+
+export function useArrivals(
+  up: boolean,
+  messages: readonly { id: string; createdAtMs: number }[],
+  resetKey: string,
+): number {
+  const ids = messages.map((message) => message.id).join("\n");
+  const from = () => (messages.length === 0 ? 0 : Math.min(...messages.map((m) => m.createdAtMs)));
+  const [seen, setSeen] = useState(() => ({ key: resetKey, ids, fromMs: from() }));
+  const counting = up && seen.key === resetKey && seen.ids !== "";
+  if (!counting && (seen.key !== resetKey || seen.ids !== ids))
+    setSeen({ key: resetKey, ids, fromMs: from() });
+  if (!counting) return 0;
+  const had = new Set(seen.ids.split("\n"));
+  return messages.filter((m) => !had.has(m.id) && m.createdAtMs >= seen.fromMs).length;
 }
 
 // Whether the reader has scrolled away from the newest message. Only a scroll
@@ -67,6 +95,7 @@ export function EndScroller(props: {
   resetKey: string;
   hold: boolean;
   testId: string;
+  messages: readonly { id: string; createdAtMs: number }[];
   children: ReactNode;
 }) {
   const scroller = useRef<HTMLDivElement | null>(null);
@@ -75,6 +104,7 @@ export function EndScroller(props: {
   const hold = useRef(props.hold);
   hold.current = props.hold;
   const [up, setUp] = useState(false);
+  const count = useArrivals(up, props.messages, props.resetKey);
   useLayoutEffect(() => {
     const node = scroller.current;
     if (!node) return;
@@ -113,18 +143,18 @@ export function EndScroller(props: {
       <div ref={scroller} data-testid={props.testId} className="min-h-0 flex-1 overflow-y-auto">
         <div ref={content}>{props.children}</div>
       </div>
-      {up ? (
-        <JumpToLatest
-          testId={`${props.testId}-jump`}
-          onJump={() => {
-            const node = scroller.current;
-            if (!node) return;
-            stuck.current = true;
-            node.scrollTop = node.scrollHeight;
-            setUp(false);
-          }}
-        />
-      ) : null}
+      <JumpToLatest
+        testId={`${props.testId}-jump`}
+        shown={up}
+        count={count}
+        onJump={() => {
+          const node = scroller.current;
+          if (!node) return;
+          stuck.current = true;
+          node.scrollTop = node.scrollHeight;
+          setUp(false);
+        }}
+      />
     </>
   );
 }

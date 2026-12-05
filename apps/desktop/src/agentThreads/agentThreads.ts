@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   agentHandle,
   forwardingAgents,
@@ -6,6 +6,8 @@ import {
   type DesktopUserSettings,
 } from "../settings/userSettings";
 import type { LinkedChatStore } from "@dohc/workspace-contracts/engine";
+import { noticeAgentName } from "../agents/chatDispatchService";
+import type { NoticeStore } from "../notices/noticeStore";
 import { cliThreadId } from "@dohc/workspace-operations/chats";
 import { subscribeChatWrites } from "../workspaces/chatWriteSignals";
 import {
@@ -49,7 +51,10 @@ export interface AgentThreadsDependencies {
   /** Null when this computer no longer has the workspace. */
   workspace(workspaceId: string): AgentThreadsWorkspace | null;
   onProblem: ForwardingDependencies["onProblem"];
+  notices: Pick<NoticeStore, "postNotice" | "withdraw" | "list">;
 }
+
+const WAITING = "agent-waiting:";
 
 function served(
   agent: Pick<AgentWithThread, "id" | "name" | "thread" | "whileBusy" | "note">,
@@ -130,10 +135,71 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
         thread: { id: cliThreadId(row.chatThreadId), title: thread.title },
       });
     },
-    onChange: dependencies.onLines,
+    onChange: (workspaceId) => {
+      dependencies.onLines(workspaceId);
+      noticeWaits(workspaceId);
+    },
     onError: dependencies.onError,
     nowMs,
   });
+  const posted = new Map<string, Map<string, string | undefined>>();
+  let noticing: Promise<void> = Promise.resolve();
+  const noticeWaits = (workspaceId: string): void => {
+    noticing = noticing
+      .then(async () => {
+        const ids =
+          posted.get(workspaceId) ??
+          new Map(
+            (await dependencies.notices.list()).notices
+              .filter(
+                (row) =>
+                  row.store === "local" &&
+                  row.workspaceId === workspaceId &&
+                  row.noticeId.startsWith(WAITING),
+              )
+              .map((row) => [
+                row.noticeId,
+                row.target?.thread === undefined
+                  ? undefined
+                  : `${row.noticeId.slice(WAITING.length).split(":")[0]}:${row.target.thread}`,
+              ]),
+          );
+        posted.set(workspaceId, ids);
+        const { agents } = await dependencies.readSettings();
+        const pending = new Set(states.pending(workspaceId));
+        const waits = new Map(
+          states
+            .lines(workspaceId)
+            .filter((line) => line.threadWaiting && line.questionId !== null)
+            .map((line) => [
+              `${WAITING}${line.agentId}:${createHash("sha256")
+                .update(JSON.stringify([workspaceId, line.agentId, line.questionId]))
+                .digest("hex")
+                .slice(0, 40)}`,
+              line,
+            ]),
+        );
+        for (const [id, waiter] of ids)
+          if (!waits.has(id) && !(waiter !== undefined && pending.has(waiter))) {
+            await dependencies.notices.withdraw(id);
+            ids.delete(id);
+          }
+        for (const [id, line] of waits) {
+          if (ids.has(id)) continue;
+          await dependencies.notices.postNotice({
+            workspaceId,
+            noticeId: id,
+            kind: "agent-run",
+            title: `${noticeAgentName(agents[line.agentId]?.name)} is waiting for your answer`,
+            body: "",
+            target: { thread: line.chatThreadId },
+            onlyHere: true,
+          });
+          ids.set(id, `${line.agentId}:${line.chatThreadId}`);
+        }
+      })
+      .catch((error: unknown) => dependencies.onError?.(error));
+  };
   const forwarding = createForwarding({
     cli: dependencies.cli,
     tool: dependencies.t3Code,

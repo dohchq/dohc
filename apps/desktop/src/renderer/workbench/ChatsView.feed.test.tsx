@@ -247,6 +247,33 @@ describe("ChatsView hybrid feed", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it("lands the viewer's Home reaction once, so a row that shows again does not replay it", async () => {
+    bridgeMock.listPersonalChatFeed.mockResolvedValue({
+      items: [
+        {
+          ...homeItem("Liked by a peer", "message-1"),
+          reactions: [like("message-1", "author-peer")],
+        },
+      ],
+    });
+    bridgeMock.setChatReaction.mockResolvedValue({
+      reaction: { ...like("message-1"), state: "added" },
+      viewerAuthorId: "author-you",
+    });
+    bridgeMock.listChatReactions.mockResolvedValue({
+      reactions: [like("message-1", "author-peer"), like("message-1")],
+      viewerAuthorId: "author-you",
+    });
+    renderView();
+    await userEvent.click(await screen.findByTestId("chats-feed-link"));
+    await userEvent.click(await screen.findByTestId("chats-feed-reaction-pill"));
+    const face = () => feedPill().firstElementChild!;
+    expect(face().className).toContain("dohc-landed");
+
+    fireEvent(face(), new Event("webkitAnimationEnd", { bubbles: true }));
+    expect(face().className).not.toContain("dohc-landed");
+  });
+
   it("restores the prior reaction when a Home write fails", async () => {
     const write = deferred<unknown>();
     const onError = vi.fn();

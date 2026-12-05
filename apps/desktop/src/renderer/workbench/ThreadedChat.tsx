@@ -1,4 +1,4 @@
-import { ArrowDown, MessageSquareText, MoreHorizontal, SquareTerminal } from "lucide-react";
+import { MessageSquareText, MoreHorizontal, SquareTerminal } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -15,7 +15,6 @@ import type {
   WorkspaceHeadingRecord,
 } from "../../ipc/bridgeContract";
 import type { MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
-import { PRESS } from "../ui/controls";
 import { CopyButton } from "../ui/CopyButton";
 import { Menu } from "../ui/Menu";
 import { chatWords } from "@dohc/interface-words/notices";
@@ -28,7 +27,7 @@ import {
   type ChatReactionControls,
 } from "./chatMessages";
 import { EMPTY_ART } from "./EmptyArt";
-import { JumpToLatest } from "./JumpToLatest";
+import { JumpToLatest, useArrivals } from "./JumpToLatest";
 import {
   ChatThreadPanel,
   splitThreads,
@@ -132,8 +131,6 @@ export function ThreadedChat(props: {
     observer.observe(probe);
     return () => observer.disconnect();
   }, []);
-  // Messages the reader had seen when last at the end.
-  const seenCount = useRef(0);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const streamListRef = useRef<ChatMessageListHandle | null>(null);
   const threadListRef = useRef<ChatMessageListHandle | null>(null);
@@ -157,6 +154,10 @@ export function ThreadedChat(props: {
     return () => observer.disconnect();
   }, []);
 
+  const threads = useMemo(() => splitThreads(props.messages), [props.messages]);
+  const stream = threads.top;
+  const streamShown = !(narrow && openRootId !== null);
+
   const chatIds = props.chatIds?.join("\n") ?? "";
   useEffect(() => {
     const node = rootRef.current;
@@ -164,10 +165,6 @@ export function ThreadedChat(props: {
     const hides = chatIds.split("\n").map((id) => showChat(id, node));
     return () => hides.forEach((hide) => hide());
   }, [chatIds]);
-
-  const threads = useMemo(() => splitThreads(props.messages), [props.messages]);
-  const stream = threads.top;
-  const streamShown = !(narrow && openRootId !== null);
 
   // Follow the reader's position so arrivals while reading history are
   // counted instead of pulling the view to the end.
@@ -195,10 +192,7 @@ export function ThreadedChat(props: {
       resized?.disconnect();
     };
   }, [hasList, streamShown]);
-  useEffect(() => {
-    if (atEnd) seenCount.current = stream.length;
-  }, [atEnd, stream.length]);
-  const newCount = atEnd ? 0 : Math.max(0, stream.length - seenCount.current);
+  const newCount = useArrivals(!atEnd, stream, prefix);
 
   // A jump to a reply opens its thread and scrolls there once the thread's list is up.
   const rootOfReply = useMemo(
@@ -484,28 +478,12 @@ export function ThreadedChat(props: {
             density={narrow ? "narrow" : "stream"}
             column={!narrow}
           />
-          <span role="status" aria-live="polite" className="sr-only">
-            {newCount > 0 ? `${newCount} ${newCount === 1 ? "new message" : "new messages"}` : ""}
-          </span>
-          {atEnd ? null : newCount > 0 ? (
-            <div className="relative h-0">
-              <button
-                type="button"
-                data-testid={`${prefix}-new-messages`}
-                onClick={() => streamListRef.current?.scrollToEnd()}
-                className={`dohc-popover dohc-pop-in absolute bottom-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full border border-line bg-panel px-3 py-1 text-[12px] font-medium text-ink transition-colors hover:bg-hover active:bg-selected ${PRESS}`}
-              >
-                <ArrowDown size={12} aria-hidden />
-                <span className="tabular-nums">{newCount}</span>
-                {newCount === 1 ? "new message" : "new messages"}
-              </button>
-            </div>
-          ) : (
-            <JumpToLatest
-              testId={`${prefix}-scroll-to-end`}
-              onJump={() => streamListRef.current?.scrollToEnd()}
-            />
-          )}
+          <JumpToLatest
+            testId={`${prefix}-scroll-to-end`}
+            shown={!atEnd}
+            count={newCount}
+            onJump={() => streamListRef.current?.scrollToEnd()}
+          />
           <div
             ref={watchGutter}
             aria-hidden

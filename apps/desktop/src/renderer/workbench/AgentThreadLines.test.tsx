@@ -10,7 +10,9 @@ import {
 import { deferred } from "../../testing/deferred";
 import type { ReportShellFailure } from "../shell/useShellError";
 import { formatClock, formatDayClock } from "../time";
+import { initWindowFocus } from "../windowFocus";
 import { AgentThreadLines, AgentThreadLinesProvider } from "./AgentThreadLines";
+import { agentLinesScreenKey, chatOnScreen } from "./chatsOnScreen";
 
 const NOW = Date.UTC(2026, 10, 14, 9, 0, 0);
 
@@ -280,6 +282,52 @@ it("keeps no timer while the window is hidden, and catches up when it shows", as
   hideWindow(false);
   expect(screen.getByTestId("agent-thread-line-elapsed").textContent).toBe("1m 4s");
   expect(vi.getTimerCount()).toBe(1);
+});
+
+it("pauses the working dots while the window is hidden", () => {
+  const { push } = stubDesktop();
+  render(chat());
+  push([line()]);
+  const dots = () => screen.getByTestId("agent-thread-line").querySelector(".dohc-working-dots")!;
+  expect(dots().hasAttribute("data-paused")).toBe(false);
+  hideWindow(true);
+  expect(dots().hasAttribute("data-paused")).toBe(true);
+  hideWindow(false);
+  expect(dots().hasAttribute("data-paused")).toBe(false);
+});
+
+it("counts a chat's agent line as on screen only while it shows", () => {
+  const { desktop, push } = stubDesktop();
+  let focus: ((event: { focused: boolean }) => void) | null = null;
+  Object.assign(desktop, {
+    onWindowFocused: (listener: typeof focus) => {
+      focus = listener;
+      return () => undefined;
+    },
+  });
+  initWindowFocus();
+  act(() => focus?.({ focused: true }));
+  try {
+    const view = render(chat());
+    const lineShown = () => chatOnScreen(agentLinesScreenKey("thread-1"));
+    expect(lineShown()).toBe(false);
+    push([line()]);
+    expect(lineShown()).toBe(true);
+    view.unmount();
+    expect(lineShown()).toBe(false);
+  } finally {
+    act(() => focus?.({ focused: false }));
+  }
+});
+
+it("puts the words of a thread waiting for the person in ink", () => {
+  const { push } = stubDesktop();
+  render(chat());
+  const words = () => within(screen.getByRole("status")).getByText(/T3 Code/);
+  push([line({ state: "in-line" })]);
+  expect(words().className).not.toContain("text-ink");
+  push([line({ state: "waiting-in-tool", threadWaiting: true, questionId: "q-1" })]);
+  expect(words().className).toContain("text-ink");
 });
 
 it("repaints each minute once a state has lasted an hour", async () => {

@@ -29,7 +29,7 @@ import { findNoticeChat } from "./findNoticeChat";
 import { useSentNotices, type SentNotices } from "./useSentNotices";
 import type { ChatsNav } from "../workbench/ChatsView";
 import { inputCount } from "../ui/inputCount";
-import { showChat, showMessage } from "../workbench/chatsOnScreen";
+import { agentLinesScreenKey, showChat, showMessage } from "../workbench/chatsOnScreen";
 import { tellWindowFocused } from "../../testing/windowFocus";
 
 function notice(overrides: Partial<NoticeRow> = {}): NoticeRow {
@@ -1543,6 +1543,40 @@ describe("an agent run's notice while its chat is on screen", () => {
     const { result, sentNotices } = setup([reply], [workspace("notes")], "notes", { toast: reply });
     expect(result.current.sentNoticeToast?.notice).toBe(reply);
     expect(sentNotices.dismiss).not.toHaveBeenCalled();
+  });
+
+  const waiting = (thread: string) =>
+    ran(
+      { thread },
+      { noticeId: "agent-waiting:q", title: "Nova is waiting for your answer", body: "" },
+    );
+
+  it("reads a waiting question's row and skips its toast while its agent line is on screen", async () => {
+    const hideLine = showChat(agentLinesScreenKey("thread-1"), shown);
+    try {
+      const question = waiting("thread-1");
+      const { result, sentNotices } = setup([question], [workspace("notes")], "notes", {
+        toast: question,
+      });
+      expect(result.current.sentNoticeToast).toBeNull();
+      await waitFor(() =>
+        expect(sentNotices.read).toHaveBeenCalledWith([
+          { store: "local", noticeId: "agent-waiting:q" },
+        ]),
+      );
+      expect(sentNotices.dismiss).not.toHaveBeenCalled();
+    } finally {
+      hideLine();
+    }
+  });
+
+  it("toasts a waiting question whose chat shows without its agent line", () => {
+    const question = waiting("thread-1");
+    const { result, sentNotices } = setup([question], [workspace("notes")], "notes", {
+      toast: question,
+    });
+    expect(result.current.sentNoticeToast?.notice).toBe(question);
+    expect(sentNotices.read).not.toHaveBeenCalled();
   });
 });
 

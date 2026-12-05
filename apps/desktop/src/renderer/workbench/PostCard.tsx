@@ -19,6 +19,7 @@ import {
   MessageReactions,
   RowToolbar,
   TOOLBAR_BUTTON,
+  useLandedReaction,
   type ChatReactionControls,
 } from "./chatMessages";
 import { UnreadPill } from "./ChatsControls";
@@ -115,6 +116,8 @@ export function FeedReactionPill(props: {
   count: number;
   title?: string;
   mine?: boolean;
+  beat: number;
+  onLanded: () => void;
   disabled?: boolean;
   onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
@@ -138,8 +141,14 @@ export function FeedReactionPill(props: {
           : "border-line bg-bg text-muted hover:border-accent/60 hover:text-ink"
       }`}
     >
-      <span aria-hidden>{props.emoji}</span>
-      <span className="tabular-nums">{props.count}</span>
+      <span
+        key={props.beat}
+        onAnimationEnd={props.onLanded}
+        className={`inline-flex items-center gap-1 ${props.mine && props.beat > 0 ? "dohc-landed" : ""}`}
+      >
+        <span aria-hidden>{props.emoji}</span>
+        <span className="tabular-nums">{props.count}</span>
+      </span>
     </button>
   );
 }
@@ -227,6 +236,11 @@ export function PostCard(props: {
     else byEmoji.set(reaction.emoji, [reaction]);
   }
   const readOnly = props.reactionControls.readOnly === true || message === null || deleted;
+  const landed = useLandedReaction();
+  const onToggle: ChatReactionControls["onToggle"] = (input) => {
+    landed.mark(input.emoji, input.nextState);
+    props.reactionControls.onToggle(input);
+  };
   const actions = (
     <>
       <ActionButton
@@ -413,11 +427,13 @@ export function PostCard(props: {
                     emoji={emoji}
                     count={records.length}
                     mine={mine}
+                    beat={landed.beat(emoji)}
+                    onLanded={landed.done}
                     title={records.map((record) => chatAuthorLabel(record)).join(", ")}
                     disabled={readOnly}
                     onClick={() => {
                       if (!message) return;
-                      props.reactionControls.onToggle({
+                      onToggle({
                         messageId: message.id,
                         emoji,
                         nextState: mine ? "removed" : "added",
@@ -465,7 +481,7 @@ export function PostCard(props: {
           toolbarActions={actions}
           messageId={message.id}
           records={reactions}
-          controls={{ ...props.reactionControls, readOnly }}
+          controls={{ ...props.reactionControls, onToggle, readOnly }}
         />
       ) : (
         <RowToolbar className={FEED_TOOLBAR}>{actions}</RowToolbar>

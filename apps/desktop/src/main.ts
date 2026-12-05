@@ -1993,6 +1993,7 @@ function agentThreads(): ReturnType<typeof createAgentThreads> {
         console.error(`[desktop] forwarding to ${agentId ?? "agents"} in ${workspaceId}:`, problem);
       void reportForwardProblem(workspaceId, agentId ?? "", problem);
     },
+    notices: noticeStore(),
   });
   return cachedAgentThreads;
 }

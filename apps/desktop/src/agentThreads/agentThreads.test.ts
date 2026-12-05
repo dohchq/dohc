@@ -8,6 +8,8 @@ import {
   type AgentThreadsDependencies,
 } from "./agentThreads";
 import type { ForwardLedger, ForwardRow } from "./forwardLedger";
+import type { PostNoticeInput } from "../notices/noticeStore";
+import type { NoticeRow } from "../ipc/bridgeContract";
 import { T3CodeError, type T3CodeThreadState } from "./t3Code";
 import type { T3CodeConnection } from "./t3CodeConnection";
 
@@ -30,25 +32,29 @@ function setup(
   const sent: Sent[] = [];
   const order: string[] = [];
   const readers: unknown[] = [];
-  let left = [...unread];
+  const left = [...unread];
+  const readUpTo = new Map<string, string>();
   const chats = {
     listAgentRequestsPage: async (input: Parameters<Chats["listAgentRequestsPage"]>[0]) => {
       readers.push(input.reader);
+      const upTo = readUpTo.get(JSON.stringify(input.reader)) ?? "";
       return {
-        requests: left.map((messageId, index) => ({
-          threadId: "thread-a",
-          messageId,
-          channel: { id: "c", kind: "agent", name: "Chief", slug: "chief", purpose: "" },
-          author: { kind: "human", displayName: "Ice" },
-          body: `body of ${messageId}`,
-          createdAtMs: index + 1,
-        })),
+        requests: left
+          .filter((messageId) => messageId > upTo)
+          .map((messageId, index) => ({
+            threadId: "thread-a",
+            messageId,
+            channel: { id: "c", kind: "agent", name: "Chief", slug: "chief", purpose: "" },
+            author: { kind: "human", displayName: "Ice" },
+            body: `body of ${messageId}`,
+            createdAtMs: index + 1,
+          })),
         more: false,
       };
     },
     markThreadReadByAgent: async (input: Parameters<Chats["markThreadReadByAgent"]>[0]) => {
       order.push(`read ${input.upTo.messageId}`);
-      left = left.filter((messageId) => messageId > input.upTo.messageId);
+      readUpTo.set(JSON.stringify(input.reader), input.upTo.messageId);
     },
     getThread: async () => ({
       thread: { id: "thread-a", title: "Hello" },
@@ -101,12 +107,20 @@ function setup(
     return { runId: `run-${sent.length}` };
   });
   const forget = vi.fn(async () => {});
+  const posts: PostNoticeInput[] = [];
+  const withdrawn: string[] = [];
+  const listed: NoticeRow[] = [];
+  const unreadable = new Set<string>();
+  let held: Promise<void> | null = null;
   const agentThreads = createAgentThreads({
     cli,
     t3Code: {
       forward,
       forget,
-      thread: async () => tool.state,
+      thread: async (threadId: string) => {
+        if (unreadable.has(threadId)) throw new Error("T3 Code is not answering.");
+        return tool.state;
+      },
       run: async (_threadId: string, runId: string) =>
         tool.state.runs.find((entry) => entry.id === runId)?.state ?? "in-line",
     } as unknown as T3CodeConnection,
@@ -114,7 +128,15 @@ function setup(
     ledger,
     onLines: (workspaceId) => void lineChanges.push(workspaceId),
     nowMs: () => 9_000,
-    readSettings: async () => ({ agents: settings }),
+    readSettings: async () => {
+      await held;
+      return { agents: settings };
+    },
+    notices: {
+      postNotice: async (input) => void posts.push(input),
+      withdraw: async (noticeId) => void withdrawn.push(noticeId),
+      list: async () => ({ account: null, notices: listed }),
+    },
     workspace: (workspaceId) =>
       workspaceId === WORKSPACE
         ? { name: "Launch", requesters: ["account-1"], unattributedCounts: true }
@@ -131,6 +153,18 @@ function setup(
     replies,
     tool,
     lineChanges,
+    posts,
+    withdrawn,
+    listed,
+    unreadable,
+    holdSettings: () => {
+      let release = () => {};
+      held = new Promise((resolve) => (release = resolve));
+      return () => {
+        held = null;
+        release();
+      };
+    },
     rows: () => saved,
     save: (next: Record<string, unknown>) => {
       settings = AgentsSettings.parse(next);
@@ -364,6 +398,188 @@ describe("agent threads", () => {
     signalChatWrite(WORKSPACE);
     await vi.waitFor(() => expect(agentThreads.lines(WORKSPACE)).toEqual([]));
     expect(rows()).toEqual([]);
+  });
+
+  const working = [
+    {
+      id: "run-1",
+      state: "working" as const,
+      requestedAtMs: 100,
+      startedAtMs: 200,
+      endedAtMs: null,
+    },
+  ];
+
+  it("puts a thread's question in Notices on this computer, and takes it back once answered", async () => {
+    const { agentThreads, tool, posts, withdrawn } = started(setup({ chief }));
+    tool.state = { ...tool.state, waitingOnPerson: true, questionId: "q-1", runs: working };
+
+    agentThreads.watch(WORKSPACE);
+
+    await vi.waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toEqual({
+      workspaceId: WORKSPACE,
+      noticeId: expect.stringMatching(/^agent-waiting:chief:[0-9a-f]{40}$/),
+      kind: "agent-run",
+      title: "Chief is waiting for your answer",
+      body: "",
+      target: { thread: "thread-a" },
+      onlyHere: true,
+    });
+
+    tool.state = { ...tool.state, waitingOnPerson: false, questionId: null };
+    agentThreads.look(WORKSPACE);
+
+    await vi.waitFor(() => expect(withdrawn).toEqual([posts[0]!.noticeId]));
+    expect(posts).toHaveLength(1);
+  });
+
+  it("puts nothing in Notices while the thread waits on an approval", async () => {
+    const { agentThreads, tool, posts } = started(setup({ chief }));
+    tool.state = { ...tool.state, waitingOnPerson: true, questionId: null, runs: working };
+
+    agentThreads.watch(WORKSPACE);
+
+    await vi.waitFor(() =>
+      expect(agentThreads.lines(WORKSPACE)).toMatchObject([{ state: "waiting-in-tool" }]),
+    );
+    await settled();
+    expect(posts).toEqual([]);
+  });
+
+  it("puts in Notices the question a message waits in line behind", async () => {
+    const { agentThreads, tool, posts } = started(setup({ chief }));
+    tool.state = { ...tool.state, waitingOnPerson: true, questionId: "q-1", runs: [] };
+
+    agentThreads.watch(WORKSPACE);
+
+    await vi.waitFor(() => expect(posts).toHaveLength(1));
+    expect(agentThreads.lines(WORKSPACE)).toMatchObject([{ state: "in-line", questionId: "q-1" }]);
+  });
+
+  it("keeps a question's row while a newer message in its chat waits for its first look", async () => {
+    const { agentThreads, tool, posts, withdrawn, sent, arrive } = started(setup({ chief }));
+    tool.state = { ...tool.state, waitingOnPerson: true, questionId: "q-1", runs: working };
+    agentThreads.watch(WORKSPACE);
+    await vi.waitFor(() => expect(posts).toHaveLength(1));
+
+    arrive("m2");
+
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    await vi.waitFor(() =>
+      expect(agentThreads.lines(WORKSPACE)).toMatchObject([{ questionId: "q-1" }]),
+    );
+    await settled();
+    expect(withdrawn).toEqual([]);
+    expect(posts).toHaveLength(1);
+  });
+
+  it("takes back a question's row when the agent replies before a newer message in its chat gets a line", async () => {
+    const { agentThreads, tool, posts, withdrawn, sent, replies, arrive } = started(
+      setup({ chief }),
+    );
+    tool.state = { ...tool.state, waitingOnPerson: true, questionId: "q-1", runs: working };
+    agentThreads.watch(WORKSPACE);
+    await vi.waitFor(() => expect(posts).toHaveLength(1));
+    Object.defineProperty(tool, "state", {
+      get: () => {
+        throw new Error("T3 Code is not answering.");
+      },
+    });
+
+    arrive("m2");
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    await vi.waitFor(() => expect(agentThreads.lines(WORKSPACE)).toEqual([]));
+    await settled();
+    expect(withdrawn).toEqual([]);
+
+    replies.push({ authorAgentId: "chief" });
+    signalChatWrite(WORKSPACE);
+    await vi.waitFor(() => expect(withdrawn).toHaveLength(1));
+  });
+
+  it("takes back a removed agent's question while another agent's message in its chat waits for its first look", async () => {
+    const scout = { ...chief, name: "Scout", thread: otherThread("t3-thread-2") };
+    const { agentThreads, tool, posts, withdrawn, sent, unreadable, save } = started(
+      setup({ chief, scout }),
+    );
+    unreadable.add("t3-thread-2");
+    tool.state = { ...tool.state, waitingOnPerson: true, questionId: "q-1", runs: working };
+    agentThreads.watch(WORKSPACE);
+    await vi.waitFor(() => expect(posts).toHaveLength(1));
+    expect(sent.map((input) => input.threadId)).toEqual(["t3-thread-1", "t3-thread-2"]);
+
+    save({ scout });
+    agentThreads.settingsChanged();
+
+    await vi.waitFor(() => expect(withdrawn).toEqual([posts[0]!.noticeId]));
+  });
+
+  it("after a restart, keeps the row of a question that still waits and takes back one that ended", async () => {
+    const before = started(setup({ chief }));
+    before.tool.state = {
+      ...before.tool.state,
+      waitingOnPerson: true,
+      questionId: "q-1",
+      runs: working,
+    };
+    before.agentThreads.watch(WORKSPACE);
+    await vi.waitFor(() => expect(before.posts).toHaveLength(1));
+    before.agentThreads.stop();
+
+    const { agentThreads, tool, posts, withdrawn, listed } = started(setup({ chief }));
+    const row = (noticeId: string, workspaceId = WORKSPACE): NoticeRow => ({
+      store: "local",
+      noticeId,
+      kind: "agent-run",
+      workspaceId,
+      recipientShareId: null,
+      senderKind: "agent",
+      senderLabel: null,
+      title: "Chief is waiting for your answer",
+      body: "",
+      target: { thread: "thread-a" },
+      createdAtMs: 1,
+      readAtMs: null,
+      postedHere: true,
+    });
+    listed.push(
+      row(before.posts[0]!.noticeId),
+      row("agent-waiting:ended"),
+      row("agent-waiting:elsewhere", "ws-2"),
+    );
+    tool.state = { ...tool.state, waitingOnPerson: true, questionId: "q-1", runs: working };
+
+    agentThreads.watch(WORKSPACE);
+
+    await vi.waitFor(() => expect(withdrawn).toEqual(["agent-waiting:ended"]));
+    expect(posts).toEqual([]);
+  });
+
+  it("does not put in Notices a question that was answered while it read settings", async () => {
+    const { agentThreads, tool, posts, holdSettings } = started(setup({ chief }));
+    tool.state = { ...tool.state, runs: working };
+    agentThreads.watch(WORKSPACE);
+    await vi.waitFor(() =>
+      expect(agentThreads.lines(WORKSPACE)).toMatchObject([{ state: "working" }]),
+    );
+    await settled();
+
+    const release = holdSettings();
+    tool.state = { ...tool.state, waitingOnPerson: true, questionId: "q-1" };
+    agentThreads.look(WORKSPACE);
+    await vi.waitFor(() =>
+      expect(agentThreads.lines(WORKSPACE)).toMatchObject([{ state: "waiting-in-tool" }]),
+    );
+    tool.state = { ...tool.state, waitingOnPerson: false, questionId: null };
+    agentThreads.look(WORKSPACE);
+    await vi.waitFor(() =>
+      expect(agentThreads.lines(WORKSPACE)).toMatchObject([{ state: "working" }]),
+    );
+    release();
+    await settled();
+
+    expect(posts).toEqual([]);
   });
 
   it("reminds the thread once, in its own words for that chat thread, when its work ends in silence", async () => {

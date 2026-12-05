@@ -1391,7 +1391,7 @@ export function ChatLane(props: {
         key={`${workspaceId}:${channelId}`}
         deleteAction={messageDelete.action}
         testIdPrefix="chats-lane"
-        chatIds={laneIds}
+        chatIds={reactionThreads}
         messages={messageDelete.shown(messages)}
         runs={runs}
         loading={loading}
