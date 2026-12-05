@@ -41,7 +41,7 @@ If the `dohc-verification-nightly` task is missing, run `pnpm verify:queue insta
    5. Record the first bad commit, then run `git bisect reset`.
 8. Open one PR on its own branch. Revert the culprit with `git revert <sha>`, or make a small, obvious fix.
    Main uses squash merges, so the culprit is one commit. In the PR body, explain the failure and link the culprit PR.
-9. Verify the PR. A pure revert is routine. A fix needs the independent review that `AGENTS.md` requires. Merge the PR when it passes.
+9. Verify the PR. A pure revert is routine. A fix needs an independent review. Merge the PR when it passes.
 10. Comment on the culprit PR. Say what failed and link your PR.
 11. Submit a fresh nightly with `pnpm verify:queue nightly`.
 12. Report the nightly's commit and verdict, your PR links, and anything that needs a human.
@@ -69,7 +69,7 @@ The queue appends one line with `"event": "finished"` to `C:\w\_verification\his
    Remove the race and wait for the actual condition. Do not add a sleep or raise a timeout.
    Split a scenario that does several jobs, or cut repeated setup.
 4. Measure the test before and after the fix on this host.
-5. Verify each PR, get the independent review that `AGENTS.md` requires, and merge the PR when it passes.
+5. Verify each PR, get an independent review, and merge the PR when it passes.
 6. Report the top five rows of each table, the merged PRs with the measured time saved, and any problem that needs a human decision.
    A per-PR gate should take 15 minutes or less on an idle lane. Report how far the median gate is from that.
    If nothing is worth changing, report the tables and stop.

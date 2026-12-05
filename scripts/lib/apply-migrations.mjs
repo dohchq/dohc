@@ -9,6 +9,8 @@ import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
+export { DEV_POSTGRES_URL } from "../../packages/workspace-auth/src/devPostgres.ts";
+
 export const MIGRATIONS_DIR = fileURLToPath(
   new URL("../../packages/workspace-postgres/src/db/migrations/", import.meta.url),
 );

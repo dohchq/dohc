@@ -1,7 +1,7 @@
 import pg from "pg";
-import { applyMigrations } from "./lib/apply-migrations.mjs";
+import { applyMigrations, DEV_POSTGRES_URL } from "./lib/apply-migrations.mjs";
 
-const url = process.env.POSTGRES_URL ?? "postgres://dohc:dohc@localhost:54329/dohc";
+const url = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
 
 const client = new pg.Client({ connectionString: url });
 await client.connect();

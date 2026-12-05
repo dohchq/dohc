@@ -18,7 +18,7 @@ const desktopWorkers = configuredWorkers > 0 ? configuredWorkers : 1;
 // parallel on one display. Keep CI serial by default; set PLAYWRIGHT_WORKERS
 // locally to benchmark isolated-display parallelism. The renderer profiling
 // harness has its own config and is excluded here; run this default suite via
-// `pnpm test:desktop:e2e`.
+// `pnpm qa:e2e`.
 export default defineConfig({
   testDir: "./e2e",
   testMatch: "**/*.spec.ts",

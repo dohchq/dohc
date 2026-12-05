@@ -19,7 +19,6 @@
     "smoke:settings": "node ../../scripts/verification/verify.mjs e2e --grep @settings-smoke",
     "smoke:fuses": "node scripts/fuse-smoke.mjs",
     "test": "pnpm test:unit && pnpm test:scripts",
-    "test:e2e": "node ../../scripts/verification/verify.mjs e2e",
     "capture:ui-audit": "node scripts/capture-ui-audit.mjs",
     "test:apps:e2e": "node ../../scripts/verification/verify.mjs e2e --grep @apps",
     "test:together": "node scripts/run-playwright.mjs --config playwright.together.config.ts",
@@ -30,6 +29,7 @@
     "test:scripts:runtime": "node --test scripts/stage-app-backend-runtime.test.mjs"
   },
   "devDependencies": {
+    "@babel/parser": "7.29.8",
     "@codemirror/commands": "^6.10.4",
     "@codemirror/lang-css": "^6.3.1",
     "@codemirror/lang-html": "^6.4.12",
@@ -49,6 +49,7 @@
     "@excalidraw/excalidraw": "0.18.1",
     "@fontsource-variable/inter": "^5.3.0",
     "@fontsource/ibm-plex-mono": "^5.3.0",
+    "@playwright/test": "^1.62.1",
     "@posthog/core": "1.58.0",
     "@tailwindcss/vite": "^4.3.3",
     "@testing-library/dom": "^10.4.1",

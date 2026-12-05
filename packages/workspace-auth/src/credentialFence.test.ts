@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { DEV_POSTGRES_URL } from "./devPostgres";
 import {
   CREDENTIAL_FENCE_CHANNEL,
   CREDENTIAL_FENCE_RETRY_MS,
@@ -12,7 +13,7 @@ import {
 // Runs against the dev Postgres, as the migration test does, in a throwaway
 // schema. Without a reachable Postgres the suite skips, unless
 // DOHC_REQUIRE_POSTGRES=1 makes that a failure.
-const POSTGRES_URL = process.env.POSTGRES_URL ?? "postgres://dohc:dohc@localhost:54329/dohc";
+const POSTGRES_URL = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
 const MIGRATIONS = new URL("../../workspace-postgres/src/db/migrations/", import.meta.url);
 const probe = new pg.Client({ connectionString: POSTGRES_URL, connectionTimeoutMillis: 30_000 });
 let pgAvailable = false;

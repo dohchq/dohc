@@ -1,11 +1,12 @@
 import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
 import { createPostgresCrashReportStore } from "./crashReports";
 
 // Runs against the development Postgres (`pnpm dev:postgres`) in a throwaway
 // schema, and skips when no Postgres answers, like applyMigrations.test.ts.
-const POSTGRES_URL = process.env.POSTGRES_URL ?? "postgres://dohc:dohc@localhost:54329/dohc";
+const POSTGRES_URL = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
 const MIGRATION = new URL(
   "../../../packages/workspace-postgres/src/db/migrations/0003_crash_reports.sql",
   import.meta.url,
