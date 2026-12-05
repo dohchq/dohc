@@ -2911,8 +2911,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               id: "history",
               label: "History",
               icon: icon(History),
-              disabled: paused || editor !== null,
-              reason: editor !== null ? NEW_RECORD_OPEN : why(),
+              disabled: paused,
+              reason: why(),
               onSelect: props.history.onOpen,
             },
             props.onPendingResponses && {

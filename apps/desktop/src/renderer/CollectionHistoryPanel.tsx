@@ -118,12 +118,13 @@ function History(props: CollectionHistoryPanelProps) {
       panel.current?.focus({ preventScroll: true });
   });
   // Focus in the panel goes back to the page's table as the panel closes, or
-  // to the page's menu where the view has no table, as on a board.
+  // to the page's menu where the view has no table to focus, as on a board or
+  // an empty table.
   function close() {
     if (panel.current?.contains(document.activeElement)) {
       const page = panel.current.closest("section");
       (
-        page?.querySelector<HTMLElement>('[role="grid"]') ??
+        page?.querySelector<HTMLElement>('[role="grid"][tabindex]') ??
         page?.querySelector<HTMLElement>('button[aria-label="Manage Collection"]')
       )?.focus({ preventScroll: true });
     }
