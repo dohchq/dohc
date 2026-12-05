@@ -1,3 +1,4 @@
+import { randomFillSync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { DatabaseSync, constants } from "node:sqlite";
@@ -7,7 +8,7 @@ import {
   RELEASE_SYNC,
   StaticLifetime,
 } from "quickjs-emscripten";
-import type { JSValue, JSValuePointer, QuickJSHandle, QuickJSWASMModule } from "quickjs-emscripten";
+import type { JSValue, JSValuePointer, QuickJSContext, QuickJSHandle } from "quickjs-emscripten";
 import { AppBackendRuntimeError, boundedText, SQLITE_HARD_HEAP_LIMIT_BYTES } from "./protocol.js";
 import { AppBackendLimitError, appBackendLimit } from "@dohc/security-contract/app-backend";
 import type { AppOperationRefusal, ChildRequest } from "./protocol.js";
@@ -251,82 +252,216 @@ const compiledQuickJS = () =>
     ),
   ).then((bytes) => WebAssembly.compile(bytes)));
 
-interface QuickJS {
-  module: QuickJSWASMModule;
-  exhausted(): boolean;
-  room(text: string): boolean;
-}
 interface Allocator {
   _malloc(bytes: number): number;
   _free(pointer: number): void;
 }
+type CallbackResult = QuickJSHandle | { error: QuickJSHandle };
+type HostFnName = "query" | "execute" | "refuse" | "attach" | "localDate";
+type CallDispatch = Record<HostFnName, (...args: QuickJSHandle[]) => CallbackResult> & {
+  shouldInterrupt(): boolean;
+};
+type QuickJSInstance = Awaited<ReturnType<typeof createQuickJSInstance>>;
+
+const MAX_SOURCE_SNAP_DELTA = 2 * MiB;
+const seedBuf = new BigUint64Array(1);
+const BOOTSTRAP = `(() => {
+  const parse = JSON.parse, stringify = JSON.stringify, freeze = Object.freeze, keys = Object.keys, hasOwn = Object.hasOwn, finite = Number.isFinite, isArray = Array.isArray, JsError = Error;
+  const q = globalThis.__query, e = globalThis.__execute, refuse = globalThis.__refuse, attach = globalThis.__attach, localDate = globalThis.__localDate;
+  delete globalThis.__query; delete globalThis.__execute; delete globalThis.__refuse; delete globalThis.__attach; delete globalThis.__localDate;
+  const deepFreeze = value => { if (value && typeof value === 'object') { const names = keys(value); for (let i = 0; i < names.length; i++) deepFreeze(value[names[i]]); freeze(value); } return value; };
+  const scalar = value => value === null || typeof value === 'string' || (typeof value === 'number' && finite(value));
+  const bind = params => { if (!isArray(params)) return 'null'; const bound = []; for (let i = 0; i < params.length; i++) { const value = params[i]; bound[i] = value === undefined ? null : scalar(value) ? value : {}; } return stringify(bound); };
+  const db = freeze({ query: (sql, params = []) => parse(q(sql, bind(params))), execute: (sql, params = []) => parse(e(sql, bind(params))) }), files = freeze({ attach: id => deepFreeze(parse(attach(id))) }), localDateFn = zone => localDate(zone);
+  let currentCtx, currentInput;
+  globalThis.__guestHooks = [
+    (callerJson, inputJson, nowMs, requestId, secret) => { currentInput = deepFreeze(parse(inputJson)); currentCtx = freeze({ caller: deepFreeze(parse(callerJson)), db, refuse, files, localDate: localDateFn, nowMs, requestId, secret }); },
+    operation => {
+      const ctx = currentCtx, input = currentInput, operations = globalThis.operations; currentCtx = undefined; currentInput = undefined;
+      if (!operations || !hasOwn(operations, operation) || typeof operations[operation] !== 'function') throw JsError('Unknown app operation.');
+      const result = operations[operation](ctx, input); if (result && typeof result.then === 'function') throw JsError('App operations must be synchronous.');
+      const output = stringify(result); if (typeof output !== 'string') throw JsError('App operation must return JSON.'); return output;
+    },
+  ];
+})();`;
+
+// Locate QuickJS's uint64_t ctx->random_state so snapshot restores reseed native Math.random() without a JS wrapper.
+function locateRandomState(vm: QuickJSContext, raw: Uint8Array): DataView {
+  const ctxPtr = (vm as unknown as { ctx?: { value?: unknown } }).ctx?.value;
+  if (typeof ctxPtr !== "number" || ctxPtr <= 0 || ctxPtr + 512 > raw.byteLength)
+    throw new Error("QuickJS context pointer missing.");
+  const rand = vm.evalCode("(() => Math.random())");
+  if (rand.error) throw new Error("QuickJS random probe failed.");
+  const sample = (seed?: bigint, view?: DataView) => {
+    if (view && seed !== undefined) view.setBigUint64(0, seed, true);
+    const res = vm.callFunction(rand.value, vm.undefined);
+    if (res.error) throw new Error("QuickJS random probe failed.");
+    return res.value.consume(vm.getNumber);
+  };
+  try {
+    sample();
+    const before = raw.slice(ctxPtr, ctxPtr + 512);
+    sample();
+    for (let slot = 0; slot < 512; slot += 8) {
+      if (raw.subarray(ctxPtr + slot, ctxPtr + slot + 8).every((b, i) => b === before[slot + i]))
+        continue;
+      const view = new DataView(raw.buffer, ctxPtr + slot, 8),
+        saved = view.getBigUint64(0, true),
+        a = sample(0x123456789abcdef1n, view);
+      if (a === sample(0x123456789abcdef1n, view) && a !== sample(0xfedcba9876543211n, view))
+        return view;
+      view.setBigUint64(0, saved, true);
+    }
+    throw new Error("QuickJS's random state layout changed.");
+  } finally {
+    rand.value.dispose();
+  }
+}
+function captureSnapshot(raw: Uint8Array, maxBytes = raw.byteLength): Uint8Array | undefined {
+  const words = new Uint32Array(raw.buffer, raw.byteOffset, raw.byteLength >>> 2);
+  let end = words.length;
+  while (end > 0 && words[end - 1] === 0) end -= 1;
+  const bytes = end << 2;
+  return bytes <= maxBytes ? raw.slice(0, bytes) : undefined;
+}
+// The module's only mutable Wasm global is __stack_pointer, restored by every normal C return;
+// traps and abnormal unwinds discard the instance via finally.
+function restoreSnapshot(instance: QuickJSInstance, bytes: Uint8Array): void {
+  instance.raw.set(bytes);
+  instance.raw.fill(0, bytes.length);
+  instance.state.exhausted = false;
+  if (instance.randomState) {
+    randomFillSync(seedBuf);
+    instance.randomState.setBigUint64(0, seedBuf[0] || 1n, true);
+  }
+}
 
 /**
- * A QuickJS instance with a new memory, so no operation reads memory that an earlier one freed.
+ * A QuickJS instance with fixed linear memory. One-shot evaluations use a fresh instance;
+ * persistent workers restore linear memory bit-for-bit from a clean pre-operation snapshot
+ * before every operation so no operation reads memory or state left by an earlier one.
  * QuickJS's own memory limit cannot count allocations in this build, so the memory's fixed size is the limit.
  */
-async function newQuickJS(memoryBytes: number): Promise<QuickJS> {
+async function createQuickJSInstance(memoryBytes: number, cacheable: boolean) {
   const pages = memoryBytes / WASM_PAGE_BYTES,
     wasmMemory = new WebAssembly.Memory({ initial: pages, maximum: pages });
   const code = await compiledQuickJS();
-  let exhausted = false,
+  let booted = false,
     allocator: Allocator | undefined;
+  const state = {
+    exhausted: false,
+    clockCalls: 0,
+    tainted: false,
+    activeCall: undefined as CallDispatch | undefined,
+  };
   const emscriptenModule = {
+    // Fixed program name avoids writing host argv[1] paths into guest linear memory.
+    thisProgram: "./guest",
+    onAbort: () => (state.tainted = true),
+    onExit: () => (state.tainted = true),
     // The memory starts at its limit. Emscripten asks to resize it only when an allocation does not fit,
     // and refuses a resize past 2 GiB without asking the memory, so the resize import records every refusal.
     instantiateWasm(
       imports: WebAssembly.Imports,
       onSuccess: (instance: WebAssembly.Instance) => void,
     ) {
-      const glue = imports.a as Record<string, unknown>;
-      const resizes = Object.keys(glue).filter(
-        (name) => typeof glue[name] === "function" && /\.grow\(/.test(String(glue[name])),
-      );
-      if (resizes.length !== 1) throw new Error("QuickJS's memory resize import changed.");
-      glue[resizes[0]] = () => {
-        exhausted = true;
-        return false;
+      const glue = imports.a as Record<string, unknown>,
+        names = Object.keys(glue).filter((name) => typeof glue[name] === "function");
+      const find = (re: RegExp, count: number, label: string) => {
+        const found = names.filter((name) => re.test(String(glue[name])));
+        if (found.length !== count) throw new Error(`QuickJS's ${label} changed.`);
+        return found;
       };
+      glue[find(/\.grow\(/, 1, "memory resize import")[0]] = () => (
+        (state.exhausted = true),
+        false
+      );
+      for (const name of find(/Date\.now\(\)|new Date/, 3, "clock imports")) {
+        const fn = glue[name] as (...args: unknown[]) => unknown;
+        glue[name] = (...args: unknown[]) => ((state.clockCalls += 1), fn(...args));
+      }
+      const freeRefName = find(/freeHostRef/, 1, "host-ref import")[0],
+        origFreeHostRef = glue[freeRefName] as (...args: unknown[]) => unknown;
+      glue[freeRefName] = (...args: unknown[]) => (
+        booted && (state.tainted = true),
+        origFreeHostRef(...args)
+      );
       return WebAssembly.instantiate(code, imports).then((instance) => {
         onSuccess(instance);
         return instance.exports;
       });
     },
-    postRun: [
-      (loaded: Allocator) => {
-        allocator = loaded;
-      },
-    ],
+    postRun: [(loaded: Allocator) => (allocator = loaded)],
   };
   const module = await newQuickJSWASMModuleFromVariant(
     newVariant(RELEASE_SYNC, { wasmMemory, emscriptenModule }),
   );
   const heap = allocator;
   if (!heap) throw new Error("QuickJS did not start.");
+  const runtime = module.newRuntime();
+  runtime.removeModuleLoader();
+  const vm = runtime.newContext();
+  const memoryLimit = `App operation needed more than its ${memoryBytes / MiB} MiB memory limit, so it stopped.`;
+  // Prime cached static handles and the pre-allocated memory-limit error before capturing the snapshot.
+  void [vm.undefined, vm.null, vm.true, vm.false, vm.global];
+  const limitError: JSValue = new StaticLifetime(
+    vm.newError(memoryLimit).value as JSValuePointer,
+    runtime,
+  );
+  runtime.setInterruptHandler(() => Boolean(state.activeCall?.shouldInterrupt()));
+  for (const name of ["query", "execute", "refuse", "attach", "localDate"] as const) {
+    vm.newFunction(name, (...args) => state.activeCall![name](...args)).consume((handle) =>
+      vm.setProp(vm.global, `__${name}`, handle),
+    );
+  }
+  const boot = vm.evalCode(BOOTSTRAP);
+  if (boot.error) {
+    boot.error.dispose();
+    throw new Error("App operation context could not be initialized.");
+  }
+  boot.value.dispose();
+  const hooks = vm
+    .getProp(vm.global, "__guestHooks")
+    .consume((a) => [vm.getProp(a, 0), vm.getProp(a, 1)] as const);
+  vm.evalCode("delete globalThis.__guestHooks;").dispose();
+  const raw = new Uint8Array(wasmMemory.buffer),
+    randomState = cacheable ? locateRandomState(vm, raw) : undefined;
+  booted = true;
   return {
-    module,
-    exhausted: () => exhausted,
+    memoryBytes,
+    memoryLimit,
+    runtime,
+    vm,
+    raw,
+    randomState,
+    limitError,
+    hooks,
+    state,
     // The FFI copies a host string into the guest without checking its allocations: first as UTF-8, then as a
     // guest string of up to twice its length. One free block of three times its size holds both.
-    room(text) {
+    room(text: string): boolean {
       const pointer = heap._malloc(3 * Buffer.byteLength(text) + 4096);
       if (pointer) heap._free(pointer);
       return pointer !== 0;
     },
+    bootSnap: cacheable ? captureSnapshot(raw) : undefined,
+    sourceSnap: undefined as
+      | { source: string; stackBytes: number; bytes: Uint8Array | undefined }
+      | undefined,
   };
 }
 
-// V8 runs a full garbage collection about every second 24 MiB memory, so a persistent worker makes its next
-// instance while it waits for a command. Each instance still serves one operation.
-let spare: { memoryBytes: number; quickjs: Promise<QuickJS | undefined> } | undefined;
-export function prepareQuickJS(memoryBytes: number): void {
-  spare ??= { memoryBytes, quickjs: newQuickJS(memoryBytes).catch(() => undefined) };
+// Persistent workers keep at most one live Wasm instance to stay within their peak-RSS cap.
+let cached: QuickJSInstance | undefined;
+async function acquireQuickJS(memoryBytes: number, persistent: boolean): Promise<QuickJSInstance> {
+  if (!persistent) return createQuickJSInstance(memoryBytes, false);
+  if (cached?.memoryBytes === memoryBytes) return cached;
+  cached = undefined;
+  return (cached = await createQuickJSInstance(memoryBytes, true));
 }
-async function freshQuickJS(memoryBytes: number): Promise<QuickJS> {
-  const claimed = spare;
-  spare = undefined;
-  const ready = claimed?.memoryBytes === memoryBytes ? await claimed.quickjs : undefined;
-  return ready ?? newQuickJS(memoryBytes);
+function evictQuickJS(instance: QuickJSInstance): void {
+  instance.state.tainted = true;
+  if (cached === instance) cached = undefined;
 }
 
 // The trusted caller owns the transaction and clears authorization before host metadata writes.
@@ -356,41 +491,49 @@ export async function evaluate(
     persistentRowidTables.set(db, tables);
   }
   const authState = installAuthorizer(db, request, options);
-  return run(await freshQuickJS(request.limits.memoryBytes), db, request, options, authState);
+  const instance = await acquireQuickJS(
+    request.limits.memoryBytes,
+    Boolean(options.persistentConnection),
+  );
+  return run(instance, db, request, options, authState);
 }
 
 function run(
-  { module, exhausted, room }: QuickJS,
+  instance: QuickJSInstance,
   db: DatabaseSync,
   request: GuestRequest,
   options: GuestOptions,
   authState: AuthorizerState,
 ): { resultJson: string; attachedFileIds: string[]; metrics: OperationMetrics } {
-  const runtime = module.newRuntime();
+  const { runtime, vm, limitError, room, memoryLimit, hooks, state } = instance,
+    [initContext, runOperation] = hooks,
+    persistent = Boolean(options.persistentConnection),
+    knownSource =
+      persistent &&
+      instance.sourceSnap?.source === request.source &&
+      instance.sourceSnap.stackBytes === request.limits.stackBytes,
+    sourceBytes = knownSource ? instance.sourceSnap!.bytes : undefined;
+  const snap = sourceBytes ?? instance.bootSnap;
+  if (snap) restoreSnapshot(instance, snap);
   runtime.setMaxStackSize(request.limits.stackBytes);
   const deadline = performance.now() + request.limits.evaluationMs;
   let interrupted = false;
-  runtime.setInterruptHandler(() => (interrupted ||= performance.now() >= deadline));
-  const memoryLimit = `App operation needed more than its ${request.limits.memoryBytes / MiB} MiB memory limit, so it stopped.`;
+  let cleanExit = false;
   // A guest exception after the memory filled is the memory limit, unless the deadline stopped the guest.
   const guestFailure = (message: string) =>
     new Error(
       interrupted
         ? `App operation took longer than its ${request.limits.evaluationMs / 1000}-second time limit, so it stopped.`
-        : exhausted()
+        : state.exhausted
           ? memoryLimit
           : message,
     );
-  runtime.removeModuleLoader();
-  const vm = runtime.newContext();
+  const failGuest = (message: string) => ((cleanExit = true), guestFailure(message));
   let statements = 0;
   let rowsRead = 0;
   let resourceLimit: AppBackendLimitError | undefined;
   let refusal: AppOperationRefusal | undefined;
   const attachedFileIds = new Set<string>();
-  // Made before the guest runs, so a callback can refuse a copy that does not fit without allocating.
-  const limitHandle = vm.newError(memoryLimit),
-    limitError: JSValue = new StaticLifetime(limitHandle.value as JSValuePointer, runtime);
   // A copy that does not fit, or that QuickJS could not finish, answers with the limit error instead.
   const copy = (text: string): QuickJSHandle | undefined => {
     if (!room(text)) return undefined;
@@ -420,8 +563,8 @@ function run(
     if (failed.error !== limitError) thrown.push({ error: failed.error.dup(), refusal });
     return failed;
   };
-  const callback = (write: boolean) =>
-    vm.newFunction(write ? "execute" : "query", (sqlValue, paramsValue) => {
+  const callback = (write: boolean): CallDispatch["query"] => {
+    return (sqlValue, paramsValue) => {
       try {
         if (options.persistentConnection && !db.isTransaction)
           throw new Error("The app operation transaction ended.");
@@ -536,17 +679,12 @@ function run(
           error instanceof Error ? error.message.slice(0, 1024) : "App database operation failed.",
         );
       }
-    });
-  // Nothing frees the runtime: the instance and its memory are dropped with the operation. Freeing it would only run
-  // QuickJS's leak assertions, and some of QuickJS's out-of-memory paths fail them.
+    };
+  };
+  // Restore is the cleanup: per-call handles are never disposed after a restore or failure,
+  // because the next operation overwrites linear memory bit-for-bit from a clean snapshot.
   try {
-    const query = callback(false),
-      execute = callback(true);
-    vm.setProp(vm.global, "__query", query);
-    vm.setProp(vm.global, "__execute", execute);
-    query.dispose();
-    execute.dispose();
-    const refuse = vm.newFunction("refuse", (code, message) => {
+    const refuse: CallDispatch["refuse"] = (code, message) => {
       if (vm.typeof(code) !== "string" || vm.typeof(message) !== "string")
         return fail("Invalid refusal.");
       const copiedCode = vm.getString(code),
@@ -555,8 +693,8 @@ function run(
         return fail("Invalid refusal.");
       refusal ??= { code: copiedCode, message: copiedMessage };
       return fail("App operation refused.");
-    });
-    const attach = vm.newFunction("attach", (fileId) => {
+    };
+    const attach: CallDispatch["attach"] = (fileId) => {
       if (request.readOnly || vm.typeof(fileId) !== "string")
         return fail("File attachment is unavailable.");
       const id = vm.getString(fileId),
@@ -564,8 +702,8 @@ function run(
       if (!file) return fail("Unknown app file.");
       attachedFileIds.add(id);
       return reply(JSON.stringify(file));
-    });
-    const localDate = vm.newFunction("localDate", (zone) => {
+    };
+    const localDate: CallDispatch["localDate"] = (zone) => {
       const name = vm.typeof(zone) === "string" ? vm.getString(zone) : "";
       const date = name.length <= 64 ? calendarDate(request.nowMs, name) : undefined;
       return date
@@ -574,94 +712,88 @@ function run(
             code: "invalid_input",
             message: `${JSON.stringify(name.slice(0, 64))} isn't a time zone name, such as "Asia/Singapore".`,
           });
-    });
-    vm.setProp(vm.global, "__refuse", refuse);
-    vm.setProp(vm.global, "__attach", attach);
-    vm.setProp(vm.global, "__localDate", localDate);
-    refuse.dispose();
-    attach.dispose();
-    localDate.dispose();
-    const bootstrap = `(() => {
-      const parse = JSON.parse, stringify = JSON.stringify, freeze = Object.freeze, finite = Number.isFinite, isArray = Array.isArray;
-      const q = globalThis.__query, e = globalThis.__execute, refuse=globalThis.__refuse, attach=globalThis.__attach, localDate=globalThis.__localDate;
-      delete globalThis.__query; delete globalThis.__execute; delete globalThis.__refuse; delete globalThis.__attach; delete globalThis.__localDate;
-      const deepFreeze = value => { if (value && typeof value === 'object') { for (const key of Object.keys(value)) deepFreeze(value[key]); freeze(value); } return value; };
-      const caller = deepFreeze(parse(${JSON.stringify(request.callerJson)}));
-      const input = deepFreeze(parse(${JSON.stringify(request.inputJson)}));
-      const scalar = value => value === null || typeof value === 'string' || (typeof value === 'number' && finite(value));
-      const bind = params => { if (!isArray(params)) return 'null'; const bound = []; for (let i = 0; i < params.length; i++) { const value = params[i]; bound[i] = value === undefined ? null : scalar(value) ? value : {}; } return stringify(bound); };
-      const db = freeze({ query: (sql, params = []) => parse(q(sql, bind(params))), execute: (sql, params = []) => parse(e(sql, bind(params))) });
-      const ctx = freeze({ caller, db, refuse, files:freeze({attach:id=>deepFreeze(parse(attach(id)))}), localDate: zone => localDate(zone), nowMs: ${request.nowMs}, requestId: ${JSON.stringify(request.requestId)}, secret: ${JSON.stringify(request.secret)} });
-      const hasOwn = Object.hasOwn;
-      globalThis.__invokeOperation = () => {
-        const operations = globalThis.operations;
-        if (!operations || !hasOwn(operations, ${JSON.stringify(request.operation)}) || typeof operations[${JSON.stringify(request.operation)}] !== 'function') throw Error('Unknown app operation.');
-        const result = operations[${JSON.stringify(request.operation)}](ctx, input);
-        if (result && typeof result.then === 'function') throw Error('App operations must be synchronous.');
-        const output = stringify(result);
-        if (typeof output !== 'string') throw Error('App operation must return JSON.');
-        return output;
-      };
-    })();`;
-    const boot = vm.evalCode(bootstrap);
-    if (boot.error) {
-      boot.error.dispose();
-      throw guestFailure("App operation context could not be initialized.");
-    }
-    boot.value.dispose();
-    const invoke = vm.getProp(vm.global, "__invokeOperation");
-    const removed = vm.evalCode("delete globalThis.__invokeOperation;");
-    removed.dispose();
-    try {
-      const loaded = vm.evalCode(request.source, "app-backend.js");
-      if (loaded.error) {
-        loaded.error.dispose();
-        throw guestFailure("App operation source failed.");
-      }
+    };
+    state.activeCall = {
+      shouldInterrupt: () => (interrupted ||= performance.now() >= deadline),
+      query: callback(false),
+      execute: callback(true),
+      refuse,
+      attach,
+      localDate,
+    };
+    if (!sourceBytes) {
+      if (!room(request.source)) throw failGuest(memoryLimit);
+      const clockBefore = state.clockCalls,
+        randBefore = instance.randomState?.getBigUint64(0, true) ?? 0n,
+        loaded = vm.evalCode(request.source, "app-backend.js");
+      if (loaded.error) throw failGuest("App operation source failed.");
       loaded.value.dispose();
-      const result = vm.callFunction(invoke, vm.undefined);
-      if (refusal) {
-        result.dispose();
-        throw new AppBackendRuntimeError(refusal);
-      }
-      if (result.error) {
-        // No guest getters or coercion run while formatting an exception.
-        const failed = !interrupted && !exhausted();
-        const escaped =
-          failed && !resourceLimit
-            ? thrown.find(({ error }) => vm.sameValue(result.error!, error))?.refusal
-            : undefined;
-        result.error.dispose();
-        if (failed) {
-          if (resourceLimit) throw resourceLimit;
-          if (escaped) throw new AppBackendRuntimeError(escaped);
-        }
-        throw guestFailure("App operation failed.");
-      }
-      try {
-        if (vm.typeof(result.value) !== "string")
-          throw new Error("App operation must return JSON.");
-        return {
-          resultJson: boundedText(
-            vm.getString(result.value),
-            request.limits.resultBytes,
-            "Operation result",
-          ),
-          attachedFileIds: [...attachedFileIds],
-          metrics: {
-            statementCount: statements,
-            rowsRead,
-          },
+      if (persistent && !knownSource && instance.bootSnap && !state.tainted) {
+        const deterministic =
+          (instance.randomState?.getBigUint64(0, true) ?? 0n) === randBefore &&
+          state.clockCalls === clockBefore &&
+          !interrupted &&
+          !state.exhausted;
+        instance.sourceSnap = {
+          source: request.source,
+          stackBytes: request.limits.stackBytes,
+          bytes: deterministic
+            ? captureSnapshot(instance.raw, instance.bootSnap.length + MAX_SOURCE_SNAP_DELTA)
+            : undefined,
         };
-      } finally {
-        result.value.dispose();
       }
-    } finally {
-      invoke.dispose();
     }
+    const parts = [request.callerJson, request.inputJson, request.requestId, request.secret].map(
+      copy,
+    );
+    const args = parts.every(Boolean)
+      ? [parts[0]!, parts[1]!, vm.newNumber(request.nowMs), parts[2]!, parts[3]!]
+      : undefined;
+    if (!args || args[2].value === 0) throw failGuest(memoryLimit);
+    const init = vm.callFunction(initContext, vm.undefined, ...args);
+    if (init.error) throw failGuest("App operation context could not be initialized.");
+    init.value.dispose();
+    for (const h of args) h.dispose();
+    const operation = copy(request.operation);
+    if (!operation) throw failGuest(memoryLimit);
+    const result = vm.callFunction(runOperation, vm.undefined, operation);
+    if (refusal) throw new AppBackendRuntimeError(refusal);
+    if (result.error) {
+      // No guest getters or coercion run while formatting an exception.
+      const failed = !interrupted && !state.exhausted;
+      const escaped =
+        failed && !resourceLimit
+          ? thrown.find(({ error }) => vm.sameValue(result.error!, error))?.refusal
+          : undefined;
+      if (failed) {
+        if (resourceLimit) throw resourceLimit;
+        if (escaped) throw new AppBackendRuntimeError(escaped);
+      }
+      throw failGuest("App operation failed.");
+    }
+    if (vm.typeof(result.value) !== "string") {
+      cleanExit = true;
+      throw new Error("App operation must return JSON.");
+    }
+    const out = {
+      resultJson: boundedText(
+        vm.getString(result.value),
+        request.limits.resultBytes,
+        "Operation result",
+      ),
+      attachedFileIds: [...attachedFileIds],
+      metrics: { statementCount: statements, rowsRead },
+    };
+    cleanExit = true;
+    return out;
   } catch (error) {
     // A trap or a failed QuickJS assertion ends the operation's instance, and the operation's code caused it.
     if (error instanceof WebAssembly.RuntimeError) throw guestFailure("App operation failed.");
+    if (error instanceof AppBackendRuntimeError || error instanceof AppBackendLimitError)
+      cleanExit = true;
     throw error;
+  } finally {
+    state.activeCall = undefined;
+    if (!cleanExit || state.tainted) evictQuickJS(instance);
   }
 }

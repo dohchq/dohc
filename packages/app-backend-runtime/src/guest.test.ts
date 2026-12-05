@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import { evaluate, hasStatement, prepareQuickJS } from "./guest.ts";
+import { evaluate, hasStatement } from "./guest.ts";
 import type { GuestRequest } from "./guest.ts";
 import { DEFAULT_LIMITS } from "./protocol.ts";
 
@@ -82,16 +82,15 @@ describe("reusable guest evaluator", () => {
     }
   });
 
-  it("names the time limit for a bootstrap failure before loading app source", async () => {
+  it("names the time limit for a context initialization failure before invoking the operation", async () => {
     const clock = vi.spyOn(performance, "now").mockReturnValue(0);
     try {
       await withDatabase(async (db) => {
-        const operation = request("return null;", {
-          source: "invalid app source!",
+        const operation = request("throw new Error('must not run');", {
           inputJson: JSON.stringify(Array.from({ length: 10000 }, () => [1])),
           limits: {
             ...DEFAULT_LIMITS,
-            // Start the clock at zero, then expire it before bootstrap checks the deadline.
+            // Start the clock at zero, then expire it before context initialization checks the deadline.
             get evaluationMs() {
               clock.mockReturnValue(1251);
               return 1250;
@@ -119,7 +118,7 @@ describe("reusable guest evaluator", () => {
       message: "App operation context could not be initialized.",
     },
   ])(
-    "keeps a bootstrap failure's $cause cause before loading app source",
+    "keeps a context initialization failure's $cause cause before invoking the operation",
     async ({ inputJson, message }) => {
       const clock = vi.spyOn(performance, "now").mockReturnValue(0);
       try {
@@ -127,8 +126,7 @@ describe("reusable guest evaluator", () => {
           await expect(
             evaluate(
               db,
-              request("return null;", {
-                source: "invalid app source!",
+              request("throw new Error('must not run');", {
                 inputJson,
                 limits: { ...DEFAULT_LIMITS, memoryBytes: 16 * 1024 * 1024 },
               }),
@@ -272,20 +270,19 @@ describe("reusable guest evaluator", () => {
     });
   });
 
-  it("starts each operation in a new instance when the worker made one ahead", async () => {
+  it("restores full guest memory headroom between persistent operations and respects memory limit changes", async () => {
     await withDatabase(async (db) => {
       const persistent = { persistentConnection: true };
       const hold =
         "globalThis.held = []; for (let i = 0; i < 16; i++) held.push(new Uint8Array(1 << 20)); return held.length;";
-      for (let operation = 0; operation < 3; operation++) {
-        prepareQuickJS(DEFAULT_LIMITS.memoryBytes);
+      for (let operation = 0; operation < 4; operation++) {
         expect((await evaluate(db, request(hold), persistent)).resultJson).toBe("16");
       }
-      prepareQuickJS(DEFAULT_LIMITS.memoryBytes);
       const lowered = { limits: { ...DEFAULT_LIMITS, memoryBytes: 16 << 20 } };
       await expect(evaluate(db, request(hold, lowered), persistent)).rejects.toThrow(
         "App operation needed more than its 16 MiB memory limit, so it stopped.",
       );
+      expect((await evaluate(db, request(hold), persistent)).resultJson).toBe("16");
     });
   });
 
@@ -782,6 +779,558 @@ describe("guest memory", () => {
         );
       expect(outcomes).toContainEqual(expected);
       for (const outcome of outcomes) expect([expected, limit]).toContainEqual(outcome);
+    });
+  });
+
+  it("isolates memory, module closures, globals, and prototypes across same-source snapshot reuse", async () => {
+    await withDatabase(async (db) => {
+      const persistent = { persistentConnection: true };
+      db.prepare("INSERT INTO items VALUES(1, ?)").run(marker.repeat(40));
+      const sharedSource = `
+        let calls = 0;
+        const secretBox = [];
+        globalThis.operations = {
+          plant(ctx, input) {
+            calls += 1;
+            secretBox.push(ctx.secret, input.secret, ctx.caller.user);
+            globalThis.leaked = ctx.secret;
+            Object.prototype.polluted = input.secret;
+            ${plant}
+          },
+          probe(ctx, input) {
+            calls += 1;
+            const found = [${probes.map((p) => `${find}(${p})`).join(",")}];
+            return {
+              calls,
+              secretBoxLen: secretBox.length,
+              leaked: globalThis.leaked ?? null,
+              polluted: ({}).polluted ?? null,
+              caller: ctx.caller,
+              input,
+              secret: ctx.secret,
+              requestId: ctx.requestId,
+              anyBufferLeaked: found.some(Boolean),
+            };
+          },
+        };
+      `;
+      // Warm into sourceSnap on call 1; subsequent calls hit sourceSnap.
+      for (let i = 0; i < 2; i++) {
+        expect(
+          (
+            await evaluate(
+              db,
+              request("", {
+                source: sharedSource,
+                operation: "plant",
+                callerJson: '{"user":"alice"}',
+                inputJson: `{"secret":"secret-${i}"}`,
+                secret: `tok-${i}`,
+                requestId: `req-plant-${i}`,
+              }),
+              persistent,
+            )
+          ).resultJson,
+        ).toBe("4000");
+      }
+      const instantiate = vi.spyOn(WebAssembly, "instantiate");
+      try {
+        expect(
+          (
+            await evaluate(
+              db,
+              request("", {
+                source: sharedSource,
+                operation: "plant",
+                callerJson: '{"user":"alice"}',
+                inputJson: '{"secret":"top-secret"}',
+                secret: "tok-secret",
+                requestId: "req-plant-hit",
+              }),
+              persistent,
+            )
+          ).resultJson,
+        ).toBe("4000");
+        const probed = await evaluate(
+          db,
+          request("", {
+            source: sharedSource,
+            operation: "probe",
+            tables: ["dohc_receipts"],
+            readOnly: true,
+            callerJson: '{"user":"bob"}',
+            inputJson: '{"page":2}',
+            secret: "tok-bob",
+            requestId: "req-probe",
+          }),
+          persistent,
+        );
+        expect(instantiate).not.toHaveBeenCalled();
+        expect(JSON.parse(probed.resultJson)).toEqual({
+          calls: 1,
+          secretBoxLen: 0,
+          leaked: null,
+          polluted: null,
+          caller: { user: "bob" },
+          input: { page: 2 },
+          secret: "tok-bob",
+          requestId: "req-probe",
+          anyBufferLeaked: false,
+        });
+      } finally {
+        instantiate.mockRestore();
+      }
+    });
+  });
+
+  it("reseeds Math.random on snapshot reuse and skips post-source snapshots for top-level randomness or clock reads", async () => {
+    await withDatabase(async (db) => {
+      const persistent = { persistentConnection: true };
+      const randomSource = `
+        const savedRandom = Math.random;
+        globalThis.operations = {
+          sample() {
+            const desc = Object.getOwnPropertyDescriptor(Math, 'random');
+            let ctor = false;
+            try { new Math.random(); ctor = true; } catch {}
+            return {
+              a: Math.random(),
+              b: savedRandom(),
+              writable: desc.writable,
+              enumerable: desc.enumerable,
+              configurable: desc.configurable,
+              length: Math.random.length,
+              ctor,
+            };
+          },
+        };
+      `;
+      const seenA = new Set<number>();
+      const seenB = new Set<number>();
+      for (let i = 0; i < 8; i++) {
+        const parsed = JSON.parse(
+          (
+            await evaluate(
+              db,
+              request("", { source: randomSource, operation: "sample" }),
+              persistent,
+            )
+          ).resultJson,
+        ) as {
+          a: number;
+          b: number;
+          writable: boolean;
+          enumerable: boolean;
+          configurable: boolean;
+          length: number;
+          ctor: boolean;
+        };
+        expect(parsed.a).toBeGreaterThanOrEqual(0);
+        expect(parsed.a).toBeLessThan(1);
+        expect(parsed.b).toBeGreaterThanOrEqual(0);
+        expect(parsed.b).toBeLessThan(1);
+        expect(parsed).toMatchObject({
+          writable: true,
+          enumerable: false,
+          configurable: true,
+          length: 0,
+          ctor: false,
+        });
+        seenA.add(parsed.a);
+        seenB.add(parsed.b);
+      }
+      expect(seenA.size).toBe(8);
+      expect(seenB.size).toBe(8);
+
+      // Top-level Math.random() must not freeze across calls.
+      const topRandomSource =
+        "const r = Math.random(); globalThis.operations = { run() { return r; } };";
+      const topRandoms = new Set<number>();
+      for (let i = 0; i < 5; i++) {
+        topRandoms.add(
+          JSON.parse(
+            (await evaluate(db, request("", { source: topRandomSource }), persistent)).resultJson,
+          ),
+        );
+      }
+      expect(topRandoms.size).toBe(5);
+
+      // Top-level Date.now() must not freeze across calls.
+      let fakeNow = 1_700_000_000_000;
+      const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => (fakeNow += 100));
+      try {
+        const topDateSource =
+          "const t = Date.now(); globalThis.operations = { run() { return t; } };";
+        const timestamps: number[] = [];
+        for (let i = 0; i < 4; i++) {
+          timestamps.push(
+            JSON.parse(
+              (await evaluate(db, request("", { source: topDateSource }), persistent)).resultJson,
+            ),
+          );
+        }
+        expect(new Set(timestamps).size).toBe(4);
+      } finally {
+        dateSpy.mockRestore();
+      }
+
+      // Deterministic top-level override of Math.random stays preserved across snapshot hits.
+      const overriddenSource =
+        "Math.random = () => 0.25; globalThis.operations = { run() { return Math.random(); } };";
+      for (let i = 0; i < 4; i++) {
+        expect(
+          (await evaluate(db, request("", { source: overriddenSource }), persistent)).resultJson,
+        ).toBe("0.25");
+      }
+    });
+  });
+
+  it("resists top-level prototype poisoning, GC stress, stack limit drops, and bootstrap errors on warm snapshots", async () => {
+    await withDatabase(async (db) => {
+      const persistent = { persistentConnection: true };
+      const poisonedSource = `
+        Array.prototype[Symbol.iterator] = () => { throw new Error('poisoned iterator'); };
+        JSON.parse = () => { throw new Error('poisoned parse'); };
+        JSON.stringify = () => { throw new Error('poisoned stringify'); };
+        Object.freeze = () => { throw new Error('poisoned freeze'); };
+        Object.keys = () => { throw new Error('poisoned keys'); };
+        Object.hasOwn = () => false;
+        globalThis.Error = () => ({ message: 'poisoned' });
+        globalThis.operations = {
+          run(ctx, input) {
+            const garbage = [];
+            for (let i = 0; i < 2000; i++) garbage.push({ i, text: 'x'.repeat(256) });
+            delete globalThis.operations;
+            return {
+              ok: input.nested.value,
+              caller: ctx.caller.kind,
+              date: ctx.localDate('UTC'),
+              rows: ctx.db.query('SELECT count(*) AS n FROM items'),
+            };
+          },
+        };
+      `;
+      const instantiate = vi.spyOn(WebAssembly, "instantiate");
+      try {
+        for (let i = 0; i < 4; i++) {
+          const out = await evaluate(
+            db,
+            request("", {
+              source: poisonedSource,
+              inputJson: `{"nested":{"value":${i}}}`,
+              nowMs: Date.UTC(2026, 10, 24, 12, 0),
+            }),
+            persistent,
+          );
+          expect(JSON.parse(out.resultJson)).toEqual({
+            ok: i,
+            caller: "owner",
+            date: "2026-11-24",
+            rows: [{ n: 0 }],
+          });
+        }
+        // Warm snapshot still reports bootstrap invalid JSON cleanly.
+        await expect(
+          evaluate(db, request("", { source: poisonedSource, inputJson: "{" }), persistent),
+        ).rejects.toThrow("App operation context could not be initialized.");
+        // Zero Wasm re-instantiations across all 5 calls (hostRefs never tainted by GC or delete).
+        expect(instantiate).not.toHaveBeenCalled();
+      } finally {
+        instantiate.mockRestore();
+      }
+
+      // Lowering stackBytes invalidates sourceSnap so top-level recursion still fails.
+      const recursiveSource =
+        "function dive(n) { return n <= 0 ? 1 : 1 + dive(n - 1); } const depth = dive(600); globalThis.operations = { run() { return depth; } };";
+      for (let i = 0; i < 3; i++) {
+        expect(
+          (
+            await evaluate(
+              db,
+              request("", {
+                source: recursiveSource,
+                limits: { ...DEFAULT_LIMITS, stackBytes: 512 * 1024 },
+              }),
+              persistent,
+            )
+          ).resultJson,
+        ).toBe("601");
+      }
+      await expect(
+        evaluate(
+          db,
+          request("", {
+            source: recursiveSource,
+            limits: { ...DEFAULT_LIMITS, stackBytes: 16 * 1024 },
+          }),
+          persistent,
+        ),
+      ).rejects.toThrow("App operation source failed.");
+    });
+  });
+
+  it("keeps one-shot evaluations fresh and caps persistent workers to one Wasm instance across memory switches", async () => {
+    await withDatabase(async (db) => {
+      const instantiate = vi.spyOn(WebAssembly, "instantiate");
+      try {
+        // One-shot evaluations (persistentConnection: false) always instantiate a new Wasm instance.
+        for (let i = 0; i < 3; i++) {
+          expect((await evaluate(db, request("return 1;"))).resultJson).toBe("1");
+        }
+        expect(instantiate).toHaveBeenCalledTimes(3);
+
+        instantiate.mockClear();
+        const persistent = { persistentConnection: true };
+        const defaultReq = request("return 2;", {
+          limits: { ...DEFAULT_LIMITS, memoryBytes: 24 << 20 },
+        });
+        const bulkReq = request("return 3;", {
+          limits: { ...DEFAULT_LIMITS, memoryBytes: 32 << 20 },
+        });
+        // Prime 24 MiB, switch to 32 MiB, switch back to 24 MiB: each switch evicts the prior instance.
+        await evaluate(db, defaultReq, persistent);
+        const beforeSwitch = instantiate.mock.calls.length;
+        expect((await evaluate(db, bulkReq, persistent)).resultJson).toBe("3");
+        expect(instantiate.mock.calls.length).toBe(beforeSwitch + 1);
+        expect((await evaluate(db, bulkReq, persistent)).resultJson).toBe("3");
+        expect(instantiate.mock.calls.length).toBe(beforeSwitch + 1);
+        expect((await evaluate(db, defaultReq, persistent)).resultJson).toBe("2");
+        expect(instantiate.mock.calls.length).toBe(beforeSwitch + 2);
+      } finally {
+        instantiate.mockRestore();
+      }
+    });
+  });
+
+  it("evicts and recreates a persistent instance after a WebAssembly trap", async () => {
+    await withDatabase(async (db) => {
+      const persistent = { persistentConnection: true };
+      const trapSource = "globalThis.operations = { run() { return Date.now(); } };";
+      // Warm into cached 24 MiB instance + sourceSnap.
+      for (let i = 0; i < 3; i++) {
+        expect(
+          Number((await evaluate(db, request("", { source: trapSource }), persistent)).resultJson),
+        ).toBeGreaterThan(0);
+      }
+      const instantiate = vi.spyOn(WebAssembly, "instantiate");
+      const dateSpy = vi.spyOn(Date, "now").mockImplementationOnce(() => {
+        throw new WebAssembly.RuntimeError("simulated wasm trap");
+      });
+      try {
+        await expect(evaluate(db, request("", { source: trapSource }), persistent)).rejects.toThrow(
+          "App operation failed.",
+        );
+      } finally {
+        dateSpy.mockRestore();
+      }
+      try {
+        expect(instantiate).not.toHaveBeenCalled();
+        // Next persistent call must create a fresh Wasm instance rather than reusing the trapped one.
+        expect(
+          Number((await evaluate(db, request("", { source: trapSource }), persistent)).resultJson),
+        ).toBeGreaterThan(0);
+        expect(instantiate).toHaveBeenCalledTimes(1);
+      } finally {
+        instantiate.mockRestore();
+      }
+    });
+  });
+
+  it("matches one-shot, cold persistent, and warm persistent behavior across top-level allocations", async () => {
+    await withDatabase(async (db) => {
+      const persistent = { persistentConnection: true };
+      const largeInputJson = JSON.stringify(Array.from({ length: 8000 }, () => ({ x: 0 })));
+      const mem16 = { ...DEFAULT_LIMITS, memoryBytes: 16 << 20 };
+      const tightInputJson = JSON.stringify(Array.from({ length: 41000 }, () => ({ x: 0 })));
+
+      // Retained 18 MiB top-level buffer: all three modes hit the 24 MiB memory limit on the large input.
+      const retained18 = `
+        let available = true, held;
+        try { held = new ArrayBuffer(18 << 20); } catch { available = false; }
+        globalThis.operations = { run(_ctx, input) { return [available, input ? input.length : 0]; } };
+      `;
+      await expect(
+        evaluate(db, request("", { source: retained18, inputJson: largeInputJson })),
+      ).rejects.toThrow("App operation needed more than its 24 MiB memory limit, so it stopped.");
+      await expect(
+        evaluate(db, request("", { source: retained18, inputJson: largeInputJson }), persistent),
+      ).rejects.toThrow("App operation needed more than its 24 MiB memory limit, so it stopped.");
+      expect(
+        (await evaluate(db, request("", { source: retained18, inputJson: "null" }), persistent))
+          .resultJson,
+      ).toBe("[true,0]");
+      await expect(
+        evaluate(db, request("", { source: retained18, inputJson: largeInputJson }), persistent),
+      ).rejects.toThrow("App operation needed more than its 24 MiB memory limit, so it stopped.");
+
+      // Released 18 MiB top-level buffer: all three modes succeed identically.
+      const released18 = `
+        let available = true;
+        try { new ArrayBuffer(18 << 20); } catch { available = false; }
+        globalThis.operations = { run(_ctx, input) { return [available, input ? input.length : 0]; } };
+      `;
+      expect(
+        (await evaluate(db, request("", { source: released18, inputJson: largeInputJson })))
+          .resultJson,
+      ).toBe("[true,8000]");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: released18, inputJson: largeInputJson }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[true,8000]");
+      expect(
+        (await evaluate(db, request("", { source: released18, inputJson: "null" }), persistent))
+          .resultJson,
+      ).toBe("[true,0]");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: released18, inputJson: largeInputJson }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[true,8000]");
+
+      // Released 1,800 KiB top-level buffer on 16 MiB (cached in sourceSnap): cold and warm match one-shot identically.
+      const releasedMedium = `
+        let available = true;
+        try { new ArrayBuffer(1800 << 10); } catch { available = false; }
+        globalThis.operations = { run(_ctx, input) { return [available, input ? input.length : 0]; } };
+      `;
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: releasedMedium, inputJson: tightInputJson, limits: mem16 }),
+          )
+        ).resultJson,
+      ).toBe("[true,41000]");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: releasedMedium, inputJson: tightInputJson, limits: mem16 }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[true,41000]");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: releasedMedium, inputJson: "null", limits: mem16 }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[true,0]");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: releasedMedium, inputJson: tightInputJson, limits: mem16 }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[true,41000]");
+
+      // Retained 1,800 KiB top-level buffer on 16 MiB: all three modes hit the memory limit on the tight input.
+      const retainedMedium = `
+        let available = true, held;
+        try { held = new ArrayBuffer(1800 << 10); } catch { available = false; }
+        globalThis.operations = { run(_ctx, input) { return [available, input ? input.length : 0]; } };
+      `;
+      await expect(
+        evaluate(
+          db,
+          request("", { source: retainedMedium, inputJson: tightInputJson, limits: mem16 }),
+        ),
+      ).rejects.toThrow("App operation needed more than its 16 MiB memory limit, so it stopped.");
+      expect(
+        (
+          await evaluate(
+            db,
+            request("", { source: retainedMedium, inputJson: "null", limits: mem16 }),
+            persistent,
+          )
+        ).resultJson,
+      ).toBe("[true,0]");
+      await expect(
+        evaluate(
+          db,
+          request("", { source: retainedMedium, inputJson: tightInputJson, limits: mem16 }),
+          persistent,
+        ),
+      ).rejects.toThrow("App operation needed more than its 16 MiB memory limit, so it stopped.");
+    });
+  });
+
+  it("evaluates deterministic source once on a cache miss and zero times on a cache hit", async () => {
+    await withDatabase(async (db) => {
+      const persistent = { persistentConnection: true };
+      const heavySource = `
+        let sum = 0;
+        for (let i = 0; i < 400000; i++) sum = (sum + i) | 0;
+        globalThis.operations = { run() { return sum; } };
+      `;
+      const nowSpy = vi.spyOn(performance, "now");
+      try {
+        nowSpy.mockClear();
+        const oneShot = (await evaluate(db, request("", { source: heavySource }))).resultJson;
+        const oneShotInterruptChecks = nowSpy.mock.calls.length;
+
+        nowSpy.mockClear();
+        const coldMiss = (await evaluate(db, request("", { source: heavySource }), persistent))
+          .resultJson;
+        const coldMissInterruptChecks = nowSpy.mock.calls.length;
+
+        nowSpy.mockClear();
+        const warmHit = (await evaluate(db, request("", { source: heavySource }), persistent))
+          .resultJson;
+        const warmHitInterruptChecks = nowSpy.mock.calls.length;
+
+        expect(coldMiss).toBe(oneShot);
+        expect(warmHit).toBe(oneShot);
+        // QuickJS invokes the interrupt handler at fixed opcode intervals; a single source eval matches one-shot.
+        expect(oneShotInterruptChecks).toBeGreaterThan(20);
+        expect(Math.abs(coldMissInterruptChecks - oneShotInterruptChecks)).toBeLessThanOrEqual(5);
+        expect(warmHitInterruptChecks).toBeLessThanOrEqual(5);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+  });
+
+  it("keeps native Math.random throughput within the default time limit in persistent and one-shot modes", async () => {
+    await withDatabase(async (db) => {
+      const benchSource = `
+        globalThis.operations = {
+          run() {
+            let count = 0;
+            for (let i = 0; i < 3000000; i++) if (Math.random() < 0.5) count++;
+            return count;
+          },
+        };
+      `;
+      const oneShot = Number((await evaluate(db, request("", { source: benchSource }))).resultJson);
+      expect(oneShot).toBeGreaterThan(1_400_000);
+      expect(oneShot).toBeLessThan(1_600_000);
+      const firstPersistent = Number(
+        (await evaluate(db, request("", { source: benchSource }), { persistentConnection: true }))
+          .resultJson,
+      );
+      const secondPersistent = Number(
+        (await evaluate(db, request("", { source: benchSource }), { persistentConnection: true }))
+          .resultJson,
+      );
+      expect(firstPersistent).toBeGreaterThan(1_400_000);
+      expect(firstPersistent).toBeLessThan(1_600_000);
+      expect(secondPersistent).toBeGreaterThan(1_400_000);
+      expect(secondPersistent).toBeLessThan(1_600_000);
     });
   });
 });
