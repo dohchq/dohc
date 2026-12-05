@@ -1113,25 +1113,9 @@ function verbReturns(command: string, name: string): string {
     if (!Object.hasOwn(cliResultSchemas, socketVerb))
       throw new Error(`dohc ${command} ${name} has no result schema.`);
     const result = jsonSchema(cliResultSchemas[socketVerb as CliSocketVerb], "output");
-    // Refusals exit with their reason instead of printing JSON.
-    const printed = (branches(result) ?? [result]).filter(
-      (branch) =>
-        ![
-          "file",
-          "history",
-          "version",
-          "document",
-          "collection",
-          "automation",
-          "webhook",
-          "notes",
-          "update",
-          "sync",
-          "account",
-          "workspace",
-        ].includes(command) || branch.properties?.ok?.const !== false,
+    const shapes = (branches(result) ?? [result]).map((branch) =>
+      shapeText(branch).replace(/^\{ /, "{ schemaVersion, "),
     );
-    const shapes = printed.map((branch) => shapeText(branch).replace(/^\{ /, "{ schemaVersion, "));
     const socketNote = command === "access" ? ` Uses socket verb \`${socketVerb}\`.` : "";
     return `With \`--json\`, prints ${shapes.map((shape) => `\`${shape}\``).join(" or ")}.${socketNote}`;
   }

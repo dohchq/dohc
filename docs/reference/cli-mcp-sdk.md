@@ -1398,7 +1398,7 @@ Check for a dohc update, as the title bar's update button does.
 
 Prints this dohc's version and channel, and the update it found. While a check or download is running, it prints how far it got without checking again.
 
-With `--json`, prints `{ schemaVersion, ok: true, checked, state: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? } }`.
+With `--json`, prints `{ schemaVersion, ok: true, checked, state: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? } }` or `{ schemaVersion, ok: false, reason, state?: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? } }`.
 
 #### `dohc update download`
 
@@ -1410,7 +1410,7 @@ Download the dohc update the last check found.
 
 It starts the download and returns. Run dohc update check to follow it, then dohc update restart once it is ready.
 
-With `--json`, prints `{ schemaVersion, ok: true, state: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? } }`.
+With `--json`, prints `{ schemaVersion, ok: true, state: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? } }` or `{ schemaVersion, ok: false, reason, state?: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? } }`.
 
 #### `dohc update restart`
 
@@ -1422,7 +1422,7 @@ Restart dohc into the downloaded update, as the update button's Restart does.
 
 Every dohc window must agree first. A window with unsaved work asks its person, who can go back; dohc then stays open and this prints why. A window can still keep dohc open while it closes, so if dohc answers afterwards, it did not restart. It waits up to 45 seconds for that answer.
 
-With `--json`, prints `{ schemaVersion, ok: true, state: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? } }`.
+With `--json`, prints `{ schemaVersion, ok: true, state: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? } }` or `{ schemaVersion, ok: false, reason, state?: { status, message, currentVersion?, channel?, canCheck?, canInstall?, version?, percent?, installCommand?, failure? }, cancelled? }`.
 
 ### `dohc notices`
 
@@ -1528,7 +1528,7 @@ The address is a secret: anyone who has it can add records. dohc shows it once. 
 - `--collection <path>`: Required. The Collection's folder, relative to the workspace root.
 - `--form-fields <names>`: Make a website form address. Comma-separated field names to keep, such as email,source. dohc drops every other field.
 
-With `--json`, prints `{ schemaVersion, ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, pendingCount, recentDeliveries }, endpointUrl }`.
+With `--json`, prints `{ schemaVersion, ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, pendingCount, recentDeliveries }, endpointUrl }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc webhook update`
 
@@ -1544,7 +1544,7 @@ Pausing can drop deliveries that haven't reached the Collection yet, and resumin
 - `--pause`: Stop taking posts: the address answers 404.
 - `--resume`: Take posts again.
 
-With `--json`, prints `{ schemaVersion, ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, pendingCount, recentDeliveries } }`.
+With `--json`, prints `{ schemaVersion, ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, pendingCount, recentDeliveries } }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc webhook rotate`
 
@@ -1556,7 +1556,7 @@ Replace an incoming webhook's address with a new one.
 
 The old address stops working at once, so whatever posts to it breaks until it gets the new one. dohc shows the new address once. If you don't see the new address, the old one may already be gone: rotate again and give the sender that address. dohc webhook list shows each webhook's id.
 
-With `--json`, prints `{ schemaVersion, ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, pendingCount, recentDeliveries }, endpointUrl }`.
+With `--json`, prints `{ schemaVersion, ok: true, webhook: { webhookId, name, collectionPath, collectionId, paused, pauseReason, createdAtMs, updatedAtMs, lastDeliveryAtMs, form?, pendingCount, recentDeliveries }, endpointUrl }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc webhook delete`
 
@@ -1568,7 +1568,7 @@ Delete an incoming webhook. This can't be undone.
 
 The address answers 404 from then on, and deliveries that haven't reached the Collection are lost. Records already in the Collection stay. dohc webhook list shows each webhook's id.
 
-With `--json`, prints `{ schemaVersion, ok: true, webhookId }`.
+With `--json`, prints `{ schemaVersion, ok: true, webhookId }` or `{ schemaVersion, ok: false, reason }`.
 
 ### `dohc member-apps`
 
@@ -1686,7 +1686,7 @@ Stop this computer's sync after saving live document edits.
 
 - `--agent <name>`: Record this agent name when --as-agent is set.
 
-With `--json`, prints `{ schemaVersion, ok: true, workspaceId, workspaceSynced: false, syncPause?: { atMs, author } }`.
+With `--json`, prints `{ schemaVersion, ok: true, workspaceId, workspaceSynced: false, syncPause?: { atMs, author } }` or `{ schemaVersion, ok: false, reason }`.
 
 ### `dohc access`
 
@@ -1939,7 +1939,7 @@ Read the current Markdown, including edits in an open editor.
 
 Read before editing. Without --json, prints the Markdown byte for byte.
 
-With `--json`, prints `{ schemaVersion, ok: true, path, markdown }`.
+With `--json`, prints `{ schemaVersion, ok: true, path, markdown }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document held`
 
@@ -1951,7 +1951,7 @@ Show a change dohc held: the file's text and what saving the change would write.
 
 Prints null when nothing is held for the file.
 
-With `--json`, prints `{ schemaVersion, ok: true, change: { path, file, held } | { path, tooLarge: true } | { path, unavailable } | null }`.
+With `--json`, prints `{ schemaVersion, ok: true, change: { path, file, held } | { path, tooLarge: true } | { path, unavailable } | null }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document held-change`
 
@@ -1966,7 +1966,7 @@ held-change-stale: Run review again and use its new token for drop. held-change-
 - `--action <review|drop|undo>`: Review returns the token needed for Drop.
 - `--token <token>`: Use the review token for Drop or the Drop token for Undo.
 
-With `--json`, prints `{ schemaVersion, ok: true, path, token, authors, held, historyMomentId }`.
+With `--json`, prints `{ schemaVersion, ok: true, path, token, authors, held, historyMomentId }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document edit`
 
@@ -1983,7 +1983,7 @@ Use - as the body to read it from stdin. Use --text instead to supply the body a
 - `--find <markdown>`: Replace this exact, unique match. Omit to append.
 - `--request-id <key>`: Reuse this key when retrying the same edit, as with dohc_edit_document.
 
-With `--json`, prints `{ schemaVersion, ok: true, path, changed, warning? }`.
+With `--json`, prints `{ schemaVersion, ok: true, path, changed, warning? }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document create`
 
@@ -1998,7 +1998,7 @@ Use - as the body to read it from stdin. Use --text instead to supply Markdown. 
 - `--text <markdown>`: Use this Markdown as the body. An empty string is allowed.
 - `--agent <name>`: Record this agent name with the change.
 
-With `--json`, prints `{ schemaVersion, ok: true, path }`.
+With `--json`, prints `{ schemaVersion, ok: true, path }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document set-fields`
 
@@ -2014,7 +2014,7 @@ The change lands in the record's frontmatter, and record history attributes it t
 - `--fields-json <json>`: Set fields from a JSON object, such as {"points":3,"done":true,"tags":["a"],"due":null}.
 - `--agent <name>`: Record this agent name with the change.
 
-With `--json`, prints `{ schemaVersion, ok: true, recordPath }`.
+With `--json`, prints `{ schemaVersion, ok: true, recordPath }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document chats`
 
@@ -2026,7 +2026,7 @@ List chats linked to a workspace file.
 
 Chats follow the file across renames. Use chat show --peek with a thread ID to read it without marking it read.
 
-With `--json`, prints `{ schemaVersion, ok: true, path, fileObjectId, threads: { id, title, createdAtMs, updatedAtMs, linkedPathHint? }[] }`.
+With `--json`, prints `{ schemaVersion, ok: true, path, fileObjectId, threads: { id, title, createdAtMs, updatedAtMs, linkedPathHint? }[] }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document comment`
 
@@ -2044,7 +2044,7 @@ Use - as the body to read it from stdin. The first message allows at most 64 KiB
 - `--request-id <key>`: Set a key for safe retries. Use 1 to 64 printable ASCII characters. A retry with the same key and the same payload returns the existing result. A retry with the same key and a changed payload is refused.
 - `--run-id <id>`: Set the run ID. The value must not be empty. This flag overrides DOHC_RUN_ID.
 
-With `--json`, prints `{ schemaVersion, ok: true, path, threadId, messageId, warning? }`.
+With `--json`, prints `{ schemaVersion, ok: true, path, threadId, messageId, warning? }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document kept-edits`
 
@@ -2056,7 +2056,7 @@ List live documents whose edits the server refused or has not accepted yet, and 
 
 storedOn is this-computer, or server for a document the server hosts. A recovery of paused means the edits wait for you. Save a recovery copy, or try again. A new refusal changes the incident. When saveOnly is true, save a recovery copy instead. If recovery is unreadable, retry reads the edits again. A recovery of not-written or stopping means a Stop kept the edits. Run stop-again to finish it. A recovery of cannot-write means only a recovery copy can return the edits. Copied means a recovery copy of edits the server keeps is saved. If the server accepts a later edit to the document, copied returns to paused. Save another recovery copy to include that edit. A recovery of unreadable means dohc could not read the edits it keeps on this computer, and reason says why. Run retry-kept-edits to read them again. earlier is true when the server keeps the edits in an earlier copy of the workspace. Save a recovery copy to get them back; try again cannot reach them. pendingShare lists shared notes whose edits wait on this computer for the server. Each file holds older text until the server accepts them; document read returns the current text. pendingShareWhileOpen lists new notes shared by a link or with a person, which the server has no file for yet. Each file is current here and reaches the server once its editor in dohc is left. A share made on another computer counts after dohc next lists this workspace's shares.
 
-With `--json`, prints `{ schemaVersion, ok: true, keptEdits: { path, reason, storedOn, incident, recovery, earlier?: true, saveOnly?: true }[], pendingShare, pendingShareWhileOpen }`.
+With `--json`, prints `{ schemaVersion, ok: true, keptEdits: { path, reason, storedOn, incident, recovery, earlier?: true, saveOnly?: true }[], pendingShare, pendingShareWhileOpen }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document keep-outside-change`
 
@@ -2068,7 +2068,7 @@ Keep a live note's outside change as a copy and put the note's text back in its 
 
 Take the path from outside-changes. dohc saves the file's bytes beside it as a copy, then writes the note's last saved text into the file. kept is false when the file no longer holds an outside change.
 
-With `--json`, prints `{ schemaVersion, ok: true, path, kept }`.
+With `--json`, prints `{ schemaVersion, ok: true, path, kept }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document save-recovery-copy`
 
@@ -2080,7 +2080,7 @@ Save a document's kept edits next to it.
 
 Accepts every recovery but unreadable. With an incident from kept-edits, dohc saves exactly those kept edits. Without one, it saves edits a Stop could not write first. dohc writes a readable copy next to the document when it can read the edits as a document. Kept edits the note has no place for are listed at the end of the copy, and notInNote counts them. dohc also keeps a recovery package with every kept edit on this computer, in .dohc/local/live-recovery, which does not sync. For edits the server keeps, dohc then tells the server the copy is saved, and the recovery becomes copied. keptEdits is kept when the edits stay where storedOn says, and copied when the server may now release them. It is ended for edits a Stop could not write: dohc no longer keeps them, and the copy holds them, or the package when there is no copy. dohc writes these files itself, not as the agent that asked.
 
-With `--json`, prints `{ schemaVersion, ok: true, copyPath, packagePath, notInNote, folder, storedOn, keptEdits }`.
+With `--json`, prints `{ schemaVersion, ok: true, copyPath, packagePath, notInNote, folder, storedOn, keptEdits }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document retry-kept-edits`
 
@@ -2092,7 +2092,7 @@ Send a document's kept edits to the server once more.
 
 Take the incident from kept-edits. Accepts a recovery of paused, or copied for edits the server keeps. For unreadable, dohc reads the kept edits again. It fails with the reason while it still cannot read them. A not-written or stopping document needs stop-again instead. Run kept-edits again to follow it: retrying until the server answers, paused with a new incident if it refuses again.
 
-With `--json`, prints `{ schemaVersion, ok: true, path }`.
+With `--json`, prints `{ schemaVersion, ok: true, path }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document stop-again`
 
@@ -2104,7 +2104,7 @@ Stop live editing again for a document whose Stop kept its edits.
 
 Take the incident from kept-edits. Accepts a recovery of not-written or stopping. For not-written, dohc writes the kept edits into the file. For stopping, it asks the server again to stop live editing. keptEdits is recovered once the file holds the edits, kept while dohc still keeps them, and none when it kept none. dohc refuses while the document is open in an editor. Run kept-edits again to follow it.
 
-With `--json`, prints `{ schemaVersion, ok: true, path, keptEdits }`.
+With `--json`, prints `{ schemaVersion, ok: true, path, keptEdits }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document live`
 
@@ -2118,7 +2118,7 @@ status is ready, preparing, paused, unavailable, or retired once live editing st
 
 - `--cursor <cursor>`: Continue the previous page.
 
-With `--json`, prints `{ schemaVersion, ok: true, documents: { path, objectId, status, reason?, failure?, historyHeld?, canResume, record?, movedTo?, stopped?, stopping?: true, quarantine?, earlier?: true, saveOnly?: true, sessionEnded?: true, storedOn?, incident? }[], nextCursor }`.
+With `--json`, prints `{ schemaVersion, ok: true, documents: { path, objectId, status, reason?, failure?, historyHeld?, canResume, record?, movedTo?, stopped?, stopping?: true, quarantine?, earlier?: true, saveOnly?: true, sessionEnded?: true, storedOn?, incident? }[], nextCursor }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document stop`
 
@@ -2132,7 +2132,7 @@ Run resume to start live editing again. dohc records the Stop as this agent's wh
 
 - `--object-id <id>`: Stop the server's document with this objectId from live.
 
-With `--json`, prints `{ schemaVersion, ok: true, path, keptEdits, already?: true }`.
+With `--json`, prints `{ schemaVersion, ok: true, path, keptEdits, already?: true }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document resume`
 
@@ -2144,7 +2144,7 @@ Resume live editing for a document, as Resume does in Live documents.
 
 Accepts a document whose canResume is true in live. dohc sends this computer's unsent changes first, and records the Resume as this agent's when the server says this request resumed it. already is true when the document was already live. Then dohc records no one. Run live again to follow it: preparing until the server starts the document, then ready.
 
-With `--json`, prints `{ schemaVersion, ok: true, path, already?: true, ended?: true }`.
+With `--json`, prints `{ schemaVersion, ok: true, path, already?: true, ended?: true }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document outside-changes`
 
@@ -2177,7 +2177,7 @@ List a Collection's records and their field values.
 - `--limit <count>`: List at most this many records, up to 500.
 - `--cursor <json>`: Continue from the nextCursor an earlier query printed.
 
-With `--json`, prints `{ schemaVersion, ok: true, collection: { path, status, reasons }, records: { id, path, conflicted, values }[], groups: { value, records }[] | null, nextCursor: { sortValues, recordPath, recordId } | null }`.
+With `--json`, prints `{ schemaVersion, ok: true, collection: { path, status, reasons }, records: { id, path, conflicted, values }[], groups: { value, records }[] | null, nextCursor: { sortValues, recordPath, recordId } | null }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc collection read-record`
 
@@ -2192,7 +2192,7 @@ Name the record by its id, as collection query prints it.
 - `--history-limit <count>`: List at most this many field changes, up to 500. The default is 50.
 - `--before <history-id>`: List the changes before this historyId from an earlier read.
 
-With `--json`, prints `{ schemaVersion, ok: true, collection: { path, status, reasons }, record: { id, path, conflicted, values }, history: { historyId, field, previous, next, authorOriginId, actorKind, onBehalfOf, depth, recordedAtMs, linkAuthor, automationRun }[] }`.
+With `--json`, prints `{ schemaVersion, ok: true, collection: { path, status, reasons }, record: { id, path, conflicted, values }, history: { historyId, field, previous, next, authorOriginId, actorKind, onBehalfOf, depth, recordedAtMs, linkAuthor, automationRun }[] }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc collection create-record`
 
@@ -2208,7 +2208,7 @@ The name is the file name without .md.
 - `--fields-json <json>`: Set fields from a JSON object, such as {"points":3,"done":true,"tags":["a"],"due":null}.
 - `--record-id <id>`: Give the record this id: rec_ and 26 characters from a to z and 2 to 7.
 
-With `--json`, prints `{ schemaVersion, ok: true, recordId, recordPath, kept? }`.
+With `--json`, prints `{ schemaVersion, ok: true, recordId, recordPath, kept? }` or `{ schemaVersion, ok: false, reason, partial?: { kind: "partial", created, failedStage, reason, retry } }`.
 
 #### `dohc collection validate`
 
@@ -3312,7 +3312,7 @@ dohc file duplicate <path> [options]
 
 Duplicate one file beside its source.
 
-With `--json`, prints `{ schemaVersion, ok: true, operationId, undo: { available: true } | { available: false, reason, paths }, path, materialized }`.
+With `--json`, prints `{ schemaVersion, ok: true, operationId, undo: { available: true } | { available: false, reason, paths }, path, materialized }` or `{ schemaVersion, ok: false, reason }`.
 
 ### `dohc history`
 
@@ -3330,7 +3330,7 @@ List the paths changed by one operation.
 
 - `--cursor <cursor>`: Continue from the cursor on the previous operation page.
 
-With `--json`, prints `{ schemaVersion, ok: true, operationId, members: { momentId, operation, path, beforePath? }[], withoutHistory?, links?: { state: "updating" } | { state: "done", documents, unchecked, uncheckedCount }, nextCursor }`.
+With `--json`, prints `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: true, operationId, members: { momentId, operation, path, beforePath? }[], withoutHistory?, links?: { state: "updating" } | { state: "done", documents, unchecked, uncheckedCount }, nextCursor }`.
 
 #### `dohc history undo`
 
@@ -3340,7 +3340,7 @@ dohc history undo <operation> [options]
 
 Undo a delete, move, or rename recorded in History.
 
-With `--json`, prints `{ schemaVersion, ok: true, tracked: { state, momentCount }, restored, remaining: { path, reason, retry }[] }`.
+With `--json`, prints `{ schemaVersion, ok: false, reason, refusal: { code: "old-path-occupied", path } | { code: "live-page-owned", path } | { code: "unexplained" } }` or `{ schemaVersion, ok: true, tracked: { state, momentCount }, restored, remaining: { path, reason, retry }[] }`.
 
 #### `dohc history list`
 
@@ -3354,7 +3354,7 @@ With a path, list that file's own changes, across its renames. Each line starts 
 
 - `--limit <count>`: List at most this many changes. The default is 50, the most 500.
 
-With `--json`, prints `{ schemaVersion, changes: { operationId?, id, recordedAtMs, source: "workspace-engine", operation, path, versionId, authors?, fileCount: 1, files? }[], count, totalAvailable, hasMore, cursorMs }`.
+With `--json`, prints `{ schemaVersion, changes: { operationId?, id, recordedAtMs, source: "workspace-engine", operation, path, versionId, authors?, fileCount: 1, files? }[], count, totalAvailable, hasMore, cursorMs }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 #### `dohc history show`
 
@@ -3368,7 +3368,7 @@ Find the change's ID with history list. With --json, print both sides and the ch
 
 - `--before`: Print the text from before the change instead.
 
-With `--json`, prints `{ schemaVersion, ok: true, change: { operationId?, id, recordedAtMs, source: "workspace-engine", operation, path, versionId, authors?, fileCount: 1, files, before, after } }`.
+With `--json`, prints `{ schemaVersion, ok: true, change: { operationId?, id, recordedAtMs, source: "workspace-engine", operation, path, versionId, authors?, fileCount: 1, files, before, after } }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "untracked", reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 #### `dohc history undo-agent-run`
 
@@ -3380,7 +3380,7 @@ Undo safe file changes saved during an agent run.
 
 Pass the planToken returned by `dohc history agent-run-plan <agent-run-id>`. Recorded in History as an agent undo on behalf of the local owner; refused for connected agents, dohc-managed or active runs, automation chains, received shares, and read-only workspaces. Skips files with later edits, renames, path collisions, live editors, open desktop windows, Collections, created drawings, or protection.
 
-With `--json`, prints `{ schemaVersion, ok: true, agentRunId, correlationId, truncated, restored: { path, restored, restoredMomentId }[], skipped: { path, reason, detail }[], failed: { path, detail }[], policyUnreadable? }`.
+With `--json`, prints `{ schemaVersion, ok: true, agentRunId, correlationId, truncated, restored: { path, restored, restoredMomentId }[], skipped: { path, reason, detail }[], failed: { path, detail }[], policyUnreadable? }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc history agent-run-plan`
 
@@ -3410,7 +3410,7 @@ A version's madeFromVersionId is the id of the version it was made from. Archive
 
 - `--archived`: Include archived versions.
 
-With `--json`, prints `{ schemaVersion, ok: true, versions: { kind, id, name, createdAtMs, canMergeIntoMain, madeFromVersionId?, archivedAtMs? }[], activeVersionId }`.
+With `--json`, prints `{ schemaVersion, ok: true, versions: { kind, id, name, createdAtMs, canMergeIntoMain, madeFromVersionId?, archivedAtMs? }[], activeVersionId }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc version compare`
 
@@ -3424,7 +3424,7 @@ Name a version by its name or ID, as version list prints them. With --json, prin
 
 - `--after <path>`: Continue after this path from the previous page.
 
-With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, files: { path, status, currentText?, incomingText?, binary? }[], nextAfterPath }`.
+With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, files: { path, status, currentText?, incomingText?, binary? }[], nextAfterPath }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 #### `dohc version conflicts`
 
@@ -3438,7 +3438,7 @@ With --json, print each conflict's sides.
 
 - `--after <conflict>`: Continue after this conflict ID from the previous page.
 
-With `--json`, prints `{ schemaVersion, ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId }`.
+With `--json`, prints `{ schemaVersion, ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 #### `dohc version create`
 
@@ -3448,7 +3448,7 @@ dohc version create <name> [options]
 
 Create a version from the active one and switch to it.
 
-With `--json`, prints `{ schemaVersion, ok: true, version: { id, name } }`.
+With `--json`, prints `{ schemaVersion, ok: true, version: { id, name } }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc version switch`
 
@@ -3460,7 +3460,7 @@ Switch the workspace folder to a version.
 
 Name a version by its name or ID, as version list prints them.
 
-With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, changedFileCount }`.
+With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, changedFileCount }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc version merge`
 
@@ -3472,7 +3472,7 @@ Merge a version into Main.
 
 Only versions made from Main can merge into Main. Prints the open conflicts the merge leaves.
 
-With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId }`.
+With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 #### `dohc version update`
 
@@ -3484,7 +3484,7 @@ Bring Main's changes into a version made from Main.
 
 Prints the open conflicts the update leaves. A protected file both sides changed stays as the version has it.
 
-With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, skippedProtectedFileCount }`.
+With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, skippedProtectedFileCount }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 #### `dohc version archive`
 
@@ -3496,7 +3496,7 @@ Archive a version.
 
 An archived version keeps its files and leaves the version menu. Main, the active version, and versions with open conflicts can't be archived.
 
-With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, archived }`.
+With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, archived }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc version restore`
 
@@ -3508,7 +3508,7 @@ Restore an archived version.
 
 Returns an archived version to the version menu.
 
-With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, archived }`.
+With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, archived }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc version resolve`
 
@@ -3523,7 +3523,7 @@ Use - to read the combined text from stdin. Give exactly one of --keep, --text o
 - `--keep <side>`: Keep current or incoming, as version conflicts names the sides.
 - `--text <text>`: Replace both sides with this combined text.
 
-With `--json`, prints `{ schemaVersion, ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId }`.
+With `--json`, prints `{ schemaVersion, ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 ### `dohc automation`
 
@@ -3539,7 +3539,7 @@ dohc automation list <collection> [options]
 
 Read a Collection's automation definitions and on/off file state.
 
-With `--json`, prints `{ schemaVersion, ok: true, definitions }`.
+With `--json`, prints `{ schemaVersion, ok: true, definitions }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc automation host`
 
@@ -3563,7 +3563,7 @@ Apply again a change a server automation saved when a shared file did not accept
 
 dohc automation run <collection> <automation> <run> --server lists each change, with the record to apply on the last refused change to each field. Writes the saved value as you, with your current access, only while the field still holds what it held before the run. The run's Undo reverses it.
 
-With `--json`, prints `{ schemaVersion, ok: true, status: "applied", recordPath, field, shared }`.
+With `--json`, prints `{ schemaVersion, ok: true, status: "applied", recordPath, field, shared }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc automation use-server`
 
@@ -3577,7 +3577,7 @@ Only the owner's own agents can move them, from a synced workspace. While a comp
 
 - `--generation <n>`: Required. The generation dohc automation host printed.
 
-With `--json`, prints `{ schemaVersion, ok: true, outcome, generation, handoverFrom }`.
+With `--json`, prints `{ schemaVersion, ok: true, outcome, generation, handoverFrom }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc automation switch`
 
@@ -3591,7 +3591,7 @@ Switch one automation on or off in its file.
 - `--submit-id <id>`: Identify this switch. After an unknown save, read definitions and sync state before retrying.
 - `--reformat`: Confirm losing comments and hand formatting in automations.yaml.
 
-With `--json`, prints `{ schemaVersion, ok: true, result }`.
+With `--json`, prints `{ schemaVersion, ok: true, result }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc automation buttons`
 
@@ -3603,7 +3603,7 @@ Inspect Button fields and the actions they require you to confirm.
 
 - `--table <table>`: Inspect the buttons in this dataset table.
 
-With `--json`, prints `{ schemaVersion, ok: true, buttons: { field, table?, state }[] }`.
+With `--json`, prints `{ schemaVersion, ok: true, buttons: { field, table?, state }[] }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc automation runs`
 
@@ -3618,7 +3618,7 @@ Lists 20 runs at a time, newest first, as the Automations panel does. Each line 
 - `--page <page>`: List the older runs the last line of an earlier listing names.
 - `--server`: List the runs of the workspace's self-hosted server instead.
 
-With `--json`, prints `{ schemaVersion, ok: true, runs: { run, state, error, createdAtMs, updatedAtMs, trigger, definitionChanged, neverStarted, chainStopped, undone, unsentChangesLost?: true, changes }[], next }`.
+With `--json`, prints `{ schemaVersion, ok: true, runs: { run, state, error, createdAtMs, updatedAtMs, trigger, definitionChanged, neverStarted, chainStopped, undone, unsentChangesLost?: true, changes }[], next }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc automation run`
 
@@ -3632,7 +3632,7 @@ Steps count from 1 in the order automations.yaml lists them, including the steps
 
 - `--server`: Show a run of the workspace's self-hosted server. It lists what the run changed, without steps.
 
-With `--json`, prints `{ schemaVersion, ok: true, run: { run, state, error, createdAtMs, updatedAtMs, trigger, definitionChanged, neverStarted, chainStopped, undone, unsentChangesLost?: true, findMs?, planMs?, writeMs?, writeCount?, steps, failedStep, startsOver } | { run, state, error, createdAtMs, updatedAtMs, trigger, definitionChanged, neverStarted, chainStopped, undone, unsentChangesLost?: true, server: true, changes } }`.
+With `--json`, prints `{ schemaVersion, ok: true, run: { run, state, error, createdAtMs, updatedAtMs, trigger, definitionChanged, neverStarted, chainStopped, undone, unsentChangesLost?: true, findMs?, planMs?, writeMs?, writeCount?, steps, failedStep, startsOver } | { run, state, error, createdAtMs, updatedAtMs, trigger, definitionChanged, neverStarted, chainStopped, undone, unsentChangesLost?: true, server: true, changes } }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc automation retry`
 
@@ -3646,7 +3646,7 @@ Only the computer that ran it can try a run again. Anywhere else, the command na
 
 - `--start-over`: Run it from the first step when the automation changed since the run failed. This can repeat changes the run already made.
 
-With `--json`, prints `{ schemaVersion, ok: true, status: "queued" }`.
+With `--json`, prints `{ schemaVersion, ok: true, status: "queued" }` or `{ schemaVersion, ok: false, status: "switched-off", reason, target: { recovery: "automation-controls", automation, path } }` or `{ schemaVersion, ok: false, status: "definition-changed", repeatsMessages, repeatsWebhooks?, reason }` or `{ schemaVersion, ok: false, reason, notice?: { title, body } }`.
 
 #### `dohc automation press`
 
@@ -3662,7 +3662,7 @@ Name the record by its id, or a dataset record by its primary key as JSON. The p
 - `--confirm <action>`: Run this action, which dohc cannot undo. The press names each action it would run. Repeat for more actions.
 - `--request-id <id>`: Send the same id again, after a timeout for example, to get the same press instead of a second one.
 
-With `--json`, prints `{ schemaVersion, ok: true, run, outcome, error, waiting }` or `{ schemaVersion, ok: true, relayed: true }`.
+With `--json`, prints `{ schemaVersion, ok: true, run, outcome, error, waiting }` or `{ schemaVersion, ok: true, relayed: true }` or `{ schemaVersion, ok: false, reason, confirm: { name, label }[] }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc automation validate`
 
@@ -3707,7 +3707,7 @@ dohc reads the account password from stdin, or asks for it when stdin is a termi
 - `--server <address>`: Use server from deletePreview. Required.
 - `--preview-token <token>`: Use previewToken from deletePreview. Required.
 
-With `--json`, prints `{ schemaVersion, ok: true, finished, email, server, disconnectError }`.
+With `--json`, prints `{ schemaVersion, ok: true, finished, email, server, disconnectError }` or `{ schemaVersion, ok: false, code, reason }`.
 
 ### `dohc workspace`
 
@@ -3739,7 +3739,7 @@ Report this workspace's role (owner, joined, or shared-view) and live sync state
 
 Asks the running dohc app without starting or waiting on a cold workspace engine. In a joined workspace or received share, omits owner sync details. For shared-note pendingShare and kept edits from the CLI, run dohc document kept-edits --json.
 
-With `--json`, prints `{ schemaVersion, ok: true, workspaceId, role, synced, scope, serverUrl?, syncPause?: { atMs, author }, sync?: { state, pendingChangeCount, lastSyncedAtMs, conflictCount, caughtUp, updateRequired? }, syncFailure?: { code, message, detail }, collectionsWaiting?, heldFiles?: { count, files, message } }`.
+With `--json`, prints `{ schemaVersion, ok: true, workspaceId, role, synced, scope, serverUrl?, syncPause?: { atMs, author }, sync?: { state, pendingChangeCount, lastSyncedAtMs, conflictCount, caughtUp, updateRequired? }, syncFailure?: { code, message, detail }, collectionsWaiting?, heldFiles?: { count, files, message } }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc workspace search`
 

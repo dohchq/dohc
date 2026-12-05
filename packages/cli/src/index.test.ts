@@ -445,7 +445,13 @@ it("lists, saves, tries again and stops again kept edits with only the caller's 
     stdout: "",
     stderr: "dohc has no kept edits for this file.\n",
   });
-  expect(await refused(true)).toMatchObject({ exitCode: 1, stderr: "" });
+  const printed = await refused(true);
+  expect(printed).toMatchObject({ exitCode: 1, stderr: "" });
+  expect(JSON.parse(printed.stdout)).toEqual({
+    schemaVersion: 3,
+    ok: false,
+    reason: "dohc has no kept edits for this file.",
+  });
 });
 
 it("lists Button inspection states and confirmations through the desktop socket", async () => {
