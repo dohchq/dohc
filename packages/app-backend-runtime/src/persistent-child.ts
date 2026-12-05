@@ -74,6 +74,8 @@ let config: OpenRequest;
 let cursor: DatasetCursor;
 // Each approved table's columns in the order a changeset records them. The schema is fixed while the worker is open.
 let columns: Record<string, string[]>;
+// Approved tables whose SQL names DEFERRABLE. Only a deferred key can outlive the statement that broke it.
+let deferredKeyTables: string[];
 let pending: { id: string; changesetSha256: string } | undefined;
 let transaction = false;
 let queryOnly = false;
@@ -255,6 +257,20 @@ const foreignKeysHold = (database: DatabaseSync) =>
     databaseBytes(database),
     () => database.prepare("PRAGMA foreign_key_check").iterate().next().done === true,
   );
+// With foreign keys on, SQLite refuses an immediate key's violation at the end of its statement.
+const writeKeysHold = (database: DatabaseSync) =>
+  database.prepare("PRAGMA foreign_keys").get()?.foreign_keys !== 1
+    ? foreignKeysHold(database)
+    : !deferredKeyTables.length ||
+      datasetCheck(databaseBytes(database), () =>
+        deferredKeyTables.every(
+          (table) =>
+            database
+              .prepare(`PRAGMA foreign_key_check("${table.replaceAll('"', '""')}")`)
+              .iterate()
+              .next().done === true,
+        ),
+      );
 
 function initialize(input: OpenRequest): DatasetCursor {
   if (db) reject("invalid_state", "The worker is already open.");
@@ -341,6 +357,12 @@ function initialize(input: OpenRequest): DatasetCursor {
         .all()
         .map((column) => String(column.name)),
     ]),
+  );
+  const tableSql = opened.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?");
+  deferredKeyTables = config.tables.filter((table) =>
+    sqlTokens(String(tableSql.get(table)?.sql)).some(
+      (token) => !token.quoted && token.value === "deferrable",
+    ),
   );
   cursor = { ...config.cursor };
   return cursor;
@@ -470,7 +492,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
       rollback();
     } else {
       progress("checking the action's foreign keys");
-      if (!foreignKeysHold(db))
+      if (!writeKeysHold(db))
         reject("invalid_changeset", "This change breaks a foreign key between records.");
       if (changeset.byteLength > config.limits.databaseBytes)
         throw new AppBackendLimitError(

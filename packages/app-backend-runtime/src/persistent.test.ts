@@ -770,6 +770,76 @@ it("clears query_only after a refused or failing read-only action and still enfo
   });
 });
 
+it("checks only tables with deferred foreign keys after a write and still refuses a deferred violation", async () => {
+  await fixture(async ({ open }) => {
+    // A step that reports a CPU budget is a dataset check, such as a foreign-key scan.
+    const budgeted: string[] = [];
+    const launch: AppRuntimeLauncher = (options) => {
+      const child = spawn(process.execPath, [options.entryPath], {
+        cwd: options.cwd,
+        env: options.env,
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+        serialization: "advanced",
+        windowsHide: true,
+      });
+      child.on("message", (message: { progress?: string; cpuBudgetMs?: number }) => {
+        if (message?.cpuBudgetMs !== undefined) budgeted.push(message.progress!);
+        options.onMessage(message);
+      });
+      child.on("error", options.onError);
+      child.on("close", options.onExit);
+      return {
+        postMessage: (message) => child.send(message as object),
+        kill: () => child.kill("SIGKILL"),
+      };
+    };
+    const immediate = await open(
+      {
+        schemaSql:
+          "CREATE TABLE parents(id INTEGER PRIMARY KEY); CREATE TABLE items(id INTEGER PRIMARY KEY,parent INTEGER REFERENCES parents(id));",
+        tables: ["parents", "items"],
+      },
+      launch,
+    );
+    budgeted.length = 0;
+    const write = (sql: string) => ({
+      ...operation(),
+      source: `globalThis.operations={run(ctx){${sql};return 1;}}`,
+    });
+    await expect(
+      immediate.prepare({
+        ...write("ctx.db.execute('INSERT INTO items VALUES(1,9)')"),
+        tables: ["parents", "items"],
+      }),
+    ).rejects.toThrow("App operation failed.");
+    await immediate.prepare({
+      ...write(
+        "ctx.db.execute('INSERT INTO parents VALUES(1)');ctx.db.execute('INSERT INTO items VALUES(1,1)')",
+      ),
+      tables: ["parents", "items"],
+    });
+    expect(budgeted).toEqual([]);
+
+    const accountingSql = await readFile(
+      new URL("../../../examples/accounting/schema.sql", import.meta.url),
+      "utf8",
+    );
+    const tables = [...accountingSql.matchAll(/^CREATE TABLE (\w+)/gm)].map((match) => match[1]!);
+    const deferred = await open({ schemaSql: accountingSql, tables }, launch);
+    budgeted.length = 0;
+    // Lines go in before their entry, so only the deferred key can catch a line with no entry.
+    await expect(
+      deferred.prepare({
+        ...write(
+          "ctx.db.execute(\"INSERT INTO journal_lines(id,entry_id,line_no,account_id,debit_cents,credit_cents) VALUES('l1','missing',1,'1000',100,0)\")",
+        ),
+        tables,
+      }),
+    ).rejects.toMatchObject({ code: "invalid_changeset" });
+    expect(budgeted).toEqual(["checking the action's foreign keys"]);
+  });
+});
+
 it("elides unchanged source on IPC without desyncing when a queued operation expires", async () => {
   await fixture(async ({ open }) => {
     const sentSources: Array<string | undefined> = [];
