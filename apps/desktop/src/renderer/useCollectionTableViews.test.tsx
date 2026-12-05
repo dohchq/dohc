@@ -546,6 +546,43 @@ it("deletes a view from the list of views with the same notice and Undo as its t
   });
   await waitFor(() => expect(file.views().map((view) => view.name)).toEqual(["Unpaid"]));
 });
+it("offers Try again when a deleted view's Undo cannot write", async () => {
+  const file = viewsFile(),
+    onError = vi.fn(),
+    onNotice = vi.fn();
+  render(
+    <Views
+      workspaceId="w"
+      dataset={dataset}
+      tableId={id(2)}
+      onError={onError}
+      onNotice={onNotice}
+    />,
+  );
+  await ready();
+  await act(async () => {
+    await latest!.create({ name: "Unpaid", kind: "table" });
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Views" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete view Unpaid" }));
+  await waitFor(() => expect(onNotice).toHaveBeenCalledOnce());
+  backend.writeWorkspaceText.mockRejectedValueOnce(Error("The disk is full."));
+  await act(async () => {
+    (onNotice.mock.calls[0]![1] as () => void)();
+  });
+  await waitFor(() =>
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      "dohc could not put this view back.",
+      expect.any(Error),
+      expect.any(Function),
+    ),
+  );
+  expect(file.views()).toEqual([]);
+  await act(async () => {
+    (onError.mock.calls[0]![2] as () => void)();
+  });
+  await waitFor(() => expect(file.views().map((view) => view.name)).toEqual(["Unpaid"]));
+});
 it("opens the list of views with Undo view deletion when the page has no notices", async () => {
   const file = viewsFile();
   render(<Views workspaceId="w" dataset={dataset} tableId={id(2)} onError={vi.fn()} />);

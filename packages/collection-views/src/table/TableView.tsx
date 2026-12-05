@@ -395,7 +395,6 @@ export const NO_STATUSES: TableCellStatuses = {
   subscribe: () => () => undefined,
   get: () => undefined,
 };
-/** Draws the caller again whenever any cell's status changes. */
 export function useStatusesChange(statuses: TableCellStatuses): number {
   const [version, changed] = useReducer((count: number) => count + 1, 0);
   useEffect(() => statuses.subscribe(changed), [statuses]);
@@ -999,7 +998,7 @@ export function TableView({
   const pinRun = useRef(0);
   const saves = useRef(0);
   const arriving = useRef(new Set<string>());
-  const away = useRef(false);
+  const outside = useRef(false);
   const unpin = () => {
     pinRun.current += 1;
     setPinned((pins) => (pins.size === 0 ? pins : new Map()));
@@ -1350,6 +1349,7 @@ export function TableView({
       // A press on another cell of the row, or on New record, stays with the row.
       if (away) {
         if (press.current === null && !leaveNewRow()) pressHeld.current = true;
+        else if (outside.current) unpin();
         return;
       }
       reveal.current = true;
@@ -1360,6 +1360,7 @@ export function TableView({
       if (next >= 0) select(newRowIndex, next);
       return;
     }
+    if (away && outside.current) unpin();
     if (away) return;
     reveal.current = true;
     if (!to || !editingField) return;
@@ -1415,7 +1416,7 @@ export function TableView({
       press.current = "row";
     // An open editor of the row saves what it holds, then closes, and the row is left then.
     else if (!editingNew && !leaveNewRow()) pressHeld.current = true;
-    away.current = press.current === null && !scrollRef.current?.contains(target);
+    outside.current = press.current === null && !scrollRef.current?.contains(target);
   };
   useEffect(() => {
     const down = (event: PointerEvent) => pressed.current(event);
@@ -1921,7 +1922,7 @@ export function TableView({
       // and never over a menu of the page that holds the table.
       className={`isolate h-full overflow-auto ${at ? "outline-none" : "focus-visible:-outline-offset-2"}`}
       onKeyDown={onGridKeyDown}
-      onFocus={() => (away.current = false)}
+      onFocus={() => (outside.current = false)}
       onBlur={(event) => {
         const from = event.target;
         const to = event.relatedTarget;
@@ -1939,12 +1940,13 @@ export function TableView({
         }
         // Focus moved out of the table, as F6 or a press outside does, leaves the new row, then sorts made rows.
         if (
-          !(to instanceof Element || away.current) ||
+          !(to instanceof Element || outside.current) ||
           event.currentTarget.contains(to) ||
           to?.closest("[data-starts-new-record]")
         )
           return;
-        if (hasDraft && !leaveNewRow()) return;
+        const editorKeptRow = editingNew && !editingPickerWidth && newRow.row() !== null;
+        if (hasDraft && (editorKeptRow || !leaveNewRow())) return;
         unpin();
       }}
     >

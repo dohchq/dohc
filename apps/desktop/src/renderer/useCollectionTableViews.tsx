@@ -358,7 +358,7 @@ export function useCollectionTableViews(props: {
         signal,
       );
     } catch (error) {
-      onError("dohc could not put this view back.", error);
+      onError("dohc could not put this view back.", error, () => void restoreDeleted(view));
       return;
     }
     if (controller.current.signal.aborted) return;

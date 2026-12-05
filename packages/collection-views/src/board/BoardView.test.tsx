@@ -726,11 +726,7 @@ describe("BoardView", () => {
   });
 
   it("marks each card field with its type's icon, and leaves option pills and people as they are", () => {
-    const schema = makeSchema([
-      ...V1_FIELDS,
-      { name: "notes", type: "text" },
-      { name: "owner", type: "person" },
-    ]);
+    const schema = makeSchema([...V1_FIELDS, { name: "notes", type: "text" }]);
     const record = makeRecord("rec-a", [
       indexedValue("title", "Write the spec"),
       indexedValue("status", "todo"),

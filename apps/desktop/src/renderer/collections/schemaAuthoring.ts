@@ -139,7 +139,6 @@ export function renameView(schema: CollectionSchema, from: string, to: string): 
   };
 }
 
-/** A view and its place among the views, so its deletion can be undone. */
 export function viewPlace(schema: CollectionSchema, name: string): [ViewDefinition, number] | null {
   const index = schema.views.findIndex((view) => view.name === name);
   return index < 0 ? null : [schema.views[index]!, index];

@@ -80,7 +80,6 @@ export interface CalendarRecordEvent {
   start: Date;
   end: Date;
   dotClass?: string;
-  /** The date field's change the host has not confirmed. */
   status?: TableCellStatus;
 }
 

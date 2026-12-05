@@ -594,6 +594,56 @@ describe("a new record's row", () => {
     expect(newRow().textContent).toContain("Bob");
   });
 
+  it("keeps the row and text its field cannot take through a press outside where focus cannot go", () => {
+    const { saves } = setup();
+    press(addRow());
+    type("Milk", "Tab");
+    key("a");
+    fireEvent.change(editorInput(), { target: { value: "abc" } });
+    const heading = document.body.appendChild(document.createElement("h1"));
+    press(heading);
+    heading.remove();
+    expect(saves).toHaveLength(0);
+    expect(editorInput().value).toBe("abc");
+    expect(screen.getByRole("alert")).toBeDefined();
+  });
+
+  it("sorts made rows, and the row it saves, once a press outside the table closes a picker", () => {
+    const makes: ((recordId: string) => void)[] = [];
+    const sort = [{ field: "title", direction: "asc" as const }];
+    const { again } = setup({ sort }, { save: (_values, made) => void makes.push(made) });
+    const ann = makeRecord("rec-ann", [indexedValue("title", "Ann")]);
+    const bob = makeRecord("rec-bob", [indexedValue("title", "Bob")]);
+    const pressHeading = () => {
+      const heading = document.body.appendChild(document.createElement("h1"));
+      press(heading);
+      heading.remove();
+    };
+    press(addRow());
+    type("Ann", "Enter");
+    act(() => makes[0]!("rec-ann"));
+    again({ sort, records: [ann, ...records()] });
+    press(screen.getByText("Task a"));
+    key("ArrowRight");
+    key("ArrowRight");
+    key("ArrowRight");
+    key("F2");
+    expect(document.querySelector("[data-cell-editor]")).not.toBeNull();
+    pressHeading();
+    again({ sort, records: [ann, ...records()] });
+    expect(madeTitles()).toEqual(["Ann", "Task a", "Task b"]);
+
+    press(addRow());
+    type("Bob", "Tab");
+    key("ArrowRight");
+    key("ArrowRight");
+    key("F2");
+    pressHeading();
+    act(() => makes[1]!("rec-bob"));
+    again({ sort, records: [ann, bob, ...records()] });
+    expect(madeTitles()).toEqual(["Ann", "Bob", "Task a", "Task b"]);
+  });
+
   it("gives the host a value whose field went away, and keeps the rest", () => {
     const { again, unsaved } = setup();
     press(addRow());

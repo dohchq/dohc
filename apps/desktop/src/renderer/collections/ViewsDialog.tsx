@@ -42,7 +42,6 @@ export function ViewsDialog(props: {
   apply: SchemaApply;
   onClose: () => void;
   onRenamed: (from: string, to: string) => void;
-  /** The view was deleted from its place, which its Undo puts it back at. */
   onDeleted: (view: ViewDefinition, index: number) => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
