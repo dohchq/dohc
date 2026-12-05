@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Explorer, type ExplorerProps } from "./Explorer";
@@ -117,6 +117,15 @@ describe("an open new page in Files", () => {
 
     view.rerender(<Explorer {...props} expandedFolders={["trips"]} />);
     expect(treeRows()).toEqual(["trips", "new: Untitled", "trips/lisbon.md", "notes.md"]);
+    expect(openEditorFilled()).toBe(false);
+  });
+
+  it("leaves the fill to the tree while the active file is renamed", async () => {
+    render(<Explorer {...explorerProps(open("notes.md", "notes.md"))} />);
+    const row = screen.getAllByRole("treeitem").find((item) => item.dataset.path === "notes.md")!;
+    fireEvent.click(row);
+    fireEvent.keyDown(row, { key: "F2" });
+    await screen.findByTestId("tree-edit-input");
     expect(openEditorFilled()).toBe(false);
   });
 

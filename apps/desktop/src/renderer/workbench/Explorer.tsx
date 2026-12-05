@@ -1155,7 +1155,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   }, [editing, newPageTabs, rows]);
   const listShowsActive = home
     ? homeShowsActive
-    : filesExpanded && renderItems.some((item) => item.key === (activeRow ?? activeTab));
+    : filesExpanded &&
+      (rows.some((row) => row.fullPath === activeRow) ||
+        renderItems.some((item) => item.key === activeTab));
 
   const renderIndexByPath = useMemo(() => {
     const indexes = new Map<string, number>();
