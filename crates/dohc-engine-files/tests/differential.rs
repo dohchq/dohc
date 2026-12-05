@@ -33,7 +33,7 @@ use dohc_engine_files::{
     CancellationToken, CaptureError, CaptureOp, CaptureSink, IngestOutcome, IngestReason,
     ManifestEntry, PathClassification, ReconcileController, ReconcileRun, RetireOutcome,
     ScanBounds, ScanListing, ScanManifest, ScanOutcome, Scanner, apply_then_ack,
-    classify_engine_file_path, diff_scans,
+    canonical_workspace_path_meets_shared_bounds, classify_engine_file_path, diff_scans,
 };
 use dohc_engine_storage::{NoFaults, hex_sha256};
 use serde::Deserialize;
@@ -77,6 +77,13 @@ struct ScanFixture {
 struct PathFloorVector {
     path: String,
     classification: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PathBoundsVector {
+    path: String,
+    #[serde(rename = "meetsBounds")]
+    meets_bounds: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -494,6 +501,21 @@ fn policy_classifier_matches_the_ts_secret_floor_fixture() {
             classify_engine_file_path(&case.path),
             expected,
             "write floor disagrees with the TypeScript oracle for {}",
+            case.path
+        );
+    }
+}
+
+#[test]
+fn path_bounds_match_the_ts_fixture() {
+    let cases: Vec<PathBoundsVector> =
+        serde_json::from_str(include_str!("fixtures/path-bounds.json"))
+            .expect("generated path-bounds fixture parses");
+    for case in cases {
+        assert_eq!(
+            canonical_workspace_path_meets_shared_bounds(&case.path),
+            case.meets_bounds,
+            "path bounds disagree with the TypeScript oracle for {:?}",
             case.path
         );
     }

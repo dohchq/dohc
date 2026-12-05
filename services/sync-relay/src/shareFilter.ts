@@ -18,7 +18,7 @@ import {
   withholdChatFileLinks,
 } from "@dohc/workspace-contracts/chat-mentions";
 import { createAccountlessPathProjection } from "./accountlessPathProjection";
-import { validateUserWritePath } from "@dohc/workspace-core";
+import { meetsEnginePathBounds, validateUserWritePath } from "@dohc/workspace-core";
 import { asRecord } from "@dohc/workspace-core";
 import { SHA256_HEX_PATTERN } from "@dohc/security-contract/wire-patterns";
 import { RELAY_ERRORS } from "./errors";
@@ -2273,8 +2273,7 @@ export function isDatasetRulePath(path: string): boolean {
   return (
     /(?:^|\/)dataset\.json$|\.(?:sql|js|ts)$/u.test(path) &&
     prepareSharePath(path)?.path === path &&
-    Buffer.byteLength(path) <= 1024 &&
-    !/[\x00-\x1f\x7f]/u.test(path) &&
+    meetsEnginePathBounds(path) &&
     path.split("/").every((part) => {
       const key = pathCollisionKey(part);
       return (

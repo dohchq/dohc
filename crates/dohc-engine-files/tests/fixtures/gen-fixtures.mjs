@@ -80,6 +80,11 @@ const { classifyEngineFilePath } = await import(
     join(repoRoot, "packages/security-contract/src/enginePathFloor.ts"),
   ).href
 );
+const { meetsEnginePathBounds } = await import(
+  pathToFileURL(
+    join(repoRoot, "packages/workspace-contracts/src/workspacePaths.ts"),
+  ).href
+);
 await unregisterTsx();
 
 // --------------------------------------------------------- glob validation
@@ -344,6 +349,24 @@ const pathFloorInputs = [
   ".env/.env.sample",
 ];
 
+// ------------------------------------------------------------ path bounds
+// `meetsEnginePathBounds` against `canonical_workspace_path_meets_shared_bounds`:
+// the byte limit on each side of 1,024 in ASCII and in two-byte characters,
+// every ASCII control class, and a C1 control both sides allow.
+const pathBoundsInputs = [
+  "notes/today.md",
+  "a".repeat(1024),
+  "a".repeat(1025),
+  "é".repeat(512),
+  `${"é".repeat(512)}a`,
+  "notes/a\tb.md",
+  "notes/a\nb.md",
+  "notes/a\u0000b.md",
+  "notes/a\u001fb.md",
+  "notes/a\u007fb.md",
+  "notes/a\u0085b.md",
+];
+
 const fixture = {
   globValidation: globValidationPatterns.map((pattern) => {
     const result = validatePolicyGlob(pattern);
@@ -370,6 +393,11 @@ const fixture = {
     result: resolveEffectivePolicy({ path, filesPolicy, visibilityPolicy }),
   })),
 };
+
+const pathBoundsFixture = pathBoundsInputs.map((path) => ({
+  path,
+  meetsBounds: meetsEnginePathBounds(path),
+}));
 
 const pathFloorFixture = pathFloorInputs.map((path) => ({
   path,
@@ -402,4 +430,8 @@ writeFileSync(
 writeFileSync(
   join(outputDir, "path-floor.json"),
   `${JSON.stringify(pathFloorFixture, null, 2)}\n`,
+);
+writeFileSync(
+  join(outputDir, "path-bounds.json"),
+  `${JSON.stringify(pathBoundsFixture, null, 2)}\n`,
 );

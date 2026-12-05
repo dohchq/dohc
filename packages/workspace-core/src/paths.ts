@@ -21,6 +21,8 @@ export function validateAttachedFolder(path: string): FolderValidation {
 }
 
 export {
+  MAX_WORKSPACE_PATH_BYTES,
+  meetsEnginePathBounds,
   stripWindowsAliasSuffix,
   isDohcMetadataPath,
   isSharedWithMePath,

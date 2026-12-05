@@ -185,6 +185,18 @@ describe("isAllowedSketchPath", () => {
       expect(isAllowedSketchPath(bad), bad).toBe(false);
     }
   });
+
+  // The engine refuses these when the relay creates the file, so the phone gets a refusal here instead.
+  it("refuses paths past the engine's bounds", () => {
+    expect(isAllowedSketchPath(`${"é".repeat(506)}.excalidraw`)).toBe(true);
+    for (const bad of [
+      "notes/a\tb.excalidraw",
+      "notes/a\u007fb.excalidraw",
+      `${"é".repeat(507)}.excalidraw`,
+    ]) {
+      expect(isAllowedSketchPath(bad), JSON.stringify(bad)).toBe(false);
+    }
+  });
 });
 
 describe("owner-only sketch ops inside /ops/*", () => {

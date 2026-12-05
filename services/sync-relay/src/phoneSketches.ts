@@ -17,7 +17,7 @@ import { EMPTY_EXCALIDRAW_DOCUMENT } from "@dohc/excalidraw-scene/agent";
 import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import { VersionedTextStoreError } from "@dohc/workspace-contracts/engine";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
-import { asRecord, validateUserWritePath } from "@dohc/workspace-core";
+import { asRecord, meetsEnginePathBounds, validateUserWritePath } from "@dohc/workspace-core";
 import {
   DaemonRefusalError,
   VersionedLiveAdapter,
@@ -63,7 +63,7 @@ export const isPhoneSketchOperation = (name: string): name is PhoneSketchOperati
 
 export function isAllowedSketchPath(path: string): boolean {
   if (path.length === 0 || path.length > MAX_SHARE_PATH_CHARS) return false;
-  if (hiddenFile(path) || isFolderMarkerPath(path)) return false;
+  if (!meetsEnginePathBounds(path) || hiddenFile(path) || isFolderMarkerPath(path)) return false;
   const checked = validateUserWritePath(path);
   return (
     checked.ok &&

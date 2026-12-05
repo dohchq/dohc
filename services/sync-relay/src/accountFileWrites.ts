@@ -12,7 +12,7 @@ import {
   workspaceDestinationError,
   workspaceNameError,
 } from "@dohc/workspace-contracts/workspace-paths";
-import { validateUserWritePath } from "@dohc/workspace-core";
+import { meetsEnginePathBounds, validateUserWritePath } from "@dohc/workspace-core";
 import {
   DaemonRefusalError,
   openEngineYdocProviderSession,
@@ -87,7 +87,6 @@ export interface AccountFileWriteLiveHost {
 }
 
 const REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,96}$/u;
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
 const ENROLLMENT_DRAIN_WAIT_MS = 10_000;
 const UNSETTLED_CODES = new Set([
   "conflict",
@@ -217,8 +216,7 @@ function assertSafeUserPath(value: unknown, message: string): string {
   if (
     typeof value !== "string" ||
     !value.length ||
-    Buffer.byteLength(value, "utf8") > 1_024 ||
-    CONTROL_CHARS.test(value) ||
+    !meetsEnginePathBounds(value) ||
     hiddenFile(value) ||
     isFolderMarkerPath(value) ||
     value.split("/").some((s) => s.startsWith("."))
