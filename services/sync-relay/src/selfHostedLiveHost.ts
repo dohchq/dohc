@@ -24,6 +24,7 @@ import type { ServiceKeptEdits } from "./storage/serviceKeptEdits";
 import { deriveServiceHostBearer } from "./serviceHostCredential";
 import type { LiveHostChanges } from "./relayWriteChanges";
 import { captureLiveHostRevision } from "./storage/readRevision";
+import { hostedSeedSource } from "./storage/objectIndex";
 import { startServiceLiveHost, type ServiceHostedSet } from "./serviceLiveHost";
 import { selfHostLiveProfile } from "./selfHostLiveProfile";
 import { discoverServiceHostDocuments } from "./serviceHostEnrollmentRoutes";
@@ -479,6 +480,12 @@ export async function startSelfHostedLiveHost(options: {
         const block = current?.blocked(row);
         if (block === "refused") return "refused";
         if (block === "seed-fidelity") return undefined;
+        if (
+          hostedSeedSource(storage, row) &&
+          storage.readServiceHostFeedScope(row.workspaceId)?.editShared.has(row.objectId) &&
+          !(block === "without-lineage" && storage.mainLiveLineageExists(row))
+        )
+          return current?.failing(row) ? "failing" : undefined;
         return storage.mainLiveLineageExists(row) ? "failing" : "no-lineage";
       });
       selected = selection();

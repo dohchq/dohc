@@ -45,6 +45,7 @@ import { LIVE_JOURNAL_TABLE } from "./schema";
 import { badRequest, notFound, relayError } from "../errors";
 import { liveEditors } from "../liveEditors";
 import { NO_LIVE_AUTHORITY, notifyRelayWrite } from "../relayWriteChanges";
+import { hostedSeedSource } from "./objectIndex";
 import {
   AGENT_ONLY_MAX_DOCUMENTS,
   AGENT_ONLY_MAX_WORKSPACES,
@@ -1691,7 +1692,11 @@ function ensureInsideTransaction(
     if (
       current.note.reason === "start-failed" &&
       input.intent !== "owner-resume" &&
-      !(input.intent === "owner-open" && current.note.cause === "no-lineage")
+      !(
+        current.note.cause === "no-lineage" &&
+        (input.intent === "owner-open" ||
+          (input.intent === "share" && hostedSeedSource(storage, current) !== null))
+      )
     ) {
       input.changed?.(false);
       return current;

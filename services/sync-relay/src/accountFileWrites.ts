@@ -13,7 +13,7 @@ import {
   workspaceNameError,
 } from "@dohc/workspace-contracts/workspace-paths";
 import { meetsEnginePathBounds, validateUserWritePath } from "@dohc/workspace-core";
-import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
+import { LIVE_MARKDOWN_SEED_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import {
   DaemonRefusalError,
   openEngineYdocProviderSession,
@@ -195,7 +195,7 @@ export async function seedRichDocLineage(
     seedAbsentLineage: true,
     ...(input.buildExactRichdocSeed && {
       buildExactRichdocSeed: input.buildExactRichdocSeed,
-      largeSeed: { workspaceId: input.workspaceId, maxBytes: LIVE_MARKDOWN_MAX_BYTES },
+      largeSeed: { workspaceId: input.workspaceId, maxBytes: LIVE_MARKDOWN_SEED_MAX_BYTES },
     }),
     onRemoteUpdate: () => undefined,
   });

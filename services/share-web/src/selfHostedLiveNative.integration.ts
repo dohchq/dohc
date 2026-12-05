@@ -50,7 +50,11 @@ import {
   serviceHostReadiness,
 } from "../../sync-relay/src/serviceHostEnrollmentRoutes.js";
 import { selfHostLiveProfile } from "../../sync-relay/src/selfHostLiveProfile.js";
-import { RECLAIM_RETENTION_MS } from "../../sync-relay/src/liveHostingLimits.js";
+import {
+  LIVE_NOTE_START_MAX_MS,
+  RECLAIM_RETENTION_MS,
+} from "../../sync-relay/src/liveHostingLimits.js";
+import { LIVE_MARKDOWN_SEED_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { createSyncRelayHandler } from "../../sync-relay/src/server.js";
 import {
   createNamedLiveRoutes,
@@ -2000,21 +2004,10 @@ async function openSelfHostProof(name: string, useBrowser = false) {
     await rpc("sync.probe", { workspaceId: "workspace" });
     const mainVersionId = (await rpc("versions.ensureMain", {})).id as string;
     await push();
-    // A rich document the owner writes and edits ordinarily on their device, each change pushed to the relay.
-    // Unless `seeded`, it is only written as text, as an agent writes it, until `open` opens it as the desktop does.
-    // `firstVersion` changes the Y.Doc before it becomes the document's first version.
-    const ownerDocument = async (
-      path: string,
-      text: string,
-      {
-        seeded = true,
-        agent = false,
-        firstVersion,
-      }: { seeded?: boolean; agent?: boolean; firstVersion?: (doc: Y.Doc) => void } = {},
-    ) => {
+    const writeOrdinary = async (path: string, text: string, agent = false) => {
       mkdirSync(dirname(join(ownerRoot, path)), { recursive: true });
       writeFileSync(join(ownerRoot, path), text);
-      const objectId = (
+      return (
         await rpc(
           "versionedText.write",
           {
@@ -2030,6 +2023,18 @@ async function openSelfHostProof(name: string, useBrowser = false) {
           randomUUID(),
         )
       ).object.id as string;
+    };
+    // Unless seeded, publish only the ordinary file. The desktop open is separate.
+    const ownerDocument = async (
+      path: string,
+      text: string,
+      {
+        seeded = true,
+        agent = false,
+        firstVersion,
+      }: { seeded?: boolean; agent?: boolean; firstVersion?: (doc: Y.Doc) => void } = {},
+    ) => {
+      const objectId = await writeOrdinary(path, text, agent);
       // The owner's Y.Doc, as its engine holds it. It records no source, so `text` is in the engine's form, with its final newline.
       const doc = markdownToYDoc(text);
       firstVersion?.(doc);
@@ -2164,7 +2169,8 @@ async function openSelfHostProof(name: string, useBrowser = false) {
     // How many passes in a row the daemons of this proof ended idle. Below zero, the next pass to end does not count.
     // And how many reconciliations its supervisors ended.
     let idlePasses = 0,
-      reconciliations = 0;
+      reconciliations = 0,
+      restartTime: number | undefined;
     const startSupervisor = async () => {
       supervisor = await startSelfHostedLiveHost({
         trustedAccount: (accountId: string) => ({ accountId, name: accountId }),
@@ -2175,6 +2181,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
         engineExecutable: executable,
         relayOrigin: "https://service-activation-relay.example.test",
         key: Buffer.from(ticketKey),
+        nowMs: () => restartTime ?? Date.now(),
         onError: (error) => {
           reports.push(error instanceof Error ? error.message : String(error));
         },
@@ -2433,6 +2440,11 @@ async function openSelfHostProof(name: string, useBrowser = false) {
       relayRead,
       reports,
       ownerDocument,
+      async writeOrdinary(path: string, text: string) {
+        const objectId = await writeOrdinary(path, text);
+        await push();
+        return objectId;
+      },
       browserShare,
       async closeOwner() {
         const closing = owner;
@@ -2602,10 +2614,11 @@ async function openSelfHostProof(name: string, useBrowser = false) {
       },
       /** Stops the running daemon, as when it loses an engine reply. The supervisor starts another. */
       retire: () => live().close(),
-      restartRelay: async () => {
+      restartRelay: async (nowMs?: number) => {
         await stopSupervisor();
         deployment!.storage.close();
         openRelay();
+        restartTime = nowMs;
         await startSupervisor();
       },
       /** What browsers are told about live editing of the document, as the relay's `main.ts` decides it. */
@@ -4682,31 +4695,36 @@ it(
 );
 
 it(
-  "keeps a fidelity-refused file ordinary until its text is rewritten",
+  "keeps a fidelity-refused file ordinary across the startup deadline and restart",
   () =>
     withSelfHostProof("self-host-seed-fidelity", async (proof) => {
       const path = "docs/fidelity.md";
       const source = "See www.e.example for details.\n";
       const note = await proof.ownerDocument(path, source, { seeded: false });
       const original = ordinaryHead(proof, note.objectId);
-      await vi.waitFor(
-        async () =>
-          expect(await proof.documents()).toContainEqual(
-            expect.objectContaining({
-              path,
-              status: "unavailable",
-              reason: "live-seed-fidelity-refused",
-              actions: ["stop", "resume"],
-            }),
-          ),
-        { timeout: 30_000 },
-      );
+      const expectRefused = () =>
+        vi.waitFor(
+          async () =>
+            expect(await proof.documents()).toContainEqual(
+              expect.objectContaining({
+                path,
+                status: "unavailable",
+                reason: "live-seed-fidelity-refused",
+                actions: ["stop", "resume"],
+              }),
+            ),
+          { timeout: 30_000 },
+        );
+      await expectRefused();
       expect(admittedBases(proof, note.objectId)).toHaveLength(0);
       expect(ordinaryHead(proof, note.objectId)).toEqual(original);
       expect(readFileSync(join(proof.store, path), "utf8")).toBe(source);
       const attempts = proof.started("ydoc.recordUpdate");
       await settledPasses(proof);
       expect(proof.started("ydoc.recordUpdate")).toBe(attempts);
+      await proof.restartRelay(Date.now() + LIVE_NOTE_START_MAX_MS + 1);
+      await expectRefused();
+      expect(admittedBases(proof, note.objectId)).toHaveLength(0);
       await proof.ownerDocument(path, "Rewritten as ordinary text\n", { seeded: false });
       const rewritten = ordinaryHead(proof, note.objectId);
       expect(rewritten?.momentId).not.toBe(original?.momentId);
@@ -4715,6 +4733,77 @@ it(
       expect(bases).toHaveLength(1);
       expect(JSON.parse(bases[0]!.payload).seedMomentId).toBe(rewritten?.momentId);
       return { refusedMoment: original, admittedMoment: rewritten };
+    }),
+  120_000,
+);
+
+it.each(["while starting", "after the deadline"] as const)(
+  "seeds an owner-opened file first shared for Edit %s",
+  (when) =>
+    withSelfHostProof(`self-host-seed-new-share-${when.replaceAll(" ", "-")}`, async (proof) => {
+      const path = "later/note.md";
+      const note = await proof.ownerDocument(path, "Ready when shared\n", {
+        seeded: false,
+        agent: true,
+      });
+      await proof.closeOwner();
+      expect(await proof.route("POST", { path, open: true })).toMatchObject({ status: 202 });
+      await vi.waitFor(
+        async () => {
+          expect(await proof.documents()).toContainEqual(
+            expect.objectContaining({ path, reason: "live-document-without-lineage" }),
+          );
+        },
+        { timeout: 30_000 },
+      );
+      expect(admittedBases(proof, note.objectId)).toHaveLength(0);
+      if (when === "after the deadline") {
+        await proof.restartRelay(Date.now() + LIVE_NOTE_START_MAX_MS + 1);
+        await vi.waitFor(
+          () => {
+            expect(proof.storage.readServiceHostEnrollment("workspace", path)?.note).toMatchObject({
+              state: "off",
+              cause: "no-lineage",
+            });
+          },
+          { timeout: 30_000 },
+        );
+      }
+      proof.shareFolder("later");
+      expect(await proof.route("POST", { shareId: "share-later" })).toMatchObject({
+        status: 202,
+      });
+      await readyFirstSeed(proof, path);
+      expect(admittedBases(proof, note.objectId)).toHaveLength(1);
+      return { path, when };
+    }),
+  120_000,
+);
+
+it(
+  "keeps files above the live seed size limit ordinary until they are shortened",
+  () =>
+    withSelfHostProof("self-host-seed-too-large", async (proof) => {
+      const path = "docs/large.md";
+      const objectId = await proof.writeOrdinary(
+        path,
+        "a".repeat(LIVE_MARKDOWN_SEED_MAX_BYTES + 1),
+      );
+      const source = ordinaryHead(proof, objectId);
+      await vi.waitFor(
+        async () => {
+          expect(await proof.documents()).toContainEqual(
+            expect.objectContaining({ path, reason: "live-document-without-lineage" }),
+          );
+        },
+        { timeout: 30_000 },
+      );
+      expect(admittedBases(proof, objectId)).toHaveLength(0);
+      expect(ordinaryHead(proof, objectId)).toEqual(source);
+      expect(await proof.writeOrdinary(path, "Within the size limit\n")).toBe(objectId);
+      await readyFirstSeed(proof, path);
+      expect(admittedBases(proof, objectId)).toHaveLength(1);
+      return { path, source };
     }),
   120_000,
 );

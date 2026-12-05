@@ -28,6 +28,7 @@ import { configRecord } from "./deviceLiveHostConfig";
 import { OwnerCommittedDelivery } from "./ownerCommittedDelivery";
 import { settlementResponse, settlementPending, type CommittedSettlement } from "./liveSettlement";
 import { authorityInteger } from "./storage/liveDocumentAuthority";
+import { hostedSeedSource } from "./storage/objectIndex";
 import { liveValidation } from "./liveValidation.js";
 import { seedRichDocLineage } from "./accountFileWrites";
 import { serviceOwnerTransport } from "./serviceOwnerTransport";
@@ -590,11 +591,7 @@ export class ServiceActivationDriver {
     const objectId = this.#objectId(target);
     return objectId === undefined
       ? null
-      : this.options.storage.objectMoment({
-          workspaceId: target.workspaceId,
-          versionId: "main",
-          objectId,
-        });
+      : hostedSeedSource(this.options.storage, { ...target, objectId });
   }
   /**
    * Forgets a document the engine unloaded while it stays a target, and ends
@@ -1237,6 +1234,10 @@ export class ServiceActivationDriver {
       generation = this.#retirements.get(key);
     // A retirement that began while this pass waited keeps the activation from becoming ready.
     const retired = () => this.#retirements.get(key) !== generation;
+    const canSeed = (candidate?: string) =>
+      candidate !== undefined &&
+      !retired() &&
+      o.storage.readServiceHostFeedScope(target.workspaceId)?.editShared.has(candidate);
     const releaseStale = async () => {
       const lease = this.#staleLeases.get(key);
       if (!lease) return;
@@ -1263,7 +1264,11 @@ export class ServiceActivationDriver {
     const lineageChanged =
       (block?.reason === "without-lineage" || block?.reason === "seed-fidelity") &&
       this.#latestUpdate(target) > block.update;
-    if (block && !sourceChanged && !lineageChanged) {
+    const nowShared =
+      block?.reason === "without-lineage" &&
+      this.#seedSource(target) !== null &&
+      canSeed(this.#objectId(target));
+    if (block && !sourceChanged && !lineageChanged && !nowShared) {
       return {
         kind: "pending" as const,
         reason: "Hosted document is blocked until the owner tries again.",
@@ -1299,17 +1304,13 @@ export class ServiceActivationDriver {
     if (!owner?.completed && this.#waiting(key, owner !== undefined)) return backingOff;
     if (!owner) {
       const candidate = saved ? undefined : this.#objectId(target);
-      const canSeed = () =>
-        candidate !== undefined &&
-        !retired() &&
-        o.storage.readServiceHostFeedScope(target.workspaceId)?.editShared.has(candidate);
       let update = this.#latestUpdate(target);
       let pulledHead: number | undefined;
       if (catchUp || !saved) {
         let pulling = catchUp?.get(target.workspaceId);
         if (!pulling) {
           pulling = (async () => {
-            if (canSeed() && (await workspace.replica.publish(signal)).hasMore)
+            if (canSeed(candidate) && (await workspace.replica.publish(signal)).hasMore)
               return { head: 0, hasMore: true };
             const head = o.storage.automationWorkspaceLogHead(target.workspaceId);
             const { hasMore } = await workspace.replica.pull(signal);
@@ -1341,11 +1342,10 @@ export class ServiceActivationDriver {
           saved?.activationId,
         );
       } catch (error) {
-        if (candidate !== undefined && canSeed() && isLiveDocumentWithoutLineage(error)) {
+        if (candidate !== undefined && canSeed(candidate) && isLiveDocumentWithoutLineage(error)) {
           const source = this.#seedSource(target);
           if (
-            source?.path === target.path &&
-            source.contentKind === "text" &&
+            source &&
             !o.storage.mainLiveLineageExists({
               workspaceId: target.workspaceId,
               objectId: candidate,
@@ -1370,7 +1370,7 @@ export class ServiceActivationDriver {
                           "The note exceeds the seed builder's capacity.",
                         );
                       check();
-                      if (!canSeed()) throw new ServiceActivationStaleCut();
+                      if (!canSeed(candidate)) throw new ServiceActivationStaleCut();
                       return built.update;
                     },
                   },
@@ -1385,7 +1385,7 @@ export class ServiceActivationDriver {
                   !(failure instanceof YdocAdapterError && failure.code === "note-does-not-fit")
                 )
                   throw failure;
-                if (canSeed() && this.#seedSource(target)?.momentId === source.momentId)
+                if (canSeed(candidate) && this.#seedSource(target)?.momentId === source.momentId)
                   this.#blocked.set(key, {
                     reason: "seed-fidelity",
                     moment: source.momentId,
@@ -1397,7 +1397,7 @@ export class ServiceActivationDriver {
                 };
               }
               check();
-              if (canSeed()) await workspace.replica.publish(signal);
+              if (canSeed(candidate)) await workspace.replica.publish(signal);
             }
             catchUp?.delete(target.workspaceId);
             return { kind: "pending" as const, reason: "Hosted activation needs a fresh pull." };
