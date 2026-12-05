@@ -96,11 +96,45 @@ const animationPropertyName =
 const specificAnimationPropertyName =
   /^(?:animation(?:Name|Duration)|animation-name|animation-duration)$/u;
 const cssAnimationDeclaration = /(?:^\s*|[;{]\s*)animation(?:-(?:name|duration))?\s*:/gu;
+const compositorProperty =
+  /^(?:opacity|transform|translate|scale|rotate|(?:background-|border-|outline-|text-decoration-)?color|fill|stroke)$/u;
+const motionRules = [
+  [
+    "raw-duration",
+    /(?<![\w/-])(?:duration|delay)-(?:0*[1-9]\d*|initial|\[[^\]]+\])(?![\w/-])/gu,
+    "Use a motion token: a bare transition is quick, movement takes duration-(--dohc-duration-move).",
+  ],
+  [
+    "raw-curve",
+    /(?<![\w/-])ease-(?:in|out|in-out|linear|initial|\[[^\]]+\])(?![\w/-])/gu,
+    "Leave the curve out, or use ease-settle.",
+  ],
+  [
+    "motion-variant",
+    /(?<![\w/-])motion-(?:safe|reduce):/gu,
+    "Use the plain class. The global rule reduces motion, including Linux's own setting.",
+  ],
+  [
+    "non-compositor",
+    /(?<![\w/-])transition-(?:shadow|\[([^\]]+)\])(?![\w/-])/gu,
+    "Transition transform, opacity or color. Size, spacing, radius and shadow repaint every frame.",
+    (match) =>
+      match[1] === undefined ||
+      match[1].split(",").some((item) => !compositorProperty.test(item.replaceAll("_", "").trim())),
+  ],
+  [
+    "impact",
+    /(?<![\w/-])animate-(?:pulse|ping|\[[^\]]+\])(?![\w/-])/gu,
+    "Loud motion is only for a workspace that is down or edits at risk.",
+  ],
+];
 const allowlistedHints = {
   "raw-hex": "Use interface tokens.",
   palette: "Use interface tokens.",
   backdrop: "Remove blur.",
   "icon-library": "Use lucide-react.",
+  "raw-animate": "Use animate() from reducedMotion.ts, which skips it when motion is reduced.",
+  ...Object.fromEntries(motionRules.map(([rule, , hint]) => [rule, hint])),
 };
 const extraHints = {
   "sparkles-icon": "Use AgentGlyph for agent marks; never import Sparkle or Sparkles.",
@@ -279,9 +313,10 @@ export function scanSource(path, source) {
             add(start + match.index, "inline-animation", match[0].trim());
         }
         if (/[.,;:?](?:\s|$)|(?:^|\s)\p{Lu}/u.test(value)) continue;
-        for (const [rule, pattern] of classRules) {
+        for (const [rule, pattern, , keep] of [...classRules, ...motionRules]) {
           if (rule === "bare-focus-visible" && path === confirmDialogPath) continue;
-          for (const match of value.matchAll(pattern)) add(start + match.index, rule, match[0]);
+          for (const match of value.matchAll(pattern))
+            if (!keep || keep(match)) add(start + match.index, rule, match[0]);
         }
       }
       const parent = node.parent;
@@ -331,6 +366,9 @@ export function scanSource(path, source) {
     /(?<![\w-])backdrop-blur(?:-[\w.]+|-\[[^\]]+\])?(?![\w-])|(?:-webkit-)?backdrop-filter(?=["']?\s*:|["'`]\s*,)|\b(?:backdropFilter|WebkitBackdropFilter)(?=["']?\s*(?:[:,}]|=(?![=>])))/gu,
   ))
     add(match.index, "backdrop", match[0]);
+  if (path !== `${renderer}reducedMotion.ts`)
+    for (const match of uncommented.matchAll(/\.animate(?:\?\.)?\s*\(/gu))
+      add(match.index, "raw-animate", match[0]);
   return findings;
 }
 

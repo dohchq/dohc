@@ -235,7 +235,7 @@ export function EngineMayHoldDocumentNotice(props: {
             data-testid="engine-may-hold-document-ring"
             size={12}
             aria-hidden
-            className="shrink-0 motion-safe:animate-spin"
+            className="shrink-0 animate-spin"
           />
         ) : null}
         {props.message ?? `dohc could not open this ${props.noun ?? "document"} for editing.`}

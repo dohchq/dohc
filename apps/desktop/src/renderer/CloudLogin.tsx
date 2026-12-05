@@ -541,11 +541,7 @@ export function CloudLogin(
             data-testid="cloud-waiting-status"
             className="mb-0 mt-2 flex items-center gap-1.5 text-[12px] text-subtle"
           >
-            <Loader2
-              size={12}
-              aria-hidden
-              className="shrink-0 animate-spin motion-reduce:animate-none"
-            />
+            <Loader2 size={12} aria-hidden className="shrink-0 animate-spin" />
             Waiting for approval
           </p>
         </div>

@@ -52,7 +52,7 @@ export function ComposerSendButton(props: {
             size={13}
             strokeWidth={1.9}
             aria-hidden
-            className="absolute inset-0 m-auto motion-safe:animate-spin"
+            className="absolute inset-0 m-auto animate-spin"
           />
         ) : null}
       </button>

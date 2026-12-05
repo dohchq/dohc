@@ -365,7 +365,7 @@ table {
 }
 
 .dohc-pop-in {
-  animation: dohc-pop-in 130ms cubic-bezier(0.2, 0.8, 0.3, 1) both;
+  animation: dohc-pop-in var(--dohc-duration-enter) var(--dohc-ease-settle) both;
 }
 
 @keyframes dohc-landed {
@@ -400,7 +400,7 @@ table {
 }
 
 .dohc-reveal-if-slow {
-  animation: dohc-reveal-if-slow 120ms ease-out 150ms backwards;
+  animation: dohc-reveal-if-slow var(--dohc-duration-enter) var(--dohc-ease-settle) 150ms backwards;
 }
 
 /* An indeterminate progress line: a segment that crosses its track. Reduced
@@ -931,9 +931,7 @@ body {
   border-radius: 4px;
   background: var(--dohc-bg);
   cursor: pointer;
-  transition:
-    background-color 120ms ease-out,
-    border-color 120ms ease-out;
+  @apply transition-[background-color,border-color];
 }
 
 .dohc-notion-editor li:is([data-type="taskItem"], [data-checked]) input[type="checkbox"]:hover {
@@ -1210,7 +1208,7 @@ body {
   justify-content: flex-end;
   gap: 2px;
   opacity: 0;
-  transition: opacity 120ms ease;
+  @apply transition-opacity;
 }
 
 /* Each hang, named by blockControls.tsx, is where the block's first-line mark
@@ -1263,10 +1261,7 @@ body {
   font-size: 13px;
   line-height: 1;
   cursor: pointer;
-  transition:
-    background-color 100ms ease-out,
-    border-color 100ms ease-out,
-    color 100ms ease-out;
+  @apply transition-[background-color,border-color,color];
 }
 
 .dohc-block-handle {
@@ -1339,10 +1334,7 @@ body {
   border-radius: 6px;
   padding: 2px 6px;
   color: var(--dohc-muted);
-  transition:
-    background-color 120ms ease-out,
-    color 120ms ease-out,
-    border-color 120ms ease-out;
+  @apply transition-[background-color,color,border-color];
 }
 
 .dohc-code-language-picker:hover:not(:has(select:disabled)) {
@@ -1397,9 +1389,7 @@ body {
   background: transparent;
   color: var(--dohc-muted);
   cursor: pointer;
-  transition:
-    background-color 100ms ease-out,
-    color 100ms ease-out;
+  @apply transition-[background-color,color];
 }
 
 .dohc-code-wrap-btn:hover {
@@ -1429,7 +1419,7 @@ body {
   box-shadow:
     0 1px 2px rgba(28, 27, 24, 0.05),
     0 8px 24px rgba(28, 27, 24, 0.12);
-  animation: dohc-pop-in 130ms cubic-bezier(0.2, 0.8, 0.3, 1) both;
+  animation: dohc-pop-in var(--dohc-duration-enter) var(--dohc-ease-settle) both;
 }
 
 /* Where the slash menu and the wikilink picker sit. Their frames, options and
@@ -1535,9 +1525,7 @@ body {
   border-radius: 6px;
   background: transparent;
   color: var(--dohc-muted);
-  transition:
-    background-color 100ms ease-out,
-    color 100ms ease-out;
+  @apply transition-[background-color,color];
 }
 
 .dohc-bubble-menu__button:hover {
@@ -1686,7 +1674,7 @@ body {
   box-shadow:
     0 1px 2px rgba(28, 27, 24, 0.05),
     0 8px 24px rgba(28, 27, 24, 0.12);
-  animation: dohc-pop-in 130ms cubic-bezier(0.2, 0.8, 0.3, 1) both;
+  animation: dohc-pop-in var(--dohc-duration-enter) var(--dohc-ease-settle) both;
 }
 
 .dohc-link-menu__row {
@@ -1722,9 +1710,7 @@ body {
   border-radius: 6px;
   background: transparent;
   color: var(--dohc-muted);
-  transition:
-    background-color 100ms ease-out,
-    color 100ms ease-out;
+  @apply transition-[background-color,color];
 }
 
 .dohc-link-menu__button:hover:not(:disabled) {
@@ -1858,9 +1844,7 @@ body {
   color: var(--dohc-muted);
   font-size: 11px;
   font-weight: 600;
-  transition:
-    background-color 100ms ease-out,
-    color 100ms ease-out;
+  @apply transition-[background-color,color];
 }
 
 .dohc-find-replace__icon-btn:hover:not(:disabled) {
@@ -1885,9 +1869,7 @@ body {
   padding: 4px 8px;
   color: var(--dohc-muted);
   font-size: 12px;
-  transition:
-    background-color 100ms ease-out,
-    color 100ms ease-out;
+  @apply transition-[background-color,color];
 }
 
 .dohc-find-replace__text-btn:hover:not(:disabled) {
@@ -1938,9 +1920,7 @@ body {
   border: 0;
   padding: 0;
   opacity: 0;
-  transition:
-    opacity 120ms ease,
-    background-color 100ms ease;
+  @apply transition-[opacity,background-color];
 }
 
 .dohc-table-node:hover .dohc-table-menu-btn,
@@ -1975,11 +1955,7 @@ body {
   pointer-events: none;
   touch-action: none;
   user-select: none;
-  transition:
-    opacity 120ms ease,
-    color 120ms ease,
-    background-color 120ms ease,
-    box-shadow 120ms ease;
+  @apply transition-[opacity,color,background-color];
 }
 
 .dohc-table-grip.is-active,
@@ -2174,7 +2150,7 @@ body {
   height: 2px;
   background: var(--dohc-accent);
   opacity: 0;
-  transition: opacity 100ms ease-out;
+  @apply transition-opacity;
 }
 
 .dohc-table-row-resize.is-active,
@@ -2357,9 +2333,7 @@ body {
   padding: 0 6px 0 8px;
   color: var(--dohc-muted);
   white-space: nowrap;
-  transition:
-    background-color 100ms ease-out,
-    color 100ms ease-out;
+  @apply transition-[background-color,color];
 }
 
 .dohc-turn-into__trigger:hover,
@@ -2552,7 +2526,7 @@ body {
   height: 2px;
   border-radius: 1px;
   background: var(--dohc-line);
-  transition: background-color 120ms ease-out;
+  @apply transition-[background-color];
 }
 
 .dohc-outline-rail-mark--level-1 {
@@ -2605,9 +2579,7 @@ body {
   opacity: 0;
   transform: translateY(2px);
   pointer-events: none;
-  transition:
-    opacity 120ms ease,
-    transform 120ms ease;
+  @apply transition-[opacity,transform] duration-(--dohc-duration-enter);
 }
 
 .dohc-outline:hover .dohc-outline-panel,
@@ -2866,7 +2838,7 @@ body {
   background: transparent;
   color: var(--dohc-callout-accent);
   cursor: pointer;
-  transition: background-color 100ms ease-out;
+  @apply transition-[background-color];
 }
 .dohc-callout-fold:hover {
   background: color-mix(in srgb, var(--dohc-callout-accent) 16%, transparent);
@@ -2877,7 +2849,7 @@ body {
   height: 14px;
   /* Base glyph points right (folded). Open state rotates it to point down. */
   transform: rotate(90deg);
-  transition: transform 140ms cubic-bezier(0.2, 0.8, 0.3, 1);
+  @apply transition-[transform] duration-(--dohc-duration-move);
 }
 .dohc-callout[data-fold="-"] .dohc-callout-chevron {
   transform: rotate(0deg);
@@ -2930,7 +2902,7 @@ body {
 .dohc-callout-type-chevron {
   width: 12px;
   height: 12px;
-  transition: transform 120ms ease-out;
+  @apply transition-[transform] duration-(--dohc-duration-move);
 }
 .dohc-callout-type-picker.is-open .dohc-callout-type-chevron {
   transform: rotate(180deg);

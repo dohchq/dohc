@@ -57,7 +57,7 @@ describe("PendingState", () => {
       "inline-flex items-center gap-2 text-[12px] leading-4 text-muted",
     );
     pass(STALL_MS);
-    expect(container.querySelector(".motion-safe\\:animate-spin")).not.toBeNull();
+    expect(container.querySelector(".animate-spin")).not.toBeNull();
   });
 
   it("says what it waits for at 1 s, and stops the ring and says what it still waits for at 15 s", () => {

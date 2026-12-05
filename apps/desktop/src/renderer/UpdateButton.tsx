@@ -314,7 +314,7 @@ export function TitlebarUpdateButton(props: { update: DesktopUpdate }) {
         data-testid="titlebar-update-checking"
         className="dohc-reveal-if-slow inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap px-2 text-[12px] text-muted"
       >
-        <LoaderCircle size={12} aria-hidden className="shrink-0 motion-safe:animate-spin" />
+        <LoaderCircle size={12} aria-hidden className="shrink-0 animate-spin" />
         <span aria-hidden className="hidden @min-[9.75rem]:inline">
           Checking…
         </span>

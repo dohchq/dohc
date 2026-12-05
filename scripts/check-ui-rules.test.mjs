@@ -175,6 +175,84 @@ test("transition-all, uppercase, fractional text, and shadows without a token fa
   ]);
 });
 
+test("raw timing, curves, motion variants, repainting transitions, and loud motion count", () => {
+  const rules = (source) => scanSource(path, source).map((finding) => finding.rule);
+  for (const [value, rule] of [
+    ["duration-75", "raw-duration"],
+    ["hover:duration-150", "raw-duration"],
+    ["duration-[160ms]", "raw-duration"],
+    ["delay-300", "raw-duration"],
+    ["delay-[var(--wait)]", "raw-duration"],
+    ["duration-initial", "raw-duration"],
+    ["ease-out", "raw-curve"],
+    ["ease-initial", "raw-curve"],
+    ["ease-in-out", "raw-curve"],
+    ["ease-linear", "raw-curve"],
+    ["ease-[cubic-bezier(0.2,0.8,0.3,1)]", "raw-curve"],
+    ["motion-safe:animate-spin", "motion-variant"],
+    ["motion-reduce:transition-none", "motion-variant"],
+    ["transition-shadow", "non-compositor"],
+    ["transition-[border-radius]", "non-compositor"],
+    ["transition-[opacity,max-height]", "non-compositor"],
+    ["animate-pulse", "impact"],
+    ["group-hover:animate-pulse", "impact"],
+    ["animate-ping", "impact"],
+    ["animate-[wiggle_1s_infinite]", "impact"],
+  ]) {
+    assert.deepEqual(rules(`const classes = "${value} text-ink";`), [rule], value);
+  }
+  for (const value of [
+    "transition-colors duration-0 active:duration-0 delay-0",
+    "duration-(--dohc-duration-move) ease-(--dohc-ease-exit) ease-settle",
+    "transition-[opacity,background-color] transition-[background-color,_border-color]",
+    "transition-[transform,color,outline-color,fill,stroke,text-decoration-color]",
+    "transition-transform transition-opacity animate-spin animate-none",
+    "[animation-delay:0ms]! dohc-target-flash dohc-landed",
+  ]) {
+    assert.deepEqual(rules(`const classes = "${value}";`), [], value);
+  }
+  assert.deepEqual(rules('const hint = "Hold the key for 2 seconds, then ease-out.";'), []);
+  assert.deepEqual(rules("const row = `${base} duration-75 ${PRESS}`;"), ["raw-duration"]);
+});
+
+test("element.animate counts outside the reduced-motion helper", () => {
+  const source =
+    "tab.animate([{ opacity: 0 }], 120); el.animate ([], 1); // el.animate(old)\nanimate(el, [], 'move'); row.animate?.([], 1);";
+  assert.deepEqual(
+    scanSource(path, source).map(({ rule, line }) => [rule, line]),
+    [
+      ["raw-animate", 1],
+      ["raw-animate", 1],
+      ["raw-animate", 2],
+    ],
+  );
+  assert.deepEqual(scanSource(`${renderer}reducedMotion.ts`, source), []);
+  assert.equal(scanSource(`${renderer}nested/reducedMotion.ts`, source).length, 3);
+});
+
+test("motion rules use the allowlist ratchet", (t) => {
+  const { directory, put } = fixture(t);
+  const allowlist = empty();
+  allowlist.violations[path] = { "raw-duration": 1, "raw-animate": 1 };
+  put(path, 'const row = "duration-75"; tab.animate([], 1);');
+  assert.deepEqual(checkUiRules(directory, allowlist).failures, []);
+  put(path, 'const row = "duration-75 delay-150"; tab.animate([], 1);');
+  assert.match(
+    checkUiRules(directory, allowlist).failures.join("\n"),
+    /raw-duration: delay-150 \(count exceeds 1\)\. Use a motion token/u,
+  );
+  put(path, "tab.animate([], 1);");
+  assert.match(
+    checkUiRules(directory, allowlist).failures.join("\n"),
+    /raw-duration count dropped from 1 to 0/u,
+  );
+  put(path, 'const row = "motion-safe:animate-spin";');
+  assert.match(
+    checkUiRules(directory, empty()).failures.join("\n"),
+    /motion-variant: motion-safe: \(count exceeds 0\)\. Use the plain class/u,
+  );
+});
+
 test("icon import, re-export, require, and dynamic import use lucide-react", () => {
   for (const library of [
     "react-icons/fa",

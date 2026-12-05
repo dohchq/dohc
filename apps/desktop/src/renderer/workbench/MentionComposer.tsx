@@ -1145,7 +1145,7 @@ export function MentionComposer(props: {
           data-testid={`${props.testIdPrefix}-adding-files`}
           className="flex items-center gap-1.5 px-3 pt-1 text-[12px] text-muted"
         >
-          <LoaderCircle size={12} aria-hidden className="motion-safe:animate-spin" />
+          <LoaderCircle size={12} aria-hidden className="animate-spin" />
           Adding files
         </div>
       ) : null}

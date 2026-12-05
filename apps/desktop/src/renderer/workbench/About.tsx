@@ -110,12 +110,12 @@ export function accessReasonFor(facts: AccessFacts, path: string): AccessReason 
 
 // A row in a section, inset from the panel's edges like the drawing's rows.
 export const ABOUT_ROW =
-  "flex w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-muted transition-colors duration-75";
+  "flex w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-muted transition-colors";
 export const ABOUT_ROW_BUTTON = `${ABOUT_ROW} cursor-pointer hover:bg-hover hover:text-ink dohc-focus-row`;
 // A row of two lines, as History draws a change: its mark, what it is and
 // when, then the words under it.
 const ABOUT_TWO_LINES =
-  "grid h-12 w-full min-w-0 cursor-pointer grid-cols-[18px_minmax(0,1fr)_auto] content-center gap-x-2 rounded-md px-2 text-left text-[13px] text-muted transition-colors duration-75 hover:bg-hover hover:text-ink dohc-focus-row";
+  "grid h-12 w-full min-w-0 cursor-pointer grid-cols-[18px_minmax(0,1fr)_auto] content-center gap-x-2 rounded-md px-2 text-left text-[13px] text-muted transition-colors hover:bg-hover hover:text-ink dohc-focus-row";
 
 export function AboutHeader(props: { subject: { path: string } | AboutConversation }) {
   const { subject } = props;
@@ -299,7 +299,7 @@ export function AboutGathering(props: { testId: string }) {
       className="m-0 flex items-center gap-2 px-2 py-1 text-[12px] text-muted"
     >
       <span aria-hidden className={`${MARK_BOX} text-subtle`}>
-        <LoaderCircle size={12} className="motion-safe:animate-spin" />
+        <LoaderCircle size={12} className="animate-spin" />
       </span>
       Gathering links
     </p>
