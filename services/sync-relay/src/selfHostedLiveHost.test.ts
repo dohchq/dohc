@@ -1137,6 +1137,15 @@ it("turns a note with no live-editing history off as one without it, before its 
   );
 });
 
+it("keeps a note eligible for an ordinary rewrite after a fidelity refusal", async () => {
+  const f = await fixture();
+  await f.waitUpdate(["docs/a.md"]);
+  f.block(binding.objectId, "seed-fidelity");
+  f.clock.now = 10 + LIVE_NOTE_START_MAX_MS;
+  await f.waitPasses();
+  expect(f.enrollment()!.note).toMatchObject({ state: "starting" });
+});
+
 it("turns a note whose history arrived after its host found none off as failing, not as one without it", async () => {
   const f = await fixture();
   await f.waitStarted(1);

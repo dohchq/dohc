@@ -479,10 +479,7 @@ export async function startSelfHostedLiveHost(options: {
         const block = current?.blocked(row);
         if (block === "refused") return "refused";
         if (block === "seed-fidelity") return undefined;
-        if (storage.mainLiveLineageExists(row)) return "failing";
-        if (storage.readServiceHostFeedScope(row.workspaceId)?.editShared.has(row.objectId))
-          return current?.failing(row) ? "failing" : undefined;
-        return "no-lineage";
+        return storage.mainLiveLineageExists(row) ? "failing" : "no-lineage";
       });
       selected = selection();
       const { targets, departing } = selected,
