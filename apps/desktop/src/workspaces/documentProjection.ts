@@ -2,12 +2,13 @@ import { Worker } from "node:worker_threads";
 import {
   documentCreateUpdate,
   documentEditUpdate,
-  documentMarkdown,
+  documentMarkdownOf,
   settledDocumentMarkdown,
   yDocToArtifactMarkdown,
   type DocumentEdit,
 } from "@dohc/ydoc-projection";
 import * as Y from "yjs";
+import { declareBodySequence, readsBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import {
   isLossyDocumentState,
   isLossyMarkdownCached,
@@ -20,6 +21,7 @@ import { recoveredDocument, type RecoveredDocument } from "./recoveredDocument";
 // worker, so no window's IPC waits behind an agent's edit.
 
 export type DocumentProjectionRequest =
+  // Null for an old-format note, such as a shared note's unopened draft, which reads as its file.
   | { kind: "read"; state: Uint8Array }
   // The note's file text, keeping the source a file read records, as the
   // engine writes a paused note's copy.
@@ -52,7 +54,9 @@ type DocumentProjectionResult<Request extends DocumentProjectionRequest> = Reque
       ? Uint8Array | null
       : Request extends { kind: "lossy" }
         ? boolean
-        : string;
+        : Request extends { kind: "read" }
+          ? string | null
+          : string;
 
 /** A note's file text, and whether it leaves out edits the state holds. */
 export type NoteFile = { markdown: string; leftOut: boolean };
@@ -93,8 +97,16 @@ export function runDocumentProjection(
   request: DocumentProjectionRequest,
 ): string | Uint8Array | boolean | RecoveredDocument | NoteFile | null {
   switch (request.kind) {
-    case "read":
-      return documentMarkdown(request.state);
+    case "read": {
+      const doc = new Y.Doc();
+      try {
+        declareBodySequence(doc);
+        Y.applyUpdate(doc, request.state);
+        return readsBodySequence(doc) ? documentMarkdownOf(doc) : null;
+      } finally {
+        doc.destroy();
+      }
+    }
     case "file": {
       const doc = new Y.Doc();
       try {

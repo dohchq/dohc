@@ -44,6 +44,7 @@ import {
   yDocToMarkdown,
 } from "@dohc/ydoc-projection";
 import { readsBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
+import { oldFormatNote } from "@dohc/ydoc-projection/body-sequence-testing";
 import { directDocumentProjection } from "../workspaces/documentProjection";
 import { WORKSPACE_METHOD, type VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { executeCli } from "@dohc/cli";
@@ -1445,6 +1446,32 @@ describe("desktop CLI workspace context", () => {
       expect(await context.documents!.read("plan.md")).toEqual({
         path: "plan.md",
         markdown: `${PLAN}\n`,
+      });
+    } finally {
+      note.destroy();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reads an old-format note, such as a shared note's unopened draft, as its file", async () => {
+    const root = await mkdtemp(join(tmpdir(), "dohc-cli-old-format-read-"));
+    const note = oldFormatNote("Day one, unsaved.");
+    try {
+      await writeFile(
+        join(root, "plan.md"),
+        `${PLAN}
+`,
+      );
+      const f = fixture(root);
+      const context = await f.create().openCliWorkspace(f.workspace);
+      vi.mocked(f.dependencies.liveDocuments.readDocument).mockResolvedValueOnce({
+        path: "plan.md",
+        state: Y.encodeStateAsUpdate(note),
+      });
+      expect(await context.documents!.read("plan.md")).toEqual({
+        path: "plan.md",
+        markdown: `${PLAN}
+`,
       });
     } finally {
       note.destroy();

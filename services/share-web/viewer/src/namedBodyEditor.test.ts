@@ -142,7 +142,7 @@ it("leaves a to-do box as saved when the page cannot edit or the edit is refused
   }
 });
 it("opens an empty body on the projection's default paragraph", () => {
-  const doc = new Y.Doc(),
+  const doc = markdownToYDoc(""),
     mount = document.createElement("div");
   document.body.append(mount);
   const editor = mountLiveBodyEditor(mount, {

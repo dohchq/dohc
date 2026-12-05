@@ -12,6 +12,7 @@ import {
   BLOCK_ELEMENT,
   BODY_CONTAINERS_FIELD,
   BODY_SEQUENCE_FIELD,
+  readsBodySequence,
   storedValue,
 } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { frontmatterValueFlowYaml } from "@dohc/ydoc-projection/frontmatter";
@@ -86,6 +87,8 @@ type Dropped = {
   live: Y.Item[];
   keptDeletes: ReturnType<typeof Y.mergeDeleteSets>;
   isKept: (id: Y.ID) => boolean;
+  /** Whether a kept edit put formatting at this clock. Collected content keeps no kind. */
+  isFormat: (client: number, clock: number) => boolean;
   found: NotInNote[];
 };
 
@@ -98,9 +101,12 @@ function droppedEdits(doc: Y.Doc, kept: readonly Uint8Array[]): Dropped {
   const live: Y.Item[] = [];
   const found: NotInNote[] = [];
   const keptClocks = new Map<number, Span[]>();
+  const formats = new Set<string>();
   for (const { structs } of decoded)
     for (const struct of structs)
       if (struct instanceof Y.Item) {
+        if (struct.content instanceof Y.ContentFormat)
+          formats.add(`${struct.id.client}:${struct.id.clock}`);
         const spans = keptClocks.get(struct.id.client) ?? [];
         spans.push([struct.id.clock, struct.id.clock + struct.length]);
         keptClocks.set(struct.id.client, spans);
@@ -143,7 +149,8 @@ function droppedEdits(doc: Y.Doc, kept: readonly Uint8Array[]): Dropped {
     }
     return low < spans.length && spans[low]![0] <= clock;
   };
-  return { lost, live, keptDeletes, isKept, found };
+  const isFormat = (client: number, clock: number) => formats.has(`${client}:${clock}`);
+  return { lost, live, keptDeletes, isKept, isFormat, found };
 }
 
 function fieldNotInNote(doc: Y.Doc, field: string, value: unknown): NotInNote[] {
@@ -202,7 +209,7 @@ function editsNotInNote(
   base: Uint8Array | undefined,
   kept: readonly Uint8Array[],
 ): NotInNote[] {
-  const { lost, live, keptDeletes, isKept, found } = droppedEdits(doc, kept);
+  const { lost, live, keptDeletes, isKept, isFormat, found } = droppedEdits(doc, kept);
   const frontmatter = doc.getMap("frontmatter");
   const schema = getDohcProseMirrorSchema();
   const sequence = doc.share.get(BODY_SEQUENCE_FIELD);
@@ -376,9 +383,15 @@ function editsNotInNote(
     if (spans === undefined) quotes.flush();
     else if (content instanceof Y.ContentString) quotes.add(content.str, spans);
     else if (content instanceof Y.ContentDeleted) {
-      // Someone else's Yjs collected it, so only its length is left.
+      // Someone else's Yjs collected it, so only its length is left. Formatting isn't an edit.
       quotes.flush();
-      for (const _span of spans) found.push({ kind: "other" });
+      const { client, clock } = item.id;
+      for (const [from, to] of spans)
+        for (let at = from; at < to; at += 1)
+          if (!isFormat(client, clock + at)) {
+            found.push({ kind: "other" });
+            break;
+          }
     } else if (content instanceof Y.ContentType && content.type instanceof Y.XmlElement) {
       const element = content.type;
       const boundary = element.nodeName === BLOCK_ELEMENT;
@@ -523,7 +536,8 @@ function notInNoteSection(edits: readonly NotInNote[]): string {
 /**
  * The document `accepted` then `kept` rebuild, with a closing list of the
  * kept edits it has no place for. `accepted` starts with the queue's base. Null when an update still waits on what it depends on,
- * which would leave its edit out.
+ * which would leave its edit out, or when the queue is of an old-format note, whose kept edits
+ * this can't find.
  */
 export function recoveredDocument(
   accepted: readonly Uint8Array[],
@@ -534,6 +548,7 @@ export function recoveredDocument(
   try {
     for (const update of [...accepted, ...kept]) Y.applyUpdate(doc, update);
     if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null) return null;
+    if (!readsBodySequence(doc)) return null;
     const markdown = yDocToMarkdown(doc);
     const edits = editsNotInNote(doc, accepted[0], kept);
     if (edits.length === 0) return { markdown, notInNote: 0 };

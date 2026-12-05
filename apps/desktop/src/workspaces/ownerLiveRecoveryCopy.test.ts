@@ -8,6 +8,7 @@ import {
   BODY_CONTAINERS_FIELD,
   BODY_SEQUENCE_FIELD,
 } from "@dohc/ydoc-projection/body-sequence-yjs";
+import { oldFormatNote } from "@dohc/ydoc-projection/body-sequence-testing";
 import type { OwnerYDocOutboxEntry, OwnerYDocOutboxRecovery } from "@dohc/workspace-engine-client";
 import {
   existsInWorkspace,
@@ -598,6 +599,73 @@ it("counts each kept edit someone else saw and then collected with a deleted par
   expect(await readFile(join(root, saved.copyPath!), "utf8")).toBe(
     `# Plan\n\nKeep this.\n\n- [ ] tick me\n\n${LISTED}2 more kept edits, such as images, can't be shown as text.\n`,
   );
+});
+
+it("counts a bold kept edit someone else saw and collected as one edit, not its formatting", async () => {
+  const { root, writes } = await workspace();
+  const bold = (doc: Y.Doc) => sequence(doc).insert(paragraph(doc, 0), "AB", { bold: true });
+  const saved = await saveLiveRecoveryCopy(
+    liveRecoveryPackage(conflict(bold, removeParagraph, "collected"), source),
+    writes,
+    directDocumentProjection,
+  );
+  expect(saved.notInNote).toBe(1);
+  expect(await readFile(join(root, saved.copyPath!), "utf8")).toBe(
+    `# Plan
+
+Keep this.
+
+- [ ] tick me
+
+${LISTED}1 more kept edit, such as an image, can't be shown as text.
+`,
+  );
+});
+
+it("keeps only the package for an old-format note, whose kept edits a copy can't list", async () => {
+  const { writes } = await workspace();
+  const start = oldFormatNote("Start here.");
+  const baseUpdate = Y.encodeStateAsUpdate(start);
+  const other = new Y.Doc();
+  Y.applyUpdate(other, baseUpdate);
+  const person = new Y.Doc();
+  Y.applyUpdate(person, baseUpdate);
+  const before = Y.encodeStateVector(person);
+  const text = (person.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText;
+  text.insert(0, "Mine. ");
+  const update = Y.encodeStateAsUpdate(person, before);
+  other.getXmlFragment("body").delete(0, 1);
+  const recovery = conflict(
+    () => {},
+    () => {},
+  );
+  const checkpoint = Y.encodeStateAsUpdate(other);
+  const saved = await saveLiveRecoveryCopy(
+    liveRecoveryPackage(
+      {
+        ...recovery,
+        baseUpdate,
+        baseUpdateDigest: sha256(baseUpdate),
+        checkpoint,
+        checkpointDigest: sha256(checkpoint),
+        pendingBytes: update.byteLength,
+        entries: [
+          {
+            ...recovery.entries[0]!,
+            update,
+            updateDigest: sha256(update),
+            byteLength: update.byteLength,
+          },
+        ],
+      },
+      source,
+    ),
+    writes,
+    directDocumentProjection,
+  );
+  for (const doc of [start, other, person]) doc.destroy();
+  expect(saved).toMatchObject({ copyPath: null, notInNote: 0 });
+  expect(saved.packagePath).not.toBeNull();
 });
 
 it("lists nothing when a kept edit's own later edit removed it", async () => {
