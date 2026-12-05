@@ -159,6 +159,46 @@ it("does not refresh on routine sync and stops deferred refreshes on retirement"
   expect(h.list).toHaveBeenCalledOnce();
 });
 
+it("lists at once each time sync recovers, joining or following a check the outage held up", async () => {
+  const h = harness();
+  const r = h.make();
+  await r.requestRefresh("w");
+  await h.advance(SHARE_ROSTER_FRESH_MS);
+  // The relay is down: the listing gets no answer, and a view waits on the next check.
+  h.list.mockResolvedValueOnce({ kind: "unanswered", next: "timeout", partial: false });
+  await r.requestRefresh("w");
+  expect(r.observation("w").freshness).toBe("stale");
+  await h.advance(1_000);
+  let settled: string | null = null;
+  const waiting = r.requestRefresh("w", { wait: true }).then((status) => {
+    settled = status;
+  });
+  await h.advance(1_000);
+  expect(settled).toBeNull();
+
+  await r.pulled("w", true);
+  expect(h.list).toHaveBeenCalledTimes(3);
+  await waiting;
+  expect(settled).toBe("joined");
+  expect(r.observation("w").freshness).toBe("fresh");
+
+  // A listing still under way when sync recovers lists once more after it.
+  await h.advance(SHARE_ROSTER_FRESH_MS);
+  const underWay = deferred<RosterAnswer>();
+  h.list.mockImplementationOnce(() => underWay.promise);
+  const first = r.requestRefresh("w");
+  const recovered = r.pulled("w", true);
+  underWay.resolve({ kind: "unanswered", next: "timeout", partial: false });
+  await Promise.all([first, recovered]);
+  expect(h.list).toHaveBeenCalledTimes(5);
+  expect(r.observation("w").freshness).toBe("fresh");
+
+  // A listing that worked seconds before the outage may have missed a change made during it.
+  await h.advance(1_000);
+  await r.pulled("w", true);
+  expect(h.list).toHaveBeenCalledTimes(6);
+});
+
 it("discards an unsaved listing after the credential or attachment context changes", async () => {
   const h = harness();
   let fail = true;

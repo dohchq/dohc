@@ -235,6 +235,11 @@ export function createReceivedShareAcquisition(dependencies: {
       invalidation += 1;
       attempt = null;
     },
+    // Sync reached the relay again: as after a change here, the next refresh reads.
+    relayAnswered(): void {
+      attempt = null;
+      changesHere += 1;
+    },
     retire,
     credentialsChanged(current: ReceivedScope | null, settled = true): void {
       retire();

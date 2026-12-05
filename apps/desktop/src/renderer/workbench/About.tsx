@@ -1771,7 +1771,7 @@ export function AboutAccess(props: {
   // on every file they pass through with it open. Its outcome is the
   // answer's own freshness, so a refused refresh is not reported apart.
   const load = useCallback(
-    async (options: { refresh?: boolean; after?: AccessAnswer }) => {
+    async (options: { refresh?: boolean | "reconnected"; after?: AccessAnswer }) => {
       const request = begin();
       const retry = () => void load({ refresh: true });
       try {
@@ -1799,7 +1799,7 @@ export function AboutAccess(props: {
           status: "ready",
           answer: options.after
             ? appendAccessPage(options.after, answer)
-            : paced
+            : paced && options.refresh === true
               ? awaitingCheck(answer)
               : answer,
         });
@@ -1843,6 +1843,15 @@ export function AboutAccess(props: {
     wasSharing.current = sharing;
     if (closed && props.expanded) void load({ refresh: true });
   }, [load, props.expanded, sharing]);
+  // Sync works again: an open Access not showing a fresh answer reads again, as main has it.
+  const reconnects = props.context.reconnects;
+  const readReconnects = useRef(reconnects);
+  const fresh = read.view.status === "ready" && read.view.answer.freshness === "fresh";
+  useEffect(() => {
+    if (readReconnects.current === reconnects) return;
+    readReconnects.current = reconnects;
+    if (props.expanded && !fresh) void load({ refresh: "reconnected" });
+  }, [fresh, load, props.expanded, reconnects]);
 
   const setup = useMemo<AccessSetup>(
     () => ({ reason, server, openSyncSettings, connect }),

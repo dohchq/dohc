@@ -890,6 +890,7 @@ describe("CLI socket server", () => {
           backgroundLiveStart: { note: vi.fn(), retry: vi.fn() },
           noticeStore: () => ({ sync: vi.fn() }),
           shareRosters: { pulled: vi.fn() },
+          receivedShareAcquisition: { relayAnswered: vi.fn() },
           refreshShareLabels: vi.fn(),
           automationHosts: { relayAnswered: vi.fn() },
           collectionAutomationsOf: vi.fn(),

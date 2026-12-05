@@ -140,6 +140,7 @@ function Access(props: {
   membershipEnded?: boolean;
   ownName?: string;
   otherAccount?: { email: string | null };
+  reconnects?: number;
 }) {
   const [open, setOpen] = useState(props.open ?? true);
   return (
@@ -157,6 +158,7 @@ function Access(props: {
         ...(props.membershipEnded ? { membershipEnded: true } : {}),
         ...(props.otherAccount ? { otherAccount: props.otherAccount } : {}),
         ...(props.ownName ? { ownName: props.ownName } : {}),
+        ...(props.reconnects === undefined ? {} : { reconnects: props.reconnects }),
       }}
     />
   );
@@ -1178,6 +1180,68 @@ it("shows a member who joined inside the pacing window once the paced retry list
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("checks again when sync reaches the server again while Access may be out of date", async () => {
+  let listed = answer({ freshness: "stale" });
+  const sam = share({
+    shareId: "membership",
+    grantId: "sam",
+    selector: { kind: "workspace" },
+    access: "comment",
+  });
+  // Expanded during an outage: main's check is paced, so the answer may be out of date.
+  bridgeMock.requestAccessRefresh.mockImplementation(async (input: { wait?: true }) =>
+    input.wait ? new Promise<never>(() => {}) : { status: "paced" },
+  );
+  bridgeMock.getObjectAccess.mockImplementation(async () => listed);
+  const { rerender } = render(<Access reconnects={0} />);
+  expect((await screen.findByTestId("about-access-freshness")).textContent).toContain(
+    "May be out of date",
+  );
+
+  // Main listed on its way back, though another view took the check: its answer shows as it is.
+  listed = answer({ rows: [sam] });
+  rerender(<Access reconnects={1} />);
+  await waitFor(() => expect(screen.queryByTestId("about-access-freshness")).toBeNull());
+  expect(screen.getAllByTestId("about-access-row").map((row) => row.textContent)).toEqual([
+    "Ssam@example.comCan comment",
+  ]);
+  expect(bridgeMock.requestAccessRefresh.mock.calls).toEqual([
+    [{ workspaceId: "workspace-a", reason: "access-expand" }],
+    [{ workspaceId: "workspace-a", reason: "access-expand", wait: true }],
+    [{ workspaceId: "workspace-a", reason: "access-expand" }],
+    [{ workspaceId: "workspace-a", reason: "access-expand", wait: true }],
+  ]);
+
+  // An answer that is up to date stays as it is.
+  const reads = bridgeMock.getObjectAccess.mock.calls.length;
+  rerender(<Access reconnects={2} />);
+  await act(async () => {});
+  expect(bridgeMock.getObjectAccess).toHaveBeenCalledTimes(reads);
+  expect(bridgeMock.requestAccessRefresh).toHaveBeenCalledTimes(4);
+});
+
+it("reads again when sync reaches the server again during a read the outage held up", async () => {
+  const sam = share({
+    shareId: "membership",
+    grantId: "sam",
+    selector: { kind: "workspace" },
+    access: "comment",
+  });
+  // Expanded during an outage: main's check is still under way when sync works again.
+  bridgeMock.requestAccessRefresh
+    .mockImplementationOnce(() => new Promise<never>(() => {}))
+    .mockResolvedValue({ status: "requested" });
+  bridgeMock.getObjectAccess.mockResolvedValue(answer({ rows: [sam] }));
+  const { rerender } = render(<Access reconnects={0} />);
+  await waitFor(() => expect(bridgeMock.requestAccessRefresh).toHaveBeenCalledTimes(1));
+
+  rerender(<Access reconnects={1} />);
+  expect((await screen.findAllByTestId("about-access-row")).map((row) => row.textContent)).toEqual([
+    "Ssam@example.comCan comment",
+  ]);
+  expect(bridgeMock.requestAccessRefresh).toHaveBeenCalledTimes(2);
 });
 
 it("shows a membership's new level at once, before main lists it", async () => {

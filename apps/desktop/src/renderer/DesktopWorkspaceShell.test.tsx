@@ -1274,3 +1274,114 @@ describe("sidebar Chats unread badge", () => {
     expect(screen.queryByTestId("activity-chats-dot")).toBeNull();
   });
 });
+
+describe("after an outage", () => {
+  it("takes back a failed read of the people you message once the list reads, after Chats is left", async () => {
+    const UNREACHABLE = "dohc could not reach your server.";
+    let fail = true;
+    let directChanged = () => {};
+    const bridge = makeBridge(
+      Promise.resolve({ ...storedStateWithTabs([], null), activeView: "chats" }),
+    );
+    bridge.directConversations = vi.fn(async () => {
+      if (fail)
+        throw new Error(
+          `Error invoking remote method 'desktop:direct-conversations': DirectMessageError [direct-retry]: ${UNREACHABLE} Check your connection.`,
+        );
+      return {
+        available: true as const,
+        viewerId: "ana",
+        scope: "a".repeat(64),
+        conversations: [],
+      };
+    }) as never;
+    bridge.onDirectChanged = vi.fn((callback: () => void) => {
+      directChanged = callback;
+      return () => {};
+    }) as never;
+    renderShell(bridge);
+    await waitFor(() =>
+      expect(screen.getByTestId("workspace-shell-error").textContent).toContain(UNREACHABLE),
+    );
+
+    await userEvent.click(screen.getByTestId("activity-search"));
+    expect(screen.getByTestId("workspace-shell-error").textContent).toContain(UNREACHABLE);
+    fail = false;
+    await act(async () => directChanged());
+    await waitFor(() => expect(screen.queryByText(new RegExp(UNREACHABLE))).toBeNull());
+    fireEvent.click(screen.getByTestId("notice-center-toggle"));
+    expect(
+      within(await screen.findByTestId("notice-center")).queryByText(new RegExp(UNREACHABLE)),
+    ).toBeNull();
+  });
+
+  it("has an open Sharing that may be out of date check again once, when a sync pass works after failing", async () => {
+    let status: typeof SYNC_STATUS = { ...SYNC_STATUS, lastSyncedAtMs: 1_000 };
+    const bridge = makeBridge(
+      Promise.resolve({ ...storedStateWithTabs([], null), activeView: "sharing" }),
+    );
+    const requestAccessRefresh = vi.fn(
+      async (_input: { reason: string; wait?: true }) => undefined,
+    );
+    const listSharingAccess = vi.fn(async (input: { lane: "granted" | "received" }) => ({
+      ref: null,
+      rows: [],
+      visibility: "visible",
+      unknownReason: null,
+      coverage: {
+        kind: input.lane === "granted" ? "granted" : "received-account",
+        complete: true,
+        observation: "interval",
+      },
+      checkedAtMs: 0,
+      freshness: "stale",
+      nextCursor: null,
+    }));
+    Object.assign(bridge, { listSharingAccess, requestAccessRefresh });
+    const getSyncStatus = vi.fn(async () => status);
+    bridge.getSyncStatus = getSyncStatus;
+    renderShell(bridge);
+    await screen.findByTestId("sharing-view");
+    const show = async (next: typeof SYNC_STATUS) => {
+      status = next;
+      const reads = getSyncStatus.mock.results.length;
+      act(() => bridge.emitWorkspaceActivity());
+      await waitFor(() => expect(getSyncStatus.mock.results.length).toBeGreaterThan(reads));
+      await act(async () => {
+        await getSyncStatus.mock.results.at(-1)!.value;
+      });
+    };
+    const asked = () =>
+      requestAccessRefresh.mock.calls.filter(
+        ([input]) => input.reason === "sharing-open" && !input.wait,
+      ).length;
+    await show(status);
+    const before = asked();
+
+    // The outage: failing passes ask nothing.
+    const failure = { cause: "server-unreachable" as const, detail: "x", sinceMs: 1, attempts: 1 };
+    await show({ ...status, state: "sync-failed", syncFailure: failure });
+    await show({ ...status, state: "sync-failed", syncFailure: { ...failure, attempts: 2 } });
+    expect(asked()).toBe(before);
+    // A sync that stopped clears the failure with no pass, whatever state it shows,
+    // and one turned off has no pass to show.
+    await show({ ...SYNC_STATUS, state: "conflict", lastSyncedAtMs: 1_000 });
+    await show({ ...SYNC_STATUS, lastSyncedAtMs: null });
+    expect(asked()).toBe(before);
+
+    await show({ ...SYNC_STATUS, lastSyncedAtMs: 2_000 });
+    await waitFor(() => expect(asked()).toBe(before + 1));
+    await show({ ...SYNC_STATUS, lastSyncedAtMs: 3_000 });
+    expect(asked()).toBe(before + 1);
+
+    // A pass that works counts even when the clock was set back since the last one.
+    await show({
+      ...SYNC_STATUS,
+      state: "sync-failed",
+      lastSyncedAtMs: 3_000,
+      syncFailure: failure,
+    });
+    await show({ ...SYNC_STATUS, lastSyncedAtMs: 2_500 });
+    await waitFor(() => expect(asked()).toBe(before + 2));
+  });
+});

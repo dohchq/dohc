@@ -43,6 +43,7 @@ import { JumpToLatest, useArrivals, useScrolledUp } from "./JumpToLatest";
 import { MentionComposer, type MentionComposerHandle } from "./MentionComposer";
 import type { ChatErrorNotice } from "./ChatsView";
 import {
+  DIRECT_LIST_IDENTITY as LIST_IDENTITY,
   directMessageRecord,
   directPersonName,
   directPresentation,
@@ -78,7 +79,6 @@ interface Reporting {
 }
 
 const NO_CANDIDATES: readonly MentionCandidate[] = [];
-const LIST_IDENTITY = "direct-list";
 
 /** The other person's round face. */
 export function DirectAvatar(props: { person: DirectPerson; viewerId: string | null }) {

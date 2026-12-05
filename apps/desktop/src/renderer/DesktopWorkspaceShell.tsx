@@ -98,7 +98,7 @@ import { SyncedDeletionRevivalError } from "../workspaces/syncedDeletionRefusal"
 import { hasUnacknowledgedShareSkips, shareSkipNoticeLines } from "./shareSkipNotice";
 import { archivedChatsFor } from "../settings/archivedChats";
 import { countActiveChatUnreads } from "./workbench/agentChat";
-import { useDirectUnread } from "./workbench/directConversations";
+import { useDirectListRecovery, useDirectUnread } from "./workbench/directConversations";
 import { ChatUnreadWatcher, NO_CHAT_UNREAD } from "./shell/chatUnread";
 import { useChatEditorTabs } from "./shell/useChatEditorTabs";
 import {
@@ -2058,6 +2058,7 @@ function WorkspaceShell(props: {
     [openShareDialog],
   );
   const sharing = shareTarget !== null;
+  const [reconnects, reconnected] = useReducer((count: number) => count + 1, 0);
   // The name you chose in Settings, or else your account's email.
   const ownName =
     props.userSettings?.settings.profile.preferredName || cloudStatus?.email || undefined;
@@ -2081,6 +2082,7 @@ function WorkspaceShell(props: {
       connect: openCloud,
       share: onSharePath,
       sharing,
+      reconnects,
       ...(ownName ? { ownName } : {}),
     }),
     [
@@ -2094,6 +2096,7 @@ function WorkspaceShell(props: {
       openCloud,
       openSettings,
       ownName,
+      reconnects,
       sharing,
     ],
   );
@@ -3155,6 +3158,17 @@ function WorkspaceShell(props: {
   const serverReached =
     syncStatus === null || (!syncStatus.syncFailure && REACHED_STATES.has(syncStatus.state));
   const deleteRoleKey = `${serverReached} ${membershipRole ?? ""}`;
+  // A pass that works after a failure is a reconnect; a sync that stopped has not passed.
+  const outage = useRef<number | null>(null);
+  useEffect(() => {
+    const syncedAtMs = syncStatus?.lastSyncedAtMs ?? null;
+    if (captureDecidedFor !== workspaceId || !syncStatus) outage.current = null;
+    else if (syncStatus.syncFailure) outage.current ??= syncedAtMs ?? 0;
+    else if (outage.current !== null && syncedAtMs !== null && syncedAtMs !== outage.current) {
+      outage.current = null;
+      reconnected();
+    }
+  }, [captureDecidedFor, syncStatus, workspaceId]);
   // A shared view reaches its server through the share's access check, so its
   // sync status can read "synced" while Delete's role read failed. Each
   // current answer lets a failed read try again.
@@ -8840,6 +8854,7 @@ function WorkspaceShell(props: {
       openingSettled &&
       railViews.includes("chats"),
   );
+  useDirectListRecovery(shellErrors, clearIdentity);
   const chatsUnread =
     !watchChatUnread || workspaceChatUnread.length === 0
       ? { addressed: 0, activity: false }
