@@ -989,6 +989,12 @@ test("the package digest covers the app, its bundle, its engine and its capture 
     /has no resources\/workspace-engine\/dohc-workspace-engine\.exe\. Pass the dohc\.exe of a packaged build\./,
   );
   await write("resources/workspace-engine/dohc-workspace-engine.exe", "engine");
+  // A renamed executable is not what the digest hashes, so it is refused.
+  await write("candidate.exe", "other app");
+  await assert.rejects(
+    packageDigest(join(directory, "candidate.exe")),
+    /is not a package's dohc\.exe\. Pass the dohc\.exe of a packaged build\./,
+  );
   // Without a reader, the digest covers the three package files alone.
   assert.deepEqual(Object.keys((await packageDigest(binary)).files), PACKAGE_FILES);
   const reader = [

@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PROFILING_SLOT, profilingHostContext } from "./admission.mjs";
@@ -368,6 +368,9 @@ export const PACKAGE_READER_PATHS = ["resources/engine-reader", "resources/app-c
 
 /** One digest over the package files and the reader beside `binary`, with each file's own digest. */
 export async function packageDigest(binary) {
+  // The digest hashes dohc.exe, so it must be the file the harness launches.
+  if (basename(binary).toLowerCase() !== "dohc.exe")
+    throw Error(`${binary} is not a package's dohc.exe. Pass the dohc.exe of a packaged build.`);
   const root = dirname(binary);
   for (const name of PACKAGE_FILES)
     if (!existsSync(join(root, name)))
