@@ -457,6 +457,39 @@ describe("account received observations", () => {
     expect(h.list).toHaveBeenCalledTimes(2);
   });
 
+  it("reads again within the minute once the relay answers again", async () => {
+    const h = harness();
+    const a = h.acquisition();
+    h.list.mockRejectedValueOnce(new Error("relay down"));
+    await a.refresh();
+    expect(await a.refresh()).toBe("paced");
+
+    a.relayAnswered();
+    expect(await a.refresh()).toBe("requested");
+    expect(a.observation().freshness).toBe("fresh");
+    // A read that worked just before an outage may have missed a share made during it.
+    a.relayAnswered();
+    expect(await a.refresh()).toBe("requested");
+    expect(h.list).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads again after a read the outage left under way, instead of joining it", async () => {
+    const h = harness();
+    const a = h.acquisition();
+    const underWay = deferred<unknown>();
+    h.list.mockImplementationOnce(() => underWay.promise);
+    const outage = a.refresh();
+
+    a.relayAnswered();
+    const afterAnswer = a.refresh();
+    underWay.reject(new Error("relay down"));
+
+    expect(await outage).toBe("requested");
+    expect(await afterAnswer).toBe("requested");
+    expect(h.list).toHaveBeenCalledTimes(2);
+    expect(a.observation().freshness).toBe("fresh");
+  });
+
   it("starts no read for a refresh that waited while the account changed", async () => {
     const h = harness();
     const a = h.acquisition();

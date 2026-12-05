@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { actorHueSlot } from "@dohc/workspace-contracts/actor-presentation";
 import type {
   DirectConversation,
@@ -289,6 +289,24 @@ export function useDirectConversations(): { state: DirectListState; store: Direc
 }
 
 const noSubscription = () => () => {};
+
+export const DIRECT_LIST_IDENTITY = "direct-list";
+
+/** While a failed read's row stands, the list keeps reading; the row goes once a read works. */
+export function useDirectListRecovery(
+  rows: readonly { identity?: string }[],
+  clear: (identity: string) => void,
+) {
+  const filed = rows.some((row) => row.identity === DIRECT_LIST_IDENTITY);
+  const store = directStore();
+  const read = useSyncExternalStore(filed ? store.subscribe : noSubscription, () => {
+    const state = store.snapshot();
+    return filed && state.status === "ready" && state.failure === null;
+  });
+  useEffect(() => {
+    if (read) clear(DIRECT_LIST_IDENTITY);
+  }, [clear, read]);
+}
 
 export function useDirectUnread(enabled: boolean): number {
   const store = directStore();

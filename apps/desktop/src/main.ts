@@ -3885,6 +3885,7 @@ function engineForWorkspace(
       void chatWakes.pulled({ applied, recovered });
       void noticeStore().sync();
       void shareRosters.pulled(workspace.workspaceId, recovered);
+      if (recovered) receivedShareAcquisition.relayAnswered();
       refreshShareLabels();
       automationHosts.relayAnswered(workspace.workspaceId);
       collectionAutomationsOf(workspace.workspaceId)?.relayAnswered();

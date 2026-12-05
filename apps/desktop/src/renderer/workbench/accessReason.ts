@@ -27,6 +27,8 @@ export type AccessContext = {
   openSharing?: (target: { lane: "granted"; shareId: string }) => void;
   // The Share dialog is open. Access reads again when it closes.
   sharing?: boolean;
+  // Counts sync reaching the server again after failing, to check again on.
+  reconnects?: number;
   // A joined workspace's level as the relay last named it. The membership's
   // row shows it before main lists the change.
   membershipLevel?: "view" | "comment" | "edit";

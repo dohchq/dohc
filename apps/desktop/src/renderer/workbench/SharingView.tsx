@@ -2191,11 +2191,11 @@ function useSharingLane(
   hasReadyViewRef.current = read.view.status === "ready";
   const preReadCached = options?.preReadCached === true;
   const load = useCallback(
-    async (loadOptions: { refreshed?: Promise<Refreshed>; after?: AccessAnswer }) => {
+    async (loadOptions: { refreshed?: Promise<Refreshed>; after?: AccessAnswer; asIs?: true }) => {
       if (sessionChangingRef.current) return;
       const request = begin();
       if (!request.current()) return;
-      setSettledKey(null);
+      if (!loadOptions.after) setSettledKey(null);
       const readAccess = (cursor?: string) =>
         bridge().listSharingAccess({
           workspaceId,
@@ -2242,7 +2242,7 @@ function useSharingLane(
           status: "ready",
           answer: loadOptions.after
             ? appendAccessPage(loadOptions.after, answer)
-            : checked
+            : checked && !loadOptions.asIs
               ? awaitingCheck(answer)
               : answer,
         };
@@ -2554,6 +2554,21 @@ export function SharingView(props: {
     refresh,
     sessionChanging,
   ]);
+  // Sync works again: a list not settled on a fresh answer reads again, and shows main's as it is.
+  const reconnects = props.context.reconnects;
+  const readReconnects = useRef(reconnects);
+  const fresh = (lane: { view: SharingLaneView; refreshing: boolean }) =>
+    !lane.refreshing && lane.view.status === "ready" && lane.view.answer.freshness === "fresh";
+  const readGranted = !props.shareView && !fresh(granted);
+  const readReceived = !fresh(received);
+  useEffect(() => {
+    if (readReconnects.current === reconnects) return;
+    readReconnects.current = reconnects;
+    if (!readGranted && !readReceived) return;
+    const refreshed = refresh();
+    if (readGranted) void loadGranted({ refreshed, asIs: true });
+    if (readReceived) void loadReceived({ refreshed, asIs: true });
+  }, [loadGranted, loadReceived, readGranted, readReceived, reconnects, refresh]);
   // A share ended or came back while the view was open, from any surface or
   // from a Notices Try again or Undo.
   const readRevision = useRef(props.sharesRevision);

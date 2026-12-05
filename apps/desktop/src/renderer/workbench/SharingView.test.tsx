@@ -12,7 +12,13 @@ import { ShellErrorReporter, ShellNoticeClear } from "../shell/useShellError";
 import { COPY_FEEDBACK_MS } from "../ui/CopyButton";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import type { AccessFacts } from "./accessReason";
-import { SharingView, waitingByShare, type ShareMount, type SharingFocus } from "./SharingView";
+import {
+  SharingView,
+  waitingByShare,
+  type ShareMount,
+  type SharingFocus,
+  type SharingSidebarSnapshot,
+} from "./SharingView";
 
 type Lane = "granted" | "received";
 type AutomationStop = Parameters<typeof automationShareWarning>[0][number];
@@ -228,8 +234,15 @@ function View(props: {
   focus?: SharingFocus;
   notSentWhileOpen?: string[];
   cloudSession?: { epoch: number; changing: boolean; readyCount: number };
+  reconnects?: number;
+  cachedSharing?: SharingSidebarSnapshot;
 }) {
   const [sharesRevision, sharesChanged] = useReducer((revision: number) => revision + 1, 0);
+  const base = contextFor(props.facts ?? SYNCED);
+  const context = useMemo(
+    () => (props.reconnects === undefined ? base : { ...base, reconnects: props.reconnects }),
+    [base, props.reconnects],
+  );
   // The shell: showing Sharing on a row sets its focus until the view has used it.
   const [shown, setShown] = useState<SharingFocus | null>(null);
   const showSharing = (target: SharingFocus) => {
@@ -262,7 +275,7 @@ function View(props: {
           sharesRevision={sharesRevision}
           workspaceId={props.workspaceId ?? "workspace-a"}
           shareView={props.shareView ?? false}
-          context={contextFor(props.facts ?? SYNCED)}
+          context={context}
           notices={notices}
           conflictCount={props.conflictCount ?? null}
           onReviewConflicts={callbacks.onReviewConflicts}
@@ -282,6 +295,7 @@ function View(props: {
           onShare={callbacks.onShare}
           onOpenShare={callbacks.onOpenShare}
           cloudSession={props.cloudSession}
+          cachedSharing={props.cachedSharing}
         />
       </WorkspaceSessionProvider>
     </ShellNoticeClear.Provider>
@@ -3429,6 +3443,105 @@ it("marks both lists as possibly out of date while a paced check waits, then rea
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("checks again when sync reaches the server again while a list may be out of date", async () => {
+  // Opened during an outage: main's check is paced, so the lists may be out of date.
+  const checks: (() => void)[] = [];
+  bridgeMock.requestAccessRefresh.mockImplementation(async (input) =>
+    input.wait
+      ? new Promise((resolve) => checks.push(() => resolve({ status: "requested" })))
+      : { status: "paced" },
+  );
+  answerWith({
+    granted: answer("granted", { freshness: "stale" }),
+    received: answer("received", { freshness: "stale" }),
+  });
+  const { rerender } = render(<View reconnects={0} />);
+  await showLane("granted");
+  await waitFor(() =>
+    expect(screen.getByTestId("sharing-granted-freshness").textContent).toContain(
+      "May be out of date",
+    ),
+  );
+
+  // Main listed on its way back, though another view took the check: its answer shows as it is.
+  answerWith({ granted: answer("granted", { rows: [granted()] }) });
+  rerender(<View reconnects={1} />);
+  await waitFor(() =>
+    expect(screen.getByTestId("sharing-granted-freshness").getAttribute("data-state")).toBe(
+      "fresh",
+    ),
+  );
+  expect(screen.getAllByTestId("sharing-granted-row")).toHaveLength(1);
+  // The paced check still waits for main's next one, and reads again in place when it ends.
+  expect(bridgeMock.requestAccessRefresh.mock.calls.map(([input]) => input.wait ?? false)).toEqual([
+    false,
+    true,
+    false,
+    true,
+  ]);
+  const reads = bridgeMock.listSharingAccess.mock.calls.length;
+  await act(async () => checks.forEach((check) => check()));
+  await waitFor(() => expect(bridgeMock.listSharingAccess).toHaveBeenCalledTimes(reads + 2));
+
+  // Lists settled on a fresh answer stay as they are, with any pages read past the first.
+  rerender(<View reconnects={2} />);
+  await act(async () => {});
+  expect(bridgeMock.listSharingAccess).toHaveBeenCalledTimes(reads + 2);
+  expect(bridgeMock.requestAccessRefresh).toHaveBeenCalledTimes(4);
+});
+
+it("reads again when sync reaches the server again during a read the outage held up", async () => {
+  // Lists shown from before, while main's check asked during the outage is still under way.
+  bridgeMock.requestAccessRefresh
+    .mockImplementationOnce(() => new Promise<never>(() => {}))
+    .mockResolvedValue({ status: "requested" });
+  answerWith({ granted: answer("granted", { rows: [granted()] }) });
+  const cachedSharing: SharingSidebarSnapshot = {
+    workspaceId: "workspace-a",
+    cloudSessionEpoch: 0,
+    connection: "true:true:true",
+    sharesRevision: 0,
+    granted: { status: "ready", answer: answer("granted") },
+    received: { status: "ready", answer: answer("received") },
+  };
+  const { rerender } = render(<View reconnects={0} cachedSharing={cachedSharing} />);
+  await showLane("granted");
+  expect(screen.queryByTestId("sharing-granted-row")).toBeNull();
+
+  rerender(<View reconnects={1} cachedSharing={cachedSharing} />);
+  expect(await screen.findAllByTestId("sharing-granted-row")).toHaveLength(1);
+  expect(bridgeMock.requestAccessRefresh).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the pages it has when sync reaches the server again during Show more", async () => {
+  bridgeMock.requestAccessRefresh.mockResolvedValue({ status: "requested" });
+  const page2 = deferred<AccessAnswer>();
+  bridgeMock.listSharingAccess.mockImplementation(async ({ lane, cursor }) =>
+    lane === "received"
+      ? answer("received")
+      : cursor === "page-2"
+        ? page2.promise
+        : answer("granted", { rows: [granted()], nextCursor: "page-2" }),
+  );
+  const { rerender } = render(<View reconnects={0} />);
+  await userEvent.click(await screen.findByTestId("sharing-granted-more"));
+
+  rerender(<View reconnects={1} />);
+  page2.resolve(
+    answer("granted", {
+      rows: [
+        granted({
+          shareId: "share-2",
+          grantId: "grant-2",
+          selector: { paths: ["research/competitors.md"], versionId: null },
+        }),
+      ],
+    }),
+  );
+  await waitFor(() => expect(screen.getAllByTestId("sharing-granted-row")).toHaveLength(2));
+  expect(bridgeMock.requestAccessRefresh).toHaveBeenCalledTimes(1);
 });
 
 it("loads the next page when focused on a share beyond the first page", async () => {
