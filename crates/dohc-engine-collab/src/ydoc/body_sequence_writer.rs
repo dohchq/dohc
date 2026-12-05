@@ -860,7 +860,8 @@ mod tests {
         let (blocks, refused) = parse_markdown_blocks_checked(markdown, MarkdownReading::Successor);
         assert!(!refused, "{markdown}");
         let (mut nodes, mut bytes) = (MAX_PROJECTION_NODES, 0);
-        read_blocks::<true>(&blocks, &mut nodes, &mut bytes).expect("the note reads")
+        read_blocks::<true>(&blocks, MarkdownReading::Successor, &mut nodes, &mut bytes)
+            .expect("the note reads")
     }
 
     #[test]

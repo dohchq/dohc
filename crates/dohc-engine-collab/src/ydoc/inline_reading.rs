@@ -11,6 +11,14 @@ const LINK_REL: &str = "noopener noreferrer nofollow";
 pub(super) enum InlinePiece {
     Text(TextRun),
     Image(BTreeMap<String, Value>),
+    HardBreak,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    Legacy,
+    Sequence,
+    Table,
 }
 
 struct Unsure;
@@ -20,12 +28,30 @@ type Read<T> = Result<T, Unsure>;
 /// The block's inline content as the editor reads `text`, when this reader
 /// follows that reading and the projector writes it back as `text`.
 pub(super) fn read_inline(text: &str, paragraph: bool) -> Option<Vec<InlinePiece>> {
-    let (pieces, written) = read_and_write(text, paragraph, false)?;
+    let (pieces, written) = read_and_write(text, paragraph, Reading::Legacy)?;
     (written == text).then_some(pieces)
 }
 
+pub(super) fn read_sequence_inline(text: &str, paragraph: bool) -> Option<Vec<InlinePiece>> {
+    let (pieces, written) = read_and_write(text, paragraph, Reading::Sequence)?;
+    if written != text {
+        let has_break = pieces.contains(&InlinePiece::HardBreak);
+        if !has_break
+            && outside_code_spans(text).replace('_', "*")
+                != outside_code_spans(&written).replace('_', "*")
+        {
+            return None;
+        }
+        let (reopened, _) = read_and_write(&written, paragraph, Reading::Sequence)?;
+        if reopened != pieces {
+            return None;
+        }
+    }
+    Some(pieces)
+}
+
 pub(super) fn read_table_inline(text: &str) -> Option<Vec<InlinePiece>> {
-    let (pieces, written) = read_and_write(text, true, true)?;
+    let (pieces, written) = read_and_write(text, true, Reading::Table)?;
     if pieces.iter().any(|piece| {
         matches!(piece, InlinePiece::Text(run) if run.marks.len() > 1
             && run.marks.iter().any(|mark| mark.kind == MarkKind::Code))
@@ -36,7 +62,7 @@ pub(super) fn read_table_inline(text: &str) -> Option<Vec<InlinePiece>> {
         if outside_code_spans(text) != outside_code_spans(&written) {
             return None;
         }
-        let (reopened, _) = read_and_write(&written, true, true)?;
+        let (reopened, _) = read_and_write(&written, true, Reading::Table)?;
         if reopened != pieces {
             return None;
         }
@@ -44,12 +70,20 @@ pub(super) fn read_table_inline(text: &str) -> Option<Vec<InlinePiece>> {
     Some(pieces)
 }
 
-fn read_and_write(text: &str, paragraph: bool, table: bool) -> Option<(Vec<InlinePiece>, String)> {
+fn read_and_write(
+    text: &str,
+    paragraph: bool,
+    reading: Reading,
+) -> Option<(Vec<InlinePiece>, String)> {
+    let breaks = paragraph && reading == Reading::Sequence;
     if !text
         .bytes()
         .any(|byte| matches!(byte, b'*' | b'_' | b'`' | b'~' | b'[' | b'!' | b'&'))
-        || (unsure_text(text)
-            && (!table || !text.contains('`') || unsure_text(&outside_code_spans(text))))
+        && !(breaks && (text.contains("  \n") || text.contains("\\\n")))
+        || (unsure_text(text, breaks)
+            && (reading == Reading::Legacy
+                || !text.contains('`')
+                || unsure_text(&outside_code_spans(text), breaks)))
         || (!paragraph && text.trim() != text)
     {
         return None;
@@ -57,7 +91,7 @@ fn read_and_write(text: &str, paragraph: bool, table: bool) -> Option<(Vec<Inlin
     let units: Vec<u16> = text.encode_utf16().collect();
     let mut pieces = Vec::new();
     let mut work = units.len().saturating_mul(SCAN_WORK_PER_UNIT);
-    lex(&units, &[], false, &mut work, &mut pieces).ok()?;
+    lex(&units, &[], false, reading, &mut work, &mut pieces).ok()?;
     let mut pieces = merged(pieces);
     if pieces.iter().any(unsure_piece) {
         return None;
@@ -76,6 +110,11 @@ fn read_and_write(text: &str, paragraph: bool, table: bool) -> Option<(Vec<Inlin
             InlinePiece::Image(attrs) => MarkdownNode::Element {
                 tag: "image".into(),
                 attrs: attrs.clone(),
+                children: Vec::new(),
+            },
+            InlinePiece::HardBreak => MarkdownNode::Element {
+                tag: "hardBreak".into(),
+                attrs: BTreeMap::new(),
                 children: Vec::new(),
             },
         })
@@ -100,13 +139,14 @@ const SCAN_WORK_PER_UNIT: usize = 32;
 
 // The editor sets character references aside before marked reads the text,
 // inside code spans too, which changes where emphasis closes.
-fn unsure_text(text: &str) -> bool {
-    text.contains(" \n")
-        || text.ends_with(' ')
+fn unsure_text(text: &str, breaks: bool) -> bool {
+    text.ends_with(' ')
         || text.contains("&#")
         || text.to_ascii_lowercase().contains("&amp;#")
-        || text.chars().any(|character| {
-            matches!(character, '\\' | '\r' | '\u{a0}')
+        || (!breaks && text.contains(" \n"))
+        || text.char_indices().any(|(index, character)| {
+            (character == '\\' && !(breaks && text[index + 1..].starts_with('\n')))
+                || matches!(character, '\r' | '\u{a0}')
                 || (character.is_control() && character != '\n')
                 || ('\u{e000}'..='\u{f8ff}').contains(&character)
         })
@@ -166,6 +206,7 @@ fn unsure_piece(piece: &InlinePiece) -> bool {
         InlinePiece::Image(attrs) => attrs
             .values()
             .any(|value| value.as_str().is_some_and(unsure_syntax)),
+        InlinePiece::HardBreak => false,
     }
 }
 
@@ -194,32 +235,38 @@ fn ascii(unit: u16) -> Option<u8> {
     u8::try_from(unit).ok().filter(u8::is_ascii)
 }
 
-fn is_space(unit: u16) -> bool {
-    matches!(unit, 0x09..=0x0d | 0x20)
-}
-
-fn is_punct(byte: u8) -> bool {
-    byte.is_ascii_punctuation()
-}
-
-/// The class of a character next to a delimiter run, as marked's Unicode
-/// classes read it. A character outside ASCII is beyond this reader.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Class {
     Space,
-    Punct(u8),
-    Other(u8),
+    Punct(char),
+    Other(char),
 }
 
-fn class(unit: u16) -> Read<Class> {
-    let byte = ascii(unit).ok_or(Unsure)?;
-    Ok(if is_space(unit) {
+fn class(units: &[u16], reading: Reading) -> Read<Class> {
+    if reading != Reading::Sequence {
+        ascii(units[0]).ok_or(Unsure)?;
+    }
+    let Ok(character) = char::decode_utf16(units.iter().take(2).copied())
+        .next()
+        .expect("delimiter neighbor")
+    else {
+        return Ok(Class::Other(char::REPLACEMENT_CHARACTER));
+    };
+    Ok(if is_js_whitespace(character) {
         Class::Space
-    } else if is_punct(byte) {
-        Class::Punct(byte)
+    } else if held_characters::is_punctuation(character) {
+        Class::Punct(character)
     } else {
-        Class::Other(byte)
+        Class::Other(character)
     })
+}
+
+fn character_width(src: &[u16]) -> usize {
+    if matches!(src, [0xd800..=0xdbff, 0xdc00..=0xdfff, ..]) {
+        2
+    } else {
+        1
+    }
 }
 
 fn add_mark(marks: &[MarkdownMark], mark: MarkdownMark) -> Read<Vec<MarkdownMark>> {
@@ -350,6 +397,7 @@ fn lex(
     src: &[u16],
     marks: &[MarkdownMark],
     in_link: bool,
+    reading: Reading,
     work: &mut usize,
     out: &mut Vec<InlinePiece>,
 ) -> Read<()> {
@@ -367,18 +415,25 @@ fn lex(
         if matches!(first, Some(b'['))
             || (first == Some(b'!') && rest.get(1) == Some(&u16::from(b'[')))
         {
-            at += link(rest, marks, in_link, work, out)?;
+            at += link(rest, marks, in_link, reading, work, out)?;
             continue;
         }
         if matches!(first, Some(b'*' | b'_')) {
-            if let Some((length, strong)) = em_strong(rest, &mask[at..], previous, work)? {
+            if let Some((length, strong)) = em_strong(rest, &mask[at..], previous, reading, work)? {
                 let (open, mark) = if strong {
                     (2, MarkKind::Bold)
                 } else {
                     (1, MarkKind::Italic)
                 };
                 let inner = &rest[open..length - open];
-                lex(inner, &add_mark(marks, plain(mark))?, in_link, work, out)?;
+                lex(
+                    inner,
+                    &add_mark(marks, plain(mark))?,
+                    in_link,
+                    reading,
+                    work,
+                    out,
+                )?;
                 at += length;
                 continue;
             }
@@ -389,14 +444,23 @@ fn lex(
                 continue;
             }
         }
+        if let Some(width) = (reading == Reading::Sequence)
+            .then(|| hard_break(rest))
+            .flatten()
+        {
+            out.push(InlinePiece::HardBreak);
+            at += width;
+            continue;
+        }
         if first == Some(b'~') {
-            if let Some(length) = del(rest, &mask[at..], previous, work)? {
+            if let Some(length) = del(rest, &mask[at..], previous, reading, work)? {
                 let open = run_of(rest, 0, u16::from(b'~'));
                 let inner = &rest[open..length - open];
                 lex(
                     inner,
                     &add_mark(marks, plain(MarkKind::Strike))?,
                     in_link,
+                    reading,
                     work,
                     out,
                 )?;
@@ -407,7 +471,7 @@ fn lex(
         if !in_link && starts_url(rest, work)? {
             return Err(Unsure);
         }
-        let length = inline_text(rest, work)?;
+        let length = inline_text(rest, reading, work)?;
         let text = &rest[..length];
         if text.last() != Some(&u16::from(b'_')) {
             previous = text.last().copied();
@@ -420,6 +484,21 @@ fn lex(
         at += length;
     }
     Ok(())
+}
+
+fn hard_break(src: &[u16]) -> Option<usize> {
+    let marker = if src.first() == Some(&u16::from(b'\\')) {
+        1
+    } else if src.starts_with(&[0x20, 0x20]) {
+        run_of(src, 0, 0x20)
+    } else {
+        return None;
+    };
+    (src.get(marker) == Some(&0x0a)
+        && src[marker + 1..]
+            .iter()
+            .any(|&unit| char::from_u32(u32::from(unit)).is_none_or(|ch| !is_js_whitespace(ch))))
+    .then_some(marker + 1)
 }
 
 fn email_unit(unit: u16) -> bool {
@@ -464,7 +543,7 @@ fn starts_url(src: &[u16], work: &mut usize) -> Read<bool> {
 
 // marked's GFM text rule: one character, or a run of backticks and tildes,
 // then up to the next character that can open a token.
-fn inline_text(src: &[u16], work: &mut usize) -> Read<usize> {
+fn inline_text(src: &[u16], reading: Reading, work: &mut usize) -> Read<usize> {
     let first = if matches!(ascii(src[0]), Some(b'`' | b'~')) {
         src.iter()
             .take_while(|unit| matches!(ascii(**unit), Some(b'`' | b'~')))
@@ -479,6 +558,9 @@ fn inline_text(src: &[u16], work: &mut usize) -> Read<usize> {
     }
     let mut at = first;
     while at < src.len() {
+        if reading == Reading::Sequence && src[at - 1] != 0x20 && hard_break(&src[at..]).is_some() {
+            return Ok(at);
+        }
         if matches!(
             ascii(src[at]),
             Some(b'\\' | b'<' | b'!' | b'[' | b'`' | b'*' | b'~' | b'_')
@@ -499,26 +581,28 @@ fn em_strong(
     src: &[u16],
     mask: &[u16],
     previous: Option<u16>,
+    reading: Reading,
     work: &mut usize,
 ) -> Read<Option<(usize, bool)>> {
     let delimiter = src[0];
     let star = delimiter == u16::from(b'*');
     let run = run_of(src, 0, delimiter);
-    let Some(&after) = src.get(run) else {
+    if run == src.len() {
         return Ok(None);
-    };
-    let after_class = class(after)?;
+    }
+    let after_class = class(&src[run..], reading)?;
     let after_punct = match after_class {
         Class::Space => return Ok(None),
-        Class::Punct(b'~') => false,
+        Class::Punct('~') => false,
         Class::Punct(_) => true,
         Class::Other(_) => false,
     };
-    let previous_class = previous.map(class).transpose()?;
+    // marked passes raw.slice(-1) as the preceding character.
+    let previous_class = previous.map(|unit| class(&[unit], reading)).transpose()?;
     if !star
         && !after_punct
         && previous_class.is_some_and(
-            |class| matches!(class, Class::Other(byte) if byte.is_ascii_alphanumeric()),
+            |class| matches!(class, Class::Other(c) if held_characters::is_letter_or_number(c)),
         )
     {
         return Ok(None);
@@ -526,7 +610,7 @@ fn em_strong(
     if after_punct
         && previous_class.is_some_and(|class| match class {
             Class::Space => false,
-            Class::Punct(byte) => byte == b'*' || byte == b'_',
+            Class::Punct(c) => c == '*' || c == '_',
             Class::Other(_) => true,
         })
     {
@@ -536,7 +620,7 @@ fn em_strong(
     let mut left = run as isize;
     let mut delayed = 0isize;
     let mut from = 0;
-    while let Some(found) = right_delimiter(scan, from, delimiter, star)? {
+    while let Some(found) = right_delimiter(scan, from, delimiter, star, reading)? {
         spend(work, found.end - from)?;
         from = found.end;
         let Some(group) = found.group else { continue };
@@ -554,7 +638,7 @@ fn em_strong(
             continue;
         }
         let closing = length.min(length + left + delayed) as usize;
-        let total = run + found.index + 1 + closing;
+        let total = run + found.index + character_width(&scan[found.index..]) + closing;
         return Ok(Some((total, run.min(closing) % 2 == 0)));
     }
     spend(work, scan.len() - from)?;
@@ -575,7 +659,13 @@ struct Delimiter {
 
 // marked's emStrongRDelimAst (GFM) and emStrongRDelimUnd, tried at each place
 // in order, the way the global regex finds its leftmost match.
-fn right_delimiter(t: &[u16], from: usize, delimiter: u16, star: bool) -> Read<Option<Delimiter>> {
+fn right_delimiter(
+    t: &[u16],
+    from: usize,
+    delimiter: u16,
+    star: bool,
+    reading: Reading,
+) -> Read<Option<Delimiter>> {
     let other = if star {
         u16::from(b'_')
     } else {
@@ -613,19 +703,22 @@ fn right_delimiter(t: &[u16], from: usize, delimiter: u16, star: bool) -> Read<O
                     run: 0,
                 }));
             }
-            let run = run_of(t, at + 1, delimiter);
+            let open = at + character_width(&t[at..]);
+            let run = run_of(t, open, delimiter);
             if run == 0 {
                 continue;
             }
-            let lead = class(t[at])?;
-            let follow = t.get(at + 1 + run).map(|unit| class(*unit)).transpose()?;
+            let end = open + run;
+            let lead = class(&t[at..], reading)?;
+            let follow = (end < t.len())
+                .then(|| class(&t[end..], reading))
+                .transpose()?;
             let punct = |class: Class| match class {
-                Class::Punct(byte) => !(star && byte == b'~'),
+                Class::Punct(c) => !(star && c == '~'),
                 _ => false,
             };
             let punct_space = |class: Class| class == Class::Space || punct(class);
             let not_punct_space = |class: Class| !punct_space(class);
-            let end = at + 1 + run;
             let group = if punct(lead) && follow.is_none_or(|class| class == Class::Space) {
                 Some(1)
             } else if not_punct_space(lead) && follow.is_none_or(punct_space) {
@@ -675,27 +768,33 @@ fn skip_pair(t: &[u16], delimiter: u16, other: u16) -> Option<usize> {
     (t.get(last) == Some(&other) && t.get(last + 1) == Some(&other)).then_some(last)
 }
 
-fn del(src: &[u16], mask: &[u16], previous: Option<u16>, work: &mut usize) -> Read<Option<usize>> {
+fn del(
+    src: &[u16],
+    mask: &[u16],
+    previous: Option<u16>,
+    reading: Reading,
+    work: &mut usize,
+) -> Read<Option<usize>> {
     let tilde = u16::from(b'~');
     let run = run_of(src, 0, tilde);
     if run > 2 {
         return Ok(None);
     }
-    let Some(&after) = src.get(run) else {
+    if run == src.len() {
         return Ok(None);
-    };
-    let after_punct = match class(after)? {
+    }
+    let after_punct = match class(&src[run..], reading)? {
         Class::Space => return Ok(None),
         Class::Punct(_) => true,
         Class::Other(_) => false,
     };
     if after_punct
         && previous
-            .map(class)
+            .map(|unit| class(&[unit], reading))
             .transpose()?
             .is_some_and(|class| match class {
                 Class::Space => false,
-                Class::Punct(byte) => byte == b'*' || byte == b'_',
+                Class::Punct(c) => c == '*' || c == '_',
                 Class::Other(_) => true,
             })
     {
@@ -708,6 +807,9 @@ fn del(src: &[u16], mask: &[u16], previous: Option<u16>, work: &mut usize) -> Re
         let stop = t.iter().position(|unit| *unit == tilde).unwrap_or(t.len());
         if stop >= 2 {
             at = stop - 1;
+            if reading == Reading::Sequence && character_width(&t[at - 1..]) == 2 {
+                at -= 1;
+            }
         }
     }
     while at < t.len() {
@@ -715,17 +817,19 @@ fn del(src: &[u16], mask: &[u16], previous: Option<u16>, work: &mut usize) -> Re
             at += 1;
             continue;
         }
-        let available = run_of(t, at + 1, tilde);
+        let open = at + character_width(&t[at..]);
+        let available = run_of(t, open, tilde);
         let mut matched = None;
         for length in [2usize, 1] {
             if available < length {
                 continue;
             }
-            let lead = class(t[at])?;
-            let follow_unit = t.get(at + 1 + length).copied();
-            let follow = follow_unit.map(class).transpose()?;
+            let end = open + length;
+            let lead = class(&t[at..], reading)?;
+            let follow_unit = t.get(end).copied();
+            let follow = follow_unit.map(|_| class(&t[end..], reading)).transpose()?;
             let no_more = follow_unit != Some(tilde);
-            let punct = |class: Class| matches!(class, Class::Punct(byte) if byte != b'~');
+            let punct = |class: Class| matches!(class, Class::Punct(c) if c != '~');
             let punct_space =
                 |class: Class| class == Class::Space || matches!(class, Class::Punct(_));
             let not_punct_space = |class: Class| matches!(class, Class::Other(_));
@@ -734,7 +838,7 @@ fn del(src: &[u16], mask: &[u16], previous: Option<u16>, work: &mut usize) -> Re
             } else if not_punct_space(lead) && no_more && follow.is_none_or(punct_space) {
                 Some(2)
             } else if punct_space(lead)
-                && !matches!(lead, Class::Punct(b'~'))
+                && !matches!(lead, Class::Punct('~'))
                 && follow.is_some_and(not_punct_space)
             {
                 Some(3)
@@ -759,10 +863,10 @@ fn del(src: &[u16], mask: &[u16], previous: Option<u16>, work: &mut usize) -> Re
             }
         }
         let Some((group, length)) = matched else {
-            at += 1;
+            at = open;
             continue;
         };
-        let end = at + 1 + length;
+        let end = open + length;
         if length != run {
             at = end;
             continue;
@@ -778,7 +882,7 @@ fn del(src: &[u16], mask: &[u16], previous: Option<u16>, work: &mut usize) -> Re
             continue;
         }
         spend(work, at)?;
-        return Ok(Some(run + at + 1 + run));
+        return Ok(Some(run + end));
     }
     spend(work, t.len())?;
     Ok(None)
@@ -826,6 +930,7 @@ fn link(
     src: &[u16],
     marks: &[MarkdownMark],
     in_link: bool,
+    reading: Reading,
     work: &mut usize,
     out: &mut Vec<InlinePiece>,
 ) -> Read<usize> {
@@ -893,7 +998,7 @@ fn link(
             "title": title,
         });
         let mark = MarkdownMark::new(MarkKind::Link, attrs);
-        lex(label, &add_mark(marks, mark)?, true, work, out)?;
+        lex(label, &add_mark(marks, mark)?, true, reading, work, out)?;
     }
     Ok(at + 1)
 }
@@ -984,6 +1089,11 @@ pub(super) fn insert_pieces(
                         image.insert_attribute(txn, key.as_str(), value.as_str());
                     }
                 }
+                index += 1;
+            }
+            InlinePiece::HardBreak => {
+                flush(txn, &mut runs, &mut index);
+                element.insert(txn, index, XmlElementPrelim::empty("hardBreak"));
                 index += 1;
             }
         }
@@ -1292,7 +1402,7 @@ Run `make` and see [`npm install`](https://docs.example/install).
                     InlinePiece::Text(run) => {
                         (run.text, run.marks.iter().map(|mark| mark.kind).collect())
                     }
-                    InlinePiece::Image(_) => panic!("no image here"),
+                    InlinePiece::Image(_) | InlinePiece::HardBreak => panic!("expected text"),
                 })
                 .collect()
         })

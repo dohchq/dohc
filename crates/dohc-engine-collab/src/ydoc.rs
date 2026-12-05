@@ -1016,8 +1016,12 @@ impl Ydoc {
             .into_iter()
             .chain((!reads_alike).then_some(MarkdownReading::Successor))
             .chain(
-                (format_two && canonical_projection.contains(['|', '#']))
-                    .then_some(MarkdownReading::SequenceFold),
+                (format_two
+                    && (canonical_projection.contains(['|', '#', '`'])
+                        || canonical_projection.contains("  \n")
+                        || canonical_projection.contains("  \r\n")
+                        || (source.contains('_') && canonical_projection.contains('*'))))
+                .then_some(MarkdownReading::SequenceFold),
             )
             .any(|reading| {
                 let staged = Ydoc::wire();
@@ -2111,8 +2115,9 @@ impl Ydoc {
                 let new_body = match &sequence_roots {
                     Some((sequence, containers)) => {
                         let (mut nodes, mut bytes) = (MAX_PROJECTION_NODES, 0);
-                        let read = read_blocks::<WIRE_SEED>(&blocks, &mut nodes, &mut bytes)
-                            .map_err(|_| CollabError::MarkdownNotRepresentable)?;
+                        let read =
+                            read_blocks::<WIRE_SEED>(&blocks, reading, &mut nodes, &mut bytes)
+                                .map_err(|_| CollabError::MarkdownNotRepresentable)?;
                         let written = self.sequence_written(&frag, sequence, containers, &read)?;
                         Some((read, written))
                     }
@@ -2180,7 +2185,13 @@ impl Ydoc {
                         frag.remove_range(txn, start + paired, removed - paired);
                     }
                     for block in changed[paired as usize..].iter().rev() {
-                        insert_md_block::<_, WIRE_SEED>(txn, &frag, start + paired, block, inline);
+                        insert_md_block::<_, WIRE_SEED>(
+                            txn,
+                            &frag,
+                            start + paired,
+                            block,
+                            inline.then_some(reading),
+                        );
                     }
                 };
                 let update = if WIRE_SEED {
@@ -3049,13 +3060,27 @@ fn markdown_reads_alike(source: &str, projection: &str, reading: MarkdownReading
     let (source, source_refused) = parse_markdown_blocks_checked(&source_body, reading);
     let (projection, projection_refused) =
         parse_markdown_blocks_checked(&projected_body, projected);
-    !source_refused && !projection_refused && blocks_read_alike(&source, &projection)
+    !source_refused && !projection_refused && blocks_read_alike(&source, &projection, reading)
 }
 
-fn blocks_read_alike(source: &[MdBlock<'_>], projection: &[MdBlock<'_>]) -> bool {
+fn blocks_read_alike(
+    source: &[MdBlock<'_>],
+    projection: &[MdBlock<'_>],
+    reading: MarkdownReading,
+) -> bool {
+    let text_alike = |source: &str, projection: &str, place| {
+        texts_read_alike(source, projection, place)
+            || (reading == MarkdownReading::SequenceFold
+                && place != TextPlace::Cell
+                && inline_reading::read_sequence_inline(source, place != TextPlace::Inline)
+                    .is_some_and(|source| {
+                        inline_reading::read_sequence_inline(projection, place != TextPlace::Inline)
+                            .is_some_and(|projected| source == projected)
+                    }))
+    };
     let item_alike = |source: &MdListItem<'_>, projection: &MdListItem<'_>| {
-        texts_read_alike(&source.paragraph, &projection.paragraph, TextPlace::Item)
-            && blocks_read_alike(source.blocks(), projection.blocks())
+        text_alike(&source.paragraph, &projection.paragraph, TextPlace::Item)
+            && blocks_read_alike(source.blocks(), projection.blocks(), reading)
     };
     let items_alike = |source: &[MdListItem<'_>], projection: &[MdListItem<'_>]| {
         source.len() == projection.len()
@@ -3067,7 +3092,7 @@ fn blocks_read_alike(source: &[MdBlock<'_>], projection: &[MdBlock<'_>]) -> bool
     source.len() == projection.len()
         && source.iter().zip(projection).all(|pair| match pair {
             (MdBlock::Paragraph(source), MdBlock::Paragraph(projection)) => {
-                texts_read_alike(source, projection, TextPlace::Block)
+                text_alike(source, projection, TextPlace::Block)
             }
             (
                 MdBlock::Heading { level, text },
@@ -3075,19 +3100,16 @@ fn blocks_read_alike(source: &[MdBlock<'_>], projection: &[MdBlock<'_>]) -> bool
                     level: projected_level,
                     text: projected_text,
                 },
-            ) => {
-                level == projected_level
-                    && texts_read_alike(text, projected_text, TextPlace::Inline)
-            }
+            ) => level == projected_level && text_alike(text, projected_text, TextPlace::Inline),
             (MdBlock::Quote(source), MdBlock::Quote(projection)) => {
-                blocks_read_alike(source, projection)
+                blocks_read_alike(source, projection, reading)
             }
             (MdBlock::BulletList(source), MdBlock::BulletList(projection)) => {
                 source.len() == projection.len()
                     && source.iter().zip(projection.iter()).all(
                         |((source, blocks), (projected, projected_blocks))| {
-                            texts_read_alike(source, projected, TextPlace::Item)
-                                && blocks_read_alike(blocks, projected_blocks)
+                            text_alike(source, projected, TextPlace::Item)
+                                && blocks_read_alike(blocks, projected_blocks, reading)
                         },
                     )
             }
@@ -5510,7 +5532,13 @@ fn inline_reading_fits<T: ReadTxn, const WIRE_DEFAULTS: bool>(
     if !frontmatter_fits {
         return false;
     }
-    read_blocks::<WIRE_DEFAULTS>(blocks, &mut remaining, &mut bytes).is_ok()
+    read_blocks::<WIRE_DEFAULTS>(
+        blocks,
+        MarkdownReading::Projection,
+        &mut remaining,
+        &mut bytes,
+    )
+    .is_ok()
 }
 
 fn body_reading<T: ReadTxn>(
@@ -5541,6 +5569,7 @@ fn body_reading<T: ReadTxn>(
 
 fn read_blocks<const WIRE_DEFAULTS: bool>(
     blocks: &[MdBlock<'_>],
+    reading: MarkdownReading,
     remaining_nodes: &mut usize,
     source_text_bytes: &mut usize,
 ) -> ProjectionResult<Vec<MarkdownNode>> {
@@ -5548,7 +5577,7 @@ fn read_blocks<const WIRE_DEFAULTS: bool>(
     let body = scratch.get_or_insert_xml_fragment(ROOT_BODY);
     let mut scratch_txn = scratch.transact_mut();
     for block in blocks.iter().rev() {
-        insert_md_block::<_, WIRE_DEFAULTS>(&mut scratch_txn, &body, 0, block, true);
+        insert_md_block::<_, WIRE_DEFAULTS>(&mut scratch_txn, &body, 0, block, Some(reading));
     }
     let mut read = Vec::new();
     for child in body.children(&scratch_txn) {
@@ -5560,18 +5589,27 @@ fn read_blocks<const WIRE_DEFAULTS: bool>(
     Ok(read)
 }
 
+fn read_block_inline(
+    text: &str,
+    paragraph: bool,
+    inline: Option<MarkdownReading>,
+) -> Option<Vec<inline_reading::InlinePiece>> {
+    if inline? == MarkdownReading::SequenceFold {
+        inline_reading::read_sequence_inline(text, paragraph)
+    } else {
+        inline_reading::read_inline(text, paragraph)
+    }
+}
+
 fn insert_md_paragraph<F: XmlFragment>(
     txn: &mut yrs::TransactionMut<'_>,
     parent: &F,
     index: u32,
     text: &str,
-    inline: bool,
+    inline: Option<MarkdownReading>,
 ) {
     let el = parent.insert(txn, index, XmlElementPrelim::empty("paragraph"));
-    if let Some(pieces) = inline
-        .then(|| inline_reading::read_inline(text, true))
-        .flatten()
-    {
+    if let Some(pieces) = read_block_inline(text, true, inline) {
         inline_reading::insert_pieces(txn, &el, &pieces);
         return;
     }
@@ -5640,7 +5678,7 @@ fn insert_md_list_item<F: XmlFragment, const WIRE_DEFAULTS: bool>(
     txn: &mut yrs::TransactionMut<'_>,
     parent: &F,
     item: &MdListItem<'_>,
-    inline: bool,
+    inline: Option<MarkdownReading>,
 ) {
     for block in item.blocks().iter().rev() {
         insert_md_block::<_, WIRE_DEFAULTS>(txn, parent, 0, block, inline);
@@ -5653,17 +5691,14 @@ fn insert_md_block<F: XmlFragment, const WIRE_DEFAULTS: bool>(
     parent: &F,
     index: u32,
     block: &MdBlock<'_>,
-    inline: bool,
+    inline: Option<MarkdownReading>,
 ) {
     match block {
         MdBlock::Paragraph(text) => insert_md_paragraph(txn, parent, index, text, inline),
         MdBlock::Heading { level, text } => {
             let el = parent.insert(txn, index, XmlElementPrelim::empty("heading"));
             el.insert_attribute(txn, "level", *level);
-            match inline
-                .then(|| inline_reading::read_inline(text, false))
-                .flatten()
-            {
+            match read_block_inline(text, false, inline) {
                 Some(pieces) => inline_reading::insert_pieces(txn, &el, &pieces),
                 None => {
                     el.insert(txn, 0, XmlTextPrelim::new(text.as_str()));
@@ -5927,7 +5962,13 @@ fn unchanged_ends<T: ReadTxn, const WIRE_DEFAULTS: bool>(
     let mut kept = |old: &XmlOut, block: &MdBlock<'_>| {
         let before = fresh.len(&scratch_txn);
         count_fold_work!(built);
-        insert_md_block::<_, WIRE_DEFAULTS>(&mut scratch_txn, &fresh, 0, block, inline);
+        insert_md_block::<_, WIRE_DEFAULTS>(
+            &mut scratch_txn,
+            &fresh,
+            0,
+            block,
+            inline.then_some(MarkdownReading::Projection),
+        );
         if fresh.len(&scratch_txn) != before + 1 {
             return false;
         }
@@ -6042,7 +6083,13 @@ fn edit_block_in_place<const WIRE_DEFAULTS: bool>(
     let scratch = yrs::Doc::new();
     let fresh = scratch.get_or_insert_xml_fragment(ROOT_BODY);
     let mut scratch_txn = scratch.transact_mut();
-    insert_md_block::<_, WIRE_DEFAULTS>(&mut scratch_txn, &fresh, 0, block, inline);
+    insert_md_block::<_, WIRE_DEFAULTS>(
+        &mut scratch_txn,
+        &fresh,
+        0,
+        block,
+        inline.then_some(MarkdownReading::Projection),
+    );
     let (Some(new), 1) = (fresh.get(&scratch_txn, 0), fresh.len(&scratch_txn)) else {
         return false;
     };

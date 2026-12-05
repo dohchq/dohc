@@ -135,7 +135,7 @@ pub(super) fn is_letter_number_or_mark(character: char) -> bool {
     )
 }
 
-fn is_letter_or_number(character: char) -> bool {
+pub(super) fn is_letter_or_number(character: char) -> bool {
     static LETTERS: OnceLock<Vec<(char, char)>> = OnceLock::new();
     if character.is_ascii() {
         return character.is_ascii_alphanumeric();

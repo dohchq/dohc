@@ -93,6 +93,80 @@ fn shared_folds() -> Vec<Fold> {
 }
 
 #[test]
+fn outside_inline_syntax_keeps_its_editor_reading_and_original_bytes() {
+    use serde_json::json;
+
+    for (source, expected) in [
+        (
+            "left  \nright\\\nlast\n",
+            json!([
+                {"type":"text","text":"left"},
+                {"type":"hardBreak"},
+                {"type":"text","text":"right"},
+                {"type":"hardBreak"},
+                {"type":"text","text":"last"}
+            ]),
+        ),
+        (
+            "*«a»* *a😀* ~~«b»~~\n",
+            json!([
+                {"type":"text","text":"«a»","marks":[{"type":"italic"}]},
+                {"type":"text","text":" "},
+                {"type":"text","text":"a😀","marks":[{"type":"italic"}]},
+                {"type":"text","text":" "},
+                {"type":"text","text":"«b»","marks":[{"type":"strike"}]}
+            ]),
+        ),
+        (
+            "a★_b_\n",
+            json!([
+                {"type":"text","text":"a★"},
+                {"type":"text","text":"b","marks":[{"type":"italic"}]}
+            ]),
+        ),
+        (
+            "aé_c_ a😀*«d»*\n",
+            json!([{"type":"text","text":"aé_c_ a😀*«d»*"}]),
+        ),
+        (
+            "*left  \nright*\n",
+            json!([
+                {"type":"text","text":"left","marks":[{"type":"italic"}]},
+                {"type":"hardBreak"},
+                {"type":"text","text":"right","marks":[{"type":"italic"}]}
+            ]),
+        ),
+        (
+            "Use `command <one>\n<two>` and ``x `&#42; C:\\Users``.\n",
+            json!([
+                {"type":"text","text":"Use "},
+                {"type":"text","text":"command <one> <two>","marks":[{"type":"code"}]},
+                {"type":"text","text":" and "},
+                {"type":"text","text":"x `&#42; C:\\Users","marks":[{"type":"code"}]},
+                {"type":"text","text":"."}
+            ]),
+        ),
+    ] {
+        let doc = seeded(2, "Before\n");
+        doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some("Before\n"))
+            .unwrap();
+        let (body, canonical) = reading(&doc).unwrap();
+        assert_eq!(body["content"][0]["content"], expected, "{source:?}");
+        assert_eq!(
+            doc.preserved_markdown_source(&canonical).as_deref(),
+            (source != canonical).then_some(source),
+            "{source:?}"
+        );
+        let reopened = seeded(2, "Before\n");
+        reopened
+            .fold_outside_save_derived(ContentKind::Richdoc, &canonical, Some("Before\n"))
+            .unwrap();
+        let (reopened, _) = reading(&reopened).unwrap();
+        assert!(same_document(&body, &reopened), "{canonical:?}");
+    }
+}
+
+#[test]
 fn an_outside_table_save_keeps_the_table_and_a_peers_paragraph_edit() {
     use yrs::{Assoc, IndexedSequence};
 
