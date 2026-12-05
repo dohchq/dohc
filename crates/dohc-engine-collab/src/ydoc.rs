@@ -1016,7 +1016,7 @@ impl Ydoc {
             .into_iter()
             .chain((!reads_alike).then_some(MarkdownReading::Successor))
             .chain(
-                (format_two && canonical_projection.contains('|'))
+                (format_two && canonical_projection.contains(['|', '#']))
                     .then_some(MarkdownReading::SequenceFold),
             )
             .any(|reading| {
@@ -3009,7 +3009,7 @@ enum MarkdownReading {
     /// text, which the projector reproduces verbatim, and a blank line ends a
     /// list, as it does between two lists the projector wrote.
     Projection,
-    /// Read tables and their inline cells in an outside save to a sequence note.
+    /// Read tables and Setext headings in an outside save to a sequence note.
     SequenceFold,
     /// Read a file as the desktop's importer reads it. Every GFM table is a
     /// table, and a list continues across blank lines.
@@ -3507,9 +3507,8 @@ fn thematic_break(line: &str) -> bool {
 }
 
 /// The heading level of a setext underline as marked reads one: up to three
-/// spaces, a run of `=` or `-`, then spaces. A thematic break such as `---`
-/// stays a rule.
-fn setext_underline(line: &str) -> Option<i64> {
+/// spaces, a run of `=` or `-`, then spaces.
+fn setext_underline(line: &str, heading_before_rule: bool) -> Option<i64> {
     let rest = line.trim_start_matches(' ');
     let level = match rest.as_bytes().first()? {
         b'=' => 1,
@@ -3519,7 +3518,7 @@ fn setext_underline(line: &str) -> Option<i64> {
     let run = rest.trim_end_matches(' ');
     (line.len() - rest.len() <= 3
         && run.bytes().all(|byte| byte == run.as_bytes()[0])
-        && !thematic_break(line))
+        && (heading_before_rule || !thematic_break(line)))
     .then_some(level)
 }
 
@@ -4322,7 +4321,8 @@ fn parse_markdown_blocks_at<'src>(
             MarkdownReading::Projection | MarkdownReading::Successor
         );
     let source_fences = reading == MarkdownReading::Source && !in_list;
-    let inline_cells = reading == MarkdownReading::SequenceFold;
+    let sequence_fold = reading == MarkdownReading::SequenceFold;
+    let setext_headings = sequence_fold || (in_list && reading == MarkdownReading::Source);
     let mut blocks = Vec::new();
     let mut index = 0usize;
     // Find fence closers once; repeated unclosed openers must not rescan the body.
@@ -4524,8 +4524,8 @@ fn parse_markdown_blocks_at<'src>(
                 continue;
             }
         }
-        let table = match parse_annotated_table(&lines[index..], inline_cells) {
-            None if tables => parse_table(&lines[index..], Vec::new(), inline_cells),
+        let table = match parse_annotated_table(&lines[index..], sequence_fold) {
+            None if tables => parse_table(&lines[index..], Vec::new(), sequence_fold),
             annotated => annotated,
         };
         if let Some((block, consumed)) = table {
@@ -4561,15 +4561,13 @@ fn parse_markdown_blocks_at<'src>(
         index += 1;
         while index < lines.len() {
             let next = lines[index];
-            if in_list && next.trim_end_matches([' ', '\t']) == "-" {
+            if !sequence_fold && in_list && next.trim_end_matches([' ', '\t']) == "-" {
                 heading = Some((2, para.join("\n")));
                 break;
             }
-            // The file reading also takes marked's other underlines. Every
-            // other reading keeps them as text, so a document it built still
-            // proves its file.
-            if let Some(level) =
-                setext_underline(next).filter(|_| in_list && reading == MarkdownReading::Source)
+            if let Some(level) = setext_headings
+                .then(|| setext_underline(next, sequence_fold))
+                .flatten()
             {
                 // marked reads every line above the underline as one heading,
                 // which the projector cannot write back as one.
@@ -4593,7 +4591,7 @@ fn parse_markdown_blocks_at<'src>(
                             || matches!(marker.spelling, "1." | "1)"))
                 })
                 || parse_heading(next).is_some()
-                || (tables && table_starts(&lines[index..], inline_cells))
+                || (tables && table_starts(&lines[index..], sequence_fold))
             {
                 break;
             }

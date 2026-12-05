@@ -227,6 +227,79 @@ fn an_unsupported_table_link_leaves_the_note_unchanged() {
 }
 
 #[test]
+fn an_outside_setext_save_keeps_its_bytes_until_an_editor_edit() {
+    let before = "Tail\n";
+    let source = "Title\n===\n\nSection\n---\n\n> Quoted\n> -\n\n- Listed\n  =\n\nTail\n";
+    let doc = seeded(2, before);
+    doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some(before))
+        .unwrap();
+    assert_eq!(doc.note_schema_version(), 2);
+    let (body, canonical) = reading(&doc).unwrap();
+    let blocks = &body["content"];
+    assert_eq!(blocks[0]["type"], "heading");
+    assert_eq!(blocks[0]["attrs"]["level"], 1);
+    assert_eq!(blocks[1]["type"], "heading");
+    assert_eq!(blocks[1]["attrs"]["level"], 2);
+    assert_eq!(blocks[2]["content"][0]["attrs"]["level"], 2);
+    assert_eq!(blocks[3]["content"][0]["content"][1]["attrs"]["level"], 1);
+    assert_eq!(
+        doc.settled_markdown_source(&canonical, || Ok::<_, ()>(Some(source.to_owned())))
+            .unwrap()
+            .as_deref(),
+        Some(source)
+    );
+    assert_eq!(
+        canonical,
+        "# Title\n\n## Section\n\n> ## Quoted\n\n- \n  # Listed\n\nTail\n"
+    );
+
+    let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
+    {
+        let mut txn = doc.doc.transact_mut();
+        let end = sequence.len(&txn);
+        sequence.insert(&mut txn, end, "!");
+    }
+    let (_, edited) = reading(&doc).unwrap();
+    assert!(doc.preserved_markdown_source(&edited).is_none());
+    assert_eq!(edited, canonical.replace("Tail\n", "Tail!\n"));
+}
+
+#[test]
+fn a_setext_fold_respects_block_boundaries_and_holds_multiline_headings() {
+    let before = "Before\n";
+    let doc = seeded(2, before);
+    let source = "Text\n\n---\n\n# Heading\n---\n\na|b\n-|-\nx|y\n";
+    doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some(before))
+        .unwrap();
+    let (body, _) = reading(&doc).unwrap();
+    let kinds = body["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|block| block["type"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        [
+            "paragraph",
+            "horizontalRule",
+            "heading",
+            "horizontalRule",
+            "table"
+        ]
+    );
+
+    let state = doc.encode_full_state();
+    for heading in ["First\nSecond\n===\n", "- First\n  Second\n  ---\n"] {
+        assert!(matches!(
+            doc.fold_outside_save_derived(ContentKind::Richdoc, heading, Some(source)),
+            Err(CollabError::MarkdownNotRepresentable)
+        ));
+        assert_eq!(doc.encode_full_state(), state);
+    }
+}
+
+#[test]
 fn an_outside_save_format_two_cannot_hold_keeps_its_file_as_the_source() {
     let file = "Run [`npm install`](https://example.com) first\n";
     let doc = note(&shared_folds()[0].before);
