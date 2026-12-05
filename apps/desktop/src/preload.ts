@@ -83,6 +83,7 @@ import {
   CollectionCopiesLeftChangedEvent,
   CollectionRulesChangedEvent,
   CollectionCopyChangedEvent,
+  CollectionRecordsChangedEvent,
   NoticesChangedEvent,
   LiveDraftRecoveryChangedEvent,
   SetAsideDraftChange,
@@ -376,6 +377,8 @@ const bridge: DohcDesktopBridge = {
     onEvent(CHANNELS.collectionRulesChanged, CollectionRulesChangedEvent, listener),
   onCollectionCopyChanged: (listener) =>
     onEvent(CHANNELS.collectionCopyChanged, CollectionCopyChangedEvent, listener),
+  onCollectionRecordsChanged: (listener) =>
+    onEvent(CHANNELS.collectionRecordsChanged, CollectionRecordsChangedEvent, listener),
   onAutomationRunsChanged: (listener: (event: { workspaceId: string }) => void) => {
     // Validate at the boundary like every main-sent event: the listener
     // only ever sees a workspace id string; anything else is dropped.

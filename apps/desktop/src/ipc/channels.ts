@@ -281,6 +281,7 @@ export const CHANNELS = {
   localAppsChanged: "desktop:local-apps-changed",
   collectionRulesChanged: "desktop:collection-rules-changed",
   collectionCopyChanged: "desktop:collection-copy-changed",
+  collectionRecordsChanged: "desktop:collection-records-changed",
   // Button fields: main decides who may press and what runs, and tells the
   // pressing window how its run went.
   listAutomationButtons: "desktop:list-automation-buttons",

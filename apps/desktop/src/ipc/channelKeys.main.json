@@ -35,6 +35,7 @@
   "collectionAutomationsChanged",
   "collectionCopiesLeftChanged",
   "collectionCopyChanged",
+  "collectionRecordsChanged",
   "collectionRulesChanged",
   "confirmCollectionAutomationStep",
   "crashReportChanged",

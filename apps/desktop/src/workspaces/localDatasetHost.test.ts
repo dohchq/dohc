@@ -815,6 +815,17 @@ describe("local dataset owner adapter", () => {
     ).toEqual([".dohc-worker-lock.sqlite", ".dohc-worker-session.json"]);
   });
 
+  it("reports each write that changes a Collection's records, and nothing for a read or a replay", async () => {
+    const committed: string[] = [];
+    const { host } = await open({ onRecordsCommitted: (datasetId) => committed.push(datasetId) }),
+      approved = await activate(host);
+    await host.query(call(approved, id(5)));
+    const add = call(approved, id(6), "add-one", { name: "Camera" });
+    await host.action(add);
+    await host.action(add);
+    expect(committed).toEqual([id(1)]);
+  });
+
   it("writes as an automation only through a context the host made, names it, and wakes the executor", async () => {
     const wakes: boolean[] = [];
     const { host } = await open({

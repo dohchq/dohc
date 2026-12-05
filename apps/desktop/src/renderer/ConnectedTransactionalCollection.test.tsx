@@ -78,6 +78,9 @@ const backend = vi.hoisted(() => ({
   onCollectionCopyChanged: vi.fn(
     (_listener: (event: { workspaceId: string; datasetId?: string }) => void) => () => undefined,
   ),
+  onCollectionRecordsChanged: vi.fn(
+    (_listener: (event: { workspaceId: string; datasetId: string }) => void) => () => undefined,
+  ),
   settled: [] as Array<(event: AutomationRunSettledEvent) => void>,
   onAutomationRunSettled: vi.fn(),
   onAutomationRunWaiting: vi.fn(() => () => undefined),
@@ -1099,6 +1102,55 @@ it("reads the records again in place when runs in its workspace end, however the
   expect(input.getAttribute("data-records-changed")).toBe("1");
   // The quiet read, not the one that shows a loading line.
   expect(input.getAttribute("data-records-version")).toBe("1");
+});
+it("reads the records and History again in place when its records change elsewhere, as through an app or the CLI", async () => {
+  const recordsChanged: Array<(event: { workspaceId: string; datasetId: string }) => void> = [];
+  backend.onCollectionRecordsChanged.mockImplementation((listener) => {
+    recordsChanged.push(listener);
+    return () => undefined;
+  });
+  backend.dataset.mockImplementation(async (input) =>
+    input.action === "history"
+      ? {
+          kind: "history",
+          place: { kind: "local" },
+          datasetId: id(1),
+          headRevision: 0,
+          nextBeforeRevision: null,
+          entries: [],
+        }
+      : { kind: "description", dataset },
+  );
+  render(
+    <ConnectedTransactionalCollection
+      workspaceId="workspace-a"
+      datasetPath="data/dataset.json"
+      tableId={id(2)}
+      historyRequest={{ focus: false, datasetId: id(1) }}
+      onHistoryShown={vi.fn()}
+      onError={vi.fn()}
+      onFormCreated={vi.fn()}
+      onOpenFile={vi.fn()}
+      onOpenScheduleSettings={vi.fn()}
+    />,
+  );
+  const input = await screen.findByLabelText("Collection view state");
+  await screen.findByTestId("collection-history-panel");
+  await waitFor(() => expect(input.getAttribute("data-records-version")).toBe("1"));
+  const historyReads = () =>
+    backend.dataset.mock.calls.filter(([request]) => request.action === "history").length;
+  await waitFor(() => expect(historyReads()).toBe(1));
+  const changed = (workspaceId: string, datasetId: string) =>
+    act(() => {
+      for (const listener of recordsChanged) listener({ workspaceId, datasetId });
+    });
+  changed("workspace-b", id(1));
+  changed("workspace-a", id(9));
+  expect(input.getAttribute("data-records-changed")).toBe("0");
+  changed("workspace-a", id(1));
+  expect(input.getAttribute("data-records-changed")).toBe("1");
+  expect(input.getAttribute("data-records-version")).toBe("1");
+  await waitFor(() => expect(historyReads()).toBe(2));
 });
 it("shows its kept copy brought up to date in place, and leaves read-only by itself once the server is reachable", async () => {
   const copyChanged: Array<(event: { workspaceId: string; datasetId?: string }) => void> = [];

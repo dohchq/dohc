@@ -29,6 +29,8 @@ function HistoryOwner(
   props: Omit<CollectionHistoryPanelProps, "onUndo" | "opened" | "focus"> & {
     revision?: number;
     revisionSha256?: string;
+    /** Records changed elsewhere this many times. */
+    changed?: number;
     onUndo: Parameters<typeof useCollectionHistoryUndo>[0]["invoke"];
     onChanged?(): void;
   },
@@ -63,7 +65,7 @@ function HistoryOwner(
           {...props}
           opened={opened}
           focus
-          refreshVersion={version}
+          refreshVersion={version + (props.changed ?? 0)}
           onClose={() => setOpen(false)}
           onUndo={(input) => {
             void undo.run(input);
@@ -170,6 +172,33 @@ describe("CollectionHistoryPanel", () => {
       expect(screen.queryByRole("complementary")).toBeNull();
     },
   );
+  it("reads again when records change elsewhere, and keeps an Undo not yet confirmed", async () => {
+    const onUndo = vi.fn(() => Promise.reject(Error("Lost reply")));
+    const onLoad = vi.fn(async () => ({
+      datasetId,
+      headRevision: 3,
+      entries: [{ ...entry(3), undo: reversal }],
+      nextBeforeRevision: null,
+    }));
+    const props = {
+      workspaceId: "a",
+      datasetId,
+      name: "Fundraiser",
+      onLoad,
+      onUndo,
+      onClose: vi.fn(),
+      onError: vi.fn(),
+    };
+    const view = render(<HistoryOwner {...props} />);
+    fireEvent.click(await screen.findByText("submit"));
+    fireEvent.click(screen.getByRole("button", { name: "Undo edit" }));
+    await screen.findByText("Undo not confirmed");
+    view.rerender(<HistoryOwner {...props} changed={1} />);
+    await waitFor(() => expect(onLoad).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("Undo not confirmed")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onUndo).toHaveBeenCalledTimes(2);
+  });
   it("shows prior values and reverses with the saved record version through the approved operation", async () => {
     const onUndo = vi.fn(async () => {}),
       onChanged = vi.fn();
