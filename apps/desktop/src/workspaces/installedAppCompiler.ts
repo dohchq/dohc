@@ -72,15 +72,20 @@ export function appCompilerRefusal(
   return undefined;
 }
 
-/** resourcesRoot is chosen by Electron main, never by an app or renderer. */
-export async function createInstalledAppCompiler(resourcesRoot: string) {
-  if (!isAbsolute(resourcesRoot)) throw new Error("Compiler resources path must be absolute.");
-  const root = join(resourcesRoot, "app-compiler");
+/** appCompilerRefusal for the computer dohc runs on. */
+export async function thisComputerAppCompilerRefusal(): Promise<string | undefined> {
   const securityModules =
     process.platform === "linux"
       ? await readFile("/sys/kernel/security/lsm", "utf8").catch(() => undefined)
       : undefined;
-  const refusal = appCompilerRefusal(process.platform, process.arch, release(), securityModules);
+  return appCompilerRefusal(process.platform, process.arch, release(), securityModules);
+}
+
+/** resourcesRoot is chosen by Electron main, never by an app or renderer. */
+export async function createInstalledAppCompiler(resourcesRoot: string) {
+  if (!isAbsolute(resourcesRoot)) throw new Error("Compiler resources path must be absolute.");
+  const root = join(resourcesRoot, "app-compiler");
+  const refusal = await thisComputerAppCompilerRefusal();
   if (refusal) throw new Error(refusal);
   // This installed module and its dependencies stay outside app.asar. It
   // resolves the worker and supervisor assets relative to its own location.

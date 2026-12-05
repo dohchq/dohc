@@ -2622,6 +2622,82 @@ it("shows the failed review state instead of falling back when loading staged pr
   }
 });
 
+it("stages a first review for an app whose Collection does not exist yet, and stages again after a failure", async () => {
+  const user = userEvent.setup();
+  const requests: OwnerAppPublicationRequest[] = [];
+  let stageFails = true;
+  api.publishOwnerApp.mockImplementation(async (request) => {
+    requests.push(request);
+    if (request.action === "listLocal") return { kind: "localListed", publications: [] };
+    if (request.action === "checkLocal")
+      return {
+        kind: "localChecked",
+        appRoot: "workshop-island",
+        sourceRevision: prepared.sourceRevision,
+        sourcePaths: ["workshop-island/index.tsx"],
+      };
+    if (request.action === "listStaged") return { kind: "stagedListed", stages: [] };
+    if (request.action === "stage") {
+      if (stageFails) throw new Error("The app compiler is busy.");
+      return {
+        kind: "staged",
+        stage: {
+          stageId: "00000000-0000-4000-8000-000000000077",
+          appRoot: "workshop-island",
+          reviewDigest: "e".repeat(64),
+          createdAtMs: 1_790_000_000_000,
+          sourceRevision: prepared.sourceRevision,
+          sourcePaths: ["workshop-island/index.tsx"],
+          likelySecrets: [],
+          collections: [
+            {
+              alias: "workshop-island",
+              datasetId: "00000000-0000-4000-8000-000000000078",
+              name: "Workshop Island",
+              datasetPath: "workshop-island/dataset.json",
+              action: "create",
+              targetRevision: 1,
+              targetRevisionSha256: "f".repeat(64),
+              applied: false,
+              tables: [{ name: "Things", fields: ["Word"] }],
+            },
+          ],
+          capabilities: [],
+          externalNetwork: true,
+        },
+      };
+    }
+    return answer(request);
+  });
+  vi.stubGlobal("dohcDesktop", api);
+  try {
+    render(
+      <OwnerAppPublication
+        workspaceId="ws-island"
+        appRoot="workshop-island"
+        localApproval="tab"
+        stageFirst
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Review app" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("The app compiler is busy.");
+    stageFails = false;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    const card = await screen.findByTestId("staged-app-review-card");
+    expect(card.textContent).toContain("Workshop Island");
+    expect(screen.getByTestId("staged-app-approve").textContent).toBe("Approve and open");
+    expect(requests.filter((request) => request.action === "stage")).toEqual([
+      { action: "stage", workspaceId: "ws-island", appRoot: "workshop-island" },
+      { action: "stage", workspaceId: "ws-island", appRoot: "workshop-island" },
+    ]);
+    expect(requests.some((request) => request.action === "prepareLocal")).toBe(false);
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+    api.publishOwnerApp.mockImplementation(answer);
+  }
+});
+
 describe("appLinkUrl and Copy app link", () => {
   const pubId = "c".repeat(64);
   const otherPubId = "d".repeat(64);

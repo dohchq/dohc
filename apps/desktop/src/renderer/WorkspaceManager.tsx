@@ -22,6 +22,7 @@ import { Overlay } from "./Overlay";
 import { displayPath, NewWorkspaceCard, openExistingFolder } from "./NewWorkspaceCard";
 import { OpenSharedView } from "./OpenSharedView";
 import { ShareHandoffSurface } from "./ShareHandoffSurface";
+import { WorkshopIslandCard } from "./WorkshopIslandCard";
 import { ReportsPrivacyDialog } from "./settings/ReportsPrivacyDialog";
 import { ConnectionNotices, useConnectionNotices } from "./shell/connectionNotices";
 import { reportInstallationFailure } from "./shell/installationNotices";
@@ -434,6 +435,18 @@ export function WorkspaceManager(props: {
   const hasWorkspaces = props.workspaces.length > 0;
   const workspaces = useMemo(() => byRecency(props.workspaces), [props.workspaces]);
   const [listWidth, setListWidth] = useState(readListWidth);
+  // Offered only where local apps run. A failed read leaves it out.
+  const [islandOffered, setIslandOffered] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void bridge()
+      .workshopIslandOffered({})
+      .then((offered) => current && setIslandOffered(offered))
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, []);
   const asideRef = useRef<HTMLElement | null>(null);
   const dragLeft = useRef<number | null>(null);
   const resize = useCommitOnRelease((width: number) => {
@@ -660,7 +673,12 @@ export function WorkspaceManager(props: {
       />
     ) : (
       <div className="flex w-full flex-col items-center gap-5">
-        <NewWorkspaceCard onWorkspaceReady={onWorkspaceReady} />
+        <div className="flex w-full flex-wrap items-end justify-center gap-6">
+          <div className="flex w-105 max-w-full">
+            <NewWorkspaceCard onWorkspaceReady={onWorkspaceReady} />
+          </div>
+          {islandOffered ? <WorkshopIslandCard onWorkspaceReady={onWorkspaceReady} /> : null}
+        </div>
         <div className="flex flex-wrap justify-center gap-1">
           <RouteButton
             icon={FolderOpen}
@@ -778,7 +796,9 @@ export function WorkspaceManager(props: {
           </aside>
         ) : null}
         <div className="dohc-paper-grid flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-8">
-          <div className="m-auto flex w-105 max-w-full flex-col items-center gap-8">
+          <div
+            className={`m-auto flex ${islandOffered && !routeConnects ? "w-176" : "w-105"} max-w-full flex-col items-center gap-8`}
+          >
             <DohcMark size={32} className="text-ink" />
             {routes}
           </div>

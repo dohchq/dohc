@@ -33,8 +33,19 @@ export function requireWorkspaceEngine(
   }
 }
 
+// The example Play Workshop Island seeds; without it, the card's Play fails.
+export function requireWorkshopIsland(
+  exampleDir = join(desktopDir, "..", "..", "examples", "workshop-island"),
+) {
+  const manifest = join(exampleDir, "app.publish.json");
+  if (!isFile(manifest)) {
+    throw new Error(`Refusing to package without the Workshop Island example: ${manifest}`);
+  }
+}
+
 export default async function requireWorkspaceEngineBeforePack(context) {
   requireWorkspaceEngine();
+  requireWorkshopIsland();
   await requireAppBackendRuntime();
   // electron-builder's architecture enum: x64=1, arm64=3. Reject mismatched
   // cross-packaging instead of shipping a compiler or probe owner that cannot start.

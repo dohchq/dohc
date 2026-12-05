@@ -42,6 +42,13 @@ const bridge = {
     mode: "local-first" as const,
   })),
   getWorkspaceRegistry: vi.fn(async () => ({ workspaces: [] })),
+  workshopIslandOffered: vi.fn(async () => false),
+  playWorkshopIsland: vi.fn(async () => ({
+    workspaceId: "ws-island",
+    rootPath: "/home/sam/dohc/Workshop Island",
+    kind: "personal" as const,
+    mode: "local-first" as const,
+  })),
   listWorkspaceFiles: vi.fn(async () => ({ files: [] })),
   createWorkspaceFile: vi.fn(async () => ({ path: "notes/welcome.md" })),
   importWorkspaceFiles: vi.fn(async () => ({ imported: [], skipped: 0 })),
@@ -190,6 +197,56 @@ describe("workspace manager", () => {
     expect(bridge.createLocalWorkspace).toHaveBeenCalledWith(
       expect.objectContaining({ rootPath: "/home/sam/dohc/Trip" }),
     );
+  });
+
+  it("offers Play Workshop Island beside Create workspace only where local apps run", async () => {
+    const manager = (
+      <WorkspaceManager
+        workspaces={[]}
+        current={null}
+        onForgot={async () => []}
+        onOpenWorkspace={() => {}}
+      />
+    );
+    const { unmount } = render(manager);
+    await locationReads("/home/sam/dohc/Personal");
+    await waitFor(() => expect(bridge.workshopIslandOffered).toHaveBeenCalled());
+    expect(screen.queryByTestId("workshop-island-card")).toBeNull();
+    unmount();
+
+    bridge.workshopIslandOffered.mockResolvedValueOnce(true);
+    render(manager);
+    const card = await screen.findByTestId("workshop-island-card");
+    expect(within(card).getByRole("heading").textContent).toBe("Workshop Island");
+    expect(screen.getByRole("button", { name: "Create workspace" })).toBeTruthy();
+  });
+
+  it("opens the island Play made, and shows a failed Play in its card until Play works", async () => {
+    const user = userEvent.setup();
+    const onOpenWorkspace = vi.fn();
+    bridge.workshopIslandOffered.mockResolvedValueOnce(true);
+    bridge.playWorkshopIsland.mockRejectedValueOnce(new Error("The disk is full."));
+    render(
+      <WorkspaceManager
+        workspaces={[]}
+        current={null}
+        onForgot={async () => []}
+        onOpenWorkspace={onOpenWorkspace}
+      />,
+    );
+    const card = await screen.findByTestId("workshop-island-card");
+    await user.click(within(card).getByRole("button", { name: "Play Workshop Island" }));
+    expect((await within(card).findByRole("alert")).textContent).toBe("The disk is full.");
+    expect(onOpenWorkspace).not.toHaveBeenCalled();
+
+    await user.click(within(card).getByRole("button", { name: "Play Workshop Island" }));
+    await waitFor(() =>
+      expect(onOpenWorkspace).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: "ws-island" }),
+      ),
+    );
+    expect(bridge.playWorkshopIsland).toHaveBeenCalledTimes(2);
+    expect(within(card).queryByRole("alert")).toBeNull();
   });
 
   it("shows a refused create beside the location and keeps the typed name", async () => {
