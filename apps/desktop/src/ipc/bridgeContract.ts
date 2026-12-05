@@ -4502,6 +4502,7 @@ export const AppViewEvent = z.discriminatedUnion("kind", [
     datasetId: z.uuid(),
     tableId: z.uuid(),
     history: z.boolean(),
+    recordKey: z.string().min(1).max(4096).optional(),
   }),
   z
     .object({

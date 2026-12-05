@@ -6105,6 +6105,37 @@ describe("what a change that did not save leaves for the person", () => {
     clearTransactionalRecordFocus();
   });
 
+  it("opens a record an app asks to edit with its first field that edits focused, and shows nothing for a record it lacks", async () => {
+    clearTransactionalRecordFocus();
+    const { invoke } = setup({ datasetPath: "Event/dataset.json" });
+    await loaded();
+    const ask = (recordKey: string) =>
+      act(() =>
+        requestTransactionalRecordFocus({
+          workspaceId: "workspace-A",
+          datasetPath: "Event/dataset.json",
+          expectedDatasetId: id(1),
+          tableId: id(2),
+          lookup: { kind: "key", recordKey },
+          targetGroupId: null,
+          edit: true,
+        }),
+      );
+    ask("1");
+    await waitFor(() => expect(document.activeElement).toBe(nameButton()));
+    expect(panel().getAttribute("aria-label")).toBe("Alice");
+    fireEvent.click(within(panel()).getByRole("button", { name: "Close record" }));
+    expect(screen.queryByRole("complementary")).toBeNull();
+
+    // Its Collection has no record 99. The page reads no more, and shows no panel and no word of it.
+    const reads = sent(invoke, read).length;
+    ask("99");
+    expect(screen.queryByRole("complementary")).toBeNull();
+    expect(screen.queryByText(/no longer in this/)).toBeNull();
+    expect(sent(invoke, read)).toHaveLength(reads);
+    clearTransactionalRecordFocus();
+  });
+
   it("peeks and opens fractional unique number relations on non-primary fields", async () => {
     clearTransactionalRecordFocus();
     clearRememberedFieldLookupsForTests();

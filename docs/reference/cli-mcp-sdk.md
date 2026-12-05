@@ -3817,7 +3817,7 @@ Answers `{ kind: "accepted", acceptanceId, acceptedAtMs, momentId, objectId, pat
 
 ### `host.openCollection`
 
-Asks the desktop to show a table beside the app after a click or key press. Use a stable table ID used by an approved operation. Include `dataset` to select a binding and `history: true` to ask for History.
+Asks the desktop to show a table beside the app after a click or key press. Use a stable table ID used by an approved operation. Include `dataset` to select a binding. Include `history: true` to ask for History, or `record` with a record's ID, as text or a safe integer, to open that record for editing.
 
 Fields: `table`, `history`.
 

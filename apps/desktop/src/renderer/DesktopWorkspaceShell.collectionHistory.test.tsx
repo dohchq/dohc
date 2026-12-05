@@ -13,6 +13,7 @@ import type {
 import { deferred } from "../testing/deferred";
 import { timelinePage } from "../testing/historyPageFixture";
 import type { AppOpenCollection } from "./AppView";
+import { consumeTransactionalRecordFocus } from "./collections/transactionalRecordFocus";
 import type { ConnectedTransactionalCollectionProps } from "./ConnectedTransactionalCollection";
 import type { TransactionalCollectionPageProps } from "./TransactionalCollectionPage";
 import { siteTabPath, transactionalCollectionTabPath } from "./workbench/workbenchState";
@@ -286,6 +287,43 @@ describe("an app's request to open its table", () => {
     );
     const history = await screen.findByRole("complementary", { name: "History of Budget" });
     expect(right.contains(history)).toBe(true);
+  });
+
+  it("asks the table it shows beside the app to open the record the app asks to edit", async () => {
+    const appTab = siteTabPath("apps/books");
+    collectionShell({
+      ...STORED_STATE,
+      editorGroups: [{ id: "primary", tabs: [appTab], activeTab: appTab, size: 1 }],
+    });
+    await screen.findByRole("button", { name: "Books app" });
+    await screen.findByTestId("titlebar-about-sidebar");
+
+    act(() =>
+      app.open!({
+        viewId: "books",
+        kind: "app-open-collection",
+        datasetPath: "budget/dataset.json",
+        datasetId: budget.datasetId,
+        tableId: id(2),
+        history: false,
+        recordKey: "7",
+      }),
+    );
+    const [beside] = await screen.findAllByTestId(/^editor-group-[0-9a-f]{8}-/);
+    const scope = {
+      workspaceId: WORKSPACE.workspaceId,
+      datasetPath: "budget/dataset.json",
+      tableId: id(2),
+      datasetId: budget.datasetId,
+    };
+    expect(consumeTransactionalRecordFocus({ ...scope, groupId: "primary" })).toBeNull();
+    expect(
+      consumeTransactionalRecordFocus({
+        ...scope,
+        groupId: beside!.dataset.testid!.slice("editor-group-".length),
+      }),
+    ).toMatchObject({ lookup: { kind: "key", recordKey: "7" }, edit: true });
+    expect(screen.queryByRole("complementary", { name: "History of Budget" })).toBeNull();
   });
 });
 

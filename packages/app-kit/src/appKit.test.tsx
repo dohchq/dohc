@@ -2091,4 +2091,24 @@ describe("dohc/ui and dohc/charts", () => {
     await expect(scoped).resolves.toBe(true);
     client.close();
   });
+
+  it("sends the record an app asks to edit, and answers false when the broker refuses it", async () => {
+    const fake = makeFakePort();
+    const client = createAppClient({ port: fake.port });
+    const table = "00000000-0000-4000-8000-000000000001";
+    const opened = client.openCollection({ table, record: 7 });
+    expect(fake.sent[0]).toEqual({
+      id: expect.any(String),
+      op: "host.openCollection",
+      table,
+      history: false,
+      record: 7,
+    });
+    fake.reply({ id: fake.sent[0]!.id, ok: true, value: true });
+    await expect(opened).resolves.toBe(true);
+    const refused = client.openCollection({ table, record: 7.5 });
+    fake.reply({ id: fake.sent[1]!.id, ok: false, status: 400 });
+    await expect(refused).resolves.toBe(false);
+    client.close();
+  });
 });

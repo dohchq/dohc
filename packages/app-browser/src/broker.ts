@@ -66,6 +66,7 @@ export interface AppOpenCollectionRequest {
   table: string;
   dataset?: string;
   history: boolean;
+  record?: string | number;
 }
 
 export interface AppBrokerHandle {
@@ -439,7 +440,7 @@ export function attachAppCollectionBroker(
     if (body.op === "host.openCollection") {
       if (
         Object.keys(body).some(
-          (key) => !["id", "op", "table", "dataset", "history"].includes(key),
+          (key) => !["id", "op", "table", "dataset", "history", "record"].includes(key),
         ) ||
         typeof body.table !== "string" ||
         body.table.length !== 36 ||
@@ -447,7 +448,12 @@ export function attachAppCollectionBroker(
           body.table,
         ) ||
         (Object.hasOwn(body, "dataset") && (!body.dataset || !validDatasetKey(body.dataset))) ||
-        (Object.hasOwn(body, "history") && typeof body.history !== "boolean")
+        (Object.hasOwn(body, "history") && typeof body.history !== "boolean") ||
+        (body.record !== undefined &&
+          (body.history === true ||
+            !(typeof body.record === "string"
+              ? body.record !== "" && body.record.length <= 1024
+              : Number.isSafeInteger(body.record))))
       )
         return rejectLocal("invalid_keys", 400);
       const now = Date.now();
@@ -467,6 +473,7 @@ export function attachAppCollectionBroker(
               table: body.table,
               history: body.history === true,
               ...(typeof body.dataset === "string" ? { dataset: body.dataset } : {}),
+              ...(body.record === undefined ? {} : { record: body.record as string | number }),
             },
             { activated },
           );

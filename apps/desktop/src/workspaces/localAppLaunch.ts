@@ -27,6 +27,7 @@ import {
   parseAppCollectionCreateRequest,
 } from "@dohc/security-contract/app-publication";
 import { isAppCollectionPageRequest } from "@dohc/security-contract/app-collection-checks";
+import { encodeTransactionalRecordKey } from "../ipc/bridgeContract";
 import { palette } from "../renderer/tokens";
 const BULK_INVOKE_REPLY_BYTES = APP_BACKEND_BULK_LIMITS.resultBytes + 4096;
 export type LocalAppAction = "invoke" | "query" | "upload" | "attempt" | "list" | "create";
@@ -99,6 +100,7 @@ export interface AppCollectionTarget {
   datasetId: string;
   tableId: string;
   history: boolean;
+  recordKey?: string;
 }
 export type AppLaunchActions = {
   onNotice?(notice: AppNotice): void;
@@ -542,14 +544,18 @@ export async function createLocalAppLaunchHost(options: {
                 if (!show) return reply(response, 200, false);
                 const body = await readJson(request, 4096, activeSignal);
                 if (
-                  exact(body, ["table", "history"], ["dataset"]) &&
+                  exact(body, ["table", "history"], ["dataset", "record"]) &&
                   typeof body.table === "string" &&
                   typeof body.history === "boolean" &&
                   (!Object.hasOwn(body, "dataset") ||
                     (typeof body.dataset === "string" &&
                       body.dataset !== "" &&
-                      validEventAlias(body.dataset)))
+                      validEventAlias(body.dataset))) &&
+                  // A record opens in the side panel, which History would take.
+                  (!Object.hasOwn(body, "record") ||
+                    (!body.history && encodeTransactionalRecordKey(body.record) !== undefined))
                 ) {
+                  const recordKey = encodeTransactionalRecordKey(body.record);
                   accepted = await options.backend.openCollection(
                     publicationId,
                     authorityRevision,
@@ -562,7 +568,7 @@ export async function createLocalAppLaunchHost(options: {
                     (target) => {
                       activeSignal.throwIfAborted();
                       current();
-                      return show(target);
+                      return show(recordKey ? { ...target, recordKey } : target);
                     },
                   );
                 }

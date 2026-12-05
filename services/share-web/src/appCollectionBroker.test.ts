@@ -82,6 +82,8 @@ it("returns false without a host action and rejects extra openCollection keys", 
       { path: "data/dataset.json" },
       { "dataset,history": 1 },
       { history: "yes" },
+      ...[7.5, 2 ** 53, "", "x".repeat(1025), null, [7]].map((record) => ({ record })),
+      { record: 7, history: true },
     ])
       expect(await f.request({ ...body, ...extra })).toEqual({
         id: "open",
@@ -142,6 +144,25 @@ it("requires frame activation and refuses overlapping and recent Collection open
   } finally {
     f.close();
     clock.mockRestore();
+  }
+});
+
+it("passes the record an app asks to edit to the host action", async () => {
+  const activation = { isActive: false };
+  vi.stubGlobal("navigator", { userActivation: activation });
+  const openCollection = vi.fn(async () => true);
+  const f = harness(undefined, undefined, { openCollection });
+  const body = { id: "open", op: "host.openCollection", table: collectionTable, record: 7 };
+  try {
+    expect(await f.request(body)).toMatchObject({ value: false });
+    activation.isActive = true;
+    expect(await f.request(body)).toEqual({ id: "open", ok: true, value: true });
+    expect(openCollection).toHaveBeenCalledExactlyOnceWith(
+      { table: collectionTable, history: false, record: 7 },
+      { activated: true },
+    );
+  } finally {
+    f.close();
   }
 });
 it("forwards collection list/create and returns data without session material", async () => {
