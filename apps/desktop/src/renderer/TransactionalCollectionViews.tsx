@@ -56,7 +56,6 @@ interface Props {
   openRecord?: string | null;
   onMove(row: TransactionalRow, fieldId: string, value: AppBackendJson): void;
   canMove(fieldId: string): boolean;
-  /** The page's changes not yet shown, so a moved card or event shows where it was dropped. */
   cellStatuses: TableCellStatuses;
   /** Starts a new record with a value in one field: a board column's value, or a calendar day. */
   onNew(fieldId: string, value: AppBackendJson): void;

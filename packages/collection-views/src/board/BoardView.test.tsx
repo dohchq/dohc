@@ -725,8 +725,12 @@ describe("BoardView", () => {
     expect(header?.querySelector("span.rounded-full.bg-muted")).not.toBeNull();
   });
 
-  it("marks each card field with its type's icon, and leaves option pills as they are", () => {
-    const schema = makeSchema([...V1_FIELDS, { name: "notes", type: "text" }]);
+  it("marks each card field with its type's icon, and leaves option pills and people as they are", () => {
+    const schema = makeSchema([
+      ...V1_FIELDS,
+      { name: "notes", type: "text" },
+      { name: "owner", type: "person" },
+    ]);
     const record = makeRecord("rec-a", [
       indexedValue("title", "Write the spec"),
       indexedValue("status", "todo"),
@@ -734,6 +738,7 @@ describe("BoardView", () => {
       indexedValue("estimate", 3),
       indexedValue("due", "2026-08-08"),
       indexedValue("tags", ["alpha"]),
+      indexedValue("owner", "user-1"),
     ]);
     render(<BoardView schema={schema} groups={[makeGroup("todo", [record])]} groupBy="status" />);
     const card = screen.getByRole("listitem", { name: "Write the spec" });

@@ -152,6 +152,12 @@ function press(element: Element) {
   fireEvent.pointerUp(element);
   fireEvent.click(element);
 }
+/** The titles of the rows records fill, top to bottom. */
+const madeTitles = () =>
+  screen
+    .getAllByRole("row")
+    .filter((row) => row.hasAttribute("data-index") && !row.hasAttribute("data-new-record"))
+    .map((row) => within(row).getAllByRole("gridcell")[1]!.textContent);
 function pressOutside() {
   const outside = document.body.appendChild(document.createElement("button"));
   press(outside);
@@ -536,6 +542,56 @@ describe("a new record's row", () => {
         .filter((row) => row.hasAttribute("data-index") && !row.hasAttribute("data-new-record"))
         .map((row) => within(row).getAllByRole("gridcell")[1]!.textContent),
     ).toEqual(["Ann", "Task a", "Task b"]);
+  });
+
+  it("sorts made rows once a press outside the table lands where focus cannot go", () => {
+    const makes: ((recordId: string) => void)[] = [];
+    const sort = [{ field: "title", direction: "asc" as const }];
+    const { again } = setup({ sort }, { save: (_values, made) => void makes.push(made) });
+    const ann = makeRecord("rec-ann", [indexedValue("title", "Ann")]);
+    press(addRow());
+    type("Ann", "Enter");
+    act(() => makes[0]!("rec-ann"));
+    again({ sort, records: [ann, ...records()] });
+    expect(madeTitles()).toEqual(["Task a", "Task b", "Ann"]);
+
+    const heading = document.body.appendChild(document.createElement("h1"));
+    press(heading);
+    heading.remove();
+    again({ sort, records: [ann, ...records()] });
+    expect(madeTitles()).toEqual(["Ann", "Task a", "Task b"]);
+
+    press(addRow());
+    type("Bob", "Enter");
+    act(() => (document.activeElement as HTMLElement).blur());
+    act(() => makes[1]!("rec-bob"));
+    const bob = makeRecord("rec-bob", [indexedValue("title", "Bob")]);
+    again({ sort, records: [ann, bob, ...records()] });
+    expect(madeTitles()).toEqual(["Ann", "Task a", "Task b", "Bob"]);
+  });
+
+  it("keeps made rows where they were typed while a value that stops the save keeps the new row", () => {
+    const makes: ((recordId: string) => void)[] = [];
+    const sort = [{ field: "title", direction: "asc" as const }];
+    const { again } = setup(
+      { sort },
+      {
+        save: (values, made) =>
+          values.title === "Bob" ? { field: "title", reason: "Not Bob." } : void makes.push(made),
+      },
+    );
+    press(addRow());
+    type("Ann", "Enter");
+    act(() => makes[0]!("rec-ann"));
+    const ann = makeRecord("rec-ann", [indexedValue("title", "Ann")]);
+    again({ sort, records: [ann, ...records()] });
+    type("Bob", "Tab");
+    const outside = document.body.appendChild(document.createElement("button"));
+    fireEvent.blur(grid(), { relatedTarget: outside });
+    outside.remove();
+    again({ sort, records: [ann, ...records()] });
+    expect(madeTitles()).toEqual(["Task a", "Task b", "Ann"]);
+    expect(newRow().textContent).toContain("Bob");
   });
 
   it("gives the host a value whose field went away, and keeps the rest", () => {

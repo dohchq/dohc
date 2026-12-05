@@ -201,25 +201,25 @@ function CardProperty({
       </span>
     );
   }
+  const mark = (
+    <FieldTypeIcon type={field.type} size={12} className="mr-1 inline align-[-2px] text-subtle" />
+  );
   if (
     field.type === "date" &&
     typeof value === "string" &&
     indexed?.validation.status !== "flagged"
   ) {
     return (
-      <span title={label} className="inline-flex items-center gap-1 text-[12px] text-muted">
-        <FieldTypeIcon type="date" size={12} className="shrink-0 text-subtle" />
+      <span title={label} className="text-[12px] text-muted">
+        {mark}
         {shortDate(value)}
       </span>
     );
   }
   if (field.type === "number") {
     return (
-      <span
-        title={label}
-        className="inline-flex items-center gap-1 text-[12px] tabular-nums text-muted"
-      >
-        <FieldTypeIcon type="number" size={12} className="shrink-0 text-subtle" />
+      <span title={label} className="text-[12px] tabular-nums text-muted">
+        {mark}
         {groupedNumber(value)}
       </span>
     );
@@ -234,20 +234,15 @@ function CardProperty({
   }
   if (indexed?.validation.status === "flagged") {
     return (
-      <span
-        title={label}
-        className="inline-flex min-w-0 items-center gap-1 text-[12px] text-warning"
-      >
-        <FieldTypeIcon type={field.type} size={12} className="shrink-0 text-subtle" />
-        <span className="truncate">{fieldDisplayText(field, indexed, personLabel)}</span>
+      <span title={label} className="truncate text-[12px] text-warning">
+        {mark}
+        {fieldDisplayText(field, indexed, personLabel)}
       </span>
     );
   }
   return (
-    <span title={label} className="inline-flex min-w-0 items-center gap-1">
-      {field.type === "select" || field.type === "multi-select" ? null : (
-        <FieldTypeIcon type={field.type} size={12} className="shrink-0 text-subtle" />
-      )}
+    <span title={label} className="inline-flex min-w-0 items-center">
+      {["select", "multi-select", "person"].includes(field.type) ? null : mark}
       <FieldValue field={field} indexed={indexed} personLabel={personLabel} />
     </span>
   );

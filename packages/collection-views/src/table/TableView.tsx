@@ -999,6 +999,7 @@ export function TableView({
   const pinRun = useRef(0);
   const saves = useRef(0);
   const arriving = useRef(new Set<string>());
+  const away = useRef(false);
   const unpin = () => {
     pinRun.current += 1;
     setPinned((pins) => (pins.size === 0 ? pins : new Map()));
@@ -1414,9 +1415,9 @@ export function TableView({
       press.current = "row";
     // An open editor of the row saves what it holds, then closes, and the row is left then.
     else if (!editingNew && !leaveNewRow()) pressHeld.current = true;
+    away.current = press.current === null && !scrollRef.current?.contains(target);
   };
   useEffect(() => {
-    if (!hasDraft) return;
     const down = (event: PointerEvent) => pressed.current(event);
     const up = () => {
       press.current = null;
@@ -1427,7 +1428,7 @@ export function TableView({
       document.removeEventListener("pointerdown", down, true);
       document.removeEventListener("pointerup", up, true);
     };
-  }, [hasDraft]);
+  }, []);
 
   // The row follows what a new record takes. Its defaults follow the host's. A typed value whose field left the
   // table, became another kind of field, or takes no value now goes back to the host to keep, and the row says so.
@@ -1920,6 +1921,7 @@ export function TableView({
       // and never over a menu of the page that holds the table.
       className={`isolate h-full overflow-auto ${at ? "outline-none" : "focus-visible:-outline-offset-2"}`}
       onKeyDown={onGridKeyDown}
+      onFocus={() => (away.current = false)}
       onBlur={(event) => {
         const from = event.target;
         const to = event.relatedTarget;
@@ -1935,14 +1937,14 @@ export function TableView({
             resetCellLinkScroll(fromCell);
           }
         }
-        // Focus moved out of the table, as F6 does, sorts made rows and leaves the new row. A press is taken as it lands.
+        // Focus moved out of the table, as F6 or a press outside does, leaves the new row, then sorts made rows.
         if (
-          !(to instanceof Element) ||
+          !(to instanceof Element || away.current) ||
           event.currentTarget.contains(to) ||
-          to.closest("[data-starts-new-record]")
+          to?.closest("[data-starts-new-record]")
         )
           return;
-        if (hasDraft) leaveNewRow();
+        if (hasDraft && !leaveNewRow()) return;
         unpin();
       }}
     >

@@ -436,7 +436,12 @@ export function useCollectionTableViews(props: {
                         selected === view.viewId
                           ? null
                           : (views.find((item) => item.viewId === selected) ?? null),
-                        () => setUndo(view),
+                        () =>
+                          props.onNotice
+                            ? props.onNotice(`Deleted the view ${view.name}`, () => {
+                                void restoreDeleted(view);
+                              })
+                            : setUndo(view),
                       );
                     }}
                   >
