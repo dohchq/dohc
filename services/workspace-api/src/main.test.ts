@@ -6,6 +6,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { createWorkspaceAuth } from "@dohc/workspace-auth/betterAuth";
 import pg from "pg";
 import { afterAll, beforeAll, describe, test } from "vitest";
+import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
 import { fileURLToPath } from "node:url";
 
 const SERVICE_ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -37,7 +38,7 @@ for (const [nodeEnv, postgresUrl] of [["production", "   "]] as const) {
 
 // Runs against the development Postgres (`pnpm dev:postgres`) in a throwaway
 // schema, so signing out unverified accounts cannot touch another suite's.
-const POSTGRES_URL = process.env.POSTGRES_URL ?? "postgres://dohc:dohc@localhost:54329/dohc";
+const POSTGRES_URL = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
 
 async function postgresReachable(): Promise<boolean> {
   const probe = new pg.Client({ connectionString: POSTGRES_URL, connectionTimeoutMillis: 2000 });

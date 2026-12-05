@@ -26,6 +26,7 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@babel/parser": "7.29.8",
     "@dohc/app-backend-runtime": "workspace:*",
     "@dohc/app-browser": "workspace:*",
     "@types/node": "^24.13.3",

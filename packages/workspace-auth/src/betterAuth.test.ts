@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { Client, Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { DEV_POSTGRES_URL } from "./devPostgres";
 import { createWorkspaceAuth, emailedLinkNextPage, type WorkspaceAuth } from "./betterAuth";
 import { createPostgresCredentialFence } from "./credentialFence";
 import {
@@ -17,7 +18,7 @@ import type { EmailMessage } from "./smtp";
 // Runs against the live dev Postgres (same requirement as workspace-postgres
 // conformance tests): pnpm dev:postgres first. The 0001_better_auth migration
 // must be applied (test setup applies it idempotently).
-const POSTGRES_URL = process.env.POSTGRES_URL ?? "postgres://dohc:dohc@localhost:54329/dohc";
+const POSTGRES_URL = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
 
 let pool: Pool;
 let auth: WorkspaceAuth;

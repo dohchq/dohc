@@ -2,13 +2,14 @@ import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { Client, Pool } from "pg";
 import { beforeAll, afterAll, afterEach, describe, expect, it } from "vitest";
+import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
 import { CLIENT_IP_HEADER, createWorkspaceAuth } from "@dohc/workspace-auth/betterAuth";
 import {
   accountDeletionPreviewKey,
   mintDeletionPreviewToken,
 } from "@dohc/workspace-auth/accountDeletion";
 import { createAccountDeletion } from "./accountDeletion";
-const connectionString = process.env.POSTGRES_URL ?? "postgres://dohc:dohc@localhost:54329/dohc";
+const connectionString = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
 const probe = new Client({ connectionString, connectionTimeoutMillis: 2000 });
 let available = false;
 try {

@@ -34,7 +34,7 @@ RUN mkdir -p /release/services/workspace-api/dist /release/services/sync-relay/d
     cp scripts/lib/apply-migrations.mjs /release/scripts/lib/ && \
     cp -r packages/workspace-postgres/src/db/migrations /release/packages/workspace-postgres/src/db/ && \
     cp tools/self-host/entrypoint.mjs tools/self-host/health.mjs tools/self-host/app-backend-smoke.mjs /release/tools/self-host/ && \
-    ln -sf ../services/workspace-api/node_modules/pg /release/node_modules/pg && \
+    ln -sfn ../services/workspace-api/node_modules/pg /release/node_modules/pg && \
     printf '{"type":"module"}\n' > /release/package.json
 RUN cd /release && node tools/self-host/app-backend-smoke.mjs
 

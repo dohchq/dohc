@@ -9,8 +9,6 @@
     "**/dist/**",
     "**/out/**",
     // The Rust crates own their scripts, generators, and fixtures. Some are pinned by hash.
-    "crates/**",
-    // scripts/capabilities/generation.main.json pins this generator's SHA-256.
-    "scripts/capabilities/generate-main-inventories.ts"
+    "crates/**"
   ]
 }

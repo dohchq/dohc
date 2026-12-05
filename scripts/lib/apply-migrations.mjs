@@ -9,6 +9,9 @@ import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
+// The Postgres that `pnpm dev:postgres` starts (docker-compose.dev.yml), used when POSTGRES_URL is unset.
+export const DEV_POSTGRES_URL = "postgres://dohc:dohc@localhost:54329/dohc";
+
 export const MIGRATIONS_DIR = fileURLToPath(
   new URL("../../packages/workspace-postgres/src/db/migrations/", import.meta.url),
 );

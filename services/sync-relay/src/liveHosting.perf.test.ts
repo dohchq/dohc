@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Client, Pool } from "pg";
 import { afterEach, expect, it, vi } from "vitest";
+import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
 import { createPostgresCredentialFence } from "@dohc/workspace-auth/credentialFence";
 import { WebSocket } from "ws";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
@@ -211,7 +212,7 @@ for (const count of [1, 48])
 it.skipIf(process.env.DOHC_LIVE_HOST_MEASURE !== "1")(
   "measures the Postgres fresh reads of personal sessions while their owner types, with and without single-flight sharing",
   async ({ skip }) => {
-    const url = process.env.POSTGRES_URL ?? "postgres://dohc:dohc@localhost:54329/dohc";
+    const url = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
     const probe = new Client({ connectionString: url, connectionTimeoutMillis: 5_000 });
     try {
       await probe.connect();

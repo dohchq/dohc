@@ -28,6 +28,7 @@ import { readApnsConfig, readPushConfig } from "./pushConfig";
 import { createPushSender } from "./pushSender";
 import { relayClientAddress } from "./relayClientAddress";
 import { createApnsClient } from "./apnsClient";
+import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
 import { SIGN_UP_INVITE_PATH, signUpInviteKey } from "@dohc/workspace-auth/signUp";
 import { createSmtpSender, smtpSettingsFromEnv } from "@dohc/workspace-auth/smtp";
 import { SHARE_INVITATION_EMAIL_TIMEOUT_MS } from "./shareInvitationEmail";
@@ -203,7 +204,6 @@ const workspaceQuotaBytes =
   process.env.SYNC_RELAY_WORKSPACE_QUOTA_BYTES === undefined
     ? DEFAULT_WORKSPACE_QUOTA_BYTES
     : Number(process.env.SYNC_RELAY_WORKSPACE_QUOTA_BYTES);
-const defaultPostgresUrl = "postgres://dohc:dohc@localhost:54329/dohc";
 const secret = process.env.BETTER_AUTH_SECRET ?? "";
 const nodeEnv = process.env.NODE_ENV;
 const isDevOrTest = nodeEnv === "development" || nodeEnv === "test";
@@ -549,7 +549,7 @@ const accountResolvers: {
   : await (async () => {
       const { createWorkspaceAuth } = await import("@dohc/workspace-auth/betterAuth");
       pool = new Pool({
-        connectionString: process.env.POSTGRES_URL ?? defaultPostgresUrl,
+        connectionString: process.env.POSTGRES_URL ?? DEV_POSTGRES_URL,
         // A request waiting for a connection Postgres can't give fails instead of hanging.
         connectionTimeoutMillis: 5_000,
       });

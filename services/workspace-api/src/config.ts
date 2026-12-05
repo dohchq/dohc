@@ -3,6 +3,7 @@ import {
   readAnalyticsEnvConfig,
   type ServiceAnalyticsConfig,
 } from "@dohc/service-http/telemetry";
+import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
 import { normalizeEmail } from "@dohc/workspace-auth/signUp";
 import {
   smtpSettingsFromEnv,
@@ -68,7 +69,6 @@ export interface WorkspaceApiConfig {
 }
 
 const DEFAULT_PORT = 1786;
-const DEFAULT_POSTGRES_URL = "postgres://dohc:dohc@localhost:54329/dohc";
 const DEV_SEAM_SECRET = "dev-test-only-secret-0123456789abcdef";
 
 export function readConfig(env: NodeJS.ProcessEnv): WorkspaceApiConfig {
@@ -144,7 +144,7 @@ export function readConfig(env: NodeJS.ProcessEnv): WorkspaceApiConfig {
     bindHost: seamActive ? "127.0.0.1" : "0.0.0.0",
     baseURL,
     secret: secret.length >= 32 ? secret : DEV_SEAM_SECRET,
-    postgresUrl: env.POSTGRES_URL ?? DEFAULT_POSTGRES_URL,
+    postgresUrl: env.POSTGRES_URL ?? DEV_POSTGRES_URL,
     trustedOrigins: shareUrl ? [shareUrl] : [],
     allowedOrigins: [...new Set([baseURL, ...(shareUrl ? [shareUrl] : [])])],
     descriptor: {

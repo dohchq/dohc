@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Client, Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
 import { createShareWebApplication } from "./server";
 import { createNamedLiveBrowserResolver } from "../../sync-relay/src/namedLiveBrowserAuth";
 import { createNamedLiveBrowserSessions } from "../../sync-relay/src/namedLiveBrowserSessions";
@@ -15,7 +16,7 @@ import { serveFetchHandler } from "@dohc/service-http";
 import { request as requestHttp, type Server } from "node:http";
 import { closeTestStorages, testStorage } from "../../sync-relay/src/testing";
 
-const connectionString = process.env.POSTGRES_URL ?? "postgres://dohc:dohc@localhost:54329/dohc";
+const connectionString = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
 // A refused connection fails at once, so a run without Postgres still skips
 // immediately. The timeout covers only a slow answer: under the full JS gate a
 // 2 s bound timed out against a healthy database.

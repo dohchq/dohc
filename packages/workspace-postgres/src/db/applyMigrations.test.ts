@@ -4,9 +4,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 // The shared migration runner used by `pnpm migrate`, the dev-data reset, and
 // the self-host compose init container. A fresh Postgres must gain the Better
 // Auth schema that the auth service and relay query.
-import { applyMigrations, listMigrations } from "../../../../scripts/lib/apply-migrations.mjs";
+import {
+  applyMigrations,
+  DEV_POSTGRES_URL,
+  listMigrations,
+} from "../../../../scripts/lib/apply-migrations.mjs";
 
-const POSTGRES_URL = process.env.POSTGRES_URL ?? "postgres://dohc:dohc@localhost:54329/dohc";
+const POSTGRES_URL = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
 const RETIRED_TABLES = [
   "agent_approvals",
   "agent_runs",
