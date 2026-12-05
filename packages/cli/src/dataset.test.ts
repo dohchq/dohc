@@ -215,6 +215,29 @@ describe("dataset CLI", () => {
       });
     },
   );
+  it.each([false, true])("exits 1 on a refused request (JSON: %s)", async (json) => {
+    const refused = {
+      kind: "refused",
+      code: "path_rejected",
+      message: "savePath must be absolute",
+    };
+    expect(
+      await executeCli({
+        argv: [
+          "dataset",
+          "list",
+          JSON.stringify({ workspaceId: "workspace" }),
+          ...(json ? ["--json"] : []),
+        ],
+        env: {},
+        request: async () => refused,
+      }),
+    ).toEqual({
+      exitCode: 1,
+      stdout: json ? `${JSON.stringify({ schemaVersion: 3, ...refused }, null, 2)}\n` : "",
+      stderr: json ? "" : "dohc: savePath must be absolute\n",
+    });
+  });
   it("counts a computer's name in characters, as its record does, and takes a refusal's words at any length", () => {
     // 64 characters outside the BMP: 128 UTF-16 units.
     const name = "🐢".repeat(64),

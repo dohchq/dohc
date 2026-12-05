@@ -3451,7 +3451,7 @@ export const GLOBAL_FLAGS: readonly CliFlag[] = [
     value: "id",
     text: "Work in this workspace, by its id, instead of the one this folder is in. Relative paths then start at the workspace's folder.",
   },
-  { name: "--json", text: "Print the result as JSON, even for a refusal." },
+  { name: "--json", text: "Print JSON, even for a refusal." },
   { name: "--help", text: "Show help. -h does the same." },
 ];
 

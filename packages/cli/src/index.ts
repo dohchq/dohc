@@ -754,6 +754,7 @@ function refusal(verb: string, result: CliResultByVerb[keyof CliResultByVerb]): 
   if (result !== null && "kind" in result && result.kind === "collections-refused") {
     return result.refusal.words;
   }
+  if (result !== null && "kind" in result && result.kind === "refused") return result.message;
   if (result === null || !("ok" in result) || result.ok !== false || !("reason" in result))
     return null;
   return "notice" in result && result.notice
