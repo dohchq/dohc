@@ -1,6 +1,6 @@
 import { SPOT_TILES, TILE } from "./map.ts";
 import { applyWrite, type Thing, type Write } from "./types.ts";
-import { isFloor, isShore, isSpot, isWater, LINES } from "./world.ts";
+import { isFloor, isShore, isSpot, isWater } from "./world.ts";
 
 // The scene shows the ledger, a step behind it: each write plays as one short motion, in order, so a whole chain
 // reads as one movement. Lines nobody is moving glide to their place when their spot fills or empties.
@@ -156,7 +156,8 @@ export class Scene {
     while (!this.active && this.steps.length) {
       const write = this.steps.shift()!;
       const before = this.shownLedger.find((thing) => thing.line === write.line);
-      if (!before || write.line === LINES.visitor || (write.kind === "move" && !isSpot(write.to))) {
+      // The visitor's region and the sky have no place on the map, so their changes apply without a motion.
+      if (!before || !isSpot(before.where) || (write.kind === "move" && !isSpot(write.to))) {
         this.shownLedger = applyWrite(this.shownLedger, write);
         continue;
       }

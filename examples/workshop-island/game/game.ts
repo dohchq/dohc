@@ -355,11 +355,15 @@ export class Game {
     return true;
   }
 
-  // A click while carrying puts the thing down only where it can go: in water, or on a place things are kept.
-  // A click anywhere else just walks, so you can carry things across the island by clicking.
+  // A click while carrying puts the thing down only where it can go: in water, on a place things are kept, or on
+  // the solid thing a place sits against (the beacon's housing, the shelf). Anywhere else a click just walks.
   placesAt(tile: Tile): boolean {
     if (waterAt(tile.x, tile.y)) return true;
-    return LAND_SPOTS.some(([, spot]) => spot.x === tile.x && spot.y === tile.y);
+    const solid = !walkable(tile.x, tile.y, this.island.ground);
+    return LAND_SPOTS.some(([, spot]) => {
+      const distance = Math.abs(spot.x - tile.x) + Math.abs(spot.y - tile.y);
+      return distance === 0 || (solid && distance === 1);
+    });
   }
 
   faceToward(goal: Tile): void {

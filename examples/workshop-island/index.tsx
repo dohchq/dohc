@@ -17,13 +17,12 @@ import {
   type KeeperView,
 } from "./game/render.ts";
 import type { Motion } from "./game/scene.ts";
-import type { Thing, Write } from "./game/types.ts";
+import { nextReaction } from "./game/laws.ts";
+import { ON_LAND, type Thing, type Write } from "./game/types.ts";
 import { kindOf, parseWorld, type World } from "./game/world.ts";
 
 const WORD = "2257a409-09a6-54f4-88a0-74069dae9a13";
 const WHERE = "02aada63-86da-54f3-ada1-6934a4b25c2b";
-const SEEN = "workshop-island:seen";
-const LAWS = "workshop-island:laws";
 
 interface Row {
   readonly id: number;
@@ -81,22 +80,6 @@ function thingsOf(rows: readonly Row[] | undefined): Thing[] | null {
   });
 }
 
-function storage(key: string, value?: string): string | null {
-  try {
-    if (value !== undefined) localStorage.setItem(key, value);
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function hashOf(text: string): string {
-  let hash = 5381;
-  for (let index = 0; index < text.length; index++)
-    hash = ((hash << 5) + hash + text.charCodeAt(index)) | 0;
-  return String(hash >>> 0);
-}
-
 const LAWS_TEXT = JSON.stringify(worldJson);
 const WORLD: World = parseWorld(LAWS_TEXT);
 
@@ -120,17 +103,13 @@ function App() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const game = useRef<Game | null>(null);
   const audio = useRef<IslandAudio | null>(null);
-  const [seen] = useState(() => storage(SEEN) !== null);
-  // A changed world.json means an approval turned the page: wait for one press before the new laws move anything.
-  const [pageTurn] = useState(() => {
-    const before = storage(LAWS);
-    storage(LAWS, hashOf(LAWS_TEXT));
-    return before !== null && before !== hashOf(LAWS_TEXT);
-  });
-  const turning = useRef(pageTurn);
+  // Apps run in an opaque origin with no storage, so everything here is derived from the ledger on each load.
   // A page turn waits for its press before the island exists; a first visit shows the island, with you in the barrel.
-  const [started, setStarted] = useState(!pageTurn);
-  const [burst, setBurst] = useState(seen);
+  const [pageTurn, setPageTurn] = useState(false);
+  const turning = useRef(false);
+  const checked = useRef(false);
+  const [started, setStarted] = useState(true);
+  const [burst, setBurst] = useState(false);
   const [caption, setCaption] = useState<Caption | null>(null);
   const [pointer, setPointer] = useState<Pointer | null>(null);
   const [parcel, setParcel] = useState<string | null>(null);
@@ -138,7 +117,7 @@ function App() {
   const [ending, setEnding] = useState(false);
   const [muted, setMuted] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [moved, setMoved] = useState(seen);
+  const [moved, setMoved] = useState(false);
   const [problems] = useState(() => WORLD.problems);
 
   const ui = useRef({
@@ -150,7 +129,7 @@ function App() {
     settled: null as Island | null,
     effects: [] as Effect[],
     labels: false,
-    barrelBurst: seen,
+    barrelBurst: false,
     keeper: { x: 0, y: 0, path: [] as Tile[], next: 0, alpha: 1, facing: "down" as Facing },
     camera: { x: 0, y: 0 },
     focus: null as { x: number; y: number; until: number } | null,
@@ -212,6 +191,17 @@ function App() {
       game.current.read(things);
       return;
     }
+    // The first read decides whether an approval turned the page: if the laws now have something to do,
+    // wait for one press before they move anything.
+    if (!checked.current) {
+      checked.current = true;
+      if (nextReaction(things, WORLD, ON_LAND)) {
+        turning.current = true;
+        setPageTurn(true);
+        setStarted(false);
+        return;
+      }
+    }
     if (!started) return;
     const backend = {
       async send(write: Write) {
@@ -243,11 +233,13 @@ function App() {
     state.keeper.x = beat.at.x * TILE + 8;
     state.keeper.y = beat.at.y * TILE + 8;
     made.emit = (event) => onEvent(event);
-    // Anyone past the first beat, on any device, is long out of the barrel.
-    if (!state.barrelBurst && (made.island.region !== "south" || made.island.current > 1)) {
+    // Anyone past the first beat, or back after a page turn, is long out of the barrel.
+    if (
+      !state.barrelBurst &&
+      (turning.current || made.island.region !== "south" || made.island.current > 1)
+    ) {
       state.barrelBurst = true;
       setBurst(true);
-      storage(SEEN, "1");
     }
     if (turning.current) {
       turning.current = false;
@@ -417,8 +409,7 @@ function App() {
     if (before) {
       const topic = noticeChange(before, settled);
       if (topic) say(topic.startsWith("sky:") ? reaction("sky", topic.slice(4)) : reaction(topic));
-      if (!before.lampLit && settled.lampLit && !storage(`${SEEN}:title`)) {
-        storage(`${SEEN}:title`, "1");
+      if (!before.lampLit && settled.lampLit) {
         setTitle(true);
         window.setTimeout(() => setTitle(false), 4200);
       }
@@ -459,10 +450,9 @@ function App() {
         state.introduced.add(current);
         for (const line of beat.intro) say(line);
       }
-      if (current === 8 && !storage(`${SEEN}:ending`)) {
-        storage(`${SEEN}:ending`, "1");
+      // The closing card follows the morning you make, not a load that's already morning.
+      if (current === 8 && before && before.current < 8)
         window.setTimeout(() => setEnding(true), 9000);
-      }
       const k = state.keeper;
       const path = findPath(tileOf(k), beat.at, settled.ground);
       if (path && path.length < 40) k.path = path;
@@ -515,10 +505,11 @@ function App() {
     audio.current ??= createIslandAudio();
     void audio.current.unlock();
     if (!started) setStarted(true);
+    // A page turn's press only starts the island; the game, made next, plays the turn.
+    if (turning.current) return;
     if (!state.barrelBurst) {
       state.barrelBurst = true;
       setBurst(true);
-      storage(SEEN, "1");
       const g = game.current;
       const barrel = SPOT_TILES.barrel;
       state.effects.push({

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { nextReaction, settle } from "./game/laws.ts";
 import { Island } from "./game/progress.ts";
+import { Scene } from "./game/scene.ts";
 import { applyWrite, ON_LAND, type PlayerState, type Thing, type Write } from "./game/types.ts";
 import {
   FLAGS,
@@ -353,6 +354,24 @@ describe("Workshop Island words", () => {
     expect([...rules.words.keys()]).toEqual(["boat"]);
     expect(rules.problems).toHaveLength(4);
     expect(() => parseWorld("{ words: }")).toThrow();
+  });
+});
+
+describe("Workshop Island scene", () => {
+  it("shows a rewrite of the sky or the visitor without a place on the map", () => {
+    const scene = new Scene(seeds());
+    scene.reconcile(
+      seeds().map((thing) =>
+        thing.line === LINES.sky
+          ? { ...thing, word: "sun" }
+          : thing.line === LINES.visitor
+            ? { ...thing, word: "cat" }
+            : thing,
+      ),
+    );
+    expect(() => scene.update(0, 16)).not.toThrow();
+    expect(scene.settled).toBe(true);
+    expect(scene.things.find((thing) => thing.line === LINES.sky)?.word).toBe("sun");
   });
 });
 
