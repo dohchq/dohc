@@ -22,29 +22,6 @@ pub struct HistoryIdentity<'a> {
     pub authority: &'a str,
 }
 
-pub(crate) fn require_current_source(
-    conn: &Connection,
-    key: &DocKey,
-    path: &str,
-    moment: &str,
-    digest: &str,
-) -> Result<(), CollabError> {
-    let current: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM snapshots s JOIN path_aliases a USING(workspace_id,version_id,object_id,path)
-               WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.object_id=?3 AND s.path=?4
-               AND s.content_kind='text' AND s.latest_moment_id=?5 AND s.blob_sha256=?6)",
-            params![key.workspace_id, key.version_id, key.object_id, path, moment, digest],
-            |row| row.get(0),
-        )
-        .map_err(crate::durable::map_sql)?;
-    if current {
-        Ok(())
-    } else {
-        Err(CollabError::SeedSourceChanged)
-    }
-}
-
 /// Only after the caller authenticates its selected history and restore operation.
 /// A verified expired witness authorizes canonical output, never its old source.
 pub fn resolve_history(

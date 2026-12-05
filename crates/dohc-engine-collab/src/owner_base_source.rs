@@ -73,13 +73,16 @@ pub fn retain_owner_base_source_in_tx(
     resolver: Option<&crate::reader_resolver::ReaderResolver>,
 ) -> Result<bool, CollabError> {
     if source.require_exact {
-        crate::reader_snapshot::require_current_source(
-            tx,
-            key,
-            path,
-            &source.moment_id,
-            &source.blob_sha256,
-        )?;
+        let current = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM snapshots s JOIN path_aliases a USING(workspace_id,version_id,object_id,path)
+               WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.object_id=?3 AND s.path=?4
+               AND s.content_kind='text' AND s.latest_moment_id=?5 AND s.blob_sha256=?6)",
+            params![key.workspace_id, key.version_id, key.object_id, path, source.moment_id, source.blob_sha256],
+            |row| row.get::<_, bool>(0),
+        ).map_err(durable::map_sql)?;
+        if !current {
+            return Err(CollabError::SeedSourceChanged);
+        }
     }
     let marker = durable::read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
     if marker.content_kind != ContentKind::Richdoc

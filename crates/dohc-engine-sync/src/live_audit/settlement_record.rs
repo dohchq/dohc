@@ -344,7 +344,7 @@ fn publication_source_before_in_tx(
         ).map(Some).map_err(SyncError::corrupt);
     }
     if record.previous_cursor == 0
-        && let Some(before) = imported_event_zero_before_in_tx(tx, record)?
+        && let Some(before) = relay_event_zero_before_in_tx(tx, record)?
     {
         return Ok(Some(before));
     }
@@ -470,9 +470,9 @@ fn publication_source_before_in_tx(
     Ok(before.pop().map(|(_, _, portable)| portable))
 }
 
-/// Ordinary activation can adopt an edited replica. Event zero still names
-/// its original imported base, so the first portable moment starts there.
-fn imported_event_zero_before_in_tx(
+/// Ordinary activation can adopt an edited replica. The first portable
+/// moment starts at the relay's original base, including a confirmed hosted seed.
+fn relay_event_zero_before_in_tx(
     tx: &Transaction<'_>,
     record: &SettlementRecord,
 ) -> Result<Option<crate::outbound::PortableBefore>, SyncError> {
@@ -505,7 +505,20 @@ fn imported_event_zero_before_in_tx(
         params![b.workspace_id,base.base_coordinate.origin_id,base.base_coordinate.origin_seq],
         |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
     ).map_err(SyncError::corrupt)?;
-    if !imported {
+    let key = DocKey::new(&b.workspace_id, &b.main_version_id, &b.object_id)
+        .map_err(SyncError::corrupt)?;
+    if !imported
+        && !dohc_engine_collab::is_lineage_origin_in(
+            tx,
+            &key,
+            true,
+            ContentKind::Richdoc,
+            &b.lineage_claim_id,
+            &base.base_coordinate.origin_id,
+            base.base_coordinate.origin_seq,
+        )
+        .map_err(SyncError::corrupt)?
+    {
         return Ok(None);
     }
     if disposition != "applied" {
@@ -513,8 +526,6 @@ fn imported_event_zero_before_in_tx(
     }
     let moved_origin = path != base_binding.current_path;
     if moved_base || moved_origin {
-        let key = DocKey::new(&b.workspace_id, &b.main_version_id, &b.object_id)
-            .map_err(SyncError::corrupt)?;
         let mut needed = std::collections::HashSet::new();
         if path != b.current_path {
             needed.insert(path.as_str());
