@@ -172,6 +172,7 @@ const ALIASES: Readonly<Record<string, string>> = {
   lamp: "lantern",
   light: "lantern",
   lightbulb: "lantern",
+  flashlight: "lantern",
   bulb: "lantern",
   firefly: "lantern",
   glowworm: "lantern",

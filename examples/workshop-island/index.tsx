@@ -582,6 +582,7 @@ function App() {
       state.pointerShown = true;
       setPointer(beat.pointer);
     }
+    state.hint = Math.max(state.hint, beat.hintFrom?.(g.island) ?? 0);
     const text = beat.hints[Math.min(state.hint, beat.hints.length - 1)];
     state.hint = Math.min(state.hint + 1, beat.hints.length);
     say(text ?? null, true, g.island.current);
@@ -784,8 +785,10 @@ function App() {
           {pageTurn ? <p>A new law. Press any key.</p> : <p>Press any key</p>}
         </div>
       )}
-      {!showStart && !moved && !ending && (
-        <p className="island-keys">Arrow keys or click to walk. E picks up.</p>
+      {beat === 1 && !showStart && !moved && !ending && (
+        <p className="island-keys">
+          Walk with the arrow keys or a click. Click a thing, or press E, to pick it up.
+        </p>
       )}
       {ending && (
         <div className="island-card island-ending" role="dialog" aria-label="Morning">

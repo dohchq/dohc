@@ -162,6 +162,11 @@ body {
   gap: 8px;
 }
 
+/* Below the sky, so the moon or sun stays in view while the card is up. */
+.island-parcel {
+  top: 76px;
+}
+
 .island-problems {
   top: auto;
   bottom: 84px;

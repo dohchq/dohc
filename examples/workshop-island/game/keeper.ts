@@ -21,6 +21,8 @@ export interface Beat {
   readonly pointer?: Pointer;
   // B4's pointer and B7's first hint wait this long, in milliseconds, after the beat starts.
   readonly pointerAfter?: number;
+  // The first hint H gives, when the island already shows an earlier step done.
+  readonly hintFrom?: (island: Island) => number;
   readonly autoHintAfter?: number;
 }
 
@@ -48,6 +50,7 @@ export const BEATS: Readonly<Record<number, Beat>> = {
       "Something heavy stays put in a stream. You can stand on it.",
     ],
     again: "The way north is gone again.",
+    hintFrom: (island) => (island.bankBlocked ? 0 : 2),
   },
   3: {
     at: { x: 34, y: 12 },
@@ -84,6 +87,8 @@ export const BEATS: Readonly<Record<number, Beat>> = {
     ],
     again: "The way across is gone again.",
     pointer: { label: "world.json, in the island's folder", action: "request" },
+    // Time to walk out and see the strait first.
+    pointerAfter: 15_000,
   },
   6: {
     at: { x: 25, y: 11 },
@@ -134,7 +139,8 @@ const REACTIONS: Readonly<Record<string, string>> = {
   "gull-fed": "Fed. It'll leave the shiny things alone for a while.",
   empty: "Nothing there to pick up.",
   "nest-broke": "That's a stone now. The gull won't like it.",
-  "compass-back": "My compass. History remembers. I mostly don't.",
+  "compass-back": "My compass! History keeps everything, you know. I mostly don't.",
+  "not-own": "A copy. Looks right. The island knows its own.",
   "map-back": "The map. Look. The old causeway, under the strait.",
   "embers-back": "Not the embers. Please.",
   "embers-early": "History says it was you, line 9. Saved my compass.",
@@ -183,6 +189,12 @@ export function stepReaction(write: Write, motion: Motion, thing: Thing | undefi
   return null;
 }
 
+const OWN: Readonly<Record<string, number>> = {
+  key: LINES.key,
+  compass: LINES.compass,
+  lens: LINES.lens,
+};
+
 // The keeper says something when a later snapshot shows the island did something worth a word.
 export function noticeChange(before: Island, after: Island): string | null {
   const word = (island: Island, line: number) => {
@@ -194,6 +206,15 @@ export function noticeChange(before: Island, after: Island): string | null {
       ? "toy-sun"
       : "first-light";
   if (!before.carrierExists && after.carrierExists) return "boat";
+  // A key, compass or lens written fresh looks the part, but the gate and beacon want the keeper's own line.
+  const copies = (island: Island) =>
+    (["gate", "beacon"] as const).flatMap((spot) =>
+      island.at(spot).filter((thing) => {
+        const own = OWN[word(island, thing.line)];
+        return own !== undefined && own !== thing.line;
+      }),
+    ).length;
+  if (copies(after) > copies(before)) return "not-own";
   const fireAtBank = (island: Island) => island.at("bank").some((thing) => island.is(thing, "hot"));
   if (after.bankBlocked && fireAtBank(after) && !fireAtBank(before)) return "tree-fire";
   if (!before.gateOpen && after.gateOpen && word(after, LINES.embers) !== "embers")

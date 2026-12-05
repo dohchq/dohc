@@ -481,6 +481,10 @@ describe("Workshop Island keeper", () => {
     expect(notice(early, (play) => play.move(LINES.key, "gate"))).toBe("embers-early");
     const rules = withFlags({ raft: { floats: true, carries: true, art: "boat" } });
     expect(notice(new Play(seeds(), rules), (play) => play.write("raft"))).toBe("boat");
+    const copy = new Play().write("key");
+    const key = copy.things.at(-1)!.line;
+    expect(notice(copy, (play) => play.move(key, "pack").move(key, "gate"))).toBe("not-own");
+    expect(copy.island.gateOpen).toBe(false);
 
     const carried = (word: string) =>
       stepReaction(

@@ -1,6 +1,6 @@
 import { SPOT_TILES, TILE } from "./map.ts";
 import { applyWrite, type Thing, type Write } from "./types.ts";
-import { isFloor, isShore, isSpot, isWater } from "./world.ts";
+import { isFloor, isShore, isSpot, isWater, type SHORES } from "./world.ts";
 
 // The scene shows the ledger, a step behind it: each write plays as one short motion, in order, so a whole chain
 // reads as one movement. Lines nobody is moving glide to their place when their spot fills or empties.
@@ -279,19 +279,31 @@ export function layout(things: readonly Thing[], hand: Point): Map<number, Point
   return points;
 }
 
+// Which way each shore's sand runs, and which side the land is on.
+const SHORE_LAYOUT: Readonly<Record<(typeof SHORES)[number], { along: Point; inland: Point }>> = {
+  beach: { along: { x: 0, y: 1 }, inland: { x: 1, y: 0 } },
+  cove: { along: { x: 1, y: 0 }, inland: { x: 0, y: 1 } },
+  "north-shore": { along: { x: 1, y: 0 }, inland: { x: 0, y: 1 } },
+  "islet-shore": { along: { x: 1, y: 0 }, inland: { x: 0, y: -1 } },
+};
+
 function spotPoint(where: string, index: number, count: number, hand: Point): Point {
   if (where === "pack") return hand;
   const tile = SPOT_TILES[where as keyof typeof SPOT_TILES];
   const cx = tile.x * TILE + TILE / 2;
   const cy = tile.y * TILE + TILE / 2;
   if (count <= 1) return { x: cx, y: cy };
-  if (isShore(where)) {
-    // Shores are long strips of sand: lay things out along them, two rows deep.
+  const shore = isShore(where) ? SHORE_LAYOUT[where as (typeof SHORES)[number]] : null;
+  if (shore) {
+    // Shores are long strips of sand: lay things out along them, a second row on the land side.
     const perRow = 5;
     const row = Math.floor(index / perRow);
     const inRow = Math.min(perRow, count - row * perRow);
-    const column = index % perRow;
-    return { x: cx + (column - (inRow - 1) / 2) * 15, y: cy + row * 9 - 2 };
+    const along = (index % perRow) - (inRow - 1) / 2;
+    return {
+      x: cx + along * 15 * shore.along.x + row * 9 * shore.inland.x,
+      y: cy + along * 15 * shore.along.y + row * 9 * shore.inland.y - 2,
+    };
   }
   // Wide enough apart that a click or E lands on the thing under it, not its neighbour.
   const angle = (index / count) * Math.PI * 2 - Math.PI / 2;
