@@ -321,13 +321,15 @@ export function ResourceCellEditor(props: {
   onBusy?(busy: boolean): void;
 }) {
   const { field } = props;
-  const [value, setValue] = useState(props.initial);
+  // Compared with what it opened on, so a value an app wrote meanwhile leaves it untouched and Save writes nothing.
+  const [opened] = useState(props.initial);
+  const [value, setValue] = useState(opened);
   const [uploading, setUploading] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     root.current?.querySelector<HTMLElement>("input, button")?.focus();
   }, []);
-  const changed = JSON.stringify(value) !== JSON.stringify(props.initial);
+  const changed = JSON.stringify(value) !== JSON.stringify(opened);
   const input = {
     scope: props.scope,
     field,

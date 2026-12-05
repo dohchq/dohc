@@ -499,9 +499,11 @@ describe("selection and keys", () => {
     expect(selection()).toEqual([2, 0]);
     expect(document.activeElement).toBe(grid);
 
+    // The record's own text, untouched, saves nothing.
     press("Enter");
     fireEvent.keyDown(editorInput()!, { key: "Enter" });
-    expect(onCellChange).toHaveBeenCalledTimes(2);
+    expect(onCellChange).toHaveBeenCalledOnce();
+    expect(editorInput()).toBeNull();
     expect(selection()).toEqual([2, 0]);
   });
 

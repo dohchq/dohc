@@ -205,6 +205,8 @@ export interface LocalDatasetHostOptions {
   /** A dataset's approved rules or lifecycle changed, so the executor re-indexes. */
   onDatasetsChanged?(): void;
   onAppsChanged?(): void;
+  /** A write to a Collection's records committed here, from any app, page, CLI, or agent. */
+  onRecordsCommitted?(datasetId: string): void;
   /**
    * The workspace's server while it holds the workspace's Collections, which
    * runs the apps approved here over them. Null while this computer keeps them.
@@ -504,8 +506,10 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       ...rawJournal,
       commitOperation(input) {
         const result = rawJournal.commitOperation(input);
-        if (result.kind === "committed")
+        if (result.kind === "committed") {
           notifyChange(result.event.cursor.datasetId, result.event.cursor.revision);
+          if (!closed) options.onRecordsCommitted?.(result.event.cursor.datasetId);
+        }
         return result;
       },
     };

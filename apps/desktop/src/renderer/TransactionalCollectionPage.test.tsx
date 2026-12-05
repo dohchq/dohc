@@ -949,6 +949,20 @@ describe("a Data Collection's table", () => {
     expect(document.activeElement).toBe(input);
   });
 
+  it("saves nothing from an editor left untouched, so a value an app wrote while it was open stays", async () => {
+    const { invoke, props, rerender } = setup();
+    await screen.findByText("Alice");
+    fireEvent.click(cell("Name"));
+    const input = editorInput();
+    invoke.mockResolvedValueOnce({ result: page("Alicia") });
+    rerender(<TransactionalCollectionPage {...props} recordsChanged={1} />);
+    await screen.findByText("Alicia");
+    fireEvent.blur(input);
+    expect(editor()).toBeNull();
+    expect(sent(invoke, edit)).toHaveLength(0);
+    expect(cell("Name").textContent).toContain("Alicia");
+  });
+
   it("refuses a change not yet sent when the Collection goes offline, shows the true value with why, and keeps nothing to send later", async () => {
     const first = deferred<{ result: AppBackendJson }>();
     const invoke = vi.fn((request: TransactionalInvoke): Promise<{ result: AppBackendJson }> =>
@@ -1671,6 +1685,38 @@ describe("a Data Collection's files and relations", () => {
       expectedVersion: 3,
       values: { [receiptField]: "fedcba0987654321" },
     });
+  });
+
+  it("saves nothing from a file editor left untouched, so a file an app attached while it was open stays", async () => {
+    const invoke = vi.fn(
+      async (request: TransactionalInvoke): Promise<{ result: AppBackendJson }> => ({
+        result: request.operationId === read ? stored() : { id: 1, version: 3 },
+      }),
+    );
+    const { props, rerender } = setup({
+      dataset: withResources(),
+      invoke,
+      uploadFile: vi.fn(),
+      readFile: vi.fn(),
+    });
+    await screen.findByText("Alice");
+    fireEvent.click(within(cell("Receipt")).getByRole("button", { name: "Change Receipt" }));
+    const save = within(editor()!).getByRole("button", { name: "Save" });
+    invoke.mockResolvedValueOnce({
+      result: {
+        rows: [
+          { id: 1, version: 3, values: { [name]: "Alicia", [receiptField]: "fedcba0987654321" } },
+        ],
+        nextCursor: null,
+      },
+    });
+    rerender(<TransactionalCollectionPage {...props} recordsChanged={1} />);
+    await screen.findByText("Alicia");
+    expect(save.dataset.unsaved).toBeUndefined();
+    fireEvent.click(save);
+    expect(editor()).toBeNull();
+    await act(async () => {});
+    expect(sent(invoke, edit)).toHaveLength(0);
   });
 
   it("downloads a file from its cell through the table's read action, and leaves the record as it was on Cancel", async () => {

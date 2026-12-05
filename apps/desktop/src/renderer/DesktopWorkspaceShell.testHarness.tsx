@@ -950,6 +950,7 @@ function makeBaseBridge(
       (_listener: (event: { workspaceId: string }) => void) => () => undefined,
     ),
     onCollectionRulesChanged: vi.fn(() => () => undefined),
+    onCollectionRecordsChanged: vi.fn(() => () => undefined),
     onCollectionCopyChanged: vi.fn(
       (_listener: (event: { workspaceId: string; datasetId?: string }) => void) => () => undefined,
     ),

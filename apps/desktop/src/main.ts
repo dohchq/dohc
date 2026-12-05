@@ -1427,6 +1427,20 @@ function notifyCollectionRulesChanged(workspaceId: string, datasetId: string): v
   phoneAppSender?.datasetsChanged(workspaceId);
 }
 
+// Records in a Collection on this computer changed: the windows on that workspace
+// read them again where they show them, at most once each 150 ms per Collection.
+const RECORDS_CHANGED_MS = 150;
+const recordsChangedSoon = new Set<string>();
+function notifyCollectionRecordsChanged(workspaceId: string, datasetId: string): void {
+  const key = `${workspaceId} ${datasetId}`;
+  if (recordsChangedSoon.has(key)) return;
+  recordsChangedSoon.add(key);
+  setTimeout(() => {
+    recordsChangedSoon.delete(key);
+    notifyWorkspaceWindows(workspaceId, CHANNELS.collectionRecordsChanged, { datasetId });
+  }, RECORDS_CHANGED_MS);
+}
+
 // This computer's copy of a syncing workspace's Collection, or its saved
 // Collections list without a Collection, changed from the server: the windows
 // on that workspace read it again where they show it.
@@ -8239,6 +8253,8 @@ const localDatasetHostFor = async (
         },
         onAppsChanged: () =>
           notifyWorkspaceWindows(workspace.workspaceId, CHANNELS.localAppsChanged),
+        onRecordsCommitted: (datasetId) =>
+          notifyCollectionRecordsChanged(workspace.workspaceId, datasetId),
         collectionEngine: () => {
           const capture = activity.engineCaptureFor(workspace.workspaceId, workspaceRoot);
           if (!capture) throw new Error("The workspace engine is unavailable.");

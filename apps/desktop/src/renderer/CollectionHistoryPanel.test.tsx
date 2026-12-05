@@ -29,6 +29,8 @@ function HistoryOwner(
   props: Omit<CollectionHistoryPanelProps, "onUndo" | "opened" | "focus"> & {
     revision?: number;
     revisionSha256?: string;
+    /** Records changed elsewhere this many times. */
+    changed?: number;
     onUndo: Parameters<typeof useCollectionHistoryUndo>[0]["invoke"];
     onChanged?(): void;
   },
@@ -63,7 +65,7 @@ function HistoryOwner(
           {...props}
           opened={opened}
           focus
-          refreshVersion={version}
+          refreshVersion={version + (props.changed ?? 0)}
           onClose={() => setOpen(false)}
           onUndo={(input) => {
             void undo.run(input);
@@ -170,6 +172,33 @@ describe("CollectionHistoryPanel", () => {
       expect(screen.queryByRole("complementary")).toBeNull();
     },
   );
+  it("reads again when records change elsewhere, and keeps an Undo not yet confirmed", async () => {
+    const onUndo = vi.fn(() => Promise.reject(Error("Lost reply")));
+    const onLoad = vi.fn(async () => ({
+      datasetId,
+      headRevision: 3,
+      entries: [{ ...entry(3), undo: reversal }],
+      nextBeforeRevision: null,
+    }));
+    const props = {
+      workspaceId: "a",
+      datasetId,
+      name: "Fundraiser",
+      onLoad,
+      onUndo,
+      onClose: vi.fn(),
+      onError: vi.fn(),
+    };
+    const view = render(<HistoryOwner {...props} />);
+    fireEvent.click(await screen.findByText("submit"));
+    fireEvent.click(screen.getByRole("button", { name: "Undo edit" }));
+    await screen.findByText("Undo not confirmed");
+    view.rerender(<HistoryOwner {...props} changed={1} />);
+    await waitFor(() => expect(onLoad).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("Undo not confirmed")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onUndo).toHaveBeenCalledTimes(2);
+  });
   it("shows prior values and reverses with the saved record version through the approved operation", async () => {
     const onUndo = vi.fn(async () => {}),
       onChanged = vi.fn();
@@ -482,6 +511,39 @@ describe("CollectionHistoryPanel", () => {
     await waitFor(() => expect(onLoad).toHaveBeenCalledTimes(4));
     expect(onLoad.mock.calls[3]![0].beforeRevision).toBeUndefined();
     expect(await screen.findByText("3")).toBeTruthy();
+  });
+
+  it("still shows the older actions asked for when the Collection changes while they load", async () => {
+    let calls = 0;
+    const onLoad = vi.fn<CollectionHistoryPanelProps["onLoad"]>((input) =>
+      // The first ask for older actions is still loading when the change comes.
+      ++calls === 2
+        ? new Promise(() => {})
+        : Promise.resolve({
+            datasetId,
+            headRevision: 3,
+            entries: input.beforeRevision === undefined ? [entry(3), entry(2)] : [entry(1)],
+            nextBeforeRevision: input.beforeRevision === undefined ? 2 : null,
+          }),
+    );
+    const props = {
+      workspaceId: "a",
+      datasetId,
+      name: "Fundraiser",
+      focus: false,
+      onLoad,
+      onClose: vi.fn(),
+      onError: vi.fn(),
+    };
+    const view = render(<CollectionHistoryPanel {...props} opened={1} refreshVersion={0} />);
+    await screen.findByText("3");
+    fireEvent.click(screen.getByRole("button", { name: "Older actions" }));
+    view.rerender(<CollectionHistoryPanel {...props} opened={1} refreshVersion={1} />);
+    expect(onLoad).toHaveBeenCalledTimes(3);
+    expect(onLoad.mock.calls[2]![0].beforeRevision).toBe(2);
+    await waitFor(() =>
+      expect(screen.getAllByTitle("Revision").map((tag) => tag.textContent)).toEqual(["1"]),
+    );
   });
 
   it.each([true, false])(

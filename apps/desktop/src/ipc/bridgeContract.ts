@@ -558,6 +558,9 @@ export const CollectionRulesChangedEvent = z.strictObject({
 });
 export type CollectionRulesChangedEvent = z.infer<typeof CollectionRulesChangedEvent>;
 
+export const CollectionRecordsChangedEvent = CollectionRulesChangedEvent;
+export type CollectionRecordsChangedEvent = CollectionRulesChangedEvent;
+
 // No Collection: the saved Collections list changed.
 export const CollectionCopyChangedEvent = z.strictObject({
   workspaceId: WORKSPACE_ID,
@@ -10031,6 +10034,9 @@ export interface DohcDesktopBridge
   // This computer's copy of a syncing workspace's Collection, or its saved
   // Collections list, came up to date from the server: what shows it reads again.
   onCollectionCopyChanged(listener: (event: CollectionCopyChangedEvent) => void): () => void;
+  // Records in a Collection on this computer changed, as through an app, the CLI, or an agent:
+  // a page that shows that Collection reads its records again.
+  onCollectionRecordsChanged(listener: (event: CollectionRecordsChangedEvent) => void): () => void;
   // A press this window made settled, or waits. Each event names its
   // workspace; a window on another workspace drops it.
   onAutomationRunSettled(listener: (event: AutomationRunSettledEvent) => void): () => void;

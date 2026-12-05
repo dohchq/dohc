@@ -373,6 +373,15 @@ function ScopedCollection({
       }),
     [workspaceId],
   );
+  // An app, the CLI, an agent, or another page wrote to its records, so the table and History read them again.
+  useEffect(
+    () =>
+      bridge().onCollectionRecordsChanged((event) => {
+        if (event.workspaceId === workspaceId && event.datasetId === describedId.current)
+          setRecordsChanged((value) => value + 1);
+      }),
+    [workspaceId],
+  );
   // A change to this Collection's fields applied, as from a chat's change card, so the page reads it again.
   useEffect(
     () =>
