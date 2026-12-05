@@ -186,7 +186,8 @@ const More = ({ children }: { children: ReactNode }) => (
 // access: the shell's workspace server connection, and that server's address, so a signed-out Publish box can say so.
 // forMembers prepares the app for Workspace members as soon as it can, as after Promote.
 // stageFirst makes a first review stage the app with its Collections, as
-// `dohc app stage` does, for an app whose Collection does not exist yet. onStaged says it has.
+// `dohc app stage` does, for an app whose Collection does not exist yet. Discard then closes the
+// review, since the app cannot open without that Collection.
 type PublicationProps = {
   workspaceId: string;
   appRoot: string;
@@ -194,7 +195,6 @@ type PublicationProps = {
   localApproval?: "tab" | "browser" | null;
   forMembers?: boolean;
   stageFirst?: boolean;
-  onStaged?: () => void;
   reportError?: ReportPermissionError;
   onLocalChange?: () => void;
   onCollectionsChange?: () => void;
@@ -976,7 +976,6 @@ function PublicationDialog(
           value.status === "ready" ? { ...value, staged: staged.stage } : value,
         );
         setCandidateState("idle");
-        props.onStaged?.();
         return;
       }
       const result = await api.publishOwnerApp({
@@ -1196,6 +1195,7 @@ function PublicationDialog(
         throw new Error("dohc could not discard this staged review.");
       closePreview();
       localChanged();
+      if (props.stageFirst) props.onClose();
     } catch (cause) {
       if (!alive.current || mine !== request.current) return;
       setError(ipcErrorMessage(cause, "dohc could not discard this staged review."));
