@@ -23,6 +23,7 @@ import { PendingState } from "../ui/PendingState";
 import { AppMarks } from "./AppsSection";
 import {
   CollectionsRefusalRow,
+  dropFill,
   RANGE_KEYS,
   rangeBetween,
   type ExplorerProps,
@@ -85,6 +86,8 @@ export interface ExplorerHomeProps {
     end: () => void;
   };
   dropPreviewFor: (path: string) => RowDropPreview | null;
+  // Pages a move just put in place, which wash once.
+  landed: ReadonlySet<string>;
 }
 
 type Section = {
@@ -858,14 +861,13 @@ export function ExplorerHome(props: ExplorerHomeProps) {
       );
     }
     if (row.section === "pages") {
-      const preview = props.dropPreviewFor(row.menu!.path);
       return (
         <HomeRow
           key={row.key}
           {...common}
           chevronSlot
-          dropKind={preview?.kind}
-          dropRole={preview?.role}
+          drop={props.dropPreviewFor(row.menu!.path)}
+          landed={props.landed.has(row.menu!.path)}
           drag={props.drag}
         />
       );
@@ -1063,8 +1065,8 @@ const HomeRow = memo(function HomeRow(props: {
   pinned?: boolean;
   onSetPinned?: (appRoot: string, pinned: boolean) => void;
   chevronSlot?: boolean;
-  dropKind?: RowDropPreview["kind"];
-  dropRole?: RowDropPreview["role"];
+  drop?: RowDropPreview | null;
+  landed?: boolean;
   drag?: ExplorerHomeProps["drag"];
   registerRef: (key: string, element: HTMLElement | null) => void;
   onFocus: (key: string) => void;
@@ -1079,12 +1081,8 @@ const HomeRow = memo(function HomeRow(props: {
   const pinned = props.pinned ?? false;
   const pinLabel = pinned ? "Unpin" : "Pin to sidebar";
   const notVersioned = useNotVersionedMark(path ?? "", row.menu?.kind === "file");
-  const fill = props.dropKind
-    ? props.dropKind === "blocked"
-      ? "bg-danger/10 text-danger"
-      : props.dropRole === "target"
-        ? "bg-success/16 text-ink"
-        : "bg-line/35 text-ink"
+  const fill = props.drop
+    ? dropFill(props.drop)
     : picked
       ? `bg-selected text-ink${active ? " font-medium" : ""}`
       : active
@@ -1094,17 +1092,15 @@ const HomeRow = memo(function HomeRow(props: {
         : notVersioned
           ? "text-subtle hover:bg-hover hover:text-muted"
           : "text-muted hover:bg-hover hover:text-ink";
-  const glyphTone =
-    props.dropKind && props.dropKind !== "blocked" && props.dropRole === "target"
-      ? "text-success"
-      : active || picked
-        ? "text-ink"
-        : "text-subtle";
+  const glyphTone = props.drop ? "" : active || picked ? "text-ink" : "text-subtle";
   const trailing = (onSetPinned ? 1 : 0) + (row.menu || row.fix ? 1 : 0);
   const [reached, setReached] = useState(false);
   const [fixMenu, setFixMenu] = useState<"pointer" | "keyboard" | null>(null);
   const rowButton = useRef<HTMLButtonElement | null>(null);
   const rowBox = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (props.landed) rowBox.current?.scrollIntoView({ block: "nearest" });
+  }, [props.landed]);
   const dragPath = drag && path ? path : null;
   // A cause takes its own line under the name, so the name never gives way to
   // it. The first line keeps the row's 28px, so the mark and ••• stay on it.
@@ -1121,9 +1117,9 @@ const HomeRow = memo(function HomeRow(props: {
                 if (row.open) props.onPoint?.(row.open, false);
               }
         }
-        className={`group relative flex items-center rounded-md transition-colors duration-75 ${cause ? "" : "h-7"} ${fill}`}
+        className={`group relative flex items-center rounded-md transition-colors duration-75 ${cause ? "" : "h-7"} ${fill}${props.landed && !props.drop && !picked && !active ? " dohc-target-flash" : ""}`}
       >
-        {!props.dropKind && props.pickedElsewhere && active ? (
+        {!props.drop && props.pickedElsewhere && active ? (
           <span
             aria-hidden
             data-testid="home-row-open-edge"
@@ -1216,7 +1212,7 @@ const HomeRow = memo(function HomeRow(props: {
           {row.glyph ? (
             <HomeGlyph
               glyph={row.glyph}
-              tone={notVersioned && !props.dropKind ? `${glyphTone} opacity-60` : glyphTone}
+              tone={notVersioned && !props.drop ? `${glyphTone} opacity-60` : glyphTone}
             />
           ) : null}
           {/* The folder hint gives way before the name; the title holds the whole path.

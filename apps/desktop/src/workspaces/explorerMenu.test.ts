@@ -56,17 +56,17 @@ describe("an ordinary workspace", () => {
       "new-collection",
       "import-files",
       "rename",
-      "delete",
       "pin",
       "export-zip",
       "open-externally",
+      "delete",
     ]);
     expect(commands({ kind: "file" })).toEqual([
       "rename",
-      "delete",
       "pin",
       "export-zip",
       "open-externally",
+      "delete",
     ]);
   });
 
@@ -79,10 +79,10 @@ describe("an ordinary workspace", () => {
     expect(commands({ kind: "file", iconable: true })).toEqual([
       "rename",
       "set-icon",
-      "delete",
       "pin",
       "export-zip",
       "open-externally",
+      "delete",
     ]);
     expect(commands({ kind: "folder", iconable: true })).toContain("set-icon");
     expect(commands({ kind: "file" })).not.toContain("set-icon");
@@ -103,10 +103,10 @@ describe("a share view", () => {
       "new-collection",
       "import-files",
       "rename",
-      "delete",
       "pin",
       "export-zip",
       "open-externally",
+      "delete",
     ]);
     expect(commands({ kind: "root", shareView: shareView("edit") })).toEqual([
       "new-file",
@@ -221,10 +221,10 @@ describe("a share mount inside an ordinary workspace", () => {
     });
     expect(atRoot).toEqual([
       "refresh-share-mount",
-      "unmount-share",
       "pin",
       "export-zip",
       "open-externally",
+      "unmount-share",
     ]);
     for (const write of WRITES) {
       expect(
@@ -281,17 +281,19 @@ describe("a selection of several rows", () => {
     );
 
   it("offers only what acts on every row, and says how many", () => {
-    expect(labels({ kind: "file", count: 3 })).toEqual(["Delete 3 items", "Pin 3 items"]);
+    expect(labels({ kind: "file", count: 3 })).toEqual(["Pin 3 items", "-", "Delete 3 items"]);
     expect(labels({ kind: "folder", count: 2, canShare: true })).toEqual([
-      "Delete 2 items",
       "Pin 2 items",
+      "-",
+      "Delete 2 items",
     ]);
   });
 
   it("unpins when every row is pinned", () => {
     expect(labels({ kind: "file", count: 4, pinned: true })).toEqual([
-      "Delete 4 items",
       "Unpin 4 items",
+      "-",
+      "Delete 4 items",
     ]);
   });
 
@@ -326,21 +328,23 @@ describe("Home sidebar menus", () => {
       "New page",
       "-",
       "Rename",
-      "Delete",
       "Pin",
       "-",
       "Export as zip…",
       "Show in file manager",
+      "-",
+      "Delete",
     ]);
     expect(labels({ kind: "folder", surface: "home-object", canShare: true })).toEqual([
       "Share…",
       "-",
       "Rename",
-      "Delete",
       "Pin",
       "-",
       "Export as zip…",
       "Show in file manager",
+      "-",
+      "Delete",
     ]);
   });
 
@@ -391,6 +395,15 @@ describe("Home sidebar menus", () => {
                 }
                 expect(entries[0]?.kind).not.toBe("separator");
                 expect(entries[entries.length - 1]?.kind).not.toBe("separator");
+                const removal = entries.findIndex(
+                  (entry) =>
+                    entry.kind === "item" &&
+                    (entry.id === "delete" || entry.id === "unmount-share"),
+                );
+                if (removal !== -1) {
+                  expect(removal, `${surface}:${kind}: removal last`).toBe(entries.length - 1);
+                  if (removal > 0) expect(entries[removal - 1]?.kind).toBe("separator");
+                }
                 for (let i = 1; i < entries.length; i++) {
                   expect(
                     entries[i - 1]?.kind === "separator" && entries[i]?.kind === "separator",

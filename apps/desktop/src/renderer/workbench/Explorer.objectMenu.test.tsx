@@ -118,7 +118,13 @@ function shownPaths(): (string | undefined)[] {
 }
 
 function labels(): (string | null | undefined)[] {
-  return screen.getAllByRole("menuitem").map((item) => item.firstElementChild?.textContent);
+  return screen
+    .getAllByRole("menuitem")
+    .map(
+      (item) =>
+        [...item.children].find((child) => child.tagName === "SPAN" && child.textContent)
+          ?.textContent,
+    );
 }
 
 async function renameTo(path: string, name: string): Promise<void> {
@@ -149,6 +155,8 @@ describe("the Explorer's menu", () => {
       pinned: true,
     });
     expect(labels()).toEqual(["Rename", "Export as zip…"]);
+    for (const item of screen.getAllByRole("menuitem"))
+      expect(item.querySelector("svg")).not.toBeNull();
     expect(screen.getAllByRole("separator")).toHaveLength(1);
     expect(menu.style.left).toBe("30px");
     expect(menu.style.top).toBe("40px");

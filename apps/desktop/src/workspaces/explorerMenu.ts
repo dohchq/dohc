@@ -88,24 +88,21 @@ export function explorerMenuEntries(
   if (scope.count !== undefined && scope.kind !== "root") {
     const n = scope.count;
     return [
-      ...(canWrite && !scope.isMountPath ? [item(`Delete ${n} items`, "delete")] : []),
       scope.pinned ? item(`Unpin ${n} items`, "unpin") : item(`Pin ${n} items`, "pin"),
+      ...(canWrite && !scope.isMountPath ? [separator, item(`Delete ${n} items`, "delete")] : []),
     ];
   }
 
   if (scope.isMountPath) {
     return [
-      ...(scope.hasMountRecord
-        ? [
-            item("Refresh share", "refresh-share-mount"),
-            item("Remove share from workspace", "unmount-share"),
-            separator,
-          ]
-        : [item("Refresh shares", "refresh-share-mount"), separator]),
+      item(scope.hasMountRecord ? "Refresh share" : "Refresh shares", "refresh-share-mount"),
       scope.pinned ? item("Unpin", "unpin") : item("Pin", "pin"),
       separator,
       item("Export as zip…", "export-zip"),
       reveal,
+      ...(scope.hasMountRecord
+        ? [separator, item("Remove share from workspace", "unmount-share")]
+        : []),
     ];
   }
 
@@ -148,15 +145,12 @@ export function explorerMenuEntries(
     ...(scope.canShare && !isSharedView ? [item("Share…", "share"), separator] : []),
     ...folderCreates,
     ...(canWrite
-      ? [
-          item("Rename", "rename"),
-          ...(scope.iconable ? [item("Set icon…", "set-icon")] : []),
-          item("Delete", "delete"),
-        ]
+      ? [item("Rename", "rename"), ...(scope.iconable ? [item("Set icon…", "set-icon")] : [])]
       : []),
     scope.pinned ? item("Unpin", "unpin") : item("Pin", "pin"),
     separator,
     item("Export as zip…", "export-zip"),
     reveal,
+    ...(canWrite ? [separator, item("Delete", "delete")] : []),
   ];
 }
