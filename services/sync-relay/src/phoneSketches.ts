@@ -17,7 +17,12 @@ import { EMPTY_EXCALIDRAW_DOCUMENT } from "@dohc/excalidraw-scene/agent";
 import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import { VersionedTextStoreError } from "@dohc/workspace-contracts/engine";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
-import { asRecord, meetsEnginePathBounds, validateUserWritePath } from "@dohc/workspace-core";
+import {
+  asRecord,
+  MAX_WORKSPACE_PATH_BYTES,
+  meetsEnginePathBounds,
+  validateUserWritePath,
+} from "@dohc/workspace-core";
 import {
   DaemonRefusalError,
   VersionedLiveAdapter,
@@ -150,6 +155,11 @@ function parseSketchRequest(operation: PhoneSketchOperation, args: unknown): Par
   if (operation === "readSketch") return { operation, path: r.path };
   if (!isOperationId(r.requestId)) throw badRequest(`the arguments do not fit ${operation}`);
   if (operation === "createSketch") {
+    const bytes = Buffer.byteLength(r.path, "utf8");
+    if (bytes > MAX_WORKSPACE_PATH_BYTES)
+      throw badRequest(
+        `Sketch paths can be at most ${MAX_WORKSPACE_PATH_BYTES} UTF-8 bytes. This one is ${bytes} bytes.`,
+      );
     if (!isAllowedSketchPath(r.path))
       throw badRequest("Sketch paths must be valid workspace paths ending in .excalidraw.");
     return { operation, path: r.path, requestId: r.requestId };
