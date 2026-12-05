@@ -224,7 +224,7 @@ export function CsvControls(props: {
               data-testid="csv-import-sqlite-pending"
               size={14}
               aria-hidden
-              className="motion-safe:animate-spin"
+              className="animate-spin"
             />
           ) : (
             <Database size={14} aria-hidden />
@@ -1163,7 +1163,7 @@ export function CsvPreviewBound(props: {
         onClick={props.onImport}
       >
         {props.importing ? (
-          <LoaderCircle size={12} aria-hidden className="motion-safe:animate-spin" />
+          <LoaderCircle size={12} aria-hidden className="animate-spin" />
         ) : (
           <Database size={12} aria-hidden />
         )}

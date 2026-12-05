@@ -409,7 +409,7 @@ export function FailedRunLine(props: {
               onClick={props.busy ? undefined : props.onRetry}
             >
               {props.busy ? (
-                <LoaderCircle size={12} aria-hidden className="motion-safe:animate-spin" />
+                <LoaderCircle size={12} aria-hidden className="animate-spin" />
               ) : (
                 <RotateCw size={12} aria-hidden />
               )}

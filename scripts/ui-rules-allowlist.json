@@ -10,14 +10,12 @@
       "raw-duration": 1
     },
     "apps/desktop/src/renderer/CsvView.tsx": {
-      "motion-variant": 2,
       "raw-duration": 1
     },
     "apps/desktop/src/renderer/DatabaseStudioView.tsx": {
       "raw-duration": 1
     },
     "apps/desktop/src/renderer/DesktopRoot.tsx": {
-      "motion-variant": 1,
       "raw-curve": 1,
       "raw-duration": 2
     },
@@ -65,9 +63,6 @@
     "apps/desktop/src/renderer/editor/mathRender.ts": {
       "raw-hex": 1
     },
-    "apps/desktop/src/renderer/fileInspectorUi.tsx": {
-      "motion-variant": 1
-    },
     "apps/desktop/src/renderer/settings/AttachmentLocationControl.tsx": {
       "raw-duration": 1
     },
@@ -104,7 +99,6 @@
       "raw-duration": 2
     },
     "apps/desktop/src/renderer/workbench/ChatThreadPanel.tsx": {
-      "motion-variant": 1,
       "raw-duration": 1
     },
     "apps/desktop/src/renderer/workbench/ChatsView.tsx": {
@@ -115,9 +109,6 @@
     },
     "apps/desktop/src/renderer/workbench/ComposerFiles.tsx": {
       "raw-duration": 1
-    },
-    "apps/desktop/src/renderer/workbench/ComposerSendButton.tsx": {
-      "motion-variant": 1
     },
     "apps/desktop/src/renderer/workbench/EditorTabs.tsx": {
       "non-compositor": 1,
@@ -145,7 +136,6 @@
       "raw-duration": 1
     },
     "apps/desktop/src/renderer/workbench/MentionComposer.tsx": {
-      "motion-variant": 1,
       "raw-duration": 1
     },
     "apps/desktop/src/renderer/workbench/PostCard.tsx": {

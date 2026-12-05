@@ -275,7 +275,7 @@ function UpdatingAccess(props: { workspace: Workspace }) {
               size={12}
               strokeWidth={1.9}
               aria-hidden
-              className={`transition-transform duration-150 ease-out motion-reduce:transition-none${detailsOpen ? " rotate-180" : ""}`}
+              className={`transition-transform duration-150 ease-out${detailsOpen ? " rotate-180" : ""}`}
             />
           </button>
         )}
