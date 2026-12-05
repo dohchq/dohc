@@ -824,6 +824,28 @@ function built(): Record<string, Y.Doc> {
   spelled.text(", one run: ");
   spelled.text("https://m.", spelledLink("https://m.example", "loud"));
   spelled.text("example", { link: { href: "https://m.example" } });
+  spelled.line({ type: "paragraph", path: [] }, "--- ");
+  spelled.text("https://n.example", spelledLink("https://n.example", "bareUrl"));
+  spelled.line({ type: "paragraph", path: [] }, "See <a ");
+  spelled.text("https://o.example", spelledLink("https://o.example", "bareUrl"));
+  spelled.text(" b>");
+  spelled.line({ type: "paragraph", path: [] }, "Then ");
+  spelled.text("https://p.example", spelledLink("https://p.example", "bareUrl"));
+  spelled.text(".");
+  spelled.text("bold", { bold: {} });
+  spelled.text(" and ");
+  spelled.text("q@r.example", spelledLink("mailto:q@r.example", "bareEmail"));
+  spelled.text(",");
+  spelled.text("code", { code: {} });
+  spelled.line({ type: "paragraph", path: [] }, "_foo ");
+  spelled.text("https://s.example/a_/", spelledLink("https://s.example/a_/", "bareUrl"));
+  spelled.text(" ");
+  spelled.text("WWW.t.example", spelledLink("http://WWW.t.example", "bareUrl"));
+  spelled.text(" ");
+  spelled.text("a++b@u.example", spelledLink("mailto:a++b@u.example", "bareEmail"));
+  spelled.text(" ");
+  spelled.text("__v__@w.example", spelledLink("mailto:__v__@w.example", "bareEmail"));
+  spelled.text(" end");
 
   const base = note(4);
   base.line({ type: "paragraph", path: [] }, "One one");

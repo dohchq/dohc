@@ -9986,9 +9986,12 @@ fn render_inline(
             Some(SourceInlinePart::Node(_)) => link_spelling::Beside::Other,
         };
         let before = beside(source_index.checked_sub(1));
-        if let Some(short) =
-            link_spelling::short_link_run(run, before, beside(Some(source_index + 1)))
-        {
+        if let Some(short) = link_spelling::short_link_run(
+            run,
+            before,
+            beside(Some(source_index + 1)),
+            beside(Some(source_index + 2)),
+        ) {
             // A short link is written as its exact bytes, which no later escape reads.
             parts.push(InlinePart::Text {
                 run: TextRun {

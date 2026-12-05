@@ -273,7 +273,7 @@ fn each_shared_note_a_successor_takes_gives_the_pinned_bytes() {
     assert_eq!(
         (crate::hex_sha256(&updates), not_format_two),
         (
-            "cda0352f49a766f0376cd6474f8061d73fa8a4e0d1397d709fae306678058efe".to_owned(),
+            "798889a66eddd06d9335be6a0cb6df3c6bbc8171bcd11ea14f8c04d3ad729a4e".to_owned(),
             [
                 "lists, a to-do, a callout and an uneven table",
                 "values and paths a reader must repair",

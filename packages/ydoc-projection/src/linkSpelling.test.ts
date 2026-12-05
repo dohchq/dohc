@@ -198,6 +198,20 @@ describe("link spelling", () => {
       doc.destroy();
     }
   });
+  it("keeps refusing a witness saved without spellings that only the short reading would prove", () => {
+    const source = "Go https://a.example/x++z end.\n";
+    const projected = (linkSpelling: boolean) => {
+      const doc = markdownToYDoc(source, { linkSpelling });
+      try {
+        return yDocToMarkdown(doc);
+      } finally {
+        doc.destroy();
+      }
+    };
+    expect(checkMarkdownWitness(source, sha(source), sha(projected(false)))).toBe(false);
+    expect(checkMarkdownWitness(source, sha(source), sha(projected(true)))).toBe(true);
+  });
+
   it("pins a note under each reading, with the witness of its file, for the engine to keep", () => {
     const source = "* see https://a.example and <b@c.example>\n";
     const made = [false, true].map((linkSpelling) => {

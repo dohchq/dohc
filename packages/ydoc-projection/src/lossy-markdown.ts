@@ -136,8 +136,8 @@ export function checkMarkdownWitness(
     !/^[a-f0-9]{64}$/.test(projectionSha)
   )
     return false;
-  // A witness saved before short link spellings reads back without them, and one saved since
-  // reads back with them.
+  // A witness saved before short link spellings reads back without them. One saved since reads
+  // back with them, and only proves when it recorded that reading's projection.
   return [false, true].some((linkSpelling) => {
     let canonical: string;
     let sealed: boolean;
@@ -155,7 +155,8 @@ export function checkMarkdownWitness(
     // Today's projection decides, not the recorded one: an update that changes
     // how dohc writes a note changes its projection but not its meaning.
     return (
-      sameMarkdownMeaning(source, canonical) && (!sealed || projectionSha === sha256(canonical))
+      sameMarkdownMeaning(source, canonical) &&
+      (!(sealed || linkSpelling) || projectionSha === sha256(canonical))
     );
   });
 }

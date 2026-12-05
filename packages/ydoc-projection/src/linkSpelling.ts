@@ -66,20 +66,24 @@ const PLAIN = /^[!#-'+-;=?-Z^_a-{}]+$/u;
 const REFERENCE = /&[A-Za-z0-9#]+;/u;
 // What a bare URL's reader leaves out of the URL at its end.
 const TRAILING = /[?!.,:;'_]$/u;
+// An underscore a reader could take as emphasis: one not between two ASCII letters or digits.
+const LOOSE_UNDERSCORE = /(?:^|[^A-Za-z0-9])_|_(?:[^A-Za-z0-9]|$)/u;
 
 /** The short spelling's bytes for a link with this label and destination, if it has one. */
 export function shortLink(spelling: LinkSpelling, text: string, href: string): string | null {
   if (!PLAIN.test(text) || REFERENCE.test(text)) return null;
   const email = EMAIL.test(text) && href === `mailto:${text}`;
+  // A bare form must also read back whole: `++` starts an underline inside an email.
+  const bare = !LOOSE_UNDERSCORE.test(text);
   switch (spelling) {
     case "angle":
       return email || (href === text && WEB.test(text)) ? `<${text}>` : null;
     case "bareEmail":
-      return email ? text : null;
+      return email && bare && !text.includes("++") ? text : null;
     case "bareUrl":
-      if (TRAILING.test(text)) return null;
+      if (!bare || TRAILING.test(text)) return null;
       return (href === text && WEB.test(text)) ||
-        (/^www\.[A-Za-z0-9]/iu.test(text) && href === `http://${text}`)
+        (/^www\.[A-Za-z0-9]/u.test(text) && href === `http://${text}`)
         ? text
         : null;
   }
@@ -89,10 +93,14 @@ const opens = (node: JSONContent | undefined) =>
   node === undefined ||
   node.type === "hardBreak" ||
   (node.type === "text" && !node.marks?.length && /[ \t\n]$/u.test(node.text ?? ""));
-const closes = (node: JSONContent | undefined) =>
-  node === undefined ||
-  node.type === "hardBreak" ||
-  (node.type === "text" && !node.marks?.length && /^[.,:!?]*(?:[ \t\n]|$)/u.test(node.text ?? ""));
+function closes(content: JSONContent[], at: number): boolean {
+  const node = content[at];
+  if (node === undefined || node.type === "hardBreak") return true;
+  if (node.type !== "text" || node.marks?.length) return false;
+  const rest = (node.text ?? "").replace(/^[.,:!?]+/u, "");
+  // Punctuation alone must end the line, or what follows it could join the URL.
+  return rest ? /^[ \t\n]/u.test(rest) : [undefined, "hardBreak"].includes(content[at + 1]?.type);
+}
 
 /**
  * The bytes a link text node is written as in short form, or null to write it
@@ -105,7 +113,7 @@ export function shortLinkAt(content: JSONContent[], index: number): string | nul
   const link = node.marks?.length === 1 ? node.marks[0] : undefined;
   if (node.type !== "text" || link?.type !== "link" || link.attrs?.title) return null;
   const spelling = linkSpelling(link.attrs?.spelling);
-  if (!spelling || !opens(content[index - 1]) || !closes(content[index + 1])) return null;
+  if (!spelling || !opens(content[index - 1]) || !closes(content, index + 1)) return null;
   const href = link.attrs?.href;
   return typeof href === "string" ? shortLink(spelling, node.text ?? "", href) : null;
 }

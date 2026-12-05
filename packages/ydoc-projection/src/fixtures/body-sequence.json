@@ -1013,7 +1013,7 @@
   },
   {
     "name": "links written short, and links whose spelling a writer cannot keep",
-    "update": "AV4oACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9AigBCmNvbnRhaW5lcnMBTAF3CmJ1bGxldExpc3QoAQpjb250YWluZXJzB0wubG9vc2UBfigBCmNvbnRhaW5lcnMHTC5zdGFydAF9ASgBCmNvbnRhaW5lcnMGTC50eXBlAX4oAQpjb250YWluZXJzAWkBdwhsaXN0SXRlbSgBCmNvbnRhaW5lcnMJaS5jaGVja2VkAXkoAQpjb250YWluZXJzAXEBdwpibG9ja3F1b3RlKAEKY29udGFpbmVycw1xLmNhbGxvdXRUeXBlAXcEbm90ZSgBCmNvbnRhaW5lcnMHcS50aXRsZQF3ACgBCmNvbnRhaW5lcnMGcS5mb2xkAXcABwEIc2VxdWVuY2UDBWJsb2NrKAAoCwR0eXBlAXcJcGFyYWdyYXBoKAAoCwRwYXRoAXUAhCgLBFNlZSCGKBEEbGluazV7ImhyZWYiOiJodHRwczovL2EuZXhhbXBsZS94X3kiLCJzcGVsbGluZyI6ImJhcmVVcmwifYQoEhVodHRwczovL2EuZXhhbXBsZS94X3mGKCcEbGluawRudWxshCgoAiwghigqBGxpbms0eyJocmVmIjoiaHR0cDovL3d3dy5hLmV4YW1wbGUiLCJzcGVsbGluZyI6ImJhcmVVcmwifYQoKw13d3cuYS5leGFtcGxlhig4BGxpbmsEbnVsbIQoOQUgYW5kIIYoPgRsaW5rNHsiaHJlZiI6Im1haWx0bzphQGIuZXhhbXBsZSIsInNwZWxsaW5nIjoiYmFyZUVtYWlsIn2EKD8LYUBiLmV4YW1wbGWGKEoEbGluawRudWxshChLAS6HKEwDBWJsb2NrKAAoTQR0eXBlAXcHaGVhZGluZygAKE0FbGV2ZWwBfQIoAChNBHBhdGgBdQCEKE0GQW5nbGUghihWBGxpbmsveyJocmVmIjoiaHR0cHM6Ly9hLmV4YW1wbGUiLCJzcGVsbGluZyI6ImFuZ2xlIn2EKFcRaHR0cHM6Ly9hLmV4YW1wbGWGKGgEbGluawRudWxshyhpAwVibG9jaygAKGoEdHlwZQF3CXBhcmFncmFwaCgAKGoEcGF0aAF1AncBTHcBaYYoagRsaW5rMHsiaHJlZiI6Im1haWx0bzpjQGQuZXhhbXBsZSIsInNwZWxsaW5nIjoiYW5nbGUifYQobQtjQGQuZXhhbXBsZYYoeARsaW5rBG51bGyHKHkDBWJsb2NrKAAoegR0eXBlAXcJcGFyYWdyYXBoKAAoegRwYXRoAXUBdwFxhCh6BnF1b3RlIIYoggEEbGluazF7ImhyZWYiOiJodHRwczovL2EuZXhhbXBsZSIsInNwZWxsaW5nIjoiYmFyZVVybCJ9hCiDARFodHRwczovL2EuZXhhbXBsZYYolAEEbGluawRudWxshyiVAQMFYmxvY2soACiWAQR0eXBlAXcJcGFyYWdyYXBoKAAolgEEcGF0aAF1AIQolgEKYnJhY2tldHM6IIYoogEEbGluay57ImhyZWYiOiJodHRwczovL2UuZXhhbXBsZSIsInNwZWxsaW5nIjoibG91ZCJ9hCijARFodHRwczovL2UuZXhhbXBsZYYotAEEbGluawRudWxshCi1AQIsIIYotwEEbGluayx7ImhyZWYiOiJodHRwczovL2YuZXhhbXBsZSIsInNwZWxsaW5nIjpudWxsfYQouAERaHR0cHM6Ly9mLmV4YW1wbGWGKMkBBGxpbmsEbnVsbIQoygECLCCGKMwBBGxpbmspeyJocmVmIjoiaHR0cHM6Ly9nLmV4YW1wbGUiLCJzcGVsbGluZyI6M32EKM0BEWh0dHBzOi8vZy5leGFtcGxlhijeAQRsaW5rBG51bGyEKN8BAiwghijhAQRsaW5rNXsiaHJlZiI6Imh0dHBzOi8vb3RoZXIuZXhhbXBsZSIsInNwZWxsaW5nIjoiYmFyZVVybCJ9hCjiARFodHRwczovL2guZXhhbXBsZYYo8wEEbGluawRudWxshCj0AQIsIIYo9gEEbGluaz17ImhyZWYiOiJodHRwczovL2kuZXhhbXBsZSIsInRpdGxlIjoiVCIsInNwZWxsaW5nIjoiYmFyZVVybCJ9hCj3ARFodHRwczovL2kuZXhhbXBsZYYoiAIEbGluawRudWxshCiJAgIsIIYoiwIEbGluazF7ImhyZWYiOiJodHRwczovL2ouZXhhbXBsZSIsInNwZWxsaW5nIjoiYmFyZVVybCJ9hiiMAgRib2xkAnt9hCiNAhFodHRwczovL2ouZXhhbXBsZYYongIEbGluawRudWxshiifAgRib2xkBG51bGyEKKACAiwghiiiAgRsaW5rL3siaHJlZiI6Imh0dHBzOi8vay5leGFtcGxlIiwic3BlbGxpbmciOiJhbmdsZSJ9hiijAgRjb2RlAnt9hCikAhFodHRwczovL2suZXhhbXBsZYYotQIEbGluawRudWxshii2AgRjb2RlBG51bGyEKLcCAywgeIYougIEbGluazF7ImhyZWYiOiJodHRwczovL2wuZXhhbXBsZSIsInNwZWxsaW5nIjoiYmFyZVVybCJ9hCi7AhFodHRwczovL2wuZXhhbXBsZYYozAIEbGluawRudWxshCjNAgssIG9uZSBydW46IIYo2AIEbGluay57ImhyZWYiOiJodHRwczovL20uZXhhbXBsZSIsInNwZWxsaW5nIjoibG91ZCJ9hCjZAgpodHRwczovL20uhijjAgRsaW5rBG51bGzGKOMCKOQCBGxpbmsceyJocmVmIjoiaHR0cHM6Ly9tLmV4YW1wbGUifcQo5QIo5AIHZXhhbXBsZcYo7AIo5AIEbGluay57ImhyZWYiOiJodHRwczovL20uZXhhbXBsZSIsInNwZWxsaW5nIjoibG91ZCJ9AA==",
+    "update": "AZYBKAAoAQRtZXRhDXNjaGVtYVZlcnNpb24BfQIoAQpjb250YWluZXJzAUwBdwpidWxsZXRMaXN0KAEKY29udGFpbmVycwdMLmxvb3NlAX4oAQpjb250YWluZXJzB0wuc3RhcnQBfQEoAQpjb250YWluZXJzBkwudHlwZQF+KAEKY29udGFpbmVycwFpAXcIbGlzdEl0ZW0oAQpjb250YWluZXJzCWkuY2hlY2tlZAF5KAEKY29udGFpbmVycwFxAXcKYmxvY2txdW90ZSgBCmNvbnRhaW5lcnMNcS5jYWxsb3V0VHlwZQF3BG5vdGUoAQpjb250YWluZXJzB3EudGl0bGUBdwAoAQpjb250YWluZXJzBnEuZm9sZAF3AAcBCHNlcXVlbmNlAwVibG9jaygAKAsEdHlwZQF3CXBhcmFncmFwaCgAKAsEcGF0aAF1AIQoCwRTZWUghigRBGxpbms1eyJocmVmIjoiaHR0cHM6Ly9hLmV4YW1wbGUveF95Iiwic3BlbGxpbmciOiJiYXJlVXJsIn2EKBIVaHR0cHM6Ly9hLmV4YW1wbGUveF95hignBGxpbmsEbnVsbIQoKAIsIIYoKgRsaW5rNHsiaHJlZiI6Imh0dHA6Ly93d3cuYS5leGFtcGxlIiwic3BlbGxpbmciOiJiYXJlVXJsIn2EKCsNd3d3LmEuZXhhbXBsZYYoOARsaW5rBG51bGyEKDkFIGFuZCCGKD4EbGluazR7ImhyZWYiOiJtYWlsdG86YUBiLmV4YW1wbGUiLCJzcGVsbGluZyI6ImJhcmVFbWFpbCJ9hCg/C2FAYi5leGFtcGxlhihKBGxpbmsEbnVsbIQoSwEuhyhMAwVibG9jaygAKE0EdHlwZQF3B2hlYWRpbmcoAChNBWxldmVsAX0CKAAoTQRwYXRoAXUAhChNBkFuZ2xlIIYoVgRsaW5rL3siaHJlZiI6Imh0dHBzOi8vYS5leGFtcGxlIiwic3BlbGxpbmciOiJhbmdsZSJ9hChXEWh0dHBzOi8vYS5leGFtcGxlhihoBGxpbmsEbnVsbIcoaQMFYmxvY2soAChqBHR5cGUBdwlwYXJhZ3JhcGgoAChqBHBhdGgBdQJ3AUx3AWmGKGoEbGluazB7ImhyZWYiOiJtYWlsdG86Y0BkLmV4YW1wbGUiLCJzcGVsbGluZyI6ImFuZ2xlIn2EKG0LY0BkLmV4YW1wbGWGKHgEbGluawRudWxshyh5AwVibG9jaygAKHoEdHlwZQF3CXBhcmFncmFwaCgAKHoEcGF0aAF1AXcBcYQoegZxdW90ZSCGKIIBBGxpbmsxeyJocmVmIjoiaHR0cHM6Ly9hLmV4YW1wbGUiLCJzcGVsbGluZyI6ImJhcmVVcmwifYQogwERaHR0cHM6Ly9hLmV4YW1wbGWGKJQBBGxpbmsEbnVsbIcolQEDBWJsb2NrKAAolgEEdHlwZQF3CXBhcmFncmFwaCgAKJYBBHBhdGgBdQCEKJYBCmJyYWNrZXRzOiCGKKIBBGxpbmsueyJocmVmIjoiaHR0cHM6Ly9lLmV4YW1wbGUiLCJzcGVsbGluZyI6ImxvdWQifYQoowERaHR0cHM6Ly9lLmV4YW1wbGWGKLQBBGxpbmsEbnVsbIQotQECLCCGKLcBBGxpbmsseyJocmVmIjoiaHR0cHM6Ly9mLmV4YW1wbGUiLCJzcGVsbGluZyI6bnVsbH2EKLgBEWh0dHBzOi8vZi5leGFtcGxlhijJAQRsaW5rBG51bGyEKMoBAiwghijMAQRsaW5rKXsiaHJlZiI6Imh0dHBzOi8vZy5leGFtcGxlIiwic3BlbGxpbmciOjN9hCjNARFodHRwczovL2cuZXhhbXBsZYYo3gEEbGluawRudWxshCjfAQIsIIYo4QEEbGluazV7ImhyZWYiOiJodHRwczovL290aGVyLmV4YW1wbGUiLCJzcGVsbGluZyI6ImJhcmVVcmwifYQo4gERaHR0cHM6Ly9oLmV4YW1wbGWGKPMBBGxpbmsEbnVsbIQo9AECLCCGKPYBBGxpbms9eyJocmVmIjoiaHR0cHM6Ly9pLmV4YW1wbGUiLCJ0aXRsZSI6IlQiLCJzcGVsbGluZyI6ImJhcmVVcmwifYQo9wERaHR0cHM6Ly9pLmV4YW1wbGWGKIgCBGxpbmsEbnVsbIQoiQICLCCGKIsCBGxpbmsxeyJocmVmIjoiaHR0cHM6Ly9qLmV4YW1wbGUiLCJzcGVsbGluZyI6ImJhcmVVcmwifYYojAIEYm9sZAJ7fYQojQIRaHR0cHM6Ly9qLmV4YW1wbGWGKJ4CBGxpbmsEbnVsbIYonwIEYm9sZARudWxshCigAgIsIIYoogIEbGluay97ImhyZWYiOiJodHRwczovL2suZXhhbXBsZSIsInNwZWxsaW5nIjoiYW5nbGUifYYoowIEY29kZQJ7fYQopAIRaHR0cHM6Ly9rLmV4YW1wbGWGKLUCBGxpbmsEbnVsbIYotgIEY29kZQRudWxshCi3AgMsIHiGKLoCBGxpbmsxeyJocmVmIjoiaHR0cHM6Ly9sLmV4YW1wbGUiLCJzcGVsbGluZyI6ImJhcmVVcmwifYQouwIRaHR0cHM6Ly9sLmV4YW1wbGWGKMwCBGxpbmsEbnVsbIQozQILLCBvbmUgcnVuOiCGKNgCBGxpbmsueyJocmVmIjoiaHR0cHM6Ly9tLmV4YW1wbGUiLCJzcGVsbGluZyI6ImxvdWQifYQo2QIKaHR0cHM6Ly9tLoYo4wIEbGluawRudWxsxijjAijkAgRsaW5rHHsiaHJlZiI6Imh0dHBzOi8vbS5leGFtcGxlIn3EKOUCKOQCB2V4YW1wbGXGKOwCKOQCBGxpbmsueyJocmVmIjoiaHR0cHM6Ly9tLmV4YW1wbGUiLCJzcGVsbGluZyI6ImxvdWQifcYo7AIo7QIEbGluawRudWxsxyjuAijtAgMFYmxvY2soACjvAgR0eXBlAXcJcGFyYWdyYXBoKAAo7wIEcGF0aAF1AMYo7wIo7QIEbGluaxx7ImhyZWYiOiJodHRwczovL20uZXhhbXBsZSJ9xCjvAijyAgQtLS0gxij2AijyAgRsaW5rMXsiaHJlZiI6Imh0dHBzOi8vbi5leGFtcGxlIiwic3BlbGxpbmciOiJiYXJlVXJsIn3EKPcCKPICEWh0dHBzOi8vbi5leGFtcGxlxiiIAyjyAgRsaW5rBG51bGzHKIkDKPICAwVibG9jaygAKIoDBHR5cGUBdwlwYXJhZ3JhcGgoACiKAwRwYXRoAXUAxCiKAyjyAgdTZWUgPGEgxiiTAyjyAgRsaW5rMXsiaHJlZiI6Imh0dHBzOi8vby5leGFtcGxlIiwic3BlbGxpbmciOiJiYXJlVXJsIn3EKJQDKPICEWh0dHBzOi8vby5leGFtcGxlxiilAyjyAgRsaW5rBG51bGzEKKYDKPICAyBiPscoqQMo8gIDBWJsb2NrKAAoqgMEdHlwZQF3CXBhcmFncmFwaCgAKKoDBHBhdGgBdQDEKKoDKPICBVRoZW4gxiixAyjyAgRsaW5rMXsiaHJlZiI6Imh0dHBzOi8vcC5leGFtcGxlIiwic3BlbGxpbmciOiJiYXJlVXJsIn3EKLIDKPICEWh0dHBzOi8vcC5leGFtcGxlxijDAyjyAgRsaW5rBG51bGzEKMQDKPICAS7GKMUDKPICBGJvbGQCe33EKMYDKPICBGJvbGTGKMoDKPICBGJvbGQEbnVsbMQoywMo8gIFIGFuZCDGKNADKPICBGxpbms0eyJocmVmIjoibWFpbHRvOnFAci5leGFtcGxlIiwic3BlbGxpbmciOiJiYXJlRW1haWwifcQo0QMo8gILcUByLmV4YW1wbGXGKNwDKPICBGxpbmsEbnVsbMQo3QMo8gIBLMYo3gMo8gIEY29kZQJ7fcQo3wMo8gIEY29kZcYo4wMo8gIEY29kZQRudWxsxyjkAyjyAgMFYmxvY2soACjlAwR0eXBlAXcJcGFyYWdyYXBoKAAo5QMEcGF0aAF1AMQo5QMo8gIFX2ZvbyDGKOwDKPICBGxpbms1eyJocmVmIjoiaHR0cHM6Ly9zLmV4YW1wbGUvYV8vIiwic3BlbGxpbmciOiJiYXJlVXJsIn3EKO0DKPICFWh0dHBzOi8vcy5leGFtcGxlL2FfL8YoggQo8gIEbGluawRudWxsxCiDBCjyAgEgxiiEBCjyAgRsaW5rNHsiaHJlZiI6Imh0dHA6Ly9XV1cudC5leGFtcGxlIiwic3BlbGxpbmciOiJiYXJlVXJsIn3EKIUEKPICDVdXVy50LmV4YW1wbGXGKJIEKPICBGxpbmsEbnVsbMQokwQo8gIBIMYolAQo8gIEbGluazd7ImhyZWYiOiJtYWlsdG86YSsrYkB1LmV4YW1wbGUiLCJzcGVsbGluZyI6ImJhcmVFbWFpbCJ9xCiVBCjyAg5hKytiQHUuZXhhbXBsZcYoowQo8gIEbGluawRudWxsxCikBCjyAgEgxiilBCjyAgRsaW5rOHsiaHJlZiI6Im1haWx0bzpfX3ZfX0B3LmV4YW1wbGUiLCJzcGVsbGluZyI6ImJhcmVFbWFpbCJ9xCimBCjyAg9fX3ZfX0B3LmV4YW1wbGXGKLUEKPICBGxpbmsEbnVsbMQotgQo8gIEIGVuZAA=",
     "document": {
       "type": "doc",
       "content": [
@@ -1372,10 +1372,232 @@
               "text": "https://m.example"
             }
           ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "--- "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://n.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareUrl"
+                  }
+                }
+              ],
+              "text": "https://n.example"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "See <a "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://o.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareUrl"
+                  }
+                }
+              ],
+              "text": "https://o.example"
+            },
+            {
+              "type": "text",
+              "text": " b>"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Then "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://p.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareUrl"
+                  }
+                }
+              ],
+              "text": "https://p.example"
+            },
+            {
+              "type": "text",
+              "text": "."
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ],
+              "text": "bold"
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:q@r.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareEmail"
+                  }
+                }
+              ],
+              "text": "q@r.example"
+            },
+            {
+              "type": "text",
+              "text": ","
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ],
+              "text": "code"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "_foo "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://s.example/a_/",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareUrl"
+                  }
+                }
+              ],
+              "text": "https://s.example/a_/"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "http://WWW.t.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareUrl"
+                  }
+                }
+              ],
+              "text": "WWW.t.example"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:a++b@u.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareEmail"
+                  }
+                }
+              ],
+              "text": "a++b@u.example"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:__v__@w.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareEmail"
+                  }
+                }
+              ],
+              "text": "__v__@w.example"
+            },
+            {
+              "type": "text",
+              "text": " end"
+            }
+          ]
         }
       ]
     },
-    "markdown": "See https://a.example/x_y, www.a.example and a@b.example.\n\n## Angle <https://a.example>\n\n- <c@d.example>\n\n> quote https://a.example\n\nbrackets: [https://e.example](https://e.example), [https://f.example](https://f.example), [https://g.example](https://g.example), [https://h.example](https://other.example), [https://i.example](https://i.example \"T\"), [**https://j.example**](https://j.example), `https://k.example`, x[https://l.example](https://l.example), one run: [https://m.example](https://m.example)\n"
+    "markdown": "See https://a.example/x_y, www.a.example and a@b.example.\n\n## Angle <https://a.example>\n\n- <c@d.example>\n\n> quote https://a.example\n\nbrackets: [https://e.example](https://e.example), [https://f.example](https://f.example), [https://g.example](https://g.example), [https://h.example](https://other.example), [https://i.example](https://i.example \"T\"), [**https://j.example**](https://j.example), `https://k.example`, x[https://l.example](https://l.example), one run: [https://m.example](https://m.example)\n\n\\--- https://n.example\n\nSee &lt;a https://o.example b&gt;\n\nThen [https://p.example](https://p.example).**bold** and [q@r.example](mailto:q@r.example),`code`\n\n_foo [https://s.example/a_/](https://s.example/a_/) [WWW.t.example](http://WWW.t.example) [a&#43;&#43;b@u.example](mailto:a++b@u.example) [&#95;&#95;v&#95;&#95;@w.example](mailto:__v__@w.example) end\n"
   },
   {
     "name": "every inline item",

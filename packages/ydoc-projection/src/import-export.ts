@@ -1383,12 +1383,13 @@ export function serializeRichdocBody(root: JSONContent): string {
     let content = node.content?.map((child) => visit(child, insideTableCell, node.type));
     if (content?.length) {
       const definition = node.type === "paragraph" && isDefinitionParagraph(content);
-      // A short link is written as its exact bytes, which no later escape reads.
+      // A short link is written as its exact bytes. Until then every escape
+      // passes over it as it does inline code, as the Rust writer does.
       content = content.map((child, index, all) => {
         const short = shortLinkAt(all, index);
         return short === null
           ? child
-          : { type: "text", text: opaque[0] + encodeRaw(short) + opaque[1] };
+          : { type: "text", text: short, marks: [{ type: "code", attrs: { short: true } }] };
       });
       // A definition reads back as plain text, so an empty link in it is
       // written as other text is. A block definition is one tag span.
@@ -1424,6 +1425,11 @@ export function serializeRichdocBody(root: JSONContent): string {
       if (insideTableCell) content = content.map(markCellBreaks);
       content = escapeLinkTextBrackets(content, encodeRaw);
       if (formatted) content = holdTypedSyntax(content);
+      content = content.map((child) =>
+        child.marks?.[0]?.attrs?.short
+          ? { type: "text", text: opaque[0] + encodeRaw(child.text ?? "") + opaque[1] }
+          : child,
+      );
       content = renderInlineCodeRuns(
         content,
         characterSentinels,

@@ -16,11 +16,13 @@ pub(super) enum Beside<'a> {
 /// The bytes a link run is written as in short form, or `None` to write it in
 /// brackets. Only a run whose sole mark is a link with no title, a valid
 /// spelling that matches its label and destination, and plain text, a hard
-/// break, or the block's edge on each side, has them.
+/// break, or the block's edge on each side, has them. `then` is what follows
+/// `after`.
 pub(super) fn short_link_run(
     run: &TextRun,
     before: Beside<'_>,
     after: Beside<'_>,
+    then: Beside<'_>,
 ) -> Option<String> {
     let [mark] = run.marks.as_slice() else {
         return None;
@@ -38,7 +40,13 @@ pub(super) fn short_link_run(
         Beside::Edge | Beside::HardBreak => true,
         Beside::Text(run) => {
             let rest = run.text.trim_start_matches(['.', ',', ':', '!', '?']);
-            run.marks.is_empty() && (rest.is_empty() || rest.starts_with([' ', '\t', '\n']))
+            // Punctuation alone must end the line, or what follows it could join the URL.
+            run.marks.is_empty()
+                && if rest.is_empty() {
+                    matches!(then, Beside::Edge | Beside::HardBreak)
+                } else {
+                    rest.starts_with([' ', '\t', '\n'])
+                }
         }
         Beside::Other => false,
     };
@@ -54,14 +62,19 @@ pub(super) fn short_link(spelling: &str, text: &str, href: &str) -> Option<Strin
         return None;
     }
     let email = is_email(text) && href.strip_prefix("mailto:") == Some(text);
-    let web = href == text && starts_with_ignoring_case(text, &["http://", "https://"], true);
+    let web = href == text && starts_with_ignoring_case(text, &["http://", "https://"]);
+    // A bare form must also read back whole: `++` starts an underline inside an email.
+    let bare = !loose_underscore(text);
     match spelling {
         "angle" if email || web => Some(format!("<{text}>")),
-        "bareEmail" if email => Some(text.to_owned()),
-        "bareUrl" if text.ends_with(['?', '!', '.', ',', ':', ';', '\'', '_']) => None,
+        "bareEmail" if email && bare && !text.contains("++") => Some(text.to_owned()),
+        "bareUrl" if !bare || text.ends_with(['?', '!', '.', ',', ':', ';', '\'', '_']) => None,
         "bareUrl"
             if web
-                || (starts_with_ignoring_case(text, &["www."], true)
+                || (text
+                    .strip_prefix("www.")
+                    .and_then(|rest| rest.chars().next())
+                    .is_some_and(|next| next.is_ascii_alphanumeric())
                     && href.strip_prefix("http://") == Some(text)) =>
         {
             Some(text.to_owned())
@@ -90,16 +103,27 @@ fn holds_reference(text: &str) -> bool {
 }
 
 /// Whether one of `prefixes`, in any case, starts `text`, followed by an ASCII
-/// letter or digit when `then_alphanumeric`.
-fn starts_with_ignoring_case(text: &str, prefixes: &[&str], then_alphanumeric: bool) -> bool {
+/// letter or digit.
+fn starts_with_ignoring_case(text: &str, prefixes: &[&str]) -> bool {
     prefixes.iter().any(|prefix| {
         text.get(..prefix.len())
             .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
-            && (!then_alphanumeric
-                || text[prefix.len()..]
-                    .chars()
-                    .next()
-                    .is_some_and(|next| next.is_ascii_alphanumeric()))
+            && text[prefix.len()..]
+                .chars()
+                .next()
+                .is_some_and(|next| next.is_ascii_alphanumeric())
+    })
+}
+
+/// Whether `text` holds an underscore a reader could take as emphasis: one not
+/// between two ASCII letters or digits.
+fn loose_underscore(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.iter().enumerate().any(|(at, byte)| {
+        *byte == b'_'
+            && !(at > 0
+                && bytes[at - 1].is_ascii_alphanumeric()
+                && bytes.get(at + 1).is_some_and(u8::is_ascii_alphanumeric))
     })
 }
 
