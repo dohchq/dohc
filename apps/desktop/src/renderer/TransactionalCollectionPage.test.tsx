@@ -6159,6 +6159,40 @@ describe("what a change that did not save leaves for the person", () => {
     clearTransactionalRecordFocus();
   });
 
+  it("finds a record an app asks to edit by another read when the table's own read lacks its key", async () => {
+    clearTransactionalRecordFocus();
+    const description = dataset();
+    const find = id(14);
+    description.tables[0]!.primaryKeyFieldId = secret;
+    description.operations.push({
+      operationId: find,
+      name: "find",
+      label: "Find",
+      kind: "read",
+      access: "owner",
+      readOnly: true,
+      tableId: id(2),
+      fieldIds: [name, amount, status, secret],
+    });
+    const cy = {
+      id: "k7",
+      version: 1,
+      values: { [name]: "Cy", [amount]: 1, [status]: "New", [secret]: "k7" },
+    };
+    const invoke = vi.fn(async (request: TransactionalInvoke) => {
+      if (request.operationId !== find) return { result: page() };
+      const filters = (request.input as { filters: { value: unknown }[] }).filters;
+      return { result: { rows: filters[0]!.value === "k7" ? [cy] : [], nextCursor: null } };
+    });
+    setup({ dataset: description, invoke, datasetPath: "Event/dataset.json" });
+    await loaded();
+    askToEdit('"k7"');
+    await waitFor(() => expect(panel().getAttribute("aria-label")).toBe("Cy"));
+    await waitFor(() => expect(document.activeElement).toBe(nameButton()));
+    expect(sent(invoke, find)).toHaveLength(1);
+    clearTransactionalRecordFocus();
+  });
+
   it("focuses a checkbox when it is the first field that edits in a record an app asks to edit", async () => {
     clearTransactionalRecordFocus();
     const done = id(7);
