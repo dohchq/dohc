@@ -370,11 +370,6 @@ function surfaceSummaries(runs) {
               stats(bursts.map((b) => b.cpuMs?.[kind])),
             ]),
           ),
-          listWorkspaceFilesCalls: stats(
-            bursts.map((b) =>
-              b.listWorkspaceFiles?.observable ? b.listWorkspaceFiles.calls : null,
-            ),
-          ),
         }
       : null,
     chatComposer: composers.length

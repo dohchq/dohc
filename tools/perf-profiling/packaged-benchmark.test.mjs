@@ -474,8 +474,11 @@ test("surface observer sees a keydown-triggered palette on the next frame and pa
   );
   assert.equal(p.frames.size + p.timers.size, 0);
 });
-test("surface observer waits for the typed value, a focused input, and an in-order first row", async (t) => {
-  const p = fakePage(t, paletteHtml);
+test("surface observer waits for the typed value, a focused input, and a first row highlighting the whole prefix", async (t) => {
+  const p = fakePage(
+    t,
+    '<div data-testid="quick-open"><input aria-label="File"><ul role="listbox"><li role="option"><mark>a</mark>.<mark>m</mark>d</li><li role="option">b.md</li></ul></div>',
+  );
   const input = p.document.querySelector("input");
   input.focus();
   const typed = p.run(observeSurface, {
@@ -484,7 +487,7 @@ test("surface observer waits for the typed value, a focused input, and an in-ord
     target: "input",
     value: "x",
     focused: "input",
-    firstTextMatches: "AM",
+    highlightEquals: "AM",
     countSelector: '[role="option"]',
     timeoutMs: 1000,
   });
@@ -501,9 +504,10 @@ test("surface observer waits for the typed value, a focused input, and an in-ord
   const observed = await typed;
   assert.deepEqual([observed.matchedIn, observed.paintedMs - observed.matchedMs], ["focus", 16]);
   assert.deepEqual([observed.text, observed.firstText, observed.count], ["", "a.md", 2]);
+  // The first row still highlights the previous prefix, though its text contains the new one.
   const mismatch = p.run(observeSurface, {
     target: "input",
-    firstTextMatches: "zz",
+    highlightEquals: "a.m",
     countSelector: '[role="option"]',
     timeoutMs: 120,
   });
@@ -536,6 +540,43 @@ test("surface observer keeps an earlier query's rows unmatched until the first h
   p.frame();
   const observed = await typed;
   assert.deepEqual([observed.matchedIn, observed.text, observed.count], ["mutation", "Fi", 2]);
+});
+test("surface observer ends an unchanged highlight only when the attribute changed since the trigger and the other one holds", async (t) => {
+  const p = fakePage(
+    t,
+    '<section data-testid="view" data-search-id="s1" data-state="searching"><ol><li data-testid="row"><mark>fixture</mark> 1</li></ol></section>',
+  );
+  const view = p.document.querySelector("section");
+  const typed = p.run(observeSurface, {
+    trigger: "keydown",
+    triggerKey: " ",
+    target: '[data-testid="row"] mark',
+    textEquals: "fixture",
+    countSelector: '[data-testid="row"]',
+    attributeChanged: { selector: '[data-testid="view"]', name: "data-search-id" },
+    attributeEquals: { selector: '[data-testid="view"]', name: "data-state", value: "complete" },
+    timeoutMs: 1000,
+  });
+  // Changes before the trigger do not count: the trigger takes its own snapshot.
+  view.dataset.searchId = "s2";
+  await mutations();
+  p.keydown(p.document.body, " ");
+  view.dataset.state = "complete";
+  await mutations();
+  p.frame();
+  assert.equal(p.frames.size, 1, "the previous search completed, but its id is the trigger's");
+  view.dataset.searchId = "s3";
+  view.dataset.state = "searching";
+  await mutations();
+  p.frame();
+  assert.equal(p.frames.size, 1, "the new search has not completed");
+  view.dataset.state = "complete";
+  await mutations();
+  assert.equal(p.frames.size, 2, "the new search completed and started the one-frame wait");
+  p.frame();
+  const observed = await typed;
+  assert.deepEqual([observed.matchedIn, observed.text], ["mutation", "fixture"]);
+  assert.equal(p.frames.size + p.timers.size, 0);
 });
 test("surface observer carries a first and a full milestone from one trigger and flags a full milestone that misses the deadline", async (t) => {
   const p = fakePage(t, "<button>Open</button><ol></ol>");
@@ -2436,6 +2477,8 @@ test("process accounting splits CPU and peaks by kind", () => {
   };
   assert.deepEqual(cpuByKind(before, after, 1), { main: 30, engine: 30, renderer: 57 });
   assert.equal(busyShare(before, after, 1), 60 / 2000);
+  // Chat-burst quiet also counts the renderers.
+  assert.equal(busyShare(before, after, 1, ["main", "renderer", "engine"]), 117 / 2000);
   assert.deepEqual(peakByKind([before, after], 1), {
     main: { workingSetBytes: 40, privateBytes: 20 },
     engine: { workingSetBytes: 20, privateBytes: 10 },
@@ -2468,6 +2511,20 @@ test("quiet wait needs consecutive quiet intervals and gives up at its deadline"
   await assert.rejects(
     waitForQuiet({ appPid: 1, timeoutMs: 50, sample: async () => snapshotAt((cpu += 1000)) }),
     /did not settle within 50ms: main and engine used 100% of a core/,
+  );
+  // A busy renderer keeps the wait going when the renderer is one of the kinds.
+  const renderer = (cpuMs) => ({
+    completedAtMs: (at += 1000),
+    processes: [proc(1, "dohc.exe", 0), proc(3, "dohc.exe", cpuMs, 0, "dohc.exe --type=renderer")],
+  });
+  await assert.rejects(
+    waitForQuiet({
+      appPid: 1,
+      kinds: ["main", "renderer", "engine"],
+      timeoutMs: 50,
+      sample: async () => renderer((cpu += 1000)),
+    }),
+    /did not settle within 50ms: main, renderer and engine used 100% of a core/,
   );
   const controller = new AbortController();
   controller.abort(Error("stop waiting"));

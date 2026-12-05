@@ -9,6 +9,7 @@ import {
   DEFAULT_THRESHOLDS,
   headlineMetrics,
   median,
+  noiseFile,
   noiseFloor,
   percentile,
   readPairedRuns,
@@ -84,6 +85,11 @@ test("paired options require both packages with full commits and known journeys"
     /full Git commit/,
   );
   assert.throws(() => parsePairedOptions([...required, "--journeys", "idle"]), /Unknown journey/);
+  // Inherited names such as toString or constructor are not journeys.
+  assert.throws(
+    () => parsePairedOptions([...required, "--journeys", "toString"]),
+    /Unknown journey/,
+  );
   assert.throws(() => parsePairedOptions([...required, "--journeys", "full,full"]), /repeats/);
   assert.throws(() => parsePairedOptions([...required, "--pairs", "0"]), /positive integer/);
   assert.throws(() => parsePairedOptions([...required, "--runs", "3"]), /Unknown option/);
@@ -91,7 +97,7 @@ test("paired options require both packages with full commits and known journeys"
 
 test("median averages the middle pair and percentiles use the nearest rank", () => {
   assert.equal(median([4, 1, 3, 2]), 2.5);
-  assert.equal(median([3, null, 1, 2]), 2);
+  assert.equal(median([3, 1, 2]), 2);
   assert.equal(median([]), null);
   assert.equal(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0.9), 9);
   assert.equal(percentile([5, 1, 4, 2, 3], 0.8), 4);
@@ -296,6 +302,47 @@ test("headline metrics read each journey from its receipt; startup reads the app
   assert.deepEqual(failed["collection.openMs"], { unit: "ms", value: null });
 });
 
+test("a missing key or run leaves the metric missing instead of shrinking the sample", () => {
+  assert.equal(median([75, 75, null, null, 100]), null);
+  assert.equal(percentile([75, 75, Number.NaN, 100], 0.9), null);
+  assert.equal(median([]), null);
+  const composer = (runs) => headlineMetrics({ settings: { scenario: "chat-composer" }, runs });
+  const keys = (values) => ({
+    chatComposer: { samples: values.map((keydownToPaintedMs) => ({ keydownToPaintedMs })) },
+  });
+  // Two keys that never painted cannot pass as the median of the three that did.
+  const gaps = composer([keys([75, 75, null, null, 100])]);
+  assert.deepEqual(
+    [gaps["chat-composer.keystrokeP50Ms"].value, gaps["chat-composer.keystrokeP90Ms"].value],
+    [null, null],
+  );
+  // A run without the journey's row is a missing run, not one fewer run.
+  assert.equal(composer([keys([10, 20, 30]), {}])["chat-composer.keystrokeP50Ms"].value, null);
+  const idle = headlineMetrics({
+    settings: { scenario: "full" },
+    runs: [{ idle: [{ state: "visible", elapsedMs: 60000, deltas: { cpuMs: 1000 }, totals: [] }] }],
+  });
+  assert.equal(idle["full.idle.minimized.cpuSecondsPerMinute"].value, null);
+
+  const runs = [1, 2, 3].flatMap((pair) => [
+    run(pair, "baseline", "chat-composer", composer([keys([75, 75, 80, 90, 100])])),
+    run(
+      pair,
+      "candidate",
+      "chat-composer",
+      composer([keys(pair === 2 ? [75, 75, null, null, 100] : [70, 70, 75, 80, 90])]),
+    ),
+  ]);
+  const comparison = comparePairs(runs, {
+    noise: { "chat-composer.keystrokeP50Ms": 0, "chat-composer.keystrokeP90Ms": 0 },
+  });
+  assert.equal(comparison.pass, false);
+  assert.deepEqual(comparison.problems, [
+    "chat-composer.keystrokeP50Ms: pair 2 is missing a sample",
+    "chat-composer.keystrokeP90Ms: pair 2 is missing a sample",
+  ]);
+});
+
 const rows = (pairs) =>
   pairs.map(([baseline, candidate], index) => ({ pair: index + 1, baseline, candidate }));
 
@@ -397,19 +444,26 @@ const run = (pair, side, journey, metrics, problem) => ({
 const value = (unit, v, extra = {}) => ({ unit, value: v, ...extra });
 
 test("the paired comparison fails on a missing sample, a failed receipt or a target that names nothing", () => {
-  const ok = comparePairs([
-    run(1, "baseline", "search", { "search.openMs": value("ms", 40) }),
-    run(1, "candidate", "search", { "search.openMs": value("ms", 41) }),
-  ]);
+  const noise = { "search.openMs": 0 };
+  const ok = comparePairs(
+    [
+      run(1, "baseline", "search", { "search.openMs": value("ms", 40) }),
+      run(1, "candidate", "search", { "search.openMs": value("ms", 41) }),
+    ],
+    { noise },
+  );
   assert.equal(ok.pass, true);
   assert.equal(ok.metrics[0].verdict, "pass");
 
-  const missing = comparePairs([
-    run(1, "baseline", "search", { "search.openMs": value("ms", 40) }),
-    run(1, "candidate", "search", { "search.openMs": value("ms", null) }),
-    run(2, "candidate", "search", { "search.openMs": value("ms", 40) }),
-    run(2, "baseline", "search", undefined, "no receipt (ENOENT)"),
-  ]);
+  const missing = comparePairs(
+    [
+      run(1, "baseline", "search", { "search.openMs": value("ms", 40) }),
+      run(1, "candidate", "search", { "search.openMs": value("ms", null) }),
+      run(2, "candidate", "search", { "search.openMs": value("ms", 40) }),
+      run(2, "baseline", "search", undefined, "no receipt (ENOENT)"),
+    ],
+    { noise },
+  );
   assert.equal(missing.pass, false);
   assert.deepEqual(missing.problems, [
     "Pair 2 search baseline: no receipt (ENOENT)",
@@ -422,7 +476,7 @@ test("the paired comparison fails on a missing sample, a failed receipt or a tar
       run(1, "baseline", "search", { "search.openMs": value("ms", 40) }),
       run(1, "candidate", "search", { "search.openMs": value("ms", 40) }),
     ],
-    { targets: ["full.typing"] },
+    { targets: ["full.typing"], noise },
   );
   assert.deepEqual(target.problems, [
     "Target full.typing names no measured metric that can be a target (a p90 keystroke only guards against regression)",
@@ -443,7 +497,10 @@ test("a journey target makes its p50 keystroke must-improve while its p90 only g
             "chat-composer.keystrokeP90Ms": value("ms", 120 + p90Offset * offset, { guard: true }),
           }),
         );
-    return comparePairs(runs, { targets: ["chat-composer"] });
+    return comparePairs(runs, {
+      targets: ["chat-composer"],
+      noise: { "chat-composer.keystrokeP50Ms": 0, "chat-composer.keystrokeP90Ms": 0 },
+    });
   };
   // An unchanged p90 is no reason to fail.
   const steady = composer(0);
@@ -476,7 +533,10 @@ test("startup must win 8 of 10 pairs in each launch phase, and a launch without 
           }),
         );
       }
-    return comparePairs(runs, { targets: ["startup"] });
+    return comparePairs(runs, {
+      targets: ["startup"],
+      noise: { "startup.fresh.editorEditableMs": 0, "startup.restart.editorEditableMs": 0 },
+    });
   };
   assert.equal(startup(8, 8).pass, true);
   assert.deepEqual(startup(8, 7).problems, ["startup.restart.editorEditableMs: not-improved"]);
@@ -499,6 +559,66 @@ test("the noise floor is the 80th percentile of absolute per-pair differences", 
     ]),
   );
   assert.deepEqual(noiseFloor(comparison), { "search.openMs": 4 });
+});
+
+test("every comparison needs a noise floor for each metric it compares", () => {
+  const runs = [
+    run(1, "baseline", "go-to", {
+      "go-to.coldOpenMs": value("ms", 100),
+      "go-to.keystrokeMs": value("ms", 20),
+    }),
+    run(1, "candidate", "go-to", {
+      "go-to.coldOpenMs": value("ms", 100),
+      "go-to.keystrokeMs": value("ms", 20),
+    }),
+  ];
+  // Regression checks alone still need the floor.
+  const without = comparePairs(runs);
+  assert.equal(without.pass, false);
+  assert.deepEqual(without.problems, [
+    "No noise floor: pass --noise with the noise file from a paired run of two identical builds",
+  ]);
+  const partial = comparePairs(runs, {
+    targets: ["go-to.keystrokeMs"],
+    noise: { "go-to.keystrokeMs": 0 },
+  });
+  assert.deepEqual(partial.problems, [
+    "go-to.coldOpenMs: the noise file has no floor for it",
+    "go-to.keystrokeMs: not-improved",
+  ]);
+  const noise = { "go-to.coldOpenMs": 2, "go-to.keystrokeMs": 1 };
+  assert.equal(comparePairs(runs, { noise }).pass, true);
+});
+
+test("a noise file comes only from a complete paired run with every sample", () => {
+  const pairs = (missingPair) =>
+    comparePairs(
+      [1, 2, 3].flatMap((pair) => [
+        run(pair, "baseline", "search", { "search.openMs": value("ms", 100) }),
+        run(pair, "candidate", "search", {
+          "search.openMs": value("ms", pair === missingPair ? null : 100 + pair),
+        }),
+      ]),
+    );
+  const complete = { status: "complete" };
+  assert.deepEqual(noiseFile({ ...pairs(null), directory: "C:/perf/noise-run" }, complete), {
+    kind: "dohc-paired-noise",
+    directory: "C:/perf/noise-run",
+    metrics: { "search.openMs": 3 },
+  });
+  assert.throws(
+    () => noiseFile(pairs(null), { status: "failed" }),
+    /Refusing to write a noise floor: the paired run is failed, not complete/,
+  );
+  assert.throws(
+    () => noiseFile(pairs(2), complete),
+    /Refusing to write a noise floor from missing samples: search.openMs: pair 2 is missing a sample/,
+  );
+  const lost = comparePairs([
+    run(1, "baseline", "search", { "search.openMs": value("ms", 100) }),
+    run(1, "candidate", "search", undefined, "receipt is failed"),
+  ]);
+  assert.throws(() => noiseFile(lost, complete), /Pair 1 search candidate: receipt is failed/);
 });
 
 test("paired receipts are read from the manifest's plan and refuse failed, mislabelled or profiled receipts", async (t) => {
@@ -540,5 +660,5 @@ test("paired receipts are read from the manifest's plan and refuse failed, misla
       [2, "baseline", "no receipt (ENOENT)", null],
     ],
   );
-  assert.equal(comparePairs(runs).pass, false);
+  assert.equal(comparePairs(runs, { noise: { "collection.openMs": 0 } }).pass, false);
 });

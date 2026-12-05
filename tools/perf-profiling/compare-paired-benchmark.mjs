@@ -12,22 +12,26 @@ export const DEFAULT_THRESHOLDS = {
   winFraction: 0.8,
 };
 
-const finite = (values) => values.filter(Number.isFinite);
+// A missing sample (null, undefined or NaN) leaves the statistic missing, so the comparison fails
+// instead of computing it from fewer samples.
+const sorted = (values) =>
+  values.length && values.every(Number.isFinite) ? [...values].sort((a, b) => a - b) : null;
 export function median(input) {
-  const values = finite(input).sort((a, b) => a - b);
-  if (!values.length) return null;
+  const values = sorted(input);
+  if (!values) return null;
   const middle = values.length >> 1;
   return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
 }
 // Nearest rank, as the packaged summary computes its percentiles.
 export function percentile(input, fraction) {
-  const values = finite(input).sort((a, b) => a - b);
-  return values.length ? values[Math.max(0, Math.ceil(values.length * fraction) - 1)] : null;
+  const values = sorted(input);
+  return values ? values[Math.max(0, Math.ceil(values.length * fraction) - 1)] : null;
 }
 
 /**
  * Each journey's headline metrics from one packaged-benchmark receipt, keyed
- * `<scenario>.<metric>`. A value is the median over the receipt's runs of one number per run.
+ * `<scenario>.<metric>`. A value is the median over the receipt's runs of one number per run. A run
+ * or key without its sample leaves the value missing.
  * `unit` is "ms" for a latency, which takes the millisecond floors; other units use percentages and
  * the noise floor only. A `guard` metric only guards against regression and is never a target.
  */
@@ -38,7 +42,7 @@ export function headlineMetrics(receipt) {
   const put = (name, unit, perRun, extra = {}) => {
     metrics[`${scenario}.${name}`] = { unit, value: median(perRun), ...extra };
   };
-  const of = (key) => runs.flatMap((run) => (run[key] ? [run[key]] : []));
+  const of = (key) => runs.map((run) => run[key]);
   // The app's own mark for the first editable editor mounting, in milliseconds since spawn. The
   // harness records a launch only after the expected document and window validate.
   if (scenario === "startup")
@@ -46,7 +50,7 @@ export function headlineMetrics(receipt) {
       put(
         `${phase}.editorEditableMs`,
         "ms",
-        of(`${phase}Startup`).map((launch) => launch.splits?.editorEditableMs),
+        of(`${phase}Startup`).map((launch) => launch?.splits?.editorEditableMs),
       );
   if (scenario === "switches" || scenario === "small-switch")
     put(
@@ -69,16 +73,20 @@ export function headlineMetrics(receipt) {
       { guard: true },
     );
     for (const state of ["visible", "minimized"]) {
-      const idle = runs.flatMap((run) => (run.idle ?? []).filter((row) => row.state === state));
+      // A run without a window in this state counts as one missing sample.
+      const idle = runs.flatMap((run) => {
+        const rows = (run.idle ?? []).filter((row) => row.state === state);
+        return rows.length ? rows : [null];
+      });
       put(
         `idle.${state}.cpuSecondsPerMinute`,
         "cpu-s/min",
-        idle.map((row) => row.deltas.cpuMs / 1000 / (row.elapsedMs / 60000)),
+        idle.map((row) => (row ? row.deltas.cpuMs / 1000 / (row.elapsedMs / 60000) : null)),
       );
       put(
         `idle.${state}.privateBytes`,
         "bytes",
-        idle.map((row) => median(row.totals.map((total) => total.privateBytes))),
+        idle.map((row) => (row ? median(row.totals.map((total) => total.privateBytes)) : null)),
       );
     }
   }
@@ -87,22 +95,22 @@ export function headlineMetrics(receipt) {
     put(
       "coldOpenMs",
       "ms",
-      rows.map((row) => row.cold.keydownToPaintedMs),
+      rows.map((row) => row?.cold?.keydownToPaintedMs),
     );
     put(
       "keystrokeMs",
       "ms",
-      rows.map((row) => median(row.keystrokes.map((key) => key.keydownToPaintedMs))),
+      rows.map((row) => median((row?.keystrokes ?? []).map((key) => key.keydownToPaintedMs))),
     );
     put(
       "warmOpenMs",
       "ms",
-      rows.map((row) => row.warm.keydownToPaintedMs),
+      rows.map((row) => row?.warm?.keydownToPaintedMs),
     );
     put(
       "warmAfterOpenMs",
       "ms",
-      rows.map((row) => row.warmAfterOpen?.keydownToPaintedMs),
+      rows.map((row) => row?.warmAfterOpen?.keydownToPaintedMs),
     );
   }
   if (scenario === "command-palette") {
@@ -110,25 +118,25 @@ export function headlineMetrics(receipt) {
     put(
       "coldOpenMs",
       "ms",
-      rows.map((row) => row.cold.keydownToPaintedMs),
+      rows.map((row) => row?.cold?.keydownToPaintedMs),
     );
     put(
       "warmOpenMs",
       "ms",
-      rows.map((row) => row.warm.keydownToPaintedMs),
+      rows.map((row) => row?.warm?.keydownToPaintedMs),
     );
   }
   if (scenario === "search") {
     put(
       "openMs",
       "ms",
-      of("search").map((rows) => rows[0]?.open?.clickToPaintedMs),
+      of("search").map((rows) => rows?.[0]?.open?.clickToPaintedMs),
     );
     put(
       "typedKeystrokeMs",
       "ms",
       of("searchTyped").map((row) =>
-        median(row.keystrokes.map((key) => key.keydownToResultsPaintedMs)),
+        median((row?.keystrokes ?? []).map((key) => key.keydownToResultsPaintedMs)),
       ),
     );
   }
@@ -136,17 +144,19 @@ export function headlineMetrics(receipt) {
     put(
       "openMs",
       "ms",
-      of("collection").map((row) => row.clickToRowsPaintedMs),
+      of("collection").map((row) => row?.clickToRowsPaintedMs),
     );
   if (scenario === "chat-burst")
     for (const kind of ["main", "renderer"])
       put(
         `${kind}CpuMs`,
         "cpu-ms",
-        of("chatBurst").map((row) => row.cpuMs?.[kind]),
+        of("chatBurst").map((row) => row?.cpuMs?.[kind]),
       );
   if (scenario === "chat-composer") {
-    const keys = of("chatComposer").map((row) => row.samples.map((key) => key.keydownToPaintedMs));
+    const keys = of("chatComposer").map((row) =>
+      (row?.samples ?? []).map((key) => key.keydownToPaintedMs),
+    );
     put("keystrokeP50Ms", "ms", keys.map(median));
     put(
       "keystrokeP90Ms",
@@ -211,14 +221,21 @@ export function compareMetric(name, unit, rows, thresholds, { target = false, no
 
 /**
  * `runs` lists every planned run: `{ pair, journey, side, metrics, problem? }`, where `metrics`
- * comes from headlineMetrics and `problem` says why a run has no usable receipt. A missing receipt
- * or sample fails.
+ * comes from headlineMetrics and `problem` says why a run has no usable receipt. `noise` maps each
+ * metric to its floor from noiseFloor. A missing receipt or sample fails, and so does a missing
+ * noise map or a metric the map has no floor for. `incomplete` lists the missing receipts and
+ * samples alone.
  */
-export function comparePairs(runs, { thresholds = {}, targets = [], noise = {} } = {}) {
+export function comparePairs(runs, { thresholds = {}, targets = [], noise = null } = {}) {
   thresholds = { ...DEFAULT_THRESHOLDS, ...thresholds };
-  const problems = runs.flatMap((run) =>
+  const incomplete = runs.flatMap((run) =>
     run.problem ? [`Pair ${run.pair} ${run.journey} ${run.side}: ${run.problem}`] : [],
   );
+  const problems = [...incomplete];
+  if (!noise)
+    problems.push(
+      "No noise floor: pass --noise with the noise file from a paired run of two identical builds",
+    );
   const byPair = new Map();
   for (const run of runs) {
     const key = `${run.journey}\0${run.pair}`;
@@ -239,12 +256,18 @@ export function comparePairs(runs, { thresholds = {}, targets = [], noise = {} }
         candidate = pair.candidate?.[name]?.value;
       if (Number.isFinite(baseline) && Number.isFinite(candidate))
         rows.push({ pair: pair.pair, baseline, candidate });
-      else problems.push(`${name}: pair ${pair.pair} is missing a sample`);
+      else {
+        incomplete.push(`${name}: pair ${pair.pair} is missing a sample`);
+        problems.push(`${name}: pair ${pair.pair} is missing a sample`);
+      }
     }
     rows.sort((a, b) => a.pair - b.pair);
+    const floor = noise?.[name];
+    if (noise && !Number.isFinite(floor))
+      problems.push(`${name}: the noise file has no floor for it`);
     const row = compareMetric(name, unit, rows, thresholds, {
       target: !guard && targeted(name, targets),
-      noise: noise[name] ?? 0,
+      noise: Number.isFinite(floor) ? floor : 0,
     });
     if (guard) row.guard = true;
     if (rows.length && (row.verdict === "regressed" || row.verdict === "not-improved"))
@@ -256,7 +279,7 @@ export function comparePairs(runs, { thresholds = {}, targets = [], noise = {} }
       problems.push(
         `Target ${target} names no measured metric that can be a target (a p90 keystroke only guards against regression)`,
       );
-  return { pass: problems.length === 0, thresholds, targets, problems, metrics };
+  return { pass: problems.length === 0, thresholds, targets, problems, incomplete, metrics };
 }
 
 /** Per metric, the 80th percentile of absolute per-pair differences between two identical builds. */
@@ -270,6 +293,26 @@ export function noiseFloor(comparison) {
       ),
     ]),
   );
+}
+
+/**
+ * The noise file for a paired run of two identical builds. Refuses an incomplete run or one with a
+ * missing receipt or sample, whose floor would come from fewer pairs than planned.
+ */
+export function noiseFile(comparison, manifest) {
+  if (manifest.status !== "complete")
+    throw Error(
+      `Refusing to write a noise floor: the paired run is ${manifest.status}, not complete`,
+    );
+  if (comparison.incomplete.length)
+    throw Error(
+      `Refusing to write a noise floor from missing samples: ${comparison.incomplete.join("; ")}`,
+    );
+  return {
+    kind: "dohc-paired-noise",
+    directory: comparison.directory,
+    metrics: noiseFloor(comparison),
+  };
 }
 
 /** Reads a paired run's manifest and each planned run's receipt into comparePairs input. */
@@ -339,7 +382,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     } else throw Error(`Unknown option ${flag}. ${usage}`);
   }
   if (!directory) throw Error(usage);
-  const noise = noisePath ? JSON.parse(await readFile(noisePath, "utf8")).metrics : {};
+  const noise = noisePath ? (JSON.parse(await readFile(noisePath, "utf8")).metrics ?? null) : null;
   const { manifest, runs } = await readPairedRuns(directory);
   const comparison = {
     directory,
@@ -351,15 +394,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     comparison.pass = false;
   }
   await writeFile(join(directory, "paired-comparison.json"), JSON.stringify(comparison, null, 2));
-  if (noiseOut)
-    await writeFile(
-      noiseOut,
-      JSON.stringify(
-        { kind: "dohc-paired-noise", directory, metrics: noiseFloor(comparison) },
-        null,
-        2,
-      ),
-    );
   console.log(JSON.stringify(comparison, null, 2));
-  if (!comparison.pass) process.exitCode = 1;
+  // A noise run has no floor of its own, so its comparison fails; only the noise file matters.
+  if (noiseOut) await writeFile(noiseOut, JSON.stringify(noiseFile(comparison, manifest), null, 2));
+  else if (!comparison.pass) process.exitCode = 1;
 }

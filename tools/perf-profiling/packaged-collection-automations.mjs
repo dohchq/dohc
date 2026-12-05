@@ -817,21 +817,25 @@ export function peakByKind(snapshots, appPid) {
   return peaks;
 }
 
-/** The share of one logical core that main and the engine used between two snapshots. */
-export function busyShare(before, after, appPid) {
+/** The share of one logical core that the `kinds` of process used between two snapshots. */
+export function busyShare(before, after, appPid, kinds = ["main", "engine"]) {
   const elapsed = after.completedAtMs - before.completedAtMs;
   const cpu = cpuByKind(before, after, appPid);
-  return elapsed > 0 ? ((cpu.main ?? 0) + (cpu.engine ?? 0)) / elapsed : Infinity;
+  return elapsed > 0 ? kinds.reduce((sum, kind) => sum + (cpu[kind] ?? 0), 0) / elapsed : Infinity;
 }
 
+const listed = (kinds) =>
+  kinds.length > 1 ? `${kinds.slice(0, -1).join(", ")} and ${kinds.at(-1)}` : kinds.join("");
+
 /**
- * Waits until main and the engine stay under `share` of one core for `intervals` consecutive
- * intervals of at least `intervalMs`, so a case starts after earlier indexing and settlement. Returns
- * the last snapshot, which the case then measures from.
+ * Waits until the `kinds` of process together stay under `share` of one core for `intervals`
+ * consecutive intervals of at least `intervalMs`, so a case starts after earlier indexing and
+ * settlement. Returns the last snapshot, which the case then measures from.
  */
 export async function waitForQuiet({
   sample,
   appPid,
+  kinds = ["main", "engine"],
   share = 0.05,
   intervals = 3,
   intervalMs = 1000,
@@ -845,7 +849,7 @@ export async function waitForQuiet({
   while (quiet < intervals) {
     if (performance.now() - started > timeoutMs)
       throw Error(
-        `The app did not settle within ${timeoutMs}ms: main and engine used ${Math.round((last ?? 1) * 100)}% of a core`,
+        `The app did not settle within ${timeoutMs}ms: ${listed(kinds)} used ${Math.round((last ?? 1) * 100)}% of a core`,
       );
     signal?.throwIfAborted();
     const next = await sample();
@@ -854,7 +858,7 @@ export async function waitForQuiet({
       await delay(intervalMs - elapsed, undefined, { signal });
       continue;
     }
-    last = busyShare(previous, next, appPid);
+    last = busyShare(previous, next, appPid, kinds);
     quiet = last < share ? quiet + 1 : 0;
     previous = next;
   }

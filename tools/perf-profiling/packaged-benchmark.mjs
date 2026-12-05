@@ -67,7 +67,6 @@ import {
   startupTargetFromRegistry,
 } from "./startup-readiness.mjs";
 import {
-  countListWorkspaceFiles,
   observeSurface,
   observeSearchSubmit,
   seededPostThreadId,
@@ -1346,6 +1345,8 @@ try {
     },
   };
   const GO_TO_QUERY = "fixture-004242";
+  // fixture-004242.txt holds `Workspace <n>, fixture 4242.`
+  const GO_TO_TEXT = "fixture 4242.";
   const CHAT_TITLE = "Long history";
   const CHAT_BURST_MESSAGES = 30;
   const SEARCH_QUERIES = ["fixture", "fixture 4242."];
@@ -1399,13 +1400,15 @@ try {
     let typed = "";
     for (const character of query) {
       typed += character;
-      // Ready means the input echoes the prefix and the first ranked row contains its characters in order.
+      // Ready means the input echoes the prefix and the first row's highlight is the whole prefix.
+      // The palette ranks and highlights in one render, so a row still ranked for the previous
+      // prefix highlights fewer characters and cannot end the key.
       const settle = await armSurface(page, observeSurface, {
         trigger: "keydown",
         triggerKey: character,
         target: surface.input,
         value: typed,
-        firstTextMatches: typed,
+        highlightEquals: typed,
         countSelector: surface.option,
       });
       const started = performance.now();
@@ -1440,7 +1443,8 @@ try {
       warmAfterOpen: await goToWarmAfterOpen(page),
     };
   }
-  // Opens the queried file through Go to, outside the timing, then times a warm reopen.
+  // Opens the queried file through Go to and waits for its text, outside the timing, then times a
+  // warm reopen. The tab is selected before the file's text loads, so the tab alone is not enough.
   async function goToWarmAfterOpen(page) {
     await openPalette(page, surfaces.goTo, "editable-input");
     await page.locator(surfaces.goTo.input).fill(GO_TO_QUERY);
@@ -1457,6 +1461,16 @@ try {
         `[data-editor-group-id][data-active="true"] [role="tab"][aria-selected="true"][data-testid$="${opened}"]`,
       )
       .waitFor({ timeout: 60000 });
+    await page.waitForFunction(
+      (text) =>
+        document
+          .querySelector(
+            '[data-editor-group-id][data-active="true"] [data-testid="view-text-editor"]',
+          )
+          ?.textContent?.includes(text),
+      GO_TO_TEXT,
+      { timeout: 60000 },
+    );
     await painted(page);
     const warm = await openPalette(page, surfaces.goTo, "editable-input");
     await closePalette(page, surfaces.goTo);
@@ -1516,24 +1530,37 @@ try {
     return results;
   }
   // Types the query one key at a time into a cleared Search input. Earlier rows stay on screen
-  // while a newer search runs, so each key ends when the first result's highlight is that key's
-  // whole query, at the first animation frame after it showed.
+  // while a newer search runs, and the engine trims the query before it highlights. A key whose
+  // trimmed query is new ends when the first result's highlight equals it. A key that leaves the
+  // trimmed query unchanged, such as a space, shows the same rows and highlight, so it ends when
+  // its own search, with a new search id, completes. Both end at the first animation frame after.
   async function typedSearch(page) {
     const input = page.getByTestId("search-input");
-    const row = '[data-testid="search-view"] [data-testid="search-result-row"]';
+    const view = '[data-testid="search-view"]';
+    const row = `${view} [data-testid="search-result-row"]`;
     await input.fill("");
     await page.waitForFunction((row) => !document.querySelector(row), row, { timeout: 30000 });
     await painted(page);
     const keystrokes = [];
-    let typed = "";
+    let typed = "",
+      highlighted = "";
     for (const character of TYPED_SEARCH_QUERY) {
       typed += character;
+      const trimmed = typed.trim();
+      const endedOn = trimmed === highlighted ? "complete" : "highlight";
+      highlighted = trimmed;
       const settle = await armSurface(page, observeSurface, {
         trigger: "keydown",
         triggerKey: character,
         target: `${row} mark`,
-        textEquals: typed,
+        textEquals: trimmed,
         countSelector: row,
+        ...(endedOn === "complete"
+          ? {
+              attributeChanged: { selector: view, name: "data-search-id" },
+              attributeEquals: { selector: view, name: "data-state", value: "complete" },
+            }
+          : {}),
         timeoutMs: 120000,
       });
       const started = performance.now();
@@ -1544,6 +1571,7 @@ try {
         typed,
         observedMs: performance.now() - started,
         keydownToResultsPaintedMs: observed.paintedMs - observed.triggerMs,
+        endedOn,
         matchedIn: observed.matchedIn,
         rowsRendered: observed.count,
       });
@@ -1600,14 +1628,16 @@ try {
   }
   // An agent posts through the CLI while a note is open: one post and its replies. CPU runs from a
   // quiet app to the app settling again after the last post; the CLI processes are not the app's.
+  // Quiet includes the renderer, so the closing snapshot keeps its work on the last reply.
+  const CHAT_BURST_QUIET = ["main", "renderer", "engine"];
   async function chatBurst(instance, runDir) {
-    const { page, fixture } = instance,
+    const { fixture } = instance,
       pid = instance.child.pid;
     await cliReady(fixture.profile);
-    const listing = await page.evaluate(countListWorkspaceFiles);
     const quiet = await waitForQuiet({
       sample: () => snapshot(pid),
       appPid: pid,
+      kinds: CHAT_BURST_QUIET,
       signal: benchmarkSignal,
     });
     const started = performance.now();
@@ -1621,6 +1651,7 @@ try {
     const settled = await waitForQuiet({
       sample: () => snapshot(pid),
       appPid: pid,
+      kinds: CHAT_BURST_QUIET,
       signal: benchmarkSignal,
     });
     return {
@@ -1630,10 +1661,11 @@ try {
       elapsedMs: settled.snapshot.completedAtMs - quiet.snapshot.completedAtMs,
       cpuMs: cpuByKind(quiet.snapshot, settled.snapshot, pid),
       cpuMsUntilLastPost: cpuByKind(quiet.snapshot, posted, pid),
-      quiet: { beforeWaitedMs: quiet.waitedMs, afterWaitedMs: settled.waitedMs },
-      listWorkspaceFiles: listing.observable
-        ? await page.evaluate(() => window.__dohcListingCalls)
-        : listing,
+      quiet: {
+        kinds: CHAT_BURST_QUIET,
+        beforeWaitedMs: quiet.waitedMs,
+        afterWaitedMs: settled.waitedMs,
+      },
     };
   }
   // Types into #general's composer. Each key ends at the first animation frame after the

@@ -68,7 +68,7 @@ export function parsePairedOptions(argv) {
     startupPairs = count("startup-pairs", 10);
   const journeys = (args.get("journeys") ?? Object.keys(JOURNEYS).join(",")).split(",");
   for (const journey of journeys)
-    if (!JOURNEYS[journey]) throw Error(`Unknown journey ${journey}\n${usage}`);
+    if (!Object.hasOwn(JOURNEYS, journey)) throw Error(`Unknown journey ${journey}\n${usage}`);
   if (new Set(journeys).size !== journeys.length) throw Error("--journeys repeats a journey");
   return {
     baseline: { binary: resolve(args.get("baseline-binary")), commit: args.get("baseline-commit") },
