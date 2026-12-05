@@ -42,6 +42,7 @@ type AppViewEvent =
       viewId: string;
       kind: "app-open-collection";
       datasetPath: string;
+      datasetId: string;
       tableId: string;
       history: boolean;
     }
@@ -455,6 +456,7 @@ describe("an owner app in its tab", () => {
       viewId: viewIdOf(),
       kind: "app-open-collection",
       datasetPath: "data/dataset.json",
+      datasetId: "00000000-0000-4000-8000-000000000002",
       tableId: "00000000-0000-4000-8000-000000000001",
       history: true,
     } as const;

@@ -96,6 +96,7 @@ export interface LocalAppLaunchBackend {
 }
 export interface AppCollectionTarget {
   datasetPath: string;
+  datasetId: string;
   tableId: string;
   history: boolean;
 }

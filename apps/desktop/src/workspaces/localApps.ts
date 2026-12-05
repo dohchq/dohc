@@ -115,6 +115,7 @@ export function createLocalApps(
           dataset.collectionForTable(id, revision, input) === datasetId &&
           show({
             datasetPath: parseDatasetPath(path),
+            datasetId,
             tableId: input.table,
             history: input.history,
           })
