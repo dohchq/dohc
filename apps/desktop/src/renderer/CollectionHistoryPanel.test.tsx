@@ -523,12 +523,15 @@ describe("CollectionHistoryPanel", () => {
     },
   );
 
-  it("goes back to the page's menu on Escape where the view has no table, as on a board", async () => {
+  it.each([
+    ["has no table, as on a board", <ul key="cards" aria-label="Cards" />],
+    ["has an empty table", <div key="grid" role="grid" aria-label="Records" />],
+  ])("goes back to the page's menu on Escape where the view %s", async (_, view) => {
     render(
       <section>
         <button type="button" aria-label="Manage Collection" />
         <div>
-          <ul aria-label="Cards" />
+          {view}
           <CollectionHistoryPanel
             opened={1}
             focus
