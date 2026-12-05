@@ -186,9 +186,9 @@ export interface ExplorerProps {
   newFolderRequest: number | null;
   // New page opens a new page whose file will go in this folder ("" = root).
   onNewPage: (folder: string) => void;
-  // The files new pages were written to, while their tabs stay open. A tab
-  // becomes its file's before a listing has the file.
-  bornPages?: ReadonlyMap<string, unknown>;
+  // The files new pages were written to, by page, while their tabs stay open.
+  // A tab becomes its file's before a listing has the file.
+  bornPages?: ReadonlyMap<string, { id: string }>;
   // Paths to select once their rows render ("Show in Explorer", or what an
   // import added). The first in the tree takes focus. The shell expands their
   // folders first; onRevealed clears the request.
@@ -1282,23 +1282,31 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     setPending((current) => [...current, ...creates.map((change) => ({ ...change, listing }))]);
   }, [onRefresh, props.bornPages]);
   // The active new page's row, then its file's once written, scrolls into
-  // view once.
+  // view once, opening Files for it. A written file goes by its page, as a
+  // later page can take the same name.
   const shownPages = useRef(new Set<string>());
   useLayoutEffect(() => {
     const item = renderItems.find((candidate) => candidate.key === activeTab);
-    if (!item || home || !filesExpanded || shownPages.current.has(item.key)) return;
-    if (item.kind === "new-page") {
-      fileTreeRef.current
-        ?.querySelector(`[data-new-page="${item.key}"]`)
-        ?.scrollIntoView({ block: "nearest" });
-    } else if (props.bornPages?.has(item.key)) focusRow(item.key, false);
-    else return;
-    shownPages.current.add(item.key);
-  }, [activeTab, filesExpanded, focusRow, home, props.bornPages, renderItems]);
+    const once = item?.kind === "new-page" ? item.key : props.bornPages?.get(item?.key ?? "")?.id;
+    if (!item || !once || home || shownPages.current.has(once)) return;
+    if (!filesExpanded) {
+      setFilesExpanded(true);
+      return;
+    }
+    shownPages.current.add(once);
+    if (item.kind === "row") {
+      focusRow(item.key, false);
+      return;
+    }
+    fileTreeRef.current
+      ?.querySelector(`[data-new-page="${item.key}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+    // Mounts the rows around it before paint, not after the scroll event.
+    updateVirtualRange();
+  }, [activeTab, filesExpanded, focusRow, home, props.bornPages, renderItems, updateVirtualRange]);
   // New page in a folder shows the folder, so the page's row shows in it.
   const newPageIn = useCallback(
     (dir: string) => {
-      setFilesExpanded(true);
       for (const folder of dir ? [...ancestorsOf(dir), dir] : []) onSetFolderExpanded(folder, true);
       props.onNewPage(dir);
     },
@@ -2945,12 +2953,18 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             data-new-page={key}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
-              const group = props.editorGroups.find((each) =>
-                each.tabs.some((t) => t.path === key),
-              );
-              if (group) props.onActivateTab(group.id, key);
+              const holds = (each: EditorGroup) => each.tabs.some((t) => t.path === key);
+              const group =
+                props.editorGroups.find(
+                  (each) => each.id === props.activeEditorGroup && holds(each),
+                ) ?? props.editorGroups.find(holds);
+              if (!group) return;
+              props.onActivateTab(group.id, key);
               // Keys must not act on a row that had focus before.
-              if (fileTreeRef.current?.contains(document.activeElement)) focusSurface();
+              if (fileTreeRef.current?.contains(document.activeElement))
+                focusSurface(
+                  document.querySelector<HTMLElement>(`[data-editor-group-id="${group.id}"]`),
+                );
             }}
             onDragOver={(event) => onRowDragOver(folder, event)}
             onDrop={(event) => onRowDrop(folder, event)}

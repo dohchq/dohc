@@ -154,6 +154,71 @@ describe("an open new page in Files", () => {
     expect(document.activeElement).toBe(screen.getByRole("region", { name: "Editor" }));
   });
 
+  it("goes to the split that holds it, the active one first", async () => {
+    const user = userEvent.setup();
+    const onActivateTab = vi.fn();
+    const group = (id: string, ...paths: string[]) => ({
+      id,
+      tabs: paths.map((path) => ({ path })),
+      activeTab: paths[0]!,
+      size: 1,
+    });
+    const view = render(
+      <>
+        <Explorer
+          {...explorerProps({
+            editorGroups: [group("group-1", "notes.md"), group("group-2", untitled)],
+            onActivateTab,
+          })}
+        />
+        <section
+          data-focus-surface="editor"
+          data-editor-group-id="group-1"
+          data-active="true"
+          tabIndex={-1}
+          aria-label="Left"
+        />
+        <section
+          data-focus-surface="editor"
+          data-editor-group-id="group-2"
+          tabIndex={-1}
+          aria-label="Right"
+        />
+      </>,
+    );
+    screen.getAllByRole("treeitem")[1]!.focus();
+    await user.click(newPageRow(untitled));
+    expect(onActivateTab).toHaveBeenLastCalledWith("group-2", untitled);
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Right" }));
+
+    view.rerender(
+      <Explorer
+        {...explorerProps({
+          editorGroups: [group("group-1", untitled), group("group-2", "notes.md", untitled)],
+          activeEditorGroup: "group-2",
+          onActivateTab,
+        })}
+      />,
+    );
+    await user.click(newPageRow(untitled));
+    expect(onActivateTab).toHaveBeenLastCalledWith("group-2", untitled);
+  });
+
+  it("opens Files as it opens while Files is shut", async () => {
+    const user = userEvent.setup();
+    const props = explorerProps(open("notes.md", "notes.md"));
+    const view = render(<Explorer {...props} />);
+    const toggle = within(screen.getByTestId("explorer-files-header")).getByRole("button", {
+      expanded: true,
+    });
+    await user.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    view.rerender(<Explorer {...props} {...open(untitled, "notes.md", untitled)} />);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(treeRows()[0]).toBe("new: Untitled");
+  });
+
   it("scrolls into view once as it opens", () => {
     const props = explorerProps(open("notes.md", "notes.md"));
     const view = render(<Explorer {...props} />);
@@ -188,9 +253,25 @@ describe("an open new page in Files", () => {
 });
 
 describe("a new page written to its file", () => {
-  function writtenAs(path: string): Partial<ExplorerProps> {
-    return { ...open(path, "notes.md", path), bornPages: new Map([[path, {}]]) };
+  function writtenAs(path: string, id = "page-1"): Partial<ExplorerProps> {
+    return { ...open(path, "notes.md", path), bornPages: new Map([[path, { id }]]) };
   }
+
+  it("scrolls in again for a later page written to the same name", () => {
+    const props = explorerProps(open(untitled, "notes.md", untitled));
+    const view = render(<Explorer {...props} />);
+    view.rerender(<Explorer {...props} {...writtenAs("groceries.md")} />);
+    view.rerender(<Explorer {...props} {...open("notes.md", "notes.md")} />);
+    const again = newPageTabPath("page-3", "");
+    view.rerender(<Explorer {...props} {...open(again, "notes.md", again)} />);
+    const scrolled = vi.mocked(Element.prototype.scrollIntoView);
+    scrolled.mockClear();
+
+    view.rerender(<Explorer {...props} {...writtenAs("groceries.md", "page-3")} />);
+    expect(scrolled.mock.contexts).toEqual([
+      screen.getAllByRole("treeitem").find((row) => row.dataset.path === "groceries.md"),
+    ]);
+  });
 
   it("keeps a row from the moment its tab becomes the file's until a listing asked for after that", () => {
     const onRefresh = vi.fn(() => 7);
