@@ -163,6 +163,7 @@ function hostedWriter(
   documents: ReadonlyMap<string, string>,
   opKind: string,
   payload: unknown,
+  retiring = false,
 ): string | null {
   if (opKind === "conflict.resolve") return null;
   const record = asRecord(payload);
@@ -173,9 +174,11 @@ function hostedWriter(
   if (opKind === "live.audit.application") return objectId;
   const path = documents.get(objectId)!;
   if (claim!.path !== path) return null;
+  // Retirement admission verifies any replay against the activation's retained baseline.
   if (opKind === "ydoc.update")
     return record.contentKind === "richdoc" &&
-      (record.isBaseState !== true ||
+      (retiring ||
+        record.isBaseState !== true ||
         (scope.shared.get(objectId) === path && scope.editShared.has(objectId)))
       ? objectId
       : null;
@@ -229,6 +232,7 @@ function hostedPublication(
     new Map([...scope.settling].map(([objectId, row]) => [objectId, row.path])),
     op.opKind,
     payload,
+    true,
   );
   const objectId = settling ?? hostedWriter(scope, scope.hosted, op.opKind, payload);
   if (objectId === null) return { kind: "refused", reason: "outside-hosted-documents" };
