@@ -29,7 +29,12 @@ async function fixture(keepAlive = false, actions: AppLaunchActions = {}) {
   const backend = {
     openCollection: vi.fn<NonNullable<LocalAppLaunchBackend["openCollection"]>>(
       async (_id, _revision, input, _signal, show) =>
-        show({ datasetPath: "orders/dataset.json", tableId: input.table, history: input.history }),
+        show({
+          datasetPath: "orders/dataset.json",
+          datasetId: "00000000-0000-4000-8000-000000000002",
+          tableId: input.table,
+          history: input.history,
+        }),
     ),
     checkBrowserPublication: vi.fn(
       async (_id: string, _expected: number, _signal: AbortSignal) => {},
@@ -415,6 +420,7 @@ it("exposes /open only with a dohc tab action, its proof, and a recent activatio
   expect(await (await f.post("/open", body, headers)).json()).toBe(true);
   expect(show).toHaveBeenCalledExactlyOnceWith({
     datasetPath: "orders/dataset.json",
+    datasetId: "00000000-0000-4000-8000-000000000002",
     tableId: body.table,
     history: true,
   });

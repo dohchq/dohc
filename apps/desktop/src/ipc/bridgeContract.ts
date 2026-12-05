@@ -4499,6 +4499,7 @@ export const AppViewEvent = z.discriminatedUnion("kind", [
     viewId: AppViewId,
     kind: z.literal("app-open-collection"),
     datasetPath: z.string(),
+    datasetId: z.uuid(),
     tableId: z.uuid(),
     history: z.boolean(),
   }),

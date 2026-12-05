@@ -288,6 +288,7 @@ describe("local approved dataset apps", () => {
     expect(await open(id(2))).toBe(true);
     expect(show).toHaveBeenCalledExactlyOnceWith({
       datasetPath: "data/dataset.json",
+      datasetId: id(1),
       tableId: id(2),
       history: true,
     });

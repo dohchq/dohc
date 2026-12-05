@@ -241,6 +241,7 @@ it("uses one current press to open a Collection from a focused app view", async 
   const begin = f.launches[0]!.actions.beginOpenCollection!;
   const target = {
     datasetPath: "orders/dataset.json",
+    datasetId: "00000000-0000-4000-8000-000000000002",
     tableId: "00000000-0000-4000-8000-000000000001",
     history: true,
   };

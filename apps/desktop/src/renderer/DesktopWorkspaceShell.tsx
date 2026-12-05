@@ -5460,27 +5460,32 @@ function WorkspaceShell(props: {
     },
     [openVirtualTab],
   );
-  // A History timeline row opens its Collection on that Collection's
-  // History. The ask names the tab instance the row opened, in the focused
-  // group: the same Collection in another group is another instance, and a
-  // closed instance never returns. It names the Collection, so History never
-  // opens on another one that took its path, and says whether History takes
-  // focus. Its page takes the ask once and clears it.
+  // A History timeline row, or an app, opens a Collection on its History.
+  // The ask names the tab instance just opened, in the row's focused group or
+  // beside the app: the same Collection in another group is another instance,
+  // and a closed instance never returns. It names the Collection, so History
+  // never opens on another one that took its path, and says whether History
+  // takes focus. Its page takes the ask once and clears it.
   const [collectionHistoryTab, setCollectionHistoryTab] = useState<{
     tab: WorkbenchTab;
     datasetId: string;
     focus: boolean;
   } | null>(null);
+  const askCollectionHistory = useCallback(
+    (groupId: string, path: string, datasetId: string, focus: boolean) => {
+      const group = wbRef.current.editorGroups.find((candidate) => candidate.id === groupId);
+      const tab = group?.tabs.find((candidate) => candidate.path === path);
+      setCollectionHistoryTab(tab ? { tab, datasetId, focus } : null);
+    },
+    [],
+  );
   const openCollectionHistory = useCallback(
     (datasetPath: string, tableId: string, datasetId: string) => {
       const path = transactionalCollectionTabPath(datasetPath, tableId);
       openVirtualTab(path);
-      const { editorGroups, activeEditorGroup } = wbRef.current;
-      const group = editorGroups.find((candidate) => candidate.id === activeEditorGroup);
-      const tab = group?.tabs.find((candidate) => candidate.path === path);
-      setCollectionHistoryTab(tab ? { tab, datasetId, focus: true } : null);
+      askCollectionHistory(wbRef.current.activeEditorGroup, path, datasetId, true);
     },
-    [openVirtualTab],
+    [askCollectionHistory, openVirtualTab],
   );
   const clearCollectionHistory = useCallback(() => setCollectionHistoryTab(null), []);
   const onMoreDataCollections = useCallback(() => {
@@ -9565,7 +9570,7 @@ function WorkspaceShell(props: {
   );
   const currentVersionId = versionPreview?.id ?? "main";
   const openAppCollection = (groupId: string, appPath: string, target: AppOpenCollection) => {
-    const { datasetPath, tableId } = target;
+    const { datasetPath, datasetId, tableId, history } = target;
     if (
       workspaceIdRef.current !== workspaceId ||
       !workspaceIsReady ||
@@ -9584,12 +9589,16 @@ function WorkspaceShell(props: {
     )
       return;
     const path = transactionalCollectionTabPath(datasetPath, tableId);
-    const rightId = current.editorGroups[sourceIndex + 1]?.id;
+    const right = current.editorGroups[sourceIndex + 1];
     const next = openTabToRight(current, groupId, path, crypto.randomUUID());
-    if (next === current) return;
-    if (rightId) invalidateDeferredFileOpen(rightId);
-    preloadViewForTab(path);
-    mutateWb(() => next);
+    if (next !== current) {
+      if (right) invalidateDeferredFileOpen(right.id);
+      preloadViewForTab(path);
+      mutateWb(() => next);
+    } else if (right?.activeTab !== path) return;
+    // A table already shown beside the app still opens History when asked.
+    const rightId = wbRef.current.editorGroups[sourceIndex + 1]?.id;
+    if (history && rightId) askCollectionHistory(rightId, path, datasetId, false);
   };
   const isAppReviewValid = (review: AppReviewSession | null, isPaused: boolean): boolean =>
     Boolean(
