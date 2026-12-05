@@ -23,6 +23,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -125,9 +126,13 @@ describe("Explorer drop look", () => {
   it("says nothing over a dragged row when other rows are dragged with it", () => {
     render(<Explorer {...explorerProps()} />);
     fireEvent.click(row("drafts"), { ctrlKey: true });
+    fireEvent.click(row("drafts/old.md"), { ctrlKey: true });
     fireEvent.click(row("notes.md"), { ctrlKey: true });
     const dataTransfer = moving();
-    fireEvent.dragStart(row("drafts"), { dataTransfer });
+    fireEvent.dragStart(row("drafts/old.md"), { dataTransfer });
+    fireEvent.dragOver(row("drafts/old.md"), { dataTransfer });
+    expect(words()).toBeNull();
+    expect(row("drafts").dataset.dropState).toBeUndefined();
     fireEvent.dragOver(row("drafts"), { dataTransfer });
     expect(words()).toBeNull();
     expect(row("drafts").dataset.dropState).toBeUndefined();
@@ -141,6 +146,27 @@ describe("Explorer drop look", () => {
     expect(screen.getByTestId("explorer-drop-words").style.transform).toBe(
       `translate(114px, ${window.innerHeight - 8}px)`,
     );
+  });
+
+  it("keeps the words inside the window, measured after they change", () => {
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return (this.textContent?.length ?? 0) * 10;
+    });
+    render(<Explorer {...explorerProps()} />);
+    const placed = () => screen.getByTestId("explorer-drop-words").style.transform;
+    const dataTransfer = moving();
+    fireEvent.dragStart(row("notes.md"), { dataTransfer });
+    // "Move to drafts" fits right of the pointer; the longer "Already in Files" does not.
+    const x = window.innerWidth - 164;
+    fireEvent.dragOver(row("drafts"), { dataTransfer, clientX: x, clientY: 50 });
+    expect(placed()).toBe(`translate(${x + 14}px, 70px)`);
+    fireEvent.dragOver(row("plan.md"), { dataTransfer, clientX: x, clientY: 50 });
+    expect(placed()).toBe(`translate(${x - 14 - 160}px, 70px)`);
+    vi.stubGlobal("innerWidth", 120);
+    fireEvent.dragOver(row("plan.md"), { dataTransfer, clientX: 100, clientY: 50 });
+    expect(placed()).toBe("translate(8px, 70px)");
   });
 
   it("outlines the whole tree when a drag would land at the top level, not when it is already there", () => {
@@ -251,6 +277,37 @@ describe("Explorer move landing", () => {
       ).toBe(true),
     );
     expect(props.onModeChange).not.toHaveBeenCalled();
+  });
+
+  it("opens Pages when a move lands while Pages is closed", async () => {
+    let finish = () => {};
+    moveWorkspacePath.mockImplementationOnce(
+      (payload: { toPath: string }) =>
+        new Promise((resolve) => {
+          finish = () =>
+            resolve({
+              path: payload.toPath,
+              operationId: "dohc-operation:11111111-1111-4111-8111-111111111111",
+              undo: { available: true },
+            });
+        }),
+    );
+    render(<Explorer {...explorerProps({ mode: "home" })} />);
+    const homeRow = (path: string) =>
+      screen.queryAllByTestId("home-row").find((each) => each.dataset.path === path);
+    const dataTransfer = moving();
+    fireEvent.dragStart(homeRow("notes.md")!, { dataTransfer });
+    fireEvent.dragOver(homeRow("drafts")!, { dataTransfer });
+    fireEvent.drop(homeRow("drafts")!, { dataTransfer });
+    await waitFor(() => expect(moveWorkspacePath).toHaveBeenCalled());
+    const toggle = screen.getByTestId("explorer-pages-toggle");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    finish();
+    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+    expect(homeRow("drafts/notes.md")!.parentElement!.classList.contains("dohc-target-flash")).toBe(
+      true,
+    );
   });
 
   it("brings a page landed far down Home's long Pages list into view and washes it", async () => {

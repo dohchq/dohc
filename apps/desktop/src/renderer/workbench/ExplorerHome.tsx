@@ -641,11 +641,21 @@ export function ExplorerHome(props: ExplorerHomeProps) {
   const live = useRef({ props, focusKey, pathsBetween, toggleCollectionGroup });
   live.current = { props, focusKey, pathsBetween, toggleCollectionGroup };
 
-  // A moved page's first row comes into view, without focus.
-  const firstLanded = pages.find((row) => props.landed.has(row.menu!.path))?.key;
+  // A moved page's first row comes into view once, without focus. Pages opens
+  // if it was closed while the move ran.
+  const firstLanded =
+    props.landed.size > 0 ? pages.find((row) => props.landed.has(row.menu!.path))?.key : undefined;
+  const pagesOpen = !collapsed.has("pages");
+  const shownLanding = useRef<ReadonlySet<string> | null>(null);
   useEffect(() => {
-    if (firstLanded) live.current.focusKey(firstLanded, false);
-  }, [firstLanded, props.landed]);
+    if (!firstLanded || shownLanding.current === props.landed) return;
+    if (!pagesOpen) {
+      toggleSection("pages", true);
+      return;
+    }
+    shownLanding.current = props.landed;
+    live.current.focusKey(firstLanded, false);
+  }, [firstLanded, pagesOpen, props.landed, toggleSection]);
 
   // As in Files, a selection that is only the open row goes when another
   // editor becomes active. Files clears a file's own path; this also clears

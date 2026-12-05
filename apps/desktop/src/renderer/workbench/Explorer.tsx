@@ -963,6 +963,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   // Internal drag state: HTML5 DnD dataTransfer is unreadable during
   // dragover, so the dragged selection rides in a ref for the whole gesture.
   const dragSources = useRef<DragSource[] | null>(null);
+  // A picked row inside a dragged folder is dragged too, though only the folder moves.
+  const draggedRows = useRef<ReadonlySet<string>>(new Set());
   // Keep the actual drag-origin element mounted while Chromium owns the
   // gesture. A virtualized source that disappears during auto-scroll does not
   // receive dragend, which can otherwise leave a stale internal move armed.
@@ -2369,6 +2371,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     (path: string, event: DragEvent) => {
       const selected = selectionRef.current;
       const paths = selected.has(path) ? topLevelPaths(selected) : [path];
+      draggedRows.current = selected.has(path) ? selected : new Set([path]);
       dragSources.current = paths.map((p) => ({
         path: p,
         kind: isFolderPath(p) ? "folder" : "file",
@@ -2407,7 +2410,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           ? { dir, kind: "copy", words: `Import to ${place}` }
           : null;
       }
-      if (sources.some((source) => source.path === over)) return null;
+      if (over !== null && draggedRows.current.has(over)) return null;
       const actions = sources.map((source) => planDrop(source, { parentDir: dir }));
       const moving = actions.filter((action) => action.kind !== "noop").length;
       if (moving > 0) {
@@ -2436,10 +2439,12 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     const { x, y } = pointerAt.current;
     const width = element.offsetWidth;
     const height = element.offsetHeight;
-    const left = x + 14 + width > window.innerWidth ? x - 14 - width : x + 14;
+    const beside = x + 14 + width > window.innerWidth ? x - 14 - width : x + 14;
+    const left = Math.max(8, Math.min(beside, window.innerWidth - 8 - width));
     const top = y + 20 + height > window.innerHeight ? y - 8 - height : y + 20;
     element.style.transform = `translate(${left}px, ${top}px)`;
   }, []);
+  useLayoutEffect(() => placeDropWords(), [placeDropWords, dropPreview?.words]);
 
   const showDropPreview = useCallback(
     (event: DragEvent, preview: DropPreview | null) => {
@@ -3253,7 +3258,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
               ref={placeDropWords}
               data-testid="explorer-drop-words"
               aria-hidden
-              className="dohc-popover pointer-events-none fixed left-0 top-0 z-50 max-w-80 truncate rounded-lg border border-line bg-panel px-2 py-1 text-[12px] text-ink"
+              className="dohc-popover pointer-events-none fixed left-0 top-0 z-50 max-w-[min(20rem,calc(100vw-1rem))] truncate rounded-lg border border-line bg-panel px-2 py-1 text-[12px] text-ink"
             >
               {dropPreview.words}
             </div>,
