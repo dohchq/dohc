@@ -550,4 +550,47 @@ describe("CollectionHistoryPanel", () => {
     fireEvent.keyDown(screen.getByRole("complementary"), { key: "Escape" });
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Manage Collection" }));
   });
+
+  it("keeps focus in the panel when the pressed control turns off or goes away while it works", async () => {
+    const refresh = deferred<DatasetHistoryPage>(),
+      retry = deferred<DatasetHistoryPage>(),
+      onClose = vi.fn();
+    const onLoad = vi
+      .fn<CollectionHistoryPanelProps["onLoad"]>()
+      .mockResolvedValueOnce({
+        datasetId,
+        headRevision: 5,
+        entries: [entry(5)],
+        nextBeforeRevision: null,
+      })
+      .mockImplementationOnce(() => refresh.promise)
+      .mockImplementationOnce(() => retry.promise);
+    render(
+      <CollectionHistoryPanel
+        opened={1}
+        focus
+        workspaceId="a"
+        datasetId={datasetId}
+        name="Fundraiser"
+        onLoad={onLoad}
+        onClose={onClose}
+        onError={vi.fn()}
+      />,
+    );
+    const panel = screen.getByRole("complementary");
+    await screen.findByText("5");
+    const button = screen.getByRole("button", { name: "Refresh" });
+    button.focus();
+    fireEvent.click(button);
+    expect(button.hasAttribute("disabled")).toBe(true);
+    expect(document.activeElement).toBe(panel);
+    await act(async () => refresh.reject(new Error("Offline")));
+    const again = screen.getByRole("button", { name: "Try again" });
+    again.focus();
+    fireEvent.click(again);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(document.activeElement).toBe(panel);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
 });

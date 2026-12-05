@@ -109,6 +109,14 @@ function History(props: CollectionHistoryPanelProps) {
   useLayoutEffect(() => {
     if (props.focus) panel.current?.focus({ preventScroll: true });
   }, [props.opened]);
+  // A control that turns off or goes away while it works, as Refresh does,
+  // would drop focus to the page, where Escape no longer reaches the panel.
+  const focusInside = panel.current?.contains(document.activeElement) ?? false;
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (focusInside && (active === document.body || active?.matches(":disabled")))
+      panel.current?.focus({ preventScroll: true });
+  });
   // Focus in the panel goes back to the page's table as the panel closes, or
   // to the page's menu where the view has no table, as on a board.
   function close() {
