@@ -24,6 +24,7 @@ import type { ReportShellFailure } from "../shell/useShellError";
 import { formatClock, formatDayClock, sameChatDay } from "../time";
 import { SecondaryButton } from "../ui/controls";
 import { agentChatIdentity } from "./agentChat";
+import { agentLinesScreenKey, showChat } from "./chatsOnScreen";
 import { AgentThreadAnswerDialog } from "./AgentThreadAnswerDialog";
 import { ChatAvatar, useAgentInk } from "./ChatAvatar";
 import { Elapsed, WorkingDots } from "./ChatThreadPanel";
@@ -194,6 +195,15 @@ function Lines(props: {
       }),
     [all, chatThreadIds, shown.agents],
   );
+  const lineChats = rows.map(({ line }) => line.chatThreadId).join("\n");
+  const showLines = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (!node) return;
+      const hides = lineChats.split("\n").map((id) => showChat(agentLinesScreenKey(id), node));
+      return () => hides.forEach((hide) => hide());
+    },
+    [lineChats],
+  );
   // The question the person is answering here. Only its id is held: the
   // dialog reads the question and keeps it and the answer to itself. It stays
   // open when its line goes, so it can say what became of the question.
@@ -204,7 +214,11 @@ function Lines(props: {
   return (
     <>
       {rows.length === 0 ? null : (
-        <div data-testid="agent-thread-lines" className={`flex flex-col ${props.className ?? ""}`}>
+        <div
+          ref={showLines}
+          data-testid="agent-thread-lines"
+          className={`flex flex-col ${props.className ?? ""}`}
+        >
           {rows.map(({ agent, line }) => (
             <Line
               key={agent.id}

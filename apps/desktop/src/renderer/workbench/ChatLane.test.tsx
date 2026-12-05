@@ -1924,7 +1924,7 @@ describe("ChatLane", () => {
       }
     });
 
-    it("counts no lane chat as on screen while a narrow thread replaces the stream", async () => {
+    it("keeps the lane's chats on screen while a narrow thread replaces the stream", async () => {
       let notifyWidth: ((width: number) => void) | null = null;
       let focus: ((event: { focused: boolean }) => void) | null = null;
       const OriginalResizeObserver = globalThis.ResizeObserver;
@@ -1978,7 +1978,7 @@ describe("ChatLane", () => {
         act(() => notifyWidth?.(480));
         fireEvent.click(screen.getByTestId("chats-lane-thread-summary"));
         await screen.findByTestId("chats-lane-thread-panel");
-        expect([chatOnScreen("chat-main"), chatOnScreen("post-1")]).toEqual([false, false]);
+        expect([chatOnScreen("chat-main"), chatOnScreen("post-1")]).toEqual([true, true]);
       } finally {
         act(() => focus?.({ focused: false }));
         globalThis.ResizeObserver = OriginalResizeObserver;

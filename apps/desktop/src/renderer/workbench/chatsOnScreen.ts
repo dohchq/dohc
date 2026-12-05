@@ -82,6 +82,8 @@ export function chatOnScreen(threadId: string): boolean {
   return showing(shown.get(threadId));
 }
 
+export const agentLinesScreenKey = (chatThreadId: string) => `agent-lines:${chatThreadId}`;
+
 // Calls `listener` when a chat or message shows or hides, or the window gains or loses
 // focus or visibility, so a caller can ask chatOnScreen again.
 export function watchChatsOnScreen(listener: () => void): () => void {

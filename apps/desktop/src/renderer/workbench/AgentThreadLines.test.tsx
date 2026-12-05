@@ -10,7 +10,9 @@ import {
 import { deferred } from "../../testing/deferred";
 import type { ReportShellFailure } from "../shell/useShellError";
 import { formatClock, formatDayClock } from "../time";
+import { initWindowFocus } from "../windowFocus";
 import { AgentThreadLines, AgentThreadLinesProvider } from "./AgentThreadLines";
+import { agentLinesScreenKey, chatOnScreen } from "./chatsOnScreen";
 
 const NOW = Date.UTC(2026, 10, 14, 9, 0, 0);
 
@@ -292,6 +294,30 @@ it("pauses the working dots while the window is hidden", () => {
   expect(dots().hasAttribute("data-paused")).toBe(true);
   hideWindow(false);
   expect(dots().hasAttribute("data-paused")).toBe(false);
+});
+
+it("counts a chat's agent line as on screen only while it shows", () => {
+  const { desktop, push } = stubDesktop();
+  let focus: ((event: { focused: boolean }) => void) | null = null;
+  Object.assign(desktop, {
+    onWindowFocused: (listener: typeof focus) => {
+      focus = listener;
+      return () => undefined;
+    },
+  });
+  initWindowFocus();
+  act(() => focus?.({ focused: true }));
+  try {
+    const view = render(chat());
+    const lineShown = () => chatOnScreen(agentLinesScreenKey("thread-1"));
+    expect(lineShown()).toBe(false);
+    push([line()]);
+    expect(lineShown()).toBe(true);
+    view.unmount();
+    expect(lineShown()).toBe(false);
+  } finally {
+    act(() => focus?.({ focused: false }));
+  }
 });
 
 it("puts the words of a thread waiting for the person in ink", () => {

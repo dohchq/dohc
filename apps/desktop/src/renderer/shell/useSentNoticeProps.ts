@@ -33,7 +33,12 @@ import {
   type NoticeTarget,
 } from "../../notices/noticeTarget";
 import { sentNoticeRef, type SentNotices } from "./useSentNotices";
-import { chatOnScreen, messageOnScreen, watchChatsOnScreen } from "../workbench/chatsOnScreen";
+import {
+  agentLinesScreenKey,
+  chatOnScreen,
+  messageOnScreen,
+  watchChatsOnScreen,
+} from "../workbench/chatsOnScreen";
 import { directScreenKey } from "../workbench/directConversations";
 import { DIRECT_NOTICE_KIND } from "../../notices/directNotices";
 
@@ -291,7 +296,7 @@ export function useSentNoticeProps(input: {
         return (
           notice.workspaceId === workspaceId &&
           notice.target?.thread !== undefined &&
-          chatOnScreen(notice.target.thread)
+          chatOnScreen(agentLinesScreenKey(notice.target.thread))
         );
       const message = notice.kind === "chat-message" ? notice.target?.message : undefined;
       const placed =
