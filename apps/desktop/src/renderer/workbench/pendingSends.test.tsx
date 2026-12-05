@@ -465,7 +465,7 @@ describe("pending sends", () => {
     expect(report.mock.lastCall?.[0].quiet).toBe(true);
   });
 
-  it("says a send saved but could not show, without a Try again", async () => {
+  it("says a send saved but could not show, and Try again reads its chat without sending", async () => {
     await mount();
     bridgeMock.sendChatMessage.mockResolvedValueOnce({
       message: { id: "m", threadId: "thread-a" },
@@ -476,12 +476,17 @@ describe("pending sends", () => {
       expect(report).toHaveBeenCalledWith({
         message: "Sent your message. dohc could not show it yet.",
         cause: "Read failed.",
+        retry: expect.any(Function),
         identity: `chat-send:${row.id}`,
       }),
     );
+    act(() => report.mock.lastCall?.[0].retry());
     expect(savedEvents).toEqual([
       { id: row.id, conversation: "thread:a", threadId: "thread-a", failure: "Read failed." },
+      { id: row.id, conversation: "thread:a", threadId: "thread-a" },
     ]);
+    expect(bridgeMock.sendChatMessage).toHaveBeenCalledTimes(1);
+    expect(report).toHaveBeenCalledTimes(1);
   });
 
   it("pauses while the exit warning is open, and a late save leaves the list", async () => {

@@ -212,10 +212,12 @@ function createStore(workspaceId: string) {
     return null;
   };
 
+  const emit = (event: PendingSaved) => {
+    for (const listener of savedListeners) listener(event);
+  };
   const saved = (row: PendingSend, result: Omit<PendingSaved, "id" | "conversation">) => {
     remove(row.id);
-    const event = { ...result, id: row.id, conversation: row.conversation };
-    for (const listener of savedListeners) listener(event);
+    emit({ ...result, id: row.id, conversation: row.conversation });
   };
   const savedFrom = (result: SendChatMessageResult | StartChannelThreadResult) =>
     "failure" in result
@@ -302,6 +304,7 @@ function createStore(workspaceId: string) {
       pump();
     },
     discard: remove,
+    reshow: emit,
     onSaved(listener: (saved: PendingSaved) => void) {
       savedListeners.add(listener);
       return () => void savedListeners.delete(listener);
@@ -440,6 +443,12 @@ export function PendingSendNotices(props: {
       report?.({
         message: "Sent your message. dohc could not show it yet.",
         cause: saved.failure,
+        retry: () =>
+          store.reshow({
+            id: saved.id,
+            conversation: saved.conversation,
+            threadId: saved.threadId,
+          }),
         identity: `chat-send:${saved.id}`,
       });
   });
