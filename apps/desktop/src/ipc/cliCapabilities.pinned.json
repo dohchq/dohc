@@ -401,9 +401,6 @@
     "webhookList": [
       "workspace.webhooks.list"
     ],
-    "notesConvert": [
-      "workspace.notes.convert"
-    ],
     "webhookUpdate": [
       "workspace.webhooks.update"
     ],
@@ -600,7 +597,6 @@
     "webhook create": "workspace.webhooks.create",
     "webhook list": "workspace.webhooks.list",
     "automation host": "automation.host.read",
-    "notes convert": "workspace.notes.convert",
     "webhook update": "workspace.webhooks.update",
     "webhook rotate": "workspace.webhooks.rotate",
     "webhook delete": "workspace.webhooks.delete",

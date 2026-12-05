@@ -1957,7 +1957,7 @@ async fn a_hosted_pull_no_live_host_configures_is_refused_before_it_reads_or_cha
 /// its cursor commits, after its files landed, never before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hosted_pass_asks_open_editors_to_resync_once_its_cursor_commits() {
-    let ydoc = dohc_engine_collab::Ydoc::wire();
+    let ydoc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
     ydoc.richdoc_append_paragraph("hosted b");
     let base = ydoc.encode_full_state();
     let lineage = hex_sha256(&base);

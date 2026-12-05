@@ -12,7 +12,6 @@ import type { incomingWebhooksOperations } from "./incomingWebhooksOperations";
 import { WorkspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
 import { OutsideChange } from "@dohc/workspace-contracts/outside-changes";
 import { LiveNoteRecord } from "@dohc/workspace-contracts/live-note";
-import { ConvertNotesResult } from "@dohc/workspace-contracts/note-format";
 import { isSafeRelativePath } from "@dohc/workspace-contracts/workspace-paths";
 import { SharedDocumentOpenState } from "./sharedDocumentOpenState";
 import { shareCopyOperations } from "./shareCopyOperations";
@@ -200,7 +199,6 @@ import type {
   agentRunUndoOperations,
   automationChangeOperations,
   liveNoteOperations,
-  noteFormatOperations,
   protectedCopyOperations,
   stoppedRunOperations,
 } from "./writeOperations";
@@ -678,7 +676,7 @@ export const OwnerLiveDocument = z
         "conflict-parent-withheld",
         "live-history-over-budget",
         "live-start-failing",
-        "note-format-off",
+        "note-format-old",
       ])
       .optional(),
     // The server's word for why the row isn't live, and since when; a live-start-failing row has it. The server takes the word from a known list.
@@ -1829,7 +1827,7 @@ const SYNC_STATUS_BASE_FIELDS = {
       "live-history-over-budget",
       "live-start-failing",
       "live-history-held",
-      "note-format-off",
+      "note-format-old",
       "restart-required",
       "unsent-edits-limit",
       "live-hosting-unavailable",
@@ -8450,34 +8448,6 @@ export const RetryAutomationNoticeResult = z.union([
 const ScheduleHostWorkspace = z.object({ workspaceId: z.string().min(1).max(256) });
 // The workspace whose schedule host changed.
 export const ScheduleHostChangedEvent = z.string().min(1).max(256);
-export const NoteConversionProgress = z
-  .object({
-    workspaceId: z.string().min(1).max(256),
-    done: z.number().int().nonnegative(),
-    total: z.number().int().nonnegative(),
-  })
-  .strict();
-export type NoteConversionProgress = z.infer<typeof NoteConversionProgress>;
-export const NoteConversionRetried = z
-  .object({
-    workspaceId: z.string().min(1).max(256),
-    path: z.string(),
-    result: ConvertNotesResult,
-    drained: z.boolean(),
-  })
-  .strict();
-export type NoteConversionRetried = z.infer<typeof NoteConversionRetried>;
-export const noteConversionOperations = {
-  readNoteConversionOffered: {
-    capabilityId: "workspace.notes.convert.offer.read",
-    channel: "desktop:read-note-conversion-offered",
-    payload: WorkspaceIdPayload,
-    result: z.object({ offered: z.boolean() }).strict(),
-    guard: "active-workspace",
-    scope: "workspace",
-    inactiveMessage: "Open this workspace to see whether it can convert its notes.",
-  },
-} satisfies OperationTable;
 export const ChatDispatchNotice = z.object({
   id: z.string().min(1),
   // The wake reasons are about a message from your phone this computer won or
@@ -9403,6 +9373,7 @@ export const OpenEngineYDocSessionResult = z.object({
   versionId: z.string().min(1).optional(),
   artifactAssets: z.array(ARTIFACT_ASSET_DESCRIPTOR).optional(),
   lineageGeneration: z.number().int().positive().optional(),
+  keptEditsPath: z.string().min(1).optional(),
   // The path is not in the version the workspace is on — a version switch
   // removed it while this open was queued behind that switch.
   // This reason must not downgrade to the writable plain editor, because that
@@ -9422,7 +9393,12 @@ export const OpenEngineYDocSessionResult = z.object({
   // the file. The caller stays read-only, states the reason, and offers a retry —
   // which is also what discharges what the failure left behind.
   engineMayHoldDocument: z.boolean().optional(),
-  engineRefusedOpen: z.object({ detail: z.string().min(1).max(500) }).optional(),
+  engineRefusedOpen: z
+    .object({
+      detail: z.string().min(1).max(500),
+      message: z.string().min(1).max(500).optional(),
+    })
+    .optional(),
   // The engine committed the drawing, but its image records conflict with
   // authoritative storage. The drawing stays read-only. Retrying cannot
   // repair this terminal state.
@@ -9768,8 +9744,6 @@ export interface DohcDesktopBridge
     OperationBridge<typeof stoppedRunOperations>,
     OperationBridge<typeof automationChangeOperations>,
     OperationBridge<typeof protectedCopyOperations>,
-    OperationBridge<typeof noteFormatOperations>,
-    OperationBridge<typeof noteConversionOperations>,
     OperationBridge<typeof agentRunUndoOperations>,
     OperationBridge<typeof liveNoteOperations>,
     OperationBridge<typeof memberAppsReadOperations>,
@@ -10029,8 +10003,6 @@ export interface DohcDesktopBridge
   // Which computer runs a workspace's schedules changed, as when a handover
   // finished in the background.
   onScheduleHostChanged(listener: (workspaceId: string) => void): () => void;
-  onNoteConversionProgress(listener: (event: NoteConversionProgress) => void): () => void;
-  onNoteConversionRetried(listener: (event: NoteConversionRetried) => void): () => void;
   onChatDispatchNotices(listener: (event: ChatDispatchNoticesEvent) => void): () => void;
   // Live push: this computer's agent started or stopped in a workspace this
   // window shows.

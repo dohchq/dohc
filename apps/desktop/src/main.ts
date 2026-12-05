@@ -275,7 +275,6 @@ import { protectedCopyHandlers, workspaceVersionHandlers } from "./ipc/workspace
 import {
   agentRunUndoOperations,
   liveNoteOperations,
-  noteFormatOperations,
   protectedCopyOperations,
 } from "./ipc/writeOperations";
 import { createInboxIpcHandlers } from "./ipc/inboxIpc";
@@ -441,7 +440,6 @@ import {
   usageRecordOperations,
   noticeOperations,
   scheduleHostOperations,
-  noteConversionOperations,
   chatDispatchNoticeOperations,
   phoneAppOperations,
   agentRunStateOperations,
@@ -467,6 +465,7 @@ import {
   writtenOnlyBy,
 } from "./workspaces/backgroundLiveStart";
 import { createShowOnPhone } from "./workspaces/showOnPhone";
+import { createIdleLiveHostingRelease } from "./workspaces/idleLiveHosting";
 import { holdsRoom } from "./workspaces/ownerLivePause";
 import { createDocumentProjectionWorker } from "./workspaces/documentProjection";
 import {
@@ -875,16 +874,6 @@ import {
   recordedShareSelector,
 } from "./workspaces/shareViewRecords";
 import { WorkspaceDaemonRequester } from "@dohc/workspace-engine-client";
-import {
-  NOTE_CONVERSION_PAUSED,
-  createNoteConversion,
-  idleNoteHosting,
-  noteConversionOffered,
-  noteConversionReach,
-  stopsOnceSyncChanges,
-  type NoteConversionRelay,
-  type NoteConversionRun,
-} from "./workspaces/noteConversion";
 import { createCaptureLiveStores } from "./workspaces/workspaceEngineCaptureLiveStore";
 import type { ActiveAgentRun } from "./agents/activeAgentRun";
 import { startWorkspaceFileObservation } from "./workspaces/workspaceFileObservation";
@@ -2281,95 +2270,6 @@ async function recordSyncedIfNeeded(workspace: RegistryEntry): Promise<void> {
   if (!existsSync(join(workspace.rootPath, ".dohc", "manifest.json"))) return;
   await recordSynced(workspace.rootPath);
   syncRecorded.add(workspace.workspaceId);
-}
-
-const convertNotesInWorkspace = createNoteConversion();
-const NOTE_OWNER_PASS_MS = 30_000;
-
-async function relayForNoteConversion(
-  workspace: RegistryEntry,
-  signal: AbortSignal,
-): Promise<NoteConversionRelay | null> {
-  await warmCredentialCache();
-  const reach = noteConversionReach(workspace, cachedCredentials);
-  if (reach === "local") return null;
-  const syncing = async () => {
-    const current = findWorkspace(workspace.workspaceId);
-    if (!current?.remote) throw new Error(NOTE_CONVERSION_PAUSED);
-    return (await remoteForWorkspace(current)).credentials;
-  };
-  await syncing();
-  return {
-    liveNotes: async () =>
-      relayShareJsonWithCredentials<unknown>(
-        await syncing(),
-        `/sync/${encodeURIComponent(workspace.workspaceId)}/live-notes`,
-      ),
-    ...idleNoteHosting(syncing, (credentials, body) =>
-      relayShareJsonWithCredentials<unknown>(
-        credentials,
-        `/sync/${encodeURIComponent(workspace.workspaceId)}/live-host`,
-        { method: "DELETE", body: JSON.stringify(body) },
-      ),
-    ),
-    ownerPassed: () =>
-      desktopEngine.ownerPassed(
-        workspace.workspaceId,
-        AbortSignal.any([signal, AbortSignal.timeout(NOTE_OWNER_PASS_MS)]),
-      ),
-    drainRecorded: () => activity.drainRecorded(workspace.workspaceId),
-  };
-}
-
-async function noteConversionRun(operation: {
-  workspace: PhysicalWorkspace<RegistryEntry>;
-  signal: AbortSignal;
-  assertCurrent(): void;
-}): Promise<NoteConversionRun> {
-  operation.assertCurrent();
-  const sessions = desktopEngine.sessions;
-  if (!sessions) throw new Error("Rust engine workspace sessions are unavailable.");
-  const relay = await relayForNoteConversion(operation.workspace, operation.signal);
-  const engineWorkspace = receivedShareEngine.workspaceForRegistered(operation.workspace);
-  const { workspaceId } = operation.workspace;
-  return {
-    relay,
-    assertCurrent: stopsOnceSyncChanges(
-      () => operation.assertCurrent(),
-      relay !== null,
-      () => Boolean(findWorkspace(workspaceId)?.remote),
-    ),
-    progress: (done, total) =>
-      sendToWorkspaceWindows(CHANNELS.noteConversionProgress, {
-        workspaceId,
-        done,
-        total,
-      }),
-    convert: (params) =>
-      sessions.run(engineWorkspace, ({ client, workspace }) =>
-        new WorkspaceDaemonRequester(client).request("sync.convertNotes", params, { workspace }),
-      ),
-  };
-}
-
-const convertNotesForOperation = async (operation: Parameters<typeof noteConversionRun>[0]) =>
-  convertNotesInWorkspace(operation.workspace.workspaceId, await noteConversionRun(operation));
-
-function convertClosedNote(
-  workspace: { workspaceId: string; attachmentId: symbol },
-  path: string,
-): void {
-  const { workspaceId, attachmentId } = workspace;
-  void convertNotesInWorkspace
-    .closed(workspaceId, path, (use) =>
-      withCurrentWorkspaceAttachmentOperation(workspace, async (operation) =>
-        use(await noteConversionRun(operation)),
-      ),
-    )
-    .then((retried) => {
-      if (retried && workspaceAuthorities.isCurrentAttachment(workspaceId, attachmentId))
-        sendToWorkspaceWindows(CHANNELS.noteConversionRetried, { workspaceId, path, ...retried });
-    });
 }
 
 // Relay-share HTTP: grant-side calls go to the SYNC RELAY (not the
@@ -8710,9 +8610,6 @@ const { startDesktopCliServer } = createDesktopCliServer({
   workspaceMembers,
   memberApps,
   beforeMove: moveAcceptedEdits.beforeMove,
-  noteConversion: {
-    convert: (workspaceId) => withPhysicalWorkspaceOperation(workspaceId, convertNotesForOperation),
-  },
   updates: {
     anyAgentRun,
     check: () => updateActions.check(),
@@ -9047,8 +8944,21 @@ const engineYDocSessionIpc = createEngineYDocSessionIpc({
   livePaused: (workspaceId, binding) =>
     holdsRoom(desktopEngine.ownerLivePauses(workspaceId), binding),
   onOwnerOpened: (workspaceId, path) => desktopEngine.ownerOpenedLiveDocument(workspaceId, path),
-  onOwnerClosed: convertClosedNote,
   onOwnerEdit: (workspaceId) => desktopEngine.ownerEditLanded(workspaceId),
+  releaseIdleLiveHosting: createIdleLiveHostingRelease({
+    synced: (workspaceId) => Boolean(findWorkspace(workspaceId)?.remote),
+    objectIdFor: async ({ workspaceId, rootPath }, path) =>
+      (await activity.engineCaptureFor(workspaceId, rootPath)?.fileObjectIdForPath(path)) ?? null,
+    retire: async (workspaceId, objectId) =>
+      relayShareJsonWithCredentials<unknown>(
+        (await remoteForWorkspace(requireWorkspace(workspaceId))).credentials,
+        `/sync/${encodeURIComponent(workspaceId)}/live-host`,
+        { method: "DELETE", body: JSON.stringify({ objectId, idle: true }) },
+      ),
+    ownerPassed: (workspaceId, signal) => desktopEngine.ownerPassed(workspaceId, signal),
+    onError: (error) =>
+      console.error("[desktop] the server kept hosting a note dohc must rebuild:", error),
+  }),
   sessionFor: (sender) => rendererWorkspaceSessions.current(sender as WebContents),
   authorities: workspaceAuthorities,
   acquireWorkspace: (workspaceId) => {
@@ -11672,18 +11582,6 @@ function registerIpcHandlers(): void {
   });
   registerOperations(operationBoundary, relayShareOperations, relayShareHandlers);
   registerOperations(operationBoundary, liveNoteOperations, relayShareHandlers);
-  registerOperations(operationBoundary, noteFormatOperations, {
-    convertNotes: (_input, { operation }) => convertNotesForOperation(operation),
-  });
-  registerOperations(operationBoundary, noteConversionOperations, {
-    readNoteConversionOffered: async (_input, { operation }) => {
-      await warmCredentialCache();
-      const { workspace } = operation;
-      return {
-        offered: noteConversionOffered(process.env, workspace, cachedCredentials),
-      };
-    },
-  });
 
   let installedAppCompiler: ReturnType<typeof createInstalledAppCompiler> | undefined;
   const ownerPublicationDependencies = {

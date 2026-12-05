@@ -382,6 +382,9 @@ struct YdocOpenResult {
     /// digest the client reads the seed by through `versionedText.readBlob`.
     #[serde(skip_serializing_if = "Option::is_none")]
     seed_blob_sha256: Option<String>,
+    /// Where the open kept edits an old-format note's file never received.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kept_edits_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     artifact_assets: Option<Vec<ArtifactAssetDescriptorResult>>,
 }
@@ -1804,6 +1807,7 @@ impl EngineService {
             seed_client_id: state.seed_client_id,
             seed_schema_version,
             seed_blob_sha256,
+            kept_edits_path: state.kept_edits_path.clone(),
             artifact_assets: (!state.artifact_assets.is_empty()).then(|| {
                 state
                     .artifact_assets
@@ -3060,7 +3064,7 @@ mod tests {
         crate::root_binding::write_root_binding(scratch.path(), token).unwrap();
         let db = dohc_engine_testkit::engine_db_path(&scratch).unwrap();
         let source = "- parent\n  - child\n";
-        let doc = dohc_engine_collab::Ydoc::wire();
+        let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
         doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, source)
             .unwrap();
         doc.richdoc_append_paragraph("Accepted before queueing");
@@ -3435,7 +3439,7 @@ mod tests {
         ))
         .unwrap();
         let markdown = vector["markdown"].as_str().unwrap().to_owned();
-        let bytes: Vec<u8> = serde_json::from_value(vector["bytes"].clone()).unwrap();
+        let bytes: Vec<u8> = serde_json::from_value(vector["formatTwoBytes"].clone()).unwrap();
         let scratch = ScratchDir::new().unwrap();
         std::fs::create_dir(scratch.path().join("notes")).unwrap();
         std::fs::write(scratch.path().join("notes/owner.md"), &markdown).unwrap();
@@ -3501,7 +3505,7 @@ mod tests {
             .unwrap();
         drop(egress);
         assert_eq!(session["seedContent"], markdown);
-        assert!(session.get("seedSchemaVersion").is_none());
+        assert_eq!(session["seedSchemaVersion"], 2);
         service.ydoc_record_update(&RequestContext::unbounded(),Some(handle.clone()),Some("owner-source-seed".into()),json!({
             "sessionId":session["sessionId"],"updateBase64":base64::engine::general_purpose::STANDARD.encode(&bytes),"seed":true,
             "expectedLineageClaimId":session["lineageClaimId"]

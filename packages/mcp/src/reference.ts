@@ -885,7 +885,6 @@ export const MCP_TOOL_GROUPS: readonly {
       "dohc_list_live_documents",
       "dohc_stop_live_editing",
       "dohc_resume_live_editing",
-      "dohc_convert_notes",
       "dohc_read_held_change",
       "dohc_held_note_change",
       "dohc_save_recovery_copy",

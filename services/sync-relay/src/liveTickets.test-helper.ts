@@ -4,6 +4,8 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
+import { markdownToYDoc } from "@dohc/ydoc-projection";
+import * as Y from "yjs";
 import type { OpenSyncRelayStorageOptions, SyncRelayStorage } from "./storage.js";
 import { openEmptyRelayTestStorage } from "./testing/emptyRelayStorage";
 import type { SetServiceHostEnrollmentEnabledInput } from "./storage/serviceHostEnrollment.js";
@@ -32,12 +34,12 @@ export const host = {
   instanceId: "instance-1",
   connectionId: "connection-1",
 } as const;
-const bytes = new Uint8Array([0, 0]);
+export const baselineBytes = Y.encodeStateAsUpdate(markdownToYDoc("", { clientID: 1 }));
 export const binding = {
   workspaceId: scope.workspaceId,
   mainVersionId: "main",
   objectId: "object-1",
-  lineageClaimId: createHash("sha256").update(bytes).digest("hex"),
+  lineageClaimId: createHash("sha256").update(baselineBytes).digest("hex"),
   currentPath: "docs/a.md",
   selectorPaths: ["docs/a.md"],
   restoreFenceGeneration: 7,
@@ -69,11 +71,11 @@ export function retainServiceActivation(
     sourceByteLength: 1,
     nativeHeadSequence: 0,
     fullStateDigest: binding.lineageClaimId,
-    fullStateByteLength: 2,
+    fullStateByteLength: baselineBytes.length,
   };
   raw
     .prepare(`INSERT INTO sync_relay_service_activations(relay_database_namespace,activation_id,workspace_id,main_version_id,object_id,lineage_claim_id,
-      source_json,binding_json,state_digest,state_bytes,owner_user_id,completion_json,accounted_bytes) VALUES (?,?,?,?,?,?,?,?,?,x'0000','owner-1',?,1)`)
+      source_json,binding_json,state_digest,state_bytes,owner_user_id,completion_json,accounted_bytes) VALUES (?,?,?,?,?,?,?,?,?,?,'owner-1',?,1)`)
     .run(
       namespace,
       activationId,
@@ -84,6 +86,7 @@ export function retainServiceActivation(
       JSON.stringify(source),
       JSON.stringify(binding),
       binding.lineageClaimId,
+      baselineBytes,
       completed ? "{}" : null,
     );
   if (completed)
@@ -302,7 +305,7 @@ export async function fixture(
             document,
             "b".repeat(64),
             current.lineageClaimId,
-            bytes,
+            baselineBytes,
           );
         registerLiveDeliveryBaseline(context, current, host.hostId);
       }

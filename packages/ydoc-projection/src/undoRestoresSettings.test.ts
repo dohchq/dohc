@@ -3,7 +3,7 @@ import { EditorView } from "@tiptap/pm/view";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { mountLiveBodyEditor } from "./browser-editor.js";
-import { markdownToYDoc, serializeRichdocBody, yDocToMarkdown } from "./import-export.js";
+import { formatOneNote, serializeRichdocBody, yDocToMarkdown } from "./import-export.js";
 
 const REMOTE = Symbol("remote");
 const NOTE = "first\n\n## title\n\nlast\n";
@@ -56,7 +56,7 @@ function editorOn(doc: Y.Doc, host: Host) {
 }
 
 function twoPeople(host: Host) {
-  const seed = markdownToYDoc(NOTE);
+  const seed = formatOneNote(NOTE);
   const baseline = Y.encodeStateAsUpdate(seed);
   seed.destroy();
   return [person(baseline, host), person(baseline, host)] as const;

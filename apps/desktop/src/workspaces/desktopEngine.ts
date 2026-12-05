@@ -1,5 +1,4 @@
 import { installedReaderConfig } from "./installedReaderConfig";
-import { engineNewNoteBodySequence, engineNoteBodySequence } from "./noteConversion";
 import { catchUpFromJournal, OwnerJournalPending, type OwnerJournalRead } from "./ownerJournal";
 import {
   reconcileOwnerLiveStops,
@@ -181,7 +180,7 @@ type OwnerLiveDeliveryReason =
   | "live-history-over-budget"
   | "live-start-failing"
   | "live-history-held"
-  | "note-format-off"
+  | "note-format-old"
   | "restart-required"
   | "unsent-edits-limit"
   | OwnerLiveDiscoveryError["reason"];
@@ -1323,8 +1322,8 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                     const reason =
                       diverged === true || unavailableFor("session-host-diverged")
                         ? "session-host-diverged"
-                        : unavailableFor("note-format-off")
-                          ? "note-format-off"
+                        : unavailableFor("note-format-old")
+                          ? "note-format-old"
                           : unavailableFor("live-document-without-lineage")
                             ? "live-document-without-lineage"
                             : unavailableFor("session-host-refused")
@@ -1344,7 +1343,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
                                           : undefined;
                     const ownerMustAct =
                       reason === "session-host-diverged" ||
-                      reason === "note-format-off" ||
+                      reason === "note-format-old" ||
                       reason === "live-document-without-lineage" ||
                       reason === "session-host-refused" ||
                       reason === "live-edit-unadmitted" ||
@@ -1926,8 +1925,6 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       let publications = 0;
       rustEngineDaemon = createRustEngineDaemon({
         readerConfig: installedReaderConfig(dependencies.resourcesBasePath()),
-        noteBodySequence: engineNoteBodySequence(process.env),
-        newNoteBodySequence: engineNewNoteBodySequence(process.env),
         ...(ingress ? { privateOwnerHost: ingress } : {}),
         startupSmoke: startupSmoke.promise,
         // On Linux, Ctrl+C or a stop sent to dohc's process group reaches dohc

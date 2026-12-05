@@ -90,7 +90,7 @@ export function createNamedDesktopLive(options: {
     );
   // The host's answer to hosting the document, which the desktop shows instead of waiting.
   const hostRefused = (
-    code: LiveHostingRefusal["reason"] | "live-document-without-lineage" | "note-format-off",
+    code: LiveHostingRefusal["reason"] | "live-document-without-lineage" | "note-format-old",
   ) =>
     Response.json(
       { ok: false, code },
@@ -272,8 +272,8 @@ export function createNamedDesktopLive(options: {
                 grantId: grant.grantId,
               };
               const host = storage.resolveLiveObjectHostBinding(context, objectId);
-              if (host.kind === "current" && storage.liveNoteFormatOff(host.binding))
-                return hostRefused("note-format-off");
+              if (host.kind === "current" && storage.liveNoteFormatOld(host.binding))
+                return hostRefused("note-format-old");
               let session = sessions.create(context);
               if (!session) return refuse();
               created = session.discriminator;

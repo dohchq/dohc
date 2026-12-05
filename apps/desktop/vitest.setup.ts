@@ -70,7 +70,7 @@ vi.waitFor = (callback, options) =>
 // tests answer that one worker in-thread with the same check. Any other
 // worker still fails to construct, as it does without this.
 if (typeof window !== "undefined" && typeof globalThis.Worker === "undefined") {
-  const { isLossyDocumentState, isLossyMarkdown } =
+  const { isLossyDocumentState, markdownVerdict } =
     await import("@dohc/ydoc-projection/lossy-markdown");
   class NoteCheckWorker {
     onmessage: ((event: { data: unknown }) => void) | null = null;
@@ -89,9 +89,11 @@ if (typeof window !== "undefined" && typeof globalThis.Worker === "undefined") {
     }): void {
       void Promise.resolve().then(() => {
         const answer = {
-          lossy: data.state
+          verdict: data.state
             ? isLossyDocumentState(data.state, data.headSha256 ?? null)
-            : isLossyMarkdown(data.markdown ?? ""),
+              ? "lossy"
+              : "clear"
+            : markdownVerdict(data.markdown ?? ""),
         };
         if (!this.#closed) this.onmessage?.({ data: { id: data.id, ...answer } });
       });

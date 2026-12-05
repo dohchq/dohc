@@ -891,22 +891,15 @@ fn taken_in_twice(base: &Ydoc, kind: ContentKind, saved: &str, settled: Option<&
 #[test]
 fn two_computers_that_take_in_the_same_outside_save_write_it_once() {
     for two in [false, true] {
-        let run = || {
-            for blocks in [20, 5000] {
-                let base = in_format(two, &note(blocks, ""));
-                if blocks > 20 {
-                    assert!(
-                        base.encode_full_state().len() > 256 * 1024,
-                        "{blocks} blocks"
-                    );
-                }
-                taken_in_twice(&base, ContentKind::Richdoc, &note(blocks, " Edited."), None);
+        for blocks in [20, 5000] {
+            let base = in_format(two, &note(blocks, ""));
+            if blocks > 20 {
+                assert!(
+                    base.encode_full_state().len() > 256 * 1024,
+                    "{blocks} blocks"
+                );
             }
-        };
-        if two {
-            reading_body_sequence_here(run);
-        } else {
-            run();
+            taken_in_twice(&base, ContentKind::Richdoc, &note(blocks, " Edited."), None);
         }
     }
     let base = Ydoc::wire();

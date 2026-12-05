@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import * as Y from "yjs";
 import { buildEngineReader } from "../scripts/build-engine-reader.mjs";
-import { markdownToYDoc } from "./import-export.js";
+import { formatOneNote } from "./import-export.js";
 import rows from "./engine-markdown-reader.fixture.json";
 
 let directory: string, bundle: string;
@@ -177,7 +177,7 @@ it.each([true])(
   async (bom) => {
     const host = await start(),
       row = rows.find((row) => row.accepted)!,
-      base = markdownToYDoc(row.earlier);
+      base = formatOneNote(row.earlier);
     const source = new TextEncoder().encode((bom ? "\ufeff" : "") + row.source);
     try {
       await hello(host);
@@ -239,7 +239,7 @@ it.each(["unknown-field", "bad-magic", "digest", "blob-id", "hello-first"])(
   "rejects %s with stdin open and no response",
   async (mode) => {
     const host = await start(),
-      base = markdownToYDoc("Earlier");
+      base = formatOneNote("Earlier");
     try {
       if (mode === "hello-first") {
         await rejection(
@@ -275,7 +275,7 @@ it.each(["unknown-field", "bad-magic", "digest", "blob-id", "hello-first"])(
 
 it.each(["request"])("EOF inside %s exits one", async (stage) => {
   const host = await start(),
-    base = markdownToYDoc("Earlier");
+    base = formatOneNote("Earlier");
   try {
     await hello(host);
     host.output.length = 0;
@@ -310,7 +310,7 @@ TextDecoder.prototype.decode = function(input, ...args) {
 };\n`,
   );
   const host = await start(bundle, preload),
-    base = markdownToYDoc("Earlier");
+    base = formatOneNote("Earlier");
   try {
     await hello(host);
     request(
@@ -330,7 +330,7 @@ TextDecoder.prototype.decode = function(input, ...args) {
 });
 it("chunks source and returned delta above 64 KiB", async () => {
   const host = await start(),
-    base = markdownToYDoc("Earlier"),
+    base = formatOneNote("Earlier"),
     source = Buffer.from("a".repeat(70000) + "\n");
   try {
     await hello(host);
@@ -364,7 +364,7 @@ it.each([true])(
           : ""),
     );
     const host = await start(bundle, preload),
-      base = markdownToYDoc("Earlier", { clientID: 1234 });
+      base = formatOneNote("Earlier", { clientID: 1234 });
     try {
       await hello(host);
       request(host.child, 2, "construct", Buffer.from("Body"), Y.encodeStateAsUpdate(base));

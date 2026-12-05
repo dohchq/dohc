@@ -18,11 +18,9 @@ import { DatabaseSync } from "node:sqlite";
 import { WebSocket } from "ws";
 import { getCookies, parseSetCookieHeader } from "better-auth/cookies";
 import { Client, Pool } from "pg";
-import { beforeAll, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-import { admitBodySequenceNotes } from "@dohc/ydoc-projection/live-journal-validation";
-import { BODY_SEQUENCE_SETTING } from "../../sync-relay/src/bodySequenceSetting.js";
 import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidation.js";
 import { createLiveRooms } from "../../sync-relay/src/liveRoom.js";
 import { readOrdinaryActivationBasis } from "../../sync-relay/src/storage/ordinaryActivationBasis.js";
@@ -84,16 +82,6 @@ import {
 } from "@dohc/ydoc-projection/named-live-browser-transport";
 
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-beforeAll(() => {
-  const previous = process.env[BODY_SEQUENCE_SETTING];
-  process.env[BODY_SEQUENCE_SETTING] = "1";
-  admitBodySequenceNotes(true);
-  return () => {
-    if (previous === undefined) delete process.env[BODY_SEQUENCE_SETTING];
-    else process.env[BODY_SEQUENCE_SETTING] = previous;
-    admitBodySequenceNotes(false);
-  };
-});
 
 const profile = selfHostLiveProfile();
 const frames = profile.frames,
@@ -2757,21 +2745,14 @@ async function withSelfHostProof(
   await close();
 }
 
-it.each([
-  [1, "names it"],
-  [2, "names it"],
-  [1, "names none"],
-  [2, "names none"],
-] as const)(
-  "refuses edits under the format %i seed editor after ordinary activation of a base that %s",
-  async (format, naming) => {
-    vi.stubEnv("DOHC_ENGINE_NOTE_BODY_SEQUENCE", "1");
-    vi.stubEnv("DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE", format === 2 ? "1" : "0");
+it.each(["names it", "names none"] as const)(
+  "refuses edits under the seed editor after ordinary activation of a base that %s",
+  async (naming) => {
     vi.stubEnv("DOHC_RELAY_ENGINE_API_MIN", "2");
     harness.unnamedSeeds = naming === "names none";
     try {
       await withSelfHostProof(
-        `self-host-ordinary-seed-${format}-${naming.replace(" ", "-")}`,
+        `self-host-ordinary-seed-${naming.replace(" ", "-")}`,
         async (proof) => {
           const page = await proof.ownerDocument("docs/seeded.md", "From a file\n", {
             seeded: false,
@@ -2825,7 +2806,7 @@ it.each([
               } finally {
                 sync.close();
               }
-              expect(doc.getMap("meta").get("schemaVersion")).toBe(format);
+              expect(doc.getMap("meta").get("schemaVersion")).toBe(2);
               expect(yDocToMarkdown(doc)).toBe("From a file\n");
               expect(Y.decodeStateVector(Y.encodeStateVector(doc)).has(seedClientId)).toBe(true);
               const before = Y.encodeStateVector(doc);

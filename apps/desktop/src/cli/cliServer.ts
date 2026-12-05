@@ -1,4 +1,3 @@
-import type { ConvertNotesResult } from "@dohc/workspace-contracts/note-format";
 import {
   UPDATE_RESTART_ANSWER_MS,
   type UpdateActionResult,
@@ -760,7 +759,6 @@ export interface CliServerOptions {
     /** False when no such webhook was there to delete. */
     deleteWebhook(workspaceId: string, webhookId: string): Promise<boolean>;
   };
-  noteConversion?: { convert(workspaceId: string): Promise<ConvertNotesResult> };
   updates?: {
     anyAgentRun(): boolean;
     check(): Promise<UpdateCheckResult>;
@@ -3573,15 +3571,6 @@ const DECLARED_WRITERS: {
       return { ok: true as const, ...result };
     } catch (error) {
       return pathFreeFailure(error, "dohc could not move this Inbox item.");
-    }
-  },
-  notesConvert: async (_request, context, options) => {
-    if (!options.noteConversion)
-      return { ok: false as const, reason: "Converting notes is unavailable here." };
-    try {
-      return { ok: true as const, ...(await options.noteConversion.convert(context.workspaceId)) };
-    } catch (error) {
-      return mcpFailure(error, "dohc could not convert notes.");
     }
   },
   automationUseServer: async (request, context, options) => {

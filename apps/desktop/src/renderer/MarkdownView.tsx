@@ -495,6 +495,8 @@ export function MarkdownView(props: {
   // What the user sees, as against `mode`, which is what the user CHOSE. An
   // opening document reads; its chosen mode is kept and restored, so a
   // document that would have opened straight into the editor still does.
+  const unfit = props.lossyNote === "unfit";
+  if (unfit && mode === "wysiwyg") setMode("source");
   const surfaceMode = opening ? "read" : mode;
   const focusUnclaimed = (active = document.activeElement) =>
     !active ||
@@ -1496,7 +1498,7 @@ export function MarkdownView(props: {
       setJump({ kind: "line", line: heading.line + frontmatterLineCount(source) });
       return true;
     }
-    if (readOnly || targetMode === "read") {
+    if (readOnly || unfit || targetMode === "read") {
       // Read-only documents do not mount Tiptap, so navigate the rendered
       // heading with the same document-order identity used by the parser.
       setPendingRenderedHeadingIndex(headings.indexOf(heading));
@@ -1816,7 +1818,7 @@ export function MarkdownView(props: {
       return;
     }
     if (surfaceMode === "source") {
-      leaveEditableSource(readOnly ? "read" : "wysiwyg");
+      leaveEditableSource(readOnly || unfit ? "read" : "wysiwyg");
       return;
     }
     switchMode("source");
@@ -1842,6 +1844,8 @@ export function MarkdownView(props: {
   const iconRequest = sourceShown ? undefined : props.iconRequest;
   const sourceShownRef = useRef(sourceShown);
   sourceShownRef.current = sourceShown;
+  const unfitRef = useRef(unfit);
+  unfitRef.current = unfit;
   useEffect(() => {
     if (props.iconRequest === undefined || !sourceShownRef.current) return;
     if (engineModeRef.current) {
@@ -1849,7 +1853,9 @@ export function MarkdownView(props: {
       return;
     }
     const large = exceedsUtf8Bytes(latestDraft.current, WYSIWYG_MARKDOWN_THRESHOLD_BYTES);
-    leaveEditableSourceRef.current(readOnlyRef.current || large ? "read" : "wysiwyg");
+    leaveEditableSourceRef.current(
+      readOnlyRef.current || large || unfitRef.current ? "read" : "wysiwyg",
+    );
   }, [props.iconRequest]);
   const { registerSourceToggle } = props;
   useEffect(() => {
@@ -2158,7 +2164,7 @@ export function MarkdownView(props: {
     // source editor is read-only, so it is a view, not an
     // edit surface (search jumps already force source mode this way). Only
     // the editable WYSIWYG mode is off-limits.
-    if (readOnly && next === "wysiwyg") return;
+    if ((readOnly || unfit) && next === "wysiwyg") return;
     const pending = props.localBuffer.materializePendingDraft();
     const current =
       pending ??
@@ -2178,7 +2184,9 @@ export function MarkdownView(props: {
       // expensive. Keep that performance boundary when editing starts: source
       // mode handles the full draft without building a ProseMirror document.
       switchMode(
-        exceedsUtf8Bytes(props.body, WYSIWYG_MARKDOWN_THRESHOLD_BYTES) ? "source" : "wysiwyg",
+        unfit || exceedsUtf8Bytes(props.body, WYSIWYG_MARKDOWN_THRESHOLD_BYTES)
+          ? "source"
+          : "wysiwyg",
       );
       return;
     }
@@ -2715,7 +2723,7 @@ export function MarkdownView(props: {
           <DocumentControls
             mark={props.levelMark}
             toggle={
-              props.levelMark
+              props.levelMark || (unfit && surfaceMode === "source")
                 ? null
                 : {
                     label:
@@ -2775,7 +2783,16 @@ export function MarkdownView(props: {
         }
       />
       {props.truncatedNotice}
-      {largeForRichEditor && !opening && !props.truncated && !lossy ? (
+      {unfit && !opening ? (
+        <div
+          data-testid="unfit-note-notice"
+          role="status"
+          className="border-b border-line bg-panel-2 px-4 py-1 text-[12px] text-muted"
+        >
+          dohc can't show this note as a page, so you edit its Markdown. Changes save to the file
+          and aren't shared live.
+        </div>
+      ) : largeForRichEditor && !opening && !props.truncated && !lossy ? (
         <div
           data-testid="large-note-notice"
           role="status"

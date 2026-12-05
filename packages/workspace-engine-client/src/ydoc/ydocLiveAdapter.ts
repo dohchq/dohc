@@ -4,7 +4,7 @@ import { YDOC_PENDING_MAX_BYTES, YDOC_PENDING_MAX_RECORDS } from "./ydocPendingL
 import { ydocUpdateDependsOn } from "./ydocUpdateDependencies";
 import { isWellFormedUtf16, Utf16Ledger } from "./utf16Ledger";
 import { EXCALIDRAW_SCENE_ROOTS } from "@dohc/workspace-contracts/live-documents";
-import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { markdownToYDoc, NoteDoesNotFitError, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { EngineRequestDeadlineError, EngineRequestError } from "../daemon/engineClient";
 import {
   DaemonRefusalError,
@@ -85,6 +85,7 @@ export type YdocAdapterErrorCode =
   | "invalid-update"
   | "lineage-changed"
   | "missing-response-blob"
+  | "note-does-not-fit"
   | "response-mismatch"
   | "resync-needed"
   | "seed-not-permitted"
@@ -410,6 +411,7 @@ export class YdocAdapterSession {
   // Whether that resumed state holds updates the workspace file may not: a
   // crash between an edit and its settle, or a remote update drained at open.
   unsettled = false;
+  keptEditsPath: string | null = null;
   newNoteSchemaVersion: 1 | 2 = 1;
   lineageClaimId: string | null;
   // Whether this device claimed the lineage from its own unclaimed history,
@@ -1643,6 +1645,7 @@ export class YdocLiveAdapter {
     session.headSha256 = result.headSha256;
     session.lineage = result.lineage;
     session.unsettled = result.unsettled;
+    session.keptEditsPath = result.keptEditsPath ?? null;
     session.newNoteSchemaVersion = result.seedSchemaVersion ?? 1;
     // `lineage` (durable CRDT state) is not `head` (a snapshot in this
     // version). An ordinary first open of a captured file is lineage-absent
@@ -1680,10 +1683,7 @@ export class YdocLiveAdapter {
         const seedDoc =
           result.contentKind === "plaintext"
             ? createPlaintextSeedDoc(seedContent, clientID)
-            : markdownToYDoc(seedContent, {
-                clientID,
-                bodySequence: result.seedSchemaVersion === 2,
-              });
+            : markdownToYDoc(seedContent, { clientID });
         try {
           if (result.contentKind === "richdoc") {
             let projection: string | undefined;
@@ -1736,6 +1736,8 @@ export class YdocLiveAdapter {
             settle: true,
           }).catch(() => undefined);
         }
+        if (error instanceof NoteDoesNotFitError)
+          throw new YdocAdapterError("note-does-not-fit", error.message);
         throw error;
       }
     }

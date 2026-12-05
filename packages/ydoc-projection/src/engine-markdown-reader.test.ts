@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createEngineMarkdownReader } from "./engine-markdown-reader.js";
-import { getDohcProseMirrorSchema, markdownToYDoc, yDocToMarkdown } from "./import-export.js";
+import { getDohcProseMirrorSchema, formatOneNote, yDocToMarkdown } from "./import-export.js";
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import { forgedSources } from "./artifact-witness.fixture.js";
 import rows from "./engine-markdown-reader.fixture.json";
@@ -46,8 +46,8 @@ it.each([
   "Changed beside the list\n\n- parent\n  - child\n",
   "A **bold** word, an *italic* word, and a [link](https://example.com).\n\n- parent\n  - child\n",
 ])("constructs an exact native outside fold for %j", (source) => {
-  const base = markdownToYDoc("Before\n\n- parent\n  - child"),
-    imported = markdownToYDoc(source);
+  const base = formatOneNote("Before\n\n- parent\n  - child"),
+    imported = formatOneNote(source);
   try {
     const result = reader.construct({
       ...context,
@@ -86,7 +86,7 @@ it.each([
   "- parent\r\n  - child\n",
   "- parent\n  - child \n",
 ])("refuses a non-exact native outside fold for %j", (source) => {
-  const base = markdownToYDoc("Before");
+  const base = formatOneNote("Before");
   try {
     expect(
       reader.construct({
@@ -105,7 +105,7 @@ it.each([
 it.each([true, false])(
   "constructs an outside edit beside a list a merge left empty, nativeFold %s",
   (nativeFold) => {
-    const base = markdownToYDoc("alpha\n\nbravo\n\ncharlie"),
+    const base = formatOneNote("alpha\n\nbravo\n\ncharlie"),
       source = "ALPHA\n\nbravo\n\ncharlie\n";
     try {
       base.getXmlFragment("body").insert(2, [new Y.XmlElement("taskList")]);
@@ -126,7 +126,7 @@ it.each([true, false])(
 );
 
 it("leaves reader-built notes out of native outside folds", () => {
-  const base = markdownToYDoc("Before");
+  const base = formatOneNote("Before");
   try {
     base.getMap("meta").set("dohcMarkdownSourceReader", 1);
     expect(
@@ -154,7 +154,7 @@ function tree(doc: Y.Doc) {
 
 it("marks only engine construction as reader-owned source", () => {
   const source = "- parent\n  - child\n",
-    doc = markdownToYDoc(source);
+    doc = formatOneNote(source);
   try {
     expect(doc.getMap("meta").has("dohcMarkdownSourceReader")).toBe(false);
     const result = reader.construct({ ...context, source, checkpoint: Y.encodeStateAsUpdate(doc) });
@@ -169,8 +169,8 @@ it("marks only engine construction as reader-owned source", () => {
 
 it("positively proves body expiry while metadata-only staleness still refuses", () => {
   const source = "- parent\n  - child\n",
-    doc = markdownToYDoc(source);
-  const edited = markdownToYDoc("- changed\n  - child\n");
+    doc = formatOneNote(source);
+  const edited = formatOneNote("- changed\n  - child\n");
   try {
     bind(doc, source);
     doc.getMap("meta").set("dohcMarkdownSourceReader", 1);
@@ -201,7 +201,7 @@ it.each([
   "---\nid: record\n---\n\nSee <https://example.com> for more\n",
   "---\nid: record\n---\n\n- `Vec<T>`\n  - child\n",
 ])("proves frontmatter-only expiry without changing the body for %j", (source) => {
-  const doc = markdownToYDoc(source);
+  const doc = formatOneNote(source);
   try {
     const made = reader.construct({ ...context, source, checkpoint: Y.encodeStateAsUpdate(doc) });
     if (made.kind !== "accepted") throw Error(JSON.stringify(made));
@@ -227,9 +227,9 @@ it.each([
 
 it("strictly proves canonical continuation while fresh unanchored source still holds", () => {
   const source = "- <https://example.com>\n  - child\n",
-    doc = markdownToYDoc("Earlier");
-  const edited = markdownToYDoc(source + "\nBody edit\n"),
-    original = markdownToYDoc(source);
+    doc = formatOneNote("Earlier");
+  const edited = formatOneNote(source + "\nBody edit\n"),
+    original = formatOneNote(source);
   try {
     const made = reader.construct({ ...context, source, checkpoint: Y.encodeStateAsUpdate(doc) });
     if (made.kind !== "accepted") throw Error(JSON.stringify(made));
@@ -263,7 +263,7 @@ it("strictly proves canonical continuation while fresh unanchored source still h
 
 it("preserves engine epoch metadata, which the ordinary journal keeps", () => {
   const source = "- **parent**\n  - child & text\n",
-    doc = markdownToYDoc(source);
+    doc = formatOneNote(source);
   try {
     bind(doc, source);
     doc.getMap("meta").set("dohcLineageEpoch", "e".repeat(64));
@@ -287,7 +287,7 @@ it("preserves engine epoch metadata, which the ordinary journal keeps", () => {
 });
 
 it.each(["epoch", "E".repeat(64), "", 1, null])("refuses an invalid engine epoch: %s", (epoch) => {
-  const doc = markdownToYDoc("Body");
+  const doc = formatOneNote("Body");
   try {
     bind(doc, "Body");
     doc.getMap("meta").set("dohcLineageEpoch", epoch);
@@ -302,7 +302,7 @@ it.each(["epoch", "E".repeat(64), "", 1, null])("refuses an invalid engine epoch
 it.each([new Error("journal failure"), new RangeError("journal allocation failed")])(
   "propagates unexpected errors from strict journal validation: %s",
   (error) => {
-    const doc = markdownToYDoc("Body");
+    const doc = formatOneNote("Body");
     try {
       bind(doc, "Body");
       const checkpoint = Y.encodeStateAsUpdate(doc),
@@ -327,7 +327,7 @@ it.each([new Error("journal failure"), new RangeError("journal allocation failed
 );
 
 it("constructs and proves an empty source against a version-1 checkpoint", () => {
-  const doc = markdownToYDoc("Earlier");
+  const doc = formatOneNote("Earlier");
   try {
     const result = reader.construct({
       ...context,
@@ -353,7 +353,7 @@ it("constructs and proves an empty source against a version-1 checkpoint", () =>
 it.each([new RangeError("allocation failed"), new Error("unexpected parser failure")])(
   "propagates unexpected errors to the process owner: %s",
   (error) => {
-    const doc = markdownToYDoc("Body");
+    const doc = formatOneNote("Body");
     const source = new TextEncoder().encode("Body");
     try {
       bind(doc, "Body");
@@ -382,7 +382,7 @@ it.each([new RangeError("allocation failed"), new Error("unexpected parser failu
 );
 
 it("owns source bytes before inspecting the checkpoint", () => {
-  const base = markdownToYDoc("Earlier"),
+  const base = formatOneNote("Earlier"),
     source = new TextEncoder().encode("- parent\n  - child\n");
   const expected = source.slice(),
     checkpoint = Y.encodeStateAsUpdate(base);
@@ -405,7 +405,7 @@ it("owns source bytes before inspecting the checkpoint", () => {
 
 it("refuses a stale projection hash when source differs from canonical output", () => {
   const source = "* parent\n  * child\n",
-    doc = markdownToYDoc(source);
+    doc = formatOneNote(source);
   try {
     expect(source).not.toBe(yDocToMarkdown(doc));
     bind(doc, source);
@@ -419,7 +419,7 @@ it("refuses a stale projection hash when source differs from canonical output", 
 });
 
 it("does not treat prove success as witness freshness when source equals canonical output", () => {
-  const doc = markdownToYDoc("- **parent**\n  - child & text\n");
+  const doc = formatOneNote("- **parent**\n  - child & text\n");
   try {
     const source = yDocToMarkdown(doc);
     bind(doc, source);
@@ -434,7 +434,7 @@ it("does not treat prove success as witness freshness when source equals canonic
 });
 
 it("reads source and checkpoint once and owns both before other input access", () => {
-  const base = markdownToYDoc("Earlier"),
+  const base = formatOneNote("Earlier"),
     source = new TextEncoder().encode("- parent\n  - child\n");
   const checkpoint = Y.encodeStateAsUpdate(base),
     expectedSha = createHash("sha256").update(source).digest("hex");
@@ -466,7 +466,7 @@ it("reads source and checkpoint once and owns both before other input access", (
 });
 
 it("owns checkpoint bytes before reading document metadata", () => {
-  const base = markdownToYDoc("Earlier"),
+  const base = formatOneNote("Earlier"),
     checkpoint = Y.encodeStateAsUpdate(base);
   try {
     const result = bytesReader.construct({
@@ -485,7 +485,7 @@ it("owns checkpoint bytes before reading document metadata", () => {
 });
 
 it.each(rows)("constructs and replays the desktop reading: $name", (row) => {
-  const base = markdownToYDoc(row.earlier, { clientID: 1234 });
+  const base = formatOneNote(row.earlier, { clientID: 1234 });
   const checkpoint = Y.encodeStateAsUpdate(base);
   if (!row.accepted) {
     try {
@@ -503,7 +503,7 @@ it.each(rows)("constructs and replays the desktop reading: $name", (row) => {
     expect(result.kind).toBe("accepted");
     if (result.kind !== "accepted") throw new Error(JSON.stringify(result));
     const replay = new Y.Doc({ gc: false }),
-      imported = markdownToYDoc(row.source);
+      imported = formatOneNote(row.source);
     try {
       Y.applyUpdate(replay, checkpoint);
       Y.applyUpdate(replay, result.delta);
@@ -543,7 +543,7 @@ it.each(rows)("constructs and replays the desktop reading: $name", (row) => {
 
 it("refuses schema check failures in the reader and its strict journal", () => {
   const source = "*`code`*",
-    doc = markdownToYDoc(source);
+    doc = formatOneNote(source);
   try {
     bind(doc, source);
     const checkpoint = Y.encodeStateAsUpdate(doc);
@@ -569,7 +569,7 @@ it.each([
   new RangeError("Maximum call stack size exceeded"),
   new Error("unexpected check failure"),
 ])("keeps resource and unexpected check failures fatal: %s", (error) => {
-  const doc = markdownToYDoc("Body");
+  const doc = formatOneNote("Body");
   bind(doc, "Body");
   const checkpoint = Y.encodeStateAsUpdate(doc);
   const trap = vi.spyOn(Object.getPrototypeOf(tree(doc)), "check").mockImplementation(() => {
@@ -593,7 +593,7 @@ it.each([
 });
 
 it.each(forgedSources)("requires the actual snapshot for the #2116 vector: %s", (source) => {
-  const doc = markdownToYDoc(source);
+  const doc = formatOneNote(source);
   try {
     bind(doc, source);
     const checkpoint = Y.encodeStateAsUpdate(doc);
@@ -602,7 +602,7 @@ it.each(forgedSources)("requires the actual snapshot for the #2116 vector: %s", 
     );
     // E may keep these bytes only when the engine actually holds this source.
     expect(reader.prove({ ...context, source, checkpoint }).kind).toBe("accepted");
-    const base = markdownToYDoc("Earlier\n");
+    const base = formatOneNote("Earlier\n");
     try {
       expect(
         reader.construct({ ...context, source, checkpoint: Y.encodeStateAsUpdate(base) }).kind,
@@ -629,7 +629,7 @@ it.each([
 ])("refuses a forged %s even with matching canonical spelling where possible", (kind) => {
   // One byte short of canonical, so only the witness can prove it; a stale witness is ignored.
   const source = "- **bold** and [label](https://example.com)\n  - child";
-  const doc = markdownToYDoc(
+  const doc = formatOneNote(
     kind === "literal"
       ? "- \\*\\*bold\\*\\* and [label](https://example.com)\n  - child\n"
       : source,
@@ -672,7 +672,7 @@ it.each([
 
 it("refuses literal markup even when the old string-only proof accepts it", () => {
   const source = "- **bold**\n  - child\n",
-    doc = markdownToYDoc("- bold\n  - child\n");
+    doc = formatOneNote("- bold\n  - child\n");
   try {
     const item = (doc.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlElement;
     const text = (item.get(0) as Y.XmlElement).get(0) as Y.XmlText;
@@ -689,7 +689,7 @@ it("refuses literal markup even when the old string-only proof accepts it", () =
 });
 
 it("differentially checks generated block and inline combinations against desktop import", () => {
-  const base = markdownToYDoc("Earlier");
+  const base = formatOneNote("Earlier");
   const checkpoint = Y.encodeStateAsUpdate(base);
   try {
     for (const marker of ["-", "*", "+", "1.", "1)", "- [x]", "- [ ]"]) {
@@ -709,7 +709,7 @@ it("differentially checks generated block and inline combinations against deskto
         expect(result.kind, source).toBe("accepted");
         if (result.kind !== "accepted") throw new Error(JSON.stringify(result));
         const replay = new Y.Doc(),
-          imported = markdownToYDoc(source);
+          imported = formatOneNote(source);
         try {
           Y.applyUpdate(replay, checkpoint);
           Y.applyUpdate(replay, result.delta);
@@ -727,7 +727,7 @@ it("differentially checks generated block and inline combinations against deskto
 });
 
 it("updates frontmatter styles and values without losing the existing body lineage", () => {
-  const base = markdownToYDoc("---\nz: old\nremove: yes\n---\n\n- a\n  - child\n");
+  const base = formatOneNote("---\nz: old\nremove: yes\n---\n\n- a\n  - child\n");
   const source = '---\nz: "new"\na: 12\n---\n\n- a\n  - child\n\n';
   try {
     const checkpoint = Y.encodeStateAsUpdate(base),
@@ -756,7 +756,7 @@ it("checks bounds and well-formed source before decoding a checkpoint", () => {
 
 it("answers capacity-refused when the journal runs out of budget", () => {
   const small = createEngineMarkdownReader({ ...policy, maxIndexOperations: 10 });
-  const base = markdownToYDoc("- parent\n  - child\n");
+  const base = formatOneNote("- parent\n  - child\n");
   try {
     expect(
       small.construct({
@@ -774,7 +774,7 @@ it("refuses malformed checkpoints and unknown public metadata", () => {
   expect(() =>
     reader.construct({ ...context, checkpoint: new Uint8Array([255]), source: "text" }),
   ).toThrow();
-  const doc = markdownToYDoc("- parent\n  - child\n");
+  const doc = formatOneNote("- parent\n  - child\n");
   try {
     doc.getMap("meta").set("unrecognized", true);
     expect(
@@ -794,7 +794,7 @@ it.each([
   '---\nz: "kept"\na: one\n---\n\n- parent\n  - child\n',
   "---\r\na: one\r\n---\r\n\r\nBody\r\n",
 ])("construct is idempotent for %j", (source) => {
-  const base = markdownToYDoc("Earlier");
+  const base = formatOneNote("Earlier");
   try {
     const first = reader.construct({ ...context, source, checkpoint: Y.encodeStateAsUpdate(base) });
     expect(first.kind).toBe("accepted");
@@ -817,7 +817,7 @@ it.each([
 
 it("records only changed source-item keys, and only for kept frontmatter", () => {
   const source = '---\nz: "kept"\na: old\n---\n\nBody',
-    base = markdownToYDoc(source);
+    base = formatOneNote(source);
   try {
     const prefix = "dohcFrontmatterSourceItem:";
     const oldItem = base.getMap("meta")._map.get(prefix + "z")!.id;
@@ -847,7 +847,7 @@ it("records only changed source-item keys, and only for kept frontmatter", () =>
 it.each(["A\n\nC", "A\n\nB changed\n\nC"])(
   "preserves the boundary block identities for %j",
   (source) => {
-    const base = markdownToYDoc("A\n\nB\n\nC");
+    const base = formatOneNote("A\n\nB\n\nC");
     try {
       const body = base.getXmlFragment("body"),
         [a, b, c] = body.toArray();
@@ -871,7 +871,7 @@ it.each(["A\n\nC", "A\n\nB changed\n\nC"])(
 
 it("never seeds a missing lineage", () => {
   const empty = new Y.Doc(),
-    missing = markdownToYDoc("Earlier");
+    missing = formatOneNote("Earlier");
   missing.getMap("meta").delete("schemaVersion");
   try {
     for (const doc of [empty, missing]) {
@@ -886,7 +886,7 @@ it("never seeds a missing lineage", () => {
 });
 
 it("binds UTF-8 bytes without stripping a BOM or replacing invalid input", () => {
-  const base = markdownToYDoc("Earlier"),
+  const base = formatOneNote("Earlier"),
     rawReader = createEngineMarkdownReader(policy);
   try {
     const checkpoint = Y.encodeStateAsUpdate(base),
@@ -922,7 +922,7 @@ it("binds UTF-8 bytes without stripping a BOM or replacing invalid input", () =>
 });
 
 it("two readers that take in the same outside save write it once, and different saves under different clients", () => {
-  const checkpoint = Y.encodeStateAsUpdate(markdownToYDoc("Before\n\n- parent\n  - child\n"));
+  const checkpoint = Y.encodeStateAsUpdate(formatOneNote("Before\n\n- parent\n  - child\n"));
   const fold = (source: string) => {
     const result = reader.construct({ ...context, source, checkpoint });
     if (result.kind !== "accepted") throw Error(JSON.stringify(result));
@@ -942,6 +942,6 @@ it("two readers that take in the same outside save write it once, and different 
   expect(writers(other)).not.toEqual(writers(mine));
   const merged = new Y.Doc({ gc: false });
   for (const update of [checkpoint, mine, theirs]) Y.applyUpdate(merged, update);
-  expect(yDocToMarkdown(merged)).toBe(yDocToMarkdown(markdownToYDoc(source)));
+  expect(yDocToMarkdown(merged)).toBe(yDocToMarkdown(formatOneNote(source)));
   merged.destroy();
 });

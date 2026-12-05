@@ -81,7 +81,11 @@ async fn seed_parked_update_kind(scratch: &ScratchDir, markdown: bool) -> DocKey
 
     let key = DocKey::new(WS, "main", &object_id).expect("key");
     let mut store = EngineStore::open(&db, 100).expect("open store");
-    let doc = dohc_engine_collab::Ydoc::wire();
+    let doc = if markdown {
+        dohc_engine_collab::ydoc::empty_format_two_note_for_test()
+    } else {
+        dohc_engine_collab::Ydoc::wire()
+    };
     if markdown {
         doc.rewrite_content_to_markdown_preserving_source(
             dohc_engine_collab::ContentKind::Richdoc,

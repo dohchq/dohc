@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 // Vite rewrites a literal `new URL(path, import.meta.url)` into a served asset URL.
 import { URL as NodeURL } from "node:url";
-import { markdownToYDoc } from "@dohc/ydoc-projection";
+import { formatOneNote } from "@dohc/ydoc-projection";
 import * as Y from "yjs";
 
 /**
@@ -49,7 +49,7 @@ export const EDGE_DISPLAY: Readonly<Record<string, string>> = {
 
 /** The document as a desktop receives it: the canonical TypeScript writer, then the Yjs wire. */
 export function receivedYDoc(markdown: string): Y.Doc {
-  const written = markdownToYDoc(markdown);
+  const written = formatOneNote(markdown);
   const received = new Y.Doc();
   try {
     Y.applyUpdate(received, Y.encodeStateAsUpdate(written));

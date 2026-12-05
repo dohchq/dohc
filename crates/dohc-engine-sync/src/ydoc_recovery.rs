@@ -164,13 +164,16 @@ enum RecoveryCause {
     /// The owner kept what a hosted replica holds for a released chain
     /// before a later change could remove it.
     ReleasedRetained,
+    /// A note in the old body format opened again from its file, which
+    /// never received these edits.
+    RebuiltNote,
 }
 
 impl RecoveryCause {
     fn origin(self) -> &'static str {
         match self {
             RecoveryCause::RelayArbitration | RecoveryCause::ReleasedRetained => "sync",
-            RecoveryCause::LocalUnsettled => "ydoc",
+            RecoveryCause::LocalUnsettled | RecoveryCause::RebuiltNote => "ydoc",
         }
     }
 
@@ -187,6 +190,10 @@ impl RecoveryCause {
             RecoveryCause::ReleasedRetained => (
                 "Kept unsaved edits from ",
                 " before a later change could remove them.",
+            ),
+            RecoveryCause::RebuiltNote => (
+                "Kept unsaved edits from ",
+                " when dohc opened the note again from its file.",
             ),
         }
     }
@@ -869,6 +876,52 @@ pub(crate) fn recover_unsettled_local_in_tx(
     author_json: Option<&str>,
     now_ms: i64,
 ) -> Result<Option<CreatedRecovery>, SyncError> {
+    recover_local_in_tx(
+        tx,
+        key,
+        lineage_claim_id,
+        original_path,
+        markdown,
+        author_json,
+        now_ms,
+        RecoveryCause::LocalUnsettled,
+    )
+}
+
+/// Keep the edits an old-format note holds but its file never received as a
+/// sibling of `original_path`, before the note opens again from that file.
+/// Gives the sibling's path, or `None` when History already holds this text.
+pub fn keep_rebuilt_note_edits_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &DocKey,
+    original_path: &str,
+    markdown: &str,
+    now_ms: i64,
+) -> Result<Option<String>, SyncError> {
+    Ok(recover_local_in_tx(
+        tx,
+        key,
+        None,
+        original_path,
+        markdown,
+        None,
+        now_ms,
+        RecoveryCause::RebuiltNote,
+    )?
+    .map(|created| created.path))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recover_local_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &DocKey,
+    lineage_claim_id: Option<&str>,
+    original_path: &str,
+    markdown: &str,
+    author_json: Option<&str>,
+    now_ms: i64,
+    cause: RecoveryCause,
+) -> Result<Option<CreatedRecovery>, SyncError> {
     // The identity and path helpers key on a 64-hex claim. An unclaimed local
     // lineage has none, so its coordinates stand in.
     let claim = lineage_claim_id.map_or_else(
@@ -911,7 +964,7 @@ pub(crate) fn recover_unsettled_local_in_tx(
         search_policy.as_ref(),
         Some(&correlation),
         author_json,
-        RecoveryCause::LocalUnsettled,
+        cause,
     )
     .map(Some)
 }

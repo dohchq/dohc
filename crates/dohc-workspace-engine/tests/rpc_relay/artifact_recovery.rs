@@ -153,11 +153,11 @@ impl Notes {
             )
             .await;
             let session = opened["sessionId"].as_str().unwrap().to_owned();
-            let doc = Ydoc::wire();
+            let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
             let source = format!("Before {index}");
-            let update = doc
-                .rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, &source)
+            doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, &source)
                 .unwrap();
+            let update = doc.encode_full_state();
             let claim = call(&b_transport, &b, &mut b_id, "ydoc.recordUpdate", json!({"expectedLineageClaimId":opened["lineageClaimId"],"sessionId":session,"updateBase64":base64::engine::general_purpose::STANDARD.encode(update)})).await["lineageClaimId"].clone();
             call(
                 &b_transport,

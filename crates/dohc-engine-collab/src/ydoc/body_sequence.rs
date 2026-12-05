@@ -1082,7 +1082,7 @@ pub(super) mod tests {
     }
 
     fn opened(update: &str) -> Ydoc {
-        let doc = Ydoc::wire().reading_body_sequence();
+        let doc = Ydoc::wire();
         let update = base64::engine::general_purpose::STANDARD
             .decode(update)
             .expect("the note's update is base64");
@@ -1091,7 +1091,7 @@ pub(super) mod tests {
     }
 
     fn note_of(write: impl FnOnce(&mut yrs::TransactionMut<'_>, &yrs::TextRef)) -> Ydoc {
-        let doc = Ydoc::with_client_id(5).reading_body_sequence();
+        let doc = Ydoc::with_client_id(5);
         let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
         let meta = doc.doc.get_or_insert_map(ROOT_META);
         {
@@ -1104,6 +1104,14 @@ pub(super) mod tests {
 
     fn empty_note() -> Ydoc {
         note_of(|_, _| {})
+    }
+
+    fn under_body(note: &Ydoc, text: &str) {
+        let body = note.doc.get_or_insert_xml_fragment(ROOT_BODY);
+        let mut txn = note.doc.transact_mut();
+        let at = body.len(&txn);
+        let paragraph = body.insert(&mut txn, at, XmlElementPrelim::empty(PARAGRAPH));
+        paragraph.insert(&mut txn, 0, XmlTextPrelim::new(text));
     }
 
     fn insert_boundary(
@@ -1422,7 +1430,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn is_admitted_as_a_baseline_only_by_a_document_that_reads_sequences() {
+    fn is_admitted_as_a_baseline_before_and_after_it_is_written() {
         for note in notes() {
             let doc = stored(&note);
             let baseline = doc.encode_full_state();
@@ -1432,35 +1440,18 @@ pub(super) mod tests {
                 .unwrap_or_else(|error| panic!("{}: {error}", note.name));
             doc.validate_public_baseline(&baseline)
                 .unwrap_or_else(|error| panic!("{} once written: {error}", note.name));
-
-            let unaware = Ydoc::wire();
-            unaware.apply(&baseline).expect("the note applies");
-            let refused = unaware.validate_public_baseline(&baseline).is_err();
-            assert!(refused, "{}", note.name);
         }
-    }
-
-    #[test]
-    fn writes_the_body_root_as_before_when_the_document_does_not_read_sequences() {
-        let note = &notes()[0];
-        let unaware = Ydoc::wire();
-        unaware
-            .apply(&stored(note).encode_full_state())
-            .expect("the note applies");
-        unaware.richdoc_append_paragraph("under body");
-        let written = unaware.project(ContentKind::Richdoc).expect("it writes");
-        assert_eq!(written.content, "under body\n");
     }
 
     #[test]
     fn refuses_a_sequence_note_that_holds_any_item_under_body() {
         let note = empty_note();
         assert!(admitted(&note).is_ok());
-        note.richdoc_append_paragraph("under body");
+        under_body(&note, "under body");
         assert!(admitted(&note).is_err());
 
         let note = empty_note();
-        note.richdoc_append_paragraph("under body");
+        under_body(&note, "under body");
         note.richdoc_remove_block(0);
         assert!(admitted(&note).is_err());
 
@@ -1497,7 +1488,7 @@ pub(super) mod tests {
 
     #[test]
     fn refuses_sequence_roots_on_a_note_whose_body_is_under_body() {
-        let doc = Ydoc::wire().reading_body_sequence();
+        let doc = Ydoc::wire();
         doc.richdoc_append_paragraph("under body");
         let meta = doc.doc.get_or_insert_map(ROOT_META);
         meta.insert(
@@ -1527,7 +1518,7 @@ pub(super) mod tests {
 
         let letter_and_delete = [note.encode_full_state(), DELETES_FIRST_UNIT.to_vec()];
         let baseline = merge_updates(&letter_and_delete).expect("they merge");
-        let empty = Ydoc::wire().reading_body_sequence();
+        let empty = Ydoc::wire();
         assert!(splits_a_letter(&empty, &baseline));
     }
 
@@ -1863,7 +1854,7 @@ pub(super) mod tests {
     #[test]
     fn reads_body_when_a_copy_marked_2_holds_its_text_only_there() {
         let copy = empty_note();
-        copy.richdoc_append_paragraph("Written before the marker");
+        under_body(&copy, "Written before the marker");
         assert!(copy.body_sequence_roots().is_some());
         assert_eq!(live_items(&copy), 0);
         let written = copy.project(ContentKind::Richdoc).expect("it writes");
@@ -1876,7 +1867,7 @@ pub(super) mod tests {
         let note = &notes()[0];
         let markdown = note.markdown.as_deref().expect("it is recorded");
         let doc = stored(note);
-        doc.richdoc_append_paragraph("stray");
+        under_body(&doc, "stray");
         let written = doc.project(ContentKind::Richdoc).expect("it writes");
         assert_eq!(written.content, markdown);
         assert!(admitted(&doc).is_err());
@@ -1891,7 +1882,7 @@ pub(super) mod tests {
         var_string(&mut version, "2.0");
         version.push(0);
 
-        let doc = Ydoc::wire().reading_body_sequence();
+        let doc = Ydoc::wire();
         doc.apply(&version).expect("the version applies");
         let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
         sequence.insert(&mut doc.doc.transact_mut(), 0, "letters");

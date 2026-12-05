@@ -1687,30 +1687,6 @@ fn a_hosted_pull_learns_the_scope_then_reads_its_rows_and_backfills() {
 }
 
 #[test]
-fn a_hosted_log_page_tells_whether_the_relay_vouches_for_format_two_notes() {
-    let pages = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let served = Arc::clone(&pages);
-    let server = FakeServer::start(move |request| {
-        let page = hosted_feed(&request);
-        match served.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
-            0 => page.with_header("x-dohc-format-two-notes", "1"),
-            _ => page,
-        }
-    });
-    let transport = transport(&server).hosted();
-    let pull = || {
-        transport
-            .pull_hosted(hosted_pull(Some(SCOPE_TOKEN), None))
-            .expect("a page under the current scope")
-    };
-    assert_eq!(transport.vouches_format_two_notes(), None);
-    pull();
-    assert_eq!(transport.vouches_format_two_notes(), Some(true));
-    pull();
-    assert_eq!(transport.vouches_format_two_notes(), Some(false));
-}
-
-#[test]
 fn a_hosted_transport_sends_the_log_blobs_and_coordinates_to_the_hosted_feed() {
     let bytes = b"hosted bytes".to_vec();
     let sha256 = hex_sha256(&bytes);
@@ -2077,36 +2053,4 @@ fn share_blobs_widens_after_small_blobs_and_narrows_after_a_large_blob_or_a_fail
         22,
         "the transport asked the relay for a blob it did not answer"
     );
-}
-
-#[test]
-fn a_log_page_tells_whether_the_relay_vouches_for_format_two_notes() {
-    let pages = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let served = Arc::clone(&pages);
-    let server = FakeServer::start(move |_| {
-        let page = log_page(Vec::new(), 0, false);
-        match served.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
-            0 => page.with_header("x-dohc-format-two-notes", "1"),
-            _ => page,
-        }
-    });
-    let transport = transport(&server);
-    let pull = || {
-        transport
-            .pull(PullRequest {
-                include_work_references: false,
-                reference_after: None,
-                workspace_id: "ws".to_owned(),
-                replication_epoch: "epoch".to_owned(),
-                stream_identity: "stream".to_owned(),
-                cursor: 0,
-                limit: 1,
-            })
-            .expect("an empty log page")
-    };
-    assert_eq!(transport.vouches_format_two_notes(), None);
-    pull();
-    assert_eq!(transport.vouches_format_two_notes(), Some(true));
-    pull();
-    assert_eq!(transport.vouches_format_two_notes(), Some(false));
 }

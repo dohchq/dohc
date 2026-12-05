@@ -144,6 +144,7 @@ type EngineDocOpenOutcome =
       objectId: string | null;
       versionId: string | null;
       artifactAssets: readonly ArtifactAssetDescriptor[];
+      keptEditsPath: string | null;
       readArtifactAsset: EngineYDocBinding["readArtifactAsset"];
       flushPendingLocalUpdates: EngineYDocBinding["flushPendingLocalUpdates"];
     }
@@ -160,7 +161,7 @@ type EngineDocOpenOutcome =
   | { kind: "live-host-unavailable" }
   | { kind: "shared-waiting"; waiting: SharedDocumentOpenState }
   | { kind: "engine-may-hold-document" }
-  | { kind: "engine-refused-open"; detail: string }
+  | { kind: "engine-refused-open"; detail: string; message?: string }
   | { kind: "artifact-assets-invalid" }
   | { kind: "removal-in-progress"; removal: EngineRemovalInProgress };
 
@@ -208,6 +209,7 @@ function makeTransport(
         ...(result.objectId ? { objectId: result.objectId } : {}),
         ...(result.versionId ? { versionId: result.versionId } : {}),
         ...(result.artifactAssets ? { artifactAssets: result.artifactAssets } : {}),
+        ...(result.keptEditsPath ? { keptEditsPath: result.keptEditsPath } : {}),
         ...(result.available && result.lineageGeneration !== undefined
           ? { lineageGeneration: result.lineageGeneration }
           : {}),
@@ -546,6 +548,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     pairedInstalls: bound.pairedInstalls,
     versionId: bound.versionId,
     artifactAssets,
+    keptEditsPath: bound.keptEditsPath,
     readArtifactAsset: (descriptor) => bound.readArtifactAsset(descriptor),
     flushPendingLocalUpdates: () => bound.flushPendingLocalUpdates(),
   });
@@ -1426,7 +1429,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
             } else if (bound.engineMayHoldDocument) {
               setOutcome({ kind: "engine-may-hold-document" });
             } else if (bound.engineRefusedOpen) {
-              setOutcome({ kind: "engine-refused-open", detail: bound.engineRefusedOpen.detail });
+              setOutcome({ kind: "engine-refused-open", ...bound.engineRefusedOpen });
             } else if (bound.removalInProgress) {
               writesRefused.current = true;
               setOutcome({

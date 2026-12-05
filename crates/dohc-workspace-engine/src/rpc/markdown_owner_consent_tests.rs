@@ -493,12 +493,10 @@ async fn adopted_rpc_fixture() -> (
     LiveObjectBinding,
     String,
 ) {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use dohc_engine_collab::{ContentKind, Ydoc};
+    use dohc_engine_collab::ContentKind;
     use dohc_engine_domain::{VersionedTextStore, WriteText};
     use dohc_engine_storage::{EngineStore, StorageError, hex_sha256};
     use dohc_engine_testkit::{ScratchDir, engine_db_path};
-    use yrs::{Map, ReadTxn, Transact, updates::decoder::Decode};
     let scratch = ScratchDir::new().unwrap();
     let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     crate::root_binding::write_root_binding(scratch.path(), token).unwrap();
@@ -508,28 +506,9 @@ async fn adopted_rpc_fixture() -> (
     .unwrap();
     let source = data["source"].as_str().unwrap().to_owned();
     let source_sha = hex_sha256(source.as_bytes());
-    let wire = yrs::Doc::new();
-    wire.transact_mut()
-        .apply_update(
-            yrs::Update::decode_v1(
-                &STANDARD
-                    .decode(data["checkpoint"].as_str().unwrap())
-                    .unwrap(),
-            )
-            .unwrap(),
-        )
+    let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
+    doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, &source)
         .unwrap();
-    for key in ["dohcLineageEpoch", "dohcMarkdownSourceReader"] {
-        wire.get_or_insert_map("meta")
-            .remove(&mut wire.transact_mut(), key);
-    }
-    let doc = Ydoc::wire();
-    doc.apply(
-        &wire
-            .transact()
-            .encode_state_as_update_v1(&yrs::StateVector::default()),
-    )
-    .unwrap();
     let key = DocKey::new("w", "main", "note").unwrap();
     let db = engine_db_path(&scratch).unwrap();
     let mut store = EngineStore::open(&db, 1).unwrap();

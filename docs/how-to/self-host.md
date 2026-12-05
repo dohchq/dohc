@@ -721,10 +721,7 @@ Upgrade the server to serve that desktop again.
 A desktop older than that stops syncing and asks its user to update dohc. Its changes stay on that computer and sync once it is updated.
 Phones and share pages keep working. `GET /ready` reports the setting as `engineApiMin`.
 
-The server writes and accepts notes in the newer format by default, and desktops that sync with it start new notes in it.
-Owners move their older notes over with **Convert notes** in Settings.
-Three settings control the format: `DOHC_RELAY_BODY_SEQUENCE_NOTES`, `DOHC_ENGINE_NOTE_BODY_SEQUENCE` and `DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE`. Each is on unless set to `0`.
-Keep the first two on while the floor is 2, because desktops at version 2 convert notes to the newer format.
+The server writes and accepts notes in the newer format, and desktops that sync with it start new notes in it.
 To let a desktop older than version 2 sync for a while, set `DOHC_RELAY_ENGINE_API_MIN=1` and restart.
 
 Save an encrypted relay snapshot online while the deployment keeps running:

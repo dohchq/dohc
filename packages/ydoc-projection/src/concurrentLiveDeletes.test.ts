@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import * as encoding from "lib0/encoding";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { markdownToYDoc } from "./import-export.js";
+import { formatOneNote } from "./import-export.js";
 import {
   createLiveMarkdownHistoryValidator,
   createLiveMarkdownJournalValidator,
@@ -29,7 +29,7 @@ const admit = createLiveMarkdownJournalValidator(WORKER_LIVE_VALIDATION_POLICY);
 
 /** A note loaded by several clients. Each local transaction's update event is one row, as an editor's provider sends it. */
 function session(markdown: string) {
-  const base = markdownToYDoc(markdown, { clientID: 1 });
+  const base = formatOneNote(markdown, { clientID: 1 });
   const baseline = Y.encodeStateAsUpdate(base);
   base.destroy();
   const rows: Uint8Array[] = [];

@@ -151,6 +151,7 @@ export interface EngineYdocProviderSession {
   // The resumed lineage holds updates its workspace file may not, so the
   // consumer settles it before it reports the document saved.
   readonly unsettled: boolean;
+  readonly keptEditsPath?: string | null;
   /**
    * With `head` and `lineage` both absent, the format the engine has a note start in when the
    * caller creates its file here: the format it would seed the file in once capture records it.
@@ -505,6 +506,7 @@ export async function openEngineYdocProviderSession(
     },
     lineage: session.lineage,
     unsettled: session.unsettled,
+    keptEditsPath: session.keptEditsPath,
     newNoteSchemaVersion: session.newNoteSchemaVersion,
 
     applyLocalUpdate(update, applyOptions) {

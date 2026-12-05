@@ -1,12 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import * as Y from "yjs";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import type { LiveAuthorSnapshot } from "@dohc/live-session-contract/live-authorship";
-import {
-  admitBodySequenceNotes,
-  createLiveMarkdownJournalValidator,
-} from "@dohc/ydoc-projection/live-journal-validation";
+import { createLiveMarkdownJournalValidator } from "@dohc/ydoc-projection/live-journal-validation";
 import {
   changeMadeBy,
   openPerson,
@@ -24,14 +21,12 @@ import { createLiveRooms } from "./liveRoom.js";
 import type { NamedFrameRoomHost } from "./namedLiveFrameHost.js";
 import type { NamedFrameHostSession, NamedFrameSync } from "./namedLiveFrameSession.js";
 import type { StorageContext } from "./storage/context.js";
-import { liveRoomPauseCopy, liveRoomPaused, liveRoomPauses } from "./storage/liveRoomPauses.js";
+import { liveRoomPaused } from "./storage/liveRoomPauses.js";
 import type { LiveRoomAuthority } from "./storage/types.js";
 
 type Fixture = ReturnType<typeof registered>;
 const open: Fixture[] = [];
 const rooms: { close(): Promise<void> }[] = [];
-beforeAll(() => admitBodySequenceNotes(true));
-afterAll(() => admitBodySequenceNotes(false));
 afterEach(async () => {
   await Promise.all(rooms.splice(0).map((room) => room.close()));
   for (const fixture of open.splice(0)) fixture.close();
@@ -123,10 +118,7 @@ function join(f: Fixture, room: ReturnType<typeof createLiveRooms>, sender: Live
 }
 
 /** A format-2 note registered on the relay, and a room for it that saves when its people leave. */
-function noteInARoom({
-  policy: limits = policy,
-  ...options
-}: { pauseAfterMs?: number; policy?: typeof policy } = {}) {
+function noteInARoom({ policy: limits = policy }: { policy?: typeof policy } = {}) {
   const baseline = seededNote();
   const f = registered({ deployment: true, baselineBytes: baseline });
   open.push(f);
@@ -138,7 +130,6 @@ function noteInARoom({
     policy: limits,
     validate: createLiveMarkdownJournalValidator(limits),
     saveEveryMs: 3_600_000,
-    ...options,
     log() {},
     openSaver: async () => ownerCapture(f),
   });
@@ -250,58 +241,4 @@ it("a room refuses one change of 400,000 values at once for capacity, keeps taki
   for (const bytes of [baseline, ...saves]) Y.applyUpdate(saved, bytes);
   expect(saved.getMap("containers").has("X.title")).toBe(false);
   saved.destroy();
-});
-
-it("with the setting turned off, a room refuses each change to a format-2 note at once and does not pause it; on again, it takes them", async () => {
-  const { baseline, f, room } = noteInARoom();
-  const session = join(f, room, [{ kind: "human", humanId: "ana", humanName: "Ana" }]);
-  await session.openSync(Y.encodeStateVector(new Y.Doc()), signal);
-  const changes = [
-    changeMadeBy(baseline, 77, ({ sequence }) => sequence.insert(2, "x"))!,
-    changeMadeBy(baseline, 78, ({ doc }) => doc.getMap("frontmatter").set("status", "done"))!,
-  ];
-  admitBodySequenceNotes(false);
-  try {
-    for (const change of changes)
-      expect(await submitted(session, change)).toEqual({
-        result: "refused",
-        reason: "invalid-update",
-      });
-  } finally {
-    admitBodySequenceNotes(true);
-  }
-  expect(paused(f)).toBe(false);
-  for (const change of changes)
-    expect(await submitted(session, change)).toMatchObject({ result: "success" });
-  session.close();
-  await room.close();
-  expect(paused(f)).toBe(false);
-  expect(f.journalRows().journal).toHaveLength(1);
-});
-
-it("after the setting goes off, a room cannot save the changes it had taken to a format-2 note, and pauses the note with them in its copy", async () => {
-  const { baseline, f, room } = noteInARoom({ pauseAfterMs: 0 });
-  const session = join(f, room, [{ kind: "human", humanId: "ana", humanName: "Ana" }]);
-  await session.openSync(Y.encodeStateVector(new Y.Doc()), signal);
-  const typed = changeMadeBy(baseline, 77, ({ sequence }) => sequence.insert(2, "kept"))!;
-  expect(await submitted(session, typed)).toMatchObject({ result: "success" });
-  admitBodySequenceNotes(false);
-  try {
-    session.close();
-    await vi.waitFor(() => expect(paused(f)).toBe(true));
-  } finally {
-    admitBodySequenceNotes(true);
-  }
-  const storage = f.storage as StorageContext;
-  const [pause] = liveRoomPauses(storage, "workspace");
-  expect(pause).toMatchObject({ cause: "failing", refusal: null });
-  const copy = new Y.Doc({ gc: false });
-  Y.applyUpdate(copy, liveRoomPauseCopy(storage, "workspace", pause!.pauseId)!);
-  const kept = new Y.Doc({ gc: false });
-  Y.applyUpdate(kept, baseline);
-  Y.applyUpdate(kept, typed);
-  expect(storedReading(copy)).toEqual(storedReading(kept));
-  expect(f.journalRows().journal).toHaveLength(0);
-  copy.destroy();
-  kept.destroy();
 });

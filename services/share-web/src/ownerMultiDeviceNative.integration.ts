@@ -722,11 +722,14 @@ it("preserves and delivers owner drafts across two real native replicas and auth
       Y.applyUpdate(local, baseline);
       function append(text: string) {
         const before = Y.encodeStateVector(local),
-          paragraph = new Y.XmlElement("paragraph"),
-          content = new Y.XmlText();
-        content.insert(0, text);
-        paragraph.insert(0, [content]);
-        local.getXmlFragment("body").push([paragraph]);
+          sequence = local.getText("sequence"),
+          paragraph = new Y.XmlElement<Record<string, string | string[]>>("block");
+        paragraph.setAttribute("type", "paragraph");
+        paragraph.setAttribute("path", []);
+        local.transact(() => {
+          sequence.insertEmbed(sequence.length, paragraph);
+          sequence.insert(sequence.length, text);
+        });
         return Y.encodeStateAsUpdate(local, before);
       }
       const divergent = append("Owner B offline edit");
@@ -905,7 +908,7 @@ it("preserves and delivers owner drafts across two real native replicas and auth
       // application, and the owner's page keeps it until the accepted state holds it.
       Y.applyUpdate(local, convergedB.initialUpdate);
       const beforeDelete = Y.encodeStateVector(local);
-      local.getXmlFragment("body").delete(0, local.getXmlFragment("body").length);
+      local.getText("sequence").delete(0, local.getText("sequence").length);
       const deletion = Y.encodeStateAsUpdate(local, beforeDelete);
       expect(Y.encodeStateVector(local)).toEqual(beforeDelete);
       const deleted = await reopened.appendDraft("delete-only", deletion);

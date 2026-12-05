@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import * as Y from "yjs";
-import { getDohcYDocBodyFragment } from "@dohc/ydoc-projection/body-fragment";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import {
   createLiveFrameSession,
@@ -19,7 +18,6 @@ import type { LiveAuthorContext } from "@dohc/live-session-contract";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { bodySequenceReading } from "@dohc/ydoc-projection/body-sequence-yjs";
 import {
-  admitBodySequenceNotes,
   createLiveMarkdownJournalValidator,
   liveEditRefusal,
   WORKER_LIVE_VALIDATION_POLICY,
@@ -70,19 +68,13 @@ function provider(options = limits(), context?: LiveAuthorContext) {
   return value;
 }
 function document(text: string) {
-  const doc = new Y.Doc();
-  const paragraph = new Y.XmlElement("paragraph"),
-    content = new Y.XmlText();
-  content.insert(0, text);
-  paragraph.insert(0, [content]);
-  getDohcYDocBodyFragment(doc).insert(0, [paragraph]);
+  const doc = markdownToYDoc(text);
   cleanup.push(() => doc.destroy());
   return doc;
 }
 function edit(value: Provider, text: string) {
-  const paragraph = getDohcYDocBodyFragment(value.doc).get(0) as Y.XmlElement;
-  const content = paragraph.get(0) as Y.XmlText;
-  content.insert(content.length, text);
+  const sequence = value.doc.getText("sequence");
+  sequence.insert(sequence.length, text);
 }
 function peer(
   value: Provider,
@@ -371,9 +363,7 @@ describe("named live browser provider", () => {
     await host.greet();
     expect(value.state().status).toBe("syncing");
     await host.initial(doc);
-    expect(getDohcYDocBodyFragment(value.doc).toString()).toBe(
-      getDohcYDocBodyFragment(doc).toString(),
-    );
+    expect(bodySequenceReading(value.doc)).toBe(bodySequenceReading(doc));
     expect(value.state()).toMatchObject({ status: "live", binding, pendingUpdates: 0 });
     expect(host.submissions()).toHaveLength(0);
   });
@@ -427,9 +417,7 @@ describe("named live browser provider", () => {
         lastApplied: null,
       });
       Y.applyUpdate(doc, item.bytes);
-      expect(getDohcYDocBodyFragment(value.doc).toString()).toBe(
-        getDohcYDocBodyFragment(doc).toString(),
-      );
+      expect(bodySequenceReading(value.doc)).toBe(bodySequenceReading(doc));
       await host.ack(item);
       expect(value.state()).toMatchObject({
         status: "live",
@@ -541,7 +529,7 @@ describe("named live browser provider", () => {
     await host.submitted();
     host.route.disconnect();
     await host.route.settled();
-    const before = getDohcYDocBodyFragment(value.doc).toString();
+    const before = bodySequenceReading(value.doc);
     const second = peer(value, 2);
     await second.greet();
     await second.initial(document("RESTORED"), { ...binding, restoreFenceGeneration: 1 });
@@ -550,7 +538,7 @@ describe("named live browser provider", () => {
       reason: "binding-changed",
       pendingUpdates: 1,
     });
-    expect(getDohcYDocBodyFragment(value.doc).toString()).toBe(before);
+    expect(bodySequenceReading(value.doc)).toBe(before);
     expect(() => peer(value, 3)).toThrow("cannot reconnect");
   });
   it.each(["route-fenced", "protocol-invalid"] as const)(
@@ -559,10 +547,10 @@ describe("named live browser provider", () => {
       const { value, host } = await live();
       edit(value, " draft");
       await host.submitted();
-      const before = getDohcYDocBodyFragment(value.doc).toString();
+      const before = bodySequenceReading(value.doc);
       await host.send({ kind: "close", reason });
       expect(value.state()).toMatchObject({ status: "quarantined", reason, pendingUpdates: 1 });
-      expect(getDohcYDocBodyFragment(value.doc).toString()).toBe(before);
+      expect(bodySequenceReading(value.doc)).toBe(before);
       expect(host.isClosed()).toBe(true);
     },
   );
@@ -601,42 +589,11 @@ describe("named live browser provider", () => {
     edit(value, " mine");
     await host.ack(await host.submitted(), 1, 4);
     const before = Y.encodeStateVector(doc);
-    const content = (getDohcYDocBodyFragment(doc).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    const content = doc.getText("sequence");
     content.insert(content.length, " peer");
     await host.transfer("applied-update", Y.encodeStateAsUpdate(doc, before), 3);
-    expect(getDohcYDocBodyFragment(value.doc).toString()).toContain("peer");
+    expect(bodySequenceReading(value.doc)).toContain("peer");
     expect(value.state().pendingUpdates).toBe(0);
-  });
-  it("tells the page when someone deletes the paragraph it was typing in", async () => {
-    const { value, host, doc } = await live();
-    const removed: string[] = [];
-    value.onRemovedText((text) => removed.push(text.text));
-    edit(value, " mine");
-    await host.ack(await host.submitted(), 1, 4);
-    const before = Y.encodeStateVector(doc);
-    getDohcYDocBodyFragment(doc).delete(0, 1);
-    await host.transfer("applied-update", Y.encodeStateAsUpdate(doc, before), 5);
-
-    expect(getDohcYDocBodyFragment(value.doc).length).toBe(0);
-    expect(removed).toEqual([" mine"]);
-  });
-  it("tells a desktop whose editor typed through the page that its text was removed", async () => {
-    const { value, host, doc } = await live();
-    const removed: string[] = [];
-    value.onRemovedText((text) => removed.push(text.text));
-    const editor = new Y.Doc();
-    cleanup.push(() => editor.destroy());
-    Y.applyUpdate(editor, Y.encodeStateAsUpdate(value.doc));
-    const before = Y.encodeStateVector(editor);
-    const line = (getDohcYDocBodyFragment(editor).get(0) as Y.XmlElement).get(0) as Y.XmlText;
-    line.insert(line.length, " from the editor");
-    value.doc.transact(() => Y.applyUpdate(value.doc, Y.encodeStateAsUpdate(editor, before)));
-    await host.ack(await host.submitted(), 1, 4);
-    const hostBefore = Y.encodeStateVector(doc);
-    getDohcYDocBodyFragment(doc).delete(0, 1);
-    await host.transfer("applied-update", Y.encodeStateAsUpdate(doc, hostBefore), 5);
-
-    expect(removed).toEqual([" from the editor"]);
   });
   it("says nothing when someone deletes a paragraph after seeing what the page typed", async () => {
     const { value, host, doc } = await live();
@@ -647,10 +604,10 @@ describe("named live browser provider", () => {
     Y.applyUpdate(doc, submitted.bytes);
     await host.ack(submitted, 1, 4);
     const before = Y.encodeStateVector(doc);
-    getDohcYDocBodyFragment(doc).delete(0, 1);
+    doc.getText("sequence").delete(0, doc.getText("sequence").length);
     await host.transfer("applied-update", Y.encodeStateAsUpdate(doc, before), 5);
 
-    expect(getDohcYDocBodyFragment(value.doc).length).toBe(0);
+    expect(value.doc.getText("sequence").length).toBe(0);
     expect(removed).toEqual([]);
   });
   it("refuses an ACK from an unattempted host epoch", async () => {
@@ -674,19 +631,18 @@ describe("named live browser provider", () => {
       reason: "pending-update-limit",
       pendingUpdates: 1,
     });
-    expect(getDohcYDocBodyFragment(value.doc).toString()).toContain("second");
+    expect(bodySequenceReading(value.doc)).toContain("second");
     // The review shows the refused edit beside the one still waiting.
     expect(value.unsentText()).toEqual({ text: " first second", deletes: false });
   });
   it("tells deleted words from removed formatting in a stopped draft", async () => {
     const { value, host } = await live(provider({ ...limits(), maxPendingUpdates: 1 }));
-    const content = () =>
-      (getDohcYDocBodyFragment(value.doc).get(0) as Y.XmlElement).get(0) as Y.XmlText;
-    content().format(0, 4, { bold: true });
+    const content = () => value.doc.getText("sequence");
+    content().format(1, 4, { bold: true });
     await host.ack(await host.submitted(), 1, 1);
-    content().format(0, 4, { bold: null });
+    content().format(1, 4, { bold: null });
     expect(value.unsentText()).toEqual({ text: "", deletes: false });
-    content().delete(0, 2);
+    content().delete(1, 2);
     expect(value.state()).toMatchObject({ status: "quarantined", reason: "pending-update-limit" });
     expect(value.unsentText()).toEqual({ text: "", deletes: true });
   });
@@ -696,16 +652,19 @@ describe("named live browser provider", () => {
     await host.greet();
     await host.initial(document("untrusted"), binding, 0, "00".repeat(32));
     expect(value.state()).toMatchObject({ status: "quarantined", reason: "digest-mismatch" });
-    expect(getDohcYDocBodyFragment(value.doc).length).toBe(0);
+    expect(value.doc.getText("sequence").length).toBe(0);
   });
   it("quarantines edits before initial sync", () => {
     const value = provider();
-    getDohcYDocBodyFragment(value.doc).insert(0, [new Y.XmlElement("paragraph")]);
+    const line = new Y.XmlElement<Record<string, string | string[]>>("block");
+    line.setAttribute("type", "paragraph");
+    line.setAttribute("path", []);
+    value.doc.getText("sequence").insertEmbed(0, line);
     expect(value.state()).toMatchObject({
       status: "quarantined",
       reason: "edit-while-unavailable",
     });
-    expect(getDohcYDocBodyFragment(value.doc).length).toBe(1);
+    expect(value.doc.getText("sequence").length).toBe(1);
   });
   describe("on the host's early state", () => {
     const early = (doc: Y.Doc, selected = binding) =>
@@ -733,7 +692,7 @@ describe("named live browser provider", () => {
       expect(value.state()).toMatchObject({ status: "disconnected", typingAhead: true, binding });
       edit(value, " draft");
       expect(value.state()).toMatchObject({ typingAhead: true, pendingUpdates: 1 });
-      const text = (getDohcYDocBodyFragment(host).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+      const text = host.getText("sequence");
       text.insert(text.length, " remote");
       context = { kind: "link", publicPrincipalId: "public-ana" };
       const route = peer(value);
@@ -741,14 +700,12 @@ describe("named live browser provider", () => {
       expect(route.submissions()).toHaveLength(0);
       await route.initial(host, binding, 5);
       expect(value.state()).toMatchObject({ status: "live", typingAhead: false });
-      expect(getDohcYDocBodyFragment(value.doc).toString()).toContain("draft");
-      expect(getDohcYDocBodyFragment(value.doc).toString()).toContain("remote");
+      expect(bodySequenceReading(value.doc)).toContain("draft");
+      expect(bodySequenceReading(value.doc)).toContain("remote");
       const sent = await route.submitted();
       expect(sent.begin).toMatchObject({ authorContext: context });
       Y.applyUpdate(host, sent.bytes);
-      expect(getDohcYDocBodyFragment(host).toString()).toBe(
-        getDohcYDocBodyFragment(value.doc).toString(),
-      );
+      expect(bodySequenceReading(host)).toBe(bodySequenceReading(value.doc));
       await route.ack(sent, 1, 6);
       expect(value.state().pendingUpdates).toBe(0);
     });
@@ -766,13 +723,13 @@ describe("named live browser provider", () => {
         pendingUpdates: 1,
         typingAhead: false,
       });
-      expect(getDohcYDocBodyFragment(value.doc).toString()).toContain("base draft");
+      expect(bodySequenceReading(value.doc)).toContain("base draft");
     });
     it("holds the note only once it has the whole of a state it took, and keeps holding it through a quarantine", async () => {
       expect(provider().state().holds).toBe(false);
       const host = document("base");
       const before = Y.encodeStateAsUpdate(host);
-      ((getDohcYDocBodyFragment(host).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(4, "!");
+      host.getText("sequence").insert(5, "!");
       const torn = provider();
       const partial = encodeLiveFrameSync(
         { binding, hostVector: Y.encodeStateVector(host), missingStateUpdate: before },
@@ -809,7 +766,7 @@ describe("named live browser provider", () => {
       );
       expect(value.seed(early(document("base")), 3)).toBe(false);
       expect(value.state().typingAhead).toBe(false);
-      expect(getDohcYDocBodyFragment(value.doc).length).toBe(0);
+      expect(value.doc.getText("sequence").length).toBe(0);
     });
   });
   it("ignores late frames from a retired route", async () => {
@@ -999,7 +956,7 @@ describe("named live browser provider", () => {
       const { value, host } = await live();
       host.route.disconnect();
       await host.route.settled();
-      const old = getDohcYDocBodyFragment(value.doc).toString(),
+      const old = bodySequenceReading(value.doc),
         second = peer(value, 2);
       await second.greet();
       const selected =
@@ -1016,7 +973,7 @@ describe("named live browser provider", () => {
         reason: field === "lineageClaimId" ? "lineage-replaced" : "binding-changed",
       });
       expect(value.replacement()).toEqual(field === "lineageClaimId" ? selected : null);
-      expect(getDohcYDocBodyFragment(value.doc).toString()).toBe(old);
+      expect(bodySequenceReading(value.doc)).toBe(old);
     },
   );
   it("refuses a sync payload that does not cover its claimed host vector", async () => {
@@ -1047,7 +1004,7 @@ describe("named live browser provider", () => {
     await host.initial(document("base"), binding, 7);
     expect(value.state()).toMatchObject({ status: "disconnected", binding });
     expect(host.frames.some((frame) => frame.kind === "sync-applied")).toBe(false);
-    const before = getDohcYDocBodyFragment(value.doc).toString();
+    const before = bodySequenceReading(value.doc);
     const second = peer(value, 2);
     await second.greet();
     await second.initial(document("restored"), { ...binding, restoreFenceGeneration: 1 }, 8);
@@ -1056,7 +1013,7 @@ describe("named live browser provider", () => {
       reason: "binding-changed",
       binding,
     });
-    expect(getDohcYDocBodyFragment(value.doc).toString()).toBe(before);
+    expect(bodySequenceReading(value.doc)).toBe(before);
   });
   it("retains the sync cursor when a document observer retires the route", async () => {
     const value = provider(),
@@ -1096,10 +1053,10 @@ describe("named live browser provider", () => {
     const first = await host.submitted();
     edit(value, " second");
     const before = Y.encodeStateVector(doc);
-    const content = (getDohcYDocBodyFragment(doc).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    const content = doc.getText("sequence");
     content.insert(content.length, " peer");
     await host.transfer("applied-update", Y.encodeStateAsUpdate(doc, before), 1);
-    expect(getDohcYDocBodyFragment(value.doc).toString()).toContain("peer");
+    expect(bodySequenceReading(value.doc)).toContain("peer");
     edit(value, " third");
     edit(value, " fourth");
     expect(value.state().pendingUpdates).toBe(2);
@@ -1115,11 +1072,9 @@ describe("named live browser provider", () => {
     expect(value.state()).toMatchObject({ status: "live", pendingUpdates: 0, pendingBytes: 0 });
     expect(host.submissions()).toHaveLength(2);
     for (const item of [first, merged]) Y.applyUpdate(doc, item.bytes);
-    expect(getDohcYDocBodyFragment(value.doc).toString()).toBe(
-      getDohcYDocBodyFragment(doc).toString(),
-    );
-    expect(getDohcYDocBodyFragment(value.doc).toString()).toContain("first second");
-    expect(getDohcYDocBodyFragment(value.doc).toString()).toContain("third fourth");
+    expect(bodySequenceReading(value.doc)).toBe(bodySequenceReading(doc));
+    expect(bodySequenceReading(value.doc)).toContain("first second");
+    expect(bodySequenceReading(value.doc)).toContain("third fourth");
   });
   it("resends a retried update unchanged while later edits merge behind it", async () => {
     const { value, host, doc } = await live();
@@ -1149,10 +1104,8 @@ describe("named live browser provider", () => {
     const merged = await host.submitted(3);
     Y.applyUpdate(doc, first.bytes);
     Y.applyUpdate(doc, merged.bytes);
-    expect(getDohcYDocBodyFragment(doc).toString()).toBe(
-      getDohcYDocBodyFragment(value.doc).toString(),
-    );
-    expect(getDohcYDocBodyFragment(value.doc).toString()).toContain("base draft a b c");
+    expect(bodySequenceReading(doc)).toBe(bodySequenceReading(value.doc));
+    expect(bodySequenceReading(value.doc)).toContain("base draft a b c");
   });
   it("keeps a lone sent update unchanged when admission was unavailable and edits follow", async () => {
     const { value, host, doc } = await live();
@@ -1183,10 +1136,8 @@ describe("named live browser provider", () => {
     expect(value.state()).toMatchObject({ status: "live", pendingUpdates: 0, pendingBytes: 0 });
     Y.applyUpdate(doc, first.bytes);
     Y.applyUpdate(doc, merged.bytes);
-    expect(getDohcYDocBodyFragment(doc).toString()).toBe(
-      getDohcYDocBodyFragment(value.doc).toString(),
-    );
-    expect(getDohcYDocBodyFragment(value.doc).toString()).toContain("base draft a b");
+    expect(bodySequenceReading(doc)).toBe(bodySequenceReading(value.doc));
+    expect(bodySequenceReading(value.doc)).toContain("base draft a b");
   });
   it("starts another update when merging would pass the update byte limit", async () => {
     const { value, host, doc } = await live();
@@ -1205,9 +1156,7 @@ describe("named live browser provider", () => {
     await host.ack(third, 1, 3);
     expect(value.state()).toMatchObject({ status: "live", pendingUpdates: 0, pendingBytes: 0 });
     for (const item of [first, second, third]) Y.applyUpdate(doc, item.bytes);
-    expect(getDohcYDocBodyFragment(doc).toString()).toBe(
-      getDohcYDocBodyFragment(value.doc).toString(),
-    );
+    expect(bodySequenceReading(doc)).toBe(bodySequenceReading(value.doc));
   });
   it("splits a burst at the host's smaller update limit and delivers all of it", async () => {
     const options = limits(),
@@ -1234,9 +1183,7 @@ describe("named live browser provider", () => {
     expect(sent.length).toBeGreaterThan(2);
     expect(value.state()).toMatchObject({ status: "live", pendingBytes: 0 });
     for (const item of sent) Y.applyUpdate(doc, item.bytes);
-    expect(getDohcYDocBodyFragment(doc).toString()).toBe(
-      getDohcYDocBodyFragment(value.doc).toString(),
-    );
+    expect(bodySequenceReading(doc)).toBe(bodySequenceReading(value.doc));
   });
   it("keeps every merged edit in the draft when the merged update is refused", async () => {
     const { value, host } = await live();
@@ -1259,7 +1206,7 @@ describe("named live browser provider", () => {
       reason: "provenance-refused",
       pendingUpdates: 1,
     });
-    expect(getDohcYDocBodyFragment(value.doc).toString()).toContain("base first second third");
+    expect(bodySequenceReading(value.doc)).toContain("base first second third");
   });
   it("merges only edits recorded under the same context", async () => {
     let current: LiveAuthorContext = { kind: "link", publicPrincipalId: "public-ana" };
@@ -1293,14 +1240,12 @@ describe("named live browser provider", () => {
     const merged = await host.submitted(2);
     Y.applyUpdate(doc, first.bytes);
     Y.applyUpdate(doc, merged.bytes);
-    expect(getDohcYDocBodyFragment(doc).toString()).toBe(
-      getDohcYDocBodyFragment(value.doc).toString(),
-    );
+    expect(bodySequenceReading(doc)).toBe(bodySequenceReading(value.doc));
   });
   it("records a peer update cursor before a synchronous observer disconnects", async () => {
     const { value, host, doc } = await live();
     const before = Y.encodeStateVector(doc);
-    const content = (getDohcYDocBodyFragment(doc).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    const content = doc.getText("sequence");
     content.insert(content.length, " peer");
     value.doc.once("update", () => host.route.disconnect());
     await host.transfer("applied-update", Y.encodeStateAsUpdate(doc, before), 7);
@@ -1318,23 +1263,23 @@ describe("named live browser provider", () => {
         status: "quarantined",
         reason: "pending-update-limit",
       });
-      expect(getDohcYDocBodyFragment(value.doc).toString()).toContain("larger than one byte");
+      expect(bodySequenceReading(value.doc)).toContain("larger than one byte");
       expect(host.submissions()).toHaveLength(0);
       expect(value.unsentText()).toEqual({ text: " larger than one byte", deletes: false });
     } else {
       const { value, host } = await live();
-      const before = getDohcYDocBodyFragment(value.doc).toString();
+      const before = bodySequenceReading(value.doc);
       await host.route.receive(new Uint8Array(1025));
       expect(value.state()).toMatchObject({ status: "quarantined", reason: "inbound-limit" });
-      expect(getDohcYDocBodyFragment(value.doc).toString()).toBe(before);
+      expect(bodySequenceReading(value.doc)).toBe(before);
     }
   });
   it("refuses a malformed Yjs update before applying it", async () => {
     const { value, host } = await live();
-    const before = getDohcYDocBodyFragment(value.doc).toString();
+    const before = bodySequenceReading(value.doc);
     await host.transfer("applied-update", new Uint8Array([255]), 1);
     expect(value.state()).toMatchObject({ status: "quarantined", reason: "invalid-frame" });
-    expect(getDohcYDocBodyFragment(value.doc).toString()).toBe(before);
+    expect(bodySequenceReading(value.doc)).toBe(before);
   });
 });
 
@@ -1488,7 +1433,7 @@ it("bounds pending application resubmissions and retains the draft at the attemp
     reason: "delivery-attempt-limit",
     pendingUpdates: 1,
   });
-  expect(getDohcYDocBodyFragment(value.doc).toString()).toContain("draft");
+  expect(bodySequenceReading(value.doc)).toContain("draft");
   await vi.advanceTimersByTimeAsync(20_000);
   expect(host.submissions()).toHaveLength(2);
   expect(vi.getTimerCount()).toBe(0);
@@ -1496,7 +1441,7 @@ it("bounds pending application resubmissions and retains the draft at the attemp
 
 describe("a format-2 note in the browser provider", () => {
   const note = (markdown: string) => {
-    const doc = markdownToYDoc(markdown, { bodySequence: true });
+    const doc = markdownToYDoc(markdown);
     cleanup.push(() => doc.destroy());
     return doc;
   };
@@ -1605,8 +1550,6 @@ describe("a format-2 note in the browser provider", () => {
   });
 
   it("sends a replacement after its line's new boundary, and a refused replacement keeps the text", async () => {
-    admitBodySequenceNotes(true);
-    cleanup.push(() => admitBodySequenceNotes(false));
     const doc = note("Second line.");
     doc.transact(() => sequenceOf(doc).insert(0, "First "));
     const checkpoint = Y.encodeStateAsUpdate(doc);

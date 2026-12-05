@@ -1,7 +1,7 @@
 import { exceedsLiveMarkdownLimit, exceedsUtf8Bytes } from "@dohc/live-session-contract";
 import { digest } from "lib0/hash/sha256";
 import type * as Y from "yjs";
-import { markdownToYDoc, yDocToMarkdown } from "./import-export.js";
+import { markdownToYDoc, NoteDoesNotFitError, yDocToMarkdown } from "./import-export.js";
 import { canPreserveMarkdownSource, omitsFinalMarkdownNewline } from "./artifact-markdown-guard.js";
 
 export const SOURCE_META_KEYS = [
@@ -85,7 +85,7 @@ export function resolveMarkdownSource(
           imported.destroy();
         }
       } catch (error) {
-        if (fatalUnexpectedErrors) throw error;
+        if (fatalUnexpectedErrors && !(error instanceof NoteDoesNotFitError)) throw error;
         result = { kind: "import-failed" };
       }
     }

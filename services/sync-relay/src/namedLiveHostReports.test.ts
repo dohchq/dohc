@@ -6,7 +6,15 @@ import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-
 import { createLiveHostReports } from "./namedLiveHostReports.js";
 import { createNamedFrameChanges, type NamedFrameNativeHost } from "./namedLiveFrameHost.js";
 import { createLiveTickets } from "./liveTickets.js";
-import { audience, binding, fixture, host, key, scope } from "./liveTickets.test-helper.js";
+import {
+  audience,
+  baselineBytes,
+  binding,
+  fixture,
+  host,
+  key,
+  scope,
+} from "./liveTickets.test-helper.js";
 import type { LiveHostConnectionCoordinate } from "./storage.js";
 import type { StorageContext } from "./storage/context.js";
 import { registerLiveDeliveryBaseline } from "./storage/liveDeliveryReservations.js";
@@ -109,7 +117,7 @@ function addSecondDocumentAndEditor(f: Fixture) {
         secondBinding.currentPath,
         "b".repeat(64),
         secondBinding.lineageClaimId,
-        new Uint8Array([0, 0]),
+        baselineBytes,
       );
     registerLiveDeliveryBaseline(context, secondBinding, host.hostId);
   });

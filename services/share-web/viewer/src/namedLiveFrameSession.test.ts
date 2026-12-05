@@ -2,7 +2,8 @@ import { createLiveBufferBudget } from "@dohc/live-session-contract/live-connect
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { getDohcYDocBodyFragment } from "@dohc/ydoc-projection/body-fragment";
+import { markdownToYDoc } from "@dohc/ydoc-projection";
+import { bodySequenceReading } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import {
   decodeLiveFrame,
@@ -65,12 +66,8 @@ function fixture(
     maxPendingUpdates: 8,
     maxDeliveryAttempts: 4,
   });
-  const doc = new Y.Doc();
-  const content = new Y.XmlText();
-  content.insert(0, "base");
-  const paragraph = new Y.XmlElement("paragraph");
-  paragraph.insert(0, [content]);
-  getDohcYDocBodyFragment(doc).insert(0, [paragraph]);
+  const doc = markdownToYDoc("base");
+  const content = doc.getText("sequence");
   const invalidated = new AbortController(),
     watchers = new Set<() => void>();
   const pulse = () => {
@@ -276,10 +273,8 @@ function fixture(
       result = "success";
     },
     edit(text: string) {
-      const content = (getDohcYDocBodyFragment(provider.doc).get(0) as Y.XmlElement).get(
-        0,
-      ) as Y.XmlText;
-      content.insert(content.length, text);
+      const sequence = provider.doc.getText("sequence");
+      sequence.insert(sequence.length, text);
     },
     peerEdit(text: string) {
       const vector = Y.encodeStateVector(doc);
@@ -309,9 +304,7 @@ function fixture(
 it("round-trips canonical V1 bytes and exact application ACK identity through the real provider and server", async () => {
   const f = fixture();
   await f.until(() => f.provider.state().status === "live");
-  expect(getDohcYDocBodyFragment(f.provider.doc).toString()).toBe(
-    getDohcYDocBodyFragment(f.doc).toString(),
-  );
+  expect(bodySequenceReading(f.provider.doc)).toBe(bodySequenceReading(f.doc));
   let original: Uint8Array | undefined;
   f.provider.doc.once("update", (bytes) => {
     original = bytes.slice();
@@ -330,9 +323,7 @@ it("round-trips canonical V1 bytes and exact application ACK identity through th
   await f.until(() => f.metrics().pulls === 1);
   f.peerEdit(" peer");
   await f.until(() => f.metrics().releases === 1);
-  expect(getDohcYDocBodyFragment(f.provider.doc).toString()).toBe(
-    getDohcYDocBodyFragment(f.doc).toString(),
-  );
+  expect(bodySequenceReading(f.provider.doc)).toBe(bodySequenceReading(f.doc));
   expect(f.submitted).toHaveLength(1);
 });
 
@@ -358,7 +349,7 @@ it("closes a terminal refusal and retains the browser draft", async () => {
   f.edit(" draft");
   await f.until(() => f.provider.state().status === "quarantined");
   expect(f.provider.state()).toMatchObject({ pendingUpdates: 1, lastApplied: null });
-  expect(getDohcYDocBodyFragment(f.provider.doc).toString()).toContain("draft");
+  expect(bodySequenceReading(f.provider.doc)).toContain("draft");
   await f.server.settled();
   expect(f.server.usage().closed).toBe(true);
   expect(f.hostClosed).toHaveBeenCalledTimes(1);

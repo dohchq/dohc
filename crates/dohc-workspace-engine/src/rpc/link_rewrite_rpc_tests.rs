@@ -79,13 +79,13 @@ async fn rpc_rewrite_and_undo_cancel_each_unpublished_source_job() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn markdown_hold_link_rename_reports_unchecked_and_undo_completes_safe_and_pristine_peers() {
     use dohc_engine_collab::{
-        ContentKind, DocKey, LocalAppend, MarkerCreation, Regime, WriterDocCache, Ydoc,
+        ContentKind, DocKey, LocalAppend, MarkerCreation, Regime, WriterDocCache,
     };
     let root = ScratchDir::new().unwrap();
     let binding = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     crate::root_binding::write_root_binding(&root, binding).unwrap();
     let db = engine_db_path(&root).unwrap();
-    let nested = format!("- parent\n  - child\n\n{BODY}");
+    let nested = "- parent\n  - child\n\n[[old#part|label]] [[./old.md]]\n".to_owned();
     let mut store = EngineStore::open(&db, 1).unwrap();
     store.bind_root_token(binding, &NoFaults).unwrap();
     VersionedTextStore::new(&mut store)
@@ -106,10 +106,8 @@ async fn markdown_hold_link_rename_reports_unchecked_and_undo_completes_safe_and
             .unwrap();
         std::fs::write(root.join(&path), source).unwrap();
         if object != "safe" {
-            let doc = Ydoc::wire();
-            doc.richdoc_wikilinks_after_markdown_for_test("- parent\n  - child", BODY)
-                .unwrap();
-            doc.preserve_folded_markdown_source(source).unwrap();
+            let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
+            doc.format_two_wikilinks_for_test(source).unwrap();
             let projection = doc.project(ContentKind::Richdoc).unwrap().content;
             assert_eq!(
                 doc.settled_markdown_source(&projection, || Ok::<_, ()>(Some(source.to_owned())))

@@ -5019,47 +5019,45 @@ mod tests {
 
     #[test]
     fn typing_a_collaborator_never_saw_survives_their_delete_in_a_format_two_note() {
-        crate::ydoc::reading_body_sequence_here(|| {
-            let fold = |doc: &Ydoc, file: &str| {
-                doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, file)
-                    .unwrap()
-            };
-            let ana = Ydoc::with_client_id(2);
-            use yrs::{Map as _, ReadTxn as _, Transact as _};
-            let marked = yrs::Doc::new();
-            let meta = marked.get_or_insert_map("meta");
-            meta.insert(&mut marked.transact_mut(), "schemaVersion", 2.0);
-            let marked = marked
-                .transact()
-                .encode_state_as_update_v1(&yrs::StateVector::default());
-            ana.apply(&marked).unwrap();
-            fold(&ana, "Hello\n\nKeep\n");
-            let line = ana.encode_full_state();
-            let ben = Ydoc::with_client_id(3);
-            ben.apply(&line).unwrap();
-            let typed = fold(&ana, "Hello world\n\nKeep\n");
-            let deleted = fold(&ben, "Keep\n");
-            for order in [["typed", "deleted"], ["deleted", "typed"]] {
-                let merged = Ydoc::wire();
-                merged.apply(&line).unwrap();
-                for name in order {
-                    merged
-                        .apply(if name == "typed" { &typed } else { &deleted })
-                        .unwrap();
-                }
-                let read = merged.project(ContentKind::Richdoc).unwrap().content;
-                assert!(read.contains("world") && read.contains("Keep"), "{read:?}");
-                assert!(!read.contains("Hello"), "{read:?}");
-                let removals = removals_merging(
-                    &order,
-                    line.clone(),
-                    typed.clone(),
-                    Vec::new(),
-                    deleted.clone(),
-                );
-                assert_eq!(removals, vec![]);
+        let fold = |doc: &Ydoc, file: &str| {
+            doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, file)
+                .unwrap()
+        };
+        let ana = Ydoc::with_client_id(2);
+        use yrs::{Map as _, ReadTxn as _, Transact as _};
+        let marked = yrs::Doc::new();
+        let meta = marked.get_or_insert_map("meta");
+        meta.insert(&mut marked.transact_mut(), "schemaVersion", 2.0);
+        let marked = marked
+            .transact()
+            .encode_state_as_update_v1(&yrs::StateVector::default());
+        ana.apply(&marked).unwrap();
+        fold(&ana, "Hello\n\nKeep\n");
+        let line = ana.encode_full_state();
+        let ben = Ydoc::with_client_id(3);
+        ben.apply(&line).unwrap();
+        let typed = fold(&ana, "Hello world\n\nKeep\n");
+        let deleted = fold(&ben, "Keep\n");
+        for order in [["typed", "deleted"], ["deleted", "typed"]] {
+            let merged = Ydoc::wire();
+            merged.apply(&line).unwrap();
+            for name in order {
+                merged
+                    .apply(if name == "typed" { &typed } else { &deleted })
+                    .unwrap();
             }
-        });
+            let read = merged.project(ContentKind::Richdoc).unwrap().content;
+            assert!(read.contains("world") && read.contains("Keep"), "{read:?}");
+            assert!(!read.contains("Hello"), "{read:?}");
+            let removals = removals_merging(
+                &order,
+                line.clone(),
+                typed.clone(),
+                Vec::new(),
+                deleted.clone(),
+            );
+            assert_eq!(removals, vec![]);
+        }
     }
 
     #[test]

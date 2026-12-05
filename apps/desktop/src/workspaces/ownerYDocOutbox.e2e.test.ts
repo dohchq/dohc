@@ -27,6 +27,7 @@ import {
   type OwnerYDocDeliveryResult,
 } from "./ownerYDocOutbox";
 import { createTestScratch } from "./testTemp";
+import { appendToLine } from "../testing/noteLines";
 
 const engine = requireEngineBinaryOrSkip();
 type DaemonRequesterClient = ConstructorParameters<typeof OwnerYDocOutbox>[0];
@@ -290,18 +291,6 @@ class FakeOwnerHost implements OwnerYDocDelivery {
   }
 }
 
-function bodyText(doc: Y.Doc): Y.XmlText {
-  const first = doc.getXmlFragment("body").get(0);
-  if (!(first instanceof Y.XmlElement)) {
-    throw new Error("The document body has no first block.");
-  }
-  const text = first.get(0);
-  if (!(text instanceof Y.XmlText)) {
-    throw new Error("The document's first block holds no text.");
-  }
-  return text;
-}
-
 it.skipIf(engine.missing)(
   "replays one durable owner edit after main and daemon restart and reuses its delivery id after a lost receipt",
   async () => {
@@ -319,7 +308,7 @@ it.skipIf(engine.missing)(
     const ownerDoc = markdownToYDoc(initialMarkdown);
     const baseUpdate = Y.encodeStateAsUpdate(ownerDoc);
     const baseStateVector = Y.encodeStateVector(ownerDoc);
-    bodyText(ownerDoc).insert(bodyText(ownerDoc).length, " after restart");
+    appendToLine(ownerDoc, 0, " after restart");
     const ownerUpdate = Y.encodeStateAsUpdate(ownerDoc, baseStateVector);
     const expectedMarkdown = yDocToMarkdown(ownerDoc);
 

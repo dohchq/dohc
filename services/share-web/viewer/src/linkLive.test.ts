@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
-import { getDohcYDocBodyFragment } from "@dohc/ydoc-projection/body-fragment";
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { encodeLiveFrameSync } from "@dohc/live-session-contract/live-frame";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
-import { markdownToYDoc } from "@dohc/ydoc-projection";
+import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { openLinkDocument, showLinkDocument, SHOWN_STATE_FRESH_MS } from "./linkLive";
 import * as browserTransport from "@dohc/ydoc-projection/named-live-browser-transport";
 import {
@@ -337,7 +336,7 @@ it("takes the host's early state for a link's file before the page asks for a ti
   try {
     await vi.waitFor(() => expect(session.state().typingAhead).toBe(true));
     expect(session.state()).toMatchObject({ status: "disconnected", binding });
-    expect(getDohcYDocBodyFragment(session.doc).toString()).toContain("Shared text");
+    expect(yDocToMarkdown(session.doc)).toContain("Shared text");
   } finally {
     session.close();
   }
@@ -385,8 +384,7 @@ it.each([
     const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
     showLinkDocument("abcdefghijkl", "docs/a.md");
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-    const paragraph = host.getXmlFragment("body").get(0) as Y.XmlElement;
-    (paragraph.get(0) as Y.XmlText).insert("Shared text".length, ", edited");
+    host.getText("sequence").insert(host.getText("sequence").length, ", edited");
     through = 8;
     now.mockReturnValue(1_000 + press);
     const session = await openLinkDocument(
@@ -396,10 +394,7 @@ it.each([
     );
     try {
       await vi.waitFor(() => expect(session.state().typingAhead).toBe(true));
-      const text = (getDohcYDocBodyFragment(session.doc).get(0) as Y.XmlElement).get(
-        0,
-      ) as Y.XmlText;
-      expect(text.toString()).toBe(typesOn);
+      expect(yDocToMarkdown(session.doc)).toBe(`${typesOn}\n`);
       expect(
         fetch.mock.calls.filter(([path]) => path === "/api/live/link-document-state"),
       ).toHaveLength(asks);

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import * as encoding from "lib0/encoding";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import {
@@ -36,11 +36,11 @@ import {
 import {
   getDohcProseMirrorSchema,
   getDohcYDocFrontmatter,
+  formatOneNote,
   markdownToYDoc,
   yDocToMarkdown,
 } from "./import-export.js";
 import {
-  admitBodySequenceNotes,
   createLiveMarkdownHistoryValidator,
   createLiveMarkdownJournalValidator,
   createLiveMarkdownRegistrationValidator,
@@ -74,9 +74,7 @@ if (!Number.isSafeInteger(SEEDS) || SEEDS < 1)
   );
 
 const honest = { histories: 0, changes: 0 };
-beforeAll(() => admitBodySequenceNotes(true));
 afterAll(() => {
-  admitBodySequenceNotes(false);
   console.log(`people's changes: ${JSON.stringify(honest)}`);
 });
 
@@ -200,7 +198,7 @@ function inBothFormats(lines: readonly Line[], meta: Record<string, unknown> = {
 
 /** One change to a format-1 note with a property, as the room's check and the journal check see it. */
 function offeredToAFormat1Note(change: (page: Y.Doc) => void) {
-  const doc = markdownToYDoc("---\nstatus: draft\n---\n\nBody\n", { clientID: 1 });
+  const doc = formatOneNote("---\nstatus: draft\n---\n\nBody\n", { clientID: 1 });
   const note = Y.encodeStateAsUpdate(doc);
   doc.destroy();
   const page = new Y.Doc({ gc: false });
@@ -1211,7 +1209,7 @@ const TAKEN: readonly Case[] = [
   },
 ];
 
-describe("single changes no editor would send, on a relay that admits format-2 notes", () => {
+describe("single changes no editor would send", () => {
   it.each(REFUSED)(
     "intake and the journal check refuse $name as sent, and no later check refuses what the room keeps of it",
     ({ change }) => {
@@ -1319,7 +1317,7 @@ describe("what a format-2 note's body holds never decides a save", () => {
     expect(yDocToMarkdown(note)).toBe("```\ncode\n```\n");
     note.destroy();
 
-    const first = markdownToYDoc("```js\ncode\n```\n", { clientID: 1 });
+    const first = formatOneNote("```js\ncode\n```\n", { clientID: 1 });
     (first.getXmlFragment("body").get(0) as Y.XmlElement).setAttribute("language", language);
     expect(registered(Y.encodeStateAsUpdate(first))).toBe(REFUSED_AT_REGISTRATION);
     expect(() => yDocToMarkdown(first)).toThrow(/fenced code block/);
@@ -2289,114 +2287,69 @@ describe("the items a format-2 note is registered with", () => {
   });
 });
 
-describe.each([
-  ["off", false],
-  ["on", true],
-] as const)(
-  "the format marker of a format-1 note, with the relay's setting %s",
-  (_name, admitted) => {
-    beforeAll(() => admitBodySequenceNotes(admitted));
-    afterAll(() => admitBodySequenceNotes(true));
-    const fits = (note: Uint8Array, change: Uint8Array) => {
-      const copy = new Y.Doc({ gc: false });
-      Y.applyUpdate(copy, note);
-      const taken = liveEditFitsCopy(copy, change);
-      copy.destroy();
-      return taken;
-    };
-    const sentBy = (note: Uint8Array, change: (page: Y.Doc) => void) => {
-      const page = new Y.Doc({ gc: false });
-      page.clientID = 77;
-      Y.applyUpdate(page, note);
-      let sent: Uint8Array | undefined;
-      page.on("update", (update: Uint8Array) => {
-        sent = update;
-      });
-      page.transact(() => change(page));
-      page.destroy();
-      return sent!;
-    };
-
-    it("no change replaces or deletes it, and other changes are taken as before", () => {
-      expect(
-        offeredToAFormat1Note((page) => page.getMap("frontmatter").set("status", "done")).room,
-      ).toBe(true);
-      for (const change of [
-        (page: Y.Doc) => page.getMap("meta").set("schemaVersion", 2),
-        (page: Y.Doc) => page.getMap("meta").set("schemaVersion", 1),
-        (page: Y.Doc) => page.getMap("meta").delete("schemaVersion"),
-        (page: Y.Doc) => {
-          page.getMap("meta").set("schemaVersion", 2);
-          page.getMap("meta").set("schemaVersion", 1);
-        },
-      ])
-        expect(offeredToAFormat1Note(change).room).toBe(false);
+describe("the format marker of a format-1 note", () => {
+  const fits = (note: Uint8Array, change: Uint8Array) => {
+    const copy = new Y.Doc({ gc: false });
+    Y.applyUpdate(copy, note);
+    const taken = liveEditFitsCopy(copy, change);
+    copy.destroy();
+    return taken;
+  };
+  const sentBy = (note: Uint8Array, change: (page: Y.Doc) => void) => {
+    const page = new Y.Doc({ gc: false });
+    page.clientID = 77;
+    Y.applyUpdate(page, note);
+    let sent: Uint8Array | undefined;
+    page.on("update", (update: Uint8Array) => {
+      sent = update;
     });
+    page.transact(() => change(page));
+    page.destroy();
+    return sent!;
+  };
 
-    it("a note that has none may be given the number 1, as the engine and the importer do, and nothing else", () => {
-      const empty = Y.encodeStateAsUpdate(new Y.Doc());
-      const imported = markdownToYDoc("Body\n", { clientID: 1 });
-      expect(fits(empty, Y.encodeStateAsUpdate(imported))).toBe(true);
-      imported.getMap("meta").delete("schemaVersion");
-      const without = Y.encodeStateAsUpdate(imported);
-      imported.destroy();
+  it("no change replaces or deletes it, and other changes are taken as before", () => {
+    expect(
+      offeredToAFormat1Note((page) => page.getMap("frontmatter").set("status", "done")).room,
+    ).toBe(true);
+    for (const change of [
+      (page: Y.Doc) => page.getMap("meta").set("schemaVersion", 2),
+      (page: Y.Doc) => page.getMap("meta").set("schemaVersion", 1),
+      (page: Y.Doc) => page.getMap("meta").delete("schemaVersion"),
+      (page: Y.Doc) => {
+        page.getMap("meta").set("schemaVersion", 2);
+        page.getMap("meta").set("schemaVersion", 1);
+      },
+    ])
+      expect(offeredToAFormat1Note(change).room).toBe(false);
+  });
+
+  it("a note that has none may be given the number 1, as the engine and the importer do, and nothing else", () => {
+    const empty = Y.encodeStateAsUpdate(new Y.Doc());
+    const imported = formatOneNote("Body\n", { clientID: 1 });
+    expect(fits(empty, Y.encodeStateAsUpdate(imported))).toBe(true);
+    imported.getMap("meta").delete("schemaVersion");
+    const without = Y.encodeStateAsUpdate(imported);
+    imported.destroy();
+    expect(
+      fits(
+        without,
+        sentBy(without, (page) => page.getMap("meta").set("schemaVersion", 1)),
+      ),
+    ).toBe(true);
+    for (const value of [2, "1", 1n, true, null])
       expect(
         fits(
           without,
-          sentBy(without, (page) => page.getMap("meta").set("schemaVersion", 1)),
+          sentBy(without, (page) => page.getMap("meta").set("schemaVersion", value)),
         ),
-      ).toBe(true);
-      for (const value of [2, "1", 1n, true, null])
-        expect(
-          fits(
-            without,
-            sentBy(without, (page) => page.getMap("meta").set("schemaVersion", value)),
-          ),
-          String(value),
-        ).toBe(false);
-    });
-  },
-);
-
-describe("the relay's setting", () => {
-  it("off, a format-2 note is not registered and takes no change, and on again it takes them", () => {
-    const note = seededNote();
-    const changes = [
-      changeMadeBy(note, 77, ({ sequence }) => sequence.insert(2, "x"))!,
-      changeMadeBy(note, 77, ({ sequence }) => sequence.delete(2, 1))!,
-      changeMadeBy(note, 77, ({ doc }) => doc.getMap("frontmatter").set("status", "done"))!,
-    ];
-    const answers = () => ({
-      registration: registered(note),
-      room: changes.map((change) => {
-        const copy = new Y.Doc({ gc: false });
-        Y.applyUpdate(copy, note);
-        const refusal = liveEditRefusal(copy, change);
-        copy.destroy();
-        return refusal?.reason ?? "taken";
-      }),
-      journal: changes.map((change) => room(note).journal(change)),
-    });
-    const on = {
-      registration: "accepted",
-      room: ["taken", "taken", "taken"],
-      journal: ["accepted", "accepted", "accepted"],
-    };
-    expect(answers()).toEqual(on);
-    admitBodySequenceNotes(false);
-    try {
-      expect(answers()).toEqual({
-        registration: REFUSED_AT_REGISTRATION,
-        room: ["invalid-update", "invalid-update", "invalid-update"],
-        journal: Array.from({ length: 3 }, () => "refused: invalid-schema (admitted-cut)"),
-      });
-    } finally {
-      admitBodySequenceNotes(true);
-    }
-    expect(answers()).toEqual(on);
+        String(value),
+      ).toBe(false);
   });
+});
 
-  it("on, a format-1 note is checked as before, and no change can make it a format-2 note", () => {
+describe("a format-1 note", () => {
+  it("a format-1 note is checked as before, and no change can make it a format-2 note", () => {
     const doc = new Y.Doc({ gc: false });
     doc.clientID = 1;
     doc.getMap("meta").set("schemaVersion", 1);

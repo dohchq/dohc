@@ -18,7 +18,7 @@ import {
   type StoredAccountSession,
 } from "@dohc/workspace-auth/session";
 import { documentEditUpdate, yDocToMarkdown } from "@dohc/ydoc-projection";
-import { admitBodySequenceNotes } from "@dohc/ydoc-projection/live-journal-validation";
+
 import { createNamedLiveProvider } from "@dohc/ydoc-projection/named-live-provider";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 import { mintLocalhostCa } from "../../share-web/src/testing/localhostCa";
@@ -70,7 +70,6 @@ let previousRoots: readonly string[];
 
 beforeAll(async () => {
   if (engine.missing) return;
-  admitBodySequenceNotes(true);
   sharedCaRoot = await realpath(await mkdtemp(join(tmpdir(), "dohc-member-live-ca-")));
   sharedCa = await mintLocalhostCa(sharedCaRoot);
   previousRoots = getCACertificates("default");
@@ -78,7 +77,6 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  admitBodySequenceNotes(false);
   if (previousRoots) setDefaultCACertificates(previousRoots);
   if (sharedCaRoot) await rm(sharedCaRoot, { recursive: true, force: true });
 });

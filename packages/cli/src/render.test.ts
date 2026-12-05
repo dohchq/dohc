@@ -433,30 +433,6 @@ describe("renderNotices", () => {
   });
 });
 
-it("counts converted notes in the right number and says how to send what could not be sent", () => {
-  const run = { ok: true as const, skipped: [], doesNotFit: [], failed: [] };
-  expect(renderCliResult("notesConvert", { ...run, converted: 1, unchanged: 1, sent: false })).toBe(
-    "Converted 1 note. 1 was already converted.\ndohc could not send them to the server yet. Run it again to send them.",
-  );
-  expect(renderCliResult("notesConvert", { ...run, converted: 2, unchanged: 0, sent: true })).toBe(
-    "Converted 2 notes. 0 were already converted.",
-  );
-});
-
-it("fails with what a run converted when it stopped partway", () => {
-  const run = { ok: true as const, skipped: [], doesNotFit: [], failed: [], unchanged: 0 };
-  expect(() =>
-    renderCliResult("notesConvert", {
-      ...run,
-      converted: 10,
-      sent: false,
-      stopped: "dohc could not reach your server.",
-    }),
-  ).toThrow(
-    "dohc could not reach your server. dohc converted 10 notes before it stopped. Run it again to finish.",
-  );
-});
-
 it("renders workspace status for live synced, not-running, and shared views", () => {
   expect(
     renderCliResult("workspaceStatus", {

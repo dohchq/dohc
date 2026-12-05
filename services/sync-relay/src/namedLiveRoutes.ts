@@ -1,7 +1,7 @@
 import {
   LIVE_CONNECTION_LIMIT_CLOSE_CODE,
   LiveConnectionLimitError,
-  NOTE_FORMAT_OFF,
+  NOTE_FORMAT_OLD,
   TRY_AGAIN_LATER_CLOSE_CODE,
   type LiveConnectionLimitCode,
 } from "@dohc/live-session-contract/live-connection";
@@ -275,7 +275,7 @@ export function createOwnerLiveRoutes(options: Omit<OwnerRouteOptions, "kind">) 
 export function createPersonalLiveRoutes(options: Omit<PersonalRouteOptions, "kind">) {
   return createLiveRoutes({ ...options, kind: "personal" });
 }
-class NoteFormatOff extends Error {}
+class NoteFormatOld extends Error {}
 const personalUnavailable = (error: unknown) =>
   error instanceof RelayError && error.code === "personal_agent_unavailable";
 const personalLiveContext = (
@@ -409,7 +409,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
   const storage = options.storage,
     editors = liveEditors(storage);
   const captureNative = async (binding: LiveObjectBinding, signal: AbortSignal) => {
-      if (storage.liveNoteFormatOff(binding)) throw new NoteFormatOff();
+      if (storage.liveNoteFormatOld(binding)) throw new NoteFormatOld();
       return options.captureNative(binding, signal);
     },
     validate = options.validate;
@@ -838,8 +838,8 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
         refuseLimit(error.code);
         return true;
       }
-      if (error instanceof NoteFormatOff) {
-        refuseOpen(TRY_AGAIN_LATER_CLOSE_CODE, NOTE_FORMAT_OFF);
+      if (error instanceof NoteFormatOld) {
+        refuseOpen(TRY_AGAIN_LATER_CLOSE_CODE, NOTE_FORMAT_OLD);
         return true;
       }
       // A WebSocket has no status, so a personal agent's 503 is the close that says to try again later.

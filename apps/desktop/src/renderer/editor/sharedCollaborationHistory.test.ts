@@ -13,7 +13,7 @@ import {
   MarkdownOrderedList,
   MarkdownTaskList,
 } from "@dohc/ydoc-projection/markdown-extensions";
-import { markdownToYDoc, serializeRichdocBody, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { formatOneNote, serializeRichdocBody, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { bindEngineYDoc, type EngineYDocTransport } from "../collab/engineYDocProvider";
 import { desktopMarkdownExtensions } from "./extensions";
 import { ListConversions } from "./listEditing";
@@ -219,7 +219,7 @@ async function desktop(baseline: Uint8Array) {
 
 it("undo brings a deleted heading back at its old level for everyone, after its level changed in the same undo step", async () => {
   const note = "first\n\n## title\n\nlast\n";
-  const seed = markdownToYDoc(note);
+  const seed = formatOneNote(note);
   const baseline = Y.encodeStateAsUpdate(seed);
   seed.destroy();
   const a = await desktop(baseline);

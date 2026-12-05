@@ -6,7 +6,7 @@
 mod unix_socket;
 
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use dohc_engine_sync::{
@@ -39,18 +39,6 @@ const MAX_KEY_ENVELOPE_ACK_BYTES: u64 = 64 * 1024;
 /// speaks. Keep both equal to `packages/workspace-contracts/src/relayValues.ts`.
 const RELAY_API_VERSION_HEADER: &str = "x-dohc-api-version";
 const RELAY_API_VERSION: &str = "2";
-/// A relay sets this to `1` on a log page when every engine it serves reads
-/// format-2 notes. Keep it equal to `relayValues.ts`.
-const FORMAT_TWO_NOTES_HEADER: &str = "x-dohc-format-two-notes";
-
-fn vouches_format_two_notes(response: &Result<Response<Body>, ureq::Error>) -> bool {
-    response.as_ref().is_ok_and(|response| {
-        response
-            .headers()
-            .get(FORMAT_TWO_NOTES_HEADER)
-            .is_some_and(|value| value == "1")
-    })
-}
 const CANCELLABLE_BODY_READ_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// A canceled synchronous read may live until its transport timeout. Each
 /// limit matches the runtime's concurrency for that kind of read and is
@@ -165,7 +153,6 @@ pub struct HttpRelayTransport {
     /// Serves a hosted replica through the session host's scoped feed.
     hosted: bool,
     next_share_blobs_width: AtomicUsize,
-    format_two_notes: AtomicU8,
 }
 
 impl std::fmt::Debug for HttpRelayTransport {
@@ -204,7 +191,6 @@ impl HttpRelayTransport {
                 token,
                 hosted: false,
                 next_share_blobs_width: AtomicUsize::new(1),
-                format_two_notes: AtomicU8::new(0),
                 agent: Agent::with_parts(
                     config,
                     unix_socket::UnixConnector(socket_path.into()),
@@ -293,7 +279,6 @@ impl HttpRelayTransport {
             agent: configured_agent(Duration::from_secs(30), allow_insecure_loopback, None),
             hosted: false,
             next_share_blobs_width: AtomicUsize::new(1),
-            format_two_notes: AtomicU8::new(0),
         })
     }
 
@@ -303,15 +288,6 @@ impl HttpRelayTransport {
     pub fn hosted(mut self) -> Self {
         self.hosted = true;
         self
-    }
-
-    /// What the relay said on this transport's last log page: whether every
-    /// engine it serves reads format-2 notes. `None` before a page.
-    pub fn vouches_format_two_notes(&self) -> Option<bool> {
-        match self.format_two_notes.load(Ordering::Relaxed) {
-            0 => None,
-            seen => Some(seen == 2),
-        }
     }
 
     /// The route prefix of the feed this transport's replica reads and writes.
@@ -848,10 +824,7 @@ impl RelayTransport for HttpRelayTransport {
             .get(&url)
             .header("authorization", &self.authorization())
             .call();
-        let vouches = vouches_format_two_notes(&response);
         let wire: WireLogPage = self.json(response, RequestContext::Workspace)?;
-        self.format_two_notes
-            .store(if vouches { 2 } else { 1 }, Ordering::Relaxed);
         Ok(PullResponse {
             work_references: wire.work_references,
             next_reference_after: wire.next_reference_after,
@@ -886,10 +859,7 @@ impl RelayTransport for HttpRelayTransport {
             .get(&url)
             .header("authorization", &self.authorization())
             .call();
-        let vouches = vouches_format_two_notes(&response);
         let wire: WireHostedLogPage = self.json(response, RequestContext::Workspace)?;
-        self.format_two_notes
-            .store(if vouches { 2 } else { 1 }, Ordering::Relaxed);
         Ok(HostedPullResponse {
             scope: HostedScope {
                 token: wire.scope.token,
@@ -2589,7 +2559,6 @@ mod tests {
             agent: configured_agent(Duration::from_secs(5), false, Some(tls_config)),
             hosted: false,
             next_share_blobs_width: AtomicUsize::new(1),
-            format_two_notes: AtomicU8::new(0),
         };
 
         let error = transport
@@ -2656,7 +2625,6 @@ mod tests {
             agent: configured_agent(Duration::from_secs(5), false, Some(tls_config)),
             hosted: false,
             next_share_blobs_width: AtomicUsize::new(1),
-            format_two_notes: AtomicU8::new(0),
         };
         let (outcome_tx, outcome_rx) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -2758,7 +2726,6 @@ mod tests {
             agent: configured_agent(Duration::from_secs(5), false, Some(tls_config)),
             hosted: false,
             next_share_blobs_width: AtomicUsize::new(1),
-            format_two_notes: AtomicU8::new(0),
         };
         let (mid_body_tx, mid_body_rx) = mpsc::channel();
         let (outcome_tx, outcome_rx) = mpsc::channel();

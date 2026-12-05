@@ -28,6 +28,7 @@ import {
   getDohcYDocFrontmatter,
   deleteEmptyShells,
   markdownToYDoc,
+  NoteDoesNotFitError,
   parseRichdocMarkdown,
   serializeRichdocBody,
   startsWithFrontmatter,
@@ -133,11 +134,16 @@ export function documentMarkdownOf(doc: Y.Doc): string {
 
 /** A settled Markdown file as the Markdown an edit to it would match against. */
 export function settledDocumentMarkdown(markdown: string): string {
-  const doc = markdownToYDoc(markdown);
   try {
-    return savedForm(layoutOf(doc));
-  } finally {
-    doc.destroy();
+    const doc = markdownToYDoc(markdown);
+    try {
+      return documentMarkdownOf(doc);
+    } finally {
+      doc.destroy();
+    }
+  } catch (error) {
+    if (error instanceof NoteDoesNotFitError) throw new Error(SHAPE_REFUSAL);
+    throw error;
   }
 }
 

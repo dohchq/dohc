@@ -5,12 +5,10 @@ import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 import { TableCell } from "@tiptap/extension-table";
 import { getExtensionField } from "@tiptap/core";
 import * as projection from "./import-export.js";
-import { getDohcYDocFrontmatter, markdownToYDoc } from "./import-export.js";
+import { getDohcYDocFrontmatter, formatOneNote } from "./import-export.js";
 import * as ordered from "./orderedLiveUpdateCut.js";
 import { type OrderedLiveUpdateCutPolicy } from "./orderedLiveUpdateCut.js";
-import { holdsBodySequence } from "./bodySequenceStore.js";
 import {
-  admitBodySequenceNotes,
   createLiveMarkdownJournalValidator,
   createLiveMarkdownRegistrationValidator,
   liveEditFitsCopy,
@@ -44,7 +42,7 @@ function input(checkpoint: Uint8Array = new Uint8Array([0, 0])) {
   return { document: { ...document }, currentPath: "notes/example.md", checkpoint };
 }
 function encode(markdown: string, edit?: (doc: Y.Doc) => void): Uint8Array {
-  const doc = markdownToYDoc(markdown);
+  const doc = formatOneNote(markdown);
   try {
     edit?.(doc);
     return Y.encodeStateAsUpdate(doc);
@@ -89,7 +87,7 @@ it.each(["\n", "\r\n"])("registers the captured bytes with or without a final %j
 });
 
 it("canonical importer output with an isolated hostile key reaches registration validation", () => {
-  const doc = markdownToYDoc("---\nnested:\n  __proto__: preserved\n---\n\nBody");
+  const doc = formatOneNote("---\nnested:\n  __proto__: preserved\n---\n\nBody");
   try {
     expect(getDohcYDocFrontmatter(doc)).toEqual({ nested: { ["__proto__"]: "preserved" } });
     const checkpoint = Y.encodeStateAsUpdate(doc);
@@ -675,7 +673,7 @@ describe("real scratch finalization", () => {
 });
 
 function journalFixture(edits: ((doc: Y.Doc) => void)[] = [], markdown = "Text") {
-  const doc = markdownToYDoc(markdown);
+  const doc = formatOneNote(markdown);
   try {
     const checkpoint = Y.encodeStateAsUpdate(doc);
     const updates = edits.map((edit) => {
@@ -1042,7 +1040,7 @@ it("never projects a preserved source that holds text the document lacks", () =>
     ["Hello\n", 'Hello[](https://h.example "hidden")\n'],
     ["[x]: https://a.example\n", '[x]: https://a.example\n[x]: https://b.example "hidden"\n'],
   ]) {
-    const canonical = projection.yDocToMarkdown(markdownToYDoc(document));
+    const canonical = projection.yDocToMarkdown(formatOneNote(document));
     const result = validate(
       input(
         encode(document, (doc) => {
@@ -1081,11 +1079,11 @@ describe("live note capacity (#3575, #2534)", () => {
         n === 50 ? `${block(n)} Save ${save}.` : block(n),
       ).join("\n\n") + "\n";
     const owner = new Y.Doc({ gc: false });
-    Y.applyUpdate(owner, Y.encodeStateAsUpdate(markdownToYDoc(note(0))));
+    Y.applyUpdate(owner, Y.encodeStateAsUpdate(formatOneNote(note(0))));
     const body = owner.getXmlFragment("body");
     let saves = 0;
     while (withinLiveNoteCapacity(owner, WORKER_LIVE_VALIDATION_POLICY)) {
-      const blocks = markdownToYDoc(note(++saves))
+      const blocks = formatOneNote(note(++saves))
         .getXmlFragment("body")
         .toArray() as Y.XmlElement[];
       owner.transact(() => {
@@ -1165,25 +1163,6 @@ describe("notes the save threw on or refused by mistake (#4475, #4601)", () => {
     expect(journal(call)).toEqual({ kind: "refused", reason: "invalid-schema", source: "final" });
   });
 
-  it.each(["Run [`npm install`](https://docs.example/install) first.\n", "A **`flag`** here.\n"])(
-    "registers inline code under a link or bold as written, and keeps format 1 when format 2 is asked for: %j",
-    (markdown) => {
-      expect(accepted(encode(markdown)).projectedMarkdown).toBe(markdown);
-      admitBodySequenceNotes(true);
-      try {
-        const doc = markdownToYDoc(markdown, { bodySequence: true });
-        try {
-          expect(holdsBodySequence(doc)).toBe(false);
-          expect(accepted(Y.encodeStateAsUpdate(doc)).projectedMarkdown).toBe(markdown);
-        } finally {
-          doc.destroy();
-        }
-      } finally {
-        admitBodySequenceNotes(false);
-      }
-    },
-  );
-
   it.each([
     "[`a`](https://a.example)[`b`](https://b.example)\n",
     "`a`[`b`](https://b.example)\n",
@@ -1248,7 +1227,7 @@ describe("live edit format guard", () => {
   const fits = (note: Y.Doc, edit: Uint8Array) => liveEditFitsCopy(copyOf(note), edit);
 
   it("takes a whole note and the edits a page makes to it", () => {
-    const note = markdownToYDoc(markdown);
+    const note = formatOneNote(markdown);
     expect(fits(new Y.Doc(), Y.encodeStateAsUpdate(note))).toBe(true);
     const edits: ((page: Y.Doc) => void)[] = [
       (page) => words(page).insert(5, " there", { bold: {} }),
@@ -1273,7 +1252,7 @@ describe("live edit format guard", () => {
   });
 
   it("refuses an edit that adds what a note can't hold", () => {
-    const note = markdownToYDoc(markdown);
+    const note = formatOneNote(markdown);
     const edits: Record<string, (page: Y.Doc) => void> = {
       root: (page) => page.getMap("extra").set("a", 1),
       element: (page) => page.getXmlFragment("body").insert(0, [new Y.XmlElement("script")]),
@@ -1298,7 +1277,7 @@ describe("live edit format guard", () => {
 
   // Proves: a long mark name is refused in time linear in its length, so it can't hold up admission.
   it("refuses a long unknown mark name without stalling", () => {
-    const note = markdownToYDoc(markdown);
+    const note = formatOneNote(markdown);
     const edit = sent(note, (page) => words(page).format(0, 2, { ["x".repeat(1 << 18)]: true }));
     expect(fits(note, edit)).toBe(false);
     // The name is read from the key's start: a line break before a known mark's name keeps it unknown.
@@ -1307,7 +1286,7 @@ describe("live edit format guard", () => {
   });
 
   it("follows a run of typing back to where it starts", () => {
-    const note = markdownToYDoc(markdown);
+    const note = formatOneNote(markdown);
     // The bold letter builds on the typed ones, and only they name a neighbour the note holds.
     const typed = sent(note, (page) => {
       words(page).insert(1, "abc");
@@ -1322,7 +1301,7 @@ describe("live edit format guard", () => {
   });
 
   it("passes what the note already holds or has already collected", () => {
-    const note = markdownToYDoc(markdown);
+    const note = formatOneNote(markdown);
     expect(fits(note, Y.encodeStateAsUpdate(note))).toBe(true);
     // A page types into a paragraph another page removed, and the note collected its words.
     const late = sent(note, (page) => words(page).insert(1, "x"));
@@ -1492,7 +1471,7 @@ describe("live edit format guard", () => {
 
   // Proves: an edit the check takes is in the copy, so the next edit is read against it.
   it("keeps each edit it takes in the copy", () => {
-    const note = markdownToYDoc(markdown);
+    const note = formatOneNote(markdown);
     const copy = copyOf(note);
     const page = copyOf(note);
     const next = (edit: (doc: Y.Doc) => void) => {
@@ -1531,7 +1510,7 @@ describe("live edit format guard", () => {
 
   // Proves: an edit that needs something the copy doesn't have is refused, not held for later.
   it("refuses an edit that builds on what the copy doesn't have", () => {
-    const note = markdownToYDoc(markdown);
+    const note = formatOneNote(markdown);
     const page = copyOf(note);
     const first = sent(page, (doc) => words(doc).insert(1, "ab"));
     Y.applyUpdate(page, first);
@@ -1574,7 +1553,7 @@ describe("live edit format guard", () => {
   // Proves: an item the same edit removes is still refused where it would leave a root or key a
   // note can't have, from a page that collects removed items or one that keeps them.
   it("refuses a removed item under a root or key a note can't have", () => {
-    const note = markdownToYDoc(markdown);
+    const note = formatOneNote(markdown);
     for (const gc of [false, true]) {
       const page = new Y.Doc({ gc });
       Y.applyUpdate(page, Y.encodeStateAsUpdate(note));
@@ -1600,7 +1579,7 @@ describe("live edit format guard", () => {
 
   // Proves: content the save refuses even once removed is refused when the same edit removes it.
   it("refuses a removed hook or JSON value", () => {
-    const note = markdownToYDoc(markdown);
+    const note = formatOneNote(markdown);
     const removed = (edit: (frontmatter: Y.Map<unknown>) => void) => {
       const page = new Y.Doc({ gc: false });
       Y.applyUpdate(page, Y.encodeStateAsUpdate(note));
@@ -1645,7 +1624,7 @@ describe("live edit format guard", () => {
 
   // Proves: an empty item, which Yjs takes without moving its editor's clock, is refused.
   it("refuses an empty item", () => {
-    const note = markdownToYDoc(markdown);
+    const note = formatOneNote(markdown);
     const edit = sent(note, (page) => paragraph(page).setAttribute("onclick", "zzzz"));
     // The value as one item holding one string: its count, the string's type, length and letters.
     const value = [1, 119, 4, 122, 122, 122, 122];
@@ -1661,7 +1640,7 @@ describe("live edit format guard", () => {
   });
 
   it("takes an edit that runs on from text the note already holds", () => {
-    const note = markdownToYDoc(markdown);
+    const note = formatOneNote(markdown);
     const page = new Y.Doc();
     page.clientID = 9;
     Y.applyUpdate(page, Y.encodeStateAsUpdate(note));

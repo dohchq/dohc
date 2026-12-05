@@ -255,11 +255,14 @@ it("preserves a selected source candidate mapped to a transition", () =>
     try {
       Y.applyUpdate(doc, f.checkpoint);
       const vector = Y.encodeStateVector(doc),
-        paragraph = new Y.XmlElement("paragraph"),
-        text = new Y.XmlText();
-      text.insert(0, "Selected candidate");
-      paragraph.insert(0, [text]);
-      doc.getXmlFragment("body").push([paragraph]);
+        sequence = doc.getText("sequence"),
+        paragraph = new Y.XmlElement<Record<string, string | string[]>>("block");
+      paragraph.setAttribute("type", "paragraph");
+      paragraph.setAttribute("path", []);
+      doc.transact(() => {
+        sequence.insertEmbed(sequence.length, paragraph);
+        sequence.insert(sequence.length, "Selected candidate");
+      });
       candidate = f.save("selected-candidate.bin", Y.encodeStateAsUpdate(doc, vector));
     } finally {
       doc.destroy();

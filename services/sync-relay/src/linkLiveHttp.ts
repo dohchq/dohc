@@ -224,7 +224,7 @@ export function createLinkLiveHttp(options: {
       if (!body) return refused();
       if (body instanceof Response) return body;
       if (state && "objectId" in body) {
-        if (!body.current || options.storage.liveNoteFormatOff(body.current.binding))
+        if (!body.current || options.storage.liveNoteFormatOld(body.current.binding))
           return asleep();
         if (stateReads >= STATE_READS_AT_ONCE || !admitStateRead(context.grantId)) return asleep();
         stateReads++;

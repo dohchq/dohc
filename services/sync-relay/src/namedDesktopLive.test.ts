@@ -221,16 +221,16 @@ it.each([
   ["browser", "open"],
   ["browser", "ready"],
 ] as const)(
-  "answers a member's %s %s at once on a note whose format the server turned off, before any ticket",
+  "answers a member's %s %s at once on a note in the old format, before any ticket",
   async (client, route) => {
     const f = await fixture({ browser: client === "browser" });
-    const formatOff = vi.spyOn(f.storage, "liveNoteFormatOff").mockReturnValue(true);
+    const formatOld = vi.spyOn(f.storage, "liveNoteFormatOld").mockReturnValue(true);
     const response = await (client === "browser" ? f.browserPost(route) : f.post(route));
     if (route === "open") {
       expect(response.status).toBe(409);
-      expect(await response.json()).toEqual({ ok: false, code: "note-format-off" });
+      expect(await response.json()).toEqual({ ok: false, code: "note-format-old" });
     } else expect(await response.text()).toBe("waiting\nunavailable\n");
-    expect(formatOff).toHaveBeenCalledWith(
+    expect(formatOld).toHaveBeenCalledWith(
       expect.objectContaining({
         objectId: binding.objectId,
         lineageClaimId: binding.lineageClaimId,

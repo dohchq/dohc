@@ -259,12 +259,9 @@ test("server automations default on and accept an explicit opt-out", () => {
   }
 });
 
-test("the relay and its engines take the new note format unless it is turned off", () => {
+test("the relay asks desktops for relay API version 2 unless it is set lower", () => {
   const relay = compose.services["sync-relay"].environment;
   assert.equal(relay.DOHC_RELAY_ENGINE_API_MIN, "${DOHC_RELAY_ENGINE_API_MIN-2}");
-  assert.equal(relay.DOHC_RELAY_BODY_SEQUENCE_NOTES, "${DOHC_RELAY_BODY_SEQUENCE_NOTES-1}");
-  assert.equal(relay.DOHC_ENGINE_NOTE_BODY_SEQUENCE, "${DOHC_ENGINE_NOTE_BODY_SEQUENCE-1}");
-  assert.equal(relay.DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE, "${DOHC_ENGINE_NEW_NOTE_BODY_SEQUENCE-1}");
 });
 
 test("app publications use one opt-in setting", () => {

@@ -41,7 +41,7 @@ async fn committed_row_shows_to_the_owner_and_the_pause_keeps_it_in_a_copy() {
         "../../../dohc-engine-collab/tests/owner-source/owner-source-seed.json"
     ))
     .unwrap();
-    let bytes: Vec<u8> = serde_json::from_value(source["bytes"].clone()).unwrap();
+    let bytes: Vec<u8> = serde_json::from_value(source["formatTwoBytes"].clone()).unwrap();
     let text = source["markdown"].as_str().unwrap();
     let key = DocKey::new("workspace", "main", "object").unwrap();
     let binding = dohc_engine_collab::LiveObjectBinding {

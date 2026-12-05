@@ -9,7 +9,6 @@ import { DatabaseSync } from "node:sqlite";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { expect, vi } from "vitest";
 import { WebSocket } from "ws";
-import * as Y from "yjs";
 import { createNamedLiveBrowserTransport } from "@dohc/ydoc-projection/named-live-browser-transport";
 import {
   DaemonRefusalError,
@@ -46,6 +45,7 @@ import {
 import { moveWorkspacePathByHand } from "../workspaces/workspaceFileMoves";
 import { bootstrapJoinedWorkspace } from "../workspaces/workspaceJoinEnrollment";
 import { readLocalStateFrom, type LocalStateBindings } from "../workspaces/workspaceLocalState";
+import { appendToLine } from "./noteLines";
 
 const LIVE_DEADLINE_MS = 120_000;
 const person = { kind: "human", humanId: "local-person" } as const;
@@ -648,10 +648,7 @@ export async function openLiveMoveFixture(input: {
         const session = transport.select({ objectId });
         await session.reconnect();
         await expect.poll(() => session.state().status, { timeout: LIVE_DEADLINE_MS }).toBe("live");
-        const block = session.doc.getXmlFragment("body").get(0);
-        const text = block instanceof Y.XmlElement ? block.get(0) : undefined;
-        if (!(text instanceof Y.XmlText)) throw new Error("The page has no first paragraph.");
-        expect(session.edit(() => text.insert(text.length, marker))).toBe(true);
+        expect(session.edit(() => appendToLine(session.doc, 0, marker))).toBe(true);
         await expect
           .poll(() => session.state().pendingUpdates, { timeout: LIVE_DEADLINE_MS })
           .toBe(0);

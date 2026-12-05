@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { prosemirrorJSONToYXmlFragment, updateYFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import { getDohcYDocBodyFragment } from "./body-fragment.js";
-import { getDohcProseMirrorSchema, markdownToYDoc } from "./import-export.js";
+import { getDohcProseMirrorSchema, formatOneNote } from "./import-export.js";
 import { liveEditFitsCopy } from "./liveDocumentValidation.js";
 
 const schema = getDohcProseMirrorSchema();
@@ -52,7 +52,7 @@ it("puts only letters and formatting in a paragraph's text when y-prosemirror wr
 });
 
 it("refuses an edit that embeds an element or a value in a paragraph's text", () => {
-  const note = markdownToYDoc("Hello **there** friend\n");
+  const note = formatOneNote("Hello **there** friend\n");
   const words = (page: Y.Doc) =>
     (page.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText;
   const fits = (edit: (page: Y.Doc) => void) => {

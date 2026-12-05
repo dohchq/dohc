@@ -1,5 +1,4 @@
 import { AGENT_RUN_SCAN_MAX_PAGES } from "@dohc/workspace-contracts/agent-run-undo";
-import { leftNoteGroups } from "@dohc/workspace-contracts/note-format";
 import type { CliGrepContextMessage, CliGrepMatch, CliResultByVerb } from "./protocol";
 import { renderAuthorDisplayName } from "./chatIdentity";
 import {
@@ -535,7 +534,7 @@ const LIVE_REASON_WORDS = {
   "conflict-parent-withheld": "can't resume",
   "live-history-over-budget": "history too long",
   "live-start-failing": "can't start",
-  "note-format-off": "note format off on the server",
+  "note-format-old": "old note format",
 } as const;
 const LIVE_STATUS_WORDS = {
   ready: "live",
@@ -641,25 +640,6 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
           : lineSafe(state.message),
         ...(state.installCommand ? [lineSafe(state.installCommand)] : []),
       ].join("\n");
-    }
-    case "notesConvert": {
-      const run = result as Extract<CliResultByVerb["notesConvert"], { ok: true }>;
-      if (run.stopped)
-        throw new DohcCliError(
-          `${run.stopped} dohc converted ${counted(run.converted, "note", "notes")} before it stopped. Run it again to finish.`,
-        );
-      const lines = [
-        `Converted ${counted(run.converted, "note", "notes")}. ${run.unchanged === 1 ? "1 was" : `${run.unchanged} were`} already converted.`,
-        ...(run.sent
-          ? []
-          : ["dohc could not send them to the server yet. Run it again to send them."]),
-      ];
-      for (const group of leftNoteGroups(run)) {
-        lines.push("", `${group.title} (${group.notes.length}):`);
-        for (const note of group.notes)
-          lines.push(`  ${lineSafe(note.path)}${note.reason ? `: ${lineSafe(note.reason)}` : ""}`);
-      }
-      return lines.join("\n");
     }
     case "webhookCreate": {
       const created = result as Extract<CliResultByVerb["webhookCreate"], { ok: true }>;
