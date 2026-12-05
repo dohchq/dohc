@@ -177,7 +177,17 @@ function automationSummary(runs) {
   );
   if (!phases.length) return null;
   const unique = (values) => [...new Set(values.filter((value) => value !== undefined))];
+  // The harness writes automations.yaml again when the app left the document buttons disabled.
+  const rewritten = phases.filter((phase) => phase.document?.seed?.automationsRewritten).length;
   const summary = {
+    ...(rewritten
+      ? {
+          notes: [
+            `${rewritten} of ${phases.length} runs wrote automations.yaml again because the app left the document automation buttons disabled; their document cases ran on the second write.`,
+          ],
+        }
+      : {}),
+    automationsRewritten: rewritten,
     findCap: unique(phases.map((phase) => phase.findCap)),
     writeCap: unique(phases.map((phase) => phase.writeCap)),
     fixtureSha256: unique(phases.map((phase) => phase.fixtureSha256)),

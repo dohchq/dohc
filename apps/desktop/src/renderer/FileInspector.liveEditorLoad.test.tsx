@@ -202,6 +202,7 @@ afterEach(async () => {
   await settleAfterUnmount();
   await disposeEngineDocLeasesForTests();
   resetSharedLocalDocumentsForTests();
+  resetEditorEditableMarkForTests();
   vi.unstubAllGlobals();
 });
 
@@ -271,7 +272,6 @@ describe("a live note whose editor code loads after it opens", () => {
   // The editor attaches while live editing is paused, so only the view's passive effect, after
   // MarkdownEditor applies `editable`, can mark it.
   it("marks the editor editable once, after a read-only editor becomes writable", async () => {
-    resetEditorEditableMarkForTests();
     stubEditorGlobals();
     const { bridge, bind } = heldOpenBridge();
     vi.stubGlobal("dohcDesktop", bridge);

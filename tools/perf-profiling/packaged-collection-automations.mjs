@@ -55,6 +55,27 @@ const set = (records, values) => ({ set: values, records });
 const changed = (values) => (seed) => ({ ...seed, ...values(seed) });
 // Each fifth of the 300 five-finds records moves the window by 50, so each record is in one or two Finds.
 const windows = [1, 2, 3, 4, 5].map((k) => ({ k, from: (k - 1) * 50 + 1, to: (k - 1) * 50 + 100 }));
+// The records after the first `count` five-finds Sets: each Set marks its window's records with its k.
+const afterSets = (records, count) =>
+  records.map(
+    changed((r) => {
+      const last = windows.filter((w) => w.k <= count && r[`F${w.k}`]).at(-1);
+      return last ? { Hit: true, Last: last.k } : {};
+    }),
+  );
+// How many five-finds Sets land. A run fails at the first Find over the Find limit, or at the first Set
+// that would take the run's writes over the write limit, and keeps what the steps before it wrote.
+function fiveFindsLanded(findCap, writeCap) {
+  let written = 0,
+    landed = 0;
+  for (const w of windows) {
+    const size = w.to - w.from + 1;
+    if (size > findCap || written + 2 * size > writeCap) break;
+    written += 2 * size;
+    landed = w.k;
+  }
+  return landed;
+}
 
 /**
  * The cases, in the order the harness presses them. `seed` lists the case's records by `N`. `expect`
@@ -125,17 +146,9 @@ export function automationCases({ findCap, writeCap }) {
         find(`f${k}`, `F${k}`, true),
         set(`f${k}`, { Hit: true, Last: k }),
       ]),
-      // The first set writes 200 fields, the run's limit, so the second set is refused after it.
-      refusedLeaves: (records) => records.map(changed((r) => (r.F1 ? { Hit: true, Last: 1 } : {}))),
-      expect: (records) => ({
-        records: records.map(
-          changed((r) => ({
-            Hit: true,
-            Last: Math.max(...windows.filter((w) => r[`F${w.k}`]).map((w) => w.k)),
-          })),
-        ),
-        added: [],
-      }),
+      // Each Set writes 200 fields, so the default limits keep the first Set and refuse the second.
+      refusedLeaves: (records) => afterSets(records, fiveFindsLanded(findCap, writeCap)),
+      expect: (records) => ({ records: afterSets(records, windows.length), added: [] }),
     },
     // The first Find's records move into the second Find's condition. Read at run start, the second
     // Find sees only the 20 records that began there.

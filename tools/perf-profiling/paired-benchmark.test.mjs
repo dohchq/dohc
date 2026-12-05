@@ -11,6 +11,7 @@ import {
   median,
   noiseFile,
   noiseFloor,
+  noiseProblems,
   percentile,
   readPairedRuns,
 } from "./compare-paired-benchmark.mjs";
@@ -19,6 +20,7 @@ import {
   harnessArgs,
   harnessFingerprint,
   harnessSettings,
+  HARNESS_CHECKOUT_PATHS,
   JOURNEYS,
   PACKAGE_FILES,
   packageDigest,
@@ -111,14 +113,6 @@ test("paired options require both packages with full commits and known journeys"
   assert.throws(() => parsePairedOptions([...required, "--journeys", "full,full"]), /repeats/);
   assert.throws(() => parsePairedOptions([...required, "--pairs", "0"]), /positive integer/);
   assert.throws(() => parsePairedOptions([...required, "--runs", "3"]), /Unknown option/);
-});
-
-test("median averages the middle pair and percentiles use the nearest rank", () => {
-  assert.equal(median([4, 1, 3, 2]), 2.5);
-  assert.equal(median([3, 1, 2]), 2);
-  assert.equal(median([]), null);
-  assert.equal(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0.9), 9);
-  assert.equal(percentile([5, 1, 4, 2, 3], 0.8), 4);
 });
 
 test("startup splits convert renderer marks to time since spawn and report elapsed boot time", () => {
@@ -335,15 +329,17 @@ test("a missing key or run leaves the metric missing instead of shrinking the sa
   });
   assert.equal(idle["full.idle.minimized.cpuSecondsPerMinute"].value, null);
 
-  const runs = [1, 2, 3, 4, 5].flatMap((pair) => [
-    run(pair, "baseline", "chat-composer", composer([keys([75, 75, 80, 90, 100])])),
-    run(
-      pair,
-      "candidate",
-      "chat-composer",
-      composer([keys(pair === 2 ? [75, 75, null, null, 100] : [70, 70, 75, 80, 90])]),
-    ),
-  ]);
+  const runs = makePairs("chat-composer", 5, (pair, side) =>
+    composer([
+      keys(
+        side === "baseline"
+          ? [75, 75, 80, 90, 100]
+          : pair === 2
+            ? [75, 75, null, null, 100]
+            : [70, 70, 75, 80, 90],
+      ),
+    ]),
+  );
   const comparison = comparePairs(runs, {
     noise: { "chat-composer.keystrokeP50Ms": 0, "chat-composer.keystrokeP90Ms": 0 },
   });
@@ -381,7 +377,6 @@ test("a target must beat 5%, twice the noise and 8 ms by its median per-pair dif
     ],
     [-12, 4, 4, 8, "improved"],
   );
-  assert.deepEqual(improved.spread, { min: -20, max: 2 });
   assert.equal(improved.medianDifferencePercent, -12);
   // Twice the noise floor raises the bar above the median improvement.
   assert.equal(
@@ -454,58 +449,78 @@ const run = (pair, side, journey, metrics, problem) => ({
 });
 const value = (unit, v, extra = {}) => ({ unit, value: v, ...extra });
 
-const fivePairs = (journey, metrics) =>
-  [1, 2, 3, 4, 5].flatMap((pair) => [
-    run(pair, "baseline", journey, metrics),
-    run(pair, "candidate", journey, metrics),
-  ]);
-
-test("the paired comparison fails on a missing sample, a failed receipt or a target that names nothing", () => {
-  const noise = { "search.openMs": 0 };
-  const ok = comparePairs(fivePairs("search", { "search.openMs": value("ms", 40) }), { noise });
-  assert.equal(ok.pass, true);
-  assert.equal(ok.metrics[0].verdict, "pass");
-
-  const missing = comparePairs(
-    [
-      run(1, "baseline", "search", { "search.openMs": value("ms", 40) }),
-      run(1, "candidate", "search", { "search.openMs": value("ms", null) }),
-      run(2, "candidate", "search", { "search.openMs": value("ms", 40) }),
-      run(2, "baseline", "search", undefined, "no receipt (ENOENT)"),
-    ],
-    { noise },
+// Both sides of `count` pairs of one journey, baseline first; `build(pair, side)` gives the metrics.
+const makePairs = (journey, count, build) =>
+  Array.from({ length: count }, (_, n) => n + 1).flatMap((pair) =>
+    ["baseline", "candidate"].map((side) => run(pair, side, journey, build(pair, side))),
   );
-  assert.equal(missing.pass, false);
-  assert.deepEqual(missing.problems, [
-    "Pair 2 search baseline: no receipt (ENOENT)",
-    "search: 2 of the 5 pairs a verdict needs, so this is a smoke result",
-    "search.openMs: pair 1 is missing a sample",
-    "search.openMs: pair 2 is missing a sample",
-  ]);
 
-  const target = comparePairs(fivePairs("search", { "search.openMs": value("ms", 40) }), {
-    targets: ["full.typing"],
-    noise,
-  });
-  assert.deepEqual(target.problems, [
-    "Target full.typing names no measured metric that can be a target (a p90 keystroke only guards against regression)",
-  ]);
+test("the paired comparison fails on a missing sample, receipt or noise floor, or a target that names nothing", () => {
+  const search = makePairs("search", 5, () => ({ "search.openMs": value("ms", 40) }));
+  const goTo = makePairs("go-to", 5, () => ({
+    "go-to.coldOpenMs": value("ms", 100),
+    "go-to.keystrokeMs": value("ms", 20),
+  }));
+  const noise = { "search.openMs": 0 };
+  for (const [label, runs, options, problems] of [
+    ["every sample and floor", search, { noise }, []],
+    [
+      "a missing sample and receipt",
+      [
+        run(1, "baseline", "search", { "search.openMs": value("ms", 40) }),
+        run(1, "candidate", "search", { "search.openMs": value("ms", null) }),
+        run(2, "candidate", "search", { "search.openMs": value("ms", 40) }),
+        run(2, "baseline", "search", undefined, "no receipt (ENOENT)"),
+      ],
+      { noise },
+      [
+        "Pair 2 search baseline: no receipt (ENOENT)",
+        "search: 2 of the 5 pairs a verdict needs, so this is a smoke result",
+        "search.openMs: pair 1 is missing a sample",
+        "search.openMs: pair 2 is missing a sample",
+      ],
+    ],
+    [
+      "a target that names nothing",
+      search,
+      { targets: ["full.typing"], noise },
+      [
+        "Target full.typing names no measured metric that can be a target (a p90 keystroke only guards against regression)",
+      ],
+    ],
+    // Regression checks alone still need the floor.
+    [
+      "no noise file",
+      goTo,
+      {},
+      [
+        "No noise floor: pass --noise with the noise file from a paired run of two identical builds",
+      ],
+    ],
+    [
+      "a noise file without every floor",
+      goTo,
+      { targets: ["go-to.keystrokeMs"], noise: { "go-to.keystrokeMs": 0 } },
+      ["go-to.coldOpenMs: the noise file has no floor for it", "go-to.keystrokeMs: not-improved"],
+    ],
+    ["every floor", goTo, { noise: { "go-to.coldOpenMs": 2, "go-to.keystrokeMs": 1 } }, []],
+  ]) {
+    const comparison = comparePairs(runs, options);
+    assert.deepEqual(comparison.problems, problems, label);
+    assert.equal(comparison.pass, problems.length === 0, label);
+  }
+  assert.equal(comparePairs(search, { noise }).metrics[0].verdict, "pass");
 });
 
 test("a journey target makes its p50 keystroke must-improve while its p90 only guards against regression", () => {
   const composer = (p90Offset) => {
-    const runs = [];
-    for (let pair = 1; pair <= 5; pair++)
-      for (const [side, offset] of [
-        ["baseline", 0],
-        ["candidate", 1],
-      ])
-        runs.push(
-          run(pair, side, "chat-composer", {
-            "chat-composer.keystrokeP50Ms": value("ms", 50 - 20 * offset),
-            "chat-composer.keystrokeP90Ms": value("ms", 120 + p90Offset * offset, { guard: true }),
-          }),
-        );
+    const runs = makePairs("chat-composer", 5, (pair, side) => {
+      const offset = side === "candidate" ? 1 : 0;
+      return {
+        "chat-composer.keystrokeP50Ms": value("ms", 50 - 20 * offset),
+        "chat-composer.keystrokeP90Ms": value("ms", 120 + p90Offset * offset, { guard: true }),
+      };
+    });
     return comparePairs(runs, {
       targets: ["chat-composer"],
       noise: { "chat-composer.keystrokeP50Ms": 0, "chat-composer.keystrokeP90Ms": 0 },
@@ -528,20 +543,16 @@ test("a journey target makes its p50 keystroke must-improve while its p90 only g
 
 test("startup must win 8 of 10 pairs in each launch phase, and a launch without the mark fails", () => {
   const startup = (freshWins, restartWins, unmarkedPair = null) => {
-    const runs = [];
-    for (let pair = 1; pair <= 10; pair++)
-      for (const side of ["baseline", "candidate"]) {
-        const faster = (wins) => (side === "candidate" ? (pair <= wins ? 850 : 1010) : 1000);
-        runs.push(
-          run(pair, side, "startup", {
-            "startup.fresh.editorEditableMs": value("ms", faster(freshWins)),
-            "startup.restart.editorEditableMs": value(
-              "ms",
-              pair === unmarkedPair && side === "candidate" ? null : faster(restartWins),
-            ),
-          }),
-        );
-      }
+    const runs = makePairs("startup", 10, (pair, side) => {
+      const faster = (wins) => (side === "candidate" ? (pair <= wins ? 850 : 1010) : 1000);
+      return {
+        "startup.fresh.editorEditableMs": value("ms", faster(freshWins)),
+        "startup.restart.editorEditableMs": value(
+          "ms",
+          pair === unmarkedPair && side === "candidate" ? null : faster(restartWins),
+        ),
+      };
+    });
     return comparePairs(runs, {
       targets: ["startup"],
       noise: { "startup.fresh.editorEditableMs": 0, "startup.restart.editorEditableMs": 0 },
@@ -560,54 +571,38 @@ test("startup must win 8 of 10 pairs in each launch phase, and a launch without 
 
 test("the noise floor is the 80th percentile of absolute per-pair differences", () => {
   const comparison = comparePairs(
-    [1, 2, 3, 4, 5].flatMap((pair) => [
-      run(pair, "baseline", "search", { "search.openMs": value("ms", 100) }),
-      run(pair, "candidate", "search", {
-        "search.openMs": value("ms", 100 + [-1, 4, -3, 2, -9][pair - 1]),
-      }),
-    ]),
+    makePairs("search", 5, (pair, side) => ({
+      "search.openMs": value("ms", side === "baseline" ? 100 : 100 + [-1, 4, -3, 2, -9][pair - 1]),
+    })),
   );
   assert.deepEqual(noiseFloor(comparison), { "search.openMs": 4 });
-});
-
-test("every comparison needs a noise floor for each metric it compares", () => {
-  const runs = fivePairs("go-to", {
-    "go-to.coldOpenMs": value("ms", 100),
-    "go-to.keystrokeMs": value("ms", 20),
-  });
-  // Regression checks alone still need the floor.
-  const without = comparePairs(runs);
-  assert.equal(without.pass, false);
-  assert.deepEqual(without.problems, [
-    "No noise floor: pass --noise with the noise file from a paired run of two identical builds",
-  ]);
-  const partial = comparePairs(runs, {
-    targets: ["go-to.keystrokeMs"],
-    noise: { "go-to.keystrokeMs": 0 },
-  });
-  assert.deepEqual(partial.problems, [
-    "go-to.coldOpenMs: the noise file has no floor for it",
-    "go-to.keystrokeMs: not-improved",
-  ]);
-  const noise = { "go-to.coldOpenMs": 2, "go-to.keystrokeMs": 1 };
-  assert.equal(comparePairs(runs, { noise }).pass, true);
 });
 
 test("a noise file comes only from a complete paired run of one package with enough pairs and every sample", () => {
   const pairs = (missingPair, count = 5) =>
     comparePairs(
-      Array.from({ length: count }, (_, n) => n + 1).flatMap((pair) => [
-        run(pair, "baseline", "search", { "search.openMs": value("ms", 100) }),
-        run(pair, "candidate", "search", {
-          "search.openMs": value("ms", pair === missingPair ? null : 100 + pair),
-        }),
-      ]),
+      makePairs("search", count, (pair, side) => ({
+        "search.openMs": value(
+          "ms",
+          side === "baseline" ? 100 : pair === missingPair ? null : 100 + pair,
+        ),
+      })),
     );
   const same = { packageSha256: "a".repeat(64) };
-  const complete = { status: "complete", baseline: same, candidate: same };
+  const harness = { search: harnessSettings("search") };
+  const complete = {
+    status: "complete",
+    baseline: same,
+    candidate: same,
+    journeys: ["search"],
+    harness,
+    harnessSha256: "4".repeat(64),
+  };
   assert.deepEqual(noiseFile({ ...pairs(null), directory: "C:/perf/noise-run" }, complete), {
     kind: "dohc-paired-noise",
     directory: "C:/perf/noise-run",
+    harnessSha256: "4".repeat(64),
+    harness,
     metrics: { "search.openMs": 4 },
   });
   assert.throws(
@@ -636,7 +631,7 @@ test("a noise file comes only from a complete paired run of one package with eno
     /Refusing to write a noise floor from missing samples: search.openMs: pair 2 is missing a sample/,
   );
   const lost = comparePairs(
-    fivePairs("search", { "search.openMs": value("ms", 100) }).map((row) =>
+    makePairs("search", 5, () => ({ "search.openMs": value("ms", 100) })).map((row) =>
       row.pair === 1 && row.side === "candidate"
         ? run(1, "candidate", "search", undefined, "receipt is failed")
         : row,
@@ -645,10 +640,37 @@ test("a noise file comes only from a complete paired run of one package with eno
   assert.throws(() => noiseFile(lost, complete), /Pair 1 search candidate: receipt is failed/);
 });
 
-test("paired receipts are read from the manifest's plan and refuse failed, mislabelled, profiled or redone receipts", async (t) => {
+test("a noise file serves only a paired run with the same harness and the same arguments for each journey", () => {
+  const harness = { search: harnessSettings("search"), "go-to": harnessSettings("go-to") };
+  const manifest = { journeys: ["search", "go-to"], harness, harnessSha256: "4".repeat(64) };
+  const noise = { harnessSha256: "4".repeat(64), harness, metrics: {} };
+  assert.deepEqual(noiseProblems(noise, manifest), []);
+  // A noise file of more journeys than the run compares still serves it.
+  assert.deepEqual(noiseProblems(noise, { ...manifest, journeys: ["go-to"] }), []);
+  assert.deepEqual(
+    noiseProblems(
+      {
+        harnessSha256: "5".repeat(64),
+        harness: { search: ["--runs", "1", ...JOURNEYS.search, "--files", "2"] },
+      },
+      manifest,
+    ),
+    [
+      `The noise file's harness (${"5".repeat(64)}) differs from the paired run's (${"4".repeat(64)})`,
+      `search: the noise file ran --runs 1 ${JOURNEYS.search.join(" ")} --files 2, the paired run ${harness.search.join(" ")}`,
+      "go-to: the noise file has no arguments for this journey",
+    ],
+  );
+  assert.deepEqual(noiseProblems({ metrics: {} }, { ...manifest, journeys: [] }), [
+    `The noise file's harness (no fingerprint) differs from the paired run's (${"4".repeat(64)})`,
+  ]);
+});
+
+test("paired receipts are read from the manifest's plan and refuse failed, profiled, redone or other-package receipts", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "dohc-paired-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const plan = pairedPlan({ pairs: 3, startupPairs: 10, journeys: ["collection"] });
+  const plan = pairedPlan({ pairs: 4, startupPairs: 10, journeys: ["collection"] });
+  const digests = { baseline: "1".repeat(64), candidate: "2".repeat(64) };
   // Pair 3's baseline failed once and completed on a later attempt.
   const attempts = [
     { ...plan[4], attempt: 1, outcome: "failed" },
@@ -657,10 +679,18 @@ test("paired receipts are read from the manifest's plan and refuse failed, misla
   ];
   await writeFile(
     join(directory, "paired.json"),
-    JSON.stringify({ kind: "dohc-paired-benchmark", plan, runs: attempts, status: "complete" }),
+    JSON.stringify({
+      kind: "dohc-paired-benchmark",
+      baseline: { packageSha256: digests.baseline },
+      candidate: { packageSha256: digests.candidate },
+      plan,
+      runs: attempts,
+      status: "complete",
+    }),
   );
   const receipt = (label, extra = {}) => ({
     label,
+    packageSha256: digests[label],
     status: "complete",
     settings: { scenario: "collection" },
     runs: [{ collection: { clickToRowsPaintedMs: 300 } }],
@@ -673,6 +703,9 @@ test("paired receipts are read from the manifest's plan and refuse failed, misla
     null,
     receipt("baseline"),
     receipt("candidate"),
+    // Pair 4 runs candidate first: one receipt ran the other side's package, one recorded none.
+    receipt("candidate", { packageSha256: digests.baseline }),
+    receipt("baseline", { packageSha256: undefined }),
   ];
   for (const [index, body] of receipts.entries()) {
     if (!body) continue;
@@ -694,6 +727,18 @@ test("paired receipts are read from the manifest's plan and refuse failed, misla
       [2, "baseline", "no receipt (ENOENT)", null],
       [3, "baseline", "attempt 1 failed; a later attempt cannot replace it", 300],
       [3, "candidate", null, 300],
+      [
+        4,
+        "candidate",
+        `receipt package ${digests.baseline}, not the planned candidate package ${digests.candidate}`,
+        300,
+      ],
+      [
+        4,
+        "baseline",
+        `receipt package has no digest, not the planned baseline package ${digests.baseline}`,
+        300,
+      ],
     ],
   );
   assert.equal(comparePairs(runs, { noise: { "collection.openMs": 0 } }).pass, false);
@@ -899,6 +944,14 @@ test("another benchmark holding the profiling slot is an admission wait, not a f
       "Error: Another run owns C:\\w\\_locks\\profiling-slot-1: pid 4242, packaged go-to benchmark.\n    at acquireExclusiveSlot",
   };
   assert.equal(admissionRefused(held), true);
+  // A lock root may hold spaces.
+  assert.equal(
+    admissionRefused({
+      status: "failed",
+      error: "Error: Another run owns C:\\w\\my locks\\profiling-slot-1: pid 4242",
+    }),
+    true,
+  );
   assert.equal(
     admissionRefused({
       status: "failed",
@@ -921,7 +974,7 @@ test("another benchmark holding the profiling slot is an admission wait, not a f
   assert.deepEqual(h.calls, ["1:search:baseline#1", "1:search:baseline#2", "1:search:candidate#1"]);
 });
 
-test("the package digest covers the app, its bundle and its engine, and names a missing file", async (t) => {
+test("the package digest covers the app, its bundle, its engine and its capture reader, and names a missing file", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "dohc-paired-package-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const write = async (name, body) => {
@@ -936,8 +989,25 @@ test("the package digest covers the app, its bundle and its engine, and names a 
     /has no resources\/workspace-engine\/dohc-workspace-engine\.exe\. Pass the dohc\.exe of a packaged build\./,
   );
   await write("resources/workspace-engine/dohc-workspace-engine.exe", "engine");
+  // Without a reader, the digest covers the three package files alone.
+  assert.deepEqual(Object.keys((await packageDigest(binary)).files), PACKAGE_FILES);
+  const reader = [
+    "resources/engine-reader/selection.json",
+    "resources/engine-reader/node-LICENSE.txt",
+    "resources/engine-reader/g1/manifest.json",
+    "resources/engine-reader/g1/reader.cjs",
+    "resources/app-compiler/node.exe",
+  ];
+  for (const name of reader) await write(name, name);
   const first = await packageDigest(binary);
-  assert.deepEqual(Object.keys(first.files), PACKAGE_FILES);
+  assert.deepEqual(Object.keys(first.files), [
+    ...PACKAGE_FILES,
+    "resources/engine-reader/g1/manifest.json",
+    "resources/engine-reader/g1/reader.cjs",
+    "resources/engine-reader/node-LICENSE.txt",
+    "resources/engine-reader/selection.json",
+    "resources/app-compiler/node.exe",
+  ]);
   assert.match(first.packageSha256, /^[0-9a-f]{64}$/);
   assert.deepEqual(await packageDigest(binary), first);
   // A changed bundle is a different package even when dohc.exe is identical.
@@ -945,11 +1015,27 @@ test("the package digest covers the app, its bundle and its engine, and names a 
   const second = await packageDigest(binary);
   assert.equal(second.files["dohc.exe"], first.files["dohc.exe"]);
   assert.notEqual(second.packageSha256, first.packageSha256);
+  // So is a reader turned off, or the Node it runs on.
+  for (const name of [
+    "resources/engine-reader/selection.json",
+    "resources/app-compiler/node.exe",
+  ]) {
+    const before = await packageDigest(binary);
+    await write(name, `${name} 2`);
+    assert.notEqual((await packageDigest(binary)).packageSha256, before.packageSha256, name);
+  }
 });
 
-test("the harness fingerprint changes with any harness script but not with tests or the comparator", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-paired-harness-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+test("the harness fingerprint changes with any harness script, the CLI or the process runner, but not with tests or the comparator", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "dohc-paired-harness-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const write = async (name, body) => {
+    await mkdir(dirname(join(root, name)), { recursive: true });
+    await writeFile(join(root, name), body);
+  };
+  const checkout = HARNESS_CHECKOUT_PATHS.map((path) =>
+    /\.\w+$/.test(path) ? path : `${path}/index.mjs`,
+  );
   for (const name of [
     "packaged-benchmark.mjs",
     "packaged-window-state.ps1",
@@ -957,13 +1043,29 @@ test("the harness fingerprint changes with any harness script but not with tests
     "compare-paired-benchmark.mjs",
     "README.md",
   ])
-    await writeFile(join(directory, name), "one");
-  const first = await harnessFingerprint(directory);
+    await write(`tools/perf-profiling/${name}`, "one");
+  for (const name of checkout.slice(1)) await write(name, "one");
+  // packages/cli/bin is missing.
+  await assert.rejects(harnessFingerprint(root), /found no packages\/cli\/bin in /);
+  await write(checkout[0], "one");
+  const first = await harnessFingerprint(root);
   for (const name of ["packaged-benchmark.test.mjs", "compare-paired-benchmark.mjs", "README.md"])
-    await writeFile(join(directory, name), "two");
-  assert.equal(await harnessFingerprint(directory), first);
-  await writeFile(join(directory, "packaged-window-state.ps1"), "two");
-  assert.notEqual(await harnessFingerprint(directory), first);
+    await write(`tools/perf-profiling/${name}`, "two");
+  assert.equal(await harnessFingerprint(root), first);
+  let previous = first;
+  for (const name of [
+    "tools/perf-profiling/packaged-window-state.ps1",
+    "packages/cli/src/index.mjs",
+    "scripts/verification/windows-job.ps1",
+    "tools/rust-engine-program/build-slot.mjs",
+  ]) {
+    await write(name, "two");
+    const next = await harnessFingerprint(root);
+    assert.notEqual(next, previous, name);
+    previous = next;
+  }
+  // The checkout's own fingerprint covers its real CLI and runner.
+  assert.match(await harnessFingerprint(), /^[0-9a-f]{64}$/);
 });
 
 test("a resumed paired run keeps complete pairs and redoes a half-finished pair", async () => {
@@ -1042,6 +1144,10 @@ test("resuming is refused when the packages, digests, plan or harness settings d
   ]);
   assert.deepEqual(resumeProblems({ ...fresh, status: "complete" }, fresh), [
     "The paired run is already complete",
+  ]);
+  // A failed run's failure stays in its sample, so it never resumes.
+  assert.deepEqual(resumeProblems({ ...fresh, status: "failed" }, fresh), [
+    "The paired run failed; start a new paired run with a new --output",
   ]);
   assert.equal(parsePairedOptions(required).maxWaitHours, 8);
   assert.equal(parsePairedOptions([...required, "--max-wait-hours", "0.5"]).maxWaitHours, 0.5);

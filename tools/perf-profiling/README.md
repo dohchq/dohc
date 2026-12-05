@@ -177,10 +177,13 @@ node tools/perf-profiling/compare-paired-benchmark.mjs C:/perf/paired-1 --target
 `--journeys` selects journeys, and `--pairs` and `--startup-pairs` change the pair counts. Each run is one `packaged-benchmark.mjs --runs 1 --admission true` invocation, which takes profiling admission itself.
 The runner writes `paired.json` after every run.
 
-When admission refuses a run, or stops it because a registered build or verification job started, the runner waits. Another benchmark holding the profiling slot counts the same way. Every 30 seconds it checks the host and logs the busy lane kinds, including `profiling-slot`. Once no lane has an owner or waiter, it redoes the whole pair from its first side, so a pair's two runs stay adjacent. The earlier attempt's directories move to `<directory>.attempt-<n>`. Refused runs and waits count toward `--max-wait-hours` (default 8). At the cap the runner stops with status `admission-timeout` and keeps completed pairs. Any other failed run stops the runner with status `failed`.
+When admission refuses a run, or stops it because a registered build or verification job started, the runner waits. Another benchmark holding the profiling slot counts the same way. Every 30 seconds it checks the host and logs the busy lane kinds, including `profiling-slot`. Once no lane has an owner or waiter, it redoes the whole pair from its first side, so a pair's two runs stay adjacent. The earlier attempt's directories move to `<directory>.attempt-<n>`. Refused runs and waits count toward `--max-wait-hours` (default 8). At the cap the runner stops with status `admission-timeout` and keeps completed pairs. Any other failed run stops the runner with status `failed`. A failed paired run cannot resume, since its failure stays in the sample; start a new paired run with a new `--output`.
 
-To resume, rerun the same command with the same `--output`. The runner keeps every complete pair, redoes a half-finished one, and continues the plan. It refuses to resume when the package paths, commits, package digests, pair counts, journeys, harness arguments, or harness files differ, or when the run is already complete.
-A package digest is one SHA-256 over `dohc.exe`, `resources/app.asar`, and `resources/workspace-engine/dohc-workspace-engine.exe`; the runner refuses a package missing any of them. The harness fingerprint (`harnessSha256`) is one SHA-256 over every script in this directory except the tests and the comparator, so a changed default workload refuses the resume too.
+To resume, rerun the same command with the same `--output`. The runner keeps every complete pair, redoes a half-finished one, and continues the plan. It refuses to resume when the package paths, commits, package digests, pair counts, journeys, harness arguments, or harness files differ, or when the run is already complete or failed.
+A package digest is one SHA-256 over `dohc.exe`, `resources/app.asar`, and `resources/workspace-engine/dohc-workspace-engine.exe`, plus the capture reader when the package has one: every file under `resources/engine-reader` and the Node runtime it runs on, `resources/app-compiler/node.exe`. The runner refuses a package missing any of the first three. Each receipt records its package digest, and the comparator fails a run whose digest is not its planned side's.
+The harness fingerprint (`harnessSha256`) is one SHA-256 over every script in this directory except the tests and the comparator, the checkout CLI in `packages/cli`, the process runner in `scripts/verification`, and the build-slot and git modules the harness imports. A changed default workload refuses the resume too.
+
+The `collection` journey passes `--collection-open-only true`, so each run stops once the Collection's first rows paint; the comparator reads nothing after that.
 
 The comparator reads each journey's headline metrics and compares them pair by pair. It writes `paired-comparison.json` and exits 1 on failure.
 A difference is candidate minus baseline. Lower is better for every metric.
@@ -200,6 +203,7 @@ node tools/perf-profiling/compare-paired-benchmark.mjs C:/perf/noise-run --noise
 ```
 
 The floor is the 80th percentile of the absolute per-pair differences for each metric. Pass the file to later comparisons with `--noise`.
+The noise file records the harness fingerprint and each journey's harness arguments. `--noise` refuses a file whose fingerprint differs from the paired run's, or whose arguments for any compared journey differ or are missing, and names the journey.
 `--noise-out` refuses two different package digests, an incomplete paired run, a smoke result, and a run with any missing receipt or sample. It checks all of these before writing any file, so a refusal writes nothing. With `--noise-out` the exit code reports only whether the noise file was written, since a noise run has no floor of its own to compare against.
 
 ### Presence typing

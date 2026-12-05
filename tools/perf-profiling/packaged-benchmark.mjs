@@ -57,6 +57,7 @@ import {
 } from "./packaged-process.mjs";
 import { snapshotMacProcesses } from "./packaged-process-snapshot.mjs";
 import { run as runOwnedCommand } from "../../scripts/verification/process.mjs";
+import { CLI_PATHS, packageDigest, PROCESS_RUNNER_PATHS } from "./paired-benchmark.mjs";
 import {
   FIRST_MOUNT_PHASES,
   observeStartupReadiness,
@@ -168,6 +169,7 @@ const {
   records,
   findCap,
   writeCap,
+  collectionOpenOnly,
   presencePeers,
 } = options;
 await createEvidenceDirectory(output);
@@ -188,7 +190,7 @@ const settings = {
   heapSnapshotMinutes,
   chatMessages,
   records,
-  ...(scenario === "collection" ? { findCap, writeCap } : {}),
+  ...(scenario === "collection" ? { findCap, writeCap, collectionOpenOnly } : {}),
   ...(scenario === "link-rename" ? { links: options.links } : {}),
   ...(scenario === "presence"
     ? { presencePeers, selectionHz: 20, peerTypingHz: 5, presenceTiming: "event-latency-v1" }
@@ -278,7 +280,7 @@ try {
   );
   const cli = join(root, "packages/cli");
   const cliLauncher = join(cli, "bin/dohc.js");
-  const cliHashedPaths = ["bin", "src", "package.json"];
+  const cliHashedPaths = CLI_PATHS;
   const seedScript = join(dirname(fileURLToPath(import.meta.url)), "seed-chat-cli.mjs");
   const automationsModule = join(
     dirname(fileURLToPath(import.meta.url)),
@@ -286,7 +288,7 @@ try {
   );
   const datasetCliScript = join(dirname(fileURLToPath(import.meta.url)), "dataset-cli.mjs");
   const processRunner = fileURLToPath(new URL("../../scripts/verification", import.meta.url));
-  const processRunnerPaths = ["process.mjs", "windows-job.ps1", "windows-command.mjs"];
+  const processRunnerPaths = PROCESS_RUNNER_PATHS;
   if (scenario === "document-size") {
     const patch = execFileSync(
       "git",
@@ -341,6 +343,13 @@ try {
     engineBinary,
     engineSha256: await sha256(engineBinary),
     engineCommit: options.engineCommit,
+    // The paired comparator checks each run against its planned side's digest.
+    ...(mac
+      ? {}
+      : await packageDigest(binary).then(({ packageSha256, files }) => ({
+          packageSha256,
+          packageFiles: files,
+        }))),
     packageDescription: `${mac ? "macOS" : "Windows"} packaged release; check companion build and signature receipt for ownership and signing status.`,
     harnessSha256: await sha256(fileURLToPath(import.meta.url)),
     ...(scenario === "document-size"
@@ -2147,6 +2156,7 @@ try {
     result.document.seed.automationsRewritten = await buttonReady(page, first, 30000).then(
       () => false,
       async () => {
+        benchmarkSignal.throwIfAborted();
         const automations = files.find((file) => file.path.endsWith("automations.yaml"));
         await writeFile(join(workspace.rootPath, automations.path), automations.content);
         return true;
@@ -2154,16 +2164,7 @@ try {
     );
     await automationKind(instance, runDir, "document", cases, documents, result.document);
 
-    await waitUntil(
-      () =>
-        Promise.all(
-          ["dohc-cli-endpoint", "dohc-cli-token"].map((name) => stat(join(fixture.profile, name))),
-        ).then(
-          () => true,
-          () => false,
-        ),
-      60000,
-    );
+    await cliReady(fixture.profile);
     // The fixture names no computer for the workspace's Collections, so no store opens until a person keeps them here.
     await showExplorer(page, "home");
     const collections = page.getByRole("region", { name: "Collections", exact: true });
@@ -2750,8 +2751,9 @@ try {
                 data.search = await search(fresh.page);
                 data.searchTyped = await typedSearch(fresh.page);
               }
-              if (scenario === "collection") {
+              if (scenario === "collection")
                 data.collection = await openCollection(fresh.page, "records");
+              if (scenario === "collection" && !collectionOpenOnly) {
                 data.typing = [await typing(fresh.page, "small.md")];
                 await json(join(output, "result.json"), receipt);
                 await automationPhase(fresh, runDir, data);

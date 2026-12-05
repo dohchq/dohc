@@ -23,7 +23,7 @@ export const SCENARIOS = [
   "link-rename",
 ];
 export const SWITCHING_SCENARIOS = ["full", "switches", "small-switch", "small-tab", "soak"];
-export const usage = `node tools/perf-profiling/packaged-benchmark.mjs --binary <dohc.exe> --package-commit <40-digit SHA> --output <new directory> --label <baseline|candidate> [--runs <count>] [--idle-seconds 60] [--keystrokes 30] [--switches 10] [--files 2] [--scenario ${SCENARIOS.join("|")}] [--soak-minutes 10] [--heap-snapshot-minutes 10,60] [--chat-messages 200] [--presence-peers 2] [--records 500] [--find-cap 50] [--write-cap 200] [--profile-renderer true|false] [--profile-main true|false] [--typing-trace true|false] [--admission true|false] [--engine-commit <40-digit SHA>]
+export const usage = `node tools/perf-profiling/packaged-benchmark.mjs --binary <dohc.exe> --package-commit <40-digit SHA> --output <new directory> --label <baseline|candidate> [--runs <count>] [--idle-seconds 60] [--keystrokes 30] [--switches 10] [--files 2] [--scenario ${SCENARIOS.join("|")}] [--soak-minutes 10] [--heap-snapshot-minutes 10,60] [--chat-messages 200] [--presence-peers 2] [--records 500] [--find-cap 50] [--write-cap 200] [--collection-open-only true|false] [--profile-renderer true|false] [--profile-main true|false] [--typing-trace true|false] [--admission true|false] [--engine-commit <40-digit SHA>]
 Link rename: [--links 2000] [--files 5000]. Runs unrelated and linking rich-document typing during separate renames and Undos.\nDocument size: [--document-mib 2,5,8,10] [--relay-sessions 1,2,4] [--updates-per-second 8] [--churn-edits 100000] [--relay-checkout <matching checkout>] [--document-mode gate|pilot|dry-run] [--baseline <completed baseline output directory>]. Gate mode uses 10/20 worst-shape pairs, 3-pair shape proofs, at most one extension per size and one adaptive 60-minute soak, within a six-hour deadline. A gated candidate needs --baseline: its 2 MiB decisions use that receipt, as the comparison does. Dry-run needs no binary on disk and launches nothing.\nRuns default to 20 for document-size, 5 for collection and presence, and 3 for other scenarios.
 Heap snapshot minutes are distinct positive integers within the soak duration. Capture is opt-in and diagnostic.`;
 
@@ -49,6 +49,7 @@ export function parseOptions(argv) {
     "presence-peers",
     "find-cap",
     "write-cap",
+    "collection-open-only",
     "profile-renderer",
     "profile-main",
     "typing-trace",
@@ -128,6 +129,8 @@ export function parseOptions(argv) {
     records: integer("records", 500),
     findCap: integer("find-cap", DEFAULT_LIMITS.findCap),
     writeCap: integer("write-cap", DEFAULT_LIMITS.writeCap),
+    // Stop once the Collection's rows paint; the paired runner reads nothing after that.
+    collectionOpenOnly: choice("collection-open-only", ["true", "false"], "false") === "true",
     profileRenderer: choice("profile-renderer", ["true", "false"], "false") === "true",
     profileMain: choice("profile-main", ["true", "false"], "false") === "true",
     typingTrace: choice("typing-trace", ["true", "false"], "false") === "true",
@@ -191,6 +194,7 @@ export function parseOptions(argv) {
     ["records", "collection"],
     ["find-cap", "collection"],
     ["write-cap", "collection"],
+    ["collection-open-only", "collection"],
   ]) {
     if (
       args.has(key) &&

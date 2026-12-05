@@ -1913,7 +1913,7 @@ const loadYaml = createRequire(new URL("../../apps/desktop/package.json", import
 ).load;
 const caseNamed = (cases, name) => cases.find((spec) => spec.name === name);
 
-test("automation limits default to the current ones and belong to the collection scenario", () => {
+test("automation limits and open-only default to the full run and belong to the collection scenario", () => {
   const collection = [...required, "--scenario", "collection"];
   assert.deepEqual(
     [parseOptions(collection).findCap, parseOptions(collection).writeCap],
@@ -1922,8 +1922,15 @@ test("automation limits default to the current ones and belong to the collection
   assert.deepEqual([500, 200], [DEFAULT_LIMITS.findCap, DEFAULT_LIMITS.writeCap]);
   const candidate = parseOptions([...collection, "--find-cap", "500", "--write-cap", "1000"]);
   assert.deepEqual([candidate.findCap, candidate.writeCap], [500, 1000]);
+  assert.equal(parseOptions(collection).collectionOpenOnly, false);
+  assert.equal(
+    parseOptions([...collection, "--collection-open-only", "true"]).collectionOpenOnly,
+    true,
+  );
   for (const extra of [
     ["--find-cap", "500"],
+    ["--collection-open-only", "true"],
+    ["--scenario", "collection", "--collection-open-only", "yes"],
     ["--scenario", "soak", "--write-cap", "10"],
     ["--scenario", "collection", "--find-cap", "0"],
     ["--scenario", "collection", "--write-cap", "1.5"],
@@ -1992,6 +1999,24 @@ test("automation cases expect the package limits to refuse only the cases over t
   const baseline = caseNamed(cases, "baseline");
   assert.deepEqual(baseline.seed[0], { Name: "baseline 1", Case: "baseline", N: 1 });
   assert.equal(baseline.matches * Object.keys(baseline.steps[1].set).length, baseline.assignments);
+});
+
+test("a refused five-finds run keeps the Sets both limits let land", () => {
+  const mark = (record, last) => ({ ...record, Hit: true, Last: last });
+  for (const [limits, landed, actual] of [
+    // Default limits: the first Set writes 200 fields, the whole write limit.
+    [DEFAULT_LIMITS, 1, (r) => (r.N <= 100 ? mark(r, 1) : r)],
+    // The first Find matches 100 records, over a Find limit of 50, so nothing lands.
+    [{ ...DEFAULT_LIMITS, findCap: 50 }, 0, (r) => r],
+    // 400 writes take two Sets; the second overwrites Last on the records both windows share.
+    [{ ...DEFAULT_LIMITS, writeCap: 400 }, 2, (r) => (r.N <= 150 ? mark(r, r.N > 50 ? 2 : 1) : r)],
+  ]) {
+    const five = caseNamed(automationCases(limits), "five-finds");
+    assert.equal(five.expected, "refused", JSON.stringify(limits));
+    const records = five.seed.map(actual);
+    assert.equal(verifyCase(five, "refused", records).ok, true, `${landed} Sets land`);
+    if (landed) assert.equal(verifyCase(five, "refused", five.seed).ok, false);
+  }
 });
 
 test("automation fixtures are deterministic, sort the trigger first, and pre-mint unique ids", () => {
@@ -3014,6 +3039,24 @@ test("summary reports automation cases per kind and keeps missing measurements m
   assert.equal(automations.document.baseline.typingDuringRun, null);
   assert.equal(automations.document.baseline.contention, false);
   assert.equal(automations.dataset["baseline-typing"].contention, true);
+  assert.deepEqual([automations.automationsRewritten, automations.notes], [0, undefined]);
+  const rewritten = (
+    await summarize({
+      label: "baseline",
+      status: "complete",
+      settings: {},
+      limits: [],
+      runs: [1, 2].map((index) => ({
+        index,
+        collectionAutomations: {
+          document: { seed: { automationsRewritten: index === 2 }, cases: [] },
+          dataset: { cases: [] },
+        },
+      })),
+    })
+  ).collectionAutomations;
+  assert.equal(rewritten.automationsRewritten, 1);
+  assert.match(rewritten.notes[0], /^1 of 2 runs wrote automations\.yaml again/);
   assert.equal(
     (
       await summarize({

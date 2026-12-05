@@ -5,8 +5,8 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { readdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { dirname, join, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PROFILING_SLOT, profilingHostContext } from "./admission.mjs";
@@ -21,7 +21,8 @@ export const JOURNEYS = {
   "go-to": ["--scenario", "go-to", "--files", "5000"],
   "command-palette": ["--scenario", "command-palette"],
   search: ["--scenario", "search", "--files", "5000"],
-  collection: ["--scenario", "collection", "--records", "500"],
+  // The comparator reads only the Collection's open, so the run stops once its rows paint.
+  collection: ["--scenario", "collection", "--records", "500", "--collection-open-only", "true"],
   "chat-burst": ["--scenario", "chat-burst", "--files", "5000"],
   "chat-composer": ["--scenario", "chat-composer", "--files", "5000"],
 };
@@ -141,8 +142,9 @@ export function harnessArgs(options, planned) {
 }
 
 export const ADMISSION_REFUSAL = "Profiling deferred for registered host work";
-// Another benchmark holds the profiling slot. acquireExclusiveSlot names the slot's directory.
-const SLOT_HELD = new RegExp(`Another run owns \\S*${PROFILING_SLOT}`);
+// Another benchmark holds the profiling slot. acquireExclusiveSlot names the slot's directory,
+// `<lock root>/profiling-slot-<n>`, whose root may hold spaces and a drive letter.
+const SLOT_HELD = new RegExp(`Another run owns [^\\r\\n]*[\\\\/]${PROFILING_SLOT}-\\d+:`);
 const busyLanes = (context) =>
   (context?.lanes ?? []).filter((lane) => lane.owners.length || lane.waiters.length);
 
@@ -190,11 +192,13 @@ function unitComplete(manifest, unit) {
 /**
  * What would change if `manifest` resumed with `fresh`, the manifest a new run would write. Resuming
  * is refused unless the packages, their digests, the plan, each journey's harness arguments and the
- * harness files match.
+ * harness files match. A failed run is never resumed, since its failure stays in the sample.
  */
 export function resumeProblems(manifest, fresh) {
   if (manifest.kind !== "dohc-paired-benchmark") return ["The directory holds no paired benchmark"];
   if (manifest.status === "complete") return ["The paired run is already complete"];
+  if (manifest.status === "failed")
+    return ["The paired run failed; start a new paired run with a new --output"];
   const fields = [
     "baseline",
     "candidate",
@@ -333,47 +337,78 @@ async function sha256File(path) {
   return hash.digest("hex");
 }
 
+// Every file under `path` inside `root`, as sorted root-relative names; none when it is absent.
+async function filesUnder(root, path) {
+  const full = join(root, path);
+  if (!existsSync(full)) return [];
+  if (!(await stat(full)).isDirectory()) return [path];
+  return (await readdir(full, { withFileTypes: true, recursive: true }))
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(root, join(entry.parentPath, entry.name)).replaceAll("\\", "/"))
+    .sort();
+}
+
+// One digest over `names` inside `root`, one "<sha256>  <name>" line each, with each file's digest.
+async function digestFiles(root, names) {
+  const files = {};
+  for (const name of names) files[name] = await sha256File(join(root, name));
+  const lines = names.map((name) => `${files[name]}  ${name}\n`).join("");
+  return { sha256: createHash("sha256").update(lines).digest("hex"), files };
+}
+
 // The files that make a Windows package what it is: the app, its bundle and its engine.
 export const PACKAGE_FILES = [
   "dohc.exe",
   "resources/app.asar",
   "resources/workspace-engine/dohc-workspace-engine.exe",
 ];
+// The capture reader, hashed whatever it holds: selection.json picks its generation or turns it
+// off, and on Windows the reader runs on the app compiler's Node.
+export const PACKAGE_READER_PATHS = ["resources/engine-reader", "resources/app-compiler/node.exe"];
 
-/** One digest over PACKAGE_FILES beside `binary`, with each file's own digest. */
+/** One digest over the package files and the reader beside `binary`, with each file's own digest. */
 export async function packageDigest(binary) {
   const root = dirname(binary);
-  const files = {};
-  for (const name of PACKAGE_FILES) {
-    const path = join(root, name);
-    if (!existsSync(path))
+  for (const name of PACKAGE_FILES)
+    if (!existsSync(join(root, name)))
       throw Error(`The package at ${root} has no ${name}. Pass the dohc.exe of a packaged build.`);
-    files[name] = await sha256File(path);
-  }
-  const lines = PACKAGE_FILES.map((name) => `${files[name]}  ${name}\n`).join("");
-  return { packageSha256: createHash("sha256").update(lines).digest("hex"), files };
+  const names = [...PACKAGE_FILES];
+  for (const path of PACKAGE_READER_PATHS) names.push(...(await filesUnder(root, path)));
+  const { sha256, files } = await digestFiles(root, names);
+  return { packageSha256: sha256, files };
 }
 
+// What runs execute from outside tools/perf-profiling, as packaged receipts hash it: the checkout
+// CLI that seeds chats and Collections, the process runner, and the modules the harness imports.
+export const CLI_PATHS = ["bin", "src", "package.json"];
+export const PROCESS_RUNNER_PATHS = ["process.mjs", "windows-job.ps1", "windows-command.mjs"];
+export const HARNESS_CHECKOUT_PATHS = [
+  ...CLI_PATHS.map((path) => `packages/cli/${path}`),
+  ...PROCESS_RUNNER_PATHS.map((path) => `scripts/verification/${path}`),
+  "scripts/verification/close-electron.mjs",
+  "tools/rust-engine-program/build-slot.mjs",
+  "tools/rust-engine-program/git-read.mjs",
+];
+
 /**
- * One digest over the harness files a run can execute: every script in this directory except the
- * tests and the comparator, which runs after the runs.
+ * One digest over the code a run can execute: every script in tools/perf-profiling except the
+ * tests and the comparator, which runs after the runs, and HARNESS_CHECKOUT_PATHS.
  */
-export async function harnessFingerprint(directory = fileURLToPath(new URL(".", import.meta.url))) {
-  const names = (await readdir(directory))
+export async function harnessFingerprint(root = fileURLToPath(new URL("../..", import.meta.url))) {
+  const names = (await readdir(join(root, "tools/perf-profiling")))
     .filter(
       (name) =>
         /\.(mjs|mts|js|ps1)$/.test(name) &&
         !name.includes(".test.") &&
         name !== "compare-paired-benchmark.mjs",
     )
-    .sort();
-  const hash = createHash("sha256");
-  for (const name of names)
-    hash
-      .update(`${name}\0`)
-      .update(await readFile(join(directory, name)))
-      .update("\0");
-  return hash.digest("hex");
+    .map((name) => `tools/perf-profiling/${name}`);
+  for (const path of HARNESS_CHECKOUT_PATHS) {
+    const files = await filesUnder(root, path);
+    if (!files.length) throw Error(`The harness fingerprint found no ${path} in ${root}`);
+    names.push(...files);
+  }
+  return (await digestFiles(root, names.sort())).sha256;
 }
 
 // Moves an earlier attempt's directory to the first free `<directory>.attempt-<n>`.

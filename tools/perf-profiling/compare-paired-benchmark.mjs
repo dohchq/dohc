@@ -209,9 +209,6 @@ export function compareMetric(name, unit, rows, thresholds, { target = false, no
     medianDifferencePercent: baselineMedian ? (100 * medianDifference) / baselineMedian : null,
     wins,
     ...(target ? { winsNeeded } : {}),
-    spread: differences.length
-      ? { min: Math.min(...differences), max: Math.max(...differences) }
-      : null,
     noise,
     allowance,
     verdict,
@@ -231,8 +228,8 @@ export const MIN_STARTUP_PAIRS = 10;
  * samples alone. A journey with fewer than MIN_PAIRS pairs (MIN_STARTUP_PAIRS for startup) is a
  * smoke result: it fails, and `smoke` says why.
  */
-export function comparePairs(runs, { thresholds = {}, targets = [], noise = null } = {}) {
-  thresholds = { ...DEFAULT_THRESHOLDS, ...thresholds };
+export function comparePairs(runs, { targets = [], noise = null } = {}) {
+  const thresholds = DEFAULT_THRESHOLDS;
   const incomplete = runs.flatMap((run) =>
     run.problem ? [`Pair ${run.pair} ${run.journey} ${run.side}: ${run.problem}`] : [],
   );
@@ -335,8 +332,31 @@ export function noiseFile(comparison, manifest) {
   return {
     kind: "dohc-paired-noise",
     directory: comparison.directory,
+    harnessSha256: manifest.harnessSha256,
+    harness: manifest.harness,
     metrics: noiseFloor(comparison),
   };
+}
+
+/**
+ * Why a noise file cannot serve a paired run: its floors came from different harness code, or from
+ * different workload arguments for one of the run's journeys.
+ */
+export function noiseProblems(noise, manifest) {
+  const problems = [];
+  if (!noise.harnessSha256 || noise.harnessSha256 !== manifest.harnessSha256)
+    problems.push(
+      `The noise file's harness (${noise.harnessSha256 ?? "no fingerprint"}) differs from the paired run's (${manifest.harnessSha256})`,
+    );
+  for (const journey of manifest.journeys ?? []) {
+    const args = noise.harness?.[journey];
+    if (!args) problems.push(`${journey}: the noise file has no arguments for this journey`);
+    else if (JSON.stringify(args) !== JSON.stringify(manifest.harness?.[journey]))
+      problems.push(
+        `${journey}: the noise file ran ${args.join(" ")}, the paired run ${manifest.harness?.[journey]?.join(" ")}`,
+      );
+  }
+  return problems;
 }
 
 /**
@@ -373,6 +393,8 @@ export async function readPairedRuns(directory) {
       settings.heapSnapshotMinutes?.length
     )
       run.problem = "a profiled receipt cannot serve as a performance comparison";
+    else if (receipt.packageSha256 !== manifest[planned.side]?.packageSha256)
+      run.problem = `receipt package ${receipt.packageSha256 ?? "has no digest"}, not the planned ${planned.side} package ${manifest[planned.side]?.packageSha256}`;
     if (failed.length)
       run.problem = `attempt ${failed.map((row) => row.attempt).join(", ")} failed; a later attempt cannot replace it`;
     run.metrics = headlineMetrics(receipt);
@@ -382,20 +404,12 @@ export async function readPairedRuns(directory) {
 }
 
 const usage =
-  "Usage: node compare-paired-benchmark.mjs <paired-directory> [--target <metric or prefix>]... [--noise <noise.json>] [--noise-out <noise.json>] [--improve-percent 5] [--improve-ms 8] [--regress-percent 5] [--regress-ms 17] [--win-fraction 0.8]";
+  "Usage: node compare-paired-benchmark.mjs <paired-directory> [--target <metric or prefix>]... [--noise <noise.json>] [--noise-out <noise.json>]";
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
-  const thresholds = {},
-    targets = [];
+  const targets = [];
   let directory, noisePath, noiseOut;
-  const numbers = {
-    "--improve-percent": "improvePercent",
-    "--improve-ms": "improveMs",
-    "--regress-percent": "regressPercent",
-    "--regress-ms": "regressMs",
-    "--win-fraction": "winFraction",
-  };
   for (let index = 0; index < args.length; index++) {
     const flag = args[index];
     if (!flag.startsWith("--")) {
@@ -408,19 +422,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (flag === "--target") targets.push(value);
     else if (flag === "--noise") noisePath = resolve(value);
     else if (flag === "--noise-out") noiseOut = resolve(value);
-    else if (numbers[flag]) {
-      thresholds[numbers[flag]] = Number(value);
-      if (!Number.isFinite(thresholds[numbers[flag]]) || thresholds[numbers[flag]] < 0)
-        throw Error(`${flag} needs a number of at least 0`);
-    } else throw Error(`Unknown option ${flag}. ${usage}`);
+    else throw Error(`Unknown option ${flag}. ${usage}`);
   }
   if (!directory) throw Error(usage);
-  const noise = noisePath ? (JSON.parse(await readFile(noisePath, "utf8")).metrics ?? null) : null;
   const { manifest, runs } = await readPairedRuns(directory);
+  const noiseSource = noisePath ? JSON.parse(await readFile(noisePath, "utf8")) : null;
+  const refused = noiseSource ? noiseProblems(noiseSource, manifest) : [];
+  if (refused.length) throw Error(`Refusing the noise file ${noisePath}: ${refused.join("; ")}`);
+  const noise = noiseSource?.metrics ?? null;
   const comparison = {
     directory,
     noise: noisePath ?? null,
-    ...comparePairs(runs, { thresholds, targets, noise }),
+    ...comparePairs(runs, { targets, noise }),
   };
   if (manifest.status !== "complete") {
     comparison.problems.unshift(`The paired run is ${manifest.status}, not complete.`);
