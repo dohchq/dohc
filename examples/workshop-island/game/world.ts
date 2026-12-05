@@ -133,6 +133,8 @@ export const ART_NAMES = [
   "visitor",
   "boat",
   "parcel",
+  "bottle",
+  "empty-bottle",
 ] as const;
 export type ArtName = (typeof ART_NAMES)[number];
 export type Art = ArtName | readonly string[];
@@ -152,6 +154,11 @@ const PRODUCTS: ReadonlyMap<string, Kind> = new Map([
   ["ash", { name: "ash", flags: {}, art: "ash", known: true, rooted: false }],
   ["sticks", { name: "sticks", flags: { burns: true }, art: "sticks", known: true, rooted: false }],
   ["tree", { name: "tree", flags: {}, art: "tree", known: true, rooted: true }],
+  // What a bottle becomes when its message comes true. See bottles.ts.
+  [
+    "empty bottle",
+    { name: "empty bottle", flags: {}, art: "empty-bottle", known: true, rooted: false },
+  ],
 ]);
 
 // Most nouns a player tries should do something.

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { EMPTY, MESSAGES, bottles } from "./game/bottles.ts";
 import { Game } from "./game/game.ts";
 import { noticeChange, stepReaction } from "./game/keeper.ts";
 import { nextReaction, settle } from "./game/laws.ts";
@@ -160,6 +161,7 @@ describe("Workshop Island laws", () => {
       lens: "bay-floor strait-floor-2 stream bay-floor bay-floor bay-floor lens",
       cat: "beach islet-shore cove ledge beach pack cat",
       crab: "bay-floor strait-floor-2 stream bay-floor bay-floor pack crab",
+      bottle: "beach islet-shore cove ledge beach pack bottle",
       moon: "beach islet-shore cove ledge beach pack moon",
       sun: "beach islet-shore cove ledge beach pack sun",
       visitor: "beach islet-shore cove ledge beach pack visitor",
@@ -331,6 +333,138 @@ describe("Workshop Island beats", () => {
   it("puts embers out on wet sand", () => {
     const play = new Play().write("embers");
     expect(play.things.at(-1)!.word).toBe("ash");
+  });
+});
+
+// The main route, quickly, to morning on the islet with floating stones.
+function morning(): Play {
+  const floating = withFlags({ stone: { heavy: true, floats: true, art: "stone" } });
+  const play = new Play();
+  play.write("torch");
+  const torch = play.things.at(-1)!.line;
+  play.move(torch, "pack").move(torch, "lamp");
+  play.rewrite(LINES.tree, "stone").move(LINES.tree, "pack").move(LINES.tree, "stream");
+  play.move(LINES.visitor, "yard").rewrite(LINES.key, "stone").rewrite(LINES.key, "plank");
+  play.rewrite(LINES.key, "key").move(LINES.key, "pack").move(LINES.key, "gate");
+  play.rewrite(LINES.compass, "compass");
+  const island = new Play(play.things, floating).settled().move(LINES.visitor, "islet");
+  island.rewrite(LINES.lens, "plank").rewrite(LINES.lens, "lens");
+  island.move(LINES.lens, "pack").move(LINES.lens, "beacon").move(LINES.visitor, "yard");
+  island.move(LINES.compass, "pack").move(LINES.compass, "north-shore");
+  island.rewrite(LINES.compass, "plank").move(LINES.compass, "pack");
+  island.move(LINES.compass, "strait-1").move(LINES.visitor, "islet");
+  island.rewrite(LINES.compass, "compass").move(LINES.compass, "pack");
+  island.move(LINES.compass, "beacon").rewrite(LINES.sky, "sun");
+  expect(island.island.light).toBe("morning");
+  return island;
+}
+
+describe("Workshop Island bottles", () => {
+  // Writes a bottle, checks the sea leaves it sealed, and returns its line.
+  const arrive = (play: Play, index: number) => {
+    play.write("bottle");
+    const line = play.things.at(-1)!.line;
+    const now = bottles(play.island);
+    expect(now).toMatchObject({ read: index, lines: 0 });
+    expect(now.open?.line).toBe(line);
+    expect(now.message).toBe(MESSAGES[index]);
+    expect(play.thing(line).word).toBe("bottle");
+    // A reload reads the same rows and lands on the same bottle.
+    const reloaded = bottles(
+      new Island(
+        play.things.map((thing) => ({ ...thing })),
+        play.rules,
+      ),
+    );
+    expect(reloaded).toEqual(now);
+    return line;
+  };
+  const solved = (play: Play, line: number, index: number) => {
+    expect(play.thing(line).word).toBe(EMPTY);
+    const now = bottles(play.island);
+    expect(now.read).toBe(index + 1);
+    expect(now.took[index]).toBeLessThanOrEqual(MESSAGES[index]!.par);
+  };
+  const throwFrom = (play: Play, word: string) => {
+    play.write(word);
+    const line = play.things.at(-1)!.line;
+    play.move(line, "pack").move(line, "strait-3");
+    return line;
+  };
+
+  it("waits for morning", () => {
+    const night = new Play().write("bottle");
+    expect(bottles(night.island)).toMatchObject({ active: false, open: null, message: null });
+    expect(night.things.at(-1)!.word).toBe("bottle");
+  });
+
+  it("plays all five within par, each answer setting up the next", () => {
+    const play = morning();
+    expect(bottles(play.island)).toMatchObject({ active: true, read: 0, open: null });
+
+    // 1. A light on Gull Rock: a thrown lantern drifts back, a coin the gull carries up becomes one.
+    let bottle = arrive(play, 0);
+    const lantern = throwFrom(play, "lantern");
+    expect(play.thing(lantern).where).toBe("islet-shore");
+    expect(play.thing(bottle).word).toBe("bottle");
+    const coin = throwFrom(play, "coin");
+    expect(play.thing(coin).where).toBe("ledge");
+    play.rewrite(coin, "lantern");
+    expect(bottles(play.island).took).toEqual([2]);
+    // Par is a target: the same answer without the wrong try is one line.
+    const par = new Play(morning().things, play.rules);
+    const first = arrive(par, 0);
+    par.rewrite(throwFrom(par, "coin"), "lantern");
+    solved(par, first, 0);
+
+    // 2. Hide something shiny: a coin is the gull's, a bell sinks first.
+    bottle = arrive(play, 1);
+    const bell = throwFrom(play, "bell");
+    expect(play.thing(bell).where).toBe("strait-floor-3");
+    solved(play, bottle, 1);
+
+    // 3. Ring a bell on Gull Rock: take heavy off bell, and the sunken one rises to the gull.
+    bottle = arrive(play, 2);
+    const light = new Play(
+      play.things,
+      withFlags({
+        stone: { heavy: true, floats: true, art: "stone" },
+        bell: { shiny: true, art: "bell" },
+      }),
+    ).settled();
+    expect(light.thing(bell).where).toBe("ledge");
+    solved(light, bottle, 2);
+
+    // 4. A fire on the rock and the gull fed: light what's up there, then a fish, which doesn't burn.
+    bottle = arrive(light, 3);
+    light.rewrite(coin, "fire");
+    const fish = throwFrom(light, "fish");
+    expect(light.thing(fish)).toMatchObject({ word: "fish", where: "ledge" });
+    solved(light, bottle, 3);
+
+    // 5. Send this bottle back: a thrown bottle drifts home; disguised as a fish, the gull takes it.
+    bottle = arrive(light, 4);
+    light.move(bottle, "pack").move(bottle, "strait-3");
+    expect(light.thing(bottle).where).toBe("islet-shore");
+    light.rewrite(bottle, "fish").move(bottle, "pack").move(bottle, "strait-3");
+    expect(light.thing(bottle).where).toBe("ledge");
+    // Disguised, it's still the open bottle for a player who saw it go, not a call for a new one.
+    expect(bottles(light.island)).toMatchObject({ read: 4, open: null });
+    expect(bottles(light.island, bottle).open?.line).toBe(bottle);
+    light.rewrite(bottle, "bottle");
+    solved(light, bottle, 4);
+    expect(bottles(light.island)).toMatchObject({ read: 5, open: null, message: null });
+    expect(bottles(light.island).took).toEqual([2, 1, 0, 1, 0]);
+  });
+
+  it("empties a bottle at once when the island already says what it asks", () => {
+    const play = morning();
+    const coin = throwFrom(play, "coin");
+    play.rewrite(coin, "lantern");
+    // A light already on the rock: the next bottle is answered the moment it lands.
+    play.write("bottle");
+    expect(play.things.at(-1)!.word).toBe(EMPTY);
+    expect(bottles(play.island)).toMatchObject({ read: 1, took: [0] });
   });
 });
 

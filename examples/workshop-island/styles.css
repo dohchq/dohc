@@ -190,6 +190,36 @@ body {
   animation: wi-fade 600ms ease-out;
 }
 
+.island-bottle {
+  right: auto;
+  left: 12px;
+}
+
+.island-bottle .island-bottle-message {
+  font: italic 500 15px/1.4 var(--wi-font);
+}
+
+.island-bottle .island-bottle-count {
+  margin: 0 0 6px;
+  font-size: 12px;
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+
+.island-bottle ol {
+  margin: 0 0 12px;
+  padding-left: 18px;
+  font-size: 13px;
+}
+
+.island-bottle li + li {
+  margin-top: 6px;
+}
+
+.island-bottle li .island-bottle-count {
+  display: block;
+}
+
 .island-title {
   position: absolute;
   inset: 0;

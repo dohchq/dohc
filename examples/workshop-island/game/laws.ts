@@ -1,3 +1,5 @@
+import { seaReaction } from "./bottles.ts";
+import { Island } from "./progress.ts";
 import { applyWrite, type Law, type PlayerState, type Thing, type Write } from "./types.ts";
 import {
   CURRENT_TO,
@@ -52,10 +54,12 @@ export function settle(
 class Snapshot {
   // Only things at a spot obey the laws. The visitor line holds a region and the sky line holds "sky".
   readonly placed: readonly Thing[];
+  readonly things: readonly Thing[];
   readonly world: World;
   private readonly kinds = new Map<number, Kind>();
 
   constructor(things: readonly Thing[], world: World) {
+    this.things = things;
     this.world = world;
     this.placed = [...things]
       .filter((thing) => isSpot(thing.where))
@@ -200,4 +204,6 @@ const LAWS: readonly LawFn[] = [
     const held = island.at("pack")[0];
     return held && island.is(held, "shiny") ? move(held, "ledge", "gull") : null;
   },
+  // 10. The sea reads its bottles: one whose message came true is emptied.
+  (island) => seaReaction(new Island(island.things, island.world)),
 ];

@@ -9,11 +9,19 @@ import {
   visitor,
   type Facing,
 } from "./art.ts";
+import { bottles } from "./bottles.ts";
 import type { Game } from "./game.ts";
 import { HEIGHT, SPOT_TILES, TILE, WIDTH, type Tile } from "./map.ts";
 import type { Island, Light } from "./progress.ts";
 import type { Shown, Step } from "./scene.ts";
-import { LINES, kindOf, type World } from "./world.ts";
+import { LINES, kindOf, type Region, type World } from "./world.ts";
+
+// Where an unwritten bottle bobs, in sight of each region's shore.
+const OFFSHORE: Readonly<Record<Region, Tile>> = {
+  south: { x: 8, y: 28 },
+  yard: { x: 38, y: 11 },
+  islet: { x: 35, y: 6 },
+};
 
 export interface Effect {
   readonly kind: "splash" | "ripple" | "puff" | "letters" | "sparkle" | "swell" | "burst";
@@ -169,6 +177,12 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   bodies.sort((a, b) => a.y - b.y);
   for (const body of bodies) body.paint();
 
+  const shelf = bottles(island);
+  if (shelf.message && !shelf.open) {
+    const at = OFFSHORE[island.region];
+    const bob = frame.reducedMotion ? 0 : Math.round(Math.sin(now / 380) * 1.5);
+    blit(ctx, sprite("bottle", light), at.x * TILE + 8, at.y * TILE + 8 + bob);
+  }
   drawGull(ctx, game, island, light, now, you);
   for (const effect of frame.effects) drawEffect(ctx, effect, now, light);
   drawLight(ctx, island, game.shown, light, now, frame.reducedMotion, { left, top, width, height });
@@ -336,7 +350,7 @@ function drawEffect(
   }
 }
 
-// Night is a wash of dark blue with holes of light round anything that glows, and the lamp's sweeping beam.
+// Night is a wash of dark blue with holes of light round anything that glows, and the lamp's sweeping light.
 let mask: HTMLCanvasElement | null = null;
 function drawLight(
   ctx: CanvasRenderingContext2D,
@@ -390,10 +404,10 @@ function drawLight(
     m.save();
     m.translate(lamp.x - view.left, lamp.y - view.top);
     m.rotate(angle);
-    const beam = m.createLinearGradient(0, 0, 220, 0);
-    beam.addColorStop(0, "rgba(0,0,0,0.85)");
-    beam.addColorStop(1, "rgba(0,0,0,0)");
-    m.fillStyle = beam;
+    const sweep = m.createLinearGradient(0, 0, 220, 0);
+    sweep.addColorStop(0, "rgba(0,0,0,0.85)");
+    sweep.addColorStop(1, "rgba(0,0,0,0)");
+    m.fillStyle = sweep;
     m.beginPath();
     m.moveTo(0, 0);
     m.lineTo(220, -34);

@@ -4,10 +4,15 @@ import { createRoot } from "react-dom/client";
 import { AppProvider, copyText, useApp, useDatasetQuery, type AppClient } from "dohc/app";
 import worldJson from "./world.json";
 import { createIslandAudio, voiceOf, type IslandAudio, type Sfx } from "./game/audio.ts";
+import { MESSAGES, bottles, type Bottles } from "./game/bottles.ts";
 import { Game, type Facing, type GameEvent } from "./game/game.ts";
 import {
   BEATS,
   BOARD,
+  BOTTLES,
+  BOTTLES_DONE,
+  BOTTLE_ARRIVES,
+  BOTTLE_WAITING,
   noticeChange,
   reaction,
   stepReaction,
@@ -128,6 +133,11 @@ function App() {
   const [parcel, setParcel] = useState<string | null>(null);
   const [title, setTitle] = useState(false);
   const [ending, setEnding] = useState(false);
+  // Bottles wait for the morning card to close, and their last card can be put away.
+  const [bottle, setBottle] = useState<Bottles | null>(null);
+  const [held, setHeld] = useState(false);
+  const [shelved, setShelved] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [copied, setCopied] = useState(false);
   const [moved, setMoved] = useState(false);
@@ -153,6 +163,9 @@ function App() {
     autoHinted: false,
     pointerShown: false,
     scene: "",
+    bottles: null as Bottles | null,
+    bottleKey: "",
+    kept: null as number | null,
   });
 
   // Captions: each line stays long enough to read, but the keeper never falls behind the player. A beat's lines
@@ -437,6 +450,8 @@ function App() {
         say(reaction("toy", kind.name));
     }
     state.lines = lines;
+    // The island as it loaded, so a solve during a page turn's chain still rings.
+    state.bottles ??= bottles(g.island);
     if (!settled) return;
     const before = state.settled;
     state.settled = settled;
@@ -485,8 +500,14 @@ function App() {
         say(beat.intro, false, current);
       }
       // The closing card follows the morning you make, not a load that's already morning, and not one undone since.
-      if (current === 8 && before && before.current < 8)
-        window.setTimeout(() => setEnding(ui.current.beat === 8), 9000);
+      if (current === 8 && before && before.current < 8) {
+        setHeld(true);
+        window.setTimeout(() => {
+          const made = ui.current.beat === 8;
+          setEnding(made);
+          if (!made) setHeld(false);
+        }, 9000);
+      }
       const k = state.keeper;
       const path = findPath(tileOf(k), beat.at, settled.ground);
       if (path && path.length < 40) k.path = path;
@@ -507,6 +528,8 @@ function App() {
       state.hint = 1;
       say(beat.hints[0]!, false, current);
     }
+    // After the beat, so a beat's intro on a reload queues ahead of the bottle instead of replacing it.
+    watchBottles(settled);
   }
 
   function moveKeeper(g: Game, island: Island, now: number) {
@@ -573,10 +596,50 @@ function App() {
     if (thing) say(`Line ${line}, ${thing.word}. Change its Word in Things.`, true);
   }, [openThings, say]);
 
+  // The card follows the ledger, the keeper reads each bottle as it lands, and a solve rings the bell.
+  function watchBottles(settled: Island) {
+    const state = ui.current;
+    const last = state.bottles;
+    let now = bottles(settled, state.kept);
+    if (state.kept !== null && now.read !== last?.read) {
+      state.kept = null;
+      now = bottles(settled);
+    }
+    // A bottle rewritten into something else stays open, so the card and hints don't ask for a new one.
+    if (last?.open && !now.open && now.read === last.read) {
+      state.kept = last.open.line;
+      now = bottles(settled, state.kept);
+    }
+    state.bottles = now;
+    const key = `${now.active} ${now.read} ${now.open?.line} ${now.lines}`;
+    if (key !== state.bottleKey) {
+      state.bottleKey = key;
+      setBottle(now.active ? now : null);
+    }
+    if (now.open?.line !== last?.open?.line) state.hint = 0;
+    if (now.open) setResult(null);
+    if (last && now.read > last.read) {
+      const solved = BOTTLES[now.read - 1]!.solved;
+      say(now.read === MESSAGES.length ? [solved, BOTTLES_DONE] : solved, true);
+      // Counted now, while nothing later can blur where this bottle's lines end.
+      const took = lineCount(now.took[now.read - 1] ?? 0);
+      setResult(`Bottle ${now.read}: ${took}. Par ${MESSAGES[now.read - 1]!.par}.`);
+      audio.current?.sfx("bell");
+      audio.current?.resolve();
+    } else if (now.open && now.open.line !== last?.open?.line) say(BOTTLES[now.read]!.read);
+  }
+
   const hint = useCallback(() => {
     const g = game.current;
     if (!g) return;
     const state = ui.current;
+    const shelf = state.bottles;
+    if (shelf?.active && shelf.read < MESSAGES.length) {
+      const hints = shelf.open ? BOTTLES[shelf.read]!.hints : [BOTTLE_WAITING];
+      say(hints[Math.min(state.hint, hints.length - 1)]!, true);
+      state.hint = Math.min(state.hint + 1, hints.length);
+      return;
+    }
     const beat = BEATS[g.island.current]!;
     if (beat.pointer && !state.pointerShown) {
       state.pointerShown = true;
@@ -805,11 +868,28 @@ function App() {
             >
               {copied ? "Copied" : "Copy a request for your agent"}
             </button>
-            <button type="button" className="quiet" onClick={() => setEnding(false)}>
+            <button
+              type="button"
+              className="quiet"
+              onClick={() => {
+                setEnding(false);
+                setHeld(false);
+                const shelf = ui.current.bottles;
+                if (shelf?.read === 0 && !shelf.open) say(BOTTLE_ARRIVES);
+              }}
+            >
               Keep playing
             </button>
           </div>
         </div>
+      )}
+      {bottle && burst && !held && !ending && !(shelved && bottle.read === MESSAGES.length) && (
+        <BottleCard
+          bottle={bottle}
+          result={result}
+          onOpen={() => void openThings({})}
+          onClose={() => setShelved(true)}
+        />
       )}
       <button
         type="button"
@@ -824,6 +904,61 @@ function App() {
         {muted ? "Sound off" : "Sound on"}
       </button>
     </main>
+  );
+}
+
+const lineCount = (count: number) => `${count} ${count === 1 ? "line" : "lines"}`;
+
+function BottleCard(props: {
+  bottle: Bottles;
+  result: string | null;
+  onOpen: () => void;
+  onClose: () => void;
+}) {
+  const { read, open, message, lines, took } = props.bottle;
+  if (open && message)
+    return (
+      <div className="island-card island-bottle" role="status">
+        <h2>
+          Bottle {read + 1} of {MESSAGES.length}
+        </h2>
+        <p className="island-bottle-message">{message.text}</p>
+        <p className="island-bottle-count">
+          {lineCount(lines)} so far. Par {message.par}.
+        </p>
+      </div>
+    );
+  if (read >= MESSAGES.length)
+    return (
+      <div className="island-card island-bottle" role="status">
+        <h2>Every bottle read</h2>
+        <ol>
+          {MESSAGES.map((each, index) => (
+            <li key={each.text}>
+              {each.text}{" "}
+              <span className="island-bottle-count">
+                {lineCount(took[index] ?? 0)}, par {each.par}
+              </span>
+            </li>
+          ))}
+        </ol>
+        <div className="island-card-actions">
+          <button type="button" className="quiet" onClick={props.onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+    );
+  return (
+    <div className="island-card island-bottle" role="status">
+      {props.result && <p className="island-bottle-count">{props.result}</p>}
+      <p>A bottle's bobbing offshore. Write bottle in Things to bring it in.</p>
+      <div className="island-card-actions">
+        <button type="button" onClick={props.onOpen}>
+          Open Things
+        </button>
+      </div>
+    </div>
   );
 }
 

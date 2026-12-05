@@ -21,6 +21,7 @@
     "lens": { "heavy": true, "shiny": true, "art": "lens" },
     "cat": { "art": "cat" },
     "crab": { "heavy": true, "art": "crab" },
+    "bottle": { "art": "bottle" },
     "moon": { "glows": true, "art": "moon" },
     "sun": { "glows": true, "art": "sun" },
     "visitor": { "art": "visitor" }

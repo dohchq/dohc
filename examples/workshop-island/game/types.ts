@@ -16,6 +16,7 @@ export type Law =
   | "rising"
   | "high"
   | "gull"
+  | "sea"
   // Writes the visitor causes directly: picking up, putting down, throwing, crossing, boarding.
   | "visitor";
 

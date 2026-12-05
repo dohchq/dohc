@@ -122,6 +122,66 @@ export const BEATS: Readonly<Record<number, Beat>> = {
   },
 };
 
+// After morning, the bottles. Lines follow MESSAGES in bottles.ts, one entry per bottle.
+export const BOTTLE_ARRIVES: readonly string[] = [
+  "Something's bobbing past the rocks. A bottle.",
+  "The sea brings what's written. Write bottle in Things.",
+];
+
+export interface BottleLines {
+  readonly read: string;
+  readonly hints: readonly string[];
+  readonly solved: string;
+}
+
+export const BOTTLES: readonly BottleLines[] = [
+  {
+    read: "Gull Rock. Nobody's ever lit Gull Rock.",
+    hints: [
+      "You can't throw a light that far. The gull flies, though.",
+      "Send the gull something shiny. Then change what it is.",
+    ],
+    solved: "A light on the rock. The gull's never had it so good.",
+  },
+  {
+    read: "Under the water. The gull doesn't dive.",
+    hints: [
+      "Shiny things float up to the gull. Heavy ones don't.",
+      "Heavy and shiny. A bell. Or glass.",
+    ],
+    solved: "Sunk. The gull's looking for it. Good luck to the gull.",
+  },
+  {
+    read: "A bell on that rock. Bells are heavy. Rocks are steep.",
+    hints: [
+      "Heavy things fall off the ledge. That's a law.",
+      "Laws live in world.json. Take heavy off bell, then approve it.",
+    ],
+    solved: "Hear that? Rings all the way to the workshop.",
+  },
+  {
+    read: "Fire on the rock, and the gull fed. It'll be insufferable.",
+    hints: [
+      "Fire won't cross water. Light it up there.",
+      "Bread burns. Not everything tasty does.",
+      "A fed gull won't fetch shiny things. Fire first, then dinner.",
+    ],
+    solved: "Fire and a fish. That gull lives better than me.",
+  },
+  {
+    read: "Send it back? To who?",
+    hints: [
+      "The bottle's a line too. Like everything.",
+      "Make it something the gull will take. It's fed, so not shiny.",
+      "Once it's up there, make it a bottle again. Or Undo edit in History.",
+    ],
+    solved: "The gull. It was the gull all along. Writing to us.",
+  },
+];
+
+export const BOTTLES_DONE = "That's all of them. The gull's out of paper.";
+export const BOTTLE_WAITING = "There's a bottle out there. Write bottle in Things.";
+
 // One-off reactions, keyed by what happened.
 const REACTIONS: Readonly<Record<string, string>> = {
   nowhere: "Put it down by something. The barrel, the lamp, a shore.",
