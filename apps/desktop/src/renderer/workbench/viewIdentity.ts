@@ -9,7 +9,7 @@ export interface ViewIdentity {
 }
 
 export const VIEW_IDENTITY: Readonly<Record<ViewId, ViewIdentity>> = {
-  explorer: { label: "Explorer", Icon: Files },
+  explorer: { label: "Files", Icon: Files },
   chats: { label: "Chats", Icon: MessageCircle },
   search: { label: "Search", Icon: Search },
   graph: { label: "Graph", Icon: Waypoints },

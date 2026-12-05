@@ -93,8 +93,8 @@ import {
   ChevronDown,
   ChevronRight,
   Hash,
-  House,
   MessageSquare,
+  Newspaper,
   Plus,
   Settings,
   TriangleAlert,
@@ -4442,7 +4442,7 @@ export function ChatsView(props: {
   if (nav.level === "feed") {
     const feedRetry = personalFeedFailed ? (
       <RetryRow testId="chats-feed-retry" onRetry={personalFeedFailed.retry}>
-        dohc could not load Home.
+        dohc could not load Posts.
       </RetryRow>
     ) : null;
     return (
@@ -4453,10 +4453,10 @@ export function ChatsView(props: {
         onKeyDownCapture={onKeyDownCapture}
       >
         <ChatHeader
-          label="Home"
+          label="Posts"
           testId="chats-feed"
           onBack={variant === "panel" ? goBack : undefined}
-          icon={<House size={14} aria-hidden className="shrink-0 text-subtle" />}
+          icon={<Newspaper size={14} aria-hidden className="shrink-0 text-subtle" />}
         />
         <PostFeedList
           key={`${workspaceId}:home`}
@@ -5731,8 +5731,10 @@ export function ChatsView(props: {
             testId="chats-feed-link"
             active={props.selectedNav?.level === "feed"}
             onClick={() => openConversation({ level: "feed" })}
-            icon={<House size={15} strokeWidth={1.9} aria-hidden className="shrink-0 text-muted" />}
-            label="Home"
+            icon={
+              <Newspaper size={15} strokeWidth={1.9} aria-hidden className="shrink-0 text-muted" />
+            }
+            label="Posts"
             className="mt-2"
           />
           <div className="group mt-4 flex h-6 items-center pl-3 pr-2">

@@ -74,7 +74,7 @@ export function registerNativeMenusIpcHandlers<
                 item("Close other tabs", "close-other-tabs"),
                 separator,
                 item("Copy path", "copy-path"),
-                item("Show in Explorer", "show-in-explorer"),
+                item("Show in Files", "show-in-explorer"),
               ]
             : input.context === "status"
               ? [

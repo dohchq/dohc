@@ -178,7 +178,7 @@ describe("the Explorer's menu", () => {
     });
     fireEvent.pointerDown(screen.getByTestId("file-tree"));
     fireEvent.contextMenu(screen.getByTestId("file-tree"));
-    await screen.findByRole("menu", { name: "Files" });
+    await screen.findByRole("menu", { name: "All files" });
     expect(bridge.readExplorerMenu).toHaveBeenLastCalledWith({
       workspaceId: "workspace-a",
       kind: "root",

@@ -3045,7 +3045,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         id={EXPLORER_PANEL_ID}
         data-testid="file-tree"
         data-mode={props.mode}
-        aria-label={home ? "Home" : "Files"}
+        aria-label={home ? "Home" : "All files"}
         onKeyDown={onTreeKeyDown}
         onScroll={home ? undefined : updateVirtualRange}
         onDragOver={home ? clearDragPreview : onContainerDragOver}
@@ -3361,7 +3361,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             menu.path === undefined
               ? menu.mode === "home"
                 ? "Home"
-                : "Files"
+                : "All files"
               : basenameOf(menu.path)
           }
           at={menu.at}

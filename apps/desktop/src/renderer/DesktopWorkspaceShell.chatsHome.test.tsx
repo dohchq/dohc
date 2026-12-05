@@ -65,7 +65,7 @@ describe("Home across a sign-in", () => {
     announce("session-a", "changing");
     await user.click(await screen.findByTestId("chats-feed-link"));
     expect(await screen.findByText("This computer's post")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Close Home" }));
+    await user.click(screen.getByRole("button", { name: "Close Posts" }));
     await waitFor(() => expect(screen.queryByTestId("chats-personal-feed")).toBeNull());
     announce("session-a", "ready");
 

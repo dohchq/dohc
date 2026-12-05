@@ -321,7 +321,7 @@ const chatGlyph: TabGlyphRule = (tab) =>
 const chatTitle: TabTitle = (tab, label) => {
   if (label !== undefined) return label;
   if (tab.kind !== "chat") return "Chat";
-  return tab.target.kind === "home" ? "Home" : tab.target.kind === "new" ? "New message" : "Chat";
+  return tab.target.kind === "home" ? "Posts" : tab.target.kind === "new" ? "New message" : "Chat";
 };
 const diffTitle: TabTitle = (_tab, label) => {
   const name = label === undefined ? undefined : fileDisplayName(label);

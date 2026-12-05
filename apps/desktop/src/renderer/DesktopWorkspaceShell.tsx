@@ -4325,7 +4325,7 @@ function WorkspaceShell(props: {
         try {
           await refreshFiles();
         } catch (error) {
-          reportShellError("The import stopped, and dohc could not refresh Explorer.", error);
+          reportShellError("The import stopped, and dohc could not refresh the file list.", error);
         }
         return;
       }
@@ -4354,7 +4354,7 @@ function WorkspaceShell(props: {
       try {
         await refreshFiles();
       } catch (error) {
-        reportShellError("Files imported, but dohc could not refresh Explorer.", error);
+        reportShellError("Files imported, but dohc could not refresh the file list.", error);
         return;
       }
       if (

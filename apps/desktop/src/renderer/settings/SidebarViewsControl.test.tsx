@@ -18,10 +18,10 @@ describe("SidebarViewsControl", () => {
       "graph",
       "history",
     ]);
-    for (const label of ["Show Explorer", "Show Chats", "Show Search", "Show History"]) {
+    for (const label of ["Show Files", "Show Chats", "Show Search", "Show History"]) {
       expect(screen.getByRole("switch", { name: label }).getAttribute("aria-checked")).toBe("true");
     }
-    expect(screen.getByRole("button", { name: "Move Explorer up" }).hasAttribute("disabled")).toBe(
+    expect(screen.getByRole("button", { name: "Move Files up" }).hasAttribute("disabled")).toBe(
       true,
     );
     expect(screen.getByRole("button", { name: "Move History down" }).hasAttribute("disabled")).toBe(

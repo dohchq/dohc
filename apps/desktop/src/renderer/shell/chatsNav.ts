@@ -55,7 +55,7 @@ export function threadHeading(nav: Extract<ChatsNav, { level: "thread" }>): stri
 // An agent's chat takes its own agent's name. A group's tab draws its "#",
 // so the name goes without one. An open post names the tab.
 export function chatEditorTitle(nav: ChatsNav | null, agents: readonly SettingsAgent[]): string {
-  if (!nav || nav.level === "feed") return "Home";
+  if (!nav || nav.level === "feed") return "Posts";
   if (nav.level === "channel" || nav.level === "thread") {
     if (nav.channel.kind === "agent") return agentChatIdentity(nav.channel, agents).label;
     return nav.level === "thread" ? threadHeading(nav) : nav.channel.name;

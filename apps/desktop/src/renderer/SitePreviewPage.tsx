@@ -991,8 +991,8 @@ export function SitePreviewPage(props: {
               {props.onShowSource ? (
                 <IconButton
                   data-testid="site-preview-show-source"
-                  aria-label="Show in Explorer"
-                  title="Show in Explorer"
+                  aria-label="Show in Files"
+                  title="Show in Files"
                   onClick={props.onShowSource}
                   className="size-7"
                 >

@@ -55,8 +55,8 @@ const NAMES = {
   "palette-move": "Navigate",
   "palette-accept": "Open",
   "palette-dismiss": "Dismiss",
-  "explorer-rename": "Rename in Explorer",
-  "explorer-delete": "Delete in Explorer",
+  "explorer-rename": "Rename in Files",
+  "explorer-delete": "Delete in Files",
   "menu-delete": "Delete from a block or table menu",
 } as const satisfies Record<Exclude<ShortcutId, StaticCommandId>, string>;
 

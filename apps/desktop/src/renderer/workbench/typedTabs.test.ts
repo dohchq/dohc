@@ -30,7 +30,7 @@ const rows = [
   [
     "chat",
     "tab://chats",
-    ["Home", "Home", "Home"],
+    ["Posts", "Posts", "Posts"],
     ["folder/Label", "folder/Label", "folder/Label"],
   ],
   [

@@ -216,7 +216,7 @@ export const COMMAND_ROWS = {
     keywords: ["toggle", "inspector", "right sidebar", "info", "details", "sidebar"],
   },
   "show-explorer": {
-    label: "Show Explorer",
+    label: "Show Files",
     availability: "always",
     group: "Views",
     icon: "files",
