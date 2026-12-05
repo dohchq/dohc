@@ -22,6 +22,7 @@ type OpenRequest = {
   appRoot: string;
   viewId: string;
   colorScheme: "light" | "dark";
+  inEditorTab: boolean;
 };
 type AppViewRequest =
   | OpenRequest
@@ -38,6 +39,14 @@ type AppViewEvent =
   | { viewId: string; kind: "download-blocked"; filename: string }
   | { viewId: string; kind: "external-link"; url: string }
   | { viewId: string; kind: "app-notice"; message: string; detail?: string }
+  | {
+      viewId: string;
+      kind: "app-open-collection";
+      datasetPath: string;
+      datasetId: string;
+      tableId: string;
+      history: boolean;
+    }
   | {
       viewId: string;
       kind: "shortcut";
@@ -248,6 +257,7 @@ describe("an owner app in its tab", () => {
       versionId: "main",
       viewId: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/),
       colorScheme: "light",
+      inEditorTab: false,
     });
     await act(async () => answer.resolve(opened(request)));
     const view = webview();
@@ -438,6 +448,39 @@ describe("an owner app in its tab", () => {
       detail: "Row 40 has no date.",
     });
     expect(notices.report).not.toHaveBeenCalled();
+  });
+
+  it("forwards a Collection open only from a visible app with no modal", async () => {
+    const onOpenCollection = vi.fn();
+    const { rerender } = render(<Page onOpenCollection={onOpenCollection} />);
+    await openedView();
+    // Only a page that can open a Collection beside the app asks main for the ability.
+    expect(appView).toHaveBeenCalledWith(expect.objectContaining({ inEditorTab: true }));
+    const request = {
+      viewId: viewIdOf(),
+      kind: "app-open-collection",
+      datasetPath: "data/dataset.json",
+      datasetId: "00000000-0000-4000-8000-000000000002",
+      tableId: "00000000-0000-4000-8000-000000000001",
+      history: true,
+    } as const;
+    emit(request);
+    expect(onOpenCollection).toHaveBeenCalledExactlyOnceWith(request);
+    const modal = document.createElement("div");
+    modal.setAttribute("aria-modal", "true");
+    document.body.append(modal);
+    try {
+      emit(request);
+    } finally {
+      modal.remove();
+    }
+    rerender(<Page onOpenCollection={onOpenCollection} visible={false} />);
+    emit(request);
+    expect(onOpenCollection).toHaveBeenCalledTimes(1);
+    // A press in the app leaves its group unfocused. Main sends the request only while the app has focus.
+    rerender(<Page onOpenCollection={onOpenCollection} focused={false} />);
+    emit(request);
+    expect(onOpenCollection).toHaveBeenCalledTimes(2);
   });
 
   it("leaves focus where it went if the tab lost focus before the app opened", async () => {

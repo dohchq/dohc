@@ -1158,23 +1158,24 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     view.readShown(shows, rows);
     shownRead.current = shows;
   }
+  // A read that finds a record by this field and shows all the table shows: the table's own read if it can.
+  const findReadWith = (fieldId: string | undefined) =>
+    fieldId === undefined
+      ? undefined
+      : read?.fieldIds.includes(fieldId)
+        ? read
+        : operations.find(
+            (op) =>
+              op.kind === "read" &&
+              op.readOnly &&
+              op.fieldIds.includes(fieldId) &&
+              fields.every((field) => op.fieldIds.includes(field.fieldId)),
+          );
   async function readOpenRecord(
     key: string,
     lookup: TransactionalRecordLookup | null = null,
   ): Promise<void> {
     if (!read || !alive.current || locked.current) return;
-    const findReadWith = (fieldId: string | undefined) =>
-      fieldId === undefined
-        ? undefined
-        : read.fieldIds.includes(fieldId)
-          ? read
-          : operations.find(
-              (op) =>
-                op.kind === "read" &&
-                op.readOnly &&
-                op.fieldIds.includes(fieldId) &&
-                fields.every((field) => op.fieldIds.includes(field.fieldId)),
-            );
     const resolvingField = key.startsWith(FIELD_LOOKUP_PREFIX) && lookup?.kind === "field";
     let filterFieldId: string | undefined;
     let filterValue: string | number | undefined;
@@ -1304,6 +1305,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   function openPanel(
     row: TransactionalRow,
     fieldLookup: Extract<TransactionalRecordLookup, { kind: "field" }> | null = null,
+    then?: () => void,
   ): void {
     const key = JSON.stringify(row.id);
     if (fieldLookup) {
@@ -1318,6 +1320,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       setDetailsUnavailable(null);
       // A by-key read of the record this one replaces changes nothing now.
       if (changed) openRecordRead.current?.abort();
+      then?.();
     });
   }
   // What changed elsewhere waits for a full read in flight to end, then shows in place. The lock is
@@ -2192,8 +2195,35 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     [nameFieldId],
   );
   const applyFocusRef = useRef<(focusRequest: TransactionalRecordFocusRequest) => void>(() => {});
-  applyFocusRef.current = ({ lookup }) => {
+  // A record an app asks to edit opens once it is found, with its first field that edits focused. One
+  // not here, or a read that fails, changes nothing, and focus stays in the app.
+  const editAsked = useRef(0),
+    [editShown, showEdit] = useState(0);
+  async function openToEdit(key: string): Promise<void> {
+    const mine = ++editAsked.current,
+      before = openKeyRef.current,
+      fieldId = table?.primaryKeyFieldId,
+      byKey = findReadWith(fieldId);
+    let row = (live.current?.rows ?? rows).get(key);
+    if (!row && byKey && fieldId) {
+      try {
+        const filters = [{ fieldId, value: JSON.parse(key) as string | number }];
+        const reply = await invoke(
+          request(byKey, { limit: 1, filters }, crypto.randomUUID()),
+          new AbortController().signal,
+        );
+        row = parsePage(reply.result, byKey.fieldIds).rows.find(
+          (r) => JSON.stringify(r.id) === key,
+        );
+      } catch {}
+    }
+    if (!row || row.id === NEW_RECORD || !alive.current || editAsked.current !== mine) return;
+    if (openKeyRef.current !== before || editorRef.current !== null) return;
+    openPanel(row, null, () => showEdit((shown) => shown + 1));
+  }
+  applyFocusRef.current = ({ lookup, edit }) => {
     if (!table || !read || editorRef.current !== null) return;
+    if (edit && lookup.kind === "key") return void openToEdit(lookup.recordKey);
     const candidateRows = live.current?.rows ?? rows;
     const found =
       lookup.kind === "key"
@@ -2251,6 +2281,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       void readOpenRecord(openKey, pendingLookup);
     }
   }, [pendingLookup, openKey, busy, details, detailsUnavailable, visual, page]);
+  useLayoutEffect(() => {
+    if (editShown === 0) return;
+    const fields =
+      'h2 button, .dohc-row-open .dohc-row-open-target, [data-property-value] input[type="checkbox"]:not(:disabled)';
+    recordPanel.element.current?.querySelector<HTMLElement>(fields)?.focus({ preventScroll: true });
+  }, [editShown]);
 
   if (!table || !read)
     return (

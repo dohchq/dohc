@@ -4,6 +4,7 @@ import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifac
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import {
   addressDatasets,
+  datasetPathOf,
   resolveDatasetAddress,
   invalidateDatasetAddresses,
   unclaimedDatasetFolders,
@@ -41,6 +42,27 @@ const definition: DatasetDefinition = {
   ],
 };
 const signal = new AbortController().signal;
+
+it("refuses a path lookup invalidated while reading the Collection catalog", async () => {
+  const adapter = sourceCaptureAdapter(
+    new Map([["data/dataset.json", JSON.stringify(definition)]]),
+    {
+      workspaceId: "moving",
+    },
+  );
+  const list = adapter.listTextFileMetadata.bind(adapter);
+  const read = Promise.withResolvers<void>();
+  vi.spyOn(adapter, "listTextFileMetadata").mockImplementation(async (args) => {
+    const files = await list(args);
+    await read.promise;
+    return files;
+  });
+  const lookup = datasetPathOf(adapter, "moving", id(1), signal);
+  invalidateDatasetAddresses({ workspaceId: "moving" });
+  read.resolve();
+  await expect(lookup).resolves.toBeNull();
+  await expect(datasetPathOf(adapter, "moving", id(1), signal)).resolves.toBe("data/dataset.json");
+});
 
 it("keeps concurrent callers independent when the first caller cancels", async () => {
   const adapter = sourceCaptureAdapter(

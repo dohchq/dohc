@@ -172,6 +172,7 @@ export interface LocalDatasetHostOptions {
   trashItem?(path: string): Promise<void>;
   /** The main process checks that this workspace session still belongs to the caller. */
   assertCurrent?(): void;
+  datasetPath?(datasetId: string, signal: AbortSignal): Promise<string | null>;
   runtime?: AppBackendRuntimeOptions;
   persistentRuntime?: DatasetSupervisorOptions["runtime"];
   /** Electron supplies its installed, supervised compiler. Node tests may use the direct compiler. */
@@ -1983,6 +1984,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       const pick = () => (options.collectionsServer?.() ? onServer : datasets);
       const datasetApps: typeof datasets = {
         current: (...args) => pick().current(...args),
+        collectionForTable: (...args) => pick().collectionForTable(...args),
         resolveAuthority: datasets.resolveAuthority,
         owns: datasets.owns,
         activate: (...args) => pick().activate(...args),
@@ -2008,6 +2010,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           () => !options.collectionsServer?.() || Boolean(options.ownerCopy?.()),
           preview ? undefined : options.external,
           () => (options.collectionsServer?.() ? onServer : null),
+          options.datasetPath,
         ),
       };
     };

@@ -4977,6 +4977,7 @@
                             "host.copy",
                             "host.print",
                             "host.notice",
+                            "host.openCollection",
                             "unknown"
                           ]
                         },
@@ -5078,6 +5079,7 @@
                                     "host.copy",
                                     "host.print",
                                     "host.notice",
+                                    "host.openCollection",
                                     "unknown"
                                   ]
                                 },
@@ -9458,6 +9460,7 @@
                             "host.copy",
                             "host.print",
                             "host.notice",
+                            "host.openCollection",
                             "unknown"
                           ]
                         },
@@ -9559,6 +9562,7 @@
                                     "host.copy",
                                     "host.print",
                                     "host.notice",
+                                    "host.openCollection",
                                     "unknown"
                                   ]
                                 },
@@ -12712,6 +12716,7 @@
                             "host.copy",
                             "host.print",
                             "host.notice",
+                            "host.openCollection",
                             "unknown"
                           ]
                         },
@@ -12813,6 +12818,7 @@
                                     "host.copy",
                                     "host.print",
                                     "host.notice",
+                                    "host.openCollection",
                                     "unknown"
                                   ]
                                 },
@@ -16432,6 +16438,7 @@
                             "host.copy",
                             "host.print",
                             "host.notice",
+                            "host.openCollection",
                             "unknown"
                           ]
                         },
@@ -16533,6 +16540,7 @@
                                     "host.copy",
                                     "host.print",
                                     "host.notice",
+                                    "host.openCollection",
                                     "unknown"
                                   ]
                                 },

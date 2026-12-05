@@ -565,6 +565,7 @@ export function createServerDatasetApps(options: {
   };
   return {
     current,
+    collectionForTable: () => null,
     resolveAuthority() {
       throw new Error("App access is not permitted.");
     },

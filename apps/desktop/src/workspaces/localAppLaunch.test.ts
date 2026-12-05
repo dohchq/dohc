@@ -8,7 +8,8 @@ import {
   LocalAppNeedsApprovalError,
   LocalAppRateLimitError,
   LocalAppUnavailableError,
-  type AppNotice,
+  type AppLaunchActions,
+  type LocalAppLaunchBackend,
   type LocalAppLaunchHost,
 } from "./localAppLaunch";
 
@@ -19,13 +20,22 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await Promise.all(hosts.splice(0).map((host) => host.close()));
 });
-async function fixture(keepAlive = false, onNotice?: (notice: AppNotice) => void) {
+async function fixture(keepAlive = false, actions: AppLaunchActions = {}) {
   const lifetime = new AbortController(),
     session = new AbortController();
   let revision = 1,
     shared = false;
   const bytes = Buffer.from("document.getElementById('root').textContent='Approved app';");
   const backend = {
+    openCollection: vi.fn<NonNullable<LocalAppLaunchBackend["openCollection"]>>(
+      async (_id, _revision, input, _signal, show) =>
+        show({
+          datasetPath: "orders/dataset.json",
+          datasetId: "00000000-0000-4000-8000-000000000002",
+          tableId: input.table,
+          history: input.history,
+        }),
+    ),
     checkBrowserPublication: vi.fn(
       async (_id: string, _expected: number, _signal: AbortSignal) => {},
     ),
@@ -72,13 +82,12 @@ async function fixture(keepAlive = false, onNotice?: (notice: AppNotice) => void
   };
   const host = await createLocalAppLaunchHost({ backend, lifetime: lifetime.signal });
   hosts.push(host);
-  const managed = keepAlive
-    ? await host.launchSession(publicationId, session.signal, {
-        keepAlive: true,
-        ...(onNotice ? { onNotice } : {}),
-      })
-    : undefined;
-  const url = managed?.url ?? (await host.launch(publicationId, session.signal)),
+  const launched = await host.launchSession(publicationId, session.signal, {
+    keepAlive,
+    ...actions,
+  });
+  const managed = keepAlive ? launched : undefined;
+  const url = launched.url,
     origin = new URL(url).origin,
     handoff = new URL(url).hash.slice(1);
   const post = (path: string, body?: unknown, headers: Record<string, string> = {}) =>
@@ -329,7 +338,7 @@ it("takes a click from the bootstrap's header and never from the app's request",
 
 it("records an app's notice for dohc's own tab, one per cooldown, and only single lines within limits", async () => {
   const onNotice = vi.fn();
-  const f = await fixture(true, onNotice),
+  const f = await fixture(true, { onNotice }),
     opened = await f.open(),
     headers = { "x-dohc-app-proof": opened.proof };
   expect(await (await fetch(f.origin + "/bootstrap")).text()).toContain("fetch('/notice'");
@@ -378,6 +387,92 @@ it("records an app's notice for dohc's own tab, one per cooldown, and only singl
   ).toBe(404);
   expect(onNotice).toHaveBeenCalledTimes(2);
   await browser.stop();
+});
+
+it("exposes /open only with a dohc tab action, its proof, and a recent activation", async () => {
+  const body = { table: "00000000-0000-4000-8000-000000000001", history: true };
+  const show = vi.fn(() => true);
+  const beginOpenCollection = vi.fn(() => show);
+  for (const f of [await fixture(false, { beginOpenCollection }), await fixture(true)]) {
+    const { proof } = await f.open();
+    expect(await (await fetch(f.origin + "/bootstrap")).text()).not.toContain("fetch('/open'");
+    expect(
+      (
+        await f.post("/open", body, {
+          "x-dohc-app-proof": proof,
+          "x-dohc-app-activated": "1",
+        })
+      ).status,
+    ).toBe(404);
+    expect(f.backend.openCollection).not.toHaveBeenCalled();
+  }
+  const f = await fixture(true, { beginOpenCollection });
+  const { proof } = await f.open();
+  const headers = { "x-dohc-app-proof": proof, "x-dohc-app-activated": "1" };
+  const bootstrap = await (await fetch(f.origin + "/bootstrap")).text();
+  expect(bootstrap).toContain("fetch('/open'");
+  expect(bootstrap).toContain("'x-dohc-app-activated':a.activated?'1':'0'");
+  expect((await f.post("/open", body, { "x-dohc-app-activated": "1" })).status).toBe(404);
+  expect(await (await f.post("/open", body, { "x-dohc-app-proof": proof })).json()).toBe(false);
+  expect(beginOpenCollection).not.toHaveBeenCalled();
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  expect(await (await f.post("/open", body, headers)).json()).toBe(true);
+  expect(show).toHaveBeenCalledExactlyOnceWith({
+    datasetPath: "orders/dataset.json",
+    datasetId: "00000000-0000-4000-8000-000000000002",
+    tableId: body.table,
+    history: true,
+  });
+  now += 4_999;
+  expect(await (await f.post("/open", body, headers)).json()).toBe(false);
+  expect(f.backend.openCollection).toHaveBeenCalledTimes(1);
+  now += 1;
+  expect(
+    await (
+      await f.post("/open", { ...body, datasetPath: "unrelated/dataset.json" }, headers)
+    ).json(),
+  ).toBe(false);
+  expect(f.backend.openCollection).toHaveBeenCalledTimes(1);
+  now += 5_000;
+  expect(await (await f.post("/open", body, headers)).json()).toBe(true);
+});
+
+it("passes the window a record an app asks to edit by its key, and refuses an ID no record has or a record with History", async () => {
+  const show = vi.fn(() => true);
+  const f = await fixture(true, { beginOpenCollection: () => show });
+  const { proof } = await f.open();
+  const headers = { "x-dohc-app-proof": proof, "x-dohc-app-activated": "1" };
+  const table = "00000000-0000-4000-8000-000000000001";
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  for (const body of [
+    ...[7.5, 2 ** 53, "", "x".repeat(1025), null, [7]].map((record) => ({
+      table,
+      history: false,
+      record,
+    })),
+    { table, history: true, record: 7 },
+  ]) {
+    expect(await (await f.post("/open", body, headers)).json()).toBe(false);
+    now += 5_000;
+  }
+  expect(f.backend.openCollection).not.toHaveBeenCalled();
+  expect(
+    await (await f.post("/open", { table, history: false, record: "line 7" }, headers)).json(),
+  ).toBe(true);
+  expect(show).toHaveBeenCalledExactlyOnceWith({
+    datasetPath: "orders/dataset.json",
+    datasetId: "00000000-0000-4000-8000-000000000002",
+    tableId: table,
+    history: false,
+    recordKey: '"line 7"',
+  });
+  now += 5_000;
+  expect(await (await f.post("/open", { table, history: false, record: 7 }, headers)).json()).toBe(
+    true,
+  );
+  expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ recordKey: "7" }));
 });
 it("carries exact Collection list and create requests and answers an unavailable engine with 503", async () => {
   const f = await fixture(),

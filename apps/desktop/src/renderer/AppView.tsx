@@ -12,6 +12,7 @@ import { readColorScheme, useColorScheme } from "./useColorScheme";
 type Api = ReturnType<typeof bridge>;
 type AppViewEvent = Parameters<Parameters<Api["onAppViewEvent"]>[0]>[0];
 type Shortcut = Extract<AppViewEvent, { kind: "shortcut" }>;
+export type AppOpenCollection = Extract<AppViewEvent, { kind: "app-open-collection" }>;
 type ReportError = (fallback: string, error: unknown, retry: (() => void) | null) => void;
 
 /** The shell's Notices, by identity: a report replaces the row of the same identity, and clear takes it back. */
@@ -74,6 +75,7 @@ export function useAppView(options: {
   approvals: number;
   holdFocus: boolean;
   notices?: AppViewNotices | undefined;
+  onOpenCollection?: ((request: AppOpenCollection) => void) | undefined;
   reportError?: ReportError | undefined;
 }) {
   const { workspaceId, appRoot, versionId, enabled } = options;
@@ -150,6 +152,7 @@ export function useAppView(options: {
         versionId,
         viewId,
         colorScheme: readColorScheme(),
+        inEditorTab: latest.current.onOpenCollection !== undefined,
       });
       if (!current()) return;
       if (result.kind === "unapproved" && result.viewId === viewId) {
@@ -304,6 +307,9 @@ export function useAppView(options: {
           message: event.message,
           ...(event.detail ? { detail: event.detail } : {}),
         });
+      } else if (event.kind === "app-open-collection") {
+        // Main sends it only for a press in this app while it has focus, which leaves `focused` as it was.
+        if (latest.current.visible && !hasBlockingModal()) latest.current.onOpenCollection?.(event);
       } else if (event.kind === "external-link") {
         void openLinkExternally(event.url);
       } else if (event.kind === "shortcut") {

@@ -4447,6 +4447,8 @@ export const AppViewRequest = z.discriminatedUnion("action", [
       appRoot: z.string().min(1).max(4096),
       versionId: OPAQUE_ID.optional(),
       colorScheme: z.enum(["light", "dark"]),
+      // The app shows in an editor tab, so the window can open a Collection beside it.
+      inEditorTab: z.boolean().optional(),
     })
     .strict(),
   z.object({ ...AppViewTarget, action: z.literal("close") }).strict(),
@@ -4495,6 +4497,15 @@ export const AppViewEvent = z.discriminatedUnion("kind", [
       detail: appNoticeLine(500).optional(),
     })
     .strict(),
+  z.strictObject({
+    viewId: AppViewId,
+    kind: z.literal("app-open-collection"),
+    datasetPath: z.string(),
+    datasetId: z.uuid(),
+    tableId: z.uuid(),
+    history: z.boolean(),
+    recordKey: z.string().min(1).max(4096).optional(),
+  }),
   z
     .object({
       viewId: AppViewId,

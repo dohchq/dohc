@@ -784,6 +784,45 @@ export function openTabInBackground(
   };
 }
 
+export function openTabToRight(
+  state: WorkbenchState,
+  sourceGroupId: string,
+  path: string,
+  newGroupId: string,
+): WorkbenchState {
+  const index = state.editorGroups.findIndex((group) => group.id === sourceGroupId);
+  if (index === -1 || TAB_KINDS[parseTab(path).kind].singleton) return state;
+  const right = state.editorGroups[index + 1];
+  if (right?.activeTab === path) return state;
+  const existing = right?.tabs.some((tab) => tab.path === path);
+  if (!existing && allTabs(state).length >= MAX_OPEN_TABS) return state;
+  if (right) {
+    return replaceGroup(state, right.id, (group) => ({
+      ...group,
+      tabs: existing ? group.tabs : [...group.tabs, { path }],
+      activeTab: path,
+    }));
+  }
+  if (
+    state.editorGroups.length >= MAX_EDITOR_GROUPS ||
+    !newGroupId ||
+    newGroupId.length > MAX_EDITOR_GROUP_ID_CHARS ||
+    state.editorGroups.some((group) => group.id === newGroupId)
+  )
+    return state;
+  const source = state.editorGroups[index]!;
+  const size = source.size / 2;
+  return {
+    ...state,
+    editorGroups: state.editorGroups.toSpliced(
+      index,
+      1,
+      { ...source, size },
+      { id: newGroupId, tabs: [{ path }], activeTab: path, size },
+    ),
+  };
+}
+
 // Open or reactivate a tab in the requested group, or in the focused group.
 // A path is unique within a group and can be open in several groups.
 export function openTab(

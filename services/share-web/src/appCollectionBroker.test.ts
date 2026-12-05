@@ -4,7 +4,11 @@ import {
   type MessagePort as NodeMessagePort,
 } from "node:worker_threads";
 import { once } from "node:events";
-import { attachAppCollectionBroker, type AppBrokerLimits } from "@dohc/app-browser/broker";
+import {
+  attachAppCollectionBroker,
+  type AppBrokerHostActions,
+  type AppBrokerLimits,
+} from "@dohc/app-browser/broker";
 
 function harness(
   send: (
@@ -13,6 +17,7 @@ function harness(
     request: { activated: boolean },
   ) => Promise<Response> = async (body) => Response.json(body),
   limits?: AppBrokerLimits,
+  hostActions?: AppBrokerHostActions,
 ) {
   vi.stubGlobal("MessageChannel", NodeMessageChannel);
   const frame = new EventTarget();
@@ -36,7 +41,14 @@ function harness(
     },
   });
   const lifetime = new AbortController();
-  attachAppCollectionBroker(frame as HTMLIFrameElement, send, lifetime.signal, undefined, limits);
+  attachAppCollectionBroker(
+    frame as HTMLIFrameElement,
+    send,
+    lifetime.signal,
+    undefined,
+    limits,
+    hostActions,
+  );
   frame.dispatchEvent(new Event("load"));
   const request = (body: unknown) => {
     const response = once(port, "message");
@@ -54,6 +66,105 @@ function harness(
     },
   };
 }
+
+const collectionTable = "00000000-0000-4000-8000-000000000001";
+
+it("returns false without a host action and rejects extra openCollection keys", async () => {
+  const activation = { isActive: false };
+  vi.stubGlobal("navigator", { userActivation: activation });
+  const send = vi.fn(async () => Response.json(true));
+  const f = harness(send);
+  const body = { id: "open", op: "host.openCollection", table: collectionTable };
+  try {
+    activation.isActive = true;
+    expect(await f.request(body)).toEqual({ id: "open", ok: true, value: false });
+    for (const extra of [
+      { path: "data/dataset.json" },
+      { "dataset,history": 1 },
+      { history: "yes" },
+      ...[7.5, 2 ** 53, "", "x".repeat(1025), null, [7]].map((record) => ({ record })),
+      { record: 7, history: true },
+    ])
+      expect(await f.request({ ...body, ...extra })).toEqual({
+        id: "open",
+        ok: false,
+        status: 400,
+      });
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    f.close();
+  }
+});
+
+it("requires frame activation and refuses overlapping and recent Collection opens", async () => {
+  let active = false;
+  vi.stubGlobal("navigator", {
+    userActivation: {
+      get isActive() {
+        return active;
+      },
+    },
+  });
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  const pending = Promise.withResolvers<boolean>();
+  const started = Promise.withResolvers<void>();
+  const openCollection = vi.fn(() => {
+    started.resolve();
+    return pending.promise;
+  });
+  const f = harness(undefined, undefined, { openCollection });
+  const body = {
+    id: "open",
+    op: "host.openCollection",
+    table: collectionTable,
+    dataset: "orders",
+    history: true,
+  };
+  try {
+    expect(await f.request(body)).toMatchObject({ value: false });
+    expect(openCollection).not.toHaveBeenCalled();
+    active = true;
+    f.port.postMessage(body);
+    await started.promise;
+    expect(openCollection).toHaveBeenCalledExactlyOnceWith(
+      { table: collectionTable, history: true, dataset: "orders" },
+      { activated: true },
+    );
+    now += 1_000;
+    expect(await f.request({ ...body, id: "overlap" })).toMatchObject({ value: false });
+    const accepted = once(f.port, "message");
+    pending.resolve(true);
+    expect(await accepted).toEqual([{ id: "open", ok: true, value: true }]);
+    openCollection.mockRejectedValueOnce(new Error("closed"));
+    expect(await f.request({ ...body, id: "closed" })).toMatchObject({ value: false });
+    now += 999;
+    expect(await f.request({ ...body, id: "recent" })).toMatchObject({ value: false });
+    expect(openCollection).toHaveBeenCalledTimes(2);
+  } finally {
+    f.close();
+    clock.mockRestore();
+  }
+});
+
+it("passes the record an app asks to edit to the host action", async () => {
+  const activation = { isActive: false };
+  vi.stubGlobal("navigator", { userActivation: activation });
+  const openCollection = vi.fn(async () => true);
+  const f = harness(undefined, undefined, { openCollection });
+  const body = { id: "open", op: "host.openCollection", table: collectionTable, record: 7 };
+  try {
+    expect(await f.request(body)).toMatchObject({ value: false });
+    activation.isActive = true;
+    expect(await f.request(body)).toEqual({ id: "open", ok: true, value: true });
+    expect(openCollection).toHaveBeenCalledExactlyOnceWith(
+      { table: collectionTable, history: false, record: 7 },
+      { activated: true },
+    );
+  } finally {
+    f.close();
+  }
+});
 it("forwards collection list/create and returns data without session material", async () => {
   const calls: unknown[] = [];
   const f = harness(async (body) => {

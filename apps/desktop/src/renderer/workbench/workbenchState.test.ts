@@ -36,6 +36,7 @@ import {
   openTab,
   openTabInBackground,
   openTabOnce,
+  openTabToRight,
   parseUiState,
   pruneMissingRestoredTabs,
   serializeUiState,
@@ -86,6 +87,40 @@ import {
   type ClosedTabs,
   type WorkbenchState,
 } from "./workbenchState";
+
+describe("openTabToRight", () => {
+  const app = siteTabPath("app");
+  const table = transactionalCollectionTabPath("inventory/dataset.json", "inventory");
+
+  it("adds a group without moving the app or changing the active group", () => {
+    const initial = openTab(openTab(defaultWorkbenchState(), "draft.md"), app);
+    const source = activeGroup(initial);
+    const next = openTabToRight(initial, source.id, table, "right");
+    expect(next.activeEditorGroup).toBe(source.id);
+    expect(next.editorGroups).toEqual([
+      { ...source, size: source.size / 2 },
+      { id: "right", activeTab: table, tabs: [{ path: table }], size: source.size / 2 },
+    ]);
+    expect(next.editorGroups[0]!.tabs).toBe(source.tabs);
+  });
+
+  it("keeps all tabs and shows an existing tab at the limit", () => {
+    const initial = openTab(defaultWorkbenchState(), app);
+    const source = activeGroup(initial).id;
+    const beside = openTabToRight(initial, source, table, "right");
+    const full = Array.from(
+      { length: MAX_OPEN_TABS - 2 },
+      (_, index) => `draft-${index}.md`,
+    ).reduce((state, path) => openTab(state, path, "right"), beside);
+    expect(allTabs(full)).toHaveLength(MAX_OPEN_TABS);
+    expect(openTabToRight(full, source, "another.md", "unused")).toBe(full);
+    const reopened = openTabToRight(full, source, table, "unused");
+    expect(reopened.activeEditorGroup).toBe(full.activeEditorGroup);
+    expect(reopened.editorGroups[1]!.activeTab).toBe(table);
+    expect(allTabs(reopened)).toEqual(allTabs(full));
+    expect(openTabToRight(reopened, source, table, "unused")).toBe(reopened);
+  });
+});
 
 function withTabs(...paths: string[]): WorkbenchState {
   return paths.reduce((state, path) => openTab(state, path), defaultWorkbenchState());

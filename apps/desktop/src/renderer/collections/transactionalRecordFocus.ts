@@ -10,6 +10,8 @@ export interface TransactionalRecordFocusRequest {
   lookup: TransactionalRecordLookup;
   targetGroupId?: string | null;
   owner?: symbol;
+  /** An app asked to edit the record: its first field that edits takes focus, and a record not here shows nothing. */
+  edit?: boolean;
 }
 
 export interface TransactionalRecordFocusScope {

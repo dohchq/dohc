@@ -6105,6 +6105,116 @@ describe("what a change that did not save leaves for the person", () => {
     clearTransactionalRecordFocus();
   });
 
+  const askToEdit = (recordKey: string) =>
+    act(() =>
+      requestTransactionalRecordFocus({
+        workspaceId: "workspace-A",
+        datasetPath: "Event/dataset.json",
+        expectedDatasetId: id(1),
+        tableId: id(2),
+        lookup: { kind: "key", recordKey },
+        targetGroupId: null,
+        edit: true,
+      }),
+    );
+
+  it("opens a record an app asks to edit with its first field that edits focused, and changes nothing for a record it lacks", async () => {
+    clearTransactionalRecordFocus();
+    const description = dataset();
+    // Amount is the table's key here, so a record off the page is read by it.
+    description.tables[0]!.primaryKeyFieldId = amount;
+    const bea = { id: 7, version: 1, values: { [name]: "Bea", [amount]: 7, [status]: "New" } };
+    const invoke = vi.fn(async (request: TransactionalInvoke) => {
+      const filters = (request.input as { filters?: { value: unknown }[] }).filters;
+      if (!filters) return { result: page() };
+      return { result: { rows: filters[0]!.value === 7 ? [bea] : [], nextCursor: null } };
+    });
+    setup({ dataset: description, invoke, datasetPath: "Event/dataset.json" });
+    await loaded();
+    const app = document.body.appendChild(document.createElement("button"));
+    askToEdit("1");
+    await waitFor(() => expect(document.activeElement).toBe(nameButton()));
+    expect(panel().getAttribute("aria-label")).toBe("Alice");
+
+    // Asked again while focus is back in the app, the open record's field takes it again.
+    act(() => app.focus());
+    askToEdit("1");
+    await waitFor(() => expect(document.activeElement).toBe(nameButton()));
+
+    // Its Collection has no record 99. One read by its key finds none; the open record and focus in the app stay.
+    act(() => app.focus());
+    const reads = sent(invoke, read).length;
+    askToEdit("99");
+    await waitFor(() => expect(sent(invoke, read)).toHaveLength(reads + 1));
+    await act(async () => {});
+    expect(panel().getAttribute("aria-label")).toBe("Alice");
+    expect(document.activeElement).toBe(app);
+    expect(screen.queryByText(/no longer in this|Opening record/)).toBeNull();
+
+    // Record 7 isn't on the page. The read by its key finds it, and it opens to edit.
+    askToEdit("7");
+    await waitFor(() => expect(panel().getAttribute("aria-label")).toBe("Bea"));
+    await waitFor(() => expect(document.activeElement).toBe(nameButton()));
+    app.remove();
+    clearTransactionalRecordFocus();
+  });
+
+  it("finds a record an app asks to edit by another read when the table's own read lacks its key", async () => {
+    clearTransactionalRecordFocus();
+    const description = dataset();
+    const find = id(14);
+    description.tables[0]!.primaryKeyFieldId = secret;
+    description.operations.push({
+      operationId: find,
+      name: "find",
+      label: "Find",
+      kind: "read",
+      access: "owner",
+      readOnly: true,
+      tableId: id(2),
+      fieldIds: [name, amount, status, secret],
+    });
+    const cy = {
+      id: "k7",
+      version: 1,
+      values: { [name]: "Cy", [amount]: 1, [status]: "New", [secret]: "k7" },
+    };
+    const invoke = vi.fn(async (request: TransactionalInvoke) => {
+      if (request.operationId !== find) return { result: page() };
+      const filters = (request.input as { filters: { value: unknown }[] }).filters;
+      return { result: { rows: filters[0]!.value === "k7" ? [cy] : [], nextCursor: null } };
+    });
+    setup({ dataset: description, invoke, datasetPath: "Event/dataset.json" });
+    await loaded();
+    askToEdit('"k7"');
+    await waitFor(() => expect(panel().getAttribute("aria-label")).toBe("Cy"));
+    await waitFor(() => expect(document.activeElement).toBe(nameButton()));
+    expect(sent(invoke, find)).toHaveLength(1);
+    clearTransactionalRecordFocus();
+  });
+
+  it("focuses a checkbox when it is the first field that edits in a record an app asks to edit", async () => {
+    clearTransactionalRecordFocus();
+    const done = id(7);
+    const description = dataset();
+    description.tables[0]!.fields.push({
+      fieldId: done,
+      name: "Done",
+      type: "checkbox",
+      required: false,
+      unique: false,
+    });
+    description.operations.find((op) => op.operationId === read)!.fieldIds.push(done);
+    description.operations.find((op) => op.operationId === edit)!.fieldIds = [done];
+    setup({ dataset: description, datasetPath: "Event/dataset.json" });
+    await loaded();
+    askToEdit("1");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(panel()).getByRole("checkbox", { name: "Done" })),
+    );
+    clearTransactionalRecordFocus();
+  });
+
   it("peeks and opens fractional unique number relations on non-primary fields", async () => {
     clearTransactionalRecordFocus();
     clearRememberedFieldLookupsForTests();
