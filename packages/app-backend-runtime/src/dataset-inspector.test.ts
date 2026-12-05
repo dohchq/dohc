@@ -23,6 +23,7 @@ const schemaSql =
 const operationSource = `globalThis.operations = {
   addEntry(ctx, input) {
     if (input.cents === 0) ctx.refuse("zero_amount", "Amount must not be zero.");
+    if (input.cents < 0) throw new TypeError("x is undefined");
     ctx.db.execute("INSERT INTO ledger(id, memo, cents) VALUES(?, ?, ?)", [input.id, input.memo, input.cents]);
     return { id: input.id };
   },
@@ -371,6 +372,33 @@ describe("dataset inspector SQL and trace", () => {
     const filesAfter = await readdir(dir);
     expect(filesAfter.filter((name) => /trace/i.test(name))).toEqual([]);
     expect(filesBefore.filter((name) => /trace/i.test(name))).toEqual([]);
+  }, 60_000);
+
+  it("shows the owner's trace what an operation threw, and the caller only that it failed", async () => {
+    const { host, rev } = await setupHost();
+    const error = await host
+      .invoke("owner", {
+        workspaceId: "ws1",
+        datasetId: rev.datasetId,
+        revision: rev.revision,
+        revisionSha256: rev.revisionSha256,
+        operationId: id(15),
+        input: { id: "e1", memo: "Broken", cents: -1 },
+        idempotencyKey: "write-broken",
+      })
+      .then(
+        () => expect.unreachable("The operation succeeded."),
+        (failure: Error) => failure,
+      );
+    expect(error.message).toBe("App operation failed.");
+    expect(JSON.stringify({ ...error, message: error.message })).not.toContain("x is undefined");
+    const [entry] = host.trace("owner", { workspaceId: "ws1", datasetId: rev.datasetId }).entries;
+    expect(entry).toMatchObject({
+      operation: "addEntry",
+      status: "error",
+      refusalCode: null,
+      diagnostic: "TypeError: x is undefined",
+    });
   }, 60_000);
 
   it("supports read-only SQL and EXPLAIN on a synced DatasetReplica copy", async () => {

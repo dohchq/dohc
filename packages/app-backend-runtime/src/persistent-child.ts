@@ -23,6 +23,7 @@ import {
 } from "@dohc/security-contract/app-backend";
 import {
   AppBackendRuntimeError,
+  diagnosticOf,
   operationLimits,
   SQLITE_HARD_HEAP_LIMIT_BYTES,
 } from "./protocol.js";
@@ -843,6 +844,7 @@ async function receive(message: { id: number; command: PersistentCommand }): Pro
       lease?.close();
       lease = undefined;
     }
+    const diagnostic = diagnosticOf(error);
     send({
       id: message.id,
       ok: false,
@@ -854,6 +856,7 @@ async function receive(message: { id: number; command: PersistentCommand }): Pro
         : error instanceof AppBackendLimitError
           ? { refusal: { code: "resource_limit", message: error.message } }
           : {}),
+      ...(diagnostic === undefined ? {} : { diagnostic }),
     });
   } finally {
     busy = false;

@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppInspectorDrawer } from "./AppInspectorDrawer";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 let datasetMock: ReturnType<typeof vi.fn>;
+let traceEntries: Record<string, unknown>[] | undefined;
 
 beforeEach(() => {
+  traceEntries = undefined;
   datasetMock = vi.fn(async (request: Record<string, unknown>) => {
     if (request.action === "list") {
       return {
@@ -30,7 +32,7 @@ beforeEach(() => {
       return {
         kind: "trace",
         limit: 50,
-        entries: [
+        entries: traceEntries ?? [
           {
             atMs: 1700000000000,
             operation: "listEntries",
@@ -132,6 +134,48 @@ describe("AppInspectorDrawer", () => {
 
     fireEvent.keyDown(input, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows what a failed operation threw under its row, and nothing under a row that succeeded", async () => {
+    const ok = {
+      atMs: 1700000000000,
+      operation: "listEntries",
+      durationMs: 4,
+      statementCount: 1,
+      rowsRead: 12,
+      changesetBytes: 0,
+      callerKind: "owner",
+      revision: 3,
+      status: "ok",
+      refusalCode: null,
+    };
+    const failed = {
+      ...ok,
+      atMs: 1700000000001,
+      operation: "addEntry",
+      revision: null,
+      status: "error",
+      diagnostic: "TypeError: x is undefined",
+    };
+    traceEntries = [failed, ok];
+    const user = userEvent.setup();
+    render(
+      <WorkspaceSessionProvider workspaceId="ws-1">
+        <AppInspectorDrawer workspaceId="ws-1" onClose={() => {}} />
+      </WorkspaceSessionProvider>,
+    );
+    const diagnostic = await screen.findByTestId("app-inspector-trace-diagnostic");
+    expect(diagnostic.textContent).toBe("TypeError: x is undefined");
+    await user.click(within(diagnostic).getByRole("button", { name: "Copy" }));
+    await expect(navigator.clipboard.readText()).resolves.toBe("TypeError: x is undefined");
+    const rows = screen.getAllByRole("row");
+    expect(rows.map((row) => row.dataset.testid)).toEqual([
+      undefined,
+      "app-inspector-trace-row",
+      "app-inspector-trace-diagnostic",
+      "app-inspector-trace-row",
+    ]);
+    expect(rows[1].textContent).toContain("addEntry");
   });
 
   it("shows why the Collection list was refused", async () => {

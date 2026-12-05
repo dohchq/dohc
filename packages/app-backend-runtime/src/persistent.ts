@@ -13,6 +13,7 @@ import {
   approvedTables,
   boundedText,
   operationLimits,
+  withDiagnostic,
 } from "./protocol.js";
 import type { AppRuntimeChild, AppRuntimeLauncher, JsonValue } from "./protocol.js";
 import {
@@ -445,7 +446,10 @@ export async function openPersistentAppBackend(
           entry.reject(
             reply.refusal
               ? new AppBackendRuntimeError(reply.refusal)
-              : new PersistentRuntimeError(reply.code, reply.error),
+              : withDiagnostic(
+                  new PersistentRuntimeError(reply.code, reply.error),
+                  reply.diagnostic,
+                ),
           );
         pump();
       },

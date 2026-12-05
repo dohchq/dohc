@@ -422,6 +422,36 @@ describe("dataset CLI", () => {
     );
     expect(parseCliResult("dataset", result)).toEqual(result);
   });
+  it("prints what a failed operation threw from the owner's trace, up to 300 characters", async () => {
+    const entry = {
+      atMs: 1,
+      operation: "addEntry",
+      durationMs: 2,
+      statementCount: 0,
+      rowsRead: 0,
+      changesetBytes: 0,
+      callerKind: "owner",
+      revision: null,
+      status: "error",
+      refusalCode: null,
+      diagnostic: "TypeError: x is undefined",
+    };
+    const trace = { kind: "trace", entries: [entry], limit: 50 };
+    const executed = await executeCli({
+      argv: [
+        "dataset",
+        "trace",
+        JSON.stringify({ workspaceId: "workspace", datasetPath: "ledger/dataset.json" }),
+        "--json",
+      ],
+      request: async () => trace,
+      env: {},
+    });
+    expect(executed.exitCode).toBe(0);
+    expect(JSON.parse(executed.stdout)).toEqual({ schemaVersion: 3, ...trace });
+    const longer = { ...trace, entries: [{ ...entry, diagnostic: "x".repeat(301) }] };
+    expect(DatasetResult.safeParse(longer).success).toBe(false);
+  });
   it("refuses direct SQL, caller authority, wrong revisions and unsupported actions before transport", async () => {
     const valid = requests.at(-1) as Record<string, unknown>;
     const send = vi.fn();

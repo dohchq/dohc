@@ -145,7 +145,15 @@ export type PersistentResult =
   | null;
 export type PersistentReply =
   | { id: number; ok: true; result: PersistentResult }
-  | { id: number; ok: false; error: string; code: string; refusal?: AppOperationRefusal };
+  | {
+      id: number;
+      ok: false;
+      error: string;
+      code: string;
+      refusal?: AppOperationRefusal;
+      /** What the operation's code threw, for its owner's trace. Never part of `error`. */
+      diagnostic?: string;
+    };
 // Sent by the worker as each step of a command starts, so the host can tell
 // slow work from a worker that stopped. A step that runs under a CPU budget of
 // its own and reports nothing inside, such as the integrity check, names that

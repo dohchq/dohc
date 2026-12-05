@@ -209,7 +209,7 @@ const definition: DatasetDefinition = {
 };
 const schemaSql =
   "CREATE TABLE requests(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL,receipt TEXT);";
-const operationSource = `globalThis.operations={submit(ctx,input){if(input.fileId)ctx.files.attach(input.fileId);if(!input.name)ctx.refuse('missing_name','A name is required.');ctx.db.execute('INSERT INTO requests VALUES(?,?,?)',[ctx.requestId,input.name,input.fileId??null]);return {accepted:true};},read(ctx){return ctx.db.query('SELECT * FROM requests ORDER BY id');},receipt(ctx,input){const row=ctx.db.query('SELECT receipt FROM requests WHERE receipt=?',[input.fileId])[0];if(!row)ctx.refuse('missing_receipt','Receipt unavailable.');return {fileId:row.receipt};}};`;
+const operationSource = `globalThis.operations={submit(ctx,input){if(input.name==='boom')throw new TypeError('x is undefined');if(input.fileId)ctx.files.attach(input.fileId);if(!input.name)ctx.refuse('missing_name','A name is required.');ctx.db.execute('INSERT INTO requests VALUES(?,?,?)',[ctx.requestId,input.name,input.fileId??null]);return {accepted:true};},read(ctx){return ctx.db.query('SELECT * FROM requests ORDER BY id');},receipt(ctx,input){const row=ctx.db.query('SELECT receipt FROM requests WHERE receipt=?',[input.fileId])[0];if(!row)ctx.refuse('missing_receipt','Receipt unavailable.');return {fileId:row.receipt};}};`;
 const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
 
 it("returns the helper's request limit over the real HTTP adapter", async () => {
@@ -1331,16 +1331,26 @@ it("shows a Collection's trace, with a link app's refusal, to its owner alone an
     (await f.http(publicPath, { ...body, input: {}, idempotencyKey: "missing" }, f.publicHeaders))
       .status,
   ).toBe(409);
-  const response = await f.http(`${f.path}/trace?limit=2`);
+  const thrown = await f.http(
+    publicPath,
+    { ...body, input: { name: "boom" }, idempotencyKey: "boom" },
+    f.publicHeaders,
+  );
+  // A link visitor gets the relay's plain failure, never what the operation threw.
+  expect(thrown.status).toBe(503);
+  expect(await thrown.text()).not.toMatch(/TypeError|x is undefined/);
+  const response = await f.http(`${f.path}/trace?limit=3`);
   expect(response.status).toBe(200);
   const trace = await response.json();
   expect(trace).toMatchObject({
-    limit: 2,
+    limit: 3,
     entries: [
+      { operation: "submit", status: "error", diagnostic: "TypeError: x is undefined" },
       { operation: "submit", callerKind: "link", status: "refused", refusalCode: "missing_name" },
       { operation: "submit", callerKind: "link", status: "ok", refusalCode: null },
     ],
   });
+  expect(trace.entries[1]).not.toHaveProperty("diagnostic");
   expect(JSON.stringify(trace)).not.toMatch(/Friend|submission/);
   f.storage.tx(() =>
     f.storage.db

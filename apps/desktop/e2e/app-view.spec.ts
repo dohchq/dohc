@@ -187,6 +187,7 @@ async function createFormApp(
   electronApp: ElectronApplication,
   page: Page,
   workspace: Parameters<typeof writeWorkspaceFiles>[0],
+  beforeForm?: () => Promise<void>,
 ) {
   await electronApp.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows()[0]!.webContents.send("desktop:menu-command", "new-collection"),
@@ -200,6 +201,7 @@ async function createFormApp(
   await hidden(collectionDialog);
   const collection = page.getByRole("region", { name: "Registrations", exact: true });
   await shown(collection);
+  await beforeForm?.();
   await (await collectionCommand(collection, "Create form")).click();
   const formDialog = page.getByTestId("create-dataset-form-dialog");
   await shown(formDialog);
@@ -1021,7 +1023,6 @@ test("@app-view owner data inspector toggles, shows live trace, runs SQL and EXP
     const { page, app: electronApp } = desktop;
     await page.emulateMedia({ reducedMotion: "reduce" });
     const { workspaceId } = await openWorkspaceFromFirstRun(page, workspace);
-    await createFormApp(electronApp, page, workspace);
 
     const cliDataset = (request: Record<string, unknown>) =>
       sendCliRequest(
@@ -1036,6 +1037,69 @@ test("@app-view owner data inspector toggles, shows live trace, runs SQL and EXP
         },
         { stateDir: workspace.homeDir },
       ) as Promise<Record<string, unknown>>;
+    const ownerDataset = async (request: Record<string, unknown>) =>
+      JSON.parse(
+        await page.evaluate(
+          async (input) => JSON.stringify(await window.dohcDesktop!.dataset(JSON.parse(input))),
+          JSON.stringify({ workspaceId, ...request }),
+        ),
+      ) as {
+        kind: string;
+        preparationId: string;
+        approvalDigest: string;
+        revision: {
+          revisionSha256: string;
+          definition: { operations: Array<{ name: string; kind: string }> };
+        };
+      };
+
+    // The Collection's rules throw for one name, so the trace keeps what a failed operation threw.
+    const thrownName = "Throws on purpose";
+    let createOperation = "";
+    await createFormApp(electronApp, page, workspace, async () => {
+      const { datasets } = (await cliDataset({ action: "list", limit: 20 })) as {
+        datasets: Array<{ datasetPath: string; name: string }>;
+      };
+      const descriptorPath = datasets.find((d) => d.name === "Registrations")!.datasetPath;
+      const { dataset: generated } = (await cliDataset({
+        action: "describe",
+        datasetPath: descriptorPath,
+      })) as { dataset: { revisionSha256: string } };
+      const { operationsPath } = JSON.parse(
+        await readFile(join(workspace.rootPath, descriptorPath), "utf8"),
+      ) as { operationsPath: string };
+      const source = await readFile(join(workspace.rootPath, operationsPath), "utf8");
+      await writeWorkspaceFiles(workspace, [
+        {
+          path: operationsPath,
+          contents: `${source}for (const [name, run] of Object.entries(globalThis.operations)) globalThis.operations[name] = (ctx, input) => { if (Object.values(input?.values ?? {}).includes(${JSON.stringify(thrownName)})) throw new TypeError("demo failure"); return run(ctx, input); };\n`,
+        },
+      ]);
+      // Preparing reads the engine's copy, which takes the edit once the file watcher sees it.
+      let prepared!: Awaited<ReturnType<typeof ownerDataset>>;
+      await expect
+        .poll(async () => {
+          prepared = await ownerDataset({
+            action: "prepareMigration",
+            datasetPath: descriptorPath,
+            migrationPath: null,
+          });
+          if (prepared.revision.revisionSha256 !== generated.revisionSha256) return true;
+          await ownerDataset({ action: "discardMigration", preparationId: prepared.preparationId });
+          return false;
+        })
+        .toBe(true);
+      const approved = await ownerDataset({
+        action: "approveMigration",
+        preparationId: prepared.preparationId,
+        revisionSha256: prepared.revision.revisionSha256,
+        approvalDigest: prepared.approvalDigest,
+      });
+      expect(approved.kind).toBe("migrated");
+      createOperation = approved.revision.definition.operations.find(
+        (o) => o.kind === "create",
+      )!.name;
+    });
 
     const listed = (await cliDataset({ action: "list", limit: 20 })) as {
       kind: string;
@@ -1117,6 +1181,27 @@ test("@app-view owner data inspector toggles, shows live trace, runs SQL and EXP
     await hidden(review);
     await ready(page);
 
+    // The app calls the throwing operation through its own channel and learns only that it failed.
+    const guestId = (await guestIds(electronApp))[0]!;
+    await expect
+      .poll(() => inFrame(electronApp, guestId, "!!window.hostPort").catch(() => false))
+      .toBe(true);
+    const thrown = await inFrame(
+      electronApp,
+      guestId,
+      `new Promise((resolve) => { window.hostPort.onmessage = (event) => resolve(event.data); window.hostPort.postMessage(${JSON.stringify(
+        {
+          id: "thrown",
+          op: "backend.invoke",
+          operation: createOperation,
+          idempotencyKey: "inspector-thrown-1",
+          input: { values: { [nameFieldId]: thrownName } },
+        },
+      )}); })`,
+    );
+    expect(thrown).toMatchObject({ id: "thrown", ok: false });
+    expect(JSON.stringify(thrown)).not.toMatch(/demo failure|TypeError/);
+
     const toggle = page.getByTestId("app-view-inspector-toggle");
     await expect(toggle).toBeVisible();
     await expect(toggle).toHaveAttribute("aria-pressed", "false");
@@ -1127,6 +1212,11 @@ test("@app-view owner data inspector toggles, shows live trace, runs SQL and EXP
     await expect(drawer).toBeVisible();
     await expect(toggle).toHaveAttribute("aria-pressed", "true");
     await expect(drawer.getByTestId("app-inspector-trace-row").first()).toBeVisible();
+    const diagnostic = drawer.getByTestId("app-inspector-trace-diagnostic");
+    await expect(diagnostic).toHaveCount(1);
+    await expect(diagnostic).toBeVisible();
+    await expect(diagnostic).toHaveText("TypeError: demo failure");
+    await expect(diagnostic.getByRole("button", { name: "Copy" })).toBeVisible();
 
     const shotDir = process.env.DOHC_INSPECTOR_SHOT_DIR;
     if (shotDir) await mkdir(shotDir, { recursive: true });
@@ -1172,6 +1262,7 @@ test("@app-view owner data inspector toggles, shows live trace, runs SQL and EXP
     if (shotDir) {
       await drawer.getByTestId("app-inspector-tab-trace").click();
       await expect(drawer.getByTestId("app-inspector-trace-row").first()).toBeVisible();
+      await expect(diagnostic).toBeInViewport();
       for (const theme of ["light", "dark"] as const) {
         await page.evaluate(
           async ({ theme, workspaceId }) => {

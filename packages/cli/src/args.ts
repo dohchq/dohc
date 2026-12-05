@@ -2021,7 +2021,10 @@ const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
   },
   trace: {
     summary: "Show recent operation timings and SQL metrics for a Collection.",
-    notes: ["Owner only. Keeps the last 200 invocations in memory per Collection."],
+    notes: [
+      "Owner only. Keeps the last 200 invocations in memory per Collection.",
+      "A failed entry's diagnostic is what the operation's code threw, such as TypeError: x is undefined, cut to 300 characters. Callers see only that it failed.",
+    ],
   },
   history: {
     summary: "List saved operations, with values to undo edits.",

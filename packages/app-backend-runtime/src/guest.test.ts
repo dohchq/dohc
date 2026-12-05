@@ -147,6 +147,78 @@ describe("reusable guest evaluator", () => {
     });
   });
 
+  const failure = (db: DatabaseSync, operation: GuestRequest) =>
+    evaluate(db, operation).then(
+      () => expect.unreachable("The operation succeeded."),
+      (error: Error & { diagnostic?: string }) => error,
+    );
+
+  it.each([
+    { body: "throw new TypeError('x is undefined');", diagnostic: "TypeError: x is undefined" },
+    { body: "throw 'plain words';", diagnostic: "plain words" },
+    { body: "throw '';", diagnostic: undefined },
+    { body: "class Missing extends Error {} throw new Missing('m');", diagnostic: "Error: m" },
+    {
+      body: "const e = new Error('m'); e.name = 'LedgerError'; throw e;",
+      diagnostic: "LedgerError: m",
+    },
+    { body: "ctx.db.query('SELECT nope FROM items');", diagnostic: "Error: no such column: nope" },
+    { body: "throw new Error('y'.repeat(1000));", diagnostic: `Error: ${"y".repeat(293)}` },
+    {
+      body: "throw new Error('a\u0000b: drop the separator');",
+      diagnostic: "Error: a\u0000b: drop the separator",
+    },
+  ])("keeps what $body threw for the owner, apart from the caller's message", async (row) => {
+    await withDatabase(async (db) => {
+      const error = await failure(db, request(row.body));
+      expect(error.message).toBe("App operation failed.");
+      expect(error.diagnostic).toBe(row.diagnostic);
+      expect(Object.keys(error)).not.toContain("diagnostic");
+    });
+  });
+
+  it("keeps what the app source threw while it loaded", async () => {
+    await withDatabase(async (db) => {
+      const error = await failure(
+        db,
+        request("", { source: "throw new RangeError('bad setup');" }),
+      );
+      expect(error.message).toBe("App operation source failed.");
+      expect(error.diagnostic).toBe("RangeError: bad setup");
+    });
+  });
+
+  // Each trap writes a row, so a trap that ran anywhere, in or out of the guest's budget, leaves one.
+  const trap = `const trap = () => { ctx.db.execute("INSERT INTO items VALUES(9, 'trap')"); throw new Error('trap'); };`;
+  it.each([
+    {
+      body: "const e = new Error('m'); Object.defineProperty(e, 'message', { get: trap }); throw e;",
+    },
+    { body: "const e = new Error('m'); Object.defineProperty(e, 'name', { get: trap }); throw e;" },
+    {
+      body: "const e = new Error('m'); Object.defineProperty(e, 'message', { get: trap }); Object.defineProperty(Object.prototype, 'value', { get: trap }); throw e;",
+    },
+    {
+      body: "throw new Proxy(new Error('m'), { get: trap, getOwnPropertyDescriptor: trap, getPrototypeOf: trap, has: trap, ownKeys: trap });",
+    },
+    { body: "throw Object.create(Error.prototype, { message: { get: trap } });" },
+    {
+      body: "const e = new Error('m'); Object.setPrototypeOf(e, new Proxy({}, { get: trap, getOwnPropertyDescriptor: trap, getPrototypeOf: trap })); throw e;",
+      diagnostic: "Error: m",
+    },
+    {
+      body: "String.prototype.slice = trap; Function.prototype.call = trap; JSON.stringify = trap; Error.isError = trap; Object.getOwnPropertyDescriptor = trap; Object.hasOwn = trap; throw new Error('m');",
+      diagnostic: "Error: m",
+    },
+  ])("runs no getter or trap while reading what was thrown: $body", async (row) => {
+    await withDatabase(async (db) => {
+      const error = await failure(db, request(`${trap} ${row.body}`));
+      expect(error.message).toBe("App operation failed.");
+      expect(error.diagnostic).toBe(row.diagnostic);
+      expect(db.prepare("SELECT count(*) AS n FROM items").get()).toEqual({ n: 0 });
+    });
+  });
+
   it.each(["changes", "total_changes", "last_insert_rowid"])(
     "hides retained %s counters through every authorizer reset",
     async (counter) => {
