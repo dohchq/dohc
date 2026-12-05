@@ -250,7 +250,10 @@ export async function createDatasetReplica(options: {
     // so its bytes and its folder entry must reach the disk first.
     await sync(path, "r+");
     // Windows flushes a folder only through a handle opened for writing; POSIX cannot open one that way.
-    await sync(root, process.platform === "win32" ? "r+" : "r");
+    // As in SQLite, the folder flush is best effort: network shares and some mounts refuse it.
+    await sync(root, process.platform === "win32" ? "r+" : "r").catch((error) => {
+      if (!["EISDIR", "EINVAL", "ENOTSUP"].includes(error?.code)) throw error;
+    });
     await readWorkers.invalidate(readWorkerKey);
     authorize(signal);
     db.prepare(
