@@ -559,7 +559,8 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         const launch = await dependencies.launch(operation, publicationId, {
           onNotice: (notice) =>
             emit(entry, { kind: "app-notice", viewId: entry.viewId, ...notice }),
-          ...(active.versionId === "main" && {
+          ...(active.versionId === "main" &&
+            input.inEditorTab === true && {
             beginOpenCollection: () => {
               if (!focusedPress()) return;
               const press = entry.lastPress;

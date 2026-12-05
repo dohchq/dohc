@@ -122,8 +122,15 @@ function fixture() {
   cleanups.push(() => manager.closeOwner(owner.id));
   const invoke = (payload: unknown, sender: unknown = owner) =>
     Promise.resolve(handler({ sender } as unknown as IpcMainInvokeEvent, payload));
-  const open = (viewId = "one") =>
-    invoke({ action: "open", workspaceId: "w", appRoot: "app", viewId, colorScheme: "dark" });
+  const open = (viewId = "one", inEditorTab?: boolean) =>
+    invoke({
+      action: "open",
+      workspaceId: "w",
+      appRoot: "app",
+      viewId,
+      colorScheme: "dark",
+      ...(inEditorTab === undefined ? {} : { inEditorTab }),
+    });
   return {
     manager,
     owner,
@@ -147,6 +154,7 @@ it("opens the version's approved app in that version's partition", async () => {
     viewId: "one",
     colorScheme: "dark",
     versionId: "feature",
+    inEditorTab: true,
   })) as { partition: string };
   expect(f.activePublication).toHaveBeenCalledWith(expect.anything(), "app", "feature");
   expect(result.partition).toBe(appViewPartition("w", "app", "feature"));
@@ -231,9 +239,19 @@ it("sends an app's notice to the window that owns its tab, and none after the ta
   expect(f.owner.send).toHaveBeenCalledTimes(sent);
 });
 
+it("offers no Collection open to an app outside an editor tab, as one pinned in the side panel", async () => {
+  const f = fixture();
+  await f.open("side");
+  await f.open("pinned", false);
+  expect(f.launches.map((launch) => launch.actions.beginOpenCollection)).toEqual([
+    undefined,
+    undefined,
+  ]);
+});
+
 it("uses one current press to open a Collection from a focused app view", async () => {
   const f = fixture();
-  const opened = (await f.open()) as { url: string };
+  const opened = (await f.open("one", true)) as { url: string };
   let focused = true;
   const guest = Object.assign(new EventEmitter(), {
     id: nextId++,
