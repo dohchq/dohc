@@ -340,6 +340,7 @@ export function moveSharePath(
   from: string,
   to: string,
   expectedSelectorJson: string,
+  moved: ReadonlyMap<string, string>,
   nowMs: number,
 ): void {
   storage.tx(() => {
@@ -360,17 +361,19 @@ export function moveSharePath(
     const files = (path: string) =>
       storage.db
         .prepare(
-          "SELECT 1 FROM sync_relay_current_files WHERE workspace_id=? AND version_id='main' AND (path=?2 OR substr(path,1,length(?2)+1)=?2||'/') LIMIT 1",
+          "SELECT path,blob_sha256 FROM sync_relay_current_files WHERE workspace_id=?1 AND version_id='main' AND (path=?2 OR (path>?2||'/' AND path<?2||'0'))",
         )
-        .get(share.workspaceId, path);
+        .all(share.workspaceId, path);
+    const arrived = files(to);
     if (!selector || "kind" in selector || selector.versionId !== null)
       throw relayError("conflict");
     if (
       grants.length !== 1 ||
       grants[0]?.principal_kind !== "link" ||
       grants[0].access !== "view" ||
-      files(from) ||
-      !files(to)
+      files(from).length > 0 ||
+      arrived.length !== moved.size ||
+      arrived.some((file) => moved.get(String(file.path)) !== file.blob_sha256)
     )
       throw relayError("conflict");
     const paths = selector.paths.map((path) =>
@@ -392,7 +395,7 @@ export function moveSharePath(
     if (storage.getShareLabels(shareId, "owner").subjectName === from.split("/").at(-1))
       storage.setShareLabels(shareId, { subjectName: to.split("/").at(-1)! }, nowMs);
     storage.db
-      .prepare("UPDATE sync_relay_share_removals SET voided=1 WHERE share_id=?")
+      .prepare("UPDATE sync_relay_share_removals SET voided=1 WHERE share_id=? AND undone=0")
       .run(shareId);
     nextShareDiscussionRevision(storage, shareId);
     retireUncoveredServiceActivations(storage, covered, Math.trunc(nowMs));

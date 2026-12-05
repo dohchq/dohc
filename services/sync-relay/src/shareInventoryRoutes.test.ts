@@ -125,7 +125,13 @@ describe("moving a link share path", () => {
   const move = (expectedSelectorJson: string, overrides = {}) => ({
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ from: "app", to: "renamed", expectedSelectorJson, ...overrides }),
+    body: JSON.stringify({
+      from: "app",
+      to: "renamed",
+      expectedSelectorJson,
+      files: [{ path: "renamed/panel/index.ts", sha256: "b".repeat(64) }],
+      ...overrides,
+    }),
   });
 
   it("compares the exact selector, dedupes moved paths, and preserves the link grant", async () => {
@@ -149,6 +155,10 @@ describe("moving a link share path", () => {
     place(storage, "renamed/panel/index.ts");
     expect((await h(request(OWNER, route, move(selectorJson)))).status).toBe(409);
     place(storage, "app/panel/index.ts", true);
+    place(storage, "renamed/private.txt");
+    expect((await h(request(OWNER, route, move(selectorJson)))).status).toBe(409);
+    place(storage, "renamed/private.txt", true);
+    expect((await h(request(OWNER, route, move(selectorJson, { files: [] })))).status).toBe(400);
     expect((await h(request(OWNER, route, move(selectorJson)))).status).toBe(200);
     const moved = JSON.parse(storage.getShare(shareId)!.selectorJson);
     expect(moved).toEqual({ paths: ["apple", "renamed/panel"], versionId: null });
@@ -165,7 +175,11 @@ describe("moving a link share path", () => {
     expect(
       (
         await h(
-          request(OWNER, route, move(JSON.stringify(moved), { from: "renamed", to: "final" })),
+          request(OWNER, route, move(JSON.stringify(moved), {
+              from: "renamed",
+              to: "final",
+              files: [{ path: "final/panel/index.ts", sha256: "b".repeat(64) }],
+            })),
         )
       ).status,
     ).toBe(200);
@@ -181,7 +195,7 @@ describe("moving a link share path", () => {
     const storage = await testStorage();
     claim(storage);
     const selectorJson = seedLink(storage, selector);
-    place(storage, "renamed/index.ts");
+    place(storage, "renamed/panel/index.ts");
     expect((await testHandler(storage)(request(OWNER, route, move(selectorJson)))).status).toBe(
       409,
     );
@@ -259,6 +273,7 @@ describe("moving a link share path", () => {
     const storage = await testStorage();
     claim(storage);
     const selectorJson = seedLink(storage, paths);
+    place(storage, "renamed/panel/index.ts");
     const reading = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
     const body = new ReadableStream<Uint8Array>(
       {

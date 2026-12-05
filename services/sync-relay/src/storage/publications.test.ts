@@ -840,7 +840,15 @@ it("withdraws a moved app subtree and resolves only fresh reads to an active suc
     f.raw
       .prepare("INSERT INTO sync_relay_current_files VALUES ('w','main',?,?,'text',9000)")
       .run(`${to}/index.js`, "b".repeat(64));
-    f.storage.moveSharePath("s", "owner", from, to, f.storage.getShare("s")!.selectorJson, 21);
+    f.storage.moveSharePath(
+      "s",
+      "owner",
+      from,
+      to,
+      f.storage.getShare("s")!.selectorJson,
+      new Map([[`${to}/index.js`, "b".repeat(64)]]),
+      21,
+    );
   };
   move("app", "renamed");
   expect((await f.http()).status).toBe(404);

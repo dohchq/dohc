@@ -225,6 +225,7 @@ export function actualAppLaunchFixture(
         "app",
         to,
         storage.getShare("g")!.selectorJson,
+        new Map([[`${to}/index.js`, digest(script)]]),
         Date.now(),
       );
     },

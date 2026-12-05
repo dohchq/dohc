@@ -1286,6 +1286,7 @@ export interface SyncRelayStorage {
     from: string,
     to: string,
     expectedSelectorJson: string,
+    moved: ReadonlyMap<string, string>,
     nowMs: number,
   ): void;
   publishAppPublication(
