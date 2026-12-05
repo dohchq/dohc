@@ -68,7 +68,12 @@ const inline = (value: Json): string =>
 const admissionPath = here("./operationAdmission.json");
 const admission = readJson<Record<string, Json>>(admissionPath);
 for (const row of rows)
-  admission[row.channel] = { guard: row.guard, scope: row.scope, handlerCheck: null };
+  admission[row.channel] = {
+    guard: row.guard,
+    scope: row.scope,
+    handlerCheck: null,
+    capability: row.capabilityId!,
+  };
 writeFileSync(
   admissionPath,
   `{\n${Object.entries(admission)

@@ -175,7 +175,7 @@ describe("main inventories", () => {
     };
     expect(help).toEqual(expectedHelp);
   });
-  it("pins each row's guard, scope, and handler check to the hand-edited admission record", () => {
+  it("pins each row's guard, scope, handler check, and capability to the hand-edited admission record", () => {
     expect(
       Object.fromEntries(
         rows.map((row) => [
@@ -184,6 +184,7 @@ describe("main inventories", () => {
             guard: row.guard,
             scope: row.scope,
             handlerCheck: "handlerCheck" in row ? { check: row.handlerCheck.check } : null,
+            capability: row.capabilityId ?? row.capabilityIdsByAction,
           },
         ]),
       ),
