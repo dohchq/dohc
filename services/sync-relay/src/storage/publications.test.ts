@@ -830,8 +830,18 @@ it("withdraws a moved app subtree and resolves only fresh reads to an active suc
   const f = linkFixture();
   const nested = f.storage.publishAppPublication(request("app/nested"));
   const unrelated = f.storage.publishAppPublication(request("shared"));
-  const move = (from: string, to: string) =>
+  f.raw
+    .prepare(
+      "INSERT OR IGNORE INTO sync_relay_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,relay_seq) VALUES ('w','owner',9000,'moment.append','{}',1,9000)",
+    )
+    .run();
+  const move = (from: string, to: string) => {
+    f.raw.prepare("DELETE FROM sync_relay_current_files WHERE workspace_id='w'").run();
+    f.raw
+      .prepare("INSERT INTO sync_relay_current_files VALUES ('w','main',?,?,'text',9000)")
+      .run(`${to}/index.js`, "b".repeat(64));
     f.storage.moveSharePath("s", "owner", from, to, f.storage.getShare("s")!.selectorJson, 21);
+  };
   move("app", "renamed");
   expect((await f.http()).status).toBe(404);
   for (const publication of [f.published, nested]) {

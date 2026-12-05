@@ -211,6 +211,14 @@ export function actualAppLaunchFixture(
     application,
     publish,
     moveApp(to: string) {
+      const { db } = storage as StorageContext;
+      db.prepare(
+        "INSERT OR IGNORE INTO sync_relay_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,relay_seq) VALUES ('w','owner',9000,'moment.append','{}',1,9000)",
+      ).run();
+      db.prepare("INSERT INTO sync_relay_current_files VALUES ('w','main',?,?,'text',9000)").run(
+        `${to}/index.js`,
+        digest(script),
+      );
       storage.moveSharePath(
         "g",
         "owner",

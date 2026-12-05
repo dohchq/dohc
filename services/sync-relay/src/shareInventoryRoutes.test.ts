@@ -105,6 +105,23 @@ describe("moving a link share path", () => {
     ).toBe(true);
     return selectorJson;
   }
+  function place(storage: SyncRelayStorage, path: string, remove = false) {
+    const db = inspectDatabase(storagePath(storage));
+    db.prepare(
+      "INSERT OR IGNORE INTO sync_relay_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,relay_seq) VALUES (?,'owner',9000,'moment.append','{}',1,9000)",
+    ).run(WORKSPACE);
+    if (remove)
+      db.prepare("DELETE FROM sync_relay_current_files WHERE workspace_id=? AND path=?").run(
+        WORKSPACE,
+        path,
+      );
+    else
+      db.prepare("INSERT INTO sync_relay_current_files VALUES (?,'main',?,?,'text',9000)").run(
+        WORKSPACE,
+        path,
+        "b".repeat(64),
+      );
+  }
   const move = (expectedSelectorJson: string, overrides = {}) => ({
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -127,6 +144,11 @@ describe("moving a link share path", () => {
       (await h(request(OWNER, route, move(selectorJson, { from: "app/panel", to: "app" })))).status,
     ).toBe(409);
     expect(storage.getShare(shareId)?.selectorJson).toBe(selectorJson);
+    expect((await h(request(OWNER, route, move(selectorJson)))).status).toBe(409);
+    place(storage, "app/panel/index.ts");
+    place(storage, "renamed/panel/index.ts");
+    expect((await h(request(OWNER, route, move(selectorJson)))).status).toBe(409);
+    place(storage, "app/panel/index.ts", true);
     expect((await h(request(OWNER, route, move(selectorJson)))).status).toBe(200);
     const moved = JSON.parse(storage.getShare(shareId)!.selectorJson);
     expect(moved).toEqual({ paths: ["apple", "renamed/panel"], versionId: null });
@@ -138,6 +160,8 @@ describe("moving a link share path", () => {
     expect(storage.getShareLabels(shareId, "owner").subjectName).toBe("renamed");
     expect((await h(request(OWNER, route, move(selectorJson)))).status).toBe(409);
     storage.setShareLabels(shareId, { subjectName: "Custom app label" }, 2);
+    place(storage, "renamed/panel/index.ts", true);
+    place(storage, "final/panel/index.ts");
     expect(
       (
         await h(
@@ -157,10 +181,65 @@ describe("moving a link share path", () => {
     const storage = await testStorage();
     claim(storage);
     const selectorJson = seedLink(storage, selector);
+    place(storage, "renamed/index.ts");
     expect((await testHandler(storage)(request(OWNER, route, move(selectorJson)))).status).toBe(
       409,
     );
     expect(storage.getShare(shareId)?.selectorJson).toBe(selectorJson);
+  });
+
+  it("refuses an edit link, so a move never shows the destination's history", async () => {
+    const storage = await testStorage();
+    claim(storage);
+    const selectorJson = JSON.stringify(paths);
+    expect(
+      storage.createFileLinkShare({
+        share: {
+          shareId,
+          workspaceId: WORKSPACE,
+          granterUserId: OWNER,
+          selectorJson,
+          createdAtMs: 1,
+          labels: { subjectName: "app" },
+        },
+        grant: { ...grant, access: "edit" },
+        credential,
+        guard() {},
+      }),
+    ).toBe(true);
+    place(storage, "renamed/panel/index.ts");
+    expect((await testHandler(storage)(request(OWNER, route, move(selectorJson)))).status).toBe(
+      409,
+    );
+    expect(storage.getShare(shareId)?.selectorJson).toBe(selectorJson);
+  });
+
+  it("voids an earlier removal's undo, so it can't restore a person onto the moved path", async () => {
+    const storage = await testStorage();
+    claim(storage);
+    seed(storage, shareId, WORKSPACE, paths);
+    expect(storage.createLinkGrant({ grant, credential })).toBe(true);
+    const h = testHandler(storage);
+    const revoked = await h(
+      request(OWNER, `/sync/shares/${shareId}/grants/grant-${shareId}/revoke`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ workspaceId: WORKSPACE }),
+      }),
+    );
+    expect(revoked.status).toBe(200);
+    const { undo } = (await revoked.json()) as { undo: { undoId: string } };
+    place(storage, "renamed/panel/index.ts");
+    expect((await h(request(OWNER, route, move(JSON.stringify(paths))))).status).toBe(200);
+    const undone = await h(
+      request(OWNER, `/sync/shares/${shareId}/undo`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ undoId: undo.undoId }),
+      }),
+    );
+    expect(undone.status).not.toBe(200);
+    expect(storage.getShareGrant(`grant-${shareId}`)?.status).not.toBe("active");
   });
 
   it("refuses a path share that has both a link and a named grant", async () => {
@@ -169,6 +248,7 @@ describe("moving a link share path", () => {
     seed(storage, shareId, WORKSPACE, paths);
     expect(storage.createLinkGrant({ grant, credential })).toBe(true);
     const selectorJson = JSON.stringify(paths);
+    place(storage, "renamed/panel/index.ts");
     expect((await testHandler(storage)(request(OWNER, route, move(selectorJson)))).status).toBe(
       409,
     );
