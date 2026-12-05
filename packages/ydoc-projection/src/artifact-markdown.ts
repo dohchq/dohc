@@ -74,20 +74,29 @@ export function resolveMarkdownSource(
     else if (omitsFinalMarkdownNewline(witness.source, canonical))
       result = { kind: "verified", markdown: witness.source };
     else {
-      try {
-        const imported = markdownToYDoc(witness.source);
+      // A witness saved before short link spellings reads back without them, and one saved
+      // since reads back with them, so the source may reproduce the note under either reading.
+      let failed = 0;
+      const reproduces = (linkSpelling: boolean) => {
         try {
-          result =
-            yDocToMarkdown(imported) === canonical
-              ? { kind: "verified", markdown: witness.source }
-              : { kind: "unverified" };
-        } finally {
-          imported.destroy();
+          const imported = markdownToYDoc(witness.source, { linkSpelling });
+          try {
+            return yDocToMarkdown(imported) === canonical;
+          } finally {
+            imported.destroy();
+          }
+        } catch (error) {
+          if (fatalUnexpectedErrors && !(error instanceof NoteDoesNotFitError)) throw error;
+          failed += 1;
+          return false;
         }
-      } catch (error) {
-        if (fatalUnexpectedErrors && !(error instanceof NoteDoesNotFitError)) throw error;
-        result = { kind: "import-failed" };
-      }
+      };
+      result =
+        reproduces(false) || reproduces(true)
+          ? { kind: "verified", markdown: witness.source }
+          : failed === 2
+            ? { kind: "import-failed" }
+            : { kind: "unverified" };
     }
   }
   resolved.set(doc, { tuple, canonicalSha, result });

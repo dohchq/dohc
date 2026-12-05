@@ -27,6 +27,7 @@ import {
 } from "./bodySequenceIntake.js";
 import { FRONTMATTER_EDIT_REFUSED_MESSAGE } from "./frontmatter.js";
 import {
+  formatOneSchema,
   getDohcProseMirrorSchema,
   getDohcYDocFrontmatter,
   markdownToYDoc,
@@ -1441,7 +1442,7 @@ let format1Schema: Schema | undefined;
 // code with code alone (https://github.com/dohchq/dohc/issues/4601).
 function format1BodySchema(): Schema {
   if (format1Schema) return format1Schema;
-  const { spec, marks } = getDohcProseMirrorSchema();
+  const { spec, marks } = formatOneSchema();
   const excludes = Object.keys(marks)
     .filter((name) => name !== "link" && name !== "bold")
     .join(" ");

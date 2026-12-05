@@ -39,17 +39,23 @@ pub fn file_seed_source_in_tx(
             moment_id: row.get(0).map_err(durable::map_sql)?,
             blob_sha256: row.get(1).map_err(durable::map_sql)?,
         };
-        let seeded = |version| {
-            let client = crate::seed_client_id(
+        let seeded = |client: u32| editors.get(&yrs::ClientID::new(u64::from(client))) > 0;
+        let format = |version| {
+            crate::seed_client_id(
                 key,
                 ContentKind::Richdoc,
                 version,
                 &source.moment_id,
                 &source.blob_sha256,
-            );
-            editors.get(&yrs::ClientID::new(u64::from(client))) > 0
+            )
         };
-        if seeded(1) || seeded(2) {
+        let reshaped = crate::reshaped_seed_client_id(
+            key,
+            ContentKind::Richdoc,
+            &source.moment_id,
+            &source.blob_sha256,
+        );
+        if seeded(format(1)) || seeded(format(2)) || seeded(reshaped) {
             return Ok(Some(source));
         }
     }

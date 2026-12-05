@@ -639,7 +639,7 @@ mod tests {
     #[test]
     fn writes_each_note_the_typescript_writer_wrote_so_it_reads_and_projects_the_same() {
         let notes = written_notes();
-        assert_eq!(notes.len(), 23);
+        assert_eq!(notes.len(), 24);
         for note in notes {
             let stored = opened(&note.update);
             let body = read(&stored);
@@ -898,6 +898,25 @@ mod tests {
             children: Vec::new(),
         };
         assert!(!same_reading(&[ordered(1)], &[ordered(2)]));
+    }
+
+    #[test]
+    fn stores_a_link_spelling_only_when_it_is_one_a_reader_knows() {
+        for (spelling, kept) in [
+            (None, None),
+            (Some(Value::Null), None),
+            (Some(serde_json::json!("loud")), None),
+            (Some(serde_json::json!(3)), None),
+            (Some(serde_json::json!("angle")), Some(Any::from("angle"))),
+        ] {
+            let attributes = stored("link", |key| match key {
+                "href" => Some(serde_json::json!("https://a.example")),
+                "spelling" => spelling.clone(),
+                _ => None,
+            });
+            assert_eq!(attributes.get("spelling"), kept.as_ref(), "{spelling:?}");
+            assert_eq!(attributes.len(), 5 + usize::from(kept.is_some()));
+        }
     }
 
     #[test]

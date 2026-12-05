@@ -17,6 +17,7 @@ import {
 } from "@tiptap/pm/transform";
 import * as Y from "yjs";
 import { keepsAttrs, startingRecords } from "./bodySequenceGrammar.js";
+import { storedMarkAttrs } from "./linkSpelling.js";
 import {
   BODY_SEQUENCE_CHANGE_MAX_VALUES,
   bodySequenceChangeLimit,
@@ -351,14 +352,17 @@ function unitsBetween(doc: ProseMirrorNode, from: number, to: number): Unit[] {
 }
 
 function markAttributes(marks: readonly Mark[]): Attributes {
-  return Object.fromEntries(marks.map((mark) => [mark.type.name, { ...mark.attrs }]));
+  return Object.fromEntries(
+    marks.map((mark) => [mark.type.name, storedMarkAttrs(mark.type.name, mark.attrs)]),
+  );
 }
 
 function markChange(was: readonly Mark[], now: readonly Mark[]): Attributes {
   const change: Attributes = {};
   for (const mark of was)
     if (!now.some((other) => other.type === mark.type)) change[mark.type.name] = null;
-  for (const mark of now) if (!mark.isInSet(was)) change[mark.type.name] = { ...mark.attrs };
+  for (const mark of now)
+    if (!mark.isInSet(was)) change[mark.type.name] = storedMarkAttrs(mark.type.name, mark.attrs);
   return change;
 }
 

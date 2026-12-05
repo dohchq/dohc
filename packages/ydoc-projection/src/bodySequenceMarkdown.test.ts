@@ -190,6 +190,8 @@ const NOT_GIVEN_BACK: Record<string, string> = {
     "a quote in a table cell is written on one row, where > reads as text",
   "every attribute as numbers, as BigInt and as values a reader repairs":
     "a list stored as loose whose items hold one paragraph each reads back as a tight list",
+  "links written short, and links whose spelling a writer cannot keep":
+    "a file read today keeps no link's short spelling, so its short links come back in brackets",
 };
 
 const WRITTEN_FILE = new URL("./fixtures/body-sequence-written.json", import.meta.url);
@@ -243,7 +245,7 @@ describe("the notes made in format 2 from each fixture's Markdown", () => {
 
 describe("the Markdown each stored fixture note is written as, read into a format-2 note", () => {
   it("covers every fixture that records its Markdown", () => {
-    expect(fixtures).toHaveLength(22);
+    expect(fixtures).toHaveLength(23);
   });
 
   it.each(fixtures)("%s: round-trips through Markdown and registers", (name, markdown) => {

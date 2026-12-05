@@ -56,6 +56,7 @@ mod frontmatter_yaml;
 mod held_characters;
 mod inline_marks;
 mod inline_reading;
+mod link_spelling;
 #[cfg(test)]
 mod nested_markdown_contract_tests;
 #[cfg(test)]
@@ -246,6 +247,7 @@ const SUCCESSOR_EPOCH_DOMAIN: &[u8] = b"dohc:ydoc-successor-epoch:v1";
 const SUCCESSOR_CLIENT_DOMAIN: &[u8] = b"dohc:ydoc-successor-client:v1";
 const SEED_CLIENT_DOMAIN: &[u8] = b"dohc:ydoc-seed-client:v1";
 const SEED_CLIENT_FORMAT_TWO_DOMAIN: &[u8] = b"dohc:ydoc-seed-client:v1-format2";
+const RESHAPED_SEED_CLIENT_DOMAIN: &[u8] = b"dohc:ydoc-seed-client:v2-format2";
 const SCHEMA_VERSION_CLIENT_DOMAIN: &[u8] = b"dohc:ydoc-schema-version-client:v1";
 const FOLD_CLIENT_DOMAIN: &[u8] = b"dohc:ydoc-fold-client:v1";
 
@@ -266,19 +268,66 @@ pub fn seed_client_id(
     head_moment_id: &str,
     head_blob_sha256: &str,
 ) -> u32 {
-    let mut hash = Sha256::new();
-    hash.update(match schema_version {
+    let domain = match schema_version {
         2 => SEED_CLIENT_FORMAT_TWO_DOMAIN,
         _ => SEED_CLIENT_DOMAIN,
-    });
-    for field in [
+    };
+    seed_client(
+        domain,
+        &seed_fields(key, content_kind, head_moment_id, head_blob_sha256),
+        None,
+    )
+}
+
+/// The format-2 seed client for a file whose import stores a link's short
+/// spelling, which an older build's import stores differently, so one client
+/// never names two different seeds of one file. It is never either client
+/// [`seed_client_id`] gives the same head. `reshapedSeedClientId` in
+/// `packages/live-session-contract/src/seedClient.ts` derives the same.
+pub fn reshaped_seed_client_id(
+    key: &crate::DocKey,
+    content_kind: ContentKind,
+    head_moment_id: &str,
+    head_blob_sha256: &str,
+) -> u32 {
+    let fields = seed_fields(key, content_kind, head_moment_id, head_blob_sha256);
+    let older = [
+        seed_client(SEED_CLIENT_DOMAIN, &fields, None),
+        seed_client(SEED_CLIENT_FORMAT_TWO_DOMAIN, &fields, None),
+    ];
+    (0_u32..)
+        .map(|attempt| {
+            seed_client(
+                RESHAPED_SEED_CLIENT_DOMAIN,
+                &fields,
+                (attempt > 0).then_some(attempt),
+            )
+        })
+        .find(|client| !older.contains(client))
+        .unwrap_or(1)
+}
+
+fn seed_fields<'a>(
+    key: &'a crate::DocKey,
+    content_kind: ContentKind,
+    head_moment_id: &'a str,
+    head_blob_sha256: &'a str,
+) -> [&'a str; 6] {
+    [
         key.workspace_id.as_str(),
         key.version_id.as_str(),
         key.object_id.as_str(),
         content_kind.as_str(),
         head_moment_id,
         head_blob_sha256,
-    ] {
+    ]
+}
+
+fn seed_client(domain: &[u8], fields: &[&str], attempt: Option<u32>) -> u32 {
+    let mut hash = Sha256::new();
+    hash.update(domain);
+    let attempt = attempt.map(|attempt| attempt.to_string());
+    for field in fields.iter().copied().chain(attempt.as_deref()) {
         let length = u64::try_from(field.len()).unwrap_or(u64::MAX);
         hash.update(length.to_be_bytes());
         hash.update(field.as_bytes());
@@ -9928,6 +9977,34 @@ fn render_inline(
             source_index += 1;
             continue;
         };
+        let beside = |index: Option<usize>| match index.and_then(|index| source_parts.get(index)) {
+            None => link_spelling::Beside::Edge,
+            Some(SourceInlinePart::Text(run)) => link_spelling::Beside::Text(run),
+            Some(SourceInlinePart::Node(node)) if element_tag(node) == Some("hardBreak") => {
+                link_spelling::Beside::HardBreak
+            }
+            Some(SourceInlinePart::Node(_)) => link_spelling::Beside::Other,
+        };
+        let before = beside(source_index.checked_sub(1));
+        if let Some(short) =
+            link_spelling::short_link_run(run, before, beside(Some(source_index + 1)))
+        {
+            // A short link is written as its exact bytes, which no later escape reads.
+            parts.push(InlinePart::Text {
+                run: TextRun {
+                    text: ensure_projection_string(format!(
+                        "{}{}{}",
+                        held_characters::OPAQUE_OPEN,
+                        held_characters::escape_markers(short),
+                        held_characters::OPAQUE_CLOSE
+                    ))?,
+                    marks: Vec::new(),
+                },
+                literal_markdown: true,
+            });
+            source_index += 1;
+            continue;
+        }
         let Some(code_mark) = active_mark(&run.marks, MarkKind::Code) else {
             let mut run = run.clone();
             run.text = held_characters::escape_markers(std::mem::take(&mut run.text));

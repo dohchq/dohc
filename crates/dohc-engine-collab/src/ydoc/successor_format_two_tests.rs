@@ -269,11 +269,11 @@ fn each_shared_note_a_successor_takes_gives_the_pinned_bytes() {
         }
         updates.extend(first.update);
     }
-    assert_eq!(markdown.len(), 24);
+    assert_eq!(markdown.len(), 25);
     assert_eq!(
         (crate::hex_sha256(&updates), not_format_two),
         (
-            "08bce415db56696a8d961852a063862979d63746f1837bd7cdd5115d33784926".to_owned(),
+            "cda0352f49a766f0376cd6474f8061d73fa8a4e0d1397d709fae306678058efe".to_owned(),
             [
                 "lists, a to-do, a callout and an uneven table",
                 "values and paths a reader must repair",
@@ -295,6 +295,31 @@ fn a_seed_in_format_two_has_its_own_client_and_format_one_keeps_its_client() {
     assert_eq!(seed(ContentKind::Richdoc, 1), 3_076_933_556);
     assert_eq!(seed(ContentKind::Plaintext, 1), 1_708_819_307);
     assert_eq!(seed(ContentKind::Richdoc, 2), 963_707_788);
+}
+
+#[test]
+fn a_seed_whose_import_stores_a_short_spelling_has_the_client_typescript_derives() {
+    let key = crate::DocKey::new("workspace", "main", "object").unwrap();
+    for (blob, older, reshaped) in [
+        (
+            "fbde4b30a4de720b4415054c33021d27017fa1bb9680fcba606f0afce0ba218a",
+            [3_204_095_422, 2_668_119_152],
+            3_017_332_761,
+        ),
+        (
+            "23c6a0d9fe8f06a2431ed9fc81f6beea15f15592ce164bb751aa42bce0d263c4",
+            [1_817_863_932, 3_587_331_299],
+            3_946_959_415,
+        ),
+    ] {
+        let seed =
+            |version| seed_client_id(&key, ContentKind::Richdoc, version, "head-moment", blob);
+        assert_eq!([seed(1), seed(2)], older);
+        assert_eq!(
+            crate::reshaped_seed_client_id(&key, ContentKind::Richdoc, "head-moment", blob),
+            reshaped
+        );
+    }
 }
 
 #[test]

@@ -47,13 +47,14 @@ const ENGINE_PATHS = [
 ];
 
 describe("relay API version", () => {
-  it("serves versions 1 and 2, the version clients send, and a request that names none", () => {
-    expect(RELAY_API_VERSIONS).toEqual({ min: 1, max: 2 });
+  it("serves versions 1 to 3, the version clients send, and a request that names none", () => {
+    expect(RELAY_API_VERSIONS).toEqual({ min: 1, max: 3 });
     expect(RELAY_API_VERSION).toBeLessThanOrEqual(RELAY_API_VERSIONS.max);
     expect(relayApiVersionRefusal(headers(String(RELAY_API_VERSION)))).toBeNull();
     expect(relayApiVersionRefusal(headers("2"))).toBeNull();
     expect(relayApiVersionRefusal(headers())).toBeNull();
-    expect(relayApiVersionRefusal(headers("3"))?.code).toBe("api_version_too_new");
+    expect(relayApiVersionRefusal(headers("3"))).toBeNull();
+    expect(relayApiVersionRefusal(headers("4"))?.code).toBe("api_version_too_new");
   });
 
   it("names which side must update", () => {
@@ -115,7 +116,8 @@ describe("relay API version", () => {
     expect(engineApiMinimum({})).toBe(1);
     expect(engineApiMinimum({ [ENGINE_API_MIN_SETTING]: "1" })).toBe(1);
     expect(engineApiMinimum({ [ENGINE_API_MIN_SETTING]: "2" })).toBe(2);
-    for (const value of ["", "0", "3", "02", "2.0", " 2", "two"]) {
+    expect(engineApiMinimum({ [ENGINE_API_MIN_SETTING]: "3" })).toBe(3);
+    for (const value of ["", "0", "4", "02", "2.0", " 2", "two"]) {
       expect(engineApiMinimum({ [ENGINE_API_MIN_SETTING]: value }), value).toBeNull();
     }
   });

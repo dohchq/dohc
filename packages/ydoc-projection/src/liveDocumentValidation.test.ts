@@ -86,6 +86,26 @@ it.each(["\n", "\r\n"])("registers the captured bytes with or without a final %j
   }
 });
 
+it.each([
+  ["a note seeded before short spellings, whose witness proves a bare link", false],
+  ["a note that stores a short spelling", true],
+])("registers %s, projecting the file's bytes", (_name, linkSpelling) => {
+  const source = "* see https://a.example and <b@c.example>\n";
+  const utf8 = new TextEncoder();
+  const doc = projection.markdownToYDoc(source, { linkSpelling });
+  try {
+    const canonical = projection.yDocToMarkdown(doc);
+    expect(canonical.includes("](https://a.example)")).toBe(!linkSpelling);
+    const meta = doc.getMap("meta");
+    meta.set("dohcMarkdownSource", source);
+    meta.set("dohcMarkdownSourceSha256", hash(utf8.encode(source)));
+    meta.set("dohcMarkdownSourceProjectionSha256", hash(utf8.encode(canonical)));
+    expect(accepted(Y.encodeStateAsUpdate(doc)).projectedMarkdown).toBe(source);
+  } finally {
+    doc.destroy();
+  }
+});
+
 it("canonical importer output with an isolated hostile key reaches registration validation", () => {
   const doc = formatOneNote("---\nnested:\n  __proto__: preserved\n---\n\nBody");
   try {

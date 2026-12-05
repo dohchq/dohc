@@ -9,6 +9,7 @@ import {
 } from "@tiptap/pm/model";
 
 import { CONTAINER_ID, MAX_SEQUENCE_DEPTH } from "./bodySequenceStore.js";
+import { linkSpelling, storedMarkAttrs } from "./linkSpelling.js";
 
 export type SequenceAttrs = Record<string, unknown>;
 export type SequenceFrame = { type: string; id: string; attrs: SequenceAttrs };
@@ -130,6 +131,7 @@ const VALUE_RULES: Record<string, (value: unknown) => boolean> = {
   "link.rel": textOrNone,
   "link.class": textOrNone,
   "link.title": textOrNone,
+  "link.spelling": (value) => linkSpelling(value) !== null,
 };
 
 /** The attributes a node or mark of `type` reads with from stored ones, each by its rule (2.3). */
@@ -648,7 +650,10 @@ export function flattenBody(
             inline.push({
               text: piece.text ?? "",
               marks: Object.fromEntries(
-                piece.marks.map((mark) => [mark.type.name, { ...mark.attrs }]),
+                piece.marks.map((mark) => [
+                  mark.type.name,
+                  storedMarkAttrs(mark.type.name, mark.attrs),
+                ]),
               ),
             });
           else inline.push({ atom: piece.type.name, attrs: { ...piece.attrs } });

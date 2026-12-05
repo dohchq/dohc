@@ -47,6 +47,23 @@ it("refuses a note in format 1 without changing it, and says it is rebuilt", () 
   doc.destroy();
 });
 
+it("keeps a link's short spelling, and stores none for a link without one", () => {
+  for (const [source, spelling] of [
+    ["See https://a.example now", "bareUrl"],
+    ["See [https://a.example](https://a.example) now", undefined],
+  ] as const) {
+    const doc = markdownToYDoc(source, { linkSpelling: true });
+    replace(doc, "https://a.example", "https://b.example");
+    const links = (
+      doc.getText("sequence").toDelta() as { attributes?: { link?: object } }[]
+    ).flatMap((part) => (part.attributes?.link ? [part.attributes.link] : []));
+    expect(links.length).toBeGreaterThan(0);
+    for (const link of links) expect((link as { spelling?: unknown }).spelling).toBe(spelling);
+    expect(links.every((link) => spelling !== undefined || !("spelling" in link))).toBe(true);
+    doc.destroy();
+  }
+});
+
 it("refuses a match across marks before changing the document", () => {
   const doc = markdownToYDoc("Hello **world**.");
   const before = Y.encodeStateAsUpdate(doc);

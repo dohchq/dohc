@@ -136,22 +136,28 @@ export function checkMarkdownWitness(
     !/^[a-f0-9]{64}$/.test(projectionSha)
   )
     return false;
-  let canonical: string;
-  let sealed: boolean;
-  try {
-    const imported = markdownToYDoc(source);
+  // A witness saved before short link spellings reads back without them, and one saved since
+  // reads back with them.
+  return [false, true].some((linkSpelling) => {
+    let canonical: string;
+    let sealed: boolean;
     try {
-      canonical = yDocToMarkdown(imported);
-      sealed = holdsSealedPieces(imported);
-    } finally {
-      imported.destroy();
+      const imported = markdownToYDoc(source, { linkSpelling });
+      try {
+        canonical = yDocToMarkdown(imported);
+        sealed = holdsSealedPieces(imported);
+      } finally {
+        imported.destroy();
+      }
+    } catch {
+      return false;
     }
-  } catch {
-    return false;
-  }
-  // Today's projection decides, not the recorded one: an update that changes
-  // how dohc writes a note changes its projection but not its meaning.
-  return sameMarkdownMeaning(source, canonical) && (!sealed || projectionSha === sha256(canonical));
+    // Today's projection decides, not the recorded one: an update that changes
+    // how dohc writes a note changes its projection but not its meaning.
+    return (
+      sameMarkdownMeaning(source, canonical) && (!sealed || projectionSha === sha256(canonical))
+    );
+  });
 }
 
 function holdsSealedPieces(doc: Y.Doc): boolean {

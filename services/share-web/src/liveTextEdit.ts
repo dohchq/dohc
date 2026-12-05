@@ -10,6 +10,7 @@ import {
   LONE_HALF,
   readBody,
   replaceLetters,
+  storedMarkAttrs,
   writeBody,
 } from "@dohc/ydoc-projection/body-sequence-writer";
 
@@ -55,7 +56,9 @@ export function replaceLiveText(doc: Y.Doc, find: string, replacement: string): 
   const last = find.length - 1;
   if (!shown?.isText || shown.nodeSize <= last || positionOf(reading, index + last) !== pos + last)
     throw new Error(CROSSES);
-  const marks = Object.fromEntries(shown.marks.map((mark) => [mark.type.name, { ...mark.attrs }]));
+  const marks = Object.fromEntries(
+    shown.marks.map((mark) => [mark.type.name, storedMarkAttrs(mark.type.name, mark.attrs)]),
+  );
   const change = replaceLetters(schema, doc, at, offset, find.length, replacement, marks);
   if (!change) throw new Error(NOT_ONCE);
   writeBody(doc, change, null);

@@ -1,6 +1,7 @@
 import { utf8ByteLength } from "@dohc/live-session-contract/limits";
 import type { AnyExtension, JSONContent } from "@tiptap/core";
 import { Extension, getSchema } from "@tiptap/core";
+import { Schema } from "@tiptap/pm/model";
 import {
   getDefaults,
   Lexer,
@@ -42,6 +43,7 @@ import { assertSupportedListMarkdown } from "./list-markdown.js";
 import { sanitizeImageSrc } from "./image-src.js";
 import { backtickFence, codeBlockFence } from "./markdown-fence.js";
 import { DohcMarkdownManager, type InlineTokens } from "./inline-marks.js";
+import { DohcLink, readingLinkSpelling, shortLinkAt } from "./linkSpelling.js";
 import { getDohcYDocBodyFragment } from "./body-fragment.js";
 import { newBodyWeight, writeNewBody } from "./bodySequenceWriter.js";
 import { readBodySequence } from "./bodySequenceYjs.js";
@@ -426,10 +428,12 @@ const extensions: AnyExtension[] = [
   ...dohcMarkdownExtensions,
   StarterKit.configure({
     bulletList: false,
+    link: false,
     listItem: false,
     orderedList: false,
     paragraph: false,
   }),
+  DohcLink,
   MarkdownParagraph,
   MarkdownBulletList,
   MarkdownListItem,
@@ -686,20 +690,41 @@ export function markdownToYDoc(markdown: string, options: NewNoteOptions = {}): 
 export function formatOneNote(markdown: string, options: NewNoteOptions = {}): Y.Doc {
   const { parsed, note } = newNote(markdown, options);
   const doc = note(DOHC_SCHEMA_VERSION);
-  prosemirrorToYXmlFragment(parsed, getDohcYDocBodyFragment(doc));
+  prosemirrorToYXmlFragment(
+    formatOneSchema().nodeFromJSON(parsed.toJSON()),
+    getDohcYDocBodyFragment(doc),
+  );
   return doc;
+}
+
+let formatOne: Schema | undefined;
+
+/** The schema a format-1 body is written in: the shared one without a link's spelling, which format 1 never stores. */
+export function formatOneSchema(): Schema {
+  if (formatOne) return formatOne;
+  const link = schema.spec.marks.get("link")!;
+  const { spelling: _spelling, ...attrs } = link.attrs ?? {};
+  formatOne = new Schema({
+    ...schema.spec,
+    marks: schema.spec.marks.update("link", { ...link, attrs }),
+  });
+  return formatOne;
 }
 
 type NewNoteOptions = {
   clientID?: number;
   reading?: "source" | "projection";
   maxElements?: number;
+  /** Whether each bare URL, bare email, and angle-bracket link keeps its spelling. */
+  linkSpelling?: boolean;
 };
 
 function newNote(markdown: string, options: NewNoteOptions) {
   const usesCrlf = markdown.includes("\r\n");
   const { meta, body, frontmatterSource } = parseFrontmatter(markdown, usesCrlf);
-  const tiptapJson = parseRichdocMarkdown(body, options.reading);
+  const tiptapJson = readingLinkSpelling(options.linkSpelling ?? false, () =>
+    parseRichdocMarkdown(body, options.reading),
+  );
   // Checked before the Y.Doc is built, which costs far more memory than parsing.
   if (options.maxElements !== undefined && !withinElements(tiptapJson, options.maxElements))
     throw new MarkdownCapacityError();
@@ -1358,6 +1383,13 @@ export function serializeRichdocBody(root: JSONContent): string {
     let content = node.content?.map((child) => visit(child, insideTableCell, node.type));
     if (content?.length) {
       const definition = node.type === "paragraph" && isDefinitionParagraph(content);
+      // A short link is written as its exact bytes, which no later escape reads.
+      content = content.map((child, index, all) => {
+        const short = shortLinkAt(all, index);
+        return short === null
+          ? child
+          : { type: "text", text: opaque[0] + encodeRaw(short) + opaque[1] };
+      });
       // A definition reads back as plain text, so an empty link in it is
       // written as other text is. A block definition is one tag span.
       content = escapeRawHtmlPunctuation(

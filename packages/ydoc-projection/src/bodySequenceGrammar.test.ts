@@ -737,6 +737,7 @@ describe("the schema the format is written against", () => {
       "link.rel": "noopener noreferrer nofollow",
       "link.class": null,
       "link.title": null,
+      "link.spelling": null,
     });
   });
 
