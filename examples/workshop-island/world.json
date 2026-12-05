@@ -1,5 +1,5 @@
 {
-  "_example": { "raft": { "floats": true, "carries": true, "art": "plank" } },
+  "_example": { "raft": { "floats": true, "carries": true, "art": "boat" } },
   "words": {
     "plank": { "floats": true, "burns": true, "art": "plank" },
     "stone": { "heavy": true, "floats": false, "art": "stone" },

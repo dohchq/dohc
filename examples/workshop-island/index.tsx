@@ -5,7 +5,15 @@ import { AppProvider, copyText, useApp, useDatasetQuery, type AppClient } from "
 import worldJson from "./world.json";
 import { createIslandAudio, voiceOf, type IslandAudio, type Sfx } from "./game/audio.ts";
 import { Game, type Facing, type GameEvent } from "./game/game.ts";
-import { BEATS, BOARD, noticeChange, reaction, type Beat, type Pointer } from "./game/keeper.ts";
+import {
+  BEATS,
+  BOARD,
+  noticeChange,
+  reaction,
+  stepReaction,
+  type Beat,
+  type Pointer,
+} from "./game/keeper.ts";
 import { SPOT_TILES, TILE, at, findPath, type Tile } from "./game/map.ts";
 import type { Island } from "./game/progress.ts";
 import {
@@ -19,7 +27,7 @@ import {
 import type { Motion } from "./game/scene.ts";
 import { nextReaction } from "./game/laws.ts";
 import { ON_LAND, type Thing, type Write } from "./game/types.ts";
-import { kindOf, parseWorld, type World } from "./game/world.ts";
+import { has, kindOf, parseWorld, type World } from "./game/world.ts";
 
 const WORD = "2257a409-09a6-54f4-88a0-74069dae9a13";
 const WHERE = "02aada63-86da-54f3-ada1-6934a4b25c2b";
@@ -269,6 +277,7 @@ function App() {
       turning.current = false;
       audio.current?.sfx("page-turn");
       say(reaction("page-turn"), true);
+      if (has(kindOf(WORLD, "stone"), "floats")) say(reaction("stones-float"));
     }
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the game is made once; later reads go through game.read
   }, [things, started]);
@@ -295,7 +304,8 @@ function App() {
         const far =
           Math.hypot(event.step.to.x - state.camera.x, event.step.to.y - state.camera.y) > 150;
         if (far) state.focus = { x: event.step.to.x, y: event.step.to.y, until: g.now + 1400 };
-        if (event.step.motion === "carried") say(reaction("gull-took"));
+        const topic = stepReaction(write, event.step.motion, g.thing(write.line), WORLD);
+        if (topic) say(reaction(topic));
         break;
       }
       case "say":
@@ -774,7 +784,7 @@ function App() {
           {pageTurn ? <p>A new law. Press any key.</p> : <p>Press any key</p>}
         </div>
       )}
-      {!showStart && !moved && (
+      {!showStart && !moved && !ending && (
         <p className="island-keys">Arrow keys or click to walk. E picks up.</p>
       )}
       {ending && (

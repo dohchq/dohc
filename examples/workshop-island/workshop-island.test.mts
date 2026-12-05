@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Game } from "./game/game.ts";
+import { noticeChange, stepReaction } from "./game/keeper.ts";
 import { nextReaction, settle } from "./game/laws.ts";
 import { LANDINGS, SPOT_TILES, findPath, regionAt, type Ground, type Tile } from "./game/map.ts";
 import { Island } from "./game/progress.ts";
@@ -382,7 +383,7 @@ describe("Workshop Island words", () => {
     expect(kindOf(withFlags({ boat: { carries: true, art: "boat" } }), "a raft").name).toBe("boat");
   });
 
-  it("turns a nonsense entry into a parcel and keeps the rest", () => {
+  it("drops only the part of an entry that's wrong", () => {
     const rules = parseWorld(
       JSON.stringify({
         words: {
@@ -394,9 +395,19 @@ describe("Workshop Island words", () => {
         },
       }),
     );
-    expect([...rules.words.keys()]).toEqual(["boat"]);
+    expect([...rules.words.keys()]).toEqual(["boat", "rope", "sail", "star"]);
+    expect(rules.words.get("sail")).toMatchObject({ flags: {}, art: "kite" });
+    expect(rules.words.get("star")).toMatchObject({ flags: { glows: true }, art: "parcel" });
     expect(rules.problems).toHaveLength(4);
     expect(() => parseWorld("{ words: }")).toThrow();
+    // A typo in the stones' flags leaves the causeway on the strait floor.
+    const typo = withFlags({ stone: { heavy: true, floats: "yes", art: "stone" } });
+    const stones = settle(seeds(), typo, ON_LAND).things.filter((thing) => thing.word === "stone");
+    expect(stones.map((thing) => thing.where)).toEqual([
+      "strait-floor-1",
+      "strait-floor-2",
+      "strait-floor-3",
+    ]);
   });
 });
 
@@ -450,5 +461,38 @@ describe("Workshop Island visitor", () => {
     expect(game.visitor.crossing?.boat).toBe(raft);
     expect(game.thing(raft)?.where).toBe("islet-shore");
     expect(game.thing(LINES.map)?.where).toBe("pack");
+  });
+});
+
+describe("Workshop Island keeper", () => {
+  it("answers moves off the main route", () => {
+    const notice = (play: Play, change: (play: Play) => void) => {
+      const before = play.island;
+      change(play);
+      return noticeChange(before, play.island);
+    };
+    const toy = new Play().write("sun");
+    const sun = toy.things.at(-1)!.line;
+    expect(notice(toy, (play) => play.move(sun, "pack").move(sun, "lamp"))).toBe("toy-sun");
+    const fire = new Play().write("fire");
+    const flame = fire.things.at(-1)!.line;
+    expect(notice(fire, (play) => play.move(flame, "pack").move(flame, "bank"))).toBe("tree-fire");
+    const early = new Play().rewrite(LINES.embers, "stone");
+    expect(notice(early, (play) => play.move(LINES.key, "gate"))).toBe("embers-early");
+    const rules = withFlags({ raft: { floats: true, carries: true, art: "boat" } });
+    expect(notice(new Play(seeds(), rules), (play) => play.write("raft"))).toBe("boat");
+
+    const carried = (word: string) =>
+      stepReaction(
+        { kind: "move", line: 20, version: 1, from: "strait-1", to: "ledge", law: "gull" },
+        "carried",
+        { line: 20, word, where: "ledge", version: 1 },
+        world,
+      );
+    expect([carried("key"), carried("fish")]).toEqual(["gull-took", "gull-fed"]);
+    const out = { kind: "rewrite", line: 20, version: 2, word: "ash", law: "out" } as const;
+    const ash = (where: string) =>
+      stepReaction(out, "burn", { line: 20, word: "ash", where, version: 2 }, world);
+    expect([ash("beach"), ash("shelf")]).toEqual(["embers-out", null]);
   });
 });

@@ -291,9 +291,10 @@ function spotPoint(where: string, index: number, count: number, hand: Point): Po
     const row = Math.floor(index / perRow);
     const inRow = Math.min(perRow, count - row * perRow);
     const column = index % perRow;
-    return { x: cx + (column - (inRow - 1) / 2) * 12, y: cy + row * 9 - 2 };
+    return { x: cx + (column - (inRow - 1) / 2) * 15, y: cy + row * 9 - 2 };
   }
+  // Wide enough apart that a click or E lands on the thing under it, not its neighbour.
   const angle = (index / count) * Math.PI * 2 - Math.PI / 2;
-  const radius = count === 2 ? 4 : 6;
+  const radius = count === 2 ? 7 : 9;
   return { x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius * 0.7 };
 }

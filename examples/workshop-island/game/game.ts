@@ -233,7 +233,7 @@ export class Game {
   }
 
   private pickUp(line: number | null): void {
-    if (line === null) return;
+    if (line === null) return this.emit({ kind: "say", topic: "empty" });
     const thing = this.thing(line);
     if (!thing) return;
     const kind = this.kind(thing.word);
@@ -454,6 +454,7 @@ export class Game {
       v.arrival = null;
       this.gullAlert = now;
       this.emit({ kind: "sfx", name: "gull-cry" });
+      this.emit({ kind: "say", topic: "gull-warn" });
       return;
     }
     if (v.path.length) v.path.shift();

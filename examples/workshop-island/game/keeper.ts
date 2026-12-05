@@ -1,6 +1,8 @@
 import type { Tile } from "./map.ts";
 import type { Island } from "./progress.ts";
-import { LINES, kindOf } from "./world.ts";
+import type { Motion } from "./scene.ts";
+import type { Thing, Write } from "./types.ts";
+import { LINES, has, isShore, kindOf, type World } from "./world.ts";
 
 // The keeper: where they wait in each beat, what they say, and the hints H climbs through. Dry and warm, under
 // 90 characters a line, and a dohc control is always named the way dohc names it.
@@ -129,6 +131,8 @@ const REACTIONS: Readonly<Record<string, string>> = {
   "first-light": "There. Now I can see you.",
   drift: "Stream's quick. Floating things go where it goes.",
   "gull-took": "Gulls. Anything shiny on the water is theirs.",
+  "gull-fed": "Fed. It'll leave the shiny things alone for a while.",
+  empty: "Nothing there to pick up.",
   "nest-broke": "That's a stone now. The gull won't like it.",
   "compass-back": "My compass. History remembers. I mostly don't.",
   "map-back": "The map. Look. The old causeway, under the strait.",
@@ -167,13 +171,33 @@ function skyLine(name: string): string {
   return `A ${name} in the sky. Doesn't clear the fog.`;
 }
 
+// What the keeper says about one step of a chain, when it's worth a word. The thing is as the step leaves it.
+export function stepReaction(write: Write, motion: Motion, thing: Thing | undefined, world: World) {
+  const kind = thing && kindOf(world, thing.word);
+  if (motion === "carried") return kind && has(kind, "shiny") ? "gull-took" : "gull-fed";
+  if (write.kind === "move" && motion === "drift" && write.from === "stream") return "drift";
+  if (write.kind === "move" && write.to === "bay" && kind && has(kind, "carries"))
+    return "boat-bay";
+  const shore = thing && isShore(thing.where);
+  if (write.kind === "rewrite" && write.law === "out" && shore) return "embers-out";
+  return null;
+}
+
 // The keeper says something when a later snapshot shows the island did something worth a word.
 export function noticeChange(before: Island, after: Island): string | null {
   const word = (island: Island, line: number) => {
     const thing = island.line(line);
     return thing ? kindOf(island.world, thing.word).name : "";
   };
-  if (!before.lampLit && after.lampLit) return "first-light";
+  if (!before.lampLit && after.lampLit)
+    return after.at("lamp").some((thing) => word(after, thing.line) === "sun")
+      ? "toy-sun"
+      : "first-light";
+  if (!before.carrierExists && after.carrierExists) return "boat";
+  const fireAtBank = (island: Island) => island.at("bank").some((thing) => island.is(thing, "hot"));
+  if (after.bankBlocked && fireAtBank(after) && !fireAtBank(before)) return "tree-fire";
+  if (!before.gateOpen && after.gateOpen && word(after, LINES.embers) !== "embers")
+    return "embers-early";
   if (word(before, LINES.compass) === "ash" && word(after, LINES.compass) === "compass")
     return "compass-back";
   if (word(before, LINES.map) === "ash" && word(after, LINES.map) === "map") return "map-back";

@@ -344,28 +344,39 @@ export function parseWorld(text: string): World {
   const problems: string[] = [];
   for (const [rawName, entry] of Object.entries(value.words)) {
     const name = normalize(rawName);
-    const problem = checkEntry(name, entry);
-    if (problem) {
-      problems.push(`${rawName}: ${problem}`);
-      continue;
-    }
-    const { art, ...flags } = entry as Record<string, unknown>;
-    words.set(name, { name, flags: flags as Flags, art: art as Art, known: true, rooted: false });
+    const kind = readEntry(name, entry, (problem) => problems.push(`${rawName}: ${problem}`));
+    if (kind) words.set(name, kind);
   }
   return { words, problems };
 }
 
-function checkEntry(name: string, entry: unknown): string | null {
-  if (!name || name.includes(" ")) return "a word is one word, like boat.";
-  if (PRODUCTS.has(name)) return `${name} is the island's own; a word file can't change it.`;
-  if (!isObject(entry)) return "give it flags and art, like the example.";
+// A mistake costs only the flag or art it's in. Dropping a whole word for a typo would turn every line of it
+// into a parcel, and the laws would carry those off for good.
+function readEntry(name: string, entry: unknown, report: (problem: string) => void): Kind | null {
+  const refuse = (problem: string): null => {
+    report(problem);
+    return null;
+  };
+  if (!name || name.includes(" ")) return refuse("a word is one word, like boat.");
+  if (PRODUCTS.has(name))
+    return refuse(`${name} is the island's own; a word file can't change it.`);
+  if (!isObject(entry)) return refuse("give it flags and art, like the example.");
+  const flags: Record<string, boolean> = {};
   for (const [key, flag] of Object.entries(entry)) {
     if (key === "art") continue;
     if (!(FLAGS as readonly string[]).includes(key))
-      return `"${key}" isn't a flag the island knows.`;
-    if (typeof flag !== "boolean") return `"${key}" should be true or false.`;
+      report(`"${key}" isn't a flag the island knows.`);
+    else if (typeof flag !== "boolean") report(`"${key}" should be true or false.`);
+    else flags[key] = flag;
   }
-  const art = entry.art;
+  const problem = artProblem(entry.art);
+  if (problem) report(problem);
+  const fallback = (ART_NAMES as readonly string[]).includes(name) ? (name as ArtName) : "parcel";
+  const art: Art = problem ? fallback : (entry.art as Art);
+  return { name, flags: flags as Flags, art, known: true, rooted: false };
+}
+
+function artProblem(art: unknown): string | null {
   if (typeof art === "string")
     return (ART_NAMES as readonly string[]).includes(art) ? null : `no art called "${art}".`;
   if (!Array.isArray(art) || art.length !== 16) return "art is a sprite name or 16 rows.";
