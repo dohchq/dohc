@@ -21,7 +21,7 @@ import type { CliResultByVerb } from "@dohc/cli/protocol";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
-import { validateUserMaterializePath } from "@dohc/workspace-core";
+import { meetsEnginePathBounds, validateUserMaterializePath } from "@dohc/workspace-core";
 import {
   workspaceDestinationError,
   workspaceNameError,
@@ -137,11 +137,8 @@ const exists = (absolute: string) =>
     () => false,
   );
 const workspaceTrashPath = (staged: string) => `${WORKSPACE_TRASH}/${basename(staged)}`;
-// The engine addresses no path past 1,024 UTF-8 bytes or holding a control
-// character (MAX_CANONICAL_WORKSPACE_PATH_BYTES in dohc-engine-files). History
-// holds nothing there and no live document can open one.
-const engineAddresses = (path: string) =>
-  Buffer.byteLength(path, "utf8") <= 1_024 && !/[\u0000-\u001f\u007f]/u.test(path);
+// History holds nothing the engine cannot address, and no live document can open it.
+const engineAddresses = meetsEnginePathBounds;
 
 // Node's own messages name absolute host paths, so a system error becomes
 // what happened, in the agent's words. dohc's own refusals pass through.

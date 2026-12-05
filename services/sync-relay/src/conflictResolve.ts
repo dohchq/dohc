@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
-import { validateUserWritePath } from "@dohc/workspace-core";
+import { MAX_WORKSPACE_PATH_BYTES, validateUserWritePath } from "@dohc/workspace-core";
 import { stableJsonStringify } from "./canonicalJson";
 import { SHA256_HEX_PATTERN } from "@dohc/security-contract/wire-patterns";
 import { asRecord } from "@dohc/workspace-core";
@@ -9,7 +9,6 @@ import { MAX_PAYLOAD_JSON_BYTES } from "./wireLimits";
 
 const ASCII_CONTROL = /[\u0000-\u001f\u007f]/u;
 const MAX_IDENTIFIER_BYTES = 512;
-const MAX_WORKSPACE_PATH_BYTES = 1_024;
 const MAX_METADATA_FIELD_BYTES = 16 * 1024;
 const MAX_AUTHOR_FIELD_BYTES = 512;
 

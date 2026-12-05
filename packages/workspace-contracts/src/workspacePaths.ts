@@ -1,4 +1,14 @@
+import { nameByteLength } from "./names";
 import { foldPathSegment, isIgnoredPathSegment, isReserved83Alias } from "./pathFloor";
+
+// The engine's bound on a canonical workspace path (MAX_CANONICAL_WORKSPACE_PATH_BYTES in
+// dohc-engine-files). Files past it can exist on disk, but the engine never addresses them.
+export const MAX_WORKSPACE_PATH_BYTES = 1_024;
+
+// canonical_workspace_path_meets_shared_bounds in dohc-engine-files: UTF-8 bytes and no ASCII control.
+export function meetsEnginePathBounds(path: string): boolean {
+  return nameByteLength(path) <= MAX_WORKSPACE_PATH_BYTES && !/[\u0000-\u001f\u007f]/u.test(path);
+}
 
 // POSIX absolute, Windows drive-qualified (C:\ or C:/), or UNC (\\server).
 function isAbsolutePathLike(path: string): boolean {
@@ -128,7 +138,7 @@ export function workspaceDestinationError(path: string, platform: string): strin
     const error = workspaceNameError(name, platform);
     if (error) return error;
   }
-  if (new TextEncoder().encode(names.join("/")).byteLength > 1_024) {
+  if (nameByteLength(names.join("/")) > MAX_WORKSPACE_PATH_BYTES) {
     return "This path is too long for dohc. Shorten the name or use fewer folders.";
   }
   return null;

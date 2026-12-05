@@ -2,7 +2,11 @@ import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import { APP_BACKEND_UPLOAD_REQUEST_BYTES } from "@dohc/security-contract/app-backend";
 import { jsonResponse, readBoundedJson, TokenBucketLimiter } from "@dohc/service-http";
 import type { ResolveAccountSession } from "@dohc/workspace-auth/session";
-import { validateUserReadPath, validateUserWritePath } from "@dohc/workspace-core";
+import {
+  meetsEnginePathBounds,
+  validateUserReadPath,
+  validateUserWritePath,
+} from "@dohc/workspace-core";
 import {
   isAccountFileWriteOperation,
   runAccountFileWrite,
@@ -93,7 +97,6 @@ export function accountOperationMaxBodyBytes(operation: string): number {
 const BODY_RECEIPT_MS = 10_000;
 const SAVE_SKETCH_BODY_RECEIPT_MS = 30_000;
 const UPLOAD_BODY_RECEIPT_MS = 60_000;
-const PATH_CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
 
 /**
  * The answer while this server has no copies to read from, as when it is still starting. It is the copies' own refusal
@@ -382,11 +385,7 @@ export function createAccountOperationRoute(options: {
     }
     if (fileBytes) {
       const rawPath = new URL(request.url).searchParams.get("path");
-      if (
-        !rawPath?.length ||
-        Buffer.byteLength(rawPath, "utf8") > 1_024 ||
-        PATH_CONTROL_CHARS.test(rawPath)
-      )
+      if (!rawPath?.length || !meetsEnginePathBounds(rawPath))
         throw badRequest("A file path is required.");
       const validated = validateUserWritePath(rawPath);
       if (!validated.ok || validated.normalized !== rawPath) throw notFound();
