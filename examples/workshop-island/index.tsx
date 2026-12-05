@@ -5,7 +5,7 @@ import { AppProvider, copyText, useApp, useDatasetQuery, type AppClient } from "
 import worldJson from "./world.json";
 import { createIslandAudio, voiceOf, type IslandAudio, type Sfx } from "./game/audio.ts";
 import { MESSAGES, bottles, type Bottles } from "./game/bottles.ts";
-import { Game, type Facing, type GameEvent } from "./game/game.ts";
+import { Game, STEP, type Facing, type GameEvent } from "./game/game.ts";
 import {
   BEATS,
   BOARD,
@@ -19,7 +19,7 @@ import {
   type Beat,
   type Pointer,
 } from "./game/keeper.ts";
-import { SPOT_TILES, TILE, at, findPath, type Tile } from "./game/map.ts";
+import { GATE_TILE, SPOT_TILES, TILE, at, findPath, type Tile } from "./game/map.ts";
 import type { Island } from "./game/progress.ts";
 import {
   draw,
@@ -71,6 +71,9 @@ const SOUND_OF: Partial<Record<Motion, Sfx>> = {
   burn: "burn",
   break: "putdown",
 };
+
+// Laws heavy enough to earn a beat of stillness: a nest breaking, a fire taking, the gull's snatch.
+const WEIGHTY: ReadonlySet<Motion> = new Set<Motion>(["break", "burn", "carried"]);
 
 // Footsteps by what's underfoot.
 const STEP_SOUND: Readonly<Record<string, Sfx>> = {
@@ -156,6 +159,12 @@ function App() {
     barrelBurst: false,
     keeper: { x: 0, y: 0, path: [] as Tile[], next: 0, alpha: 1, facing: "down" as Facing },
     camera: { x: 0, y: 0 },
+    // The camera's lead, the shake left from a heavy moment, and when a weighty law's stillness ends.
+    lead: { x: 0, y: 0 },
+    trauma: 0,
+    stillUntil: 0,
+    // Sounds and shakes that wait for the moment something lands.
+    later: [] as { at: number; sound: Sfx; pan: number; gain: number; trauma: number }[],
     focus: null as { x: number; y: number; until: number } | null,
     scale: 2,
     reducedMotion: false,
@@ -301,23 +310,49 @@ function App() {
     const state = ui.current;
     switch (event.kind) {
       case "step": {
-        state.effects.push(...effectsFor(event.step, g.now));
-        const write = event.step.write;
-        const intoWater = write.kind === "move" && /^(stream|bay|strait-\d)$/.test(write.to);
-        const sound =
-          event.step.motion === "toss" && intoWater ? "splash" : SOUND_OF[event.step.motion];
-        const pan = Math.max(-1, Math.min(1, (event.step.to.x - state.camera.x) / 240));
-        if (sound) audio.current?.sfx(sound, { pan });
+        const step = event.step;
+        const effects = effectsFor(step, g.now);
+        state.effects.push(...effects);
+        const write = step.write;
+        const heavy = has(kindOf(WORLD, step.fromWord), "heavy");
+        const pan = Math.max(-1, Math.min(1, (step.to.x - state.camera.x) / 240));
+        // A thing thrown, set down or falling sounds where it lands; a heavy one jolts the camera.
+        const landing =
+          step.motion === "fall" ||
+          (step.motion === "hop" && write.kind === "move" && write.from === "pack")
+            ? effects.find((effect) => effect.kind === "splash" || effect.kind === "dust")
+            : undefined;
+        if (landing) {
+          if (step.motion === "hop" && landing.kind === "splash")
+            audio.current?.sfx("throw", { pan, gain: 0.7 });
+          state.later.push({
+            at: landing.start,
+            sound: landing.kind === "splash" ? "splash" : "putdown",
+            pan,
+            gain: heavy ? 1.3 : 0.8,
+            trauma: heavy ? 0.25 : 0,
+          });
+        } else {
+          const sound = SOUND_OF[step.motion];
+          if (sound) audio.current?.sfx(sound, { pan });
+        }
+        // A weighty law takes a beat of stillness before it moves, so you see the island act.
+        const weighty =
+          write.law !== "visitor" &&
+          (WEIGHTY.has(step.motion) || (step.motion === "rise" && heavy));
+        const real = performance.now();
+        if (weighty && real > state.stillUntil + 250) state.stillUntil = real + 80;
+        if (step.motion === "break") shake(0.45);
+        if (step.motion === "rise" && heavy) shake(0.4);
         if (write.kind === "rewrite") {
           audio.current?.chime(write.line);
           const kind = kindOf(WORLD, write.word);
           audio.current?.voice(voiceOf(kind.name, kind.flags));
         }
         // A change off screen pulls the camera toward it for a moment.
-        const far =
-          Math.hypot(event.step.to.x - state.camera.x, event.step.to.y - state.camera.y) > 150;
-        if (far) state.focus = { x: event.step.to.x, y: event.step.to.y, until: g.now + 1400 };
-        const topic = stepReaction(write, event.step.motion, g.thing(write.line), WORLD);
+        const far = Math.hypot(step.to.x - state.camera.x, step.to.y - state.camera.y) > 150;
+        if (far) state.focus = { x: step.to.x, y: step.to.y, until: g.now + 1400 };
+        const topic = stepReaction(write, step.motion, g.thing(write.line), WORLD);
         if (topic) say(reaction(topic));
         break;
       }
@@ -343,15 +378,25 @@ function App() {
     }
   };
 
-  // The frame loop.
+  function shake(amount: number) {
+    const state = ui.current;
+    state.trauma = Math.min(1, state.trauma + amount);
+  }
+
+  // The frame loop. The island runs on its own clock, which stands still while a weighty law holds its beat.
   useEffect(() => {
     let frame = 0;
     let last = performance.now();
+    let clock = last;
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const tick = (now: number) => {
+    const tick = (time: number) => {
       frame = requestAnimationFrame(tick);
-      const dt = Math.min(64, now - last);
-      last = now;
+      const real = Math.min(64, time - last);
+      last = time;
+      const still = time < ui.current.stillUntil;
+      const dt = still ? 0 : real;
+      clock += dt;
+      const now = clock;
       const element = canvas.current;
       const g = game.current;
       const state = ui.current;
@@ -380,15 +425,41 @@ function App() {
         const sound = STEP_SOUND[at(g.visitor.tile.x, g.visitor.tile.y)];
         if (sound) audio.current?.sfx(sound, { gain: 0.5 });
       }
+      if (state.later.length) {
+        for (const later of state.later)
+          if (later.at <= now) {
+            audio.current?.sfx(later.sound, { pan: later.pan, gain: later.gain });
+            if (later.trauma) shake(later.trauma);
+          }
+        state.later = state.later.filter((later) => later.at > now);
+      }
       const island = g.island;
       watch(g, now);
-      // The camera follows the visitor, leaning toward anything the island is busy with off screen.
+      // The camera follows the visitor a little ahead of where they walk, and leans toward anything the island is
+      // busy with off screen. The lead moves only while walking, so the view holds still under a resting cursor.
       const you = g.visitorPoint(now);
       const focus = state.focus && now < state.focus.until ? state.focus : null;
-      const target = focus ? { x: (you.x + focus.x * 2) / 3, y: (you.y + focus.y * 2) / 3 } : you;
+      const facing = STEP[g.visitor.facing];
+      const walk = g.moving || g.visitor.path.length > 0;
+      const lean = state.reducedMotion ? 1 : walk ? 1 - Math.exp(-dt / 480) : 0;
+      const ahead = state.reducedMotion ? 0 : 16;
+      state.lead.x += (facing.x * ahead - state.lead.x) * lean;
+      state.lead.y += (facing.y * ahead - state.lead.y) * lean;
+      const target = focus
+        ? { x: (you.x + focus.x * 2) / 3, y: (you.y + focus.y * 2) / 3 }
+        : { x: you.x + state.lead.x, y: you.y + state.lead.y };
       const ease = state.reducedMotion ? 1 : 1 - Math.exp(-dt / 220);
       state.camera.x += (target.x - state.camera.x) * ease;
       state.camera.y += (target.y - state.camera.y) * ease;
+      // Shake follows the square of the trauma left, and fades on real time even while the island holds still.
+      state.trauma = Math.max(0, state.trauma - real / 700);
+      const jolt = state.reducedMotion ? 0 : state.trauma * state.trauma * 4;
+      const camera = jolt
+        ? {
+            x: state.camera.x + jolt * Math.sin(time / 23) * Math.cos(time / 41),
+            y: state.camera.y + jolt * Math.sin(time / 31 + 1),
+          }
+        : state.camera;
       moveKeeper(g, island, now);
       state.effects = state.effects.filter((effect) => effect.end > now);
       const k = state.keeper;
@@ -420,7 +491,7 @@ function App() {
         labels: state.labels,
         reducedMotion: state.reducedMotion,
         barrelBurst: state.barrelBurst,
-        camera: state.camera,
+        camera,
         scale: state.scale,
       });
     };
@@ -465,15 +536,26 @@ function App() {
       for (const index of settled.undone)
         if (!before.undone.includes(index)) say(BEATS[index]!.again);
       if (settled.current > before.current) audio.current?.resolve();
-      const cue = (sound: Sfx, now: boolean, was: boolean) =>
-        now && !was && audio.current?.sfx(sound);
-      cue("lamp-roar", settled.lampLit, before.lampLit);
-      cue("gate-open", settled.gateOpen, before.gateOpen);
-      cue("gate-shut", !settled.gateOpen, !before.gateOpen);
-      cue("beacon-lit", settled.beacon.lit, before.beacon.lit);
-      cue("beacon-aim", settled.beacon.aimed, before.beacon.aimed);
+      // Each of the island's big moments is heard, seen where it happens, and felt.
+      const cue = (sound: Sfx, is: boolean, was: boolean, trauma = 0) => {
+        if (!is || was) return false;
+        audio.current?.sfx(sound);
+        shake(trauma);
+        return true;
+      };
+      const flash = (kind: Effect["kind"], at: { x: number; y: number }) =>
+        state.effects.push({ kind, ...at, start: now, end: now + 700 });
+      const lamp = { x: SPOT_TILES.lamp.x * TILE + 16, y: 24 * TILE + 6 };
+      const beacon = { x: SPOT_TILES.beacon.x * TILE + 16, y: 3 * TILE };
+      const gate = { x: GATE_TILE.x * TILE + 8, y: GATE_TILE.y * TILE + 8 };
+      if (cue("lamp-roar", settled.lampLit, before.lampLit, 0.35)) flash("burst", lamp);
+      if (cue("gate-open", settled.gateOpen, before.gateOpen, 0.25)) flash("puff", gate);
+      cue("gate-shut", !settled.gateOpen, !before.gateOpen, 0.15);
+      if (cue("beacon-lit", settled.beacon.lit, before.beacon.lit, 0.5)) flash("burst", beacon);
+      if (cue("beacon-aim", settled.beacon.aimed, before.beacon.aimed, 0.2))
+        flash("sparkle", beacon);
       cue("grey-dawn", settled.light === "grey", before.light === "grey");
-      cue("dawn", settled.light === "morning", before.light === "morning");
+      cue("dawn", settled.light === "morning", before.light === "morning", 0.3);
     }
     const scene = {
       light: settled.light,
@@ -577,6 +659,7 @@ function App() {
         end: (g?.now ?? 0) + 600,
       });
       audio.current.sfx("burst");
+      shake(0.5);
       const current = g?.island.current ?? 1;
       state.introduced.add(current);
       say(BEATS[current]!.intro, false, current);
@@ -765,13 +848,24 @@ function App() {
           ? SPOT_TILES[thing.where as keyof typeof SPOT_TILES]
           : hit.tile;
       const line = hit.line;
-      g.walkTo(where, () => g.interact(line));
+      if (!g.walkTo(where, () => g.interact(line))) mark(g, hit.tile, false);
       return;
     }
     // While carrying, a click on water walks to the edge and throws; a click by a place puts the thing there.
     const held = g.heldThing();
-    g.walkTo(hit.tile, held && g.placesAt(hit.tile) ? () => g.interact() : null);
+    mark(g, hit.tile, g.walkTo(hit.tile, held && g.placesAt(hit.tile) ? () => g.interact() : null));
   };
+
+  // Where a click sends you, or a shake where it can't.
+  function mark(g: Game, tile: Tile, reached: boolean) {
+    ui.current.effects.push({
+      kind: reached ? "mark" : "nope",
+      x: tile.x * TILE + 8,
+      y: tile.y * TILE + 8,
+      start: g.now,
+      end: g.now + (reached ? 420 : 380),
+    });
+  }
 
   const beat = game.current?.island.current ?? 1;
   const showStart = !started || !burst;

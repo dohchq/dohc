@@ -31,7 +31,7 @@ import {
 import { Writer, type Backend } from "./writer.ts";
 
 export type Facing = "up" | "down" | "left" | "right";
-const STEP: Readonly<Record<Facing, Tile>> = {
+export const STEP: Readonly<Record<Facing, Tile>> = {
   up: { x: 0, y: -1 },
   down: { x: 0, y: 1 },
   left: { x: -1, y: 0 },
@@ -61,6 +61,8 @@ export interface Visitor {
   from: Tile;
   moveStart: number;
   moveEnd: number;
+  // Speed at each end of the step, as a share of walking pace: a walk eases out of rest and into a stop.
+  ease: { from: number; to: number };
   facing: Facing;
   path: Tile[];
   // Something to do when the path ends: pick up or put down at a line or a tile.
@@ -90,7 +92,8 @@ export class Game {
   hover: number | null = null;
   shown: Shown[] = [];
   now = 0;
-  gullAlert = 0;
+  // When the gull last woke; it circles for a moment after.
+  gullAlert = -Infinity;
   emit: (event: GameEvent) => void = () => {};
 
   constructor(things: Thing[], world: World, backend: Backend) {
@@ -102,6 +105,7 @@ export class Game {
       from: landing,
       moveStart: 0,
       moveEnd: 0,
+      ease: { from: 1, to: 1 },
       facing: "down",
       path: [],
       arrival: null,
@@ -195,6 +199,10 @@ export class Game {
   release(direction: Facing): void {
     this.held.delete(direction);
     this.heldOrder = this.heldOrder.filter((d) => d !== direction);
+    // Let go early in a step and it becomes the last one, slowing into the stop.
+    const v = this.visitor;
+    const early = this.now - v.moveStart < (v.moveEnd - v.moveStart) * 0.4;
+    if (early && !this.heldOrder.length && !this.taps.length && !v.path.length) v.ease.to = SLOW;
   }
 
   releaseAll(): void {
@@ -459,10 +467,14 @@ export class Game {
     }
     if (v.path.length) v.path.shift();
     const heavy = held && island.is(held, "heavy");
+    const last = !v.path.length && !this.taps.length && !this.heldOrder.length;
+    // A step that follows straight on from the last starts where it ended, so the pace never stutters.
+    const fromRest = now - v.moveEnd > 40;
+    v.ease = { from: fromRest ? SLOW : 1, to: last ? SLOW : 1 };
     v.from = v.tile;
     v.tile = next;
-    v.moveStart = now;
-    v.moveEnd = now + (heavy ? 150 : 110);
+    v.moveStart = fromRest ? now : v.moveEnd;
+    v.moveEnd = v.moveStart + (heavy ? 150 : 110);
   }
 
   private arrive(island: Island): void {
@@ -531,12 +543,19 @@ export class Game {
         y: v.swimming.from.y + (to.y - v.swimming.from.y) * t,
       };
     }
-    const t =
-      v.moveEnd > v.moveStart ? Math.min(1, (now - v.moveStart) / (v.moveEnd - v.moveStart)) : 1;
+    const t = walkCurve(this.stepProgress(now), v.ease.from, v.ease.to);
     return {
       x: (v.from.x + (v.tile.x - v.from.x) * t) * TILE + 8,
       y: (v.from.y + (v.tile.y - v.from.y) * t) * TILE + 8,
     };
+  }
+
+  // How far through the current step, 0 to 1.
+  stepProgress(now = this.now): number {
+    const v = this.visitor;
+    return v.moveEnd > v.moveStart
+      ? Math.min(1, (now - v.moveStart) / (v.moveEnd - v.moveStart))
+      : 1;
   }
 
   get moving(): boolean {
@@ -546,6 +565,16 @@ export class Game {
   writeShore(): Spot {
     return SHORE_OF[this.island.region];
   }
+}
+
+const SLOW = 0.3;
+
+// A cubic Hermite from 0 to 1 that starts and ends at the given speeds; at 1 and 1 it's a straight line, so a held
+// walk has no seams between steps.
+function walkCurve(t: number, from: number, to: number): number {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (t3 - 2 * t2 + t) * from + (3 * t2 - 2 * t3) + (t3 - t2) * to;
 }
 
 function move(thing: Thing, to: string): Write {

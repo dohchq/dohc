@@ -29,7 +29,17 @@ const OFFSHORE: Readonly<Record<Region, Tile>> = {
 };
 
 export interface Effect {
-  readonly kind: "splash" | "ripple" | "puff" | "letters" | "sparkle" | "swell" | "burst";
+  readonly kind:
+    | "splash"
+    | "ripple"
+    | "puff"
+    | "letters"
+    | "sparkle"
+    | "swell"
+    | "burst"
+    | "dust"
+    | "mark"
+    | "nope";
   readonly x: number;
   readonly y: number;
   readonly start: number;
@@ -74,12 +84,15 @@ export function effectsFor(step: Step, now: number): Effect[] {
     text,
   });
   const end = step.end - step.start;
+  const write = step.write;
   switch (step.motion) {
+    case "hop":
+      // Out of your hands: a splash where it meets water, a little dust where it lands.
+      if (write.kind !== "move" || write.from !== "pack") return [];
+      return [at(step.to, WATER.test(write.to) ? "splash" : "dust", end * LANDS, 500)];
     case "toss":
     case "fall":
-      return step.write.kind === "move" && /stream|bay|strait/.test(step.write.to)
-        ? [at(step.to, "splash", end, 500)]
-        : [];
+      return write.kind === "move" && WATER.test(write.to) ? [at(step.to, "splash", end, 500)] : [];
     case "sink":
       return [at(step.from, "ripple", 0, 700)];
     case "rise":
@@ -100,6 +113,25 @@ export function effectsFor(step: Step, now: number): Effect[] {
     default:
       return [];
   }
+}
+
+const WATER = /^(stream|bay|strait-\d)$/;
+// A thing set down touches the ground three quarters of the way through, then settles with a bounce.
+const LANDS = 0.75;
+
+// The visitor's height while their hands are busy: a dip to pick up, a crouch and a stretch to put down or throw.
+function bodySquash(shown: readonly Shown[], now: number): number {
+  for (const { step } of shown) {
+    if (step?.motion !== "hop" || step.write.kind !== "move") continue;
+    const t = progress(step, now);
+    if (step.write.to === "pack") return 1 - 0.16 * Math.sin(Math.PI * t);
+    return t < 0.2 ? 1 - t : t < 0.5 ? 0.8 + (t - 0.2) * 1.2 : 1.16 - (t - 0.5) * 0.32;
+  }
+  return 1;
+}
+
+function progress(step: Step, now: number): number {
+  return Math.min(1, Math.max(0, (now - step.start) / (step.end - step.start)));
 }
 
 // One frame of the island, drawn at an integer scale so every pixel stays crisp.
@@ -124,6 +156,8 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     h: Math.ceil(height / TILE) + 1,
   };
   const clock = frame.reducedMotion ? 0 : now;
+  const thing = (shown: Shown) =>
+    drawThing(ctx, game.world, shown, light, now, frame.reducedMotion);
   const state = {
     gateOpen: island.gateOpen,
     barrelBurst: frame.barrelBurst,
@@ -137,7 +171,7 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   drawWater(ctx, light, clock, view);
   if (fade < 1) fadeOver(ctx, waterBase(grade.from), 1 - fade);
   drawFish(ctx, clock, game.visitorPoint(now));
-  for (const shown of game.shown) if (shown.under) drawThing(ctx, game.world, shown, light, now);
+  for (const shown of game.shown) if (shown.under) thing(shown);
   ctx.drawImage(terrain(light, state), 0, 0);
   if (fade < 1) fadeOver(ctx, terrain(grade.from, grade.state ?? state), 1 - fade);
   else grade.state = state;
@@ -157,10 +191,32 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   const v = game.visitor;
   const you = game.visitorPoint(now);
   const walking = game.moving || v.crossing !== null;
+  const held = game.heldThing();
+  // What E or R would act on wears its line number, so the keyboard and the ledger always agree. It also stands
+  // on a ring, a pixel up, ready to be taken.
+  const focus = !frame.barrelBurst
+    ? null
+    : held
+      ? (game.boatInReach()?.line ?? null)
+      : (game.hover ?? game.reachableLine());
   const bodies: { y: number; paint: () => void }[] = [];
   for (const shown of game.shown) {
     if (shown.under || shown.where === "pack") continue;
-    bodies.push({ y: shown.y, paint: () => drawThing(ctx, game.world, shown, light, now) });
+    const focused = shown.line === focus && !shown.step;
+    bodies.push({
+      y: shown.y,
+      paint: () => {
+        if (focused) {
+          const pulse = frame.reducedMotion ? 0 : Math.sin(now / 240) * 0.2;
+          ctx.strokeStyle = `rgba(255,233,168,${(0.65 + pulse).toFixed(2)})`;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.ellipse(shown.x, shown.y + 5, 7, 3, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        thing(focused ? { ...shown, z: shown.z + 1 } : shown);
+      },
+    });
   }
   const k = frame.keeper;
   if (k.alpha > 0)
@@ -179,7 +235,17 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
       paint: () => {
         const look = island.line(LINES.visitor)?.word ?? "visitor";
         const kind = kindOf(game.world, look);
-        const bob = walking && Math.floor(now / 110) % 2 ? -1 : 0;
+        // Feet follow the steps: one stride and one small hop per tile, and a waddle under something heavy.
+        const t = game.stepProgress(now);
+        const stride = v.crossing
+          ? Math.floor(now / 110) % 2
+          : walking
+            ? (v.tile.x + v.tile.y) & 1
+            : 0;
+        const bob = v.crossing ? -stride : -Math.round(Math.sin(Math.PI * t) * 1.5);
+        const heavy = game.moving && held !== undefined && island.is(held, "heavy");
+        const sway = heavy ? Math.round(Math.sin(Math.PI * t)) * (stride ? 1 : -1) : 0;
+        const squash = frame.reducedMotion ? 1 : bodySquash(game.shown, now);
         if (v.swimming) {
           ctx.globalAlpha = 0.85;
           blit(ctx, visitor(v.facing, 0, light), you.x, you.y + 4, 0.6);
@@ -188,12 +254,17 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
         }
         const body =
           kind.name === "visitor"
-            ? visitor(v.facing, walking && Math.floor(now / 110) % 2 ? 1 : 0, light)
+            ? visitor(v.facing, stride as 0 | 1, light)
             : sprite(kind.art, light);
-        blit(ctx, body, you.x, you.y - 4 + bob);
+        blit(ctx, body, you.x + sway, you.y - 4 + bob, squash, 2 - squash);
         for (const shown of game.shown)
           if (shown.where === "pack")
-            drawThing(ctx, game.world, { ...shown, x: you.x, y: you.y, z: 14 - bob }, light, now);
+            thing({
+              ...shown,
+              x: you.x + sway,
+              y: you.y,
+              z: 14 - bob - Math.round((1 - squash) * 12),
+            });
       },
     });
   bodies.sort((a, b) => a.y - b.y);
@@ -206,14 +277,13 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     blit(ctx, sprite("bottle", light), at.x * TILE + 8, at.y * TILE + 8 + bob);
   }
   drawGull(ctx, game, island, light, now, you);
-  for (const effect of frame.effects) drawEffect(ctx, effect, now, light);
+  // The island's effects sit in its light; a click's mark sits above it, like the labels.
+  const sign = (effect: Effect) => effect.kind === "mark" || effect.kind === "nope";
+  for (const effect of frame.effects)
+    if (!sign(effect)) drawEffect(ctx, effect, now, light, frame.reducedMotion);
   drawLight(ctx, island, game.shown, light, now, frame.reducedMotion, { left, top, width, height });
-  // What E or R would act on wears its line number, so the keyboard and the ledger always agree.
-  const focus = !frame.barrelBurst
-    ? null
-    : game.heldThing()
-      ? (game.boatInReach()?.line ?? null)
-      : (game.hover ?? game.reachableLine());
+  for (const effect of frame.effects)
+    if (sign(effect)) drawEffect(ctx, effect, now, light, frame.reducedMotion);
   if (frame.labels || focus !== null) drawLabels(ctx, game, frame.labels, focus, light, now);
 
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
@@ -227,8 +297,9 @@ function blit(
   x: number,
   y: number,
   squash = 1,
+  stretch = 1,
 ): void {
-  const w = image.width;
+  const w = image.width * stretch;
   const h = image.height * squash;
   ctx.drawImage(image, Math.round(x - w / 2), Math.round(y - h + 6), w, h);
 }
@@ -239,19 +310,39 @@ function drawThing(
   shown: Shown,
   light: Light,
   now: number,
+  still: boolean,
 ): void {
   const kind = kindOf(world, shown.word);
   const image = sprite(kind.art, light);
-  const floating = /^(stream|bay|strait-\d)$/.test(shown.where) && !shown.step;
+  const floating = WATER.test(shown.where) && !shown.step;
   const bob = floating ? Math.round(Math.sin(now / 420 + shown.line) * 1) : 0;
-  if (shown.z > 1) {
+  let z = shown.z;
+  let squash = 1;
+  const step = shown.step;
+  // Set down on land: the arc lands early, squashes on contact, and bounces once, less for heavy things.
+  if (
+    !still &&
+    step?.motion === "hop" &&
+    step.write.kind === "move" &&
+    step.write.from === "pack"
+  ) {
+    const t = progress(step, now);
+    const land = !WATER.test(step.write.to);
+    const arc = land ? Math.min(1, t / LANDS) : t;
+    const e = arc * arc * (3 - 2 * arc);
+    z = 14 * (1 - e) + 8 * Math.sin(Math.PI * arc);
+    if (land && t > LANDS)
+      z = (kind.flags.heavy ? 1 : 3) * Math.sin((Math.PI * (t - LANDS)) / (1 - LANDS));
+    if (land) squash = 1 - 0.3 * Math.max(0, 1 - Math.abs(t - LANDS) / 0.1);
+  }
+  if (z > 1) {
     ctx.fillStyle = "rgba(0,0,0,0.25)";
     ctx.beginPath();
     ctx.ellipse(shown.x, shown.y + 5, 5, 2, 0, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.globalAlpha = shown.under ? 0.42 * shown.alpha : shown.alpha;
-  blit(ctx, image, shown.x, shown.y - shown.z + bob);
+  blit(ctx, image, shown.x, shown.y - z + bob, squash, 2 - squash);
   ctx.globalAlpha = 1;
 }
 
@@ -303,6 +394,7 @@ function drawEffect(
   effect: Effect,
   now: number,
   light: Light,
+  still: boolean,
 ): void {
   if (now < effect.start || now > effect.end) return;
   const t = (now - effect.start) / (effect.end - effect.start);
@@ -355,11 +447,40 @@ function drawEffect(
       });
       break;
     }
+    case "dust":
+      // Two low puffs of sand kicked out sideways.
+      ctx.fillStyle = `rgba(200,190,160,${(0.7 * (1 - t)).toFixed(2)})`;
+      for (const side of [-1, 1])
+        ctx.fillRect(
+          Math.round(effect.x + side * (3 + t * 6)),
+          Math.round(effect.y + 4 - t * 2),
+          2,
+          1,
+        );
+      break;
+    case "mark":
+    case "nope": {
+      // Where a click sends you: four corners closing in. Red, with a shake, when you can't get there.
+      const nope = effect.kind === "nope";
+      const r = nope || still ? 5 : Math.round(7 - t * 4);
+      const x = Math.round(effect.x + (nope && !still ? Math.sin(t * 40) * 2 * (1 - t) : 0));
+      ctx.fillStyle = nope
+        ? `rgba(255,120,100,${(1 - t).toFixed(2)})`
+        : `rgba(255,233,168,${(0.9 * (1 - t * t)).toFixed(2)})`;
+      for (const dx of [-1, 1])
+        for (const dy of [-1, 1]) {
+          const cx = x + dx * r;
+          const cy = Math.round(effect.y) + dy * r;
+          ctx.fillRect(dx < 0 ? cx : cx - 1, cy, 2, 1);
+          ctx.fillRect(cx, dy < 0 ? cy : cy - 1, 1, 2);
+        }
+      break;
+    }
     case "sparkle":
     case "burst":
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * Math.PI * 2;
-        const r = t * 12;
+        const r = t * (effect.kind === "burst" ? 20 : 12);
         ctx.fillStyle = `rgba(255,240,190,${(1 - t).toFixed(2)})`;
         ctx.fillRect(
           Math.round(effect.x + Math.cos(a) * r),
