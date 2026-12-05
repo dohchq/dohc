@@ -1,9 +1,12 @@
 import { documentChange, stopEditorMouseEvent, ownerWindow, shadowHost } from "./pmHelpers";
 import { numberColumns, OBJECT } from "./tableNumbers";
+import { makeGutterSvg } from "./blockControls";
 import {
   MENU_ACTIVE_OPTION,
+  MENU_ACTIVE_OPTION_BESIDE_CURRENT,
   MENU_ENTER,
   MENU_FRAME,
+  MENU_ICON,
   MENU_LABEL,
   MENU_ROW,
   MENU_ROW_TONE,
@@ -77,8 +80,29 @@ const MIN_ROW_HEIGHT = 36;
 
 type TableCommand = (state: EditorState, dispatch?: (tr: Transaction) => void) => boolean;
 
+const TABLE_MENU_ICONS = {
+  "column-left": '<path d="M3 19V5"/><path d="m13 6-6 6 6 6"/><path d="M7 12h14"/>',
+  "column-right": '<path d="M17 12H3"/><path d="m11 18 6-6-6-6"/><path d="M21 5v14"/>',
+  "row-above": '<path d="M5 3h14"/><path d="m18 13-6-6-6 6"/><path d="M12 7v14"/>',
+  "row-below": '<path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/>',
+  "align-left": '<path d="M21 5H3"/><path d="M15 12H3"/><path d="M17 19H3"/>',
+  "align-center": '<path d="M21 5H3"/><path d="M17 12H7"/><path d="M19 19H5"/>',
+  "align-right": '<path d="M21 5H3"/><path d="M21 12H9"/><path d="M21 19H7"/>',
+  duplicate:
+    '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  "header-row": '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/>',
+  "even-out":
+    '<path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/>',
+  delete:
+    '<path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+};
+const CHECK_ICON = '<path d="M20 6 9 17l-5-5"/>';
+
 type GripMenuItem = {
   label: string;
+  icon: keyof typeof TABLE_MENU_ICONS;
+  role?: "menuitemradio" | "menuitemcheckbox";
+  checked?: boolean;
   destructive?: boolean;
   separatorBefore?: boolean;
   run: (view: EditorView) => void;
@@ -496,52 +520,61 @@ function appendRow(view: EditorView, lastRowCellPos: number): void {
   view.focus();
 }
 
-function columnMenuItems(cellPos: number): GripMenuItem[] {
+const DANGER = { destructive: true, separatorBefore: true };
+const command = (run: TableCommand) => (view: EditorView) => runTableCommand(view, run);
+
+function item(
+  label: string,
+  icon: keyof typeof TABLE_MENU_ICONS,
+  run: GripMenuItem["run"],
+  more?: Partial<GripMenuItem>,
+): GripMenuItem {
+  return { label, icon, run, ...more };
+}
+
+function columnMenuItems(state: EditorState, cellPos: number): GripMenuItem[] {
+  const aligns = new Set<unknown>();
+  CellSelection.colSelection(state.doc.resolve(cellPos)).forEachCell((cell) =>
+    aligns.add(cell.attrs.align),
+  );
+  const align = (to: CellAlign, label: string, more?: Partial<GripMenuItem>) =>
+    item(label, `align-${to}`, (view) => setColumnAlign(view, cellPos, to), {
+      role: "menuitemradio",
+      checked: aligns.size === 1 && aligns.has(to),
+      ...more,
+    });
   return [
-    { label: "Insert column left", run: (view) => runTableCommand(view, addColumnBefore) },
-    { label: "Insert column right", run: (view) => runTableCommand(view, addColumnAfter) },
-    {
-      label: "Align left",
-      separatorBefore: true,
-      run: (view) => setColumnAlign(view, cellPos, "left"),
-    },
-    { label: "Align center", run: (view) => setColumnAlign(view, cellPos, "center") },
-    { label: "Align right", run: (view) => setColumnAlign(view, cellPos, "right") },
-    { label: "Duplicate column", run: (view) => duplicateColumn(view, cellPos) },
-    {
-      label: "Delete column",
-      destructive: true,
-      separatorBefore: true,
-      run: (view) => runTableCommand(view, deleteColumn),
-    },
+    item("Insert column left", "column-left", command(addColumnBefore)),
+    item("Insert column right", "column-right", command(addColumnAfter)),
+    align("left", "Align left", { separatorBefore: true }),
+    align("center", "Align center"),
+    align("right", "Align right"),
+    item("Duplicate column", "duplicate", (view) => duplicateColumn(view, cellPos)),
+    item("Delete column", "delete", command(deleteColumn), DANGER),
   ];
 }
 
 function rowMenuItems(cellPos: number): GripMenuItem[] {
   return [
-    { label: "Insert row above", run: (view) => runTableCommand(view, addRowBefore) },
-    { label: "Insert row below", run: (view) => runTableCommand(view, addRowAfter) },
-    { label: "Duplicate row", run: (view) => duplicateRow(view, cellPos) },
-    {
-      label: "Delete row",
-      destructive: true,
-      separatorBefore: true,
-      run: (view) => runTableCommand(view, deleteRow),
-    },
+    item("Insert row above", "row-above", command(addRowBefore)),
+    item("Insert row below", "row-below", command(addRowAfter)),
+    item("Duplicate row", "duplicate", (view) => duplicateRow(view, cellPos)),
+    item("Delete row", "delete", command(deleteRow), DANGER),
   ];
 }
 
-function tableMenuItems(tablePos: number, uneven: boolean): GripMenuItem[] {
+function tableMenuItems(tablePos: number, table: PMNode): GripMenuItem[] {
+  const header = table.firstChild?.children.some(
+    (cell) => cell.type.spec.tableRole === "header_cell",
+  );
   return [
-    uneven
-      ? { label: "Even out table", run: (view) => runTableCommand(view, evenOutTable(tablePos)) }
-      : { label: "Toggle header row", run: (view) => runTableCommand(view, toggleHeaderRow) },
-    {
-      label: "Delete table",
-      destructive: true,
-      separatorBefore: true,
-      run: (view) => runTableCommand(view, deleteTableAt(tablePos)),
-    },
+    isUnevenTable(table)
+      ? item("Even out table", "even-out", command(evenOutTable(tablePos)))
+      : item("Header row", "header-row", command(toggleHeaderRow), {
+          role: "menuitemcheckbox",
+          checked: !!header,
+        }),
+    item("Delete table", "delete", command(deleteTableAt(tablePos)), DANGER),
   ];
 }
 
@@ -555,7 +588,10 @@ function deleteTableAt(tablePos: number): TableCommand {
 }
 
 /** What draws a grip menu row; what it does stays with the menu. */
-export type TableMenuRow = Pick<GripMenuItem, "label" | "destructive" | "separatorBefore">;
+export type TableMenuRow = Pick<
+  GripMenuItem,
+  "label" | "icon" | "role" | "checked" | "destructive" | "separatorBefore"
+>;
 
 /**
  * A grip menu's list and rows, drawn from the Menu part's recipe. ProseMirror
@@ -575,6 +611,9 @@ export function buildTableMenu(
   menu.setAttribute("aria-label", "Table controls");
   menu.tabIndex = -1;
   menu.id = menuId;
+  const activeClass = rows.some((row) => row.checked)
+    ? MENU_ACTIVE_OPTION_BESIDE_CURRENT
+    : MENU_ACTIVE_OPTION;
   const buttons = rows.map((row, index) => {
     if (row.separatorBefore) {
       const line = ownerDocument.createElement("div");
@@ -586,14 +625,27 @@ export function buildTableMenu(
     button.type = "button";
     button.id = `${menuId}-item-${index}`;
     button.tabIndex = -1;
-    button.setAttribute("role", "menuitem");
-    button.className = `dohc-table-menu__item ${MENU_ROW} ${MENU_ACTIVE_OPTION} ${
-      row.destructive ? MENU_ROW_TONE.danger : `${MENU_ROW_TONE.rest} data-active:text-ink`
+    button.setAttribute("role", row.role ?? "menuitem");
+    if (row.role) button.setAttribute("aria-checked", String(!!row.checked));
+    button.className = `dohc-table-menu__item ${MENU_ROW} ${activeClass} ${
+      row.destructive
+        ? MENU_ROW_TONE.danger
+        : row.checked
+          ? MENU_ROW_TONE.current
+          : `${MENU_ROW_TONE.rest} data-active:text-ink`
     }`;
+    const icon = ownerDocument.createElement("span");
+    icon.className = `${MENU_ICON} ${row.destructive ? "" : "text-subtle"}`;
+    icon.appendChild(makeGutterSvg(TABLE_MENU_ICONS[row.icon], 14));
     const label = ownerDocument.createElement("span");
     label.className = MENU_LABEL;
     label.textContent = row.label;
-    button.appendChild(label);
+    button.append(icon, label);
+    if (row.checked) {
+      const check = makeGutterSvg(CHECK_ICON);
+      check.classList.add("shrink-0", "text-accent");
+      button.appendChild(check);
+    }
     if (row.destructive) {
       // Delete and Backspace run the destructive row from anywhere in the
       // menu; the chip shows the one this keyboard labels.
@@ -1511,7 +1563,7 @@ function buildColumnGrip(
     const currentCellPos = cellPos();
     if (currentCellPos === undefined) return;
     selectColumn(view, currentCellPos);
-    openGripMenu(runtime, view, button, columnMenuItems(currentCellPos), "column");
+    openGripMenu(runtime, view, button, columnMenuItems(view.state, currentCellPos), "column");
   });
   return button;
 }
@@ -1565,7 +1617,7 @@ function buildTableMenuButton(
     if (currentCellPos === undefined) return;
     focusCell(view, currentCellPos);
     const $cell = view.state.doc.resolve(currentCellPos);
-    const items = tableMenuItems($cell.before(-1), isUnevenTable($cell.node(-1)));
+    const items = tableMenuItems($cell.before(-1), $cell.node(-1));
     openGripMenu(runtime, view, button, items, "table");
   });
   return button;

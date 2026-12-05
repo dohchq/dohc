@@ -46,7 +46,7 @@ test("the block menu keeps the row Enter acts on in view as the keys move it", a
     await handle.click();
     const menu = page.getByRole("menu", { name: "block actions" });
     await expect(menu).toBeFocused();
-    const text = menu.getByRole("menuitem", { name: "Text" });
+    const text = menu.getByRole("menuitemradio", { name: "Text", checked: true });
     const remove = menu.getByRole("menuitem", { name: "Delete" });
     expect(await menu.evaluate((list) => list.scrollHeight > list.clientHeight)).toBe(true);
     expect(await inView(remove, menu)).toBe(false);

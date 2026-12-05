@@ -782,7 +782,7 @@ describe("the desktop editor in a table two people's changes left uneven", () =>
     for (const type of ["mousedown", "click"])
       menu[0]!.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
     const items = [...window.document.querySelectorAll(".dohc-table-menu__item")];
-    expect(items.map((item) => item.firstElementChild?.textContent)).toEqual([
+    expect(items.map((item) => item.children[1]?.textContent)).toEqual([
       "Even out table",
       "Delete table",
     ]);
@@ -813,7 +813,7 @@ describe("the desktop editor in a table two people's changes left uneven", () =>
     for (const type of ["mousedown", "click"])
       menu.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
     const items = [...window.document.querySelectorAll(".dohc-table-menu__item")];
-    expect(items[0]!.firstElementChild?.textContent).toBe("Even out table");
+    expect(items[0]!.children[1]?.textContent).toBe("Even out table");
     items[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     const outer = a.editor.state.doc.child(1);
     expect(isUnevenTable(outer)).toBe(false);

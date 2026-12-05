@@ -23,6 +23,7 @@ import {
   duplicateBlock,
   insertBlockAfter,
   makeBlockControlsPlugin,
+  resolveBlockMenuState,
   resolveTurnIntoDropdown,
   serializeBlockToMarkdown,
   topLevelBlockPos,
@@ -167,6 +168,7 @@ describe("blockControls menu keyboard deletion", () => {
           y: 20,
           maxHeight: 400,
           placement: "below",
+          current: null,
         },
         onSelect,
         onClose: vi.fn(),
@@ -199,6 +201,7 @@ describe("BlockMenu on the Menu part's recipe and rule", () => {
           y: 20,
           maxHeight: 400,
           placement: "below",
+          current: null,
           trigger: handle,
         },
         onSelect,
@@ -206,7 +209,7 @@ describe("BlockMenu on the Menu part's recipe and rule", () => {
       }),
     );
     const menu = screen.getByRole("menu", { name: "Block actions" });
-    const rows = screen.getAllByRole("menuitem");
+    const rows = [...menu.querySelectorAll<HTMLElement>("[role^=menuitem]")];
     return { handle, outside, menu, rows, onSelect, onClose };
   }
   afterEach(() => {
@@ -283,7 +286,15 @@ describe("BlockMenu on the Menu part's recipe and rule", () => {
     const onClose = vi.fn();
     render(
       createElement(BlockMenu, {
-        state: { open: true, pos: 0, x: 20, y: 20, maxHeight: 400, placement: "below" },
+        state: {
+          open: true,
+          pos: 0,
+          x: 20,
+          y: 20,
+          maxHeight: 400,
+          placement: "below",
+          current: null,
+        },
         onSelect: vi.fn(),
         onClose,
       }),
@@ -304,6 +315,7 @@ describe("BlockMenu on the Menu part's recipe and rule", () => {
       y: 20,
       maxHeight: 400,
       placement: "below",
+      current: null,
       trigger: handle,
     } as const;
     const onClose = vi.fn();
@@ -369,7 +381,15 @@ describe("BlockMenu on the Menu part's recipe and rule", () => {
     host.attachShadow({ mode: "open" }).append(container);
     render(
       createElement(BlockMenu, {
-        state: { open: true, pos: 0, x: 20, y: 20, maxHeight: 400, placement: "below" },
+        state: {
+          open: true,
+          pos: 0,
+          x: 20,
+          y: 20,
+          maxHeight: 400,
+          placement: "below",
+          current: null,
+        },
         onSelect: vi.fn(),
         onClose: vi.fn(),
       }),
@@ -396,6 +416,7 @@ describe("BlockMenu on the Menu part's recipe and rule", () => {
       y: 20,
       maxHeight: 400,
       placement: "below",
+      current: null,
       trigger: handle,
     } as const;
     const onClose = vi.fn();
@@ -418,6 +439,44 @@ describe("BlockMenu on the Menu part's recipe and rule", () => {
     expect(remove.getAttribute("aria-keyshortcuts")).toBe("Delete");
     expect(within(remove).getByText("Del").getAttribute("aria-hidden")).toBe("true");
     expect(remove.className).toContain("text-danger");
+    expect(remove.querySelector(".lucide-trash-2")).not.toBeNull();
+  });
+
+  it("checks the block's own type and opens on it", () => {
+    render(
+      createElement(BlockMenu, {
+        state: {
+          open: true,
+          pos: 0,
+          x: 20,
+          y: 20,
+          maxHeight: 400,
+          placement: "below",
+          current: "heading-2",
+        },
+        onSelect: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    );
+    const menu = screen.getByRole("menu", { name: "Block actions" });
+    const heading = screen.getByRole("menuitemradio", { name: /^Heading 2/ });
+    expect(screen.getAllByRole("menuitemradio", { checked: true })).toEqual([heading]);
+    expect(menu.getAttribute("aria-activedescendant")).toBe(heading.id);
+  });
+});
+
+describe("block menu current type", () => {
+  it.each([
+    ["Text", "paragraph"],
+    ["## Heading", "heading-2"],
+    ["- Item", "bulleted-list"],
+    ["> Quote", "quote"],
+    ["#### Deep heading", null],
+    ["---", null],
+  ])("reads %s as %s", (markdown, current) => {
+    const editor = track(makeEditor(markdown));
+    const state = resolveBlockMenuState(0, document.createElement("button"), editor.state.doc);
+    expect(state.open && state.current).toBe(current);
   });
 });
 

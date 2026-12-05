@@ -20,12 +20,14 @@ const state = vi.hoisted(() => ({
       momentId?: string | null;
     }>
   >(),
-  listeners: new Set<(event: { workspaceId?: string }) => void>(),
+  listeners: new Set<(event: { workspaceId?: string; paths?: string[] }) => void>(),
 }));
 vi.mock("../bridge", () => ({
   bridge: () => ({
     typingRecovery: state.read,
-    onWorkspaceActivity: (listener: (event: { workspaceId?: string }) => void) => {
+    onWorkspaceActivity: (
+      listener: (event: { workspaceId?: string; paths?: string[] }) => void,
+    ) => {
       state.listeners.add(listener);
       return () => state.listeners.delete(listener);
     },
@@ -43,10 +45,30 @@ const noticeOptions = () => ({
   importedRecovery: vi.fn(async () => {}),
 });
 const failure: TypingRecoveryFailure = { kind: "checkpoint", path: "note.md", detail: "disk full" };
-const activity = (workspaceId: string) =>
+const activity = (workspaceId?: string, paths?: string[]) =>
   act(() => {
-    for (const listener of state.listeners) listener({ workspaceId });
+    for (const listener of state.listeners) listener({ workspaceId, paths });
   });
+
+it("skips a read for a capture that names its files, as a typing pause sends", async () => {
+  renderHook(() =>
+    useTypingRecoveryNotices({
+      ...noticeOptions(),
+      workspaceId: "a",
+      ready: true,
+      reportShellFailure: vi.fn(),
+      clearKind: vi.fn(),
+      clearIdentity: vi.fn(),
+    }),
+  );
+  await waitFor(() => expect(state.read).toHaveBeenCalledTimes(1));
+  activity("a", ["note.md"]);
+  activity("a", ["note.md"]);
+  expect(state.read).toHaveBeenCalledTimes(1);
+  activity("a");
+  activity(undefined);
+  await waitFor(() => expect(state.read).toHaveBeenCalledTimes(3));
+});
 
 it("reports checkpoint failure on activity while engine status cannot answer", async () => {
   const reportShellFailure = vi.fn();

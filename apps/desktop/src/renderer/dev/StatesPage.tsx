@@ -2956,6 +2956,7 @@ const BLOCK_MENU_OPEN = {
   y: 0,
   maxHeight: 420,
   placement: "below",
+  current: "heading-2",
   trigger: null,
 } as const;
 
@@ -2973,13 +2974,13 @@ const SLASH_MENU_OPEN: SlashCommandState = {
 };
 
 const TABLE_MENU_ROWS: readonly TableMenuRow[] = [
-  { label: "Insert column left" },
-  { label: "Insert column right" },
-  { label: "Align left", separatorBefore: true },
-  { label: "Align center" },
-  { label: "Align right" },
-  { label: "Duplicate column" },
-  { label: "Delete column", destructive: true, separatorBefore: true },
+  { label: "Insert column left", icon: "column-left" },
+  { label: "Insert column right", icon: "column-right" },
+  { label: "Align left", icon: "align-left", role: "menuitemradio", separatorBefore: true },
+  { label: "Align center", icon: "align-center", role: "menuitemradio", checked: true },
+  { label: "Align right", icon: "align-right", role: "menuitemradio" },
+  { label: "Duplicate column", icon: "duplicate" },
+  { label: "Delete column", icon: "delete", destructive: true, separatorBefore: true },
 ];
 
 // The grip menu is built from the DOM, as the table controls build it, with
@@ -3978,7 +3979,7 @@ function Pane(props: { theme: "light" | "dark" }) {
       {/* The editor's menus. Their active row is the one Enter acts on,
           keyboard or pointer, and always draws the outline. */}
       <Section part="block-menu" title="Block menu">
-        <Specimen label="sections; first row active; destructive with Del">
+        <Specimen label="sections; current type checked and active; destructive with Del">
           <div className={`${EDITOR_MENU_BOX} h-[410px] w-[270px]`}>
             <BlockMenu state={BLOCK_MENU_OPEN} onSelect={noop} onClose={noop} />
           </div>
@@ -3986,7 +3987,7 @@ function Pane(props: { theme: "light" | "dark" }) {
       </Section>
 
       <Section part="table-menu" title="Table menu">
-        <Specimen label="separators; destructive row active, with Del">
+        <Specimen label="icons; centered column checked; destructive row active, with Del">
           <TableMenuSpecimen menuId={`states-table-menu-${theme}`} />
         </Specimen>
       </Section>

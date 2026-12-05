@@ -586,10 +586,14 @@ export function OutlinePanel({ editor, containerRef, headingTarget }: OutlinePan
             </li>
           ))}
         </ul>
-        <div className="dohc-outline-wordcount">
-          {wordCount.words.toLocaleString()} {wordCount.words === 1 ? "word" : "words"} ·{" "}
-          {wordCount.characters.toLocaleString()}{" "}
-          {wordCount.characters === 1 ? "character" : "characters"}
+        <div className="dohc-outline-wordcount flex flex-wrap gap-x-3">
+          <span>
+            {wordCount.words.toLocaleString()} {wordCount.words === 1 ? "word" : "words"}
+          </span>
+          <span>
+            {wordCount.characters.toLocaleString()}{" "}
+            {wordCount.characters === 1 ? "character" : "characters"}
+          </span>
         </div>
       </div>
     </nav>

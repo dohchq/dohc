@@ -15,11 +15,30 @@ export const EMPTY_WORD_CHAR_COUNT: WordCharCount = { words: 0, characters: 0 };
  *  a surrogate-pair character like an emoji counts as one, matching what a
  *  person means by "one character". */
 export function countWordsAndCharacters(text: string): WordCharCount {
-  const withoutNewlines = text.replace(/\n/g, "");
-  const characters = withoutNewlines === "" ? 0 : Array.from(withoutNewlines).length;
-  const trimmed = text.trim();
-  const words = trimmed === "" ? 0 : trimmed.split(/\s+/).length;
+  let words = 0;
+  let characters = 0;
+  let inWord = false;
+  let highSurrogate = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (isSpace(code)) inWord = false;
+    else if (!inWord) {
+      inWord = true;
+      words += 1;
+    }
+    if (code === 10) continue;
+    const low = code >= 0xdc00 && code <= 0xdfff;
+    if (!(low && highSurrogate)) characters += 1;
+    highSurrogate = !low && code >= 0xd800 && code <= 0xdbff;
+  }
   return { words, characters };
+}
+
+const WIDE_SPACES = new Set([0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]);
+
+function isSpace(code: number): boolean {
+  if (code < 160) return code === 32 || (code > 8 && code < 14);
+  return (code >= 0x2000 && code <= 0x200a) || WIDE_SPACES.has(code);
 }
 
 /** The doc's full text, one block per line (headings/paragraphs/list items

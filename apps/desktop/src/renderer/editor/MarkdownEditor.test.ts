@@ -601,6 +601,53 @@ describe("MarkdownEditor table gutter", () => {
   );
 });
 
+describe("MarkdownEditor block menu", () => {
+  async function openBlockMenuOn(value: string, block: string) {
+    render(
+      createElement(MarkdownEditor, {
+        value,
+        onDirty: vi.fn(),
+        workspaceId: "workspace-1",
+        path: "notes/block.md",
+        knownFiles: [],
+      }),
+    );
+    const surface = await screen.findByTestId("markdown-editor");
+    fireEvent.mouseMove(surface.querySelector(block)!);
+    fireEvent.click(
+      surface.querySelector<HTMLElement>(".dohc-block-affordance.is-visible .dohc-block-handle")!,
+    );
+    const menu = await screen.findByRole("menu", { name: "Block actions" });
+    const checked = screen.getByRole("menuitemradio", { checked: true });
+    await waitFor(() => expect(menu.getAttribute("aria-activedescendant")).toBe(checked.id));
+    return { editor: editorBehind(surface), menu, checked };
+  }
+
+  it("changes nothing when the block's own checked type is picked", async () => {
+    const { editor, menu, checked } = await openBlockMenuOn(
+      "> > [!note] Title\n> > Body",
+      "blockquote",
+    );
+    expect(checked.textContent).toContain("Quote");
+    const before = editor.state.doc;
+
+    fireEvent.keyDown(menu, { key: "Enter" });
+    expect(screen.queryByRole("menu", { name: "Block actions" })).toBeNull();
+    expect(editor.state.doc.eq(before)).toBe(true);
+  });
+
+  it("turns a block a collaborator changed while its menu was open", async () => {
+    const { editor, menu, checked } = await openBlockMenuOn("Plain", "p");
+    expect(checked.textContent).toContain("Text");
+    editor.view.dispatch(
+      editor.state.tr.setNodeMarkup(0, editor.schema.nodes.heading, { level: 2 }),
+    );
+
+    fireEvent.keyDown(menu, { key: "Enter" });
+    expect(editor.state.doc.firstChild?.type.name).toBe("paragraph");
+  });
+});
+
 describe("MarkdownEditor history", () => {
   it("shares one ordered undo history across duplicate collaboration views", async () => {
     const ydoc = markdownToYDoc("seed");

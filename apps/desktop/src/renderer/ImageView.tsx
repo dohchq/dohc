@@ -1,6 +1,6 @@
 import { Minus, Plus, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { EmptyState, IconButton } from "./ui/controls";
+import { EmptyState, IconButton, PRESS, SecondaryButton } from "./ui/controls";
 import { SegmentedControl, type SegmentedOption } from "./ui/SegmentedControl";
 
 type Backdrop = "checker" | "paper" | "dark";
@@ -33,6 +33,7 @@ export function ImageView({ url, path }: { url: string; path: string }) {
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
   const [fitScale, setFitScale] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [backdrop, setBackdrop] = useState<Backdrop>("checker");
   const [zoom, setZoom] = useState<Zoom>("fit");
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -55,11 +56,15 @@ export function ImageView({ url, path }: { url: string; path: string }) {
 
   useEffect(() => {
     if (prevUrlRef.current !== url) {
+      const sameFile = prevUrlRef.current.split("?")[0] === url.split("?")[0];
       prevUrlRef.current = url;
-      setDims(null);
-      setFitScale(null);
       setFailed(false);
-      setZoom("fit");
+      setRetry(0);
+      if (!sameFile) {
+        setDims(null);
+        setFitScale(null);
+        setZoom("fit");
+      }
     }
     const img = imgRef.current;
     if (img?.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
@@ -117,6 +122,8 @@ export function ImageView({ url, path }: { url: string; path: string }) {
       }
     : undefined;
   const zoomLabel = zoom === "fit" ? "Fit" : `${Math.round(zoom * 100)}%`;
+  const zoomAction = zoom === "fit" ? "Show at 100%" : "Fit to view";
+  const src = retry ? `${url}${url.includes("?") ? "&" : "?"}r=${retry}` : url;
 
   return (
     <div
@@ -159,17 +166,27 @@ export function ImageView({ url, path }: { url: string; path: string }) {
         }}
       >
         {failed ? (
-          <EmptyState tone="danger" icon={TriangleAlert} title="dohc could not load this image." />
+          <EmptyState tone="danger" icon={TriangleAlert} title="dohc could not load this image.">
+            <SecondaryButton
+              onClick={() => {
+                setFailed(false);
+                setRetry((count) => count + 1);
+                viewportRef.current?.focus({ preventScroll: true });
+              }}
+            >
+              Try again
+            </SecondaryButton>
+          </EmptyState>
         ) : (
           <div
             data-testid="image-backdrop-frame"
             data-backdrop={backdrop}
             style={backdrop === "checker" ? CHECKER_STYLE : undefined}
-            className={`m-auto flex min-h-12 min-w-12 items-center justify-center rounded border border-line p-2 ${frameClass}`}
+            className={`m-auto flex min-h-12 min-w-12 items-center justify-center rounded border border-line p-2 ${frameClass} ${dims ? "" : "invisible"}`}
           >
             <img
               ref={imgRef}
-              src={url}
+              src={src}
               alt={name}
               onClick={toggleFit}
               className={`block ${
@@ -184,15 +201,19 @@ export function ImageView({ url, path }: { url: string; path: string }) {
                 setDims({ w, h });
                 measureFit(w, h);
               }}
-              onError={() => setFailed(true)}
+              onError={() => {
+                setFailed(true);
+                setDims(null);
+                setFitScale(null);
+              }}
             />
           </div>
         )}
       </div>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-line bg-panel px-4 py-1.5 text-[12px] text-subtle">
-        <span className="min-w-0 truncate tabular-nums">
-          {name}
-          {dims ? ` · ${dims.w}×${dims.h}` : ""}
+        <span className="flex min-w-0 gap-3 tabular-nums">
+          <span className="truncate">{name}</span>
+          {dims ? <span className="shrink-0">{`${dims.w}×${dims.h}`}</span> : null}
         </span>
         {!failed ? (
           <div className="flex shrink-0 items-center gap-2">
@@ -201,7 +222,8 @@ export function ImageView({ url, path }: { url: string; path: string }) {
                 ref={zoomOutRef}
                 data-testid="image-zoom-out"
                 aria-label="Zoom out"
-                title="Zoom out (-)"
+                title="Zoom out"
+                aria-keyshortcuts="-"
                 disabled={nextZoomOut === null}
                 onClick={zoomOut}
               >
@@ -210,10 +232,11 @@ export function ImageView({ url, path }: { url: string; path: string }) {
               <button
                 type="button"
                 data-testid="image-zoom-toggle"
-                aria-label="Toggle fit and 100%"
-                title={zoom === "fit" ? "Show at 100%" : "Fit to view (0)"}
+                aria-label={zoomAction}
+                title={zoomAction}
+                aria-keyshortcuts={zoom === "fit" ? undefined : "0"}
                 onClick={toggleFit}
-                className="h-6 min-w-11 rounded-md px-1.5 text-center text-[12px] tabular-nums text-muted transition-colors hover:bg-hover hover:text-ink active:bg-selected"
+                className={`h-6 min-w-11 rounded-md px-1.5 text-center text-[12px] tabular-nums text-muted transition-colors hover:bg-hover hover:text-ink active:bg-selected ${PRESS}`}
               >
                 {zoomLabel}
               </button>
@@ -221,7 +244,8 @@ export function ImageView({ url, path }: { url: string; path: string }) {
                 ref={zoomInRef}
                 data-testid="image-zoom-in"
                 aria-label="Zoom in"
-                title="Zoom in (+)"
+                title="Zoom in"
+                aria-keyshortcuts="="
                 disabled={nextZoomIn === null}
                 onClick={zoomIn}
               >

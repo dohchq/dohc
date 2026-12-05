@@ -104,6 +104,7 @@ import {
 } from "./slashCommands";
 import {
   BlockMenu,
+  blockMenuCurrent,
   CLOSED_BLOCK_MENU_STATE,
   copyBlockAsMarkdown,
   deleteBlock,
@@ -305,6 +306,17 @@ const TABLE_EXTENSION = DohcMarkdownTable.configure({
   // remove it. Tiptap otherwise turns that selection into a cell selection.
   allowTableNodeSelection: true,
 });
+const LandingTaskItem = DohcTaskItem.extend({
+  addNodeView() {
+    const render = this.parent?.();
+    if (!render) return null;
+    return (props) => ({
+      ...render(props),
+      ignoreMutation: (mutation) =>
+        mutation.type === "attributes" && mutation.target instanceof HTMLInputElement,
+    });
+  },
+});
 const STATIC_EDITOR_EXTENSIONS = [
   RedoKeys,
   ListConversions,
@@ -312,7 +324,7 @@ const STATIC_EDITOR_EXTENSIONS = [
   MarkdownListItem,
   MarkdownOrderedList,
   MarkdownTaskList,
-  DohcTaskItem,
+  LandingTaskItem,
   TableKit.configure({ table: false }),
   TABLE_EXTENSION,
 ];
@@ -919,6 +931,16 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
               placeCaretOnFocus(view);
               return false;
             },
+            change: (view, { target: box }) => {
+              if (!view.editable || !(box instanceof HTMLInputElement) || !box.checked)
+                return false;
+              if (box.closest("li")?.dataset.checked !== "true") return false;
+              box.classList.remove("dohc-landed");
+              void box.offsetWidth;
+              box.classList.add("dohc-landed");
+              box.onanimationend = () => box.classList.remove("dohc-landed");
+              return false;
+            },
           },
         },
         immediatelyRender: true,
@@ -1022,14 +1044,17 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     );
 
     // The handle of the block whose menu is open closes it, like any trigger.
-    const openBlockMenu = useCallback((pos: number, handle: HTMLElement) => {
-      const current = blockMenuStateRef.current;
-      setBlockMenuState(
-        current.open && current.pos === pos
-          ? CLOSED_BLOCK_MENU_STATE
-          : resolveBlockMenuState(pos, handle),
-      );
-    }, []);
+    const openBlockMenu = useCallback(
+      (pos: number, handle: HTMLElement) => {
+        const current = blockMenuStateRef.current;
+        setBlockMenuState(
+          current.open && current.pos === pos
+            ? CLOSED_BLOCK_MENU_STATE
+            : resolveBlockMenuState(pos, handle, editor?.state.doc),
+        );
+      },
+      [editor],
+    );
 
     const closeBlockMenu = useCallback(() => {
       setBlockMenuState(CLOSED_BLOCK_MENU_STATE);
@@ -1042,7 +1067,8 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
         const { pos } = current;
         setBlockMenuState(CLOSED_BLOCK_MENU_STATE);
         if (entry.kind === "turn-into") {
-          turnBlockInto(editor, pos, entry.id);
+          if (entry.id !== blockMenuCurrent(editor?.state.doc, pos))
+            turnBlockInto(editor, pos, entry.id);
           return;
         }
         switch (entry.id) {

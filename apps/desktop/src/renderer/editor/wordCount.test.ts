@@ -5,7 +5,7 @@ import {
   EMPTY_WORD_CHAR_COUNT,
   getDocText,
 } from "./wordCount";
-import { doc, hardBreak, heading, paragraph, schema } from "./testDocs";
+import { boldText, doc, hardBreak, heading, paragraph, schema, seededRandom } from "./testDocs";
 
 describe("countWordsAndCharacters", () => {
   it("returns zero for an empty string", () => {
@@ -49,7 +49,53 @@ describe("countWordsAndCharacters", () => {
   it("treats whitespace-only input as zero words, but still counts non-newline chars", () => {
     expect(countWordsAndCharacters("   \n  ")).toEqual({ words: 0, characters: 5 });
   });
+
+  it.each([
+    ["no-break space", "a b"],
+    ["tab", "a\tb"],
+    ["zero-width space, which is not a space", "a​b"],
+    ["ideographic space and byte-order mark", "a　b﻿c"],
+    ["emoji", "😀😀 x"],
+    ["lone surrogates", "\ud83d a \ude00"],
+    ["a pair split by a newline", "\ud83d\n\ude00"],
+    ["carriage return", "a\r\nb"],
+  ])("matches splitting and spreading the text on %s", (_name, text) => {
+    expect(countWordsAndCharacters(text)).toEqual(splitAndSpread(text));
+  });
+
+  it("matches splitting and spreading the text on generated text", () => {
+    const pieces = ["a", "é", "word", " ", "\t", "\n", " ", " ", "​", "😀"];
+    const random = seededRandom(7);
+    for (let round = 0; round < 500; round += 1) {
+      let text = "";
+      for (let index = 0; index < 40; index += 1)
+        text += pieces[Math.floor(random() * pieces.length)];
+      expect(countWordsAndCharacters(text)).toEqual(splitAndSpread(text));
+    }
+  });
+
+  it("counts a doc across marks, hard breaks and blocks as the old split did", () => {
+    const note = doc(
+      heading(1, "Title"),
+      paragraph("Hel", boldText("lo"), " world", hardBreak(), "😀 next"),
+      ...Array.from({ length: 200 }, (_, index) => paragraph(`Line ${index} of the note.`)),
+    );
+    const text = getDocText(note);
+    expect(countWordsAndCharacters(text)).toEqual(splitAndSpread(text));
+    expect(countWordsAndCharacters(getDocText(doc(paragraph("Hel", boldText("lo")))))).toEqual({
+      words: 1,
+      characters: 5,
+    });
+  });
 });
+
+function splitAndSpread(text: string) {
+  const trimmed = text.trim();
+  return {
+    words: trimmed === "" ? 0 : trimmed.split(/\s+/).length,
+    characters: Array.from(text.replace(/\n/g, "")).length,
+  };
+}
 
 describe("getDocText", () => {
   it("returns empty string for an empty doc (content size 0)", () => {

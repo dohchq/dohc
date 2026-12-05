@@ -176,7 +176,7 @@ function menuItemByLabel(label: string): HTMLButtonElement {
   const menu = document.body.querySelector(".dohc-table-menu");
   if (!menu) throw new Error("grip menu did not open");
   const item = Array.from(menu.querySelectorAll(".dohc-table-menu__item")).find(
-    (el) => el.firstElementChild?.textContent === label,
+    (el) => el.children[1]?.textContent === label,
   );
   if (!item) throw new Error(`menu item "${label}" not found`);
   return item as HTMLButtonElement;
@@ -707,6 +707,60 @@ describe("table controls grips", () => {
 
     const json = editor.getJSON();
     expect(json.content?.some((node) => node.type === "table")).toBe(false);
+  });
+
+  it("draws an icon on every row and checks the column's alignment only when every cell agrees", () => {
+    const table = createTableEditor(2, 2);
+    editor = table;
+    const grip = () => table.view.dom.querySelector(".dohc-table-grip--col") as HTMLElement;
+    const aligns = () =>
+      [...document.body.querySelectorAll(".dohc-table-menu [role='menuitemradio']")].map((row) =>
+        row.getAttribute("aria-checked"),
+      );
+    click(grip());
+    const rows = [...document.body.querySelectorAll(".dohc-table-menu__item")];
+    expect(rows.every((row) => row.firstElementChild?.querySelector("svg"))).toBe(true);
+    expect(aligns()).toEqual(["false", "false", "false"]);
+
+    click(menuItemByLabel("Align center"));
+    click(grip());
+    expect(aligns()).toEqual(["false", "true", "false"]);
+    expect(menuItemByLabel("Align center").lastElementChild?.tagName).toBe("svg");
+
+    let bodyCell = -1;
+    table.state.doc.descendants((node, pos) => {
+      if (bodyCell < 0 && node.type.name === "tableCell") bodyCell = pos;
+    });
+    table.view.dispatch(table.state.tr.setNodeAttribute(bodyCell, "align", "right"));
+    click(grip());
+    expect(aligns()).toEqual(["false", "false", "false"]);
+  });
+
+  it("checks Header row while the first row has a header cell, so one click unchecks it", () => {
+    const table = createTableEditor(2, 2);
+    editor = table;
+    const headerRow = () => {
+      click(table.view.dom.querySelector(".dohc-table-menu-btn") as HTMLElement);
+      return menuItemByLabel("Header row");
+    };
+    const header = headerRow();
+    expect(header.getAttribute("role")).toBe("menuitemcheckbox");
+    expect(header.getAttribute("aria-checked")).toBe("true");
+    click(header);
+    expect(headerRow().getAttribute("aria-checked")).toBe("false");
+    click(menuItemByLabel("Header row"));
+
+    let secondCell = -1;
+    table.state.doc.descendants((node, pos) => {
+      if (node.type.name === "tableHeader") secondCell = pos;
+    });
+    table.view.dispatch(table.state.tr.setNodeMarkup(secondCell, table.schema.nodes.tableCell));
+    expect(headerRow().getAttribute("aria-checked")).toBe("true");
+    click(menuItemByLabel("Header row"));
+    expect(tableNode(table).content?.[0]?.content?.map((cell) => cell.type)).toEqual([
+      "tableCell",
+      "tableCell",
+    ]);
   });
 
   it("grip menu keyboard nav: ArrowDown then Enter runs the second item", () => {

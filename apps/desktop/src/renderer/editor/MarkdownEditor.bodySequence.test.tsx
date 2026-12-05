@@ -2,6 +2,7 @@
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { Editor } from "@tiptap/core";
 import { Slice } from "@tiptap/pm/model";
+import { Plugin } from "@tiptap/pm/state";
 import { createRef } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -198,6 +199,51 @@ describe("MarkdownEditor on a format-2 note", () => {
       });
     });
     expect(yDocToMarkdown(ydoc)).toBe("- Milk\n\n- [x] Eggs\n");
+  });
+
+  it("plays the landed beat only on a to-do the person ticks", async () => {
+    const ydoc = note("- [ ] Milk\n- [x] Eggs\n- [ ] Tea");
+    render(<LiveEditor ydoc={ydoc} />);
+    const editor = await editorIn();
+    const boxes = () => [...editor.view.dom.querySelectorAll<HTMLInputElement>("li input")];
+    const landed = () => boxes().map((box) => box.classList.contains("dohc-landed"));
+    expect(landed()).toEqual([false, false, false]);
+
+    const ticked = boxes()[0]!;
+    await act(async () => ticked.click());
+    expect(yDocToMarkdown(ydoc)).toBe("- [x] Milk\n- [x] Eggs\n- [ ] Tea\n");
+    expect(boxes()[0]).toBe(ticked);
+    expect(landed()).toEqual([true, false, false]);
+
+    act(() => boxes()[1]!.click());
+    expect(yDocToMarkdown(ydoc)).toBe("- [x] Milk\n- [ ] Eggs\n- [ ] Tea\n");
+    expect(landed()).toEqual([true, false, false]);
+
+    act(() => {
+      const pos = editor.state.doc.resolve(editor.state.doc.content.size - 3).before(2);
+      const item = editor.state.doc.nodeAt(pos)!;
+      editor.view.dispatch(
+        editor.state.tr.setNodeMarkup(pos, undefined, { ...item.attrs, checked: true }),
+      );
+    });
+    expect(boxes()[2]!.checked).toBe(true);
+    expect(landed()).toEqual([true, false, false]);
+
+    act(() => editor.setEditable(false));
+    act(() => boxes()[1]!.click());
+    expect(boxes()[1]!.checked).toBe(false);
+    expect(landed()).toEqual([true, false, false]);
+  });
+
+  it("plays no landed beat on a tick the editor does not take", async () => {
+    render(<LiveEditor ydoc={note("- [ ] Milk")} />);
+    const editor = await editorIn();
+    act(() => editor.registerPlugin(new Plugin({ filterTransaction: (tr) => !tr.docChanged })));
+    const box = editor.view.dom.querySelector<HTMLInputElement>("li input")!;
+
+    act(() => box.click());
+    expect(editor.state.doc.firstChild?.firstChild?.attrs.checked).toBe(false);
+    expect(box.classList.contains("dohc-landed")).toBe(false);
   });
 
   it("refuses typed text it cannot write, puts the note back, and files one notice", async () => {
