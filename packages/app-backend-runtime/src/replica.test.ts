@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { privateFolder } from "./private-folder.test-helper";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -142,13 +142,14 @@ async function fixture() {
     },
   };
   const copies: DatasetReplica[] = [];
-  async function open(runtime?: PersistentRuntimeOptions) {
+  async function open(runtime?: PersistentRuntimeOptions, maxCheckpointBytes?: number) {
     const replica = await createDatasetReplica({
       directory: await privateFolder(join(directory, "copy"))(),
       scope,
       ownerKey: "owner",
       origin: "https://relay",
       runtime,
+      maxCheckpointBytes,
       assertOwner() {
         if (!owner) throw Error("owner changed");
       },
@@ -280,6 +281,55 @@ it("retains the prior committed page across interruption and retries after resta
   const resumed = await f.open();
   await resumed.catchUp(f.remote);
   expect((await resumed.read(f.read)).result).toHaveLength(2);
+});
+it("resumes an interrupted multi-page catch-up from the last saved page", async () => {
+  const f = await fixture();
+  for (let n = 1; n <= 40; n++) f.add(`item-${n}`);
+  const replica = await f.open();
+  await expect(
+    replica.catchUp({
+      ...f.remote,
+      async page(input) {
+        if (input.after.revision > 0) throw Error("disconnected");
+        return f.remote.page(input);
+      },
+    }),
+  ).rejects.toThrow("disconnected");
+  expect(replica.state()?.cursor.revision).toBe(32);
+  await replica.close();
+  const resumed = await f.open(),
+    requested: number[] = [];
+  await resumed.catchUp({
+    ...f.remote,
+    async page(input) {
+      requested.push(input.after.revision);
+      return f.remote.page(input);
+    },
+  });
+  expect(requested).toEqual([32]);
+  expect((await resumed.read(f.read)).result).toHaveLength(40);
+});
+it("keeps the previous copy when a new snapshot fails before it becomes current", async () => {
+  const f = await fixture();
+  f.add("first");
+  const copy = join(f.directory, "copy"),
+    snapshots = async () =>
+      (await readdir(copy)).filter((name) => /^[a-f0-9-]{36}\.sqlite$/.test(name));
+  const first = await f.open();
+  await first.catchUp(f.remote);
+  await first.close();
+  const [previous] = await snapshots(),
+    limit = (await stat(join(copy, previous!))).size;
+  const replica = await f.open(undefined, limit);
+  // The next snapshot is written in full but is larger than this copy accepts, so it is never recorded.
+  for (let n = 1; n <= 40; n++) f.add(`${n}-${"x".repeat(120)}`);
+  await expect(replica.catchUp(f.remote)).rejects.toThrow("Invalid Collection copy file");
+  await replica.close();
+  expect(await snapshots()).toHaveLength(2);
+  const reopened = await f.open(undefined, limit);
+  expect(await snapshots()).toEqual([previous]);
+  expect(reopened.state()?.cursor.revision).toBe(1);
+  expect((await reopened.read(f.read)).result).toEqual([{ id: 1, value: "first" }]);
 });
 it("rejects duplicate pages, changed bytes, and another local owner without advancing", async () => {
   const f = await fixture();
