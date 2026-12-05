@@ -348,41 +348,30 @@ export function createAppLaunchHandler(options: {
     }
   }
   async function document(launch: Launch, signal: AbortSignal) {
-    const current = await descriptor(launch, signal);
-    // The first failure stops the other fetches, which cancel their bodies before the launch fails.
-    const stop = new AbortController(),
-      each = AbortSignal.any([signal, stop.signal]);
-    const fetches = current.files.map((file) => blob(launch, file, each));
-    let files: AppDocumentFile[];
-    try {
-      files = await Promise.all(fetches);
-    } catch (error) {
-      stop.abort();
-      await Promise.allSettled(fetches);
-      throw error;
+    const current = await descriptor(launch, signal),
+      files: AppDocumentFile[] = [];
+    for (const file of current.files) {
+      const response = await relay(
+        launch,
+        `/blobs/${file.sha256}?authorityRevision=${launch.revision}`,
+        signal,
+      );
+      try {
+        if (response.status === 429) throw new RelayRateLimited();
+        if (response.status >= 500) throw new RelayUnavailable();
+        if (
+          response.status !== 200 ||
+          response.redirected ||
+          response.headers.has("location") ||
+          response.headers.get("content-type") !== file.contentType
+        )
+          throw new Error("Unavailable bundle.");
+        files.push({ ...file, bytes: await boundedBytes(response, file.byteLength, signal) });
+      } finally {
+        await response.body?.cancel().catch(() => {});
+      }
     }
     return createAppDocument(files, { maxBundleBytes: MAX_BUNDLE, maxDocumentBytes: MAX_DOCUMENT });
-  }
-  async function blob(launch: Launch, file: Descriptor["files"][number], signal: AbortSignal) {
-    const response = await relay(
-      launch,
-      `/blobs/${file.sha256}?authorityRevision=${launch.revision}`,
-      signal,
-    );
-    try {
-      if (response.status === 429) throw new RelayRateLimited();
-      if (response.status >= 500) throw new RelayUnavailable();
-      if (
-        response.status !== 200 ||
-        response.redirected ||
-        response.headers.has("location") ||
-        response.headers.get("content-type") !== file.contentType
-      )
-        throw new Error("Unavailable bundle.");
-      return { ...file, bytes: await boundedBytes(response, file.byteLength, signal) };
-    } finally {
-      await response.body?.cancel().catch(() => {});
-    }
   }
   function prune() {
     for (const [host, launch] of launches) {
@@ -932,6 +921,12 @@ export function createAppLaunchHandler(options: {
           return new Response(null, { status: 204, headers });
         }
         if (url.pathname !== "/document") return refusal();
+        // Compress first, so nothing waits between the checks below and the response.
+        const staged = launch.staged;
+        const gzipped =
+          staged && acceptsGzip(request.headers.get("accept-encoding"))
+            ? new Uint8Array(await gzip(staged.html))
+            : undefined;
         await descriptor(launch, signal);
         signal.throwIfAborted();
         const doc = launch.staged;
@@ -945,11 +940,11 @@ export function createAppLaunchHandler(options: {
           "content-type": "text/html; charset=utf-8",
           vary: "Accept-Encoding",
         };
-        if (!acceptsGzip(request.headers.get("accept-encoding")))
-          return new Response(doc.html, { headers: documentHeaders });
-        return new Response(new Uint8Array(await gzip(doc.html)), {
-          headers: { ...documentHeaders, "content-encoding": "gzip" },
-        });
+        if (gzipped && doc === staged)
+          return new Response(gzipped, {
+            headers: { ...documentHeaders, "content-encoding": "gzip" },
+          });
+        return new Response(doc.html, { headers: documentHeaders });
       } catch (error) {
         const launch = launches.get(host);
         if (error instanceof RelayRateLimited) return rateLimited();
