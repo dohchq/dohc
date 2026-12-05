@@ -2237,7 +2237,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
         relayExchangeKey: exchangeKey,
         publicHosts,
         accountAuth: { publicOrigin: browserOrigin, upstreamUrl: authUrl },
-        namedBrowserSessionLimits: profile.browserSessions,
+        namedBrowserSessionLimits: browserLimits,
         namedLiveTickets: true,
         namedRecipientBrowserLimits: profile.editor,
         viewerAssetsDir: fileURLToPath(new URL("../viewer/dist", import.meta.url)),
@@ -2755,6 +2755,28 @@ async function openSelfHostProof(name: string, useBrowser = false) {
               )
               .get(object) as { state: string; reason: string | null } | undefined,
         ),
+      seedTrace: () => {
+        const relay = relayRead
+          .prepare(
+            "SELECT origin_id, origin_seq, relay_seq, op_kind, payload_json FROM sync_relay_log WHERE origin_id LIKE 'service-host:%' ORDER BY relay_seq DESC LIMIT 10",
+          )
+          .all();
+        try {
+          return {
+            relay,
+            ...serviceRead((engine) => ({
+              documents: engine
+                .prepare(
+                  "SELECT path, regime, lineage_claim_status, base_origin_id, base_origin_seq, base_relay_seq, head_update_seq FROM ydoc_docs",
+                )
+                .all(),
+              hosted: engine.prepare("SELECT * FROM hosted_documents").all(),
+            })),
+          };
+        } catch (error) {
+          return { relay, error: String(error) };
+        }
+      },
       started: (method: string) =>
         harness.calls.filter((call) => call.method === method && call.status === "started").length,
       /**
@@ -2883,6 +2905,7 @@ async function withSelfHostProof(
           pulls: harness.pulls,
           calls: harness.calls,
           reports: proof.reports,
+          seeds: proof.seedTrace(),
         },
         null,
         2,
@@ -4746,7 +4769,7 @@ it.each(["stop", "revoke"] as const)(
           expect(
             proof.relayRead
               .prepare(
-                "SELECT COUNT(*) AS count FROM sync_relay_log WHERE op_kind='ydoc.update' AND relay_admission='refused' AND origin_id LIKE 'service-host:%'",
+                "SELECT COUNT(*) AS count FROM sync_relay_log WHERE op_kind='relay.refused' AND json_extract(payload_json,'$.opKind')='ydoc.update' AND origin_id LIKE 'service-host:%'",
               )
               .get()?.count,
           ).toBe(1),
@@ -4785,7 +4808,7 @@ it.each(["append", "admission"] as const)(
       }
       await proof.startSupervisor();
       await pause.promise;
-      expect(proof.activation(path)).toBeUndefined();
+      expect(proof.activation(path)).toBeNull();
       expect(admittedBases(proof, page.objectId)).toHaveLength(stage === "append" ? 0 : 1);
       if (stage === "append") {
         await proof.stopSupervisor();
