@@ -2003,15 +2003,25 @@ async function openSelfHostProof(name: string, useBrowser = false) {
       text: string,
       {
         seeded = true,
+        agent = false,
         firstVersion,
-      }: { seeded?: boolean; firstVersion?: (doc: Y.Doc) => void } = {},
+      }: { seeded?: boolean; agent?: boolean; firstVersion?: (doc: Y.Doc) => void } = {},
     ) => {
       mkdirSync(dirname(join(ownerRoot, path)), { recursive: true });
       writeFileSync(join(ownerRoot, path), text);
       const objectId = (
         await rpc(
           "versionedText.write",
-          { workspaceId: "workspace", versionId: mainVersionId, path, text, origin: "api" },
+          {
+            workspaceId: "workspace",
+            versionId: mainVersionId,
+            path,
+            text,
+            origin: "api",
+            ...(agent && {
+              author: { kind: "agent", agentId: "writer", onBehalfOf: ownerUser.id },
+            }),
+          },
           randomUUID(),
         )
       ).object.id as string;
@@ -4607,7 +4617,10 @@ it(
       async (proof) => {
         await proof.stopSupervisor();
         const text = "Written as text";
-        const plain = await proof.ownerDocument("docs/plain.md", text, { seeded: false });
+        const plain = await proof.ownerDocument("docs/plain.md", text, {
+          seeded: false,
+          agent: true,
+        });
         const moment = ordinaryHead(proof, plain.objectId);
         expect(moment?.blobSha256).toBe(hash(Buffer.from(text)));
         expect(admittedBases(proof, plain.objectId)).toEqual([]);
@@ -4657,7 +4670,7 @@ it(
   () =>
     withSelfHostProof("self-host-seed-fidelity", async (proof) => {
       const path = "docs/fidelity.md";
-      const source = '<span title="a\n&#9;b">x</span>';
+      const source = "See www.e.example for details.\n";
       const note = await proof.ownerDocument(path, source, { seeded: false });
       const original = ordinaryHead(proof, note.objectId);
       await vi.waitFor(
