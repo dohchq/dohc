@@ -437,6 +437,43 @@ it("exposes /open only with a dohc tab action, its proof, and a recent activatio
   now += 5_000;
   expect(await (await f.post("/open", body, headers)).json()).toBe(true);
 });
+
+it("passes the window a record an app asks to edit by its key, and refuses an ID no record has or a record with History", async () => {
+  const show = vi.fn(() => true);
+  const f = await fixture(true, { beginOpenCollection: () => show });
+  const { proof } = await f.open();
+  const headers = { "x-dohc-app-proof": proof, "x-dohc-app-activated": "1" };
+  const table = "00000000-0000-4000-8000-000000000001";
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  for (const body of [
+    ...[7.5, 2 ** 53, "", "x".repeat(1025), null, [7]].map((record) => ({
+      table,
+      history: false,
+      record,
+    })),
+    { table, history: true, record: 7 },
+  ]) {
+    expect(await (await f.post("/open", body, headers)).json()).toBe(false);
+    now += 5_000;
+  }
+  expect(f.backend.openCollection).not.toHaveBeenCalled();
+  expect(
+    await (await f.post("/open", { table, history: false, record: "line 7" }, headers)).json(),
+  ).toBe(true);
+  expect(show).toHaveBeenCalledExactlyOnceWith({
+    datasetPath: "orders/dataset.json",
+    datasetId: "00000000-0000-4000-8000-000000000002",
+    tableId: table,
+    history: false,
+    recordKey: '"line 7"',
+  });
+  now += 5_000;
+  expect(await (await f.post("/open", { table, history: false, record: 7 }, headers)).json()).toBe(
+    true,
+  );
+  expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ recordKey: "7" }));
+});
 it("carries exact Collection list and create requests and answers an unavailable engine with 503", async () => {
   const f = await fixture(),
     opened = await f.open(),

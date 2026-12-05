@@ -15,6 +15,7 @@ import { AgentColorContext, saveAgentColor } from "./workbench/AgentColorPicker"
 import { EngineMomentDiffPage } from "./workbench/EngineMomentDiffPage";
 import { StopAndRestoreDialog, useStopAndRestore } from "./StopAndRestoreDialog";
 import { useRecordHistory } from "./collections/useRecordHistory";
+import { requestTransactionalRecordFocus } from "./collections/transactionalRecordFocus";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
 import {
   SHORTCUTS,
@@ -9570,7 +9571,7 @@ function WorkspaceShell(props: {
   );
   const currentVersionId = versionPreview?.id ?? "main";
   const openAppCollection = (groupId: string, appPath: string, target: AppOpenCollection) => {
-    const { datasetPath, datasetId, tableId, history } = target;
+    const { datasetPath, datasetId, tableId, history, recordKey } = target;
     if (
       workspaceIdRef.current !== workspaceId ||
       !workspaceIsReady ||
@@ -9596,6 +9597,16 @@ function WorkspaceShell(props: {
     // A table already shown beside the app still opens History when asked.
     const rightId = wbRef.current.editorGroups[sourceIndex + 1]?.id;
     if (history && rightId) askCollectionHistory(rightId, path, datasetId, false);
+    if (recordKey && rightId)
+      requestTransactionalRecordFocus({
+        workspaceId,
+        datasetPath,
+        expectedDatasetId: datasetId,
+        tableId,
+        lookup: { kind: "key", recordKey },
+        targetGroupId: rightId,
+        edit: true,
+      });
   };
   const isAppReviewValid = (review: AppReviewSession | null, isPaused: boolean): boolean =>
     Boolean(

@@ -49,6 +49,8 @@ export interface AppNotice {
 export interface OpenCollectionOptions {
   readonly table: string;
   readonly history?: boolean;
+  /** A record to open for editing, by its ID as the app reads it. Not with `history`. */
+  readonly record?: string | number;
 }
 
 export interface FileReply {
@@ -728,8 +730,9 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
           !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(table)
         )
           return false;
+        const { history, record } = options;
         return send(
-          { op: "host.openCollection", ...scope, table, history: options.history === true },
+          { op: "host.openCollection", ...scope, table, history: history === true, record },
           invokeTimeoutMs,
           (value) => typeof value === "boolean",
           { immediate: true },

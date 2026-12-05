@@ -549,7 +549,7 @@ export const APP_CHANNEL_REQUESTS: {
       table: "00000000-0000-4000-8000-000000000001",
       history: true,
     },
-    does: "Asks the desktop to show a table beside the app after a click or key press. Use a stable table ID used by an approved operation. Include `dataset` to select a binding and `history: true` to ask for History.",
+    does: "Asks the desktop to show a table beside the app after a click or key press. Use a stable table ID used by an approved operation. Include `dataset` to select a binding. Include `history: true` to ask for History, or `record` with a record's ID, as text or a safe integer, to open that record for editing.",
     returns: "`true` if the desktop accepts the request, or `false` if it refuses.",
   },
 ];
