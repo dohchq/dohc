@@ -258,6 +258,7 @@ const foreignKeysHold = (database: DatabaseSync) =>
     () => database.prepare("PRAGMA foreign_key_check").iterate().next().done === true,
   );
 // With foreign keys on, SQLite refuses an immediate key's violation at the end of its statement.
+// Apply, applyBatch, and replay run with foreign keys off, so they keep the full check.
 const writeKeysHold = (database: DatabaseSync) =>
   database.prepare("PRAGMA foreign_keys").get()?.foreign_keys !== 1
     ? foreignKeysHold(database)

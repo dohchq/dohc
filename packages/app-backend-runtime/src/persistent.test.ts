@@ -837,6 +837,22 @@ it("checks only tables with deferred foreign keys after a write and still refuse
       }),
     ).rejects.toMatchObject({ code: "invalid_changeset" });
     expect(budgeted).toEqual(["checking the action's foreign keys"]);
+
+    // SQLite ends a -- comment only at a line feed, so this DEFERRABLE is code, not a block comment.
+    const hidden = await open(
+      {
+        schemaSql:
+          "CREATE TABLE parents(id INTEGER PRIMARY KEY) STRICT;\nCREATE TABLE items(id INTEGER PRIMARY KEY, parent INTEGER REFERENCES parents(id) --\r/*\n DEFERRABLE INITIALLY DEFERRED) STRICT;",
+        tables: ["parents", "items"],
+      },
+      launch,
+    );
+    await expect(
+      hidden.prepare({
+        ...write("ctx.db.execute('INSERT INTO items VALUES(1,9)')"),
+        tables: ["parents", "items"],
+      }),
+    ).rejects.toMatchObject({ code: "invalid_changeset" });
   });
 });
 
