@@ -388,13 +388,15 @@ test("@states-page @states-baselines every shared part matches its baseline in b
     // animation: reduced motion only shortens one, and a finished animation
     // that holds its last keyframe keeps its element on a compositor layer
     // whose edges blend differently from run to run. No backdrop filter: a
-    // blur reads what the compositor last drew beneath it. Appended
+    // blur reads what the compositor last drew beneath it. The title bar and
+    // rail are drawn as in a focused window: they dim whenever another
+    // window comes to the front. Appended
     // directly: addStyleTag waits for the sheet to load, and that wait
     // fails when any font in the page is still refusing to load.
     await page.evaluate(() => {
       const style = document.createElement("style");
       style.textContent =
-        "html { scrollbar-width: none; } *, ::before, ::after { animation: none !important; backdrop-filter: none !important; }";
+        "html { scrollbar-width: none; } *, ::before, ::after { animation: none !important; backdrop-filter: none !important; } :root[data-window-inactive] .dohc-window-chrome { --dohc-ink: inherit; }";
       document.head.append(style);
     });
     await expect(page.getByTestId("first-run-open-share")).toBeVisible();
