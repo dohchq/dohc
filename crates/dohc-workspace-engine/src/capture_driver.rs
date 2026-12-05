@@ -148,11 +148,7 @@ impl CaptureApplyProbe {
 
 #[cfg(feature = "harness")]
 struct CaptureApplyProbeInner {
-    initial_settled_armed: std::sync::atomic::AtomicBool,
-    initial_settled_entered: tokio::sync::Semaphore,
-    initial_settled_release: tokio::sync::Semaphore,
     armed: std::sync::atomic::AtomicBool,
-    apply_blocked: std::sync::atomic::AtomicBool,
     entered: tokio::sync::Semaphore,
     release: tokio::sync::Semaphore,
     open_wait_entered: tokio::sync::Semaphore,
@@ -160,8 +156,6 @@ struct CaptureApplyProbeInner {
     fence_armed: std::sync::atomic::AtomicBool,
     fence_entered: tokio::sync::Semaphore,
     fence_release: tokio::sync::Semaphore,
-    fence_wait_armed: std::sync::atomic::AtomicBool,
-    fence_wait_entered: tokio::sync::Semaphore,
     undo_placement_armed: std::sync::atomic::AtomicBool,
     undo_placement_entered: tokio::sync::Semaphore,
     undo_placement_release: tokio::sync::Semaphore,
@@ -180,8 +174,6 @@ struct CaptureApplyProbeInner {
     import_commit_entered: tokio::sync::Semaphore,
     import_commit_release: (Mutex<bool>, std::sync::Condvar),
     fail_before_worker_armed: std::sync::atomic::AtomicU32,
-    manual_initial_deadline_armed: std::sync::atomic::AtomicBool,
-    manual_initial_deadline: tokio::sync::Notify,
     version_scan_count: std::sync::atomic::AtomicU64,
     manifest_refresh_count: std::sync::atomic::AtomicU64,
     layer_start_count: std::sync::atomic::AtomicU64,
@@ -191,11 +183,7 @@ struct CaptureApplyProbeInner {
 impl Default for CaptureApplyProbeInner {
     fn default() -> Self {
         Self {
-            initial_settled_armed: std::sync::atomic::AtomicBool::new(false),
-            initial_settled_entered: tokio::sync::Semaphore::new(0),
-            initial_settled_release: tokio::sync::Semaphore::new(0),
             armed: std::sync::atomic::AtomicBool::new(false),
-            apply_blocked: std::sync::atomic::AtomicBool::new(false),
             entered: tokio::sync::Semaphore::new(0),
             release: tokio::sync::Semaphore::new(0),
             open_wait_entered: tokio::sync::Semaphore::new(0),
@@ -203,8 +191,6 @@ impl Default for CaptureApplyProbeInner {
             fence_armed: std::sync::atomic::AtomicBool::new(false),
             fence_entered: tokio::sync::Semaphore::new(0),
             fence_release: tokio::sync::Semaphore::new(0),
-            fence_wait_armed: std::sync::atomic::AtomicBool::new(false),
-            fence_wait_entered: tokio::sync::Semaphore::new(0),
             undo_placement_armed: std::sync::atomic::AtomicBool::new(false),
             undo_placement_entered: tokio::sync::Semaphore::new(0),
             undo_placement_release: tokio::sync::Semaphore::new(0),
@@ -223,8 +209,6 @@ impl Default for CaptureApplyProbeInner {
             import_commit_entered: tokio::sync::Semaphore::new(0),
             import_commit_release: (Mutex::new(false), std::sync::Condvar::new()),
             fail_before_worker_armed: std::sync::atomic::AtomicU32::new(0),
-            manual_initial_deadline_armed: std::sync::atomic::AtomicBool::new(false),
-            manual_initial_deadline: tokio::sync::Notify::new(),
             version_scan_count: std::sync::atomic::AtomicU64::new(0),
             manifest_refresh_count: std::sync::atomic::AtomicU64::new(0),
             layer_start_count: std::sync::atomic::AtomicU64::new(0),
@@ -234,50 +218,8 @@ impl Default for CaptureApplyProbeInner {
 
 #[cfg(feature = "harness")]
 impl CaptureApplyProbe {
-    pub fn pause_at_initial_settled(&self) {
-        self.inner
-            .initial_settled_armed
-            .store(true, Ordering::Release);
-    }
-
-    pub async fn wait_at_initial_settled(&self) {
-        self.inner
-            .initial_settled_entered
-            .acquire()
-            .await
-            .unwrap()
-            .forget();
-    }
-
-    pub fn release_initial_settled(&self) {
-        self.inner.initial_settled_release.add_permits(1);
-    }
-
-    async fn pause_after_initial_settled_if_armed(&self, cancel: &CancellationToken) {
-        if self
-            .inner
-            .initial_settled_armed
-            .swap(false, Ordering::AcqRel)
-        {
-            self.inner.initial_settled_entered.add_permits(1);
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => {},
-                permit = self.inner.initial_settled_release.acquire() => {
-                    permit.unwrap().forget();
-                },
-            }
-        }
-    }
-
     pub fn pause_next_apply(&self) {
-        self.inner.apply_blocked.store(true, Ordering::Release);
         self.inner.armed.store(true, Ordering::Release);
-    }
-
-    /// True from arming until the apply passes the pause or is cancelled there.
-    pub fn is_apply_blocked(&self) -> bool {
-        self.inner.apply_blocked.load(Ordering::Acquire)
     }
 
     pub async fn wait_until_paused(&self) {
@@ -329,19 +271,6 @@ impl CaptureApplyProbe {
 
     pub fn release_version_fence(&self) {
         self.inner.fence_release.add_permits(1);
-    }
-
-    pub fn observe_next_version_fence_wait(&self) {
-        self.inner.fence_wait_armed.store(true, Ordering::Release);
-    }
-
-    pub async fn wait_until_version_fence_waiting(&self) {
-        self.inner
-            .fence_wait_entered
-            .acquire()
-            .await
-            .expect("capture apply probe remains open")
-            .forget();
     }
 
     pub fn pause_next_undo_placement(&self) {
@@ -475,28 +404,12 @@ impl CaptureApplyProbe {
         wake.notify_one();
     }
 
-    /// Fail the next apply before its plain worker starts. The normal
-    /// all-failed acknowledgment keeps the plan dirty for a retry.
-    pub fn fail_next_apply_before_worker(&self) {
-        self.fail_next_applies_before_worker(1);
-    }
-
     /// Fail each of the next `count` applies before its plain worker starts.
+    /// The normal all-failed acknowledgment keeps the plan dirty for a retry.
     pub fn fail_next_applies_before_worker(&self, count: u32) {
         self.inner
             .fail_before_worker_armed
             .store(count, Ordering::Release);
-    }
-
-    /// Replace the production timer with a manual edge for one initial settle.
-    pub fn use_manual_initial_settle_deadline(&self) {
-        self.inner
-            .manual_initial_deadline_armed
-            .store(true, Ordering::Release);
-    }
-
-    pub fn expire_initial_settle_deadline(&self) {
-        self.inner.manual_initial_deadline.notify_one();
     }
 
     pub fn version_scan_count(&self) -> u64 {
@@ -562,7 +475,6 @@ impl CaptureApplyProbe {
                     .await
                     .expect("capture apply probe remains open")
                     .forget();
-                self.inner.apply_blocked.store(false, Ordering::Release);
             }
         }
     }
@@ -579,7 +491,6 @@ impl CaptureApplyProbe {
                         permit.expect("capture apply probe remains open").forget();
                     }
                 }
-                self.inner.apply_blocked.store(false, Ordering::Release);
             }
         }
     }
@@ -595,15 +506,6 @@ impl CaptureApplyProbe {
                     .await
                     .expect("version fence probe remains open")
                     .forget();
-            }
-        }
-    }
-
-    pub(crate) fn observe_version_fence_wait_if_armed(&self) {
-        #[cfg(feature = "harness")]
-        {
-            if self.inner.fence_wait_armed.swap(false, Ordering::AcqRel) {
-                self.inner.fence_wait_entered.add_permits(1);
             }
         }
     }
@@ -726,19 +628,6 @@ impl CaptureApplyProbe {
         {
             false
         }
-    }
-
-    async fn take_manual_initial_deadline(&self) -> bool {
-        #[cfg(feature = "harness")]
-        if self
-            .inner
-            .manual_initial_deadline_armed
-            .swap(false, Ordering::AcqRel)
-        {
-            self.inner.manual_initial_deadline.notified().await;
-            return true;
-        }
-        false
     }
 
     pub(crate) fn record_version_scan(&self) {
@@ -2463,11 +2352,6 @@ impl RealEnv {
     }
 
     async fn initial_settle_deadline(&self) {
-        if let Some(probe) = &self.apply_probe
-            && probe.take_manual_initial_deadline().await
-        {
-            return;
-        }
         tokio::time::sleep(EARLY_IMPORT_APPLY_DEADLINE).await;
     }
 }
@@ -2785,10 +2669,6 @@ impl DriverEnv for RealEnv {
         self.initial_links_hold.take();
         if initial_start && !initial_settle_timed_out {
             self.events.emit_initial_settled(&self.workspace_id);
-        }
-        #[cfg(feature = "harness")]
-        if let Some(probe) = &self.apply_probe {
-            probe.pause_after_initial_settled_if_armed(cancel).await;
         }
         // Unsafe starts release only here, after the bounded settle attempt.
         // An early import already sent this edge; watch::Sender coalesces it.

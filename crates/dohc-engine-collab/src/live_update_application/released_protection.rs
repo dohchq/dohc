@@ -770,7 +770,7 @@ fn validate_committed(
         .filter(|generation| generation >= requested)
         .ok_or(ValidationError::Uncommitted)?;
     #[cfg(any(test, feature = "test-support"))]
-    gate(shared, &tx)?;
+    gate(shared)?;
     let tails = protected_tails(&tx, doc, lineage)
         .map_err(|_| ValidationError::Failed)?
         .map(Arc::new);
@@ -784,8 +784,7 @@ fn validate_committed(
 }
 
 /// What tests hold the worker with: a pause at each validation's committed
-/// snapshot, failures to report or panics to raise instead of validating,
-/// and a scan of many statements that waits for close after its first.
+/// snapshot, and failures to report or panics to raise instead of validating.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct Gate {
@@ -793,16 +792,12 @@ struct Gate {
     waiting: bool,
     failures: u64,
     panics: u64,
-    /// Statements the next validation's stalled scan runs.
-    stall: u64,
-    /// How many of them ran.
-    stalled: u64,
     /// Tasks waiting for a validation to hold at the pause.
     wakers: Vec<Waker>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn gate(shared: &Shared, conn: &Connection) -> Result<(), ValidationError> {
+fn gate(shared: &Shared) -> Result<(), ValidationError> {
     let mut state = lock(&shared.state);
     if state.gate.failures > 0 {
         state.gate.failures -= 1;
@@ -812,11 +807,6 @@ fn gate(shared: &Shared, conn: &Connection) -> Result<(), ValidationError> {
         state.gate.panics -= 1;
         drop(state);
         panic!("a released-tail validation panicked");
-    }
-    let statements = std::mem::take(&mut state.gate.stall);
-    if statements > 0 {
-        drop(state);
-        return stall(shared, conn, statements);
     }
     state.gate.waiting = true;
     shared.changed.notify_all();
@@ -832,29 +822,6 @@ fn gate(shared: &Shared, conn: &Connection) -> Result<(), ValidationError> {
     state.gate.waiting = false;
     if state.closed {
         return Err(ValidationError::Closed);
-    }
-    Ok(())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn stall(shared: &Shared, conn: &Connection, statements: u64) -> Result<(), ValidationError> {
-    for ran in 1..=statements {
-        conn.query_row(
-            "WITH RECURSIVE steps(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM steps WHERE n<200)
-             SELECT count(*) FROM steps",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .map_err(|_| ValidationError::Failed)?;
-        let mut state = lock(&shared.state);
-        state.gate.stalled = ran;
-        shared.changed.notify_all();
-        while ran == 1 && !state.closed {
-            state = shared
-                .changed
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
     }
     Ok(())
 }
@@ -1028,30 +995,6 @@ impl ReleasedTails {
         if let Some(shared) = &self.0 {
             lock(&shared.state).gate.panics += count;
         }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn stall_validation(&self, statements: u64) {
-        if let Some(shared) = &self.0 {
-            lock(&shared.state).gate.stall = statements;
-        }
-    }
-
-    /// How many statements the stalled scan ran, once its first did.
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn stalled_statements(&self) -> u64 {
-        self.0.as_ref().map_or(0, |shared| {
-            let mut state = lock(&shared.state);
-            while state.gate.stalled == 0 {
-                state = shared
-                    .changed
-                    .wait(state)
-                    .unwrap_or_else(PoisonError::into_inner);
-            }
-            state.gate.stalled
-        })
     }
 
     /// How many validations wait in the queue, none of them running.
