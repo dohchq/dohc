@@ -1012,10 +1012,14 @@ export function isOwnerSaveOfUnhostedNote(
       .get(workspaceId, objectId) === undefined
   );
 }
-/** A document retired because no Edit grant covered it is hosted again by the next Edit share that covers it. */
-const reclaimable = (enrollment: ServiceHostEnrollment) =>
-  enrollment.retired && enrollment.ownerStop === null && enrollment.note.reason !== "start-failed";
-/** Whether a new Edit share leaves the path's enrollment as it is: it is active, its owner paused or stopped it, or its start failed. */
+const canRestartSeed = (storage: StorageContext, enrollment: ServiceHostEnrollment) =>
+  enrollment.note.cause === "no-lineage" && hostedSeedSource(storage, enrollment) !== null;
+/** A new Edit share can reclaim a retired document or retry an eligible file with no lineage. */
+const reclaimable = (storage: StorageContext, enrollment: ServiceHostEnrollment) =>
+  enrollment.retired &&
+  enrollment.ownerStop === null &&
+  (enrollment.note.reason !== "start-failed" || canRestartSeed(storage, enrollment));
+/** Whether discovery should leave the path's enrollment as it is. */
 export function hasKeptServiceHostEnrollment(
   storage: StorageContext,
   workspaceId: string,
@@ -1023,14 +1027,10 @@ export function hasKeptServiceHostEnrollment(
 ): boolean {
   storage.captureStanding();
   const workspace = parseWorkspaceId(workspaceId);
-  const value = storage.db
-    .prepare(
-      `SELECT object_id,(retired=0 OR owner_stop IS NOT NULL OR reason='start-failed') AS kept FROM ${SERVICE_HOST_ENROLLMENTS} WHERE workspace_id=? AND path=?`,
-    )
-    .get(workspace, canonicalPath(path));
+  const value = read(storage, workspace, canonicalPath(path));
   return (
-    value !== undefined &&
-    (value.kept === 1 || idleRetireHeld(storage, workspace, String(value.object_id)))
+    value !== null &&
+    (!reclaimable(storage, value) || idleRetireHeld(storage, workspace, value.objectId))
   );
 }
 export const IDLE_RETIRE_HOLD_MS = 60_000;
@@ -1445,7 +1445,7 @@ export function checkServiceHostDocuments(
     const objects = new Set<string>();
     for (const path of input.paths) {
       const current = read(storage, input.workspaceId, path);
-      if (current && !reclaimable(current)) continue;
+      if (current && !reclaimable(storage, current)) continue;
       assertShareCovers(storage, { ...input, path });
       const objectId = currentMainDocument(storage, { workspaceId: input.workspaceId, path });
       if (current) {
@@ -1695,7 +1695,7 @@ function ensureInsideTransaction(
       !(
         current.note.cause === "no-lineage" &&
         (input.intent === "owner-open" ||
-          (input.intent === "share" && hostedSeedSource(storage, current) !== null))
+          (input.intent === "share" && canRestartSeed(storage, current)))
       )
     ) {
       input.changed?.(false);

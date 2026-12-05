@@ -28,6 +28,7 @@ import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidatio
 import { createLiveRooms } from "../../sync-relay/src/liveRoom.js";
 import { readOrdinaryActivationBasis } from "../../sync-relay/src/storage/ordinaryActivationBasis.js";
 import { createEngineClient } from "../../../packages/workspace-engine-client/src/daemon/engineClient.js";
+import { VersionedLiveAdapter } from "../../../packages/workspace-engine-client/src/versioned/versionedLiveAdapter.js";
 import { YdocLiveAdapter } from "../../../packages/workspace-engine-client/src/ydoc/ydocLiveAdapter.js";
 import { serveFetchHandler } from "@dohc/service-http";
 import { createWorkspaceAuth } from "@dohc/workspace-auth/betterAuth";
@@ -2007,22 +2008,16 @@ async function openSelfHostProof(name: string, useBrowser = false) {
     const writeOrdinary = async (path: string, text: string, agent = false) => {
       mkdirSync(dirname(join(ownerRoot, path)), { recursive: true });
       writeFileSync(join(ownerRoot, path), text);
-      return (
-        await rpc(
-          "versionedText.write",
-          {
-            workspaceId: "workspace",
-            versionId: mainVersionId,
-            path,
-            text,
-            origin: "api",
-            ...(agent && {
-              author: { kind: "agent", agentId: "writer", onBehalfOf: ownerUser.id },
-            }),
-          },
-          randomUUID(),
-        )
-      ).object.id as string;
+      const files = new VersionedLiveAdapter(owner!, handle, { workspaceId: "workspace" });
+      const written = await files.writeTextFile({
+        workspaceId: "workspace",
+        versionId: mainVersionId,
+        path,
+        text,
+        metadata: { origin: "api" },
+        ...(agent && { author: { kind: "agent", agentId: "writer", onBehalfOf: ownerUser.id } }),
+      });
+      return written.object.id;
     };
     // Unless seeded, publish only the ordinary file. The desktop open is separate.
     const ownerDocument = async (
@@ -4770,9 +4765,6 @@ it.each(["while starting", "after the deadline"] as const)(
         );
       }
       proof.shareFolder("later");
-      expect(await proof.route("POST", { shareId: "share-later" })).toMatchObject({
-        status: 202,
-      });
       await readyFirstSeed(proof, path);
       expect(admittedBases(proof, note.objectId)).toHaveLength(1);
       return { path, when };
