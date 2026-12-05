@@ -187,6 +187,7 @@ interface CellInputProps {
   invalid?: string;
   /** The edit began with a typed character, so the caret follows it. */
   caretAtEnd?: boolean;
+  /** The text is the record's saved value. Closed untouched, the edit saves nothing. */
   fromRecord?: boolean;
   emit: (value: CollectionValue) => void;
   close: CellClose;
