@@ -494,6 +494,12 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
         return row.workspaceId === workspaceId && line ? [line] : [];
       });
     },
+    /** The chats of a workspace whose newest forwarded message has no line yet. */
+    pending(workspaceId: string): string[] {
+      return [...rows.entries()].flatMap(([key, row]) =>
+        row.workspaceId === workspaceId && !lines.has(key) ? [row.chatThreadId] : [],
+      );
+    },
     /** Forgets every row that matches, such as a workspace's when it leaves this computer or an agent's when it is removed. */
     async forget(match: (row: ForwardRow) => boolean): Promise<void> {
       await loaded;

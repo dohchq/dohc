@@ -11,6 +11,8 @@ import { ReactionStoreProvider } from "./reactionStore";
 import { PendingSendsProvider } from "./pendingSends";
 import { MessageDeleteRole } from "./messageDelete";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { initWindowFocus } from "../windowFocus";
+import { chatOnScreen } from "./chatsOnScreen";
 import type { MembersResult } from "@dohc/cli/members";
 import type {
   ChatDispatchFailedRun,
@@ -1918,6 +1920,67 @@ describe("ChatLane", () => {
         act(() => notifyWidth?.(1000));
         expect(screen.getAllByTestId("chats-lane-dispatch-status")).toHaveLength(1);
       } finally {
+        globalThis.ResizeObserver = OriginalResizeObserver;
+      }
+    });
+
+    it("counts only the open thread's chat as on screen while a narrow thread replaces the stream", async () => {
+      let notifyWidth: ((width: number) => void) | null = null;
+      let focus: ((event: { focused: boolean }) => void) | null = null;
+      const OriginalResizeObserver = globalThis.ResizeObserver;
+      class FakeResizeObserver {
+        callback: ResizeObserverCallback;
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback;
+        }
+        observe(target: Element) {
+          if (target.getAttribute("data-testid") === "chats-lane") {
+            notifyWidth = (width: number) =>
+              this.callback(
+                [{ contentRect: { width } } as ResizeObserverEntry],
+                this as unknown as ResizeObserver,
+              );
+          }
+        }
+        unobserve() {}
+        disconnect() {}
+      }
+      globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
+      Object.assign(window.dohcDesktop as object, {
+        onWindowFocused: (listener: typeof focus) => {
+          focus = listener;
+          return () => undefined;
+        },
+      });
+      initWindowFocus();
+      act(() => focus?.({ focused: true }));
+      try {
+        bridgeMock.listChannelThreads.mockImplementation(async ({ lane: laneName }) => ({
+          threads:
+            laneName === "posts"
+              ? [thread({ id: "post-1", title: "Folded post" })]
+              : [thread({ id: "chat-main" })],
+        }));
+        bridgeMock.listChatMessages.mockImplementation(async ({ threadId }) => ({
+          messages:
+            threadId === "post-1"
+              ? [
+                  message({ id: "p1", threadId: "post-1", body: "Folded root", createdAtMs: 1 }),
+                  message({ id: "p2", threadId: "post-1", body: "Folded reply", createdAtMs: 2 }),
+                ]
+              : [message({ id: "c1", threadId: "chat-main", body: "Main chat", createdAtMs: 3 })],
+        }));
+
+        render(lane("agent-dm", "workspace-a", "agent"));
+        await screen.findByTestId("chats-lane-thread-summary");
+        expect([chatOnScreen("chat-main"), chatOnScreen("post-1")]).toEqual([true, true]);
+
+        act(() => notifyWidth?.(480));
+        fireEvent.click(screen.getByTestId("chats-lane-thread-summary"));
+        await screen.findByTestId("chats-lane-thread-panel");
+        expect([chatOnScreen("chat-main"), chatOnScreen("post-1")]).toEqual([false, true]);
+      } finally {
+        act(() => focus?.({ focused: false }));
         globalThis.ResizeObserver = OriginalResizeObserver;
       }
     });

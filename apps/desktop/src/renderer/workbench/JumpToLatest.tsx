@@ -42,15 +42,18 @@ export function JumpToLatest(props: {
 
 export function useArrivals(
   up: boolean,
-  messages: readonly { createdAtMs: number }[],
+  messages: readonly { id: string; createdAtMs: number }[],
   resetKey: string,
 ): number {
-  const newest = messages.length === 0 ? null : Math.max(...messages.map((m) => m.createdAtMs));
-  const [seen, setSeen] = useState({ key: resetKey, atMs: newest });
-  const atMs = seen.key === resetKey && up ? seen.atMs : null;
-  if (atMs === null && (seen.key !== resetKey || seen.atMs !== newest))
-    setSeen({ key: resetKey, atMs: newest });
-  return atMs === null ? 0 : messages.filter((message) => message.createdAtMs > atMs).length;
+  const ids = messages.map((message) => message.id).join("\n");
+  const from = () => (messages.length === 0 ? 0 : Math.min(...messages.map((m) => m.createdAtMs)));
+  const [seen, setSeen] = useState(() => ({ key: resetKey, ids, fromMs: from() }));
+  const counting = up && seen.key === resetKey && seen.ids !== "";
+  if (!counting && (seen.key !== resetKey || seen.ids !== ids))
+    setSeen({ key: resetKey, ids, fromMs: from() });
+  if (!counting) return 0;
+  const had = new Set(seen.ids.split("\n"));
+  return messages.filter((m) => !had.has(m.id) && m.createdAtMs >= seen.fromMs).length;
 }
 
 // Whether the reader has scrolled away from the newest message. Only a scroll
@@ -92,7 +95,7 @@ export function EndScroller(props: {
   resetKey: string;
   hold: boolean;
   testId: string;
-  messages: readonly { createdAtMs: number }[];
+  messages: readonly { id: string; createdAtMs: number }[];
   children: ReactNode;
 }) {
   const scroller = useRef<HTMLDivElement | null>(null);

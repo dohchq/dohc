@@ -4668,6 +4668,7 @@ export function ChatsView(props: {
                               count={count}
                               mine={mine}
                               beat={homeLanded.beat(`${item.message.id}:${emoji}`)}
+                              onLanded={homeLanded.done}
                               disabled={locked}
                               onClick={(event) => {
                                 // Removing the only row unmounts this pill. Focus

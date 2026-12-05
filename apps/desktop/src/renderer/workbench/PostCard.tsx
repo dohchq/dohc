@@ -117,6 +117,7 @@ export function FeedReactionPill(props: {
   title?: string;
   mine?: boolean;
   beat: number;
+  onLanded: () => void;
   disabled?: boolean;
   onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
@@ -142,6 +143,7 @@ export function FeedReactionPill(props: {
     >
       <span
         key={props.beat}
+        onAnimationEnd={props.onLanded}
         className={`inline-flex items-center gap-1 ${props.mine && props.beat > 0 ? "dohc-landed" : ""}`}
       >
         <span aria-hidden>{props.emoji}</span>
@@ -426,6 +428,7 @@ export function PostCard(props: {
                     count={records.length}
                     mine={mine}
                     beat={landed.beat(emoji)}
+                    onLanded={landed.done}
                     title={records.map((record) => chatAuthorLabel(record)).join(", ")}
                     disabled={readOnly}
                     onClick={() => {

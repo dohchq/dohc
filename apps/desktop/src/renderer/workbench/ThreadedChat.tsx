@@ -154,17 +154,21 @@ export function ThreadedChat(props: {
     return () => observer.disconnect();
   }, []);
 
-  const chatIds = props.chatIds?.join("\n") ?? "";
+  const threads = useMemo(() => splitThreads(props.messages), [props.messages]);
+  const stream = threads.top;
+  const streamShown = !(narrow && openRootId !== null);
+
+  const chatIds = streamShown
+    ? (props.chatIds?.join("\n") ?? "")
+    : props.chatIds
+      ? (stream.find((message) => message.id === openRootId)?.threadId ?? "")
+      : "";
   useEffect(() => {
     const node = rootRef.current;
     if (!node || !chatIds) return;
     const hides = chatIds.split("\n").map((id) => showChat(id, node));
     return () => hides.forEach((hide) => hide());
   }, [chatIds]);
-
-  const threads = useMemo(() => splitThreads(props.messages), [props.messages]);
-  const stream = threads.top;
-  const streamShown = !(narrow && openRootId !== null);
 
   // Follow the reader's position so arrivals while reading history are
   // counted instead of pulling the view to the end.

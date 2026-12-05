@@ -142,25 +142,30 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
     onError: dependencies.onError,
     nowMs,
   });
-  const posted = new Map<string, Set<string>>();
+  const posted = new Map<string, Map<string, string | undefined>>();
   let noticing: Promise<void> = Promise.resolve();
   const noticeWaits = (workspaceId: string): void => {
     noticing = noticing
       .then(async () => {
         const ids =
           posted.get(workspaceId) ??
-          new Set(
+          new Map(
             (await dependencies.notices.list()).notices
-              .filter((row) => row.store === "local" && row.workspaceId === workspaceId)
-              .map((row) => row.noticeId)
-              .filter((id) => id.startsWith(WAITING)),
+              .filter(
+                (row) =>
+                  row.store === "local" &&
+                  row.workspaceId === workspaceId &&
+                  row.noticeId.startsWith(WAITING),
+              )
+              .map((row) => [row.noticeId, row.target?.thread]),
           );
         posted.set(workspaceId, ids);
         const { agents } = await dependencies.readSettings();
+        const pending = new Set(states.pending(workspaceId));
         const waits = new Map(
           states
             .lines(workspaceId)
-            .filter((line) => line.state === "waiting-in-tool" && line.questionId !== null)
+            .filter((line) => line.threadWaiting && line.questionId !== null)
             .map((line) => [
               WAITING +
                 createHash("sha256")
@@ -170,8 +175,8 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
               line,
             ]),
         );
-        for (const id of ids)
-          if (!waits.has(id)) {
+        for (const [id, chat] of ids)
+          if (!waits.has(id) && !(chat !== undefined && pending.has(chat))) {
             await dependencies.notices.withdraw(id);
             ids.delete(id);
           }
@@ -186,7 +191,7 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
             target: { thread: line.chatThreadId },
             onlyHere: true,
           });
-          ids.add(id);
+          ids.set(id, line.chatThreadId);
         }
       })
       .catch((error: unknown) => dependencies.onError?.(error));

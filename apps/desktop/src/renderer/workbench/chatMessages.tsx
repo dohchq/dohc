@@ -275,7 +275,8 @@ export function useLandedReaction() {
       ),
     [],
   );
-  return { mark, beat: (key: string) => (landed.key === key ? landed.beat : 0) };
+  const done = useCallback(() => setLanded({ key: "", beat: 0 }), []);
+  return { mark, done, beat: (key: string) => (landed.key === key ? landed.beat : 0) };
 }
 
 function reactionerNames(records: readonly ChatReactionRecord[]): string {
@@ -682,6 +683,7 @@ export function MessageReactions(props: {
           >
             <span
               key={landed.beat(group.emoji)}
+              onAnimationEnd={landed.done}
               className={`inline-flex items-center gap-1 ${group.mine && landed.beat(group.emoji) > 0 ? "dohc-landed" : ""}`}
             >
               <span aria-hidden>{group.emoji}</span>

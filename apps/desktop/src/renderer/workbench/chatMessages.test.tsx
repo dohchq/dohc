@@ -1112,6 +1112,9 @@ describe("message reactions (WS-MU-C2)", () => {
     fireEvent.click(pill());
     expect(face().className).toContain("dohc-landed");
     expect(face()).not.toBe(first);
+
+    fireEvent(face(), new Event("webkitAnimationEnd", { bubbles: true }));
+    expect(face().className).not.toContain("dohc-landed");
   });
 
   it("adds a reaction from the quick-pick (reacting to an agent message)", () => {

@@ -438,6 +438,33 @@ describe("agent threads", () => {
     expect(posts).toEqual([]);
   });
 
+  it("puts in Notices the question a message waits in line behind", async () => {
+    const { agentThreads, tool, posts } = started(setup({ chief }));
+    tool.state = { ...tool.state, waitingOnPerson: true, questionId: "q-1", runs: [] };
+
+    agentThreads.watch(WORKSPACE);
+
+    await vi.waitFor(() => expect(posts).toHaveLength(1));
+    expect(agentThreads.lines(WORKSPACE)).toMatchObject([{ state: "in-line", questionId: "q-1" }]);
+  });
+
+  it("keeps a question's row while a newer message in its chat waits for its first look", async () => {
+    const { agentThreads, tool, posts, withdrawn, sent, arrive } = started(setup({ chief }));
+    tool.state = { ...tool.state, waitingOnPerson: true, questionId: "q-1", runs: working };
+    agentThreads.watch(WORKSPACE);
+    await vi.waitFor(() => expect(posts).toHaveLength(1));
+
+    arrive("m2");
+
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    await vi.waitFor(() =>
+      expect(agentThreads.lines(WORKSPACE)).toMatchObject([{ questionId: "q-1" }]),
+    );
+    await settled();
+    expect(withdrawn).toEqual([]);
+    expect(posts).toHaveLength(1);
+  });
+
   it("after a restart, keeps the row of a question that still waits and takes back one that ended", async () => {
     const before = started(setup({ chief }));
     before.tool.state = {
