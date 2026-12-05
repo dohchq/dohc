@@ -8,38 +8,7 @@ import type {
   WorkspaceHandle,
 } from "../protocol";
 
-export type DaemonErrorCode =
-  | ErrorCode
-  | "CONFLICT"
-  | "ORIGIN_DIVERGED"
-  | "SHARE_UNAVAILABLE"
-  | "KEY_ENVELOPE_MISSING"
-  | "EPOCH_SUPERSEDED"
-  | "IDENTITY_NOT_RECOGNIZED"
-  | "FORBIDDEN"
-  | "SHARE_READ_ONLY"
-  | "SHARE_OPERATION_REJECTED"
-  | "PAYLOAD_TOO_LARGE"
-  | "QUOTA_EXCEEDED"
-  | "RELAY_NO_PROGRESS"
-  | "BLOB_MISSING"
-  | "BLOB_REFERENCE_MISSING"
-  | "BLOB_INVALID"
-  | "IDENTITY_REQUIRED"
-  | "STREAM_IDENTITY_MISMATCH"
-  | "AUTHORSHIP_MISMATCH"
-  | "UNKNOWN_CHAT_OPERATION"
-  | "PRESENCE_CAPACITY"
-  | "SELF_SHARE"
-  | "AMBIGUOUS_SELECTOR"
-  | "INVALID_CHANNEL"
-  | "RELAY_METHOD_NOT_ALLOWED"
-  | "RELAY_INVALID_RESPONSE"
-  | "RELAY_HTTPS_REQUIRED";
-
-export interface DaemonWireError extends Omit<WireError, "code"> {
-  code: DaemonErrorCode;
-}
+export type DaemonErrorCode = ErrorCode;
 
 export interface DaemonRequesterClient {
   sendRequest(
@@ -91,7 +60,7 @@ export class DaemonRefusalError extends Error {
   readonly disposition: DaemonRefusalDisposition;
   override readonly cause: unknown;
 
-  constructor(wireError: DaemonWireError, cause: unknown) {
+  constructor(wireError: WireError, cause: unknown) {
     super(wireError.message);
     this.name = "DaemonRefusalError";
     this.wireCode = wireError.code;
@@ -440,47 +409,49 @@ export function isYdocOpenOperationCrashedRefusal(error: unknown): boolean {
 }
 
 // Every code the engine answers with. A crash report keeps only these.
-export const DAEMON_ERROR_CODES: readonly DaemonErrorCode[] = [
-  "AUTH_FAILED",
-  "PROTOCOL_VERSION_UNSUPPORTED",
-  "MALFORMED_FRAME",
-  "LIMIT_EXCEEDED",
-  "INVALID_ENVELOPE",
-  "METHOD_NOT_FOUND",
-  "INVALID_PARAMS",
-  "DEADLINE_EXCEEDED",
-  "CANCELLED",
-  "OVERLOADED",
-  "SESSION_EXPIRED",
-  "WORKSPACE_UNAVAILABLE",
-  "CONFLICT",
-  "ORIGIN_DIVERGED",
-  "SHARE_UNAVAILABLE",
-  "KEY_ENVELOPE_MISSING",
-  "EPOCH_SUPERSEDED",
-  "IDENTITY_NOT_RECOGNIZED",
-  "FORBIDDEN",
-  "SHARE_READ_ONLY",
-  "SHARE_OPERATION_REJECTED",
-  "PAYLOAD_TOO_LARGE",
-  "QUOTA_EXCEEDED",
-  "RELAY_NO_PROGRESS",
-  "BLOB_MISSING",
-  "BLOB_REFERENCE_MISSING",
-  "BLOB_INVALID",
-  "IDENTITY_REQUIRED",
-  "STREAM_IDENTITY_MISMATCH",
-  "AUTHORSHIP_MISMATCH",
-  "UNKNOWN_CHAT_OPERATION",
-  "PRESENCE_CAPACITY",
-  "SELF_SHARE",
-  "AMBIGUOUS_SELECTOR",
-  "INVALID_CHANNEL",
-  "RELAY_METHOD_NOT_ALLOWED",
-  "RELAY_INVALID_RESPONSE",
-  "RELAY_HTTPS_REQUIRED",
-  "INTERNAL",
-];
+const DAEMON_ERROR_CODE_SET: Record<ErrorCode, true> = {
+  AUTH_FAILED: true,
+  PROTOCOL_VERSION_UNSUPPORTED: true,
+  MALFORMED_FRAME: true,
+  LIMIT_EXCEEDED: true,
+  INVALID_ENVELOPE: true,
+  METHOD_NOT_FOUND: true,
+  INVALID_PARAMS: true,
+  DEADLINE_EXCEEDED: true,
+  CANCELLED: true,
+  OVERLOADED: true,
+  SESSION_EXPIRED: true,
+  WORKSPACE_UNAVAILABLE: true,
+  CONFLICT: true,
+  ORIGIN_DIVERGED: true,
+  SHARE_UNAVAILABLE: true,
+  KEY_ENVELOPE_MISSING: true,
+  EPOCH_SUPERSEDED: true,
+  IDENTITY_NOT_RECOGNIZED: true,
+  FORBIDDEN: true,
+  SHARE_READ_ONLY: true,
+  SHARE_OPERATION_REJECTED: true,
+  PAYLOAD_TOO_LARGE: true,
+  QUOTA_EXCEEDED: true,
+  RELAY_NO_PROGRESS: true,
+  BLOB_MISSING: true,
+  BLOB_REFERENCE_MISSING: true,
+  BLOB_INVALID: true,
+  IDENTITY_REQUIRED: true,
+  STREAM_IDENTITY_MISMATCH: true,
+  AUTHORSHIP_MISMATCH: true,
+  UNKNOWN_CHAT_OPERATION: true,
+  PRESENCE_CAPACITY: true,
+  SELF_SHARE: true,
+  AMBIGUOUS_SELECTOR: true,
+  INVALID_CHANNEL: true,
+  RELAY_METHOD_NOT_ALLOWED: true,
+  RELAY_INVALID_RESPONSE: true,
+  RELAY_HTTPS_REQUIRED: true,
+  INTERNAL: true,
+};
+
+export const DAEMON_ERROR_CODES = Object.keys(DAEMON_ERROR_CODE_SET) as readonly ErrorCode[];
 
 const RETRYABILITIES: readonly Retryability[] = [
   "no",
@@ -492,7 +463,7 @@ const RETRYABILITIES: readonly Retryability[] = [
 // This intentionally duck-types EngineClientError because the package cannot
 // import the desktop app. Source of truth:
 // packages/workspace-engine-client/src/daemon/engineClient.ts:422-447.
-function wireErrorFrom(error: unknown): DaemonWireError | null {
+function wireErrorFrom(error: unknown): WireError | null {
   if (!isRecord(error) || !isRecord(error.wireError)) return null;
   const candidate = error.wireError;
   if (
