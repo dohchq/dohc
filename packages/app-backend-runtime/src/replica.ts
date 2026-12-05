@@ -249,8 +249,8 @@ export async function createDatasetReplica(options: {
     // The row below makes this file current and cleanup then deletes the previous one,
     // so its bytes and its folder entry must reach the disk first.
     await sync(path, "r+");
-    // Node cannot open a folder for fsync on Windows.
-    if (process.platform !== "win32") await sync(root, "r");
+    // Windows flushes a folder only through a handle opened for writing; POSIX cannot open one that way.
+    await sync(root, process.platform === "win32" ? "r+" : "r");
     await readWorkers.invalidate(readWorkerKey);
     authorize(signal);
     db.prepare(

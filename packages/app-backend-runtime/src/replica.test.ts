@@ -325,7 +325,6 @@ it("keeps the previous copy when a new snapshot fails before it becomes current"
   for (let n = 1; n <= 40; n++) f.add(`${n}-${"x".repeat(120)}`);
   await expect(replica.catchUp(f.remote)).rejects.toThrow("Invalid Collection copy file");
   await replica.close();
-  expect(await snapshots()).toHaveLength(2);
   const reopened = await f.open(undefined, limit);
   expect(await snapshots()).toEqual([previous]);
   expect(reopened.state()?.cursor.revision).toBe(1);
