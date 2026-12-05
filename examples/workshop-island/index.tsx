@@ -92,6 +92,11 @@ const LAWS_REQUEST =
 
 interface Caption {
   readonly text: string;
+  // The beat a line belongs to, or null for a reaction to something that just happened.
+  readonly beat: number | null;
+}
+
+interface Shown extends Caption {
   readonly start: number;
   readonly until: number;
 }
@@ -110,7 +115,7 @@ function App() {
   const checked = useRef(false);
   const [started, setStarted] = useState(true);
   const [burst, setBurst] = useState(false);
-  const [caption, setCaption] = useState<Caption | null>(null);
+  const [caption, setCaption] = useState<Shown | null>(null);
   const [pointer, setPointer] = useState<Pointer | null>(null);
   const [parcel, setParcel] = useState<string | null>(null);
   const [title, setTitle] = useState(false);
@@ -125,7 +130,8 @@ function App() {
     beatStart: 0,
     introduced: new Set<number>(),
     hint: 0,
-    queue: [] as string[],
+    queue: [] as Caption[],
+    cut: false,
     settled: null as Island | null,
     effects: [] as Effect[],
     labels: false,
@@ -141,22 +147,40 @@ function App() {
     scene: "",
   });
 
-  // Captions: the keeper's lines queue and each stays long enough to read.
-  const say = useCallback((text: string | null, urgent = false) => {
-    if (!text) return;
-    const state = ui.current;
-    if (urgent) state.queue = [text, ...state.queue.filter((line) => line !== text)];
-    else if (!state.queue.includes(text)) state.queue.push(text);
-  }, []);
+  // Captions: each line stays long enough to read, but the keeper never falls behind the player. A beat's lines
+  // wait only while that beat is current, and a newer reaction replaces any older one still waiting.
+  const say = useCallback(
+    (text: string | readonly string[] | null, urgent = false, beat: number | null = null) => {
+      if (!text) return;
+      const state = ui.current;
+      const lines = (typeof text === "string" ? [text] : text).map((line) => ({
+        text: line,
+        beat,
+      }));
+      const kept = state.queue.filter(
+        (line) => line.beat === state.beat && !lines.some((next) => next.text === line.text),
+      );
+      state.queue = urgent ? [...lines, ...kept] : [...kept, ...lines];
+      if (urgent) state.cut = true;
+    },
+    [],
+  );
 
   useEffect(() => {
     const timer = window.setInterval(() => {
       const now = performance.now();
       setCaption((current) => {
-        if (current && now < current.until) return current;
-        const text = ui.current.queue.shift();
-        if (!text) return current && now < current.until + 400 ? current : null;
-        return { text, start: now, until: now + Math.max(2600, text.length * 62) };
+        const state = ui.current;
+        // An urgent line, or a beat that's over, ends the caption showing once it has been seen.
+        const stale =
+          current &&
+          (state.cut || (current.beat !== null && current.beat !== state.beat)) &&
+          now - current.start > 900;
+        if (current && now < current.until && !stale) return current;
+        state.cut = false;
+        const next = state.queue.shift();
+        if (!next) return current && now < current.until + 400 && !stale ? current : null;
+        return { ...next, start: now, until: now + Math.max(2600, next.text.length * 62) };
       });
     }, 120);
     return () => window.clearInterval(timer);
@@ -275,7 +299,7 @@ function App() {
         break;
       }
       case "say":
-        if (event.topic === "board") for (const line of BOARD) say(line);
+        if (event.topic === "board") say(BOARD, false, state.beat);
         else say(reaction(event.topic, event.detail), true);
         break;
       case "sfx":
@@ -445,14 +469,14 @@ function App() {
       const beat: Beat = BEATS[current]!;
       state.pointerShown = beat.pointer !== undefined && beat.pointerAfter === undefined;
       setPointer(state.pointerShown ? beat.pointer! : null);
-      if (state.introduced.has(current)) say(beat.again);
+      if (state.introduced.has(current)) say(beat.again, false, current);
       else if (state.barrelBurst) {
         state.introduced.add(current);
-        for (const line of beat.intro) say(line);
+        say(beat.intro, false, current);
       }
-      // The closing card follows the morning you make, not a load that's already morning.
+      // The closing card follows the morning you make, not a load that's already morning, and not one undone since.
       if (current === 8 && before && before.current < 8)
-        window.setTimeout(() => setEnding(true), 9000);
+        window.setTimeout(() => setEnding(ui.current.beat === 8), 9000);
       const k = state.keeper;
       const path = findPath(tileOf(k), beat.at, settled.ground);
       if (path && path.length < 40) k.path = path;
@@ -471,7 +495,7 @@ function App() {
     if (beat.autoHintAfter && !state.autoHinted && now - state.beatStart > beat.autoHintAfter) {
       state.autoHinted = true;
       state.hint = 1;
-      say(beat.hints[0]!);
+      say(beat.hints[0]!, false, current);
     }
   }
 
@@ -522,7 +546,7 @@ function App() {
       audio.current.sfx("burst");
       const current = g?.island.current ?? 1;
       state.introduced.add(current);
-      for (const line of BEATS[current]!.intro) say(line);
+      say(BEATS[current]!.intro, false, current);
     }
   }, [started, say]);
 
@@ -550,7 +574,7 @@ function App() {
     }
     const text = beat.hints[Math.min(state.hint, beat.hints.length - 1)];
     state.hint = Math.min(state.hint + 1, beat.hints.length);
-    say(text ?? null, true);
+    say(text ?? null, true, g.island.current);
   }, [say]);
 
   useEffect(() => {

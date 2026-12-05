@@ -173,8 +173,11 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   for (const effect of frame.effects) drawEffect(ctx, effect, now, light);
   drawLight(ctx, island, game.shown, light, now, frame.reducedMotion, { left, top, width, height });
   // What E or R would act on wears its line number, so the keyboard and the ledger always agree.
-  const focus =
-    game.heldThing() || !frame.barrelBurst ? null : (game.hover ?? game.reachableLine());
+  const focus = !frame.barrelBurst
+    ? null
+    : game.heldThing()
+      ? (game.boatInReach()?.line ?? null)
+      : (game.hover ?? game.reachableLine());
   if (frame.labels || focus !== null) drawLabels(ctx, game, frame.labels, focus, light, now);
 
   ctx.setTransform(scale, 0, 0, scale, 0, 0);

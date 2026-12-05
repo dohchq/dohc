@@ -74,7 +74,8 @@ export interface Visitor {
     end: number;
     region: Region;
   } | null;
-  warned: boolean;
+  // The line whose warning the gull already gave; it holds until you leave the water's edge.
+  warned: number | null;
 }
 
 export class Game {
@@ -106,7 +107,7 @@ export class Game {
       arrival: null,
       swimming: null,
       crossing: null,
-      warned: false,
+      warned: null,
     };
     // A load puts you on your region's shore, so anything the reload left mid-chain plays out first.
     const start = settle(things, world, this.player);
@@ -220,6 +221,9 @@ export class Game {
         return this.emit({ kind: "say", topic: "board" });
       return this.pickUp(target);
     }
+    // A boat in reach takes you and whatever you carry; the gull may have a say on the way.
+    const boat = this.boatInReach(line);
+    if (boat) return this.board(boat);
     const face = this.facingTile();
     const water = waterAt(face.x, face.y);
     if (water) return this.putIn(held, water);
@@ -258,6 +262,15 @@ export class Game {
       return this.board({ ...held, where: shore });
     }
     this.act(move(held, water));
+  }
+
+  // A boat on a strait shore that E, or a click on it, would board.
+  boatInReach(line: number | null = null): Thing | null {
+    const target = line ?? this.reachableLine();
+    const thing = target === null ? null : this.thing(target);
+    if (!thing || thing.line === this.heldThing()?.line) return null;
+    const shore = thing.where === "north-shore" || thing.where === "islet-shore";
+    return shore && has(this.kind(thing.word), "carries") ? thing : null;
   }
 
   private shoreUnder(): "north-shore" | "islet-shore" | null {
@@ -347,7 +360,6 @@ export class Game {
           onArrive();
         }
       : null;
-    v.warned = false;
     if (!best.length) {
       v.arrival?.();
       v.arrival = null;
@@ -430,8 +442,14 @@ export class Game {
     const shinyNearWater =
       held && island.is(held, "shiny") && !island.at("ledge").some((t) => island.is(t, "tasty"));
     const nextSpot = platformSpotAt(next.x, next.y);
-    if (shinyNearWater && nextSpot && OPEN_WATER.has(nextSpot) && v.path.length && !v.warned) {
-      v.warned = true;
+    if (
+      shinyNearWater &&
+      nextSpot &&
+      OPEN_WATER.has(nextSpot) &&
+      v.path.length &&
+      v.warned !== held.line
+    ) {
+      v.warned = held.line;
       v.path = [];
       v.arrival = null;
       this.gullAlert = now;
@@ -451,6 +469,7 @@ export class Game {
     const region = regionAt(v.tile.y);
     if (region !== island.region) this.crossRegion(region);
     const held = this.heldThing();
+    if (!nearOpenWater(v.tile)) v.warned = null;
     if (
       held &&
       island.is(held, "shiny") &&

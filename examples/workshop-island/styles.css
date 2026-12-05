@@ -243,7 +243,8 @@ body {
 .island-keys {
   position: absolute;
   left: 50%;
-  top: 14px;
+  /* Below the pointer row, so the two never cover each other on a narrow window. */
+  top: 60px;
   transform: translateX(-50%);
   margin: 0;
   padding: 6px 12px;

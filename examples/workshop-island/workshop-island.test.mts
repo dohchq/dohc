@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { Game } from "./game/game.ts";
 import { nextReaction, settle } from "./game/laws.ts";
 import { LANDINGS, SPOT_TILES, findPath, regionAt, type Ground, type Tile } from "./game/map.ts";
 import { Island } from "./game/progress.ts";
@@ -431,3 +432,23 @@ function seeded(seed: number): () => number {
     return state / 4294967296;
   };
 }
+
+describe("Workshop Island visitor", () => {
+  it("boards a raft with something in hand, rather than throwing it into the strait", () => {
+    const raft = 99;
+    const things = seeds().map((thing) =>
+      thing.line === LINES.visitor
+        ? { ...thing, where: "yard" }
+        : thing.line === LINES.map
+          ? { ...thing, where: "pack" }
+          : thing,
+    );
+    things.push({ line: raft, word: "raft", where: "north-shore", version: 1 });
+    const rules = withFlags({ raft: { floats: true, carries: true, art: "plank" } });
+    const game = new Game(things, rules, { send: async () => {}, read: async () => things });
+    game.interact(raft);
+    expect(game.visitor.crossing?.boat).toBe(raft);
+    expect(game.thing(raft)?.where).toBe("islet-shore");
+    expect(game.thing(LINES.map)?.where).toBe("pack");
+  });
+});
