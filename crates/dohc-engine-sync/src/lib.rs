@@ -89,8 +89,8 @@ pub use hosted::{
     commit_hosted_cursor, departed_hosted_documents, departed_hosted_materialization,
     departed_hosted_object_ids, forget_retired_hosted_file, hosted_document_parkable,
     inspect_held_document, is_hosted_replica, list_held_documents, park_hosted_document,
-    prove_held_document, read_hosted_replica, release_held_proof, retired_hosted_files,
-    shared_proof_failure,
+    prove_held_document, read_hosted_replica, ready_seed_target, release_held_proof,
+    retired_hosted_files, shared_proof_failure,
 };
 pub use hydration::{
     BlobContent, BlobHydration, BlobKind, MAX_INGEST_BLOB_BYTES, blob_ceiling, hydrate_blob_content,

@@ -76,6 +76,21 @@ pub fn is_hosted_replica(store: &EngineStore, workspace_id: &str) -> Result<bool
     store.read_with(|conn| is_hosted(conn, workspace_id))
 }
 
+pub fn ready_seed_target(
+    conn: &Connection,
+    key: &dohc_engine_collab::DocKey,
+    path: &str,
+) -> Result<bool, SyncError> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM hosted_documents d JOIN hosted_replicas r
+           USING(workspace_id,scope_generation) WHERE d.workspace_id=?1 AND d.object_id=?2
+             AND d.path=?3 AND d.state='ready')",
+        params![key.workspace_id, key.object_id, path],
+        |row| row.get(0),
+    )
+    .map_err(SyncError::corrupt)
+}
+
 /// The coordinate a hosted replica writes its next op at, or `None` for any
 /// other replica. Each hosted document publishes on its own line, so the
 /// relay's in-order rule holds one document's held History save back without

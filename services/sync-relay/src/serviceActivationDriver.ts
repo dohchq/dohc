@@ -1370,6 +1370,7 @@ export class ServiceActivationDriver {
                           "The note exceeds the seed builder's capacity.",
                         );
                       check();
+                      if (!canSeed()) throw new ServiceActivationStaleCut();
                       return built.update;
                     },
                   },
