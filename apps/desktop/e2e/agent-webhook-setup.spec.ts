@@ -171,7 +171,11 @@ test("an agent moves automations to the server and creates a webhook with only t
             endpointUrl = result.endpointUrl;
             return true;
           } catch (error) {
-            if (error instanceof DohcCliFailure && /synced|Collection/iu.test(error.stderr))
+            // With --json a refusal's reply is on stdout; other failures are on stderr.
+            if (
+              error instanceof DohcCliFailure &&
+              /synced|Collection/iu.test(error.stdout + error.stderr)
+            )
               return false;
             throw error;
           }

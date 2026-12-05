@@ -133,8 +133,11 @@ describe("document commands", () => {
       argv: ["document", "set-fields", "launch.md", "--field", "status=Done", "--json"],
       request: async () => ({ ok: false, reason: "That record is not in a Collection." }),
     });
-    expect(refused).toMatchObject({ exitCode: 1, stdout: "" });
-    expect(refused.stderr).toContain("That record is not in a Collection.");
+    expect(refused).toMatchObject({ exitCode: 1, stderr: "" });
+    expect(JSON.parse(refused.stdout)).toMatchObject({
+      ok: false,
+      reason: "That record is not in a Collection.",
+    });
     for (const [argv, refusal] of [
       [["launch.md"], "requires --field"],
       [["launch.md", "--field", "=Done"], "name=value"],
@@ -172,15 +175,24 @@ describe("document commands", () => {
   it.each(["read", "edit", "create"])(
     "reports %s refusals with exit 1, including JSON mode",
     async (verb) => {
-      for (const json of [[], ["--json"]]) {
+      const reason = "Document changed; read it again.";
+      for (const json of [false, true]) {
         const result = await executeCli({
-          argv: ["document", verb, "plan.md", ...(verb === "read" ? [] : ["--text", "x"]), ...json],
-          request: async () => ({ ok: false, reason: "Document changed; read it again." }),
+          argv: [
+            "document",
+            verb,
+            "plan.md",
+            ...(verb === "read" ? [] : ["--text", "x"]),
+            ...(json ? ["--json"] : []),
+          ],
+          request: async () => ({ ok: false, reason }),
         });
         expect(result).toEqual({
           exitCode: 1,
-          stdout: "",
-          stderr: "dohc: Document changed; read it again.\n",
+          stdout: json
+            ? `${JSON.stringify({ schemaVersion: 3, ok: false, reason }, null, 2)}\n`
+            : "",
+          stderr: json ? "" : `dohc: ${reason}\n`,
         });
       }
     },

@@ -206,13 +206,38 @@ describe("dataset CLI", () => {
           request: async () => ({ kind: "collections-refused", refusal }),
         });
       const words = "Choose which computer keeps this workspace's Collections.";
-      expect(await list({ kind: "unclaimed", words })).toEqual({
+      const refusal = { kind: "unclaimed", words };
+      const reply = { schemaVersion: 3, kind: "collections-refused", refusal };
+      expect(await list(refusal)).toEqual({
         exitCode: 1,
-        stdout: "",
-        stderr: `dohc: ${words}\n`,
+        stdout: json ? `${JSON.stringify(reply, null, 2)}\n` : "",
+        stderr: json ? "" : `dohc: ${words}\n`,
       });
     },
   );
+  it.each([false, true])("exits 1 on a refused request (JSON: %s)", async (json) => {
+    const refused = {
+      kind: "refused",
+      code: "path_rejected",
+      message: "savePath must be absolute",
+    };
+    expect(
+      await executeCli({
+        argv: [
+          "dataset",
+          "list",
+          JSON.stringify({ workspaceId: "workspace" }),
+          ...(json ? ["--json"] : []),
+        ],
+        env: {},
+        request: async () => refused,
+      }),
+    ).toEqual({
+      exitCode: 1,
+      stdout: json ? `${JSON.stringify({ schemaVersion: 3, ...refused }, null, 2)}\n` : "",
+      stderr: json ? "" : "dohc: savePath must be absolute\n",
+    });
+  });
   it("counts a computer's name in characters, as its record does, and takes a refusal's words at any length", () => {
     // 64 characters outside the BMP: 128 UTF-16 units.
     const name = "🐢".repeat(64),

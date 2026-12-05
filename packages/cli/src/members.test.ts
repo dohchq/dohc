@@ -268,22 +268,21 @@ describe("dohc members", () => {
   });
 
   it("exits with the refusal when the server lists no Members page", async () => {
-    for (const argv of [
-      ["members", "list"],
-      ["members", "list", "--json"],
-    ]) {
-      const result = await executeCli({
+    const run = (argv: string[]) =>
+      executeCli({
         argv,
         cwd: "/workspace",
         env: {},
         request: async () => ({ status: "refused" }),
       });
-      expect(result.exitCode, argv.join(" ")).toBe(1);
-      expect(result.stdout, argv.join(" ")).toBe("");
-      expect(result.stderr, argv.join(" ")).toContain(
-        "Your server does not list Members for this workspace and account.",
-      );
-    }
+    const result = await run(["members", "list"]);
+    expect(result).toMatchObject({ exitCode: 1, stdout: "" });
+    expect(result.stderr).toContain(
+      "Your server does not list Members for this workspace and account.",
+    );
+    const json = await run(["members", "list", "--json"]);
+    expect(json).toMatchObject({ exitCode: 1, stderr: "" });
+    expect(JSON.parse(json.stdout)).toEqual({ schemaVersion: 3, status: "refused" });
   });
 
   it("refuses a caller-supplied workspace or leave at socket parsing", () => {

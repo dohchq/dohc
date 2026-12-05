@@ -1122,25 +1122,9 @@ function verbReturns(command: string, name: string): string {
     if (!Object.hasOwn(cliResultSchemas, socketVerb))
       throw new Error(`dohc ${command} ${name} has no result schema.`);
     const result = jsonSchema(cliResultSchemas[socketVerb as CliSocketVerb], "output");
-    // Refusals exit with their reason instead of printing JSON.
-    const printed = (branches(result) ?? [result]).filter(
-      (branch) =>
-        ![
-          "file",
-          "history",
-          "version",
-          "document",
-          "collection",
-          "automation",
-          "webhook",
-          "notes",
-          "update",
-          "sync",
-          "account",
-          "workspace",
-        ].includes(command) || branch.properties?.ok?.const !== false,
+    const shapes = (branches(result) ?? [result]).map((branch) =>
+      shapeText(branch).replace(/^\{ /, "{ schemaVersion, "),
     );
-    const shapes = printed.map((branch) => shapeText(branch).replace(/^\{ /, "{ schemaVersion, "));
     const socketNote = command === "access" ? ` Uses socket verb \`${socketVerb}\`.` : "";
     return `With \`--json\`, prints ${shapes.map((shape) => `\`${shape}\``).join(" or ")}.${socketNote}`;
   }
@@ -1289,7 +1273,7 @@ Agent prompts and scripts depend on these names. Before launch, a rename replace
 - \`--json\` output carries \`schemaVersion: ${CLI_JSON_SCHEMA_VERSION}\`. A change to the shape of that output raises it.
 - The CLI and the app must be the same build. Otherwise the CLI stops with \`CLI/app version mismatch — restart the app\`.
 
-A tool or command that cannot do what was asked returns \`{ ok: false, reason }\`, or exits with status 1 and prints the reason. MCP marks such a result as an error.
+A tool or command that cannot do what was asked returns \`{ ok: false, reason }\`. MCP marks such a result as an error. The CLI exits with status 1 and prints the reason to stderr, or the whole reply with \`--json\`.
 
 A desktop MCP tool refuses an argument it does not take. The error names that argument and lists the ones the tool takes.
 

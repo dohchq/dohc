@@ -196,15 +196,17 @@ describe("dohc account delete", () => {
       "The server paused deletion after too many attempts. Wait a few minutes, then try again.",
     ],
   ])("exits with the %s refusal and without the password", async (code, reason) => {
-    for (const argv of [deleteArgv, [...deleteArgv, "--json"]]) {
-      const result = await executeCli({
+    const run = (argv: string[]) =>
+      executeCli({
         argv,
         env: {},
         readPassword: async () => PASSWORD,
         request: async () => ({ ok: false, code, reason }),
       });
-      expect(result).toEqual({ exitCode: 1, stdout: "", stderr: `dohc: ${reason}\n` });
-    }
+    expect(await run(deleteArgv)).toEqual({ exitCode: 1, stdout: "", stderr: `dohc: ${reason}\n` });
+    const json = await run([...deleteArgv, "--json"]);
+    expect(json).toMatchObject({ exitCode: 1, stderr: "" });
+    expect(JSON.parse(json.stdout)).toEqual({ schemaVersion: 3, ok: false, code, reason });
   });
 
   it("keeps the password out of a failure", async () => {

@@ -745,68 +745,23 @@ function buildCliRequest(
   }
 }
 
-// A verb that could not do what was asked exits with its reason. A refused
-// Try again for another computer's run adds the notice that names it.
+// A verb that could not do what was asked exits 1. Without --json its reason
+// goes to stderr; with --json the reply prints whole, so its fields survive.
+// A refused Try again for another computer's run adds the notice that names it.
 function refusal(verb: string, result: CliResultByVerb[keyof CliResultByVerb]): string | null {
   if (verb === "members")
     return (result as CliResultByVerb["members"]).status === "refused" ? MEMBERS_REFUSED : null;
   if (result !== null && "kind" in result && result.kind === "collections-refused") {
     return result.refusal.words;
   }
+  if (result !== null && "kind" in result && result.kind === "refused")
+    return result.message || result.code;
   if (result === null || !("ok" in result) || result.ok !== false || !("reason" in result))
     return null;
   return "notice" in result && result.notice
     ? `${result.reason} ${result.notice.title}: ${result.notice.body}`
     : result.reason;
 }
-
-const REFUSING_VERBS = new Set([
-  "members",
-  "heldNoteChange",
-  "dataset",
-  "fileDuplicate",
-  "historyOperation",
-  "historyUndo",
-  "versionList",
-  "versionCompare",
-  "versionConflicts",
-  "versionCreate",
-  "versionSwitch",
-  "versionMerge",
-  "versionUpdate",
-  "versionArchive",
-  "versionResolve",
-  "accountDelete",
-  "moments",
-  "moment",
-  "documentRead",
-  "documentHeld",
-  "documentEdit",
-  "documentCreate",
-  "collectionQuery",
-  "collectionRecord",
-  "collectionCreateRecord",
-  "collectionSetFields",
-  "fileChats",
-  "fileChatStart",
-  "liveKeptEdits",
-  "workspaceStatus",
-  "saveRecoveryCopy",
-  "retryKeptEdits",
-  "stopAgain",
-  "keepOutsideChange",
-  "liveDocuments",
-  "liveStop",
-  "automationRuns",
-  "automationRun",
-  "automationRetry",
-  "automationButtons",
-  "automationPress",
-  // A declared write answers a refusal as { ok: false, reason }.
-  ...Object.values(DECLARED_WRITES).flatMap(({ cli, socket }) =>
-    "none" in cli ? [] : [socket.verb],
-  ),
-]);
 
 function jsonOutput(result: object | null): string {
   return JSON.stringify({ schemaVersion: CLI_JSON_SCHEMA_VERSION, ...result }, null, 2);
@@ -913,8 +868,8 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
         });
       }
       if (options.signal?.aborted) return { exitCode: 0, stdout: "", stderr: "" };
-      const refused = REFUSING_VERBS.has(command.verb) ? refusal(command.verb, result) : null;
-      if (refused !== null) throw new DohcCliError(refused);
+      const refused = refusal(command.verb, result);
+      if (refused !== null && !command.json) throw new DohcCliError(refused);
       const output = command.json
         ? result === null
           ? "null"
@@ -938,11 +893,12 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
       }
       return {
         exitCode:
-          result !== null &&
-          (("remaining" in result && result.remaining.length > 0) ||
-            ("kind" in result && result.kind === "partial") ||
-            ("kind" in result && result.kind === "frontendVerified" && !result.ok) ||
-            ("disconnectError" in result && result.disconnectError !== null))
+          refused !== null ||
+          (result !== null &&
+            (("ok" in result && result.ok === false) ||
+              ("remaining" in result && result.remaining.length > 0) ||
+              ("kind" in result && result.kind === "partial") ||
+              ("disconnectError" in result && result.disconnectError !== null)))
             ? 1
             : 0,
         // Markdown prints byte for byte so redirection preserves it.
