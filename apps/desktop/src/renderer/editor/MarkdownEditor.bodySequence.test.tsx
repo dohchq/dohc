@@ -209,8 +209,10 @@ describe("MarkdownEditor on a format-2 note", () => {
     const landed = () => boxes().map((box) => box.classList.contains("dohc-landed"));
     expect(landed()).toEqual([false, false, false]);
 
-    act(() => boxes()[0]!.click());
+    const ticked = boxes()[0]!;
+    await act(async () => ticked.click());
     expect(yDocToMarkdown(ydoc)).toBe("- [x] Milk\n- [x] Eggs\n- [ ] Tea\n");
+    expect(boxes()[0]).toBe(ticked);
     expect(landed()).toEqual([true, false, false]);
 
     act(() => boxes()[1]!.click());

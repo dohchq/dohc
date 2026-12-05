@@ -306,6 +306,17 @@ const TABLE_EXTENSION = DohcMarkdownTable.configure({
   // remove it. Tiptap otherwise turns that selection into a cell selection.
   allowTableNodeSelection: true,
 });
+const LandingTaskItem = DohcTaskItem.extend({
+  addNodeView() {
+    const render = this.parent?.();
+    if (!render) return null;
+    return (props) => ({
+      ...render(props),
+      ignoreMutation: (mutation) =>
+        mutation.type === "attributes" && mutation.target instanceof HTMLInputElement,
+    });
+  },
+});
 const STATIC_EDITOR_EXTENSIONS = [
   RedoKeys,
   ListConversions,
@@ -313,7 +324,7 @@ const STATIC_EDITOR_EXTENSIONS = [
   MarkdownListItem,
   MarkdownOrderedList,
   MarkdownTaskList,
-  DohcTaskItem,
+  LandingTaskItem,
   TableKit.configure({ table: false }),
   TABLE_EXTENSION,
 ];
