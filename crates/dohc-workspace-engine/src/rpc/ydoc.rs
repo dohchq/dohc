@@ -1635,7 +1635,7 @@ impl EngineService {
                     other => map_runtime(RuntimeError::Collab(other)),
                 })?;
         if params.require_exact_seed && self.configured_live_host.get().is_some() {
-            let held = Arc::clone(&open);
+            let held = open.actor.location();
             let key = probe.key.clone();
             let path = params.path.clone();
             let ready = tokio::task::spawn_blocking(move || {
