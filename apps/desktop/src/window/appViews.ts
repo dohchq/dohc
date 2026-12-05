@@ -563,8 +563,8 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
             beginOpenCollection: () => {
               if (!focusedPress()) return;
               const press = entry.lastPress;
+              // The open's operation has ended by now. The tab's own lifetime guards a request.
               return (target) => {
-                operation.assertCurrent();
                 if (entry.lastPress !== press || !focusedPress() || entry.owner.isDestroyed())
                   return false;
                 entry.lastPress = undefined;

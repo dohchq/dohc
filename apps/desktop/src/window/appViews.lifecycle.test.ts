@@ -54,10 +54,15 @@ function fixture() {
     window as unknown as Electron.BrowserWindow,
   );
   const lifetime = new AbortController();
+  // Like main's workspace lease, an operation ends when its call returns.
+  let operationEnded = false;
   const operation = {
     workspace: { workspaceId: "w" },
     signal: lifetime.signal,
-    assertCurrent: () => lifetime.signal.throwIfAborted(),
+    assertCurrent: () => {
+      if (operationEnded) throw Error("This operation ended. Try again.");
+      lifetime.signal.throwIfAborted();
+    },
   };
   const launches: Array<{
     url: string;
@@ -102,7 +107,12 @@ function fixture() {
       assertTrustedSender: () => {},
       withActiveWorkspace: async (_event, workspaceId, _message, work) => {
         if (workspaceId !== "w") throw Error("Wrong workspace");
-        return work(operation);
+        operationEnded = false;
+        try {
+          return await work(operation);
+        } finally {
+          operationEnded = true;
+        }
       },
     },
     appViewOperations,
@@ -261,6 +271,11 @@ it("uses one current press to open a Collection from a focused app view", async 
   });
   expect(begin()).toBeUndefined();
   expect(show(target)).toBe(false);
+  guest.emit("before-input-event", {}, { type: "keyDown", key: "Enter", code: "Enter" });
+  const late = begin()!;
+  await f.manager.closeWorkspace("w");
+  expect(late(target)).toBe(false);
+  expect(f.owner.send).toHaveBeenCalledOnce();
 });
 it("creates no launch or guest authorization without an active approval", async () => {
   const f = fixture();
