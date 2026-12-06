@@ -7,6 +7,7 @@
 - [Back up and recover your server](how-to/self-host-recovery.md).
 - [Build with Claude Code, Codex, or another agent](how-to/build-with-agents.md) (and the [public dohc Agent Skill](../skills/dohc/SKILL.md)).
 - [Create app data and connected forms](how-to/app-backend.md).
+- [Preview HTML and SVG visuals](reference/visuals.md).
 - [Use dohc through the CLI, MCP, and app channel](reference/cli-mcp-sdk.md).
 - [Use the built-in app kit](reference/app-kit.md).
 - [Edit versioned workspace files](reference/workspace-file-versions.md).

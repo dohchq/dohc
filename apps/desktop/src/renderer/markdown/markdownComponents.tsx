@@ -1,9 +1,10 @@
-import type { ComponentProps, CSSProperties, ReactNode } from "react";
+import { useContext, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 import type { ElementContent } from "hast";
 import type { ExtraProps } from "react-markdown";
 import { CODE_LANGUAGE_OPTIONS, cleanCodeLanguage } from "../editor/codeLanguages";
 import { TABLE_CELL_MIN_WIDTH } from "../editor/tableSizing";
 import { CopyButton } from "../ui/CopyButton";
+import { MarkdownVisualContext, VisualBlock } from "./VisualBlock";
 
 type Children = { children?: ReactNode };
 type Cell = Children & { style?: CSSProperties };
@@ -33,11 +34,15 @@ function codeLanguage(code: ElementContent | undefined): string {
 }
 
 function CodeBlock({ node, ...pre }: ComponentProps<"pre"> & ExtraProps) {
+  const workspaceId = useContext(MarkdownVisualContext);
   const code = node?.children.find((child) => child.type === "element");
   const language = codeLanguage(code);
+  const normalized = language.toLowerCase();
+  const source = code ? hastText(code).replace(/\n$/u, "") : "";
+  const copyButton = <CopyButton iconOnly label="Copy code" getText={() => source} />;
   const label =
     CODE_LANGUAGE_OPTIONS.find((option) => option.value === language)?.label ?? language;
-  return (
+  const plainBlock = (
     <>
       <div className="dohc-code-block-toolbar">
         <div className="dohc-code-block-toolbar-left">
@@ -48,15 +53,23 @@ function CodeBlock({ node, ...pre }: ComponentProps<"pre"> & ExtraProps) {
           ) : null}
         </div>
         {/* remark ends a fence's text with a newline the editor's block does not hold. */}
-        <CopyButton
-          iconOnly
-          label="Copy code"
-          getText={() => (code ? hastText(code).replace(/\n$/u, "") : "")}
-        />
+        {copyButton}
       </div>
       <pre {...pre} />
     </>
   );
+  if (normalized === "svg" || (normalized === "html-preview" && workspaceId)) {
+    return (
+      <VisualBlock
+        language={normalized}
+        source={source}
+        workspaceId={workspaceId}
+        actions={copyButton}
+        fallback={plainBlock}
+      />
+    );
+  }
+  return plainBlock;
 }
 
 export const MARKDOWN_COMPONENTS = {

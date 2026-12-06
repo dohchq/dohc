@@ -26,19 +26,32 @@ type MermaidBlock = {
    *  attaches. */
   end: number;
   text: string;
+  language?: string;
 };
+
+const isMermaidLanguage = (language: string) => language === "mermaid";
 
 /** Pure: walk the doc, return every `codeBlock` with `language: "mermaid"`. */
 export function computeMermaidBlocks(doc: ProseMirrorNode): MermaidBlock[] {
-  return mermaidBlocksBetween(doc, 0, doc.content.size);
+  return mermaidBlocksBetween(doc, 0, doc.content.size).map(({ pos, end, text }) => ({
+    pos,
+    end,
+    text,
+  }));
 }
 
-function mermaidBlocksBetween(doc: ProseMirrorNode, from: number, to: number): MermaidBlock[] {
+export function mermaidBlocksBetween(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number,
+  matches: (language: string) => boolean = isMermaidLanguage,
+): MermaidBlock[] {
   const blocks: MermaidBlock[] = [];
   doc.nodesBetween(from, to, (node, pos) => {
     if (!isCodeBlockNode(node)) return !node.isTextblock; // inline content holds no codeBlock
-    if (normalizeLanguage(node.attrs.language) !== "mermaid") return false;
-    blocks.push({ pos, end: pos + node.nodeSize, text: node.textContent });
+    const language = normalizeLanguage(node.attrs.language);
+    if (!matches(language)) return false;
+    blocks.push({ pos, end: pos + node.nodeSize, text: node.textContent, language });
     return false; // codeBlock content is plain text — nothing to descend into
   });
   return blocks;
@@ -64,6 +77,7 @@ export type MermaidWidgetEntry = {
   pos: number;
   end: number;
   text: string;
+  language?: string;
 };
 
 /** Pure: reconcile the previous frame's widget entries against the freshly
@@ -84,7 +98,10 @@ export function reconcileMermaidEntries(
     const mapped = mapPos(entry.pos);
     if (mapped !== null && !byMappedPos.has(mapped)) byMappedPos.set(mapped, entry);
   }
-  const placed = blocks.map((block) => byMappedPos.get(block.pos));
+  const placed = blocks.map((block) => {
+    const found = byMappedPos.get(block.pos);
+    return found && found.language === block.language ? found : undefined;
+  });
   // A remote update replaces the whole document, so its steps place no fence
   // inside it. There a fence keeps the id of an unplaced fence with the same
   // text.
@@ -92,19 +109,20 @@ export function reconcileMermaidEntries(
   const byText = new Map<string, { entries: MermaidWidgetEntry[]; next: number }>();
   for (const entry of previous) {
     if (used.has(entry)) continue;
-    const bucket = byText.get(entry.text);
+    const key = `${entry.language ?? ""}\0${entry.text}`;
+    const bucket = byText.get(key);
     if (bucket) bucket.entries.push(entry);
-    else byText.set(entry.text, { entries: [entry], next: 0 });
+    else byText.set(key, { entries: [entry], next: 0 });
   }
-  const sameText = (text: string) => {
-    const bucket = byText.get(text);
+  const sameText = (block: MermaidBlock) => {
+    const bucket = byText.get(`${block.language ?? ""}\0${block.text}`);
     return bucket && bucket.next < bucket.entries.length
       ? bucket.entries[bucket.next++]
       : undefined;
   };
   return blocks.map((block, index) => {
-    const match = placed[index] ?? sameText(block.text);
-    return { id: match?.id ?? nextId(), pos: block.pos, end: block.end, text: block.text };
+    const match = placed[index] ?? sameText(block);
+    return { ...block, id: match?.id ?? nextId() };
   });
 }
 
@@ -123,6 +141,7 @@ export function updateMermaidEntries(
   doc: ProseMirrorNode,
   nextId: () => string,
   steps?: Mappable,
+  matches: (language: string) => boolean = isMermaidLanguage,
 ): {
   entries: readonly MermaidWidgetEntry[];
   changed: boolean;
@@ -139,7 +158,7 @@ export function updateMermaidEntries(
     else if (entry.pos >= range.toBefore) tail.push(entry);
     else touched.push(entry);
   }
-  const blocks = mermaidBlocksBetween(doc, Math.max(0, range.from - 1), range.to).filter(
+  const blocks = mermaidBlocksBetween(doc, Math.max(0, range.from - 1), range.to, matches).filter(
     (block) => block.end >= range.from,
   );
   const shift = range.to - range.toBefore;
@@ -369,7 +388,7 @@ export async function renderMermaidDiagram(id: string, source: string): Promise<
 
 /** Click-on-diagram (or programmatic) entry point back into the source —
  *  mirrors the wikilink pill's "click to edit" affordance. */
-function focusMermaidSource(view: EditorView, blockPos: number): void {
+export function focusMermaidSource(view: EditorView, blockPos: number): void {
   const target = Math.min(blockPos + 1, view.state.doc.content.size);
   const $pos = view.state.doc.resolve(target);
   view.dispatch(view.state.tr.setSelection(TextSelection.near($pos)).scrollIntoView());
@@ -509,7 +528,10 @@ type MermaidPluginState = {
 
 const NO_EXPANDED: readonly string[] = [];
 
-function expandedIds(entries: readonly MermaidWidgetEntry[], cursorPos: number): readonly string[] {
+export function expandedIds(
+  entries: readonly MermaidWidgetEntry[],
+  cursorPos: number,
+): readonly string[] {
   let found: string[] | null = null;
   for (const entry of entries) {
     if (cursorPos < entry.pos) break;
@@ -521,7 +543,7 @@ function expandedIds(entries: readonly MermaidWidgetEntry[], cursorPos: number):
   return found ?? NO_EXPANDED;
 }
 
-function sameIds(a: readonly string[], b: readonly string[]): boolean {
+export function sameIds(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((id, index) => id === b[index]);
 }
 
@@ -533,12 +555,9 @@ export function makeMermaidPreviewPlugin(render: MermaidRenderFn = renderMermaid
     state: {
       init(_, instance) {
         let seq = 0;
-        const entries = computeMermaidBlocks(instance.doc).map((block) => ({
-          id: `m${seq++}`,
-          pos: block.pos,
-          end: block.end,
-          text: block.text,
-        }));
+        const entries = mermaidBlocksBetween(instance.doc, 0, instance.doc.content.size).map(
+          (block) => ({ ...block, id: `m${seq++}` }),
+        );
         const cursorPos = instance.selection.from;
         return {
           seq,
