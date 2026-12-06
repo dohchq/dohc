@@ -130,7 +130,8 @@ for (const theme of ["light", "dark"] as const) {
       const publication = page.getByTestId("app-publication-dialog");
       const approve = publication.getByTestId("staged-app-approve");
       await expect(approve).toHaveText("Approve and open", { timeout: 120_000 });
-      await expect(page.getByRole("tab", { name: /Workshop Island/i })).toBeVisible();
+      // An app's tab carries its folder's name.
+      await expect(page.getByRole("tab", { name: /workshop-island/ })).toBeVisible();
       await stat(join(workspace.rootPath, "workshop-island", "app.publish.json"));
       await shoot(page, `workshop-island-add-review-${theme}`);
       await approve.click();
