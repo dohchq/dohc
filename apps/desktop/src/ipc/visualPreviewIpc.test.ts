@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createVisualPreviewHost } from "../security/visualPreviewHost";
+import { createVisualPreviewHost, visualFramePage } from "../security/visualPreviewHost";
 import { createOwnedWorkspaceFileReader } from "../workspaces/ownedWorkspaceFileReader";
 import type { ShareMountRecord } from "../workspaces/registryStore";
 import type { ShareViewFiles } from "../workspaces/shareViewFiles";
@@ -70,7 +70,7 @@ describe("visual preview openFile", () => {
     const opened = await openFile("charts/sales.html");
     expect(opened).toMatchObject({ kind: "opened", offline: false });
     if (opened.kind !== "opened") throw new Error("not opened");
-    expect(await served(opened.url)).toEqual({ status: 200, body: CHART });
+    expect(await served(opened.url)).toEqual({ status: 200, body: visualFramePage(CHART) });
     await expect(openFile("charts/cdn.htm")).resolves.toMatchObject({ offline: true });
     expect(read).not.toHaveBeenCalled();
   });
@@ -87,7 +87,7 @@ describe("visual preview openFile", () => {
 
     const opened = await openFile("shared-with-me/alice/chart.html");
     if (opened.kind !== "opened") throw new Error("not opened");
-    expect(await served(opened.url)).toEqual({ status: 200, body: CHART });
+    expect(await served(opened.url)).toEqual({ status: 200, body: visualFramePage(CHART) });
     expect(read).toHaveBeenCalledWith(
       { kind: "mount", workspaceId: "ws-host", shareId: MOUNT.shareId },
       { kind: "text", path: "chart.html" },
