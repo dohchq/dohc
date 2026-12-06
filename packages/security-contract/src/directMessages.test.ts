@@ -41,9 +41,12 @@ describe("direct message attachment contract", () => {
     expect(DIRECT_ROUTES.sendAttached).toBe("/sync/direct/send-attached");
   });
 
-  it("validates filenames (blocking path separators, controls, and bidi format chars) and MIME types", () => {
+  it("validates filenames (allowing Unicode joiners while blocking path separators, controls, and bidi controls) and MIME types", () => {
     expect(isDirectAttachmentFilename("report (final).pdf")).toBe(true);
     expect(isDirectAttachmentFilename("写真.png")).toBe(true);
+    expect(isDirectAttachmentFilename("Family-👩‍👧.png")).toBe(true);
+    expect(isDirectAttachmentFilename("گزارش‌ها.pdf")).toBe(true);
+    expect(isDirectAttachmentFilename("می‌خواهم.pdf")).toBe(true);
     expect(isDirectAttachmentFilename("")).toBe(false);
     expect(isDirectAttachmentFilename("   ")).toBe(false);
     expect(isDirectAttachmentFilename(".")).toBe(false);
@@ -52,7 +55,7 @@ describe("direct message attachment contract", () => {
     expect(isDirectAttachmentFilename("a\\b.txt")).toBe(false);
     expect(isDirectAttachmentFilename("bad\x00name.txt")).toBe(false);
     expect(isDirectAttachmentFilename("photo\u202Egnp.exe")).toBe(false);
-    expect(isDirectAttachmentFilename("hidden\u200B.txt")).toBe(false);
+    expect(isDirectAttachmentFilename("spoof\u2066.txt")).toBe(false);
     expect(isDirectAttachmentFilename("x".repeat(DIRECT_FILENAME_MAX_CHARS + 1))).toBe(false);
 
     expect(isDirectAttachmentMimeType("image/png")).toBe(true);

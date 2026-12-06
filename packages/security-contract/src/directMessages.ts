@@ -25,7 +25,7 @@ export const DIRECT_ACTIVITY_MAX_WAIT_MS = 25_000;
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/u;
 const MIME_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/u;
-const CONTROL_CHARS = /[\u0000-\u001f\u007f\p{Cf}]/u;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 
 /** A conversation, message, or attachment id. */
 export function isDirectId(value: unknown): value is string {
