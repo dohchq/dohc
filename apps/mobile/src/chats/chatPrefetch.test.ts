@@ -70,7 +70,7 @@ describe("the chats warmed before they open", () => {
         key: "ws:ws-other",
         title: "Other",
         defaultCollapsed: true,
-        otherWorkspace: true,
+        workspaceId: "ws-other",
         rows: [
           { id: "g-other", kind: "group", name: "design", unread: false, workspaceId: "ws-other" },
         ],

@@ -542,6 +542,22 @@ describe("workspace summary changes", () => {
       expect(JSON.parse(screen.getByTestId("share-summary").textContent!)).toEqual(shareView);
     },
   );
+
+  it("refreshes the workspace registry when summaryChanged arrives for an inactive workspace", async () => {
+    const h = setup();
+    render(<DesktopRoot />);
+    await screen.findByTestId("workspace-shell");
+    expect(screen.getByTestId("active-workspace").textContent).toBe("a");
+    const callsBefore = h.getWorkspaceRegistry.mock.calls.length;
+
+    const endedShare = { granterEmail: null, membership: true as const, ended: true };
+    h.replace([workspace("a"), { ...workspace("b"), shareView: endedShare }]);
+    await act(async () => h.emit({ workspaceId: "b", summaryChanged: true }));
+
+    expect(h.getWorkspaceRegistry).toHaveBeenCalledTimes(callsBefore + 1);
+    fireEvent.click(screen.getByRole("button", { name: "Switch to b" }));
+    expect(JSON.parse(screen.getByTestId("share-summary").textContent!)).toEqual(endedShare);
+  });
 });
 
 beforeEach(() => {

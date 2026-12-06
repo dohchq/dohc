@@ -129,6 +129,7 @@ import {
   type SidebarPanelCache,
 } from "./shell/sidebarCache";
 import { clearChatViewCache, emptyChatViewCache } from "./workbench/chatViewCache";
+import { clearWorkspaceChatsCache } from "./workbench/workspaceChatsCache";
 import { ShellTitlebar } from "./shell/ShellTitlebar";
 import { useWorkspaceTrust } from "./useWorkspaceTrust";
 import { RestrictedAgentsBand, TRUST_READ_FAILED_MESSAGE } from "./RestrictedMode";
@@ -8743,6 +8744,7 @@ function WorkspaceShell(props: {
           };
           clearAccountScopedSidebarCache(sidebarCacheRef.current.cache);
           clearChatViewCache(chatViewCacheRef.current);
+          clearWorkspaceChatsCache();
         }
         chatViewCacheRef.current.home = null;
         const epoch = cloudSessionRef.current.epoch;
@@ -8842,6 +8844,7 @@ function WorkspaceShell(props: {
     onSaveUserSettings: saveUserSettingsFromChats,
     workspacePath: props.workspace.rootPath,
     onAgentWaitsForTrust: trustForHeldAgent,
+    workspace: props.workspace,
     workspaces: props.workspaces,
     accountKey: sidebarAccountKey,
     onSwitchWorkspace: props.onSwitchWorkspace,

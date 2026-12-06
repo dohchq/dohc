@@ -1,3 +1,4 @@
+import { workspaceWords } from "@dohc/interface-words/workspace";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccountWorkspace } from "../server/api";
 import { createCacheRows, type CacheRows, type SavedView } from "../server/cacheRows";
@@ -5,10 +6,12 @@ import { keptDisk } from "../server/testKeptDisk";
 import { cacheScope, createReadCache, views } from "../server/workspaceData";
 import type { ChatGroup } from "../server/workspaceReads";
 import {
+  buildChatsListItems,
   buildOtherWorkspaceSections,
   otherChatWorkspaces,
   readOtherWorkspaceChats,
 } from "./otherWorkspaceChats";
+import type { ChatRowData } from "./types";
 
 const made: CacheRows[] = [];
 afterEach(async () => {
@@ -56,17 +59,22 @@ const savedChats = (groups: readonly ChatGroup[]): SavedView => ({
   stale: false,
 });
 
-describe("mobile cross-workspace chats from cache.db", () => {
-  it("reads other showOnPhone && canOpen workspaces strictly from cache.db with zero network calls and strips unread counts", async () => {
+const toRow = (g: ChatGroup, workspaceId: string): ChatRowData => ({
+  id: g.id,
+  kind: g.kind === "dm" ? "person" : g.kind,
+  name: g.name,
+  unread: g.unreadCount > 0,
+  ...(g.unreadCount > 0 ? { count: g.unreadCount } : {}),
+  workspaceId,
+});
+
+describe("mobile cross-workspace chats strictly from cache.db", () => {
+  it("reads other showOnPhone && canOpen workspaces strictly from cache.db with zero network calls, strips unread counts, and omits legacy DMs", async () => {
     const disk = keptDisk();
     const files = createCacheRows(disk.cache.launch(), { now: () => 100 });
     made.push(files);
 
-    const signIn = {
-      origin: "https://relay.example",
-      userId: "user-1",
-      isCurrent: () => true,
-    };
+    const signIn = { origin: "https://relay.example", userId: "user-1", isCurrent: () => true };
     const wsA = workspace("ws-a", "Alpha");
     const wsB = workspace("ws-b", "Beta");
     const wsC = workspace("ws-c", "Gamma");
@@ -75,11 +83,11 @@ describe("mobile cross-workspace chats from cache.db", () => {
     const wsJoined = workspace("ws-joined", "SharedTeam", { role: "member" });
     const list = [wsA, wsB, wsC, wsHidden, wsClosed, wsJoined];
 
-    // Populate cache.db for wsB (with unread counts and an archived chat), wsHidden, wsClosed, wsJoined, and another account.
     files.write(cacheScope(signIn, "ws-b"), () => ({
       views: [
         savedChats([
           group("g-agent", "Assistant", "agent", { unreadCount: 4 }),
+          group("g-dm", "Legacy Person", "dm", { unreadCount: 6 }),
           group("g-design", "design", "group", { unreadCount: 9 }),
           group("g-old", "Old Agent", "agent", { unreadCount: 2, archived: true }),
         ]),
@@ -94,7 +102,6 @@ describe("mobile cross-workspace chats from cache.db", () => {
     files.write(cacheScope(signIn, "ws-joined", "member"), () => ({
       views: [savedChats([group("g-team", "announcements", "group", { unreadCount: 3 })])],
     }));
-    // Different account's cache under same workspace ID ws-c must never bleed in.
     files.write(
       cacheScope({ origin: "https://relay.example", userId: "user-other" }, "ws-c"),
       () => ({ views: [savedChats([group("g-leak", "other-account-secret")])] }),
@@ -112,32 +119,25 @@ describe("mobile cross-workspace chats from cache.db", () => {
 
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(read).not.toBeNull();
-      expect([...read!.keys()].sort()).toEqual(["ws-b", "ws-joined"]);
+      expect([...read!.keys()].sort()).toEqual(
+        [cacheScope(signIn, "ws-b"), cacheScope(signIn, "ws-joined", "member")].sort(),
+      );
 
-      const sections = buildOtherWorkspaceSections(list, "ws-a", read!);
+      const sections = buildOtherWorkspaceSections(signIn, list, "ws-a", read!, toRow);
       expect(sections.map((s) => s.title)).toEqual(["Beta", "Gamma", "SharedTeam"]);
-      expect(sections.every((s) => s.defaultCollapsed && s.otherWorkspace)).toBe(true);
+      expect(sections.every((s) => s.defaultCollapsed && s.workspaceId)).toBe(true);
 
-      // Beta: cached Groups then Agents, archived excluded, unread & count stripped.
-      const beta = sections[0]!;
-      expect(beta.openAction).toBeUndefined();
-      expect(beta.rows).toEqual([
+      // Beta: Groups then Agents, archived & legacy dm excluded, unread & count stripped.
+      expect(sections[0]?.rows).toEqual([
         { id: "g-design", kind: "group", name: "design", unread: false, workspaceId: "ws-b" },
         { id: "g-agent", kind: "agent", name: "Assistant", unread: false, workspaceId: "ws-b" },
       ]);
-      expect(beta.rows.every((r) => r.unread === false && r.count === undefined)).toBe(true);
 
-      // Gamma: uncached for this account (other account's row ignored) -> "Open to load chats".
-      const gamma = sections[1]!;
-      expect(gamma.rows).toEqual([]);
-      expect(gamma.openAction).toEqual({
-        workspaceId: "ws-c",
-        label: "Open to load chats",
-      });
+      // Gamma: uncached for this account -> rows: null ("Open to load chats").
+      expect(sections[1]?.rows).toBeNull();
 
-      // SharedTeam: joined role scope matched, unread stripped.
-      const shared = sections[2]!;
-      expect(shared.rows).toEqual([
+      // SharedTeam: member scope matched, unread stripped.
+      expect(sections[2]?.rows).toEqual([
         {
           id: "g-team",
           kind: "group",
@@ -151,31 +151,87 @@ describe("mobile cross-workspace chats from cache.db", () => {
     }
   });
 
-  it("reads recently visited workspaces from in-memory ReadCache before debounced SQLite flush", async () => {
+  it("B4: does not read rows that exist only in in-memory ReadCache and are not persisted in cache.db", async () => {
     const disk = keptDisk();
     const files = createCacheRows(disk.cache.launch(), { now: () => 100 });
     made.push(files);
-    const cache = createReadCache(files);
+    const memoryCache = createReadCache(files);
 
     const signIn = { origin: "https://relay.example", userId: "user-1", isCurrent: () => true };
     const wsA = workspace("ws-a", "Alpha");
     const wsB = workspace("ws-b", "Beta");
 
-    cache.set(cacheScope(signIn, "ws-b"), {
+    // Put ws-b into memory ReadCache WITHOUT flushing to cache.db.
+    memoryCache.set(cacheScope(signIn, "ws-b"), {
       view: views.chats,
-      value: [group("g-mem", "fresh-chat", "group", { unreadCount: 5 })],
+      value: [group("g-mem", "unflushed-chat", "group", { unreadCount: 5 })],
       cursor: "0.1.0",
       stale: false,
     });
 
-    const read = await readOtherWorkspaceChats({
+    const beforeFlush = await readOtherWorkspaceChats({
       signIn,
       workspaces: [wsA, wsB],
       currentWorkspaceId: "ws-a",
       cacheRows: files,
-      memoryCache: cache,
     });
-    expect(read?.get("ws-b")?.map((g) => g.name)).toEqual(["fresh-chat"]);
+    expect(beforeFlush?.size).toBe(0);
+    expect(
+      buildOtherWorkspaceSections(signIn, [wsA, wsB], "ws-a", beforeFlush!, toRow)[0]?.rows,
+    ).toBeNull();
+
+    // Once flushed to cache.db, ws-b IS read from cache.db.
+    await files.flush();
+    const afterFlush = await readOtherWorkspaceChats({
+      signIn,
+      workspaces: [wsA, wsB],
+      currentWorkspaceId: "ws-a",
+      cacheRows: files,
+    });
+    expect(
+      buildOtherWorkspaceSections(signIn, [wsA, wsB], "ws-a", afterFlush!, toRow)[0]?.rows?.map(
+        (r) => r.name,
+      ),
+    ).toEqual(["unflushed-chat"]);
+  });
+
+  it("B3: keying by full cacheScope immediately hides old-role rows synchronously on role downgrade before SQLite re-reads", async () => {
+    const disk = keptDisk();
+    const files = createCacheRows(disk.cache.launch(), { now: () => 100 });
+    made.push(files);
+    const signIn = { origin: "https://relay.example", userId: "user-1", isCurrent: () => true };
+
+    const wsA = workspace("ws-a", "Alpha");
+    const wsTeamAdmin = workspace("ws-team", "Team", { role: "admin" });
+    const wsTeamMember = workspace("ws-team", "Team", { role: "member" });
+
+    files.write(cacheScope(signIn, "ws-team", "admin"), () => ({
+      views: [savedChats([group("g-admin", "admin-only", "group")])],
+    }));
+    await files.flush();
+
+    // Initial read while role is admin caches under the admin scope.
+    const adminMap = await readOtherWorkspaceChats({
+      signIn,
+      workspaces: [wsA, wsTeamAdmin],
+      currentWorkspaceId: "ws-a",
+      cacheRows: files,
+    });
+    expect(
+      buildOtherWorkspaceSections(
+        signIn,
+        [wsA, wsTeamAdmin],
+        "ws-a",
+        adminMap!,
+        toRow,
+      )[0]?.rows?.map((r) => r.name),
+    ).toEqual(["admin-only"]);
+
+    // Role downgrades to member BEFORE the replacement SQLite read finishes:
+    // passing the previous adminMap with wsTeamMember immediately misses synchronously!
+    expect(
+      buildOtherWorkspaceSections(signIn, [wsA, wsTeamMember], "ws-a", adminMap!, toRow)[0]?.rows,
+    ).toBeNull();
   });
 
   it("fences against sign-out and account-switch races via SignIn.isCurrent()", async () => {
@@ -184,9 +240,9 @@ describe("mobile cross-workspace chats from cache.db", () => {
     const wsA = workspace("ws-a", "Alpha");
     const wsB = workspace("ws-b", "Beta");
 
-    let resolveRead!: (map: ReadonlyMap<string, SavedView>) => void;
-    const cacheRows: Pick<CacheRows, "readViews"> = {
-      readViews: () =>
+    let resolveRead!: (saved: SavedView | null) => void;
+    const cacheRows: Pick<CacheRows, "readView"> = {
+      readView: () =>
         new Promise((resolve) => {
           resolveRead = resolve;
         }),
@@ -199,89 +255,76 @@ describe("mobile cross-workspace chats from cache.db", () => {
       cacheRows,
     });
 
-    // Sign out while cache.db read is in flight.
     current = false;
-    resolveRead(new Map([[cacheScope(signIn, "ws-b"), savedChats([group("g-1", "stale")])]]));
-
+    resolveRead(savedChats([group("g-1", "stale")]));
     await expect(pending).resolves.toBeNull();
 
-    // Already signed out before read starts: returns null immediately without reading.
     const spy = vi.fn();
     await expect(
       readOtherWorkspaceChats({
         signIn,
         workspaces: [wsA, wsB],
         currentWorkspaceId: "ws-a",
-        cacheRows: { readViews: spy },
+        cacheRows: { readView: spy },
       }),
     ).resolves.toBeNull();
     expect(spy).not.toHaveBeenCalled();
   });
 
-  it("handles zero-workspace state, cached-empty workspaces, and role changes cleanly", async () => {
-    const disk = keptDisk();
-    const files = createCacheRows(disk.cache.launch(), { now: () => 100 });
-    made.push(files);
-    const signIn = { origin: "https://relay.example", userId: "user-1", isCurrent: () => true };
-
-    // Zero eligible workspaces (current === null).
-    expect(otherChatWorkspaces([], null)).toEqual([]);
-    expect(buildOtherWorkspaceSections([], null, new Map())).toEqual([]);
-
-    // Cached empty workspace vs role-changed workspace.
+  it("B5: preserves active loading/error/empty state alongside Other workspaces label and sections", () => {
+    const signIn = { origin: "https://relay.example", userId: "user-1" };
     const wsA = workspace("ws-a", "Alpha");
+    const wsB = workspace("ws-b", "Beta");
     const wsEmpty = workspace("ws-empty", "Empty");
-    const wsChangedRole = workspace("ws-role", "Team", { role: "member" });
-    files.write(cacheScope(signIn, "ws-empty"), () => ({ views: [savedChats([])] }));
-    // Cached under old role "admin", now "member" -> must not leak admin cache.
-    files.write(cacheScope(signIn, "ws-role", "admin"), () => ({
-      views: [savedChats([group("g-admin", "admin-only")])],
-    }));
-    await files.flush();
-
-    const read = await readOtherWorkspaceChats({
+    const byScope = new Map<string, readonly ChatGroup[]>([[cacheScope(signIn, "ws-empty"), []]]);
+    const otherSections = buildOtherWorkspaceSections(
       signIn,
-      workspaces: [wsA, wsEmpty, wsChangedRole],
-      currentWorkspaceId: "ws-a",
-      cacheRows: files,
-    });
-    const sections = buildOtherWorkspaceSections([wsA, wsEmpty, wsChangedRole], "ws-a", read!);
-    // Empty cached workspace has no openAction (it IS cached, just empty).
-    expect(sections[0]).toMatchObject({ title: "Empty", rows: [] });
-    expect(sections[0]?.openAction).toBeUndefined();
-    // Role-changed workspace is uncached -> shows "Open to load chats".
-    expect(sections[1]).toMatchObject({
-      title: "Team",
-      rows: [],
-      openAction: { workspaceId: "ws-role", label: "Open to load chats" },
-    });
-  });
-
-  it("readViews does not bump LRU used_at and skips corrupt rows gracefully", async () => {
-    let tick = 100;
-    const disk = keptDisk();
-    const files = createCacheRows(disk.cache.launch(), { now: () => tick });
-    made.push(files);
-    const scope = cacheScope({ origin: "https://relay.example", userId: "u-1" }, "ws-b");
-    const badScope = cacheScope({ origin: "https://relay.example", userId: "u-1" }, "ws-bad");
-
-    files.write(scope, () => ({ views: [savedChats([group("g-1", "general")])] }));
-    await files.flush();
-    disk.cache.sql(
-      "INSERT INTO view_rows (scope, view_id, value, cursor, stale, prefetched, bytes, listing, updated_at) VALUES (?, 'chats', '{corrupt', '0.1.0', 0, 0, 8, 1, 1)",
-      badScope,
+      [wsA, wsB, wsEmpty],
+      "ws-a",
+      byScope,
+      toRow,
     );
 
-    tick = 9999;
-    const rows = await files.readViews([scope, badScope], views.chats.id);
-    expect(rows.has(scope)).toBe(true);
-    expect(rows.has(badScope)).toBe(false);
+    // 1. Active workspace has groups = [] (sections = []): keeps { type: "state" } (No chats) AND renders "Other workspaces" label + sections.
+    const emptyActive = buildChatsListItems({
+      sections: [],
+      otherSections,
+      toggled: new Set(["ws:ws-b", "ws:ws-empty"]),
+    });
+    expect(emptyActive.map((item) => item.type)).toEqual([
+      "state",
+      "groupLabel",
+      "header",
+      "openAction",
+      "header",
+      "emptySection",
+    ]);
+    expect(emptyActive[1]).toEqual({
+      type: "groupLabel",
+      key: "other-workspaces",
+      title: workspaceWords.otherWorkspaces,
+    });
+    expect(emptyActive[3]).toEqual({
+      type: "openAction",
+      key: "open-ws-b",
+      workspaceId: "ws-b",
+    });
 
-    // Flush another write and verify ws-b's used_at was NOT bumped to 9999 by readViews.
-    const otherScope = cacheScope({ origin: "https://relay.example", userId: "u-1" }, "ws-x");
-    files.write(otherScope, () => ({ views: [savedChats([])] }));
-    await files.flush();
-    const [meta] = disk.cache.sql("SELECT used_at FROM scopes WHERE scope = ?", scope);
-    expect(Number(meta?.used_at)).toBe(100);
+    // 2. Active workspace loading or failed (sections = null): keeps { type: "state" } (HoldRow / RetryRow) AND renders "Other workspaces".
+    const failedActive = buildChatsListItems({
+      sections: null,
+      otherSections,
+      toggled: new Set(),
+    });
+    expect(failedActive.map((item) => item.type)).toEqual([
+      "state",
+      "groupLabel",
+      "header",
+      "header",
+    ]);
+
+    // 3. Zero-workspace state (current === null, no eligible workspaces).
+    expect(otherChatWorkspaces([], null)).toEqual([]);
+    expect(buildOtherWorkspaceSections(signIn, [], null, new Map(), toRow)).toEqual([]);
   });
 });

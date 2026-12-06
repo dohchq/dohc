@@ -130,9 +130,10 @@ export function workspaceActivityPayload(scope?: WorkspaceActivityScope): Worksp
 }
 
 // One send decision for the workspace-activity channel: a scoped event
-// reaches only windows whose active workspace matches; a global event reaches every window. A window on
-// workspace B must never be made to refetch its world for workspace A's
-// activity.
+// reaches only windows whose active workspace matches; a global event or
+// summaryChanged event reaches every window so inactive workspace summaries
+// stay current. A window on workspace B never refetches its own world for
+// workspace A's regular activity.
 export function broadcastWorkspaceActivity(options: {
   windows: Iterable<ActivityWindow>;
   activeWorkspaceIdOf: (webContentsId: number) => string | undefined;
@@ -142,6 +143,7 @@ export function broadcastWorkspaceActivity(options: {
   for (const win of options.windows) {
     if (
       options.scope &&
+      !options.scope.summaryChanged &&
       options.activeWorkspaceIdOf(win.webContents.id) !== options.scope.workspaceId
     ) {
       continue;

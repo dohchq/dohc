@@ -166,6 +166,36 @@ describe("broadcastWorkspaceActivity", () => {
     expect(onNone.webContents.send).not.toHaveBeenCalled();
   });
 
+  it("delivers summaryChanged to all open windows while keeping regular activity scoped", () => {
+    const onA = fakeWindow(1);
+    const onB = fakeWindow(2);
+    const onNone = fakeWindow(3);
+    const active = new Map([
+      [1, "ws-a"],
+      [2, "ws-b"],
+    ]);
+    const summary = { workspaceId: "ws-a", summaryChanged: true as const };
+
+    broadcastWorkspaceActivity({
+      windows: [onA, onB, onNone],
+      activeWorkspaceIdOf: (id) => active.get(id),
+      scope: summary,
+    });
+
+    expect(onA.webContents.send).toHaveBeenCalledExactlyOnceWith(
+      CHANNELS.workspaceActivity,
+      summary,
+    );
+    expect(onB.webContents.send).toHaveBeenCalledExactlyOnceWith(
+      CHANNELS.workspaceActivity,
+      summary,
+    );
+    expect(onNone.webContents.send).toHaveBeenCalledExactlyOnceWith(
+      CHANNELS.workspaceActivity,
+      summary,
+    );
+  });
+
   it("delivers a global event to every window, workspace or not", () => {
     const onA = fakeWindow(1);
     const onNone = fakeWindow(2);

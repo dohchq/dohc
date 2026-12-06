@@ -31,12 +31,10 @@ export interface ChatSection {
   readonly key: string;
   readonly title: string;
   readonly rows: readonly ChatRowData[];
-  /** Starts collapsed until the user expands it (e.g. Archived or other workspaces). */
+  /** Starts collapsed until expanded (Archived, other workspaces). */
   readonly defaultCollapsed?: boolean;
-  /** Another workspace's cached section (excluded from active-workspace unread prefetch). */
-  readonly otherWorkspace?: boolean;
-  /** Shown inside an expanded uncached workspace section instead of bluffing "No chats". */
-  readonly openAction?: { readonly workspaceId: string; readonly label: string };
+  /** Present for other-workspace sections; tapping switches to this workspace. */
+  readonly workspaceId?: string;
 }
 
 /** A workspace as the phone lists it, from the sample or the server. */

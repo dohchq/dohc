@@ -52,13 +52,7 @@ import { phoneWrites } from "../server/phoneWrites";
 import { pendingSignOuts } from "../server/pushRegistration";
 import { createAlerts, type Alerts } from "../push/alerts";
 import { clearAlertsAtSignOut, nativeAlerts } from "../push/nativeAlerts";
-import {
-  cacheScope,
-  createReadCache,
-  views,
-  type ReadCache,
-  type WorkspaceData,
-} from "../server/workspaceData";
+import { cacheScope, createReadCache, views, type WorkspaceData } from "../server/workspaceData";
 import { pageTimings } from "../pages/pageTimings";
 import {
   createWorkspaceList,
@@ -102,9 +96,7 @@ interface AccountValue {
   /** The sign-in's alerts on an iPhone, or null. */
   readonly alerts: Alerts | null;
   readonly workspaceList: WorkspaceListStore | null;
-  /** Local read cache in cache.db and memory, for lock-free cross-workspace chat peeks. */
   readonly cacheRows: CacheRows;
-  readonly readCache: ReadCache;
   /** The composers' drafts, in memory; Sign out clears them. */
   readonly drafts: DraftStore;
   chooseWorkspace(workspaceId: string): void;
@@ -402,7 +394,6 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       alerts,
       workspaceList: list,
       cacheRows,
-      readCache: cache,
       drafts,
       chooseWorkspace: (workspaceId) => open?.choose(workspaceId),
       preloadWorkspace: (workspaceId) => {

@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceSummary } from "../../ipc/bridgeContract";
 import { bridgeMock, channel, ChatsView, emitCloudSessionChanged } from "./ChatsView.testHarness";
+import {
+  clearWorkspaceChatsCache,
+  getWorkspaceChats,
+  isWorkspaceChatsEligible,
+} from "./workspaceChatsCache";
 
 function workspace(
   id: string,
@@ -41,6 +46,10 @@ function joinedWorkspace(
   });
 }
 
+beforeEach(() => {
+  clearWorkspaceChatsCache();
+});
+
 describe("ChatsView other registered workspaces", () => {
   it("renders session-cached Groups and Agents collapsed/expanded, strips unread counts, and switches with NoticeTarget", async () => {
     const user = userEvent.setup();
@@ -75,10 +84,10 @@ describe("ChatsView other registered workspaces", () => {
       },
     );
 
-    // Visit ws-a first so its active Groups and Agents enter the session cache.
     const first = render(
       <ChatsView
         workspaceId="ws-a"
+        workspace={wsA}
         workspaces={workspaces}
         accountKey="https://relay.example|u-1"
         onSwitchWorkspace={onSwitchWorkspace}
@@ -89,10 +98,10 @@ describe("ChatsView other registered workspaces", () => {
     await screen.findByText("design");
     first.unmount();
 
-    // Switch to ws-b: ws-a is cached, ws-c was never opened this session.
     render(
       <ChatsView
         workspaceId="ws-b"
+        workspace={wsB}
         workspaces={workspaces}
         accountKey="https://relay.example|u-1"
         onSwitchWorkspace={onSwitchWorkspace}
@@ -108,7 +117,6 @@ describe("ChatsView other registered workspaces", () => {
     expect(toggles[1]?.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByTestId("chats-other-workspace-list")).toBeNull();
 
-    // Expand ws-a: shows cached Group and Agent with NO unread badges or counts.
     await user.click(toggles[0]!);
     expect(toggles[0]?.getAttribute("aria-expanded")).toBe("true");
     const list = screen.getByTestId("chats-other-workspace-list");
@@ -118,21 +126,18 @@ describe("ChatsView other registered workspaces", () => {
     expect(list.textContent).not.toContain("4");
     expect(list.textContent).not.toContain("unread");
 
-    // Clicking a Group row switches workspace with NoticeTarget { to: "chat-channel", channel }.
     await user.click(rows[0]!);
     expect(onSwitchWorkspace).toHaveBeenCalledWith(wsA, {
       to: "chat-channel",
       channel: "ch-design",
     });
 
-    // Clicking an Agent row switches workspace with its exact channel target.
     await user.click(rows[1]!);
     expect(onSwitchWorkspace).toHaveBeenCalledWith(wsA, {
       to: "chat-channel",
       channel: "ch-agent",
     });
 
-    // Expand uncached ws-c: shows "Open to load chats" (never bluffs "No chats").
     await user.click(toggles[1]!);
     const openBtn = screen.getByTestId("chats-other-workspace-open");
     expect(openBtn.textContent).toBe("Open to load chats");
@@ -142,23 +147,28 @@ describe("ChatsView other registered workspaces", () => {
     expect(onSwitchWorkspace).toHaveBeenCalledWith(wsC);
   });
 
-  it("invalidates cached chats on sign-out and account switch", async () => {
+  it("invalidates on sign-out and account switch, preserves cache on same-account rotation, and hides joined workspaces before cloudStatus settles", async () => {
     const user = userEvent.setup();
     const wsA = workspace("ws-a", "Alpha");
     const wsB = workspace("ws-b", "Beta");
     const wsJoined = joinedWorkspace("ws-j", "SharedTeam");
     const workspaces = [wsA, wsB, wsJoined];
 
+    // B1: joined workspace is NOT eligible while accountKey is undefined (cold start).
+    expect(isWorkspaceChatsEligible(wsJoined, undefined)).toBe(false);
+    expect(isWorkspaceChatsEligible(wsJoined, null)).toBe(false);
+    expect(isWorkspaceChatsEligible(wsJoined, "https://relay.example|u-1")).toBe(true);
+
     bridgeMock.listChatChannels.mockResolvedValue({
       channels: [channel({ id: "ch-secret", name: "roadmap", slug: "roadmap" })],
       fileThreads: [],
     });
 
-    // Seed ws-a and ws-j under account 1.
-    for (const id of ["ws-a", "ws-j"]) {
+    for (const ws of [wsA, wsJoined]) {
       const view = render(
         <ChatsView
-          workspaceId={id}
+          workspaceId={ws.workspaceId}
+          workspace={ws}
           workspaces={workspaces}
           accountKey="https://relay.example|u-1"
           onSwitchWorkspace={vi.fn()}
@@ -173,6 +183,7 @@ describe("ChatsView other registered workspaces", () => {
     const { rerender } = render(
       <ChatsView
         workspaceId="ws-b"
+        workspace={wsB}
         workspaces={workspaces}
         accountKey="https://relay.example|u-1"
         onSwitchWorkspace={vi.fn()}
@@ -182,7 +193,6 @@ describe("ChatsView other registered workspaces", () => {
     );
     await screen.findByTestId("chats-other-workspaces");
 
-    // Expand ws-a and verify cached chat is visible before sign-out.
     const alphaToggle = screen
       .getAllByTestId("chats-other-workspace-toggle")
       .find((el) => el.getAttribute("data-workspace-id") === "ws-a")!;
@@ -191,7 +201,15 @@ describe("ChatsView other registered workspaces", () => {
       within(screen.getByTestId("chats-other-workspace-list")).getByText("roadmap"),
     ).toBeTruthy();
 
-    // Sign out via cloud session change event: cached chats vanish immediately, joined workspace hidden.
+    // Same-account token rotation keeps cached chats intact.
+    act(() => {
+      emitCloudSessionChanged("https://relay.example|u-1", "ready");
+    });
+    expect(
+      within(screen.getByTestId("chats-other-workspace-list")).getByText("roadmap"),
+    ).toBeTruthy();
+
+    // Sign out clears cached chats and hides joined workspace.
     act(() => {
       emitCloudSessionChanged(null, "changing");
       emitCloudSessionChanged(null, "ready");
@@ -199,6 +217,7 @@ describe("ChatsView other registered workspaces", () => {
     rerender(
       <ChatsView
         workspaceId="ws-b"
+        workspace={wsB}
         workspaces={workspaces}
         accountKey={null}
         onSwitchWorkspace={vi.fn()}
@@ -210,17 +229,17 @@ describe("ChatsView other registered workspaces", () => {
       expect(screen.queryByTestId("chats-other-workspace-list")).toBeNull();
     });
     expect(screen.getByTestId("chats-other-workspace-open").textContent).toBe("Open to load chats");
-    // Joined workspace is excluded while signed out.
     expect(
       screen
         .getAllByTestId("chats-other-workspace-toggle")
         .map((el) => el.getAttribute("data-workspace-id")),
     ).toEqual(["ws-a"]);
 
-    // Sign in as account 1 again, seed ws-a, then switch to account 2: account 1 chats must not survive.
+    // Account switch u-1 -> u-2 invalidates u-1's cache.
     const seed = render(
       <ChatsView
         workspaceId="ws-a"
+        workspace={wsA}
         workspaces={[wsA, wsB]}
         accountKey="https://relay.example|u-1"
         onSwitchWorkspace={vi.fn()}
@@ -238,6 +257,7 @@ describe("ChatsView other registered workspaces", () => {
     rerender(
       <ChatsView
         workspaceId="ws-b"
+        workspace={wsB}
         workspaces={[wsA, wsB]}
         accountKey="https://relay.example|u-2"
         onSwitchWorkspace={vi.fn()}
@@ -249,6 +269,73 @@ describe("ChatsView other registered workspaces", () => {
       expect(screen.queryByTestId("chats-other-workspace-list")).toBeNull();
     });
     expect(screen.getByTestId("chats-other-workspace-open").textContent).toBe("Open to load chats");
+  });
+
+  it("B2: never relabels a previous account's or previous access-fingerprint's overview under a new scope while Chats stays open", async () => {
+    const wsTeam = joinedWorkspace("ws-team", "Team");
+    const wsTeamNarrowed = joinedWorkspace("ws-team", "Team", {
+      groupLevels: { groupDefault: "view", groups: [] },
+    });
+    const wsOther = workspace("ws-other", "Other");
+
+    let call = 0;
+    bridgeMock.listChatChannels.mockImplementation(() => {
+      call += 1;
+      if (call === 1) {
+        return Promise.resolve({
+          channels: [channel({ id: "ch-acct1", name: "acct1-group", slug: "acct1-group" })],
+          fileThreads: [],
+        });
+      }
+      // Subsequent reads under new account / new access fingerprint stay pending.
+      return new Promise(() => {});
+    });
+
+    const { rerender } = render(
+      <ChatsView
+        workspaceId="ws-team"
+        workspace={wsTeam}
+        workspaces={[wsTeam, wsOther]}
+        accountKey="https://relay.example|u-1"
+        onSwitchWorkspace={vi.fn()}
+        onOpenFileChat={vi.fn()}
+        onError={vi.fn()}
+      />,
+    );
+    await screen.findByText("acct1-group");
+    expect(getWorkspaceChats(wsTeam, "https://relay.example|u-1")?.map((c) => c.id)).toEqual([
+      "ch-acct1",
+    ]);
+
+    // 1. Access fingerprint narrows while Chats stays open and refresh hasn't resolved yet.
+    rerender(
+      <ChatsView
+        workspaceId="ws-team"
+        workspace={wsTeamNarrowed}
+        workspaces={[wsTeamNarrowed, wsOther]}
+        accountKey="https://relay.example|u-1"
+        onSwitchWorkspace={vi.fn()}
+        onOpenFileChat={vi.fn()}
+        onError={vi.fn()}
+      />,
+    );
+    // Must NOT relabel the old overview under the narrowed fingerprint.
+    expect(getWorkspaceChats(wsTeamNarrowed, "https://relay.example|u-1")).toBeNull();
+
+    // 2. Account switches to u-2 while Chats stays open and refresh hasn't resolved yet.
+    rerender(
+      <ChatsView
+        workspaceId="ws-team"
+        workspace={wsTeam}
+        workspaces={[wsTeam, wsOther]}
+        accountKey="https://relay.example|u-2"
+        onSwitchWorkspace={vi.fn()}
+        onOpenFileChat={vi.fn()}
+        onError={vi.fn()}
+      />,
+    );
+    // Must NOT relabel u-1's overview under u-2.
+    expect(getWorkspaceChats(wsTeam, "https://relay.example|u-2")).toBeNull();
   });
 
   it("invalidates on workspace removal, access narrowing, revocation, and excludes non-membership share views", async () => {
@@ -271,11 +358,11 @@ describe("ChatsView other registered workspaces", () => {
       fileThreads: [],
     });
 
-    // Seed wsRemovable and wsJoined.
-    for (const id of ["ws-rem", "ws-team"]) {
+    for (const ws of [wsRemovable, wsJoined]) {
       const view = render(
         <ChatsView
-          workspaceId={id}
+          workspaceId={ws.workspaceId}
+          workspace={ws}
           workspaces={initialList}
           accountKey="https://relay.example|u-1"
           onSwitchWorkspace={vi.fn()}
@@ -290,6 +377,7 @@ describe("ChatsView other registered workspaces", () => {
     const { rerender } = render(
       <ChatsView
         workspaceId="ws-active"
+        workspace={wsActive}
         workspaces={initialList}
         accountKey="https://relay.example|u-1"
         onSwitchWorkspace={vi.fn()}
@@ -299,26 +387,24 @@ describe("ChatsView other registered workspaces", () => {
     );
     await screen.findByTestId("chats-other-workspaces");
 
-    // Single-file share view is excluded.
     const ids = () =>
       screen
         .queryAllByTestId("chats-other-workspace-toggle")
         .map((el) => el.getAttribute("data-workspace-id"));
     expect(ids()).toEqual(["ws-rem", "ws-team"]);
 
-    // Expand both ws-rem and ws-team.
     for (const btn of screen.getAllByTestId("chats-other-workspace-toggle")) {
       await user.click(btn);
     }
     expect(screen.getAllByTestId("chats-other-workspace-row")).toHaveLength(2);
 
-    // 1. Access narrowing on ws-team invalidates its cached chats immediately.
     const wsTeamNarrowed = joinedWorkspace("ws-team", "Team", {
       groupLevels: { groupDefault: "view", groups: [] },
     });
     rerender(
       <ChatsView
         workspaceId="ws-active"
+        workspace={wsActive}
         workspaces={[wsActive, wsRemovable, wsTeamNarrowed]}
         accountKey="https://relay.example|u-1"
         onSwitchWorkspace={vi.fn()}
@@ -331,11 +417,11 @@ describe("ChatsView other registered workspaces", () => {
       expect(openButtons.map((b) => b.getAttribute("data-workspace-id"))).toEqual(["ws-team"]);
     });
 
-    // 2. Revoking ws-team (ended: true) and removing ws-rem hides both and evicts ws-rem's cache.
     const wsTeamEnded = joinedWorkspace("ws-team", "Team", { ended: true });
     rerender(
       <ChatsView
         workspaceId="ws-active"
+        workspace={wsActive}
         workspaces={[wsActive, wsTeamEnded]}
         accountKey="https://relay.example|u-1"
         onSwitchWorkspace={vi.fn()}
@@ -349,6 +435,7 @@ describe("ChatsView other registered workspaces", () => {
     rerender(
       <ChatsView
         workspaceId="ws-active"
+        workspace={wsActive}
         workspaces={[wsActive, wsRemovable]}
         accountKey="https://relay.example|u-1"
         onSwitchWorkspace={vi.fn()}
@@ -356,10 +443,67 @@ describe("ChatsView other registered workspaces", () => {
         onError={vi.fn()}
       />,
     );
-    await waitFor(() => {
-      expect(screen.getByTestId("chats-other-workspace-open").textContent).toBe(
-        "Open to load chats",
-      );
+    await user.click(screen.getByTestId("chats-other-workspace-toggle"));
+    expect(screen.getByTestId("chats-other-workspace-open").textContent).toBe("Open to load chats");
+  });
+
+  it("B5: still renders Other workspaces while the active workspace overview is loading or unavailable", async () => {
+    const user = userEvent.setup();
+    const wsA = workspace("ws-a", "Alpha");
+    const wsB = workspace("ws-b", "Beta");
+    const onSwitchWorkspace = vi.fn();
+
+    // Seed wsA first.
+    bridgeMock.listChatChannels.mockResolvedValueOnce({
+      channels: [channel({ id: "ch-a", name: "alpha-group", slug: "alpha-group" })],
+      fileThreads: [],
+    });
+    const seed = render(
+      <ChatsView
+        workspaceId="ws-a"
+        workspace={wsA}
+        workspaces={[wsA, wsB]}
+        accountKey="https://relay.example|u-1"
+        onSwitchWorkspace={onSwitchWorkspace}
+        onOpenFileChat={vi.fn()}
+        onError={vi.fn()}
+      />,
+    );
+    await screen.findByText("alpha-group");
+    seed.unmount();
+
+    // 1. Loading state on wsB still shows Other workspaces (wsA).
+    let rejectB!: (err: Error) => void;
+    bridgeMock.listChatChannels.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectB = reject;
+        }),
+    );
+    render(
+      <ChatsView
+        workspaceId="ws-b"
+        workspace={wsB}
+        workspaces={[wsA, wsB]}
+        accountKey="https://relay.example|u-1"
+        onSwitchWorkspace={onSwitchWorkspace}
+        onOpenFileChat={vi.fn()}
+        onError={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("chats-other-workspaces")).toBeTruthy();
+
+    // 2. Error/unavailable state on wsB keeps Try again AND Other workspaces visible.
+    await act(async () => {
+      rejectB(new Error("engine offline"));
+    });
+    await screen.findByRole("button", { name: "Try again" });
+    expect(screen.getByTestId("chats-other-workspaces")).toBeTruthy();
+    await user.click(screen.getByTestId("chats-other-workspace-toggle"));
+    await user.click(screen.getByTestId("chats-other-workspace-row"));
+    expect(onSwitchWorkspace).toHaveBeenCalledWith(wsA, {
+      to: "chat-channel",
+      channel: "ch-a",
     });
   });
 
@@ -388,6 +532,7 @@ describe("ChatsView other registered workspaces", () => {
     const { rerender, unmount } = render(
       <ChatsView
         workspaceId="ws-a"
+        workspace={wsA}
         workspaces={workspaces}
         accountKey="https://relay.example|u-1"
         onSwitchWorkspace={vi.fn()}
@@ -396,10 +541,10 @@ describe("ChatsView other registered workspaces", () => {
       />,
     );
 
-    // Switch to ws-b before ws-a resolves, then resolve ws-a late.
     rerender(
       <ChatsView
         workspaceId="ws-b"
+        workspace={wsB}
         workspaces={workspaces}
         accountKey="https://relay.example|u-1"
         onSwitchWorkspace={vi.fn()}
@@ -416,10 +561,10 @@ describe("ChatsView other registered workspaces", () => {
     });
     unmount();
 
-    // Open ws-c and check ws-b (cached cleanly with group-ws-b) and ws-a (still uncached).
     render(
       <ChatsView
         workspaceId="ws-c"
+        workspace={wsC}
         workspaces={workspaces}
         accountKey="https://relay.example|u-1"
         onSwitchWorkspace={vi.fn()}

@@ -940,7 +940,6 @@ describe("a restore that a delete overtakes", () => {
     const files: CacheRows = {
       readListings: () => read.then((views) => ({ views, lazy: [] })),
       readView: async () => null,
-      readViews: async () => new Map(),
       write: () => {},
       flush: async () => {},
       remove: async () => {},

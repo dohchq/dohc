@@ -2,112 +2,141 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { SignIn } from "../server/account";
 import type { AccountWorkspace } from "../server/api";
 import type { CacheRows } from "../server/cacheRows";
-import { directInitials } from "../server/directStore";
-import { cacheScope, views, type ReadCache } from "../server/workspaceData";
+import { cacheScope, views } from "../server/workspaceData";
 import type { ChatGroup } from "../server/workspaceReads";
 import type { ChatRowData, ChatSection } from "./types";
 import { workspaceName } from "./workspaceName";
 
-/** Eligible other workspaces: shown on phone, openable, and not the current workspace. */
+export type OtherWorkspaceSection = Omit<ChatSection, "rows"> & {
+  readonly rows: readonly ChatRowData[] | null;
+  readonly workspaceId: string;
+};
+
+export type ChatsListItem =
+  | {
+      type: "header";
+      key: string;
+      title: string;
+      collapsed: boolean;
+      unread: boolean;
+      first: boolean;
+    }
+  | { type: "groupLabel"; key: string; title: string }
+  | { type: "row"; key: string; row: ChatRowData }
+  | { type: "openAction"; key: string; workspaceId: string }
+  | { type: "emptySection"; key: string }
+  | { type: "state"; key: string };
+
 export const otherChatWorkspaces = (
   workspaces: readonly AccountWorkspace[],
   currentWorkspaceId: string | null,
 ): readonly AccountWorkspace[] =>
   workspaces.filter((w) => w.showOnPhone && w.canOpen && w.workspaceId !== currentWorkspaceId);
 
-function parseCachedGroups(value: unknown): readonly ChatGroup[] | null {
-  if (!Array.isArray(value)) return null;
-  for (const entry of value) {
-    if (typeof entry !== "object" || entry === null) return null;
-    const { id, name, kind } = entry as Record<string, unknown>;
-    if (typeof id !== "string" || typeof name !== "string") return null;
-    if (kind !== "group" && kind !== "dm" && kind !== "agent") return null;
-  }
-  return value as readonly ChatGroup[];
-}
+const isChatGroup = (e: unknown): e is ChatGroup =>
+  typeof e === "object" &&
+  e !== null &&
+  typeof (e as ChatGroup).id === "string" &&
+  typeof (e as ChatGroup).name === "string" &&
+  ["group", "dm", "agent"].includes((e as ChatGroup).kind);
 
-/**
- * Reads cached `views.chats` for other eligible workspaces strictly from `cache.db` (and in-memory `ReadCache`).
- * Zero network calls and zero background `ServerCopy` sessions; fenced by `[origin, userId]` and `SignIn.isCurrent()`.
- */
+/** Reads cached `views.chats` strictly from `cache.db`, keyed by full `cacheScope`, fenced by `SignIn.isCurrent()`. */
 export async function readOtherWorkspaceChats(input: {
   readonly signIn: Pick<SignIn, "origin" | "userId" | "isCurrent">;
   readonly workspaces: readonly AccountWorkspace[];
   readonly currentWorkspaceId: string | null;
-  readonly cacheRows: Pick<CacheRows, "readViews">;
-  readonly memoryCache?: Pick<ReadCache, "get">;
+  readonly cacheRows: Pick<CacheRows, "readView">;
 }): Promise<ReadonlyMap<string, readonly ChatGroup[]> | null> {
-  const { signIn, workspaces, currentWorkspaceId, cacheRows, memoryCache } = input;
+  const { signIn, workspaces, currentWorkspaceId, cacheRows } = input;
   if (!signIn.isCurrent()) return null;
-  const others = otherChatWorkspaces(workspaces, currentWorkspaceId);
+  const scopes = otherChatWorkspaces(workspaces, currentWorkspaceId).map((ws) =>
+    cacheScope(signIn, ws.workspaceId, ws.role),
+  );
+  const found = await Promise.all(
+    scopes.map(async (scope) => [scope, await cacheRows.readView(scope, views.chats.id)] as const),
+  );
+  if (!signIn.isCurrent()) return null;
   const result = new Map<string, readonly ChatGroup[]>();
-  const missing: { readonly workspaceId: string; readonly scope: string }[] = [];
-  for (const ws of others) {
-    const scope = cacheScope(signIn, ws.workspaceId, ws.role);
-    const inMem = memoryCache?.get(scope, views.chats.id);
-    const parsed = inMem ? parseCachedGroups(inMem.value) : null;
-    if (parsed !== null) result.set(ws.workspaceId, parsed);
-    else missing.push({ workspaceId: ws.workspaceId, scope });
+  for (const [scope, saved] of found) {
+    if (Array.isArray(saved?.value) && saved.value.every(isChatGroup))
+      result.set(scope, saved.value);
   }
-  if (missing.length > 0) {
-    const saved = await cacheRows.readViews(
-      missing.map((m) => m.scope),
-      views.chats.id,
-    );
-    if (!signIn.isCurrent()) return null;
-    for (const { workspaceId, scope } of missing) {
-      const parsed = parseCachedGroups(saved.get(scope)?.value);
-      if (parsed !== null) result.set(workspaceId, parsed);
-    }
-  }
-  return signIn.isCurrent() ? result : null;
+  return result;
 }
 
-const KIND_ORDER: Record<ChatGroup["kind"], number> = { group: 0, dm: 1, agent: 2 };
-
-/** Projects one other-workspace cached chat with unread styling and counts stripped. */
-export function otherWorkspaceChatRow(
-  workspaceId: string,
-  group: ChatGroup,
-  colorFor?: (id: string) => string,
-): ChatRowData {
-  const kind = group.kind === "dm" ? "person" : group.kind;
-  const base: ChatRowData = { id: group.id, kind, name: group.name, unread: false, workspaceId };
-  return kind === "person"
-    ? {
-        ...base,
-        initials: directInitials(group.name),
-        ...(colorFor ? { hue: colorFor(group.id) } : {}),
-      }
-    : base;
-}
-
-/** Collapsible sections for other eligible workspaces: cached chats without unread badges, or "Open to load chats". */
+/** Collapsible other-workspace sections (Groups & Agents only, unread stripped, `rows: null` when uncached). */
 export function buildOtherWorkspaceSections(
+  signIn: Pick<SignIn, "origin" | "userId">,
   workspaces: readonly AccountWorkspace[],
   currentWorkspaceId: string | null,
-  cachedByWorkspace: ReadonlyMap<string, readonly ChatGroup[]>,
-  colorFor?: (id: string) => string,
-): readonly ChatSection[] {
+  cachedByScope: ReadonlyMap<string, readonly ChatGroup[]>,
+  toRow: (group: ChatGroup, workspaceId: string) => ChatRowData,
+): readonly OtherWorkspaceSection[] {
   return otherChatWorkspaces(workspaces, currentWorkspaceId).map((ws) => {
-    const cached = cachedByWorkspace.get(ws.workspaceId);
-    const base = {
+    const cached = cachedByScope.get(cacheScope(signIn, ws.workspaceId, ws.role));
+    const rows =
+      cached === undefined
+        ? null
+        : cached
+            .filter((g) => !g.archived && (g.kind === "group" || g.kind === "agent"))
+            .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "group" ? -1 : 1))
+            .map((g) => toRow({ ...g, unreadCount: 0 }, ws.workspaceId));
+    return {
       key: `ws:${ws.workspaceId}`,
       title: workspaceName(ws),
+      rows,
       defaultCollapsed: true,
-      otherWorkspace: true,
+      workspaceId: ws.workspaceId,
     };
-    if (cached === undefined) {
-      return {
-        ...base,
-        rows: [],
-        openAction: { workspaceId: ws.workspaceId, label: workspaceWords.openToLoadChats },
-      };
-    }
-    const rows = cached
-      .filter((g) => !g.archived)
-      .sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind])
-      .map((g) => otherWorkspaceChatRow(ws.workspaceId, g, colorFor));
-    return { ...base, rows };
   });
+}
+
+function expandSection(
+  s: ChatSection | OtherWorkspaceSection,
+  first: boolean,
+  toggled: ReadonlySet<string>,
+): ChatsListItem[] {
+  const closed = toggled.has(s.key) ? !s.defaultCollapsed : s.defaultCollapsed === true;
+  const header: ChatsListItem = {
+    type: "header",
+    key: `h-${s.key}`,
+    title: s.title,
+    collapsed: closed,
+    unread: s.rows?.some((r) => r.unread) ?? false,
+    first,
+  };
+  if (closed) return [header];
+  if (s.rows === null)
+    return s.workspaceId
+      ? [header, { type: "openAction", key: `open-${s.workspaceId}`, workspaceId: s.workspaceId }]
+      : [header];
+  if (s.rows.length === 0)
+    return s.workspaceId ? [header, { type: "emptySection", key: `empty-${s.key}` }] : [header];
+  return [
+    header,
+    ...s.rows.map((row): ChatsListItem => ({
+      type: "row",
+      key: row.workspaceId ? `ws:${row.workspaceId}:${row.id}` : row.id,
+      row,
+    })),
+  ];
+}
+
+/** Flattens active and other-workspace sections, keeping active loading/error/empty states and "Other workspaces" label. */
+export function buildChatsListItems(input: {
+  readonly sections: readonly ChatSection[] | null;
+  readonly otherSections?: readonly OtherWorkspaceSection[];
+  readonly toggled: ReadonlySet<string>;
+}): ChatsListItem[] {
+  const { sections, otherSections = [], toggled } = input;
+  const primary: ChatsListItem[] = sections?.length
+    ? sections.flatMap((s, i) => expandSection(s, i === 0, toggled))
+    : [{ type: "state", key: "state" }];
+  return otherSections.length === 0
+    ? primary
+    : [
+        ...primary,
+        { type: "groupLabel", key: "other-workspaces", title: workspaceWords.otherWorkspaces },
+        ...otherSections.flatMap((s, i) => expandSection(s, i === 0, toggled)),
+      ];
 }
