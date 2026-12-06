@@ -355,66 +355,84 @@ test("dry-run writes an attributable plan and launches no binary", async () => {
   }
 });
 
-test("a gate run refuses profiling options and a profiled baseline", async (t) => {
+const runBenchmark = (argv, output) =>
+  spawnSync(
+    process.execPath,
+    [
+      fileURLToPath(new URL("./packaged-benchmark.mjs", import.meta.url)),
+      ...argv.map((value, index, all) => (all[index - 1] === "--output" ? output : value)),
+    ],
+    { encoding: "utf8", timeout: 60000, windowsHide: true },
+  );
+
+test("a gate run refuses profiling options", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "dohc-document-size-profiled-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const run = (argv, output) =>
-    spawnSync(
-      process.execPath,
-      [
-        fileURLToPath(new URL("./packaged-benchmark.mjs", import.meta.url)),
-        ...argv.map((value, index, all) => (all[index - 1] === "--output" ? output : value)),
-      ],
-      { encoding: "utf8", timeout: 60000, windowsHide: true },
-    );
-  const traced = run([...baselineArgs, "--trace-startup", "true"], join(directory, "traced"));
+  const traced = runBenchmark(
+    [...baselineArgs, "--trace-startup", "true"],
+    join(directory, "traced"),
+  );
   assert.equal(traced.status, 1);
   assert.match(traced.stderr, /Document-size gating refuses profiling options/);
-
-  const baseline = join(directory, "baseline");
-  await mkdir(baseline);
-  await writeFile(
-    join(baseline, "result.json"),
-    JSON.stringify({
-      label: "baseline",
-      status: "complete",
-      settings: { scenario: "document-size", documentMode: "gate", traceStartup: true },
-      runs: [],
-    }),
-  );
-  const candidate = run(
-    args.map((value, index, all) => (all[index - 1] === "--baseline" ? baseline : value)),
-    join(directory, "candidate"),
-  );
-  assert.equal(candidate.status, 1);
-  assert.match(candidate.stderr, /--baseline names a profiled receipt/);
-
-  // A pilot receipt is diagnostic without profiling, and a pilot candidate still takes it.
-  const pilotBaseline = join(directory, "pilot-baseline");
-  await mkdir(pilotBaseline);
-  await writeFile(
-    join(pilotBaseline, "result.json"),
-    JSON.stringify({
-      label: "baseline",
-      status: "complete",
-      settings: { scenario: "document-size", documentMode: "pilot" },
-      runs: [],
-    }),
-  );
-  const pilot = run(
-    [
-      ...args.map((value, index, all) => (all[index - 1] === "--baseline" ? pilotBaseline : value)),
-      "--runs",
-      "5",
-      "--document-mode",
-      "pilot",
-    ],
-    join(directory, "pilot"),
-  );
-  assert.equal(pilot.status, 1);
-  assert.doesNotMatch(pilot.stderr, /--baseline/);
-  assert.match(pilot.stderr, /ENOENT/);
 });
+
+// Receipts load after the benchmark's Windows-or-macOS check.
+test(
+  "a gated candidate refuses a profiled baseline",
+  {
+    skip: !["win32", "darwin"].includes(process.platform),
+  },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "dohc-document-size-profiled-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const run = runBenchmark;
+    const baseline = join(directory, "baseline");
+    await mkdir(baseline);
+    await writeFile(
+      join(baseline, "result.json"),
+      JSON.stringify({
+        label: "baseline",
+        status: "complete",
+        settings: { scenario: "document-size", documentMode: "gate", traceStartup: true },
+        runs: [],
+      }),
+    );
+    const candidate = run(
+      args.map((value, index, all) => (all[index - 1] === "--baseline" ? baseline : value)),
+      join(directory, "candidate"),
+    );
+    assert.equal(candidate.status, 1);
+    assert.match(candidate.stderr, /--baseline names a profiled receipt/);
+
+    // A pilot receipt is diagnostic without profiling, and a pilot candidate still takes it.
+    const pilotBaseline = join(directory, "pilot-baseline");
+    await mkdir(pilotBaseline);
+    await writeFile(
+      join(pilotBaseline, "result.json"),
+      JSON.stringify({
+        label: "baseline",
+        status: "complete",
+        settings: { scenario: "document-size", documentMode: "pilot" },
+        runs: [],
+      }),
+    );
+    const pilot = run(
+      [
+        ...args.map((value, index, all) =>
+          all[index - 1] === "--baseline" ? pilotBaseline : value,
+        ),
+        "--runs",
+        "5",
+        "--document-mode",
+        "pilot",
+      ],
+      join(directory, "pilot"),
+    );
+    assert.equal(pilot.status, 1);
+    assert.doesNotMatch(pilot.stderr, /--baseline/);
+    assert.match(pilot.stderr, /ENOENT/);
+  },
+);
 
 test("shared-document latency is reported, while separate-document latency gates", () => {
   const baseline = passingDocumentSummary(),
