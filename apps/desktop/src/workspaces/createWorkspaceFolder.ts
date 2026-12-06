@@ -39,15 +39,23 @@ export function canonicalWorkspaceRoot(rootPath: string): string {
   return rootSpelling(realpathSync.native(rootPath));
 }
 
+// The state folder stays put while dohc runs, so its real path is read once.
+let stateFolder: { path: string; real: string } | undefined;
+function realStateFolder(stateDir: string): string {
+  if (stateFolder?.path !== stateDir)
+    stateFolder = { path: stateDir, real: canonicalWorkspaceRoot(stateDir) };
+  return stateFolder.real;
+}
+
 // dohc never makes, opens or syncs a workspace in a folder that is, holds or
 // sits inside its own state folder, so the workspace's file tools can't reach
 // dohc's settings and records. `realRoot` is the folder's real path.
 export function overlapsStateFolder(realRoot: string, stateDir: string): boolean {
-  return stateFolderOverlap(realRoot, canonicalWorkspaceRoot(stateDir), process.platform) !== null;
+  return stateFolderOverlap(realRoot, realStateFolder(stateDir), process.platform) !== null;
 }
 
 export function assertNotStateFolder(realRoot: string, stateDir: string): void {
-  const overlap = stateFolderOverlap(realRoot, canonicalWorkspaceRoot(stateDir), process.platform);
+  const overlap = stateFolderOverlap(realRoot, realStateFolder(stateDir), process.platform);
   if (overlap !== null) throw new WorkspaceFolderRefusalError(stateFolderRefusal(overlap));
 }
 
