@@ -64,6 +64,8 @@ export interface Frame {
   readonly labels: boolean;
   readonly reducedMotion: boolean;
   readonly barrelBurst: boolean;
+  // The morning's ending is playing: the island speaks for itself, without labels.
+  readonly ending: boolean;
   readonly camera: { readonly x: number; readonly y: number };
   readonly scale: number;
   // The bottles as the app last read them; a waiting message bobs offshore until a bottle is written.
@@ -286,7 +288,9 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   drawLight(ctx, island, game.shown, light, now, frame.reducedMotion, { left, top, width, height });
   for (const effect of frame.effects)
     if (sign(effect)) drawEffect(ctx, effect, now, light, frame.reducedMotion);
-  if (frame.labels || focus !== null) drawLabels(ctx, game, frame.labels, focus, light, now);
+  // The focus ring stays; its label shows only when it says what E would pick up.
+  const named = held || frame.ending ? null : focus;
+  if (frame.labels || named !== null) drawLabels(ctx, game, frame.labels, named, light, now);
 
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   drawSky(ctx, game.world, island, light, width, now, frame.reducedMotion);
@@ -701,17 +705,34 @@ function drawLabels(
 ): void {
   ctx.font = "6px monospace";
   ctx.textAlign = "center";
-  for (const shown of game.shown) {
-    if (!all && shown.line !== focus) continue;
-    const text = `${shown.line} ${shown.word}`;
-    const w = Math.ceil(ctx.measureText(text).width) + 6;
-    const x = Math.round(shown.x);
-    const y = Math.round(shown.y - shown.z - 16);
+  const labels = game.shown
+    .filter((shown) => all || shown.line === focus)
+    .map((shown) => {
+      const text = `${shown.line} ${shown.word}`;
+      const w = Math.ceil(ctx.measureText(text).width) + 6;
+      return {
+        line: shown.line,
+        text,
+        w,
+        x: Math.round(shown.x),
+        y: Math.round(shown.y - shown.z - 16),
+      };
+    })
+    // The pointed-at label keeps its place; the rest, nearest the front first, step up until each one is clear.
+    .sort((a, b) => Number(b.line === focus) - Number(a.line === focus) || b.y - a.y);
+  const placed: typeof labels = [];
+  for (const label of labels) {
+    const hits = (other: (typeof labels)[number]) =>
+      Math.abs(other.x - label.x) * 2 < other.w + label.w && Math.abs(other.y - label.y) < 10;
+    while (placed.some(hits)) label.y -= 10;
+    placed.push(label);
+  }
+  for (const { line, text, w, x, y } of placed.reverse()) {
     ctx.fillStyle = light === "night" ? "rgba(10,18,34,0.85)" : "rgba(30,24,16,0.8)";
     ctx.fillRect(x - w / 2, y - 6, w, 9);
-    ctx.fillStyle = shown.line === focus ? "#ffe9a8" : "#f4efe4";
+    ctx.fillStyle = line === focus ? "#ffe9a8" : "#f4efe4";
     ctx.fillText(text, x, y + 1);
-    if (shown.line === focus) {
+    if (line === focus) {
       const bob = Math.floor(now / 300) % 2;
       ctx.fillRect(x - 2, y + 4 + bob, 5, 1);
       ctx.fillRect(x - 1, y + 5 + bob, 3, 1);

@@ -195,6 +195,8 @@ function App() {
     // The bottle write in flight, and the last one sent, so a frame never sends the same one twice.
     asking: false,
     asked: "",
+    // When the morning you made began, on the island's clock, until its card is put away.
+    endingAt: null as number | null,
   });
   ui.current.log = log;
 
@@ -515,6 +517,7 @@ function App() {
         labels: state.labels,
         reducedMotion: state.reducedMotion,
         barrelBurst: state.barrelBurst,
+        ending: state.endingAt !== null,
         camera,
         scale: state.scale,
         shelf: state.bottles,
@@ -609,10 +612,14 @@ function App() {
       // The closing card follows the morning you make, not a load that's already morning, and not one undone since.
       if (current === 8 && before && before.current < 8) {
         setHeld(true);
+        state.endingAt = now;
         window.setTimeout(() => {
           const made = ui.current.beat === 8;
           setEnding(made);
-          if (!made) setHeld(false);
+          if (!made) {
+            setHeld(false);
+            ui.current.endingAt = null;
+          }
         }, 9000);
       }
       const k = state.keeper;
@@ -1011,6 +1018,7 @@ function App() {
               onClick={() => {
                 setEnding(false);
                 setHeld(false);
+                ui.current.endingAt = null;
                 const shelf = ui.current.bottles;
                 if (shelf?.read === 0 && !shelf.open) say(BOTTLE_ARRIVES);
               }}
