@@ -13,7 +13,6 @@ const splitNativeFile = "services/share-web/src/selfHostedLiveNative.integration
 export const BROWSER_TEST_FILES = new Set(["examples/hex-tactics/hex-tactics.test.mts"]);
 export const SELF_HOST_BROWSER_FILES = new Set([
   "services/share-web/src/namedRecipientAuthenticatedNative.integration.ts",
-  "services/share-web/src/publicLinkAuthenticatedNative.integration.ts",
 ]);
 
 const databasePackages = new Set([
