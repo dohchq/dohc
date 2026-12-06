@@ -81,10 +81,12 @@ fn read_and_write(
 ) -> Option<(Vec<InlinePiece>, String)> {
     let breaks = paragraph && reading == Reading::Sequence;
     let math = reading != Reading::Legacy && text.contains('$');
-    if !text
-        .bytes()
-        .any(|byte| matches!(byte, b'*' | b'_' | b'`' | b'~' | b'[' | b'!' | b'&' | b'<' | b'@'))
-        && !text.contains("://")
+    if !text.bytes().any(|byte| {
+        matches!(
+            byte,
+            b'*' | b'_' | b'`' | b'~' | b'[' | b'!' | b'&' | b'<' | b'@'
+        )
+    }) && !text.contains("://")
         && !text.contains("www.")
         && !(math || breaks && (text.contains("  \n") || text.contains("\\\n")))
         || (!math
@@ -611,7 +613,10 @@ fn short_link(src: &[u16], work: &mut usize, out: &mut Vec<InlinePiece>) -> Read
     let end = start
         + src[start..]
             .iter()
-            .take_while(|unit| ascii(**unit).is_some_and(|byte| byte.is_ascii_graphic() && byte != b'<' && byte != b'>'))
+            .take_while(|unit| {
+                ascii(**unit)
+                    .is_some_and(|byte| byte.is_ascii_graphic() && byte != b'<' && byte != b'>')
+            })
             .count();
     spend(work, end)?;
     if angle && src.get(end) != Some(&u16::from(b'>')) {
@@ -623,7 +628,8 @@ fn short_link(src: &[u16], work: &mut usize, out: &mut Vec<InlinePiece>) -> Read
     } else {
         token.trim_end_matches(['.', ',', ':', '!', '?'])
     };
-    let email = link_spelling::is_email(text);
+    // marked reads a bare `www.` address as a web link even where it is also an email.
+    let email = (angle || !text.starts_with("www.")) && link_spelling::is_email(text);
     let (spelling, href) = match (angle, email) {
         // marked's angle email takes only labels of 1 to 63 letters, digits and
         // inner hyphens.
@@ -1686,7 +1692,8 @@ Run `make` and see [`npm install`](https://docs.example/install).
                     .collect::<Vec<_>>()
             })
         };
-        let link = |text: &str, href: &str, spelling: &str| [text, href, spelling].map(str::to_owned);
+        let link =
+            |text: &str, href: &str, spelling: &str| [text, href, spelling].map(str::to_owned);
         let both = "See https://a.example, then www.b.example.";
         assert_eq!(
             links(both),
@@ -1694,6 +1701,14 @@ Run `make` and see [`npm install`](https://docs.example/install).
                 link("https://a.example", "https://a.example", "bareUrl"),
                 link("www.b.example", "http://www.b.example", "bareUrl"),
             ])
+        );
+        assert_eq!(
+            links("See www.a@b.example now"),
+            Some(vec![link(
+                "www.a@b.example",
+                "http://www.a@b.example",
+                "bareUrl"
+            )])
         );
         assert_eq!(
             links("Mail a@b.example or <c@d.example> about **<https://e.example>**"),
@@ -1709,7 +1724,11 @@ Run `make` and see [`npm install`](https://docs.example/install).
         );
         assert_eq!(
             links("Go <https://e.example> now"),
-            Some(vec![link("https://e.example", "https://e.example", "angle")])
+            Some(vec![link(
+                "https://e.example",
+                "https://e.example",
+                "angle"
+            )])
         );
         // The editor reads these differently, or the writer would not give them back.
         for text in [

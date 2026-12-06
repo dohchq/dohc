@@ -260,6 +260,12 @@ describe("a Markdown edit beside a short link", () => {
     ["See https://a.example, then old\n", ", then", "! so", "See https://a.example! so old\n"],
     ["See <https://a.example> then old\n", "See", "Go", "Go <https://a.example> then old\n"],
     ["See https://a.example then old\n", "See ", "Go ", "Go https://a.example then old\n"],
+    [
+      "| a                 | b   |\n| ----------------- | --- |\n| https://a.example | old |\n",
+      "old",
+      "new",
+      "| a                 | b   |\n| ----------------- | --- |\n| https://a.example | new |\n",
+    ],
     // A link the file wrote in brackets stays in brackets.
     ["See <https://a.example>—old\n", "—", "–", "See [https://a.example](https://a.example)–old\n"],
     // Text the edit touches reads as Markdown does, without the file's spelling.

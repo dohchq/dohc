@@ -27,20 +27,24 @@ export function readingLinkSpelling<T>(on: boolean, read: () => T): T {
 }
 
 let probe = "";
+let probed = "";
 
 /**
  * Runs `write` with the writer keeping each short link short around `marker`, a character an
- * edit puts in a note to find where text was written: it is no part of a label, and may follow one.
+ * edit puts in a note, in place of `replaced`, to find where text was written.
  */
-export function writingAround<T>(marker: string, write: () => T): T {
-  const was = probe;
-  probe = marker;
+export function writingAround<T>(marker: string, write: () => T, replaced = ""): T {
+  const was = [probe, probed] as const;
+  [probe, probed] = [marker, replaced];
   try {
     return write();
   } finally {
-    probe = was;
+    [probe, probed] = was;
   }
 }
+
+// Text as the note holds it, without an edit's marker.
+const unprobed = (text: string) => (probe ? text.replaceAll(probe, probed) : text);
 
 /**
  * The Link mark with its `spelling`. It renders and parses no HTML attribute,
@@ -87,7 +91,7 @@ const LOOSE_UNDERSCORE = /(?:^|[^A-Za-z0-9])_|_(?:[^A-Za-z0-9]|$)/u;
 
 /** The short spelling's bytes for a link with this label and destination, if it has one. */
 export function shortLink(spelling: LinkSpelling, text: string, href: string): string | null {
-  const label = probe ? text.replaceAll(probe, "") : text;
+  const label = unprobed(text);
   if (!PLAIN.test(label) || REFERENCE.test(label)) return null;
   const email = EMAIL.test(label) && href === `mailto:${label}`;
   // A bare form must also read back whole: `++` starts an underline inside an email.
@@ -106,21 +110,18 @@ export function shortLink(spelling: LinkSpelling, text: string, href: string): s
   }
 }
 
-// A neighbour's text as the note holds it, without an edit's marker.
-const unprobed = (node: JSONContent) =>
-  probe ? (node.text ?? "").replaceAll(probe, "") : (node.text ?? "");
 function opens(content: JSONContent[], at: number): boolean {
   const node = content[at];
   if (node === undefined || node.type === "hardBreak") return true;
   if (node.type !== "text" || node.marks?.length) return false;
-  const text = unprobed(node);
+  const text = unprobed(node.text ?? "");
   return text ? /[ \t\n]$/u.test(text) : opens(content, at - 1);
 }
 function closes(content: JSONContent[], at: number): boolean {
   const node = content[at];
   if (node === undefined || node.type === "hardBreak") return true;
   if (node.type !== "text" || node.marks?.length) return false;
-  const rest = unprobed(node).replace(/^[.,:!?]+/u, "");
+  const rest = unprobed(node.text ?? "").replace(/^[.,:!?]+/u, "");
   // Punctuation alone must end the line, or what follows it could join the URL.
   return rest ? /^[ \t\n]/u.test(rest) : [undefined, "hardBreak"].includes(content[at + 1]?.type);
 }

@@ -155,6 +155,16 @@ pub(super) fn is_email(text: &str) -> bool {
         })
 }
 
+/// Whether `text`, an email, is one marked reads between angle brackets: each
+/// label of its domain 1 to 63 letters, digits and inner hyphens.
+pub(super) fn angle_email(text: &str) -> bool {
+    text.split_once('@').is_some_and(|(_, domain)| {
+        domain.split('.').all(|label| {
+            (1..=63).contains(&label.len()) && !label.starts_with('-') && !label.ends_with('-')
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::short_link;
@@ -189,12 +199,13 @@ mod tests {
                 .expect("it writes")
                 .content;
             assert_eq!(canonical, note.canonical, "{}", note.link_spelling);
-            // The engine's reader reads no bare or angle link yet, so neither
-            // the strict nor the settled rule proves the file's bytes, and the
-            // engine writes the note's own Markdown, as it did before.
+            // The engine reads each short link with its spelling, so it proves
+            // the file's bytes for the note that kept them, and for the note
+            // from before short links it writes the note's own Markdown.
             assert!(note.source.contains("https://a.example and <b@c.example>"));
-            assert_eq!(doc.preserved_markdown_source(&canonical), None);
-            assert_eq!(doc.reprojected_markdown_source(&canonical), None);
+            let kept = note.link_spelling.then_some(note.source.as_str());
+            assert_eq!(doc.preserved_markdown_source(&canonical).as_deref(), kept);
+            assert_eq!(doc.reprojected_markdown_source(&canonical).as_deref(), kept);
         }
     }
 
@@ -263,16 +274,4 @@ mod tests {
             );
         }
     }
-}
-
-/// Whether `text`, an email, is one marked reads between angle brackets: each
-/// label of its domain 1 to 63 letters, digits and inner hyphens.
-pub(super) fn angle_email(text: &str) -> bool {
-    text.split_once('@').is_some_and(|(_, domain)| {
-        domain.split('.').all(|label| {
-            (1..=63).contains(&label.len())
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-        })
-    })
 }

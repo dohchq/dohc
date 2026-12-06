@@ -488,14 +488,25 @@ function edgesOf(layout: Layout, units: Unit[], match: Match): [number, number] 
   while (layout.body.includes(String.fromCharCode(code))) code += 1;
   const marker = String.fromCharCode(code);
   const { schema } = layout.root.type;
-  const probed = (unit: Unit, from: number, to: number, put: ProseMirrorNode, slash = false) => {
+  const probed = (
+    unit: Unit,
+    from: number,
+    to: number,
+    put: ProseMirrorNode,
+    slash = false,
+    replaced = "",
+  ) => {
     const { start } = layout.chunks[unit.block]!;
     const root = unlessRangeError(
       () => layout.root.replace(from, to, new Slice(Fragment.from(put), 0, 0)),
       null,
     );
     const markdown = root
-      ? writingAround(marker, () => blockMarkdown(root.child(unit.block), unit.block === 0))
+      ? writingAround(
+          marker,
+          () => blockMarkdown(root.child(unit.block), unit.block === 0),
+          replaced,
+        )
       : "";
     const at = markdown.indexOf(marker);
     if (at < 0 || at !== markdown.lastIndexOf(marker)) return -1;
@@ -524,7 +535,7 @@ function edgesOf(layout: Layout, units: Unit[], match: Match): [number, number] 
       previous.letter === "\\" &&
       !previous.node.marks.some((mark) => mark.type.spec.code) &&
       !layout.root.resolve(previous.pos).parent.type.spec.code;
-    const replaced = probed(unit, unit.pos, end, put, slash);
+    const replaced = probed(unit, unit.pos, end, put, slash, unit.letter);
     const found =
       replaced >= 0 || unit.node.isBlock ? replaced : probed(unit, unit.pos, unit.pos, text, slash);
     if (found < 0) throw new Error(OUTSIDE_REFUSAL);
