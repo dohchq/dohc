@@ -327,6 +327,8 @@ export interface CreateSyncRelayHandlerOptions {
   newLinkBearer?: () => string;
   newLinkHandoffCode?: () => string;
   onWorkspaceCreated?: () => void;
+  inFlightBlobBudget?: { maxTotalBytes?: number; maxPerCallerBytes?: number };
+  directUploadBodyReceiptMs?: number;
 }
 
 const MAX_LINK_CURRENT_FILES = 5_000;
@@ -462,6 +464,8 @@ export function createSyncRelayHandler({
   accountOperationRateLimiter = createAccountOperationRateLimiter(),
   relayPublicOrigin,
   onWorkspaceCreated,
+  inFlightBlobBudget,
+  directUploadBodyReceiptMs,
 }: CreateSyncRelayHandlerOptions): SyncRelayHandler & {
   resolveNamedBrowserSession: ReturnType<typeof createNamedLiveBrowserHttp>["resolve"];
   /** The browser sessions share-web's live socket resolves, when named browser sessions are enabled. */
@@ -642,7 +646,7 @@ export function createSyncRelayHandler({
     respondWithLinkBytes,
     terminateLinkStreamsForGrant,
     terminateLinkStreamsForShare,
-  } = createLinkResponseStreams(nowMs);
+  } = createLinkResponseStreams(nowMs, inFlightBlobBudget);
 
   const {
     chatResolverFor,
@@ -1042,6 +1046,9 @@ export function createSyncRelayHandler({
     newId,
     lookupUserDisplayName,
     admitBlobBytes: admitLinkBlobBytes,
+    ...(directUploadBodyReceiptMs === undefined
+      ? {}
+      : { uploadBodyReceiptMs: directUploadBodyReceiptMs }),
   });
   const respondToNamedShareTransport = createNamedShareTransportRoutes(
     storage,

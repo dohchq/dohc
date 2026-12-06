@@ -1,4 +1,4 @@
-import { jsonResponse, readBoundedBytes } from "@dohc/service-http";
+import { jsonResponse } from "@dohc/service-http";
 import {
   DIRECT_ACTIVITY_MAX_WAIT_MS,
   DIRECT_ATTACHMENT_FILENAME_HEADER,
@@ -23,6 +23,7 @@ import { accountDisplayName, type LookupUserDisplayName } from "./accountDisplay
 import { DiscussionActivityCapacityError, type DiscussionActivityHub } from "./discussionActivity";
 import { badRequest, notFound, relayError, RelayError } from "./errors";
 import { guardedByteResponse } from "./linkResponseStreams";
+import { readStreamedBytes } from "./relayBytes";
 import { parseShareId, parseWorkspaceId, readJsonObject } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
 
@@ -115,12 +116,12 @@ type DirectRouteStorage = Pick<
   | "resolveDirectPick"
   | "findDirectConversation"
   | "directPerson"
+  | "admitDirectAttachmentUpload"
   | "stageDirectAttachment"
   | "sendDirectMessage"
   | "listDirectConversations"
   | "readDirectMessages"
-  | "readDirectAttachmentMeta"
-  | "readDirectAttachmentContent"
+  | "readDirectAttachment"
   | "deleteDirectAttachment"
   | "markDirectRead"
   | "setDirectBlock"
@@ -178,8 +179,17 @@ function contentDispositionAttachment(filename: string): string {
   return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
 }
 
-function formatLimitMessage(label: string, limit: number, used: number, unit: string): string {
-  return `${label} exceeded its limit of ${limit} ${unit} (used ${used} ${unit}).`;
+function throwAttachmentLimitError(refusal: {
+  reason: "staged_limit_reached" | "attachment_limit_reached";
+  limit: number;
+  used: number;
+  unit: string;
+}): never {
+  const staged = refusal.reason === "staged_limit_reached";
+  throw relayError(
+    staged ? "direct_staged_limit_reached" : "direct_attachment_limit_reached",
+    `${staged ? "Pending direct message attachments" : "Direct message attachments"} exceeded its limit of ${refusal.limit} ${refusal.unit} (used ${refusal.used} ${refusal.unit}).`,
+  );
 }
 
 const noStore = { "cache-control": "private, no-store" };
@@ -191,8 +201,10 @@ export function createDirectMessageRoutes(options: {
   newId: () => string;
   lookupUserDisplayName?: LookupUserDisplayName;
   admitBlobBytes?(callerKey: string, byteLength: number): (() => void) | null;
+  uploadBodyReceiptMs?: number;
 }) {
   const { storage, activity } = options;
+  const uploadBodyReceiptMs = options.uploadBodyReceiptMs ?? DIRECT_UPLOAD_BODY_RECEIPT_MS;
   // The relay's own names table knows most accounts. The account service fills in the rest, once per request.
   const namer = () => {
     const names = new Map<string, Promise<string | null>>();
@@ -222,11 +234,7 @@ export function createDirectMessageRoutes(options: {
     if (!options.admitBlobBytes) return () => undefined;
     const release = options.admitBlobBytes(`direct:${userId}`, byteLength);
     if (!release)
-      throw new RelayError(
-        "server_busy",
-        "Too many transfers are in flight. Try again shortly.",
-        429,
-      );
+      throw relayError("server_busy", "Too many transfers are in flight. Try again shortly.");
     return release;
   };
 
@@ -328,15 +336,7 @@ export function createDirectMessageRoutes(options: {
             case "invalid_attachments":
               throw badRequest("attachmentIds are invalid");
             case "attachment_limit_reached":
-              throw relayError(
-                "direct_attachment_limit_reached",
-                formatLimitMessage(
-                  "Direct message attachments",
-                  result.limit,
-                  result.used,
-                  result.unit,
-                ),
-              );
+              throwAttachmentLimitError(result);
           }
         }
         wake(result.wake);
@@ -348,36 +348,23 @@ export function createDirectMessageRoutes(options: {
         const filename = parseUploadFilename(request);
         const mimeType = parseUploadMimeType(request);
         const rawLength = request.headers.get("content-length")?.trim();
-        let reserveBytes = DIRECT_ATTACHMENT_MAX_BYTES;
-        if (rawLength && /^\d{1,15}$/u.test(rawLength)) {
-          const declared = Number(rawLength);
-          if (declared > DIRECT_ATTACHMENT_MAX_BYTES)
-            throw relayError(
-              "payload_too_large",
-              formatLimitMessage(
-                "Direct message attachment upload",
-                DIRECT_ATTACHMENT_MAX_BYTES,
-                declared,
-                "bytes",
-              ),
-            );
-          if (declared === 0) throw badRequest("attachment body must not be empty");
-          reserveBytes = declared;
-        }
-        const releaseBytes = admitTransfer(userId, reserveBytes);
-        const signal = AbortSignal.any([
-          request.signal,
-          AbortSignal.timeout(DIRECT_UPLOAD_BODY_RECEIPT_MS),
-        ]);
+        const declared = rawLength && /^\d{1,15}$/u.test(rawLength) ? Number(rawLength) : undefined;
+        if (declared !== undefined && declared > DIRECT_ATTACHMENT_MAX_BYTES)
+          throw relayError(
+            "payload_too_large",
+            `Direct message attachment upload exceeded its limit of ${DIRECT_ATTACHMENT_MAX_BYTES} bytes (used ${declared} bytes).`,
+          );
+        if (declared === 0) throw badRequest("attachment body must not be empty");
+        const admitted = storage.admitDirectAttachmentUpload(userId, options.nowMs());
+        if (admitted === "not_found") throw notFound();
+        if (admitted === "rate_limited") throw relayError("direct_rate_limited");
+        const releaseBytes = admitTransfer(userId, declared ?? DIRECT_ATTACHMENT_MAX_BYTES);
         try {
-          let bytes: Uint8Array;
-          try {
-            bytes = await readBoundedBytes(request, DIRECT_ATTACHMENT_MAX_BYTES, signal);
-          } catch (error) {
-            signal.throwIfAborted();
-            if (error instanceof RangeError) throw relayError("payload_too_large", error.message);
-            throw badRequest("attachment body is required");
-          }
+          const bytes = await readStreamedBytes(
+            request,
+            DIRECT_ATTACHMENT_MAX_BYTES,
+            uploadBodyReceiptMs,
+          );
           if (bytes.byteLength === 0) throw badRequest("attachment body must not be empty");
           const staged = storage.stageDirectAttachment({
             callerUserId: userId,
@@ -388,32 +375,8 @@ export function createDirectMessageRoutes(options: {
             newId: options.newId,
           });
           if (!staged.ok) {
-            switch (staged.reason) {
-              case "not_found":
-                throw notFound();
-              case "rate_limited":
-                throw relayError("direct_rate_limited");
-              case "staged_limit_reached":
-                throw relayError(
-                  "direct_staged_limit_reached",
-                  formatLimitMessage(
-                    "Pending direct message attachments",
-                    staged.limit,
-                    staged.used,
-                    staged.unit,
-                  ),
-                );
-              case "attachment_limit_reached":
-                throw relayError(
-                  "direct_attachment_limit_reached",
-                  formatLimitMessage(
-                    "Direct message attachments",
-                    staged.limit,
-                    staged.used,
-                    staged.unit,
-                  ),
-                );
-            }
+            if (staged.reason === "not_found") throw notFound();
+            throwAttachmentLimitError(staged);
           }
           return jsonResponse(staged.attachment, 200, noStore);
         } finally {
@@ -443,23 +406,25 @@ export function createDirectMessageRoutes(options: {
           return jsonResponse({ ok: true }, 200, noStore);
         }
         if (request.method !== "GET") throw relayError("method_not_allowed");
-        const meta = storage.readDirectAttachmentMeta(
+        const found = storage.readDirectAttachment(
           userId,
           route.conversationId,
           route.attachmentId,
         );
-        if (!meta) throw notFound();
+        if (!found) throw notFound();
+        const { attachment: meta } = found;
         const releaseBytes = admitTransfer(userId, meta.byteLength);
         let streamed = false;
         try {
-          const content = storage.readDirectAttachmentContent(
+          const loaded = storage.readDirectAttachment(
             userId,
             route.conversationId,
             route.attachmentId,
+            true,
           );
-          if (!content || content.byteLength !== meta.byteLength) throw notFound();
+          if (!loaded?.content) throw notFound();
           const response = guardedByteResponse(
-            content,
+            loaded.content,
             {
               "content-type": meta.previewable ? meta.mimeType : "application/octet-stream",
               "x-content-type-options": "nosniff",
@@ -472,13 +437,7 @@ export function createDirectMessageRoutes(options: {
               release: () => releaseBytes(),
               terminatedMessage: "direct attachment access changed during stream",
               guard: () => {
-                if (
-                  !storage.readDirectAttachmentMeta(
-                    userId,
-                    route.conversationId,
-                    route.attachmentId,
-                  )
-                )
+                if (!storage.readDirectAttachment(userId, route.conversationId, route.attachmentId))
                   throw notFound();
               },
               signal: request.signal,

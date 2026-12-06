@@ -1,5 +1,6 @@
 const STREAM_CHUNK_BYTES = 64 * 1024;
 const LINK_BLOB_INFLIGHT_BYTES_PER_GRANT = 64 * 1024 * 1024;
+export const LINK_BLOB_INFLIGHT_BYTES_TOTAL = 256 * 1024 * 1024;
 
 /**
  * Answers with bytes sent in bounded chunks, each only when the transport
@@ -82,26 +83,37 @@ export function guardedByteResponse(
   });
 }
 
-export function createLinkResponseStreams(nowMs: () => number) {
+export function createLinkResponseStreams(
+  nowMs: () => number,
+  budget?: { maxTotalBytes?: number; maxPerCallerBytes?: number },
+) {
   type ActiveLinkStream = {
     shareId: string;
     terminate: () => void;
   };
+  const maxTotalBytes = budget?.maxTotalBytes ?? LINK_BLOB_INFLIGHT_BYTES_TOTAL;
+  const maxPerCallerBytes = budget?.maxPerCallerBytes ?? LINK_BLOB_INFLIGHT_BYTES_PER_GRANT;
   // The relay runs as one process and main.ts creates one handler, so this
   // intentionally per-process registry reaches every open accountless link
   // response.
   const activeLinkStreams = new Map<string, Set<ActiveLinkStream>>();
   const activeLinkBlobBytes = new Map<string, number>();
+  let totalInflightBytes = 0;
   const admitLinkBlobBytes = (grantId: string, byteLength: number): (() => void) | null => {
     const retainedBytes = activeLinkBlobBytes.get(grantId) ?? 0;
-    if (byteLength > LINK_BLOB_INFLIGHT_BYTES_PER_GRANT - retainedBytes) {
+    if (
+      byteLength > maxPerCallerBytes - retainedBytes ||
+      byteLength > maxTotalBytes - totalInflightBytes
+    ) {
       return null;
     }
+    totalInflightBytes += byteLength;
     activeLinkBlobBytes.set(grantId, retainedBytes + byteLength);
     let released = false;
     return () => {
       if (released) return;
       released = true;
+      totalInflightBytes -= byteLength;
       const remaining = (activeLinkBlobBytes.get(grantId) ?? byteLength) - byteLength;
       if (remaining > 0) activeLinkBlobBytes.set(grantId, remaining);
       else activeLinkBlobBytes.delete(grantId);

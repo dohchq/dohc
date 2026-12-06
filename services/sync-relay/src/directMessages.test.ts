@@ -18,9 +18,13 @@ import {
   createSessionActorResolver,
   type SessionKind,
 } from "@dohc/workspace-auth/session";
+import { request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
 import { DatabaseSync } from "node:sqlite";
+import { serveFetchHandler } from "@dohc/service-http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscussionActivityHub } from "./discussionActivity";
+import { errorBody } from "./errors";
 import { parseRoute } from "./relayRoute";
 import { maxRequestBodyBytes, streamsRequestBody, type SyncRelayHandler } from "./server";
 import {
@@ -847,20 +851,45 @@ describe("direct message attachments", () => {
     expect(await code(overBytes)).toBe("direct_staged_limit_reached");
     expect(fresh.attachmentId).toBeTruthy();
 
-    // Upload rate limit (30/min): bind batches of 10 so staged cap doesn't trip first.
+    // B2 regression: deleting staged uploads never refunds rate-limit slots, and rate-limited uploads fail BEFORE reading body.
     now += DIRECT_ATTACHMENT_STAGE_TTL_MS + 1;
-    const convId = await sent(h, OWNER, pick(ana), "seed");
-    let batch: string[] = [];
     for (let i = 0; i < DIRECT_ATTACHMENT_UPLOAD_RATE_LIMIT; i += 1) {
-      batch.push((await upload(h, OWNER, `r-${i}.txt`, "x", "text/plain")).attachmentId);
-      if (batch.length === DIRECT_ATTACHMENTS_MAX_PER_MESSAGE) {
-        expect((await sendAttached(h, OWNER, { conversationId: convId }, batch)).status).toBe(200);
-        batch = [];
-      }
+      const stagedUpload = await upload(h, OWNER, `r-${i}.txt`, "x", "text/plain");
+      expect(
+        (
+          await h(
+            request(OWNER, `/sync/direct/attachments/${stagedUpload.attachmentId}`, {
+              method: "DELETE",
+            }),
+          )
+        ).status,
+      ).toBe(200);
     }
-    const rateLimited = await h(uploadReq(OWNER, "rate.txt", "x", "text/plain"));
+    let bodyRead = false;
+    const unreadStream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          bodyRead = true;
+          controller.enqueue(new Uint8Array([1, 2, 3]));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const rateLimited = await h(
+      request(OWNER, "/sync/direct/attachments", {
+        method: "POST",
+        headers: {
+          "content-type": "text/plain",
+          [DIRECT_ATTACHMENT_FILENAME_HEADER]: "rate.txt",
+        },
+        body: unreadStream,
+        duplex: "half",
+      } as RequestInit),
+    );
     expect(rateLimited.status).toBe(429);
     expect(await code(rateLimited)).toBe("direct_rate_limited");
+    expect(bodyRead).toBe(false);
     now += DIRECT_ATTACHMENT_UPLOAD_RATE_WINDOW_MS + 1;
     expect((await h(uploadReq(OWNER, "after-window.txt", "x", "text/plain"))).status).toBe(200);
   });
@@ -989,6 +1018,53 @@ describe("direct message attachments", () => {
     const listed = only((await list(h, "ana")).conversations);
     expect(listed.last.body).toBe("2 attachments");
     expect(listed.last.attachments).toEqual([first, second]);
+
+    // B1 regression: deleting a committed attachment does NOT change the committed message's retry identity.
+    const third = await upload(h, OWNER, "gone.png", PNG_BYTES, "image/png");
+    const fourth = await upload(h, OWNER, "other.png", PNG_BYTES, "image/png");
+    const committed = await sendAttached(
+      h,
+      OWNER,
+      { conversationId },
+      [third.attachmentId],
+      "",
+      "retry-after-delete",
+    );
+    expect(committed.status).toBe(200);
+    const committedSeq = (await json(committed)).seq;
+    expect(
+      (
+        await h(
+          request(
+            OWNER,
+            `/sync/direct/conversations/${conversationId}/attachments/${third.attachmentId}`,
+            { method: "DELETE" },
+          ),
+        )
+      ).status,
+    ).toBe(200);
+    const retryAfterDelete = await sendAttached(
+      h,
+      OWNER,
+      { conversationId },
+      [third.attachmentId],
+      "",
+      "retry-after-delete",
+    );
+    expect(retryAfterDelete.status).toBe(200);
+    expect(await json(retryAfterDelete)).toEqual({ conversationId, seq: committedSeq });
+    expect(
+      await code(
+        await sendAttached(
+          h,
+          OWNER,
+          { conversationId },
+          [fourth.attachmentId],
+          "",
+          "retry-after-delete",
+        ),
+      ),
+    ).toBe("direct_message_id_taken");
   });
 
   it("tracks attachment quota separately from text quota and reclaims bytes on delete", async () => {
@@ -1224,6 +1300,11 @@ describe("direct message attachments", () => {
         .prepare("SELECT count(*) AS n FROM sync_relay_direct_attachment_usage WHERE user_id = ?")
         .get("ana")!.n,
     ).toBe(0);
+    expect(
+      context.db
+        .prepare("SELECT count(*) AS n FROM sync_relay_direct_upload_events WHERE user_id = ?")
+        .get("ana")!.n,
+    ).toBe(0);
 
     const ownerList = only((await list(h, OWNER)).conversations);
     expect(ownerList.last.body).toBe("Photo: kept.png");
@@ -1259,6 +1340,8 @@ describe("direct message attachments", () => {
       initializeDirectMessageSchema(db as unknown as StorageContext["db"]);
       db.exec("DROP TABLE sync_relay_direct_attachments");
       db.exec("DROP TABLE sync_relay_direct_attachment_usage");
+      db.exec("DROP TABLE sync_relay_direct_message_attachment_receipts");
+      db.exec("DROP TABLE sync_relay_direct_upload_events");
       db.prepare(
         "DELETE FROM sync_relay_migrations WHERE migration_id = 'direct-messages-v2'",
       ).run();
@@ -1291,5 +1374,213 @@ describe("direct message attachments", () => {
     } finally {
       db.close();
     }
+  });
+
+  it("flushes clean HTTP 413 on chunked >10 MiB upload and HTTP 408 on stalled upload through serveFetchHandler", async () => {
+    const storage = await testStorage();
+    const h = testHandler(storage, { directUploadBodyReceiptMs: 150 });
+    const server = serveFetchHandler({
+      handler: h,
+      streamBody: streamsRequestBody,
+      maxBodyBytes: maxRequestBodyBytes,
+      oversized: () => errorBody("payload_too_large"),
+      failure: () => errorBody("internal_error"),
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      // 1) Chunked upload 1 byte over 10 MiB returns clean HTTP 413, not ECONNRESET.
+      const overResult = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = httpRequest(
+          {
+            host: "127.0.0.1",
+            port,
+            method: "POST",
+            path: "/sync/direct/attachments",
+            headers: {
+              authorization: `Bearer user:${OWNER}`,
+              "content-type": "application/octet-stream",
+              [DIRECT_ATTACHMENT_FILENAME_HEADER]: "chunked-over.bin",
+              "transfer-encoding": "chunked",
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (chunk: Buffer) => chunks.push(chunk));
+            res.on("end", () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                body: Buffer.concat(chunks).toString("utf8"),
+              }),
+            );
+            res.on("error", reject);
+          },
+        );
+        req.on("error", () => undefined);
+        const meg = Buffer.alloc(1024 * 1024, 0x41);
+        for (let i = 0; i < 10; i += 1) req.write(meg);
+        req.write(Buffer.from([0x42]));
+        req.end();
+      });
+      expect(overResult.status).toBe(413);
+      expect(JSON.parse(overResult.body)).toMatchObject({ ok: false, code: "payload_too_large" });
+
+      // 2) Stalled chunked upload returns clean HTTP 408, not ECONNRESET.
+      const stalledResult = await new Promise<{ status: number; body: string }>(
+        (resolve, reject) => {
+          const req = httpRequest(
+            {
+              host: "127.0.0.1",
+              port,
+              method: "POST",
+              path: "/sync/direct/attachments",
+              headers: {
+                authorization: `Bearer user:${OWNER}`,
+                "content-type": "application/octet-stream",
+                [DIRECT_ATTACHMENT_FILENAME_HEADER]: "stalled.bin",
+                "transfer-encoding": "chunked",
+              },
+            },
+            (res) => {
+              const chunks: Buffer[] = [];
+              res.on("data", (chunk: Buffer) => chunks.push(chunk));
+              res.on("end", () =>
+                resolve({
+                  status: res.statusCode ?? 0,
+                  body: Buffer.concat(chunks).toString("utf8"),
+                }),
+              );
+              res.on("error", reject);
+            },
+          );
+          req.on("error", () => undefined);
+          req.write(Buffer.from("partial"));
+          // Intentionally never end() to trigger receipt timeout.
+        },
+      );
+      expect(stalledResult.status).toBe(408);
+      expect(JSON.parse(stalledResult.body)).toMatchObject({
+        ok: false,
+        error: "request body timed out",
+      });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("enforces aggregate in-flight body budget across accounts and answers canonical 503 server_busy", async () => {
+    const storage = await testStorage();
+    // Aggregate cap (200 B) is smaller than 3 * per-caller cap (150 B) to prove aggregate enforcement.
+    const h = testHandler(storage, {
+      lookupUserDisplayName: (userId: string) => `Name ${userId}`,
+      inFlightBlobBudget: { maxTotalBytes: 200, maxPerCallerBytes: 150 },
+    });
+    expect(
+      (await h(request(OWNER, "/sync/workspaces", jsonBody({ workspaceId: WORKSPACE })))).status,
+    ).toBe(200);
+    const ana = await member(h, "ana");
+    const boundUp = await h(
+      uploadReq(OWNER, "bound.bin", new Uint8Array(20), "application/octet-stream", {
+        "content-length": "20",
+      }),
+    );
+    expect(boundUp.status).toBe(200);
+    const bound = parseDirectAttachment(await boundUp.json())!;
+    const boundRes = await sendAttached(h, OWNER, pick(ana), [bound.attachmentId]);
+    const { conversationId } = (await json(boundRes)) as { conversationId: string };
+
+    const holdUpload = (who: string, size: number) => {
+      let release!: () => void;
+      const done = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let started!: () => void;
+      const onStart = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      let sentFirst = false;
+      const stream = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (!sentFirst) {
+            sentFirst = true;
+            controller.enqueue(new Uint8Array(size));
+            started();
+            await done;
+            controller.close();
+          }
+        },
+      });
+      const response = h(
+        request(who, "/sync/direct/attachments", {
+          method: "POST",
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-length": String(size),
+            [DIRECT_ATTACHMENT_FILENAME_HEADER]: `${who}.bin`,
+          },
+          body: stream,
+          duplex: "half",
+        } as RequestInit),
+      );
+      return { onStart, release, response };
+    };
+
+    const first = holdUpload(OWNER, 100);
+    const second = holdUpload("ana", 100);
+    await Promise.all([first.onStart, second.onStart]);
+
+    // A third account with 0 bytes of its own hits the aggregate 200-byte cap -> canonical 503 server_busy.
+    const third = await h(
+      request("bea", "/sync/direct/attachments", {
+        method: "POST",
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-length": "10",
+          [DIRECT_ATTACHMENT_FILENAME_HEADER]: "bea.bin",
+        },
+        body: Buffer.alloc(10, 1),
+      }),
+    );
+    expect(third.status).toBe(503);
+    expect(await json(third)).toMatchObject({ ok: false, code: "server_busy" });
+
+    // Download also fails with canonical 503 server_busy while aggregate cap is full.
+    const busyDownload = await h(
+      request(
+        "ana",
+        `/sync/direct/conversations/${conversationId}/attachments/${bound.attachmentId}`,
+      ),
+    );
+    expect(busyDownload.status).toBe(503);
+    expect(await json(busyDownload)).toMatchObject({ ok: false, code: "server_busy" });
+
+    // Once an in-flight upload finishes and releases its reservation, bea's upload and ana's download succeed.
+    first.release();
+    expect((await first.response).status).toBe(200);
+    const retryBea = await h(
+      request("bea", "/sync/direct/attachments", {
+        method: "POST",
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-length": "10",
+          [DIRECT_ATTACHMENT_FILENAME_HEADER]: "bea.bin",
+        },
+        body: Buffer.alloc(10, 1),
+      }),
+    );
+    expect(retryBea.status).toBe(200);
+    expect(
+      (
+        await h(
+          request(
+            "ana",
+            `/sync/direct/conversations/${conversationId}/attachments/${bound.attachmentId}`,
+          ),
+        )
+      ).status,
+    ).toBe(200);
+    second.release();
+    expect((await second.response).status).toBe(200);
   });
 });

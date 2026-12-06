@@ -9,7 +9,10 @@ import {
   DIRECT_PAGE_MAX,
   directMessagePreview,
   type DirectAttachment,
+  type DirectConversation,
   type DirectMemberPick,
+  type DirectMessage,
+  type DirectPerson,
 } from "@dohc/security-contract/direct-messages";
 import { accountIsFenced } from "./accountDeletion";
 import type { StorageContext } from "./context";
@@ -36,6 +39,8 @@ const REVISIONS = "sync_relay_direct_revisions";
 const USAGE = "sync_relay_direct_usage";
 const ATTACHMENTS = "sync_relay_direct_attachments";
 const ATTACHMENT_USAGE = "sync_relay_direct_attachment_usage";
+const ATTACHMENT_RECEIPTS = "sync_relay_direct_message_attachment_receipts";
+const UPLOAD_EVENTS = "sync_relay_direct_upload_events";
 
 // Direct messages belong to no workspace, so no workspace quota bounds them.
 // These bound one account instead, inside the send's transaction.
@@ -126,11 +131,20 @@ const SCHEMA_V2 = {
   idx_sync_relay_direct_attachments_message: `CREATE INDEX idx_sync_relay_direct_attachments_message ON ${ATTACHMENTS}(conversation_id, message_seq, position) WHERE conversation_id IS NOT NULL`,
   idx_sync_relay_direct_attachments_staged_uploader: `CREATE INDEX idx_sync_relay_direct_attachments_staged_uploader ON ${ATTACHMENTS}(uploader_user_id, created_at_ms) WHERE conversation_id IS NULL`,
   idx_sync_relay_direct_attachments_staged_expiry: `CREATE INDEX idx_sync_relay_direct_attachments_staged_expiry ON ${ATTACHMENTS}(expires_at_ms) WHERE conversation_id IS NULL`,
-  idx_sync_relay_direct_attachments_uploader_rate: `CREATE INDEX idx_sync_relay_direct_attachments_uploader_rate ON ${ATTACHMENTS}(uploader_user_id, created_at_ms)`,
-  [ATTACHMENT_USAGE]: `CREATE TABLE ${ATTACHMENT_USAGE} (
-  user_id TEXT PRIMARY KEY,
-  stored_bytes INTEGER NOT NULL CHECK (stored_bytes >= 0)
+  [ATTACHMENT_USAGE]: `CREATE TABLE ${ATTACHMENT_USAGE} (user_id TEXT PRIMARY KEY, stored_bytes INTEGER NOT NULL CHECK (stored_bytes >= 0)) STRICT, WITHOUT ROWID`,
+  [ATTACHMENT_RECEIPTS]: `CREATE TABLE ${ATTACHMENT_RECEIPTS} (
+  conversation_id TEXT NOT NULL,
+  message_seq INTEGER NOT NULL CHECK (message_seq >= 1),
+  attachment_ids_json TEXT NOT NULL CHECK (json_valid(attachment_ids_json) AND json_type(attachment_ids_json) = 'array'),
+  PRIMARY KEY (conversation_id, message_seq),
+  FOREIGN KEY (conversation_id, message_seq) REFERENCES ${MESSAGES}(conversation_id, seq) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID`,
+  [UPLOAD_EVENTS]: `CREATE TABLE ${UPLOAD_EVENTS} (
+  event_id INTEGER PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0)
+) STRICT`,
+  idx_sync_relay_direct_upload_events_user: `CREATE INDEX idx_sync_relay_direct_upload_events_user ON ${UPLOAD_EVENTS}(user_id, created_at_ms)`,
 } as const;
 
 const normalize = (sql: string) => sql.trim().replace(/\s+/gu, " ");
@@ -143,59 +157,39 @@ function assertSchema(db: SqliteDb, schema: Record<string, string>): void {
   }
 }
 
-function applySchemaMigration(db: SqliteDb, marker: string, schema: Record<string, string>): void {
-  if (db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id = ?").get(marker)) {
-    assertSchema(db, schema);
-    return;
-  }
-  for (const name of Object.keys(schema)) {
-    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name = ?").get(name))
-      throw new Error("unmarked direct message schema already exists");
-  }
-  for (const sql of Object.values(schema)) db.exec(sql);
-  assertSchema(db, schema);
-  db.prepare("INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)").run(
-    marker,
-    Date.now(),
-  );
-}
-
 export function initializeDirectMessageSchema(db: SqliteDb): void {
-  applySchemaMigration(db, MARKER, SCHEMA);
-  applySchemaMigration(db, MARKER_V2, SCHEMA_V2);
+  for (const [marker, schema] of [
+    [MARKER, SCHEMA],
+    [MARKER_V2, SCHEMA_V2],
+  ] as const) {
+    if (db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id = ?").get(marker)) {
+      assertSchema(db, schema);
+      continue;
+    }
+    for (const name of Object.keys(schema)) {
+      if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name = ?").get(name))
+        throw new Error("unmarked direct message schema already exists");
+    }
+    for (const sql of Object.values(schema)) db.exec(sql);
+    assertSchema(db, schema);
+    db.prepare(
+      "INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)",
+    ).run(marker, Date.now());
+  }
 }
 
-export interface DirectPersonRow {
-  personId: string;
-  name: string | null;
-  blocked: boolean;
-}
-export interface DirectMessageRow {
-  seq: number;
-  messageId: string;
-  authorId: string;
-  authorName: string | null;
-  body: string;
-  createdAtMs: number;
-  attachments?: DirectAttachment[];
-}
-export interface DirectConversationRow {
-  conversationId: string;
-  person: DirectPersonRow;
-  last: DirectMessageRow;
-  unread: number;
-}
+export type DirectLimitRefusal<R extends string> = {
+  ok: false;
+  reason: R;
+  limit: number;
+  used: number;
+  unit: string;
+};
 
 export type DirectStageAttachmentOutcome =
   | { ok: true; attachment: DirectAttachment }
-  | { ok: false; reason: "not_found" | "rate_limited" }
-  | {
-      ok: false;
-      reason: "staged_limit_reached" | "attachment_limit_reached";
-      limit: number;
-      used: number;
-      unit: string;
-    };
+  | { ok: false; reason: "not_found" }
+  | DirectLimitRefusal<"staged_limit_reached" | "attachment_limit_reached">;
 
 export type DirectSendOutcome =
   | { ok: true; conversationId: string; seq: number; wake: string[] }
@@ -209,13 +203,7 @@ export type DirectSendOutcome =
         | "limit_reached"
         | "invalid_attachments";
     }
-  | {
-      ok: false;
-      reason: "attachment_limit_reached";
-      limit: number;
-      used: number;
-      unit: string;
-    };
+  | DirectLimitRefusal<"attachment_limit_reached">;
 
 const peopleKey = (a: string, b: string) => JSON.stringify([a, b].sort());
 
@@ -315,12 +303,42 @@ export function directPerson(
   storage: StorageContext,
   viewerUserId: string,
   userId: string,
-): DirectPersonRow {
+): DirectPerson {
   return {
     personId: userId,
     name: nameOf(storage, userId),
     blocked: blocks(storage, viewerUserId, userId),
   };
+}
+
+/**
+ * Reserves one upload rate-limit slot before reading the request body. Kept
+ * in its own event table so deleting staged uploads never refunds slots.
+ */
+export function admitDirectAttachmentUpload(
+  storage: StorageContext,
+  callerUserId: string,
+  nowMs: number,
+): "ok" | "not_found" | "rate_limited" {
+  return storage.tx(() => {
+    if (accountIsFenced(storage, callerUserId)) return "not_found";
+    const cutoff = nowMs - DIRECT_ATTACHMENT_UPLOAD_RATE_WINDOW_MS;
+    storage.db
+      .prepare(`DELETE FROM ${UPLOAD_EVENTS} WHERE user_id = ? AND created_at_ms <= ?`)
+      .run(callerUserId, cutoff);
+    const recent = Number(
+      storage.db
+        .prepare(
+          `SELECT count(*) AS n FROM ${UPLOAD_EVENTS} WHERE user_id = ? AND created_at_ms > ?`,
+        )
+        .get(callerUserId, cutoff)!.n,
+    );
+    if (recent >= DIRECT_ATTACHMENT_UPLOAD_RATE_LIMIT) return "rate_limited";
+    storage.db
+      .prepare(`INSERT INTO ${UPLOAD_EVENTS} (user_id, created_at_ms) VALUES (?, ?)`)
+      .run(callerUserId, nowMs);
+    return "ok";
+  });
 }
 
 function attachmentFromRow(row: Record<string, unknown>): DirectAttachment {
@@ -384,14 +402,6 @@ export function stageDirectAttachment(
         `DELETE FROM ${ATTACHMENTS} WHERE attachment_id IN (SELECT attachment_id FROM ${ATTACHMENTS} WHERE conversation_id IS NULL AND expires_at_ms <= ? LIMIT ?)`,
       )
       .run(input.nowMs, EXPIRED_STAGE_SWEEP_BATCH);
-    const recent = Number(
-      storage.db
-        .prepare(
-          `SELECT count(*) AS n FROM ${ATTACHMENTS} WHERE uploader_user_id = ? AND created_at_ms > ?`,
-        )
-        .get(caller, input.nowMs - DIRECT_ATTACHMENT_UPLOAD_RATE_WINDOW_MS)!.n,
-    );
-    if (recent >= DIRECT_ATTACHMENT_UPLOAD_RATE_LIMIT) return { ok: false, reason: "rate_limited" };
     const staged = storage.db
       .prepare(
         `SELECT count(*) AS n, coalesce(sum(byte_length), 0) AS bytes FROM ${ATTACHMENTS} WHERE uploader_user_id = ? AND conversation_id IS NULL`,
@@ -437,7 +447,7 @@ export function stageDirectAttachment(
         byteLength,
         sha256,
         previewable ? 1 : 0,
-        Buffer.from(input.content),
+        input.content,
         input.nowMs,
         input.nowMs + DIRECT_ATTACHMENT_STAGE_TTL_MS,
       );
@@ -509,16 +519,15 @@ export function sendDirectMessage(
         )
         .get(conversationId, input.messageId);
       if (retried) {
-        const boundIds = storage.db
+        const receipt = storage.db
           .prepare(
-            `SELECT attachment_id FROM ${ATTACHMENTS} WHERE conversation_id = ? AND message_seq = ? ORDER BY position, attachment_id`,
+            `SELECT attachment_ids_json FROM ${ATTACHMENT_RECEIPTS} WHERE conversation_id = ? AND message_seq = ?`,
           )
-          .all(conversationId, Number(retried.seq))
-          .map((row) => String(row.attachment_id));
-        const sameAttachments =
-          boundIds.length === attachmentIds.length &&
-          boundIds.every((id, index) => id === attachmentIds[index]);
-        return retried.author_user_id === caller && retried.body === input.body && sameAttachments
+          .get(conversationId, Number(retried.seq));
+        const committedIds = receipt ? String(receipt.attachment_ids_json) : "[]";
+        return retried.author_user_id === caller &&
+          retried.body === input.body &&
+          committedIds === JSON.stringify(attachmentIds)
           ? { ok: true, conversationId, seq: Number(retried.seq), wake: [] }
           : { ok: false, reason: "message_id_taken" };
       }
@@ -616,6 +625,11 @@ export function sendDirectMessage(
       );
       storage.db
         .prepare(
+          `INSERT INTO ${ATTACHMENT_RECEIPTS} (conversation_id, message_seq, attachment_ids_json) VALUES (?, ?, ?)`,
+        )
+        .run(id, seq, JSON.stringify(attachmentIds));
+      storage.db
+        .prepare(
           `INSERT INTO ${ATTACHMENT_USAGE} (user_id, stored_bytes) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET stored_bytes = stored_bytes + excluded.stored_bytes`,
         )
         .run(caller, attachmentBytes);
@@ -632,7 +646,7 @@ function messageRow(
   row: Record<string, unknown>,
   preview: boolean,
   attachments: DirectAttachment[],
-): DirectMessageRow {
+): DirectMessage {
   const body = String(row.body);
   const authorId = String(row.author_user_id);
   return {
@@ -650,7 +664,7 @@ function messageRow(
 export function listDirectConversations(
   storage: StorageContext,
   viewerUserId: string,
-): { revision: number; conversations: DirectConversationRow[] } {
+): { revision: number; conversations: DirectConversation[] } {
   return storage.readTx(() => {
     if (accountIsFenced(storage, viewerUserId)) return { revision: 0, conversations: [] };
     const rows = storage.db
@@ -664,7 +678,7 @@ export function listDirectConversations(
        WHERE p.user_id = ? ORDER BY m.created_at_ms DESC, c.conversation_id`,
       )
       .all(viewerUserId);
-    const conversations = rows.map((row): DirectConversationRow => {
+    const conversations = rows.map((row): DirectConversation => {
       const conversationId = String(row.conversation_id);
       return {
         conversationId,
@@ -692,7 +706,7 @@ export function readDirectMessages(
     before?: number;
     limit: number;
   },
-): { messages: DirectMessageRow[]; more: boolean } | null {
+): { messages: DirectMessage[]; more: boolean } | null {
   return storage.readTx(() => {
     if (accountIsFenced(storage, viewerUserId) || !isPerson(storage, conversationId, viewerUserId))
       return null;
@@ -732,56 +746,27 @@ export function readDirectMessages(
   });
 }
 
-function readBoundAttachment(
+export function readDirectAttachment(
   storage: StorageContext,
   viewerUserId: string,
   conversationId: string,
   attachmentId: string,
-  cols: string,
-): Record<string, unknown> | undefined {
-  return storage.readTx(() =>
-    accountIsFenced(storage, viewerUserId) || !isPerson(storage, conversationId, viewerUserId)
-      ? undefined
-      : storage.db
-          .prepare(
-            `SELECT ${cols} FROM ${ATTACHMENTS} WHERE attachment_id = ? AND conversation_id = ?`,
-          )
-          .get(attachmentId, conversationId),
-  );
-}
-
-export function readDirectAttachmentMeta(
-  storage: StorageContext,
-  viewerUserId: string,
-  conversationId: string,
-  attachmentId: string,
-): DirectAttachment | null {
-  const row = readBoundAttachment(
-    storage,
-    viewerUserId,
-    conversationId,
-    attachmentId,
-    ATTACHMENT_COLS,
-  );
-  return row ? attachmentFromRow(row) : null;
-}
-
-export function readDirectAttachmentContent(
-  storage: StorageContext,
-  viewerUserId: string,
-  conversationId: string,
-  attachmentId: string,
-): Uint8Array | null {
-  const row = readBoundAttachment(
-    storage,
-    viewerUserId,
-    conversationId,
-    attachmentId,
-    "byte_length, content",
-  );
-  return row?.content instanceof Uint8Array && row.content.byteLength === Number(row.byte_length)
-    ? row.content
-    : null;
+  includeContent = false,
+): { attachment: DirectAttachment; content?: Uint8Array } | null {
+  return storage.readTx(() => {
+    if (accountIsFenced(storage, viewerUserId) || !isPerson(storage, conversationId, viewerUserId))
+      return null;
+    const cols = includeContent ? `${ATTACHMENT_COLS}, content` : ATTACHMENT_COLS;
+    const row = storage.db
+      .prepare(`SELECT ${cols} FROM ${ATTACHMENTS} WHERE attachment_id = ? AND conversation_id = ?`)
+      .get(attachmentId, conversationId);
+    if (!row) return null;
+    const attachment = attachmentFromRow(row);
+    if (!includeContent) return { attachment };
+    return row.content instanceof Uint8Array && row.content.byteLength === attachment.byteLength
+      ? { attachment, content: row.content }
+      : null;
+  });
 }
 
 /** Deletes a bound attachment (reclaiming quota and bumping both participants) or a staged upload of the caller. */
