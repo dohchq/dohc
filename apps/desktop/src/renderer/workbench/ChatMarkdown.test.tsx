@@ -600,3 +600,20 @@ describe("ChatMarkdown visuals", () => {
     expect(parseChatMarkdown).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("ChatMarkdown file previews", () => {
+  it("shows no card for an .html name inside quoted code, only for one the message shows", () => {
+    const view = render(
+      <WorkspaceSessionProvider workspaceId="ws-1">
+        <ChatMarkdown
+          body={"> ~~~html\n> <p>@[charts/quoted.html]</p>\n> ~~~\n\nSee @[charts/shown.html]."}
+          candidates={CANDIDATES}
+          testId="body"
+        />
+      </WorkspaceSessionProvider>,
+    );
+    expect(view.container.querySelector("pre")?.textContent).toContain("@[charts/quoted.html]");
+    const cards = view.getAllByTestId("body-file-visual");
+    expect(cards.map((card) => card.textContent)).toEqual([expect.stringContaining("shown.html")]);
+  });
+});
