@@ -20,6 +20,7 @@ import {
 } from "@dohc/security-contract/direct-messages";
 import type { MembersResult } from "@dohc/cli/members";
 import type { MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
+import type { ChatMessageRecord } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import {
@@ -407,6 +408,10 @@ function ConversationForAccount(props: ConversationProps) {
   const ready = state.status === "ready" ? state : null;
   const viewerId = ready?.viewerId ?? null;
   const scope = ready?.scope ?? null;
+  const viewer = useMemo(
+    () => (viewerId !== null && scope !== null ? { viewerId, scope } : null),
+    [viewerId, scope],
+  );
   const conversation =
     ready?.conversations.find((entry) => entry.conversationId === conversationId) ?? null;
   const reporting = useRef<Reporting>(props);
@@ -432,6 +437,8 @@ function ConversationForAccount(props: ConversationProps) {
     history.conversationId === conversationId
       ? history
       : ({ conversationId, status: "loading" } as const);
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
   // The newest page and an older page are read apart, so loading earlier messages doesn't drop a newest read that fills a gap.
   const newestRequest = useRef(0);
   const olderRequest = useRef(0);
@@ -441,11 +448,15 @@ function ConversationForAccount(props: ConversationProps) {
   const historyIdentity = `direct-history:${conversationId}`;
   // The history is read as the account the list names, once the list has read.
   const load = useCallback(
-    async (before?: number) => {
+    async (before?: number, refreshOlder = false) => {
       if (viewerId === null || scope === null) return;
       const request = before === undefined ? newestRequest : olderRequest;
       const mine = ++request.current;
       const loadRev = before === undefined ? latestRevision.current : null;
+      const targetOldestSeq =
+        before === undefined && refreshOlder && shownRef.current.status === "ready"
+          ? (shownRef.current.messages[0]?.seq ?? null)
+          : null;
       if (before !== undefined) {
         setHistory((current) =>
           current.conversationId === conversationId && current.status === "ready"
@@ -461,6 +472,37 @@ function ConversationForAccount(props: ConversationProps) {
           ...(before === undefined ? {} : { before }),
         });
         if (mine !== request.current) return;
+        let combinedMessages = page.messages;
+        let combinedMore = page.more;
+        // When a revision bump refreshes a conversation with older pages already loaded,
+        // walk back to the oldest loaded seq so attachment deletions in earlier pages update too.
+        if (
+          before === undefined &&
+          !page.offline &&
+          targetOldestSeq !== null &&
+          combinedMore &&
+          combinedMessages.length > 0
+        ) {
+          let cursor = combinedMessages[0]!.seq;
+          for (let step = 0; step < 20 && cursor > targetOldestSeq && combinedMore; step += 1) {
+            const older = await bridge().directHistory({
+              viewerId,
+              scope,
+              conversationId,
+              before: cursor,
+            });
+            if (mine !== request.current) return;
+            if (older.messages.length === 0) {
+              combinedMore = false;
+              break;
+            }
+            combinedMessages = [...older.messages, ...combinedMessages];
+            combinedMore = older.more;
+            const nextCursor = older.messages[0]!.seq;
+            if (nextCursor >= cursor) break;
+            cursor = nextCursor;
+          }
+        }
         if (before === undefined && !page.offline && loadRev !== null)
           loadedRevision.current = loadRev;
         reporting.current.onClearError?.(historyIdentity);
@@ -469,7 +511,11 @@ function ConversationForAccount(props: ConversationProps) {
             current.conversationId === conversationId && current.status === "ready"
               ? current
               : null;
-          const messages = mergeDirectPage(previous?.messages ?? [], page, before === undefined);
+          const messages = mergeDirectPage(
+            previous?.messages ?? [],
+            { messages: combinedMessages },
+            before === undefined,
+          );
           // An older page, a first page, or a newest page that replaced the rest says what is before it.
           // A newest page that joined what was shown leaves that unchanged.
           const joined =
@@ -481,7 +527,7 @@ function ConversationForAccount(props: ConversationProps) {
             conversationId,
             status: "ready",
             messages,
-            more: joined ? previous.more : page.more,
+            more: joined ? previous.more : combinedMore,
             offline: page.offline === true,
             olderLoading: before === undefined ? (previous?.olderLoading ?? false) : false,
           };
@@ -529,15 +575,17 @@ function ConversationForAccount(props: ConversationProps) {
   const listRevision = ready?.revision ?? 0;
   const shownOffline = shown.status === "ready" && shown.offline;
   useEffect(() => {
+    const revChanged =
+      listOnline &&
+      shown.status === "ready" &&
+      loadedRevision.current !== null &&
+      listRevision !== loadedRevision.current;
     if (
       (shownSeq !== null && Math.max(lastSeq, endSeq) > shownSeq) ||
       (listOnline && shownOffline) ||
-      (listOnline &&
-        shown.status === "ready" &&
-        loadedRevision.current !== null &&
-        listRevision !== loadedRevision.current)
+      revChanged
     )
-      void load();
+      void load(undefined, revChanged);
   }, [lastSeq, endSeq, shownSeq, listOnline, listRevision, shownOffline, shown.status, load]);
 
   const messageById = useMemo(
@@ -596,7 +644,7 @@ function ConversationForAccount(props: ConversationProps) {
   };
   const staging = useDirectStaging({
     key: conversationId,
-    viewer: viewerId !== null && scope !== null ? { viewerId, scope } : null,
+    viewer,
     store,
     onError: (message, cause) => reporting.current.onError(message, cause),
   });
@@ -642,7 +690,7 @@ function ConversationForAccount(props: ConversationProps) {
             : current,
         );
         void store.refresh();
-        void load();
+        void load(undefined, true);
       } catch (cause) {
         if (mineSession !== store.session()) return;
         reporting.current.onError(
@@ -749,7 +797,13 @@ function ConversationForAccount(props: ConversationProps) {
   const submit = () => {
     const body = draft.trim();
     const attachments = staging.stagedRef.current;
-    if ((!body && attachments.length === 0) || viewerId === null || scope === null) return;
+    if (
+      staging.uploading ||
+      (!body && attachments.length === 0) ||
+      viewerId === null ||
+      scope === null
+    )
+      return;
     const attachmentIds = attachments.map((entry) => entry.attachmentId);
     void send(
       { viewerId, scope },
@@ -800,6 +854,27 @@ function ConversationForAccount(props: ConversationProps) {
         ) : undefined
       }
     />
+  );
+
+  const renderMessageFooter = useCallback(
+    (record: ChatMessageRecord) => {
+      if (!viewer) return null;
+      const raw = messageById.get(record.id);
+      if (!raw?.attachments?.length) return null;
+      return (
+        <DirectMessageAttachments
+          viewer={viewer}
+          session={session}
+          conversationId={conversationId}
+          attachments={raw.attachments}
+          canDelete={raw.authorId === viewer.viewerId}
+          offline={offline}
+          onDownload={downloadAttachment}
+          onDelete={deleteAttachment}
+        />
+      );
+    },
+    [viewer, messageById, session, conversationId, offline, downloadAttachment, deleteAttachment],
   );
 
   let body: ReactNode;
@@ -875,26 +950,7 @@ function ConversationForAccount(props: ConversationProps) {
         listRef={listRef}
         mentionCandidates={NO_CANDIDATES}
         column={props.variant === "page"}
-        renderMessageFooter={
-          viewerId !== null && scope !== null
-            ? (record) => {
-                const raw = messageById.get(record.id);
-                if (!raw?.attachments?.length) return null;
-                return (
-                  <DirectMessageAttachments
-                    viewer={{ viewerId, scope }}
-                    session={session}
-                    conversationId={conversationId}
-                    attachments={raw.attachments}
-                    canDelete={raw.authorId === viewerId}
-                    offline={offline}
-                    onDownload={downloadAttachment}
-                    onDelete={deleteAttachment}
-                  />
-                );
-              }
-            : undefined
-        }
+        renderMessageFooter={viewer ? renderMessageFooter : undefined}
       />
     );
   }
@@ -937,6 +993,7 @@ function ConversationForAccount(props: ConversationProps) {
           composerId={`chats-dm-composer-${conversationId}`}
           value={draft}
           sending={sending}
+          sendDisabled={staging.uploading}
           placeholder={`Message ${name}`}
           sendLabel="Send message"
           candidates={NO_CANDIDATES}
@@ -947,6 +1004,7 @@ function ConversationForAccount(props: ConversationProps) {
             <DirectStagedAttachments
               testIdPrefix="chats-dm"
               attachments={staging.staged}
+              uploading={staging.uploading}
               disabled={sending}
               onRemove={staging.remove}
             />
@@ -1102,6 +1160,10 @@ function NewMessageForAccount(props: NewMessageProps) {
   const { state, store } = useDirectConversations();
   const viewerId = state.status === "ready" ? state.viewerId : null;
   const scope = state.status === "ready" ? state.scope : null;
+  const viewer = useMemo(
+    () => (viewerId !== null && scope !== null ? { viewerId, scope } : null),
+    [viewerId, scope],
+  );
   const reporting = useRef<Reporting>(props);
   reporting.current = props;
   const [list, setList] = useState<MemberList>({ workspaceId, status: "loading" });
@@ -1291,7 +1353,7 @@ function NewMessageForAccount(props: NewMessageProps) {
   };
   const staging = useDirectStaging({
     key: "new",
-    viewer: viewerId !== null && scope !== null ? { viewerId, scope } : null,
+    viewer,
     store,
     onError: (message, cause) => reporting.current.onError(message, cause),
     onStartUpload: () => {
@@ -1371,7 +1433,7 @@ function NewMessageForAccount(props: NewMessageProps) {
   const submit = () => {
     const body = draft.trim();
     const attachmentIds = staging.stagedRef.current.map((entry) => entry.attachmentId);
-    if ((!body && attachmentIds.length === 0) || viewerId === null) return;
+    if (staging.uploading || (!body && attachmentIds.length === 0) || viewerId === null) return;
     if (pick === null) {
       setPickError(true);
       inputRef.current?.focus();
@@ -1624,6 +1686,7 @@ function NewMessageForAccount(props: NewMessageProps) {
               composerId="chats-dm-new-composer"
               value={draft}
               sending={sending}
+              sendDisabled={staging.uploading}
               placeholder={pick !== null ? `Message ${title}` : "Write a message"}
               sendLabel="Send message"
               candidates={NO_CANDIDATES}
@@ -1636,6 +1699,7 @@ function NewMessageForAccount(props: NewMessageProps) {
                 <DirectStagedAttachments
                   testIdPrefix="chats-dm-new"
                   attachments={staging.staged}
+                  uploading={staging.uploading}
                   disabled={sending}
                   onRemove={staging.remove}
                 />

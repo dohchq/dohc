@@ -1,5 +1,9 @@
 import type { DirectConversation, DirectMessage } from "@dohc/security-contract/direct-messages";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  handoffDirectAttachment,
+  stageMobileDirectAttachment,
+} from "../direct/directAttachmentActions";
 import { presentDirectNotices } from "../notices/directNotices";
 import { createCacheRows } from "./cacheRows";
 import { createServerClient, ServerError, shownProblem, type Fetch } from "./client";
@@ -8,6 +12,7 @@ import {
   directDisplayBody,
   directShownThrough,
   mergeDirectPage,
+  readRefreshedDirectWindow,
   sanitizeDirectAttachmentFilename,
   shouldReloadDirectHistory,
   visibleDirectReadSeq,
@@ -968,5 +973,186 @@ describe("DirectStore", () => {
       }),
     ).toBe(true);
     store.stop();
+  });
+
+  it("refreshes already-loaded older pages on revision bump so deleted attachments in earlier pages update", async () => {
+    const pagesRead: Array<number | undefined> = [];
+    const refreshed = await readRefreshedDirectWindow(
+      async (before) => {
+        pagesRead.push(before);
+        if (before === undefined) {
+          return {
+            conversationId: "c-1",
+            messages: [
+              {
+                seq: 2,
+                messageId: "m-2",
+                authorId: USER,
+                authorName: null,
+                body: "Newest",
+                createdAtMs: 2000,
+              },
+            ],
+            more: true,
+          };
+        }
+        return {
+          conversationId: "c-1",
+          messages: [
+            {
+              seq: 1,
+              messageId: "m-1",
+              authorId: "user-2",
+              authorName: "Sam",
+              body: "Attachment removed",
+              createdAtMs: 1000,
+            },
+          ],
+          more: false,
+        };
+      },
+      1,
+      () => true,
+    );
+    expect(pagesRead).toEqual([undefined, 2]);
+    expect(refreshed?.messages.map((m) => [m.seq, m.body])).toEqual([
+      [1, "Attachment removed"],
+      [2, "Newest"],
+    ]);
+  });
+
+  it("isolates in-flight mobile uploads across conversation switches and deletes orphaned staged uploads", async () => {
+    let activeConversation = "alice";
+    let releaseUpload!: () => void;
+    const stagedInActive: string[] = [];
+    const deleted: string[] = [];
+    const errors: unknown[] = [];
+
+    const pending = stageMobileDirectAttachment({
+      upload: () =>
+        new Promise((resolve) => {
+          releaseUpload = () =>
+            resolve({
+              attachmentId: "att_alice",
+              filename: "secret.pdf",
+              mimeType: "application/pdf",
+              byteLength: 10,
+              sha256: "a".repeat(64),
+              previewable: false,
+            });
+        }),
+      deleteStaged: async (id) => {
+        deleted.push(id);
+      },
+      isCurrent: () => activeConversation === "alice",
+      onStaged: (att) => stagedInActive.push(att.attachmentId),
+      onError: (err) => errors.push(err),
+    });
+
+    // Switch to Bob before Alice's upload resolves.
+    activeConversation = "bob";
+    releaseUpload();
+    expect(await pending).toBe(false);
+    expect(stagedInActive).toEqual([]);
+    expect(deleted).toEqual(["att_alice"]);
+    expect(errors).toEqual([]);
+
+    // Stale upload error after switching is also ignored.
+    const failedStale = await stageMobileDirectAttachment({
+      upload: async () => {
+        activeConversation = "charlie";
+        throw new Error("network dropped");
+      },
+      deleteStaged: async () => undefined,
+      isCurrent: () => activeConversation === "bob",
+      onStaged: () => stagedInActive.push("never"),
+      onError: (err) => errors.push(err),
+    });
+    expect(failedStale).toBe(false);
+    expect(errors).toEqual([]);
+  });
+
+  it("cleans up cached attachment immediately on iOS and on throw, while retaining Android cleanup until unmount", async () => {
+    const bytes = new Uint8Array([1, 2, 3]);
+
+    // iOS: deletes immediately after Share.share resolves.
+    const iosRemoved = vi.fn();
+    const iosShare = vi.fn(async () => ({ action: "sharedAction" }));
+    await handoffDirectAttachment({
+      platform: "ios",
+      filename: "doc.pdf",
+      bytes,
+      writeCached: async () => ({
+        uri: "file:///tmp/doc.pdf",
+        file: { preview: vi.fn() },
+        remove: iosRemoved,
+      }),
+      shareIos: iosShare,
+      retainAndroidCleanup: vi.fn(),
+    });
+    expect(iosShare).toHaveBeenCalledWith({ url: "file:///tmp/doc.pdf", title: "doc.pdf" });
+    expect(iosRemoved).toHaveBeenCalledTimes(1);
+
+    // Android: keeps cached file alive after preview() returns, and hands cleanup to unmount list.
+    const androidRemoved = vi.fn();
+    const androidPreview = vi.fn(async () => undefined);
+    const retained: Array<() => void> = [];
+    await handoffDirectAttachment({
+      platform: "android",
+      filename: "doc.pdf",
+      bytes,
+      writeCached: async () => ({
+        uri: "file:///tmp/doc.pdf",
+        file: { preview: androidPreview },
+        remove: androidRemoved,
+      }),
+      shareIos: vi.fn(),
+      retainAndroidCleanup: (remove) => retained.push(remove),
+    });
+    expect(androidPreview).toHaveBeenCalledTimes(1);
+    expect(androidRemoved).not.toHaveBeenCalled();
+    expect(retained).toHaveLength(1);
+    retained[0]!();
+    expect(androidRemoved).toHaveBeenCalledTimes(1);
+
+    // Android throw: deletes immediately before rethrowing and does not retain cleanup.
+    const failRemoved = vi.fn();
+    const retainOnFail = vi.fn();
+    await expect(
+      handoffDirectAttachment({
+        platform: "android",
+        filename: "doc.pdf",
+        bytes,
+        writeCached: async () => ({
+          uri: "file:///tmp/doc.pdf",
+          file: {
+            preview: vi.fn(async () => {
+              throw new Error("no viewer");
+            }),
+          },
+          remove: failRemoved,
+        }),
+        shareIos: vi.fn(),
+        retainAndroidCleanup: retainOnFail,
+      }),
+    ).rejects.toThrow("no viewer");
+    expect(failRemoved).toHaveBeenCalledTimes(1);
+    expect(retainOnFail).not.toHaveBeenCalled();
+  });
+
+  it("uses directMessagePreview in mobile direct notices when last message body is empty with attachments", () => {
+    const conv = conversation("c-att", 3, "", 1);
+    conv.last.attachments = [
+      {
+        attachmentId: "att_p",
+        filename: "sunset.png",
+        mimeType: "image/png",
+        byteLength: 42,
+        sha256: "a".repeat(64),
+        previewable: true,
+      },
+    ];
+    const rows = presentDirectNotices(USER, [conv], true, () => undefined);
+    expect(rows[0]?.body).toBe("Photo: sunset.png");
   });
 });

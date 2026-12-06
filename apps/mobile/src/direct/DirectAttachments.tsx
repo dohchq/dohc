@@ -1,7 +1,7 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { isSafeRasterImage, type DirectAttachment } from "@dohc/security-contract/direct-messages";
-import { FileText, Share as ShareIcon, Trash2, X } from "lucide-react-native";
-import { useEffect, useState } from "react";
+import { ExternalLink, FileText, Share as ShareIcon, Trash2, X } from "lucide-react-native";
+import { useEffect, useRef, useState } from "react";
 import {
   Image,
   Platform,
@@ -17,6 +17,7 @@ import { RipplePressable } from "../RipplePressable";
 import type { SignIn } from "../server/account";
 import { formatByteSize, writeCachedBinary } from "../server/binaryFiles";
 import type { DirectStore } from "../server/directStore";
+import { handoffDirectAttachment } from "./directAttachmentActions";
 import { useTheme, type Theme } from "../theme";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 
@@ -63,21 +64,6 @@ export function DirectStagedStrip({
       ))}
     </ScrollView>
   );
-}
-
-async function openNativeShare(filename: string, bytes: Uint8Array): Promise<() => void> {
-  const cached = await writeCachedBinary(filename, bytes);
-  if (!cached) throw new Error("The file cache was cleared.");
-  if (Platform.OS === "ios") {
-    await Share.share({ url: cached.uri, title: filename });
-  } else {
-    try {
-      await cached.file.preview({ title: filename });
-    } catch {
-      await cached.file.preview({ title: filename, mimeType: "application/octet-stream" });
-    }
-  }
-  return cached.remove;
 }
 
 function DirectPreviewImage({
@@ -163,7 +149,7 @@ function DirectPreviewImage({
   );
 }
 
-/** Workspace-agnostic attachment previews, native share/save chips, and sender-only delete for mobile DMs. */
+/** Workspace-agnostic attachment previews, native share/open chips, and sender-only delete for mobile DMs. */
 export function DirectMessageAttachments({
   direct,
   signIn,
@@ -183,20 +169,39 @@ export function DirectMessageAttachments({
 }) {
   const theme = useTheme();
   const [busyId, setBusyId] = useState<string | null>(null);
+  const androidRemovers = useRef<(() => void)[]>([]);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    const removers = androidRemovers.current;
+    return () => {
+      mountedRef.current = false;
+      for (const remove of removers.splice(0)) remove();
+    };
+  }, []);
 
-  const shareAttachment = async (attachment: DirectAttachment) => {
+  const openAttachment = async (attachment: DirectAttachment) => {
     if (busyId !== null) return;
     setBusyId(attachment.attachmentId);
-    let remove: (() => void) | null = null;
     try {
       const bytes = await direct.downloadAttachment(conversationId, attachment.attachmentId);
-      if (!signIn.isCurrent()) return;
-      remove = await openNativeShare(attachment.filename, bytes);
+      if (!signIn.isCurrent() || !mountedRef.current) return;
+      await handoffDirectAttachment({
+        platform: Platform.OS,
+        filename: attachment.filename,
+        bytes,
+        writeCached: writeCachedBinary,
+        shareIos: (opts) => Share.share(opts),
+        retainAndroidCleanup: (remove) => {
+          if (mountedRef.current) androidRemovers.current.push(remove);
+          else remove();
+        },
+      });
     } catch {
-      if (signIn.isCurrent()) onError(`dohc could not download "${attachment.filename}".`);
+      if (signIn.isCurrent() && mountedRef.current)
+        onError(`dohc could not open "${attachment.filename}".`);
     } finally {
-      remove?.();
-      setBusyId(null);
+      if (mountedRef.current) setBusyId(null);
     }
   };
 
@@ -207,6 +212,9 @@ export function DirectMessageAttachments({
     });
     if (picked === 0) await onDelete(attachment);
   };
+
+  const actionVerb =
+    Platform.OS === "ios" ? workspaceWords.shareFile : workspaceWords.openInAnotherApp;
 
   return (
     <View style={styles.list}>
@@ -219,17 +227,17 @@ export function DirectMessageAttachments({
               conversationId={conversationId}
               attachment={attachment}
               theme={theme}
-              onPress={() => void shareAttachment(attachment)}
+              onPress={() => void openAttachment(attachment)}
             />
           ) : null}
           <View style={styles.chipRow}>
             <RipplePressable
               radius={8}
               disabled={busyId === attachment.attachmentId}
-              onPress={() => void shareAttachment(attachment)}
+              onPress={() => void openAttachment(attachment)}
               android_ripple={ripple(theme)}
               accessibilityRole="button"
-              accessibilityLabel={`Share or save ${attachment.filename}`}
+              accessibilityLabel={`${actionVerb}: ${attachment.filename}`}
               style={({ pressed }) => [
                 styles.fileChip,
                 { backgroundColor: theme.panel, borderColor: theme.line },
@@ -243,7 +251,11 @@ export function DirectMessageAttachments({
               <Text style={[styles.fileSize, { color: theme.muted }]}>
                 {formatByteSize(attachment.byteLength)}
               </Text>
-              <ShareIcon size={14} color={theme.muted} />
+              {Platform.OS === "ios" ? (
+                <ShareIcon size={14} color={theme.muted} />
+              ) : (
+                <ExternalLink size={14} color={theme.muted} />
+              )}
             </RipplePressable>
             {canDelete ? (
               <RipplePressable

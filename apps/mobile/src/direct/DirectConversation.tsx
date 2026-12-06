@@ -6,6 +6,7 @@ import {
   DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
   DIRECT_MESSAGE_BODY_MAX_BYTES,
   directAttachmentSummary,
+  directMimeForFilename,
   type DirectAttachment,
   type DirectMemberPick,
   type DirectMessage,
@@ -55,12 +56,14 @@ import {
   directPersonName,
   directShownThrough,
   mergeDirectPage,
+  readRefreshedDirectWindow,
   removeDirectAttachment,
   sanitizeDirectAttachmentFilename,
   shouldReloadDirectHistory,
   visibleDirectReadSeq,
 } from "../server/directStore";
 import { DirectMessageAttachments, DirectStagedStrip } from "./DirectAttachments";
+import { stageMobileDirectAttachment } from "./directAttachmentActions";
 import { serverName } from "../server/origin";
 import { phoneWrites } from "../server/phoneWrites";
 import { useTheme, workspaceMarkFills } from "../theme";
@@ -81,24 +84,6 @@ type HistoryState =
       readonly more: boolean;
       readonly olderLoading: boolean;
     };
-
-const MIME_BY_EXT: Record<string, string> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  webp: "image/webp",
-  gif: "image/gif",
-  pdf: "application/pdf",
-  txt: "text/plain",
-  md: "text/markdown",
-  json: "application/json",
-};
-const mimeForFilename = (name: string): string | undefined => {
-  const dot = name.lastIndexOf(".");
-  return dot > 0 && dot < name.length - 1
-    ? MIME_BY_EXT[name.slice(dot + 1).toLowerCase()]
-    : undefined;
-};
 
 const toMessage = (m: DirectMessage, viewerId: string): Message => {
   const display = directDisplayBody(m);
@@ -171,6 +156,12 @@ export function DirectConversationScreen() {
       ? { status: "ready", messages: [], more: false, olderLoading: false }
       : { status: "loading" },
   );
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  const [staged, setStaged] = useState<readonly DirectAttachment[]>([]);
+  const stagedRef = useRef(staged);
+  stagedRef.current = staged;
+  const [uploading, setUploading] = useState(0);
   const [needsReload, setNeedsReload] = useState(false);
   const [historyProblem, setHistoryProblem] = useState<ServerProblemKind | null>(null);
   const [olderError, setOlderError] = useState<{
@@ -201,6 +192,9 @@ export function DirectConversationScreen() {
     setNeedsReload(false);
     setHistoryProblem(null);
     setOlderError(null);
+    setStaged([]);
+    stagedRef.current = [];
+    setUploading(0);
     loadedRevisionRef.current = null;
     if (!direct || !activeId) {
       setHistory({ status: "ready", messages: [], more: false, olderLoading: false });
@@ -222,19 +216,31 @@ export function DirectConversationScreen() {
   }, [direct, activeId, signIn]);
 
   const load = useCallback(
-    async (before?: number) => {
+    async (before?: number, refreshOlder = false) => {
       if (!direct || !activeId) return;
       const req = before === undefined ? newestReq : olderReq;
       const mine = ++req.current;
       const loadRev = before === undefined ? listRevisionRef.current : null;
+      const targetOldestSeq =
+        before === undefined && refreshOlder && historyRef.current.status === "ready"
+          ? (historyRef.current.messages[0]?.seq ?? null)
+          : null;
       if (before !== undefined) {
         setOlderError(null);
         if (olderFailureId) clearFailure(olderFailureId);
         setHistory((cur) => (cur.status === "ready" ? { ...cur, olderLoading: true } : cur));
       }
       try {
-        const page = await direct.readMessages(activeId, before === undefined ? {} : { before });
-        if (mine !== req.current || !signIn.isCurrent()) return;
+        const page =
+          before === undefined
+            ? await readRefreshedDirectWindow(
+                (cursor) =>
+                  direct.readMessages(activeId, cursor === undefined ? {} : { before: cursor }),
+                targetOldestSeq,
+                () => mine === req.current && signIn.isCurrent(),
+              )
+            : await direct.readMessages(activeId, { before });
+        if (!page || mine !== req.current || !signIn.isCurrent()) return;
         if (before === undefined) {
           if (loadRev !== null) loadedRevisionRef.current = loadRev;
           setNeedsReload(false);
@@ -322,8 +328,12 @@ export function DirectConversationScreen() {
         loadedRevision: loadedRevisionRef.current,
       })
     ) {
+      const revChanged =
+        directState.revision !== null &&
+        loadedRevisionRef.current !== null &&
+        directState.revision !== loadedRevisionRef.current;
       setNeedsReload(false);
-      void load();
+      void load(undefined, revChanged);
     }
   }, [
     activeId,
@@ -379,6 +389,8 @@ export function DirectConversationScreen() {
 
   const retryKey =
     activeId ?? (initialPick ? `pick:${initialPick.workspaceId}:${initialPick.memberId}` : null);
+  const retryKeyRef = useRef(retryKey);
+  retryKeyRef.current = retryKey;
   const draftKey = retryKey
     ? JSON.stringify(["direct", signIn.origin, signIn.userId, retryKey])
     : null;
@@ -400,10 +412,6 @@ export function DirectConversationScreen() {
     };
   }, [drafts, draftKey, setDraft]);
 
-  const [staged, setStaged] = useState<readonly DirectAttachment[]>([]);
-  const stagedRef = useRef(staged);
-  stagedRef.current = staged;
-  const [uploading, setUploading] = useState(0);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<{
     readonly text: string;
@@ -414,26 +422,29 @@ export function DirectConversationScreen() {
 
   const pickAttachments = useCallback(() => {
     if (!phoneWrites || !direct || blocked || sending) return;
+    const mineKey = retryKeyRef.current;
+    const isCurrent = () =>
+      mountedRef.current && signIn.isCurrent() && retryKeyRef.current === mineKey;
     void choose({
       title: workspaceWords.addFiles,
       options: [{ label: workspaceWords.photosAndVideos }, { label: workspaceWords.chooseFiles }],
     }).then(async (picked) => {
-      if (picked === null || !signIn.isCurrent()) return;
+      if (picked === null || !isCurrent()) return;
       let files;
       try {
         files = picked === 0 ? await pickChatMedia() : await pickChatDocuments();
       } catch {
-        if (signIn.isCurrent())
-          showToast({ tone: "failure", title: workspaceWords.fileUploadFailed });
+        if (isCurrent()) showToast({ tone: "failure", title: workspaceWords.fileUploadFailed });
         return;
       }
-      if (!files.length || !signIn.isCurrent()) return;
+      if (!files.length || !isCurrent()) return;
       setUploading((count) => count + 1);
       try {
         let count = stagedRef.current.length;
         for (const pickedFile of files) {
           const temp = new File(pickedFile.uri);
           try {
+            if (!isCurrent()) continue;
             if (count >= DIRECT_ATTACHMENTS_MAX_PER_MESSAGE) {
               showToast({
                 tone: "failure",
@@ -458,7 +469,7 @@ export function DirectConversationScreen() {
               continue;
             }
             const bytes = await temp.bytes();
-            if (!signIn.isCurrent()) return;
+            if (!isCurrent()) continue;
             if (bytes.byteLength === 0 || bytes.byteLength > DIRECT_ATTACHMENT_MAX_BYTES) {
               showToast({
                 tone: "failure",
@@ -469,19 +480,25 @@ export function DirectConversationScreen() {
               });
               continue;
             }
-            const mimeType = safeUploadContentType(mimeForFilename(filename), bytes);
-            const uploaded = await direct.uploadAttachment({ filename, mimeType, bytes });
-            if (!signIn.isCurrent()) return;
-            count += 1;
-            setStaged((current) => [...current, uploaded]);
-          } catch (error) {
-            if (!signIn.isCurrent()) return;
-            const problem = shownProblem(error);
-            showToast({
-              tone: "failure",
-              title: `dohc could not upload "${pickedFile.name}".`,
-              body: problem ? accountWords.problem(problem, server) : undefined,
+            const mimeType = safeUploadContentType(directMimeForFilename(filename), bytes);
+            const added = await stageMobileDirectAttachment({
+              upload: () => direct.uploadAttachment({ filename, mimeType, bytes }),
+              deleteStaged: (id) => direct.deleteStagedAttachment(id),
+              isCurrent,
+              onStaged: (uploaded) => {
+                stagedRef.current = [...stagedRef.current, uploaded];
+                setStaged(stagedRef.current);
+              },
+              onError: (error) => {
+                const problem = shownProblem(error);
+                showToast({
+                  tone: "failure",
+                  title: `dohc could not upload "${pickedFile.name}".`,
+                  body: problem ? accountWords.problem(problem, server) : undefined,
+                });
+              },
             });
+            if (added) count += 1;
           } finally {
             try {
               if (temp.exists) temp.delete();
@@ -489,7 +506,7 @@ export function DirectConversationScreen() {
           }
         }
       } finally {
-        setUploading((count) => Math.max(0, count - 1));
+        if (isCurrent()) setUploading((count) => Math.max(0, count - 1));
       }
     });
   }, [direct, blocked, sending, signIn, showToast, server]);
@@ -513,7 +530,7 @@ export function DirectConversationScreen() {
             ? { ...cur, messages: removeDirectAttachment(cur.messages, attachment.attachmentId) }
             : cur,
         );
-        void load();
+        void load(undefined, true);
       } catch (error) {
         if (!signIn.isCurrent()) return;
         const problem = shownProblem(error);

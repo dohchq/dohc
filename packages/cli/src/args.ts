@@ -1999,7 +1999,7 @@ const DIRECT_VERBS = {
       {
         name: "--message-id",
         value: "id",
-        text: "Stable message id for safe retries (1-128 letters, digits, _ or -).",
+        text: "Stable message id for safe retries of text-only messages (cannot be combined with --file).",
       },
     ],
     freeText: true,
@@ -2014,6 +2014,10 @@ const DIRECT_VERBS = {
       const messageId = lastValue(input, "--message-id");
       if (messageId !== undefined && !directIdSchema.safeParse(messageId).success)
         fail("--message-id must be 1-128 letters, digits, _ or -");
+      if (files.length > 0 && messageId !== undefined)
+        fail(
+          "--message-id cannot be combined with --file; omit --message-id when sending attachments.",
+        );
       if (stdin && words.length > 0)
         fail("direct send takes either message text or --stdin, not both");
       const body = stdin ? "" : words.join(" ");

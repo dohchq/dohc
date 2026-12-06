@@ -1109,6 +1109,10 @@ export const cliRequestSchema = z.discriminatedUnion("verb", [
         .refine(
           (value) => (value.files && value.files.length > 0) || isDirectMessageBody(value.body),
           "Direct message requires non-empty body or at least one file.",
+        )
+        .refine(
+          (value) => !(value.files && value.files.length > 0 && value.messageId !== undefined),
+          "messageId cannot be combined with files; omit --message-id when sending attachments.",
         ),
     })
     .strict(),

@@ -1601,7 +1601,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_send_direct_message",
     {
       description:
-        "Send a direct message in an existing account conversation as the signed-in desktop account. Pass files (up to 10 local paths) to attach files, optionally with an empty body. Pass a stable messageId to retry safely without sending twice. Opt-in only: requires --account-dms and Settings › Agents opt-in.",
+        "Send a direct message in an existing account conversation as the signed-in desktop account. Pass files (up to 10 local paths) to attach files, optionally with an empty body. Pass a stable messageId to retry text-only messages safely (messageId cannot be combined with files). Opt-in only: requires --account-dms and Settings › Agents opt-in.",
       inputSchema: {
         conversationId: directIdSchema,
         body: directBodyOptionalSchema.optional(),
@@ -1612,6 +1612,13 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     },
     async (args) => {
       const body = args.body ?? "";
+      if (args.files?.length && args.messageId !== undefined) {
+        return text({
+          ok: false,
+          reason:
+            "messageId cannot be combined with files; omit messageId when sending attachments.",
+        });
+      }
       if (!args.files?.length && !isDirectMessageBody(body)) {
         return text({
           ok: false,
@@ -1632,13 +1639,13 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_download_direct_attachment",
     {
       description:
-        "Download one direct message attachment to a local file path (refusing symlink destinations). Opt-in only: requires --account-dms and Settings › Agents opt-in.",
+        "Download one direct message attachment to a local file path (refusing symlink destinations and symlinked parent directories). Opt-in only: requires --account-dms and Settings › Agents opt-in.",
       inputSchema: {
         conversationId: directIdSchema,
         attachmentId: directIdSchema,
         outPath: z.string().min(1).max(4096),
       },
-      annotations: CHANGE_SERVER,
+      annotations: CHANGE,
     },
     async (args) => text(await requestDirectTool(ctx, "directAttachment", args)),
   );

@@ -3,7 +3,10 @@ import {
   NOTICE_SENDER_LABEL_MAX_CHARS,
   NOTICE_TITLE_MAX_CHARS,
 } from "@dohc/workspace-contracts/relay";
-import type { DirectConversation } from "@dohc/security-contract/direct-messages";
+import {
+  directMessagePreview,
+  type DirectConversation,
+} from "@dohc/security-contract/direct-messages";
 import type { PhoneNotice } from "./phoneNotice";
 
 const cut = (text: string, max: number) => {
@@ -34,7 +37,7 @@ export function presentDirectNotices(
       ? unread === 1
         ? "1 unread message"
         : `${unread} unread messages`
-      : cut(last.body.replace(/\s+/gu, " ").trim(), NOTICE_BODY_MAX_CHARS);
+      : cut(directMessagePreview(last).replace(/\s+/gu, " ").trim(), NOTICE_BODY_MAX_CHARS);
     return [
       {
         id: `direct:${conversationId}:${last.seq}`,

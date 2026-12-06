@@ -8,6 +8,7 @@ import {
   removeDirectAttachment,
   useDirectUnread,
 } from "./directConversations";
+import { createDirectPreviewCache } from "./DirectAttachments";
 
 afterEach(() => {
   cleanup();
@@ -148,6 +149,30 @@ describe("direct store", () => {
     const afterAll = removeDirectAttachment(afterOne, "att_1");
     expect(afterAll[0]!.attachments).toBeUndefined();
     expect(afterAll[0]!.body).toBe("Attachment removed");
+  });
+
+  it("evicts previewCache entries by total bytes with LRU ordering and skips single oversized entries", () => {
+    const cache = createDirectPreviewCache(10, 100);
+    cache.set(1, "a", "x".repeat(40));
+    cache.set(1, "b", "y".repeat(40));
+    expect(cache.stats()).toEqual({ size: 2, totalBytes: 80 });
+
+    // Touch "a" so "b" becomes least recently used.
+    expect(cache.get(1, "a")).toBe("x".repeat(40));
+    cache.set(1, "c", "z".repeat(40));
+    expect(cache.get(1, "b")).toBeUndefined();
+    expect(cache.get(1, "a")).toBe("x".repeat(40));
+    expect(cache.get(1, "c")).toBe("z".repeat(40));
+    expect(cache.stats().totalBytes).toBeLessThanOrEqual(100);
+
+    // Single entry exceeding cap is skipped without evicting existing entries.
+    cache.set(1, "huge", "h".repeat(101));
+    expect(cache.get(1, "huge")).toBeUndefined();
+    expect(cache.stats()).toEqual({ size: 2, totalBytes: 80 });
+
+    // Session bump clears cache.
+    expect(cache.get(2, "a")).toBeUndefined();
+    expect(cache.stats()).toEqual({ size: 0, totalBytes: 0 });
   });
 });
 

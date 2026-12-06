@@ -100,6 +100,12 @@ describe("MCP opt-in account direct message tools", () => {
       });
       expect(emptyRes.isError).toBe(true);
 
+      const conflictRes = await client.callTool({
+        name: "dohc_send_direct_message",
+        arguments: { conversationId: "conv_1", files: ["/tmp/photo.png"], messageId: "m_conflict" },
+      });
+      expect(conflictRes.isError).toBe(true);
+
       const markRes = await client.callTool({
         name: "dohc_mark_direct_read",
         arguments: { conversationId: "conv_1", seq: 4 },

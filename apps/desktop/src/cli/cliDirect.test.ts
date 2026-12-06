@@ -6,6 +6,7 @@ import { CLI_PROTOCOL_VERSION, cliTransportResponseSchema } from "@dohc/cli/prot
 import { DirectMessageError } from "../workspaces/directMessages";
 import {
   handleCliRequestLine,
+  readBoundedLocalAttachment,
   type CliDirectPort,
   type CliRegistryWorkspace,
   type CliServerOptions,
@@ -397,7 +398,7 @@ describe("CLI direct message verbs", () => {
         ok: true,
         result: { ok: false, reason: expect.stringMatching(/symlink/i) },
       });
-      expect(h.direct.downloadAttachment).not.toHaveBeenCalled();
+      expect(await readFile(realFile, "utf8")).toBe("keep");
     }
 
     // Opt-in off
@@ -447,6 +448,104 @@ describe("CLI direct message verbs", () => {
     ).toMatchObject({
       ok: true,
       result: { ok: false, reason: expect.stringMatching(/shared|received share/i) },
+    });
+  });
+
+  it("rejects --message-id with files, validates all files before uploading, cleans up staged uploads on upload/send failure, and bounds file reads", async () => {
+    const dir = await makeTempDir();
+    const file1 = join(dir, "one.txt");
+    const file2 = join(dir, "two.txt");
+    await writeFile(file1, "first");
+    await writeFile(file2, "second");
+
+    // 1. Combining messageId with files is refused before uploading anything.
+    const h0 = makeHarness({ allowed: true });
+    expect(
+      await h0.send("directSend", {
+        cwd: dir,
+        actor: "human",
+        conversationId: "conv_1",
+        body: "",
+        files: [file1],
+        messageId: "retry_1",
+      }),
+    ).toMatchObject({ ok: false });
+    expect(h0.direct.uploadAttachment).not.toHaveBeenCalled();
+
+    // 2. Valid file #1 + missing file #2 uploads ZERO files.
+    const h1 = makeHarness({ allowed: true });
+    expect(
+      await h1.send("directSend", {
+        cwd: dir,
+        actor: "human",
+        conversationId: "conv_1",
+        body: "",
+        files: [file1, join(dir, "missing.txt")],
+      }),
+    ).toMatchObject({
+      ok: true,
+      result: { ok: false, reason: expect.stringMatching(/does not exist/i) },
+    });
+    expect(h1.direct.uploadAttachment).not.toHaveBeenCalled();
+
+    // 3. Failure on upload #2 deletes staged ID #1.
+    const h2 = makeHarness({ allowed: true });
+    let count = 0;
+    h2.direct.uploadAttachment = vi.fn(async (_viewer, input) => {
+      count += 1;
+      if (count === 2) throw new Error("relay busy");
+      return {
+        attachmentId: "att_first",
+        filename: input.filename,
+        mimeType: input.mimeType ?? "text/plain",
+        byteLength: input.bytes.byteLength,
+        sha256: "a".repeat(64),
+        previewable: false,
+      };
+    });
+    expect(
+      await h2.send("directSend", {
+        cwd: dir,
+        actor: "human",
+        conversationId: "conv_1",
+        body: "",
+        files: [file1, file2],
+      }),
+    ).toMatchObject({ ok: true, result: { ok: false } });
+    expect(h2.direct.deleteStagedAttachment).toHaveBeenCalledWith(
+      { viewerId: "ann", scope: "c".repeat(64) },
+      "att_first",
+    );
+
+    // 4. Failure in direct.send deletes ALL staged IDs.
+    const h3 = makeHarness({ allowed: true });
+    h3.direct.send = vi.fn(async () => {
+      throw new Error("send rejected");
+    });
+    expect(
+      await h3.send("directSend", {
+        cwd: dir,
+        actor: "human",
+        conversationId: "conv_1",
+        body: "",
+        files: [file1, file2],
+      }),
+    ).toMatchObject({ ok: true, result: { ok: false } });
+    expect(h3.direct.deleteStagedAttachment).toHaveBeenCalledWith(
+      { viewerId: "ann", scope: "c".repeat(64) },
+      "att_one_txt",
+    );
+    expect(h3.direct.deleteStagedAttachment).toHaveBeenCalledWith(
+      { viewerId: "ann", scope: "c".repeat(64) },
+      "att_two_txt",
+    );
+
+    // 5. Single-handle bounded reader rejects oversized files cleanly without unbounded reads.
+    const overPath = join(dir, "over.bin");
+    await writeFile(overPath, Buffer.alloc(128, 7));
+    expect(await readBoundedLocalAttachment(overPath, dir, 64)).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/exceeding the 64 byte limit/i),
     });
   });
 });

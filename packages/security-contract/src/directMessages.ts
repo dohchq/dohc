@@ -26,6 +26,35 @@ export const DIRECT_ACTIVITY_MAX_WAIT_MS = 25_000;
 const ID = /^[A-Za-z0-9_-]{1,128}$/u;
 const MIME_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/u;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+const CONTROL_CHARS_GLOBAL = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+
+export const DIRECT_MIME_BY_EXT: Readonly<Record<string, string>> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  pdf: "application/pdf",
+  txt: "text/plain",
+  md: "text/markdown",
+  json: "application/json",
+};
+
+/** Infers a DM attachment MIME type from a filename's extension, or `application/octet-stream`. */
+export function directMimeForFilename(filename: string): string {
+  const dot = filename.lastIndexOf(".");
+  const ext = dot > 0 && dot < filename.length - 1 ? filename.slice(dot + 1).toLowerCase() : "";
+  return DIRECT_MIME_BY_EXT[ext] ?? "application/octet-stream";
+}
+
+/** Sanitizes a raw filename to satisfy `isDirectAttachmentFilename` (allows .md, .pdf, .txt, images, etc.). */
+export function sanitizeDirectAttachmentFilename(rawName: string): string | null {
+  const leaf = (rawName.split(/[\\/]/u).at(-1) ?? "").replace(CONTROL_CHARS_GLOBAL, "").trim();
+  const clipped = [...leaf].slice(0, DIRECT_FILENAME_MAX_CHARS).join("").trim();
+  if (!clipped || clipped === "." || clipped === ".." || !isDirectAttachmentFilename(clipped))
+    return null;
+  return clipped;
+}
 
 /** A conversation, message, or attachment id. */
 export function isDirectId(value: unknown): value is string {
@@ -212,6 +241,38 @@ export function directMessagePreview(
       ? message.body
       : directAttachmentSummary(message.attachments ?? []) || DIRECT_ATTACHMENT_REMOVED_BODY;
   return [...source].slice(0, maxChars).join("");
+}
+
+/** Suppresses the relay's fallback attachment summary when attachment chips render it directly. */
+export function directDisplayBody(message: Pick<DirectMessage, "body" | "attachments">): string {
+  const attachments = message.attachments;
+  if (
+    attachments &&
+    attachments.length > 0 &&
+    message.body === directAttachmentSummary(attachments)
+  )
+    return "";
+  return message.body;
+}
+
+/** Removes a deleted attachment from a message list locally, updating fallback summary text cleanly. */
+export function removeDirectAttachment(
+  messages: readonly DirectMessage[],
+  attachmentId: string,
+): DirectMessage[] {
+  return messages.map((message) => {
+    const prev = message.attachments;
+    if (!prev || !prev.some((entry) => entry.attachmentId === attachmentId)) return message;
+    const next = prev.filter((entry) => entry.attachmentId !== attachmentId);
+    const wasFallback = message.body === "" || message.body === directAttachmentSummary(prev);
+    const body = wasFallback
+      ? next.length > 0
+        ? directAttachmentSummary(next)
+        : DIRECT_ATTACHMENT_REMOVED_BODY
+      : message.body;
+    const { attachments: _removed, ...rest } = message;
+    return next.length > 0 ? { ...rest, body, attachments: next } : { ...rest, body };
+  });
 }
 
 export function parseDirectAttachment(value: unknown): DirectAttachment | null {

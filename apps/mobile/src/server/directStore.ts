@@ -3,11 +3,9 @@ import {
   DIRECT_ACTIVITY_MAX_WAIT_MS,
   DIRECT_ATTACHMENT_FILENAME_HEADER,
   DIRECT_ATTACHMENT_MAX_BYTES,
-  DIRECT_ATTACHMENT_REMOVED_BODY,
   DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
-  DIRECT_FILENAME_MAX_CHARS,
   DIRECT_ROUTES,
-  directAttachmentSummary,
+  directDisplayBody,
   isDirectAttachmentFilename,
   isDirectAttachmentMimeType,
   isDirectId,
@@ -17,6 +15,8 @@ import {
   parseDirectMessagePage,
   parseDirectResolution,
   parseDirectSendResult,
+  removeDirectAttachment,
+  sanitizeDirectAttachmentFilename,
   type DirectAttachment,
   type DirectConversation,
   type DirectMemberPick,
@@ -26,6 +26,7 @@ import {
   type DirectResolution,
   type DirectSendResult,
 } from "@dohc/security-contract/direct-messages";
+export { directDisplayBody, removeDirectAttachment, sanitizeDirectAttachmentFilename };
 import { isPaletteSlot } from "@dohc/security-contract/workspace-members";
 import type { SignIn } from "./account";
 import { isFields } from "./api";
@@ -47,48 +48,6 @@ const attachmentRoute = (template: string, conversationId: string, attachmentId:
   routeFor(template, conversationId).replace(":attachmentId", encodeURIComponent(attachmentId));
 const stagedAttachmentRoute = (attachmentId: string) =>
   DIRECT_ROUTES.deleteStagedAttachment.replace(":attachmentId", encodeURIComponent(attachmentId));
-const DIRECT_CONTROL_CHARS = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
-
-/** DM-safe filename sanitizer matching `@dohc/security-contract/direct-messages` (allows .md, .pdf, .txt, images, etc.). */
-export function sanitizeDirectAttachmentFilename(rawName: string): string | null {
-  const leaf = (rawName.split(/[\\/]/u).at(-1) ?? "").replace(DIRECT_CONTROL_CHARS, "").trim();
-  const clipped = [...leaf].slice(0, DIRECT_FILENAME_MAX_CHARS).join("").trim();
-  if (!clipped || clipped === "." || clipped === ".." || !isDirectAttachmentFilename(clipped))
-    return null;
-  return clipped;
-}
-
-/** Suppresses the relay's fallback summary text when attachment chips render it directly. */
-export function directDisplayBody(message: Pick<DirectMessage, "body" | "attachments">): string {
-  const attachments = message.attachments;
-  if (
-    attachments &&
-    attachments.length > 0 &&
-    message.body === directAttachmentSummary(attachments)
-  )
-    return "";
-  return message.body;
-}
-
-/** Locally removes a deleted attachment from cached or displayed messages. */
-export function removeDirectAttachment(
-  messages: readonly DirectMessage[],
-  attachmentId: string,
-): DirectMessage[] {
-  return messages.map((message) => {
-    const prev = message.attachments;
-    if (!prev || !prev.some((entry) => entry.attachmentId === attachmentId)) return message;
-    const next = prev.filter((entry) => entry.attachmentId !== attachmentId);
-    const wasFallback = message.body === "" || message.body === directAttachmentSummary(prev);
-    const body = wasFallback
-      ? next.length > 0
-        ? directAttachmentSummary(next)
-        : DIRECT_ATTACHMENT_REMOVED_BODY
-      : message.body;
-    const { attachments: _removed, ...rest } = message;
-    return next.length > 0 ? { ...rest, body, attachments: next } : { ...rest, body };
-  });
-}
 
 export interface DirectListState {
   readonly conversations: readonly DirectConversation[];
@@ -276,6 +235,39 @@ export function shouldReloadDirectHistory(input: {
   )
     return true;
   return input.shownThrough !== null && Math.max(input.lastSeq, input.endSeq) > input.shownThrough;
+}
+
+/**
+ * Fetches the newest page and, when `targetOldestSeq` is given (e.g., on a revision bump),
+ * walks backward across already-loaded older pages so attachment deletions in earlier pages update too.
+ */
+export async function readRefreshedDirectWindow(
+  readPage: (before?: number) => Promise<DirectMessagePage>,
+  targetOldestSeq: number | null,
+  isCurrent: () => boolean,
+  maxOlderPages = 20,
+): Promise<DirectMessagePage | null> {
+  const newest = await readPage(undefined);
+  if (!isCurrent()) return null;
+  let messages = newest.messages;
+  let more = newest.more;
+  if (targetOldestSeq !== null && more && messages.length > 0) {
+    let cursor = messages[0]!.seq;
+    for (let step = 0; step < maxOlderPages && cursor > targetOldestSeq && more; step += 1) {
+      const older = await readPage(cursor);
+      if (!isCurrent()) return null;
+      if (older.messages.length === 0) {
+        more = false;
+        break;
+      }
+      messages = [...older.messages, ...messages];
+      more = older.more;
+      const nextCursor = older.messages[0]!.seq;
+      if (nextCursor >= cursor) break;
+      cursor = nextCursor;
+    }
+  }
+  return { conversationId: newest.conversationId, messages, more };
 }
 
 export function createDirectStore(options: {
@@ -707,7 +699,6 @@ export function createDirectStore(options: {
         input.bytes.byteLength > DIRECT_ATTACHMENT_MAX_BYTES
       )
         throw new ServerError("refused");
-      if (!signIn.client.upload) throw new ServerError("refused");
       const rawMime = input.mimeType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
       const mimeType = isDirectAttachmentMimeType(rawMime) ? rawMime : "application/octet-stream";
       const uploaded = await signIn.client.upload(

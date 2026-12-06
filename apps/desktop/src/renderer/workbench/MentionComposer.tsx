@@ -198,6 +198,8 @@ export function MentionComposer(props: {
   sending: boolean;
   // The composer cannot send yet for another reason, such as loading.
   disabled?: boolean;
+  // Disables only Send (not typing), e.g. while attachments are still uploading.
+  sendDisabled?: boolean;
   placeholder: string;
   sendLabel: string;
   candidates: readonly MentionCandidate[];
@@ -672,7 +674,7 @@ export function MentionComposer(props: {
       // Matches the shared ChatComposer contract.
       if (isSendKey(event)) {
         event.preventDefault();
-        if (adding === 0 && !event.repeat) sendNow();
+        if (adding === 0 && !latest.current.sendDisabled && !event.repeat) sendNow();
         return;
       }
       if (event.key === "Escape" && props.onEscape) {
@@ -783,7 +785,8 @@ export function MentionComposer(props: {
   // A poll sends once it has a question and two choices the engine accepts.
   const pollUnready =
     poll !== null && (props.value.trim().length === 0 || pollChoicesToSend(poll) === null);
-  const sendDisabled = props.disabled === true || empty || pollUnready || adding > 0;
+  const sendDisabled =
+    props.disabled === true || props.sendDisabled === true || empty || pollUnready || adding > 0;
   const pollBlock =
     poll !== null && props.onPollChange ? (
       <ComposerPoll
@@ -849,7 +852,7 @@ export function MentionComposer(props: {
       data-dropping={dropping || undefined}
       onSubmit={(event) => {
         event.preventDefault();
-        if (adding === 0) sendNow();
+        if (adding === 0 && !props.sendDisabled) sendNow();
       }}
       onDragEnter={acceptFileDrag}
       onDragOver={acceptFileDrag}

@@ -3750,7 +3750,7 @@ Put options first, then --, then text that starts with a dash.
 
 - `--stdin`: Read the message body from stdin instead of arguments.
 - `--file <path>`: Attach a local file. Repeat up to 10 times.
-- `--message-id <id>`: Stable message id for safe retries (1-128 letters, digits, _ or -).
+- `--message-id <id>`: Stable message id for safe retries of text-only messages (cannot be combined with --file).
 
 With `--json`, prints `{ schemaVersion, ok: true, conversationId, seq }` or `{ schemaVersion, ok: false, reason }`.
 

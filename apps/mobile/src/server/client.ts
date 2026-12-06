@@ -352,7 +352,7 @@ export interface ServerClient {
     options?: SendOptions,
   ): Promise<T>;
   /** Sends raw binary bytes with custom headers and parses a JSON response. */
-  upload?<T>(
+  upload<T>(
     path: string,
     read: (body: unknown) => T | null,
     bytes: Uint8Array,

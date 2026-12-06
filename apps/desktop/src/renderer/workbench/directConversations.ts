@@ -1,12 +1,13 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { actorHueSlot } from "@dohc/workspace-contracts/actor-presentation";
 import {
-  DIRECT_ATTACHMENT_REMOVED_BODY,
-  directAttachmentSummary,
+  directDisplayBody,
+  removeDirectAttachment,
   type DirectConversation,
   type DirectMessage,
   type DirectPerson,
 } from "@dohc/security-contract/direct-messages";
+export { directDisplayBody, removeDirectAttachment };
 import type { ChatMessageRecord, DohcDesktopBridge } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
@@ -340,38 +341,6 @@ export function directPersonName(person: Pick<DirectPerson, "name">): string {
 /** A person's color, the same on every computer. */
 export function directPresentation(personId: string, viewerId: string | null) {
   return personId === viewerId ? ownPresentation : relayPresentation(actorHueSlot(personId));
-}
-
-/** Suppresses the relay's fallback attachment summary when attachment chips render it directly. */
-export function directDisplayBody(message: Pick<DirectMessage, "body" | "attachments">): string {
-  const attachments = message.attachments;
-  if (
-    attachments &&
-    attachments.length > 0 &&
-    message.body === directAttachmentSummary(attachments)
-  )
-    return "";
-  return message.body;
-}
-
-/** Updates a message list locally after an attachment is deleted. */
-export function removeDirectAttachment(
-  messages: readonly DirectMessage[],
-  attachmentId: string,
-): DirectMessage[] {
-  return messages.map((message) => {
-    const prev = message.attachments;
-    if (!prev || !prev.some((entry) => entry.attachmentId === attachmentId)) return message;
-    const next = prev.filter((entry) => entry.attachmentId !== attachmentId);
-    const wasFallback = message.body === "" || message.body === directAttachmentSummary(prev);
-    const body = wasFallback
-      ? next.length > 0
-        ? directAttachmentSummary(next)
-        : DIRECT_ATTACHMENT_REMOVED_BODY
-      : message.body;
-    const { attachments: _removed, ...rest } = message;
-    return next.length > 0 ? { ...rest, body, attachments: next } : { ...rest, body };
-  });
 }
 
 /** A direct message as the chat list draws it. */

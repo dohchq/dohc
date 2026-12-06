@@ -906,5 +906,22 @@ describe("desktop direct message offline cache", () => {
     if (linked) {
       await expect(writeDirectAttachmentFile(link, pngBytes)).rejects.toThrow(/symlink/i);
     }
+
+    // Atomic file write refuses a destination inside a symlinked or Windows-junctioned parent directory before creating any temp file.
+    const realParent = join(dir, "real-parent");
+    const linkParent = join(dir, "link-parent");
+    await mkdir(realParent, { recursive: true });
+    let parentLinked = true;
+    try {
+      await symlink(realParent, linkParent, process.platform === "win32" ? "junction" : "dir");
+    } catch {
+      parentLinked = false;
+    }
+    if (parentLinked) {
+      await expect(
+        writeDirectAttachmentFile(join(linkParent, "escaped.bin"), pngBytes),
+      ).rejects.toThrow(/symlink/i);
+      expect(await readdir(realParent)).toEqual([]);
+    }
   });
 });

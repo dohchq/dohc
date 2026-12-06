@@ -1,10 +1,11 @@
 import "../../testing/legendListMock";
 // @vitest-environment jsdom
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DirectConversation, DirectMessage } from "@dohc/security-contract/direct-messages";
 import { bridgeMock, emitCloudSessionChanged, renderView } from "./ChatsView.testHarness";
+import { DirectConversationView } from "./DirectMessages";
 import { chatTabPath } from "./workbenchState";
 import { directStore } from "./directConversations";
 import { initWindowFocus } from "../windowFocus";
@@ -1662,5 +1663,195 @@ describe("ChatsView direct messages", () => {
     await waitFor(() =>
       expect(bridgeMock.directHistory.mock.calls.length).toBeGreaterThan(historyCallsBefore),
     );
+  });
+
+  it("does not re-fetch raster previews when typing in the composer", async () => {
+    const user = userEvent.setup();
+    const photo = {
+      attachmentId: "att_stable",
+      filename: "stable.png",
+      mimeType: "image/png",
+      byteLength: 512,
+      sha256: "d".repeat(64),
+      previewable: true,
+    };
+    signedIn([
+      conversation({ last: { ...sent(1, "sam", "Photo: stable.png"), attachments: [photo] } }),
+    ]);
+    history([{ ...sent(1, "sam", "Photo: stable.png"), attachments: [photo] }]);
+    bridgeMock.directDownloadAttachment.mockResolvedValue({
+      mode: "preview",
+      dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    });
+
+    renderView(vi.fn(), vi.fn(), { variant: "panel" });
+    await openSam();
+    await screen.findByTestId("chats-dm-attachment-preview");
+    const previewCallsBefore = bridgeMock.directDownloadAttachment.mock.calls.filter(
+      (call) => (call[0] as { mode?: string } | undefined)?.mode === "preview",
+    ).length;
+    expect(previewCallsBefore).toBe(1);
+
+    const composer = screen.getByTestId("chats-dm-composer");
+    await user.type(composer, "Hello there Sam!");
+    const previewCallsAfter = bridgeMock.directDownloadAttachment.mock.calls.filter(
+      (call) => (call[0] as { mode?: string } | undefined)?.mode === "preview",
+    ).length;
+    expect(previewCallsAfter).toBe(1);
+  });
+
+  it("disables Send while uploading via file picker, enforces combined 10-file limit across overlapping selections, and isolates staged uploads across DM switches", async () => {
+    const user = userEvent.setup();
+    const convSam = conversation({ conversationId: "conversation-sam", person: sam });
+    const convAna = conversation({
+      conversationId: "conversation-ana",
+      person: ana,
+      last: sent(1, "ana", "Hi from Ana"),
+    });
+    signedIn([convSam, convAna]);
+    bridgeMock.directHistory.mockImplementation(
+      async ({ conversationId }: { conversationId: string }) => ({
+        conversationId,
+        messages: [sent(1, conversationId === "conversation-sam" ? "sam" : "ana", "Hi")],
+        more: false,
+      }),
+    );
+    const pendingResolvers: Array<(att: unknown) => void> = [];
+    let uploadCounter = 0;
+    bridgeMock.directUploadAttachment.mockImplementation(
+      (input: { filename: string }) =>
+        new Promise((resolve) => {
+          const id = `att_${++uploadCounter}`;
+          pendingResolvers.push(() =>
+            resolve({
+              attachmentId: id,
+              filename: input.filename,
+              mimeType: "text/plain",
+              byteLength: 4,
+              sha256: "e".repeat(64),
+              previewable: false,
+            }),
+          );
+        }),
+    );
+    bridgeMock.directDeleteStagedAttachment.mockResolvedValue(undefined);
+
+    const onError = vi.fn();
+    const { rerender } = render(
+      <DirectConversationView conversationId="conversation-sam" variant="page" onError={onError} />,
+    );
+    await screen.findByTestId("chats-dm-view");
+    await screen.findByTestId("chats-dm-composer");
+
+    const makeFile = (name: string) => {
+      const file = new File([new Uint8Array([1, 2, 3, 4])], name, { type: "text/plain" });
+      Object.defineProperty(file, "arrayBuffer", {
+        value: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      return file;
+    };
+
+    // Start upload via file picker and type caption: Send must stay disabled until upload settles.
+    await user.type(screen.getByTestId("chats-dm-composer"), "With file");
+    const fileInput = screen.getByTestId("chats-dm-file-input") as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [makeFile("first.txt")] } });
+
+    expect(await screen.findByTestId("chats-dm-uploading-attachments")).toBeTruthy();
+    expect((screen.getByTestId("chats-dm-send") as HTMLButtonElement).disabled).toBe(true);
+
+    // Switch ConversationForAccount in-place to Ana while Sam's upload is still in flight:
+    // Sam's attachment must be discarded & deleted, never shown in Ana.
+    rerender(
+      <DirectConversationView conversationId="conversation-ana" variant="page" onError={onError} />,
+    );
+    await waitFor(() => expect(screen.getByTestId("chats-dm-title").textContent).toBe("Ana Diaz"));
+    expect(screen.queryByTestId("chats-dm-staged-attachment")).toBeNull();
+
+    // Resolve Sam's stale upload now.
+    await waitFor(() => expect(pendingResolvers.length).toBe(1));
+    act(() => pendingResolvers.shift()!(undefined));
+    await waitFor(() =>
+      expect(bridgeMock.directDeleteStagedAttachment).toHaveBeenCalledWith({
+        viewerId: VIEWER,
+        scope: SCOPE,
+        attachmentId: "att_1",
+      }),
+    );
+    expect(screen.queryByTestId("chats-dm-staged-attachment")).toBeNull();
+
+    // Overlapping selections of 6 + 6 files on Ana must cap combined uploads at 10.
+    const anaInput = screen.getByTestId("chats-dm-file-input") as HTMLInputElement;
+    fireEvent.change(anaInput, {
+      target: { files: Array.from({ length: 6 }, (_, i) => makeFile(`a${i}.txt`)) },
+    });
+    fireEvent.change(anaInput, {
+      target: { files: Array.from({ length: 6 }, (_, i) => makeFile(`b${i}.txt`)) },
+    });
+    // Resolve all queued uploads one by one.
+    for (let i = 0; i < 10; i += 1) {
+      await waitFor(() => expect(pendingResolvers.length).toBeGreaterThan(0));
+      act(() => pendingResolvers.shift()!(undefined));
+    }
+    await waitFor(() =>
+      expect(screen.getAllByTestId("chats-dm-staged-attachment")).toHaveLength(10),
+    );
+    expect(bridgeMock.directUploadAttachment).toHaveBeenCalledTimes(11); // 1 from Sam + 10 from Ana
+    expect(onError).toHaveBeenCalledWith(expect.stringMatching(/up to 10/i), undefined);
+  });
+
+  it("refreshes already-loaded older pages on revision bump so deleted attachments on earlier pages disappear", async () => {
+    const user = userEvent.setup();
+    const oldDoc = {
+      attachmentId: "att_old",
+      filename: "old.pdf",
+      mimeType: "application/pdf",
+      byteLength: 500,
+      sha256: "f".repeat(64),
+      previewable: false,
+    };
+    let directChanged!: () => void;
+    bridgeMock.onDirectChanged.mockImplementation((listener: () => void) => {
+      directChanged = listener;
+      return () => undefined;
+    });
+    let rev = 1;
+    let deleted = false;
+    bridgeMock.directConversations.mockImplementation(async () => ({
+      available: true,
+      viewerId: VIEWER,
+      scope: SCOPE,
+      revision: rev,
+      conversations: [conversation({ last: sent(2, "sam", "Newest") })],
+    }));
+    bridgeMock.directHistory.mockImplementation(async ({ before }: { before?: number }) => {
+      if (before === 2) {
+        return {
+          conversationId: "conversation-sam",
+          messages: [
+            deleted
+              ? sent(1, "sam", "Attachment removed")
+              : { ...sent(1, "sam", "Attachment: old.pdf"), attachments: [oldDoc] },
+          ],
+          more: false,
+        };
+      }
+      return {
+        conversationId: "conversation-sam",
+        messages: [sent(2, "sam", "Newest")],
+        more: true,
+      };
+    });
+
+    renderView(vi.fn(), vi.fn(), { variant: "panel" });
+    await openSam();
+    await user.click(await screen.findByTestId("chats-dm-older"));
+    expect(await screen.findByText("old.pdf")).toBeTruthy();
+
+    // Remote delete on earlier page bumps revision without advancing seq.
+    rev = 2;
+    deleted = true;
+    act(() => directChanged());
+    await waitFor(() => expect(screen.queryByText("old.pdf")).toBeNull());
+    expect(await screen.findByText("Attachment removed")).toBeTruthy();
   });
 });

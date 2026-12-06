@@ -272,5 +272,15 @@ describe("dohc direct", () => {
     });
     expect(tooMany.exitCode).toBe(1);
     expect(tooMany.stderr).toContain("at most 10");
+
+    const combined = await executeCli({
+      argv: ["direct", "send", "conv_1", "--file", "a.png", "--message-id", "retry_1"],
+      cwd: "/outside",
+      env: {},
+      request,
+    });
+    expect(combined.exitCode).toBe(1);
+    expect(combined.stderr).toMatch(/--message-id.*--file/i);
+    expect(sentRequests).toHaveLength(2);
   });
 });

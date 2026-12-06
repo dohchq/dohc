@@ -5,7 +5,6 @@ import {
   DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
   DIRECT_MESSAGE_BODY_MAX_BYTES,
   DIRECT_ROUTES,
-  SAFE_RASTER_IMAGE_MIME_TYPES,
   isDirectAttachmentFilename,
   isDirectAttachmentMimeType,
   isDirectId,
@@ -24,6 +23,7 @@ import {
 } from "@dohc/security-contract/direct-messages";
 import { createHash } from "node:crypto";
 import { lstat, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { extractChatFileReferences } from "@dohc/workspace-contracts/chat-mentions";
 import { atomicReplaceFile } from "../atomicReplaceFile";
 import { DIRECT_FINAL, DIRECT_RETRY, DIRECT_SIGNED_OUT } from "../ipc/errorWords";
@@ -178,37 +178,40 @@ async function readBoundedBytes(response: Response, maxBytes: number): Promise<U
   const rawLength = response.headers.get("content-length")?.trim();
   if (rawLength && /^\d{1,15}$/u.test(rawLength) && Number(rawLength) > maxBytes)
     throw refusal(413, "payload_too_large", null);
-  if (response.body && typeof response.body.getReader === "function") {
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    try {
-      for (;;) {
-        const next = await reader.read();
-        if (next.done) break;
-        if (next.value.byteLength === 0) continue;
-        total += next.value.byteLength;
-        if (total > maxBytes) {
-          void reader.cancel().catch(() => undefined);
-          throw refusal(413, "payload_too_large", null);
-        }
-        chunks.push(next.value);
+  if (!response.body)
+    throw new DirectMessageError(
+      "refused",
+      "Your server sent an empty attachment response.",
+      null,
+      null,
+      true,
+    );
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      if (next.value.byteLength === 0) continue;
+      total += next.value.byteLength;
+      if (total > maxBytes) {
+        void reader.cancel().catch(() => undefined);
+        throw refusal(413, "payload_too_large", null);
       }
-    } finally {
-      reader.releaseLock();
+      chunks.push(next.value);
     }
-    if (chunks.length === 1) return chunks[0]!;
-    const out = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      out.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return out;
+  } finally {
+    reader.releaseLock();
   }
-  const buffer = new Uint8Array(await response.arrayBuffer());
-  if (buffer.byteLength > maxBytes) throw refusal(413, "payload_too_large", null);
-  return buffer;
+  if (chunks.length === 1) return chunks[0]!;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 function isOfflineFallbackError(error: unknown): boolean {
@@ -867,7 +870,7 @@ export function createDirectMessages<Credentials extends DirectAccount>(
         conversationId,
         attachmentId,
       );
-      if (!SAFE_RASTER_IMAGE_MIME_TYPES.has(mimeType) || !isSafeRasterImage(mimeType, bytes))
+      if (!isSafeRasterImage(mimeType, bytes))
         throw new DirectMessageError("refused", "Attachment cannot be previewed.");
       return { dataUrl: `data:${mimeType};base64,${Buffer.from(bytes).toString("base64")}` };
     },
@@ -909,12 +912,47 @@ export function createDirectMessages<Credentials extends DirectAccount>(
 
 export type DirectMessages = ReturnType<typeof createDirectMessages>;
 
-/** Writes downloaded attachment bytes atomically, refusing symlink or directory destinations. */
+const DARWIN_SYSTEM_LINKS = new Set(["/var", "/tmp", "/etc"]);
+
+async function assertRealParentChain(parentDir: string): Promise<void> {
+  const parentStats = await lstat(parentDir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT")
+      throw new DirectMessageError("refused", "Destination directory does not exist.");
+    throw error;
+  });
+  if (parentStats.isSymbolicLink())
+    throw new DirectMessageError(
+      "refused",
+      "Refusing to write attachment inside a symlinked directory.",
+    );
+  if (!parentStats.isDirectory())
+    throw new DirectMessageError("refused", "Destination parent must be a directory.");
+  let current = dirname(parentDir);
+  let previous = parentDir;
+  while (current !== previous) {
+    const stats = await lstat(current).catch(() => null);
+    if (
+      stats?.isSymbolicLink() &&
+      !(process.platform === "darwin" && DARWIN_SYSTEM_LINKS.has(current))
+    ) {
+      throw new DirectMessageError(
+        "refused",
+        "Refusing to write attachment inside a symlinked directory.",
+      );
+    }
+    previous = current;
+    current = dirname(current);
+  }
+}
+
+/** Writes downloaded attachment bytes atomically, refusing symlink or junction destinations and parents. */
 export async function writeDirectAttachmentFile(
   destination: string,
   bytes: Uint8Array,
 ): Promise<void> {
-  const existing = await lstat(destination).catch((error: NodeJS.ErrnoException) => {
+  const resolved = resolve(destination);
+  await assertRealParentChain(dirname(resolved));
+  const existing = await lstat(resolved).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
     throw error;
   });
@@ -924,7 +962,7 @@ export async function writeDirectAttachmentFile(
     if (!existing.isFile())
       throw new DirectMessageError("refused", "Destination must be a file path.");
   }
-  await atomicReplaceFile(destination, async (temporary) => {
+  await atomicReplaceFile(resolved, async (temporary) => {
     await writeFile(temporary, bytes, { mode: 0o600 });
   });
 }

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Download, FileText, Trash2, X } from "lucide-react";
+import { Download, FileText, LoaderCircle, Trash2, X } from "lucide-react";
 import {
   DIRECT_ATTACHMENT_MAX_BYTES,
   DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
-  DIRECT_FILENAME_MAX_CHARS,
-  isDirectAttachmentFilename,
+  directMimeForFilename,
+  isDirectAttachmentMimeType,
+  sanitizeDirectAttachmentFilename,
   type DirectAttachment,
 } from "@dohc/security-contract/direct-messages";
 import { bridge } from "../bridge";
@@ -12,7 +13,6 @@ import { ipcErrorMessage } from "../ipcError";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import type { DirectStore, DirectViewer } from "./directConversations";
 
-const CONTROL_CHARS = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
 const MIME_EXT: Record<string, string> = {
   "image/png": "png",
   "image/jpeg": "jpg",
@@ -22,10 +22,8 @@ const MIME_EXT: Record<string, string> = {
 
 /** Sanitizes a browser File name to satisfy the DM attachment filename contract. */
 export function sanitizeDirectFilename(rawName: string, mimeType: string): string {
-  const leaf = (rawName.split(/[\\/]/u).at(-1) ?? "").replace(CONTROL_CHARS, "").trim();
-  const clipped = [...leaf].slice(0, DIRECT_FILENAME_MAX_CHARS).join("").trim();
-  if (clipped && clipped !== "." && clipped !== ".." && isDirectAttachmentFilename(clipped))
-    return clipped;
+  const clean = sanitizeDirectAttachmentFilename(rawName);
+  if (clean) return clean;
   const ext = MIME_EXT[mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? ""];
   return ext ? `image.${ext}` : "attachment";
 }
@@ -36,80 +34,70 @@ export function formatDirectBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
-// Bounded in-memory data-URL cache for inline raster previews, scoped by account session.
-const MAX_PREVIEW_CACHE = 48;
-let previewSession = -1;
-const previewCache = new Map<string, string>();
+export const DIRECT_PREVIEW_CACHE_MAX_ENTRIES = 48;
+export const DIRECT_PREVIEW_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 
-function cachedPreview(session: number, key: string): string | undefined {
-  if (previewSession !== session) {
-    previewSession = session;
-    previewCache.clear();
-    return undefined;
-  }
-  return previewCache.get(key);
-}
+/** Bounded session-scoped LRU cache for CSP-safe raster data URLs, capped by entry count and total bytes. */
+export function createDirectPreviewCache(
+  maxEntries = DIRECT_PREVIEW_CACHE_MAX_ENTRIES,
+  maxBytes = DIRECT_PREVIEW_CACHE_MAX_BYTES,
+) {
+  let session = -1;
+  let totalBytes = 0;
+  const entries = new Map<string, string>();
 
-function storePreview(session: number, key: string, dataUrl: string): void {
-  if (previewSession !== session) {
-    previewSession = session;
-    previewCache.clear();
-  }
-  previewCache.set(key, dataUrl);
-  while (previewCache.size > MAX_PREVIEW_CACHE) {
-    const oldest = previewCache.keys().next().value;
-    if (oldest !== undefined) previewCache.delete(oldest);
-  }
-}
+  const reset = (nextSession: number) => {
+    session = nextSession;
+    totalBytes = 0;
+    entries.clear();
+  };
 
-export async function uploadDirectFiles(input: {
-  files: readonly File[];
-  viewer: DirectViewer;
-  existingCount: number;
-  onUploaded: (attachment: DirectAttachment) => void;
-  onError: (message: string, cause?: unknown) => void;
-}): Promise<void> {
-  let count = input.existingCount;
-  for (const file of input.files) {
-    if (count >= DIRECT_ATTACHMENTS_MAX_PER_MESSAGE) {
-      input.onError(
-        `You can attach up to ${DIRECT_ATTACHMENTS_MAX_PER_MESSAGE} files per message.`,
-      );
-      break;
-    }
-    const filename = sanitizeDirectFilename(file.name, file.type);
-    if (file.size === 0) {
-      input.onError(`"${filename}" is empty and cannot be attached.`);
-      continue;
-    }
-    if (file.size > DIRECT_ATTACHMENT_MAX_BYTES) {
-      input.onError(
-        `"${filename}" is ${formatDirectBytes(file.size)}, above the ${formatDirectBytes(DIRECT_ATTACHMENT_MAX_BYTES)} limit.`,
-      );
-      continue;
-    }
-    try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      if (bytes.byteLength === 0 || bytes.byteLength > DIRECT_ATTACHMENT_MAX_BYTES) {
-        input.onError(`"${filename}" could not be attached.`);
-        continue;
+  return {
+    get(forSession: number, key: string): string | undefined {
+      if (session !== forSession) {
+        reset(forSession);
+        return undefined;
       }
-      const rawMime = file.type.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-      const staged = await bridge().directUploadAttachment({
-        ...input.viewer,
-        filename,
-        ...(rawMime ? { mimeType: rawMime } : {}),
-        bytes,
-      });
-      count += 1;
-      input.onUploaded(staged);
-    } catch (cause) {
-      input.onError(`dohc could not upload "${filename}".`, cause);
-    }
-  }
+      const value = entries.get(key);
+      if (value === undefined) return undefined;
+      entries.delete(key);
+      entries.set(key, value);
+      return value;
+    },
+    set(forSession: number, key: string, dataUrl: string): void {
+      if (session !== forSession) reset(forSession);
+      const bytes = dataUrl.length;
+      if (bytes > maxBytes) return;
+      const existing = entries.get(key);
+      if (existing !== undefined) {
+        totalBytes -= existing.length;
+        entries.delete(key);
+      }
+      while (entries.size > 0 && (entries.size >= maxEntries || totalBytes + bytes > maxBytes)) {
+        const oldestKey = entries.keys().next().value;
+        if (oldestKey === undefined) break;
+        const oldestVal = entries.get(oldestKey)!;
+        entries.delete(oldestKey);
+        totalBytes -= oldestVal.length;
+      }
+      if (entries.size < maxEntries && totalBytes + bytes <= maxBytes) {
+        entries.set(key, dataUrl);
+        totalBytes += bytes;
+      }
+    },
+    stats: () => ({ size: entries.size, totalBytes }),
+    clear: () => reset(-1),
+  };
 }
 
-/** Shared staging state for DM conversation and New message composers. */
+const previewCache = createDirectPreviewCache();
+
+function uploadMimeType(fileType: string, filename: string): string {
+  const rawMime = fileType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  return isDirectAttachmentMimeType(rawMime) ? rawMime : directMimeForFilename(filename);
+}
+
+/** Shared serialized staging state for DM conversation and New message composers. */
 export function useDirectStaging(input: {
   key: string;
   viewer: DirectViewer | null;
@@ -118,13 +106,31 @@ export function useDirectStaging(input: {
   onStartUpload?: () => void;
 }) {
   const [staged, setStaged] = useState<readonly DirectAttachment[]>([]);
+  const [uploadingCount, setUploadingCount] = useState(0);
   const [forKey, setForKey] = useState(input.key);
+  const keyRef = useRef(input.key);
+  keyRef.current = input.key;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const stagedRef = useRef(staged);
+  const inFlightRef = useRef(0);
   if (forKey !== input.key) {
     setForKey(input.key);
     setStaged([]);
+    setUploadingCount(0);
+    stagedRef.current = [];
+    inFlightRef.current = 0;
+  } else {
+    stagedRef.current = staged;
   }
-  const stagedRef = useRef(staged);
-  stagedRef.current = staged;
+
+  const queueRef = useRef<Promise<void>>(Promise.resolve());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const viewerId = input.viewer?.viewerId ?? null;
   const scope = input.viewer?.scope ?? null;
@@ -134,21 +140,85 @@ export function useDirectStaging(input: {
   const uploadFiles = useCallback(
     async (files: readonly File[]) => {
       if (viewerId === null || scope === null || files.length === 0) return;
-      callbacks.current.onStartUpload?.();
       const mineSession = input.store.session();
-      await uploadDirectFiles({
-        files,
-        viewer: { viewerId, scope },
-        existingCount: stagedRef.current.length,
-        onUploaded: (attachment) => {
-          if (mineSession !== input.store.session()) return;
-          setStaged((current) => [...current, attachment]);
-        },
-        onError: (message, cause) => {
-          if (mineSession !== input.store.session()) return;
-          callbacks.current.onError(ipcErrorMessage(cause, message), cause);
-        },
+      const mineKey = keyRef.current;
+      const isCurrent = () =>
+        mountedRef.current && mineSession === input.store.session() && mineKey === keyRef.current;
+
+      const available = Math.max(
+        0,
+        DIRECT_ATTACHMENTS_MAX_PER_MESSAGE - (stagedRef.current.length + inFlightRef.current),
+      );
+      if (files.length > available) {
+        callbacks.current.onError(
+          `You can attach up to ${DIRECT_ATTACHMENTS_MAX_PER_MESSAGE} files per message.`,
+        );
+      }
+      const accepted = files.slice(0, available);
+      if (accepted.length === 0) return;
+
+      callbacks.current.onStartUpload?.();
+      inFlightRef.current += accepted.length;
+      setUploadingCount(inFlightRef.current);
+
+      const batch = queueRef.current.then(async () => {
+        for (const file of accepted) {
+          try {
+            if (!isCurrent()) continue;
+            const filename = sanitizeDirectFilename(file.name, file.type);
+            if (file.size === 0) {
+              callbacks.current.onError(`"${filename}" is empty and cannot be attached.`);
+              continue;
+            }
+            if (file.size > DIRECT_ATTACHMENT_MAX_BYTES) {
+              callbacks.current.onError(
+                `"${filename}" is ${formatDirectBytes(file.size)}, above the ${formatDirectBytes(DIRECT_ATTACHMENT_MAX_BYTES)} limit.`,
+              );
+              continue;
+            }
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            if (!isCurrent()) continue;
+            if (bytes.byteLength === 0 || bytes.byteLength > DIRECT_ATTACHMENT_MAX_BYTES) {
+              callbacks.current.onError(`"${filename}" could not be attached.`);
+              continue;
+            }
+            const uploaded = await bridge().directUploadAttachment({
+              viewerId,
+              scope,
+              filename,
+              mimeType: uploadMimeType(file.type, filename),
+              bytes,
+            });
+            if (!isCurrent()) {
+              void bridge()
+                .directDeleteStagedAttachment({
+                  viewerId,
+                  scope,
+                  attachmentId: uploaded.attachmentId,
+                })
+                .catch(() => undefined);
+              continue;
+            }
+            stagedRef.current = [...stagedRef.current, uploaded];
+            setStaged(stagedRef.current);
+          } catch (cause) {
+            if (isCurrent()) {
+              const filename = sanitizeDirectFilename(file.name, file.type);
+              callbacks.current.onError(
+                ipcErrorMessage(cause, `dohc could not upload "${filename}".`),
+                cause,
+              );
+            }
+          } finally {
+            if (isCurrent()) {
+              inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+              setUploadingCount(inFlightRef.current);
+            }
+          }
+        }
       });
+      queueRef.current = batch.catch(() => undefined);
+      await batch;
     },
     [viewerId, scope, input.store],
   );
@@ -166,7 +236,8 @@ export function useDirectStaging(input: {
 
   const remove = useCallback(
     (attachmentId: string) => {
-      setStaged((current) => current.filter((entry) => entry.attachmentId !== attachmentId));
+      stagedRef.current = stagedRef.current.filter((entry) => entry.attachmentId !== attachmentId);
+      setStaged(stagedRef.current);
       if (viewerId === null || scope === null) return;
       void bridge()
         .directDeleteStagedAttachment({ viewerId, scope, attachmentId })
@@ -178,24 +249,35 @@ export function useDirectStaging(input: {
   const clearSent = useCallback((ids: readonly string[]) => {
     if (ids.length === 0) return;
     const sent = new Set(ids);
-    setStaged((current) => current.filter((entry) => !sent.has(entry.attachmentId)));
+    stagedRef.current = stagedRef.current.filter((entry) => !sent.has(entry.attachmentId));
+    setStaged(stagedRef.current);
   }, []);
 
-  return { staged, stagedRef, fileInputRef, uploadFiles, onAddFiles, remove, clearSent };
+  return {
+    staged,
+    stagedRef,
+    uploading: uploadingCount > 0,
+    fileInputRef,
+    uploadFiles,
+    onAddFiles,
+    remove,
+    clearSent,
+  };
 }
 
 /** Workspace-agnostic strip of staged DM attachments shown above the composer. */
 export function DirectStagedAttachments(props: {
   testIdPrefix: string;
   attachments: readonly DirectAttachment[];
+  uploading?: boolean;
   disabled?: boolean;
   onRemove: (attachmentId: string) => void;
 }) {
-  if (props.attachments.length === 0) return null;
+  if (props.attachments.length === 0 && !props.uploading) return null;
   return (
     <div
       data-testid={`${props.testIdPrefix}-staged-attachments`}
-      className="flex flex-wrap gap-1.5 border-b border-line px-3 py-2"
+      className="flex flex-wrap items-center gap-1.5 border-b border-line px-3 py-2"
     >
       {props.attachments.map((attachment) => (
         <span
@@ -222,6 +304,16 @@ export function DirectStagedAttachments(props: {
           </button>
         </span>
       ))}
+      {props.uploading ? (
+        <span
+          role="status"
+          data-testid={`${props.testIdPrefix}-uploading-attachments`}
+          className="inline-flex items-center gap-1.5 text-[12px] text-muted"
+        >
+          <LoaderCircle size={12} aria-hidden className="animate-spin" />
+          Uploading…
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -234,12 +326,13 @@ function DirectImagePreview(props: {
   offline: boolean;
   onDownload: () => void;
 }) {
+  const { viewerId, scope } = props.viewer;
   const key = `${props.conversationId}:${props.attachment.attachmentId}`;
-  const [src, setSrc] = useState<string | null>(() => cachedPreview(props.session, key) ?? null);
+  const [src, setSrc] = useState<string | null>(() => previewCache.get(props.session, key) ?? null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    const existing = cachedPreview(props.session, key);
+    const existing = previewCache.get(props.session, key);
     if (existing) {
       setSrc(existing);
       setFailed(false);
@@ -249,16 +342,17 @@ function DirectImagePreview(props: {
     let active = true;
     bridge()
       .directDownloadAttachment({
-        ...props.viewer,
+        viewerId,
+        scope,
         conversationId: props.conversationId,
         attachmentId: props.attachment.attachmentId,
         mode: "preview",
       })
       .then(
         (result) => {
-          if (!active || result.mode !== "preview") return;
-          storePreview(props.session, key, result.dataUrl);
-          setSrc(result.dataUrl);
+          if (result.mode !== "preview") return;
+          previewCache.set(props.session, key, result.dataUrl);
+          if (active) setSrc(result.dataUrl);
         },
         () => {
           if (active) setFailed(true);
@@ -268,7 +362,8 @@ function DirectImagePreview(props: {
       active = false;
     };
   }, [
-    props.viewer,
+    viewerId,
+    scope,
     props.session,
     props.conversationId,
     props.attachment.attachmentId,

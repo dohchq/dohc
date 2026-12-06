@@ -1,7 +1,4 @@
-import {
-  directAttachmentSummary,
-  directMessagePreview,
-} from "@dohc/security-contract/direct-messages";
+import { directDisplayBody, directMessagePreview } from "@dohc/security-contract/direct-messages";
 import { AGENT_RUN_SCAN_MAX_PAGES } from "@dohc/workspace-contracts/agent-run-undo";
 import type { CliGrepContextMessage, CliGrepMatch, CliResultByVerb } from "./protocol";
 import { renderAuthorDisplayName } from "./chatIdentity";
@@ -626,8 +623,7 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
       const header = page.offline ? ["Offline (showing saved messages)"] : [];
       const lines = page.messages.map((m) => {
         const attachments = m.attachments ?? [];
-        const body =
-          attachments.length > 0 && m.body === directAttachmentSummary(attachments) ? "" : m.body;
+        const body = directDisplayBody(m);
         const suffix =
           attachments.length > 0
             ? ` [${attachments.map((a) => `${a.attachmentId}: ${terminalSafe(a.filename)}`).join(", ")}]`
