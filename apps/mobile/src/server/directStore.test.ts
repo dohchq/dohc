@@ -622,11 +622,35 @@ describe("DirectStore", () => {
     ).toBe(false);
     const callsAfterFailure = historyCalls;
 
-    // Explicit Try again succeeds, clears historyProblem, and refreshes cached history to [msg1, msg2].
+    // Explicit Try again stays guarded by historyProblem while in flight (no overlapping second load),
+    // and once it succeeds both historyProblem clears and shownThrough advances together.
     failHistory = false;
-    const recovered = await store.readMessages("c-1");
+    const retryPromise = store.readMessages("c-1");
+    expect(
+      shouldReloadDirectHistory({
+        activeId: "c-1",
+        directLive: store.state().live,
+        needsReload: false,
+        historyProblem,
+        lastSeq: 2,
+        shownThrough: 1,
+        endSeq: 1,
+      }),
+    ).toBe(false);
+    const recovered = await retryPromise;
     expect(historyCalls).toBe(callsAfterFailure + 1);
     expect(recovered.messages).toEqual([msg1, msg2]);
+    expect(
+      shouldReloadDirectHistory({
+        activeId: "c-1",
+        directLive: store.state().live,
+        needsReload: false,
+        historyProblem: null,
+        lastSeq: 2,
+        shownThrough: directShownThrough(recovered.messages),
+        endSeq: recovered.messages.at(-1)?.seq ?? 0,
+      }),
+    ).toBe(false);
     await cacheRows.flush();
     expect((await store.cachedMessages("c-1"))?.messages).toEqual([msg1, msg2]);
     store.stop();
