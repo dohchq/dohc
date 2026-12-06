@@ -182,6 +182,29 @@ export const BOTTLES: readonly BottleLines[] = [
 export const BOTTLES_DONE = "That's all of them. The gull's out of paper.";
 export const BOTTLE_WAITING = "There's a bottle out there. Write bottle in Things.";
 
+export interface Caption {
+  readonly text: string;
+  // The beat a line belongs to, or null for a reaction to something that just happened.
+  readonly beat: number | null;
+}
+
+// The keeper's queue after new lines. A beat's lines wait only while that beat is current. A reaction waits ahead of
+// a beat's lines that arrive after it, and a newer reaction replaces any older one still waiting.
+export function enqueue(
+  queue: readonly Caption[],
+  lines: readonly Caption[],
+  current: number,
+  urgent: boolean,
+): Caption[] {
+  const reacting = lines.some((line) => line.beat === null);
+  const kept = queue.filter(
+    (line) =>
+      (line.beat === null ? !reacting : line.beat === current) &&
+      !lines.some((next) => next.text === line.text),
+  );
+  return urgent ? [...lines, ...kept] : [...kept, ...lines];
+}
+
 // One-off reactions, keyed by what happened.
 const REACTIONS: Readonly<Record<string, string>> = {
   nowhere: "Put it down by something. The barrel, the lamp, a shore.",

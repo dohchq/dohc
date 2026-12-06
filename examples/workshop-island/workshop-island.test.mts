@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { EMPTY, MESSAGES, bottles, type Logged } from "./game/bottles.ts";
 import { Game } from "./game/game.ts";
-import { noticeChange, stepReaction } from "./game/keeper.ts";
+import { enqueue, noticeChange, stepReaction } from "./game/keeper.ts";
 import { nextReaction, settle } from "./game/laws.ts";
 import { LANDINGS, SPOT_TILES, findPath, regionAt, type Ground, type Tile } from "./game/map.ts";
 import { Island } from "./game/progress.ts";
@@ -671,6 +671,16 @@ describe("Workshop Island visitor", () => {
 });
 
 describe("Workshop Island keeper", () => {
+  it("keeps a reaction ahead of the beat that follows it, and lets a newer reaction replace it", () => {
+    const line = (text: string, beat: number | null = null) => ({ text, beat });
+    // The lamp lights and the beat changes on one tick: "first-light", then beat 2's intro.
+    let queue = enqueue([line("old intro", 1)], [line("first-light")], 1, false);
+    queue = enqueue(queue, [line("intro", 2)], 2, false);
+    expect(queue.map((each) => each.text)).toEqual(["first-light", "intro"]);
+    queue = enqueue(queue, [line("swim")], 2, false);
+    expect(queue.map((each) => each.text)).toEqual(["intro", "swim"]);
+  });
+
   it("answers moves off the main route", () => {
     const notice = (play: Play, change: (play: Play) => void) => {
       const before = play.island;

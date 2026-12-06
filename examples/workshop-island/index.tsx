@@ -15,8 +15,10 @@ import {
   BOTTLE_WAITING,
   noticeChange,
   reaction,
+  enqueue,
   stepReaction,
   type Beat,
+  type Caption,
   type Pointer,
 } from "./game/keeper.ts";
 import { GATE_TILE, SPOT_TILES, TILE, at, findPath, type Tile } from "./game/map.ts";
@@ -124,12 +126,6 @@ function agentRequest(word: string): string {
 const LAWS_REQUEST =
   "In the Workshop Island folder, open world.json. Teach the island a word that carries, like the raft example at the top, or let stones float. Then I'll approve the change.";
 
-interface Caption {
-  readonly text: string;
-  // The beat a line belongs to, or null for a reaction to something that just happened.
-  readonly beat: number | null;
-}
-
 interface Shown extends Caption {
   readonly start: number;
   readonly until: number;
@@ -201,8 +197,7 @@ function App() {
   });
   ui.current.log = log;
 
-  // Captions: each line stays long enough to read, but the keeper never falls behind the player. A beat's lines
-  // wait only while that beat is current, and a newer reaction replaces any older one still waiting.
+  // Captions: each line stays long enough to read, but the keeper never falls behind the player.
   const say = useCallback(
     (text: string | readonly string[] | null, urgent = false, beat: number | null = null) => {
       if (!text) return;
@@ -211,10 +206,7 @@ function App() {
         text: line,
         beat,
       }));
-      const kept = state.queue.filter(
-        (line) => line.beat === state.beat && !lines.some((next) => next.text === line.text),
-      );
-      state.queue = urgent ? [...lines, ...kept] : [...kept, ...lines];
+      state.queue = enqueue(state.queue, lines, state.beat, urgent);
       if (urgent) state.cut = true;
     },
     [],
