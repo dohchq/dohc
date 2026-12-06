@@ -13,9 +13,9 @@ import {
   noiseFloor,
   noiseProblems,
   percentile,
-  profiledSettings,
   readPairedRuns,
 } from "./compare-paired-benchmark.mjs";
+import { profiledSettings } from "./packaged-benchmark-options.mjs";
 import {
   admissionRefused,
   harnessArgs,

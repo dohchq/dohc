@@ -3,6 +3,7 @@ import { summarizeDocumentSize } from "./document-size-summary.mjs";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { profiledSettings } from "./packaged-benchmark-options.mjs";
 const percentile = (values, fraction) => {
   if (!values.length) return null;
   const sorted = [...values].sort((a, b) => a - b);
@@ -59,12 +60,7 @@ export async function summarize(data, readLog = async () => "") {
     engineCommit: data.engineCommit,
     engineSha256: data.engineSha256,
     diagnostic: Boolean(
-      data.settings?.profileMain ||
-      data.settings?.profileTrace ||
-      data.settings?.traceStartup ||
-      data.settings?.logpoints ||
-      data.settings?.profileRenderer ||
-      data.settings?.heapSnapshotMinutes?.length ||
+      profiledSettings(data.settings ?? {}) ||
       (data.settings?.scenario === "document-size" && data.settings?.documentMode !== "gate"),
     ),
     startupEvidence,

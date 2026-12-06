@@ -3,6 +3,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { profiledSettings } from "./packaged-benchmark-options.mjs";
 
 export const DEFAULT_THRESHOLDS = {
   improvePercent: 5,
@@ -362,18 +363,6 @@ export function noiseProblems(noise, manifest) {
       );
   }
   return problems;
-}
-
-/** A receipt recorded with a profiler, trace, logpoint or heap snapshot, which slow the app it measures. */
-export function profiledSettings(settings) {
-  return Boolean(
-    settings.profileMain ||
-    settings.profileRenderer ||
-    settings.profileTrace ||
-    settings.traceStartup ||
-    settings.logpoints ||
-    settings.heapSnapshotMinutes?.length,
-  );
 }
 
 /**

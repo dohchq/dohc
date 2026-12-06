@@ -27,6 +27,18 @@ export const usage = `node tools/perf-profiling/packaged-benchmark.mjs --binary 
 Link rename: [--links 2000] [--files 5000]. Runs unrelated and linking rich-document typing during separate renames and Undos.\nDocument size: [--document-mib 2,5,8,10] [--relay-sessions 1,2,4] [--updates-per-second 8] [--churn-edits 100000] [--relay-checkout <matching checkout>] [--document-mode gate|pilot|dry-run] [--baseline <completed baseline output directory>]. Gate mode uses 10/20 worst-shape pairs, 3-pair shape proofs, at most one extension per size and one adaptive 60-minute soak, within a six-hour deadline. A gated candidate needs --baseline: its 2 MiB decisions use that receipt, as the comparison does. Dry-run needs no binary on disk and launches nothing.\nRuns default to 20 for document-size, 5 for collection and presence, and 3 for other scenarios.
 Heap snapshot minutes are distinct positive integers within the soak duration. Capture is opt-in and diagnostic.`;
 
+/** A receipt recorded with a profiler, trace, logpoint or heap snapshot, which slow the app it measures. */
+export function profiledSettings(settings) {
+  return Boolean(
+    settings.profileMain ||
+    settings.profileRenderer ||
+    settings.profileTrace ||
+    settings.traceStartup ||
+    settings.logpoints ||
+    settings.heapSnapshotMinutes?.length,
+  );
+}
+
 export function parseOptions(argv) {
   if (argv.length === 1 && argv[0] === "--help") return { help: true };
   const names = new Set([
@@ -180,6 +192,8 @@ export function parseOptions(argv) {
       throw Error(
         "Document-size gating requires the complete reduced matrix, 60 keys, 100000 edits, 60-minute soaks and 1/2/4 sessions at 8 updates/s",
       );
+    if (options.documentMode === "gate" && profiledSettings(options))
+      throw Error("Document-size gating refuses profiling options, which slow the app it measures");
     if (
       options.label === "baseline"
         ? options.baseline
