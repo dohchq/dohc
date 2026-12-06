@@ -334,7 +334,8 @@ try {
       throw Error(
         "--baseline must name a complete document-size baseline receipt in the same mode",
       );
-    if (documentBaseline.diagnostic)
+    // Every pilot receipt is diagnostic, so only a gate refuses one.
+    if (options.documentMode === "gate" && documentBaseline.diagnostic)
       throw Error("--baseline names a profiled receipt, which cannot decide a gate");
     receipt.documentBaseline = {
       directory: options.baseline,

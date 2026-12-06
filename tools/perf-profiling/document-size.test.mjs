@@ -388,6 +388,32 @@ test("a gate run refuses profiling options and a profiled baseline", async (t) =
   );
   assert.equal(candidate.status, 1);
   assert.match(candidate.stderr, /--baseline names a profiled receipt/);
+
+  // A pilot receipt is diagnostic without profiling, and a pilot candidate still takes it.
+  const pilotBaseline = join(directory, "pilot-baseline");
+  await mkdir(pilotBaseline);
+  await writeFile(
+    join(pilotBaseline, "result.json"),
+    JSON.stringify({
+      label: "baseline",
+      status: "complete",
+      settings: { scenario: "document-size", documentMode: "pilot" },
+      runs: [],
+    }),
+  );
+  const pilot = run(
+    [
+      ...args.map((value, index, all) => (all[index - 1] === "--baseline" ? pilotBaseline : value)),
+      "--runs",
+      "5",
+      "--document-mode",
+      "pilot",
+    ],
+    join(directory, "pilot"),
+  );
+  assert.equal(pilot.status, 1);
+  assert.doesNotMatch(pilot.stderr, /--baseline/);
+  assert.match(pilot.stderr, /ENOENT/);
 });
 
 test("shared-document latency is reported, while separate-document latency gates", () => {
