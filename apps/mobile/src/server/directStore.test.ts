@@ -819,7 +819,7 @@ describe("DirectStore", () => {
     const store = createDirectStore({ signIn: makeSignIn(fetch) });
 
     await store.refresh();
-    expect(store.state().problem).toBe("server");
+    expect(store.state().problem).toBe("server-busy");
     expect(store.state().failures).toBe(1);
 
     // Explicit refresh increments failures again if still failing.
@@ -835,7 +835,7 @@ describe("DirectStore", () => {
     // A later failure advances failures past the previous count.
     fail = true;
     await store.refresh();
-    expect(store.state().problem).toBe("server");
+    expect(store.state().problem).toBe("server-busy");
     expect(store.state().failures).toBe(3);
     store.stop();
   });
