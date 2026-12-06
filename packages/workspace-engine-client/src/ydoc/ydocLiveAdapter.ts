@@ -246,7 +246,7 @@ export interface OpenYdocAdapterSessionInput {
   // into a populated doc appends a second copy of the file instead of
   // resuming it. Callers that pass false own re-establishing the content.
   seedAbsentLineage?: boolean;
-  buildExactRichdocSeed?: (markdown: string, clientId: number) => Promise<Uint8Array>;
+  buildExactRichdocSeed?: (markdown: string, clients: SeedClients) => Promise<Uint8Array>;
   // A seed past the engine's in-band cap arrives as a blob, read in this
   // workspace, when it is at most `maxBytes`. Without it, such a seed refuses
   // the open.
@@ -256,14 +256,16 @@ export interface OpenYdocAdapterSessionInput {
 const validClient = (id: number | undefined): id is number =>
   id !== undefined && Number.isInteger(id) && id >= 1 && id <= 0xffff_ffff;
 
+/** The clients the engine names for a file's seed, one for each shape the seed can take. */
+export type SeedClients = {
+  seedClientId?: number | undefined;
+  reshapedSeedClientId?: number | undefined;
+};
+
 // A rich document whose file keeps a link's short spelling seeds under its own client, so one
 // client never names both that seed and the one an older build makes from the same file.
-function seedClientOf(
-  result: { contentKind: string; seedClientId?: number; reshapedSeedClientId?: number },
-  seedContent: string,
-): number {
-  const reshaped = result.contentKind === "richdoc" && keepsLinkSpelling(seedContent);
-  const id = reshaped ? result.reshapedSeedClientId : result.seedClientId;
+function seedClientOf(clients: SeedClients, reshaped: boolean): number {
+  const id = reshaped ? clients.reshapedSeedClientId : clients.seedClientId;
   if (!validClient(id))
     throw new YdocAdapterError(
       "response-mismatch",
@@ -277,8 +279,12 @@ export interface LargeSeedReading {
   maxBytes: number;
 }
 
-/** A file's seed keeps its short links, under the client `seedClientOf` picks for it. */
-export function buildRichdocSeed(markdown: string, clientID: number): Uint8Array {
+/**
+ * A file's seed keeps its short links, under the client for the shape it takes. Reading the file
+ * to choose is part of the build, so a relay that builds seeds in an isolated process reads it there.
+ */
+export function buildRichdocSeed(markdown: string, clients: SeedClients): Uint8Array {
+  const clientID = seedClientOf(clients, keepsLinkSpelling(markdown));
   const doc = markdownToYDoc(markdown, { clientID, linkSpelling: true });
   try {
     let projection: string | undefined;
@@ -1719,17 +1725,20 @@ export class YdocLiveAdapter {
         if (!isWellFormedUtf16(seedContent)) {
           throw new IllFormedUtf16EditError();
         }
-        const clientID = seedClientOf(result, seedContent);
         let update: Uint8Array;
         if (result.contentKind === "plaintext") {
-          const seedDoc = createPlaintextSeedDoc(seedContent, clientID);
+          const seedDoc = createPlaintextSeedDoc(seedContent, seedClientOf(result, false));
           try {
             update = Y.encodeStateAsUpdate(seedDoc);
           } finally {
             seedDoc.destroy();
           }
         } else {
-          update = await (input.buildExactRichdocSeed ?? buildRichdocSeed)(seedContent, clientID);
+          const clients = {
+            seedClientId: result.seedClientId,
+            reshapedSeedClientId: result.reshapedSeedClientId,
+          };
+          update = await (input.buildExactRichdocSeed ?? buildRichdocSeed)(seedContent, clients);
         }
         await session.applySeedUpdate(update);
         session.initialUpdate = Y.encodeStateAsUpdate(session.doc);

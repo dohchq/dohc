@@ -13,6 +13,7 @@ import type {
   OrdinaryActivationValidator,
   OrdinaryActivationWork,
 } from "./storage/ordinaryActivationValidation.js";
+import type { SeedClients } from "@dohc/workspace-engine-client";
 import type { LiveJournalValidation } from "./storage/types.js";
 import { WORKER_LIVE_VALIDATION_POLICY } from "@dohc/ydoc-projection/live-journal-validation";
 import { childStderrLog, serverLogClass } from "./serverLogWords.js";
@@ -45,7 +46,7 @@ export type LiveValidationWork = { policy: OrderedLiveUpdateCutPolicy } & (
   | { kind: "journal"; input: Parameters<OwnerOutboxAdmission["validate"]>[0] }
   | { kind: "settlement"; input: SettlementNormalizationInput }
   | { kind: "activation"; input: OrdinaryActivationWork }
-  | { kind: "seed"; input: { markdown: string; clientId: number } }
+  | { kind: "seed"; input: { markdown: string; clients: SeedClients } }
 );
 type SeedBuild = { kind: "seed"; update: Uint8Array } | { kind: "seed-does-not-fit" };
 /** What the worker adds to a journal verdict about its own time. */
@@ -415,9 +416,9 @@ export function createLiveValidationExecutor(
   return {
     validator,
     ordinaryActivation,
-    buildSeed(markdown: string, clientId: number, signal: AbortSignal) {
+    buildSeed(markdown: string, clients: SeedClients, signal: AbortSignal) {
       return submit<SeedBuild>(
-        { kind: "seed", policy: WORKER_LIVE_VALIDATION_POLICY, input: { markdown, clientId } },
+        { kind: "seed", policy: WORKER_LIVE_VALIDATION_POLICY, input: { markdown, clients } },
         { kind: "seed-does-not-fit" },
         signal,
       );

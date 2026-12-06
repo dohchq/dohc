@@ -14,6 +14,7 @@ import {
   type YdocResyncNeededError,
   type EngineTransport,
   type LargeSeedReading,
+  type SeedClients,
   type YdocAdapterSession,
   type YdocDeliveredHead,
 } from "./ydocLiveAdapter";
@@ -80,7 +81,7 @@ export interface EngineYdocProviderSessionOptions {
   // Forwarded to the adapter: false when the caller already holds the
   // document's canonical state and will replay it into this generation.
   seedAbsentLineage?: boolean;
-  buildExactRichdocSeed?: (markdown: string, clientId: number) => Promise<Uint8Array>;
+  buildExactRichdocSeed?: (markdown: string, clients: SeedClients) => Promise<Uint8Array>;
   // Forwarded to the adapter: reads a seed past the in-band cap as a blob.
   largeSeed?: LargeSeedReading;
   // `head` comes with a resync's state and with this session's own settle.

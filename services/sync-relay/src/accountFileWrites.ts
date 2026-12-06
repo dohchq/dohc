@@ -18,6 +18,7 @@ import {
   DaemonRefusalError,
   openEngineYdocProviderSession,
   VersionedLiveAdapter,
+  type SeedClients,
   type WriteAuthor,
 } from "@dohc/workspace-engine-client";
 import { currentAccountFeedCursor, hiddenFile } from "./accountFeed";
@@ -177,7 +178,10 @@ export async function seedRichDocLineage(
     readonly path: string;
     readonly objectId: string;
     readonly force?: boolean;
-    readonly buildExactRichdocSeed?: (markdown: string, clientId: number) => Promise<Uint8Array>;
+    readonly buildExactRichdocSeed?: (
+      markdown: string,
+      clients: SeedClients,
+    ) => Promise<Uint8Array>;
   },
 ): Promise<void> {
   if (

@@ -1361,8 +1361,8 @@ export class ServiceActivationDriver {
                   {
                     ...target,
                     objectId: candidate,
-                    buildExactRichdocSeed: async (markdown, clientId) => {
-                      const built = await liveValidation.buildSeed(markdown, clientId, signal);
+                    buildExactRichdocSeed: async (markdown, clients) => {
+                      const built = await liveValidation.buildSeed(markdown, clients, signal);
                       if (built.kind === "retry") throw new ServiceActivationBusy();
                       if (built.kind === "seed-does-not-fit")
                         throw new YdocAdapterError(
