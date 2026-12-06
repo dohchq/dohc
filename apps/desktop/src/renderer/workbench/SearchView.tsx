@@ -42,7 +42,7 @@ import type { SearchCriteria, SearchRunOptions, WorkspaceSearchApi } from "./use
 // with offset-based highlighting (the pattern never re-executes here),
 // keyboard navigation in flat result order, and the 2000-match cap notice.
 
-const DEBOUNCE_MS = 150;
+const DEBOUNCE_MS = 60;
 // Mirrors SEARCH_MAX_TOTAL_MATCHES (workspaceSearch.ts) for the cap notice
 // copy; the authoritative cap lives in the main-process engine.
 const RESULT_CAP = 2000;
