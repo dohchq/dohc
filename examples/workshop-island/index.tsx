@@ -806,7 +806,7 @@ function App() {
         case "Space":
         case "Enter":
           event.preventDefault();
-          g.interact(g.hover);
+          g.interact();
           break;
         case "KeyR":
           rewrite();
@@ -887,11 +887,9 @@ function App() {
     if (!g || !hit) return;
     setMoved(true);
     if (hit.line !== null) {
-      const thing = g.thing(hit.line);
-      const where =
-        thing && thing.where in SPOT_TILES
-          ? SPOT_TILES[thing.where as keyof typeof SPOT_TILES]
-          : hit.tile;
+      // Walk to the thing where it's drawn, so one at the end of a long shore is in reach on arrival.
+      const shown = g.shown.find((each) => each.line === hit.line);
+      const where = shown ? tileOf(shown) : hit.tile;
       const line = hit.line;
       if (!g.walkTo(where, () => g.interact(line))) mark(g, hit.tile, false);
       return;

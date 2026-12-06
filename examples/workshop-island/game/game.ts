@@ -222,6 +222,7 @@ export class Game {
     if (v.crossing || v.swimming) return;
     const held = this.heldThing();
     if (!held) {
+      if (line !== null && !this.inReach(line)) return this.emit({ kind: "say", topic: "far" });
       const target = line ?? this.reachableLine();
       const face = this.facingTile();
       // The keeper's board, by the hearth, lists the laws in plain words.
@@ -274,7 +275,7 @@ export class Game {
 
   // A boat on a strait shore that E, or a click on it, would board.
   boatInReach(line: number | null = null): Thing | null {
-    const target = line ?? this.reachableLine();
+    const target = line !== null && !this.inReach(line) ? null : (line ?? this.reachableLine());
     const thing = target === null ? null : this.thing(target);
     if (!thing || thing.line === this.heldThing()?.line) return null;
     const shore = thing.where === "north-shore" || thing.where === "islet-shore";
@@ -311,24 +312,31 @@ export class Game {
   // The thing you'd pick up: the hovered one if it's within reach, else the nearest one in front of you.
   // Something under your feet counts only when nothing is in front.
   reachableLine(): number | null {
-    const face = this.facingTile();
-    const centre = { x: face.x * TILE + 8, y: face.y * TILE + 8 };
-    const here = { x: this.visitor.tile.x * TILE + 8, y: this.visitor.tile.y * TILE + 8 };
     let best: { line: number; distance: number } | null = null;
     for (const shown of this.shown) {
-      if (
-        shown.where === "pack" ||
-        shown.under ||
-        shown.where === "nest" ||
-        shown.where === "ledge"
-      )
-        continue;
-      const reach = Math.min(dist(shown, centre), dist(shown, here) + 10);
-      if (reach > 20) continue;
+      const reach = this.reach(shown);
+      if (reach === null) continue;
       const distance = shown.line === this.hover ? -1 : reach;
       if (!best || distance < best.distance) best = { line: shown.line, distance };
     }
     return best?.line ?? null;
+  }
+
+  // How far a thing is from your hands, or null when you can't reach it: in your hands already, under water, up on
+  // Gull Rock, or more than a step away.
+  private reach(shown: Shown): number | null {
+    if (shown.where === "pack" || shown.under || shown.where === "nest" || shown.where === "ledge")
+      return null;
+    const face = this.facingTile();
+    const centre = { x: face.x * TILE + 8, y: face.y * TILE + 8 };
+    const here = { x: this.visitor.tile.x * TILE + 8, y: this.visitor.tile.y * TILE + 8 };
+    const reach = Math.min(dist(shown, centre), dist(shown, here) + 10);
+    return reach > 20 ? null : reach;
+  }
+
+  private inReach(line: number): boolean {
+    const shown = this.shown.find((each) => each.line === line);
+    return shown !== undefined && this.reach(shown) !== null;
   }
 
   private dropSpot(): Spot | null {

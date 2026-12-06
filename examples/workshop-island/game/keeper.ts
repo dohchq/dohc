@@ -198,6 +198,7 @@ const REACTIONS: Readonly<Record<string, string>> = {
   "gull-took": "Gulls. Anything shiny on the water is theirs.",
   "gull-fed": "Fed. It'll leave the shiny things alone for a while.",
   empty: "Nothing there to pick up.",
+  far: "Out of reach from here.",
   "nest-broke": "That's a stone now. The gull won't like it.",
   "compass-back": "My compass! History keeps everything, you know. I mostly don't.",
   "not-own": "A copy. Looks right. The island knows its own.",

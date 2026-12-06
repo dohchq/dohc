@@ -645,10 +645,28 @@ describe("Workshop Island visitor", () => {
     things.push({ line: raft, word: "raft", where: "north-shore", version: 1 });
     const rules = withFlags({ raft: { floats: true, carries: true, art: "plank" } });
     const game = new Game(things, rules, { send: async () => {}, read: async () => things });
+    game.update(0, 16);
+    game.visitor.facing = "up";
     game.interact(raft);
     expect(game.visitor.crossing?.boat).toBe(raft);
     expect(game.thing(raft)?.where).toBe("islet-shore");
     expect(game.thing(LINES.map)?.where).toBe("pack");
+  });
+
+  it("picks up only what's within reach, whatever is pointed at", () => {
+    const things = seeds();
+    const game = new Game(things, world, { send: async () => {}, read: async () => things });
+    const said: string[] = [];
+    game.emit = (event) => void (event.kind === "say" && said.push(event.topic));
+    game.update(0, 16);
+    // From the beach, the key in the gull's nest is pointed at but out of reach, by E or by a click.
+    game.hover = LINES.key;
+    game.interact(LINES.key);
+    expect(game.thing(LINES.key)?.where).toBe("nest");
+    expect(said).toEqual(["far"]);
+    game.interact();
+    expect(game.thing(LINES.key)?.where).toBe("nest");
+    expect(game.heldThing()?.where).toBe("pack");
   });
 });
 
