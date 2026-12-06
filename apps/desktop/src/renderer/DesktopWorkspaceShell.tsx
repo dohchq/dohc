@@ -8842,6 +8842,9 @@ function WorkspaceShell(props: {
     onSaveUserSettings: saveUserSettingsFromChats,
     workspacePath: props.workspace.rootPath,
     onAgentWaitsForTrust: trustForHeldAgent,
+    workspaces: props.workspaces,
+    accountKey: sidebarAccountKey,
+    onSwitchWorkspace: props.onSwitchWorkspace,
     ...chatsJoinedWorkspace,
   } as const;
   // Chats shows that Restricted Mode holds this workspace's agent back.

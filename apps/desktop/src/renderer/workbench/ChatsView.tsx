@@ -1,4 +1,5 @@
 import { chatWords } from "@dohc/interface-words/notices";
+import { workspaceWords } from "@dohc/interface-words/workspace";
 import { shareSenderLabel, shareAccessLabel } from "@dohc/security-contract/share-labels";
 import { GENERAL_CHANNEL_WIRE_ID, isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { ShareSender } from "../ShareSender";
@@ -78,6 +79,14 @@ import {
 import { EmptyState, RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
 import { PendingState } from "../ui/PendingState";
 import { chatViews, keepChatView, type ChatViewCache, type GroupLane } from "./chatViewCache";
+import { JoinedWorkspaceMark, workspaceName } from "../Titlebar";
+import type { NoticeTarget } from "../../notices/noticeTarget";
+import {
+  cachedWorkspaceChatsFrom,
+  isWorkspaceChatsEligible,
+  useWorkspaceChatsCache,
+  workspaceAccessFingerprint,
+} from "./workspaceChatsCache";
 import { AgentGlyph } from "../ui/KindGlyph";
 import { EMPTY_ART } from "./EmptyArt";
 import { formatChatTime, formatShortTime } from "../time";
@@ -120,6 +129,7 @@ import type {
   ListChatChannelSharesResult,
   SendChatMessageResult,
   WorkspaceFileEntry,
+  WorkspaceSummary,
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -218,6 +228,7 @@ type OverviewState =
   | { status: "unavailable"; message: string }
   | {
       status: "ready";
+      workspaceId: string;
       channels: ChatChannelRecord[];
       fileThreads: FileChatThreadRecord[];
       readAt: number;
@@ -566,6 +577,12 @@ export function ChatsView(props: {
   onOverviewSnapshot?: (snapshot: ChatsSidebarSnapshot) => void;
   // What each conversation last showed, for a page that opens one.
   viewCache?: ChatViewCache;
+  // Other registered workspaces for cross-workspace cached chat sections in the sidebar.
+  workspaces?: readonly WorkspaceSummary[];
+  // Active cloud account session key (null when signed out, undefined while loading).
+  accountKey?: string | null;
+  // Switches to another workspace, optionally landing on a chat channel.
+  onSwitchWorkspace?: (workspace: WorkspaceSummary, open?: NoticeTarget) => void;
 }) {
   const { workspaceId, onNavChange, onDraftsChange, onThreadRead } = props;
   const inJoinedWorkspace = props.joinedWorkspace !== undefined;
@@ -636,6 +653,7 @@ export function ChatsView(props: {
     initialCachedOverview
       ? {
           status: "ready",
+          workspaceId,
           channels: initialCachedOverview.channels,
           fileThreads: initialCachedOverview.fileThreads,
           readAt: initialCachedOverview.readAt,
@@ -1186,6 +1204,7 @@ export function ChatsView(props: {
             hasReadyOverviewRef.current = true;
             setOverview({
               status: "ready",
+              workspaceId,
               channels: local.channels,
               fileThreads: local.fileThreads,
               readAt: localTicket,
@@ -1203,6 +1222,7 @@ export function ChatsView(props: {
           hasReadyOverviewRef.current = true;
           setOverview({
             status: "ready",
+            workspaceId,
             channels: result.channels,
             fileThreads: result.fileThreads,
             readAt: ticket,
@@ -1235,6 +1255,7 @@ export function ChatsView(props: {
         if (!sidebarNavigator && claimLanes(["overview"], ticket)) {
           setOverview({
             status: "ready",
+            workspaceId,
             channels: result.channels,
             fileThreads: result.fileThreads,
             readAt: ticket,
@@ -1334,6 +1355,7 @@ export function ChatsView(props: {
             // free to fill them in.
             setOverview({
               status: "ready",
+              workspaceId,
               channels: result.channels,
               fileThreads: result.fileThreads,
               readAt: ticket,
@@ -1514,6 +1536,7 @@ export function ChatsView(props: {
       cached
         ? {
             status: "ready",
+            workspaceId,
             channels: cached.channels,
             fileThreads: cached.fileThreads,
             readAt: cached.readAt,
@@ -3666,6 +3689,50 @@ export function ChatsView(props: {
     [props.userSettings, settingsAgents, personalNames],
   );
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const { snapshot: crossChats, cache: crossChatsCache } = useWorkspaceChatsCache();
+  const [openOtherWorkspaces, setOpenOtherWorkspaces] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const effectiveAccountKey =
+    props.accountKey !== undefined ? props.accountKey : crossChats.accountKey;
+  const activeWorkspace = useMemo(
+    () => props.workspaces?.find((ws) => ws.workspaceId === workspaceId) ?? null,
+    [props.workspaces, workspaceId],
+  );
+  useEffect(() => {
+    if (props.accountKey !== undefined) crossChatsCache.syncSession(props.accountKey);
+  }, [crossChatsCache, props.accountKey]);
+  useEffect(() => {
+    if (props.workspaces) crossChatsCache.reconcile(props.workspaces);
+  }, [crossChatsCache, props.workspaces]);
+  useEffect(() => {
+    if (
+      overview.status !== "ready" ||
+      overview.workspaceId !== workspaceId ||
+      !activeWorkspace ||
+      effectiveAccountKey === undefined
+    )
+      return;
+    const groups = overview.channels.filter((c) => c.kind === "channel" && !archivedIds.has(c.id));
+    const agents = inJoinedWorkspace
+      ? []
+      : agentChats.filter((c) => !archivedIds.has(c.id) && !agentRemoved(c));
+    crossChatsCache.record(
+      activeWorkspace,
+      effectiveAccountKey,
+      cachedWorkspaceChatsFrom(groups, agents),
+    );
+  }, [
+    activeWorkspace,
+    agentChats,
+    agentRemoved,
+    archivedIds,
+    crossChatsCache,
+    effectiveAccountKey,
+    inJoinedWorkspace,
+    overview,
+    workspaceId,
+  ]);
 
   // A notice's Open can name an invitation that arrived after Chats last
   // listed it. Each reveal reads the shares again. That read, and any poll or
@@ -5935,6 +6002,140 @@ export function ChatsView(props: {
               ) : null}
             </section>
           ) : null}
+          {(() => {
+            const others = (props.workspaces ?? []).filter(
+              (ws) =>
+                ws.workspaceId !== workspaceId && isWorkspaceChatsEligible(ws, effectiveAccountKey),
+            );
+            if (others.length === 0) return null;
+            const toggleOther = (id: string) =>
+              setOpenOtherWorkspaces((cur) => {
+                const next = new Set(cur);
+                if (!next.delete(id)) next.add(id);
+                return next;
+              });
+            return (
+              <section
+                data-testid="chats-other-workspaces"
+                aria-label={workspaceWords.otherWorkspaces}
+              >
+                <SectionLabel as="p" className="mt-4 flex h-6 items-center px-3">
+                  {workspaceWords.otherWorkspaces}
+                </SectionLabel>
+                {others.map((other) => {
+                  const expanded = openOtherWorkspaces.has(other.workspaceId);
+                  const cached = crossChats.entries.get(other.workspaceId);
+                  const valid =
+                    cached?.accessFingerprint === workspaceAccessFingerprint(other) &&
+                    (props.accountKey === undefined || crossChats.accountKey === props.accountKey)
+                      ? cached
+                      : null;
+                  return (
+                    <div
+                      key={other.workspaceId}
+                      data-testid="chats-other-workspace"
+                      data-workspace-id={other.workspaceId}
+                    >
+                      <button
+                        type="button"
+                        data-testid="chats-other-workspace-toggle"
+                        data-workspace-id={other.workspaceId}
+                        aria-expanded={expanded}
+                        onClick={() => toggleOther(other.workspaceId)}
+                        className="dohc-focus-row mx-1 flex h-8 w-[calc(100%-0.5rem)] cursor-pointer items-center gap-2 rounded-md px-2 text-left transition-colors hover:bg-hover"
+                      >
+                        {expanded ? (
+                          <ChevronDown size={13} aria-hidden className="shrink-0 text-subtle" />
+                        ) : (
+                          <ChevronRight size={13} aria-hidden className="shrink-0 text-subtle" />
+                        )}
+                        <span className="min-w-0 flex-1 truncate text-[13px] text-muted">
+                          {workspaceName(other)}
+                        </span>
+                        {other.shareView?.membership ? <JoinedWorkspaceMark /> : null}
+                      </button>
+                      {expanded ? (
+                        valid === null ? (
+                          <button
+                            type="button"
+                            data-testid="chats-other-workspace-open"
+                            data-workspace-id={other.workspaceId}
+                            onClick={() => props.onSwitchWorkspace?.(other)}
+                            className="dohc-focus-row mx-1 flex h-8 w-[calc(100%-0.5rem)] cursor-pointer items-center gap-2 rounded-md pl-7 pr-2 text-left text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
+                          >
+                            {workspaceWords.openToLoadChats}
+                          </button>
+                        ) : valid.chats.length === 0 ? (
+                          <p
+                            data-testid="chats-other-workspace-empty"
+                            data-workspace-id={other.workspaceId}
+                            className="m-0 py-1.5 pl-8 pr-3 text-[12px] leading-4 text-muted"
+                          >
+                            No chats yet.
+                          </p>
+                        ) : (
+                          <ul
+                            data-testid="chats-other-workspace-list"
+                            data-workspace-id={other.workspaceId}
+                            className="m-0 list-none p-0 pl-3"
+                          >
+                            {valid.chats.map((chat) => {
+                              const agent =
+                                chat.kind === "agent"
+                                  ? agentChatIdentity(
+                                      { agentId: chat.agentId, name: chat.name },
+                                      settingsAgents,
+                                    )
+                                  : null;
+                              return (
+                                <li key={`${other.workspaceId}:${chat.id}`}>
+                                  <NavRow
+                                    testId="chats-other-workspace-row"
+                                    data={{
+                                      "data-workspace-id": other.workspaceId,
+                                      "data-channel-id": chat.id,
+                                      "data-chat-kind": chat.kind,
+                                    }}
+                                    active={false}
+                                    unread={false}
+                                    muted
+                                    onClick={() =>
+                                      props.onSwitchWorkspace?.(other, {
+                                        to: "chat-channel",
+                                        channel: chat.id,
+                                      })
+                                    }
+                                    icon={
+                                      agent ? (
+                                        <ChatAvatar
+                                          presentation={agent.presentation}
+                                          name={agent.label}
+                                          kind="agent"
+                                          size="strip"
+                                        />
+                                      ) : (
+                                        <Hash
+                                          size={15}
+                                          strokeWidth={1.9}
+                                          aria-hidden
+                                          className="shrink-0 text-muted"
+                                        />
+                                      )
+                                    }
+                                    label={agent ? agent.label : chat.name}
+                                  />
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </section>
+            );
+          })()}
         </nav>
       </div>
       {rowMenu && rowMenuItems.length > 0 ? (

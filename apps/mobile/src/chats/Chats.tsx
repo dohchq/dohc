@@ -11,24 +11,35 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
+import {
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from "react-native";
 import type { DirectConversation } from "@dohc/security-contract/direct-messages";
 import { useAccount, useDirectState, useSignIn } from "../account/AccountProvider";
 import { unsentChats } from "../conversation/outboxMessages";
 import { useOutboxState } from "../conversation/useOutbox";
 import { OfflineBand } from "../notices/OfflineBand";
+import type { SignIn } from "../server/account";
 import { directInitials, directPersonName } from "../server/directStore";
 import { phoneWrites, writesIn } from "../server/phoneWrites";
 import { launchTimings } from "../startup";
 import { views } from "../server/workspaceData";
 import type { ChatGroup } from "../server/workspaceReads";
 import { markColor, useTheme } from "../theme";
+import { ripple, TOUCH } from "../touch";
+import { useRowPress } from "../useRowPress";
 import { EmptyLine, HoldRow, NoWorkspace, RetryRow } from "../workspace/ListStates";
 import { useServerUnreachable } from "../workspace/serverUnreachable";
 import { useFailureNotice, useView } from "../workspace/useView";
 import { prefetchChat, unreadPrefetch } from "./chatPrefetch";
 import { ChatRow } from "./ChatRow";
 import { ChatsHeader } from "./ChatsHeader";
+import { buildOtherWorkspaceSections, readOtherWorkspaceChats } from "./otherWorkspaceChats";
 import { SectionHeader } from "./SectionHeader";
 import type { ChatRowData, ChatSection, PhoneWorkspace } from "./types";
 import { useWorkspaces } from "./Workspaces";
@@ -43,7 +54,11 @@ type Item =
       first: boolean;
     }
   | { type: "row"; key: string; row: ChatRowData }
+  | { type: "openAction"; key: string; workspaceId: string; label: string }
+  | { type: "emptySection"; key: string }
   | { type: "state"; key: string };
+
+const EMPTY_OTHER_CHATS: ReadonlyMap<string, readonly ChatGroup[]> = new Map();
 
 const keyOf = (item: Item) => item.key;
 const typeOf = (item: Item) => item.type;
@@ -69,10 +84,43 @@ function directRow(conversation: DirectConversation, live: boolean): ChatRowData
 // (app/(tabs)/(chats)/index.tsx).
 export function ServerChats() {
   const { current } = useWorkspaces();
-  const { data, apps, collections, outbox } = useAccount();
+  const {
+    data,
+    apps,
+    collections,
+    outbox,
+    workspaces,
+    choosingWorkspace,
+    chooseWorkspace,
+    cacheRows,
+    readCache,
+  } = useAccount();
   const { direct, state: directState } = useDirectState();
   const signIn = useSignIn();
   const router = useRouter();
+  const [otherChats, setOtherChats] = useState<{
+    readonly signIn: SignIn;
+    readonly byWorkspace: ReadonlyMap<string, readonly ChatGroup[]>;
+  } | null>(null);
+  const currentId = current?.id ?? null;
+  useEffect(() => {
+    if (!currentId || choosingWorkspace || workspaces.status !== "ready") return;
+    let cancelled = false;
+    void readOtherWorkspaceChats({
+      signIn,
+      workspaces: workspaces.workspaces,
+      currentWorkspaceId: currentId,
+      cacheRows,
+      memoryCache: readCache,
+    }).then((byWorkspace) => {
+      if (!cancelled && byWorkspace !== null && signIn.isCurrent()) {
+        setOtherChats({ signIn, byWorkspace });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [signIn, currentId, choosingWorkspace, workspaces, cacheRows, readCache]);
   const { state, retry } = useView(current ? views.chats : null);
   const failed = current ? workspaceWords.chatsFailed(current.name) : "";
   useFailureNotice(
@@ -137,14 +185,47 @@ export function ServerChats() {
           rows: groups.filter((group) => sectionOf(group) === section.key).map(row),
         })).filter((section) => section.rows.length > 0)
       : null;
+    const cachedByWorkspace =
+      otherChats && otherChats.signIn === signIn && signIn.isCurrent()
+        ? otherChats.byWorkspace
+        : EMPTY_OTHER_CHATS;
+    const otherSections =
+      !choosingWorkspace && workspaces.status === "ready"
+        ? buildOtherWorkspaceSections(
+            workspaces.workspaces,
+            current.id,
+            cachedByWorkspace,
+            markColor,
+          )
+        : [];
     if (!workspaceSections) return directSection ? [directSection] : null;
-    return directSection ? [directSection, ...workspaceSections] : workspaceSections;
-  }, [current, groups, unsent, directState.conversations, directState.live]);
+    return [...(directSection ? [directSection] : []), ...workspaceSections, ...otherSections];
+  }, [
+    current,
+    groups,
+    unsent,
+    directState.conversations,
+    directState.live,
+    choosingWorkspace,
+    workspaces,
+    otherChats,
+    signIn,
+  ]);
   const prefetch = useCallback(
     (row: ChatRowData) => {
-      if (data && !row.direct) prefetchChat(data, row, writesIn(data));
+      if (data && !row.direct && !row.workspaceId) prefetchChat(data, row, writesIn(data));
     },
     [data],
+  );
+  const openOtherChat = useCallback(
+    (workspaceId: string, row: ChatRowData) => {
+      chooseWorkspace(workspaceId);
+      router.push({
+        pathname: "/chat/[id]",
+        params: { id: row.id, name: row.name, workspace: workspaceId },
+      });
+    },
+    [chooseWorkspace, router],
   );
   const [warmUnread] = useState(() => unreadPrefetch(writesIn(data)));
   const [pulling, setPulling] = useState(false);
@@ -172,6 +253,8 @@ export function ServerChats() {
       sections={sections}
       onPressIn={current ? prefetch : undefined}
       onNewMessage={phoneWrites ? openNewMessage : undefined}
+      onOpenOtherChat={openOtherChat}
+      onSwitchWorkspace={chooseWorkspace}
       notice={
         current ? (
           <OfflineBand />
@@ -238,6 +321,8 @@ export function ChatsScreen({
   refresh,
   onPressIn,
   onNewMessage,
+  onOpenOtherChat,
+  onSwitchWorkspace,
 }: {
   current: PhoneWorkspace | null;
   /** Null while the chats are read. */
@@ -253,6 +338,10 @@ export function ChatsScreen({
   onPressIn?: (row: ChatRowData) => void;
   /** Opens the new direct message sheet in signed-in builds. */
   onNewMessage?: () => void;
+  /** Switches to another workspace and opens one of its cached chats. */
+  onOpenOtherChat?: (workspaceId: string, row: ChatRowData) => void;
+  /** Switches to an uncached workspace to load its chats. */
+  onSwitchWorkspace?: (workspaceId: string) => void;
 }) {
   const theme = useTheme();
   const router = useRouter();
@@ -270,11 +359,32 @@ export function ChatsScreen({
       setScrolled(next);
     }
   }, []);
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set(["archived"]));
+  const [toggled, setToggled] = useState<ReadonlySet<string>>(() => new Set());
   const items = useMemo<Item[]>(() => {
     if (!sections?.length) return [{ type: "state", key: "state" }];
     return sections.flatMap((section, index) => {
-      const closed = collapsed.has(section.key);
+      const defaultClosed = section.defaultCollapsed === true || section.key === "archived";
+      const closed = toggled.has(section.key) ? !defaultClosed : defaultClosed;
+      const body: Item[] = closed
+        ? []
+        : section.rows.length > 0
+          ? section.rows.map((row) => ({
+              type: "row" as const,
+              key: row.workspaceId ? `ws:${row.workspaceId}:${row.id}` : row.id,
+              row,
+            }))
+          : section.openAction
+            ? [
+                {
+                  type: "openAction" as const,
+                  key: `open-${section.openAction.workspaceId}`,
+                  workspaceId: section.openAction.workspaceId,
+                  label: section.openAction.label,
+                },
+              ]
+            : section.otherWorkspace
+              ? [{ type: "emptySection" as const, key: `empty-${section.key}` }]
+              : [];
       return [
         {
           type: "header" as const,
@@ -284,24 +394,36 @@ export function ChatsScreen({
           unread: section.rows.some((row) => row.unread),
           first: index === 0,
         },
-        ...(closed ? [] : section.rows.map((row) => ({ type: "row" as const, key: row.id, row }))),
+        ...body,
       ];
     });
-  }, [sections, collapsed]);
+  }, [sections, toggled]);
   const toggle = useCallback((key: string) => {
     haptics.tick();
-    setCollapsed((previous) => {
+    setToggled((previous) => {
       const next = new Set(previous);
       if (!next.delete(key)) next.add(key);
       return next;
     });
   }, []);
   const open = useCallback(
-    (row: ChatRowData) =>
-      row.direct
-        ? router.push({ pathname: "/direct/[id]", params: { id: row.id, name: row.name } })
-        : router.push({ pathname: "/chat/[id]", params: { id: row.id, name: row.name } }),
-    [router],
+    (row: ChatRowData) => {
+      if (row.workspaceId) {
+        onOpenOtherChat?.(row.workspaceId, row);
+        return;
+      }
+      if (row.direct)
+        router.push({ pathname: "/direct/[id]", params: { id: row.id, name: row.name } });
+      else router.push({ pathname: "/chat/[id]", params: { id: row.id, name: row.name } });
+    },
+    [onOpenOtherChat, router],
+  );
+  const switchWorkspace = useCallback(
+    (workspaceId: string) => {
+      haptics.tick();
+      onSwitchWorkspace?.(workspaceId);
+    },
+    [onSwitchWorkspace],
   );
   const placeholder = useMemo(
     () =>
@@ -326,10 +448,14 @@ export function ChatsScreen({
         />
       ) : item.type === "row" ? (
         <ChatRow row={item.row} onPress={open} onPressIn={onPressIn} />
+      ) : item.type === "openAction" ? (
+        <OpenWorkspaceRow label={item.label} onPress={() => switchWorkspace(item.workspaceId)} />
+      ) : item.type === "emptySection" ? (
+        <Text style={[styles.emptySection, { color: theme.muted }]}>{workspaceWords.noChats}</Text>
       ) : (
         placeholder
       ),
-    [toggle, open, onPressIn, placeholder],
+    [toggle, open, onPressIn, switchWorkspace, placeholder, theme.muted],
   );
   const showList = current !== null || Boolean(sections?.length) || Boolean(failure);
   return (
@@ -355,3 +481,30 @@ export function ChatsScreen({
     </View>
   );
 }
+
+function OpenWorkspaceRow({ label, onPress }: { readonly label: string; onPress(): void }) {
+  const theme = useTheme();
+  const press = useRowPress({ onPress });
+  return (
+    <Pressable
+      {...press.handlers}
+      android_ripple={ripple(theme)}
+      style={[styles.openRow, press.pressed && { backgroundColor: theme.panel2 }]}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+    >
+      <Text style={[styles.openLabel, { color: theme.muted }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  openRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: TOUCH,
+    paddingHorizontal: 16,
+  },
+  openLabel: { fontSize: 16 },
+  emptySection: { fontSize: 15, paddingHorizontal: 16, paddingVertical: 10 },
+});

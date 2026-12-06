@@ -23,9 +23,9 @@ export function unreadPrefetch(writes: boolean) {
     const queued: View<unknown>[] = [];
     if (warmedChats !== data) {
       const active = sections
-        .filter((section) => section.key !== "archived")
+        .filter((section) => section.key !== "archived" && !section.otherWorkspace)
         .flatMap((section) => section.rows)
-        .filter((row) => !row.direct);
+        .filter((row) => !row.direct && !row.workspaceId);
       const chosen = [
         ...active.filter((row) => row.unread),
         ...active.filter((row) => !row.unread),

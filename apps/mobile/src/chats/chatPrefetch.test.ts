@@ -62,4 +62,21 @@ describe("the chats warmed before they open", () => {
     ]);
     expect(data.ahead).toEqual(["stream:a", "files"]);
   });
+
+  it("never prefetches other-workspace cached chats on the active workspace store", () => {
+    const data = store();
+    unreadPrefetch(true)(data, [
+      {
+        key: "ws:ws-other",
+        title: "Other",
+        defaultCollapsed: true,
+        otherWorkspace: true,
+        rows: [
+          { id: "g-other", kind: "group", name: "design", unread: false, workspaceId: "ws-other" },
+        ],
+      },
+      section(["a", false]),
+    ]);
+    expect(data.ahead).toEqual(["stream:a", "lanes:a", "files"]);
+  });
 });

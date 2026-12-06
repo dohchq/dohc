@@ -41,6 +41,8 @@ export interface CacheRows {
   readListings(scope: string): Promise<ScopeRestore>;
   /** One view's full row by primary key, with no write transaction. */
   readView(scope: string, viewId: string): Promise<SavedView | null>;
+  /** One view ID across several scopes in a single read-only query, without touching LRU. */
+  readViews(scopes: readonly string[], viewId: string): Promise<ReadonlyMap<string, SavedView>>;
   /** Saves only changed views (and stale flags for unloaded views) soon. */
   write(scope: string, dirty: () => DirtyWrite): void;
   /** Saves now every scope that waits to be saved. */
@@ -308,6 +310,27 @@ export function createCacheRows(
       } catch {
         return null;
       }
+    },
+
+    async readViews(scopes, viewId) {
+      const result = new Map<string, SavedView>();
+      if (scopes.length === 0) return result;
+      try {
+        const rows = await store.read(
+          `SELECT scope, view_id, value, cursor, stale, prefetched
+           FROM view_rows
+           WHERE view_id = ? AND scope IN (SELECT value FROM json_each(?))`,
+          [viewId, JSON.stringify(scopes)],
+        );
+        for (const row of rows) {
+          if (typeof row.scope !== "string") continue;
+          const parsedRow = savedViewRow(row);
+          if (parsedRow) result.set(row.scope, parsedRow);
+        }
+      } catch {
+        // A cache that can't be read answers as empty.
+      }
+      return result;
     },
 
     write(scope, dirty) {
