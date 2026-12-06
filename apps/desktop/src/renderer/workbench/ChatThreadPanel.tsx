@@ -128,6 +128,7 @@ function AgentReplyPeek(props: {
             body={reply.body}
             candidates={props.mentionCandidates}
             attachments={reply.attachments}
+            suppressVisuals
           />
         )}
       </div>

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
 import { bridge } from "../bridge";
@@ -480,5 +481,122 @@ describe("the drawn-body cache", () => {
     expect(cache.recall("bb")).toBe("B");
     cache.remember("cc", "C", 9);
     expect(cache.recall("cc")).toBeUndefined();
+  });
+});
+
+describe("ChatMarkdown visuals", () => {
+  const token = "f".repeat(64);
+  const url = `http://127.0.0.1:5555/v/${token}`;
+  function stubPreview() {
+    const visualPreview = vi.fn(async (input: { action: string }) =>
+      input.action === "close" ? { kind: "closed" } : { kind: "opened", token, url },
+    );
+    vi.mocked(bridge).mockReturnValue({ visualPreview } as unknown as ReturnType<typeof bridge>);
+    return visualPreview;
+  }
+  const inWorkspace = (node: ReactNode) => (
+    <WorkspaceSessionProvider workspaceId="ws-1">{node}</WorkspaceSessionProvider>
+  );
+
+  it("shows an html-preview block as a card that runs on request, with Code and Copy", async () => {
+    const visualPreview = stubPreview();
+    const html = "<p id=x>hi</p><script>x.textContent='ran'</script>";
+    const view = render(
+      inWorkspace(
+        <ChatMarkdown
+          body={"Chart:\n\n```html-preview\n" + html + "\n```"}
+          candidates={CANDIDATES}
+          testId="body"
+        />,
+      ),
+    );
+    expect(view.getByText("This preview runs scripts.")).toBeTruthy();
+    expect(view.queryByTitle("HTML preview")).toBeNull();
+    expect(view.getByRole("button", { name: "Copy code" })).toBeTruthy();
+    expect(visualPreview).not.toHaveBeenCalled();
+
+    fireEvent.click(view.getByRole("radio", { name: "Code" }));
+    expect(view.container.querySelector("pre")?.textContent).toBe(html);
+    fireEvent.click(view.getByRole("radio", { name: "Preview" }));
+
+    fireEvent.click(view.getByTestId("body-visual-run"));
+    const frame = await view.findByTitle("HTML preview");
+    expect(frame.getAttribute("src")).toBe(url);
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(visualPreview).toHaveBeenCalledWith({
+      action: "open",
+      workspaceId: "ws-1",
+      kind: "inline",
+      html,
+    });
+    fireEvent.click(view.getByRole("button", { name: "Close" }));
+    expect(view.queryByTitle("HTML preview")).toBeNull();
+    await waitFor(() =>
+      expect(visualPreview).toHaveBeenCalledWith({ action: "close", workspaceId: "ws-1", token }),
+    );
+  });
+
+  it("keeps an ordinary html block as code", () => {
+    stubPreview();
+    const view = render(
+      inWorkspace(
+        <ChatMarkdown body={"```html\n<p>plain</p>\n```"} candidates={CANDIDATES} testId="body" />,
+      ),
+    );
+    expect(view.container.querySelector("pre")?.textContent).toBe("<p>plain</p>");
+    expect(view.queryByRole("radiogroup")).toBeNull();
+    expect(view.queryByText("This preview runs scripts.")).toBeNull();
+  });
+
+  it("shows a card for each .html or .htm file named, which runs the file and opens it", async () => {
+    const visualPreview = stubPreview();
+    const onOpenPath = vi.fn();
+    const view = render(
+      inWorkspace(
+        <ChatMarkdown
+          body="See @[charts/sales.html], @[charts/old.htm], @[charts/sales.html] and @[notes.md]"
+          candidates={CANDIDATES}
+          testId="body"
+          onOpenPath={onOpenPath}
+        />,
+      ),
+    );
+    const cards = view.getAllByTestId("body-file-visual");
+    expect(cards.map((card) => card.textContent)).toEqual([
+      expect.stringContaining("sales.html"),
+      expect.stringContaining("old.htm"),
+    ]);
+    fireEvent.click(within(cards[0]!).getByRole("button", { name: "Open file" }));
+    expect(onOpenPath).toHaveBeenCalledWith("charts/sales.html");
+
+    fireEvent.click(within(cards[0]!).getByRole("button", { name: "Run preview" }));
+    expect((await view.findByTitle("sales.html")).getAttribute("src")).toBe(url);
+    expect(visualPreview).toHaveBeenCalledWith({
+      action: "openFile",
+      workspaceId: "ws-1",
+      path: "charts/sales.html",
+    });
+  });
+
+  it("draws previews as code in a peek, from the same parse as the full message", () => {
+    stubPreview();
+    vi.mocked(parseChatMarkdown).mockClear();
+    const body = "Peek @[charts/peek.html]\n\n```html-preview\n<p>peek</p>\n```";
+    const view = render(
+      inWorkspace(
+        <>
+          <ChatMarkdown body={body} candidates={CANDIDATES} testId="full" />
+          <ChatMarkdown body={body} candidates={CANDIDATES} testId="peek" suppressVisuals />
+        </>,
+      ),
+    );
+    const peek = view.getByTestId("peek");
+    expect(peek.querySelector("pre")?.textContent).toBe("<p>peek</p>");
+    expect(within(peek).queryByText("This preview runs scripts.")).toBeNull();
+    expect(view.queryByTestId("peek-file-visual")).toBeNull();
+    expect(
+      within(view.getByTestId("full")).getAllByText("This preview runs scripts."),
+    ).toHaveLength(2);
+    expect(parseChatMarkdown).toHaveBeenCalledTimes(1);
   });
 });

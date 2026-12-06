@@ -30,11 +30,11 @@ import {
   openExternally,
 } from "./fileInspectorUi";
 import { TextEditorView } from "./TextEditorView";
-import { HtmlPreviewView, isHtmlPath } from "./HtmlPreviewView";
+import { HtmlPreviewView } from "./HtmlPreviewView";
 import type { PendingFileUndo } from "./fileEditorUndo";
 import { CsvControls, CsvView } from "./CsvView";
 import { ImageView } from "./ImageView";
-import { extensionOf } from "./path";
+import { extensionOf, isHtmlPath } from "./path";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import type { DraftFlush } from "./useAutosavedTextDraft";
 import type { LevelMark } from "./workbench/membershipWords";

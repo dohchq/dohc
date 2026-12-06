@@ -12,6 +12,8 @@ export function extensionOf(path: string): string {
   return dot === -1 ? "" : path.slice(dot + 1).toLowerCase();
 }
 
+export const isHtmlPath = (path: string) => ["html", "htm"].includes(extensionOf(path));
+
 // The folder each listed file shows beside its name when another file in the
 // list shows the same name.
 export function sharedNameFolders(

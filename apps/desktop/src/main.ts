@@ -191,6 +191,7 @@ import {
   verifyLocalAppFrontend,
 } from "./workspaces/appFrontendVerifier";
 import { closeAppPreview, openAppPreview, previewOwner } from "./window/appPreviewWindow";
+import { createVisualPreviewHandlers } from "./ipc/visualPreviewIpc";
 import { denyVisualPermissions, visualPreviewHost } from "./security/visualPreviewHost";
 import { previewStagedApp } from "./workspaces/localStagedApps";
 import { loadServedWorkspaceApp } from "./workspaces/servedWorkspaceApp";
@@ -12489,26 +12490,11 @@ function registerIpcHandlers(): void {
       ),
   });
   registerOperations(operationBoundary, appViewOperations, { appView: appViews.appView });
-  registerOperations(operationBoundary, visualPreviewOperations, {
-    visualPreview: async (input, { event, operation }) => {
-      const scope = [event.sender.id, operation.workspace.workspaceId] as const;
-      if (input.action === "close") {
-        visualPreviewHost.close(...scope, input.token);
-        return { kind: "closed" as const };
-      }
-      const opened = await visualPreviewHost.open({
-        senderId: scope[0],
-        workspaceId: scope[1],
-        kind: input.kind,
-        html: input.html,
-      });
-      if (!operation.isCurrent()) {
-        visualPreviewHost.close(...scope, opened.token);
-        operation.assertCurrent();
-      }
-      return { kind: "opened" as const, ...opened };
-    },
-  });
+  registerOperations(
+    operationBoundary,
+    visualPreviewOperations,
+    createVisualPreviewHandlers({ host: visualPreviewHost, readText: readOwnedWorkspaceTextFor }),
+  );
   registerOperations(operationBoundary, appPreviewOperations, {
     appPreview: async (input, { event, operation }) => {
       const caller = String(event.sender.id);
