@@ -78,6 +78,8 @@ export const RELAY_ERROR_STATUSES = Object.freeze({
   direct_message_id_taken: 409,
   direct_rate_limited: 429,
   direct_limit_reached: 413,
+  direct_attachment_limit_reached: 413,
+  direct_staged_limit_reached: 409,
   workspace_full: 409,
   workspace_name_required: 400,
   workspace_share_managed: 409,
@@ -191,6 +193,10 @@ export const RELAY_ERROR_MESSAGES: Readonly<Record<RelayErrorCode, string>> = Ob
   direct_message_id_taken: "Another message already uses this id.",
   direct_rate_limited: "You have sent a lot of messages. Wait a minute, then try again.",
   direct_limit_reached: "Your account has stored as many direct messages as this server keeps.",
+  direct_attachment_limit_reached:
+    "Your account has stored as many direct message attachments as this server keeps.",
+  direct_staged_limit_reached:
+    "Too many pending direct message attachments. Send or remove pending uploads first.",
   workspace_full: "This workspace has as many people as it can hold.",
   workspace_name_required: "Name the workspace before inviting people.",
   workspace_share_managed: "Change who is in this workspace on its Members page.",

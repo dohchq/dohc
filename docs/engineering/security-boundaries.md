@@ -870,6 +870,28 @@ and turn each delivery into a quarantined Markdown record inside a private Colle
   purges all webhook definitions and deliveries via `ON DELETE CASCADE`.
   See the [incoming webhook route and drain tests](../../services/sync-relay/src/incomingWebhookRoutes.test.ts).
 
+## Direct messages and attachments
+
+Account direct messages (`/sync/direct/*`) belong to two accounts on one server and to no
+workspace. The relay accepts only cookie-less desktop or phone Bearer sign-ins
+(`bearerAccountSession` with `resolvePhoneCapableAccountSession`), refusing ambient browser
+cookies and fenced accounts. Every conversation read, write, attachment download, and attachment
+delete rechecks that the authenticated account belongs to the conversation inside its SQLite
+transaction; non-participants receive the same `404` as a conversation that does not exist.
+
+Attachment uploads (`POST /sync/direct/attachments`) stream raw bytes up to 10 MiB under the
+relay's shared in-flight transfer budget (64 MiB per account, 256 MiB aggregate) and a pre-body
+per-account upload rate limit independent of attachment deletion. The relay marks an attachment
+`previewable` only when its `Content-Type` is PNG, JPEG, WebP, or GIF and its bytes match that
+format's magic bytes; SVG and HTML are never previewable, and spoofed raster uploads are stored as
+`application/octet-stream`. Downloads stream guarded chunks with `X-Content-Type-Options: nosniff`,
+`Cache-Control: private, no-store`, RFC 5987 `Content-Disposition: attachment`, non-previewable
+`application/octet-stream` content types, and a drain timeout so stalled readers release shared
+transfer capacity. On account deletion, staged unattached uploads and upload rate events are
+purged immediately, bound attachments remain for the surviving participant's retained history, and
+all messages, receipts, and attachment BLOBs cascade-delete once neither participant holds the
+conversation. See the [direct message tests](../../services/sync-relay/src/directMessages.test.ts).
+
 ## Decision numbers in existing code
 
 Existing comments cite the former ADR numbers. Their current boundaries are here:

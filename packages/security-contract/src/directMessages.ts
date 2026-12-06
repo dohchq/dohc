@@ -1,4 +1,5 @@
 import { isRecord } from "@dohc/workspace-core/records";
+import { SHA256_HEX_PATTERN } from "./wirePatterns";
 
 // Direct messages: the wire contract between the relay, the desktop app, and
 // the browser. A conversation is between two accounts on one relay and
@@ -8,6 +9,13 @@ import { isRecord } from "@dohc/workspace-core/records";
 
 /** The longest message body, in UTF-8 bytes. */
 export const DIRECT_MESSAGE_BODY_MAX_BYTES = 16_384;
+/** The largest direct message attachment, in bytes (10 MiB, matching workspace chats). */
+export const DIRECT_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+export const DIRECT_ATTACHMENTS_MAX_PER_MESSAGE = 10;
+export const DIRECT_FILENAME_MAX_CHARS = 255;
+export const DIRECT_ATTACHMENT_FILENAME_HEADER = "x-dohc-filename";
+/** Fallback display body when an attachment-only message has had all its attachments deleted. */
+export const DIRECT_ATTACHMENT_REMOVED_BODY = "Attachment removed";
 /** The longest preview of a conversation's last message, in code points. */
 export const DIRECT_PREVIEW_MAX_CHARS = 200;
 /** The most messages one page returns. */
@@ -16,7 +24,10 @@ export const DIRECT_PAGE_MAX = 200;
 export const DIRECT_ACTIVITY_MAX_WAIT_MS = 25_000;
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/u;
-/** A conversation or message id. */
+const MIME_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/u;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+
+/** A conversation, message, or attachment id. */
 export function isDirectId(value: unknown): value is string {
   return typeof value === "string" && ID.test(value);
 }
@@ -33,6 +44,58 @@ export function isDirectMessageBody(value: unknown): value is string {
     value.trim() !== "" &&
     new TextEncoder().encode(value).length <= DIRECT_MESSAGE_BODY_MAX_BYTES
   );
+}
+
+export function isDirectAttachmentFilename(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length >= 1 &&
+    value.length <= DIRECT_FILENAME_MAX_CHARS &&
+    value.trim() !== "" &&
+    !CONTROL_CHARS.test(value) &&
+    !/[\\/]/u.test(value) &&
+    value !== "." &&
+    value !== ".."
+  );
+}
+
+export function isDirectAttachmentMimeType(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 127 && MIME_TYPE.test(value);
+}
+
+/** Safe inline raster MIME types previewable in DMs once their magic bytes match. */
+export const SAFE_RASTER_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
+const startsAt = (content: Uint8Array, offset: number, expected: readonly number[]) =>
+  content.byteLength >= offset + expected.length &&
+  expected.every((value, index) => content[offset + index] === value);
+
+/** True only when `mimeType` is a safe DM raster format and `content` matches its magic bytes. */
+export function isSafeRasterImage(mimeType: string, content: Uint8Array): boolean {
+  if (mimeType === "image/png") return startsAt(content, 0, [137, 80, 78, 71, 13, 10, 26, 10]);
+  if (mimeType === "image/jpeg") return startsAt(content, 0, [255, 216, 255]);
+  if (mimeType === "image/gif")
+    return (
+      startsAt(content, 0, [71, 73, 70, 56, 55, 97]) ||
+      startsAt(content, 0, [71, 73, 70, 56, 57, 97])
+    );
+  if (mimeType === "image/webp")
+    return startsAt(content, 0, [82, 73, 70, 70]) && startsAt(content, 8, [87, 69, 66, 80]);
+  return false;
+}
+
+export interface DirectAttachment {
+  attachmentId: string;
+  filename: string;
+  mimeType: string;
+  byteLength: number;
+  sha256: string;
+  previewable: boolean;
 }
 
 /** A person picked from a workspace's member list. `memberId` is `"owner"` for the owner. */
@@ -57,6 +120,7 @@ export interface DirectMessage {
   authorName: string | null;
   body: string;
   createdAtMs: number;
+  attachments?: DirectAttachment[];
 }
 
 export interface DirectConversation {
@@ -92,7 +156,7 @@ export interface DirectSendResult {
   seq: number;
 }
 
-/** The relay paths. `:conversationId` is a URL path segment. */
+/** The relay paths. `:conversationId` and `:attachmentId` are URL path segments. */
 export const DIRECT_ROUTES = {
   /** GET → DirectConversationList. */
   conversations: "/sync/direct/conversations",
@@ -100,6 +164,16 @@ export const DIRECT_ROUTES = {
   resolve: "/sync/direct/resolve",
   /** POST {conversationId} or {person}, plus {messageId, body} → DirectSendResult. Creates the conversation with its first message. */
   send: "/sync/direct/send",
+  /** POST {conversationId} or {person}, plus {messageId, body?, attachmentIds} → DirectSendResult. */
+  sendAttached: "/sync/direct/send-attached",
+  /** POST raw bytes (headers x-dohc-filename, content-type) → DirectAttachment. */
+  uploadAttachment: "/sync/direct/attachments",
+  /** DELETE → {ok}. Removes the caller's own staged (unattached) upload. */
+  deleteStagedAttachment: "/sync/direct/attachments/:attachmentId",
+  /** GET → raw attachment bytes with safe download headers. */
+  downloadAttachment: "/sync/direct/conversations/:conversationId/attachments/:attachmentId",
+  /** DELETE → {ok}. Removes the uploader's bound attachment and reclaims attachment quota. */
+  deleteAttachment: "/sync/direct/conversations/:conversationId/attachments/:attachmentId",
   /** GET ?after=&before=&limit= → DirectMessagePage. */
   messages: "/sync/direct/conversations/:conversationId/messages",
   /** POST {seq} → {ok}. */
@@ -114,6 +188,55 @@ const isCount = (value: unknown): value is number =>
   Number.isSafeInteger(value) && (value as number) >= 0;
 const isName = (value: unknown): value is string | null =>
   value === null || (typeof value === "string" && value.length > 0 && value.length <= 200);
+
+/** Short human-readable fallback when a message carries attachments and no text body. */
+export function directAttachmentSummary(
+  attachments: readonly Pick<DirectAttachment, "filename" | "previewable">[],
+): string {
+  if (attachments.length === 0) return "";
+  if (attachments.length === 1) {
+    const [only] = attachments;
+    return `${only!.previewable ? "Photo" : "Attachment"}: ${only!.filename}`;
+  }
+  const allPhotos = attachments.every((entry) => entry.previewable);
+  return `${attachments.length} ${allPhotos ? "photos" : "attachments"}`;
+}
+
+/** Preview text for a conversation list or notice, falling back to an attachment summary when body is empty. */
+export function directMessagePreview(
+  message: Pick<DirectMessage, "body" | "attachments">,
+  maxChars = DIRECT_PREVIEW_MAX_CHARS,
+): string {
+  const source =
+    message.body.trim() !== ""
+      ? message.body
+      : directAttachmentSummary(message.attachments ?? []) || DIRECT_ATTACHMENT_REMOVED_BODY;
+  return [...source].slice(0, maxChars).join("");
+}
+
+export function parseDirectAttachment(value: unknown): DirectAttachment | null {
+  if (
+    !isRecord(value) ||
+    !isDirectId(value.attachmentId) ||
+    !isDirectAttachmentFilename(value.filename) ||
+    !isDirectAttachmentMimeType(value.mimeType) ||
+    !isCount(value.byteLength) ||
+    value.byteLength < 1 ||
+    value.byteLength > DIRECT_ATTACHMENT_MAX_BYTES ||
+    typeof value.sha256 !== "string" ||
+    !SHA256_HEX_PATTERN.test(value.sha256) ||
+    typeof value.previewable !== "boolean"
+  )
+    return null;
+  return {
+    attachmentId: value.attachmentId,
+    filename: value.filename,
+    mimeType: value.mimeType,
+    byteLength: value.byteLength,
+    sha256: value.sha256,
+    previewable: value.previewable,
+  };
+}
 
 export function parseDirectPerson(value: unknown): DirectPerson | null {
   if (
@@ -138,6 +261,12 @@ export function parseDirectMessage(value: unknown): DirectMessage | null {
     !isCount(value.createdAtMs)
   )
     return null;
+  let attachments: DirectAttachment[] | undefined;
+  if (value.attachments !== undefined) {
+    const parsed = parseAll(value.attachments, parseDirectAttachment);
+    if (!parsed || parsed.length > DIRECT_ATTACHMENTS_MAX_PER_MESSAGE) return null;
+    if (parsed.length > 0) attachments = parsed;
+  }
   return {
     seq: value.seq,
     messageId: value.messageId,
@@ -145,6 +274,7 @@ export function parseDirectMessage(value: unknown): DirectMessage | null {
     authorName: value.authorName,
     body: value.body,
     createdAtMs: value.createdAtMs,
+    ...(attachments ? { attachments } : {}),
   };
 }
 
