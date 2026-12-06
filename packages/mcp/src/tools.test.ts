@@ -733,8 +733,17 @@ describe("mcp tools operate on allowed paths", () => {
       ]);
       await expect(
         publishApp(joined, { action: "verifyFrontend", workspaceId, appRoot: "app" }),
+      ).resolves.toEqual({ kind: "personalFolder", path: "/personal", apps: [] });
+      expect(asked).toHaveLength(2);
+      await expect(
+        publishApp(joined, {
+          action: "prepare",
+          workspaceId,
+          appRoot: "app",
+          audience: "workspace",
+        }),
       ).resolves.toEqual({ ok: false, reason: "App publication requires the owning workspace." });
-      expect(asked).toHaveLength(1);
+      expect(asked).toHaveLength(2);
     });
   });
 
