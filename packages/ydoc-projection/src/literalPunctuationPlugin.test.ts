@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { AllSelection, EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
-import { Slice } from "@tiptap/pm/model";
+import { Fragment, Slice } from "@tiptap/pm/model";
 import { EditorView } from "@tiptap/pm/view";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { getDohcProseMirrorSchema } from "./import-export.js";
@@ -107,10 +107,10 @@ describe("literal punctuation a person types", () => {
 });
 
 describe("literal punctuation in a view", () => {
-  function view(text: string) {
+  function view(...blocks: ProseMirrorNode[]) {
     const place = document.createElement("div");
     const state = EditorState.create({
-      doc: schema.nodes.doc!.create(null, paragraph(text)),
+      doc: schema.nodes.doc!.create(null, blocks),
       plugins: [literalPunctuationPlugin()],
     });
     const shown = new EditorView(place, { state });
@@ -120,7 +120,7 @@ describe("literal punctuation in a view", () => {
   }
 
   it("marks composed punctuation once the composition ends", () => {
-    const { view: note, input } = view("a");
+    const { view: note, input } = view(paragraph("a"));
     input.composing = true;
     note.dispatch(typing(2, "*")(note.state).setMeta("composition", 1));
     expect(shown(note.state.doc)).toEqual([":a*"]);
@@ -130,32 +130,61 @@ describe("literal punctuation in a view", () => {
     note.destroy();
   });
 
+  // A paste as ProseMirror reads it: plain when it has no HTML, or for Paste as Plain Text.
+  const pasted = (note: EditorView, plain: boolean, ...lines: string[]) => {
+    let slice = new Slice(Fragment.fromArray(lines.map((line) => paragraph(line))), 1, 1);
+    note.someProp("transformPasted", (transform) => {
+      slice = transform(slice, note, plain);
+    });
+    return slice;
+  };
+
   it("marks a paste ProseMirror reads as plain text, and leaves a rich one as it came", () => {
-    const { view: note } = view("a");
-    // ProseMirror reads a paste as plain text when it has no HTML, or for Paste as Plain Text.
+    const { view: note } = view(paragraph("a"));
     const paste = (plain: boolean, ...lines: string[]) => {
-      note.someProp("transformPasted", (transform) => transform(Slice.empty, note, plain));
-      const end = note.state.doc.content.size;
+      const slice = pasted(note, plain, ...lines);
+      const end = note.state.doc.content.size - 1;
       note.dispatch(
         note.state.tr
-          .replaceWith(
-            end,
-            end,
-            lines.map((line) => paragraph(line)),
-          )
+          .setSelection(TextSelection.create(note.state.doc, end))
+          .replaceSelection(slice)
           .setMeta("uiEvent", "paste"),
       );
     };
-    paste(true, "*", "b_c");
-    paste(false, "*");
+    paste(true, "*", "b_c", "d\\");
+    paste(false, "*", "e_");
     expect(shown(note.state.doc)).toEqual([
       ":a",
       "literalPunctuation:*",
       ":b",
       "literalPunctuation:_",
       ":c",
+      ":d",
+      "literalPunctuation:\\",
       ":*",
+      ":e_",
     ]);
+    note.destroy();
+  });
+
+  it("marks a plain paste a table puts into its cells, which says nothing of a paste", () => {
+    const { view: note } = view(paragraph("a"));
+    const slice = pasted(note, true, "x_y");
+    const end = note.state.doc.content.size;
+    note.dispatch(note.state.tr.replaceWith(end, end, slice.content));
+    expect(shown(note.state.doc)).toEqual([":a", ":x", "literalPunctuation:_", ":y"]);
+    note.destroy();
+  });
+
+  it("leaves a plain paste into code as it is", () => {
+    const { view: note } = view(schema.nodes.codeBlock!.create(null, schema.text("y")));
+    note.dispatch(note.state.tr.setSelection(TextSelection.create(note.state.doc, 2)));
+    let slice = new Slice(Fragment.from(schema.text("a*b")), 0, 0);
+    note.someProp("transformPasted", (transform) => {
+      slice = transform(slice, note, true);
+    });
+    note.dispatch(note.state.tr.replaceSelection(slice).setMeta("uiEvent", "paste"));
+    expect(shown(note.state.doc)).toEqual([":ya*b"]);
     note.destroy();
   });
 });

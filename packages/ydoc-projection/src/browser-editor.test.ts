@@ -642,6 +642,23 @@ describe("mountLiveBodyEditor on a note in format 2", () => {
     }
   });
 
+  it.each([undefined, "<p>rich</p>"])(
+    "writes punctuation in a pasted text of several paragraphs as text (HTML: %s)",
+    (html) => {
+      const ctx = sequenceNote("Path");
+      try {
+        ctx.setCaretAt(ctx.textbox.querySelector("p")!.firstChild!, 4);
+        ctx.paste(" C:\\Users\n\nmid a*b*c\n\nfoo_bar *end*", html);
+        expect(yDocToMarkdown(ctx.doc)).toBe(
+          "Path C:\\Users\n\nmid a&#42;b&#42;c\n\nfoo_bar &#42;end&#42;\n",
+        );
+        expect(ctx.refusals.every((refusal) => refusal === undefined)).toBe(true);
+      } finally {
+        ctx.cleanup();
+      }
+    },
+  );
+
   it("changes a list's kind without touching the punctuation or short links it holds", () => {
     const markdown = "- https://a.example/a_b and x_y\n";
     const reading = { linkSpelling: true, literalPunctuation: true };

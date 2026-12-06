@@ -706,9 +706,12 @@ export function mountLiveBodyEditor(
       const nodes = blocks.map((block) =>
         block.length > 0 ? paragraphType.create(null, schema.text(block)) : paragraphType.create(),
       );
-      view.dispatch(
-        view.state.tr.replaceSelection(new Slice(Fragment.fromArray(nodes), 1, 1)).scrollIntoView(),
-      );
+      // As ProseMirror does with a paste it reads as plain text, so the plugins see it.
+      let slice = new Slice(Fragment.fromArray(nodes), 1, 1);
+      view.someProp("transformPasted", (transform) => {
+        slice = transform(slice, view, true);
+      });
+      view.dispatch(view.state.tr.replaceSelection(slice).scrollIntoView());
       return true;
     },
     handleDOMEvents: {

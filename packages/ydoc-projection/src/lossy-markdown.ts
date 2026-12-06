@@ -49,7 +49,8 @@ export function markdownVerdict(markdown: string): NoteVerdict {
   if (exceedsLiveMarkdownLimit(markdown)) return "lossy";
   let canonical: string;
   try {
-    const doc = markdownToYDoc(markdown);
+    // Read as dohc opens a file, so a note it saved reads as itself.
+    const doc = markdownToYDoc(markdown, { linkSpelling: true, literalPunctuation: true });
     try {
       canonical = yDocToMarkdown(doc);
     } finally {
