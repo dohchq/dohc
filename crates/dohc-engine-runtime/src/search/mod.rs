@@ -267,17 +267,34 @@ impl SearchOptions {
     fn find_in_line(&self, line: &str) -> Option<Option<(usize, usize)>> {
         let found = grep_matcher::Matcher::find(self.matcher.as_ref()?, line.as_bytes());
         Some(found.ok().flatten().map(|found| {
-            let start = line[..found.start()].chars().count();
-            (start, line[found.start()..found.end()].chars().count())
+            // A byte-mode regex such as `(?-u:\xA9)` can match inside a character.
+            let (start, end) = (
+                line.floor_char_boundary(found.start()),
+                line.ceil_char_boundary(found.end()),
+            );
+            (
+                line[..start].chars().count(),
+                line[start..end].chars().count(),
+            )
         }))
+    }
+
+    /// Like ripgrep, an option search has no empty line after a final line break.
+    fn lines<'a>(&self, text: &'a str) -> &'a str {
+        match self.matcher {
+            Some(_) => text
+                .strip_suffix("\r\n")
+                .or_else(|| text.strip_suffix(['\n', '\r']))
+                .unwrap_or(text),
+            None => text,
+        }
     }
 
     /// Whether some line of `text` matches; `normalized` serves plain search.
     pub(crate) fn text_matches(&self, text: &str, normalized: &str) -> bool {
         match self.matcher {
-            Some(_) => {
-                split_lines(text).any(|line| matches!(self.find_in_line(line), Some(Some(_))))
-            }
+            Some(_) => split_lines(self.lines(text))
+                .any(|line| matches!(self.find_in_line(line), Some(Some(_)))),
             None => text.to_lowercase().contains(normalized),
         }
     }
@@ -406,7 +423,10 @@ fn preview_line_matches_after(
         return out;
     }
     let query_len = query.chars().count();
-    for (index, line) in split_lines(text).enumerate().skip(after_line) {
+    for (index, line) in split_lines(options.lines(text))
+        .enumerate()
+        .skip(after_line)
+    {
         let (match_index, match_len) = match options.find_in_line(line) {
             Some(Some(found)) => found,
             Some(None) => continue,
