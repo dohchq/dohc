@@ -2,10 +2,14 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DohcDesktopBridge, VisualPreviewRequest } from "../ipc/bridgeContract";
+import {
+  loadsFromWeb,
+  type DohcDesktopBridge,
+  type VisualPreviewRequest,
+} from "../ipc/bridgeContract";
 import { deferred } from "../testing/deferred";
 import { ShellErrorReporter, ShellNoticeClear } from "./shell/useShellError";
-import { loadsFromWeb, SandboxedVisualFrame } from "./SandboxedVisualFrame";
+import { SandboxedVisualFrame } from "./SandboxedVisualFrame";
 
 const token = (n: number) => String(n).padStart(64, "0");
 const urlOf = (n: number) => `http://127.0.0.1:5555/v/${token(n)}`;
@@ -160,6 +164,31 @@ describe("SandboxedVisualFrame", () => {
     render(<SandboxedVisualFrame {...base} mode="full" autoRun onOpenExternally={vi.fn()} />);
     expect(screen.queryByText(/offline/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Open externally" })).toBeNull();
+  });
+
+  it("opens a workspace file by path, and says it is offline when main finds web assets", async () => {
+    const bridge = stubBridge(async () => ({
+      kind: "opened",
+      token: token(9),
+      url: urlOf(9),
+      offline: true,
+    }));
+    render(
+      <SandboxedVisualFrame
+        path="charts/sales.html"
+        workspaceId="ws-1"
+        title="sales.html"
+        mode="inline"
+        autoRun
+      />,
+    );
+    expect((await screen.findByTitle("sales.html")).getAttribute("src")).toBe(urlOf(9));
+    expect(bridge.mock.calls[0]?.[0]).toEqual({
+      action: "openFile",
+      workspaceId: "ws-1",
+      path: "charts/sales.html",
+    });
+    expect(screen.getByText(/This preview is offline/)).toBeTruthy();
   });
 
   it("expands and collapses an inline frame, and closes when asked", async () => {
