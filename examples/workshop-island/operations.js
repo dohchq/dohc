@@ -693,17 +693,20 @@
   // The sky's line decides day and night. It never moves, and nothing moves into the sky.
   const SKY = 6;
   // Things reach Gull Rock only from open water or the visitor's hands, and a sea floor only from the water above
-  // it, the way the laws move them. Nothing is put in the nest. Keep in step with game/laws.ts.
+  // it, the way the laws move them. Nothing is put in the nest, and hands can't reach Gull Rock or a sea floor.
+  // Keep in step with game/laws.ts and Game.reach.
   const FLOOR_UNDER = {
     bay: "bay-floor",
     "strait-1": "strait-floor-1",
     "strait-2": "strait-floor-2",
     "strait-3": "strait-floor-3",
   };
+  const FLOORS = Object.values(FLOOR_UNDER);
   function reaches(from, to) {
     if (to === "nest") return false;
+    if (to === "pack") return from !== "nest" && from !== "ledge" && !FLOORS.includes(from);
     if (to === "ledge") return own(FLOOR_UNDER, from) || from === "pack";
-    if (!Object.values(FLOOR_UNDER).includes(to)) return true;
+    if (!FLOORS.includes(to)) return true;
     return own(FLOOR_UNDER, from) && FLOOR_UNDER[from] === to;
   }
   const generatedRewrite = globalThis.operations.rewrite;
@@ -799,7 +802,14 @@
   // The bottles the island has opened, one row each, so a read bottle and its count outlast a reload or a rewrite.
   // Keep in step with MESSAGES in game/bottles.ts.
   const BOTTLES = 5;
+  const SEALED = "bottle";
   const EMPTY = "empty bottle";
+  // An empty fills and sinks just off the shore it washed up on, so read bottles don't bury what's written next.
+  const SINKS_TO = {
+    beach: "bay-floor",
+    "north-shore": "strait-floor-1",
+    "islet-shore": "strait-floor-3",
+  };
   // Where a bottle's answer has to be brought to. Keep in step with game/bottles.ts.
   const ANSWERED = [
     "ledge",
@@ -826,8 +836,9 @@
     )[0];
     if (unread) ctx.refuse("bottle_open", "A bottle is already open.");
     if (opened >= BOTTLES) ctx.refuse("bottles_read", "Every bottle has been read.");
-    if (!ctx.db.query('SELECT 1 AS found FROM "things" WHERE "line"=?', [input.line]).length)
-      ctx.refuse("not_found", "This record no longer exists. Refresh the table.");
+    const opening = ctx.db.query('SELECT "word" FROM "things" WHERE "line"=?', [input.line])[0];
+    if (!opening) ctx.refuse("not_found", "This record no longer exists. Refresh the table.");
+    if (opening.word !== SEALED) ctx.refuse("invalid_input", "Only a bottle opens.");
     const { last } = ctx.db.query('SELECT MAX("line") AS last FROM "things"', [])[0];
     const stood = ctx.db
       .query(
@@ -846,8 +857,8 @@
     return { bottle, line: input.line };
   };
 
-  // Empty reads the open bottle: its Word becomes "empty bottle" as a rewrite would, and Lines counts the lines
-  // written since it opened. It refuses when the bottle or its line changed after the caller looked.
+  // Empty reads the open bottle: its Word becomes "empty bottle" as a rewrite would, it sinks off its shore, and
+  // Lines counts the lines written since it opened. It refuses when the bottle or its line changed after the caller looked.
   globalThis.operations.empty = (ctx, input) => {
     ownerOnly(ctx);
     if (
@@ -861,7 +872,7 @@
     ])[0];
     if (!open || open.line !== input.line || open.lines !== null)
       ctx.refuse("stale_record", "This bottle changed. Refresh the table.");
-    const thing = ctx.db.query('SELECT "_record_version" FROM "things" WHERE "line"=?', [
+    const thing = ctx.db.query('SELECT "_record_version","place" FROM "things" WHERE "line"=?', [
       input.line,
     ])[0];
     if (!thing || thing._record_version !== input.version)
@@ -870,8 +881,8 @@
       open.since,
     ])[0];
     ctx.db.execute(
-      'UPDATE "things" SET "word"=?,"_record_version"="_record_version"+1 WHERE "line"=?',
-      [EMPTY, input.line],
+      'UPDATE "things" SET "word"=?,"place"=?,"_record_version"="_record_version"+1 WHERE "line"=?',
+      [EMPTY, own(SINKS_TO, thing.place) ? SINKS_TO[thing.place] : thing.place, input.line],
     );
     ctx.db.execute(
       'UPDATE "bottles" SET "lines"=?,"_record_version"="_record_version"+1 WHERE "bottle"=?',

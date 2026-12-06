@@ -154,10 +154,16 @@ const PRODUCTS: ReadonlyMap<string, Kind> = new Map([
   ["ash", { name: "ash", flags: {}, art: "ash", known: true, rooted: false }],
   ["sticks", { name: "sticks", flags: { burns: true }, art: "sticks", known: true, rooted: false }],
   ["tree", { name: "tree", flags: {}, art: "tree", known: true, rooted: true }],
-  // What a bottle becomes when its message comes true. See bottles.ts.
+  // What a bottle becomes when its message comes true: it fills and sinks off its shore. See bottles.ts.
   [
     "empty bottle",
-    { name: "empty bottle", flags: {}, art: "empty-bottle", known: true, rooted: false },
+    {
+      name: "empty bottle",
+      flags: { heavy: true },
+      art: "empty-bottle",
+      known: true,
+      rooted: false,
+    },
   ],
 ]);
 

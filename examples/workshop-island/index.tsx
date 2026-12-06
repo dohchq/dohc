@@ -4,7 +4,14 @@ import { createRoot } from "react-dom/client";
 import { AppProvider, copyText, useApp, useDatasetQuery, type AppClient } from "dohc/app";
 import worldJson from "./world.json";
 import { createIslandAudio, voiceOf, type IslandAudio, type Sfx } from "./game/audio.ts";
-import { MESSAGES, bottles, type BottleCall, type Bottles, type Logged } from "./game/bottles.ts";
+import {
+  MESSAGES,
+  SEALED,
+  bottles,
+  type BottleCall,
+  type Bottles,
+  type Logged,
+} from "./game/bottles.ts";
 import { Game, STEP, type Facing, type GameEvent } from "./game/game.ts";
 import {
   BEATS,
@@ -12,6 +19,7 @@ import {
   BOTTLES,
   BOTTLES_DONE,
   BOTTLE_STALE,
+  BOTTLE_SELF,
   BOTTLE_ARRIVES,
   BOTTLE_WAITING,
   noticeChange,
@@ -408,8 +416,11 @@ function App() {
           topic = asked && !state.toldCurrent ? topic : null;
           if (topic) state.toldCurrent = true;
         }
+        // A word the island doesn't know is said even over a beat's intro, and its card goes once the word does.
+        if (write.kind === "rewrite" && step.fromWord)
+          setParcel((word) => (word === step.fromWord ? null : word));
         if (write.kind === "rewrite" && write.law === "visitor" && !kindOf(WORLD, write.word).known)
-          say(reaction("parcel", write.word));
+          say(reaction("parcel", write.word), true);
         else if (topic) say(reaction(topic));
         break;
       }
@@ -642,12 +653,12 @@ function App() {
       const beat: Beat = BEATS[current]!;
       state.pointerShown = beat.pointer !== undefined && beat.pointerAfter === undefined;
       setPointer(state.pointerShown ? beat.pointer! : null);
-      // A load that's already morning skips the folder speech; the closing card said it.
-      const morningLoad = current === 8 && !before;
+      // A load past the first beat skips its intro: it was said when the beat began, and may no longer be true.
+      const loaded = current > 1 && !before;
       if (state.introduced.has(current)) say(beat.again, false, current);
       else if (state.barrelBurst) {
         state.introduced.add(current);
-        if (!morningLoad) say(beat.intro, false, current);
+        if (!loaded) say(beat.intro, false, current);
       }
       // The closing card follows the morning you make, not a load that's already morning, and not one undone since.
       if (current === 8 && before && before.current < 8) {
@@ -778,7 +789,9 @@ function App() {
     if (now.message?.rock && now.next?.op === "empty" && last?.next?.op !== "empty") toRock(1800);
     if (last && now.read > last.read) {
       if (MESSAGES[now.read - 1]!.rock) toRock(2500);
-      const solved = BOTTLES[now.read - 1]!.solved;
+      // A bottle rewritten into its own answer is gone once it's read.
+      const self = last.open && kindOf(WORLD, last.open.word).name !== SEALED;
+      const solved = self ? BOTTLE_SELF : BOTTLES[now.read - 1]!.solved;
       say(now.read === MESSAGES.length ? [solved, BOTTLES_DONE] : solved, true);
       const took = now.took[now.read - 1] ?? 0;
       const par = MESSAGES[now.read - 1]!.par;
@@ -956,7 +969,10 @@ function App() {
       return;
     }
     // While carrying, a click on water walks to the edge and throws; a click by a place puts the thing there.
-    const walked = g.walkTo(hit.tile, held && g.placesAt(hit.tile) ? () => g.putDown() : null);
+    const walked = g.walkTo(
+      hit.tile,
+      held && g.placesAt(hit.tile) ? () => g.putDown(hit.tile) : null,
+    );
     mark(g, hit.tile, walked || g.throwToward(hit.tile));
   };
 

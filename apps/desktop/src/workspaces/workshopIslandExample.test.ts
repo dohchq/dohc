@@ -152,7 +152,11 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, and read b
   await refused("bay", "strait-floor-1");
   await invoke("move", { line: 2, version: plank.version, from: "bay", to: "ledge" });
   await refused("ledge", "bay-floor");
+  await refused("ledge", "pack");
   await invoke("move", { line: 2, version: plank.version, from: "ledge", to: "bay" });
+  await invoke("move", { line: 2, version: plank.version, from: "bay", to: "bay-floor" });
+  await refused("bay-floor", "pack");
+  await invoke("move", { line: 2, version: plank.version, from: "bay-floor", to: "bay" });
 
   const tree = await line(13);
   await invoke("rewrite", {
@@ -165,7 +169,16 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, and read b
     values: { [WORD]: "big stone" },
   });
 
-  // A bottle is opened once, then read: its Word empties and its count is kept.
+  // Only a bottle opens. It's opened once, then read: its Word empties, it sinks off its shore, and its count is
+  // kept.
+  await expect(invoke("open", { line: 3 })).rejects.toMatchObject({
+    refusal: { code: "invalid_input" },
+  });
+  await invoke("rewrite", {
+    id: 3,
+    expectedVersion: (await line(3)).version,
+    values: { [WORD]: "bottle" },
+  });
   await expect(invoke("open", { line: 3 })).resolves.toEqual({ bottle: 1, line: 3 });
   await expect(invoke("open", { line: 2 })).rejects.toMatchObject({
     refusal: { code: "bottle_open" },
@@ -186,10 +199,15 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, and read b
   });
   expect(await line(3)).toMatchObject({
     version: shell.version + 1,
-    values: { [WORD]: "empty bottle" },
+    values: { [WORD]: "empty bottle", [WHERE]: "bay-floor" },
   });
   const [read] = (await invoke<{ rows: Row[] }>("bottles", { limit: 100 })).rows;
   expect(read).toMatchObject({ id: 1, values: { [LINES]: 0 } });
+  await invoke("rewrite", {
+    id: 3,
+    expectedVersion: shell.version + 1,
+    values: { [WORD]: "bottle" },
+  });
   await expect(invoke("open", { line: 3 })).rejects.toMatchObject({
     refusal: { code: "not_unique" },
   });

@@ -14,6 +14,7 @@ import {
   waterAt,
   type Tile,
 } from "./map.ts";
+import { EMPTY } from "./bottles.ts";
 import { Island } from "./progress.ts";
 import { Scene, type Point, type Shown, type Step } from "./scene.ts";
 import { applyWrite, type PlayerState, type Thing, type Write } from "./types.ts";
@@ -40,6 +41,9 @@ export const STEP: Readonly<Record<Facing, Tile>> = {
   left: { x: -1, y: 0 },
   right: { x: 1, y: 0 },
 };
+
+// A load faces you toward your region's shore, where what you write washes up.
+const FACING_SHORE: Readonly<Record<Region, Facing>> = { south: "left", yard: "up", islet: "down" };
 
 const LAND_SPOTS = (Object.entries(SPOT_TILES) as [Spot, Tile][]).filter(
   ([spot]) =>
@@ -109,7 +113,7 @@ export class Game {
       moveStart: 0,
       moveEnd: 0,
       ease: { from: 1, to: 1 },
-      facing: "down",
+      facing: FACING_SHORE[region],
       path: [],
       arrival: null,
       swimming: null,
@@ -161,11 +165,18 @@ export class Game {
   // A read from the live query: a change in the table, or the island's own writes landing.
   read(things: Thing[]): void {
     if (this.writer.busy) return;
-    // The island's own writes are already in the scene, so a thing somewhere else was moved from outside.
+    // The island's own writes are already in the scene, so a thing somewhere else was moved from outside. A read
+    // bottle sinking is the island's doing.
     const target = new Map(this.scene.target.map((thing) => [thing.line, thing.where]));
     const moved = things.some((thing) => {
       const was = target.get(thing.line);
-      return was !== undefined && was !== thing.where && isSpot(was) && isSpot(thing.where);
+      return (
+        was !== undefined &&
+        was !== thing.where &&
+        isSpot(was) &&
+        isSpot(thing.where) &&
+        thing.word !== EMPTY
+      );
     });
     if (moved) this.emit({ kind: "say", topic: "moved" });
     this.follow(things);
@@ -246,14 +257,13 @@ export class Game {
     this.putDown();
   }
 
-  // What you carry goes in the water you face, or on the nearest place. A click on water or by a place does this
-  // even with a boat in reach; E, or a click on the boat, boards it.
-  putDown(): void {
+  // What you carry goes in the water at the tile, the one you face unless a click chose it, or on the nearest
+  // place. A click on water or by a place does this even with a boat in reach; E, or a click on the boat, boards it.
+  putDown(at: Tile = this.facingTile()): void {
     const v = this.visitor;
     const held = this.heldThing();
     if (!held || v.crossing || v.swimming) return;
-    const face = this.facingTile();
-    const water = waterAt(face.x, face.y);
+    const water = waterAt(at.x, at.y);
     if (water) return this.putIn(held, water);
     const spot = this.dropSpot();
     if (!spot) return this.emit({ kind: "say", topic: "nowhere" });

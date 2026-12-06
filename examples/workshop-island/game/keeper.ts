@@ -182,6 +182,7 @@ export const BOTTLES: readonly BottleLines[] = [
 
 export const BOTTLES_DONE = "That's all of them. The gull's out of paper.";
 export const BOTTLE_STALE = "That one was there before the bottle. It wants one brought.";
+export const BOTTLE_SELF = "The bottle was its own answer. Just glass now.";
 export const BOTTLE_WAITING = "There's a bottle out there. Write bottle in Things.";
 
 export interface Caption {
