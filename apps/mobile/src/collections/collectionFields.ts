@@ -170,6 +170,15 @@ export function dayOf(date: Date): string {
   return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+/**
+ * Android's MaterialDatePicker reads its initial selection timestamp in UTC while returning the
+ * chosen date in local time. Converting the local calendar date to UTC midnight keeps the picker
+ * aligned with `date` in every timezone (avoiding an off-by-one day east of UTC).
+ */
+export function materialPickerDate(date: Date): Date {
+  return new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+}
+
 export type Draft = string | boolean | readonly RecordId[];
 
 /** A date starts from today when editing alone and empty, or empty in a multi-field form. */

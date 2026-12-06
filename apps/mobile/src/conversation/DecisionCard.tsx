@@ -2,18 +2,13 @@ import { chatWords } from "@dohc/interface-words/notices";
 import { haptics } from "../haptics";
 import { SymbolView, type SymbolViewProps } from "expo-symbols";
 import { useContext, useEffect, useRef, useState } from "react";
-import {
-  Keyboard,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-  type ViewInstance,
-} from "react-native";
+import { StyleSheet, Text, TextInput, View, type ViewInstance } from "react-native";
+import { KeyboardController, KeyboardEvents } from "react-native-keyboard-controller";
+import { useBackCloses } from "../backCloses";
 import { ActionPill } from "../notices/ActionPill";
 import { useTheme, type Theme } from "../theme";
-import { ripple, TOUCH } from "../touch";
+import { RipplePressable } from "../RipplePressable";
+import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { decisionWord } from "./decisionAnswers";
 import { PollDrafts, type PollSelection } from "./pollDrafts";
 import { RevealAboveComposer } from "./revealAboveComposer";
@@ -87,7 +82,7 @@ export function DecisionCard({
   const hasDecline = canAnswer && answers.decline !== undefined;
   useEffect(() => {
     if (!otherSelected || !reveal) return;
-    const subscription = Keyboard.addListener("keyboardDidShow", () => {
+    const subscription = KeyboardEvents.addListener("keyboardDidShow", () => {
       if (actionsRef.current) reveal(actionsRef.current);
     });
     return () => subscription.remove();
@@ -118,7 +113,7 @@ export function DecisionCard({
     if (otherSelected && otherText.trim().length === 0) {
       shouldFocusOther.current = false;
       updateDraft(null, otherText);
-      Keyboard.dismiss();
+      void KeyboardController.dismiss();
       return;
     }
     shouldFocusOther.current = true;
@@ -130,8 +125,9 @@ export function DecisionCard({
     shouldFocusOther.current = false;
     setOtherError(null);
     updateDraft(null, "");
-    Keyboard.dismiss();
+    void KeyboardController.dismiss();
   };
+  useBackCloses(canAnswer && selection !== null, cancelSelection);
 
   const submitAnswer = async () => {
     if (!canAnswer || submitting || selection === null) return;
@@ -142,7 +138,7 @@ export function DecisionCard({
         const sent = await answers.choose(message, selection.option);
         if (!mountedRef.current || draftKeyRef.current !== currentKey) return;
         if (sent !== false) {
-          Keyboard.dismiss();
+          void KeyboardController.dismiss();
           drafts?.clear(currentKey);
           setSelection(null);
         }
@@ -162,7 +158,7 @@ export function DecisionCard({
       const sent = await answers.answerFreeForm(message, trimmed);
       if (!mountedRef.current || draftKeyRef.current !== currentKey) return;
       if (sent !== false) {
-        Keyboard.dismiss();
+        void KeyboardController.dismiss();
         drafts?.clear(currentKey);
         setSelection(null);
         setOtherText("");
@@ -181,7 +177,7 @@ export function DecisionCard({
       const sent = await answers.decline(message);
       if (!mountedRef.current || draftKeyRef.current !== currentKey) return;
       if (sent !== false) {
-        Keyboard.dismiss();
+        void KeyboardController.dismiss();
         drafts?.clear(currentKey);
         setSelection(null);
         setOtherText("");
@@ -216,8 +212,9 @@ export function DecisionCard({
                 ? theme.ink
                 : theme.muted;
             return (
-              <Pressable
+              <RipplePressable
                 key={option}
+                radius={14}
                 disabled={!canAnswer || submitting}
                 onPress={() => selectOption(option)}
                 android_ripple={canAnswer && !submitting ? ripple(theme) : undefined}
@@ -235,11 +232,13 @@ export function DecisionCard({
                       ? theme.accent
                       : pending || (canAnswer && selected)
                         ? theme.mine
-                        : pressed
-                          ? theme.panel2
-                          : "transparent",
+                        : "transparent",
                     borderColor: selected ? theme.accent : theme.outline,
                   },
+                  !savedSelected &&
+                    !pending &&
+                    !(canAnswer && selected) &&
+                    pressFill(theme, pressed),
                   // On its way: the border dashes, beside the button's busy state, as a pending reaction's does.
                   pending && styles.pending,
                 ]}
@@ -280,11 +279,12 @@ export function DecisionCard({
                     </Text>
                   ) : null}
                 </View>
-              </Pressable>
+              </RipplePressable>
             );
           })}
           {hasFreeForm ? (
-            <Pressable
+            <RipplePressable
+              radius={14}
               disabled={submitting}
               onPress={toggleOther}
               android_ripple={!submitting ? ripple(theme) : undefined}
@@ -294,13 +294,10 @@ export function DecisionCard({
               style={({ pressed }) => [
                 styles.option,
                 {
-                  backgroundColor: otherSelected
-                    ? theme.mine
-                    : pressed
-                      ? theme.panel2
-                      : "transparent",
+                  backgroundColor: otherSelected ? theme.mine : "transparent",
                   borderColor: otherSelected ? theme.accent : theme.outline,
                 },
+                !otherSelected && pressFill(theme, pressed),
               ]}
             >
               <View
@@ -323,7 +320,7 @@ export function DecisionCard({
                   {chatWords.yourOwnAnswer}
                 </Text>
               </View>
-            </Pressable>
+            </RipplePressable>
           ) : null}
           {hasFreeForm && otherSelected ? (
             <View style={styles.otherField}>
@@ -338,6 +335,7 @@ export function DecisionCard({
                 placeholderTextColor={theme.subtle}
                 accessibilityLabel={chatWords.yourOwnAnswer}
                 multiline
+                textAlignVertical="top"
                 autoFocus={shouldFocusOther.current}
                 style={[
                   styles.otherInput,
@@ -365,47 +363,46 @@ export function DecisionCard({
             >
               <View style={styles.pollActionsSide}>
                 {hasDecline ? (
-                  <Pressable
+                  <RipplePressable
+                    radius={12}
                     disabled={submitting}
                     onPress={() => void declinePoll()}
                     android_ripple={!submitting ? ripple(theme) : undefined}
                     accessibilityRole="button"
                     accessibilityLabel={chatWords.decline}
                     accessibilityState={{ disabled: submitting }}
-                    style={({ pressed }) => [
-                      styles.quietButton,
-                      pressed && { backgroundColor: theme.panel2 },
-                    ]}
+                    style={({ pressed }) => [styles.quietButton, pressFill(theme, pressed)]}
                   >
                     <Text style={[styles.quietButtonText, { color: theme.muted }]}>
                       {chatWords.decline}
                     </Text>
-                  </Pressable>
+                  </RipplePressable>
                 ) : null}
               </View>
               <View style={styles.pollActionsSide}>
                 {selection !== null ? (
-                  <Pressable
+                  <RipplePressable
+                    radius={12}
                     disabled={submitting}
                     onPress={cancelSelection}
                     android_ripple={!submitting ? ripple(theme) : undefined}
                     accessibilityRole="button"
                     accessibilityLabel={chatWords.cancel}
                     accessibilityState={{ disabled: submitting }}
-                    style={({ pressed }) => [
-                      styles.quietButton,
-                      pressed && { backgroundColor: theme.panel2 },
-                    ]}
+                    style={({ pressed }) => [styles.quietButton, pressFill(theme, pressed)]}
                   >
                     <Text style={[styles.quietButtonText, { color: theme.muted }]}>
                       {chatWords.cancel}
                     </Text>
-                  </Pressable>
+                  </RipplePressable>
                 ) : null}
-                <Pressable
+                <RipplePressable
+                  radius={TOUCH / 2}
                   disabled={submitting || selection === null}
                   onPress={() => void submitAnswer()}
-                  android_ripple={!submitting && selection !== null ? ripple(theme) : undefined}
+                  android_ripple={
+                    !submitting && selection !== null ? ripple(theme, false, theme.bg) : undefined
+                  }
                   accessibilityRole="button"
                   accessibilityLabel={chatWords.sendAnswer}
                   accessibilityState={{
@@ -414,16 +411,16 @@ export function DecisionCard({
                   }}
                   style={({ pressed }) => [
                     styles.submitButton,
-                    {
-                      backgroundColor: theme.accent,
-                      opacity: submitting || selection === null ? 0.45 : pressed ? 0.85 : 1,
-                    },
+                    { backgroundColor: theme.accent },
+                    submitting || selection === null
+                      ? styles.disabled
+                      : pressOpacity(pressed, 0.85),
                   ]}
                 >
                   <Text style={[styles.submitButtonText, { color: theme.bg }]}>
                     {chatWords.sendAnswer}
                   </Text>
-                </Pressable>
+                </RipplePressable>
               </View>
             </View>
           ) : null}
@@ -556,6 +553,7 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   submitButtonText: { fontSize: 16, fontWeight: "600" },
+  disabled: { opacity: 0.45 },
   pending: { borderStyle: "dashed" },
   optionWords: { flexShrink: 1, gap: 2 },
   optionText: { fontSize: 17, fontWeight: "600" },

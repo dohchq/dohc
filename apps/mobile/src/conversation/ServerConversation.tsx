@@ -18,7 +18,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { Platform, StyleSheet, Text, View } from "react-native";
+import { KeyboardController } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { canWriteFiles } from "../server/fileWrites";
@@ -48,7 +49,7 @@ import {
   useWorkspaceGap,
 } from "../workspace/ListStates";
 import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
-import { Composer, ComposerProblem, outboxProblem } from "./Composer";
+import { Composer, ComposerProblem, dockOffset, outboxProblem } from "./Composer";
 import {
   answerPlace,
   answerRecords,
@@ -1532,7 +1533,7 @@ function Conversation({
                   {...(onViewableItemsChanged
                     ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
                     : {})}
-                  contentContainerStyle={{ paddingBottom: 24 }}
+                  contentContainerStyle={{ paddingBottom: 24 + insets.bottom }}
                   renderItem={({ item }) => renderItem(item)}
                 />
               ) : (
@@ -1546,12 +1547,18 @@ function Conversation({
                   getItemType={itemType}
                   estimatedItemSize={64}
                   {...ends}
-                  keyboardDismissMode="interactive"
+                  keyboardOffset={Math.max(0, dockOffset(insets.bottom).opened)}
+                  keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+                  onScrollBeginDrag={
+                    Platform.OS === "android" ? () => void KeyboardController.dismiss() : undefined
+                  }
                   keyboardShouldPersistTaps="handled"
                   {...(onViewableItemsChanged
                     ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
                     : {})}
-                  contentContainerStyle={{ paddingBottom: (composer ? composerHeight : 0) + 24 }}
+                  contentContainerStyle={{
+                    paddingBottom: composer ? composerHeight + 24 : 24 + insets.bottom,
+                  }}
                   renderItem={({ item }) => renderItem(item)}
                 />
               )}
@@ -1577,7 +1584,11 @@ const kindOf = (kind: ChatGroupKind): ChatKind => (kind === "dm" ? "person" : ki
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  name: { fontSize: 17, fontWeight: "600", maxWidth: 260 },
+  name: {
+    fontSize: 17,
+    fontWeight: "600",
+    ...(Platform.OS === "ios" ? { maxWidth: 260 } : { flexShrink: 1 }),
+  },
   problem: { paddingHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   dayRow: { alignItems: "center", paddingTop: 12, paddingBottom: 6 },
   day: {

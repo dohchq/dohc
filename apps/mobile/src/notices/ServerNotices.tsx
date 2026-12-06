@@ -5,6 +5,7 @@ import { Stack, useIsFocused, useScrollToTop } from "expo-router";
 import { Check } from "lucide-react-native";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
+import { KeyboardController } from "react-native-keyboard-controller";
 import { SettingsButton } from "../account/SettingsButton";
 import { HeaderButton } from "../AndroidHeader";
 import { useAccount } from "../account/AccountProvider";
@@ -105,8 +106,12 @@ export function ServerNotices() {
         keyExtractor={(notice) => notice.id}
         estimatedItemSize={128}
         style={{ backgroundColor: theme.bg }}
+        contentContainerStyle={styles.list}
         contentInsetAdjustmentBehavior="automatic"
-        keyboardDismissMode="interactive"
+        keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+        onScrollBeginDrag={
+          Platform.OS === "android" ? () => void KeyboardController.dismiss() : undefined
+        }
         keyboardShouldPersistTaps="handled"
         refreshing={pulling}
         onRefresh={pull}
@@ -136,6 +141,7 @@ export function ServerNotices() {
 
 // As the sample's empty Notices: iOS's empty-content proportions, a little under the middle of the screen.
 const styles = StyleSheet.create({
+  list: { paddingBottom: 24 },
   empty: { alignItems: "center", gap: 12, paddingTop: 200 },
   emptyText: { fontSize: 20, fontWeight: "600" },
   actions: { flexDirection: "row", alignItems: "center" },

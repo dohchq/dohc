@@ -5,6 +5,7 @@ import { useRouter } from "expo-router";
 import { Bell, BellOff, Bot, Globe, Inbox, Smartphone } from "lucide-react-native";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useSignIn } from "../src/account/AccountProvider";
 import { Mark } from "../src/account/SettingsButton";
 import { useAccountName } from "../src/account/useAccountName";
@@ -58,6 +59,7 @@ const LAUNCH_STEPS: readonly (readonly [LaunchStep, string])[] = [
 
 function SettingsScreen() {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const signIn = useSignIn();
   const { account, outbox, captureQueue, workspaces, reloadWorkspaces, setShowOnPhone, alerts } =
     useAccount();
@@ -115,7 +117,7 @@ function SettingsScreen() {
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
       style={{ backgroundColor: theme.bg }}
-      contentContainerStyle={settingsStyles.page}
+      contentContainerStyle={[settingsStyles.page, { paddingBottom: 48 + insets.bottom }]}
     >
       <SettingsGroup>
         <View style={styles.profileRow}>

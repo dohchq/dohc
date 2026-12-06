@@ -2,8 +2,12 @@ import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { haptics } from "../haptics";
 import { Stack, useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
+import { X } from "lucide-react-native";
 import { useCallback, useEffect, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text } from "react-native";
+import { Platform, Pressable, ScrollView, StyleSheet, Text } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { HeaderButton as AndroidHeaderButton } from "../AndroidHeader";
 import { useAccount } from "../account/AccountProvider";
 import { askDiscardEdits } from "../confirm";
 import type {
@@ -97,6 +101,7 @@ function Editor(props: {
 }) {
   const { store, datasetId, tableId, recordId, revision, revisionSha256, field, kind } = props;
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const [draft, setDraft] = useState<Draft>(() => draftOf(field, props.start));
   const [labels, setLabels] = useState<Readonly<Record<string, string>>>(props.initialLabels);
@@ -135,22 +140,31 @@ function Editor(props: {
       store.relationOptions(tableId, field.fieldId, search, after, signal),
     [store, tableId, field.fieldId],
   );
+  const uploading = upload.uploadingField !== null;
   const header = (
     <Stack.Screen
       options={{
         title: field.name,
-        ...(kind === "relation"
-          ? {
-              headerTransparent: false,
-              headerStyle: { backgroundColor: theme.bg },
-              headerShadowVisible: false,
-            }
-          : {}),
-        headerLeft: () => (
-          <HeaderButton label={confirmWords.cancel} onPress={() => router.back()} />
-        ),
+        headerTransparent: false,
+        headerStyle: { backgroundColor: theme.bg },
+        headerShadowVisible: false,
+        headerLeft: () =>
+          Platform.OS === "android" ? (
+            <AndroidHeaderButton
+              icon={X}
+              label={confirmWords.cancel}
+              onPress={() => router.back()}
+            />
+          ) : (
+            <HeaderButton label={confirmWords.cancel} onPress={() => router.back()} />
+          ),
         headerRight: () => (
-          <HeaderButton label={collectionWords.save} onPress={() => save()} strong />
+          <HeaderButton
+            label={collectionWords.save}
+            onPress={() => save()}
+            disabled={uploading}
+            strong
+          />
         ),
       }}
     />
@@ -173,70 +187,90 @@ function Editor(props: {
       </>
     );
   return (
-    <ScrollView
-      style={{ backgroundColor: theme.bg }}
-      contentInsetAdjustmentBehavior="automatic"
-      contentContainerStyle={styles.screen}
-      keyboardShouldPersistTaps="handled"
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: theme.bg }}
+      behavior={Platform.OS === "android" ? "padding" : undefined}
     >
-      {header}
-      <FieldInput
-        field={field}
-        draft={draft}
-        onChange={setDraft}
-        onSubmit={() => save()}
-        inlineDate
-        autoFocus
-        error={upload.errors[field.fieldId] ?? null}
-        onClearDate={props.current === null || props.current === "" ? null : () => save("")}
-        attachmentName={typeof draft === "string" && draft ? (files[draft] ?? null) : null}
-        uploadingAttachment={upload.uploadingField === field.fieldId}
-        onPickAttachment={kind === "attachment" ? () => void upload.pick(field.fieldId) : undefined}
-        onClearAttachment={
-          kind === "attachment"
-            ? () => {
-                upload.clearField(field.fieldId);
-                setDraft("");
-              }
-            : null
-        }
-        onRetryAttachment={upload.retryable ? upload.retry : null}
-        onOpenAttachment={
-          kind === "attachment" &&
-          typeof draft === "string" &&
-          draft.length > 0 &&
-          draft === props.current
-            ? () =>
-                router.push({
-                  pathname: "/file",
-                  params: {
-                    datasetId,
-                    tableId,
-                    recordId: String(recordId),
-                    ...(typeof recordId === "number" ? { recordIdNum: "1" } : {}),
-                    fieldId: field.fieldId,
-                    fileId: draft,
-                    name: files[draft] ?? collectionWords.attachedFile,
-                  },
-                })
-            : null
-        }
-      />
-    </ScrollView>
+      <ScrollView
+        style={{ backgroundColor: theme.bg }}
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={[styles.screen, { paddingBottom: 16 + insets.bottom }]}
+        keyboardShouldPersistTaps="handled"
+      >
+        {header}
+        <FieldInput
+          field={field}
+          draft={draft}
+          onChange={setDraft}
+          onSubmit={() => save()}
+          inlineDate
+          autoFocus
+          error={upload.errors[field.fieldId] ?? null}
+          onClearDate={props.current === null || props.current === "" ? null : () => save("")}
+          attachmentName={typeof draft === "string" && draft ? (files[draft] ?? null) : null}
+          uploadingAttachment={upload.uploadingField === field.fieldId}
+          onPickAttachment={
+            kind === "attachment" ? () => void upload.pick(field.fieldId) : undefined
+          }
+          onClearAttachment={
+            kind === "attachment"
+              ? () => {
+                  upload.clearField(field.fieldId);
+                  setDraft("");
+                }
+              : null
+          }
+          onRetryAttachment={upload.retryable ? upload.retry : null}
+          onOpenAttachment={
+            kind === "attachment" &&
+            typeof draft === "string" &&
+            draft.length > 0 &&
+            draft === props.current
+              ? () =>
+                  router.push({
+                    pathname: "/file",
+                    params: {
+                      datasetId,
+                      tableId,
+                      recordId: String(recordId),
+                      ...(typeof recordId === "number" ? { recordIdNum: "1" } : {}),
+                      fieldId: field.fieldId,
+                      fileId: draft,
+                      name: files[draft] ?? collectionWords.attachedFile,
+                    },
+                  })
+              : null
+          }
+        />
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
-function HeaderButton(props: { label: string; onPress(): void; strong?: boolean }) {
+function HeaderButton(props: {
+  label: string;
+  onPress(): void;
+  disabled?: boolean;
+  strong?: boolean;
+}) {
   const theme = useTheme();
   return (
     <Pressable
       onPress={props.onPress}
+      disabled={props.disabled}
       hitSlop={8}
-      android_ripple={ripple(theme, true)}
+      android_ripple={ripple(theme)}
       style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
       accessibilityRole="button"
+      accessibilityState={{ disabled: props.disabled }}
     >
-      <Text style={[styles.headerLabel, props.strong ? styles.strong : null, { color: theme.ink }]}>
+      <Text
+        style={[
+          styles.headerLabel,
+          props.strong ? styles.strong : null,
+          { color: props.disabled ? theme.subtle : theme.ink },
+        ]}
+      >
         {props.label}
       </Text>
     </Pressable>
@@ -245,7 +279,13 @@ function HeaderButton(props: { label: string; onPress(): void; strong?: boolean 
 
 const styles = StyleSheet.create({
   screen: { padding: 16, gap: 8 },
-  headerButton: { minHeight: TOUCH, justifyContent: "center", paddingHorizontal: 8 },
+  headerButton: {
+    minHeight: TOUCH,
+    justifyContent: "center",
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    overflow: "hidden",
+  },
   headerLabel: { fontSize: 17 },
   strong: { fontWeight: "600" },
 });

@@ -11,6 +11,7 @@ import { ActionPill } from "../notices/ActionPill";
 import { serverName } from "../server/origin";
 import { workspaceGap, type WorkspaceGap } from "../server/workspaceList";
 import { useTheme } from "../theme";
+import { TOUCH } from "../touch";
 
 // The states a list on a tab shows in its own place, as the desktop's Home and chat list do.
 
@@ -161,7 +162,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    minHeight: 44,
+    minHeight: TOUCH,
     paddingHorizontal: 16,
   },
   hold: { height: 44 },

@@ -2,6 +2,7 @@ import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { useRouter } from "expo-router";
 import { useCallback, useMemo } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { useAccountName } from "../account/useAccountName";
 import { workspaceName } from "../chats/workspaceName";
@@ -26,6 +27,7 @@ import { useConversationWrites, useLocalActions, useOutboxState } from "./useOut
 // known. Errors stay in place.
 export function OutboxRecovery() {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const signIn = useSignIn();
   const { outbox, workspaces, currentWorkspaceId } = useAccount();
@@ -85,7 +87,7 @@ export function OutboxRecovery() {
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
       style={{ backgroundColor: theme.bg }}
-      contentContainerStyle={styles.page}
+      contentContainerStyle={[styles.page, { paddingBottom: 48 + insets.bottom }]}
     >
       {problem ? (
         <View style={styles.inset}>

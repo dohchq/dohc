@@ -7,6 +7,7 @@ import { Stack, useLocalSearchParams, usePreventRemove, useRouter } from "expo-r
 import { EllipsisVertical } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Alert, Platform, StyleSheet, useColorScheme, View } from "react-native";
+import { KeyboardController } from "react-native-keyboard-controller";
 import { WebView } from "react-native-webview";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { HeaderButton } from "../AndroidHeader";
@@ -377,14 +378,19 @@ function SketchScreen({ path }: { path: string }) {
 
   usePreventRemove(editable && webReady && edit.dirty && !leaving, ({ repeat }) => {
     const leave = () => setLeaving(() => repeat);
-    Alert.alert(workspaceWords.sketchUnsavedTitle, workspaceWords.sketchUnsavedBody, [
-      { text: confirmWords.cancel, style: "cancel" },
-      {
-        text: workspaceWords.sketchSave,
-        onPress: () => void performSave().then((ok) => ok && leave()),
-      },
-      { text: documentWords.discardEdits, style: "destructive", onPress: leave },
-    ]);
+    Alert.alert(
+      workspaceWords.sketchUnsavedTitle,
+      workspaceWords.sketchUnsavedBody,
+      [
+        { text: confirmWords.cancel, style: "cancel" },
+        {
+          text: workspaceWords.sketchSave,
+          onPress: () => void performSave().then((ok) => ok && leave()),
+        },
+        { text: documentWords.discardEdits, style: "destructive", onPress: leave },
+      ],
+      { cancelable: true },
+    );
   });
   useEffect(() => leaving?.(), [leaving]);
 
@@ -485,9 +491,12 @@ function SketchScreen({ path }: { path: string }) {
     lifecycle.deletingPath === null;
   const guardDirty = () => {
     if (!dirtyRef.current) return false;
-    Alert.alert(workspaceWords.sketchUnsavedTitle, workspaceWords.sketchUnsavedBody, [
-      { text: confirmWords.cancel, style: "cancel" },
-    ]);
+    Alert.alert(
+      workspaceWords.sketchUnsavedTitle,
+      workspaceWords.sketchUnsavedBody,
+      [{ text: confirmWords.cancel, style: "cancel" }],
+      { cancelable: true },
+    );
     return true;
   };
   const freezeForMutation = async () => {
@@ -495,6 +504,7 @@ function SketchScreen({ path }: { path: string }) {
     setMutating(true);
     saveAbortRef.current?.abort();
     web.current?.injectJavaScript("document.activeElement?.blur?.(); true;");
+    if (Platform.OS === "android") void KeyboardController.dismiss();
   };
   const unfreezeAfterMutation = () => {
     mutatingRef.current = false;

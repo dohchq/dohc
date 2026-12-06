@@ -1,7 +1,9 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import { SymbolView } from "expo-symbols";
 import { useContext, useMemo, useState } from "react";
-import { AccessibilityInfo, Keyboard, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
+import { KeyboardController } from "react-native-keyboard-controller";
+import { useBackCloses } from "../backCloses";
 import { Composer } from "../conversation/Composer";
 import type { Lanes, SubmitOutcome } from "../conversation/conversationWrites";
 import { DecisionCard, statusOf } from "../conversation/DecisionCard";
@@ -63,7 +65,7 @@ export function NoticeAnswer({ answer }: { answer: NoticeAnswerView }) {
   const settle = (outcome: SubmitOutcome) => {
     if (outcome.kind === "kept" || outcome.kind === "withheld") {
       setProblem(null);
-      Keyboard.dismiss();
+      void KeyboardController.dismiss();
     }
     return outcome;
   };
@@ -90,6 +92,12 @@ export function NoticeAnswer({ answer }: { answer: NoticeAnswerView }) {
   const polls = decision.options.length > 0;
   const drafts = useContext(PollDrafts);
   const pollDraftKey = open ? `notice:${editing}:${question.id}` : undefined;
+  const cancelPoll = () => {
+    if (pollDraftKey) drafts?.clear(pollDraftKey);
+    void KeyboardController.dismiss();
+    answer.cancel();
+  };
+  useBackCloses(open && polls, cancelPoll);
   return (
     <View style={styles.answer}>
       {open ? (
@@ -102,15 +110,7 @@ export function NoticeAnswer({ answer }: { answer: NoticeAnswerView }) {
           <Text style={[styles.body, { color: theme.ink }]}>{question.body}</Text>
         </View>
       ) : null}
-      {open && polls ? (
-        <ReplyContext
-          to={to}
-          onCancel={() => {
-            if (pollDraftKey) drafts?.clear(pollDraftKey);
-            answer.cancel();
-          }}
-        />
-      ) : null}
+      {open && polls ? <ReplyContext to={to} onCancel={cancelPoll} /> : null}
       <DecisionCard
         message={asked}
         decision={decision}
@@ -149,7 +149,7 @@ export function NoticeAnswer({ answer }: { answer: NoticeAnswerView }) {
           onSubmit={(_kind, body) => answer.submit(body)}
           onText={answer.keepDraft}
           onCleared={() => {
-            Keyboard.dismiss();
+            void KeyboardController.dismiss();
             answer.cancel();
           }}
           docked={false}

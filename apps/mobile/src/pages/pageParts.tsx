@@ -1,9 +1,10 @@
 import { documentWords } from "@dohc/interface-words/documents";
 import { AlertTriangle, Lock, LoaderCircle } from "lucide-react-native";
 import type { ReactNode } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { Platform, StyleSheet, Text, View } from "react-native";
 import { ActionPill } from "../notices/ActionPill";
 import type { Theme } from "../theme";
+import { TOUCH } from "../touch";
 import { HoldScreen } from "../workspace/ListStates";
 
 // What the sample's page and the server's draw alike: the state mark, the loading cover, and a strip over the text.
@@ -115,8 +116,11 @@ export const pageStyles = StyleSheet.create({
     paddingBottom: 80,
   },
   failureText: { fontSize: 15, lineHeight: 20, textAlign: "center" },
-  headerTitle: { alignItems: "center", maxWidth: 220 },
-  titleTarget: { minHeight: 44, justifyContent: "center", paddingHorizontal: 8 },
+  headerTitle: {
+    alignItems: Platform.OS === "android" ? "flex-start" : "center",
+    maxWidth: 220,
+  },
+  titleTarget: { minHeight: TOUCH, justifyContent: "center", paddingHorizontal: 8 },
   name: { fontSize: 17, fontWeight: "600" },
   mark: { flexDirection: "row", alignItems: "center", gap: 4 },
   markText: { fontSize: 12, fontWeight: "500" },
@@ -128,6 +132,7 @@ export const pageStyles = StyleSheet.create({
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 12,
+    elevation: 6,
     shadowColor: "#000",
     shadowOpacity: 0.14,
     shadowRadius: 16,

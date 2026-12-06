@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -17,6 +18,8 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { ProblemLine } from "../account/ProblemLine";
 import { useShownWorkspaces } from "../chats/Workspaces";
@@ -85,6 +88,7 @@ export function DocumentCollectionScreen() {
 
 function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const problemText = useProblemText();
   const { data } = useAccount();
@@ -245,6 +249,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       ) : null}
       <FlatList
         style={styles.flex}
+        contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
         keyboardShouldPersistTaps="handled"
         data={records}
         keyExtractor={(item) => item.path}
@@ -294,12 +299,14 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
                 ) : (
                   <Pressable
                     onPress={() =>
-                      void choose({
-                        title: item.title,
-                        options: [{ label: confirmWords.delete, destructive: true }],
-                      }).then((idx) => {
-                        if (idx === 0) removeRecord(item);
-                      })
+                      Platform.OS === "android"
+                        ? removeRecord(item)
+                        : void choose({
+                            title: item.title,
+                            options: [{ label: confirmWords.delete, destructive: true }],
+                          }).then((idx) => {
+                            if (idx === 0) removeRecord(item);
+                          })
                     }
                     android_ripple={ripple(theme, true)}
                     style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
@@ -493,40 +500,45 @@ function CreateNameSheet(props: {
       onClose={props.onClose}
       onAction={() => void run()}
     >
-      <ScrollView
-        contentContainerStyle={styles.form}
-        keyboardShouldPersistTaps="handled"
-        automaticallyAdjustKeyboardInsets
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === "android" ? "padding" : undefined}
       >
-        <TextInput
-          value={name}
-          onChangeText={(next) => {
-            setName(next);
-            setError(null);
-            requestId.current = null;
-          }}
-          placeholder={props.placeholder}
-          placeholderTextColor={theme.subtle}
-          editable={!saving}
-          autoFocus
-          returnKeyType="done"
-          onSubmitEditing={() => void run()}
-          accessibilityLabel={props.title}
-          style={[
-            styles.input,
-            {
-              color: theme.ink,
-              backgroundColor: theme.panel,
-              borderColor: error ? theme.danger : theme.line,
-            },
-          ]}
-        />
-        {error ? (
-          <Text style={[styles.fieldError, { color: theme.danger }]} accessibilityRole="alert">
-            {error}
-          </Text>
-        ) : null}
-      </ScrollView>
+        <ScrollView
+          contentContainerStyle={styles.form}
+          keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets
+        >
+          <TextInput
+            value={name}
+            onChangeText={(next) => {
+              setName(next);
+              setError(null);
+              requestId.current = null;
+            }}
+            placeholder={props.placeholder}
+            placeholderTextColor={theme.subtle}
+            editable={!saving}
+            autoFocus
+            returnKeyType="done"
+            onSubmitEditing={() => void run()}
+            accessibilityLabel={props.title}
+            style={[
+              styles.input,
+              {
+                color: theme.ink,
+                backgroundColor: theme.panel,
+                borderColor: error ? theme.danger : theme.line,
+              },
+            ]}
+          />
+          {error ? (
+            <Text style={[styles.fieldError, { color: theme.danger }]} accessibilityRole="alert">
+              {error}
+            </Text>
+          ) : null}
+        </ScrollView>
+      </KeyboardAvoidingView>
     </SheetModal>
   );
 }
@@ -542,26 +554,45 @@ export function PropertyEditorSheet(props: {
   readonly onClose: () => void;
   readonly onSave: (value: RecordValue, labels?: Readonly<Record<string, string>>) => void;
 }) {
+  const { open, field, value, onClose } = props;
+  if (!open || !field) {
+    return (
+      <SheetModal open={false} title="" onClose={onClose}>
+        {null}
+      </SheetModal>
+    );
+  }
+  return (
+    <PropertyEditorBody key={`${field.name}:${JSON.stringify(value)}`} {...props} field={field} />
+  );
+}
+
+function PropertyEditorBody(props: {
+  readonly open: boolean;
+  readonly field: FieldDefinition;
+  readonly value: RecordValue;
+  readonly saving: boolean;
+  readonly allowDismissWhileSaving?: boolean;
+  readonly error: string | null;
+  readonly relationLabels?: Readonly<Record<string, string>>;
+  readonly onClose: () => void;
+  readonly onSave: (value: RecordValue, labels?: Readonly<Record<string, string>>) => void;
+}) {
   const { open, field, value, saving, allowDismissWhileSaving, error, onClose, onSave } = props;
   const theme = useTheme();
   const { data } = useAccount();
   const signIn = useSignIn();
-  const [draft, setDraft] = useState<Draft>("");
-  const [opened, setOpened] = useState("");
+  const [draft, setDraft] = useState<Draft>(() => openedDraft(field, value));
+  const [opened] = useState(() => JSON.stringify(openedDraft(field, value)));
   const [localError, setLocalError] = useState<string | null>(null);
-  const [labels, setLabels] = useState<Readonly<Record<string, string>>>({});
-  useEffect(() => {
-    if (!open || !field) return;
-    const first = openedDraft(field, value);
-    setDraft(first);
-    setOpened(JSON.stringify(first));
-    setLocalError(null);
-    setLabels(toJsonKeyLabels(props.relationLabels));
-  }, [open, field, value]);
+  const [labels, setLabels] = useState<Readonly<Record<string, string>>>(() =>
+    toJsonKeyLabels(props.relationLabels),
+  );
+  const [modalShown, setModalShown] = useState(Platform.OS !== "android");
 
   const loadRelations = useCallback(
     async (term: string, after: RecordCursor | null, signal: AbortSignal) => {
-      if (!data || !field || field.type !== "relation")
+      if (!data || field.type !== "relation")
         return { options: [], next: null, searchUnsupported: false };
       const { value: page } = await readDocumentCollectionRecords(
         signIn.client,
@@ -586,7 +617,7 @@ export function PropertyEditorSheet(props: {
   );
 
   const commit = (nextDraft: Draft = draft) => {
-    if (!field || saving) return;
+    if (saving) return;
     const coerced = coerceDocumentFieldValue(field, nextDraft);
     if (!coerced.ok) {
       setLocalError(coerced.error);
@@ -614,8 +645,8 @@ export function PropertyEditorSheet(props: {
 
   return (
     <SheetModal
-      open={open && field !== null}
-      title={field?.name ?? ""}
+      open={open}
+      title={field.name}
       saving={saving}
       allowDismissWhileSaving={allowDismissWhileSaving}
       savingLabel={collectionWords.saving}
@@ -623,8 +654,9 @@ export function PropertyEditorSheet(props: {
       dirty={JSON.stringify(draft) !== opened}
       onClose={onClose}
       onAction={() => commit()}
+      onShow={() => setModalShown(true)}
     >
-      {field?.type === "relation" ? (
+      {field.type === "relation" ? (
         <>
           {shownError ? (
             <Text
@@ -647,28 +679,34 @@ export function PropertyEditorSheet(props: {
             }}
           />
         </>
-      ) : field ? (
-        <ScrollView
-          contentContainerStyle={styles.form}
-          keyboardShouldPersistTaps="handled"
-          automaticallyAdjustKeyboardInsets
+      ) : (
+        <KeyboardAvoidingView
+          style={styles.flex}
+          behavior={Platform.OS === "android" ? "padding" : undefined}
         >
-          <FieldInput
-            field={fieldSpec(field)}
-            draft={draft}
-            onChange={(next) => {
-              setDraft(next);
-              setLocalError(null);
-            }}
-            onSubmit={() => commit()}
-            inlineDate
-            autoFocus
-            disabled={saving}
-            error={shownError}
-            onClearDate={value === null || value === "" ? null : () => commit("")}
-          />
-        </ScrollView>
-      ) : null}
+          <ScrollView
+            contentContainerStyle={styles.form}
+            keyboardShouldPersistTaps="handled"
+            automaticallyAdjustKeyboardInsets
+          >
+            <FieldInput
+              field={fieldSpec(field)}
+              draft={draft}
+              onChange={(next) => {
+                setDraft(next);
+                setLocalError(null);
+              }}
+              onSubmit={() => commit()}
+              inlineDate
+              deferAutoOpenDate={!modalShown}
+              autoFocus
+              disabled={saving}
+              error={shownError}
+              onClearDate={value === null || value === "" ? null : () => commit("")}
+            />
+          </ScrollView>
+        </KeyboardAvoidingView>
+      )}
     </SheetModal>
   );
 }

@@ -1,5 +1,6 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { fetch } from "expo/fetch";
+import { StatusBar } from "expo-status-bar";
 import {
   createContext,
   useContext,
@@ -437,10 +438,16 @@ export function AccountGate({ children }: { children: ReactNode }) {
   const [onConnect, setOnConnect] = useState(false);
   const showConnect = state.status === "signed-out" || (onConnect && deletion !== "none");
   if (showConnect !== onConnect) setOnConnect(showConnect);
-  if (state.status === "loading") return <View style={{ flex: 1, backgroundColor: theme.bg }} />;
+  if (state.status === "loading")
+    return (
+      <View style={{ flex: 1, backgroundColor: theme.bg }}>
+        <StatusBar style="auto" />
+      </View>
+    );
   if (state.status === "unreadable")
     return (
       <View style={{ flex: 1, backgroundColor: theme.bg, justifyContent: "center", padding: 24 }}>
+        <StatusBar style="auto" />
         <ProblemLine text={accountWords.savedUnreadable} onRetry={() => void account.restore()} />
         {damaged ? (
           <DamagedKept outbox={outbox} live={() => true} onDeleted={() => void account.restore()} />

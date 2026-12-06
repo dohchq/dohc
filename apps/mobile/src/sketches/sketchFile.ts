@@ -31,6 +31,14 @@ export function sketchHtmlUri(): Promise<string> {
           if (!parent.exists) parent.create({ intermediates: true });
         }
         const asset = Asset.fromModule(entry.module);
+        if (
+          asset.downloaded &&
+          asset.localUri?.startsWith("file://") &&
+          !new File(asset.localUri).exists
+        ) {
+          asset.downloaded = false;
+          asset.localUri = null;
+        }
         await asset.downloadAsync();
         const sourceUri = asset.localUri ?? asset.uri;
         if (!sourceUri) throw new Error(`Missing sketch asset ${entry.target}.`);

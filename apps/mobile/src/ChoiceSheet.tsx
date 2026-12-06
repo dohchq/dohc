@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
-import { Modal, Pressable, StyleSheet, Text } from "react-native";
-import Animated, { FadeIn, SlideInDown } from "react-native-reanimated";
+import { useEffect, useRef, useState } from "react";
+import { Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions } from "react-native";
+import Animated, { FadeIn, ReduceMotion, SlideInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { showSheetWith, type Choices } from "./confirm";
 import { useTheme } from "./theme";
@@ -13,23 +13,34 @@ interface Asked {
   answer(index: number | null): void;
 }
 
+const SCRIM_IN = FadeIn.duration(150).reduceMotion(ReduceMotion.System);
+const SHEET_IN = SlideInDown.duration(220).reduceMotion(ReduceMotion.System);
+
 export function ChoiceSheetHost() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
   const [asked, setAsked] = useState<Asked | null>(null);
+  const activeRef = useRef<Asked | null>(null);
   // A second menu asked while one shows replaces it, and the first is cancelled.
-  useEffect(
-    () =>
-      showSheetWith((choices, answer) =>
-        setAsked((current) => {
-          current?.answer(null);
-          return { choices, answer };
-        }),
-      ),
-    [],
-  );
+  useEffect(() => {
+    const off = showSheetWith((choices, answer) => {
+      const previous = activeRef.current;
+      const next: Asked = { choices, answer };
+      activeRef.current = next;
+      setAsked(next);
+      previous?.answer(null);
+    });
+    return () => {
+      off();
+      const pending = activeRef.current;
+      activeRef.current = null;
+      pending?.answer(null);
+    };
+  }, []);
   if (!asked) return null;
   const answer = (index: number | null) => {
+    if (activeRef.current === asked) activeRef.current = null;
     setAsked(null);
     asked.answer(index);
   };
@@ -43,10 +54,7 @@ export function ChoiceSheetHost() {
       navigationBarTranslucent
       onRequestClose={() => answer(null)}
     >
-      <Animated.View
-        entering={FadeIn.duration(150)}
-        style={[styles.scrim, StyleSheet.absoluteFill]}
-      >
+      <Animated.View entering={SCRIM_IN} style={[styles.scrim, StyleSheet.absoluteFill]}>
         <Pressable
           style={StyleSheet.absoluteFill}
           onPress={() => answer(null)}
@@ -55,8 +63,15 @@ export function ChoiceSheetHost() {
         />
       </Animated.View>
       <Animated.View
-        entering={SlideInDown.duration(220)}
-        style={[styles.sheet, { backgroundColor: theme.raised, paddingBottom: insets.bottom + 8 }]}
+        entering={SHEET_IN}
+        style={[
+          styles.sheet,
+          {
+            backgroundColor: theme.raised,
+            paddingBottom: insets.bottom + 8,
+            maxHeight: windowHeight * 0.85,
+          },
+        ]}
         accessibilityViewIsModal
       >
         {title ? (
@@ -65,19 +80,23 @@ export function ChoiceSheetHost() {
           </Text>
         ) : null}
         {message ? <Text style={[styles.message, { color: theme.muted }]}>{message}</Text> : null}
-        {options.map((option, index) => (
-          <Pressable
-            key={option.label}
-            onPress={() => answer(index)}
-            android_ripple={ripple(theme)}
-            accessibilityRole="button"
-            style={styles.row}
-          >
-            <Text style={[styles.label, { color: option.destructive ? theme.danger : theme.ink }]}>
-              {option.label}
-            </Text>
-          </Pressable>
-        ))}
+        <ScrollView bounces={false}>
+          {options.map((option, index) => (
+            <Pressable
+              key={`${index}:${option.label}`}
+              onPress={() => answer(index)}
+              android_ripple={ripple(theme)}
+              accessibilityRole="button"
+              style={styles.row}
+            >
+              <Text
+                style={[styles.label, { color: option.destructive ? theme.danger : theme.ink }]}
+              >
+                {option.label}
+              </Text>
+            </Pressable>
+          ))}
+        </ScrollView>
       </Animated.View>
     </Modal>
   );
@@ -97,6 +116,11 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: 14, fontWeight: "600", paddingHorizontal: 24, paddingBottom: 4 },
   message: { fontSize: 15, lineHeight: 20, paddingHorizontal: 24, paddingBottom: 8 },
-  row: { minHeight: TOUCH + 8, justifyContent: "center", paddingHorizontal: 24 },
+  row: {
+    minHeight: TOUCH + 8,
+    justifyContent: "center",
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+  },
   label: { fontSize: 17 },
 });

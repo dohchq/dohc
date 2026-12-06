@@ -12,6 +12,7 @@ import {
 } from "lucide-react-native";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "../account/AccountProvider";
 import { Button } from "../account/Button";
 import { ProblemLine } from "../account/ProblemLine";
@@ -22,7 +23,7 @@ import { appName, shortVersion, type AppReview, type AppSource } from "../server
 import { phoneWrites } from "../server/phoneWrites";
 import { replacingReview } from "../home/homeModel";
 import { useTheme } from "../theme";
-import { pressFill, ripple } from "../touch";
+import { pressFill, ripple, TOUCH } from "../touch";
 import { HoldRow, ScreenFailure, useHeld } from "../workspace/ListStates";
 import { haptics } from "../haptics";
 import { useProblemText } from "../workspace/useView";
@@ -130,6 +131,7 @@ function Review({
   publicationId: string;
 }) {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const problemText = useProblemText();
   const read = useCallback(() => apps.readReview(publicationId), [apps, publicationId]);
@@ -318,9 +320,16 @@ function Review({
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
       style={{ backgroundColor: theme.bg }}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingBottom: 48 + insets.bottom }]}
     >
-      <Stack.Screen options={{ title: name }} />
+      <Stack.Screen
+        options={{
+          title: name,
+          headerTransparent: false,
+          headerStyle: { backgroundColor: theme.bg },
+          headerShadowVisible: false,
+        }}
+      />
       {state.problem ? (
         <ProblemLine
           text={`${appWords.reviewFailed} ${problemText(state.problem)}`}
@@ -549,7 +558,7 @@ const styles = StyleSheet.create({
   strong: { fontWeight: "600" },
   mark: { fontSize: 15, fontWeight: "400" },
   note: { fontSize: 15, lineHeight: 20 },
-  file: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 },
+  file: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: TOUCH },
   previousRow: {
     flexDirection: "row",
     alignItems: "center",

@@ -23,7 +23,14 @@ import type { CollectionRelation, RecordId } from "../server/phoneCollections";
 import { useTheme } from "../theme";
 import { pressFill, ripple, TOUCH } from "../touch";
 import { useProblemText } from "../workspace/useView";
-import { dateOf, dayOf, rowText, shownValue, type Draft } from "./collectionFields";
+import {
+  dateOf,
+  dayOf,
+  materialPickerDate,
+  rowText,
+  shownValue,
+  type Draft,
+} from "./collectionFields";
 import type { WorkspaceCollections } from "./collectionStore";
 
 type PendingAttachment = {
@@ -192,6 +199,8 @@ export interface FieldInputProps {
   readonly onSubmit?: () => void;
   readonly onClearDate?: (() => void) | null;
   readonly inlineDate?: boolean;
+  /** On Android inside a Modal, wait for Modal.onShow before auto-opening the system date dialog. */
+  readonly deferAutoOpenDate?: boolean;
   readonly autoFocus?: boolean;
   readonly disabled?: boolean;
   readonly error?: string | null;
@@ -215,10 +224,17 @@ export function FieldInput(props: FieldInputProps) {
         <Text style={[styles.text, { color: theme.ink }]}>{field.name}</Text>
         <Switch
           value={draft === true}
-          onValueChange={onChange}
+          onValueChange={(next) => {
+            haptics.toggled(next);
+            onChange(next);
+          }}
           disabled={disabled}
           accessibilityLabel={field.name}
-          trackColor={{ true: theme.accent }}
+          trackColor={{ false: theme.line, true: theme.accent }}
+          thumbColor={
+            Platform.OS === "android" ? (draft === true ? theme.bg : theme.muted) : undefined
+          }
+          ios_backgroundColor={theme.line}
         />
       </View>
     );
@@ -228,6 +244,7 @@ export function FieldInput(props: FieldInputProps) {
         name={field.name}
         day={typeof draft === "string" ? draft : ""}
         inline={props.inlineDate === true}
+        deferAutoOpen={props.deferAutoOpenDate === true}
         disabled={disabled}
         onPick={onChange}
         onClear={disabled ? null : (props.onClearDate ?? null)}
@@ -370,7 +387,9 @@ export function FieldInput(props: FieldInputProps) {
         multiline={field.type === "text"}
         keyboardType={
           field.type === "number"
-            ? "numbers-and-punctuation"
+            ? Platform.OS === "android"
+              ? "numeric"
+              : "numbers-and-punctuation"
             : field.type === "url"
               ? "url"
               : "default"
@@ -413,18 +432,44 @@ function DateInput(props: {
   name: string;
   day: string;
   inline: boolean;
+  deferAutoOpen: boolean;
   disabled: boolean;
   onPick(day: string): void;
   onClear: (() => void) | null;
 }) {
   const theme = useTheme();
   const [expanded, setExpanded] = useState(props.inline);
+  const autoOpened = useRef(false);
   const value = dateOf(props.day) ?? new Date();
   const pick = (_: unknown, picked: Date) => props.onPick(dayOf(picked));
-  const openDialog = () => DateTimePickerAndroid.open({ value, mode: "date", onValueChange: pick });
+  const openDialog = () => {
+    if (props.disabled) return;
+    DateTimePickerAndroid.open({
+      value: materialPickerDate(value),
+      mode: "date",
+      design: "material",
+      onValueChange: pick,
+    });
+  };
   useEffect(() => {
-    if (props.inline && Platform.OS === "android") openDialog();
-  }, []);
+    if (
+      props.inline &&
+      !props.deferAutoOpen &&
+      !props.disabled &&
+      Platform.OS === "android" &&
+      !autoOpened.current
+    ) {
+      autoOpened.current = true;
+      openDialog();
+    }
+  }, [props.inline, props.deferAutoOpen, props.disabled]);
+  useEffect(
+    () => () => {
+      if (Platform.OS === "android")
+        void DateTimePickerAndroid.dismiss("date", "material").catch(() => undefined);
+    },
+    [],
+  );
   const formatted = props.day
     ? rowText(shownValue({ type: "date" }, props.day, {}), props.name)
     : null;

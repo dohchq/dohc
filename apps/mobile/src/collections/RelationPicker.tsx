@@ -2,7 +2,9 @@ import { collectionWords } from "@dohc/interface-words/collections";
 import { haptics } from "../haptics";
 import { Check, Search, X } from "lucide-react-native";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { FlatList, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ProblemLine } from "../account/ProblemLine";
 import { shownProblem } from "../server/client";
 import type {
@@ -33,6 +35,7 @@ export interface RelationPickerProps {
 
 export function RelationPicker(props: RelationPickerProps) {
   const { name, many, selected, labels, load, onChange } = props;
+  const insets = useSafeAreaInsets();
   const theme = useTheme();
   const problemText = useProblemText();
   const [search, setSearch] = useState("");
@@ -134,93 +137,100 @@ export function RelationPicker(props: RelationPickerProps) {
           </Pressable>
         ) : null}
       </View>
-      <FlatList
-        data={options}
-        keyExtractor={(item) => JSON.stringify(item.value)}
-        keyboardShouldPersistTaps="handled"
-        ListHeaderComponent={
-          <>
-            {selected.length > 0 ? (
-              <View style={styles.selected}>
-                {selected.map((item) => {
-                  const key = JSON.stringify(item);
-                  const label = known.current[key] ?? String(item);
-                  return (
-                    <Pressable
-                      key={key}
-                      onPress={() => toggle(item)}
-                      hitSlop={slopTo(36)}
-                      android_ripple={ripple(theme)}
-                      style={({ pressed }) => [
-                        styles.chip,
-                        { backgroundColor: theme.panel2, borderColor: theme.line },
-                        pressOpacity(pressed, 0.7),
-                      ]}
-                      accessibilityRole="button"
-                      accessibilityLabel={`${collectionWords.remove} ${label}`}
-                    >
-                      <Text style={[styles.chipText, { color: theme.ink }]} numberOfLines={1}>
-                        {label}
-                      </Text>
-                      <X size={15} color={theme.muted} strokeWidth={2} />
-                    </Pressable>
-                  );
-                })}
-              </View>
-            ) : null}
-            {limitError ? (
-              <Text style={[styles.error, { color: theme.danger }]} accessibilityRole="alert">
-                {limitError}
-              </Text>
-            ) : null}
-            {problem ? (
-              <View style={styles.pad}>
-                <ProblemLine
-                  text={`${collectionWords.findFailed(name)} ${problemText(problem)}`}
-                  onRetry={() => void fetchPage(search.trim(), null)}
-                />
-              </View>
-            ) : null}
-          </>
-        }
-        renderItem={({ item }) => {
-          const on = pickedKeys.has(JSON.stringify(item.value));
-          return (
-            <RowPressable
-              onPress={() => toggle(item.value, item.label)}
-              android_ripple={ripple(theme)}
-              style={({ pressed }) => [
-                styles.row,
-                { borderColor: theme.line },
-                pressFill(theme, pressed),
-              ]}
-              accessibilityRole={many ? "checkbox" : "radio"}
-              accessibilityState={many ? { checked: on } : { selected: on }}
-            >
-              <Text style={[styles.rowText, { color: theme.ink }]} numberOfLines={2}>
-                {item.label}
-              </Text>
-              {on ? <Check size={20} color={theme.accent} strokeWidth={2} /> : null}
-            </RowPressable>
-          );
-        }}
-        ListEmptyComponent={
-          reading === "first" ? (
-            <HoldRow />
-          ) : problem ? undefined : searchUnsupported ? (
-            <EmptyLine text={collectionWords.searchUnsupported} />
-          ) : (
-            <EmptyLine
-              text={search.trim() ? collectionWords.noMatches : collectionWords.noRecords}
-            />
-          )
-        }
-        ListFooterComponent={reading === "more" ? <HoldRow /> : undefined}
-        onEndReached={() => {
-          if (next && reading === null) void fetchPage(search.trim(), next);
-        }}
-        onEndReachedThreshold={0.5}
-      />
+      <KeyboardAvoidingView
+        style={styles.container}
+        behavior={Platform.OS === "android" ? "padding" : undefined}
+      >
+        <FlatList
+          data={options}
+          keyExtractor={(item) => JSON.stringify(item.value)}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+          contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
+          ListHeaderComponent={
+            <>
+              {selected.length > 0 ? (
+                <View style={styles.selected}>
+                  {selected.map((item) => {
+                    const key = JSON.stringify(item);
+                    const label = known.current[key] ?? String(item);
+                    return (
+                      <Pressable
+                        key={key}
+                        onPress={() => toggle(item)}
+                        hitSlop={slopTo(36)}
+                        android_ripple={ripple(theme)}
+                        style={({ pressed }) => [
+                          styles.chip,
+                          { backgroundColor: theme.panel2, borderColor: theme.line },
+                          pressOpacity(pressed, 0.7),
+                        ]}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${collectionWords.remove} ${label}`}
+                      >
+                        <Text style={[styles.chipText, { color: theme.ink }]} numberOfLines={1}>
+                          {label}
+                        </Text>
+                        <X size={15} color={theme.muted} strokeWidth={2} />
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
+              {limitError ? (
+                <Text style={[styles.error, { color: theme.danger }]} accessibilityRole="alert">
+                  {limitError}
+                </Text>
+              ) : null}
+              {problem ? (
+                <View style={styles.pad}>
+                  <ProblemLine
+                    text={`${collectionWords.findFailed(name)} ${problemText(problem)}`}
+                    onRetry={() => void fetchPage(search.trim(), null)}
+                  />
+                </View>
+              ) : null}
+            </>
+          }
+          renderItem={({ item }) => {
+            const on = pickedKeys.has(JSON.stringify(item.value));
+            return (
+              <RowPressable
+                onPress={() => toggle(item.value, item.label)}
+                android_ripple={ripple(theme)}
+                style={({ pressed }) => [
+                  styles.row,
+                  { borderColor: theme.line },
+                  pressFill(theme, pressed),
+                ]}
+                accessibilityRole={many ? "checkbox" : "radio"}
+                accessibilityState={many ? { checked: on } : { selected: on }}
+              >
+                <Text style={[styles.rowText, { color: theme.ink }]} numberOfLines={2}>
+                  {item.label}
+                </Text>
+                {on ? <Check size={20} color={theme.accent} strokeWidth={2} /> : null}
+              </RowPressable>
+            );
+          }}
+          ListEmptyComponent={
+            reading === "first" ? (
+              <HoldRow />
+            ) : problem ? undefined : searchUnsupported ? (
+              <EmptyLine text={collectionWords.searchUnsupported} />
+            ) : (
+              <EmptyLine
+                text={search.trim() ? collectionWords.noMatches : collectionWords.noRecords}
+              />
+            )
+          }
+          ListFooterComponent={reading === "more" ? <HoldRow /> : undefined}
+          onEndReached={() => {
+            if (next && reading === null) void fetchPage(search.trim(), next);
+          }}
+          onEndReachedThreshold={0.5}
+        />
+      </KeyboardAvoidingView>
     </View>
   );
 }

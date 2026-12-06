@@ -1,7 +1,8 @@
 import { useRouter } from "expo-router";
 import { SymbolView } from "expo-symbols";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { useWorkspaces } from "./chats/Workspaces";
+import { RipplePressable } from "./RipplePressable";
 import { sampleBuild } from "./sampleBuild";
 import { useTheme } from "./theme";
 import { symbolFallback } from "./symbolFallback";
@@ -15,7 +16,8 @@ export function WorkspaceButton() {
   const { current: workspace } = useWorkspaces();
   if (!workspace) return null;
   return (
-    <Pressable
+    <RipplePressable
+      radius={8}
       style={({ pressed }) => [styles.button, sampleBuild ? null : pressOpacity(pressed)]}
       android_ripple={sampleBuild ? undefined : ripple(theme)}
       onPress={sampleBuild ? undefined : () => router.push("/workspaces")}
@@ -34,7 +36,7 @@ export function WorkspaceButton() {
         tintColor={theme.ink}
         fallback={symbolFallback("chevron.down", 11, theme.ink)}
       />
-    </Pressable>
+    </RipplePressable>
   );
 }
 

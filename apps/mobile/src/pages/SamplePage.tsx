@@ -1,13 +1,14 @@
 import { documentWords } from "@dohc/interface-words/documents";
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
-import { AlertTriangle, Check, EllipsisVertical } from "lucide-react-native";
+import { AlertTriangle, Check, EllipsisVertical, MessageSquare } from "lucide-react-native";
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { PixelRatio, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { Directory, File, Paths } from "expo-file-system";
-import { useKeyboardState } from "react-native-keyboard-controller";
+import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
 import { WebView } from "react-native-webview";
 import { PageScrollTop } from "../../modules/page-scroll-top";
 import { HeaderButton } from "../AndroidHeader";
+import { useBackCloses } from "../backCloses";
 import { confirm } from "../confirm";
 import { copyText, useCopiedMark } from "../copy";
 import { demoMode } from "../demo";
@@ -24,6 +25,7 @@ import {
 } from "./pageNotices";
 import { samplePages } from "./sample";
 import { useTheme } from "../theme";
+import { pressOpacity, ripple } from "../touch";
 import {
   explanationOf,
   labelOf,
@@ -109,6 +111,7 @@ export function SamplePage() {
     };
   }, [attempt]);
   const [explaining, setExplaining] = useState(demoMode === "page-deleted-explain");
+  useBackCloses(explaining, () => setExplaining(false));
   const startedAt = useMemo(() => Number(t0) || Date.now(), [t0]);
   // Loading lines cover the page until it reports its first paint, so a slow start is never a blank page.
   const [painted, setPainted] = useState(false);
@@ -154,9 +157,13 @@ export function SamplePage() {
   // keyboard covers and keeps the caret above it.
   const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
   useEffect(() => {
+    if (!painted) return;
     web.current?.injectJavaScript(`window.__dohcKeyboard?.(${keyboardHeight}); true;`);
-  }, [keyboardHeight]);
-  const endEditing = () => web.current?.injectJavaScript("window.__dohcEndEditing?.(); true;");
+  }, [keyboardHeight, painted]);
+  const endEditing = () => {
+    web.current?.injectJavaScript("window.__dohcEndEditing?.(); true;");
+    if (Platform.OS === "android") void KeyboardController.dismiss();
+  };
   // A large file has no editor, and a page that didn't load has no web view: both copy the text as it was read.
   const [copied, markCopied] = useCopiedMark();
   const copyShown = (text: string) => {
@@ -303,7 +310,12 @@ export function SamplePage() {
             markKey ? (
               <Pressable
                 onPress={() => setExplaining((value) => !value)}
-                style={[styles.headerTitle, styles.titleTarget]}
+                android_ripple={ripple(theme)}
+                style={({ pressed }) => [
+                  styles.headerTitle,
+                  styles.titleTarget,
+                  pressOpacity(pressed),
+                ]}
                 accessibilityRole="button"
                 accessibilityLabel={`${name}, ${labelOf(markKey)}`}
                 accessibilityValue={{ text: explanationOf(markKey) }}
@@ -328,11 +340,18 @@ export function SamplePage() {
                   typing ? (
                     <HeaderButton label="Done" onPress={endEditing} />
                   ) : (
-                    <HeaderButton
-                      icon={copied ? Check : EllipsisVertical}
-                      label={documentWords.documentActions}
-                      onPress={() => void documentActions({ copyMarkdown })}
-                    />
+                    <View style={{ flexDirection: "row", alignItems: "center" }}>
+                      <HeaderButton
+                        icon={MessageSquare}
+                        label={documentWords.openChat(name)}
+                        onPress={() => router.back()}
+                      />
+                      <HeaderButton
+                        icon={copied ? Check : EllipsisVertical}
+                        label={documentWords.documentActions}
+                        onPress={() => void documentActions({ copyMarkdown })}
+                      />
+                    </View>
                   )
               : undefined,
         }}

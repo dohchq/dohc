@@ -458,6 +458,7 @@ export function SheetModal(props: {
   readonly actionLabel?: string;
   readonly onClose: () => void;
   readonly onAction?: () => void;
+  readonly onShow?: () => void;
   readonly children: ReactNode;
 }) {
   const theme = useTheme();
@@ -477,6 +478,10 @@ export function SheetModal(props: {
       visible={props.open}
       animationType="slide"
       presentationStyle="pageSheet"
+      statusBarTranslucent
+      navigationBarTranslucent
+      backdropColor={theme.bg}
+      onShow={props.onShow}
       onRequestClose={close}
     >
       {props.open ? (
@@ -494,7 +499,7 @@ export function SheetModal(props: {
             <Pressable
               onPress={close}
               disabled={!canDismiss}
-              android_ripple={ripple(theme, true)}
+              android_ripple={ripple(theme)}
               style={({ pressed }) => [styles.btn, styles.side, pressOpacity(pressed)]}
               accessibilityRole="button"
             >
@@ -512,7 +517,7 @@ export function SheetModal(props: {
             ) : props.actionLabel && props.onAction ? (
               <Pressable
                 onPress={props.onAction}
-                android_ripple={ripple(theme, true)}
+                android_ripple={ripple(theme)}
                 style={({ pressed }) => [
                   styles.btn,
                   styles.side,
@@ -656,7 +661,13 @@ const styles = StyleSheet.create({
   },
   side: { minWidth: 84 },
   right: { alignItems: "flex-end" },
-  btn: { minHeight: TOUCH, justifyContent: "center", paddingHorizontal: 12 },
+  btn: {
+    minHeight: TOUCH,
+    justifyContent: "center",
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    overflow: "hidden",
+  },
   btnText: { fontSize: 17 },
   strong: { fontWeight: "600" },
   title: { flex: 1, textAlign: "center", fontSize: 17, fontWeight: "600" },

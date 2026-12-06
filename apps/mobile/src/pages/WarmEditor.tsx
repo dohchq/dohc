@@ -8,18 +8,22 @@ import { editorFolderUri, editorHtmlUri } from "./editorFile";
 // content process from cold. It renders nothing, and never takes a status-bar tap from the page in front. When its web
 // process dies, as when an app on Android uses up the shared one, it starts again once dohc is in front, so a phone
 // short of memory in the background isn't asked again and again.
+const MAX_RESTARTS = 3;
+
 export function WarmEditor() {
   const [uri, setUri] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [lives, setLives] = useState(0);
   const [gone, setGone] = useState(false);
   useEffect(() => {
-    if (!gone) return;
+    if (!gone || lives >= MAX_RESTARTS) return;
     // The editor's files may have been cleared meanwhile; asking for them again puts them back. If that fails, as on a
     // full disk, the next return to the front tries again.
+    let active = true;
     const again = () =>
       void editorHtmlUri().then(
         (next) => {
+          if (!active) return;
           setUri(next);
           setLoaded(false);
           setLives((count) => count + 1);
@@ -31,13 +35,25 @@ export function WarmEditor() {
     const subscription = AppState.addEventListener("change", (next) => {
       if (next === "active") again();
     });
-    return () => subscription.remove();
-  }, [gone]);
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, [gone, lives]);
   const restart = () => setGone(true);
   useEffect(() => {
-    void editorHtmlUri().then(setUri);
+    let active = true;
+    void editorHtmlUri().then(
+      (next) => {
+        if (active) setUri(next);
+      },
+      () => undefined,
+    );
+    return () => {
+      active = false;
+    };
   }, []);
-  if (!uri) return null;
+  if (!uri || gone) return null;
   return (
     <View
       style={styles.hidden}

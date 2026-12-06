@@ -27,7 +27,17 @@ import { KeyboardProvider } from "react-native-keyboard-controller";
 import { AccountGate, AccountProvider, useAccount } from "../src/account/AccountProvider";
 import { demoMode } from "../src/demo";
 import { NoticesProvider, useOptionalNoticesActions } from "../src/notices/NoticesState";
-import { HideToast, ShowToast, Toast, useShowToast, type ToastMessage } from "../src/notices/Toast";
+import {
+  HideToast,
+  NO_TOAST_DOCK,
+  SetToastDock,
+  ShowToast,
+  Toast,
+  ToastDockValue,
+  useShowToast,
+  type ToastDock,
+  type ToastMessage,
+} from "../src/notices/Toast";
 import {
   clearUndoToast,
   closeToast,
@@ -120,26 +130,48 @@ function ToastHost({ signedIn, children }: { signedIn: boolean; children: ReactN
   const hide = useCallback((id: string) => setSlots((current) => hideToast(current, id)), []);
   const close = useCallback(() => setSlots(closeToast), []);
   const clearUndo = useCallback(() => setSlots(clearUndoToast), []);
+  const docksRef = useRef<Map<symbol, ToastDock>>(new Map());
+  const [dock, setDock] = useState<ToastDock>(NO_TOAST_DOCK);
+  const registerDock = useCallback((next: ToastDock) => {
+    const token = Symbol();
+    const sync = () => {
+      let active = NO_TOAST_DOCK;
+      for (const entry of docksRef.current.values()) active = entry;
+      setDock((prev) =>
+        prev.height === active.height && prev.openedOffset === active.openedOffset ? prev : active,
+      );
+    };
+    docksRef.current.set(token, next);
+    sync();
+    return () => {
+      docksRef.current.delete(token);
+      sync();
+    };
+  }, []);
   const pathname = usePathname();
   const segments = useSegments();
   const aboveTabs = segments[0] === "(tabs)";
   return (
     <ShowToast value={show}>
       <HideToast value={hide}>
-        <NoticesProvider>
-          <View style={{ flex: 1 }}>
-            {signedIn ? <SignedInToastEffects clearUndo={clearUndo} /> : null}
-            {children}
-            {slots.shown && (pathname !== "/notices" || slots.shown.holdsUndo) ? (
-              <Toast
-                key={slots.shown.id ?? slots.shown.title}
-                message={slots.shown}
-                aboveTabs={aboveTabs}
-                onClose={close}
-              />
-            ) : null}
-          </View>
-        </NoticesProvider>
+        <SetToastDock value={registerDock}>
+          <ToastDockValue value={dock}>
+            <NoticesProvider>
+              <View style={{ flex: 1 }}>
+                {signedIn ? <SignedInToastEffects clearUndo={clearUndo} /> : null}
+                {children}
+                {slots.shown && (pathname !== "/notices" || slots.shown.holdsUndo) ? (
+                  <Toast
+                    key={slots.shown.id ?? slots.shown.title}
+                    message={slots.shown}
+                    aboveTabs={aboveTabs}
+                    onClose={close}
+                  />
+                ) : null}
+              </View>
+            </NoticesProvider>
+          </ToastDockValue>
+        </SetToastDock>
       </HideToast>
     </ShowToast>
   );
@@ -179,85 +211,83 @@ export default function RootLayout() {
   const app = (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <ThemeProvider value={navigationTheme}>
-        <KeyboardProvider>
-          <StatusBar style="auto" />
-          <Stack screenOptions={{ headerBackButtonDisplayMode: "minimal" }}>
-            <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-            <Stack.Screen name="checks" options={{ title: "dohc checks" }} />
-            <Stack.Screen name="chat/[id]" />
-            {/* An agent's card: a sheet that fits its lines and closes by swiping down or tapping outside it. */}
-            <Stack.Screen
-              name="agent-card"
-              options={{
-                presentation: "formSheet",
-                sheetAllowedDetents: "fitToContents",
-                sheetGrabberVisible: true,
-                sheetCornerRadius: sheetCorner,
-                headerShown: false,
-                contentStyle: sheetContent,
-              }}
-            />
-            <Stack.Screen
-              name="settings"
-              options={{
-                title: accountWords.settings,
-                headerShadowVisible: false,
-                ...(Platform.OS === "ios"
-                  ? {
-                      headerLargeTitle: true,
-                      headerTransparent: true,
-                      headerLargeTitleShadowVisible: false,
-                      headerTintColor: theme.ink,
-                    }
-                  : {}),
-              }}
-            />
-            <Stack.Screen
-              name="settings-notifications"
-              options={{ title: accountWords.alerts, headerShadowVisible: false }}
-            />
-            <Stack.Screen
-              name="settings-sessions"
-              options={{ title: accountWords.sessions, headerShadowVisible: false }}
-            />
-            <Stack.Screen
-              name="settings-agents"
-              options={{ title: accountWords.agents, headerShadowVisible: false }}
-            />
-            <Stack.Screen name="search" options={{ title: workspaceWords.search }} />
-            <Stack.Screen name="outbox" options={{ title: chatWords.messagesOnPhone }} />
-            <Stack.Screen name="app-review" options={{ title: appWords.review }} />
-            {/* A record's field, changed in a sheet with Cancel and Save in its header. */}
-            <Stack.Screen name="collection-field" options={{ presentation: "modal" }} />
-            {/* The app runs under its own name, without the swipe back that the app's own swipes would meet. */}
-            <Stack.Screen name="app-run" options={{ gestureEnabled: false }} />
-            <Stack.Screen name="sketch" options={{ gestureEnabled: false }} />
-            <Stack.Screen name="file" />
-            <Stack.Screen
-              name="workspaces"
-              options={{
-                presentation: "formSheet",
-                sheetAllowedDetents: "fitToContents",
-                sheetGrabberVisible: true,
-                sheetCornerRadius: sheetCorner,
-                headerShown: false,
-                contentStyle: sheetContent,
-              }}
-            />
-          </Stack>
-          {/* Design review only: page-fonts-missing opens a page whose font files are gone, so no warm web view may have
+        <StatusBar style="auto" />
+        <Stack screenOptions={{ headerBackButtonDisplayMode: "minimal" }}>
+          <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen name="checks" options={{ title: "dohc checks" }} />
+          <Stack.Screen name="chat/[id]" />
+          {/* An agent's card: a sheet that fits its lines and closes by swiping down or tapping outside it. */}
+          <Stack.Screen
+            name="agent-card"
+            options={{
+              presentation: "formSheet",
+              sheetAllowedDetents: "fitToContents",
+              sheetGrabberVisible: true,
+              sheetCornerRadius: sheetCorner,
+              headerShown: false,
+              contentStyle: sheetContent,
+            }}
+          />
+          <Stack.Screen
+            name="settings"
+            options={{
+              title: accountWords.settings,
+              headerShadowVisible: false,
+              ...(Platform.OS === "ios"
+                ? {
+                    headerLargeTitle: true,
+                    headerTransparent: true,
+                    headerLargeTitleShadowVisible: false,
+                    headerTintColor: theme.ink,
+                  }
+                : {}),
+            }}
+          />
+          <Stack.Screen
+            name="settings-notifications"
+            options={{ title: accountWords.alerts, headerShadowVisible: false }}
+          />
+          <Stack.Screen
+            name="settings-sessions"
+            options={{ title: accountWords.sessions, headerShadowVisible: false }}
+          />
+          <Stack.Screen
+            name="settings-agents"
+            options={{ title: accountWords.agents, headerShadowVisible: false }}
+          />
+          <Stack.Screen name="search" options={{ title: workspaceWords.search }} />
+          <Stack.Screen name="outbox" options={{ title: chatWords.messagesOnPhone }} />
+          <Stack.Screen name="app-review" options={{ title: appWords.review }} />
+          {/* A record's field, changed in a sheet with Cancel and Save in its header. */}
+          <Stack.Screen name="collection-field" options={{ presentation: "modal" }} />
+          {/* The app runs under its own name, without the swipe back that the app's own swipes would meet. */}
+          <Stack.Screen name="app-run" options={{ gestureEnabled: false }} />
+          <Stack.Screen name="sketch" options={{ gestureEnabled: false }} />
+          <Stack.Screen name="file" />
+          <Stack.Screen
+            name="workspaces"
+            options={{
+              presentation: "formSheet",
+              sheetAllowedDetents: "fitToContents",
+              sheetGrabberVisible: true,
+              sheetCornerRadius: sheetCorner,
+              headerShown: false,
+              contentStyle: sheetContent,
+            }}
+          />
+        </Stack>
+        {/* Design review only: page-fonts-missing opens a page whose font files are gone, so no warm web view may have
               loaded them first. launch-plain-cold times a launch without the warm web view. */}
-          {demoMode === "page-fonts-missing" || demoMode === "launch-plain-cold" ? null : (
-            <WarmEditor />
-          )}
-        </KeyboardProvider>
+        {demoMode === "page-fonts-missing" || demoMode === "launch-plain-cold" ? null : (
+          <WarmEditor />
+        )}
       </ThemeProvider>
     </GestureHandlerRootView>
   );
   // Any build without sample data signs in to a server first. Android's menu sheet sits outside the gate, so Connect's
   // menus have it too.
   return (
-    <>
+    <KeyboardProvider>
       {sampleBuild ? (
         <ToastHost signedIn={false}>{app}</ToastHost>
       ) : (
@@ -271,6 +301,6 @@ export default function RootLayout() {
         </AccountProvider>
       )}
       {Platform.OS === "android" ? <ChoiceSheetHost /> : null}
-    </>
+    </KeyboardProvider>
   );
 }

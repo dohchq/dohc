@@ -89,6 +89,7 @@ import {
   isPdfMagic,
   MAX_TEXT_PREVIEW_BYTES,
   pickDocument,
+  safeCachedFileName,
   safeUploadContentType,
   sanitizeUploadFileName,
   writeCachedBinary,
@@ -191,10 +192,30 @@ describe("binary preview classification and safety", () => {
 });
 
 describe("binary cache hygiene on Sign out and sign-in changes", () => {
+  it("preserves safe readable filenames inside isolated UUID slots and cleans them up", async () => {
+    expect(safeCachedFileName("brochure.pdf")).toBe("brochure.pdf");
+    expect(safeCachedFileName("docs/trip/photo 1.png")).toBe("photo 1.png");
+    expect(safeCachedFileName("../../../etc/passwd")).toBe("passwd");
+    expect(safeCachedFileName("CON.pdf")).toBe("file.pdf");
+    expect(safeCachedFileName("...hidden")).toBe("hidden");
+    expect(safeCachedFileName('bad<>:"|?*.txt')).toBe("bad_______.txt");
+
+    const cached = await writeCachedBinary("brochure.pdf", new Uint8Array([1, 2, 3]));
+    expect(cached).not.toBeNull();
+    expect(cached!.uri).toMatch(
+      new RegExp(`^file:///cache/${BINARY_CACHE_DIR}/[^/]+/brochure\\.pdf$`),
+    );
+    expect(files.has(cached!.uri)).toBe(true);
+    cached!.remove();
+    expect(files.has(cached!.uri)).toBe(false);
+  });
+
   it("wipes the scoped cache directory on Sign out and on 401 sign-in end, and discards late writes racing clear", async () => {
     const cached = await writeCachedBinary("receipt.pdf", new Uint8Array([1, 2, 3]));
     expect(cached).not.toBeNull();
-    expect(cached!.uri).toMatch(new RegExp(`^file:///cache/${BINARY_CACHE_DIR}/.*\\.pdf$`));
+    expect(cached!.uri).toMatch(
+      new RegExp(`^file:///cache/${BINARY_CACHE_DIR}/[^/]+/receipt\\.pdf$`),
+    );
     expect(files.has(cached!.uri)).toBe(true);
 
     const server = testServer();

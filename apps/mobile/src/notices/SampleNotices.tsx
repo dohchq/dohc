@@ -5,6 +5,7 @@ import { useHeaderHeight } from "expo-router/react-navigation";
 import { Check } from "lucide-react-native";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { AccessibilityInfo, Platform, StyleSheet, Text, View } from "react-native";
+import { KeyboardController } from "react-native-keyboard-controller";
 import { File, Paths } from "expo-file-system";
 import { BarBand, nativeBarBand } from "../../modules/bar-band";
 import { demoMode, demoScroll } from "../demo";
@@ -147,9 +148,16 @@ export function SampleNotices() {
       {...band.scrollHandlers}
       onItemSizeChanged={onItemSizeChanged}
       // Room for the keyboard under an open free answer, so even the last row's field and Send can rise above it.
-      contentInset={{ bottom: answering ? keyboardHeight : 0 }}
+      contentInset={Platform.OS === "ios" ? { bottom: answering ? keyboardHeight : 0 } : undefined}
+      contentContainerStyle={
+        Platform.OS === "android"
+          ? { paddingBottom: (answering ? keyboardHeight : 0) + 24 }
+          : undefined
+      }
+      keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
       onScrollBeginDrag={() => {
         openFrozen.current = true;
+        if (Platform.OS === "android") void KeyboardController.dismiss();
         band.scrollHandlers.onScrollBeginDrag();
       }}
       // The space's key carries its height, so the list never reuses a size it cached for an earlier height.
