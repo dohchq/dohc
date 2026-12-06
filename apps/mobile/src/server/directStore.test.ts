@@ -2,7 +2,7 @@ import type { DirectConversation, DirectMessage } from "@dohc/security-contract/
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { presentDirectNotices } from "../notices/directNotices";
 import { createCacheRows } from "./cacheRows";
-import { createServerClient, ServerError, type Fetch } from "./client";
+import { createServerClient, ServerError, shownProblem, type Fetch } from "./client";
 import {
   createDirectStore,
   directShownThrough,
@@ -549,31 +549,86 @@ describe("DirectStore", () => {
     store.stop();
   });
 
-  it("does not arm automatic history reload on non-offline history failures while directState is live", async () => {
-    const c1 = conversation("c-1", 4, "hi", 0);
+  it("surfaces a retryable history problem over cached history on HTTP 500 without auto-retrying until Try again", async () => {
+    const disk = keptDisk();
+    const cacheRows = createCacheRows(disk.cache.launch());
+    const msg1: DirectMessage = {
+      seq: 1,
+      messageId: "m-1",
+      authorId: "user-2",
+      authorName: "Sam",
+      body: "cached message",
+      createdAtMs: 1_700_000_001_000,
+    };
+    const msg2: DirectMessage = {
+      seq: 2,
+      messageId: "m-2",
+      authorId: "user-2",
+      authorName: "Sam",
+      body: "newer message",
+      createdAtMs: 1_700_000_002_000,
+    };
+    let failHistory = false;
+    let historyCalls = 0;
     const fetch: Fetch = (url) => {
       if (url.endsWith("/sync/direct/conversations")) {
-        return okJson({ revision: 1, conversations: [c1] });
+        return okJson({
+          revision: 2,
+          conversations: [conversation("c-1", failHistory ? 2 : 1, "newer message", 0)],
+        });
       }
-      return Promise.resolve({ status: 500, json: async () => ({}) });
+      historyCalls += 1;
+      if (failHistory) return Promise.resolve({ status: 500, json: async () => ({}) });
+      return okJson({
+        conversationId: "c-1",
+        messages: historyCalls === 1 ? [msg1] : [msg1, msg2],
+        more: false,
+      });
     };
-    const store = createDirectStore({ signIn: makeSignIn(fetch) });
+    const store = createDirectStore({ signIn: makeSignIn(fetch), cache: cacheRows });
+    await store.refresh();
+    await store.readMessages("c-1");
+    await cacheRows.flush();
+
+    // Cached history [msg1] is visible, list preview advances to seq 2, and history read fails with 500.
+    failHistory = true;
     await store.refresh();
     expect(store.state().live).toBe(true);
+    expect(store.state().problem).toBeNull();
+    expect((await store.cachedMessages("c-1"))?.messages).toEqual([msg1]);
 
-    // Non-offline 500 on history read keeps directState.live === true so reconnect is not armed.
-    await expect(store.readMessages("c-1")).rejects.toThrow();
+    let caught: unknown;
+    try {
+      await store.readMessages("c-1");
+    } catch (error) {
+      caught = error;
+    }
+    const historyProblem = shownProblem(caught);
+    expect(historyProblem).not.toBeNull();
+    // directState stays live with null problem, so activeProblem falls back to historyProblem (<ProblemLine> + Try again).
     expect(store.state().live).toBe(true);
+    expect(store.state().problem ?? historyProblem).toBe(historyProblem);
+    // Automatic reload stays paused while historyProblem is set (even though lastSeq 2 > shownThrough 1).
     expect(
       shouldReloadDirectHistory({
         activeId: "c-1",
         directLive: store.state().live,
         needsReload: false,
-        lastSeq: 4,
-        shownThrough: null,
-        endSeq: 0,
+        historyProblem,
+        lastSeq: 2,
+        shownThrough: 1,
+        endSeq: 1,
       }),
     ).toBe(false);
+    const callsAfterFailure = historyCalls;
+
+    // Explicit Try again succeeds, clears historyProblem, and refreshes cached history to [msg1, msg2].
+    failHistory = false;
+    const recovered = await store.readMessages("c-1");
+    expect(historyCalls).toBe(callsAfterFailure + 1);
+    expect(recovered.messages).toEqual([msg1, msg2]);
+    await cacheRows.flush();
+    expect((await store.cachedMessages("c-1"))?.messages).toEqual([msg1, msg2]);
     store.stop();
   });
 
