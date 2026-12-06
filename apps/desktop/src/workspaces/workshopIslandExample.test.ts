@@ -152,7 +152,9 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, and read b
   await refused("bay", "strait-floor-1");
   await invoke("move", { line: 2, version: plank.version, from: "bay", to: "ledge" });
   await refused("ledge", "bay-floor");
-  await refused("ledge", "pack");
+  await expect(
+    invoke("move", { line: 2, version: plank.version, from: "ledge", to: "pack" }),
+  ).rejects.toMatchObject({ refusal: { message: "Hands can't reach that from here." } });
   await invoke("move", { line: 2, version: plank.version, from: "ledge", to: "bay" });
   await invoke("move", { line: 2, version: plank.version, from: "bay", to: "bay-floor" });
   await refused("bay-floor", "pack");
@@ -177,7 +179,7 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, and read b
   await invoke("rewrite", {
     id: 3,
     expectedVersion: (await line(3)).version,
-    values: { [WORD]: "bottle" },
+    values: { [WORD]: "A Bottle!" },
   });
   await expect(invoke("open", { line: 3 })).resolves.toEqual({ bottle: 1, line: 3 });
   await expect(invoke("open", { line: 2 })).rejects.toMatchObject({

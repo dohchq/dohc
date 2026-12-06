@@ -170,7 +170,9 @@ function App() {
   const [burst, setBurst] = useState(false);
   const [caption, setCaption] = useState<Shown | null>(null);
   const [pointer, setPointer] = useState<Pointer | null>(null);
-  const [parcel, setParcel] = useState<string | null>(null);
+  const [parcel, setParcel] = useState<{ readonly line: number; readonly word: string } | null>(
+    null,
+  );
   const [title, setTitle] = useState(false);
   const [ending, setEnding] = useState(false);
   // Bottles wait for the morning card to close, and their last card can be put away.
@@ -416,9 +418,16 @@ function App() {
           topic = asked && !state.toldCurrent ? topic : null;
           if (topic) state.toldCurrent = true;
         }
-        // A word the island doesn't know is said even over a beat's intro, and its card goes once the word does.
-        if (write.kind === "rewrite" && step.fromWord)
-          setParcel((word) => (word === step.fromWord ? null : word));
+        // A word the island doesn't know is said even over a beat's intro, and its card follows its line until the
+        // island knows the word.
+        if (write.kind === "rewrite")
+          setParcel((card) =>
+            card?.line !== write.line
+              ? card
+              : kindOf(WORLD, write.word).known
+                ? null
+                : { line: write.line, word: write.word },
+          );
         if (write.kind === "rewrite" && write.law === "visitor" && !kindOf(WORLD, write.word).known)
           say(reaction("parcel", write.word), true);
         else if (topic) say(reaction(topic));
@@ -442,7 +451,7 @@ function App() {
         break;
       case "parcel":
         audio.current?.sfx("parcel");
-        setParcel(event.word);
+        setParcel({ line: event.line, word: event.word });
         break;
     }
   };
@@ -795,8 +804,7 @@ function App() {
       say(now.read === MESSAGES.length ? [solved, BOTTLES_DONE] : solved, true);
       const took = now.took[now.read - 1] ?? 0;
       const par = MESSAGES[now.read - 1]!.par;
-      const score = took < par ? "Under par." : took === par ? "At par." : "Over par.";
-      setResult(`Bottle ${now.read}: ${lineCount(took)}. Par ${par}. ${score}`);
+      setResult(`Bottle ${now.read}: ${lineCount(took)}. Par ${par}. ${verdict(took, par)}`);
       audio.current?.sfx("bell");
       audio.current?.resolve();
     } else if (now.open && now.open.line !== last?.open?.line)
@@ -1025,9 +1033,9 @@ function App() {
       )}
       {parcel && (
         <div className="island-card island-parcel" role="dialog" aria-label="An unknown word">
-          <p>The island doesn't know "{parcel}". Yet.</p>
+          <p>The island doesn't know "{parcel.word}". Yet.</p>
           <div className="island-card-actions">
-            <button type="button" onClick={() => void copy(agentRequest(parcel))}>
+            <button type="button" onClick={() => void copy(agentRequest(parcel.word))}>
               {copied ? "Copied" : "Copy a request for your agent"}
             </button>
             <button type="button" className="quiet" onClick={() => setParcel(null)}>
@@ -1123,6 +1131,8 @@ function App() {
 }
 
 const lineCount = (count: number) => `${count} ${count === 1 ? "line" : "lines"}`;
+const verdict = (took: number, par: number) =>
+  took < par ? "Under par." : took === par ? "At par." : "Over par.";
 
 function BottleCard(props: {
   bottle: Bottles;
@@ -1156,7 +1166,7 @@ function BottleCard(props: {
             <li key={each.text}>
               {each.text}{" "}
               <span className="island-bottle-count">
-                {lineCount(took[index] ?? 0)}, par {each.par}
+                {lineCount(took[index] ?? 0)}, par {each.par}. {verdict(took[index] ?? 0, each.par)}
               </span>
             </li>
           ))}

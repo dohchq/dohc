@@ -776,7 +776,12 @@
     if (!allowed || input.to === input.from)
       ctx.refuse("invalid_input", "That isn't a place on the island.");
     if (!reaches(input.from, input.to))
-      ctx.refuse("invalid_input", "Only the sea or the gull puts things there.");
+      ctx.refuse(
+        "invalid_input",
+        input.to === "pack"
+          ? "Hands can't reach that from here."
+          : "Only the sea or the gull puts things there.",
+      );
     const current = ctx.db.query('SELECT "place","_record_version" FROM "things" WHERE "line"=?', [
       input.line,
     ])[0];
@@ -802,8 +807,16 @@
   // The bottles the island has opened, one row each, so a read bottle and its count outlast a reload or a rewrite.
   // Keep in step with MESSAGES in game/bottles.ts.
   const BOTTLES = 5;
-  const SEALED = "bottle";
   const EMPTY = "empty bottle";
+  // "A Bottle!" is a bottle to the game (kindOf in game/world.ts), so it opens here too. An empty one doesn't.
+  function sealed(word) {
+    const words = word
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s-]/gu, " ")
+      .trim()
+      .split(/\s+/);
+    return /^bottles?$/.test(words.at(-1)) && words.at(-2) !== "empty";
+  }
   // An empty fills and sinks just off the shore it washed up on, so read bottles don't bury what's written next.
   const SINKS_TO = {
     beach: "bay-floor",
@@ -838,7 +851,7 @@
     if (opened >= BOTTLES) ctx.refuse("bottles_read", "Every bottle has been read.");
     const opening = ctx.db.query('SELECT "word" FROM "things" WHERE "line"=?', [input.line])[0];
     if (!opening) ctx.refuse("not_found", "This record no longer exists. Refresh the table.");
-    if (opening.word !== SEALED) ctx.refuse("invalid_input", "Only a bottle opens.");
+    if (!sealed(opening.word)) ctx.refuse("invalid_input", "Only a bottle opens.");
     const { last } = ctx.db.query('SELECT MAX("line") AS last FROM "things"', [])[0];
     const stood = ctx.db
       .query(

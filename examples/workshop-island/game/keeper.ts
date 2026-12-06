@@ -98,6 +98,7 @@ export const BEATS: Readonly<Record<number, Beat>> = {
       "The gull takes shiny things off open water. Even out of your hands.",
       "Make a thing dull for the crossing and change it back. Or feed the gull first.",
     ],
+    hintFrom: (island) => (island.beacon.lit ? 1 : 0),
     again: "The beacon's lost something again.",
   },
   7: {
@@ -289,6 +290,15 @@ export function stepReaction(
     has(kind, "glows")
   )
     return "light-home";
+  // Shiny things drift home only past a fed gull (laws.ts, water).
+  if (
+    write.kind === "move" &&
+    motion === "drift" &&
+    isShore(write.to) &&
+    kind &&
+    has(kind, "shiny")
+  )
+    return "gull-fed";
   if (write.kind === "move" && write.to === "bay" && kind && has(kind, "carries"))
     return "boat-bay";
   const shore = thing && isShore(thing.where);

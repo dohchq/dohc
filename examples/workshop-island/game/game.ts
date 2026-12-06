@@ -417,20 +417,25 @@ export class Game {
     const water = waterAt(goal.x, goal.y);
     if (!water || !this.heldThing()) return false;
     const ground = this.island.ground;
-    const edges: { stand: Tile; face: Tile; distance: number }[] = [];
+    const edges: { stand: Tile; face: Tile; water: Spot; distance: number }[] = [];
     for (let y = 0; y < HEIGHT; y++)
       for (let x = 0; x < WIDTH; x++) {
         if (!walkable(x, y, ground)) continue;
-        for (const face of neighbours({ x, y }))
-          if (waterAt(face.x, face.y) === water && !walkable(face.x, face.y, ground))
+        for (const face of neighbours({ x, y })) {
+          const at = waterAt(face.x, face.y);
+          if (at && !walkable(face.x, face.y, ground))
             edges.push({
               stand: { x, y },
               face,
+              water: at,
               distance: Math.hypot(face.x - goal.x, face.y - goal.y),
             });
+        }
       }
-    edges.sort((a, b) => a.distance - b.distance);
-    const edge = edges.find((each) => findPath(this.visitor.tile, each.stand, ground) !== null);
+    // The middle of the strait touches no land, so a click there throws from the nearest edge of the water beside it.
+    const own = edges.filter((each) => each.water === water);
+    const near = (own.length ? own : edges).sort((a, b) => a.distance - b.distance);
+    const edge = near.find((each) => findPath(this.visitor.tile, each.stand, ground) !== null);
     if (!edge) return false;
     return this.walkTo(edge.stand, () => {
       this.faceToward(edge.face);
