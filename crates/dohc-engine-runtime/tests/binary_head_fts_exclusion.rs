@@ -89,6 +89,7 @@ fn binary_head_is_excluded_from_file_fts_and_rebuild_does_not_crash() {
                 9,
                 None,
                 None,
+                &dohc_engine_runtime::search::SearchOptions::default(),
             )
         })
         .expect("text search");
@@ -114,6 +115,7 @@ fn binary_head_is_excluded_from_file_fts_and_rebuild_does_not_crash() {
                 9,
                 None,
                 None,
+                &dohc_engine_runtime::search::SearchOptions::default(),
             )
         })
         .expect("binary search");

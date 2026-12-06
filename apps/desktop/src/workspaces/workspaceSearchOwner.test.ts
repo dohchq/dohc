@@ -345,6 +345,79 @@ describe("WorkspaceSearchOwner", () => {
     );
   });
 
+  it("sends the search options to the engine", async () => {
+    const rootPath = await makeRoot();
+    const queryEngine = vi.fn(async (_workspace: unknown, _input: WorkspaceSearchEngineInput) => [
+      engineResult("a.md"),
+    ]);
+    const owner = new WorkspaceSearchOwner({
+      searchRegistry: createFakeRegistry().adapter,
+      prepareOwnedSearch: async () => ({ allowPath: () => true }),
+      engineCaptureFor: () => ({ flush: async () => undefined }),
+      readEnginePolicy: async () => readablePolicy,
+      queryEngine,
+      logError: vi.fn(),
+    });
+    const options = {
+      caseSensitive: true,
+      wholeWord: true,
+      regex: true,
+      includeGlob: "docs/**",
+      excludeGlob: "*.txt",
+    };
+
+    await owner.start(createSender(1), authority({ workspaceId: "workspace-1", rootPath }), {
+      ...searchPayload("options", "Need\\w+"),
+      ...options,
+    });
+
+    expect(queryEngine).toHaveBeenCalledWith(expect.anything(), {
+      query: "Need\\w+",
+      ...options,
+      limit: 50,
+      isCurrent: expect.any(Function),
+    });
+  });
+
+  it("explains a refused pattern in place and skips the shared-folder pass", async () => {
+    const rootPath = await makeRoot();
+    const registry = createFakeRegistry();
+    const owner = new WorkspaceSearchOwner({
+      searchRegistry: registry.adapter,
+      prepareOwnedSearch: async () => ({ allowPath: () => true }),
+      engineCaptureFor: () => ({ flush: async () => undefined }),
+      readEnginePolicy: async () => readablePolicy,
+      queryEngine: async () => {
+        throw new DaemonRefusalError(
+          { code: "INVALID_PARAMS", message: "invalid-search-pattern", retry: "no" },
+          null,
+        );
+      },
+      logError: vi.fn(),
+    });
+    const sender = createSender(1);
+    const workspace = {
+      workspaceId: "workspace-1",
+      rootPath,
+      shareMounts: [{ shareId: "11111111-1111-4111-8111-111111111111", label: "alex" }],
+    };
+
+    await owner.start(sender, authority(workspace), {
+      ...searchPayload("bad", "a("),
+      regex: true,
+    });
+
+    expect(registry.starts).toEqual([]);
+    expect(sender.send).toHaveBeenCalledTimes(1);
+    expect(sender.send).toHaveBeenCalledWith(CHANNELS.searchResults, {
+      searchId: "bad",
+      entries: [],
+      done: true,
+      limitHit: false,
+      notice: expect.stringContaining("regular expression or file filter"),
+    });
+  });
+
   it("rejects when workspace authority changes during the daemon query", async () => {
     const rootPath = await makeRoot();
     const result = deferred<SearchResult[]>();

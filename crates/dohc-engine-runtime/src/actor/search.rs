@@ -1,7 +1,7 @@
 use super::ActorHandle;
 use crate::error::RuntimeError;
 use crate::search::{
-    GranularChatMessageSearchBatch, SearchPageBatch, SearchResultKey,
+    GranularChatMessageSearchBatch, SearchOptions, SearchPageBatch, SearchResultKey,
     ensure_search_index_for_version, query_chat_messages_granular_bounded, search_workspace_page,
 };
 use dohc_engine_storage::{FaultInjector, StorageError};
@@ -21,6 +21,7 @@ impl ActorHandle {
         now_ms: i64,
         expected_generation: Option<u64>,
         after: Option<SearchResultKey>,
+        options: SearchOptions,
         token: CancellationToken,
     ) -> Result<SearchPageBatch, RuntimeError> {
         self.run(move |store, _| {
@@ -39,6 +40,7 @@ impl ActorHandle {
                             now_ms,
                             expected_generation,
                             after,
+                            &options,
                         )
                     })
                     .map_err(RuntimeError::from)

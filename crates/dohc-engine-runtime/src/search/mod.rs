@@ -185,6 +185,126 @@ pub struct SearchPageBatch {
     pub continuation: Option<SearchResultKey>,
 }
 
+/// Caps a compiled regex, and so what one pattern costs per byte scanned.
+const SEARCH_REGEX_SIZE_LIMIT: usize = 1024 * 1024;
+
+/// Match case, Whole word, Regex and the file filters, compiled with
+/// ripgrep's own matcher and glob rules so an owned workspace searches like
+/// the ripgrep path. The default is plain search.
+#[derive(Clone, Debug, Default)]
+pub struct SearchOptions {
+    pub(crate) matcher: Option<grep_regex::RegexMatcher>,
+    /// A regex can't use the trigram index, so it scans every row.
+    pub(crate) regex: bool,
+    files: Option<ignore::overrides::Override>,
+}
+
+impl SearchOptions {
+    pub fn new(
+        query: &str,
+        case_sensitive: bool,
+        whole_word: bool,
+        regex: bool,
+        include_glob: Option<&str>,
+        exclude_glob: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        fn refused<E>(_: E) -> &'static str {
+            "invalid-search-pattern"
+        }
+        let query = query.trim_matches(is_js_trim_ws);
+        let matcher = (case_sensitive || whole_word || regex)
+            .then(|| {
+                grep_regex::RegexMatcherBuilder::new()
+                    .multi_line(true)
+                    .octal(false)
+                    .fixed_strings(!regex)
+                    .case_insensitive(!case_sensitive)
+                    .word(whole_word)
+                    .line_terminator(Some(b'\n'))
+                    .size_limit(SEARCH_REGEX_SIZE_LIMIT)
+                    .dfa_size_limit(2 * SEARCH_REGEX_SIZE_LIMIT)
+                    .build(query)
+            })
+            .transpose()
+            .map_err(refused)?;
+        let mut files = ignore::overrides::OverrideBuilder::new("");
+        if let Some(glob) = include_glob {
+            files.add(glob).map_err(refused)?;
+        }
+        if let Some(glob) = exclude_glob {
+            files.add(&format!("!{glob}")).map_err(refused)?;
+        }
+        let files = files.build().map_err(refused)?;
+        Ok(Self {
+            matcher,
+            regex,
+            files: (!files.is_empty()).then_some(files),
+        })
+    }
+
+    /// Whether ripgrep would search `path`: neither it nor a folder above it
+    /// is excluded, and it matches the include glob when one is set.
+    pub(crate) fn allows_file(&self, path: &str) -> bool {
+        let Some(files) = &self.files else {
+            return true;
+        };
+        let ignored = |path: &str, is_dir: bool| files.matched(path, is_dir).is_ignore();
+        !path
+            .match_indices('/')
+            .any(|(end, _)| ignored(&path[..end], true))
+            && !ignored(path, false)
+    }
+
+    /// An include glob asks for files, so chats drop out; an exclude keeps them.
+    pub(crate) fn allows_chats(&self) -> bool {
+        self.files
+            .as_ref()
+            .is_none_or(|files| files.num_whitelists() == 0)
+    }
+
+    /// The first match in `line` as a char index and length, or `None` when
+    /// plain search matches by lowercased substring instead.
+    fn find_in_line(&self, line: &str) -> Option<Option<(usize, usize)>> {
+        let found = grep_matcher::Matcher::find(self.matcher.as_ref()?, line.as_bytes());
+        Some(found.ok().flatten().map(|found| {
+            // A byte-mode regex such as `(?-u:\xA9)` can match inside a character.
+            let (start, end) = (
+                line.floor_char_boundary(found.start()),
+                line.ceil_char_boundary(found.end()),
+            );
+            (
+                line[..start].chars().count(),
+                line[start..end].chars().count(),
+            )
+        }))
+    }
+
+    /// Like ripgrep, an option search reads no line in an empty file and no
+    /// empty line after a final line break.
+    fn lines<'a>(&self, text: &'a str) -> impl Iterator<Item = &'a str> {
+        let (lines, count) = match self.matcher {
+            Some(_) => (
+                text.strip_suffix("\r\n")
+                    .or_else(|| text.strip_suffix(['\n', '\r']))
+                    .unwrap_or(text),
+                if text.is_empty() { 0 } else { usize::MAX },
+            ),
+            None => (text, usize::MAX),
+        };
+        split_lines(lines).take(count)
+    }
+
+    /// Whether some line of `text` matches; `normalized` serves plain search.
+    pub(crate) fn text_matches(&self, text: &str, normalized: &str) -> bool {
+        match self.matcher {
+            Some(_) => self
+                .lines(text)
+                .any(|line| matches!(self.find_in_line(line), Some(Some(_)))),
+            None => text.to_lowercase().contains(normalized),
+        }
+    }
+}
+
 /// Normalize a query the way the search entry point does: trim + lowercase.
 /// Matching is case-insensitive substring, so callers pass the normalized query
 /// to [`preview_line_matches`].
@@ -293,7 +413,7 @@ pub struct PreviewMatch {
 /// each hit's `preview` — `&preview[match_start..match_end]` is the matched text
 /// and is always on a char boundary.
 pub fn preview_line_matches(text: &str, query: &str, remaining: usize) -> Vec<PreviewMatch> {
-    preview_line_matches_after(text, query, remaining, 0)
+    preview_line_matches_after(text, query, remaining, 0, &SearchOptions::default())
 }
 
 fn preview_line_matches_after(
@@ -301,34 +421,41 @@ fn preview_line_matches_after(
     query: &str,
     remaining: usize,
     after_line: usize,
+    options: &SearchOptions,
 ) -> Vec<PreviewMatch> {
     let mut out: Vec<PreviewMatch> = Vec::new();
     if query.is_empty() || remaining == 0 {
         return out;
     }
     let query_len = query.chars().count();
-    for (index, line) in split_lines(text).enumerate().skip(after_line) {
-        let lowered = line.to_lowercase();
-        let Some(byte_idx) = lowered.find(query) else {
-            continue;
-        };
-        let (match_index, match_len) = if line.is_ascii() {
-            (byte_idx, query_len)
-        } else {
-            // Every scalar emitted by lowercasing belongs to its original
-            // character, including expansions such as İ into i plus a dot.
-            let lowered_start = lowered[..byte_idx].chars().count();
-            let mut matched_origins = line
-                .chars()
-                .enumerate()
-                .flat_map(|(index, ch)| ch.to_lowercase().map(move |_| index))
-                .skip(lowered_start)
-                .take(query_len);
-            let match_index = matched_origins
-                .next()
-                .expect("a matched lowercase scalar has an original character");
-            let match_end_index = matched_origins.last().unwrap_or(match_index) + 1;
-            (match_index, match_end_index - match_index)
+    for (index, line) in options.lines(text).enumerate().skip(after_line) {
+        let (match_index, match_len) = match options.find_in_line(line) {
+            Some(Some(found)) => found,
+            Some(None) => continue,
+            None => {
+                let lowered = line.to_lowercase();
+                let Some(byte_idx) = lowered.find(query) else {
+                    continue;
+                };
+                if line.is_ascii() {
+                    (byte_idx, query_len)
+                } else {
+                    // Every scalar emitted by lowercasing belongs to its original
+                    // character, including expansions such as İ into i plus a dot.
+                    let lowered_start = lowered[..byte_idx].chars().count();
+                    let mut matched_origins = line
+                        .chars()
+                        .enumerate()
+                        .flat_map(|(index, ch)| ch.to_lowercase().map(move |_| index))
+                        .skip(lowered_start)
+                        .take(query_len);
+                    let match_index = matched_origins
+                        .next()
+                        .expect("a matched lowercase scalar has an original character");
+                    let match_end_index = matched_origins.last().unwrap_or(match_index) + 1;
+                    (match_index, match_end_index - match_index)
+                }
+            }
         };
         let (preview, match_start, match_end) = preview_for_line(line, match_index, match_len);
         out.push(PreviewMatch {
@@ -359,6 +486,7 @@ pub fn search_workspace_page(
     now_ms: i64,
     expected_generation: Option<u64>,
     after: Option<SearchResultKey>,
+    options: &SearchOptions,
 ) -> Result<SearchPageBatch, SearchError> {
     let normalized = normalize_query(query);
     if normalized.is_empty() {
@@ -418,6 +546,7 @@ pub fn search_workspace_page(
         FILE_SEARCH_RESULT_SOURCE_BYTE_BUDGET,
         FILE_SEARCH_PAGE_SOURCE_BYTE_BUDGET,
         SHORT_QUERY_PAGE_ROW_BUDGET,
+        options,
     )?;
 
     let batch_has_more = candidate_batch.has_more;
@@ -457,6 +586,7 @@ pub fn search_workspace_page(
                     &normalized,
                     remaining.saturating_add(1),
                     anchored_lines.map_or(0, |anchor| anchor.line),
+                    options,
                 );
                 let candidate_has_more_lines = hits.len() > remaining;
                 for hit in hits.into_iter().take(remaining) {
@@ -505,6 +635,7 @@ pub fn search_workspace_page(
                     &thread_id,
                     &message_id,
                     query,
+                    options,
                     chat_projection_offsets
                         .get(&thread_id)
                         .and_then(|offsets| offsets.get(&message_id))
@@ -540,6 +671,7 @@ pub fn search_workspace_page(
                     &normalized,
                     remaining.saturating_add(1),
                     anchored_lines.map_or(0, |anchor| anchor.line),
+                    options,
                 );
                 let candidate_has_more_lines = hits.len() > remaining;
                 for hit in hits.into_iter().take(remaining) {
@@ -681,12 +813,14 @@ fn chat_projection_offsets_for_candidates(
     Ok(offsets)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn hydrate_chat_search_fragment(
     conn: &Connection,
     workspace_id: &str,
     thread_id: &str,
     message_id: &str,
     query: &str,
+    options: &SearchOptions,
     prior_projection_lines: Option<usize>,
     remaining_page_bytes: usize,
 ) -> Result<ChatHydration, SearchError> {
@@ -736,9 +870,11 @@ fn hydrate_chat_search_fragment(
             && first_body
                 .as_deref()
                 .and_then(|body| split_lines(body).next())
-                .is_some_and(|line| {
-                    line.to_ascii_lowercase()
-                        .contains(&query.trim_matches(is_js_trim_ws).to_ascii_lowercase())
+                .is_some_and(|line| match options.find_in_line(line) {
+                    Some(found) => found.is_some(),
+                    None => line
+                        .to_ascii_lowercase()
+                        .contains(&query.trim_matches(is_js_trim_ws).to_ascii_lowercase()),
                 })
             && first_message_bytes
                 .and_then(|bytes| usize::try_from(bytes).ok())
@@ -859,19 +995,26 @@ mod tests {
                     .cloned()
                     .collect();
                 assert_eq!(
-                    preview_line_matches_after(text, "needle", cap, after),
+                    preview_line_matches_after(
+                        text,
+                        "needle",
+                        cap,
+                        after,
+                        &SearchOptions::default()
+                    ),
                     expected
                 );
             }
         }
-        assert!(preview_line_matches_after(text, "", 10, 1).is_empty());
+        assert!(preview_line_matches_after(text, "", 10, 1, &SearchOptions::default()).is_empty());
     }
 
     #[test]
     fn continuation_builds_only_the_requested_preview_window() {
         let text = "needle\n".repeat(10_000);
         let before_filter = preview_line_matches(&text, "needle", 9_901);
-        let after = preview_line_matches_after(&text, "needle", 101, 9_800);
+        let after =
+            preview_line_matches_after(&text, "needle", 101, 9_800, &SearchOptions::default());
         assert_eq!(before_filter.len(), 9_901);
         assert_eq!(after.len(), 101);
         assert_eq!(

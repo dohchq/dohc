@@ -14,8 +14,8 @@ use dohc_engine_domain::{
 };
 use dohc_engine_runtime::search::{
     FILE_SEARCH_PAGE_SOURCE_BYTE_BUDGET, FILE_SEARCH_RESULT_SOURCE_BYTE_BUDGET,
-    SHORT_QUERY_PAGE_ROW_BUDGET, SearchCandidate, SearchPageDisposition, SearchSurface,
-    WORKSPACE_ENGINE_SEARCH_MAX_PREVIEW_CHARS, ensure_search_index_for_version,
+    SHORT_QUERY_PAGE_ROW_BUDGET, SearchCandidate, SearchOptions, SearchPageDisposition,
+    SearchSurface, WORKSPACE_ENGINE_SEARCH_MAX_PREVIEW_CHARS, ensure_search_index_for_version,
     query_chat_messages_granular_bounded, query_search_index_keyset, search_workspace_page,
 };
 use dohc_engine_storage::{EngineStore, FaultPoint, NoFaults, TxnOutcome};
@@ -108,6 +108,7 @@ fn profiles_search_actor_first_and_late_pages() {
                     40,
                     None,
                     None,
+                    &dohc_engine_runtime::search::SearchOptions::default(),
                 )
             })
             .expect("first page");
@@ -128,6 +129,7 @@ fn profiles_search_actor_first_and_late_pages() {
                         40,
                         Some(generation),
                         Some(after),
+                        &dohc_engine_runtime::search::SearchOptions::default(),
                     )
                 })
                 .expect("continued page");
@@ -156,6 +158,7 @@ fn profiles_search_actor_first_and_late_pages() {
                             40,
                             Some(generation),
                             after,
+                            &dohc_engine_runtime::search::SearchOptions::default(),
                         )
                     })
                     .expect("measured page");
@@ -333,9 +336,29 @@ fn run_search(
     root: &Path,
     query: &str,
 ) -> Vec<dohc_engine_runtime::SearchResult> {
+    run_search_with(store, root, query, &SearchOptions::default())
+}
+
+fn run_search_with(
+    store: &EngineStore,
+    root: &Path,
+    query: &str,
+    options: &SearchOptions,
+) -> Vec<dohc_engine_runtime::SearchResult> {
     store
         .read_with(|conn| {
-            search_workspace_page(conn, root, WS, V, query, Some(100), 999, None, None)
+            search_workspace_page(
+                conn,
+                root,
+                WS,
+                V,
+                query,
+                Some(100),
+                999,
+                None,
+                None,
+                options,
+            )
         })
         .expect("search")
         .results
@@ -360,6 +383,7 @@ fn candidates(
         FILE_SEARCH_RESULT_SOURCE_BYTE_BUDGET,
         FILE_SEARCH_PAGE_SOURCE_BYTE_BUDGET,
         SHORT_QUERY_PAGE_ROW_BUDGET,
+        &dohc_engine_runtime::search::SearchOptions::default(),
     )?
     .candidates)
 }
@@ -446,6 +470,7 @@ fn short_query_file_scan_spends_its_row_budget_only_on_the_requested_scope() {
                 FILE_SEARCH_RESULT_SOURCE_BYTE_BUDGET,
                 FILE_SEARCH_PAGE_SOURCE_BYTE_BUDGET,
                 1,
+                &dohc_engine_runtime::search::SearchOptions::default(),
             )
         })
         .expect("scoped short query");
@@ -488,7 +513,18 @@ fn lowercase_expansion_highlights_survive_file_and_chat_page_continuations() {
     for (query, matched) in [("needle", "needle"), ("x", "x"), ("İx", "İx")] {
         let expected = store
             .read_with(|conn| {
-                search_workspace_page(conn, root, WS, V, query, Some(100), 40, None, None)
+                search_workspace_page(
+                    conn,
+                    root,
+                    WS,
+                    V,
+                    query,
+                    Some(100),
+                    40,
+                    None,
+                    None,
+                    &dohc_engine_runtime::search::SearchOptions::default(),
+                )
             })
             .expect("all unicode matches");
         assert!(!expected.has_more);
@@ -531,6 +567,7 @@ fn lowercase_expansion_highlights_survive_file_and_chat_page_continuations() {
                             40,
                             Some(expected.generation),
                             after,
+                            &dohc_engine_runtime::search::SearchOptions::default(),
                         )
                     })
                     .expect("continued unicode page");
@@ -873,14 +910,36 @@ fn bounds_query_length_and_limit() {
 
     let none = store
         .read_with(|conn| {
-            search_workspace_page(conn, &root, WS, V, "needle", Some(0), 30, None, None)
+            search_workspace_page(
+                conn,
+                &root,
+                WS,
+                V,
+                "needle",
+                Some(0),
+                30,
+                None,
+                None,
+                &dohc_engine_runtime::search::SearchOptions::default(),
+            )
         })
         .expect("search");
     assert!(none.results.is_empty());
 
     let capped = store
         .read_with(|conn| {
-            search_workspace_page(conn, &root, WS, V, "needle", Some(1), 30, None, None)
+            search_workspace_page(
+                conn,
+                &root,
+                WS,
+                V,
+                "needle",
+                Some(1),
+                30,
+                None,
+                None,
+                &dohc_engine_runtime::search::SearchOptions::default(),
+            )
         })
         .expect("search");
     assert_eq!(capped.results.len(), 1);
@@ -1121,4 +1180,191 @@ fn a_rebuilt_index_keeps_a_deleted_message_out_of_search() {
             "{word}"
         );
     }
+}
+
+fn options(query: &str, case: bool, word: bool, regex: bool) -> SearchOptions {
+    SearchOptions::new(query, case, word, regex, None, None).expect("options")
+}
+
+fn globbed(include: Option<&str>, exclude: Option<&str>) -> SearchOptions {
+    SearchOptions::new("foo", false, false, false, include, exclude).expect("options")
+}
+
+#[test]
+fn search_options_match_ripgrep_on_files() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let root = scratch.path().to_path_buf();
+    let db = engine_db_path(&scratch).expect("db");
+    let mut store = open(&db, 1);
+    // Larger than one row's read budget and first in the scan: it is skipped
+    // like ripgrep skips a file over its size cap, not the end of the search.
+    let oversized = "x".repeat(FILE_SEARCH_RESULT_SOURCE_BYTE_BUDGET + 1);
+    write_file(&mut store, "obj-big", "a-big.md", &oversized, 10);
+    write_file(
+        &mut store,
+        "obj-a",
+        "notes/a.md",
+        "Foo\nfoobar\nid 42\n",
+        11,
+    );
+    write_file(&mut store, "obj-b", "docs/sub/b.txt", "foo\n", 12);
+    write_file(&mut store, "obj-e", "notes/e.txt", "café\n", 13);
+    write_file(&mut store, "obj-empty", "notes/empty.txt", "", 14);
+    write_file(&mut store, "obj-blank", "notes/blank.txt", "\n", 15);
+    ensure_index(&mut store, &root, 20);
+    let hits = |query: &str, options: &SearchOptions| -> Vec<(String, usize)> {
+        let mut hits: Vec<_> = run_search_with(&store, &root, query, options)
+            .into_iter()
+            .map(|hit| (hit.path, hit.line))
+            .collect();
+        hits.sort();
+        hits
+    };
+    let at = |path: &str, line: usize| (path.to_owned(), line);
+
+    assert_eq!(
+        hits("foo", &SearchOptions::default()),
+        vec![
+            at("docs/sub/b.txt", 1),
+            at("notes/a.md", 1),
+            at("notes/a.md", 2)
+        ]
+    );
+    assert_eq!(
+        hits("Foo", &options("Foo", true, false, false)),
+        vec![at("notes/a.md", 1)]
+    );
+    assert_eq!(
+        hits("foo", &options("foo", false, true, false)),
+        vec![at("docs/sub/b.txt", 1), at("notes/a.md", 1)]
+    );
+    assert_eq!(
+        hits(r"id \d+", &options(r"id \d+", false, false, true)),
+        vec![at("notes/a.md", 3)]
+    );
+    assert_eq!(
+        hits(r"\D", &options(r"\D", false, false, true)).len(),
+        5,
+        "a regex scan skips the oversized file instead of failing"
+    );
+    // é is C3 A9: a byte-mode match inside it previews the whole character.
+    assert_eq!(
+        hits(r"(?-u:\xA9)", &options(r"(?-u:\xA9)", false, false, true)),
+        vec![at("notes/e.txt", 1)]
+    );
+    assert_eq!(
+        hits("^$", &options("^$", false, false, true)),
+        vec![at("notes/blank.txt", 1)],
+        "no line in an empty file, and none after a final line break"
+    );
+
+    for (include, exclude, expected) in [
+        (Some("*.txt"), None, vec![at("docs/sub/b.txt", 1)]),
+        (Some("docs/**"), None, vec![at("docs/sub/b.txt", 1)]),
+        // Anchored like ripgrep: a glob with a slash matches from the root.
+        (Some("sub/*.txt"), None, vec![]),
+        (Some("**/sub/*"), None, vec![at("docs/sub/b.txt", 1)]),
+        (
+            Some("!docs/**"),
+            None,
+            vec![at("notes/a.md", 1), at("notes/a.md", 2)],
+        ),
+        (
+            None,
+            Some("sub"),
+            vec![at("notes/a.md", 1), at("notes/a.md", 2)],
+        ),
+        (None, Some("*.md"), vec![at("docs/sub/b.txt", 1)]),
+        (Some("**/*.md"), Some("notes/**"), vec![]),
+    ] {
+        assert_eq!(
+            hits("foo", &globbed(include, exclude)),
+            expected,
+            "include {include:?} exclude {exclude:?}"
+        );
+    }
+}
+
+#[test]
+fn search_options_refuse_patterns_ripgrep_refuses() {
+    for (query, regex) in [("a(", true), (r"a\nb", true), (r"\w{5000}", true)] {
+        assert_eq!(
+            SearchOptions::new(query, false, false, regex, None, None).err(),
+            Some("invalid-search-pattern"),
+            "{query}"
+        );
+    }
+    assert_eq!(
+        SearchOptions::new("a(", false, false, false, None, None).err(),
+        None,
+        "a literal search takes any text"
+    );
+    assert_eq!(
+        SearchOptions::new("a", false, false, false, Some("{a"), None).err(),
+        Some("invalid-search-pattern")
+    );
+}
+
+#[test]
+fn search_options_apply_to_chats() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let root = scratch.path().to_path_buf();
+    let db = engine_db_path(&scratch).expect("db");
+    let mut store = open(&db, 1);
+    write_file(&mut store, "obj-ok", "notes/plan.md", "file quokka", 5);
+    ensure_index(&mut store, &root, 10);
+    start_thread(
+        &mut store,
+        "chan-1",
+        "th-1",
+        "Quokka sighting\nnear the dock",
+        20,
+    );
+    send(&mut store, "th-1", "th-1-msg-1", "another quokka reply", 25);
+    let chat_hits = |query: &str, options: &SearchOptions| -> Vec<(usize, String)> {
+        run_search_with(&store, &root, query, options)
+            .into_iter()
+            .filter(|hit| hit.surface == SearchSurface::Chat)
+            .map(|hit| (hit.line, hit.preview))
+            .collect()
+    };
+    let both = vec![
+        (7, "Quokka sighting".to_owned()),
+        (12, "another quokka reply".to_owned()),
+    ];
+    assert_eq!(
+        chat_hits("quok+a", &options("quok+a", false, false, true)),
+        both,
+        "the title row is not repeated under a regex"
+    );
+    assert_eq!(
+        chat_hits("Quokka", &options("Quokka", true, false, false)),
+        vec![(7, "Quokka sighting".to_owned())]
+    );
+    assert_eq!(chat_hits("quokka", &globbed(None, Some("notes/**"))), both);
+    assert_eq!(
+        run_search_with(&store, &root, "quokka", &globbed(Some("**/*.md"), None))
+            .into_iter()
+            .map(|hit| hit.path)
+            .collect::<Vec<_>>(),
+        vec!["notes/plan.md".to_owned()],
+        "an include filter means only those files"
+    );
+
+    std::fs::create_dir_all(root.join(".dohc")).expect("mkdir");
+    std::fs::write(root.join(".dohc").join("files.toml"), "not = valid [[[").expect("write");
+    ensure_index(&mut store, &root, 30);
+    let degraded = run_search_with(
+        &store,
+        &root,
+        "quok+a",
+        &options("quok+a", false, false, true),
+    );
+    assert!(
+        !degraded.is_empty()
+            && degraded
+                .iter()
+                .all(|hit| hit.surface == SearchSurface::Chat),
+        "a regex search keeps chats under a broken file policy: {degraded:?}"
+    );
 }

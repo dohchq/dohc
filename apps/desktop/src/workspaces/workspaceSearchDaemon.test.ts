@@ -109,15 +109,15 @@ describe("queryWorkspaceSearchDaemon", () => {
       daemon: { queryPage },
       query: "AI",
       limit: 50,
+      regex: true,
+      includeGlob: "*.md",
       isCurrent: () => true,
     });
 
     expect(results?.map((result) => result.path)).toEqual(["after-empty.md"]);
-    expect(queryPage).toHaveBeenNthCalledWith(2, {
-      query: "AI",
-      limit: 50,
-      cursor: "after-empty-scan",
-    });
+    const search = { query: "AI", limit: 50, regex: true, includeGlob: "*.md" };
+    expect(queryPage).toHaveBeenNthCalledWith(1, search);
+    expect(queryPage).toHaveBeenNthCalledWith(2, { ...search, cursor: "after-empty-scan" });
   });
 
   it("restarts from page one when the active version changes", async () => {

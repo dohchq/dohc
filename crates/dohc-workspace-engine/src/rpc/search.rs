@@ -80,6 +80,14 @@ struct SearchPageParams {
     limit: Option<i64>,
     cursor: Option<String>,
     now_ms: Option<i64>,
+    #[serde(default)]
+    case_sensitive: bool,
+    #[serde(default)]
+    whole_word: bool,
+    #[serde(default)]
+    regex: bool,
+    include_glob: Option<String>,
+    exclude_glob: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -128,6 +136,15 @@ impl EngineService {
         }
         let limit = usize::try_from(limit)
             .map_err(|_| WireError::new(ErrorCode::InvalidParams, "invalid-parameters"))?;
+        let options = dohc_engine_runtime::search::SearchOptions::new(
+            &params.query,
+            params.case_sensitive,
+            params.whole_word,
+            params.regex,
+            params.include_glob.as_deref(),
+            params.exclude_glob.as_deref(),
+        )
+        .map_err(|reason| WireError::new(ErrorCode::InvalidParams, reason))?;
         let open = self.open(handle.as_ref())?;
         let cancellation = OperationCancellation::new(ctx);
         let active_version_id = Self::read_under_ctx(
@@ -137,10 +154,20 @@ impl EngineService {
         )
         .await?;
         let limit_binding = limit.to_string();
+        let options_binding = format!(
+            "{:?}",
+            (
+                params.case_sensitive,
+                params.whole_word,
+                params.regex,
+                &params.include_glob,
+                &params.exclude_glob,
+            )
+        );
         let binding = chat_cursor_binding(
             "search.queryPage",
             &open.workspace_id,
-            &[&params.query, &limit_binding],
+            &[&params.query, &limit_binding, &options_binding],
         );
         let cursor = decode_search_cursor(params.cursor.as_deref(), &binding, limit)?;
         if cursor
@@ -177,6 +204,7 @@ impl EngineService {
                 params.now_ms.unwrap_or(now_ms()?),
                 expected_generation,
                 after,
+                options,
                 cancellation.token(),
             )
             .await

@@ -95,6 +95,7 @@ fn search_store_version(
                 now_ms,
                 None,
                 None,
+                &dohc_engine_runtime::search::SearchOptions::default(),
             )
         })
         .expect("search workspace")
@@ -426,6 +427,7 @@ async fn search_actor(
             now_ms,
             None,
             None,
+            dohc_engine_runtime::search::SearchOptions::default(),
             CancellationToken::new(),
         )
         .await
@@ -682,6 +684,7 @@ async fn named_version_creation_leaves_search_uncertified_for_lazy_first_build()
             1_500,
             None,
             None,
+            dohc_engine_runtime::search::SearchOptions::default(),
             CancellationToken::new(),
         )
         .await

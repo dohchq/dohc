@@ -1,4 +1,4 @@
-import type { SearchResult } from "@dohc/workspace-engine-client";
+import { isInvalidSearchPatternRefusal, type SearchResult } from "@dohc/workspace-engine-client";
 import { SearchResultsEvent, type WorkspaceSearchPayload } from "../ipc/bridgeContract";
 import { CHANNELS, SEARCH_EVENT_MAX_ENTRIES } from "../ipc/channels";
 import type { OwnedWorkspaceSearchView } from "./ownedWorkspaceReadPort";
@@ -29,11 +29,13 @@ export interface WorkspaceSearchSender {
   send(channel: string, payload: unknown): void;
 }
 
-export interface WorkspaceSearchEngineInput {
-  query: string;
+export type WorkspaceSearchEngineInput = Omit<
+  WorkspaceSearchPayload,
+  "workspaceId" | "searchId"
+> & {
   limit: number;
   isCurrent: () => boolean;
-}
+};
 
 export interface WorkspaceSearchAuthority<Workspace extends WorkspaceSearchWorkspace> {
   workspace: Workspace;
@@ -168,11 +170,32 @@ export class WorkspaceSearchOwner<
       return completedSearchActivity;
     }
 
-    const results = await this.#dependencies.queryEngine(workspace, {
-      query: input.query,
-      limit: SEARCH_EVENT_MAX_ENTRIES,
-      isCurrent,
-    });
+    const { workspaceId: _workspaceId, searchId: _searchId, ...search } = input;
+    let results: SearchResult[] | null;
+    try {
+      results = await this.#dependencies.queryEngine(workspace, {
+        ...search,
+        limit: SEARCH_EVENT_MAX_ENTRIES,
+        isCurrent,
+      });
+    } catch (error) {
+      if (!isInvalidSearchPatternRefusal(error)) throw error;
+      // The person's own input: say so in place, not in an error toast.
+      this.#sendRequired(
+        sender,
+        {
+          searchId: input.searchId,
+          entries: [],
+          done: true,
+          limitHit: false,
+          notice:
+            "Search can't use this regular expression or file filter. Fix it, then search again.",
+        },
+        isCurrent,
+        "pattern result",
+      );
+      return completedSearchActivity;
+    }
     if (results === null) throw stoppedSearchError();
     assertCurrent();
 
