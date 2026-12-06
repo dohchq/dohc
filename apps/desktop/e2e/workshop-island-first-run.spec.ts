@@ -83,15 +83,16 @@ test("Play Workshop Island makes a new workspace, reviews the app, and the first
       type: "timing",
       description: `Play to review ${reviewShown - pressed} ms; Approve to first frame ${firstFrame - approved} ms`,
     });
+    // The canvas paints its night before the island's lines arrive; the prompt waits for them.
     const startLine = `document.querySelector(".island-start")?.textContent ?? null`;
-    expect(await inApp(startLine)).toBe("Press any key");
+    await expect.poll(() => inApp(startLine), { timeout: 30_000 }).toBe("Press any key");
 
     // The person presses a key with nothing clicked first. It goes where focus is: into the app.
     await page.keyboard.press("ArrowRight");
     await expect.poll(() => inApp(startLine)).toBe(null);
     await expect
       .poll(() => inApp(`document.querySelector(".island-keys")?.textContent ?? null`))
-      .toBe("Arrow keys or click to walk. E picks up.");
+      .toBe("Walk with the arrow keys or a click. Click a thing, or press E, to pick it up.");
     await shoot(page, "workshop-island-burst");
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
