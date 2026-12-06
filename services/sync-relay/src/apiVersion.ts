@@ -8,7 +8,10 @@ import { parseRoute, type SyncRelayRoute } from "./relayRoute";
 // oldest only when the relay stops serving an older contract. A self-hosted
 // relay serves the same range as the release it runs, so its operator updates
 // it the same way dohc updates dohc Drive.
-export const RELAY_API_VERSIONS = Object.freeze({ min: 1, max: 2 });
+// Version 3 changes no wire shape. From an engine, it promises that the engine
+// reads a link's short spelling, so the relay can require it before any writer
+// stores one.
+export const RELAY_API_VERSIONS = Object.freeze({ min: 1, max: 3 });
 
 export const ENGINE_API_MIN_SETTING = "DOHC_RELAY_ENGINE_API_MIN";
 

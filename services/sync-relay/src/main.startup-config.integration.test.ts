@@ -145,7 +145,7 @@ describe("sync relay startup guards", () => {
     },
   );
 
-  it.each(["", "0", "3", "two"])(
+  it.each(["", "0", "4", "two"])(
     "refuses an invalid engine API minimum before opening storage: %j",
     async (value) => {
       const dbPath = join(await tempRoot("invalid-engine-api-min"), "relay.sqlite");
@@ -157,7 +157,7 @@ describe("sync relay startup guards", () => {
         DOHC_RELAY_ENGINE_API_MIN: value,
       });
       expect(code).toBe(1);
-      expect(stderr).toContain("DOHC_RELAY_ENGINE_API_MIN must be a whole number from 1 to 2.");
+      expect(stderr).toContain("DOHC_RELAY_ENGINE_API_MIN must be a whole number from 1 to 3.");
       await expect(access(dbPath)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );

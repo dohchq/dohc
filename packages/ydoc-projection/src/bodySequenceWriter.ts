@@ -20,6 +20,9 @@ import {
   MAX_SEQUENCE_DEPTH,
 } from "./bodySequenceStore.js";
 import { astralLetters, keySorts, type NewNoteCounts } from "./liveValidationPolicy.js";
+import { storedMarkAttrs } from "./linkSpelling.js";
+
+export { storedMarkAttrs };
 
 /**
  * A container as a writer holds it. Neighbouring lines in one container hold the same object, so
@@ -1459,12 +1462,13 @@ export function newBodyWeight(
       let markBytes = 0;
       engineNodes++;
       for (const mark of marks) {
+        const attrs = storedMarkAttrs(mark.type.name, mark.attrs);
         marked.bytes += 2 * kind(mark.type, () => ({ structs: 0, keyBytes: 0 })).nameBytes;
         marked.values++;
-        stored(marked, mark.attrs);
-        sorted += keySorts(mark.attrs);
+        stored(marked, attrs);
+        sorted += keySorts(attrs);
         engineNodes++;
-        for (const value of Object.values(mark.attrs)) {
+        for (const value of Object.values(attrs)) {
           engineNodes++;
           if (typeof value === "string") markBytes += utf8ByteLength(value);
         }

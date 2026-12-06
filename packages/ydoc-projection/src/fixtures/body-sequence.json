@@ -44,7 +44,8 @@
                     "target": "_blank",
                     "rel": "noopener noreferrer nofollow",
                     "class": null,
-                    "title": "Example"
+                    "title": "Example",
+                    "spelling": null
                   }
                 }
               ],
@@ -708,7 +709,8 @@
                     "target": "_self",
                     "rel": "author",
                     "class": "external",
-                    "title": "A title"
+                    "title": "A title",
+                    "spelling": null
                   }
                 }
               ],
@@ -728,7 +730,8 @@
                     "target": "_blank",
                     "rel": "noopener noreferrer nofollow",
                     "class": null,
-                    "title": null
+                    "title": null,
+                    "spelling": null
                   }
                 }
               ],
@@ -748,7 +751,8 @@
                     "target": null,
                     "rel": null,
                     "class": null,
-                    "title": null
+                    "title": null,
+                    "spelling": null
                   }
                 }
               ],
@@ -768,7 +772,8 @@
                     "target": "_blank",
                     "rel": "noopener noreferrer nofollow",
                     "class": null,
-                    "title": null
+                    "title": null,
+                    "spelling": null
                   }
                 }
               ],
@@ -805,7 +810,8 @@
                     "target": "_blank",
                     "rel": "noopener noreferrer nofollow",
                     "class": null,
-                    "title": null
+                    "title": null,
+                    "spelling": null
                   }
                 },
                 {
@@ -841,7 +847,8 @@
                     "target": "_blank",
                     "rel": "noopener noreferrer nofollow",
                     "class": null,
-                    "title": null
+                    "title": null,
+                    "spelling": null
                   }
                 },
                 {
@@ -927,7 +934,8 @@
                     "target": "_blank",
                     "rel": "noopener noreferrer nofollow",
                     "class": null,
-                    "title": null
+                    "title": null,
+                    "spelling": null
                   }
                 }
               ],
@@ -1002,6 +1010,594 @@
       ]
     },
     "markdown": "each: **bold** *italic* ~~strike~~ ++underline++ ==highlight== `code`\n\n[a link](https://example.com/a \"A title\"), [a link with no address](), [a link a reader repairs](), [a link whose values are no text]()\n\n***bold and italic***, [~~a struck link~~](https://example.com/b), `code alone`, [==***~~++all but code++~~***==](https://example.com/d)\n\n## A heading with *marks*\n\n```\nno marks in code\n```\n\non for an object: **with a key no mark has**, off for anything else: 0123456, off for a name that is no mark: hashed other names a key named &#95;&#95;proto&#95;&#95; [link]()\n\na mark runs *over a break*  \n*to the end of this line*\n\n*and on into the next*, then stops\n\nplain after a boundary stored with a mark, and beside an item stored with one: [[Page]]\n"
+  },
+  {
+    "name": "links written short, and links whose spelling a writer cannot keep",
+    "update": "AZYBKAAoAQRtZXRhDXNjaGVtYVZlcnNpb24BfQIoAQpjb250YWluZXJzAUwBdwpidWxsZXRMaXN0KAEKY29udGFpbmVycwdMLmxvb3NlAX4oAQpjb250YWluZXJzB0wuc3RhcnQBfQEoAQpjb250YWluZXJzBkwudHlwZQF+KAEKY29udGFpbmVycwFpAXcIbGlzdEl0ZW0oAQpjb250YWluZXJzCWkuY2hlY2tlZAF5KAEKY29udGFpbmVycwFxAXcKYmxvY2txdW90ZSgBCmNvbnRhaW5lcnMNcS5jYWxsb3V0VHlwZQF3BG5vdGUoAQpjb250YWluZXJzB3EudGl0bGUBdwAoAQpjb250YWluZXJzBnEuZm9sZAF3AAcBCHNlcXVlbmNlAwVibG9jaygAKAsEdHlwZQF3CXBhcmFncmFwaCgAKAsEcGF0aAF1AIQoCwRTZWUghigRBGxpbms1eyJocmVmIjoiaHR0cHM6Ly9hLmV4YW1wbGUveF95Iiwic3BlbGxpbmciOiJiYXJlVXJsIn2EKBIVaHR0cHM6Ly9hLmV4YW1wbGUveF95hignBGxpbmsEbnVsbIQoKAIsIIYoKgRsaW5rNHsiaHJlZiI6Imh0dHA6Ly93d3cuYS5leGFtcGxlIiwic3BlbGxpbmciOiJiYXJlVXJsIn2EKCsNd3d3LmEuZXhhbXBsZYYoOARsaW5rBG51bGyEKDkFIGFuZCCGKD4EbGluazR7ImhyZWYiOiJtYWlsdG86YUBiLmV4YW1wbGUiLCJzcGVsbGluZyI6ImJhcmVFbWFpbCJ9hCg/C2FAYi5leGFtcGxlhihKBGxpbmsEbnVsbIQoSwEuhyhMAwVibG9jaygAKE0EdHlwZQF3B2hlYWRpbmcoAChNBWxldmVsAX0CKAAoTQRwYXRoAXUAhChNBkFuZ2xlIIYoVgRsaW5rL3siaHJlZiI6Imh0dHBzOi8vYS5leGFtcGxlIiwic3BlbGxpbmciOiJhbmdsZSJ9hChXEWh0dHBzOi8vYS5leGFtcGxlhihoBGxpbmsEbnVsbIcoaQMFYmxvY2soAChqBHR5cGUBdwlwYXJhZ3JhcGgoAChqBHBhdGgBdQJ3AUx3AWmGKGoEbGluazB7ImhyZWYiOiJtYWlsdG86Y0BkLmV4YW1wbGUiLCJzcGVsbGluZyI6ImFuZ2xlIn2EKG0LY0BkLmV4YW1wbGWGKHgEbGluawRudWxshyh5AwVibG9jaygAKHoEdHlwZQF3CXBhcmFncmFwaCgAKHoEcGF0aAF1AXcBcYQoegZxdW90ZSCGKIIBBGxpbmsxeyJocmVmIjoiaHR0cHM6Ly9hLmV4YW1wbGUiLCJzcGVsbGluZyI6ImJhcmVVcmwifYQogwERaHR0cHM6Ly9hLmV4YW1wbGWGKJQBBGxpbmsEbnVsbIcolQEDBWJsb2NrKAAolgEEdHlwZQF3CXBhcmFncmFwaCgAKJYBBHBhdGgBdQCEKJYBCmJyYWNrZXRzOiCGKKIBBGxpbmsueyJocmVmIjoiaHR0cHM6Ly9lLmV4YW1wbGUiLCJzcGVsbGluZyI6ImxvdWQifYQoowERaHR0cHM6Ly9lLmV4YW1wbGWGKLQBBGxpbmsEbnVsbIQotQECLCCGKLcBBGxpbmsseyJocmVmIjoiaHR0cHM6Ly9mLmV4YW1wbGUiLCJzcGVsbGluZyI6bnVsbH2EKLgBEWh0dHBzOi8vZi5leGFtcGxlhijJAQRsaW5rBG51bGyEKMoBAiwghijMAQRsaW5rKXsiaHJlZiI6Imh0dHBzOi8vZy5leGFtcGxlIiwic3BlbGxpbmciOjN9hCjNARFodHRwczovL2cuZXhhbXBsZYYo3gEEbGluawRudWxshCjfAQIsIIYo4QEEbGluazV7ImhyZWYiOiJodHRwczovL290aGVyLmV4YW1wbGUiLCJzcGVsbGluZyI6ImJhcmVVcmwifYQo4gERaHR0cHM6Ly9oLmV4YW1wbGWGKPMBBGxpbmsEbnVsbIQo9AECLCCGKPYBBGxpbms9eyJocmVmIjoiaHR0cHM6Ly9pLmV4YW1wbGUiLCJ0aXRsZSI6IlQiLCJzcGVsbGluZyI6ImJhcmVVcmwifYQo9wERaHR0cHM6Ly9pLmV4YW1wbGWGKIgCBGxpbmsEbnVsbIQoiQICLCCGKIsCBGxpbmsxeyJocmVmIjoiaHR0cHM6Ly9qLmV4YW1wbGUiLCJzcGVsbGluZyI6ImJhcmVVcmwifYYojAIEYm9sZAJ7fYQojQIRaHR0cHM6Ly9qLmV4YW1wbGWGKJ4CBGxpbmsEbnVsbIYonwIEYm9sZARudWxshCigAgIsIIYoogIEbGluay97ImhyZWYiOiJodHRwczovL2suZXhhbXBsZSIsInNwZWxsaW5nIjoiYW5nbGUifYYoowIEY29kZQJ7fYQopAIRaHR0cHM6Ly9rLmV4YW1wbGWGKLUCBGxpbmsEbnVsbIYotgIEY29kZQRudWxshCi3AgMsIHiGKLoCBGxpbmsxeyJocmVmIjoiaHR0cHM6Ly9sLmV4YW1wbGUiLCJzcGVsbGluZyI6ImJhcmVVcmwifYQouwIRaHR0cHM6Ly9sLmV4YW1wbGWGKMwCBGxpbmsEbnVsbIQozQILLCBvbmUgcnVuOiCGKNgCBGxpbmsueyJocmVmIjoiaHR0cHM6Ly9tLmV4YW1wbGUiLCJzcGVsbGluZyI6ImxvdWQifYQo2QIKaHR0cHM6Ly9tLoYo4wIEbGluawRudWxsxijjAijkAgRsaW5rHHsiaHJlZiI6Imh0dHBzOi8vbS5leGFtcGxlIn3EKOUCKOQCB2V4YW1wbGXGKOwCKOQCBGxpbmsueyJocmVmIjoiaHR0cHM6Ly9tLmV4YW1wbGUiLCJzcGVsbGluZyI6ImxvdWQifcYo7AIo7QIEbGluawRudWxsxyjuAijtAgMFYmxvY2soACjvAgR0eXBlAXcJcGFyYWdyYXBoKAAo7wIEcGF0aAF1AMYo7wIo7QIEbGluaxx7ImhyZWYiOiJodHRwczovL20uZXhhbXBsZSJ9xCjvAijyAgQtLS0gxij2AijyAgRsaW5rMXsiaHJlZiI6Imh0dHBzOi8vbi5leGFtcGxlIiwic3BlbGxpbmciOiJiYXJlVXJsIn3EKPcCKPICEWh0dHBzOi8vbi5leGFtcGxlxiiIAyjyAgRsaW5rBG51bGzHKIkDKPICAwVibG9jaygAKIoDBHR5cGUBdwlwYXJhZ3JhcGgoACiKAwRwYXRoAXUAxCiKAyjyAgdTZWUgPGEgxiiTAyjyAgRsaW5rMXsiaHJlZiI6Imh0dHBzOi8vby5leGFtcGxlIiwic3BlbGxpbmciOiJiYXJlVXJsIn3EKJQDKPICEWh0dHBzOi8vby5leGFtcGxlxiilAyjyAgRsaW5rBG51bGzEKKYDKPICAyBiPscoqQMo8gIDBWJsb2NrKAAoqgMEdHlwZQF3CXBhcmFncmFwaCgAKKoDBHBhdGgBdQDEKKoDKPICBVRoZW4gxiixAyjyAgRsaW5rMXsiaHJlZiI6Imh0dHBzOi8vcC5leGFtcGxlIiwic3BlbGxpbmciOiJiYXJlVXJsIn3EKLIDKPICEWh0dHBzOi8vcC5leGFtcGxlxijDAyjyAgRsaW5rBG51bGzEKMQDKPICAS7GKMUDKPICBGJvbGQCe33EKMYDKPICBGJvbGTGKMoDKPICBGJvbGQEbnVsbMQoywMo8gIFIGFuZCDGKNADKPICBGxpbms0eyJocmVmIjoibWFpbHRvOnFAci5leGFtcGxlIiwic3BlbGxpbmciOiJiYXJlRW1haWwifcQo0QMo8gILcUByLmV4YW1wbGXGKNwDKPICBGxpbmsEbnVsbMQo3QMo8gIBLMYo3gMo8gIEY29kZQJ7fcQo3wMo8gIEY29kZcYo4wMo8gIEY29kZQRudWxsxyjkAyjyAgMFYmxvY2soACjlAwR0eXBlAXcJcGFyYWdyYXBoKAAo5QMEcGF0aAF1AMQo5QMo8gIFX2ZvbyDGKOwDKPICBGxpbms1eyJocmVmIjoiaHR0cHM6Ly9zLmV4YW1wbGUvYV8vIiwic3BlbGxpbmciOiJiYXJlVXJsIn3EKO0DKPICFWh0dHBzOi8vcy5leGFtcGxlL2FfL8YoggQo8gIEbGluawRudWxsxCiDBCjyAgEgxiiEBCjyAgRsaW5rNHsiaHJlZiI6Imh0dHA6Ly9XV1cudC5leGFtcGxlIiwic3BlbGxpbmciOiJiYXJlVXJsIn3EKIUEKPICDVdXVy50LmV4YW1wbGXGKJIEKPICBGxpbmsEbnVsbMQokwQo8gIBIMYolAQo8gIEbGluazd7ImhyZWYiOiJtYWlsdG86YSsrYkB1LmV4YW1wbGUiLCJzcGVsbGluZyI6ImJhcmVFbWFpbCJ9xCiVBCjyAg5hKytiQHUuZXhhbXBsZcYoowQo8gIEbGluawRudWxsxCikBCjyAgEgxiilBCjyAgRsaW5rOHsiaHJlZiI6Im1haWx0bzpfX3ZfX0B3LmV4YW1wbGUiLCJzcGVsbGluZyI6ImJhcmVFbWFpbCJ9xCimBCjyAg9fX3ZfX0B3LmV4YW1wbGXGKLUEKPICBGxpbmsEbnVsbMQotgQo8gIEIGVuZAA=",
+    "document": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "See "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://a.example/x_y",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareUrl"
+                  }
+                }
+              ],
+              "text": "https://a.example/x_y"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "http://www.a.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareUrl"
+                  }
+                }
+              ],
+              "text": "www.a.example"
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:a@b.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareEmail"
+                  }
+                }
+              ],
+              "text": "a@b.example"
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Angle "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://a.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "angle"
+                  }
+                }
+              ],
+              "text": "https://a.example"
+            }
+          ]
+        },
+        {
+          "type": "bulletList",
+          "attrs": {
+            "loose": null
+          },
+          "content": [
+            {
+              "type": "listItem",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "mailto:c@d.example",
+                            "target": "_blank",
+                            "rel": "noopener noreferrer nofollow",
+                            "class": null,
+                            "title": null,
+                            "spelling": "angle"
+                          }
+                        }
+                      ],
+                      "text": "c@d.example"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "quote "
+                },
+                {
+                  "type": "text",
+                  "marks": [
+                    {
+                      "type": "link",
+                      "attrs": {
+                        "href": "https://a.example",
+                        "target": "_blank",
+                        "rel": "noopener noreferrer nofollow",
+                        "class": null,
+                        "title": null,
+                        "spelling": "bareUrl"
+                      }
+                    }
+                  ],
+                  "text": "https://a.example"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "brackets: "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://e.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": null
+                  }
+                }
+              ],
+              "text": "https://e.example"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://f.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": null
+                  }
+                }
+              ],
+              "text": "https://f.example"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://g.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": null
+                  }
+                }
+              ],
+              "text": "https://g.example"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://other.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareUrl"
+                  }
+                }
+              ],
+              "text": "https://h.example"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://i.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": "T",
+                    "spelling": "bareUrl"
+                  }
+                }
+              ],
+              "text": "https://i.example"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://j.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareUrl"
+                  }
+                },
+                {
+                  "type": "bold"
+                }
+              ],
+              "text": "https://j.example"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ],
+              "text": "https://k.example"
+            },
+            {
+              "type": "text",
+              "text": ", x"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://l.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareUrl"
+                  }
+                }
+              ],
+              "text": "https://l.example"
+            },
+            {
+              "type": "text",
+              "text": ", one run: "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://m.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": null
+                  }
+                }
+              ],
+              "text": "https://m.example"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "--- "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://n.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareUrl"
+                  }
+                }
+              ],
+              "text": "https://n.example"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "See <a "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://o.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareUrl"
+                  }
+                }
+              ],
+              "text": "https://o.example"
+            },
+            {
+              "type": "text",
+              "text": " b>"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Then "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://p.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareUrl"
+                  }
+                }
+              ],
+              "text": "https://p.example"
+            },
+            {
+              "type": "text",
+              "text": "."
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ],
+              "text": "bold"
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:q@r.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareEmail"
+                  }
+                }
+              ],
+              "text": "q@r.example"
+            },
+            {
+              "type": "text",
+              "text": ","
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ],
+              "text": "code"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "_foo "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://s.example/a_/",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareUrl"
+                  }
+                }
+              ],
+              "text": "https://s.example/a_/"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "http://WWW.t.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareUrl"
+                  }
+                }
+              ],
+              "text": "WWW.t.example"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:a++b@u.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareEmail"
+                  }
+                }
+              ],
+              "text": "a++b@u.example"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:__v__@w.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareEmail"
+                  }
+                }
+              ],
+              "text": "__v__@w.example"
+            },
+            {
+              "type": "text",
+              "text": " end"
+            }
+          ]
+        }
+      ]
+    },
+    "markdown": "See https://a.example/x_y, www.a.example and a@b.example.\n\n## Angle <https://a.example>\n\n- <c@d.example>\n\n> quote https://a.example\n\nbrackets: [https://e.example](https://e.example), [https://f.example](https://f.example), [https://g.example](https://g.example), [https://h.example](https://other.example), [https://i.example](https://i.example \"T\"), [**https://j.example**](https://j.example), `https://k.example`, x[https://l.example](https://l.example), one run: [https://m.example](https://m.example)\n\n\\--- https://n.example\n\nSee &lt;a https://o.example b&gt;\n\nThen [https://p.example](https://p.example).**bold** and [q@r.example](mailto:q@r.example),`code`\n\n_foo [https://s.example/a_/](https://s.example/a_/) [WWW.t.example](http://WWW.t.example) [a&#43;&#43;b@u.example](mailto:a++b@u.example) [&#95;&#95;v&#95;&#95;@w.example](mailto:__v__@w.example) end\n"
   },
   {
     "name": "every inline item",

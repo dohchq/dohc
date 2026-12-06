@@ -17,6 +17,7 @@ import {
   DOHC_SCHEMA_VERSION,
   deleteEmptyShells,
   formatOneNote,
+  formatOneSchema,
   getDohcProseMirrorSchema,
   getDohcYDocFrontmatter,
   MarkdownCapacityError,
@@ -46,7 +47,7 @@ const schema = getDohcProseMirrorSchema();
 const root = (doc: Y.Doc) =>
   readsBodySequence(doc)
     ? readBodySequence(schema, doc)
-    : yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment("body"), schema);
+    : yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment("body"), formatOneSchema());
 function checkRoot(node: ReturnType<typeof root>): void {
   try {
     if (node.childCount > 0) node.check();

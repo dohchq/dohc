@@ -15,6 +15,7 @@ import { ShellErrorReporter } from "../shell/useShellError";
 import { Extension, resolveFocusPosition, type Editor, type JSONContent } from "@tiptap/core";
 import { parseRichdocMarkdown, serializeRichdocBody } from "@dohc/ydoc-projection";
 import {
+  DohcLink,
   DohcMarkdownTable,
   DohcTaskItem,
   escapeHighlightMarkdown,
@@ -248,13 +249,15 @@ const CODE_MARK_OPTIONS = { HTMLAttributes: { spellcheck: "false" } };
 // schema does. The editor lists the projection's Markdown extensions before
 // the starter kit, as the projection does, so the two schemas rank marks the
 // same: highlight above bold, italic, strike, underline, and code.
+// Both kits leave the link to the projection's DohcLink, which carries a
+// file link's short spelling.
 const LOCAL_STARTER_KIT = StarterKit.configure({
   trailingNode: false,
   bulletList: false,
   orderedList: false,
   listItem: false,
   dropcursor: DROP_CURSOR_OPTIONS,
-  link: LINK_MARK_OPTIONS,
+  link: false,
   code: CODE_MARK_OPTIONS,
 });
 const COLLAB_STARTER_KIT = StarterKit.configure({
@@ -264,9 +267,10 @@ const COLLAB_STARTER_KIT = StarterKit.configure({
   orderedList: false,
   listItem: false,
   dropcursor: DROP_CURSOR_OPTIONS,
-  link: LINK_MARK_OPTIONS,
+  link: false,
   code: CODE_MARK_OPTIONS,
 });
+const LINK_EXTENSION = DohcLink.configure(LINK_MARK_OPTIONS);
 const TRAILING_NODE_EXTENSION = SafeTrailingNode.configure({
   node: "paragraph",
   notAfter: ["paragraph"],
@@ -796,6 +800,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       return [
         ...desktopMarkdownExtensions,
         isCollab ? COLLAB_STARTER_KIT : LOCAL_STARTER_KIT,
+        LINK_EXTENSION,
         ...STATIC_EDITOR_EXTENSIONS,
         findReplaceExtension,
         ...(includePlaceholdersRef.current ? [PLACEHOLDER_EXTENSION] : []),

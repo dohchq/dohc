@@ -16,6 +16,8 @@ import { Paragraph } from "@tiptap/extension-paragraph";
 import { sanitizeImageSrc } from "./image-src.js";
 import { TABLE_ROW_HEIGHTS_RE, tableRowHeight, tableRowHeights } from "./table-row-heights.js";
 
+export { DohcLink } from "./linkSpelling.js";
+
 // marked reads inline text in a loop that only drops text from the front of
 // the source the loop began with. Before each text token it asks every inline
 // start where in the rest of that source a token could begin, and it tries

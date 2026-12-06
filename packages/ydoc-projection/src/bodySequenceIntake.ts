@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import { getDohcProseMirrorSchema } from "./import-export.js";
+import { linkSpelling } from "./linkSpelling.js";
 import {
   LIVE_NOTE_CAPACITY,
   LIVE_NOTE_ELEMENT_WEIGHT,
@@ -726,7 +727,11 @@ export function bodySequenceEngineNodes(note: Y.Doc): number {
         if (!Object.hasOwn(attrs, key)) return spec.default as unknown;
         spent += 1;
         const value = attrs[key];
-        return value === null || typeof value === "string" ? value : (spec.default as unknown);
+        const kept =
+          key === "spelling"
+            ? linkSpelling(value) !== null
+            : value === null || typeof value === "string";
+        return kept ? value : (spec.default as unknown);
       });
     });
     return { marks: names.length, shown: JSON.stringify(shown), nodes: spent, generation };

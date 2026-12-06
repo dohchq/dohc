@@ -83,6 +83,7 @@ enum Holds {
     Fold,
     Side,
     Widths,
+    Spelling,
 }
 
 impl Holds {
@@ -109,6 +110,13 @@ impl Missing {
             Missing::False => json!(false),
         }
     }
+}
+
+/// The stored values of a link's `spelling`: the short form the file wrote it in.
+pub(super) const LINK_SPELLINGS: [&str; 3] = ["bareUrl", "bareEmail", "angle"];
+
+fn is_spelling(text: &str) -> bool {
+    LINK_SPELLINGS.contains(&text)
 }
 
 struct Attribute {
@@ -173,6 +181,8 @@ const LINK: &[Attribute] = &[
     attribute("rel", Holds::TextOrNull, Missing::Text(REL)),
     text_or_null("class"),
     text_or_null("title"),
+    // Read as null when missing, like the editor's default, but never stored unset.
+    attribute("spelling", Holds::Spelling, Missing::Null),
 ];
 
 fn attributes_of(kind: &str) -> &'static [Attribute] {
@@ -200,9 +210,13 @@ pub(super) fn written_attributes(
     kind: &str,
     given: impl Fn(&str) -> Option<Value>,
 ) -> impl Iterator<Item = (&'static str, Value)> {
-    attributes_of(kind).iter().map(move |attribute| {
-        let value = given(attribute.name).unwrap_or_else(|| attribute.missing.value());
-        (attribute.name, value)
+    attributes_of(kind).iter().filter_map(move |attribute| {
+        let value = match (attribute.holds, given(attribute.name)) {
+            (Holds::Spelling, Some(Value::String(text))) if is_spelling(&text) => json!(text),
+            (Holds::Spelling, _) => return None,
+            (_, given) => given.unwrap_or_else(|| attribute.missing.value()),
+        };
+        Some((attribute.name, value))
     })
 }
 
@@ -380,6 +394,7 @@ impl Budget<'_> {
             }
             (Holds::Fold, Any::String(text)) if is_fold(text) => self.string(text),
             (Holds::Side, Any::String(text)) if is_side(text) => self.string(text),
+            (Holds::Spelling, Any::String(text)) if is_spelling(text) => self.string(text),
             (Holds::Bool, Any::Bool(value)) => Ok(Some(json!(value))),
             (Holds::Whole(least, most) | Holds::WholeOrNull(least, most), stored) => {
                 Ok(whole_in(stored, least, most))
@@ -1544,7 +1559,7 @@ pub(super) mod tests {
     fn spends_what_the_markdown_writer_counts_for_each_note_it_writes() {
         let notes: Vec<WrittenNote> =
             serde_json::from_str(WRITTEN_NOTES).expect("the written notes parse");
-        assert_eq!(notes.len(), 23);
+        assert_eq!(notes.len(), 24);
         for note in notes {
             let doc = opened(&note.update);
             let counted = (note.engine_nodes, note.engine_bytes);

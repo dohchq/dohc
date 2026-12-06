@@ -1,5 +1,5 @@
 import type { LiveDocumentKey } from "@dohc/live-session-contract/live-update-admission";
-import { seedClientId } from "@dohc/live-session-contract/seed-client";
+import { reshapedSeedClientId, seedClientId } from "@dohc/live-session-contract/seed-client";
 import * as Y from "yjs";
 import type { SqliteDb } from "./types";
 
@@ -85,7 +85,10 @@ export function initializeOrdinaryActivationBasis(db: SqliteDb) {
   );
 }
 
-/** The editor ids a note's base is written under when its owner seeded it from a file, one per note format. */
+/**
+ * The editor ids a note's base is written under when its owner seeded it from a file: one per note format, and the
+ * format-2 one for a file whose import stores a link's short spelling.
+ */
 export function seedClientIds(document: LiveDocumentKey, momentId: string, blobSha256: string) {
   const fields = [
     document.workspaceId,
@@ -95,7 +98,7 @@ export function seedClientIds(document: LiveDocumentKey, momentId: string, blobS
     momentId,
     blobSha256,
   ];
-  return [seedClientId(fields, 1), seedClientId(fields, 2)];
+  return [seedClientId(fields, 1), seedClientId(fields, 2), reshapedSeedClientId(fields)];
 }
 /** The editor id among `baseClientIds` that the file version `moment` with bytes `blob` seeds, in either note format. */
 function namedSeedClientId(

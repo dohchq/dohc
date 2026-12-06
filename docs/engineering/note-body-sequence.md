@@ -66,8 +66,11 @@ The reader is `packages/ydoc-projection/src/bodySequenceGrammar.ts`, read from Y
 | `link.href`, `link.class`, `link.title` | string or null | null |
 | `link.target` | string or null | `"_blank"` |
 | `link.rel` | string or null | `"noopener noreferrer nofollow"` |
+| `link.spelling` | `"bareUrl"`, `"bareEmail"` or `"angle"`; a writer leaves the key out rather than store null | null |
 
 The schema has no other attribute; a test pins the list and the defaults.
+
+A link's `spelling` is the short form a file wrote it in: a bare URL (`https://a.example`, `www.a.example`), a bare email (`a@b.example`), or an angle-bracket autolink (`<https://a.example>`). The Markdown writer gives the link back that form while its label and destination still match it, it is the label's only mark, it has no title, its label holds only plain ASCII that no reader takes as other syntax, and plain text or a block edge stands on each side; otherwise it writes `[label](destination)`. A link made in an editor or pasted has none.
 
 - An attribute name that the item's own node or mark type does not have is ignored (a `language` left on a boundary whose type is now `heading` is not read).
 - An attribute, a mark and a mark's attribute are read by their own key only. A key named `__proto__` is a key like any other and names nothing here; what it holds is not read as the item's attributes.

@@ -782,6 +782,71 @@ function built(): Record<string, Y.Doc> {
   const embeddedLevel = notPlain.line({ type: "heading", path: [] }, "a level stored as an embed");
   notPlain.keyed(embeddedLevel, "level", new Y.ContentEmbed(4));
 
+  const spelled = note(40);
+  const spelledLink = (href: string, spelling: unknown, more: Record<string, unknown> = {}) => ({
+    link: { href, spelling },
+    ...more,
+  });
+  spelled.container("L", "bulletList");
+  spelled.container("i", "listItem");
+  spelled.container("q", "blockquote");
+  spelled.line({ type: "paragraph", path: [] }, "See ");
+  spelled.text("https://a.example/x_y", spelledLink("https://a.example/x_y", "bareUrl"));
+  spelled.text(", ");
+  spelled.text("www.a.example", spelledLink("http://www.a.example", "bareUrl"));
+  spelled.text(" and ");
+  spelled.text("a@b.example", spelledLink("mailto:a@b.example", "bareEmail"));
+  spelled.text(".");
+  spelled.line({ type: "heading", level: 2, path: [] }, "Angle ");
+  spelled.text("https://a.example", spelledLink("https://a.example", "angle"));
+  spelled.line({ type: "paragraph", path: ["L", "i"] });
+  spelled.text("c@d.example", spelledLink("mailto:c@d.example", "angle"));
+  spelled.line({ type: "paragraph", path: ["q"] }, "quote ");
+  spelled.text("https://a.example", spelledLink("https://a.example", "bareUrl"));
+  spelled.line({ type: "paragraph", path: [] }, "brackets: ");
+  spelled.text("https://e.example", spelledLink("https://e.example", "loud"));
+  spelled.text(", ");
+  spelled.text("https://f.example", spelledLink("https://f.example", null));
+  spelled.text(", ");
+  spelled.text("https://g.example", spelledLink("https://g.example", 3));
+  spelled.text(", ");
+  spelled.text("https://h.example", spelledLink("https://other.example", "bareUrl"));
+  spelled.text(", ");
+  spelled.text("https://i.example", {
+    link: { href: "https://i.example", title: "T", spelling: "bareUrl" },
+  });
+  spelled.text(", ");
+  spelled.text("https://j.example", spelledLink("https://j.example", "bareUrl", { bold: {} }));
+  spelled.text(", ");
+  spelled.text("https://k.example", spelledLink("https://k.example", "angle", { code: {} }));
+  spelled.text(", x");
+  spelled.text("https://l.example", spelledLink("https://l.example", "bareUrl"));
+  spelled.text(", one run: ");
+  spelled.text("https://m.", spelledLink("https://m.example", "loud"));
+  spelled.text("example", { link: { href: "https://m.example" } });
+  spelled.line({ type: "paragraph", path: [] }, "--- ");
+  spelled.text("https://n.example", spelledLink("https://n.example", "bareUrl"));
+  spelled.line({ type: "paragraph", path: [] }, "See <a ");
+  spelled.text("https://o.example", spelledLink("https://o.example", "bareUrl"));
+  spelled.text(" b>");
+  spelled.line({ type: "paragraph", path: [] }, "Then ");
+  spelled.text("https://p.example", spelledLink("https://p.example", "bareUrl"));
+  spelled.text(".");
+  spelled.text("bold", { bold: {} });
+  spelled.text(" and ");
+  spelled.text("q@r.example", spelledLink("mailto:q@r.example", "bareEmail"));
+  spelled.text(",");
+  spelled.text("code", { code: {} });
+  spelled.line({ type: "paragraph", path: [] }, "_foo ");
+  spelled.text("https://s.example/a_/", spelledLink("https://s.example/a_/", "bareUrl"));
+  spelled.text(" ");
+  spelled.text("WWW.t.example", spelledLink("http://WWW.t.example", "bareUrl"));
+  spelled.text(" ");
+  spelled.text("a++b@u.example", spelledLink("mailto:a++b@u.example", "bareEmail"));
+  spelled.text(" ");
+  spelled.text("__v__@w.example", spelledLink("mailto:__v__@w.example", "bareEmail"));
+  spelled.text(" end");
+
   const base = note(4);
   base.line({ type: "paragraph", path: [] }, "One one");
   base.line({ type: "paragraph", path: [] }, "Two two two");
@@ -806,6 +871,7 @@ function built(): Record<string, Y.Doc> {
     "values and paths a reader must repair": odd.doc,
     "letters outside the basic plane beside boundaries and inline items": astral.doc,
     "every mark, alone, together and where it means nothing": marks.doc,
+    "links written short, and links whose spelling a writer cannot keep": spelled.doc,
     "every inline item": inline.doc,
     "every block that holds no blocks": leaves.doc,
     ...Object.fromEntries(holding),
@@ -985,7 +1051,7 @@ function editedAtLength(lines: number, edits: number) {
   return { first: first.doc, second: second.doc };
 }
 
-const LINK_ATTRIBUTES = ["href", "target", "rel", "class", "title"];
+const LINK_ATTRIBUTES = ["href", "target", "rel", "class", "title", "spelling"];
 const OWN_ATTRIBUTES = ["level", "language", "tex", "source"];
 const RECORD_ATTRIBUTES = [
   "checked",
@@ -1224,6 +1290,7 @@ it("reads what is stored, not what a key named __proto__ or an embedded string m
                     rel: "noopener noreferrer nofollow",
                     class: null,
                     title: null,
+                    spelling: null,
                   },
                 },
               ],
