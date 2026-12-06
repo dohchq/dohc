@@ -137,11 +137,12 @@ function markedFragment(fragment: Fragment, parent: NodeType, type: MarkType): F
   return Fragment.fromArray(nodes);
 }
 
-/** Marks the punctuation in a slice pasted as plain text, for the place the paste goes. */
-export function markPastedPunctuation(slice: Slice, view: EditorView): Slice {
+// Marks the punctuation in a slice pasted as plain text, for the place the paste goes. Text a
+// paste puts in inline code carries the code mark, so each text node is checked on its own.
+function markPastedPunctuation(slice: Slice, view: EditorView): Slice {
   const type = view.state.schema.marks[LITERAL_PUNCTUATION];
   const { $from } = view.state.selection;
-  if (!type || skip($from.parent.type, $from.marks())) return slice;
+  if (!type || skip($from.parent.type, [])) return slice;
   const content = markedFragment(slice.content, $from.parent.type, type);
   return new Slice(content, slice.openStart, slice.openEnd);
 }

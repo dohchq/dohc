@@ -659,6 +659,19 @@ describe("mountLiveBodyEditor on a note in format 2", () => {
     },
   );
 
+  it("writes punctuation in pasted paragraphs as text when the paste starts inside inline code", () => {
+    const ctx = sequenceNote("Say `xy`");
+    try {
+      ctx.setCaretAt(ctx.textbox.querySelector("code")!.firstChild!, 1);
+      ctx.paste("*z*");
+      expect(yDocToMarkdown(ctx.doc)).toBe("Say `x*z*y`\n");
+      ctx.paste("first\n\n*a*\n\nb_c_");
+      expect(yDocToMarkdown(ctx.doc)).toBe("Say `x*z*`first\n\n&#42;a&#42;\n\nb_c_`y`\n");
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
   it("changes a list's kind without touching the punctuation or short links it holds", () => {
     const markdown = "- https://a.example/a_b and x_y\n";
     const reading = { linkSpelling: true, literalPunctuation: true };
