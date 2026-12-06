@@ -261,6 +261,7 @@ import {
   personalAppFolder,
   writePersonalTypes,
 } from "./workspaces/personalApps";
+import { createSharedAppVerifier } from "./workspaces/sharedAppVerifier";
 import { registerAppViews } from "./window/appViews";
 import { createDesktopAppRuntimeLauncher } from "./workspaces/localAppBackendRuntime";
 import {
@@ -12435,6 +12436,11 @@ function registerIpcHandlers(): void {
     },
   });
   personalMemberApps = personalPublication;
+  const sharedVerifyFrontend = createSharedAppVerifier({
+    withAdapter: ownerPublicationDependencies.withAdapter,
+    compile: ownerPublicationDependencies.compile,
+    verify: frontendVerification,
+  });
   appViews = registerAppViews<DesktopRendererWorkspaceOperation["workspace"]>({
     activePublication: async (operation, appRoot, versionId) => {
       const listed = await localPublication(
@@ -12553,6 +12559,7 @@ function registerIpcHandlers(): void {
     ...ownerPublicationDependencies,
     localPublication,
     personalPublication,
+    sharedVerifyFrontend,
     resolveDatasetRevision,
     resolveDatasetArtifacts,
   });
@@ -12564,6 +12571,7 @@ function registerIpcHandlers(): void {
     ...ownerPublicationDependencies,
     localPublication,
     personalPublication,
+    sharedVerifyFrontend,
     resolveDatasetRevision,
     resolveDatasetArtifacts,
     callerKey: localOwnerCliCaller,

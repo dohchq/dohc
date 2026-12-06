@@ -52,6 +52,7 @@ import { DatasetAddressUnavailableError } from "./datasetAddress";
 import { selectDatasetCapability } from "./localDatasetApps";
 import { PREVIEW_READ_ONLY } from "./localPreviewStore";
 import {
+  CollectionRulesNotSharedError,
   prepareLocalAppPublication,
   type AppPublicationPreparationDependencies,
 } from "./ownerAppPublication";
@@ -105,6 +106,11 @@ export interface VerifyLocalAppFrontendDeps {
   resolveDatasetCapability?: AppPublicationPreparationDependencies["resolveDatasetCapability"];
   /** Runs Collection actions as a member with this access, in place of the owner. */
   datasetCaller?(datasetId: string): { access: "view" | "comment" | "edit"; helper: boolean };
+  /** A received share's files. Its app runs against the Collection rules in the share, never the owner's. */
+  sharedPath?(path: string): boolean;
+  sharedDatasetId?: AppPublicationPreparationDependencies["sharedDatasetId"];
+  /** Whether a received share lets its recipient add records in this document Collection folder. */
+  sharedCreates?(collectionPath: string): boolean;
 }
 
 /** The Collection's rule files can't be read here, or don't match its approved revision. */
@@ -355,6 +361,15 @@ class DatasetCompileError extends Error {
   }
 }
 
+const rulesNotShared: AppFrontendDiagnostic = {
+  code: "collection_rules_not_shared",
+  severity: "error",
+  detail:
+    "Frontend compiled, but Collection rules files are not in this share, so Collection calls were not verified.",
+  remedy:
+    "Ask the workspace owner to share the Collection rules files (dataset.json, schema.sql, operations.js, or collection.yaml) to verify Collection behavior.",
+};
+
 export async function verifyLocalAppFrontend(
   input: VerifyFrontendRequest,
   deps: VerifyLocalAppFrontendDeps,
@@ -447,6 +462,8 @@ export async function verifyLocalAppFrontend(
               return approved.revision;
             },
             resolveDatasetCapability: deps.resolveDatasetCapability,
+            sharedPath: deps.sharedPath,
+            sharedDatasetId: deps.sharedDatasetId,
           },
         ),
       );
@@ -454,11 +471,13 @@ export async function verifyLocalAppFrontend(
       current();
       return failedBeforeLaunch(
         { kind: "candidate", appRoot },
-        error instanceof CollectionRulesUnavailableError ||
-          // A Personal app's dataset.json may be hidden from the member, or not synced yet.
-          (deps.resolveDatasetCapability && error instanceof DatasetAddressUnavailableError)
-          ? rulesUnavailable(error, scrub)
-          : classifyCompileDiagnostic(error, appRoot, scrub),
+        error instanceof CollectionRulesNotSharedError
+          ? rulesNotShared
+          : error instanceof CollectionRulesUnavailableError ||
+              // A Personal app's dataset.json may be hidden from the member, or not synced yet.
+              (deps.resolveDatasetCapability && error instanceof DatasetAddressUnavailableError)
+            ? rulesUnavailable(error, scrub)
+            : classifyCompileDiagnostic(error, appRoot, scrub),
       );
     }
     current();
@@ -527,6 +546,20 @@ export async function verifyLocalAppFrontend(
     });
     current();
     const outsideWarnings = outsideAppRootDiagnostics(candidate);
+    if (
+      deps.sharedPath &&
+      candidate.capabilities.some(
+        (cap) => cap.kind === "dataset" || cap.kind === "collection-create",
+      )
+    )
+      outsideWarnings.push({
+        code: "collection_rules_as_shared",
+        severity: "warning",
+        detail:
+          "Collection calls ran against the rules files in this share, not rules the owner approved.",
+        remedy:
+          "Ask the workspace owner to verify the app if its Collection rules may have changed.",
+      });
     const diagnostics = [...report.diagnostics, ...outsideWarnings].slice(0, MAX_DIAGNOSTICS);
     return OwnerAppPublicationResult.parse({
       kind: "frontendVerified",
@@ -543,7 +576,12 @@ export async function verifyLocalAppFrontend(
 export async function createDryRunAppHost(
   input: Pick<
     VerifyLocalAppFrontendDeps,
-    "datasetRuntime" | "compileDataset" | "signal" | "assertCurrent" | "datasetCaller"
+    | "datasetRuntime"
+    | "compileDataset"
+    | "signal"
+    | "assertCurrent"
+    | "datasetCaller"
+    | "sharedCreates"
   > & {
     candidate: AppPublicationCandidate;
     files: ClosedAppBuild["files"];
@@ -970,14 +1008,20 @@ export async function createDryRunAppHost(
         );
       }
       if (action === "create") {
-        if (candidate.versionId !== "main") {
+        const main = candidate.versionId === "main";
+        if (!main || input.sharedCreates?.(collectionCapability!.collectionPath) === false) {
+          const detail = main
+            ? "This share doesn't give Edit access to the Collection's folder."
+            : PREVIEW_READ_ONLY;
           failBackend(
             "collection.create",
             undefined,
             "operation_not_approved",
-            PREVIEW_READ_ONLY,
-            "Merge this version into Main before testing collection.create.",
-            PREVIEW_READ_ONLY,
+            detail,
+            main
+              ? "Test collection.create with a share that gives Edit access to the Collection's folder."
+              : "Merge this version into Main before testing collection.create.",
+            detail,
           );
         }
         const parsed = parseAppCollectionCreateRequest(raw);

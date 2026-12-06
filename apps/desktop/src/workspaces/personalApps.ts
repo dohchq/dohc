@@ -174,6 +174,64 @@ function personalAppAccess(shareView: unknown, datasetPath: string) {
   return scope === null ? null : shareViewWriteLevel(scope, { folder });
 }
 
+/**
+ * Reads a Collection's rule files from this workspace and describes their revision.
+ * A file that isn't readable here, or can't be read, fails with `missing`.
+ */
+export async function readCollectionRules(
+  adapter: Pick<VersionedLiveAdapter, "captureSourceMetadata" | "hydrateCapturedSources">,
+  options: {
+    workspaceId: string;
+    versionId: string;
+    datasetPath: string;
+    revision: number;
+    signal: AbortSignal;
+    readable(path: string): boolean;
+    missing(): Error;
+  },
+) {
+  const { signal, missing } = options;
+  const read = async (paths: string[]) => {
+    if (!paths.every(options.readable)) throw missing();
+    const files = await adapter
+      .captureSourceMetadata({
+        workspaceId: options.workspaceId,
+        versionId: options.versionId,
+        paths,
+        bounds: { maxInputFiles: paths.length, maxInputBytes: paths.length * 256 * 1024 },
+        signal,
+      })
+      .then((metadata) => adapter.hydrateCapturedSources(metadata, signal))
+      .catch(() => {
+        signal.throwIfAborted();
+        throw missing();
+      });
+    return paths.map((path) => {
+      const file = files.find((found) => found.path === path);
+      if (!file) throw missing();
+      return new TextDecoder("utf-8", { fatal: true }).decode(file.bytes);
+    });
+  };
+  const [descriptor] = await read([options.datasetPath]);
+  const definition = parseDatasetDefinition(JSON.parse(descriptor!), {
+    descriptorPath: options.datasetPath,
+  });
+  const [schemaSql, operationSource] = await read([
+    definition.schemaPath,
+    definition.operationsPath,
+  ]);
+  return {
+    revision: describeDatasetRevision({
+      definition,
+      revision: options.revision,
+      schemaSql: schemaSql!,
+      operationSource: operationSource!,
+    }),
+    schemaSql: schemaSql!,
+    operationSource: operationSource!,
+  };
+}
+
 /** Whether the member's level on a Collection's folder lets a Personal app change its records. */
 export const personalAppEdits = (shareView: unknown, datasetPath: string) =>
   personalAppAccess(shareView, datasetPath) === "edit";
@@ -482,43 +540,17 @@ export function createPersonalAppPublication<
     const { signal } = operation;
     const bindings = new Map<string, Awaited<ReturnType<typeof describe>>>();
     const artifacts = (datasetPath: string, revision: number) =>
-      deps.withAdapter(workspace, async (adapter) => {
-        const read = async (paths: string[]) => {
-          if (paths.some((path) => !isShareablePath(path) || isSharedWithMePath(path)))
-            throw new Error("Collection rules must stay in this workspace.");
-          const metadata = await adapter.captureSourceMetadata({
-            workspaceId: workspace.workspaceId,
-            versionId: "main",
-            paths,
-            bounds: { maxInputFiles: paths.length, maxInputBytes: paths.length * 256 * 1024 },
-            signal,
-          });
-          const files = await adapter.hydrateCapturedSources(metadata, signal);
-          return paths.map((path) => {
-            const file = files.find((found) => found.path === path);
-            if (!file) throw new Error(`${path} is unavailable.`);
-            return new TextDecoder("utf-8", { fatal: true }).decode(file.bytes);
-          });
-        };
-        const [descriptor] = await read([datasetPath]);
-        const definition = parseDatasetDefinition(JSON.parse(descriptor!), {
-          descriptorPath: datasetPath,
-        });
-        const [schemaSql, operationSource] = await read([
-          definition.schemaPath,
-          definition.operationsPath,
-        ]);
-        return {
-          revision: describeDatasetRevision({
-            definition,
-            revision,
-            schemaSql: schemaSql!,
-            operationSource: operationSource!,
-          }),
-          schemaSql: schemaSql!,
-          operationSource: operationSource!,
-        };
-      });
+      deps.withAdapter(workspace, (adapter) =>
+        readCollectionRules(adapter, {
+          workspaceId: workspace.workspaceId,
+          versionId: "main",
+          datasetPath,
+          revision,
+          signal,
+          readable: (path) => isShareablePath(path) && !isSharedWithMePath(path),
+          missing: () => new Error("Collection rules are unavailable here."),
+        }),
+      );
     return verifyLocalAppFrontend(input, {
       workspaceId: workspace.workspaceId,
       workspaceRoot: [...(workspace.rootPath ? [workspace.rootPath] : []), folderOf(workspace)],

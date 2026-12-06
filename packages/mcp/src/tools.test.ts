@@ -731,16 +731,29 @@ describe("mcp tools operate on allowed paths", () => {
       expect(asked).toEqual([
         expect.objectContaining({ request: { action: "personalFolder", workspaceId } }),
       ]);
-      await expect(
-        publishApp(joined, { action: "verifyFrontend", workspaceId, appRoot: "app" }),
-      ).resolves.toEqual({ kind: "personalFolder", path: "/personal", apps: [] });
-      expect(asked).toHaveLength(2);
+      // The desktop's socket decides which share views verify: a joined or narrow received share.
+      await publishApp(joined, { action: "verifyFrontend", workspaceId, appRoot: "app" });
+      expect(asked).toEqual([
+        expect.anything(),
+        expect.objectContaining({
+          request: { action: "verifyFrontend", workspaceId, appRoot: "app" },
+        }),
+      ]);
       await expect(
         publishApp(joined, {
           action: "prepare",
           workspaceId,
           appRoot: "app",
           audience: "workspace",
+        }),
+      ).resolves.toEqual({ ok: false, reason: "App publication requires the owning workspace." });
+      await expect(
+        publishApp(joined, {
+          action: "createLink",
+          workspaceId,
+          appRoot: "app",
+          access: "view",
+          operationId: "00000000-0000-4000-8000-000000000101",
         }),
       ).resolves.toEqual({ ok: false, reason: "App publication requires the owning workspace." });
       expect(asked).toHaveLength(2);

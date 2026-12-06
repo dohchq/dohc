@@ -2913,7 +2913,7 @@ async function dispatch(
           args: {
             ...request.args,
             request:
-              "appRoot" in input && typeof input.appRoot === "string" && !context.readOnly
+              "appRoot" in input && typeof input.appRoot === "string" && !context.joined
                 ? {
                     ...input,
                     appRoot: paths.rebase(input.appRoot, "read"),
@@ -3157,7 +3157,7 @@ async function dispatch(
       request.verb,
       await dispatchWorkspace(rebased, context, options, completion),
     );
-    return request.verb === "appPublication" && context.readOnly
+    return request.verb === "appPublication" && context.joined
       ? result
       : paths.result(result, request.verb === "moment");
   } catch (error) {
@@ -3891,7 +3891,9 @@ async function dispatchWorkspace(
     case "appPublication": {
       if (
         (context.readOnly &&
-          !(context.joined && PERSONAL_APP_ACTIONS.has(request.args.request.action))) ||
+          !(context.joined && PERSONAL_APP_ACTIONS.has(request.args.request.action)) &&
+          // Any received share verifies its apps offline.
+          request.args.request.action !== "verifyFrontend") ||
         !context.appPublication
       )
         throw new CliCommandError("App publication requires the owning workspace.");

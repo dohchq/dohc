@@ -117,6 +117,11 @@ export function createOwnerAppPublicationHandler<
     operation: Operation,
     attribution: ApprovalAgent | null,
   ): Promise<OwnerAppPublicationResult | null>;
+  /** Verifies an app in a received share, offline, from the files the share holds. */
+  sharedVerifyFrontend?(
+    input: Extract<OwnerAppPublicationRequest, { action: "verifyFrontend" }>,
+    operation: Operation,
+  ): Promise<OwnerAppPublicationResult>;
   /** Reads a Collection's approved rules from whoever answers for it, in place of the server alone. */
   resolveDatasetRevision?(
     workspace: Workspace,
@@ -196,6 +201,8 @@ export function createOwnerAppPublicationHandler<
         operation.assertCurrent();
         operation.signal.throwIfAborted();
         if (personal) return personal;
+        if (input.action === "verifyFrontend" && dependencies.sharedVerifyFrontend)
+          return await dependencies.sharedVerifyFrontend(input, operation);
         throw new Error("Only the original workspace can publish this app.");
       }
       if (input.action === "personalFolder")

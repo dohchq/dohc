@@ -2863,9 +2863,51 @@ describe("CLI socket server", () => {
       }),
     ).rejects.toThrow("workspaceId does not match this workspace");
     context.readOnly = true;
+    context.joined = false;
+    // A narrow received share verifies its apps offline. Every other publication action stays refused.
+    for (const refused of [
+      request,
+      { action: "prepareLocal" as const, workspaceId: WORKSPACE_ID, appRoot: "app" },
+      {
+        action: "approve" as const,
+        workspaceId: WORKSPACE_ID,
+        approvalId: request.operationId,
+        candidateDigest: "a".repeat(64),
+      },
+    ])
+      await expect(
+        invoke("appPublication", { cwd: workspaceRoot, actor: "agent", request: refused }),
+      ).rejects.toThrow("owning workspace");
+    const verify = { action: "verifyFrontend" as const, workspaceId: WORKSPACE_ID, appRoot: "app" };
+    await invoke("appPublication", { cwd: workspaceRoot, actor: "human", request: verify });
+    expect(context.appPublication).toHaveBeenLastCalledWith(verify, null);
+    // From a subfolder of the share, as in the workspace that owns it.
+    const shareFolder = join(workspaceRoot, "apps");
+    await mkdir(shareFolder, { recursive: true });
+    context.appPublication = vi.fn(async () => ({
+      kind: "frontendVerified" as const,
+      ok: true,
+      stage: "complete" as const,
+      target: { kind: "candidate" as const, appRoot: "apps/trip" },
+      startupOk: true,
+      stepsOk: true,
+      handshake: { delivered: true, messageCount: 1 },
+      brokerCalls: [],
+      steps: [],
+      diagnostics: [],
+      externalRequestsBlocked: 0,
+    }));
     await expect(
-      invoke("appPublication", { cwd: workspaceRoot, actor: "agent", request }),
-    ).rejects.toThrow("owning workspace");
+      invoke("appPublication", {
+        cwd: shareFolder,
+        actor: "human",
+        request: { ...verify, appRoot: "./trip" },
+      }),
+    ).resolves.toMatchObject({ target: { appRoot: "trip" } });
+    expect(context.appPublication).toHaveBeenLastCalledWith(
+      { ...verify, appRoot: "apps/trip" },
+      null,
+    );
     context.readOnly = false;
     agentRunDepth = 1;
     for (const actor of ["human", "agent"] as const) {
@@ -2900,7 +2942,7 @@ describe("CLI socket server", () => {
       ).rejects.toThrow("Automations cannot use app publication");
     }
     agentRunDepth = 0;
-    expect(context.appPublication).toHaveBeenCalledTimes(2);
+    expect(context.appPublication).toHaveBeenCalledTimes(1);
 
     // stage rebases appRoot and migration paths relative to cwd.
     const subDir = join(workspaceRoot, "apps");
