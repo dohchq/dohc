@@ -79,11 +79,17 @@ class Play {
     expect(result.settled).toBe(true);
     this.lines.push(...result.writes);
     this.brought(result.writes);
+    // A law's rewrite isn't the person's change: operations.js adds it to the open bottle's Since.
+    const laws = result.writes.filter((write) => write.kind === "rewrite").length;
+    this.log = this.log.map((row) =>
+      row.lines === null ? { ...row, since: row.since + laws } : row,
+    );
     this.things = result.things;
     this.beats.push(this.island.current);
     const call = bottles(this.island, this.log).next;
+    const versions = () => this.things.reduce((sum, thing) => sum + thing.version, 0);
     if (call?.op === "open") {
-      const since = Math.max(...this.things.map((thing) => thing.line));
+      const since = versions();
       const bottle = this.log.length + 1;
       const stood = this.things
         .filter((thing) => ANSWERED.includes(thing.where))
@@ -99,9 +105,9 @@ class Play {
         version: call.version,
         word: EMPTY,
       } as const;
-      this.things = applyWrite(this.things, { ...read, law: "visitor" });
       const since = this.log.find((row) => row.bottle === call.bottle)!.since;
-      const lines = this.things.filter((thing) => thing.line > since).length;
+      const lines = versions() - since;
+      this.things = applyWrite(this.things, { ...read, law: "visitor" });
       this.log = this.log.map((row) => (row.bottle === call.bottle ? { ...row, lines } : row));
       return this.settled(player);
     }
@@ -414,7 +420,7 @@ describe("Workshop Island bottles", () => {
     play.write("bottle");
     const line = play.things.at(-1)!.line;
     const now = play.shelf;
-    expect(now).toMatchObject({ read: index, lines: 0 });
+    expect(now).toMatchObject({ read: index, changes: 0 });
     expect(now.open?.line).toBe(line);
     expect(now.message).toBe(MESSAGES[index]);
     expect(play.thing(line).word).toBe("bottle");
@@ -453,8 +459,8 @@ describe("Workshop Island bottles", () => {
     const coin = throwFrom(play, "coin");
     expect(play.thing(coin).where).toBe("ledge");
     play.rewrite(coin, "lantern");
-    expect(play.shelf.took).toEqual([2]);
-    // Par is a target: the same answer without the wrong try is one line.
+    expect(play.shelf.took).toEqual([3]);
+    // Par is a target: the same answer without the wrong try is two changes, a write and a rewrite.
     const par = morning();
     const first = arrive(par, 0);
     par.rewrite(throwFrom(par, "coin"), "lantern");
@@ -479,12 +485,11 @@ describe("Workshop Island bottles", () => {
     expect(light.thing(bell).where).toBe("ledge");
     solved(light, bottle, 2);
 
-    // 4. Fire brought to the rock and the gull fed. The old light up there doesn't count: it was there first.
+    // 4. Fire brought to the rock and the gull fed.
     bottle = arrive(light, 3);
-    light.rewrite(coin, "fire");
     const fish = throwFrom(light, "fish");
     expect(light.thing(fish)).toMatchObject({ word: "fish", where: "ledge" });
-    expect(light.shelf).toMatchObject({ stale: true, next: null });
+    expect(light.shelf).toMatchObject({ changes: 1, next: null });
     // The fed gull ignores a coin now, but still fetches a fish, and a fish up there can be fire.
     light.rewrite(throwFrom(light, "fish"), "fire");
     solved(light, bottle, 3);
@@ -505,10 +510,10 @@ describe("Workshop Island bottles", () => {
     light.rewrite(bottle, "bottle");
     solved(light, bottle, 4);
     expect(light.shelf).toMatchObject({ read: 5, open: null, message: null, next: null });
-    expect(light.shelf.took).toEqual([2, 1, 0, 2, 0]);
-    // A score is kept when the bottle is read: lines written afterwards don't change it.
+    expect(light.shelf.took).toEqual([3, 1, 0, 3, 2]);
+    // A score is kept when the bottle is read: changes made afterwards don't change it.
     light.write("plank").write("bottle");
-    expect(reload(light).took).toEqual([2, 1, 0, 2, 0]);
+    expect(reload(light).took).toEqual([3, 1, 0, 3, 2]);
   });
 
   it("counts only bottles the island read, not a word that says empty bottle", () => {
@@ -539,7 +544,22 @@ describe("Workshop Island bottles", () => {
     // One brought up there answers it.
     play.rewrite(throwFrom(play, "coin"), "lantern");
     solved(play, bottle, 0);
-    expect(play.shelf.took).toEqual([1]);
+    expect(play.shelf.took).toEqual([2]);
+  });
+
+  it("counts what the person writes and rewrites, not a move or a law's rewrite", () => {
+    const play = morning();
+    arrive(play, 0);
+    play.write("bread").write("fire");
+    const [bread, fire] = play.things.slice(-2).map((thing) => thing.line);
+    play.move(bread, "pack").move(bread, "lamp").move(fire, "pack").move(fire, "lamp");
+    // The fire burns the bread to ash: the island's rewrite, not the person's. Moves are free.
+    expect(play.thing(bread).word).toBe("ash");
+    expect(play.shelf.changes).toBe(2);
+    play.rewrite(bread, "plank");
+    expect(play.thing(bread).word).toBe("ash");
+    expect(play.shelf.changes).toBe(3);
+    expect(reload(play)).toEqual(play.shelf);
   });
 });
 

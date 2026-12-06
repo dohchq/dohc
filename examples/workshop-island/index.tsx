@@ -320,7 +320,12 @@ function App() {
         else
           await client.invoke(
             "rewrite",
-            { id: write.line, expectedVersion: write.version, values: { [WORD]: write.word } },
+            {
+              id: write.line,
+              expectedVersion: write.version,
+              values: { [WORD]: write.word },
+              law: write.law,
+            },
             `rewrite:${crypto.randomUUID()}`,
           );
       },
@@ -780,7 +785,7 @@ function App() {
     const last = state.bottles;
     const now = bottles(settled, state.log);
     state.bottles = now;
-    const key = `${now.active} ${now.read} ${now.open?.line} ${now.lines}`;
+    const key = `${now.active} ${now.read} ${now.open?.line} ${now.changes}`;
     if (key !== state.bottleKey) {
       state.bottleKey = key;
       setBottle(now.active ? now : null);
@@ -804,7 +809,7 @@ function App() {
       say(now.read === MESSAGES.length ? [solved, BOTTLES_DONE] : solved, true);
       const took = now.took[now.read - 1] ?? 0;
       const par = MESSAGES[now.read - 1]!.par;
-      setResult(`Bottle ${now.read}: ${lineCount(took)}. Par ${par}. ${verdict(took, par)}`);
+      setResult(`Bottle ${now.read}: ${changeCount(took)}. Par ${par}. ${verdict(took, par)}`);
       audio.current?.sfx("bell");
       audio.current?.resolve();
     } else if (now.open && now.open.line !== last?.open?.line)
@@ -1130,7 +1135,7 @@ function App() {
   );
 }
 
-const lineCount = (count: number) => `${count} ${count === 1 ? "line" : "lines"}`;
+const changeCount = (count: number) => `${count} ${count === 1 ? "change" : "changes"}`;
 const verdict = (took: number, par: number) =>
   took < par ? "Under par." : took === par ? "At par." : "Over par.";
 
@@ -1140,7 +1145,7 @@ function BottleCard(props: {
   onOpen: () => void;
   onClose: () => void;
 }) {
-  const { read, open, message, lines, took } = props.bottle;
+  const { read, open, message, changes, took } = props.bottle;
   if (open && message)
     return (
       <div className="island-card island-bottle" role="status">
@@ -1149,7 +1154,7 @@ function BottleCard(props: {
         </h2>
         <p className="island-bottle-message">{message.text}</p>
         <p className="island-bottle-count">
-          {lineCount(lines)} so far. Par {message.par}.
+          {changeCount(changes)} so far. Par {message.par}.
         </p>
       </div>
     );
@@ -1166,7 +1171,8 @@ function BottleCard(props: {
             <li key={each.text}>
               {each.text}{" "}
               <span className="island-bottle-count">
-                {lineCount(took[index] ?? 0)}, par {each.par}. {verdict(took[index] ?? 0, each.par)}
+                {changeCount(took[index] ?? 0)}, par {each.par}.{" "}
+                {verdict(took[index] ?? 0, each.par)}
               </span>
             </li>
           ))}

@@ -5,8 +5,9 @@ CREATE TABLE things (
   "_record_version" INTEGER NOT NULL DEFAULT 1 CHECK ("_record_version" > 0)
 );
 
--- The bottles the island has opened. Lines stays empty until the bottle is read. Stood lists the lines already on
--- Gull Rock or a sea floor when the bottle opened; a line leaves the list once it moves.
+-- The bottles the island has opened. Since is the ledger's change count when the bottle opened, plus each rewrite
+-- the island's laws have made since. Lines stays empty until the bottle is read, then keeps the person's changes. Stood lists
+-- the lines already on Gull Rock or a sea floor when the bottle opened; a line leaves the list once it moves.
 CREATE TABLE bottles (
   bottle INTEGER PRIMARY KEY NOT NULL CHECK (bottle >= 1),
   line INTEGER NOT NULL UNIQUE,

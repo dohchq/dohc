@@ -7,7 +7,8 @@ import { FLOORS, kindOf } from "./world.ts";
 // read, and what each took outlast a reload or a rewrite.
 //   - The open bottle is the row with no Lines yet, whatever its line reads now.
 //   - Its message is the next one unread: one per read row.
-//   - Lines are the lines written since the bottle opened. Rewrites are free. Par is a target, not a limit.
+//   - Changes are the lines written or rewritten since the bottle opened: the ledger's versions, less Since. Moves
+//     are free, and so are the laws' own rewrites (operations.js adds each to Since). Par is a target, not a limit.
 //   - An answer has to be brought: what already sat on Gull Rock or a sea floor when the bottle opened doesn't count
 //     until it moves. The row keeps those lines as Stood, and the move operation takes each one off as it goes.
 
@@ -18,8 +19,10 @@ export const EMPTY = "empty bottle";
 export interface Logged {
   readonly bottle: number;
   readonly line: number;
+  // The ledger's change count when the bottle opened, plus the laws' rewrites since.
   readonly since: number;
   readonly stood: readonly number[];
+  // The changes it took, once read.
   readonly lines: number | null;
 }
 
@@ -45,7 +48,7 @@ export const MESSAGES: readonly Message[] = [
   {
     text: "Bring a light to Gull Rock.",
     rock: true,
-    par: 1,
+    par: 2,
     holds: (island, _open, brought) =>
       onRock(island, (t) => brought(t) && (island.is(t, "glows") || island.is(t, "hot"))),
   },
@@ -66,14 +69,14 @@ export const MESSAGES: readonly Message[] = [
   {
     text: "Bring fire to Gull Rock. Keep the gull fed.",
     rock: true,
-    par: 2,
+    par: 3,
     holds: (island, _open, brought) =>
       onRock(island, (t) => brought(t) && island.is(t, "hot")) && fed(island),
   },
   {
     text: "Send this bottle back to Gull Rock.",
     rock: true,
-    par: 0,
+    par: 2,
     holds: (island, open) =>
       onRock(island, (t) => t.line === open.line && named(island, SEALED)(t)),
   },
@@ -95,8 +98,8 @@ export interface Bottles {
   readonly read: number;
   readonly open: Thing | null;
   readonly message: Message | null;
-  // Lines written since the open bottle opened.
-  readonly lines: number;
+  // Changes made since the open bottle opened.
+  readonly changes: number;
   // What each read bottle took, in order.
   readonly took: readonly number[];
   // The message would hold if what was already there counted.
@@ -112,7 +115,8 @@ export function bottles(island: Island, log: readonly Logged[]): Bottles {
   const active = rows.length > 0 || island.light === "morning";
   const message = active ? (MESSAGES[took.length] ?? null) : null;
   const open = (message && unread && island.line(unread.line)) || null;
-  const lines = unread ? island.things.filter((thing) => thing.line > unread.since).length : 0;
+  const versions = island.things.reduce((sum, thing) => sum + thing.version, 0);
+  const changes = unread ? Math.max(versions - unread.since, 0) : 0;
   const stood = new Set(unread?.stood);
   const holds = !!(open && message?.holds(island, open, (thing) => !stood.has(thing.line)));
   const stale = !!(open && message && !holds && message.holds(island, open, () => true));
@@ -126,5 +130,5 @@ export function bottles(island: Island, log: readonly Logged[]): Bottles {
       .find((thing) => !opened.has(thing.line) && named(island, SEALED)(thing));
     if (sealed) next = { op: "open", line: sealed.line };
   }
-  return { active, read: took.length, open, message, lines, took, stale, next };
+  return { active, read: took.length, open, message, changes, took, stale, next };
 }

@@ -20,9 +20,9 @@
       "fields": [
         { "name": "Bottle", "sqlColumn": "bottle", "type": "number", "required": true, "unique": true },
         { "name": "Line", "sqlColumn": "line", "type": "number", "required": true, "unique": true },
-        { "name": "Since line", "sqlColumn": "since", "type": "number", "required": true },
+        { "name": "Since change", "sqlColumn": "since", "type": "number", "required": true },
         { "name": "Already there", "sqlColumn": "stood", "type": "text", "required": true },
-        { "name": "Lines", "sqlColumn": "lines", "type": "number" }
+        { "name": "Changes", "sqlColumn": "lines", "type": "number" }
       ]
     }
   ],

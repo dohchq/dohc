@@ -751,11 +751,25 @@
     return { id, version: 1 };
   };
 
+  // The island's laws rewrite through here too, and name their law. A law's rewrite isn't the person's change, so the
+  // open bottle doesn't count it.
   globalThis.operations.rewrite = (ctx, input) => {
     ownerOnly(ctx);
+    const law = object(input) && own(input, "law");
+    if (law) {
+      if (typeof input.law !== "string") invalid(ctx);
+      const { law: _law, ...rest } = input;
+      input = rest;
+    }
     if (object(input) && object(input.values) && own(input.values, WORD))
       input = { ...input, values: { ...input.values, [WORD]: cleanWord(ctx, input.values[WORD]) } };
-    return generatedRewrite(ctx, input);
+    const result = generatedRewrite(ctx, input);
+    if (law)
+      ctx.db.execute(
+        'UPDATE "bottles" SET "since"="since"+1,"_record_version"="_record_version"+1 WHERE "lines" IS NULL',
+        [],
+      );
+    return result;
   };
 
   // Move changes only Where, so it leaves the record version alone: a move never makes a Word edit or an
@@ -835,8 +849,9 @@
     "strait-floor-3",
   ];
 
-  // Open makes a line the next bottle, whatever it reads later. One is open at a time. Since is the last line then,
-  // and Stood lists what's already on Gull Rock and the sea floors, which the bottle doesn't count until it moves.
+  // Open makes a line the next bottle, whatever it reads later. One is open at a time. Since is the ledger's change
+  // count then: a written line starts at version 1 and each rewrite or Undo adds one, while a move adds none. Stood
+  // lists what's already on Gull Rock and the sea floors, which the bottle doesn't count until it moves.
   globalThis.operations.open = (ctx, input) => {
     ownerOnly(ctx);
     if (
@@ -854,7 +869,10 @@
     const opening = ctx.db.query('SELECT "word" FROM "things" WHERE "line"=?', [input.line])[0];
     if (!opening) ctx.refuse("not_found", "This record no longer exists. Refresh the table.");
     if (!sealed(opening.word)) ctx.refuse("invalid_input", "Only a bottle opens.");
-    const { last } = ctx.db.query('SELECT MAX("line") AS last FROM "things"', [])[0];
+    const { changes } = ctx.db.query(
+      'SELECT SUM("_record_version") AS changes FROM "things"',
+      [],
+    )[0];
     const stood = ctx.db
       .query(
         `SELECT "line" FROM "things" WHERE "place" IN (${ANSWERED.map(() => "?").join(",")}) ORDER BY "line"`,
@@ -866,14 +884,14 @@
     write(ctx, 'INSERT INTO "bottles" ("bottle","line","since","stood") VALUES (?,?,?,?)', [
       bottle,
       input.line,
-      last,
+      changes,
       stood,
     ]);
     return { bottle, line: input.line };
   };
 
   // Empty reads the open bottle: its Word becomes "empty bottle" as a rewrite would, it sinks off its shore, and
-  // Lines counts the lines written since it opened. It refuses when the bottle or its line changed after the caller looked.
+  // Lines keeps the changes made since it opened. It refuses when the bottle or its line changed after the caller looked.
   globalThis.operations.empty = (ctx, input) => {
     ownerOnly(ctx);
     if (
@@ -892,9 +910,10 @@
     ])[0];
     if (!thing || thing._record_version !== input.version)
       ctx.refuse("stale_record", "This thing changed before the island could read it.");
-    const { lines } = ctx.db.query('SELECT COUNT(*) AS lines FROM "things" WHERE "line">?', [
-      open.since,
-    ])[0];
+    const { lines } = ctx.db.query(
+      'SELECT MAX(SUM("_record_version")-?,0) AS lines FROM "things"',
+      [open.since],
+    )[0];
     ctx.db.execute(
       'UPDATE "things" SET "word"=?,"place"=?,"_record_version"="_record_version"+1 WHERE "line"=?',
       [EMPTY, own(SINKS_TO, thing.place) ? SINKS_TO[thing.place] : thing.place, input.line],

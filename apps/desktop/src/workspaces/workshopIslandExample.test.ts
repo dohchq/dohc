@@ -16,6 +16,7 @@ const WORD = "2257a409-09a6-54f4-88a0-74069dae9a13";
 const WHERE = "02aada63-86da-54f3-ada1-6934a4b25c2b";
 const LINES = "c495d56a-a573-5333-9f47-95923ab0c268";
 const STOOD = "a8f3620e-b8d5-5800-b46f-8de80fac645e";
+const SINCE = "01e9ac04-bc5e-5b76-9118-b0bd8c9774cd";
 const roots: string[] = [];
 const hosts: LocalDatasetHost[] = [];
 
@@ -191,20 +192,35 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, and read b
   const lens = await line(14);
   await invoke("move", { line: 14, version: lens.version, from: "strait-floor-2", to: "strait-2" });
   expect((await stood()).values[STOOD]).toBe("4 5 10 11 12");
+  // The person's rewrite counts. A law's rewrite is the island's, so it moves Since past itself, and moves are free.
+  const since = (await stood()).values[SINCE] as number;
+  await invoke("rewrite", {
+    id: 13,
+    expectedVersion: (await line(13)).version,
+    values: { [WORD]: "bell" },
+  });
+  await invoke("rewrite", {
+    id: 2,
+    expectedVersion: plank.version,
+    values: { [WORD]: "ash" },
+    law: "fire",
+  });
+  expect(await line(2)).toMatchObject({ version: plank.version + 1, values: { [WORD]: "ash" } });
+  expect((await stood()).values[SINCE]).toBe(since + 1);
   const shell = await line(3);
   await expect(
     invoke("empty", { bottle: 1, line: 3, version: shell.version + 1 }),
   ).rejects.toMatchObject({ refusal: { code: "stale_record" } });
   await expect(invoke("empty", { bottle: 1, line: 3, version: shell.version })).resolves.toEqual({
     bottle: 1,
-    lines: 0,
+    lines: 1,
   });
   expect(await line(3)).toMatchObject({
     version: shell.version + 1,
     values: { [WORD]: "empty bottle", [WHERE]: "bay-floor" },
   });
   const [read] = (await invoke<{ rows: Row[] }>("bottles", { limit: 100 })).rows;
-  expect(read).toMatchObject({ id: 1, values: { [LINES]: 0 } });
+  expect(read).toMatchObject({ id: 1, values: { [LINES]: 1 } });
   await expect(invoke("open", { line: 3 })).rejects.toMatchObject({
     refusal: { message: "Only a bottle opens." },
   });
