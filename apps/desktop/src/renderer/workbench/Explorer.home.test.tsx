@@ -116,6 +116,36 @@ function section(name: string): HTMLElement {
   return screen.getByRole("region", { name });
 }
 
+it.each([
+  { offered: true, visible: true },
+  { offered: false, visible: false },
+  { offered: true, visible: false, folders: ["Workshop-Island"] },
+  { offered: true, visible: false, files: [file("WORKSHOP-ISLAND")] },
+  { offered: true, visible: false, shareView: {} as NonNullable<ExplorerProps["shareView"]> },
+])(
+  "offers Add Workshop Island only in an eligible workspace with a free name (%#)",
+  async ({ offered, visible, ...overrides }) => {
+    const user = userEvent.setup();
+    const add = vi.fn();
+    render(
+      <Explorer
+        {...explorerProps({
+          ...overrides,
+          apps: apps({ onAddWorkshopIsland: offered ? add : undefined }),
+        })}
+      />,
+    );
+    const actions = screen.queryByRole("button", { name: "Apps actions" });
+    if (!visible) {
+      expect(actions).toBeNull();
+      return;
+    }
+    await user.click(actions!);
+    await user.click(screen.getByRole("menuitem", { name: "Add Workshop Island" }));
+    expect(add).toHaveBeenCalledOnce();
+  },
+);
+
 function rowLabels(name: string): string[] {
   return [...section(name).querySelectorAll<HTMLElement>("[data-home-key]")]
     .filter(

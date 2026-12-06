@@ -128,4 +128,5 @@ export interface ExplorerApps extends WorkspaceApps {
   reveal: boolean;
   onRevealed: () => void;
   onNewApp?: (() => void) | undefined;
+  onAddWorkshopIsland?: (() => void) | undefined;
 }
