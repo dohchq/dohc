@@ -29,8 +29,10 @@ import {
   serveFetchHandler,
 } from "@dohc/service-http";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ApnsClient } from "./apnsClient";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { errorBody } from "./errors";
+import { createPushSender } from "./pushSender";
 import { parseRoute } from "./relayRoute";
 import { maxRequestBodyBytes, streamsRequestBody, type SyncRelayHandler } from "./server";
 import {
@@ -52,7 +54,14 @@ import {
   DIRECT_SEND_RATE_WINDOW_MS,
   DIRECT_STORED_BYTES_LIMIT,
   initializeDirectMessageSchema,
+  readDirectPushMessage,
 } from "./storage/directMessages";
+import {
+  claimPushDelivery,
+  nextPushDeliveryAt,
+  PUSH_DELIVERY_EXPIRY_MS,
+  PUSH_DELIVERY_LEASE_MS,
+} from "./storage/pushDeliveries";
 import {
   closeTestStorages,
   json,
@@ -72,8 +81,14 @@ const OTHER_WORKSPACE = "workspace-elsewhere";
 const deletedAccounts = new Set<string>();
 afterEach(() => deletedAccounts.clear());
 
-async function seed(options: { activity?: DiscussionActivityHub; nowMs?: () => number } = {}) {
-  const storage = await testStorage();
+async function seed(
+  options: {
+    activity?: DiscussionActivityHub;
+    nowMs?: () => number;
+    apnsConfigured?: boolean;
+  } = {},
+) {
+  const storage = await testStorage(options.apnsConfigured ? { apnsConfigured: true } : undefined);
   const h = testHandler(storage, {
     lookupUserDisplayName: (userId: string) =>
       deletedAccounts.has(userId) ? null : `Name ${userId}`,
@@ -584,6 +599,215 @@ describe("direct message routes", () => {
         .get(OWNER)!.stored_bytes,
     ).toBe(DIRECT_STORED_BYTES_LIMIT);
     expect(await bodies(h, OWNER, conversationId)).toEqual(["1234567890", "1234567890"]);
+  });
+
+  it("queues and delivers APNs push alerts for incoming direct messages, respecting blocks, read marks, and preferences", async () => {
+    const nowMs = 1_000_000;
+    const { h, storage } = await seed({ apnsConfigured: true, nowMs: () => nowMs });
+    const ana = await member(h, "ana");
+    const binding = storage.bindPushDevice({
+      userId: "ana",
+      sessionId: "ana-phone",
+      sessionExpiresAtMs: nowMs + 1_000_000,
+      token: "ab".repeat(32),
+      environment: "sandbox",
+      topic: "com.example.phone",
+      accountName: "Ana",
+      nowMs,
+    });
+    const delivered: Array<{ token: string; body: Record<string, unknown> }> = [];
+    const apns = {
+      config: { topic: "com.example.phone", environments: new Set(["sandbox" as const]) },
+      open: async () => ({
+        send: async (token: string, _headers: unknown, payload: string) => {
+          delivered.push({ token, body: JSON.parse(payload) as Record<string, unknown> });
+          return { status: 200, timestampMs: null };
+        },
+      }),
+      forgetToken: () => {},
+      close: async () => {},
+    } as unknown as ApnsClient;
+    const sender = createPushSender({
+      storage: storage as unknown as StorageContext,
+      config: undefined,
+      apns,
+      sessionIsValid: async () => true,
+      lookupAccountName: () => "Owner Name",
+      now: () => nowMs,
+    });
+
+    // Sending a DM queues an APNs push for Ana and delivers it with preview.
+    const conversationId = await sent(h, OWNER, pick(ana), "Meet at 5?");
+    expect(await sender.runOnce()).toBe(true);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toMatchObject({
+      token: binding.token,
+      body: {
+        aps: {
+          alert: { title: "Owner Name sent you a message", body: "Meet at 5?" },
+          sound: "default",
+        },
+        generation: binding.generation,
+        directConversationId: conversationId,
+      },
+    });
+    // Retrying the same messageId queues nothing extra.
+    const retried = await send(h, OWNER, { conversationId }, "Meet at 5?", `m-${messageSeq}`);
+    expect(retried.status).toBe(200);
+    expect(await sender.runOnce()).toBe(false);
+
+    // Turning showPreviews off hides sender and body.
+    storage.updatePushNotificationPreferences({
+      userId: "ana",
+      sessionId: "ana-phone",
+      patch: { showPreviews: false },
+      nowMs,
+    });
+    await sent(h, OWNER, { conversationId }, "Secret note");
+    expect(await sender.runOnce()).toBe(true);
+    expect(delivered).toHaveLength(2);
+    expect(delivered[1]!.body).toMatchObject({
+      aps: { alert: { title: "dohc", body: "New direct message" } },
+    });
+
+    // Marking the conversation read before push delivery drops the pending push.
+    await sent(h, OWNER, { conversationId }, "Already seen");
+    expect(
+      (await post(h, "ana", `/sync/direct/conversations/${conversationId}/read`, { seq: 3 }))
+        .status,
+    ).toBe(200);
+    expect(await sender.runOnce()).toBe(true);
+    expect(delivered).toHaveLength(2);
+
+    // Turning the dm alert category off suppresses queueing and delivery.
+    storage.updatePushNotificationPreferences({
+      userId: "ana",
+      sessionId: "ana-phone",
+      patch: { categories: { dm: false } },
+      nowMs,
+    });
+    await sent(h, OWNER, { conversationId }, "Muted DM");
+    expect(await sender.runOnce()).toBe(false);
+
+    // Re-enabling dm alerts and blocking the sender suppresses push delivery.
+    storage.updatePushNotificationPreferences({
+      userId: "ana",
+      sessionId: "ana-phone",
+      patch: { categories: { dm: true } },
+      nowMs,
+    });
+    await sent(h, OWNER, { conversationId }, "Before block");
+    expect(
+      (
+        await post(h, "ana", `/sync/direct/conversations/${conversationId}/block`, {
+          blocked: true,
+        })
+      ).status,
+    ).toBe(200);
+    expect(await sender.runOnce()).toBe(true);
+    expect(delivered).toHaveLength(2);
+  });
+
+  it("drops queued or in-flight DM pushes when the author is fenced or deleted, while keeping history for the recipient", async () => {
+    const nowMs = 1_000_000;
+    const { h, storage } = await seed({ apnsConfigured: true, nowMs: () => nowMs });
+    const context = storage as unknown as StorageContext;
+    const ana = await member(h, "ana");
+    storage.bindPushDevice({
+      userId: "ana",
+      sessionId: "ana-phone",
+      sessionExpiresAtMs: nowMs + 1_000_000,
+      token: "cd".repeat(32),
+      environment: "sandbox",
+      topic: "com.example.phone",
+      accountName: "Ana",
+      nowMs,
+    });
+    const delivered: string[] = [];
+    const apns = {
+      config: { topic: "com.example.phone", environments: new Set(["sandbox" as const]) },
+      open: async () => ({
+        send: async (_token: string, _headers: unknown, payload: string) => {
+          delivered.push(payload);
+          return { status: 200, timestampMs: null };
+        },
+      }),
+      forgetToken: () => {},
+      close: async () => {},
+    } as unknown as ApnsClient;
+    const sender = createPushSender({
+      storage: context,
+      config: undefined,
+      apns,
+      sessionIsValid: async () => true,
+      lookupAccountName: () => "Owner Name",
+      now: () => nowMs,
+    });
+
+    const conversationId = await sent(h, OWNER, pick(ana), "Before deletion");
+    const key = "account-deletion-key-at-least-32-bytes";
+    initializeAccountDeletion(context, key);
+    const { manifest } = fenceAccount(context, key, OWNER, `${OWNER}@dohc.test`);
+    // Fenced author's outbound queued DM pushes are purged AND dispatch-time read refuses them.
+    expect(await sender.runOnce()).toBe(false);
+    expect(delivered).toHaveLength(0);
+    expect(readDirectPushMessage(context, conversationId, 1, "ana")).toBeNull();
+    purgeAccountRows(
+      context,
+      OWNER,
+      `${OWNER}@dohc.test`,
+      manifest ?? { workspaces: [], shareIds: [], datasets: [], grantIds: [], publicationIds: [] },
+    );
+    expect(readDirectPushMessage(context, conversationId, 1, "ana")).toBeNull();
+    // History stays readable for the surviving participant.
+    expect(await bodies(h, "ana", conversationId)).toEqual(["Before deletion"]);
+  });
+
+  it("schedules nextPushDeliveryAt at the DM lease expiry when a workspace push waits on an in-flight DM lease", async () => {
+    const nowMs = 2_000_000;
+    const { h, storage } = await seed({ apnsConfigured: true, nowMs: () => nowMs });
+    const context = storage as unknown as StorageContext;
+    const ana = await member(h, "ana");
+    const binding = storage.bindPushDevice({
+      userId: "ana",
+      sessionId: "ana-phone",
+      sessionExpiresAtMs: nowMs + 1_000_000,
+      token: "ef".repeat(32),
+      environment: "sandbox",
+      topic: "com.example.phone",
+      accountName: "Ana",
+      nowMs,
+    });
+    // Queue a DM push first (created_at_ms = nowMs), then a workspace push slightly later.
+    await sent(h, OWNER, pick(ana), "First DM");
+    context.db
+      .prepare(
+        `INSERT INTO sync_relay_push_deliveries (
+          delivery_id, workspace_id, thread_id, message_id, relay_seq,
+          account_user_id, installation_id, generation, reason, state,
+          attempts, created_at_ms, expires_at_ms, available_at_ms, sender_key
+        ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 'mention', 'pending', 0, ?, ?, ?, ?)`,
+      )
+      .run(
+        "ws-del-1",
+        WORKSPACE,
+        "thread-1",
+        "msg-ws-1",
+        1,
+        "ana",
+        binding.generation,
+        nowMs + 1,
+        nowMs + PUSH_DELIVERY_EXPIRY_MS,
+        nowMs,
+        `user:${OWNER}`,
+      );
+
+    // Unified scheduling picks the earlier DM push first, holds the recipient's lease,
+    // blocks the workspace push from claiming, and schedules the next wake at lease expiry.
+    const claimed = claimPushDelivery(context, nowMs);
+    expect(claimed?.direct).toBeDefined();
+    expect(claimPushDelivery(context, nowMs)).toBeNull();
+    expect(nextPushDeliveryAt(context, nowMs)).toBe(nowMs + PUSH_DELIVERY_LEASE_MS);
   });
 });
 

@@ -37,6 +37,8 @@ export function AlertTaps() {
       }
       Notifications.clearLastNotificationResponse();
       if (target === "home") return router.navigate("/home");
+      if ("kind" in target)
+        return router.push({ pathname: "/direct/[id]", params: { id: target.conversationId } });
       chooseWorkspace(target.workspaceId);
       router.push({
         pathname: "/chat/[id]",

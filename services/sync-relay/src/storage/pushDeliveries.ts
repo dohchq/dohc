@@ -11,6 +11,7 @@ import type { StorageContext } from "./context";
 import {
   phoneAlertAllowed,
   phoneAlertCategory,
+  phoneDirectAlertAllowed,
   readPushNotificationPreferences,
 } from "./pushPreferences";
 import type { SqliteDb } from "./types";
@@ -22,8 +23,10 @@ export const PUSH_RECIPIENT_PENDING_LIMIT = 100;
 export const PUSH_RECIPIENT_ATTEMPTS_PER_MINUTE = 30;
 export const PUSH_SENDER_ATTEMPTS_PER_MINUTE = 6;
 const TABLE = "sync_relay_push_deliveries";
+const DIRECT_TABLE = "sync_relay_direct_push_deliveries";
 const MARKER = "push-deliveries-v1";
 const NATIVE_MARKER = "push-native-deliveries-v1";
+const DIRECT_MARKER = "push-direct-deliveries-v1";
 // Mentions match account names (accountNames.ts), so the names each
 // installation once kept are gone.
 const DROP_INSTALLATION_NAMES = "push-deliveries-v2";
@@ -87,6 +90,25 @@ const nativeSchema = {
   ) STRICT`,
   idx_push_arrivals_time: `CREATE INDEX idx_push_arrivals_time ON sync_relay_push_arrivals(arrived_at_ms)`,
 } as const;
+const directPushSchema = {
+  [DIRECT_TABLE]: `CREATE TABLE sync_relay_direct_push_deliveries (
+    delivery_id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES sync_relay_direct_conversations(conversation_id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL CHECK (seq >= 1),
+    message_id TEXT NOT NULL,
+    account_user_id TEXT NOT NULL,
+    generation INTEGER NOT NULL REFERENCES sync_relay_push_subscriptions(generation) ON DELETE CASCADE,
+    state TEXT NOT NULL CHECK (state IN ('pending','sent','dropped')),
+    attempts INTEGER NOT NULL CHECK (attempts BETWEEN 0 AND 5),
+    created_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL,
+    available_at_ms INTEGER NOT NULL, last_attempt_at_ms INTEGER,
+    lease_token TEXT, lease_until_ms INTEGER,
+    sender_key TEXT NOT NULL DEFAULT '',
+    UNIQUE (conversation_id, message_id, generation)
+  ) STRICT`,
+  idx_direct_push_deliveries_due: `CREATE INDEX idx_direct_push_deliveries_due ON sync_relay_direct_push_deliveries(state, available_at_ms)`,
+  idx_direct_push_deliveries_recipient: `CREATE INDEX idx_direct_push_deliveries_recipient ON sync_relay_direct_push_deliveries(account_user_id, state, last_attempt_at_ms)`,
+} as const;
 const V1_COLUMNS = `delivery_id, workspace_id, thread_id, message_id, relay_seq, account_user_id,
   installation_id, generation, reason, state, attempts, created_at_ms, expires_at_ms, available_at_ms,
   last_attempt_at_ms, lease_token, lease_until_ms`;
@@ -144,6 +166,20 @@ export function initializeNativePushDeliveries(db: SqliteDb): void {
     mark(db, NATIVE_MARKER);
   }
   assertSchema(db, nativeSchema);
+}
+
+export function initializeDirectPushDeliveries(db: SqliteDb): void {
+  if (marked(db, DIRECT_MARKER)) {
+    assertSchema(db, directPushSchema);
+    return;
+  }
+  for (const name of Object.keys(directPushSchema)) {
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name = ?").get(name))
+      throw Error("unmarked direct push delivery schema already exists");
+  }
+  for (const sql of Object.values(directPushSchema)) db.exec(sql);
+  assertSchema(db, directPushSchema);
+  mark(db, DIRECT_MARKER);
 }
 
 const firstAppendSeq = (
@@ -426,6 +462,87 @@ export function recordNoticePushDeliveries(
     );
 }
 
+export function recordDirectPushDeliveries(
+  storage: StorageContext,
+  input: {
+    conversationId: string;
+    seq: number;
+    messageId: string;
+    senderUserId: string;
+    recipientUserId: string;
+    nowMs: number;
+  },
+): void {
+  if (!storage.options.apnsConfigured) return;
+  const { conversationId, seq, messageId, senderUserId, recipientUserId, nowMs } = input;
+  if (
+    !phoneDirectAlertAllowed(
+      readPushNotificationPreferences(storage, recipientUserId, nowMs),
+      nowMs,
+    )
+  )
+    return;
+  const bindings = storage.db
+    .prepare(
+      `SELECT generation FROM sync_relay_push_subscriptions
+      WHERE kind = 'apns' AND account_user_id = ? AND expires_at_ms > ?`,
+    )
+    .all(recipientUserId, nowMs);
+  if (bindings.length === 0) return;
+  const db = storage.db;
+  db.prepare(
+    `DELETE FROM ${DIRECT_TABLE} WHERE account_user_id = ? AND expires_at_ms <= ?
+    AND (lease_until_ms IS NULL OR lease_until_ms <= ?)`,
+  ).run(recipientUserId, nowMs - PUSH_DELIVERY_EXPIRY_MS, nowMs);
+  const pendingCount =
+    Number(
+      db
+        .prepare(
+          `SELECT count(*) AS n FROM ${TABLE} WHERE account_user_id = ? AND state = 'pending' AND expires_at_ms > ?`,
+        )
+        .get(recipientUserId, nowMs)?.n ?? 0,
+    ) +
+    Number(
+      db
+        .prepare(
+          `SELECT count(*) AS n FROM ${DIRECT_TABLE} WHERE account_user_id = ? AND state = 'pending' AND expires_at_ms > ?`,
+        )
+        .get(recipientUserId, nowMs)?.n ?? 0,
+    );
+  let remaining = PUSH_RECIPIENT_PENDING_LIMIT - pendingCount;
+  if (remaining <= 0) return;
+  const sender = `user:${senderUserId}`;
+  const expiresAtMs = nowMs + PUSH_DELIVERY_EXPIRY_MS;
+  for (const binding of bindings) {
+    if (remaining <= 0) break;
+    const generation = Number(binding.generation);
+    const inserted = db
+      .prepare(
+        `INSERT OR IGNORE INTO ${DIRECT_TABLE} (delivery_id, conversation_id, seq, message_id,
+          account_user_id, generation, state, attempts, created_at_ms, expires_at_ms, available_at_ms, sender_key)
+        VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)`,
+      )
+      .run(
+        randomBytes(16).toString("base64url"),
+        conversationId,
+        seq,
+        messageId,
+        recipientUserId,
+        generation,
+        nowMs,
+        expiresAtMs,
+        nowMs,
+        sender,
+      ).changes;
+    if (!inserted) continue;
+    remaining -= 1;
+    db.prepare(
+      `UPDATE ${DIRECT_TABLE} SET state = 'dropped' WHERE generation = ? AND conversation_id = ?
+        AND state = 'pending' AND (lease_until_ms IS NULL OR lease_until_ms <= ?) AND seq < ?`,
+    ).run(generation, conversationId, nowMs, seq);
+  }
+}
+
 export interface PushDelivery {
   deliveryId: string;
   relaySeq: number;
@@ -436,6 +553,10 @@ export interface PushDelivery {
   attempts: number;
   expiresAtMs: number;
   leaseToken: string;
+  direct?: {
+    readonly conversationId: string;
+    readonly seq: number;
+  };
 }
 
 export function claimPushDelivery(
@@ -444,70 +565,96 @@ export function claimPushDelivery(
   options: { native?: boolean } = {},
 ): PushDelivery | null {
   return storage.quietTx(() => {
+    const db = storage.db;
     const minute = Math.floor(nowMs / 60_000);
-    storage.db.prepare("DELETE FROM sync_relay_push_rate WHERE minute < ?").run(minute - 1);
-    storage.db.prepare("DELETE FROM sync_relay_push_sender_rate WHERE minute < ?").run(minute - 1);
-    storage.db
-      .prepare("DELETE FROM sync_relay_push_arrivals WHERE arrived_at_ms <= ?")
-      .run(nowMs - PUSH_DELIVERY_EXPIRY_MS);
-    storage.db
-      .prepare(
-        `DELETE FROM ${TABLE} WHERE expires_at_ms <= ? AND (lease_until_ms IS NULL OR lease_until_ms <= ?)`,
-      )
-      .run(nowMs - PUSH_DELIVERY_EXPIRY_MS, nowMs);
-    storage.db
-      .prepare(`UPDATE ${TABLE} SET state = 'dropped', lease_token = NULL, lease_until_ms = NULL
-      WHERE state = 'pending' AND (expires_at_ms <= ? OR attempts >= ?) AND (lease_until_ms IS NULL OR lease_until_ms <= ?)`)
-      .run(nowMs, PUSH_DELIVERY_ATTEMPTS, nowMs);
-    const row = storage.db
-      .prepare(`SELECT d.* FROM ${TABLE} d WHERE state = 'pending' AND relay_seq IS NOT NULL
-      AND available_at_ms <= ? AND expires_at_ms > ? AND attempts < ?
-      AND (lease_until_ms IS NULL OR lease_until_ms <= ?) AND (? OR installation_id IS NOT NULL)
-      AND NOT EXISTS (SELECT 1 FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id
-        AND o.state = 'pending' AND o.lease_until_ms > ?)
-      AND coalesce((SELECT attempts FROM sync_relay_push_rate r WHERE r.account_user_id = d.account_user_id AND r.minute = ?), 0) < ?
-      AND (installation_id IS NOT NULL OR coalesce((SELECT attempts FROM sync_relay_push_sender_rate s
-        WHERE s.account_user_id = d.account_user_id AND s.sender_key = d.sender_key AND s.minute = ?), 0) < ?)
-      ORDER BY coalesce((SELECT max(o.last_attempt_at_ms) FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id), 0),
-        created_at_ms, rowid LIMIT 1`)
-      .get(
-        nowMs,
-        nowMs,
-        PUSH_DELIVERY_ATTEMPTS,
-        nowMs,
-        options.native === false ? 0 : 1,
-        nowMs,
-        minute,
-        PUSH_RECIPIENT_ATTEMPTS_PER_MINUTE,
-        minute,
-        PUSH_SENDER_ATTEMPTS_PER_MINUTE,
-      );
+    db.prepare("DELETE FROM sync_relay_push_rate WHERE minute < ?").run(minute - 1);
+    db.prepare("DELETE FROM sync_relay_push_sender_rate WHERE minute < ?").run(minute - 1);
+    db.prepare("DELETE FROM sync_relay_push_arrivals WHERE arrived_at_ms <= ?").run(
+      nowMs - PUSH_DELIVERY_EXPIRY_MS,
+    );
+    for (const table of [TABLE, DIRECT_TABLE]) {
+      db.prepare(
+        `DELETE FROM ${table} WHERE expires_at_ms <= ? AND (lease_until_ms IS NULL OR lease_until_ms <= ?)`,
+      ).run(nowMs - PUSH_DELIVERY_EXPIRY_MS, nowMs);
+      db.prepare(
+        `UPDATE ${table} SET state = 'dropped', lease_token = NULL, lease_until_ms = NULL
+        WHERE state = 'pending' AND (expires_at_ms <= ? OR attempts >= ?) AND (lease_until_ms IS NULL OR lease_until_ms <= ?)`,
+      ).run(nowMs, PUSH_DELIVERY_ATTEMPTS, nowMs);
+    }
+    const lastAttempt = `max(
+      coalesce((SELECT max(o.last_attempt_at_ms) FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id), 0),
+      coalesce((SELECT max(o.last_attempt_at_ms) FROM ${DIRECT_TABLE} o WHERE o.account_user_id = d.account_user_id), 0)
+    )`;
+    const senderRate = `coalesce((SELECT attempts FROM sync_relay_push_sender_rate s WHERE s.account_user_id = d.account_user_id AND s.sender_key = d.sender_key AND s.minute = ?), 0) < ?`;
+    const pick = (table: string, extra: string, params: readonly unknown[]) =>
+      db
+        .prepare(
+          `SELECT d.*, ${lastAttempt} AS sort_last FROM ${table} d
+          WHERE state = 'pending' AND available_at_ms <= ? AND expires_at_ms > ? AND attempts < ?
+            AND (lease_until_ms IS NULL OR lease_until_ms <= ?)
+            AND NOT EXISTS (SELECT 1 FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id AND o.state = 'pending' AND o.lease_until_ms > ?)
+            AND NOT EXISTS (SELECT 1 FROM ${DIRECT_TABLE} o WHERE o.account_user_id = d.account_user_id AND o.state = 'pending' AND o.lease_until_ms > ?)
+            AND coalesce((SELECT attempts FROM sync_relay_push_rate r WHERE r.account_user_id = d.account_user_id AND r.minute = ?), 0) < ?
+            ${extra}
+          ORDER BY sort_last, d.created_at_ms, d.rowid LIMIT 1`,
+        )
+        .get(
+          nowMs,
+          nowMs,
+          PUSH_DELIVERY_ATTEMPTS,
+          nowMs,
+          nowMs,
+          nowMs,
+          minute,
+          PUSH_RECIPIENT_ATTEMPTS_PER_MINUTE,
+          ...params,
+        );
+    const workspaceRow = pick(
+      TABLE,
+      `AND relay_seq IS NOT NULL AND (? OR installation_id IS NOT NULL) AND (installation_id IS NOT NULL OR ${senderRate})`,
+      [options.native === false ? 0 : 1, minute, PUSH_SENDER_ATTEMPTS_PER_MINUTE],
+    );
+    const directRow =
+      options.native === false
+        ? undefined
+        : pick(DIRECT_TABLE, `AND ${senderRate}`, [minute, PUSH_SENDER_ATTEMPTS_PER_MINUTE]);
+    const pickDirect =
+      directRow !== undefined &&
+      (workspaceRow === undefined ||
+        Number(directRow.sort_last) < Number(workspaceRow.sort_last) ||
+        (Number(directRow.sort_last) === Number(workspaceRow.sort_last) &&
+          Number(directRow.created_at_ms) < Number(workspaceRow.created_at_ms)));
+    const row = pickDirect ? directRow : workspaceRow;
     if (!row) return null;
-    storage.db
-      .prepare(`INSERT INTO sync_relay_push_rate (account_user_id, minute, attempts) VALUES (?, ?, 1)
-      ON CONFLICT(account_user_id, minute) DO UPDATE SET attempts = attempts + 1`)
-      .run(String(row.account_user_id), minute);
-    if (row.installation_id === null)
-      storage.db
-        .prepare(`INSERT INTO sync_relay_push_sender_rate (account_user_id, sender_key, minute, attempts)
-        VALUES (?, ?, ?, 1) ON CONFLICT(account_user_id, sender_key, minute) DO UPDATE SET attempts = attempts + 1`)
-        .run(String(row.account_user_id), String(row.sender_key), minute);
+    const userId = String(row.account_user_id);
+    db.prepare(
+      `INSERT INTO sync_relay_push_rate (account_user_id, minute, attempts) VALUES (?, ?, 1)
+      ON CONFLICT(account_user_id, minute) DO UPDATE SET attempts = attempts + 1`,
+    ).run(userId, minute);
+    if (pickDirect || row.installation_id === null) {
+      db.prepare(
+        `INSERT INTO sync_relay_push_sender_rate (account_user_id, sender_key, minute, attempts)
+        VALUES (?, ?, ?, 1) ON CONFLICT(account_user_id, sender_key, minute) DO UPDATE SET attempts = attempts + 1`,
+      ).run(userId, String(row.sender_key), minute);
+    }
     const leaseToken = randomBytes(16).toString("base64url");
-    storage.db
-      .prepare(
-        `UPDATE ${TABLE} SET lease_token = ?, lease_until_ms = ?, attempts = attempts + 1, last_attempt_at_ms = ? WHERE delivery_id = ?`,
-      )
-      .run(leaseToken, nowMs + PUSH_DELIVERY_LEASE_MS, nowMs, String(row.delivery_id));
+    db.prepare(
+      `UPDATE ${pickDirect ? DIRECT_TABLE : TABLE} SET lease_token = ?, lease_until_ms = ?, attempts = attempts + 1, last_attempt_at_ms = ? WHERE delivery_id = ?`,
+    ).run(leaseToken, nowMs + PUSH_DELIVERY_LEASE_MS, nowMs, String(row.delivery_id));
     return {
       deliveryId: String(row.delivery_id),
-      relaySeq: Number(row.relay_seq),
-      userId: String(row.account_user_id),
-      installationId: row.installation_id === null ? null : String(row.installation_id),
+      relaySeq: pickDirect ? 0 : Number(row.relay_seq),
+      userId,
+      installationId:
+        pickDirect || row.installation_id === null ? null : String(row.installation_id),
       generation: Number(row.generation),
-      reason: row.reason as ChatMessageReason,
+      reason: pickDirect ? "dm" : (row.reason as ChatMessageReason),
       attempts: Number(row.attempts) + 1,
       expiresAtMs: Number(row.expires_at_ms),
       leaseToken,
+      ...(pickDirect
+        ? { direct: { conversationId: String(row.conversation_id), seq: Number(row.seq) } }
+        : {}),
     };
   });
 }
@@ -518,9 +665,10 @@ export function finishPushDelivery(
   outcome: "sent" | "dropped" | "retry",
   nowMs: number,
 ): void {
+  const table = delivery.direct ? DIRECT_TABLE : TABLE;
   storage.quietTx(() => {
     const finished = storage.db
-      .prepare(`UPDATE ${TABLE} SET state = ?, available_at_ms = ?, lease_token = NULL, lease_until_ms = NULL
+      .prepare(`UPDATE ${table} SET state = ?, available_at_ms = ?, lease_token = NULL, lease_until_ms = NULL
     WHERE delivery_id = ? AND lease_token = ? AND state = 'pending'`)
       .run(
         outcome === "retry"
@@ -532,9 +680,20 @@ export function finishPushDelivery(
         delivery.deliveryId,
         delivery.leaseToken,
       ).changes;
-    if (finished && outcome === "retry" && delivery.installationId === null)
-      dropRetryBehindNewerPhoneAlert(storage, delivery.deliveryId);
+    if (finished && outcome === "retry" && delivery.installationId === null) {
+      if (delivery.direct) dropRetryBehindNewerDirectAlert(storage, delivery.deliveryId);
+      else dropRetryBehindNewerPhoneAlert(storage, delivery.deliveryId);
+    }
   });
+}
+
+function dropRetryBehindNewerDirectAlert(storage: StorageContext, deliveryId: string): void {
+  storage.db
+    .prepare(`UPDATE ${DIRECT_TABLE} SET state = 'dropped' WHERE delivery_id = ? AND state = 'pending'
+      AND EXISTS (SELECT 1 FROM ${DIRECT_TABLE} n WHERE n.generation = ${DIRECT_TABLE}.generation
+        AND n.conversation_id = ${DIRECT_TABLE}.conversation_id AND n.seq > ${DIRECT_TABLE}.seq
+        AND n.state IN ('pending', 'sent'))`)
+    .run(deliveryId);
 }
 
 function dropRetryBehindNewerPhoneAlert(storage: StorageContext, deliveryId: string): void {
@@ -552,9 +711,10 @@ export function pausePushDelivery(
   delivery: PushDelivery,
   untilMs: number,
 ): void {
+  const table = delivery.direct ? DIRECT_TABLE : TABLE;
   storage.quietTx(() =>
     storage.db
-      .prepare(`UPDATE ${TABLE} SET available_at_ms = ?, attempts = max(attempts - 1, 0),
+      .prepare(`UPDATE ${table} SET available_at_ms = ?, attempts = max(attempts - 1, 0),
         lease_token = NULL, lease_until_ms = NULL WHERE delivery_id = ? AND lease_token = ? AND state = 'pending'`)
       .run(untilMs, delivery.deliveryId, delivery.leaseToken),
   );
@@ -568,32 +728,42 @@ export function nextPushDeliveryAt(
 ): number | null {
   const minute = Math.floor(nowMs / 60_000);
   const nextMinute = (minute + 1) * 60_000;
-  const row = storage.db
-    .prepare(`SELECT min(
-    CASE WHEN state <> 'pending' THEN expires_at_ms + ?
-    WHEN relay_seq IS NULL THEN expires_at_ms
-    ELSE max(coalesce(lease_until_ms, 0), min(expires_at_ms, max(available_at_ms,
-      CASE WHEN installation_id IS NULL THEN ? ELSE 0 END,
-      coalesce((SELECT max(o.lease_until_ms) FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id
-        AND o.state = 'pending' AND o.lease_until_ms > ?), 0),
-      CASE WHEN coalesce((SELECT attempts FROM sync_relay_push_rate r
-        WHERE r.account_user_id = d.account_user_id AND r.minute = ?), 0) >= ? THEN ? ELSE 0 END,
-      CASE WHEN installation_id IS NULL AND coalesce((SELECT attempts FROM sync_relay_push_sender_rate s
-        WHERE s.account_user_id = d.account_user_id AND s.sender_key = d.sender_key AND s.minute = ?), 0) >= ?
-        THEN ? ELSE 0 END))) END) AS next_at
-    FROM ${TABLE} d`)
-    .get(
-      PUSH_DELIVERY_EXPIRY_MS,
-      nativeFromMs,
-      nowMs,
-      minute,
-      PUSH_RECIPIENT_ATTEMPTS_PER_MINUTE,
-      nextMinute,
-      minute,
-      PUSH_SENDER_ATTEMPTS_PER_MINUTE,
-      nextMinute,
-    );
-  return row?.next_at == null ? null : Math.max(nowMs, Number(row.next_at));
+  const nextIn = (table: string, isDirect: boolean): number | null => {
+    const row = storage.db
+      .prepare(
+        `SELECT min(
+        CASE WHEN state <> 'pending' THEN expires_at_ms + ?
+        ${isDirect ? "" : "WHEN relay_seq IS NULL THEN expires_at_ms"}
+        ELSE max(coalesce(lease_until_ms, 0), min(expires_at_ms, max(available_at_ms,
+          ${isDirect ? "?" : "CASE WHEN installation_id IS NULL THEN ? ELSE 0 END"},
+          coalesce((SELECT max(o.lease_until_ms) FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id
+            AND o.state = 'pending' AND o.lease_until_ms > ?), 0),
+          coalesce((SELECT max(o.lease_until_ms) FROM ${DIRECT_TABLE} o WHERE o.account_user_id = d.account_user_id
+            AND o.state = 'pending' AND o.lease_until_ms > ?), 0),
+          CASE WHEN coalesce((SELECT attempts FROM sync_relay_push_rate r
+            WHERE r.account_user_id = d.account_user_id AND r.minute = ?), 0) >= ? THEN ? ELSE 0 END,
+          CASE WHEN ${isDirect ? "" : "installation_id IS NULL AND "}coalesce((SELECT attempts FROM sync_relay_push_sender_rate s
+            WHERE s.account_user_id = d.account_user_id AND s.sender_key = d.sender_key AND s.minute = ?), 0) >= ?
+            THEN ? ELSE 0 END))) END) AS next_at
+        FROM ${table} d`,
+      )
+      .get(
+        PUSH_DELIVERY_EXPIRY_MS,
+        nativeFromMs,
+        nowMs,
+        nowMs,
+        minute,
+        PUSH_RECIPIENT_ATTEMPTS_PER_MINUTE,
+        nextMinute,
+        minute,
+        PUSH_SENDER_ATTEMPTS_PER_MINUTE,
+        nextMinute,
+      );
+    return row?.next_at == null ? null : Math.max(nowMs, Number(row.next_at));
+  };
+  const a = nextIn(TABLE, false);
+  const b = nextIn(DIRECT_TABLE, true);
+  return a === null ? b : b === null ? a : Math.min(a, b);
 }
 
 export function readPushLease(
@@ -601,6 +771,15 @@ export function readPushLease(
   delivery: PushDelivery,
   nowMs: number,
 ): { noticeId: string | null } | null {
+  if (delivery.direct) {
+    const row = storage.db
+      .prepare(
+        `SELECT 1 FROM ${DIRECT_TABLE} WHERE delivery_id = ? AND lease_token = ?
+        AND state = 'pending' AND lease_until_ms > ? AND expires_at_ms > ?`,
+      )
+      .get(delivery.deliveryId, delivery.leaseToken, nowMs, nowMs);
+    return row ? { noticeId: null } : null;
+  }
   const row = storage.db
     .prepare(`SELECT notice_id FROM ${TABLE} WHERE delivery_id = ? AND lease_token = ?
     AND state = 'pending' AND lease_until_ms > ? AND expires_at_ms > ?`)

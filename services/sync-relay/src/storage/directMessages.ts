@@ -16,6 +16,7 @@ import {
 } from "@dohc/security-contract/direct-messages";
 import { accountIsFenced } from "./accountDeletion";
 import type { StorageContext } from "./context";
+import { recordDirectPushDeliveries } from "./pushDeliveries";
 import type { SqliteDb } from "./types";
 import { workspaceRoleOf } from "./workspaceMembers";
 
@@ -641,8 +642,57 @@ export function sendDirectMessage(
     // The sender's read mark stays: a message the other person sent just before may not have reached them.
     const wake = [caller, other];
     bump(storage, wake);
+    recordDirectPushDeliveries(storage, {
+      conversationId: id,
+      seq,
+      messageId: input.messageId,
+      senderUserId: caller,
+      recipientUserId: other,
+      nowMs: input.nowMs,
+    });
     return { ok: true, conversationId: id, seq, wake };
   });
+}
+
+/** One unread direct message for APNs push delivery, checked against current membership, block, and read mark. */
+export function readDirectPushMessage(
+  storage: StorageContext,
+  conversationId: string,
+  seq: number,
+  recipientUserId: string,
+): {
+  conversationId: string;
+  seq: number;
+  messageId: string;
+  authorUserId: string;
+  body: string;
+} | null {
+  if (accountIsFenced(storage, recipientUserId)) return null;
+  const member = storage.db
+    .prepare(`SELECT read_seq FROM ${PEOPLE} WHERE conversation_id = ? AND user_id = ?`)
+    .get(conversationId, recipientUserId);
+  if (!member || Number(member.read_seq) >= seq) return null;
+  const row = storage.db
+    .prepare(
+      `SELECT message_id, author_user_id, body FROM ${MESSAGES} WHERE conversation_id = ? AND seq = ?`,
+    )
+    .get(conversationId, seq);
+  if (!row) return null;
+  const authorUserId = String(row.author_user_id);
+  if (
+    authorUserId === recipientUserId ||
+    accountIsFenced(storage, authorUserId) ||
+    !isPerson(storage, conversationId, authorUserId) ||
+    blocks(storage, recipientUserId, authorUserId)
+  )
+    return null;
+  return {
+    conversationId,
+    seq,
+    messageId: String(row.message_id),
+    authorUserId,
+    body: String(row.body),
+  };
 }
 
 function messageRow(

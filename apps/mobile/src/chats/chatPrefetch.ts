@@ -24,7 +24,8 @@ export function unreadPrefetch(writes: boolean) {
     if (warmedChats !== data) {
       const active = sections
         .filter((section) => section.key !== "archived")
-        .flatMap((section) => section.rows);
+        .flatMap((section) => section.rows)
+        .filter((row) => !row.direct);
       const chosen = [
         ...active.filter((row) => row.unread),
         ...active.filter((row) => !row.unread),

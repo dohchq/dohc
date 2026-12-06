@@ -69,6 +69,7 @@ const LISTING_VIEW_IDS: ReadonlySet<string> = new Set([
   "apps",
   "collections",
   "documentCollections",
+  "directConversations",
 ]);
 
 interface PendingJob {
