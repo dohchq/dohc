@@ -73,8 +73,8 @@ export type BodyWrites = {
   erased: { index: number; length: number }[];
   /** Boundaries to insert, in the order they stand in the note. */
   added: { index: number; attrs: SequenceAttrs }[];
-  /** Letters to insert, with their marks; no marks means plain. */
-  typed?: { index: number; letters: string; marks: SequenceAttrs };
+  /** Runs of letters to insert in order, each with its marks; no marks means plain. */
+  typed?: { index: number; runs: readonly LetterRun[] };
   /** An inline item to insert. */
   placed?: { index: number; name: string; attrs: SequenceAttrs };
   /** Marks to set on a range; null takes a mark off. */
@@ -651,13 +651,16 @@ export function typeLetters(
     (lines) => ({ edits: [lines[at]] }),
     (lines) => {
       const index = landing(schema, lines[at], offset, "text");
-      return index === null ? null : { ...nothing(), typed: { index, letters, marks } };
+      return index === null ? null : { ...nothing(), typed: { index, runs: [{ letters, marks }] } };
     },
   );
 }
 
+/** Letters that carry the same marks. */
+export type LetterRun = { letters: string; marks: SequenceAttrs };
+
 /**
- * Replace `length` letters at an offset of a line with `letters`, which take `marks`, in one change.
+ * Replace `length` letters at an offset of a line with `runs`, each with its marks, in one change.
  * Refused where it would cut a surrogate pair or reach past the line.
  */
 export function replaceLetters(
@@ -666,10 +669,10 @@ export function replaceLetters(
   at: number,
   offset: number,
   length: number,
-  letters: string,
-  marks: SequenceAttrs,
+  runs: readonly LetterRun[],
 ): BodyChange | null {
-  keepMarkRules(schema, marks);
+  for (const { marks } of runs) keepMarkRules(schema, marks);
+  const letters = runs.map((run) => run.letters).join("");
   if (length < 1 || LONE_HALF.test(letters)) return null;
   return changeOf(
     schema,
@@ -685,7 +688,7 @@ export function replaceLetters(
       return {
         ...nothing(),
         erased: [{ index, length }],
-        ...(letters ? { typed: { index, letters, marks } } : {}),
+        ...(letters ? { typed: { index, runs } } : {}),
       };
     },
   );
@@ -1321,7 +1324,10 @@ export function writeBody(
         index: typed.index,
         rank: 1,
         make: () =>
-          sequence.insert(typed.index, typed.letters, plain(typed.marks) as SequenceAttrs),
+          typed.runs.reduce((at, { letters, marks }) => {
+            sequence.insert(at, letters, plain(marks) as SequenceAttrs);
+            return at + letters.length;
+          }, typed.index),
       });
     if (placed)
       edits.push({

@@ -129,13 +129,15 @@ function setup(
       paste(prefix);
     }
     const target = textbox.querySelector("p")!;
-    const existing = target.firstChild;
+    // Pasted punctuation sits in its own element, so type after the last text.
+    const existing = target.lastChild;
     if (existing && existing.nodeType === Node.TEXT_NODE) {
       existing.textContent = (existing.textContent ?? "") + triggerChar;
       setCaretAt(existing, existing.textContent.length);
     } else {
       const created = document.createTextNode(triggerChar);
-      target.replaceChildren(created);
+      if (target.textContent) target.append(created);
+      else target.replaceChildren(created);
       setCaretAt(created, created.textContent!.length);
     }
     void paragraph;
@@ -637,6 +639,21 @@ describe("mountLiveBodyEditor on a note in format 2", () => {
       expect(rule.refusals.every((refusal) => refusal === undefined)).toBe(true);
     } finally {
       rule.cleanup();
+    }
+  });
+
+  it("writes pasted plain-text punctuation as text the relay takes, and undoes it whole", () => {
+    const ctx = sequenceNote("Path");
+    try {
+      ctx.setCaretAt(ctx.textbox.querySelector("p")!.firstChild!, 4);
+      ctx.paste(" C:\\Users a*b*c");
+      expect(yDocToMarkdown(ctx.doc)).toBe("Path C:\\Users a&#42;b&#42;c\n");
+      expect(ctx.refusals.length).toBeGreaterThan(0);
+      expect(ctx.refusals.every((refusal) => refusal === undefined)).toBe(true);
+      expect(ctx.editor.undo()).toBe(true);
+      expect(yDocToMarkdown(ctx.doc)).toBe("Path\n");
+    } finally {
+      ctx.cleanup();
     }
   });
 

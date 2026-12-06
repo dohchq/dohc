@@ -21,6 +21,7 @@ import {
   getDohcProseMirrorSchema,
   getDohcYDocFrontmatter,
   MarkdownCapacityError,
+  MARKDOWN_READINGS,
   markdownToYDoc,
   NoteDoesNotFitError,
   yDocToMarkdown,
@@ -140,13 +141,13 @@ function importSource(
   source: string,
   policy: OrderedLiveUpdateCutPolicy,
   like: Y.Doc,
-  linkSpelling = false,
+  reading: (typeof MARKDOWN_READINGS)[number] = MARKDOWN_READINGS[0],
 ): Y.Doc {
   let doc: Y.Doc;
   try {
     doc = (readsBodySequence(like) ? markdownToYDoc : formatOneNote)(source, {
       maxElements: MAX_SOURCE_ELEMENTS,
-      linkSpelling,
+      ...reading,
     });
   } catch (error) {
     if (error instanceof MarkdownCapacityError) throw new Refusal("capacity-refused");
@@ -387,11 +388,12 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
           };
         }
         requireReading(witness.source === source, "witness-mismatch");
-        // A note seeded since files keep their short links reads back with them.
-        if (readsBodySequence(doc) && !root(doc).eq(root(imported))) {
+        // A note seeded since files keep their spelling reads back with it.
+        for (const reading of MARKDOWN_READINGS.slice(1)) {
+          if (!readsBodySequence(doc) || root(doc).eq(root(imported))) break;
           imported.destroy();
           imported = undefined;
-          imported = importSource(source, policy, doc, true);
+          imported = importSource(source, policy, doc, reading);
         }
         compareReadings(doc, imported);
         // A no-op candidate gives existing state the journal's strict, non-dropping check.

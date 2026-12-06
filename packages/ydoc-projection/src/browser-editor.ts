@@ -35,6 +35,7 @@ import { findWrapping } from "@tiptap/pm/transform";
 import { EditorView } from "@tiptap/pm/view";
 import type * as Y from "yjs";
 import { caretBeforeRemoteChanges } from "./caretBeforeRemoteChanges.js";
+import { literalPunctuationPlugin } from "./literalPunctuationPlugin.js";
 import {
   bodySequencePlugin,
   createBodySequenceHistory,
@@ -595,6 +596,7 @@ export function mountLiveBodyEditor(
           ...(input.unwritten ? { unwritten: input.unwritten } : {}),
         }),
         caretBeforeRemoteChanges(input.doc),
+        literalPunctuationPlugin(),
         buildMarkdownInputRules(schema, input.canEdit),
         keymap(formattingKeymap),
         keymap(baseKeymap),

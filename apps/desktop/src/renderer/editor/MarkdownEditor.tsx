@@ -172,6 +172,10 @@ import {
   readsBodySequence,
 } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { caretBeforeRemoteChanges } from "@dohc/ydoc-projection/caret-before-remote-changes";
+import {
+  clearFormatting,
+  literalPunctuationPlugin,
+} from "@dohc/ydoc-projection/literal-punctuation";
 import { ListConversions, parseMarkdownListClipboard } from "./listEditing";
 import { PendingState } from "../ui/PendingState";
 import { useAsyncResponseEffect } from "../useAsyncResponseEffect";
@@ -336,14 +340,18 @@ const STATIC_EDITOR_EXTENSIONS = [
   LandingTaskItem,
   TableKit.configure({ table: false }),
   TABLE_EXTENSION,
+  Extension.create({
+    name: "dohcLiteralPunctuationInput",
+    addProseMirrorPlugins: () => [literalPunctuationPlugin()],
+  }),
 ];
 
 // The editor reads Markdown through the projection's parser, so it keeps
 // exactly what every other surface keeps. An empty body is left to the
 // editor's own empty document, which fills in a paragraph.
-/** A file's body, keeping each short link as the file spells it. */
+/** A file's body, keeping each short link and each punctuation character as the file spells it. */
 const fileBody = (markdown: string) =>
-  readingLinkSpelling(true, () => parseRichdocMarkdown(markdown));
+  readingLinkSpelling(true, () => parseRichdocMarkdown(markdown, undefined, undefined, true));
 
 function markdownContent(markdown: string): JSONContent | string {
   const json = fileBody(markdown);
@@ -443,7 +451,13 @@ function SelectionToolbar(props: {
       <LinkBubbleButton editor={editor} active={active.link} onOpen={props.onOpenLink} />
       <BubbleButton
         label="Clear formatting"
-        onClick={() => editor.chain().focus().unsetAllMarks().run()}
+        onClick={() =>
+          editor
+            .chain()
+            .focus()
+            .command(({ tr }) => clearFormatting(tr))
+            .run()
+        }
       >
         <RemoveFormatting size={14} aria-hidden />
       </BubbleButton>

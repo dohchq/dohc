@@ -117,7 +117,7 @@ export function documentMarkdownOf(doc: Y.Doc): string {
 export function settledDocumentMarkdown(markdown: string): string {
   try {
     // Read as a note's first open seeds it, so its short links read as an edit finds them.
-    const doc = markdownToYDoc(markdown, { linkSpelling: true });
+    const doc = markdownToYDoc(markdown, { linkSpelling: true, literalPunctuation: true });
     try {
       return documentMarkdownOf(doc);
     } finally {
