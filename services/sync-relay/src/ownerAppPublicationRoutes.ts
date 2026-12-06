@@ -50,6 +50,13 @@ function record(value: unknown, fields: string[], optional: string[] = []) {
   }
 }
 
+function movedFromPublicationId(value: unknown): string | undefined {
+  if (value === undefined) return;
+  if (typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value))
+    throw badRequest("Invalid previous publication.");
+  return value;
+}
+
 function parseAppRoot(appRoot: unknown): string {
   if (typeof appRoot !== "string") throw badRequest("Invalid app root.");
   const path = validateUserWritePath(appRoot);
@@ -232,7 +239,7 @@ export function createOwnerAppPublicationRoutes(options: {
           ? ["expectedAuthorityRevision", "capability"]
           : ["expectedAuthorityRevision"],
         route.action === "reactivate"
-          ? ["agent"]
+          ? ["agent", "movedFromPublicationId"]
           : route.action === "withdraw"
             ? ["expectedCreatedAtMs"]
             : [],
@@ -284,6 +291,7 @@ export function createOwnerAppPublicationRoutes(options: {
           ...lookup!,
           expectedAuthorityRevision: Number(input.expectedAuthorityRevision),
           agent,
+          movedFromPublicationId: movedFromPublicationId(input.movedFromPublicationId),
         }),
       );
     }
@@ -295,7 +303,11 @@ export function createOwnerAppPublicationRoutes(options: {
       ? record(raw, ["audience", "candidate", "expectedCurrentPublicationId"], ["agent"])
       : workspace
         ? record(raw, ["audience", "candidate"], ["agent"])
-        : record(raw, ["shareId", "grantId", "expectedGrantGeneration", "candidate"], ["agent"]);
+        : record(
+            raw,
+            ["shareId", "grantId", "expectedGrantGeneration", "candidate"],
+            ["agent", "movedFromPublicationId"],
+          );
     let owner;
     if (own) {
       const expected = input.expectedCurrentPublicationId;
@@ -371,6 +383,7 @@ export function createOwnerAppPublicationRoutes(options: {
       storage.publishAppPublication({
         ...owner,
         agent,
+        movedFromPublicationId: movedFromPublicationId(input.movedFromPublicationId),
         candidate,
         limits,
         blobs: [],

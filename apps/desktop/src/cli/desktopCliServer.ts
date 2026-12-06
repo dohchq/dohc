@@ -218,6 +218,7 @@ interface DesktopCliServerDependencies<State> {
     "share" | "fork" | "promote" | "withdraw" | "sharing"
   >;
   /** Catches a live page, or a folder holding one, up with the server before an agent moves it. */
+  recordShareMove?: PathChangeOptions["recordShareMove"];
   beforeMove?(workspaceId: string, storedSpelling: () => Promise<string>): Promise<void>;
   /** The desktop engine's refused live edits, and its Save recovery copy, Try again and Stop again for them. */
   ownerLiveRecovery?: {
@@ -681,6 +682,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                     dependencies.beforeMove!(workspace.workspaceId, storedSpelling),
                 }
               : {}),
+            recordShareMove: dependencies.recordShareMove,
             linkRewrites: {
               workspaceId: workspace.workspaceId,
               signal: operation.signal,

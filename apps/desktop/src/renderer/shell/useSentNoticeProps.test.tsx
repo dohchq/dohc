@@ -78,6 +78,7 @@ const RECEIVED = {
 
 const getRelayReceivedShare = vi.fn();
 const retryAutomationNotice = vi.fn();
+const retryShareMove = vi.fn(async () => {});
 const listChatChannels = vi.fn();
 const listChannelThreads = vi.fn();
 const retryCollectionAutomation = vi.fn(async (): Promise<RetryCollectionAutomationResult> => ({
@@ -100,6 +101,7 @@ beforeEach(() =>
   vi.stubGlobal("dohcDesktop", {
     getRelayReceivedShare,
     retryAutomationNotice,
+    retryShareMove,
     retryCollectionAutomation,
     listChatChannels,
     listChannelThreads,
@@ -116,6 +118,23 @@ afterEach(() => {
 });
 
 const live = () => new AbortController().signal;
+
+it("retries a share move in the workspace that posted the notice", () => {
+  const failedMove = notice({
+    store: "local",
+    kind: "share-move-failed",
+    workspaceId: "notes",
+    recipientShareId: null,
+    target: {},
+    postedHere: true,
+  });
+  const { result } = setup([failedMove], [workspace("notes")], "notes", { toast: failedMove });
+  expect(result.current.sentNotices[0]?.retryable).toBe(true);
+  expect(result.current.sentNoticeToast?.retryable).toBe(true);
+  act(() => result.current.onRetrySentNotice(failedMove));
+  expect(retryShareMove).toHaveBeenCalledExactlyOnceWith({ workspaceId: "notes" });
+  expect(retryAutomationNotice).not.toHaveBeenCalled();
+});
 const keptTypingAnswered = () => ({ settled: true, failure: null, retry: vi.fn() });
 let keptTyping: { settled: boolean; failure: { error: unknown } | null; retry: () => void } =
   keptTypingAnswered();

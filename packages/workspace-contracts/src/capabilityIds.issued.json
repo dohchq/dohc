@@ -325,6 +325,7 @@
   "share.mount.add",
   "share.mount.remove",
   "share.mounts.refresh",
+  "share.move.retry",
   "share.proposal.file.read",
   "share.proposal.read",
   "share.proposal.settle",

@@ -143,6 +143,8 @@ const OwnerAppPublicationListRow = z.discriminatedUnion("manifestUnavailable", [
   z.object({
     ...publication,
     manifestUnavailable: z.literal(false),
+    movedToRoot: z.string().min(1).max(1024).optional(),
+    successorPublicationId: hash.optional(),
     appRoot: z.string().min(1).max(1024),
     sourceRevision: hash,
   }),

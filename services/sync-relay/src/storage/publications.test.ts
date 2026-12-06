@@ -18,6 +18,7 @@ import {
 } from "./phoneApps";
 import { rebuildTables } from "./rebuildTables";
 import { createSyncRelayHandler } from "../server";
+import { createOwnerAppPublicationRoutes } from "../ownerAppPublicationRoutes";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import { hashLinkBearer, hashLinkProfileSecret, LinkEgressRateLimiter } from "../linkSecurity";
 import { startPublicationOperator } from "../appPublicationOperator";
@@ -851,6 +852,25 @@ it("withdraws a moved app subtree and resolves only fresh reads to an active suc
     );
   };
   move("app", "renamed");
+  const listed = (appRoot: string) =>
+    f.storage.listAppPublications({ workspaceId: "w", ownerUserId: "owner", limits, appRoot })
+      .publications;
+  expect(listed("app")).toEqual([]);
+  expect(listed("renamed")).toMatchObject([
+    {
+      publicationId: f.published.publicationId,
+      active: false,
+      appRoot: "app",
+      movedToRoot: "renamed",
+      linkCurrent: true,
+    },
+  ]);
+  expect(listed("renamed/nested")).toMatchObject([
+    {
+      publicationId: nested.publicationId,
+      movedToRoot: "renamed/nested",
+    },
+  ]);
   expect((await f.http()).status).toBe(404);
   for (const publication of [f.published, nested]) {
     expect(
@@ -864,6 +884,17 @@ it("withdraws a moved app subtree and resolves only fresh reads to an active suc
   move("renamed", "final");
   const successor = f.storage.publishAppPublication(request("final"));
   const nestedSuccessor = f.storage.publishAppPublication(request("final/nested"));
+  expect(listed("final")).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        publicationId: f.published.publicationId,
+        movedToRoot: "final",
+        successorPublicationId: successor.publicationId,
+      }),
+      expect.objectContaining({ publicationId: successor.publicationId, active: true }),
+    ]),
+  );
+
   expect(await (await f.http()).json()).toMatchObject({ publicationId: successor.publicationId });
   expect(
     await (await f.http(`/sync/link/app-publications/${nested.publicationId}`)).json(),
@@ -884,6 +915,110 @@ it("withdraws a moved app subtree and resolves only fresh reads to an active suc
   });
   expect((await f.http()).status).toBe(404);
 });
+
+it.each(["replaced secret", "changed hosts", "rotated value"])(
+  "checks the original approval before inheriting after a rename with a %s",
+  async (change) => {
+    const f = linkFixture();
+    const secret = {
+      workspaceId: "w",
+      ownerUserId: "owner",
+      name: "KEY",
+      usage: "http-header" as const,
+      allowedHosts: ["api.example.com"],
+      keyId: "test-key",
+      seal: () => "sealed",
+    };
+    expect(f.storage.upsertWorkspaceSecret({ ...secret, mode: "create", nowMs: 10 }).ok).toBe(true);
+    const external = parseAppExternalDeclaration({
+      count: {
+        method: "GET",
+        url: "https://api.example.com/count",
+        secret: { name: "KEY", header: "X-Key" },
+        access: "viewers",
+      },
+    });
+    const previous = request();
+    previous.candidate.external = external;
+    const retired = f.storage.publishAppPublication(previous);
+    f.raw
+      .prepare(
+        "INSERT OR IGNORE INTO sync_relay_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,relay_seq) VALUES ('w','owner',9000,'moment.append','{}',1,9000)",
+      )
+      .run();
+    f.raw
+      .prepare(
+        "INSERT INTO sync_relay_current_files VALUES ('w','main','renamed/index.js',?,'text',9000)",
+      )
+      .run("b".repeat(64));
+    f.storage.moveSharePath(
+      "s",
+      "owner",
+      "app",
+      "renamed",
+      f.storage.getShare("s")!.selectorJson,
+      new Map([["renamed/index.js", "b".repeat(64)]]),
+      21,
+    );
+    if (change === "replaced secret")
+      expect(f.storage.deleteWorkspaceSecret("w", "owner", "KEY").ok).toBe(true);
+    expect(
+      f.storage.upsertWorkspaceSecret({
+        ...secret,
+        mode: change === "replaced secret" ? "create" : "replace",
+        allowedHosts:
+          change === "changed hosts"
+            ? ["api.example.com", "other.example.com"]
+            : secret.allowedHosts,
+        nowMs: 22,
+      }).ok,
+    ).toBe(true);
+    const next = request("renamed");
+    next.candidate.external = external;
+    const route = createOwnerAppPublicationRoutes({ storage: f.storage, limits, nowMs: () => 23 });
+    const inherit = () =>
+      route(
+        new Request("https://relay/sync/w/app-publications", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            shareId: owner.shareId,
+            grantId: owner.grantId,
+            expectedGrantGeneration: owner.generation,
+            candidate: next.candidate,
+            movedFromPublicationId: retired.publicationId,
+          }),
+        }),
+        { route: "owner-app-publication", workspaceId: "w", action: "publish" },
+        owner.ownerUserId,
+        async () => true,
+      );
+    if (change === "rotated value") {
+      expect(await (await inherit()).json()).toMatchObject({ active: true });
+    } else {
+      await expect(inherit()).rejects.toThrow("Approve");
+      expect(
+        f.storage.listAppPublications({ ...owner, limits, appRoot: "renamed" }).publications,
+      ).not.toEqual(expect.arrayContaining([expect.objectContaining({ active: true })]));
+      const approved = f.storage.publishAppPublication(next);
+      expect(approved.active).toBe(true);
+      const reactivate = {
+        ...owner,
+        limits,
+        publicationId: approved.publicationId,
+        expectedAuthorityRevision: 2,
+      };
+      f.storage.withdrawAppPublication({ ...reactivate, expectedAuthorityRevision: 1 });
+      expect(() =>
+        f.storage.reactivateAppPublication({
+          ...reactivate,
+          movedFromPublicationId: retired.publicationId,
+        }),
+      ).toThrow("Approve");
+      expect(f.storage.reactivateAppPublication(reactivate).active).toBe(true);
+    }
+  },
+);
 
 it("discovers only currently authorized active apps in bounded pages", async () => {
   const f = linkFixture(),

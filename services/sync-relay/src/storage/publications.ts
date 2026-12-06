@@ -78,6 +78,7 @@ export function publicationIdOf(owner: PublicationOwner, manifestHash: string): 
 }
 export type PublishAppPublicationInput = PublicationOwner & {
   expectedCurrentPublicationId?: string | null;
+  movedFromPublicationId?: string;
   agent?: ApprovalAgent | null;
   candidate: unknown;
   blobs: readonly { sha256: string; bytes: Uint8Array }[];
@@ -130,6 +131,7 @@ export interface WithdrawAppPublicationInput extends Omit<ReadAppPublicationInpu
 }
 export interface ReactivateAppPublicationInput extends ReadAppPublicationInput {
   expectedAuthorityRevision: number;
+  movedFromPublicationId?: string;
   agent?: ApprovalAgent | null;
 }
 export interface LinkAppPublicationInput {
@@ -394,6 +396,8 @@ export function publishAppPublication(
   }
   return storage.tx(() => {
     authority(storage, owner, candidate);
+    if (input.movedFromPublicationId)
+      assertMovedSecretBindings(storage, owner, candidate, input.movedFromPublicationId);
     for (const file of candidate.files) {
       const content = provided.get(file.sha256) ?? storage.getBlob(owner.workspaceId, file.sha256);
       if (!content || content.byteLength !== file.byteLength)
@@ -641,7 +645,13 @@ export type AppPublicationListRow = {
   collectionCapability: AppCollectionCapability | "unavailable" | null;
   datasetCapabilities: AppDatasetCapability[] | "unavailable";
 } & (
-  | { manifestUnavailable: false; appRoot: string; sourceRevision: string }
+  | {
+      manifestUnavailable: false;
+      appRoot: string;
+      sourceRevision: string;
+      movedToRoot?: string;
+      successorPublicationId?: string;
+    }
   | { manifestUnavailable: true }
 );
 
@@ -669,7 +679,7 @@ export function listAppPublications(storage: StorageContext, input: ListAppPubli
   return storage.readTx(() => {
     if (!storage.workspaceIsOwnedBy(input.workspaceId, input.ownerUserId)) throw notFound();
     const rows = storage.db
-      .prepare(`SELECT p.publication_id,a.capability_json FROM sync_relay_app_publications p
+      .prepare(`SELECT p.publication_id,p.moved_to_root,p.successor_publication_id,a.capability_json FROM sync_relay_app_publications p
       LEFT JOIN sync_relay_app_collection_approvals a ON a.publication_id=p.publication_id AND a.workspace_id=p.workspace_id AND a.active=1
       WHERE p.workspace_id=?1 AND p.owner_user_id=?2 AND p.publication_id>?3
       AND (p.audience<>'owner' OR p.active=1 AND (p.owner_state='current' OR p.owner_state='pending' AND ?5=1))
@@ -704,7 +714,12 @@ export function listAppPublications(storage: StorageContext, input: ListAppPubli
           storage,
           stored(storage, { ...input, publicationId }),
         );
-        if (input.appRoot !== undefined && publication.candidate.appRoot !== input.appRoot)
+        const movedToRoot = row.moved_to_root as string | null;
+        const successorPublicationId = row.successor_publication_id as string | null;
+        if (
+          input.appRoot !== undefined &&
+          (movedToRoot ?? publication.candidate.appRoot) !== input.appRoot
+        )
           return [];
         return [
           {
@@ -718,6 +733,8 @@ export function listAppPublications(storage: StorageContext, input: ListAppPubli
             manifestUnavailable: false,
             ...listedOwner(publication),
             appRoot: publication.candidate.appRoot,
+            ...(movedToRoot ? { movedToRoot } : {}),
+            ...(successorPublicationId ? { successorPublicationId } : {}),
             sourceRevision: publication.candidate.sourceRevision,
             active: publication.active,
             linkCurrent: publicationLinkIsCurrent(storage, publication.owner),
@@ -993,29 +1010,36 @@ export function recordApproval(
     sourceRevision: candidate.sourceRevision,
     capabilities: candidate.capabilities,
   };
-  const secretBindings = candidate.external && {
-    secretBindings: Object.fromEntries(
-      candidate.external.map(({ host, secret: { name } }) => {
-        const stored = readWorkspaceSecretForExecution(storage, owner.workspaceId, name);
-        if (
-          !stored ||
-          stored.summary.usage !== "http-header" ||
-          !stored.summary.allowedHosts.includes(host)
-        )
-          throw relayError(
-            "conflict",
-            `Add secret ${name} in Settings > Secrets as a header value allowed for ${host}, then share this app again.`,
-          );
-        return [name, workspaceSecretApprovalBinding(stored.summary)];
-      }),
-    ),
-  };
+  const secretBindings =
+    candidate.external && appSecretBindings(storage, owner, candidate.external);
   storage.db
     .prepare(
       "INSERT INTO sync_relay_app_publication_approvals(publication_id,authority_revision,facts_json) VALUES(?,?,?)",
     )
-    .run(publicationId, authorityRevision, JSON.stringify({ ...facts, ...secretBindings }));
+    .run(publicationId, authorityRevision, JSON.stringify({ ...facts, secretBindings }));
   return facts;
+}
+
+function appSecretBindings(
+  storage: StorageContext,
+  owner: PublicationOwner,
+  external: NonNullable<AppPublicationCandidate["external"]>,
+): Record<string, string> {
+  return Object.fromEntries(
+    external.map(({ host, secret: { name } }) => {
+      const stored = readWorkspaceSecretForExecution(storage, owner.workspaceId, name);
+      if (
+        !stored ||
+        stored.summary.usage !== "http-header" ||
+        !stored.summary.allowedHosts.includes(host)
+      )
+        throw relayError(
+          "conflict",
+          `Add secret ${name} in Settings > Secrets as a header value allowed for ${host}, then share this app again.`,
+        );
+      return [name, workspaceSecretApprovalBinding(stored.summary)];
+    }),
+  );
 }
 
 /** The identity of each secret an app's outside calls use, as the owner approved them at this revision. */
@@ -1030,6 +1054,41 @@ export function approvedSecretBindings(
     )
     .get(publicationId, authorityRevision);
   return (row && JSON.parse(String(row.facts_json)).secretBindings) ?? {};
+}
+
+function assertMovedSecretBindings(
+  storage: StorageContext,
+  owner: PublicationOwner,
+  candidate: AppPublicationCandidate,
+  publicationId: string,
+): void {
+  if (!("grantId" in owner) || !candidate.external)
+    throw badRequest("Invalid previous publication.");
+  const previous = storage.db
+    .prepare(`SELECT authority_revision FROM sync_relay_app_publications
+      WHERE publication_id=? AND workspace_id=? AND owner_user_id=? AND share_id=? AND grant_id=?
+        AND grant_generation=? AND active=0 AND moved_to_root=?`)
+    .get(
+      publicationId,
+      owner.workspaceId,
+      owner.ownerUserId,
+      owner.shareId,
+      owner.grantId,
+      owner.generation,
+      candidate.appRoot,
+    );
+  if (!previous) throw relayError("conflict", "The previous app publication changed.");
+  const approved = approvedSecretBindings(
+    storage,
+    publicationId,
+    Number(previous.authority_revision) - 1,
+  );
+  const current = Object.entries(appSecretBindings(storage, owner, candidate.external));
+  if (
+    Object.keys(approved).length !== current.length ||
+    current.some(([name, binding]) => approved[name] !== binding)
+  )
+    throw relayError("conflict", "The app's secrets changed. Approve it again to update its link.");
 }
 
 export function reactivateAppPublication(
@@ -1051,6 +1110,8 @@ export function reactivateAppPublication(
       throw relayError("conflict", "Publication authority changed.");
     const candidate = stored(storage, input).candidate;
     authority(storage, current.owner, candidate);
+    if (input.movedFromPublicationId)
+      assertMovedSecretBindings(storage, current.owner, candidate, input.movedFromPublicationId);
     validateBuildIdentity(candidate);
     if (publicationIdOf(current.owner, sha(JSON.stringify(candidate))) !== current.publicationId)
       throw badRequest("Publication identity mismatch.");

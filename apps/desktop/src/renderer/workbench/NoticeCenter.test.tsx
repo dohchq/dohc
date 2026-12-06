@@ -1272,6 +1272,33 @@ describe("failed run notices", () => {
   });
 });
 
+it("offers retry and copy on a failed share move's toast and Notices row", async () => {
+  const notice = {
+    ...sentRow("move", {
+      store: "local",
+      kind: "share-move-failed",
+      title: "Shared app link update is incomplete",
+      body: "The share link may still open under the old name.",
+      target: {},
+    }),
+    openable: false,
+    retryable: true,
+  };
+  const retry = vi.fn();
+  renderNotices({ sentNotices: [notice], sentNoticeToast: notice, onRetrySentNotice: retry });
+  const toast = screen.getByTestId("sent-notice-toast");
+  expect(toast.getAttribute("role")).toBe("alert");
+  await copyDetails(userEvent, toast);
+  expect(await navigator.clipboard.readText()).toContain(notice.notice.body);
+  await userEvent.click(within(toast).getByRole("button", { name: "Try again" }));
+  await userEvent.click(screen.getByTestId("notice-center-toggle"));
+  const row = screen.getByTestId("sent-notice-move");
+  await copyDetails(userEvent, row);
+  expect(await navigator.clipboard.readText()).toContain(notice.notice.body);
+  await userEvent.click(within(row).getByRole("button", { name: "Try again" }));
+  expect(retry.mock.calls).toEqual([[notice.notice], [notice.notice]]);
+});
+
 describe("notices sent to you", () => {
   it("keeps a held row read when its store mark arrives and after remount", () => {
     const held = {

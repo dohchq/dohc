@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename } from "node:fs/promises";
 import { atomicWriteFile, type DurableFileOperations } from "../atomicReplaceFile";
 import { join } from "node:path";
 import { z } from "zod";
+import { sharingWords } from "@dohc/interface-words/sharing";
 import {
   SETTLEMENT_ATTRIBUTION_REFUSED,
   SETTLEMENT_BINDING_CHANGED,
@@ -102,6 +103,7 @@ export interface NoticeStore {
   pendingAutomationWakes(): Promise<PendingAutomationWake[]>;
   // Throws when the notice breaks the relay's rules, before keeping it.
   postNotice(input: PostNoticeInput): Promise<void>;
+  setShareMoveFailure(workspaceId: string, failed: boolean): Promise<void>;
   // The rows and the key of the signed-in account they belong to, read
   // from one session.
   list(): Promise<{ account: string | null; notices: NoticeRow[] }>;
@@ -1008,6 +1010,32 @@ export function createNoticeStore(deps: {
     if (changed) deps.onChanged();
   }
 
+  async function setShareMoveFailure(workspaceId: string, failed: boolean): Promise<void> {
+    const kind = "share-move-failed";
+    const matches = (row: LocalRow) => row.kind === kind && row.workspaceId === workspaceId;
+    const changed = await locked(async () => {
+      const local = await loadLocal();
+      if (failed === local.rows.some(matches)) return false;
+      const next = { ...local, rows: local.rows.filter((row) => !matches(row)) };
+      if (failed)
+        addLocal(
+          next,
+          {
+            noticeId: kind + ":" + randomUUID(),
+            kind,
+            workspaceId,
+            title: sharingWords.appLinkMoveFailed,
+            body: sharingWords.appLinkMoveFailedBody,
+            target: {},
+          },
+          nowMs(),
+        );
+      await saveLocal(next);
+      return true;
+    });
+    if (changed) deps.onChanged();
+  }
+
   async function postNotice(input: PostNoticeInput): Promise<void> {
     const content = NoticeContent.parse({
       noticeId: input.noticeId,
@@ -1511,6 +1539,7 @@ export function createNoticeStore(deps: {
 
   return {
     postNotice,
+    setShareMoveFailure,
     list,
     mark,
     sync,

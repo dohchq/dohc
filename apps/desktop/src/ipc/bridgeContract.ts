@@ -5065,6 +5065,7 @@ export const RelayShareLinkDependent = z.object({
 export type RelayShareLinkDependent = z.infer<typeof RelayShareLinkDependent>;
 
 const RelayShareLinkRowBase = z.object({
+  subjectName: z.string().nullable().optional(),
   url: z.string().url().max(4096).nullable(),
   shareId: OPAQUE_ID,
   grantId: OPAQUE_ID,
@@ -9228,6 +9229,18 @@ export const noticeOperations = {
     channel: "desktop:retry-automation-notice",
     payload: RetryAutomationNoticePayload,
     result: RetryAutomationNoticeResult,
+    guard: "trusted-sender",
+  },
+  retryShareMove: {
+    capabilityId: "share.move.retry",
+    scope: "workspace",
+    handlerCheck: {
+      check: "main.retryShareMove",
+      reason:
+        "The handler only replays this workspace's own pending link moves, and only when it syncs and is not a received share view.",
+    },
+    channel: "desktop:retry-share-move",
+    payload: z.object({ workspaceId: RelayWorkspaceId }),
     guard: "trusted-sender",
   },
   // The failures main holds for the sending window. Each is given once.

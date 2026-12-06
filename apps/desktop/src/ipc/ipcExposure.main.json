@@ -335,6 +335,7 @@
     "desktop:retry-secret-key",
     "desktop:retry-server-account-disconnect",
     "desktop:retry-share-handoff",
+    "desktop:retry-share-move",
     "desktop:retry-share-view-rebuild",
     "desktop:retry-stopped-run",
     "desktop:retry-workspace-path-open",

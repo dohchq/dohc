@@ -1718,6 +1718,31 @@ describe("owner app publication", () => {
         expect(actions("withdraw")).toEqual([]);
       });
 
+      it("opens the normal review on the existing link for a moved app", async () => {
+        publishBox({
+          links: [row],
+          listed: () => [
+            { ...datasetRow, appRoot: "previous", movedToRoot: "trip", active: false },
+          ],
+        });
+        renderLocal();
+        await openLocal();
+        expect(await screen.findByText("Link paused")).toBeTruthy();
+        await userEvent
+          .setup()
+          .click(within(linkRow()).getByRole("button", { name: "Approve again" }));
+        await screen.findByRole("heading", { name: "Publish for anyone with the link" });
+        expect(actions("prepare")).toContainEqual({
+          action: "prepare",
+          workspaceId: "ws-trip",
+          appRoot: "trip",
+          shareId: row.shareId,
+          grantId: row.grantId,
+        });
+        expect(actions("createLink")).toEqual([]);
+        expect(actions("approve")).toEqual([]);
+      });
+
       it("reuses a view link to exactly the app folder and says anyone who has it can open the app", async () => {
         publishBox({ links: [row] });
         renderLocal();

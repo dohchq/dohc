@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isRefusalNoticeKind } from "../../notices/refusalNoticeKind";
+import { sharingWords } from "@dohc/interface-words/sharing";
 import type { AutomationControlsTarget } from "@dohc/workspace-contracts/relay";
 import type {
   ChatDispatchFailedRun,
@@ -223,7 +224,11 @@ export function useSentNoticeProps(input: {
             sentNoticeTarget(notice, place, opensControls(notice)) !== null),
         // Open takes a notice from another workspace there first.
         retryable:
-          serverRunOfNotice(notice)?.workspaceId === workspaceId || retriesFailedRun(notice),
+          (notice.store === "local" &&
+            notice.kind === "share-move-failed" &&
+            place.kind === "workspace") ||
+          serverRunOfNotice(notice)?.workspaceId === workspaceId ||
+          retriesFailedRun(notice),
       };
     },
     [retriesFailedRun, workspaceId, workspaces],
@@ -567,6 +572,20 @@ export function useSentNoticeProps(input: {
   // again in the conversation, so the read just takes the button away.
   const retrySentNotice = useCallback(
     (notice: NoticeRow) => {
+      if (notice.store === "local" && notice.kind === "share-move-failed" && notice.workspaceId) {
+        const epoch = workspace.current();
+        const id = notice.workspaceId;
+        const attempt = () => {
+          void bridge()
+            .retryShareMove({ workspaceId: id })
+            .catch((error: unknown) => {
+              if (workspace.isCurrent(epoch))
+                reportShellError(sharingWords.appLinkMoveFailed, error, attempt);
+            });
+        };
+        attempt();
+        return;
+      }
       const run = agentRunOfNotice(notice, workspaceId);
       if (!run) {
         retryAutomationNotice(notice);

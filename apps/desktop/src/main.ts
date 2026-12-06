@@ -866,6 +866,11 @@ import {
 import { createNotSentWhileOpen, sharedByListing } from "./workspaces/notSentWhileOpen";
 import { onWorkspaceCaptureSettled } from "./workspaces/captureActivityBridge";
 import { resumeWorkspaceLinkRewrites } from "./workspaces/workspaceLinkRewrites";
+import {
+  createWorkspaceShareMoves,
+  withinShareMove,
+  type RecordShareMove,
+} from "./workspaces/workspaceShareMoves";
 import { createServerOwnerConnection } from "./workspaces/serverOwnerConnection";
 import { createReceivedShareEngineAccess } from "./workspaces/receivedShareEngineAccess";
 import { standaloneShareCollectionSource } from "./workspaces/receivedShareCollections";
@@ -2507,7 +2512,10 @@ async function relayShareJsonWithCredentials<T>(
       return { kind: "unavailable" };
     }
     const failure =
-      liveStopRelayError(data) ?? new Error(relayShareErrorCopy(response.status, data));
+      liveStopRelayError(data) ??
+      Object.assign(new Error(relayShareErrorCopy(response.status, data)), {
+        status: response.status,
+      });
     throw datasetRoute
       ? markDatasetServerNotFound(
           failure,
@@ -3803,6 +3811,7 @@ function engineForWorkspace(
       void noticeStore().sync();
       void shareRosters.pulled(workspace.workspaceId, recovered);
       if (recovered) receivedShareAcquisition.relayAnswered();
+      if (recovered) void resumeShareMoves(workspace);
       refreshShareLabels();
       automationHosts.relayAnswered(workspace.workspaceId);
       collectionAutomationsOf(workspace.workspaceId)?.relayAnswered();
@@ -5482,7 +5491,9 @@ function resumeLinkRewrites(
           },
         ),
     },
-  }).catch((error) => console.warn("[desktop] link rewrite recovery:", error));
+  })
+    .then(() => resumeShareMoves(workspace))
+    .catch((error) => console.warn("[desktop] link rewrite recovery:", error));
 }
 
 function openWorkspaceActivityWith(
@@ -8406,6 +8417,44 @@ let personalMemberApps:
   | undefined;
 type PhoneAppWorkspace = DesktopWorkspaceOperation["workspace"];
 let phoneAppSender: ReturnType<typeof createPhoneAppSender<PhoneAppWorkspace>> | null = null;
+let workspaceShareMoves: ReturnType<typeof createWorkspaceShareMoves> | undefined;
+const recordShareMove: RecordShareMove = async (workspace, from, to) => {
+  const entry = findWorkspace(workspace.workspaceId);
+  if (!(entry?.remote || entry?.pausedRemote) || shareViewIsPresent(entry.shareView)) return;
+  const holdsApp = async (folder: string) =>
+    (
+      await Promise.all(
+        ["app.publish.json", "index.html"].map((name) =>
+          lstat(join(workspace.rootPath, folder, name)).then(
+            (stat) => stat.isFile(),
+            () => false,
+          ),
+        ),
+      )
+    ).some(Boolean);
+  const { listing, freshness } = shareRosters.observation(workspace.workspaceId);
+  const linked =
+    freshness === "fresh" &&
+    listing &&
+    listing.grants !== null &&
+    !(await workspaceShareMoves?.pending(workspace))
+      ? listing.links.flatMap(({ grant, ended }) =>
+          !ended &&
+          grant.status === "active" &&
+          grant.selector.kind === undefined &&
+          grant.selector.versionId === null
+            ? grant.selector.paths.filter((path) => withinShareMove(path, from))
+            : [],
+        )
+      : [from];
+  for (const folder of new Set(linked))
+    if (await holdsApp(folder)) return workspaceShareMoves?.record(workspace, from, to);
+};
+function resumeShareMoves(workspace: EngineWorkspace): Promise<void> | undefined {
+  const entry = findWorkspace(workspace.workspaceId);
+  if (entry?.remote && !shareViewIsPresent(entry.shareView))
+    return workspaceShareMoves?.resume(workspace).catch(() => undefined);
+}
 let ownerAppPublicationForCli:
   | ((
       input: OwnerAppPublicationRequest,
@@ -8628,6 +8677,7 @@ const { startDesktopCliServer } = createDesktopCliServer({
   workspaceMembers,
   memberApps,
   beforeMove: moveAcceptedEdits.beforeMove,
+  recordShareMove,
   updates: {
     anyAgentRun,
     check: () => updateActions.check(),
@@ -9745,6 +9795,7 @@ const workspaceFileMutations = createWorkspaceFileMutationOwner({
   localPerson,
   notifyRenderer: (workspaceId) => notifyRenderer({ workspaceId }),
   beforeMove: moveAcceptedEdits.beforeMove,
+  recordShareMove,
   shareViewEdited: (workspaceId) => shareDirectWrites?.shareViewEdited(workspaceId),
   logError: (message, error) => console.error(message, error),
 });
@@ -11608,6 +11659,7 @@ function registerIpcHandlers(): void {
     withRendererWorkspaceOperation,
     remoteForWorkspace,
     currentCredentialGeneration: () => credentialCacheGeneration,
+    sharesChanged: shareRosters.sharesChanged,
     flushCapture: async (workspace) => {
       await openWorkspaceActivity(workspace);
       const capture = activity.engineCaptureFor(workspace.workspaceId, workspace.rootPath);
@@ -12437,6 +12489,67 @@ function registerIpcHandlers(): void {
   });
   ownerAppPublicationForCli = (input, agent) =>
     cliOwnerPublication(input.workspaceId, input, agent);
+  workspaceShareMoves = createWorkspaceShareMoves(
+    (target, move) =>
+      withPhysicalWorkspaceOperation(target.workspaceId, async (operation) => {
+        const { workspace } = operation;
+        if (
+          workspace.attachmentId !== target.attachmentId ||
+          workspace.rootPath !== target.rootPath
+        )
+          throw new Error("The workspace for this shared app move changed.");
+        const changed = await cliOwnerPublication.follow(
+          `share-move:${workspace.workspaceId}`,
+          workspace.workspaceId,
+          move,
+          {
+            assertCurrent: operation.assertCurrent,
+            sync: async () => {
+              const { deferredWrites } = await ownerPublicationDependencies.flushCapture(workspace);
+              if (
+                deferredWrites.some((path) =>
+                  [move.from, ...(move.via ?? []), move.to].some((root) =>
+                    withinShareMove(path, root),
+                  ),
+                )
+              )
+                throw new Error("The moved files are waiting to be saved.");
+              operation.assertCurrent();
+              await activity.drainRecorded(workspace.workspaceId);
+            },
+            refresh: async (links, credentials, signal) => {
+              if (!links.length) return;
+              shareRosters.sharesChanged(workspace.workspaceId);
+              invalidateHistoryLabels(workspace.workspaceId);
+              notifyWorkspaceWindows(workspace.workspaceId, CHANNELS.localAppsChanged);
+              await refreshOwnerShareLabels({
+                workspaceId: workspace.workspaceId,
+                list: async () => ({
+                  granted: links.map((link) => ({ ...link, workspaceId: workspace.workspaceId })),
+                }),
+                labels: (selector) =>
+                  labelsForOwnerShare(workspace, credentials, selector, { refresh: true }),
+                update: (shareId, labels) =>
+                  relayShareJsonWithCredentials(
+                    credentials,
+                    `/sync/shares/${encodeURIComponent(shareId)}`,
+                    { method: "PUT", body: JSON.stringify(labels), signal },
+                  ),
+              });
+            },
+          },
+        );
+        if (changed) notifyWorkspaceWindows(workspace.workspaceId, CHANNELS.localAppsChanged);
+      }),
+    async ({ workspaceId }, failure) => {
+      if (failure) console.warn("[desktop] shared app move:", failure.error);
+      await noticeStore()
+        .setShareMoveFailure(workspaceId, failure !== null)
+        .catch((error) => {
+          console.warn("[desktop] shared app move notice:", error);
+        });
+    },
+  );
   const sendsToPhones = async () =>
     (await readCachedUserSettingsFile(stateDir())).settings.apps.sendToPhones;
   const atServerHead = (workspaceId: string) =>
@@ -13884,6 +13997,10 @@ function registerIpcHandlers(): void {
       }),
       retryAutomationNotice: (input) =>
         retryFromFailureNotice({ notices: noticeStore(), retry: retryAutomationFromNotice }, input),
+      retryShareMove: async ({ workspaceId }) => {
+        const workspace = findWorkspace(workspaceId);
+        if (workspace) await resumeShareMoves(workspace);
+      },
       takeWorkspacePathOpenFailures: (_input, { event }) => openPathFailures.take(event.sender),
       retryWorkspacePathOpen: (input, { event }) =>
         openPathFailures.retry(input.attemptId, event.sender),

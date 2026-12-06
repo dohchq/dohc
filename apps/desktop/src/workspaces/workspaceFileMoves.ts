@@ -79,6 +79,7 @@ import {
   moveWord,
   type StoppedMove,
 } from "./workspaceMoveRecovery";
+import type { RecordShareMove } from "./workspaceShareMoves";
 import { scheduleLinkRewrite, type LinkRewriteContext } from "./workspaceLinkRewrites";
 import { ICloudCheckRefusal } from "./workspaceICloudOnly";
 import { WORKSPACE_TRASH, workspaceTrashForWrite } from "./workspaceTrash";
@@ -99,6 +100,7 @@ export interface PathChangeOptions {
     Partial<Pick<WorkspaceEngineCapture, "checkFolderMove" | "checkPageMove" | "notVersioned">>;
   requestId: string;
   linkRewrites?: LinkRewriteContext;
+  recordShareMove?: RecordShareMove;
   trashItem(absolutePath: string): Promise<void>;
   // Tells open editors that the documents at or under a path are gone.
   markDeleted(path: string): void;
@@ -669,6 +671,11 @@ export async function moveWorkspacePathByHand(
         true,
       );
       try {
+        const followShare = await options.recordShareMove?.(
+          operation.workspace,
+          prepared.physicalFromPath,
+          prepared.physicalToPath,
+        );
         await movePath(
           operation.workspace.rootPath,
           prepared.physicalFromPath,
@@ -676,6 +683,7 @@ export async function moveWorkspacePathByHand(
         );
         markChanged();
         await finishRename(true);
+        void followShare?.();
         return {
           path: prepared.visibleResultPath,
           ...(await finishFolderMoveRecovery(
@@ -717,6 +725,7 @@ async function prepareMoveWorkspacePath(
     assertWritable(operation);
     const change = async (markChanged: () => void) => {
       let gone: string[] = [];
+      let followShare: (() => Promise<void>) | undefined;
       if (!options.byHand)
         await assertMoveParentCase(await realpath(rootPath), {
           fromPath: checkedPath(input.fromPath),
@@ -871,6 +880,7 @@ async function prepareMoveWorkspacePath(
           renamed: [],
         };
         try {
+          followShare = await options.recordShareMove?.(workspace, from.relative, to.relative);
           if (dest && stopped) {
             // The replaced destination waits in the workspace trash, so the
             // move can still put it back, or the next open after a stop can.
@@ -1052,6 +1062,7 @@ async function prepareMoveWorkspacePath(
           )
         : fallback());
       if ("failed" in changed) return changed;
+      void followShare?.();
       const { recovery, from, to, overwritten, ...done } = changed.done;
       if (!recovery)
         return {

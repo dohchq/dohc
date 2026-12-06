@@ -231,6 +231,7 @@ async function memberWorkspace() {
   const localPublication = vi.fn(async () => null);
   const openFolder = vi.fn(async () => {});
   const publish = createOwnerAppPublicationHandler<string, typeof workspace, typeof operation>({
+    sharesChanged() {},
     callerKey: (caller) => caller,
     withWorkspaceOperation: (_caller, _workspaceId, work) => work(operation),
     remoteForWorkspace: vi.fn(async () => {

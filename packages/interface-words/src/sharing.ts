@@ -83,6 +83,15 @@ export const sharingWords = {
       empty: "No shares to your account.",
     },
   },
+  appLinkPaused: "Link paused",
+  appLinkMoveFailed: "Shared app link update is incomplete",
+  appLinkMoveFailedBody:
+    "The folder moved. Its share link may still open under the old name or be unavailable.",
+  appLinkMoveRecordError:
+    "dohc could not read pending link moves. Check the workspace folder, then try again.",
+  appLinkMoveTooLarge: (limit: number) =>
+    `This folder has more than ${limit} files, so its link can't follow a rename. Stop sharing it, then rename it.`,
+  approveAppAgain: "Approve again",
   checked: "Checked",
   level: { view: "View", comment: "Comment", edit: "Edit" },
   status: { ended: "Ended", removed: "Removed", damaged: "Damaged" } satisfies Record<

@@ -41,6 +41,7 @@ import { randomUUID } from "node:crypto";
 import { saveRecoveryRecord } from "./workspaceDeleteRecovery";
 import { moveIntoWorkspaceTrash } from "./workspaceFiles";
 import { resumeWorkspaceLinkRewrites } from "./workspaceLinkRewrites";
+import { createWorkspaceShareMoves } from "./workspaceShareMoves";
 import { MAX_ENGINE_CAPTURE_BINARY_BYTES } from "./workspaceEngineCaptureLimits";
 
 const faults = vi.hoisted(
@@ -1369,3 +1370,37 @@ describe("a restore of a page this computer owns live", () => {
     }
   });
 });
+
+it.each(["Explorer", "agent"] as const)(
+  "journals a folder rename made by %s",
+  async (entryPoint) => {
+    const f = await fixture();
+    await write(f.rootPath, "app/index.js", "app source");
+    await f.start();
+    const follow = vi.fn(async () => {});
+    const follower = createWorkspaceShareMoves(follow, vi.fn());
+    const options = {
+      capture: f.engine(),
+      requestId: "request",
+      trashItem: f.trashItem,
+      markDeleted: f.markDeleted,
+      recordShareMove: follower.record,
+    };
+    const move = { fromPath: "app", toPath: "renamed" };
+    if (entryPoint === "Explorer")
+      await expect(
+        moveWorkspacePathByHand(f.operation, move, person, options),
+      ).resolves.toMatchObject({ path: "renamed" });
+    else
+      await expect(
+        (await prepareMoveWorkspacePathAs(f.operation, move, named, options))(),
+      ).resolves.toMatchObject({ ok: true });
+    await follower.resume(f.operation.workspace);
+    expect(follow).toHaveBeenCalledWith(f.operation.workspace, {
+      sequence: 1,
+      from: "app",
+      to: "renamed",
+      files: [{ path: "renamed/index.js", sha256: expect.stringMatching(/^[a-f0-9]{64}$/u) }],
+    });
+  },
+);

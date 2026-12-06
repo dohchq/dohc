@@ -163,6 +163,7 @@
   "desktop:mark-notices": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "notice.mark" },
   "desktop:run-skipped-schedule-now": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "automation.schedule.run" },
   "desktop:retry-automation-notice": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "automation.notice.retry" },
+  "desktop:retry-share-move": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "main.retryShareMove" }, "capability": "share.move.retry" },
   "desktop:refresh-shared-view": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "sharedViewsIpc.currentRendererSession/withRendererWorkspaceOperation" }, "capability": "share.view.refresh" },
   "desktop:retry-share-view-rebuild": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "sharedViewsIpc.retryShareViewRebuild" }, "capability": "share.view.refresh" },
   "desktop:check-shared-view-access": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "sharedViewsIpc.withRendererWorkspaceOperation" }, "capability": "share.access.read" },
