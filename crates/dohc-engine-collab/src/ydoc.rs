@@ -7365,6 +7365,8 @@ impl PartialEq for MarkdownMark {
 enum MarkKind {
     Link,
     Highlight,
+    /// Marks punctuation typed as text. The writer holds it and writes no mark for it.
+    LiteralPunctuation,
     Bold,
     Code,
     Italic,
@@ -7377,11 +7379,25 @@ impl MarkKind {
         match self {
             Self::Link => 0,
             Self::Highlight => 1,
-            Self::Bold => 2,
-            Self::Code => 3,
-            Self::Italic => 4,
-            Self::Strike => 5,
-            Self::Underline => 6,
+            Self::LiteralPunctuation => 2,
+            Self::Bold => 3,
+            Self::Code => 4,
+            Self::Italic => 5,
+            Self::Strike => 6,
+            Self::Underline => 7,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Link => "link",
+            Self::Highlight => "highlight",
+            Self::LiteralPunctuation => "literalPunctuation",
+            Self::Bold => "bold",
+            Self::Code => "code",
+            Self::Italic => "italic",
+            Self::Strike => "strike",
+            Self::Underline => "underline",
         }
     }
 }
@@ -9946,9 +9962,16 @@ fn render_inline(
 
     let mut source_parts = Vec::new();
     flatten(nodes, &mut source_parts);
+    // Literal punctuation is held, not written as a mark, so text beside it reads as one run.
+    let plain = |marks: &[MarkdownMark]| {
+        marks
+            .iter()
+            .all(|mark| mark.kind == MarkKind::LiteralPunctuation)
+    };
     let formatted_beyond_code = source_parts.iter().any(|part| {
-        matches!(part, SourceInlinePart::Text(run)
-            if run.marks.iter().any(|mark| mark.kind != MarkKind::Code))
+        matches!(part, SourceInlinePart::Text(run) if run.marks.iter().any(|mark| {
+            !matches!(mark.kind, MarkKind::Code | MarkKind::LiteralPunctuation)
+        }))
     });
     let definition = escape_block_syntax
         && matches!(
@@ -9958,7 +9981,7 @@ fn render_inline(
         && {
             let mut text = String::new();
             source_parts.iter().all(|part| match part {
-                SourceInlinePart::Text(run) if run.marks.is_empty() => {
+                SourceInlinePart::Text(run) if plain(&run.marks) => {
                     text.push_str(&run.text);
                     true
                 }
@@ -10274,23 +10297,31 @@ fn render_inline(
             InlinePart::Text {
                 run,
                 literal_markdown: false,
-            } if run.marks.is_empty()
+            } if plain(&run.marks)
         );
         if is_plain_text {
             let run_start = part_index;
             let mut text = ProjectionBuffer::new();
+            let mut literal = Vec::new();
             while part_index < parts.len()
                 && matches!(
                     &parts[part_index],
                     InlinePart::Text {
                         run,
                         literal_markdown: false,
-                    } if run.marks.is_empty()
+                    } if plain(&run.marks)
                 )
             {
                 let InlinePart::Text { run, .. } = &parts[part_index] else {
                     unreachable!();
                 };
+                let marked = !run.marks.is_empty();
+                literal.extend(
+                    run.text
+                        .chars()
+                        .filter(|character| matches!(character, '*' | '_' | '`' | '\\'))
+                        .map(|_| marked),
+                );
                 text.push_str(&run.text)?;
                 part_index += 1;
             }
@@ -10305,11 +10336,14 @@ fn render_inline(
             else {
                 unreachable!();
             };
+            let mut literal = literal.into_iter();
+            let escaped = held_characters::hold_literal(&escaped, || literal.next() == Some(true));
             run.text = if formatted_beyond_code {
                 held_characters::hold_typed(&escaped, false)
             } else {
                 escaped
             };
+            run.marks.clear();
             *literal_markdown = true;
             for part in &mut parts[run_start + 1..part_index] {
                 let InlinePart::Text { run, .. } = part else {
@@ -10469,6 +10503,7 @@ fn render_inline(
     let holds = !held.is_empty();
     let mut held = held.into_iter();
     let mut pieces = Vec::with_capacity(parts.len());
+    let mut joins = false;
     for (index, part) in parts.into_iter().enumerate() {
         match part {
             InlinePart::Node(node) => {
@@ -10521,12 +10556,20 @@ fn render_inline(
                     }
                     text = written.into_string();
                 }
-                if !text.is_empty() {
-                    pieces.push(inline_marks::Piece::Text {
-                        text,
-                        marks: run.marks,
-                    });
+                // A literal run joins the run before and after it when their marks match.
+                let literal = has_mark(&run.marks, MarkKind::LiteralPunctuation);
+                let mut marks = run.marks;
+                marks.retain(|mark| mark.kind != MarkKind::LiteralPunctuation);
+                match pieces.last_mut() {
+                    Some(inline_marks::Piece::Text { text: before, marks: shown })
+                        if (joins || literal) && *shown == marks =>
+                    {
+                        before.push_str(&text);
+                    }
+                    _ if text.is_empty() => {}
+                    _ => pieces.push(inline_marks::Piece::Text { text, marks }),
                 }
+                joins = literal;
             }
         }
     }
@@ -10566,12 +10609,15 @@ fn written_run_text(
     hold: bool,
     table_cell: bool,
 ) -> ProjectionResult<String> {
-    let mut text =
-        if hold && !literal_markdown && !code_context && !has_mark(&run.marks, MarkKind::Code) {
-            held_characters::hold_typed(&run.text, has_mark(&run.marks, MarkKind::Highlight))
-        } else {
-            run.text.clone()
-        };
+    let mut text = run.text.clone();
+    if !literal_markdown && !code_context && !has_mark(&run.marks, MarkKind::Code) {
+        if has_mark(&run.marks, MarkKind::LiteralPunctuation) {
+            text = held_characters::hold_literal(&text, || true);
+        }
+        if hold {
+            text = held_characters::hold_typed(&text, has_mark(&run.marks, MarkKind::Highlight));
+        }
+    }
     if !literal_markdown && has_mark(&run.marks, MarkKind::Highlight) {
         text = escape_highlight_equals(&text)?;
     }

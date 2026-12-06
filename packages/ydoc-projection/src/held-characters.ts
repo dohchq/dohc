@@ -86,10 +86,14 @@ function closesInAddress(cells: Cell[]): boolean {
   return false;
 }
 
+// Past the work bound, literal punctuation, whose role nothing proved, is
+// written in a spelling that reads back as text anywhere.
 function writtenAsTyped(markdown: string, tokens: InlineTokens): string {
   return markdown.replace(TOKEN, (token) => {
     const character = tokens.held.get(token);
     if (character === undefined) return token;
+    if (tokens.literal.has(token))
+      return character === "\\" ? tokens.raw("\\\\") : tokens.reference(character);
     return MARKERS.includes(character) ? tokens.reference(character) : tokens.raw(character);
   });
 }
@@ -248,7 +252,10 @@ function backtickShape(cell: Opaque, escapes: boolean): BacktickShape {
 function escapesNext(cells: Cell[], escaped: Set<number>, index: number): boolean {
   if (endsUnderline(cells, index)) return false;
   const next = charAfter(cells, escaped, index + 1, cells.length, "first");
-  return next === REFERENCE || (next !== undefined && ASCII_PUNCTUATION.test(next));
+  // Before a newline, a backslash would make a hard break.
+  return (
+    next === REFERENCE || next === "\n" || (next !== undefined && ASCII_PUNCTUATION.test(next))
+  );
 }
 
 function endsUnderline(cells: Cell[], index: number): boolean {

@@ -847,6 +847,51 @@ function built(): Record<string, Y.Doc> {
   spelled.text("__v__@w.example", spelledLink("mailto:__v__@w.example", "bareEmail"));
   spelled.text(" end");
 
+  // Each run of `*`, `_`, backticks, and backslashes in `typed` holds the mark.
+  const literal = note(41);
+  const typed = (text: string, marks: Record<string, unknown> = {}) => {
+    for (const part of text.split(/([*_`\\]+)/u).filter(Boolean))
+      literal.text(part, /^[*_`\\]+$/u.test(part) ? { ...marks, literalPunctuation: {} } : marks);
+  };
+  const typedLine = (text: string, kind: Record<string, unknown> = { type: "paragraph" }) => {
+    literal.line({ ...kind, path: [] });
+    typed(text);
+  };
+  literal.container("T", "table");
+  literal.container("r", "tableRow");
+  literal.container("s", "tableRow");
+  literal.container("h", "tableHeader");
+  literal.container("c", "tableCell");
+  for (const text of ["*a b*", "_a b_", "a\\*b*", "foo_bar C:\\Users 2*3", "* a", "```", "- x"])
+    typedLine(text);
+  typedLine("a ` b ");
+  literal.text("x", { code: {} });
+  typed(" and a \\");
+  literal.text("x", { code: {} });
+  typedLine("[ref]: https://example.com/a_b");
+  typedLine("a\\\nb, a\\\\b \\\\* c");
+  typedLine("a\\");
+  literal.item("hardBreak", {});
+  literal.text("b <b>*x*</b> ");
+  literal.item("mathInline", { tex: "a*b" });
+  typedLine("x *y* ");
+  literal.text("z", { bold: {} });
+  typed(" *in* bold", { bold: {} });
+  literal.text(" a");
+  literal.text("_", { link: { href: "https://a.example" }, literalPunctuation: {} });
+  literal.text("b", { link: { href: "https://a.example" } });
+  typedLine("*a*", { type: "heading", level: 2 });
+  literal.line({ type: "paragraph", path: ["T", "r", "h"] }, "h");
+  literal.line({ type: "paragraph", path: ["T", "s", "c"] });
+  typed("*a b* `c`");
+  typedLine("stray: ");
+  literal.text("ab", { literalPunctuation: {} });
+  literal.text("*", { code: {}, literalPunctuation: {} });
+  literal.text("*", { literalPunctuation: { a: 1 } });
+  literal.text("x", {});
+  literal.text("*", { literalPunctuation: true });
+  literal.text("x*", { literalPunctuation: "on" });
+
   const base = note(4);
   base.line({ type: "paragraph", path: [] }, "One one");
   base.line({ type: "paragraph", path: [] }, "Two two two");
@@ -872,6 +917,7 @@ function built(): Record<string, Y.Doc> {
     "letters outside the basic plane beside boundaries and inline items": astral.doc,
     "every mark, alone, together and where it means nothing": marks.doc,
     "links written short, and links whose spelling a writer cannot keep": spelled.doc,
+    "punctuation typed as text, beside every escape": literal.doc,
     "every inline item": inline.doc,
     "every block that holds no blocks": leaves.doc,
     ...Object.fromEntries(holding),

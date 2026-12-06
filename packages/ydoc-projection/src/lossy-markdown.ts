@@ -136,13 +136,17 @@ export function checkMarkdownWitness(
     !/^[a-f0-9]{64}$/.test(projectionSha)
   )
     return false;
-  // A witness saved before short link spellings reads back without them. One saved since reads
-  // back with them, and only proves when it recorded that reading's projection.
-  return [false, true].some((linkSpelling) => {
+  // A witness saved before short link spellings and literal punctuation reads back without them.
+  // One saved since reads back with them, and only proves when it recorded that reading's
+  // projection.
+  return [false, true].some((since) => {
     let canonical: string;
     let sealed: boolean;
     try {
-      const imported = markdownToYDoc(source, { linkSpelling });
+      const imported = markdownToYDoc(source, {
+        linkSpelling: since,
+        literalPunctuation: since,
+      });
       try {
         canonical = yDocToMarkdown(imported);
         sealed = holdsSealedPieces(imported);
@@ -156,7 +160,7 @@ export function checkMarkdownWitness(
     // how dohc writes a note changes its projection but not its meaning.
     return (
       sameMarkdownMeaning(source, canonical) &&
-      (!(sealed || linkSpelling) || projectionSha === sha256(canonical))
+      (!(sealed || since) || projectionSha === sha256(canonical))
     );
   });
 }

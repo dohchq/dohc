@@ -98,23 +98,12 @@ pub(super) fn stored(
         .collect()
 }
 
-fn mark_name(kind: MarkKind) -> &'static str {
-    match kind {
-        MarkKind::Link => "link",
-        MarkKind::Highlight => "highlight",
-        MarkKind::Bold => "bold",
-        MarkKind::Code => "code",
-        MarkKind::Italic => "italic",
-        MarkKind::Strike => "strike",
-        MarkKind::Underline => "underline",
-    }
-}
 
 pub(super) fn marks_of(marks: &[MarkdownMark]) -> Attrs {
     marks
         .iter()
         .map(|mark| {
-            let name = mark_name(mark.kind);
+            let name = mark.kind.name();
             let attributes = stored(name, |key| mark.attrs.get(key).cloned());
             let value = attributes
                 .into_iter()
@@ -639,7 +628,7 @@ mod tests {
     #[test]
     fn writes_each_note_the_typescript_writer_wrote_so_it_reads_and_projects_the_same() {
         let notes = written_notes();
-        assert_eq!(notes.len(), 24);
+        assert_eq!(notes.len(), 25);
         for note in notes {
             let stored = opened(&note.update);
             let body = read(&stored);

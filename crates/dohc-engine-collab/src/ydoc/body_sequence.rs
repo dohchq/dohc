@@ -62,9 +62,10 @@ pub(super) const CONTAINERS: [&str; 11] = [
     "tableHeader",
 ];
 
-const MARKS: [(MarkKind, &str); 6] = [
+const MARKS: [(MarkKind, &str); 7] = [
     (MarkKind::Link, "link"),
     (MarkKind::Highlight, "highlight"),
+    (MarkKind::LiteralPunctuation, "literalPunctuation"),
     (MarkKind::Bold, "bold"),
     (MarkKind::Italic, "italic"),
     (MarkKind::Strike, "strike"),
@@ -1329,15 +1330,7 @@ pub(super) mod tests {
     }
 
     fn shown_mark(mark: &MarkdownMark) -> Value {
-        let name = match mark.kind {
-            MarkKind::Link => "link",
-            MarkKind::Highlight => "highlight",
-            MarkKind::Bold => "bold",
-            MarkKind::Code => "code",
-            MarkKind::Italic => "italic",
-            MarkKind::Strike => "strike",
-            MarkKind::Underline => "underline",
-        };
+        let name = mark.kind.name();
         if *mark.attrs == json!({}) {
             json!({ "type": name })
         } else {
@@ -1559,7 +1552,7 @@ pub(super) mod tests {
     fn spends_what_the_markdown_writer_counts_for_each_note_it_writes() {
         let notes: Vec<WrittenNote> =
             serde_json::from_str(WRITTEN_NOTES).expect("the written notes parse");
-        assert_eq!(notes.len(), 24);
+        assert_eq!(notes.len(), 25);
         for note in notes {
             let doc = opened(&note.update);
             let counted = (note.engine_nodes, note.engine_bytes);

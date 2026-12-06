@@ -74,12 +74,16 @@ export function resolveMarkdownSource(
     else if (omitsFinalMarkdownNewline(witness.source, canonical))
       result = { kind: "verified", markdown: witness.source };
     else {
-      // A witness saved before short link spellings reads back without them, and one saved
-      // since reads back with them, so the source may reproduce the note under either reading.
+      // A witness saved before short link spellings and literal punctuation reads back without
+      // them, and one saved since reads back with them, so the source may reproduce the note
+      // under either reading.
       let failed = 0;
-      const reproduces = (linkSpelling: boolean) => {
+      const reproduces = (since: boolean) => {
         try {
-          const imported = markdownToYDoc(witness.source, { linkSpelling });
+          const imported = markdownToYDoc(witness.source, {
+            linkSpelling: since,
+            literalPunctuation: since,
+          });
           try {
             return yDocToMarkdown(imported) === canonical;
           } finally {

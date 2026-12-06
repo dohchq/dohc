@@ -872,6 +872,19 @@ const DohcHighlight = Mark.create({
   renderMarkdown: (node, helpers) => `==${helpers.renderChildren(node.content ?? [])}==`,
 });
 
+/**
+ * Marks a `*`, `_`, backtick, or backslash typed as text, so the writers keep
+ * it text. It shows nothing and parses from no HTML, so a copy or a paste
+ * carries none. Code drops it, as code drops every mark.
+ */
+export const LITERAL_PUNCTUATION = "literalPunctuation";
+const DohcLiteralPunctuation = Mark.create({
+  name: LITERAL_PUNCTUATION,
+  inclusive: false,
+  parseHTML: () => [],
+  renderHTML: () => ["span", 0],
+});
+
 // Obsidian/Pandoc TeX math. Inline `$...$` and block `$$...$$` (single- or
 // multi-line). Both are atom nodes carrying the raw TeX in a `tex` attr; the
 // original `$`/`$$` delimiters are re-emitted verbatim so the round-trip is
@@ -1331,6 +1344,7 @@ export const dohcMarkdownExtensions = [
   DohcInlineAtom,
   DohcCallout,
   DohcHighlight,
+  DohcLiteralPunctuation,
   DohcMathInline,
   DohcMathBlock,
   DohcRawBlock,

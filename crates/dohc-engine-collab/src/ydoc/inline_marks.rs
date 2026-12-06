@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use super::held_characters::{
     escape_markers, is_letter_number_or_mark, is_punctuation, resolved, write_held_characters,
     written_len, BOLD_CLOSE, BOLD_OPEN, ITALIC_CLOSE, ITALIC_OPEN, LITERAL, OPAQUE_CLOSE,
-    OPAQUE_OPEN, SCOPE_CLOSE, SCOPE_OPEN, TYPED,
+    OPAQUE_OPEN, SCOPE_CLOSE, SCOPE_OPEN, TYPED, TYPED_LITERAL,
 };
 use super::{
     active_mark, checked_projection_len, contains_same_mark, is_js_whitespace, js_value_string,
@@ -87,6 +87,7 @@ fn delimiter(kind: MarkKind) -> &'static str {
         MarkKind::Strike => "~~",
         MarkKind::Underline => "++",
         MarkKind::Code => unreachable!("inline code marks are rendered before mark serialization"),
+        MarkKind::LiteralPunctuation => unreachable!("literal punctuation is held before mark serialization"),
     }
 }
 
@@ -940,7 +941,7 @@ fn written_units(characters: &[char]) -> Vec<Unit> {
                 scoped = false;
                 at = to;
             }
-            LITERAL | TYPED => {
+            LITERAL | TYPED | TYPED_LITERAL => {
                 tagged = None;
                 scoped = false;
                 let to = (at + 2).min(characters.len());
@@ -977,7 +978,7 @@ fn closing_opaque(characters: &[char], from: usize) -> usize {
     let mut at = from;
     while at < characters.len() {
         match characters[at] {
-            LITERAL | TYPED => at += 1,
+            LITERAL | TYPED | TYPED_LITERAL => at += 1,
             OPAQUE_OPEN => depth += 1,
             OPAQUE_CLOSE => {
                 depth -= 1;

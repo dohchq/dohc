@@ -18,7 +18,7 @@ import {
   type BodyWriting,
 } from "./bodySequenceWriting.js";
 import { readBodySequence } from "./bodySequenceYjs.js";
-import { escapeHighlightMarkdown } from "./dohc-markdown-extensions.js";
+import { escapeHighlightMarkdown, LITERAL_PUNCTUATION } from "./dohc-markdown-extensions.js";
 import { frontmatterYaml } from "./frontmatter.js";
 import {
   getDohcProseMirrorSchema,
@@ -428,9 +428,20 @@ const isLine = (units: Unit[], at: number) => at >= units.length || units[at]!.n
 const after = (unit: Unit) =>
   unit.letter !== undefined || unit.node.isTextblock ? unit.pos + 1 : unit.pos + unit.node.nodeSize;
 
+// Literal punctuation is how a character was typed, not formatting, and Markdown reads without it.
+const shownMarks = (marks: readonly Mark[]) =>
+  marks.filter((mark) => mark.type.name !== LITERAL_PUNCTUATION);
+
+const withoutLiteral = (doc: ProseMirrorNode) =>
+  new Transform(doc).removeMark(0, doc.content.size, doc.type.schema.marks[LITERAL_PUNCTUATION])
+    .doc;
+
 function same(one: Unit, other: Unit): boolean {
   if (one.letter !== undefined)
-    return one.letter === other.letter && Mark.sameSet(one.node.marks, other.node.marks);
+    return (
+      one.letter === other.letter &&
+      Mark.sameSet(shownMarks(one.node.marks), shownMarks(other.node.marks))
+    );
   if (one.node.isBlock && other.node.isBlock)
     return (one.node.isTextblock && other.node.isTextblock) || one.node.eq(other.node);
   return other.letter === undefined && !other.node.isBlock && one.node.eq(other.node);
@@ -686,5 +697,8 @@ function readsAsAsked(
     const kept = wasCode[index] && read.sameMarkup(line) && unmarked(read).eq(unmarked(line));
     return kept ? read : line;
   });
-  return unlessRangeError(() => result.eq(withLines(target, expected)), false);
+  return unlessRangeError(
+    () => withoutLiteral(result).eq(withoutLiteral(withLines(target, expected))),
+    false,
+  );
 }
