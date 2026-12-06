@@ -171,7 +171,7 @@ const PRODUCTS: ReadonlyMap<string, Kind> = new Map([
 ]);
 
 // Most nouns a player tries should do something.
-const ALIASES: Readonly<Record<string, string>> = {
+export const ALIASES: Readonly<Record<string, string>> = {
   torch: "fire",
   flame: "fire",
   candle: "fire",

@@ -12,7 +12,16 @@ import {
   type Bottles,
   type Logged,
 } from "./game/bottles.ts";
-import { CRATES, crates, digest, type CrateCall, type Crates, type Opened } from "./game/crates.ts";
+import {
+  AREAS,
+  CRATES,
+  changesSince,
+  crates,
+  digest,
+  type CrateCall,
+  type Crates,
+  type Opened,
+} from "./game/crates.ts";
 import { Game, STEP, type Facing, type GameEvent } from "./game/game.ts";
 import {
   BEATS,
@@ -23,10 +32,12 @@ import {
   BOTTLE_SELF,
   BOTTLE_ARRIVES,
   BOTTLE_WAITING,
-  CRATE_ARRIVES,
   CRATE_FORFEIT,
+  CRATE_LAND,
   CRATE_LINES,
   CRATES_DONE,
+  crateArrives,
+  placeName,
   noticeChange,
   reaction,
   enqueue,
@@ -48,7 +59,7 @@ import {
 import type { Motion } from "./game/scene.ts";
 import { nextReaction } from "./game/laws.ts";
 import { ON_LAND, type Thing, type Write } from "./game/types.ts";
-import { has, kindOf, parseWorld, type World } from "./game/world.ts";
+import { has, isSpot, isWater, kindOf, parseWorld, type World } from "./game/world.ts";
 
 const WORD = "2257a409-09a6-54f4-88a0-74069dae9a13";
 const WHERE = "02aada63-86da-54f3-ada1-6934a4b25c2b";
@@ -208,6 +219,8 @@ function App() {
     (!logged.data && logged.error) ||
     (!opened.data && opened.error) ||
     null;
+  const crateOut = crateLog?.find((row) => row.lines === null) ?? null;
+  const crateChanges = things ? changesSince(things, crateOut) : 0;
   const canvas = useRef<HTMLCanvasElement>(null);
   const game = useRef<Game | null>(null);
   const audio = useRef<IslandAudio | null>(null);
@@ -232,6 +245,14 @@ function App() {
   const [result, setResult] = useState<string | null>(null);
   const [crate, setCrate] = useState<Crates | null>(null);
   const [cratesShelved, setCratesShelved] = useState(false);
+  // The card's What counts? folds away once you're back on the island, so a narrow pane shows the visitor again.
+  const [folds, setFolds] = useState(0);
+  const rulesOpen = useRef(false);
+  const fold = () => {
+    if (!rulesOpen.current) return;
+    rulesOpen.current = false;
+    setFolds((count) => count + 1);
+  };
   const [muted, setMuted] = useState(false);
   const [copied, setCopied] = useState(false);
   const [moved, setMoved] = useState(false);
@@ -261,7 +282,10 @@ function App() {
     focus: null as { x: number; y: number; until: number; full?: boolean } | null,
     scale: 2,
     reducedMotion: false,
-    lines: new Set<number>(),
+    // Where each line was last seen, so a line that comes back from a kept crate washes up like a new one.
+    lines: new Map<number, string>(),
+    // Where each thing was last drawn, for the sparkle as a kept crate's pieces leave the map.
+    drawn: new Map<number, { x: number; y: number }>(),
     autoHinted: false,
     pointerShown: false,
     // The keeper has said why a thrown light came back.
@@ -274,6 +298,7 @@ function App() {
     crateKey: "",
     crateLog: null as Opened[] | null,
     blocked: null as string | null,
+    seen: new Map<number, string>(),
     // The last bottle's card is put away; the first crate waits for that.
     shelved: false,
     // The bottle write in flight, and the last one sent, so a frame never sends the same one twice.
@@ -396,7 +421,7 @@ function App() {
     const made = new Game(things, WORLD, backend);
     game.current = made;
     const state = ui.current;
-    state.lines = new Set(things.map((thing) => thing.line));
+    state.lines = new Map(things.map((thing) => [thing.line, thing.where]));
     const start = made.visitorPoint(0);
     state.camera = { ...start };
     const beat = BEATS[made.island.current]!;
@@ -648,6 +673,12 @@ function App() {
         camera,
         scale: state.scale,
         shelf: state.bottles,
+        chart: state.crates?.kept.length ?? 0,
+        opened: state.crates?.open ? state.crates.out!.line : null,
+        carryingCrate:
+          !!state.crates?.out &&
+          !state.crates.open &&
+          g.heldThing()?.line === state.crates.out.line,
       });
     };
     frame = requestAnimationFrame(tick);
@@ -660,9 +691,16 @@ function App() {
     const state = ui.current;
     const settled = g.settledIsland;
     // New lines wash up with a swell, wherever they land.
-    const lines = new Set(g.scene.things.map((thing) => thing.line));
+    const lines = new Map(g.scene.things.map((thing) => [thing.line, thing.where]));
     for (const thing of g.scene.things) {
-      if (state.lines.has(thing.line)) continue;
+      const was = state.lines.get(thing.line);
+      // Gone off the map with a kept crate: a sparkle where it was.
+      if (was !== undefined && isSpot(was) && thing.where === "kept") {
+        const last = state.drawn.get(thing.line);
+        if (last) state.effects.push({ kind: "sparkle", ...last, start: now, end: now + 600 });
+        continue;
+      }
+      if (was !== undefined && (isSpot(was) || !isSpot(thing.where))) continue;
       const shown = g.shown.find((s) => s.line === thing.line);
       if (shown) {
         state.effects.push({ kind: "swell", x: shown.x, y: shown.y, start: now, end: now + 520 });
@@ -676,6 +714,7 @@ function App() {
         say(reaction("toy", kind.name));
     }
     state.lines = lines;
+    state.drawn = new Map(g.shown.map((shown) => [shown.line, { x: shown.x, y: shown.y }]));
     // The bottles as they loaded, so a reload doesn't read the open bottle aloud again.
     if (state.log) state.bottles ??= bottles(g.island, state.log);
     if (!settled) return;
@@ -894,26 +933,43 @@ function App() {
     const last = state.crates;
     const now = crates(settled, state.crateLog, bottlesRead, LAWS_DIGEST);
     state.crates = now;
-    const key = `${now.out?.crate} ${now.open} ${now.changes} ${now.out?.fair} ${now.kept.length}`;
+    const key = `${now.out?.crate} ${now.open} ${now.out?.fair} ${now.kept.length} ${now.blocked}`;
     if (key !== state.crateKey) {
       state.crateKey = key;
       setCrate(now);
     }
+    // A load with every crate kept doesn't bring the list back; the chart on the island stays.
+    if (!last && now.kept.length === CRATES.length) setCratesShelved(true);
     if (last) {
       const out = now.out;
-      if (out && out.crate !== last.out?.crate) say(CRATE_ARRIVES);
+      const box = out && settled.line(out.line);
+      if (out && box && out.crate !== last.out?.crate) say(crateArrives(box.where));
       else if (out && now.open && !last.open) {
+        // The lid comes off with a pop, and the pieces wash out where they land.
+        audio.current?.sfx("burst");
+        shake(0.2);
         say(CRATE_LINES[out.crate - 1]!.read);
         state.hint = 0;
       } else if (out && !out.fair && last.out?.fair) say(CRATE_FORFEIT, true);
       if (now.kept.length > last.kept.length) {
         const done = now.kept.at(-1)!;
-        const solved = CRATE_LINES[done.crate - 1]!.solved;
-        say(done.crate === CRATES.length ? [solved, CRATES_DONE] : solved, true);
+        const crate = CRATES[done.crate - 1]!;
+        // Where the goal's piece really ended up, as it was the moment before it was kept.
+        const [index, , area] = crate.goal.find(([, , each]) => AREAS[each]) ?? crate.goal[0]!;
+        const piece = last.out?.pieces[index] ?? done.pieces[index];
+        const where = (piece !== undefined && state.seen.get(piece)) || area;
+        const solved = [CRATE_LINES[done.crate - 1]!.solved(placeName(where))].flat();
+        say(done.crate === CRATES.length ? [...solved, CRATES_DONE] : solved, true);
         audio.current?.sfx("bell");
         audio.current?.resolve();
       }
     }
+    // Where each open crate's piece last stood on the map, for the line that names it once it's kept.
+    if (now.open)
+      for (const line of now.out!.pieces) {
+        const thing = settled.line(line);
+        if (thing && isSpot(thing.where)) state.seen.set(line, thing.where);
+      }
     if (now.blocked && now.blocked !== state.blocked) say(now.blocked, true);
     state.blocked = now.blocked;
     if (now.next?.op !== "tide" || state.shelved || now.kept.length) askLedger(now.next);
@@ -949,12 +1005,23 @@ function App() {
     const shelf = state.bottles;
     const out = state.crates?.out;
     if (out && state.crates?.open) {
-      const hints = CRATE_LINES[out.crate - 1]!.hints;
+      const lines = CRATE_LINES[out.crate - 1]!;
+      const island = g.island;
+      const stuck = lines.stuck?.(
+        out.pieces.map((line) => island.line(line)),
+        island,
+      );
+      if (stuck) return say(stuck, true);
+      const hints = lines.hints;
       say(hints[Math.min(state.hint, hints.length - 1)]!, true);
       state.hint = Math.min(state.hint + 1, hints.length);
       return;
     }
-    if (out) return say(CRATE_ARRIVES, true);
+    if (out) {
+      const where = g.thing(out.line)?.where;
+      const carried = !where || where === "pack";
+      return say(state.crates?.blocked ?? (carried ? CRATE_LAND : crateArrives(where)), true);
+    }
     if (shelf?.active && shelf.read < MESSAGES.length) {
       const hints = shelf.open ? BOTTLES[shelf.read]!.hints : [BOTTLE_WAITING];
       say(hints[Math.min(state.hint, hints.length - 1)]!, true);
@@ -994,6 +1061,7 @@ function App() {
         event.preventDefault();
         if (!event.repeat) g.press(direction);
         setMoved(true);
+        fold();
         return;
       }
       if (event.repeat) return;
@@ -1053,12 +1121,13 @@ function App() {
     const state = ui.current;
     const frame = { camera: state.camera, scale: state.scale };
     const point = worldPoint(x, y, frame, element);
+    // A thing afloat wins over one on the floor beneath it.
     let line: number | null = null;
     let best = 11;
-    for (const shown of g.shown) {
+    for (const shown of [...g.shown].sort((a, b) => +a.under - +b.under)) {
       if (shown.where === "pack") continue;
       const distance = Math.hypot(shown.x - point.x, shown.y - shown.z - 2 - point.y);
-      if (distance < best) {
+      if (distance < best && !(line !== null && shown.under)) {
         best = distance;
         line = shown.line;
       }
@@ -1076,6 +1145,7 @@ function App() {
 
   const onClick = (event: React.PointerEvent<HTMLCanvasElement>) => {
     event.currentTarget.focus();
+    fold();
     if (!ui.current.barrelBurst || !started) return begin();
     // Back past the first beat, the first click may be the first gesture, as a key press may be.
     audio.current ??= createIslandAudio();
@@ -1092,7 +1162,8 @@ function App() {
       const shown = g.shown.find((each) => each.line === hit.line);
       const where = shown ? tileOf(shown) : hit.tile;
       const line = hit.line;
-      if (!g.walkTo(where, () => g.interact(line))) mark(g, hit.tile, false);
+      const afloat = !!shown && isWater(shown.where);
+      if (!g.walkTo(where, () => g.interact(line), afloat)) mark(g, hit.tile, false);
       return;
     }
     // While carrying, a click on water walks to the edge and throws; a click by a place puts the thing there.
@@ -1204,7 +1275,11 @@ function App() {
       )}
       {showStart && things && (
         <div className={pageTurn ? "island-start island-page" : "island-start"}>
-          {pageTurn ? <p>A new law. Press any key.</p> : <p>Press any key</p>}
+          {pageTurn ? (
+            <p>The island changed while you were away. Press any key.</p>
+          ) : (
+            <p>Press any key</p>
+          )}
         </div>
       )}
       {beat === 1 && !showStart && !moved && !ending && (
@@ -1243,13 +1318,22 @@ function App() {
           </div>
         </div>
       )}
-      {crateShown && burst && !held && !ending && (crateShown.out || !cratesShelved) && (
-        <CrateCard
-          crates={crateShown}
-          onClose={() => setCratesShelved(true)}
-          onRules={() => canvas.current?.focus()}
-        />
-      )}
+      {crateShown &&
+        burst &&
+        !held &&
+        !ending &&
+        (crateShown.out || (crateShown.kept.length === CRATES.length && !cratesShelved)) && (
+          <CrateCard
+            key={folds}
+            crates={crateShown}
+            changes={crateChanges}
+            onClose={() => setCratesShelved(true)}
+            onRules={(open) => {
+              rulesOpen.current = open;
+              canvas.current?.focus();
+            }}
+          />
+        )}
       {bottle &&
         burst &&
         !held &&
@@ -1352,9 +1436,14 @@ function BottleCard(props: {
   );
 }
 
-// The lid says the goal; the count reads like a bottle's.
-function CrateCard(props: { crates: Crates; onClose: () => void; onRules: () => void }) {
-  const { out, crate, open, changes, kept } = props.crates;
+// The lid says the goal; the count reads like a bottle's. Shut, it says what keeps it shut.
+function CrateCard(props: {
+  crates: Crates;
+  changes: number;
+  onClose: () => void;
+  onRules: (open: boolean) => void;
+}) {
+  const { out, crate, open, kept, blocked } = props.crates;
   const last = kept.at(-1);
   const mark = (row: Opened, par: number) =>
     `${changeCount(row.lines ?? 0)}, par ${par}. ${row.fair ? verdict(row.lines ?? 0, par) : "No mark: a shortcut was used."}`;
@@ -1365,13 +1454,16 @@ function CrateCard(props: { crates: Crates; onClose: () => void; onRules: () => 
           Crate {out.crate} of {CRATES.length}
         </h2>
         <p className="island-bottle-message">{crate.text}</p>
-        <details className="island-bottle-count">
-          <summary onClick={(event) => event.detail > 0 && props.onRules()}>
-            {changeCount(changes)} so far. Par {crate.par}. <u>What counts?</u>
+        <details
+          className="island-bottle-count"
+          onToggle={(event) => props.onRules(event.currentTarget.open)}
+        >
+          <summary onClick={(event) => event.detail > 0 && props.onRules(true)}>
+            {changeCount(props.changes)} so far. Par {crate.par}. <u>What counts?</u>
           </summary>
           Writing or rewriting a line is a change, and so is an Undo. Moving things is free, and so
-          is what the laws write. A move from the table, or a world.json edit, while the crate is
-          open costs its mark.
+          is what the laws write. A move no hand or law could make, or a world.json edit, while the
+          crate is open costs its mark.
         </details>
         {!out.fair && <p className="island-bottle-count">No mark for this one.</p>}
       </div>
@@ -1384,16 +1476,18 @@ function CrateCard(props: { crates: Crates; onClose: () => void; onRules: () => 
             Crate {last.crate}: {mark(last, CRATES[last.crate - 1]!.par)}
           </p>
         )}
-        <p>A crate's washed up. Carry it off the shore onto land to open it.</p>
+        <p>
+          {blocked ?? "A crate's washed up. Carry it onto land to open it. The rings show where."}
+        </p>
       </div>
     );
   return (
     <div className="island-card island-bottle" role="status">
-      <h2>{kept.length === CRATES.length ? "Every crate kept" : "Crates kept"}</h2>
+      <h2>Every crate kept</h2>
       <ol>
         {kept.map((row) => (
           <li key={row.crate}>
-            {CRATES[row.crate - 1]!.text}{" "}
+            {CRATE_LINES[row.crate - 1]!.chart}{" "}
             <span className="island-bottle-count">{mark(row, CRATES[row.crate - 1]!.par)}</span>
           </li>
         ))}

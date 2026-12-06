@@ -384,14 +384,15 @@ export class Game {
     return best.spot;
   }
 
-  // Click to walk, to a tile, a thing, or a body of water.
-  walkTo(goal: Tile, onArrive: (() => void) | null = null): boolean {
+  // Click to walk, to a tile, a thing, or a body of water. Beside stops next to the goal, for a thing afloat.
+  walkTo(goal: Tile, onArrive: (() => void) | null = null, beside = false): boolean {
     const v = this.visitor;
     if (v.crossing || v.swimming) return false;
     const ground = this.island.ground;
-    const candidates = walkable(goal.x, goal.y, ground)
-      ? [goal]
-      : neighbours(goal).filter((t) => walkable(t.x, t.y, ground));
+    const candidates =
+      !beside && walkable(goal.x, goal.y, ground)
+        ? [goal]
+        : neighbours(goal).filter((t) => walkable(t.x, t.y, ground));
     let best: Tile[] | null = null;
     for (const candidate of candidates) {
       const path = findPath(v.tile, candidate, ground);

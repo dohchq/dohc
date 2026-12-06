@@ -19,7 +19,7 @@ import type { Game } from "./game.ts";
 import { HEIGHT, SPOT_TILES, TILE, WIDTH, type Tile } from "./map.ts";
 import type { Island, Light } from "./progress.ts";
 import type { Shown, Step } from "./scene.ts";
-import { LINES, kindOf, type Region, type World } from "./world.ts";
+import { LAND, LINES, kindOf, type Region, type World } from "./world.ts";
 
 // Where an unwritten bottle bobs, in sight of each region's shore.
 const OFFSHORE: Readonly<Record<Region, Tile>> = {
@@ -70,6 +70,11 @@ export interface Frame {
   readonly scale: number;
   // The bottles as the app last read them; a waiting message bobs offshore until a bottle is written.
   readonly shelf: Bottles | null;
+  // How many crates are kept: each leaves a piece of Wren's chart on the board by the lighthouse.
+  readonly chart: number;
+  // The open crate's box, drawn with its lid off, and whether a shut one is in hand, so the places it opens show.
+  readonly opened: number | null;
+  readonly carryingCrate: boolean;
 }
 
 export function effectsFor(step: Step, now: number): Effect[] {
@@ -160,8 +165,10 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     h: Math.ceil(height / TILE) + 1,
   };
   const clock = frame.reducedMotion ? 0 : now;
-  const thing = (shown: Shown) =>
+  const thing = (shown: Shown) => {
     drawThing(ctx, game.world, shown, light, now, frame.reducedMotion);
+    if (shown.line === frame.opened && !shown.step) lidOff(ctx, shown, light);
+  };
   const state = {
     gateOpen: island.gateOpen,
     barrelBurst: frame.barrelBurst,
@@ -187,6 +194,17 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     const lean = !clock ? 0 : gust > 0.55 ? 1 : gust < -0.9 ? -1 : 0;
     ctx.drawImage(tuft(lean, light), spot.x - 5, spot.y - 7);
   }
+  if (frame.chart) drawChart(ctx, frame.chart);
+  if (frame.carryingCrate)
+    for (const spot of LAND) {
+      const tile = SPOT_TILES[spot];
+      const pulse = frame.reducedMotion ? 0.85 : 0.7 + Math.sin(now / 260) * 0.25;
+      ctx.strokeStyle = `rgba(255,233,168,${pulse.toFixed(2)})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(tile.x * TILE + 8, tile.y * TILE + 13, 10, 4.5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
   const flag = pennant((Math.floor(now / 260) % 3) as 0 | 1 | 2, light);
   ctx.drawImage(flag, 4 * TILE, 22 * TILE - 6);
   ctx.drawImage(flag, 16 * TILE, 23 * TILE - 8);
@@ -353,6 +371,49 @@ function drawThing(
   ctx.globalAlpha = shown.under ? 0.42 * shown.alpha : shown.alpha;
   blit(ctx, image, shown.x, shown.y - z + bob, squash, 2 - squash);
   ctx.globalAlpha = 1;
+}
+
+// An open crate: dark inside, its lid leaning on its side.
+function lidOff(ctx: CanvasRenderingContext2D, shown: Shown, light: Light): void {
+  const x = Math.round(shown.x - 8);
+  const y = Math.round(shown.y - shown.z - 10);
+  ctx.fillStyle = "#2a1c10";
+  ctx.fillRect(x + 3, y + 4, 10, 2);
+  ctx.drawImage(sprite("crate", light), 2, 4, 12, 2, x + 7, y + 1, 12, 2);
+}
+
+// Wren's chart, pinned to a board by the lighthouse: one piece for each crate kept, six to the whole chart, and each
+// shows a little more of the sea.
+const CHART_INK: readonly string[] = [
+  ".xx...|xxx...|.x....|......|......|......",
+  "......|x.x.x.|......|.x.x.x|......|......",
+  "......|..x...|.xxx..|..x...|..x.x.|......",
+  "......|......|...x..|..x.x.|.xx...|......",
+  "xxxxx.|x...x.|x.x.x.|x...x.|xxxxx.|......",
+  "......|..xx..|.xxxx.|.xxx..|..x...|......",
+];
+function drawChart(ctx: CanvasRenderingContext2D, pieces: number): void {
+  const left = 13 * TILE + 1;
+  const top = 23 * TILE + 6;
+  ctx.fillStyle = "#5b3d22";
+  ctx.fillRect(left + 3, top + 16, 2, 7);
+  ctx.fillRect(left + 19, top + 16, 2, 7);
+  ctx.fillRect(left, top, 24, 17);
+  for (let index = 0; index < CHART_INK.length; index++) {
+    const x = left + 2 + (index % 3) * 7;
+    const y = top + 2 + Math.floor(index / 3) * 7;
+    if (index >= pieces) {
+      ctx.fillStyle = "#3e2915";
+      ctx.fillRect(x, y, 6, 6);
+      continue;
+    }
+    ctx.fillStyle = "#e9dcb4";
+    ctx.fillRect(x, y, 6, 6);
+    ctx.fillStyle = "#3a5a78";
+    CHART_INK[index]!.split("|").forEach((row, dy) =>
+      [...row].forEach((cell, dx) => cell === "x" && ctx.fillRect(x + dx, y + dy, 1, 1)),
+    );
+  }
 }
 
 function drawGull(

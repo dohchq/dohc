@@ -23,7 +23,7 @@ CREATE TABLE bottles (
 -- forfeits the mark. World is the fingerprint of world.json when the crate opened.
 CREATE TABLE crates (
   crate INTEGER PRIMARY KEY NOT NULL CHECK (crate >= 1),
-  line INTEGER NOT NULL UNIQUE,
+  line INTEGER NOT NULL,
   since INTEGER,
   pieces TEXT NOT NULL DEFAULT '',
   lines INTEGER CHECK (lines >= 0),

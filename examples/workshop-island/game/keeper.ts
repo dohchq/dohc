@@ -186,42 +186,113 @@ export const BOTTLE_STALE = "That one was there before the bottle. It wants one 
 export const BOTTLE_SELF = "The bottle was its own answer. Just glass now.";
 export const BOTTLE_WAITING = "There's a bottle out there. Write bottle in Things.";
 
-// After the bottles, crates. Lines follow CRATES in crates.ts, one entry per crate.
-export const CRATE_ARRIVES =
-  "A crate. Somebody packed that. Carry it up off the shore and it'll open.";
-export const CRATE_FORFEIT =
-  "Moved from the table, or the laws changed. This one won't count for par.";
-export const CRATES_DONE = "That's the last crate. For now.";
+// After the bottles, crates, packed by Wren, who kept the light before the keeper. Each one kept leaves a piece of
+// Wren's chart on the lighthouse, and the pieces tell why the maps burn and where Wren went. Lines follow CRATES in
+// crates.ts, one entry per crate.
+export interface CrateLines {
+  readonly read: string;
+  readonly hints: readonly string[];
+  // Said once it's kept, with where its piece ended up, like "the beach".
+  readonly solved: (where: string) => string | readonly string[];
+  // What its piece of the chart shows.
+  readonly chart: string;
+  // A hint that reads the island, said ahead of the others while it applies.
+  readonly stuck?: (pieces: readonly (Thing | undefined)[], island: Island) => string | null;
+}
 
-export const CRATE_LINES: readonly BottleLines[] = [
+const PLACE_NAMES: Readonly<Record<string, string>> = {
+  "north-shore": "the north shore",
+  "islet-shore": "the islet shore",
+};
+export const placeName = (where: string) => PLACE_NAMES[where] ?? `the ${where}`;
+
+export const crateArrives = (where: string) =>
+  `A crate, on ${placeName(where)}. Somebody packed that. Carry it onto land and it'll open.`;
+export const CRATE_LAND =
+  "Set it down by the barrel, the lamp, the beacon or the workshop. The rings show where.";
+export const CRATE_FORFEIT =
+  "That moved where nothing could carry it, or the laws changed. No par for this one.";
+export const CRATES_DONE = "That's the last crate. For now. West of the rock, Wren says.";
+
+const named = (island: Island, thing: Thing | undefined) =>
+  thing ? kindOf(island.world, thing.word).name : "";
+
+export const CRATE_LINES: readonly CrateLines[] = [
   {
     read: "A nest and a map. In the nest. Who packs a nest?",
     hints: [
       "Nothing leaves the nest while there's a nest.",
       "No nest, no perch. Make the nest something else.",
     ],
-    solved: "Map's home. The sea can have the nest back.",
+    solved: (where) => `Map's on ${where}. Not a map: a corner of a chart. Signed W.`,
+    chart: "A corner of a chart: this island, signed W.",
   },
   {
-    read: "A coin on the ledge. The wind won't shift it, and the gull's too full to care.",
+    read: "A coin on the ledge, a W on the lid. Wind won't shift a coin, and the gull's full.",
     hints: ["Wind on the ledge: what's heavy goes in the bay.", "Heavy now, a coin later."],
-    solved: "Back on the beach, shiny as ever.",
+    stuck: ([coin]) =>
+      coin?.where === "bay-floor" ? "It's on the bay floor. What isn't heavy comes up." : null,
+    solved: (where) => [
+      `Coin's on ${where}. A chart piece under it, in Wren's hand.`,
+      "Wren kept this light before me.",
+    ],
+    chart: "The strait, sounded. Wren took the depths.",
   },
   {
-    read: "Two maps and a coin in a nest. Someone wants those maps gone.",
+    read: "Two maps and a coin in a nest, and a note: burn the maps.",
     hints: [
       "Fire burns what burns beside it. Nests burn too.",
       "One line can light the lot. Embers, say.",
     ],
-    solved: "Ash and a coin. Tidy.",
+    solved: (where) => [
+      `Ash, and the coin on ${where}. The note's other side:`,
+      "Maps bring people who take islands apart. So Wren burns them.",
+    ],
+    chart: "Why the maps burn: they bring people who take islands apart.",
   },
   {
-    read: "A fish in the nest. Drop it and the gull has it.",
+    read: "A fish and a coin by the barrel. The note says: to the islet, by hand.",
     hints: [
-      "Water puts fire out, and what's put out is ash. Ash floats home.",
-      "Make the fish embers. Once the ash is home, make it a fish.",
+      "The strait runs to the islet. Throw a thing in off the north shore and it gets there.",
+      "Not the fish. Water sends food up to the gull. Carry it over the stones.",
     ],
-    solved: "A fish on the beach. The gull's furious.",
+    stuck: ([fish], island) =>
+      fish?.where === "ledge"
+        ? "The gull's got the fish. It'll take a write now: make it something the ledge sheds."
+        : island.at("ledge").some((thing) => island.is(thing, "tasty"))
+          ? null
+          : "The gull's hungry again. Feed it before the coin goes anywhere near the water.",
+    solved: (where) =>
+      `Fish on ${where}, and the coin over too. The chart piece shows the sea past the islet, and a mark: here.`,
+    chart: "The sea past the islet, and a mark: here.",
+  },
+  {
+    read: "A plank in the hearth and a map on the shelf. Wren's note: bank the hearth.",
+    hints: [
+      "Embers in the hearth. Then think about the gate.",
+      "An open gate makes a draught. Take its key off before you light anything.",
+    ],
+    stuck: ([plank, map], island) =>
+      named(island, map) === "ash" || plank?.where === "shelf"
+        ? "The draught took them to the shelf. The gate's key holds it open."
+        : null,
+    solved: (where) =>
+      `Banked in ${where}, the way Wren did it every night. The map's a chart piece: the workshop.`,
+    chart: "The workshop, the hearth banked for the night.",
+  },
+  {
+    read: "A letter, a nest and a map, in that order. The letter's sealed with a W.",
+    hints: [
+      "Fire takes the lowest line first. Which is lowest here?",
+      "Get the letter out of the nest before anything's lit. The lamp's still burning.",
+    ],
+    stuck: ([letter], island) =>
+      named(island, letter) === "ash" ? "The letter went first. Fire takes the lowest line." : null,
+    solved: (where) => [
+      `Letter's on ${where}. "Found another island, west of the rock.`,
+      `Next tide I'll send what I find. W."`,
+    ],
+    chart: "West of the rock, a second island.",
   },
 ];
 

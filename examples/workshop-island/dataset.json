@@ -31,7 +31,7 @@
       "primaryKey": "crate",
       "fields": [
         { "name": "Crate", "sqlColumn": "crate", "type": "number", "required": true, "unique": true },
-        { "name": "Line", "sqlColumn": "line", "type": "number", "required": true, "unique": true },
+        { "name": "Line", "sqlColumn": "line", "type": "number", "required": true },
         { "name": "Since change", "sqlColumn": "since", "type": "number" },
         { "name": "Pieces", "sqlColumn": "pieces", "type": "text", "required": true },
         { "name": "Changes", "sqlColumn": "lines", "type": "number" },

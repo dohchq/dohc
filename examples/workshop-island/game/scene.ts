@@ -158,6 +158,8 @@ export class Scene {
       const before = this.shownLedger.find((thing) => thing.line === write.line);
       // The visitor's region and the sky have no place on the map, so their changes apply without a motion.
       if (!before || !isSpot(before.where) || (write.kind === "move" && !isSpot(write.to))) {
+        // A line back from a kept crate lands where it's written, not where it was last seen.
+        if (before && !isSpot(before.where)) this.positions.delete(write.line);
         this.shownLedger = applyWrite(this.shownLedger, write);
         continue;
       }
