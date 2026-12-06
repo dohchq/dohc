@@ -371,6 +371,8 @@ const bridgeMock = {
   promoteRelayShareGrant: vi.fn(),
   revokeRelayShareGrant: vi.fn(),
   revokeRelayShare: vi.fn(),
+  listSites: vi.fn(),
+  readWorkspaceText: vi.fn(),
 };
 
 vi.mock("./bridge", () => ({
@@ -389,6 +391,8 @@ let writeText: MockInstance<(text: string) => Promise<void>>;
 beforeEach(() => {
   vi.resetAllMocks();
   bridgeMock.automationShareImpact.mockResolvedValue({ stops: [] });
+  bridgeMock.listSites.mockResolvedValue({ sites: [] });
+  bridgeMock.readWorkspaceText.mockRejectedValue(new Error("missing"));
   bridgeMock.createRelayShare.mockResolvedValue({
     shareId: "share-1",
     grantId: "grant-1",
@@ -9353,5 +9357,179 @@ describe("sharing that cannot work yet", () => {
     expect(band(["docs/plan.md"], { kind: "version", versionId: "version-7" })).toBeNull();
     // While sharing can't work, the dialog says why instead.
     expect(band(["docs/plan.md"], PLAN, accessContextFor("checking"))).toBeNull();
+  });
+});
+
+describe("an app that uses a Collection", () => {
+  const appFiles: Record<string, string> = {
+    "budget/dataset.json": JSON.stringify({
+      formatVersion: 2,
+      datasetId: "11111111-1111-4111-8111-111111111111",
+      name: "Budget",
+      tables: [
+        {
+          name: "Items",
+          sqlName: "items",
+          primaryKey: "id",
+          fields: [{ name: "ID", sqlColumn: "id", type: "text" }],
+        },
+      ],
+      operations: [{ name: "listItems", table: "items", kind: "read", fields: ["id"] }],
+    }),
+  };
+  const site = (
+    root: string,
+    declaredCollections?: { datasetPaths: string[]; collectionPaths: string[] },
+  ) => ({
+    root,
+    authority: { kind: "workspace" },
+    ...(declaredCollections ? { declaredCollections } : {}),
+  });
+
+  beforeEach(() => {
+    bridgeMock.listSites.mockResolvedValue({
+      sites: [
+        site("trip/app", { datasetPaths: ["budget/dataset.json"], collectionPaths: [] }),
+        site("signup/app", { datasetPaths: [], collectionPaths: ["signup/responses"] }),
+        site("odd"),
+      ],
+    });
+    bridgeMock.readWorkspaceText.mockImplementation(
+      async ({ relativePath }: { relativePath: string }) => {
+        const text = appFiles[relativePath];
+        if (text === undefined) throw new Error("missing");
+        return { text, truncated: false, contentHash: null };
+      },
+    );
+  });
+
+  it("names unshared rules files in visible text and keeps the selected share unchanged", async () => {
+    const user = userEvent.setup();
+    render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths: ["trip/app"] }}
+        onClose={() => {}}
+      />,
+    );
+    const notice = await screen.findByTestId("share-app-notice");
+    expect(notice.textContent).toBe(
+      "The app in trip/app uses the Budget Collection. Recipients get app files, not live records. Its rules files stay outside this share (budget/dataset.json, budget/schema.sql, budget/operations.js).",
+    );
+    await user.click(screen.getByTestId("share-link-create"));
+    expect(bridgeMock.createRelayShareLink).toHaveBeenCalledWith({
+      workspaceId: "ws-1",
+      paths: ["trip/app"],
+      access: "view",
+    });
+  });
+
+  it("reports partial and full rules coverage and warns about values written in rules files", async () => {
+    render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths: ["trip/app", "budget/schema.sql"] }}
+        onClose={() => {}}
+      />,
+    );
+    expect((await screen.findByTestId("share-app-notice")).textContent).toBe(
+      "The app in trip/app uses the Budget Collection. Recipients get app files, not live records. Some rules files stay outside this share (budget/dataset.json, budget/operations.js). Shared rules files can include values written in them; rule changes apply only after you approve them.",
+    );
+    cleanup();
+    render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths: ["trip", "budget"] }}
+        onClose={() => {}}
+      />,
+    );
+    expect((await screen.findByTestId("share-app-notice")).textContent).toBe(
+      "The app in trip/app uses the Budget Collection. Recipients get app files, not live records. Its rules files are in this share. Shared rules files can include values written in them; rule changes apply only after you approve them.",
+    );
+  });
+
+  it("distinguishes folder, selected record, and metadata-only document Collection shares", async () => {
+    render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths: ["signup/app", "signup/responses/collection.yaml"] }}
+        onClose={() => {}}
+      />,
+    );
+    expect((await screen.findByTestId("share-app-notice")).textContent).toBe(
+      "Records the app in signup/app saves to signup/responses stay outside this share.",
+    );
+    cleanup();
+    render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths: ["signup/app", "signup/responses/ana.md"] }}
+        onClose={() => {}}
+      />,
+    );
+    expect((await screen.findByTestId("share-app-notice")).textContent).toBe(
+      "Recipients can read selected records the app in signup/app saves to signup/responses, with all fields.",
+    );
+    cleanup();
+    render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths: ["signup"] }}
+        onClose={() => {}}
+      />,
+    );
+    expect((await screen.findByTestId("share-app-notice")).textContent).toBe(
+      "Recipients can read the records the app in signup/app saves to signup/responses, with all fields.",
+    );
+  });
+
+  it("keeps the notice stable on equivalent path spellings and skips version shares", async () => {
+    const view = render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths: ["trip/app"] }}
+        onClose={() => {}}
+      />,
+    );
+    await screen.findByTestId("share-app-notice");
+    const calls = bridgeMock.listSites.mock.calls.length;
+    view.rerender(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths: ["./trip\\app"] }}
+        onClose={() => {}}
+      />,
+    );
+    expect(bridgeMock.listSites).toHaveBeenCalledTimes(calls);
+    cleanup();
+    bridgeMock.listSites.mockClear();
+    render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "version", versionId: "version-7" }}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByTestId("share-link-create")).toBeTruthy();
+    expect(bridgeMock.listSites).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("share-app-notice")).toBeNull();
+  });
+
+  it("does not claim rules are excluded when dataset.json cannot be parsed", async () => {
+    bridgeMock.readWorkspaceText.mockResolvedValue({
+      text: "[]",
+      truncated: false,
+      contentHash: null,
+    });
+    render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths: ["trip/app", "budget/schema.sql"] }}
+        onClose={() => {}}
+      />,
+    );
+    expect((await screen.findByTestId("share-app-notice")).textContent).toBe(
+      "The app in trip/app uses a Collection. Recipients get app files, not live records. budget/dataset.json stays outside this share, and dohc could not check its other rules files. Any shared rules files can include values written in them; rule changes apply only after you approve them.",
+    );
   });
 });
