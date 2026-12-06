@@ -3707,6 +3707,74 @@ dohc reads the account password from stdin, or asks for it when stdin is a termi
 
 With `--json`, prints `{ schemaVersion, ok: true, finished, email, server, disconnectError }` or `{ schemaVersion, ok: false, code, reason }`.
 
+### `dohc direct`
+
+List, read, send, mark read, and block account-scoped direct messages.
+
+Works outside a workspace folder. Requires turning on "Allow CLI and MCP direct messages" in Settings › Agents, no active workspace agent run, and a signed-in server account.
+
+Account-scoped direct messages are off by default for CLI and MCP callers. Turn on **Allow CLI and MCP direct messages** in Settings › Agents to enable them. The desktop socket still refuses requests while any workspace agent run is active or when the caller passes a run secret, run id, or shared folder context. Because the local CLI socket trusts the OS user account, turning this setting on lets any program running under your computer account read and send direct messages through the running desktop app when no workspace agent run is active. For MCP, launch `dohc-mcp` with `--account-dms` (refused with `--share-access` or `DOHC_RUN_ID`) to expose `dohc_list_direct_conversations`, `dohc_read_direct_messages`, `dohc_send_direct_message`, and `dohc_mark_direct_read`.
+
+#### `dohc direct list`
+
+```sh
+dohc direct list [options]
+```
+
+List the signed-in account's direct conversations.
+
+With `--json`, prints `{ schemaVersion, ok: true, viewerId, conversations, offline? }` or `{ schemaVersion, ok: false, reason }`.
+
+#### `dohc direct read`
+
+```sh
+dohc direct read <conversationId> [options]
+```
+
+Read messages in one direct conversation.
+
+- `--before <seq>`: Read messages older than this sequence number.
+- `--limit <n>`: Maximum messages to return (1-200).
+
+With `--json`, prints `{ schemaVersion, ok: true, conversationId, messages, more, offline? }` or `{ schemaVersion, ok: false, reason }`.
+
+#### `dohc direct send`
+
+```sh
+dohc direct send <conversationId> [body...] [options]
+```
+
+Send a direct message in an existing conversation.
+
+Put options first, then --, then text that starts with a dash.
+
+- `--stdin`: Read the message body from stdin instead of arguments.
+- `--message-id <id>`: Stable message id for safe retries (1-128 letters, digits, _ or -).
+
+With `--json`, prints `{ schemaVersion, ok: true, conversationId, seq }` or `{ schemaVersion, ok: false, reason }`.
+
+#### `dohc direct mark-read`
+
+```sh
+dohc direct mark-read <conversationId> <seq> [options]
+```
+
+Mark a direct conversation read through a sequence number.
+
+With `--json`, prints `{ schemaVersion, ok: true, conversationId, seq }` or `{ schemaVersion, ok: false, reason }`.
+
+#### `dohc direct block`
+
+```sh
+dohc direct block <conversationId> [options]
+```
+
+Block or unblock the other person in a direct conversation.
+
+- `--unblock`: Unblock the person instead of blocking them.
+
+With `--json`, prints `{ schemaVersion, ok: true, conversationId, blocked }` or `{ schemaVersion, ok: false, reason }`.
+
 ### `dohc workspace`
 
 List local workspaces, read live workspace sync status, and search pages, Collections, records, and chats across this workspace.

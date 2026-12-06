@@ -66,7 +66,7 @@ export interface CloudLogin {
     serverUrl: string;
     userId: string;
     token: string;
-  }): Promise<void>;
+  }): Promise<boolean>;
   // The same, matched by account instead of token: every session of a deleted
   // account is dead, including one saved after the deletion began. The
   // account is recorded as deleted, so a sign-in that finishes later is
@@ -134,9 +134,21 @@ async function adoptCredentialTransition(
   if (failures.length > 0) throwTransitionFailures(failures);
 }
 
+export async function settleStartupAccountCaches(options: {
+  cleanupSiblingCaches(): Promise<void>;
+  reconcileDirectCache(): Promise<void>;
+}): Promise<void> {
+  try {
+    await options.cleanupSiblingCaches();
+  } finally {
+    await options.reconcileDirectCache();
+  }
+}
+
 export interface CloudLogoutTransitionOptions {
   clearCachedCredentials(): void;
   logout(): Promise<void>;
+  clearAccountCaches?: () => Promise<void>;
   stopEngines(): Promise<void>;
   closeRelayTransportWorkspaces(): Promise<void>;
   notifyWorkspaceActivity(): void;
@@ -163,12 +175,16 @@ export async function runCloudLogoutTransition(
     await options.logout();
   } finally {
     try {
-      // Stop + drop active engines even if the credential store reports a
-      // logout failure. The in-memory session is already invalid.
-      await options.stopEngines();
-      await options.closeRelayTransportWorkspaces();
+      await options.clearAccountCaches?.();
     } finally {
-      options.notifyWorkspaceActivity();
+      try {
+        // Stop + drop active engines even if the credential store reports a
+        // logout failure. The in-memory session is already invalid.
+        await options.stopEngines();
+        await options.closeRelayTransportWorkspaces();
+      } finally {
+        options.notifyWorkspaceActivity();
+      }
     }
   }
 }
@@ -290,14 +306,15 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
   }
   // Callers run it inside the store's mutation queue, so a login save cannot
   // land between the compare and the clear.
-  async function clearSavedIf(matches: (saved: CloudCredentials) => boolean): Promise<void> {
+  async function clearSavedIf(matches: (saved: CloudCredentials) => boolean): Promise<boolean> {
     const saved = await options.store.load();
-    if (saved === null || !matches(saved)) return;
+    if (saved === null || !matches(saved)) return false;
     const dead = { serverUrl: saved.serverUrl, userId: saved.userId, token: saved.token };
     try {
       await options.store.clear();
       invalidatedSession = null;
       await options.store.clearInvalidMarker().catch(() => undefined);
+      return true;
     } catch (error) {
       // Deletion failed, but the session is still dead: hold the
       // in-memory tombstone and persist the marker (best-effort), so
@@ -543,7 +560,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
     },
 
     async invalidateSessionIf(expected) {
-      await mutateStore(() =>
+      return mutateStore(() =>
         clearSavedIf(
           (saved) =>
             saved.token === expected.token &&

@@ -601,6 +601,7 @@ export const DesktopUserSettings = z
       })
       .strict(),
     agents: AgentsSettings.default({}),
+    allowDirectMessageTools: z.boolean().default(false),
     sidebar: SidebarSettings.default(DEFAULT_SIDEBAR_SETTINGS),
     privacy: PrivacySettings.default(DEFAULT_PRIVACY_SETTINGS),
     apps: AppsUserSettings.default(DEFAULT_APPS_SETTINGS),
@@ -625,6 +626,7 @@ export const DEFAULT_USER_SETTINGS: DesktopUserSettings = {
     spellcheck: true,
   },
   agents: {},
+  allowDirectMessageTools: false,
   sidebar: DEFAULT_SIDEBAR_SETTINGS,
   privacy: DEFAULT_PRIVACY_SETTINGS,
   apps: DEFAULT_APPS_SETTINGS,

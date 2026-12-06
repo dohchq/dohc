@@ -14,10 +14,14 @@ import {
 import { createHash } from "node:crypto";
 import { extractChatFileReferences } from "@dohc/workspace-contracts/chat-mentions";
 import { DIRECT_FINAL, DIRECT_RETRY, DIRECT_SIGNED_OUT } from "../ipc/errorWords";
+import {
+  DIRECT_CACHE_MAX_MESSAGES_PER_CONVERSATION,
+  type DirectCacheStore,
+} from "./directCacheStore";
 
 // Direct messages for the signed-in account. The relay holds each
-// conversation; this computer keeps nothing on disk, so while the server is
-// away the windows show their failed state with Try again.
+// conversation; a bounded local cache keeps the recent list and latest page
+// readable while signed in offline, and wipes on sign-out or account switch.
 //
 // One loop follows the account's direct activity while anyone listens. Each
 // move reads the list once, which the windows and the account's Notices share.
@@ -66,11 +70,18 @@ export interface DirectViewer {
 /** The list as the server last gave it, for one account. */
 export interface DirectListed extends DirectViewer {
   conversations: DirectConversation[];
+  offline?: boolean;
 }
+
+export type DirectHistoryPage = DirectMessagePage & { offline?: boolean };
 
 interface Dependencies<Credentials extends DirectAccount> {
   /** The signed-in account, or null. */
   credentials(): Promise<Credentials | null>;
+  /** Monotonic session generation from the credential store; fences same-account sign-out/re-sign-in races. */
+  sessionGeneration?: () => number;
+  /** Optional bounded local cache for offline reads while signed in. */
+  cache?: DirectCacheStore;
   /** One relay request with the account's bearer. Rejects when the server is unreachable. */
   relayResponse(credentials: Credentials, path: string, init: RequestInit): Promise<Response>;
   /** The account's direct conversations changed on the server, or the server stopped answering. */
@@ -128,6 +139,15 @@ function refusal(status: number, code: string | null, message: string | null): D
   );
 }
 
+function isOfflineFallbackError(error: unknown): boolean {
+  if (!(error instanceof DirectMessageError)) return false;
+  if (error.failure === "unreachable") return true;
+  return (
+    error.failure === "refused" &&
+    (error.status === 502 || error.status === 503 || error.status === 504)
+  );
+}
+
 export function createDirectMessages<Credentials extends DirectAccount>(
   dependencies: Dependencies<Credentials>,
 ) {
@@ -136,39 +156,96 @@ export function createDirectMessages<Credentials extends DirectAccount>(
   let retrying = false;
   let listeners = 0;
   // The list for one account, from the read numbered `read`. `fresh` while nothing has changed it since the follow loop read it.
-  let listed: (DirectListed & { key: string; read: number; fresh: boolean }) | null = null;
+  let listed:
+    | (DirectListed & {
+        key: string;
+        gen: string;
+        read: number;
+        fresh: boolean;
+        offline: boolean;
+      })
+    | null = null;
   // Numbers each list read as it starts. A server's revision can go backwards after a reset, so it can't order reads.
   let reads = 0;
+  let localGeneration = 0;
+  let lastSettledKey: string | null = null;
+  let startupReconcilePromise: Promise<void> | null = null;
+  let cacheDisabled = false;
+  // Per-(generation, conversationId) sequence guards so an older overlapping history read cannot overwrite a newer cached page.
+  const historyReads = new Map<string, number>();
+  const historyWritten = new Map<string, number>();
 
-  const toListed = ({ viewerId, scope, conversations }: DirectListed): DirectListed => ({
+  const generation = () => `${dependencies.sessionGeneration?.() ?? 0}:${localGeneration}`;
+  const isCurrent = async (gen: string, key: string): Promise<boolean> => {
+    if (generation() !== gen) return false;
+    const current = await dependencies.credentials().catch(() => null);
+    return Boolean(current?.relayUrl && accountKey(current) === key && generation() === gen);
+  };
+
+  const toListed = ({ viewerId, scope, conversations, offline }: DirectListed): DirectListed => ({
     viewerId,
     scope,
     conversations,
+    ...(offline ? { offline: true } : {}),
   });
   const setListed = (next: typeof listed) => {
     const before = listed;
     listed = next;
-    if (before?.key !== next?.key || before?.conversations !== next?.conversations)
+    if (
+      before?.key !== next?.key ||
+      before?.conversations !== next?.conversations ||
+      before?.offline !== next?.offline
+    )
       dependencies.listedChanged();
   };
 
-  const signedIn = async (): Promise<Credentials> => {
-    const credentials = await dependencies.credentials();
-    if (!credentials?.relayUrl) throw new DirectMessageError("signed-out", SIGNED_OUT);
-    return credentials;
+  async function reconcileStartup(account: DirectAccount | null): Promise<void> {
+    if (startupReconcilePromise) return startupReconcilePromise;
+    const nextKey = account?.relayUrl ? accountKey(account) : null;
+    if (lastSettledKey === null) lastSettledKey = nextKey;
+    const keepScope = account?.relayUrl ? directScope(account) : null;
+    startupReconcilePromise = (async () => {
+      if (!dependencies.cache) return;
+      try {
+        await dependencies.cache.reconcileScope(keepScope);
+      } catch (error) {
+        cacheDisabled = true;
+        console.error("[desktop] direct cache startup reconciliation failed:", error);
+      }
+    })();
+    return startupReconcilePromise;
+  }
+
+  const signedIn = async (): Promise<{ credentials: Credentials; gen: string }> => {
+    for (;;) {
+      const before = generation();
+      const credentials = await dependencies.credentials();
+      const after = generation();
+      if (!credentials?.relayUrl) throw new DirectMessageError("signed-out", SIGNED_OUT);
+      if (before === after) {
+        if (!startupReconcilePromise) await reconcileStartup(credentials);
+        return { credentials, gen: after };
+      }
+    }
   };
   /**
    * The one door for a window's call: it acts only while the account it names is signed in on the same server.
    * A conversation call names the scope its list came with. A member pick names its workspace's member ids,
    * which mean someone else on another server, so it names the account main admitted the pick on.
    */
-  const as = async (viewer: DirectViewer): Promise<Credentials> => {
-    const credentials = await signedIn();
-    if (credentials.userId !== viewer.viewerId || directScope(credentials) !== viewer.scope)
+  const as = async (viewer: DirectViewer): Promise<{ credentials: Credentials; gen: string }> => {
+    const active = await signedIn();
+    if (
+      active.credentials.userId !== viewer.viewerId ||
+      directScope(active.credentials) !== viewer.scope
+    )
       throw new DirectMessageError("refused", OTHER_ACCOUNT);
-    return credentials;
+    return active;
   };
-  const asPicked = (viewerId: string, pick: DirectPick): Promise<Credentials> =>
+  const asPicked = (
+    viewerId: string,
+    pick: DirectPick,
+  ): Promise<{ credentials: Credentials; gen: string }> =>
     as({ viewerId, scope: directScope(pick.admitted) });
   // The window may leave the pick's workspace at any wait, so its check runs in the turn its request leaves.
   const postPicked = (
@@ -216,7 +293,11 @@ export function createDirectMessages<Credentials extends DirectAccount>(
     }
   }
 
-  async function readList(credentials: Credentials, fresh: boolean): Promise<DirectListed> {
+  async function readList(
+    credentials: Credentials,
+    gen: string,
+    fresh: boolean,
+  ): Promise<DirectListed> {
     const read = ++reads;
     const answer = parseDirectConversationList(
       await call(credentials, DIRECT_ROUTES.conversations),
@@ -231,19 +312,67 @@ export function createDirectMessages<Credentials extends DirectAccount>(
       );
     const next = {
       key: accountKey(credentials),
+      gen,
       viewerId: credentials.userId,
       scope: directScope(credentials),
       conversations: answer.conversations,
       read,
       fresh,
+      offline: false,
     };
-    // A read that lands after the account changed does not replace the new account's list.
-    const current = await dependencies.credentials().catch(() => null);
-    if (!current || accountKey(current) !== next.key) return toListed(next);
+    // A read that lands after the account or session changed must never return stale account data.
+    if (!(await isCurrent(gen, next.key))) throw new DirectMessageError("refused", OTHER_ACCOUNT);
     // Reads overlap, so answers can arrive out of order. An older one would bring back a Notice already read.
-    if (listed?.key === next.key && listed.read > next.read) return toListed(listed);
+    if (listed?.key === next.key && listed.gen === gen && listed.read > next.read)
+      return toListed(listed);
+    setListed(next);
+    if (dependencies.cache && !cacheDisabled) {
+      void dependencies.cache
+        .writeConversations(
+          next.scope,
+          next.conversations,
+          () => generation() === gen && !cacheDisabled,
+        )
+        .catch(() => undefined);
+    }
+    return toListed(next);
+  }
+
+  async function cachedList(credentials: Credentials, gen: string): Promise<DirectListed | null> {
+    if (!dependencies.cache || cacheDisabled) return null;
+    const key = accountKey(credentials);
+    const scope = directScope(credentials);
+    const snapshot = await dependencies.cache.read(scope);
+    if (!(await isCurrent(gen, key))) throw new DirectMessageError("refused", OTHER_ACCOUNT);
+    if (!snapshot || snapshot.conversations === null || cacheDisabled) return null;
+    const next = {
+      key,
+      gen,
+      viewerId: credentials.userId,
+      scope,
+      conversations: snapshot.conversations,
+      read: listed?.key === key && listed.gen === gen ? listed.read : reads,
+      fresh: false,
+      offline: true,
+    };
     setListed(next);
     return toListed(next);
+  }
+
+  async function wipeCache(): Promise<void> {
+    localGeneration += 1;
+    lastSettledKey = null;
+    historyReads.clear();
+    historyWritten.clear();
+    if (listed) setListed(null);
+    if (!dependencies.cache) return;
+    try {
+      await dependencies.cache.wipeAll();
+      cacheDisabled = false;
+    } catch (error) {
+      cacheDisabled = true;
+      console.error("[desktop] direct cache cleanup failed:", error);
+    }
   }
 
   const pause = (ms: number) =>
@@ -257,8 +386,18 @@ export function createDirectMessages<Credentials extends DirectAccount>(
       try {
         // Each request reads the session again, so a new token for the same account is used at once.
         // A read that fails is retried below like a failed request.
-        const credentials = await dependencies.credentials();
-        if (stop.aborted) return;
+        let credentials: Credentials | null;
+        let gen: string;
+        for (;;) {
+          const before = generation();
+          credentials = await dependencies.credentials();
+          const after = generation();
+          if (stop.aborted) return;
+          if (before === after) {
+            gen = after;
+            break;
+          }
+        }
         if (!credentials?.relayUrl || accountKey(credentials) !== key) {
           // This loop ends. Its record goes first, or a follow for an account signed in again would think it still runs.
           if (following?.stop.signal === stop) following = null;
@@ -276,7 +415,7 @@ export function createDirectMessages<Credentials extends DirectAccount>(
         const unchanged = since >= 0 && revision === since;
         // The first answer counts as a change: a window may be showing a failed read from while the server was away.
         if (!unchanged) {
-          await readList(credentials, true);
+          await readList(credentials, gen, true);
           if (stop.aborted) return;
           dependencies.changed();
         }
@@ -286,7 +425,7 @@ export function createDirectMessages<Credentials extends DirectAccount>(
       } catch {
         if (stop.aborted) return;
         // The windows read the list again on this change; it must reach the server and fail, not repeat the last answer.
-        if (listed?.key === key) listed = { ...listed, fresh: false };
+        if (listed?.key === key) setListed({ ...listed, fresh: false, offline: true });
         // Every failure is a change, so a window shows that the server is away instead of waiting to fail a send.
         // Not only the first: a server shutting down can fail this call and still answer the list read it starts.
         dependencies.changed();
@@ -344,19 +483,69 @@ export function createDirectMessages<Credentials extends DirectAccount>(
     accountChanged(): void {
       void ensureFollowing();
     },
-    /** The list the follow loop read last, for `account` only. Nothing is read from the server. */
+    /** Drops in-memory list immediately (e.g. interim clear during token refresh) without wiping disk cache. */
+    dropInMemory(): void {
+      historyReads.clear();
+      historyWritten.clear();
+      if (listed) setListed(null);
+    },
+    /** Reconciles leftover cache files once after startup without touching the current account's file. */
+    reconcileStartup,
+    /** Wipes disk cache and bumps generation; disables future cache reads fail-closed if cleanup fails. */
+    wipeCache,
+    /** Called once a login/account transition settles. Preserves disk cache on same-account rotation; wipes on sign-out or switch. */
+    async accountSettled(account: DirectAccount | null): Promise<void> {
+      const nextKey = account?.relayUrl ? accountKey(account) : null;
+      const shouldWipe =
+        cacheDisabled ||
+        nextKey === null ||
+        (lastSettledKey !== null && nextKey !== lastSettledKey);
+      if (shouldWipe) {
+        startupReconcilePromise ??= Promise.resolve();
+        await wipeCache();
+        lastSettledKey = nextKey;
+      } else if (!startupReconcilePromise) {
+        await reconcileStartup(account);
+      } else {
+        lastSettledKey = nextKey;
+      }
+      void ensureFollowing();
+    },
+    /** The active signed-in account's viewer scope, for account-scoped CLI/MCP callers. */
+    async activeViewer(): Promise<DirectViewer> {
+      const { credentials } = await signedIn();
+      return { viewerId: credentials.userId, scope: directScope(credentials) };
+    },
+    /** The live list the follow loop read last, for `account` only. Never serves offline cache to Notices. */
     listed(account: DirectAccount): DirectListed | null {
-      return listed && listed.key === accountKey(account) && following?.key === listed.key
+      return listed &&
+        !listed.offline &&
+        listed.key === accountKey(account) &&
+        listed.gen === generation() &&
+        following?.key === listed.key
         ? toListed(listed)
         : null;
     },
 
     /** The signed-in account's conversations, and who that account is. Windows learn `viewerId` here. */
     async list(): Promise<DirectListed> {
-      const credentials = await signedIn();
+      const { credentials, gen } = await signedIn();
       void ensureFollowing();
-      if (listed?.fresh && listed.key === accountKey(credentials)) return toListed(listed);
-      return readList(credentials, false);
+      if (
+        listed?.fresh &&
+        !listed.offline &&
+        listed.key === accountKey(credentials) &&
+        listed.gen === gen
+      )
+        return toListed(listed);
+      try {
+        return await readList(credentials, gen, false);
+      } catch (error) {
+        if (!isOfflineFallbackError(error)) throw error;
+        const cached = await cachedList(credentials, gen);
+        if (cached) return cached;
+        throw error;
+      }
     },
 
     /** The newest page, or the page before `before`. */
@@ -364,28 +553,81 @@ export function createDirectMessages<Credentials extends DirectAccount>(
       viewer: DirectViewer,
       conversationId: string,
       before?: number,
-    ): Promise<DirectMessagePage> {
-      const credentials = await as(viewer);
-      const query = before === undefined ? "" : `?before=${before}`;
-      const page = parseDirectMessagePage(
-        await call(
-          credentials,
-          `${conversationPath(DIRECT_ROUTES.messages, conversationId)}${query}`,
-        ),
-      );
-      if (!page || page.conversationId !== conversationId)
-        throw new DirectMessageError(
-          "refused",
-          "Your server sent messages dohc could not read.",
-          null,
-          null,
-          true,
+      limit?: number,
+    ): Promise<DirectHistoryPage> {
+      const { credentials, gen } = await as(viewer);
+      const key = accountKey(credentials);
+      const cacheEligible =
+        before === undefined &&
+        (limit === undefined || limit >= DIRECT_CACHE_MAX_MESSAGES_PER_CONVERSATION);
+      const historySlot = `${gen}\n${conversationId}`;
+      const historySeq = cacheEligible ? (historyReads.get(historySlot) ?? 0) + 1 : 0;
+      if (cacheEligible) historyReads.set(historySlot, historySeq);
+      const params = new URLSearchParams();
+      if (before !== undefined) params.set("before", String(before));
+      if (limit !== undefined) params.set("limit", String(limit));
+      const query = params.size > 0 ? `?${params.toString()}` : "";
+      try {
+        const page = parseDirectMessagePage(
+          await call(
+            credentials,
+            `${conversationPath(DIRECT_ROUTES.messages, conversationId)}${query}`,
+          ),
         );
-      return page;
+        if (!page || page.conversationId !== conversationId)
+          throw new DirectMessageError(
+            "refused",
+            "Your server sent messages dohc could not read.",
+            null,
+            null,
+            true,
+          );
+        if (!(await isCurrent(gen, key))) throw new DirectMessageError("refused", OTHER_ACCOUNT);
+        if (
+          dependencies.cache &&
+          !cacheDisabled &&
+          cacheEligible &&
+          (historyWritten.get(historySlot) ?? 0) < historySeq
+        ) {
+          historyWritten.set(historySlot, historySeq);
+          void dependencies.cache
+            .writePage(
+              directScope(credentials),
+              page,
+              () =>
+                generation() === gen &&
+                !cacheDisabled &&
+                historyWritten.get(historySlot) === historySeq,
+            )
+            .catch(() => undefined);
+        }
+        return page;
+      } catch (error) {
+        if (
+          !dependencies.cache ||
+          cacheDisabled ||
+          before !== undefined ||
+          !isOfflineFallbackError(error)
+        )
+          throw error;
+        const snapshot = await dependencies.cache.read(directScope(credentials));
+        if (!(await isCurrent(gen, key))) throw new DirectMessageError("refused", OTHER_ACCOUNT);
+        const cached = cacheDisabled ? undefined : snapshot?.pages[conversationId];
+        if (!cached) throw error;
+        if (limit !== undefined && cached.messages.length > limit) {
+          return {
+            conversationId: cached.conversationId,
+            messages: cached.messages.slice(-limit),
+            more: true,
+            offline: true,
+          };
+        }
+        return { ...cached, offline: true };
+      }
     },
 
     async resolve(viewerId: string, pick: DirectPick): Promise<DirectResolution> {
-      const credentials = await asPicked(viewerId, pick);
+      const { credentials } = await asPicked(viewerId, pick);
       const resolved = parseDirectResolution(
         await postPicked(credentials, pick, DIRECT_ROUTES.resolve, { person: pick.person }),
       );
@@ -414,12 +656,12 @@ export function createDirectMessages<Credentials extends DirectAccount>(
       const result = parseDirectSendResult(
         "pick" in input
           ? await postPicked(
-              await asPicked(input.viewerId, input.pick),
+              (await asPicked(input.viewerId, input.pick)).credentials,
               input.pick,
               DIRECT_ROUTES.send,
               { messageId, body, person: input.pick.person },
             )
-          : await post(await as(input.viewer), DIRECT_ROUTES.send, {
+          : await post((await as(input.viewer)).credentials, DIRECT_ROUTES.send, {
               messageId,
               body,
               conversationId: input.conversationId,
@@ -434,13 +676,19 @@ export function createDirectMessages<Credentials extends DirectAccount>(
     },
 
     async read(viewer: DirectViewer, conversationId: string, seq: number): Promise<void> {
-      await post(await as(viewer), conversationPath(DIRECT_ROUTES.read, conversationId), { seq });
+      await post(
+        (await as(viewer)).credentials,
+        conversationPath(DIRECT_ROUTES.read, conversationId),
+        { seq },
+      );
     },
 
     async block(viewer: DirectViewer, conversationId: string, blocked: boolean): Promise<void> {
-      await post(await as(viewer), conversationPath(DIRECT_ROUTES.block, conversationId), {
-        blocked,
-      });
+      await post(
+        (await as(viewer)).credentials,
+        conversationPath(DIRECT_ROUTES.block, conversationId),
+        { blocked },
+      );
     },
   };
 }

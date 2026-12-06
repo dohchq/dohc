@@ -1473,4 +1473,56 @@ describe("ChatsView direct messages", () => {
       "Message Ana Diaz",
     );
   });
+
+  it("shows cached conversations and messages offline, reloads on reconnect with unchanged seq, and fires mark-read (B5)", async () => {
+    let directChanged = () => {};
+    bridgeMock.onDirectChanged.mockImplementation((listener: () => void) => {
+      directChanged = listener;
+      return () => undefined;
+    });
+    bridgeMock.directConversations.mockResolvedValue({
+      available: true,
+      viewerId: VIEWER,
+      scope: SCOPE,
+      conversations: [conversation({ unread: 2 })],
+      offline: true,
+    });
+    bridgeMock.directHistory.mockResolvedValue({
+      conversationId: "conversation-sam",
+      messages: [sent(2, "sam", "Saved offline message")],
+      more: true,
+      offline: true,
+    });
+    renderView(vi.fn(), vi.fn(), { variant: "panel" });
+    expect(await screen.findByTestId("chats-dms-offline")).toBeTruthy();
+    await openSam();
+    expect(await screen.findByTestId("chats-dm-offline")).toBeTruthy();
+    expect(await screen.findByText("Saved offline message")).toBeTruthy();
+    expect(screen.queryByTestId("chats-dm-older")).toBeNull();
+    expect(bridgeMock.directMarkRead).not.toHaveBeenCalled();
+
+    // Reconnect with NO new messages (same seq 2): history reloads automatically, banner clears, and mark-read fires.
+    bridgeMock.directConversations.mockResolvedValue({
+      available: true,
+      viewerId: VIEWER,
+      scope: SCOPE,
+      conversations: [conversation({ unread: 2 })],
+    });
+    bridgeMock.directHistory.mockResolvedValue({
+      conversationId: "conversation-sam",
+      messages: [sent(2, "sam", "Saved offline message")],
+      more: true,
+    });
+    act(() => directChanged());
+    await waitFor(() => expect(screen.queryByTestId("chats-dm-offline")).toBeNull());
+    expect(await screen.findByTestId("chats-dm-older")).toBeTruthy();
+    await waitFor(() =>
+      expect(bridgeMock.directMarkRead).toHaveBeenCalledWith({
+        viewerId: VIEWER,
+        scope: SCOPE,
+        conversationId: "conversation-sam",
+        seq: 2,
+      }),
+    );
+  });
 });
