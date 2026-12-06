@@ -4659,7 +4659,8 @@ it(
         });
         expect(ordinaryHead(proof, plain.objectId)).toEqual(moment);
         expect(readFileSync(join(proof.store, plain.path), "utf8")).toBe(text);
-        await first.editor.press("End");
+        await first.editor.getByText(text, { exact: true }).click();
+        await first.page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
         await first.page.keyboard.insertText(" and edited in a browser");
         await browserExpect(first.page.getByRole("status")).toContainText("Changes saved");
         await browserExpect(second.editor).toHaveText(text + " and edited in a browser");
