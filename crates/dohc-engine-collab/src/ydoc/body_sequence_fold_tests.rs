@@ -316,6 +316,116 @@ fn an_ambiguous_lazy_quote_leaves_the_note_unchanged() {
 }
 
 #[test]
+fn closed_math_keeps_tex_and_code_literal() {
+    use serde_json::json;
+
+    let source = "Price $20 and $30.\n\nCompute $x$ and `$y$`.\n\n$$\n&#32;literal \\alpha\n$$\n";
+    let doc = seeded(2, "Before\n");
+    doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some("Before\n"))
+        .unwrap();
+    let (body, canonical) = reading(&doc).unwrap();
+    assert_eq!(
+        body["content"][0]["content"][0]["text"],
+        "Price $20 and $30."
+    );
+    assert_eq!(
+        body["content"][1]["content"],
+        json!([
+            {"type":"text","text":"Compute "},
+            {"type":"mathInline","attrs":{"tex":"x"}},
+            {"type":"text","text":" and "},
+            {"type":"text","text":"$y$","marks":[{"type":"code"}]},
+            {"type":"text","text":"."}
+        ])
+    );
+    assert_eq!(body["content"][2]["type"], "mathBlock");
+    assert_eq!(
+        body["content"][2]["attrs"]["tex"],
+        "\n&#32;literal \\alpha\n"
+    );
+    assert_eq!(canonical, source);
+}
+
+#[test]
+fn inline_math_owns_references_and_brackets_inside_its_tex() {
+    let source = "Use $a [[one\n&#32;\\alpha]]$ here.\n";
+    let doc = seeded(2, "Before\n");
+    doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some("Before\n"))
+        .unwrap();
+    let (body, canonical) = reading(&doc).unwrap();
+    let math = &body["content"][0]["content"][1];
+    assert_eq!(math["type"], "mathInline");
+    assert_eq!(math["attrs"]["tex"], "a [[one\n&#32;\\alpha]]");
+    assert_eq!(canonical, source);
+}
+
+#[test]
+fn held_source_leaves_the_note_untouched_until_a_supported_save() {
+    let doc = seeded(2, "Before\n");
+    let before = doc.encode_full_state();
+    for source in [
+        "Before\n\n<div>\nplain\n</div>\n",
+        "Before `x\n<div>\ny`.\n",
+        "Before\n\n```text\nunclosed\n",
+        "Before\n\nSee [[one\ntwo]].\n",
+    ] {
+        assert!(
+            matches!(
+                doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some("Before\n")),
+                Err(CollabError::MarkdownNotRepresentable)
+            ),
+            "{source:?}"
+        );
+        assert_eq!(doc.encode_full_state(), before);
+    }
+    let saved = "Before\n\n```text\nclosed\n```\n";
+    doc.fold_outside_save_derived(ContentKind::Richdoc, saved, Some("Before\n"))
+        .unwrap();
+    assert_eq!(markdown_of(&doc), saved);
+}
+
+#[test]
+fn display_math_does_not_split_an_ambiguous_setext_heading() {
+    // Marked tries Setext before the paragraph scan finds display math.
+    let doc = seeded(2, "Before\n");
+    let before = doc.encode_full_state();
+    for source in [
+        "Heading\n$$x$$\n---\n",
+        "Heading\n$$\nx\n$$\nother text\n===\n",
+        "- Heading\n  $$x$$\n  ---\n",
+        "> [!note]\n> Heading\n> $$x$$\n> ===\n",
+    ] {
+        assert!(
+            matches!(
+                doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some("Before\n")),
+                Err(CollabError::MarkdownNotRepresentable)
+            ),
+            "{source:?}"
+        );
+        assert_eq!(doc.encode_full_state(), before);
+    }
+    let saved = "Heading\n$$x$$\n\nOther\n---\n";
+    doc.fold_outside_save_derived(ContentKind::Richdoc, saved, Some("Before\n"))
+        .unwrap();
+    assert_eq!(reading(&doc).unwrap().0["content"][1]["type"], "mathBlock");
+}
+
+#[test]
+fn a_fence_with_lone_carriage_returns_keeps_its_tab_and_source() {
+    let doc = seeded(2, "Before\n");
+    let source = "```text\r\tkeep this tab\r```\r";
+    doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some("Before\n"))
+        .unwrap();
+    let (body, canonical) = reading(&doc).unwrap();
+    assert_eq!(body["content"][0]["type"], "codeBlock");
+    assert_eq!(body["content"][0]["content"][0]["text"], "\tkeep this tab");
+    assert_eq!(
+        doc.preserved_markdown_source(&canonical).as_deref(),
+        Some(source)
+    );
+}
+
+#[test]
 fn an_outside_table_save_keeps_the_table_and_a_peers_paragraph_edit() {
     use yrs::{Assoc, IndexedSequence};
 
