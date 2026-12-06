@@ -12258,6 +12258,17 @@ function registerIpcHandlers(): void {
       operation.assertCurrent();
       return launcher;
     });
+  const frontendVerification = () => ({
+    compileDataset: async (source: string, path: string, signal: AbortSignal) => {
+      installedDatasetCompiler ??= createInstalledDatasetCompiler(resourcesBasePath());
+      return (await installedDatasetCompiler)(source, path, signal);
+    },
+    datasetRuntime: {
+      launch: createDesktopAppRuntimeLauncher(utilityProcess, true),
+      entryPath: join(datasetRuntimePath(), "child.mjs"),
+    },
+    runBrowser: runAppFrontendBrowserVerification,
+  });
   const localPublication = createLocalOwnerAppPublicationHandler<
     DesktopRendererWorkspaceOperation["workspace"],
     {
@@ -12305,14 +12316,7 @@ function registerIpcHandlers(): void {
         flushCapture: () => ownerPublicationDependencies.flushCapture(workspace),
         withAdapter: (work) => ownerPublicationDependencies.withAdapter(workspace, work),
         compile: ownerPublicationDependencies.compile,
-        compileDataset: async (source, path, signal) => {
-          installedDatasetCompiler ??= createInstalledDatasetCompiler(resourcesBasePath());
-          return (await installedDatasetCompiler)(source, path, signal);
-        },
-        datasetRuntime: {
-          launch: createDesktopAppRuntimeLauncher(utilityProcess, true),
-          entryPath: join(datasetRuntimePath(), "child.mjs"),
-        },
+        ...frontendVerification(),
         approvedArtifacts: async (datasetId) =>
           (
             await datasetDependencies.dataForWorkspace(workspace, operation.signal)
@@ -12344,7 +12348,6 @@ function registerIpcHandlers(): void {
             },
           });
         },
-        runBrowser: runAppFrontendBrowserVerification,
       }),
   });
   const personalHosts = new WeakMap<
@@ -12415,6 +12418,7 @@ function registerIpcHandlers(): void {
     data: datasetDependencies.namedDataForWorkspace,
     withAdapter: ownerPublicationDependencies.withAdapter,
     compile: ownerPublicationDependencies.compile,
+    verify: frontendVerification,
     async openFolder(path) {
       const failure = await shell.openPath(path);
       if (failure) throw new Error(`dohc could not open your Personal app folder: ${failure}`);

@@ -48,9 +48,13 @@ import {
   type LocalAppLaunchBackend,
 } from "./localAppLaunch";
 import type { LocalAppKind } from "./localAppStore";
+import { DatasetAddressUnavailableError } from "./datasetAddress";
 import { selectDatasetCapability } from "./localDatasetApps";
 import { PREVIEW_READ_ONLY } from "./localPreviewStore";
-import { prepareLocalAppPublication } from "./ownerAppPublication";
+import {
+  prepareLocalAppPublication,
+  type AppPublicationPreparationDependencies,
+} from "./ownerAppPublication";
 
 type VerifyFrontendRequest = Extract<OwnerAppPublicationRequest, { action: "verifyFrontend" }> & {
   versionId: string;
@@ -59,7 +63,8 @@ type VerifyFrontendResult = Extract<OwnerAppPublicationResult, { kind: "frontend
 
 export interface VerifyLocalAppFrontendDeps {
   workspaceId: string;
-  workspaceRoot: string;
+  /** Folders whose paths diagnostics hide, as `<workspace>`. */
+  workspaceRoot: string | readonly string[];
   signal: AbortSignal;
   assertCurrent(): void;
   flushCapture(): Promise<{ deferredWrites: readonly string[] }>;
@@ -95,7 +100,15 @@ export interface VerifyLocalAppFrontendDeps {
     };
   }>;
   runBrowser: typeof runAppFrontendBrowserVerification;
+  /** A Personal app's files, read from outside the workspace. Collection files still come from the workspace. */
+  appSource?(adapter: VersionedLiveAdapter): AppPublicationPreparationDependencies["adapter"];
+  resolveDatasetCapability?: AppPublicationPreparationDependencies["resolveDatasetCapability"];
+  /** Runs Collection actions as a member with this access, in place of the owner. */
+  datasetCaller?(datasetId: string): { access: "view" | "comment" | "edit"; helper: boolean };
 }
+
+/** The Collection's rule files can't be read here, or don't match its approved revision. */
+export class CollectionRulesUnavailableError extends Error {}
 
 const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const base32 = (bytes: Uint8Array) =>
@@ -110,9 +123,13 @@ const actionToBrokerOp = (action: LocalAppAction | "file") =>
         ? "backend.invoke"
         : `backend.${action}`;
 
-export function createDiagnosticScrubber(workspaceRoot: string, origin?: string) {
-  const roots = [workspaceRoot, homedir()].filter(Boolean).flatMap((root) => {
-    const replacement = root === workspaceRoot ? "<workspace>" : "<home>";
+export function createDiagnosticScrubber(
+  workspaceRoot: string | readonly string[],
+  origin?: string,
+) {
+  const workspaceRoots = [workspaceRoot].flat();
+  const roots = [...workspaceRoots, homedir()].filter(Boolean).flatMap((root) => {
+    const replacement = workspaceRoots.includes(root) ? "<workspace>" : "<home>";
     return [
       root.replace(/\\/g, "/").replace(/\/+$/, ""),
       root.replace(/\//g, "\\").replace(/\\+$/, ""),
@@ -258,6 +275,32 @@ function readinessDiagnostic(
   };
 }
 
+const failedBeforeLaunch = (
+  target: VerifyFrontendResult["target"],
+  diagnostic: AppFrontendDiagnostic,
+) =>
+  OwnerAppPublicationResult.parse({
+    kind: "frontendVerified",
+    ok: false,
+    stage: "compile",
+    target,
+    startupOk: false,
+    stepsOk: false,
+    handshake: { delivered: false, messageCount: 0 },
+    brokerCalls: [],
+    steps: [],
+    diagnostics: [diagnostic],
+    externalRequestsBlocked: 0,
+  }) as VerifyFrontendResult;
+
+const rulesUnavailable = (error: Error, scrub: (raw: string) => string): AppFrontendDiagnostic => ({
+  code: "collection_rules_unavailable",
+  severity: "error",
+  ...(scrub(error.message) ? { detail: scrub(error.message) } : {}),
+  remedy:
+    "Make sure the Collection's folder is visible to you and finished syncing, then verify again. Ask the owner if its rules changed.",
+});
+
 export async function verifyLocalAppFrontend(
   input: VerifyFrontendRequest,
   deps: VerifyLocalAppFrontendDeps,
@@ -267,6 +310,7 @@ export async function verifyLocalAppFrontend(
     deps.assertCurrent();
   };
   current();
+  const scrub = createDiagnosticScrubber(deps.workspaceRoot);
 
   let target: VerifyFrontendResult["target"];
   let candidate: AppPublicationCandidate;
@@ -299,25 +343,14 @@ export async function verifyLocalAppFrontend(
     };
     const blocked = readinessDiagnostic(readiness, input.memberId, member);
     if (blocked || !served)
-      return OwnerAppPublicationResult.parse({
-        kind: "frontendVerified",
-        ok: false,
-        stage: "compile",
+      return failedBeforeLaunch(
         target,
-        startupOk: false,
-        stepsOk: false,
-        handshake: { delivered: false, messageCount: 0 },
-        brokerCalls: [],
-        steps: [],
-        diagnostics: [
-          blocked ?? {
-            code: "publication_not_ready",
-            severity: "error",
-            remedy: "Run app readiness to see why members cannot open this app.",
-          },
-        ],
-        externalRequestsBlocked: 0,
-      }) as VerifyFrontendResult;
+        blocked ?? {
+          code: "publication_not_ready",
+          severity: "error",
+          remedy: "Run app readiness to see why members cannot open this app.",
+        },
+      );
     ({ authorityRevision, candidate, files } = served);
     publicationId = readiness.publicationId;
     for (const cap of candidate.capabilities) {
@@ -367,7 +400,8 @@ export async function verifyLocalAppFrontend(
         prepareLocalAppPublication(
           { workspaceId: deps.workspaceId, appRoot, versionId: input.versionId },
           {
-            adapter,
+            adapter: deps.appSource ? deps.appSource(adapter) : adapter,
+            datasetAdapter: adapter,
             signal: deps.signal,
             assertCurrent: current,
             compile: deps.compile,
@@ -383,26 +417,20 @@ export async function verifyLocalAppFrontend(
               resolvedDatasets.set(binding.datasetId, approved);
               return approved.revision;
             },
+            resolveDatasetCapability: deps.resolveDatasetCapability,
           },
         ),
       );
     } catch (error) {
       current();
-      return OwnerAppPublicationResult.parse({
-        kind: "frontendVerified",
-        ok: false,
-        stage: "compile",
-        target: { kind: "candidate", appRoot },
-        startupOk: false,
-        stepsOk: false,
-        handshake: { delivered: false, messageCount: 0 },
-        brokerCalls: [],
-        steps: [],
-        diagnostics: [
-          classifyCompileDiagnostic(error, appRoot, createDiagnosticScrubber(deps.workspaceRoot)),
-        ],
-        externalRequestsBlocked: 0,
-      }) as VerifyFrontendResult;
+      return failedBeforeLaunch(
+        { kind: "candidate", appRoot },
+        error instanceof CollectionRulesUnavailableError ||
+          // A Personal app's dataset.json may be hidden from the member, or not synced yet.
+          (deps.resolveDatasetCapability && error instanceof DatasetAddressUnavailableError)
+          ? rulesUnavailable(error, scrub)
+          : classifyCompileDiagnostic(error, appRoot, scrub),
+      );
     }
     current();
     if (!prepared) throw new Error("dohc could not capture this app. Restart dohc and try again.");
@@ -471,12 +499,22 @@ export async function verifyLocalAppFrontend(
   };
   const dryDatasets = new Map<string, DryDatasetState>();
   const nextRequestId = orderedRequestIds();
-  const scrub = createDiagnosticScrubber(deps.workspaceRoot);
 
   for (const cap of datasetCapabilities) {
     if (dryDatasets.has(cap.datasetId)) continue;
-    const resolved = resolvedDatasets.get(cap.datasetId);
-    if (!resolved) throw new Error("This Collection is unavailable on this device.");
+    let resolved = resolvedDatasets.get(cap.datasetId);
+    if (!resolved && deps.resolveDatasetCapability) {
+      try {
+        resolved = await deps.approvedArtifacts(cap.datasetId);
+      } catch (error) {
+        current();
+        if (error instanceof CollectionRulesUnavailableError)
+          return failedBeforeLaunch(target, rulesUnavailable(error, scrub));
+        throw error;
+      }
+      current();
+    }
+    if (!resolved?.active) throw new Error("This Collection is unavailable on this device.");
     let compiledSource: string;
     try {
       compiledSource = await deps.compileDataset(
@@ -488,26 +526,12 @@ export async function verifyLocalAppFrontend(
     } catch (error) {
       current();
       const detail = scrub(error instanceof Error ? error.message : String(error));
-      return OwnerAppPublicationResult.parse({
-        kind: "frontendVerified",
-        ok: false,
-        stage: "compile",
-        target,
-        startupOk: false,
-        stepsOk: false,
-        handshake: { delivered: false, messageCount: 0 },
-        brokerCalls: [],
-        steps: [],
-        diagnostics: [
-          {
-            code: "dataset_binding_error",
-            severity: "error",
-            ...(detail ? { detail } : {}),
-            remedy: "Fix the Collection operations source or approval before verifying this app.",
-          },
-        ],
-        externalRequestsBlocked: 0,
-      }) as VerifyFrontendResult;
+      return failedBeforeLaunch(target, {
+        code: "dataset_binding_error",
+        severity: "error",
+        ...(detail ? { detail } : {}),
+        remedy: "Fix the Collection operations source or approval before verifying this app.",
+      });
     }
     const currentDb = await initializeAppDatabase(
       {
@@ -717,7 +741,14 @@ export async function verifyLocalAppFrontend(
                         access: held.access,
                         helper: held.operations.length > 0,
                       }
-                    : { kind: "owner", userId: "verify-owner" },
+                    : deps.datasetCaller
+                      ? {
+                          kind: "named",
+                          userId: "verify-member",
+                          grantId: "verify-member-grant",
+                          ...deps.datasetCaller(selectedCapability.datasetId),
+                        }
+                      : { kind: "owner", userId: "verify-owner" },
                   input: parsed.input,
                   nowMs: Date.now(),
                   requestId: nextRequestId(),
@@ -892,7 +923,7 @@ export async function verifyLocalAppFrontend(
       timeoutMs: input.timeoutMs ?? 10_000,
       signal: deps.signal,
       consumeBackendHint,
-      scrub: createDiagnosticScrubber(deps.workspaceRoot),
+      scrub,
     });
     current();
     const outsideWarnings = outsideAppRootDiagnostics(candidate);

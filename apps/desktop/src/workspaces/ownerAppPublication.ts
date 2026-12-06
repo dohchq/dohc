@@ -653,6 +653,10 @@ async function prepareAppSources(
     throw new Error(
       "Personal apps can't call outside services. Only the workspace's owner can approve that.",
     );
+  if (declared.collection && dependencies.resolveDatasetCapability)
+    throw new Error(
+      "Personal apps can't add files to a document Collection. Use a Collection with actions instead.",
+    );
   if (declared.external && declared.collection && !requireManifest)
     throw new Error("Apps that create Collection files can't call outside services when shared.");
   const selected = { metadata, files: await adapter.hydrateCapturedSources(metadata, signal) };
