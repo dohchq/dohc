@@ -12,6 +12,11 @@ export type AppsLoadState =
   | { status: "ready"; workspaceId: string; apps: SitePackageInfo[] }
   | { status: "failed"; workspaceId: string };
 
+// Whether the workspace's latest files are known to be in an app or not:
+// pending while their list is on its way, unknown when it failed or cannot
+// be read.
+export type AppLookup = "known" | "pending" | "unknown";
+
 export interface WorkspaceApps {
   state: AppsLoadState;
   retry: () => void;
@@ -34,9 +39,12 @@ export function useApps(
   filesSettledRevision: number,
   notices: AboutNotices,
   enabled: boolean,
-): WorkspaceApps {
+): WorkspaceApps & { lookup: AppLookup } {
   const [state, setState] = useState<AppsLoadState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
+  // The request key (`workspaceId:revision:attempt`) that the latest settled answer covers.
+  const requestKey = `${workspaceId}:${filesSettledRevision}:${attempt}`;
+  const [settledKey, setSettledKey] = useState<string | null>(null);
   const retry = useCallback(() => setAttempt((current) => current + 1), []);
 
   useAsyncResponseEffect(
@@ -45,9 +53,11 @@ export function useApps(
       onSuccess: (result) => {
         notices.clear(appsIdentity(workspaceId));
         setState({ status: "ready", workspaceId, apps: result.sites });
+        setSettledKey(requestKey);
       },
       onError: (error) => {
         setState({ status: "failed", workspaceId });
+        setSettledKey(requestKey);
         notices.report({
           identity: appsIdentity(workspaceId),
           message: ipcErrorMessage(error, "dohc could not load apps."),
@@ -63,16 +73,20 @@ export function useApps(
   // always reads the workspace on screen.
   useEffect(() => () => notices.clear(appsIdentity(workspaceId)), [notices, workspaceId]);
 
-  return useMemo(
-    () => ({
-      state:
-        state.status !== "loading" && state.workspaceId !== workspaceId
-          ? { status: "loading" }
-          : state,
-      retry,
-    }),
-    [retry, state, workspaceId],
-  );
+  return useMemo(() => {
+    const shown: AppsLoadState =
+      state.status !== "loading" && state.workspaceId !== workspaceId
+        ? { status: "loading" }
+        : state;
+    const lookup: AppLookup = !enabled
+      ? "unknown"
+      : settledKey !== requestKey
+        ? "pending"
+        : shown.status === "ready"
+          ? "known"
+          : "unknown";
+    return { state: shown, lookup, retry };
+  }, [enabled, requestKey, retry, settledKey, state, workspaceId]);
 }
 
 function appsIdentity(workspaceId: string): string {

@@ -114,6 +114,7 @@ const SECTION_TEST_IDS: Record<HomeSectionId, string> = {
   pinned: "explorer-pinned",
   pages: "explorer-pages",
   sketches: "explorer-sketches",
+  visuals: "explorer-visuals",
   collections: "explorer-collections",
   apps: "explorer-apps",
   other: "explorer-other-files",
@@ -192,6 +193,10 @@ export function ExplorerHome(props: ExplorerHomeProps) {
   const sketches = useMemo(
     () => fileRows("sketches", kinds.sketches.shown, fileByPath),
     [kinds.sketches, fileByPath],
+  );
+  const visuals = useMemo(
+    () => fileRows("visuals", kinds.visuals.shown, fileByPath),
+    [kinds.visuals, fileByPath],
   );
   const others = useMemo(
     () => fileRows("other", kinds.others.shown, fileByPath),
@@ -433,6 +438,25 @@ export function ExplorerHome(props: ExplorerHomeProps) {
         : {}),
     });
   }
+  if (visuals.length > 0) {
+    sections.push({
+      id: "visuals",
+      label: "Visuals",
+      count: kinds.visuals.count,
+      countLabel: (count) => plural(count, "visual", "visuals"),
+      rows: visuals,
+      ...(kinds.visuals.count > FILES_SHOWN
+        ? {
+            more: {
+              key: "visuals:more",
+              label: "Show all in Files",
+              testId: "visuals-show-all",
+              onActivate: () => props.onShowInFiles(null),
+            },
+          }
+        : {}),
+    });
+  }
   const addsPages = explorer.creates?.pages ?? true;
   if (pages.length > 0 || !explorer.shareView || explorer.creates?.pages) {
     sections.push({
@@ -507,7 +531,7 @@ export function ExplorerHome(props: ExplorerHomeProps) {
       }
     }
     return { rows, items };
-  }, [pinned, pages, sketches, collections, appRows, others, collapsed, sectionsKey]);
+  }, [pinned, pages, sketches, visuals, collections, appRows, others, collapsed, sectionsKey]);
 
   const showsActive =
     activePath !== null &&
@@ -523,7 +547,7 @@ export function ExplorerHome(props: ExplorerHomeProps) {
       for (const row of section.rows) if (row.open === activePath && row.menu) return row.menu.path;
     }
     return null;
-  }, [pinned, pages, sketches, collections, appRows, others, sectionsKey, activePath]);
+  }, [pinned, pages, sketches, visuals, collections, appRows, others, sectionsKey, activePath]);
 
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const selectedNoteId = useId();
@@ -557,7 +581,7 @@ export function ExplorerHome(props: ExplorerHomeProps) {
       current.start === next.start && current.end === next.end ? current : next,
     );
   }, [pages.length, scrollerRef, windowed]);
-  // Apps, Pinned, Collections and Sketches sit above Pages, so their rows move it too.
+  // Apps, Pinned, Collections, Sketches and Visuals sit above Pages, so their rows move it too.
   useLayoutEffect(updateRange, [
     updateRange,
     sectionsKey,
@@ -571,6 +595,7 @@ export function ExplorerHome(props: ExplorerHomeProps) {
     waitingForApps,
     refusal,
     sketches.length,
+    visuals.length,
   ]);
   useEffect(() => {
     const scroller = scrollerRef.current;

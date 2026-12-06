@@ -81,7 +81,7 @@ describe("file kind records", () => {
     ["server.log", "Text", "file-type"],
     ["config.json", "Data", "file-braces"],
     ["compose.yaml", "Data", "file-braces"],
-    ["index.html", "Code", "file-code"],
+    ["index.html", "Web page", "globe"],
     ["plan.excalidraw", "Sketch", "pen-tool"],
     ["photo.png", "Image", "image"],
     ["data.sqlite", "Database", "database"],
@@ -114,7 +114,15 @@ describe("file kind records", () => {
     },
   );
 
-  it.each(["js", "tsx", "css", "py", "rs", "sh", "sql", "html", "htm"])(
+  it.each(["html", "htm"])("uses a web page glyph for %s while staying code", (extension) => {
+    expect(fileKindForPath(`file.${extension}`)).toMatchObject({
+      displayKind: "code",
+      glyphId: "globe",
+      opens: { content: "text" },
+    });
+  });
+
+  it.each(["js", "tsx", "css", "py", "rs", "sh", "sql"])(
     "uses a code glyph for %s while retaining text loading",
     (extension) => {
       expect(fileKindForPath(`file.${extension}`)).toMatchObject({

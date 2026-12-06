@@ -20,6 +20,7 @@ import { admitCollectionChanges, openCollectionChangeShell } from "./collectionC
 import { tableViewsPath } from "./collectionTableViews";
 import {
   SHORTCUTS,
+  matchesShortcut,
   matchShellShortcut,
   matchShellShortcutChord,
   shortcutText,
@@ -255,7 +256,7 @@ import {
 } from "./commands/commandRows";
 import { QuickOpenPalette } from "./QuickOpenPalette";
 import { FileInspector } from "./FileInspector";
-import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
+import { fileKindForPath, HTML_FILE_KIND } from "@dohc/workspace-contracts/kinds";
 import type { HeadingTarget, ScrollTarget } from "./MarkdownView";
 import { preloadMarkdownEditor } from "./editor/LazyMarkdownEditor";
 import {
@@ -3050,6 +3051,12 @@ function WorkspaceShell(props: {
       for (const app of listed.apps) folders.add(app.root);
     return folders;
   }, [folderApps, workspaceApps.state, workspaceId]);
+  // A file under an app's folder, or anywhere under an app at the workspace root.
+  const inAppFolder = useCallback(
+    (path: string) =>
+      [...appFolders].some((root) => root === "." || root === "" || path.startsWith(`${root}/`)),
+    [appFolders],
+  );
   const folderIcons = useMemo(() => {
     const icons = new Map<string, string>();
     const listed = workspaceApps.state;
@@ -7441,9 +7448,12 @@ function WorkspaceShell(props: {
           }
         : null,
       ...(membershipRole ? { memberRole: membershipRole } : {}),
-      activeDocumentKind: activeDocumentPath
-        ? fileKindForPath(activeDocumentPath).displayKind
-        : null,
+      // An HTML file is code with a Preview, so its source toggles too.
+      activeDocumentKind: !activeDocumentPath
+        ? null
+        : fileKindForPath(activeDocumentPath) === HTML_FILE_KIND
+          ? "html"
+          : fileKindForPath(activeDocumentPath).displayKind,
       activeDocumentShareable: activeSharePath !== null,
       pinnedApps,
       updateStatus: desktopUpdate.state?.status ?? null,
@@ -7487,7 +7497,17 @@ function WorkspaceShell(props: {
       "next-tab": () => showAdjacentTab(1),
       "previous-tab": () => showAdjacentTab(-1),
       "new-editor-group-right": () => openEditorGroupRight(),
-      "toggle-markdown-source": () => toggleSource(wbRef.current.activeEditorGroup),
+      // A click in a visual frame never reaches its group, so focus inside
+      // one names the group it toggles and activates it for subsequent keys.
+      "toggle-markdown-source": () => {
+        const focusedGroup =
+          document.activeElement?.closest<HTMLElement>("[data-editor-group-id]")?.dataset
+            .editorGroupId;
+        const targetGroup = focusedGroup ?? wbRef.current.activeEditorGroup;
+        if (focusedGroup && focusedGroup !== wbRef.current.activeEditorGroup)
+          focusWorkbenchEditorGroup(focusedGroup);
+        toggleSource(targetGroup);
+      },
       "share-file": () => {
         if (activeSharePath) onSharePath(activeSharePath);
       },
@@ -7541,6 +7561,7 @@ function WorkspaceShell(props: {
       openVersionsTab,
       exportWorkspace,
       stepZoom,
+      focusWorkbenchEditorGroup,
       toggleSource,
     ],
   );
@@ -7627,6 +7648,20 @@ function WorkspaceShell(props: {
       // A stopped workspace answers no workspace shortcut.
       if (workspaceStoppedRef.current) return;
       const platform = bridge().platform;
+      // A page's view takes its own Ctrl+/. An HTML file's takes it while
+      // focus is in that view; from anywhere else it arrives here.
+      if (
+        commandContext.activeDocumentKind === "html" &&
+        !event.repeat &&
+        !event.isComposing &&
+        !event.defaultPrevented &&
+        matchesShortcut(event, "toggle-markdown-source", platform)
+      ) {
+        if (hasBlockingModal()) return;
+        event.preventDefault();
+        runCommand("toggle-markdown-source");
+        return;
+      }
       // Typing matches no chord, so a keystroke never pays for the page-wide
       // modal query, which grows with a long note's elements.
       const chord = matchShellShortcutChord(event, platform);
@@ -7686,7 +7721,11 @@ function WorkspaceShell(props: {
         return;
       // App-menu commands originate outside the modal; only keydown is guarded.
       if (isEditorMenuCommand(command)) sendToFocusedEditor(command);
-      else if (command === "command-palette") setPaletteOpen(true);
+      // Main forwards Show or hide source from a focused visual frame, whose
+      // group may not be the active one; a modal over it takes the key.
+      else if (command === "toggle-markdown-source") {
+        if (!hasBlockingModal()) runCommand(command);
+      } else if (command === "command-palette") setPaletteOpen(true);
       else if (isCommandAvailable(command, commandContext)) runCommand(command);
     });
   }, [commandContext, runCommand]);
@@ -10331,6 +10370,8 @@ function WorkspaceShell(props: {
                                       }
                                       knownMarkdownFiles={markdownWikilinkFiles}
                                       appFolder={appEntries.get(path) ?? null}
+                                      inAppFolder={inAppFolder(path)}
+                                      appLookup={workspaceApps.lookup}
                                       onRunApp={openAppTab}
                                       onButtonError={documentReports.onError}
                                       onButtonNotice={documentReports.onNotice}

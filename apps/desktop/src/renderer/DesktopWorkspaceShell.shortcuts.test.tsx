@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { makeBridge, renderShell, STORED_STATE } from "./DesktopWorkspaceShell.testHarness";
 import { SHORTCUTS, shortcutAccelerators, type ShortcutId } from "../shortcuts/shortcutRegistry";
@@ -191,4 +191,69 @@ describe("macOS text editing inside a modal", () => {
       expect(screen.queryByTestId("new-page")).toBeNull();
     },
   );
+});
+
+describe("Show or hide source from a visual frame", () => {
+  async function splitWithPage() {
+    const bridge = makeBridge(
+      Promise.resolve({
+        ...STORED_STATE,
+        editorGroups: [
+          { id: "primary", tabs: ["b.md"], activeTab: "b.md", size: 1 },
+          { id: "second", tabs: ["page.html"], activeTab: "page.html", size: 1 },
+        ],
+        activeEditorGroup: "primary",
+      }),
+      "win32",
+    );
+    const token = "0".repeat(64);
+    bridge.listWorkspaceFiles.mockResolvedValue({
+      visibility: { status: "ready", rules: [] },
+      files: [
+        { path: "b.md", kind: "file" },
+        { path: "page.html", kind: "file" },
+      ],
+      folders: [],
+    });
+    Object.assign(bridge, {
+      visualPreview: vi.fn(async (input: { action: string }) =>
+        input.action === "close"
+          ? { kind: "closed" }
+          : { kind: "opened", token, url: `http://127.0.0.1:5555/v/${token}` },
+      ),
+    });
+    renderShell(bridge);
+    await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
+    const group = screen.getByTestId("editor-group-second");
+    await waitFor(() => expect(group.closest("[inert]")).toBeNull());
+    const frame = await within(group).findByTitle("page.html");
+    // Focus inside an out-of-process frame never reaches its group's handlers.
+    vi.spyOn(document, "activeElement", "get").mockReturnValue(frame);
+    const mode = (name: string) =>
+      within(group).getByRole("radio", { name }).getAttribute("aria-checked");
+    return { bridge, mode };
+  }
+
+  it("toggles the group whose frame has focus and activates it so a second toggle stays on that split", async () => {
+    const { bridge, mode } = await splitWithPage();
+    expect(screen.getByTestId("editor-group-primary").dataset.active).toBe("true");
+    act(() => bridge.emitMenuCommand("toggle-markdown-source"));
+    expect(mode("Source")).toBe("true");
+    expect(screen.getByTestId("editor-group-second").dataset.active).toBe("true");
+    // Unmounting the iframe drops DOM focus back to body; a second Ctrl+/ still toggles second.
+    vi.restoreAllMocks();
+    act(() => bridge.emitMenuCommand("toggle-markdown-source"));
+    expect(mode("Preview")).toBe("true");
+    expect(screen.getByTestId("editor-group-second").dataset.active).toBe("true");
+  });
+
+  it("leaves it alone behind a modal", async () => {
+    const { bridge, mode } = await splitWithPage();
+    const modal = document.body.appendChild(document.createElement("div"));
+    modal.setAttribute("aria-modal", "true");
+    act(() => bridge.emitMenuCommand("toggle-markdown-source"));
+    expect(mode("Preview")).toBe("true");
+    modal.remove();
+    vi.restoreAllMocks();
+  });
 });
