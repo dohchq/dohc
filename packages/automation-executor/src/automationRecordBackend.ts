@@ -1823,7 +1823,7 @@ export async function prepareRecordBackend(
         if (effect.kind === "message") engineWriteAttempted = true;
         return applyChatEffect(
           deps,
-          { run, signal, automationName: automation.name, depth: claim.depth + 1, chat },
+          { run, signal, automationName: automation.name, depth: claim.depth + 1 },
           effect,
         );
       }
@@ -1844,7 +1844,6 @@ export async function prepareRecordBackend(
           ordinal: place.ordinal,
           automationName: automation.name,
           depth: claim.depth + 1,
-          chat,
         },
         effect,
         place.mode,

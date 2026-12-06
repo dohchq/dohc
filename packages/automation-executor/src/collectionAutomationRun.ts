@@ -511,11 +511,6 @@ export async function checkPlannedMessages(
   const effects = planned.flatMap((step) =>
     step.effects.map((effect) => ({ ordinal: step.ordinal, effect })),
   );
-  if (
-    effects.some(({ effect }) => effect.kind === "message" && effect.to.kind === "direct-message")
-  ) {
-    return { outcome: failed(RETIRED_DIRECT_MESSAGE_ERROR) };
-  }
   const messages = effects.flatMap(
     ({
       ordinal,
@@ -713,7 +708,6 @@ export async function applyDocumentEffect(
     ordinal: number;
     automationName: string;
     depth: number;
-    chat: ChatDirectory | null;
   },
   effect: PlannedEffect | LegacyDirectMessageEffect,
   mode: EffectMode,
@@ -826,7 +820,6 @@ export async function applyChatEffect(
     signal: AbortSignal;
     automationName: string;
     depth: number;
-    chat: ChatDirectory | null;
   },
   effect:
     | Extract<PlannedEffect, { kind: "message" | "wake" | "notice" }>

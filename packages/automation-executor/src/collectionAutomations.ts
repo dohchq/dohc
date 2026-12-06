@@ -119,6 +119,7 @@ import {
   UNFINISHED_UNDO_ERROR,
   sendsMessages,
   RECORD_NOT_FOUND,
+  RETIRED_DIRECT_MESSAGE_ERROR,
   UNREADABLE_RUN_ERROR,
   type AutomationChatDependencies,
   type AutomationHttpWebhookExecutor,
@@ -7569,6 +7570,42 @@ export class CollectionAutomations {
     return runs.some((run) => run.outcome?.state !== "done" && !run.superseded);
   }
 
+  /**
+   * If a claim whose YAML no longer parses has an unfinished run with an unsent
+   * retired direct-message effect, fails the run cleanly so it does not settle
+   * as done while keeping earlier saved writes available for History and Undo.
+   */
+  private async failRetiredDirectMessageRun(
+    claim: Pick<AutomationClaim, "automationId" | "claimId" | "run">,
+  ): Promise<ClaimAction | null> {
+    const { runs } = await this.options.store.runsOf(claim.automationId, claim.claimId);
+    for (const saved of runs) {
+      if (saved.superseded || saved.outcome?.state === "done") continue;
+      const retired = saved.steps
+        .flatMap((step) => step.effects.map((effect) => ({ ordinal: step.ordinal, effect })))
+        .slice(saved.durableEffects)
+        .find(({ effect }) => effect.kind === "message" && effect.to.kind === "direct-message");
+      if (!retired) continue;
+      await this.options.store.save({
+        ...saved,
+        outcome: {
+          state: "failed",
+          error: RETIRED_DIRECT_MESSAGE_ERROR,
+          run: claim.run,
+          step: retired.ordinal,
+        },
+        finishedAtMs: this.nowMs(),
+      });
+      return {
+        kind: "settle",
+        input: { state: "failed", error: RETIRED_DIRECT_MESSAGE_ERROR },
+        outcome: "failed",
+        settled: () => this.afterSettle(),
+      };
+    }
+    return null;
+  }
+
   private async execute(held: HeldClaim, stop: AbortSignal): Promise<ClaimAction | null> {
     try {
       return await this.executeHeld(held, stop);
@@ -7638,6 +7675,10 @@ export class CollectionAutomations {
       // The automation is gone or off, so its subscription is stale.
       if (id !== null && !this.isSubscribed(held))
         void this.enqueue(() => this.dropStaleSubscription(held));
+      if (automation === null) {
+        const retired = await this.failRetiredDirectMessageRun(claim);
+        if (retired !== null) return retired;
+      }
       return {
         kind: "settle",
         input: { state: "done" },
