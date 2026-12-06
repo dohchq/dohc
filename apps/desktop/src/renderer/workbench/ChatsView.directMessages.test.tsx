@@ -1474,7 +1474,12 @@ describe("ChatsView direct messages", () => {
     );
   });
 
-  it("shows cached conversations and messages with offline indicators and does not auto-mark read while offline", async () => {
+  it("shows cached conversations and messages offline, reloads on reconnect with unchanged seq, and fires mark-read (B5)", async () => {
+    let directChanged = () => {};
+    bridgeMock.onDirectChanged.mockImplementation((listener: () => void) => {
+      directChanged = listener;
+      return () => undefined;
+    });
     bridgeMock.directConversations.mockResolvedValue({
       available: true,
       viewerId: VIEWER,
@@ -1494,5 +1499,28 @@ describe("ChatsView direct messages", () => {
     expect(await screen.findByTestId("chats-dm-offline")).toBeTruthy();
     expect(await screen.findByText("Saved offline message")).toBeTruthy();
     expect(bridgeMock.directMarkRead).not.toHaveBeenCalled();
+
+    // Reconnect with NO new messages (same seq 2): history reloads automatically, banner clears, and mark-read fires.
+    bridgeMock.directConversations.mockResolvedValue({
+      available: true,
+      viewerId: VIEWER,
+      scope: SCOPE,
+      conversations: [conversation({ unread: 2 })],
+    });
+    bridgeMock.directHistory.mockResolvedValue({
+      conversationId: "conversation-sam",
+      messages: [sent(2, "sam", "Saved offline message")],
+      more: false,
+    });
+    act(() => directChanged());
+    await waitFor(() => expect(screen.queryByTestId("chats-dm-offline")).toBeNull());
+    await waitFor(() =>
+      expect(bridgeMock.directMarkRead).toHaveBeenCalledWith({
+        viewerId: VIEWER,
+        scope: SCOPE,
+        conversationId: "conversation-sam",
+        seq: 2,
+      }),
+    );
   });
 });

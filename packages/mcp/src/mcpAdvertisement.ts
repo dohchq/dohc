@@ -31,24 +31,16 @@ export function deriveMcpToolLevels<Tool extends string, Id extends string>(
 export function validateOptInMcpTools<Tool extends string, Id extends string>(
   tools: Readonly<Record<Tool, readonly Id[]>>,
   capabilities: Readonly<
-    Record<
-      Id,
-      {
-        readonly mcp: Readonly<Record<McpAccessLevel, readonly string[]>>;
-      }
-    >
+    Record<Id, { readonly mcp: Readonly<Record<McpAccessLevel, readonly string[]>> }>
   >,
 ): readonly Tool[] {
   const names = Object.keys(tools) as Tool[];
   for (const name of names) {
     if (tools[name].length === 0) throw new Error(`Opt-in MCP tool ${name} has no capability ids`);
-    for (const id of tools[name]) {
-      for (const level of MCP_ACCESS_LEVELS) {
-        if (capabilities[id].mcp[level].includes(name)) {
+    for (const id of tools[name])
+      for (const level of MCP_ACCESS_LEVELS)
+        if (capabilities[id].mcp[level].includes(name))
           throw new Error(`Opt-in MCP tool ${name} must not be advertised by default at ${level}`);
-        }
-      }
-    }
   }
   return names;
 }

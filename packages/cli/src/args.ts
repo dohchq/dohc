@@ -1919,17 +1919,16 @@ const ACCOUNT_VERBS = {
 } satisfies Record<string, CliVerbSpec>;
 
 function directIdOperand(value: string | undefined, command: string): string {
-  if (!value || !directIdSchema.safeParse(value).success)
-    return fail(`${command} requires a valid conversationId`);
-  return value;
+  return value && directIdSchema.safeParse(value).success
+    ? value
+    : fail(`${command} requires a valid conversationId`);
 }
 
 function directWholeNumber(value: string, name: string, min: number): number {
-  if (!/^\d{1,15}$/u.test(value)) return fail(`${name} must be a whole number`);
-  const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed < min)
-    return fail(`${name} must be an integer >= ${min}`);
-  return parsed;
+  const parsed = /^\d{1,15}$/u.test(value) ? Number(value) : Number.NaN;
+  return Number.isSafeInteger(parsed) && parsed >= min
+    ? parsed
+    : fail(`${name} must be an integer >= ${min}`);
 }
 
 const DIRECT_VERBS = {
@@ -1953,7 +1952,6 @@ const DIRECT_VERBS = {
     parse: (input) => {
       const [id, ...extra] = input.operands;
       noExtraArgs(extra, "direct read");
-      const conversationId = directIdOperand(id, "direct read");
       const beforeRaw = lastValue(input, "--before");
       const limitRaw = lastValue(input, "--limit");
       const before =
@@ -1963,7 +1961,7 @@ const DIRECT_VERBS = {
         fail("--limit must be between 1 and 200");
       return {
         verb: "directRead",
-        conversationId,
+        conversationId: directIdOperand(id, "direct read"),
         ...(before !== undefined ? { before } : {}),
         ...(limit !== undefined ? { limit } : {}),
       };
@@ -1989,24 +1987,16 @@ const DIRECT_VERBS = {
       const messageId = lastValue(input, "--message-id");
       if (messageId !== undefined && !directIdSchema.safeParse(messageId).success)
         fail("--message-id must be 1-128 letters, digits, _ or -");
-      if (stdin) {
-        if (words.length > 0) fail("direct send takes either message text or --stdin, not both");
-        return {
-          verb: "directSend",
-          conversationId,
-          body: "",
-          stdin: true,
-          ...(messageId ? { messageId } : {}),
-        };
-      }
-      const body = words.join(" ");
-      if (!directBodySchema.safeParse(body).success)
+      if (stdin && words.length > 0)
+        fail("direct send takes either message text or --stdin, not both");
+      const body = stdin ? "" : words.join(" ");
+      if (!stdin && !directBodySchema.safeParse(body).success)
         fail("direct send requires non-empty message text or --stdin");
       return {
         verb: "directSend",
         conversationId,
         body,
-        stdin: false,
+        stdin,
         ...(messageId ? { messageId } : {}),
       };
     },
@@ -2015,14 +2005,12 @@ const DIRECT_VERBS = {
     capabilityId: "direct.read",
     summary: "Mark a direct conversation read through a sequence number.",
     operands: "<conversationId> <seq>",
-    parse: ({ operands }) => {
-      const [id, seqRaw, ...extra] = operands;
+    parse: ({ operands: [id, seqRaw, ...extra] }) => {
       noExtraArgs(extra, "direct mark-read");
-      const conversationId = directIdOperand(id, "direct mark-read");
       if (seqRaw === undefined) fail("direct mark-read requires <seq>");
       return {
         verb: "directMarkRead",
-        conversationId,
+        conversationId: directIdOperand(id, "direct mark-read"),
         seq: directWholeNumber(seqRaw, "seq", 0),
       };
     },

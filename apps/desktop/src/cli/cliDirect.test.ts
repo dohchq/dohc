@@ -235,7 +235,58 @@ describe("CLI direct message verbs", () => {
       ok: true,
       result: { ok: false, reason: expect.stringMatching(/shared|received share/i) },
     });
+    // B2: --workspace pointing to an owned workspace must NOT bypass caller cwd inside shared-with-me.
+    expect(
+      await h.send("directList", { cwd: sharedDir, actor: "human" }, { workspaceId: "ws-owned" }),
+    ).toMatchObject({
+      ok: true,
+      result: { ok: false, reason: expect.stringMatching(/shared|received share/i) },
+    });
     expect(h.direct.list).not.toHaveBeenCalled();
+  });
+
+  it("rechecks anyAgentRun after awaiting settings and viewer lookup (B1 TOCTOU)", async () => {
+    const h = makeHarness({ allowed: true });
+    let releaseAllowed!: (value: boolean) => void;
+    h.direct.allowed = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          releaseAllowed = resolve;
+        }),
+    );
+    const pendingList = h.send("directList", { cwd: "/outside", actor: "human" });
+    await vi.waitFor(() => expect(releaseAllowed).toBeDefined());
+    h.setRunning(true);
+    releaseAllowed(true);
+    expect(await pendingList).toMatchObject({
+      ok: true,
+      result: { ok: false, reason: expect.stringMatching(/agent run/i) },
+    });
+    expect(h.direct.list).not.toHaveBeenCalled();
+
+    // Also recheck after activeViewer() resolves for directRead/directSend.
+    h.setRunning(false);
+    h.direct.allowed = vi.fn(() => true);
+    let releaseViewer!: (viewer: { viewerId: string; scope: string }) => void;
+    h.direct.activeViewer = vi.fn(
+      () =>
+        new Promise<{ viewerId: string; scope: string }>((resolve) => {
+          releaseViewer = resolve;
+        }),
+    );
+    const pendingRead = h.send("directRead", {
+      cwd: "/outside",
+      actor: "human",
+      conversationId: "conv_1",
+    });
+    await vi.waitFor(() => expect(releaseViewer).toBeDefined());
+    h.setRunning(true);
+    releaseViewer({ viewerId: "ann", scope: "c".repeat(64) });
+    expect(await pendingRead).toMatchObject({
+      ok: true,
+      result: { ok: false, reason: expect.stringMatching(/agent run/i) },
+    });
+    expect(h.direct.history).not.toHaveBeenCalled();
   });
 
   it("refuses when signed out", async () => {

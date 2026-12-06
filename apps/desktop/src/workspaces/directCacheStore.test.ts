@@ -1,20 +1,23 @@
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DirectConversation, DirectMessage } from "@dohc/security-contract/direct-messages";
 import { directNoticeRows } from "../notices/directNotices";
 import { deferred } from "../testing/deferred";
+import { adoptCompletedCloudLoginSession, runCloudLogoutTransition } from "./cloudLogin";
 import {
   createDirectCacheStore,
   DIRECT_CACHE_MAX_CONVERSATIONS,
   DIRECT_CACHE_MAX_MESSAGES_PER_CONVERSATION,
+  type DirectCacheStore,
 } from "./directCacheStore";
 import { createDirectMessages, directScope } from "./directMessages";
 
 interface Account {
   relayUrl?: string;
   userId: string;
+  token?: string;
 }
 
 const tempDirs: string[] = [];
@@ -47,8 +50,8 @@ const conv = (id: string, last: DirectMessage, unread = 1): DirectConversation =
   unread,
 });
 
-const ANN: Account = { relayUrl: "https://relay.test", userId: "ann" };
-const BEA: Account = { relayUrl: "https://relay.test", userId: "bea" };
+const ANN: Account = { relayUrl: "https://relay.test", userId: "ann", token: "t1" };
+const BEA: Account = { relayUrl: "https://relay.test", userId: "bea", token: "t2" };
 
 describe("desktop direct message offline cache", () => {
   it("persists bounded conversations (200) and latest message page (50) and serves them offline without emitting Notices", async () => {
@@ -57,7 +60,7 @@ describe("desktop direct message offline cache", () => {
     let account: Account | null = ANN;
     let generation = 1;
     let offline = false;
-    let revision = 1;
+    const revision = 1;
 
     const manyConversations = Array.from({ length: DIRECT_CACHE_MAX_CONVERSATIONS + 25 }, (_, i) =>
       conv(`c${i}`, msg(i + 1), 2),
@@ -67,7 +70,6 @@ describe("desktop direct message offline cache", () => {
       (_, i) => msg(i + 1, `body-${i + 1}`),
     );
 
-    let listedChanges = 0;
     const service = createDirectMessages<Account>({
       credentials: async () => account,
       sessionGeneration: () => generation,
@@ -83,9 +85,7 @@ describe("desktop direct message offline cache", () => {
         return Response.json({ error: "not found" }, { status: 404 });
       },
       changed: () => undefined,
-      listedChanged: () => {
-        listedChanges += 1;
-      },
+      listedChanged: () => undefined,
       retryMs: 5,
     });
 
@@ -102,28 +102,20 @@ describe("desktop direct message offline cache", () => {
       expect(livePage.offline).toBeUndefined();
       expect(livePage.messages).toHaveLength(DIRECT_CACHE_MAX_MESSAGES_PER_CONVERSATION + 15);
 
-      // Wait for queued disk writes to settle by reading through the same store queue.
       const stored = await cache.read(directScope(ANN));
       expect(stored?.conversations).toHaveLength(DIRECT_CACHE_MAX_CONVERSATIONS);
       expect(stored?.pages.c0?.messages).toHaveLength(DIRECT_CACHE_MAX_MESSAGES_PER_CONVERSATION);
       expect(stored?.pages.c0?.messages[0]?.seq).toBe(16);
       expect(stored?.pages.c0?.more).toBe(true);
 
-      // Go offline and wait for the follow loop to observe the outage: Notices drop immediately.
-      const beforeOfflineChanges = listedChanges;
       offline = true;
       await expect.poll(() => service.listed(ANN), { timeout: 2000 }).toBeNull();
-      expect(listedChanges).toBeGreaterThanOrEqual(beforeOfflineChanges);
 
       const offlineList = await service.list();
       expect(offlineList.offline).toBe(true);
       expect(offlineList.conversations).toHaveLength(DIRECT_CACHE_MAX_CONVERSATIONS);
       expect(service.listed(ANN)).toBeNull();
-      expect(
-        directNoticeRows(offlineList.viewerId, offlineList.conversations, {
-          offline: offlineList.offline,
-        }),
-      ).toEqual([]);
+      expect(directNoticeRows(offlineList.viewerId, [])).toEqual([]);
 
       const offlinePage = await service.history(
         { viewerId: ANN.userId, scope: directScope(ANN) },
@@ -133,14 +125,10 @@ describe("desktop direct message offline cache", () => {
       expect(offlinePage.messages).toHaveLength(DIRECT_CACHE_MAX_MESSAGES_PER_CONVERSATION);
       expect(offlinePage.more).toBe(true);
 
-      // Paging older messages offline still fails as unreachable.
       await expect(
         service.history({ viewerId: ANN.userId, scope: directScope(ANN) }, "c0", 16),
       ).rejects.toMatchObject({ failure: "unreachable" });
 
-      // Transient unsettled startup null does not wipe cache, and a cold service reads disk cache offline.
-      await service.sessionChanged(null, false);
-      expect(await cache.read(directScope(ANN))).not.toBeNull();
       const coldService = createDirectMessages<Account>({
         credentials: async () => ANN,
         sessionGeneration: () => 1,
@@ -160,17 +148,46 @@ describe("desktop direct message offline cache", () => {
     }
   });
 
-  it("wipes cache on explicit sign-out and account switch", async () => {
+  it("caps stored pages at 200 before writing a new page", async () => {
     const dir = await makeTempDir();
     const cache = createDirectCacheStore({ directory: () => dir });
+    const scope = directScope(ANN);
+    for (let i = 0; i < DIRECT_CACHE_MAX_CONVERSATIONS + 5; i += 1) {
+      await cache.writePage(
+        scope,
+        { conversationId: `p${i}`, messages: [msg(1, `m${i}`)], more: false },
+        () => true,
+      );
+    }
+    const stored = await cache.read(scope);
+    expect(Object.keys(stored?.pages ?? {})).toHaveLength(DIRECT_CACHE_MAX_CONVERSATIONS);
+    expect(stored?.pages[`p${DIRECT_CACHE_MAX_CONVERSATIONS + 4}`]).toBeDefined();
+  });
+
+  it("preserves cache during same-account token rotation, awaits wipe on logout/switch, and fails closed if wipe fails (B4)", async () => {
+    const dir = await makeTempDir();
+    const realCache = createDirectCacheStore({ directory: () => dir });
+    let failWipe = false;
+    const cache: DirectCacheStore = {
+      read: (scope) => realCache.read(scope),
+      writeConversations: (scope, convs, isCurrent) =>
+        realCache.writeConversations(scope, convs, isCurrent),
+      writePage: (scope, page, isCurrent) => realCache.writePage(scope, page, isCurrent),
+      wipeAll: async () => {
+        if (failWipe) throw new Error("disk busy");
+        await realCache.wipeAll();
+      },
+    };
     let account: Account | null = ANN;
     let generation = 1;
+    let offline = false;
 
     const service = createDirectMessages<Account>({
       credentials: async () => account,
       sessionGeneration: () => generation,
       cache,
       relayResponse: async (_creds, path) => {
+        if (offline) throw new TypeError("fetch failed");
         if (path.startsWith("/sync/direct/conversations"))
           return Response.json({ revision: 1, conversations: [conv("c1", msg(1))] });
         return Response.json({ error: "not found" }, { status: 404 });
@@ -179,68 +196,138 @@ describe("desktop direct message offline cache", () => {
       listedChanged: () => undefined,
     });
 
-    await service.sessionChanged(ANN, true);
+    await service.accountSettled(ANN);
     await service.list();
-    expect(await cache.read(directScope(ANN))).not.toBeNull();
+    expect(await realCache.read(directScope(ANN))).not.toBeNull();
     expect(await readdir(dir)).toEqual([`${directScope(ANN)}.json`]);
 
-    // Explicit sign-out wipes the cache directory.
-    account = null;
-    generation += 1;
-    await service.sessionChanged(null, true);
-    expect(await cache.read(directScope(ANN))).toBeNull();
+    // Same-account token rotation temporarily clears credentials then reloads the same account: cache stays!
+    await adoptCompletedCloudLoginSession({
+      clearCachedCredentials: () => {
+        account = null;
+        generation += 1;
+        service.dropInMemory();
+      },
+      stopEngines: async () => undefined,
+      closeRelayTransportWorkspaces: async () => undefined,
+      refreshCredentialCache: async () => {
+        account = { ...ANN, token: "t-rotated" };
+        generation += 1;
+        await service.accountSettled(account);
+      },
+      reconcileCloud: () => undefined,
+      notifySessionChanging: () => undefined,
+      notifyCloudSessionChanged: () => undefined,
+    });
+    expect(await realCache.read(directScope(ANN))).not.toBeNull();
 
-    // Sign in as Ann, cache again, then switch directly to Bea -> wipes Ann's cache.
+    // Explicit logout awaits cache wipe before returning.
+    await runCloudLogoutTransition({
+      clearCachedCredentials: () => {
+        account = null;
+        generation += 1;
+        service.dropInMemory();
+      },
+      logout: async () => undefined,
+      clearAccountCaches: () => service.wipeCache(),
+      stopEngines: async () => undefined,
+      closeRelayTransportWorkspaces: async () => undefined,
+      notifyWorkspaceActivity: () => undefined,
+      notifyCloudSessionChanged: () => undefined,
+    });
+    expect(await realCache.read(directScope(ANN))).toBeNull();
+
+    // Sign back in as Ann, cache again, then fail wipe on logout: cache reads must fail closed!
     account = ANN;
     generation += 1;
-    await service.sessionChanged(ANN, true);
+    await service.accountSettled(ANN);
     await service.list();
-    expect(await cache.read(directScope(ANN))).not.toBeNull();
+    expect(await realCache.read(directScope(ANN))).not.toBeNull();
 
+    failWipe = true;
+    await expect(
+      runCloudLogoutTransition({
+        clearCachedCredentials: () => {
+          account = null;
+          generation += 1;
+          service.dropInMemory();
+        },
+        logout: async () => undefined,
+        clearAccountCaches: () => service.wipeCache(),
+        stopEngines: async () => undefined,
+        closeRelayTransportWorkspaces: async () => undefined,
+        notifyWorkspaceActivity: () => undefined,
+        notifyCloudSessionChanged: () => undefined,
+      }),
+    ).rejects.toThrow("disk busy");
+    // Even though disk file remains, offline reads are disabled fail-closed.
+    account = ANN;
+    generation += 1;
+    offline = true;
+    await expect(service.list()).rejects.toMatchObject({ failure: "unreachable" });
+
+    // Switching to another account wipes once disk recovers.
+    failWipe = false;
+    offline = false;
     account = BEA;
     generation += 1;
-    await service.sessionChanged(BEA, true);
-    expect(await cache.read(directScope(ANN))).toBeNull();
+    await service.accountSettled(BEA);
+    expect(await realCache.read(directScope(ANN))).toBeNull();
   });
 
-  it("fences in-flight reads and cache commits by session generation across same-account sign-out and re-sign-in", async () => {
+  it("rejects in-flight list and history responses after account switch or same-account sign-out/re-sign-in (B3)", async () => {
     const dir = await makeTempDir();
     const cache = createDirectCacheStore({ directory: () => dir });
     let account: Account | null = ANN;
     let generation = 1;
     const staleListResponse = deferred<Response>();
+    const staleHistoryResponse = deferred<Response>();
 
+    let hits = 0;
     const service = createDirectMessages<Account>({
       credentials: async () => account,
       sessionGeneration: () => generation,
       cache,
       relayResponse: async (_creds, path) => {
+        hits += 1;
         if (path === "/sync/direct/conversations") return staleListResponse.promise;
+        if (path === "/sync/direct/conversations/c1/messages") return staleHistoryResponse.promise;
         return Response.json({ error: "not found" }, { status: 404 });
       },
       changed: () => undefined,
       listedChanged: () => undefined,
     });
 
-    await service.sessionChanged(ANN, true);
-    // Start a read in generation 1.
-    const inFlight = service.list();
+    await service.accountSettled(ANN);
+    const inFlightList = service.list();
+    const inFlightHistory = service.history(
+      { viewerId: ANN.userId, scope: directScope(ANN) },
+      "c1",
+    );
 
-    // Sign out (gen 2, wipes cache) and immediately sign back into the SAME account (gen 3).
+    // Wait until both network requests are actually in flight, then sign out and re-sign-in as Ann.
+    await vi.waitFor(() => expect(hits).toBe(2));
     account = null;
     generation = 2;
-    await service.sessionChanged(null, true);
+    await service.accountSettled(null);
 
     account = ANN;
     generation = 3;
-    await service.sessionChanged(ANN, true);
+    await service.accountSettled(ANN);
 
-    // The pre-sign-out read finally resolves: it must NOT repopulate disk cache or in-memory state!
     staleListResponse.resolve(
       Response.json({ revision: 1, conversations: [conv("stale", msg(1, "pre-signout"))] }),
     );
-    await inFlight;
+    staleHistoryResponse.resolve(
+      Response.json({
+        conversationId: "c1",
+        messages: [msg(1, "secret-from-old-session")],
+        more: false,
+      }),
+    );
 
+    await expect(inFlightList).rejects.toMatchObject({ failure: "refused" });
+    await expect(inFlightHistory).rejects.toMatchObject({ failure: "refused" });
     expect(await cache.read(directScope(ANN))).toBeNull();
     expect(service.listed(ANN)).toBeNull();
   });

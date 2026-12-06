@@ -126,4 +126,69 @@ describe("dohc direct", () => {
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toContain("Refused during run.");
   });
+
+  it("strips ANSI escape sequences and control characters in plain text while preserving exact strings in --json (B6)", async () => {
+    const rawName = "\u001b[31mEvil\u001b[0m\u0007Bob";
+    const rawBody = "\u001b]8;;https://evil.test\u0007click\u001b]8;;\u0007 \u001b[2Jhi\u0000there";
+    const hostileConversation = {
+      conversationId: "conv_1",
+      person: { personId: "bob", name: rawName, blocked: false },
+      last: {
+        seq: 1,
+        messageId: "m1",
+        authorId: "bob",
+        authorName: rawName,
+        body: rawBody,
+        createdAtMs: 1000,
+      },
+      unread: 1,
+    };
+    const request = vi.fn(async (req: CliRequestWithoutToken) =>
+      req.verb === "directList"
+        ? { ok: true, viewerId: "ann", conversations: [hostileConversation] }
+        : {
+            ok: true,
+            conversationId: "conv_1",
+            messages: [hostileConversation.last],
+            more: false,
+          },
+    );
+
+    const plainList = await executeCli({
+      argv: ["direct", "list"],
+      cwd: "/outside",
+      env: {},
+      request,
+    });
+    expect(plainList.exitCode).toBe(0);
+    expect(plainList.stdout).not.toContain("\u001b");
+    expect(plainList.stdout).not.toContain("\u0007");
+    expect(plainList.stdout).not.toContain("\u0000");
+    expect(plainList.stdout).toContain("Evil Bob");
+    expect(plainList.stdout).toContain("click hi there");
+
+    const plainRead = await executeCli({
+      argv: ["direct", "read", "conv_1"],
+      cwd: "/outside",
+      env: {},
+      request,
+    });
+    expect(plainRead.exitCode).toBe(0);
+    expect(plainRead.stdout).not.toContain("\u001b");
+    expect(plainRead.stdout).not.toContain("\u0007");
+    expect(plainRead.stdout).not.toContain("\u0000");
+    expect(plainRead.stdout).toContain("#1 Evil Bob: click hi there");
+
+    const jsonRead = await executeCli({
+      argv: ["direct", "read", "conv_1", "--json"],
+      cwd: "/outside",
+      env: {},
+      request,
+    });
+    expect(jsonRead.exitCode).toBe(0);
+    expect(JSON.parse(jsonRead.stdout).messages[0]).toMatchObject({
+      authorName: rawName,
+      body: rawBody,
+    });
+  });
 });

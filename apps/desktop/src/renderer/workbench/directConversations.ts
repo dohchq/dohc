@@ -39,6 +39,7 @@ export type DirectListState =
 export interface DirectShown {
   messages: readonly DirectMessage[];
   more: boolean;
+  offline?: boolean;
 }
 
 type Api = Pick<

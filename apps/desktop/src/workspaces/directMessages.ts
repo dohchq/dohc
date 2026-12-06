@@ -160,6 +160,7 @@ export function createDirectMessages<Credentials extends DirectAccount>(
   let reads = 0;
   let localGeneration = 0;
   let lastSettledKey: string | null = null;
+  let cacheDisabled = false;
 
   const generation = () => `${dependencies.sessionGeneration?.() ?? 0}:${localGeneration}`;
   const isCurrent = async (gen: string, key: string): Promise<boolean> => {
@@ -186,10 +187,13 @@ export function createDirectMessages<Credentials extends DirectAccount>(
   };
 
   const signedIn = async (): Promise<{ credentials: Credentials; gen: string }> => {
-    const credentials = await dependencies.credentials();
-    const gen = generation();
-    if (!credentials?.relayUrl) throw new DirectMessageError("signed-out", SIGNED_OUT);
-    return { credentials, gen };
+    for (;;) {
+      const before = generation();
+      const credentials = await dependencies.credentials();
+      const after = generation();
+      if (!credentials?.relayUrl) throw new DirectMessageError("signed-out", SIGNED_OUT);
+      if (before === after) return { credentials, gen: after };
+    }
   };
   /**
    * The one door for a window's call: it acts only while the account it names is signed in on the same server.
@@ -283,26 +287,31 @@ export function createDirectMessages<Credentials extends DirectAccount>(
       fresh,
       offline: false,
     };
-    // A read that lands after the account or session changed does not replace the new session's list or cache.
-    if (!(await isCurrent(gen, next.key))) return toListed(next);
+    // A read that lands after the account or session changed must never return stale account data.
+    if (!(await isCurrent(gen, next.key))) throw new DirectMessageError("refused", OTHER_ACCOUNT);
     // Reads overlap, so answers can arrive out of order. An older one would bring back a Notice already read.
     if (listed?.key === next.key && listed.gen === gen && listed.read > next.read)
       return toListed(listed);
     setListed(next);
-    if (dependencies.cache) {
+    if (dependencies.cache && !cacheDisabled) {
       void dependencies.cache
-        .writeConversations(next.scope, next.conversations, () => generation() === gen)
+        .writeConversations(
+          next.scope,
+          next.conversations,
+          () => generation() === gen && !cacheDisabled,
+        )
         .catch(() => undefined);
     }
     return toListed(next);
   }
 
   async function cachedList(credentials: Credentials, gen: string): Promise<DirectListed | null> {
-    if (!dependencies.cache) return null;
+    if (!dependencies.cache || cacheDisabled) return null;
     const key = accountKey(credentials);
     const scope = directScope(credentials);
     const snapshot = await dependencies.cache.read(scope);
-    if (!snapshot || !(await isCurrent(gen, key))) return null;
+    if (!(await isCurrent(gen, key))) throw new DirectMessageError("refused", OTHER_ACCOUNT);
+    if (!snapshot || cacheDisabled) return null;
     const next = {
       key,
       gen,
@@ -315,6 +324,19 @@ export function createDirectMessages<Credentials extends DirectAccount>(
     };
     setListed(next);
     return toListed(next);
+  }
+
+  async function wipeCache(): Promise<void> {
+    localGeneration += 1;
+    if (listed) setListed(null);
+    if (!dependencies.cache) return;
+    try {
+      await dependencies.cache.wipeAll();
+      cacheDisabled = false;
+    } catch (error) {
+      cacheDisabled = true;
+      throw error;
+    }
   }
 
   const pause = (ms: number) =>
@@ -416,17 +438,19 @@ export function createDirectMessages<Credentials extends DirectAccount>(
     accountChanged(): void {
       void ensureFollowing();
     },
-    /** Called on credential transitions. Wipes cached DMs on explicit sign-out or account switch. */
-    async sessionChanged(account: DirectAccount | null, settled: boolean): Promise<void> {
-      if (!settled) return;
+    /** Drops in-memory list immediately (e.g. interim clear during token refresh) without wiping disk cache. */
+    dropInMemory(): void {
+      if (listed) setListed(null);
+    },
+    /** Wipes disk cache and bumps generation; disables future cache reads fail-closed if cleanup fails. */
+    wipeCache,
+    /** Called once credentials settle. Preserves disk cache on same-account rotation; wipes on sign-out or switch. */
+    async accountSettled(account: DirectAccount | null): Promise<void> {
       const nextKey = account?.relayUrl ? accountKey(account) : null;
-      const wipe = nextKey === null || (lastSettledKey !== null && nextKey !== lastSettledKey);
+      const shouldWipe =
+        nextKey === null || (lastSettledKey !== null && nextKey !== lastSettledKey);
       lastSettledKey = nextKey;
-      if (wipe) {
-        localGeneration += 1;
-        if (listed) setListed(null);
-        await dependencies.cache?.wipeAll();
-      }
+      if (shouldWipe) await wipeCache();
       void ensureFollowing();
     },
     /** The active signed-in account's viewer scope, for account-scoped CLI/MCP callers. */
@@ -494,28 +518,31 @@ export function createDirectMessages<Credentials extends DirectAccount>(
             null,
             true,
           );
+        if (!(await isCurrent(gen, key))) throw new DirectMessageError("refused", OTHER_ACCOUNT);
         if (
           dependencies.cache &&
+          !cacheDisabled &&
           before === undefined &&
-          (limit === undefined || limit >= DIRECT_CACHE_MAX_MESSAGES_PER_CONVERSATION) &&
-          (await isCurrent(gen, key))
+          (limit === undefined || limit >= DIRECT_CACHE_MAX_MESSAGES_PER_CONVERSATION)
         ) {
           void dependencies.cache
-            .writePage(directScope(credentials), page, () => generation() === gen)
+            .writePage(directScope(credentials), page, () => generation() === gen && !cacheDisabled)
             .catch(() => undefined);
         }
         return page;
       } catch (error) {
         if (
           !dependencies.cache ||
+          cacheDisabled ||
           before !== undefined ||
           !(error instanceof DirectMessageError) ||
           error.failure !== "unreachable"
         )
           throw error;
         const snapshot = await dependencies.cache.read(directScope(credentials));
-        const cached = snapshot?.pages[conversationId];
-        if (!cached || !(await isCurrent(gen, key))) throw error;
+        if (!(await isCurrent(gen, key))) throw new DirectMessageError("refused", OTHER_ACCOUNT);
+        const cached = cacheDisabled ? undefined : snapshot?.pages[conversationId];
+        if (!cached) throw error;
         if (limit !== undefined && cached.messages.length > limit) {
           return {
             conversationId: cached.conversationId,

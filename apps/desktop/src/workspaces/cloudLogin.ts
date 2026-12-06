@@ -137,6 +137,7 @@ async function adoptCredentialTransition(
 export interface CloudLogoutTransitionOptions {
   clearCachedCredentials(): void;
   logout(): Promise<void>;
+  clearAccountCaches?: () => Promise<void>;
   stopEngines(): Promise<void>;
   closeRelayTransportWorkspaces(): Promise<void>;
   notifyWorkspaceActivity(): void;
@@ -163,12 +164,16 @@ export async function runCloudLogoutTransition(
     await options.logout();
   } finally {
     try {
-      // Stop + drop active engines even if the credential store reports a
-      // logout failure. The in-memory session is already invalid.
-      await options.stopEngines();
-      await options.closeRelayTransportWorkspaces();
+      await options.clearAccountCaches?.();
     } finally {
-      options.notifyWorkspaceActivity();
+      try {
+        // Stop + drop active engines even if the credential store reports a
+        // logout failure. The in-memory session is already invalid.
+        await options.stopEngines();
+        await options.closeRelayTransportWorkspaces();
+      } finally {
+        options.notifyWorkspaceActivity();
+      }
     }
   }
 }

@@ -65,6 +65,7 @@ export function registerCloudIpcHandlers<
   assertTrustedSender(event: Event): void;
   cloudLogin(): Pick<CloudLogin, "start" | "poll" | "status" | "logout" | "credentials">;
   clearCachedCredentials(): void;
+  clearAccountCaches?: () => Promise<void>;
   refreshCredentialCache(): Promise<void>;
   warmCredentialCache(): Promise<void>;
   currentCredentials(): CloudCredentials | null;
@@ -286,6 +287,7 @@ export function registerCloudIpcHandlers<
     await runCloudLogoutTransition({
       clearCachedCredentials: () => clearCachedCredentials(),
       logout: () => cloudLogin().logout(),
+      clearAccountCaches: dependencies.clearAccountCaches,
       stopEngines: () => activity.stopEngines(),
       closeRelayTransportWorkspaces: () =>
         closeAllRelayTransportWorkspaces({ accountChanged: true }),

@@ -341,61 +341,32 @@ function buildCliRequest(
         },
       };
     case "directList":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: { cwd: common.cwd, actor: common.actor, ...(runId ? { runId } : {}) },
-      };
     case "directRead":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          ...(runId ? { runId } : {}),
-          conversationId: command.conversationId,
-          ...(command.before !== undefined ? { before: command.before } : {}),
-          ...(command.limit !== undefined ? { limit: command.limit } : {}),
-        },
-      };
     case "directSend":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          ...(runId ? { runId } : {}),
-          conversationId: command.conversationId,
-          body: stdinBody ?? command.body,
-          ...(command.messageId ? { messageId: command.messageId } : {}),
-        },
-      };
     case "directMarkRead":
+    case "directBlock": {
+      const {
+        verb,
+        actor: _actor,
+        agentId: _agentId,
+        workspaceId: _workspaceId,
+        json: _json,
+        ...rest
+      } = command;
+      const fields =
+        verb === "directSend"
+          ? {
+              conversationId: command.conversationId,
+              body: stdinBody ?? command.body,
+              ...(command.messageId ? { messageId: command.messageId } : {}),
+            }
+          : rest;
       return {
-        verb: command.verb,
+        verb,
         protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          ...(runId ? { runId } : {}),
-          conversationId: command.conversationId,
-          seq: command.seq,
-        },
-      };
-    case "directBlock":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          ...(runId ? { runId } : {}),
-          conversationId: command.conversationId,
-          blocked: command.blocked,
-        },
-      };
+        args: { cwd: common.cwd, actor: common.actor, ...(runId ? { runId } : {}), ...fields },
+      } as CliRequestWithoutToken;
+    }
     case "accessRefresh":
       return {
         protocolVersion: common.protocolVersion,

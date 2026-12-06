@@ -46,10 +46,7 @@ import {
   DIRECT_MCP_TOOL_CAPABILITIES,
   MCP_TOOL_CAPABILITIES,
   type AnyMcpToolName,
-  listDirectConversations,
-  readDirectMessages,
-  sendDirectMessage,
-  markDirectRead,
+  requestDirectTool,
   heldNoteChange,
   DECLARED_TOOLS,
   DECLARED_WRITE_TOOLS,
@@ -376,8 +373,14 @@ async function inServedWorkspace<Result>(
 
 export function createDohcMcpServer(ctx: ToolContext): McpServer {
   const level = ctx.shareAccess ?? "owner";
-  const exposes = (name: keyof typeof MCP_TOOL_CAPABILITIES) =>
-    MCP_TOOL_LEVELS[name].includes(level) && (ctx.tools?.has(name) ?? true);
+  const exposes = (name: AnyMcpToolName) =>
+    Object.hasOwn(DIRECT_MCP_TOOL_CAPABILITIES, name)
+      ? ctx.accountDms === true &&
+        ctx.shareAccess === undefined &&
+        !ctx.runId &&
+        (ctx.tools?.has(name) ?? true)
+      : MCP_TOOL_LEVELS[name as keyof typeof MCP_TOOL_CAPABILITIES].includes(level) &&
+        (ctx.tools?.has(name) ?? true);
   const server = new McpServer(
     { name: "dohc", version: "0.3.0" },
     { instructions: buildInstructions(exposes) },
@@ -417,7 +420,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
 
   let waits = 0;
   function register<InputArgs extends z.ZodRawShape>(
-    name: keyof typeof MCP_TOOL_CAPABILITIES,
+    name: AnyMcpToolName,
     config: { description: string; inputSchema: InputArgs; annotations: ToolAnnotations },
     handler: ToolCallback<ReturnType<typeof strictArguments<InputArgs>>>,
   ) {
@@ -1568,28 +1571,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     async (args) => text(await inspectButtons(ctx, args)),
   );
 
-  const exposesDirect = (name: keyof typeof DIRECT_MCP_TOOL_CAPABILITIES) =>
-    ctx.accountDms === true &&
-    ctx.shareAccess === undefined &&
-    !ctx.runId &&
-    (ctx.tools?.has(name) ?? true);
-
-  function registerDirect<InputArgs extends z.ZodRawShape>(
-    name: keyof typeof DIRECT_MCP_TOOL_CAPABILITIES,
-    config: { description: string; inputSchema: InputArgs; annotations: ToolAnnotations },
-    handler: ToolCallback<ReturnType<typeof strictArguments<InputArgs>>>,
-  ) {
-    if (exposesDirect(name)) {
-      const inputSchema = strictArguments(config.inputSchema);
-      server.registerTool<z.ZodRawShape, typeof inputSchema>(
-        name,
-        { description: config.description, inputSchema, annotations: config.annotations },
-        handler,
-      );
-    }
-  }
-
-  registerDirect(
+  register(
     "dohc_list_direct_conversations",
     {
       description:
@@ -1597,10 +1579,9 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
       inputSchema: {},
       annotations: READ_SERVER,
     },
-    async () => text(await listDirectConversations(ctx)),
+    async () => text(await requestDirectTool(ctx, "directList", {})),
   );
-
-  registerDirect(
+  register(
     "dohc_read_direct_messages",
     {
       description:
@@ -1612,10 +1593,9 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
       },
       annotations: READ_SERVER,
     },
-    async (args) => text(await readDirectMessages(ctx, args)),
+    async (args) => text(await requestDirectTool(ctx, "directRead", args)),
   );
-
-  registerDirect(
+  register(
     "dohc_send_direct_message",
     {
       description:
@@ -1627,10 +1607,9 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
       },
       annotations: ADD_SERVER,
     },
-    async (args) => text(await sendDirectMessage(ctx, args)),
+    async (args) => text(await requestDirectTool(ctx, "directSend", args)),
   );
-
-  registerDirect(
+  register(
     "dohc_mark_direct_read",
     {
       description:
@@ -1641,7 +1620,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
       },
       annotations: CHANGE_SERVER,
     },
-    async (args) => text(await markDirectRead(ctx, args)),
+    async (args) => text(await requestDirectTool(ctx, "directMarkRead", args)),
   );
 
   return server;

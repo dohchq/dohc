@@ -3238,50 +3238,27 @@ export async function startFileChat(
   });
 }
 
-function directOptInRefusal(ctx: ToolContext): { ok: false; reason: string } | null {
+type DirectMcpVerb = "directList" | "directRead" | "directSend" | "directMarkRead";
+type DirectMcpArgs<Verb extends DirectMcpVerb> = Omit<
+  Extract<CliRequestWithoutToken, { verb: Verb }>["args"],
+  "cwd" | "actor" | "agentId" | "runId"
+>;
+
+export async function requestDirectTool<Verb extends DirectMcpVerb>(
+  ctx: ToolContext,
+  verb: Verb,
+  args: DirectMcpArgs<Verb>,
+) {
   if (!ctx.accountDms)
     return {
-      ok: false,
+      ok: false as const,
       reason: "Direct message tools require launching dohc-mcp with --account-dms.",
     };
   if (ctx.shareAccess !== undefined)
-    return { ok: false, reason: "--account-dms cannot be combined with --share-access." };
+    return { ok: false as const, reason: "--account-dms cannot be combined with --share-access." };
   if (ctx.runId)
-    return { ok: false, reason: "--account-dms cannot be used inside a dohc agent run." };
-  return null;
-}
-
-export async function listDirectConversations(ctx: ToolContext) {
-  const refused = directOptInRefusal(ctx);
-  if (refused) return refused;
-  return requestCli(ctx, "directList", {});
-}
-
-export async function readDirectMessages(
-  ctx: ToolContext,
-  args: { conversationId: string; before?: number; limit?: number },
-) {
-  const refused = directOptInRefusal(ctx);
-  if (refused) return refused;
-  return requestCli(ctx, "directRead", args);
-}
-
-export async function sendDirectMessage(
-  ctx: ToolContext,
-  args: { conversationId: string; body: string; messageId?: string },
-) {
-  const refused = directOptInRefusal(ctx);
-  if (refused) return refused;
-  return requestCli(ctx, "directSend", args);
-}
-
-export async function markDirectRead(
-  ctx: ToolContext,
-  args: { conversationId: string; seq: number },
-) {
-  const refused = directOptInRefusal(ctx);
-  if (refused) return refused;
-  return requestCli(ctx, "directMarkRead", args);
+    return { ok: false as const, reason: "--account-dms cannot be used inside a dohc agent run." };
+  return requestCli(ctx, verb, args as never);
 }
 
 export { safeResolve };

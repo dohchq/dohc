@@ -409,7 +409,14 @@ function ConversationForAccount(props: ConversationProps) {
   const [history, setHistory] = useState<History>(() => {
     const kept = store.shown(conversationId);
     return kept
-      ? { conversationId, status: "ready", ...kept, offline: false, olderLoading: false }
+      ? {
+          conversationId,
+          status: "ready",
+          messages: kept.messages,
+          more: kept.more,
+          offline: kept.offline === true,
+          olderLoading: false,
+        }
       : { conversationId, status: "loading" };
   });
   const shown =
@@ -490,17 +497,24 @@ function ConversationForAccount(props: ConversationProps) {
       olderRequest.current += 1;
     };
   }, [load]);
-  // The server says something new arrived, or a send skipped past a message: read the newest page again.
+  // The server says something new arrived, a send skipped past a message, or we reconnected from offline: read the newest page again.
   const lastSeq = conversation?.last.seq ?? 0;
   useEffect(() => {
     if (shown.status === "ready")
-      store.keepShown(conversationId, session, { messages: shown.messages, more: shown.more });
+      store.keepShown(conversationId, session, {
+        messages: shown.messages,
+        more: shown.more,
+        offline: shown.offline,
+      });
   }, [conversationId, session, shown, store]);
   const shownSeq = shown.status === "ready" ? directShownThrough(shown.messages) : null;
   const endSeq = shown.status === "ready" ? (shown.messages.at(-1)?.seq ?? 0) : 0;
+  const listOnline = ready !== null && !ready.offline;
+  const shownOffline = shown.status === "ready" && shown.offline;
   useEffect(() => {
-    if (shownSeq !== null && Math.max(lastSeq, endSeq) > shownSeq) void load();
-  }, [lastSeq, endSeq, shownSeq, load]);
+    if ((shownSeq !== null && Math.max(lastSeq, endSeq) > shownSeq) || (listOnline && shownOffline))
+      void load();
+  }, [lastSeq, endSeq, shownSeq, listOnline, shownOffline, load]);
 
   const records = useMemo(
     () =>

@@ -25,6 +25,16 @@ function lineSafe(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
+const ANSI_ESCAPE_RE = new RegExp(
+  `${"\u001b"}(?:\\][^${"\u0007"}${"\u001b"}]*(?:${"\u0007"}|${"\u001b"}\\\\)|\\[[0-?]*[ -/]*[@-~]|[@-Z\\\\-_])|${"\u009b"}[0-?]*[ -/]*[@-~]`,
+  "gu",
+);
+const CONTROL_CHAR_RE = new RegExp("[\\u0000-\\u001f\\u007f-\\u009f]", "gu");
+
+function terminalSafe(value: string): string {
+  return lineSafe(value.replace(ANSI_ESCAPE_RE, "").replace(CONTROL_CHAR_RE, " "));
+}
+
 function counted(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
@@ -596,15 +606,13 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
         return [...header, "No direct messages yet."].join("\n");
       return [
         ...header,
-        ...listed.conversations.map((entry) => {
-          const name = lineSafe(entry.person.name ?? entry.person.personId);
+        ...listed.conversations.map(({ conversationId, person, last, unread }) => {
           const tags = [
-            ...(entry.person.blocked ? ["blocked"] : []),
-            ...(entry.unread > 0 && !entry.person.blocked ? [`${entry.unread} unread`] : []),
+            ...(person.blocked ? ["blocked"] : []),
+            ...(unread > 0 && !person.blocked ? [`${unread} unread`] : []),
           ];
           const suffix = tags.length > 0 ? ` (${tags.join(", ")})` : "";
-          const preview = lineSafe(entry.last.body.replace(/\s+/gu, " ").trim());
-          return `${entry.conversationId}  ${name}${suffix}  ${preview}`;
+          return `${conversationId}  ${terminalSafe(person.name ?? person.personId)}${suffix}  ${terminalSafe(last.body)}`;
         }),
       ].join("\n");
     }
@@ -612,10 +620,9 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
       const page = result as CliResultByVerb["directRead"];
       if (!page.ok) throw new DohcCliError(page.reason);
       const header = page.offline ? ["Offline (showing saved messages)"] : [];
-      const lines = page.messages.map((message) => {
-        const author = lineSafe(message.authorName ?? message.authorId);
-        return `#${message.seq} ${author}: ${lineSafe(message.body)}`;
-      });
+      const lines = page.messages.map(
+        (m) => `#${m.seq} ${terminalSafe(m.authorName ?? m.authorId)}: ${terminalSafe(m.body)}`,
+      );
       const tail =
         page.more && page.messages.length > 0
           ? [`More messages; use --before ${page.messages[0]!.seq}`]

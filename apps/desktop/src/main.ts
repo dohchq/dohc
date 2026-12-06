@@ -1829,7 +1829,7 @@ const personalAgentRoster = createPersonalAgentRoster({
           currentCredentials: cachedCredentials,
           clearCachedCredentials: () => clearCachedCredentials(),
           ...cloudSessionChange(),
-          invalidatePersistedSessionIf: (expected) => cloudLogin().invalidateSessionIf(expected),
+          invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
         });
       },
     };
@@ -2069,7 +2069,7 @@ function chatWakeSession(
         currentCredentials: cachedCredentials,
         clearCachedCredentials: () => clearCachedCredentials(),
         ...cloudSessionChange(),
-        invalidatePersistedSessionIf: (expected) => cloudLogin().invalidateSessionIf(expected),
+        invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
       }).catch((error: unknown) => console.error("[desktop] chat wake sign-in:", error));
     },
   };
@@ -2098,12 +2098,8 @@ const credentialSessionCache = new CredentialSessionCache<CloudSessionCredential
         notifyCollectionAutomationsChanged,
       );
     }
-    if (settled) {
-      localAuthorship.credentialsSettled(snapshot.credentials?.userId ?? null);
-      void directMessages
-        .sessionChanged(snapshot.credentials, true)
-        .catch((error) => console.error("Direct message cache cleanup failed", error));
-    }
+    if (!snapshot.credentials) directMessages.dropInMemory();
+    if (settled) localAuthorship.credentialsSettled(snapshot.credentials?.userId ?? null);
     void ownerDatasetCopies
       .credentialsChanged(
         snapshot.credentials ? datasetCopyOwnerKey(snapshot.credentials) : null,
@@ -2128,11 +2124,24 @@ async function refreshCredentialCache(): Promise<void> {
     await credentialSessionCache.refresh(() => cloudLogin().credentials());
   } finally {
     if (!cachedCredentials) await namedDatasetPages.credentialsChanged(null);
+    await directMessages.accountSettled(cachedCredentials);
   }
 }
 async function warmCredentialCache(): Promise<void> {
   await credentialSessionCache.warm(() => cloudLogin().credentials());
   if (!cachedCredentials) await namedDatasetPages.credentialsChanged(null);
+  await directMessages.accountSettled(cachedCredentials);
+}
+async function invalidateSessionAndDirectCache(expected: {
+  serverUrl: string;
+  userId: string;
+  token: string;
+}): Promise<void> {
+  try {
+    await cloudLogin().invalidateSessionIf(expected);
+  } finally {
+    await directMessages.wipeCache().catch(() => undefined);
+  }
 }
 function clearCachedCredentials(): void {
   credentialSessionCache.clear();
@@ -2246,7 +2255,7 @@ const shareHandoffRedemption = createShareHandoffRedemptionCoordinator({
       currentCredentials: cachedCredentials,
       clearCachedCredentials: () => clearCachedCredentials(),
       ...cloudSessionChange(),
-      invalidatePersistedSessionIf: (expected) => cloudLogin().invalidateSessionIf(expected),
+      invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
     }),
   publishStatus: publishShareHandoffStatus,
 });
@@ -2411,7 +2420,7 @@ async function relayShareResponseWithCredentials(
       currentCredentials: cachedCredentials,
       clearCachedCredentials: () => clearCachedCredentials(),
       ...cloudSessionChange(),
-      invalidatePersistedSessionIf: (expected) => cloudLogin().invalidateSessionIf(expected),
+      invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
     });
   }
   return response;
@@ -2479,7 +2488,7 @@ async function relayShareJsonWithCredentials<T>(
       currentCredentials: cachedCredentials,
       clearCachedCredentials: () => clearCachedCredentials(),
       ...cloudSessionChange(),
-      invalidatePersistedSessionIf: (expected) => cloudLogin().invalidateSessionIf(expected),
+      invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
     });
     throw new RelaySessionError("Your server session expired. Sign in again, then try again.", {
       sessionWasCurrent,
@@ -8593,6 +8602,7 @@ const serverAccountDeletion = createServerAccountDeletion({
     await runCloudLogoutTransition({
       clearCachedCredentials: () => clearCachedCredentials(),
       logout: () => cloudLogin().invalidateAccount(deleted),
+      clearAccountCaches: () => directMessages.wipeCache(),
       stopEngines: () => activity.stopEngines(),
       closeRelayTransportWorkspaces: () =>
         closeAllRelayTransportWorkspaces({ accountChanged: true }),
@@ -8706,7 +8716,6 @@ const { startDesktopCliServer } = createDesktopCliServer({
   direct: {
     allowed: async () =>
       (await readCachedUserSettingsFile(stateDir())).settings.allowDirectMessageTools,
-    anyAgentRun,
     activeViewer: () => directMessages.activeViewer(),
     list: () => directMessages.list(),
     history: (viewer, conversationId, before, limit) =>
@@ -9321,7 +9330,7 @@ const showOnPhone = createShowOnPhone({
           currentCredentials: cachedCredentials,
           clearCachedCredentials: () => clearCachedCredentials(),
           ...cloudSessionChange(),
-          invalidatePersistedSessionIf: (expected) => cloudLogin().invalidateSessionIf(expected),
+          invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
         });
       },
     };
@@ -11428,6 +11437,7 @@ function registerIpcHandlers(): void {
     assertTrustedSender,
     cloudLogin,
     clearCachedCredentials,
+    clearAccountCaches: () => directMessages.wipeCache(),
     refreshCredentialCache,
     warmCredentialCache,
     currentCredentials: () => cachedCredentials,
@@ -14107,7 +14117,7 @@ function registerIpcHandlers(): void {
         if (!direct?.conversations.length) return listed;
         const notices = [
           ...listed.notices,
-          ...directNoticeRows(direct.viewerId, direct.conversations, { offline: direct.offline }),
+          ...directNoticeRows(direct.viewerId, direct.conversations),
         ];
         return {
           ...listed,

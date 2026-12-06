@@ -725,7 +725,7 @@ export interface CliToolInvocationEvent {
 
 export interface CliDirectPort {
   allowed(): Promise<boolean> | boolean;
-  anyAgentRun(): boolean;
+  anyAgentRun?(): boolean;
   activeViewer(): Promise<{ viewerId: string; scope: string }>;
   list(): Promise<{
     viewerId: string;
@@ -2709,11 +2709,12 @@ const HAND_WRITTEN_SHARE_RULES: {
   linksResolve: "anywhere",
   accountDeletePreview: "anywhere",
   accountDelete: "anywhere",
-  directList: { answer: { ok: false as const, reason: DIRECT_SHARE_REFUSED } },
-  directRead: { answer: { ok: false as const, reason: DIRECT_SHARE_REFUSED } },
-  directSend: { answer: { ok: false as const, reason: DIRECT_SHARE_REFUSED } },
-  directMarkRead: { answer: { ok: false as const, reason: DIRECT_SHARE_REFUSED } },
-  directBlock: { answer: { ok: false as const, reason: DIRECT_SHARE_REFUSED } },
+  // Direct verbs enforce their own share check across both caller cwd and --workspace.
+  directList: "anywhere",
+  directRead: "anywhere",
+  directSend: "anywhere",
+  directMarkRead: "anywhere",
+  directBlock: "anywhere",
   accessRefresh: "anywhere",
   accessObject: "anywhere",
   accessSharing: "anywhere",
@@ -3366,36 +3367,42 @@ function isDirectRequest(request: CliRequest): request is DirectRequest {
   return (DIRECT_VERBS as readonly string[]).includes(request.verb);
 }
 
+async function isDirectShareContext(cwd: string, options: CliServerOptions): Promise<boolean> {
+  const workspace = await resolveCliWorkspace(cwd, options.listWorkspaces());
+  if (!workspace) return false;
+  if (workspace.readOnly) return true;
+  const root = await realpath(workspace.rootPath);
+  const folder = await pathUnderRoot(root, await realpath(cwd));
+  return folder !== null && isSharedWithMePath(relative(root, folder).split(sep).join("/"));
+}
+
 async function dispatchDirect(
   request: DirectRequest,
   options: CliServerOptions,
   runSecret: string | undefined,
+  callerCwd: string,
 ): Promise<unknown> {
   const direct = options.direct;
   if (!direct) return { ok: false as const, reason: "Direct messages are unavailable here." };
-  if (
-    runSecret !== undefined ||
-    request.args.runId !== undefined ||
-    direct.anyAgentRun() ||
-    options.updates?.anyAgentRun()
-  )
+  const agentRunning = () => Boolean(direct.anyAgentRun?.() || options.updates?.anyAgentRun());
+  if (runSecret !== undefined || request.args.runId !== undefined || agentRunning())
     return { ok: false as const, reason: DIRECT_RUN_REFUSED };
-  const workspace = await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
-  if (workspace?.readOnly) return { ok: false as const, reason: DIRECT_SHARE_REFUSED };
-  if (!(await direct.allowed())) return { ok: false as const, reason: DIRECT_TOOLS_OFF };
+  if (
+    (await isDirectShareContext(callerCwd, options)) ||
+    (request.args.cwd !== callerCwd && (await isDirectShareContext(request.args.cwd, options)))
+  )
+    return { ok: false as const, reason: DIRECT_SHARE_REFUSED };
+  if ((await direct.allowed()) !== true) return { ok: false as const, reason: DIRECT_TOOLS_OFF };
+  if (agentRunning()) return { ok: false as const, reason: DIRECT_RUN_REFUSED };
   try {
     if (request.verb === "directList") {
-      const listed = await direct.list();
-      return {
-        ok: true as const,
-        viewerId: listed.viewerId,
-        conversations: listed.conversations,
-        ...(listed.offline ? { offline: true } : {}),
-      };
+      const { viewerId, conversations, offline } = await direct.list();
+      return { ok: true as const, viewerId, conversations, ...(offline ? { offline: true } : {}) };
     }
     const viewer = await direct.activeViewer();
+    if (agentRunning()) return { ok: false as const, reason: DIRECT_RUN_REFUSED };
     if (request.verb === "directRead") {
-      const page = await direct.history(
+      const { conversationId, messages, more, offline } = await direct.history(
         viewer,
         request.args.conversationId,
         request.args.before,
@@ -3403,10 +3410,10 @@ async function dispatchDirect(
       );
       return {
         ok: true as const,
-        conversationId: page.conversationId,
-        messages: page.messages,
-        more: page.more,
-        ...(page.offline ? { offline: true } : {}),
+        conversationId,
+        messages,
+        more,
+        ...(offline ? { offline: true } : {}),
       };
     }
     if (request.verb === "directSend") {
@@ -3416,7 +3423,7 @@ async function dispatchDirect(
         messageId: request.args.messageId ?? randomUUID().replaceAll("-", ""),
         body: request.args.body,
       });
-      return { ok: true as const, conversationId: sent.conversationId, seq: sent.seq };
+      return { ok: true as const, ...sent };
     }
     if (request.verb === "directMarkRead") {
       await direct.read(viewer, request.args.conversationId, request.args.seq);
@@ -6237,6 +6244,7 @@ export async function handleCliRequestLine(
     // The caller's door labels counting only; authority never receives it. The
     // run secret only proves the request is a run's; no verb receives it.
     const { door: _door, runSecret, workspaceId, ...request } = parsed.data;
+    const callerCwd = request.args.cwd;
     // A request that names its workspace runs from that workspace's folder, as
     // if the caller stood there. Only an id this computer's registry lists
     // selects one; a workspace's name never does, because other people can change it.
@@ -6265,7 +6273,7 @@ export async function handleCliRequestLine(
         : request.verb === "accountDeletePreview" || request.verb === "accountDelete"
           ? await dispatchAccount(request, options)
           : isDirectRequest(request)
-            ? await dispatchDirect(request, options, runSecret)
+            ? await dispatchDirect(request, options, runSecret, callerCwd)
             : request.verb === "workspaceStatus"
               ? await dispatchWorkspaceStatus(request, options)
               : isUpdateRequest(request)
