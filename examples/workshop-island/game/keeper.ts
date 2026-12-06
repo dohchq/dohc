@@ -270,6 +270,14 @@ export function stepReaction(write: Write, motion: Motion, thing: Thing | undefi
     return "boat-bay";
   const shore = thing && isShore(thing.where);
   if (write.kind === "rewrite" && write.law === "out" && shore) return "embers-out";
+  // Embers written back on the shelf catch it again before the next settled look, so the write itself tells.
+  if (
+    write.kind === "rewrite" &&
+    write.line === LINES.embers &&
+    thing?.where === "shelf" &&
+    kindOf(world, write.word).name === "embers"
+  )
+    return "embers-back";
   return null;
 }
 
@@ -306,8 +314,6 @@ export function noticeChange(before: Island, after: Island): string | null {
   if (word(before, LINES.compass) === "ash" && word(after, LINES.compass) === "compass")
     return "compass-back";
   if (word(before, LINES.map) === "ash" && word(after, LINES.map) === "map") return "map-back";
-  if (word(before, LINES.embers) === "ash" && word(after, LINES.embers) === "embers")
-    return "embers-back";
   if (word(before, LINES.nest) === "nest" && word(after, LINES.nest) === "sticks")
     return "nest-broke";
   if (before.line(LINES.key)?.where !== "ledge" && after.line(LINES.key)?.where === "ledge")

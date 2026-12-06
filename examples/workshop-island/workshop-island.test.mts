@@ -723,5 +723,15 @@ describe("Workshop Island keeper", () => {
     const ash = (where: string) =>
       stepReaction(out, "burn", { line: 20, word: "ash", where, version: 2 }, world);
     expect([ash("beach"), ash("shelf")]).toEqual(["embers-out", null]);
+    // Undo edit on the embers: the shelf burns again and settles back to ash, so only the write shows it.
+    const undo = {
+      kind: "rewrite",
+      line: LINES.embers,
+      version: 5,
+      word: "embers",
+      law: "visitor",
+    } as const;
+    const back = { line: LINES.embers, word: "ash", where: "shelf", version: 6 };
+    expect(stepReaction(undo, "morph", back, world)).toBe("embers-back");
   });
 });
