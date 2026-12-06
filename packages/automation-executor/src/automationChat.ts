@@ -32,9 +32,7 @@ export async function hasChatMessage(
 }
 
 // Where an automation's messages go (item 6, section 2). A post goes to a
-// Group this workspace has, found by its name. A direct message goes only to
-// a direct message this workspace's owner already started with exactly that
-// person: starting one grants access, and automations never grant anything.
+// Group this workspace has, found by its name.
 
 /** A chat channel as the directory reads it. */
 export interface ChatDirectoryChannel {
@@ -44,8 +42,6 @@ export interface ChatDirectoryChannel {
   kind: ChatChannelKind;
   type: ChatChannelType;
   wireId: string;
-  /** The direct message's one running conversation, or null before its first message. */
-  runningThreadId: string | null;
   /** A joined Group whose grant is read-only, or ended, so this computer may not post in it. */
   readOnly?: true;
   /** A joined Group whose grant ended: its copy here takes no new messages. */
@@ -68,17 +64,8 @@ export const GROUP_READ_ONLY =
 export const GROUP_ENDED =
   "This Group's share ended, so its messages no longer reach this computer.";
 
-interface ChatDirectMessageTarget {
-  channelId: string;
-  wireId: string;
-  threadId: string;
-  /** How the reach check and errors name it. */
-  name: string;
-}
-
 export interface ChatDirectory {
   group(name: string): ChatGroupTarget | { problem: string };
-  directMessage(userId: string): ChatDirectMessageTarget | { problem: string };
   /** How a person is named to the owner: "you", their email, or "that person". */
   person(userId: string): string;
   /**
@@ -88,7 +75,7 @@ export interface ChatDirectory {
   noticeRecipient(userId: string): { name: string } | { problem: string };
 }
 
-/** The Groups and direct messages an automation on this computer can write to. */
+/** The Groups an automation on this computer can write to. */
 export function chatDirectoryOf(
   channels: readonly ChatDirectoryChannel[],
   roster: Exclude<ReachRoster, { kind: "unknown" }>,
@@ -135,50 +122,7 @@ export function chatDirectoryOf(
         ended: channel.ended === true,
       };
     },
-    directMessage(userId) {
-      const name = `your direct message with ${personName(userId)}`;
-      // Only a direct message this workspace's owner started: its wire id is
-      // its own id. Its people are the grants on that wire, and a pending
-      // invite counts as someone else.
-      const found = channels.find((channel) => {
-        if (
-          channel.kind !== "dm" ||
-          channel.wireId !== channel.id ||
-          channel.runningThreadId === null
-        )
-          return false;
-        const people = new Set(
-          grants
-            .filter(
-              (grant) => grant.chat?.kind === "channel" && grant.chat.wireId === channel.wireId,
-            )
-            .map((grant) => grant.recipientUserId ?? `email:${grant.recipientEmail ?? ""}`),
-        );
-        return people.size === 1 && people.has(userId);
-      });
-      if (!found) {
-        return {
-          problem: `There is no direct message with ${personName(userId)} yet. Start one first: automations never start one.`,
-        };
-      }
-      return { channelId: found.id, wireId: found.wireId, threadId: found.runningThreadId!, name };
-    },
   };
-}
-
-// The single running conversation (the anti-forum rule): the oldest thread in
-// the DM channel, deterministically (createdAtMs, then thread id), so every
-// participant picks the same one even if a race ever minted a duplicate. The
-// DM list, startDm, and automations' direct messages all use this one rule
-// (they must never drift).
-export function runningThread<T extends { thread: { id: string; createdAtMs: number } }>(
-  threads: T[],
-): T | undefined {
-  return threads
-    .slice()
-    .sort(
-      (a, b) => a.thread.createdAtMs - b.thread.createdAtMs || (a.thread.id < b.thread.id ? -1 : 1),
-    )[0];
 }
 
 /** A notice an automation sends to one person (item 6, section 3). */
@@ -220,7 +164,6 @@ export function automationNoticeId(stepKey: string, recipientUserId: string): st
 export interface AutomationChatMessage {
   target:
     | { kind: "group"; channelId: string; lane: ChatThreadLane }
-    | { kind: "direct-message"; threadId: string }
     // The person's own agent, in its thread for this automation.
     | { kind: "agent" };
   /** Also the idempotency key: a retry replays the recorded message. */
@@ -276,21 +219,16 @@ export class AutomationChatSessionWait extends Error {
   }
 }
 
-type ChatDirectoryStore = Pick<
-  LinkedChatStore,
-  "listChannels" | "getChannelWireId" | "listChannelThreads"
->;
+type ChatDirectoryStore = Pick<LinkedChatStore, "listChannels" | "getChannelWireId">;
 
-/** What an automation's messages need from the directory: Groups by name, and direct messages. */
+/** What an automation's messages need from the directory: Groups by name. */
 export interface ChatNeeds {
   groups: Set<string>;
-  /** People whose direct messages a step writes to. A run adds those its formulas named once they are evaluated. */
-  people: Set<string>;
 }
 
-/** The Groups and the people's direct messages these automations name outright. */
+/** The Groups these automations name outright. */
 export function chatNeedsOf(automations: readonly Automation[]): ChatNeeds {
-  const needs: ChatNeeds = { groups: new Set(), people: new Set() };
+  const needs: ChatNeeds = { groups: new Set() };
   const walk = (steps: Automation["do"]) => {
     for (const step of steps) {
       if (step.kind === "if") {
@@ -298,11 +236,6 @@ export function chatNeedsOf(automations: readonly Automation[]): ChatNeeds {
         walk(step.otherwise);
       } else if (step.kind === "post") {
         needs.groups.add(step.group);
-      } else if (step.kind === "direct-message") {
-        for (const person of step.to) {
-          if (person.kind === "literal" && typeof person.value === "string")
-            needs.people.add(person.value);
-        }
       }
     }
   };
@@ -315,8 +248,7 @@ export function chatNeedsOf(automations: readonly Automation[]): ChatNeeds {
 
 /**
  * Reads what `needs` names into a directory under this roster: the named
- * Groups' wire ids, and the running conversation of each direct message the
- * owner started with one person the needs can name. Nothing else is read.
+ * Groups' wire ids. Nothing else is read.
  */
 export async function readChatDirectory(
   store: ChatDirectoryStore,
@@ -327,27 +259,8 @@ export async function readChatDirectory(
   joined: (wireId: string) => { readOnly: boolean; ended: boolean } | null = () => null,
 ): Promise<ChatDirectory> {
   const channels = await store.listChannels({ workspaceId });
-  const grants = roster.kind === "owner" ? roster.grants : [];
-  // A direct message the owner started keeps its own id as its wire id, and
-  // its grants name its people.
-  const onePerson = (wireId: string): string | undefined => {
-    const people = new Set(
-      grants
-        .filter((grant) => grant.chat?.kind === "channel" && grant.chat.wireId === wireId)
-        .map((grant) => grant.recipientUserId ?? `email:${grant.recipientEmail ?? ""}`),
-    );
-    const [person] = people;
-    return people.size === 1 ? person : undefined;
-  };
   const entries: ChatDirectoryChannel[] = [];
   for (const channel of channels) {
-    const base = {
-      id: channel.id,
-      name: channel.name,
-      slug: channel.slug,
-      kind: channel.kind,
-      type: channel.type,
-    };
     if (
       channel.kind === "channel" &&
       (needs.groups.has(channel.name) || needs.groups.has(channel.slug))
@@ -356,19 +269,15 @@ export async function readChatDirectory(
         (await store.getChannelWireId({ workspaceId, channelId: channel.id })) ?? channel.id;
       const access = joined(wireId);
       entries.push({
-        ...base,
+        id: channel.id,
+        name: channel.name,
+        slug: channel.slug,
+        kind: channel.kind,
+        type: channel.type,
         wireId,
-        runningThreadId: null,
         ...(access?.readOnly || access?.ended ? { readOnly: true as const } : {}),
         ...(access?.ended ? { ended: true as const } : {}),
       });
-    } else if (channel.kind === "dm") {
-      const person = onePerson(channel.id);
-      if (person === undefined || !needs.people.has(person)) continue;
-      const running = runningThread(
-        await store.listChannelThreads({ workspaceId, channelId: channel.id }),
-      );
-      entries.push({ ...base, wireId: channel.id, runningThreadId: running?.thread.id ?? null });
     }
   }
   return chatDirectoryOf(entries, roster);

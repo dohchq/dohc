@@ -192,7 +192,7 @@ function writeProblem(
       return `dohc cannot read every automation in ${AUTOMATIONS_FILE}, so it saved nothing. Fix the file, then try again.`;
     case "refused": {
       const [first] = result.diagnostics;
-      return `dohc could not save this automation.${first ? ` ${first.code} at ${first.path}.` : ""}`;
+      return `dohc could not save this automation.${first ? ` ${first.message ?? `${first.code} at ${first.path}.`}` : ""}`;
     }
     case "unavailable":
       return "This Collection's automations run on its owner's computer, so you cannot change them here.";
@@ -1406,7 +1406,8 @@ function OwnerAutomationsPanel(props: {
                       <p className="m-0">dohc cannot read this automation, so it does not run.</p>
                       {entry.diagnostics[0] ? (
                         <p className="m-0 font-mono text-[11px] text-subtle">
-                          {entry.diagnostics[0].code} at {entry.diagnostics[0].path}
+                          {entry.diagnostics[0].message ??
+                            `${entry.diagnostics[0].code} at ${entry.diagnostics[0].path}`}
                         </p>
                       ) : null}
                     </StatusLine>

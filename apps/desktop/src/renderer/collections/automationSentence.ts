@@ -158,8 +158,6 @@ export function stepParts(step: AutomationStep): SentencePart[] {
       return [text(`notify ${plural(step.to.length, "person", "people")}`)];
     case "post":
       return [text(`post in ${step.group}`)];
-    case "direct-message":
-      return [text("send a direct message")];
     case "wake-agent":
       return [text("wake an agent")];
     case "run":

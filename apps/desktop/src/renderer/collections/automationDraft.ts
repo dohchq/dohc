@@ -329,7 +329,7 @@ export function reachPlaces(steps: readonly AutomationStep[], first = 0): number
         step.kind === "run-file"
       )
         into.push(next++);
-      if (step.kind === "direct-message" || step.kind === "notify") {
+      if (step.kind === "notify") {
         for (const person of step.to) {
           if (person.kind === "literal" && typeof person.value === "string") into.push(next++);
         }

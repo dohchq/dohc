@@ -80,7 +80,6 @@ import {
   datasetSubscriptionFor,
   definitionDigest,
   definitionHash,
-  directMessageReach,
   fieldWritesOf,
   fieldsNamedBy,
   findProblems,
@@ -120,6 +119,7 @@ import {
   UNFINISHED_UNDO_ERROR,
   sendsMessages,
   RECORD_NOT_FOUND,
+  RETIRED_DIRECT_MESSAGE_ERROR,
   UNREADABLE_RUN_ERROR,
   type AutomationChatDependencies,
   type AutomationHttpWebhookExecutor,
@@ -512,7 +512,7 @@ export interface CollectionAutomationsOptions {
   cachedRoster(): Promise<ReachRoster>;
   evaluator: AutomationFormulaEvaluator;
   store: AutomationRunStore;
-  /** Where automations post and send direct messages, and the writer they use. */
+  /** Where automations post, and the writer they use. */
   chat: AutomationChatDependencies;
   /**
    * The automation host generation this computer runs at, from its last
@@ -766,16 +766,15 @@ export interface CollectionAutomationGroup {
 }
 
 /**
- * A person a Direct message or a Notify step can name, as the owner already
- * sees them: `userId` is what the step writes, `name` how the owner knows
- * them, and `you` marks this computer's person. Each reason is why a step
- * cannot reach them, or null when it can.
+ * A person a Notify step can name, as the owner already sees them: `userId` is
+ * what the step writes, `name` how the owner knows them, and `you` marks this
+ * computer's person. `noticeStopped` is why a step cannot reach them, or null
+ * when it can.
  */
 export interface CollectionAutomationPerson {
   userId: string;
   name: string;
   you: boolean;
-  dmStopped: string | null;
   noticeStopped: string | null;
 }
 
@@ -783,10 +782,6 @@ export interface CollectionAutomationPerson {
 export type CollectionAutomationPeople =
   | { status: "listed"; people: CollectionAutomationPerson[] }
   | { status: "waiting"; reason: string };
-
-/** Why a direct message cannot go to this computer's own person. */
-export const DIRECT_MESSAGE_TO_YOU =
-  "A direct message goes to another person. To reach yourself, use Notify.";
 
 /**
  * A step whose reach changed, for its notice: one that waits for a current
@@ -804,7 +799,7 @@ export interface CollectionAutomationHold {
   /** The name of the Collection the automation belongs to, and the one the step reaches. */
   collection: string;
   collectionPath: string;
-  /** A Collection, a Group, a direct message, or a webhook destination. */
+  /** A Collection, a Group, or a webhook destination. */
   target: string;
   action: "change" | "find" | "post" | "notify" | "wake" | "read" | "send-http";
   /** The place of the http step among all the automation's steps, for a send-http hold. */
@@ -1527,7 +1522,7 @@ export class CollectionAutomations {
   private timeouts = new Map<string, number>();
   private readonly pendingCircuitBreakers = new Map<string, StoredCircuitBreaker>();
   /**
-   * The Groups and direct messages automations post to, as the last roster
+   * The Groups automations post to, as the last roster
    * found them. Reach reads it; a run reads its own.
    */
   private chat: ChatDirectory | null = null;
@@ -2803,7 +2798,6 @@ export class CollectionAutomations {
         ? null
         : await this.options.chat.directory(roster, {
             groups: new Set(listed.map(({ slug }) => slug)),
-            people: new Set(),
           });
     const collection = collectionNamed(collectionPath);
     return listed.map(({ name, slug }) => {
@@ -2831,7 +2825,7 @@ export class CollectionAutomations {
         codeFiles: [],
         steps: [
           { kind: "read-group", group },
-          { kind: "post", target: "group", group },
+          { kind: "post", group },
         ],
       });
       return {
@@ -2845,11 +2839,11 @@ export class CollectionAutomations {
   }
 
   /**
-   * The people a Direct message or a Notify step in this Collection can
-   * name: this computer's person, and each person who accepted one of the
-   * workspace's shares, as the roster already lists them. Each comes with
-   * the reason a saved step's run would give when it cannot reach them.
-   * Names and reasons only; it reads no message.
+   * The people a Notify step in this Collection can name: this computer's
+   * person, and each person who accepted one of the workspace's shares, as the
+   * roster already lists them. Each comes with the reason a saved step's run
+   * would give when it cannot reach them. Names and reasons only; it reads no
+   * message.
    */
   async peopleFor(collectionPath: string): Promise<CollectionAutomationPeople> {
     await this.ready();
@@ -2878,29 +2872,23 @@ export class CollectionAutomations {
     );
     const ids = [...new Set([...(you === null ? [] : [you]), ...others])];
     if (ids.length === 0) return { status: "listed", people: [] };
-    // The directory reads a direct message only for the people it is asked about.
-    const chat = await this.options.chat.directory(roster, {
-      groups: new Set(),
-      people: new Set(ids),
-    });
+    const chat = await this.options.chat.directory(roster, { groups: new Set() });
     // A run waits for the engine then too.
     if (chat === null)
       return { status: "waiting", reason: "dohc could not read this workspace's chats." };
     const people = ids.map((userId) => {
       const name = chat.person(userId);
-      const dm = userId === you ? { problem: DIRECT_MESSAGE_TO_YOU } : chat.directMessage(userId);
       const recipient = chat.noticeRecipient(userId);
-      const [sent, noticed] = checkAutomationReach(roster, {
+      const [noticed] = checkAutomationReach(roster, {
         id: "",
         collection,
         codeFiles: [],
-        steps: [directMessageReach(chat, userId), { kind: "notify", person: { userId, name } }],
+        steps: [{ kind: "notify", person: { userId, name } }],
       });
       return {
         userId,
         name,
         you: userId === you,
-        dmStopped: "problem" in dm ? dm.problem : sent && !sent.allowed ? sent.reason : null,
         noticeStopped:
           "problem" in recipient
             ? recipient.problem
@@ -6675,7 +6663,7 @@ export class CollectionAutomations {
       // Only Groups are read, so no roster is needed.
       const directory = await this.options.chat.directory(
         { kind: "owner", ownerUserId: null, grants: [] },
-        { groups, people: new Set() },
+        { groups },
       );
       if (directory) {
         this.groups = directory;
@@ -7582,6 +7570,48 @@ export class CollectionAutomations {
     return runs.some((run) => run.outcome?.state !== "done" && !run.superseded);
   }
 
+  /**
+   * If a claim whose YAML no longer parses has an unfinished run with an unsent
+   * retired direct-message effect, fails the run cleanly so it does not settle
+   * as done while keeping earlier saved writes available for History and Undo.
+   */
+  private async failRetiredDirectMessageRun(
+    claim: Pick<AutomationClaim, "automationId" | "claimId" | "run">,
+  ): Promise<ClaimAction | null> {
+    const { runs } = await this.options.store.runsOf(claim.automationId, claim.claimId);
+    for (const saved of runs) {
+      if (saved.superseded || saved.outcome?.state === "done") continue;
+      const pending = saved.steps
+        .flatMap((step) => step.effects.map((effect) => ({ ordinal: step.ordinal, effect })))
+        .slice(saved.durableEffects);
+      let retired: { ordinal: number } | null = null;
+      for (const entry of pending) {
+        if (entry.effect.kind !== "message" || entry.effect.to.kind !== "direct-message") continue;
+        if (await this.options.chat.hasMessage(entry.effect.messageId)) continue;
+        retired = entry;
+        break;
+      }
+      if (!retired) continue;
+      await this.options.store.save({
+        ...saved,
+        outcome: {
+          state: "failed",
+          error: RETIRED_DIRECT_MESSAGE_ERROR,
+          run: claim.run,
+          step: retired.ordinal,
+        },
+        finishedAtMs: this.nowMs(),
+      });
+      return {
+        kind: "settle",
+        input: { state: "failed", error: RETIRED_DIRECT_MESSAGE_ERROR },
+        outcome: "failed",
+        settled: () => this.afterSettle(),
+      };
+    }
+    return null;
+  }
+
   private async execute(held: HeldClaim, stop: AbortSignal): Promise<ClaimAction | null> {
     try {
       return await this.executeHeld(held, stop);
@@ -7651,6 +7681,10 @@ export class CollectionAutomations {
       // The automation is gone or off, so its subscription is stale.
       if (id !== null && !this.isSubscribed(held))
         void this.enqueue(() => this.dropStaleSubscription(held));
+      if (automation === null) {
+        const retired = await this.failRetiredDirectMessageRun(claim);
+        if (retired !== null) return retired;
+      }
       return {
         kind: "settle",
         input: { state: "done" },

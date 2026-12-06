@@ -213,8 +213,7 @@ describe("durable replay boundaries", () => {
       body: "Hello",
       name,
       channelWireId: name,
-      to: { kind: "direct-message" as const, userId: name, threadId: name },
-      byFormula: false,
+      to: { kind: "group" as const, channelId: name, lane: "posts" as const },
     }));
     f.backend.step = (async () => ({ step: { ordinal: 0, effects } })) as StepBackend["step"];
     f.dependencies.store.appendStep = async () => {
