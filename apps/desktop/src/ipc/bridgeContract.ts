@@ -514,6 +514,9 @@ export const WorkspaceActivatedMessage = z
 export type WorkspaceActivatedMessage = z.infer<typeof WorkspaceActivatedMessage>;
 export const WorkspaceActivated = WorkspaceSummary.extend({
   file: PATH_STRING.optional(),
+  // An app Play Workshop Island just put in this workspace: open its tab and
+  // review it, staged with its Collection.
+  seededApp: PATH_STRING.optional(),
   message: WorkspaceActivatedMessage.optional(),
 });
 
@@ -9697,6 +9700,26 @@ export const workspaceFolderNameOperations = {
   },
 } as const satisfies OperationTable;
 
+// Play Workshop Island, on the workspace manager. Offered where local apps run.
+export const workshopIslandOperations = {
+  workshopIslandOffered: {
+    capabilityId: "workspace.example.offer.read",
+    scope: "device",
+    channel: "desktop:workshop-island-offered",
+    payload: z.object({}).strict(),
+    result: z.boolean(),
+    guard: "trusted-sender",
+  },
+  playWorkshopIsland: {
+    capabilityId: "workspace.example.create",
+    scope: "device",
+    channel: "desktop:play-workshop-island",
+    payload: z.object({}).strict(),
+    result: WorkspaceSummary,
+    guard: "trusted-sender",
+  },
+} as const satisfies OperationTable;
+
 export const SystemReducedMotionResult = z.boolean();
 
 export const systemMotionOperations = {
@@ -9785,6 +9808,7 @@ export interface DohcDesktopBridge
     OperationBridge<typeof agentRunHistoryOperations>,
     OperationBridge<typeof heldChangeOperations>,
     OperationBridge<typeof workspaceFolderNameOperations>,
+    OperationBridge<typeof workshopIslandOperations>,
     OperationBridge<typeof systemMotionOperations>,
     OperationBridge<typeof updateOperations>,
     OperationBridge<typeof systemPrivacySettingsOperations>,
@@ -10136,6 +10160,7 @@ export interface DohcDesktopBridge
       workspace: WorkspaceSummary,
       file?: string,
       message?: WorkspaceActivatedMessage,
+      seededApp?: string,
     ) => void,
   ): () => void;
   // A folder failure is waiting: take it with takeWorkspacePathOpenFailures.

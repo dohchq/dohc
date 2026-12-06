@@ -187,6 +187,8 @@
   "desktop:get-folder-app": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "app.recognition.read" },
   "desktop:suggest-workspace-folder-name": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "workspace.name.suggest" },
   "desktop:get-system-reduced-motion": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "device.motion.read" },
+  "desktop:workshop-island-offered": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "workspace.example.offer.read" },
+  "desktop:play-workshop-island": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "workspace.example.create" },
   "desktop:open-system-privacy-settings": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "device.privacy.open" },
   "desktop:check-for-updates": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "device.update.check" },
   "desktop:download-update": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "device.update.download" },

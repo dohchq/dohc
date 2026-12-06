@@ -365,6 +365,8 @@
   "work.link.resolve",
   "work.reference.describe",
   "work.reference.make",
+  "workspace.example.create",
+  "workspace.example.offer.read",
   "workspace.list",
   "workspace.name.suggest",
   "workspace.notes.convert",
