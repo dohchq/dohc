@@ -284,15 +284,16 @@ describe("workspace home", () => {
     const onOpen = vi.fn();
     renderStart({
       onOpen,
-      apps: [{ root: "apps/trip", name: "Trip planner", tabPath: "tab://app/apps%2Ftrip" }],
-      collections: [
-        { path: "Budget", name: "Budget", tabPath: "tab://collection/Budget", recordCount: 12 },
-      ],
+      apps: [{ name: "Trip planner", tabPath: "tab://app/apps%2Ftrip" }],
+      collections: [{ name: "Budget", tabPath: "tab://collection/Budget" }],
     });
     const band = within(screen.getByRole("region", { name: "Apps and Collections" }));
     const [app, collection] = band.getAllByRole("button");
-    expect(collection!.textContent).toBe("Budget12 records");
+    expect(collection!.textContent).toBe("Budget");
     fireEvent.click(app!);
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 1 });
+    fireEvent(collection!, down);
+    expect(down.defaultPrevented).toBe(true);
     fireEvent(collection!, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
     fireEvent(collection!, new MouseEvent("auxclick", { bubbles: true, button: 2 }));
     expect(onOpen.mock.calls).toEqual([["tab://app/apps%2Ftrip"], ["tab://collection/Budget"]]);

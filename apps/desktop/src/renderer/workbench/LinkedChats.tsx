@@ -79,9 +79,6 @@ type ThreadsState =
   | { status: "unavailable"; key: string }
   | { status: "ready"; key: string; fileObjectId: string | null; threads: ChatThreadRecord[] };
 
-// The last section request acted on. It outlives the panel, so a remount never takes focus again.
-let focusedNonce: number | null = null;
-
 const SECTIONS_OPEN: Record<AboutSectionId, boolean> = {
   access: true,
   chats: true,
@@ -164,6 +161,7 @@ export function LinkedChatsPanel(props: {
     path: string;
     workspaceId: string;
   } | null;
+  onFocusSectionHandled?: () => void;
 }) {
   const { workspaceId, filePath } = props;
   const threadsKey = `${workspaceId}\0${filePath ?? ""}`;
@@ -175,19 +173,33 @@ export function LinkedChatsPanel(props: {
     access: useRef<HTMLButtonElement>(null),
     chats: useRef<HTMLButtonElement>(null),
   };
-  const focusSection = props.focusSection ?? null;
-  useEffect(() => {
-    if (!focusSection || focusSection.nonce === focusedNonce) return;
-    if (focusSection.workspaceId !== workspaceId || focusSection.path !== filePath) return;
-    focusedNonce = focusSection.nonce;
-    setSectionsOpen((current) => ({ ...current, [focusSection.id]: true }));
-    toggles[focusSection.id].current?.focus();
-  });
   const readOnlyReason = props.readOnly;
   const readOnly = readOnlyReason !== undefined;
   const [threadsState, setThreadsState] = useState<ThreadsState>({ status: "loading" });
   const [activeThread, setActiveThread] = useState<ChatThreadRecord | null>(null);
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
+  const focusSection = props.focusSection ?? null;
+  const onFocusSectionHandled = props.onFocusSectionHandled;
+  const pendingFocus = useRef<"access" | "chats" | null>(null);
+  useEffect(() => {
+    if (!focusSection) return;
+    if (focusSection.workspaceId !== workspaceId || focusSection.path !== filePath) return;
+    pendingFocus.current = focusSection.id;
+    setActiveThread(null);
+    setMessages([]);
+    setSectionsOpen((current) =>
+      current[focusSection.id] ? current : { ...current, [focusSection.id]: true },
+    );
+    onFocusSectionHandled?.();
+  }, [filePath, focusSection, onFocusSectionHandled, workspaceId]);
+  useEffect(() => {
+    if (!pendingFocus.current || activeThread !== null) return;
+    const target = toggles[pendingFocus.current].current;
+    if (target) {
+      pendingFocus.current = null;
+      target.focus();
+    }
+  });
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [scrollTarget, setScrollTarget] = useState<{
     token: number;

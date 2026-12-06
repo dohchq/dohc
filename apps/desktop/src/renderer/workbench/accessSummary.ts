@@ -29,16 +29,19 @@ export function summarizePageAccess(
   const isReceived =
     opts.receivedShare || kind === "received-own-grant" || kind === "received-account";
   if (kind === "unavailable" || answer.freshness === "unknown") return UNKNOWN;
-  if (answer.freshness !== "fresh") return { label: "May be out of date", tone: "warn" };
   if (isReceived) {
     const own = answer.rows.filter((row) => row.kind === "share" && row.via === "received");
     const active = own.find((row) => row.kind === "share" && row.status === "active");
-    if (active?.kind === "share" && active.access !== null)
-      return { label: `You can ${can(active.access)}`, tone: "neutral" };
+    if (active?.kind === "share" && active.access !== null) {
+      return answer.freshness === "fresh"
+        ? { label: `You can ${can(active.access)}`, tone: "neutral" }
+        : { label: "May be out of date", tone: "warn" };
+    }
     return own.some((row) => row.kind === "share" && row.status !== "damaged")
       ? { label: "Access ended", tone: "muted" }
       : UNKNOWN;
   }
+  if (answer.freshness !== "fresh") return { label: "May be out of date", tone: "warn" };
   if (!opts.online || !opts.signedIn || !answer.coverage.complete) return UNKNOWN;
   if (listsOnlyOwner(answer)) return { label: "Only you", tone: "neutral" };
   // Ended and damaged grants stay listed, but give no one access.

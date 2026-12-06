@@ -41,6 +41,7 @@ function stubBridge(overrides: Record<string, unknown> = {}) {
       nextCursor: null,
     }),
     getObjectAccess: vi.fn().mockResolvedValue(ONLY_OWNER),
+    requestAccessRefresh: vi.fn().mockResolvedValue({ status: "refreshed" }),
     ...overrides,
   };
   vi.stubGlobal("dohcDesktop", bridge);
@@ -127,4 +128,40 @@ it("hides the change while History is still taking changes in", async () => {
   await waitFor(() => expect(listEngineMoments).toHaveBeenCalledTimes(1));
   await listEngineMoments.mock.results[0]!.value;
   expect(screen.queryByTestId("page-provenance")).toBeNull();
+});
+
+it("refreshes Access after the Share dialog closes so Only you does not stay stale", async () => {
+  const withLink: AccessAnswer = {
+    ...ONLY_OWNER,
+    rows: [
+      {
+        kind: "share",
+        shareId: "s1",
+        grantId: "g1",
+        via: "link",
+        granterUserId: "owner",
+        granterEmail: "owner@example.com",
+        recipientUserId: null,
+        recipientEmail: null,
+        subjectName: null,
+        sharerName: null,
+        selector: { paths: ["docs/plan.md"], versionId: null },
+        access: "view",
+        status: "active",
+        generation: 1,
+      },
+    ],
+  };
+  const bridge = stubBridge();
+  const { rerender } = render(<Strip historyEnabled={false} isActiveDocument sharing={false} />);
+  expect((await screen.findByTestId("page-provenance-access")).textContent).toBe("Only you");
+  expect(bridge.listFileChats).not.toHaveBeenCalled();
+
+  rerender(<Strip historyEnabled={false} isActiveDocument sharing />);
+  bridge.getObjectAccess.mockResolvedValueOnce(withLink);
+  rerender(<Strip historyEnabled={false} isActiveDocument sharing={false} />);
+  await waitFor(() => expect(bridge.requestAccessRefresh).toHaveBeenCalledTimes(1));
+  expect((await screen.findByTestId("page-provenance-access")).textContent).toBe(
+    "Anyone with the link can view",
+  );
 });

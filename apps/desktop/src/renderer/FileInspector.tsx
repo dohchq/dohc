@@ -361,7 +361,11 @@ type FileInspectorProps = {
   recordBody?: boolean;
   // A page's strip of its latest change, access and comments, shown once both opens are passed.
   onOpenMomentDiff?: (momentId: string, path: string) => void;
-  onOpenAboutSection?: (section: "access" | "chats", path: string) => void;
+  onOpenAboutSection?: (section: "access" | "chats", path: string, groupId?: string) => void;
+  groupId?: string;
+  isActiveDocument?: boolean;
+  sharing?: boolean;
+  sharesRevision?: number;
   online?: boolean;
   signedIn?: boolean;
   historyEnabled?: boolean;
@@ -1031,8 +1035,13 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
                   signedIn={props.signedIn ?? false}
                   receivedShare={props.receivedShare ?? false}
                   refreshKey={props.refreshKey}
+                  sharing={props.sharing}
+                  sharesRevision={props.sharesRevision}
+                  isActiveDocument={props.isActiveDocument}
                   onOpenMomentDiff={props.onOpenMomentDiff}
-                  onOpenAboutSection={(section) => props.onOpenAboutSection?.(section, props.path)}
+                  onOpenAboutSection={(section) =>
+                    props.onOpenAboutSection?.(section, props.path, props.groupId)
+                  }
                 />
               ) : null
             }

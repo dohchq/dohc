@@ -1,5 +1,5 @@
 import { Lock, MessageSquare, Users } from "lucide-react";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { bridge } from "../bridge";
 import { cornerTime, relativeTime } from "../relativeTime";
 import { ROW_PRESS } from "../ui/controls";
@@ -51,6 +51,11 @@ export function PageProvenanceStrip(props: {
   receivedShare: boolean;
   // Changes with workspace activity, so the latest change follows edits.
   refreshKey?: number | undefined;
+  // Share dialog open state and share removal count keep Access fresh after sharing.
+  sharing?: boolean | undefined;
+  sharesRevision?: number | undefined;
+  // True when About/FileCommentsReader already owns this page's comment read.
+  isActiveDocument?: boolean | undefined;
   onOpenMomentDiff: (momentId: string, path: string) => void;
   onOpenAboutSection: (section: "access" | "chats") => void;
 }) {
@@ -71,29 +76,58 @@ export function PageProvenanceStrip(props: {
     load: () => bridge().listEngineMoments({ workspaceId, objectId: objectId!, limit: 1 }),
     manual: true,
   });
+  const refreshNextAccess = useRef(false);
   const access = useWorkspaceQuery(session, {
-    key: JSON.stringify(["provenance-access", workspaceId, path]),
-    load: () =>
-      bridge().getObjectAccess({ workspaceId, ref: { kind: "path", path, versionId: null } }),
+    key: JSON.stringify(["provenance-access", workspaceId, path, props.sharesRevision ?? 0]),
+    load: async () => {
+      if (refreshNextAccess.current) {
+        refreshNextAccess.current = false;
+        await bridge()
+          .requestAccessRefresh({ workspaceId, reason: "access-expand" })
+          .catch(() => undefined);
+      }
+      return bridge().getObjectAccess({
+        workspaceId,
+        ref: { kind: "path", path, versionId: null },
+      });
+    },
     manual: true,
   });
   const [readChats, readMoments, readAccess] = [listed.retry, moments.retry, access.retry];
-  const unpublished = published === undefined;
-  useEffect(() => void (unpublished && readChats()), [unpublished, readChats]);
+  const needsFallbackChats = published === undefined && !props.isActiveDocument;
+  useEffect(
+    () => void (needsFallbackChats && readChats()),
+    [needsFallbackChats, props.refreshKey, readChats],
+  );
   useEffect(
     () => void (historyEnabled && objectId !== null && readMoments()),
     [historyEnabled, objectId, props.refreshKey, readMoments],
   );
-  useEffect(
-    () => void (accessEnabled && readAccess()),
-    [accessEnabled, props.online, props.signedIn, readAccess],
-  );
+  const sharing = props.sharing === true;
+  const wasSharing = useRef(sharing);
+  useEffect(() => {
+    const shareClosed = wasSharing.current && !sharing;
+    wasSharing.current = sharing;
+    if (shareClosed) refreshNextAccess.current = true;
+    if (accessEnabled) void readAccess();
+  }, [
+    accessEnabled,
+    props.online,
+    props.signedIn,
+    props.refreshKey,
+    props.sharesRevision,
+    sharing,
+    readAccess,
+  ]);
 
   const moment =
     historyEnabled && moments.value && !("status" in moments.value)
       ? moments.value.moments[0]
       : undefined;
-  const summary = accessEnabled && access.value ? summarizePageAccess(access.value, props) : null;
+  const summary =
+    accessEnabled && !access.pending && access.value
+      ? summarizePageAccess(access.value, props)
+      : null;
   const name = moment ? (engineMomentAuthorName(moment) ?? engineOriginLabel(moment.origin)) : "";
   const AccessIcon = summary?.label === "Only you" ? Lock : Users;
   if (!moment && !summary && threadCount === 0) return null;

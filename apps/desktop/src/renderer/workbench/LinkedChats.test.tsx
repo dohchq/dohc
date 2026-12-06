@@ -1546,21 +1546,53 @@ describe("LinkedChatsPanel reads that fail", () => {
     expect(screen.queryByTestId("linked-chat-gone")).toBeNull();
   });
 
-  it("expands and focuses the requested About section for the matching page", async () => {
+  it("expands a collapsed section, exits an open thread, and focuses the section toggle", async () => {
     bridgeMock.listFileChats.mockResolvedValue({
       fileObjectId: "object-1",
       threads: [searchThread],
     });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [said] });
     const onError = vi.fn();
-    render(
+    const onHandled = vi.fn();
+    const view = render(
+      <LinkedChatsPanel
+        workspaceId="workspace-1"
+        filePath="docs/plan.md"
+        onError={onError}
+        onFocusSectionHandled={onHandled}
+      />,
+    );
+    const chatsButton = await screen.findByRole("button", { name: /Comments/i });
+    fireEvent.click(chatsButton);
+    expect(chatsButton.getAttribute("aria-expanded")).toBe("false");
+
+    view.rerender(
       <LinkedChatsPanel
         workspaceId="workspace-1"
         filePath="docs/plan.md"
         onError={onError}
         focusSection={{ id: "chats", nonce: 1, path: "docs/plan.md", workspaceId: "workspace-1" }}
+        onFocusSectionHandled={onHandled}
       />,
     );
-    const chatsButton = await screen.findByRole("button", { name: /Comments/i });
     await waitFor(() => expect(chatsButton.getAttribute("aria-expanded")).toBe("true"));
+    expect(document.activeElement).toBe(chatsButton);
+    expect(onHandled).toHaveBeenCalledTimes(1);
+
+    // Entering a thread hides section toggles; a new focusSection exits it and focuses the toggle.
+    fireEvent.click(await screen.findByText("Plan discussion"));
+    await screen.findByText("the comet tail");
+    view.rerender(
+      <LinkedChatsPanel
+        workspaceId="workspace-1"
+        filePath="docs/plan.md"
+        onError={onError}
+        focusSection={{ id: "chats", nonce: 2, path: "docs/plan.md", workspaceId: "workspace-1" }}
+        onFocusSectionHandled={onHandled}
+      />,
+    );
+    await waitFor(() => expect(screen.queryByText("the comet tail")).toBeNull());
+    expect(document.activeElement).toBe(await screen.findByRole("button", { name: /Comments/i }));
+    expect(onHandled).toHaveBeenCalledTimes(2);
   });
 });

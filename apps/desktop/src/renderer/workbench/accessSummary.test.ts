@@ -94,8 +94,12 @@ describe("summarizePageAccess for a received share", () => {
     );
   });
 
-  it("says when that grant ended, and claims nothing it cannot see", () => {
+  it("says when that grant ended, even when main marks ended answers stale", () => {
     expect(label(received({ status: "revoked" }))).toBe("Access ended");
+    expect(label({ ...received({ status: "revoked" }), freshness: "stale" })).toBe("Access ended");
+    expect(label({ ...received({ access: "edit" }), freshness: "stale" })).toBe(
+      "May be out of date",
+    );
     expect(label(received({ status: "damaged" }))).toBe("Access unknown");
     expect(
       label(

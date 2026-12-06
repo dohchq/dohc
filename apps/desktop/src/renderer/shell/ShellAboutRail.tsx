@@ -70,6 +70,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
   accessContext: LinkedChatsPanelProps["accessContext"];
   // A page's strip asks About to open its Access or Comments.
   focusSection?: LinkedChatsPanelProps["focusSection"];
+  onFocusSectionHandled?: LinkedChatsPanelProps["onFocusSectionHandled"];
 }) {
   const {
     wb,
@@ -99,6 +100,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
     aboutNotices,
     accessContext,
     focusSection,
+    onFocusSectionHandled,
   } = props;
   // A conversation tab's page says what About shows for it. A shared view
   // has no conversations, so its About stays on files. A chat search hit
@@ -200,6 +202,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
               notices={aboutNotices}
               accessContext={accessContext}
               focusSection={focusSection ?? null}
+              onFocusSectionHandled={onFocusSectionHandled}
             />
           </PreloadableFallback>
         )}

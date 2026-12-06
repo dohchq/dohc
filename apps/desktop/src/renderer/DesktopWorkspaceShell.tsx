@@ -5580,13 +5580,15 @@ function WorkspaceShell(props: {
     openVirtualTab(HOME_TAB_PATH, false, openTabOnce);
   }, [openVirtualTab]);
   const openAboutSection = useCallback(
-    (id: "access" | "chats", path: string) => {
+    (id: "access" | "chats", path: string, groupId?: string) => {
       mutateWb((state) => {
-        const owner = state.editorGroups.find((g) => g.tabs.some((t) => t.path === path));
+        const owner =
+          (groupId ? state.editorGroups.find((g) => g.id === groupId) : undefined) ??
+          state.editorGroups.find((g) => g.activeTab === path) ??
+          state.editorGroups.find((g) => g.tabs.some((t) => t.path === path));
         let next = state.aboutVisible ? state : { ...state, aboutVisible: true };
         if (owner) {
-          if (owner.activeTab !== path) next = activateTab(next, path, owner.id);
-          if (next.activeEditorGroup !== owner.id) next = focusEditorGroup(next, owner.id);
+          next = activateTab(next, owner.id, path);
         }
         return next;
       });
@@ -5594,6 +5596,7 @@ function WorkspaceShell(props: {
     },
     [mutateWb, workspaceId],
   );
+  const clearAboutFocusSection = useCallback(() => setAboutFocusSection(null), []);
   // Opening it again goes to the open tab, in any group.
   const openVersionsTab = useCallback(() => {
     openVirtualTab(VERSIONS_TAB_PATH, false, openTabOnce);
@@ -5804,9 +5807,13 @@ function WorkspaceShell(props: {
     [openChatThreadInPanel, openChatsNavInTab, openChatsTab],
   );
   const openGraphChatThread = useCallback(
-    (node: GraphNode) => {
+    (node: GraphNode, openIn?: "tab" | "default") => {
       const target = graphChatOpenTarget(node);
       if (target.surface === "file") {
+        if (openIn === "tab") {
+          setPendingOpen({ to: "chat", thread: target.thread.id });
+          return;
+        }
         openChatThreadInPanel(target.thread);
         return;
       }
@@ -6080,8 +6087,18 @@ function WorkspaceShell(props: {
   // Search-result click: open + land at the line (source mode this phase);
   // chat results open in About instead.
   const openSearchResult = useCallback(
-    (path: string, line: number, _column: number, entry?: SearchResultsEventEntry) => {
+    (
+      path: string,
+      line: number,
+      _column: number,
+      entry?: SearchResultsEventEntry,
+      openIn?: "tab" | "default",
+    ) => {
       if (entry?.surface === "chat" && entry.threadId) {
+        if (openIn === "tab") {
+          setPendingOpen({ to: "chat", thread: entry.threadId });
+          return;
+        }
         const now = Date.now();
         openChatThreadInPanel({
           id: entry.threadId,
@@ -7656,13 +7673,6 @@ function WorkspaceShell(props: {
   );
   const commands = useMemo<Command[]>(() => {
     const platform = bridge().platform;
-    const tabOpeners: Partial<Record<CommandId, () => void>> = {
-      "open-home": openHomeTab,
-      "show-graph": openGraphTab,
-      "show-history": openHistoryTab,
-      "open-versions": openVersionsTab,
-      "whats-new": () => openVirtualTab(WHATS_NEW_TAB_PATH),
-    };
     return paletteCommandRows(commandContext).map((row) => ({
       id: row.id,
       label: row.label,
@@ -7673,17 +7683,8 @@ function WorkspaceShell(props: {
         ? shortcutText(row.id as ShortcutId, platform)
         : undefined,
       run: () => runCommand(row.id, true),
-      ...(tabOpeners[row.id] ? { openInTab: tabOpeners[row.id] } : {}),
     }));
-  }, [
-    commandContext,
-    openGraphTab,
-    openHistoryTab,
-    openHomeTab,
-    openVersionsTab,
-    openVirtualTab,
-    runCommand,
-  ]);
+  }, [commandContext, runCommand]);
   // The start surface's tiles: each kind's existing create action, where the
   // workspace allows it.
   const createsApps = commandContext.shareView === null;
@@ -8686,79 +8687,78 @@ function WorkspaceShell(props: {
     },
     [openAppTab, openFile, openVirtualTab],
   );
-  const homeApps: readonly HomeApp[] =
-    workspaceApps.state.status === "ready" && workspaceApps.state.workspaceId === workspaceId
-      ? workspaceApps.state.apps.map((app) => ({
-          root: app.root,
-          name: app.title,
-          icon: app.icon,
-          tabPath: siteTabPath(app.root),
-        }))
-      : [];
-  const homeCollections: readonly HomeCollection[] = [
-    ...[...collectionFolders].map((path) => ({
-      path,
-      name: path.split("/").pop() || path,
-      icon: folderIcons.get(path),
-      tabPath: collectionTabPath(path),
-    })),
-    ...dataCollections
-      .filter((c) => !c.archived && c.datasetPath !== null)
-      .map((c) => ({
-        path: c.datasetPath!,
-        name: c.name,
-        icon: c.icon,
-        tabPath: transactionalCollectionTabPath(c.datasetPath!, c.tableId),
+  const renderHomeCanvas = () => {
+    const homeApps: HomeApp[] =
+      workspaceApps.state.status === "ready" && workspaceApps.state.workspaceId === workspaceId
+        ? workspaceApps.state.apps.map((app) => ({
+            name: app.title,
+            icon: app.icon,
+            tabPath: siteTabPath(app.root),
+          }))
+        : [];
+    const homeCollections: HomeCollection[] = [
+      ...[...collectionFolders].map((path) => ({
+        name: path.split("/").pop() || path,
+        icon: folderIcons.get(path),
+        tabPath: collectionTabPath(path),
       })),
-  ];
-  const workspaceHeldFiles = heldFiles?.filter((file) => file.workspaceId === workspaceId) ?? [];
-  const homeAttention: HomeAttention = {
-    proposalCount: shareProposals.length,
-    onReviewProposal: shareProposals[0]
-      ? () => setReviewProposalId(shareProposals[0].proposalId)
-      : undefined,
-    conflictCount: syncStatus?.state === "conflict" ? (syncStatus.conflictCount ?? 0) : 0,
-    onReviewConflicts: () => setConflictReviewOpen(true),
-    heldCount: workspaceHeldFiles.length,
-    onReviewHeld: workspaceHeldFiles[0] ? () => openFile(workspaceHeldFiles[0].path) : undefined,
+      ...dataCollections
+        .filter((c) => !c.archived && c.datasetPath !== null)
+        .map((c) => ({
+          name: c.name,
+          icon: c.icon,
+          tabPath: transactionalCollectionTabPath(c.datasetPath!, c.tableId),
+        })),
+    ];
+    const workspaceHeldFiles = heldFiles?.filter((file) => file.workspaceId === workspaceId) ?? [];
+    const homeAttention: HomeAttention = {
+      proposalCount: shareProposals.length,
+      onReviewProposal: shareProposals[0]
+        ? () => setReviewProposalId(shareProposals[0].proposalId)
+        : undefined,
+      conflictCount: syncStatus?.state === "conflict" ? (syncStatus.conflictCount ?? 0) : 0,
+      onReviewConflicts: () => setConflictReviewOpen(true),
+      heldCount: workspaceHeldFiles.length,
+      onReviewHeld: workspaceHeldFiles[0] ? () => openFile(workspaceHeldFiles[0].path) : undefined,
+    };
+    const homeShareBanner = shareView
+      ? {
+          granter: shareSenderShort,
+          accessLabel:
+            shareAccess === "edit"
+              ? "Can edit"
+              : shareAccess === "comment"
+                ? "Can comment"
+                : "Can view",
+          ended: shareViewEnded,
+          damaged: shareViewDamaged,
+        }
+      : null;
+    return (
+      <EmptyEditorGroup
+        platform={bridge().platform}
+        create={startActions}
+        recent={wb.recentFiles}
+        files={fileListingCommit ? files : null}
+        onOpen={openHomeTarget}
+        workspaceName={workspaceName(props.workspace)}
+        onShare={shareView ? undefined : () => openSharing({ lane: "granted", shareId: null })}
+        needsAttention={homeAttention}
+        apps={homeApps}
+        collections={homeCollections}
+        shareBanner={homeShareBanner}
+        onConnectAgent={commandHandlers["settings-agents"]}
+        onDropFiles={
+          isCommandAvailable("import-files", commandContext) ? importDroppedFiles : undefined
+        }
+        onImportFiles={
+          isCommandAvailable("import-files", commandContext)
+            ? () => void importFiles("start-surface")
+            : undefined
+        }
+      />
+    );
   };
-  const homeShareBanner = shareView
-    ? {
-        granter: shareSenderShort,
-        accessLabel:
-          shareAccess === "edit"
-            ? "Can edit"
-            : shareAccess === "comment"
-              ? "Can comment"
-              : "Can view",
-        ended: shareViewEnded,
-        damaged: shareViewDamaged,
-      }
-    : null;
-  const homeCanvas = (
-    <EmptyEditorGroup
-      platform={bridge().platform}
-      create={startActions}
-      recent={wb.recentFiles}
-      files={fileListingCommit ? files : null}
-      onOpen={openHomeTarget}
-      workspaceName={workspaceName(props.workspace)}
-      onShare={shareView ? undefined : () => openSharing({ lane: "granted", shareId: null })}
-      needsAttention={homeAttention}
-      apps={homeApps}
-      collections={homeCollections}
-      shareBanner={homeShareBanner}
-      onConnectAgent={commandHandlers["settings-agents"]}
-      onDropFiles={
-        isCommandAvailable("import-files", commandContext) ? importDroppedFiles : undefined
-      }
-      onImportFiles={
-        isCommandAvailable("import-files", commandContext)
-          ? () => void importFiles("start-surface")
-          : undefined
-      }
-    />
-  );
   const explorerView = (
     <PendingShareMarks.Provider value={pendingShareMarks}>
       <NotVersionedMarks.Provider value={notVersionedMarks}>
@@ -10619,6 +10619,14 @@ function WorkspaceShell(props: {
                                         ? {}
                                         : { onSharePath })}
                                       recordBody={recordBody}
+                                      groupId={editorGroup.id}
+                                      isActiveDocument={
+                                        !recordBody &&
+                                        activeDocumentPath === path &&
+                                        wb.activeEditorGroup === editorGroup.id
+                                      }
+                                      sharing={aboutAccessContext.sharing === true}
+                                      sharesRevision={sharesRevision}
                                       onOpenMomentDiff={recordBody ? undefined : openMomentDiffTab}
                                       onOpenAboutSection={recordBody ? undefined : openAboutSection}
                                       online={
@@ -10695,7 +10703,7 @@ function WorkspaceShell(props: {
                                             {(() => {
                                               switch (groupTab?.kind) {
                                                 case "home":
-                                                  return homeCanvas;
+                                                  return renderHomeCanvas();
                                                 case "graph":
                                                   return (
                                                     <PreloadableFallback
@@ -11358,7 +11366,7 @@ function WorkspaceShell(props: {
                                                           editorCallbacks,
                                                           onEditorReady,
                                                         )
-                                                      : homeCanvas;
+                                                      : renderHomeCanvas();
                                                   return born && tabPath ? (
                                                     <NewPage
                                                       key={born.id}
@@ -11540,6 +11548,7 @@ function WorkspaceShell(props: {
                                 aboutNotices={aboutNotices}
                                 accessContext={aboutAccessContext}
                                 focusSection={aboutFocusSection}
+                                onFocusSectionHandled={clearAboutFocusSection}
                               />
                             ) : activeDocumentPath &&
                               fileKindForPath(activeDocumentPath).displayKind === "markdown" ? (

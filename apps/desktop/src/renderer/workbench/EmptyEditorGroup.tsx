@@ -5,6 +5,7 @@ import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { shortcutAria, shortcutText } from "../../shortcuts/shortcutRegistry";
 import { dirnameOf } from "../path";
 import { EmptyState, ROW_PRESS, SecondaryButton } from "../ui/controls";
+import { middleClick } from "../ui/middleClick";
 import { FileGlyph, KindGlyph, listedFileKind, ObjectGlyph } from "../ui/KindGlyph";
 import { fileName } from "./EditorTabs";
 import { START_TILE_ART, type StartKind } from "./StartTileArt";
@@ -72,9 +73,9 @@ function recentFiles(recent: readonly string[], files: readonly ListedFile[]): L
   return recent.flatMap((path) => listed.get(path) ?? []).slice(0, RECENT_LIMIT);
 }
 
-type Openable = { tabPath: string; name: string; icon?: string | undefined };
-export type HomeApp = Openable & { root: string };
-export type HomeCollection = Openable & { path: string; recordCount?: number | undefined };
+export type HomeItem = { tabPath: string; name: string; icon?: string | undefined };
+export type HomeApp = HomeItem;
+export type HomeCollection = HomeItem;
 export type HomeAttention = {
   proposalCount: number;
   onReviewProposal?: () => void;
@@ -84,11 +85,6 @@ export type HomeAttention = {
   onReviewHeld?: () => void;
 };
 
-const middleClick = (open: () => void) => (event: { button: number; preventDefault(): void }) => {
-  if (event.button !== 1) return;
-  event.preventDefault();
-  open();
-};
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
 export function fileTone(kind: FileKindRecord): string | undefined {
@@ -147,12 +143,8 @@ export function EmptyEditorGroup(props: {
     [a?.heldCount ?? 0, "held change", "Review", a?.onReviewHeld] as const,
   ].filter(([n]) => n > 0);
   const objects = [
-    ...(props.apps ?? []).map((app) => ({ ...app, kind: "app" as const, detail: "" })),
-    ...(props.collections ?? []).map((c) => ({
-      ...c,
-      kind: "collection" as const,
-      detail: c.recordCount === undefined ? "" : count(c.recordCount, "record"),
-    })),
+    ...(props.apps ?? []).map((app) => ({ ...app, kind: "app" as const })),
+    ...(props.collections ?? []).map((c) => ({ ...c, kind: "collection" as const })),
   ];
   const banner = props.shareBanner;
   const onShare = banner ? undefined : props.onShare;
@@ -329,7 +321,7 @@ export function EmptyEditorGroup(props: {
                   key={object.tabPath}
                   type="button"
                   onClick={() => props.onOpen(object.tabPath)}
-                  onAuxClick={middleClick(() => props.onOpen(object.tabPath))}
+                  {...middleClick(() => props.onOpen(object.tabPath))}
                   className={`flex h-12 w-full min-w-0 items-center gap-2 rounded-md border border-line px-3 text-left text-[13px] text-ink transition-colors hover:border-ink/30 hover:bg-hover ${ROW_PRESS}`}
                 >
                   <ObjectGlyph
@@ -339,9 +331,6 @@ export function EmptyEditorGroup(props: {
                     className={KIND_TONE[object.kind]}
                   />
                   <span className="min-w-0 flex-1 truncate">{object.name}</span>
-                  <span className="shrink-0 text-[12px] text-subtle tabular-nums">
-                    {object.detail}
-                  </span>
                 </button>
               ))}
             </div>
@@ -363,7 +352,7 @@ export function EmptyEditorGroup(props: {
                       type="button"
                       title={file.path.includes("/") ? file.path : undefined}
                       onClick={() => props.onOpen(file.path)}
-                      onAuxClick={middleClick(() => props.onOpen(file.path))}
+                      {...middleClick(() => props.onOpen(file.path))}
                       className="dohc-focus-row flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-muted transition-colors duration-75 hover:bg-hover hover:text-ink"
                     >
                       <FileGlyph
