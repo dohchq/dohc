@@ -2093,20 +2093,16 @@ export function createSyncRelayHandler({
           resolvePhoneCapableAccountSession,
           request,
         );
-        if (
-          session.clientKind === "phone" &&
-          !storage.showsOnPhone(session.userId, route.workspaceId)
-        ) {
+        const phone = session.clientKind === "phone";
+        if (phone && !storage.showsOnPhone(session.userId, route.workspaceId)) {
           throw notFound();
         }
-        return await respondToWorkspaceMembers(
-          request,
-          route,
-          session,
-          session.clientKind === "phone"
-            ? () => storage.showsOnPhone(session.userId, route.workspaceId)
-            : undefined,
-        );
+        return await respondToWorkspaceMembers(request, route, session, {
+          phone,
+          ...(phone
+            ? { stillAllowed: () => storage.showsOnPhone(session.userId, route.workspaceId) }
+            : {}),
+        });
       }
       if (
         route.route === "chat-runners" ||

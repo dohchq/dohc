@@ -4,10 +4,17 @@ import { useServerUnreachable } from "../workspace/serverUnreachable";
 import { SyncBand } from "./SyncBand";
 
 /** The band Chats, Home and Notices show while the open workspace's server doesn't answer, on iOS. */
-export function OfflineBand() {
+export function OfflineBand({ onRetry }: { onRetry?(): void } = {}) {
   const unreachable = useServerUnreachable();
   const body = phoneWrites ? {} : { body: syncProblemSentence.serverUnreachable };
   return unreachable ? (
-    <SyncBand problem="serverUnreachable" {...body} onRetry={unreachable.retry} />
+    <SyncBand
+      problem="serverUnreachable"
+      {...body}
+      onRetry={() => {
+        unreachable.retry();
+        onRetry?.();
+      }}
+    />
   ) : null;
 }

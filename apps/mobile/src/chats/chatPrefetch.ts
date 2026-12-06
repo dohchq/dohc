@@ -23,7 +23,7 @@ export function unreadPrefetch(writes: boolean) {
     const queued: View<unknown>[] = [];
     if (warmedChats !== data) {
       const active = sections
-        .filter((section) => section.key !== "archived" && section.key !== "direct-people")
+        .filter((section) => section.key !== "archived")
         .flatMap((section) => section.rows)
         .filter((row) => !row.direct);
       const chosen = [

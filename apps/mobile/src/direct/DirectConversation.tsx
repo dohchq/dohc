@@ -5,6 +5,7 @@ import {
   type DirectMemberPick,
   type DirectMessage,
 } from "@dohc/security-contract/direct-messages";
+import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import {
   LegendList,
   type LegendListRef,
@@ -41,13 +42,14 @@ import {
   directPersonName,
   directShownThrough,
   mergeDirectPage,
+  shouldReloadDirectHistory,
   visibleDirectReadSeq,
 } from "../server/directStore";
 import { serverName } from "../server/origin";
 import { phoneWrites } from "../server/phoneWrites";
 import { useTheme, workspaceMarkFills } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
-import { EmptyLine, HoldRow, RetryRow } from "../workspace/ListStates";
+import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useServerUnreachable } from "../workspace/serverUnreachable";
 
 const param = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
@@ -55,7 +57,7 @@ const ON_SCREEN: ViewabilityConfig = { viewAreaCoveragePercentThreshold: 1 };
 
 type HistoryState =
   | { readonly status: "loading" }
-  | { readonly status: "failed"; readonly label: string }
+  | { readonly status: "failed"; readonly cause?: string }
   | {
       readonly status: "ready";
       readonly messages: readonly DirectMessage[];
@@ -122,14 +124,19 @@ export function DirectConversationScreen() {
       ? { status: "ready", messages: [], more: false, olderLoading: false }
       : { status: "loading" },
   );
-  const historyRef = useRef(history);
-  historyRef.current = history;
+  const [needsReload, setNeedsReload] = useState(false);
   const [onScreen, setOnScreen] = useState<ReadonlySet<string>>(() => new Set());
+  const promotedIdRef = useRef<string | null>(null);
   const newestReq = useRef(0);
   const olderReq = useRef(0);
 
   useEffect(() => {
+    if (promotedIdRef.current !== null && promotedIdRef.current === activeId) {
+      promotedIdRef.current = null;
+      return;
+    }
     setOnScreen(new Set());
+    setNeedsReload(false);
     if (!direct || !activeId) {
       setHistory({ status: "ready", messages: [], more: false, olderLoading: false });
       return;
@@ -159,6 +166,7 @@ export function DirectConversationScreen() {
       try {
         const page = await direct.readMessages(activeId, before === undefined ? {} : { before });
         if (mine !== req.current || !signIn.isCurrent()) return;
+        if (before === undefined) setNeedsReload(false);
         setHistory((cur) => {
           const prev = cur.status === "ready" ? cur : null;
           const messages = mergeDirectPage(prev?.messages ?? [], page, before === undefined);
@@ -176,15 +184,14 @@ export function DirectConversationScreen() {
         });
       } catch (error) {
         if (mine !== req.current || !signIn.isCurrent()) return;
+        if (before === undefined) setNeedsReload(true);
         const problem = shownProblem(error);
         setHistory((cur) =>
           cur.status === "ready"
             ? { ...cur, olderLoading: before === undefined ? cur.olderLoading : false }
             : {
                 status: "failed",
-                label: problem
-                  ? accountWords.problem(problem, server)
-                  : "dohc could not read this conversation.",
+                cause: problem ? accountWords.problem(problem, server) : undefined,
               },
         );
       }
@@ -203,12 +210,28 @@ export function DirectConversationScreen() {
     };
   }, [activeId, load]);
 
+  useEffect(() => {
+    if (activeId && !directState.live) setNeedsReload(true);
+  }, [activeId, directState.live]);
+
   const lastSeq = conversation?.last.seq ?? 0;
   const shownThrough = history.status === "ready" ? directShownThrough(history.messages) : null;
   const endSeq = history.status === "ready" ? (history.messages.at(-1)?.seq ?? 0) : 0;
   useEffect(() => {
-    if (activeId && shownThrough !== null && Math.max(lastSeq, endSeq) > shownThrough) void load();
-  }, [activeId, lastSeq, endSeq, shownThrough, load]);
+    if (
+      shouldReloadDirectHistory({
+        activeId,
+        directLive: directState.live,
+        needsReload,
+        lastSeq,
+        shownThrough,
+        endSeq,
+      })
+    ) {
+      setNeedsReload(false);
+      void load();
+    }
+  }, [activeId, directState.live, needsReload, lastSeq, shownThrough, endSeq, load]);
 
   const readThrough =
     history.status === "ready" ? visibleDirectReadSeq(history.messages, onScreen, visible) : 0;
@@ -280,12 +303,20 @@ export function DirectConversationScreen() {
         body,
         createdAtMs: Date.now(),
       };
-      if (!activeId) setActiveId(result.conversationId);
-      const prev = historyRef.current.status === "ready" ? historyRef.current : null;
-      const messages = mergeDirectPage(prev?.messages ?? [], { messages: [mine] }, false);
-      const more = prev?.more ?? false;
-      direct.cacheMessages(result.conversationId, { messages, more });
-      setHistory({ status: "ready", messages, more, olderLoading: false });
+      direct.recordSentMessage(result.conversationId, mine);
+      if (!activeId) {
+        promotedIdRef.current = result.conversationId;
+        setActiveId(result.conversationId);
+      }
+      setHistory((cur) => {
+        const prev = cur.status === "ready" ? cur : null;
+        return {
+          status: "ready",
+          messages: mergeDirectPage(prev?.messages ?? [], { messages: [mine] }, false),
+          more: prev?.more ?? false,
+          olderLoading: prev?.olderLoading ?? false,
+        };
+      });
       requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
     } catch (error) {
       if (!signIn.isCurrent()) return;
@@ -346,6 +377,7 @@ export function DirectConversationScreen() {
   }, [direct, load]);
 
   const showFooter = phoneWrites || blocked;
+  const List = showFooter ? KeyboardAwareLegendList : LegendList;
   const canSend =
     phoneWrites && draft.trim().length > 0 && !sending && !blocked && retryKey !== null;
   const showProblemBar = history.status === "ready" && directState.problem !== null && !unreachable;
@@ -376,7 +408,7 @@ export function DirectConversationScreen() {
           />
         </Stack.Toolbar>
       ) : null}
-      <OfflineBand />
+      <OfflineBand onRetry={() => void load()} />
       {showProblemBar ? (
         <View style={[styles.problem, { borderBottomColor: theme.line }]}>
           <ProblemLine
@@ -388,9 +420,13 @@ export function DirectConversationScreen() {
       {history.status === "loading" ? (
         <HoldRow />
       ) : history.status === "failed" ? (
-        <RetryRow label={history.label} onRetry={retryAll} />
+        <ScreenFailure
+          text="dohc could not read this conversation."
+          cause={history.cause}
+          onRetry={retryAll}
+        />
       ) : (
-        <LegendList
+        <List
           ref={listRef}
           data={items}
           keyExtractor={(item) => item.key}

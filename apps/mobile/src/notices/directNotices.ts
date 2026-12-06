@@ -20,7 +20,7 @@ export function presentDirectNotices(
   viewerId: string,
   conversations: readonly DirectConversation[],
   live: boolean,
-  onOpen: (conversationId: string, seq: number, name: string) => void,
+  onOpen: (conversationId: string, name: string) => void,
 ): PhoneNotice[] {
   if (!live) return [];
   return conversations.flatMap(({ conversationId, person, last, unread }) => {
@@ -47,7 +47,7 @@ export function presentDirectNotices(
         atMs: last.createdAtMs,
         read: false,
         open: "open",
-        onOpen: () => onOpen(conversationId, last.seq, name),
+        onOpen: () => onOpen(conversationId, name),
         dismissible: true,
       } satisfies PhoneNotice,
     ];

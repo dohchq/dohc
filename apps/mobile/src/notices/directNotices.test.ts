@@ -74,6 +74,16 @@ describe("presentDirectNotices", () => {
       body: "1 unread message",
     });
     rows[0]!.onOpen?.();
-    expect(onOpen).toHaveBeenCalledWith("c-1", 4, "Sam");
+    expect(onOpen).toHaveBeenCalledWith("c-1", "Sam");
+  });
+
+  it("opens a DM notice without marking read while keeping direct seq for explicit Mark read and Done", () => {
+    const navigate = vi.fn();
+    const markRead = vi.fn();
+    const rows = presentDirectNotices("u-1", [conv()], true, (id, name) => navigate(id, name));
+    rows[0]!.onOpen?.();
+    expect(navigate).toHaveBeenCalledWith("c-1", "Sam");
+    expect(markRead).not.toHaveBeenCalled();
+    expect(rows[0]!.direct).toEqual({ conversationId: "c-1", seq: 4 });
   });
 });
