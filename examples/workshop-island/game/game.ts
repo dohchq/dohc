@@ -232,7 +232,7 @@ export class Game {
     }
     // A boat in reach takes you and whatever you carry; the gull may have a say on the way.
     const boat = this.boatInReach(line);
-    if (boat) return this.board(boat);
+    if (boat) return this.gullWarns(held, this.island) ? undefined : this.board(boat);
     const face = this.facingTile();
     const water = waterAt(face.x, face.y);
     if (water) return this.putIn(held, water);
@@ -454,26 +454,17 @@ export class Game {
         this.emit({ kind: "say", topic: "tree" });
       return;
     }
-    // The gull wakes when you come near open water with something shiny, and a walk stops at the edge once.
+    // A walk onto open water with something shiny stops at the edge once.
     const held = this.heldThing();
-    const shinyNearWater =
-      held && island.is(held, "shiny") && !island.at("ledge").some((t) => island.is(t, "tasty"));
     const nextSpot = platformSpotAt(next.x, next.y);
     if (
-      shinyNearWater &&
+      held &&
       nextSpot &&
       OPEN_WATER.has(nextSpot) &&
       v.path.length &&
-      v.warned !== held.line
-    ) {
-      v.warned = held.line;
-      v.path = [];
-      v.arrival = null;
-      this.gullAlert = now;
-      this.emit({ kind: "sfx", name: "gull-cry" });
-      this.emit({ kind: "say", topic: "gull-warn" });
+      this.gullWarns(held, island)
+    )
       return;
-    }
     if (v.path.length) v.path.shift();
     const heavy = held && island.is(held, "heavy");
     const last = !v.path.length && !this.taps.length && !this.heldOrder.length;
@@ -484,6 +475,20 @@ export class Game {
     v.tile = next;
     v.moveStart = fromRest ? now : v.moveEnd;
     v.moveEnd = v.moveStart + (heavy ? 150 : 110);
+  }
+
+  // The gull wakes when you take something shiny out over open water, by foot or by boat, and warns you once.
+  private gullWarns(held: Thing, island: Island): boolean {
+    const v = this.visitor;
+    const fed = island.at("ledge").some((t) => island.is(t, "tasty"));
+    if (!island.is(held, "shiny") || fed || v.warned === held.line) return false;
+    v.warned = held.line;
+    v.path = [];
+    v.arrival = null;
+    this.gullAlert = this.now;
+    this.emit({ kind: "sfx", name: "gull-cry" });
+    this.emit({ kind: "say", topic: "gull-warn" });
+    return true;
   }
 
   private arrive(island: Island): void {

@@ -226,6 +226,8 @@ const REACTIONS: Readonly<Record<string, string>> = {
   "compass-back": "My compass! History keeps everything, you know. I mostly don't.",
   "not-own": "A copy. Looks right. The island knows its own.",
   "map-back": "The map. Look. The old causeway, under the strait.",
+  "map-pretending": "That's my map's ash, pretending. History knows which was which.",
+  "embers-pretending": "That's my embers' ash, pretending. History knows which was which.",
   "embers-back": "Not the embers. Please.",
   "embers-early": "History says it was you, line 9. Saved my compass.",
   "stones-float": "Stones, floating. You signed that?",
@@ -314,10 +316,18 @@ export function noticeChange(before: Island, after: Island): string | null {
   if (word(before, LINES.compass) === "ash" && word(after, LINES.compass) === "compass")
     return "compass-back";
   if (word(before, LINES.map) === "ash" && word(after, LINES.map) === "map") return "map-back";
+  // A guess at the piles: the wrong one rewritten into a compass.
+  for (const [line, topic] of [
+    [LINES.map, "map-pretending"],
+    [LINES.embers, "embers-pretending"],
+  ] as const)
+    if (word(before, line) === "ash" && word(after, line) === "compass") return topic;
   if (word(before, LINES.nest) === "nest" && word(after, LINES.nest) === "sticks")
     return "nest-broke";
-  if (before.line(LINES.key)?.where !== "ledge" && after.line(LINES.key)?.where === "ledge")
-    return "gull-took";
+  const taken = after
+    .at("ledge")
+    .some((thing) => after.is(thing, "shiny") && before.line(thing.line)?.where !== "ledge");
+  if (taken) return "gull-took";
   if (!before.beacon.lit && after.beacon.lit && !after.beacon.aimed) return "lens-lit";
   if (!before.beacon.aimed && after.beacon.aimed && !after.beacon.lit) return "compass-aimed";
   if (after.light === "grey" && before.light !== "grey") return "grey-dawn";

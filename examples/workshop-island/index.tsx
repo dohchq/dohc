@@ -168,6 +168,7 @@ function App() {
     introduced: new Set<number>(),
     hint: 0,
     queue: [] as Caption[],
+    showing: null as string | null,
     cut: false,
     settled: null as Island | null,
     effects: [] as Effect[],
@@ -202,6 +203,8 @@ function App() {
     (text: string | readonly string[] | null, urgent = false, beat: number | null = null) => {
       if (!text) return;
       const state = ui.current;
+      // A reaction the keeper is saying right now isn't said twice, when a step and the settled island both see it.
+      if (beat === null && text === state.showing) return;
       const lines = (typeof text === "string" ? [text] : text).map((line) => ({
         text: line,
         beat,
@@ -225,7 +228,12 @@ function App() {
         if (current && now < current.until && !stale) return current;
         state.cut = false;
         const next = state.queue.shift();
-        if (!next) return current && now < current.until + 400 && !stale ? current : null;
+        if (!next) {
+          const keep = current && now < current.until + 400 && !stale ? current : null;
+          state.showing = keep?.text ?? null;
+          return keep;
+        }
+        state.showing = next.text;
         return { ...next, start: now, until: now + Math.max(2600, next.text.length * 62) };
       });
     }, 120);

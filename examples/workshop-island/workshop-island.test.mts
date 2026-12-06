@@ -653,6 +653,34 @@ describe("Workshop Island visitor", () => {
     expect(game.thing(LINES.map)?.where).toBe("pack");
   });
 
+  it("warns once before boarding with something shiny", () => {
+    const raft = 99;
+    const things = seeds().map((thing) =>
+      thing.line === LINES.visitor
+        ? { ...thing, where: "yard" }
+        : thing.line === LINES.compass
+          ? { ...thing, where: "pack" }
+          : thing,
+    );
+    things.push({ line: raft, word: "raft", where: "north-shore", version: 1 });
+    const rules = withFlags({ raft: { floats: true, carries: true, art: "plank" } });
+    // The gull takes the compass once the crossing starts, so the ledger has to keep its writes.
+    let ledger: Thing[] = things;
+    const game = new Game(things, rules, {
+      send: async (write) => void (ledger = applyWrite(ledger, write)),
+      read: async () => ledger,
+    });
+    const said: string[] = [];
+    game.emit = (event) => void (event.kind === "say" && said.push(event.topic));
+    game.update(0, 16);
+    game.visitor.facing = "up";
+    game.interact(raft);
+    expect(game.visitor.crossing).toBeNull();
+    expect(said).toEqual(["gull-warn"]);
+    game.interact(raft);
+    expect(game.visitor.crossing?.boat).toBe(raft);
+  });
+
   it("walks onto a stepping stone with a click, rather than dropping what it carries", () => {
     const things = seeds().map((thing) =>
       thing.line === LINES.tree ? { ...thing, word: "stone", where: "stream" } : thing,
@@ -710,6 +738,10 @@ describe("Workshop Island keeper", () => {
     const key = copy.things.at(-1)!.line;
     expect(notice(copy, (play) => play.move(key, "pack").move(key, "gate"))).toBe("not-own");
     expect(copy.island.gateOpen).toBe(false);
+    const burnt = new Play().move(LINES.key, "gate");
+    expect(notice(burnt, (play) => play.rewrite(LINES.map, "compass"))).toBe("map-pretending");
+    const gull = new Play().move(LINES.visitor, "yard").move(LINES.compass, "pack");
+    expect(notice(gull, (play) => play.settled({ onOpenWater: true }))).toBe("gull-took");
 
     const carried = (word: string) =>
       stepReaction(
