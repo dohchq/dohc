@@ -4694,8 +4694,8 @@ it(
   () =>
     withSelfHostProof("self-host-seed-fidelity", async (proof) => {
       const path = "docs/fidelity.md";
-      // A note writes `__` as `**`, so this file can't seed exactly.
-      const source = "See __details__ here.\n";
+      // A note writes a reference link inline, so this file can't seed exactly.
+      const source = "See [the docs][docs].\n\n[docs]: https://e.example/docs\n";
       const note = await proof.ownerDocument(path, source, { seeded: false });
       const original = ordinaryHead(proof, note.objectId);
       const expectRefused = () =>
