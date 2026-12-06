@@ -160,6 +160,9 @@ const {
   scenario,
   profileRenderer,
   profileMain,
+  profileTrace,
+  traceStartup,
+  logpoints,
   typingTrace,
   admission,
   fixtureFiles,
@@ -183,6 +186,9 @@ const settings = {
   scenario,
   profileRenderer,
   profileMain,
+  profileTrace,
+  traceStartup,
+  logpoints,
   typingTrace,
   admission,
   fixtureFiles,
@@ -328,6 +334,9 @@ try {
       throw Error(
         "--baseline must name a complete document-size baseline receipt in the same mode",
       );
+    // Every pilot receipt is diagnostic, so only a gate refuses one.
+    if (options.documentMode === "gate" && documentBaseline.diagnostic)
+      throw Error("--baseline names a profiled receipt, which cannot decide a gate");
     receipt.documentBaseline = {
       directory: options.baseline,
       resultSha256: documentBaseline.resultSha256,
@@ -519,6 +528,60 @@ try {
   const feedUrl = `http://127.0.0.1:${feed.address().port}`;
   const env = benchmarkEnvironment(process.env, feedUrl);
   let profileOrdinal = 0;
+  // Every process's V8 samples, the renderer timeline and IPC, for --profile-trace and --trace-startup.
+  const TRACE_CATEGORIES = [
+    "toplevel",
+    "v8",
+    "v8.execute",
+    "blink.user_timing",
+    "devtools.timeline",
+    "disabled-by-default-devtools.timeline",
+    "disabled-by-default-v8.cpu_profiler",
+    "electron",
+    "mojom",
+    "ipc",
+  ];
+  const traceCounts = new Map();
+  receipt.traces = [];
+  // With --profile-trace, records a browser-wide Chromium trace around `run`. Each window name is
+  // traced at most `limit` times; the rest run untraced.
+  async function traced(page, name, run, limit = 2) {
+    const count = (traceCounts.get(name) ?? 0) + 1;
+    traceCounts.set(name, count);
+    if (!profileTrace || count > limit) return run();
+    const session = await page.context().browser().newBrowserCDPSession();
+    const complete = new Promise((resolve) => session.once("Tracing.tracingComplete", resolve));
+    await session.send("Tracing.start", {
+      transferMode: "ReturnAsStream",
+      traceConfig: { recordMode: "recordAsMuchAsPossible", includedCategories: TRACE_CATEGORIES },
+    });
+    const startedAt = Date.now();
+    let result, failure;
+    try {
+      result = await run();
+    } catch (error) {
+      failure = error;
+    }
+    const endedAt = Date.now();
+    await session.send("Tracing.end");
+    const { stream } = await complete;
+    const path = join(output, `trace-${name}-${count}.json`);
+    const chunks = [];
+    for (;;) {
+      const { data, eof, base64Encoded } = await session.send("IO.read", {
+        handle: stream,
+        size: 1 << 20,
+      });
+      chunks.push(Buffer.from(data, base64Encoded ? "base64" : "utf8"));
+      if (eof) break;
+    }
+    await session.send("IO.close", { handle: stream });
+    await session.detach();
+    await writeFile(path, Buffer.concat(chunks));
+    receipt.traces.push({ name, count, path, startedAt, endedAt });
+    if (failure) throw failure;
+    return result;
+  }
 
   async function waitUntil(read, timeout = 60000) {
     const started = performance.now();
@@ -677,6 +740,14 @@ try {
       if (/\s/.test(logFile)) throw Error("V8 diagnostic log path must have no whitespace");
       profileArgs.push(`--js-flags=--prof --logfile=${logFile}`);
     }
+    const startupTrace = join(runDir, `${phase}-startup-trace.json`);
+    if (traceStartup)
+      profileArgs.push(
+        `--trace-startup=${TRACE_CATEGORIES.join(",")}`,
+        `--trace-startup-file=${startupTrace}`,
+        "--trace-startup-duration=12",
+        "--trace-startup-format=json",
+      );
     const started = performance.now();
     const startedAt = Date.now();
     benchmarkSignal.throwIfAborted();
@@ -694,7 +765,17 @@ try {
         logs += chunk;
       });
     const exit = observeExit(child);
-    active = { child, exit, logPath, logs: () => logs, fixture, startedAt, phase, v8LogDir };
+    active = {
+      child,
+      exit,
+      logPath,
+      logs: () => logs,
+      fixture,
+      startedAt,
+      phase,
+      v8LogDir,
+      startupTrace,
+    };
     let spawnError;
     child.on("error", (error) => {
       spawnError = error;
@@ -737,6 +818,18 @@ try {
         .find((p) => p.url().includes("index.html")),
     );
     active.page = page;
+    if (logpoints) {
+      const debug = await page.context().newCDPSession(page);
+      await debug.send("Debugger.enable");
+      for (const point of JSON.parse(await readFile(logpoints, "utf8")))
+        await debug.send("Debugger.setBreakpointByUrl", {
+          urlRegex: point.urlRegex,
+          lineNumber: point.lineNumber,
+          columnNumber: point.columnNumber,
+          condition: `console.timeStamp(${JSON.stringify(point.label)}), false`,
+        });
+      active.debug = debug;
+    }
     launchStages.pageObservedMs = performance.now() - started;
     const readiness = page.evaluate(observeStartupReadiness, startupTarget);
     // Window ownership verification and renderer observation run concurrently.
@@ -804,6 +897,16 @@ try {
     return { ...active, startup };
   }
   async function shutdown(runDir, instance) {
+    // Chromium writes the startup trace once its duration ends.
+    if (traceStartup)
+      await waitUntil(
+        () =>
+          stat(instance.startupTrace).then(
+            (file) => file.size > 0,
+            () => false,
+          ),
+        60000,
+      );
     try {
       await closeOwnedPackage(instance);
     } finally {
@@ -1107,6 +1210,16 @@ try {
   }
   async function switchTo(page, index) {
     await page.getByTestId("workspace-switcher").click();
+    const option = page
+      .locator(
+        `[data-testid="workspace-switcher-option"][data-workspace-id="perf4-package-${index}"]`,
+      )
+      .getByRole("button");
+    // A trial click waits until the option is visible, stable and receives events: the menu's
+    // entrance animation has settled. The timed click then lands at once, as a person's would.
+    await option.click({ trial: true });
+    const box = await option.boundingBox();
+    if (!box) throw Error(`The switcher option for workspace-${index} has no box`);
     const priorOrdinal = await page.evaluate(() =>
       Math.max(
         0,
@@ -1131,12 +1244,7 @@ try {
       await profiler.send("Profiler.start");
     }
     const started = performance.now();
-    await page
-      .locator(
-        `[data-testid="workspace-switcher-option"][data-workspace-id="perf4-package-${index}"]`,
-      )
-      .getByRole("button")
-      .click();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     await page.waitForFunction(
       (index) =>
         document.querySelector('[data-testid="workspace-switcher"]')?.textContent?.trim() ===
@@ -1652,11 +1760,14 @@ try {
       kinds: CHAT_BURST_QUIET,
       signal: benchmarkSignal,
     });
-    const seed = await seedChat(instance, fixture.workspaces[0], runDir, {
-      title: "Burst",
-      messages: CHAT_BURST_MESSAGES,
-      log: "chat-burst.log",
-    });
+    // Traced around the posts only: a running trace keeps the app above the quiet threshold.
+    const seed = await traced(instance.page, "chat-burst", () =>
+      seedChat(instance, fixture.workspaces[0], runDir, {
+        title: "Burst",
+        messages: CHAT_BURST_MESSAGES,
+        log: "chat-burst.log",
+      }),
+    );
     const settled = await waitForQuiet({
       sample: () => snapshot(pid),
       appPid: pid,
@@ -2513,7 +2624,11 @@ try {
               ];
               data.switches = [];
               for (let n = 0; n < switches; n++) {
-                data.switches.push(await switchTo(fresh.page, n % 2 === 0 ? 1 : 0));
+                data.switches.push(
+                  await traced(fresh.page, "switch", () =>
+                    switchTo(fresh.page, n % 2 === 0 ? 1 : 0),
+                  ),
+                );
                 await json(join(output, "result.json"), receipt);
               }
               await shutdown(runDir, fresh);
@@ -2537,7 +2652,9 @@ try {
               }
               data.switches = [];
               for (const destination of [1, 0]) {
-                data.switches.push(await switchTo(fresh.page, destination));
+                data.switches.push(
+                  await traced(fresh.page, "small-switch", () => switchTo(fresh.page, destination)),
+                );
                 await json(join(output, "result.json"), receipt);
               }
               await shutdown(runDir, fresh);
@@ -2744,15 +2861,22 @@ try {
                 fixtureFiles + (scenario === "collection" ? 1 : 0),
               );
               if (scenario === "go-to" || scenario === "go-to-mixed")
-                data.goTo = await goTo(fresh.page);
+                data.goTo = await traced(fresh.page, "go-to", () => goTo(fresh.page));
               if (scenario === "command-palette")
                 data.commandPalette = await commandPalette(fresh.page);
               if (scenario === "search") {
                 data.search = await search(fresh.page);
-                data.searchTyped = await typedSearch(fresh.page);
+                data.searchTyped = await traced(fresh.page, "search-typed", () =>
+                  typedSearch(fresh.page),
+                );
               }
               if (scenario === "collection")
-                data.collection = await openCollection(fresh.page, "records");
+                data.collection = await traced(
+                  fresh.page,
+                  "collection-open",
+                  () => openCollection(fresh.page, "records"),
+                  5,
+                );
               if (scenario === "collection" && !collectionOpenOnly) {
                 data.typing = [await typing(fresh.page, "small.md")];
                 await json(join(output, "result.json"), receipt);
@@ -2814,10 +2938,8 @@ try {
             for (const name of ["small.md", "large.md"]) {
               // A traced key's latency is its EventLatency slice, uncensored, as in presence. The editor stays
               // the one the document opens in: rich for small.md, source after Edit for large.md.
-              const typed = await typing(
-                fresh.page,
-                name,
-                typingTrace ? { traced: true, arm: "trace" } : {},
+              const typed = await traced(fresh.page, `typing-${name}`, () =>
+                typing(fresh.page, name, typingTrace ? { traced: true, arm: "trace" } : {}),
               );
               if (typed.trace && !typed.trace.validation.pass)
                 throw Error(
@@ -2857,7 +2979,7 @@ try {
               console.log(
                 JSON.stringify({ label, phase: "visible-idle-start", seconds: idleSeconds }),
               );
-              data.idle = [await idle(fresh, "visible")];
+              data.idle = [await traced(fresh.page, "idle-visible", () => idle(fresh, "visible"))];
               await json(join(output, "result.json"), receipt);
               console.log(
                 JSON.stringify({ label, phase: "background-idle-start", seconds: idleSeconds }),

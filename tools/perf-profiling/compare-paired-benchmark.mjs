@@ -3,6 +3,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { profiledSettings } from "./packaged-benchmark-options.mjs";
 
 export const DEFAULT_THRESHOLDS = {
   improvePercent: 5,
@@ -59,19 +60,24 @@ export function headlineMetrics(receipt) {
       runs.map((run) => median((run.switches ?? []).map((row) => row.editablePaintObservedMs))),
     );
   if (scenario === "full") {
-    // The rich 100-paragraph document. A traced key's time is its EventLatency slice.
-    const keys = runs.map((run) =>
-      (run.typing?.find((row) => row.name === "small.md")?.samples ?? []).map((sample) =>
-        receipt.settings.typingTrace ? sample.inputToNextPaintMs : sample.dispatchToTwoRafMs,
-      ),
-    );
-    put("typing.p50Ms", "ms", keys.map(median));
-    put(
-      "typing.p90Ms",
-      "ms",
-      keys.map((values) => percentile(values, 0.9)),
-      { guard: true },
-    );
+    // small.md has 100 paragraphs, large.md 5,000. A traced key's time is its EventLatency slice.
+    for (const [document, file] of [
+      ["small", "small.md"],
+      ["large", "large.md"],
+    ]) {
+      const keys = runs.map((run) =>
+        (run.typing?.find((row) => row.name === file)?.samples ?? []).map((sample) =>
+          receipt.settings.typingTrace ? sample.inputToNextPaintMs : sample.dispatchToTwoRafMs,
+        ),
+      );
+      put(`typing.${document}.p50Ms`, "ms", keys.map(median));
+      put(
+        `typing.${document}.p90Ms`,
+        "ms",
+        keys.map((values) => percentile(values, 0.9)),
+        { guard: true },
+      );
+    }
     for (const state of ["visible", "minimized"]) {
       // A run without a window in this state counts as one missing sample.
       const idle = runs.flatMap((run) => {
@@ -387,11 +393,7 @@ export async function readPairedRuns(directory) {
     const settings = receipt.settings ?? {};
     if (receipt.status !== "complete") run.problem = `receipt is ${receipt.status}`;
     else if (receipt.label !== planned.side) run.problem = `receipt is labelled ${receipt.label}`;
-    else if (
-      settings.profileMain ||
-      settings.profileRenderer ||
-      settings.heapSnapshotMinutes?.length
-    )
+    else if (profiledSettings(settings))
       run.problem = "a profiled receipt cannot serve as a performance comparison";
     else if (receipt.packageSha256 !== manifest[planned.side]?.packageSha256)
       run.problem = `receipt package ${receipt.packageSha256 ?? "has no digest"}, not the planned ${planned.side} package ${manifest[planned.side]?.packageSha256}`;

@@ -23,9 +23,21 @@ export const SCENARIOS = [
   "link-rename",
 ];
 export const SWITCHING_SCENARIOS = ["full", "switches", "small-switch", "small-tab", "soak"];
-export const usage = `node tools/perf-profiling/packaged-benchmark.mjs --binary <dohc.exe> --package-commit <40-digit SHA> --output <new directory> --label <baseline|candidate> [--runs <count>] [--idle-seconds 60] [--keystrokes 30] [--switches 10] [--files 2] [--scenario ${SCENARIOS.join("|")}] [--soak-minutes 10] [--heap-snapshot-minutes 10,60] [--chat-messages 200] [--presence-peers 2] [--records 500] [--find-cap 50] [--write-cap 200] [--collection-open-only true|false] [--profile-renderer true|false] [--profile-main true|false] [--typing-trace true|false] [--admission true|false] [--engine-commit <40-digit SHA>]
+export const usage = `node tools/perf-profiling/packaged-benchmark.mjs --binary <dohc.exe> --package-commit <40-digit SHA> --output <new directory> --label <baseline|candidate> [--runs <count>] [--idle-seconds 60] [--keystrokes 30] [--switches 10] [--files 2] [--scenario ${SCENARIOS.join("|")}] [--soak-minutes 10] [--heap-snapshot-minutes 10,60] [--chat-messages 200] [--presence-peers 2] [--records 500] [--find-cap 50] [--write-cap 200] [--collection-open-only true|false] [--profile-renderer true|false] [--profile-main true|false] [--profile-trace true|false] [--trace-startup true|false] [--logpoints <file.json>] [--typing-trace true|false] [--admission true|false] [--engine-commit <40-digit SHA>]
 Link rename: [--links 2000] [--files 5000]. Runs unrelated and linking rich-document typing during separate renames and Undos.\nDocument size: [--document-mib 2,5,8,10] [--relay-sessions 1,2,4] [--updates-per-second 8] [--churn-edits 100000] [--relay-checkout <matching checkout>] [--document-mode gate|pilot|dry-run] [--baseline <completed baseline output directory>]. Gate mode uses 10/20 worst-shape pairs, 3-pair shape proofs, at most one extension per size and one adaptive 60-minute soak, within a six-hour deadline. A gated candidate needs --baseline: its 2 MiB decisions use that receipt, as the comparison does. Dry-run needs no binary on disk and launches nothing.\nRuns default to 20 for document-size, 5 for collection and presence, and 3 for other scenarios.
 Heap snapshot minutes are distinct positive integers within the soak duration. Capture is opt-in and diagnostic.`;
+
+/** A receipt recorded with a profiler, trace, logpoint or heap snapshot, which slow the app it measures. */
+export function profiledSettings(settings) {
+  return Boolean(
+    settings.profileMain ||
+    settings.profileRenderer ||
+    settings.profileTrace ||
+    settings.traceStartup ||
+    settings.logpoints ||
+    settings.heapSnapshotMinutes?.length,
+  );
+}
 
 export function parseOptions(argv) {
   if (argv.length === 1 && argv[0] === "--help") return { help: true };
@@ -52,6 +64,9 @@ export function parseOptions(argv) {
     "collection-open-only",
     "profile-renderer",
     "profile-main",
+    "profile-trace",
+    "trace-startup",
+    "logpoints",
     "typing-trace",
     "admission",
     "document-mib",
@@ -133,6 +148,13 @@ export function parseOptions(argv) {
     collectionOpenOnly: choice("collection-open-only", ["true", "false"], "false") === "true",
     profileRenderer: choice("profile-renderer", ["true", "false"], "false") === "true",
     profileMain: choice("profile-main", ["true", "false"], "false") === "true",
+    // A browser-wide Chromium trace, with every process's V8 samples, around each measured window.
+    profileTrace: choice("profile-trace", ["true", "false"], "false") === "true",
+    // A Chromium startup trace of each launch, from process start.
+    traceStartup: choice("trace-startup", ["true", "false"], "false") === "true",
+    // A JSON list of { urlRegex, lineNumber, columnNumber, label }: breakpoints that never pause and
+    // write console.timeStamp(label), which a trace shows as a TimeStamp event.
+    logpoints: args.has("logpoints") ? resolve(args.get("logpoints")) : null,
     typingTrace: choice("typing-trace", ["true", "false"], "false") === "true",
     // Presence always takes profiling admission; other scenarios only when asked.
     admission:
@@ -170,6 +192,8 @@ export function parseOptions(argv) {
       throw Error(
         "Document-size gating requires the complete reduced matrix, 60 keys, 100000 edits, 60-minute soaks and 1/2/4 sessions at 8 updates/s",
       );
+    if (options.documentMode === "gate" && profiledSettings(options))
+      throw Error("Document-size gating refuses profiling options, which slow the app it measures");
     if (
       options.label === "baseline"
         ? options.baseline
@@ -244,6 +268,8 @@ export function parseOptions(argv) {
     );
   if (options.profileMain && (options.scenario !== "startup" || /\s/.test(options.output)))
     throw Error("--profile-main requires --scenario startup and an output path without whitespace");
+  if (options.typingTrace && options.profileTrace)
+    throw Error("--typing-trace and --profile-trace each take the one tracing session");
   if (options.typingTrace && options.scenario !== "full")
     throw Error("--typing-trace requires --scenario full");
   if (options.profileRenderer && !SWITCHING_SCENARIOS.includes(options.scenario))
