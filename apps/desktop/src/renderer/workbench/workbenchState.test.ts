@@ -1656,6 +1656,31 @@ describe("remapWorkbenchPaths (rename/move/delete projection)", () => {
     );
     expect(allTabs(remapped).map((tab) => tab.path)).toEqual([collectionTabPath("org/tasks")]);
   });
+
+  it("a data collection tab and pin follow their folder rename and drop on delete", () => {
+    const tableId = "0194e1a1-0000-7000-8000-000000000001";
+    const before = transactionalCollectionTabPath("expenses/dataset.json", tableId);
+    const after = transactionalCollectionTabPath("spending/dataset.json", tableId);
+    let state = withTabs(before, "readme.md");
+    state = togglePinned(state, before);
+    state = recordRecentFile(state, before);
+    const renamed = remapWorkbenchPaths(state, (path) =>
+      path === "expenses"
+        ? "spending"
+        : path.startsWith("expenses/")
+          ? `spending/${path.slice("expenses/".length)}`
+          : path,
+    );
+    expect(allTabs(renamed).map((tab) => tab.path)).toEqual([after, "readme.md"]);
+    expect(renamed.pinned).toEqual([after]);
+    expect(renamed.recentFiles).toEqual([after]);
+    const deleted = remapWorkbenchPaths(renamed, (path) =>
+      path === "spending" || path.startsWith("spending/") ? null : path,
+    );
+    expect(allTabs(deleted).map((tab) => tab.path)).toEqual(["readme.md"]);
+    expect(deleted.pinned).toEqual([]);
+    expect(deleted.recentFiles).toEqual([]);
+  });
 });
 
 describe("pruneMissingRestoredTabs (restored tabs whose file is gone)", () => {

@@ -10,6 +10,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   CalendarDays,
   ChevronDown,
@@ -34,6 +35,7 @@ import {
 import { MENU_EDGE_PX, MENU_GAP_PX, Menu, type MenuEntry, type MenuItem } from "../ui/Menu";
 import { useDismiss } from "../ui/useDismiss";
 import { ObjectGlyph } from "../ui/KindGlyph";
+import { IconPicker } from "../IconPicker";
 import { inputClass, selectClass } from "./FieldForm";
 
 // The page both kinds of Collection draw in: the name and its status, the
@@ -141,6 +143,8 @@ export interface CollectionFrameActiveQuery {
 
 export interface CollectionFrameProps extends Omit<HTMLAttributes<HTMLElement>, "children"> {
   name: string;
+  icon?: string;
+  onSetIcon?: (icon: string | undefined) => void;
   /** How many records, in the page's own true words, such as "7 records" or "50 records on this page". */
   count?: string;
   /** What the page says beside the name: a failed read with its Retry, paused writes, a failed write. */
@@ -174,6 +178,8 @@ export interface CollectionFrameProps extends Omit<HTMLAttributes<HTMLElement>, 
 
 export function CollectionFrame({
   name,
+  icon,
+  onSetIcon,
   count,
   status,
   tabs,
@@ -195,6 +201,16 @@ export function CollectionFrame({
   className,
   ...rest
 }: CollectionFrameProps) {
+  const [iconPickerAt, setIconPickerAt] = useState<{ x: number; y: number } | null>(null);
+  const iconButtonRef = useRef<HTMLButtonElement | null>(null);
+  const openIconPicker = () => {
+    if (iconPickerAt) {
+      setIconPickerAt(null);
+      return;
+    }
+    const box = iconButtonRef.current?.getBoundingClientRect();
+    setIconPickerAt({ x: box?.left ?? 20, y: (box?.bottom ?? 52) + 4 });
+  };
   return (
     <section
       {...rest}
@@ -203,13 +219,55 @@ export function CollectionFrame({
       className={`flex min-h-0 min-w-0 flex-1 flex-col bg-bg${className ? ` ${className}` : ""}`}
     >
       <header className="flex shrink-0 items-center gap-2 px-5 pt-4">
-        <h1 className="m-0 flex min-w-0 items-center gap-2 text-base font-semibold text-ink">
+        {onSetIcon ? (
+          <>
+            <button
+              ref={iconButtonRef}
+              type="button"
+              data-testid="collection-icon"
+              aria-label={icon ? "Change icon" : "Set icon"}
+              title={icon ? "Change icon" : "Set icon"}
+              aria-expanded={iconPickerAt !== null}
+              aria-haspopup="dialog"
+              onClick={openIconPicker}
+              className="dohc-focus-row grid size-6 shrink-0 place-items-center rounded-md bg-panel-2 text-muted transition-colors hover:bg-hover hover:text-ink"
+            >
+              <ObjectGlyph kind="collection" icon={icon} size={14} />
+            </button>
+            {iconPickerAt
+              ? createPortal(
+                  <IconPicker
+                    icon={icon}
+                    style={{
+                      position: "fixed",
+                      left: Math.max(8, Math.min(iconPickerAt.x, window.innerWidth - 280)),
+                      top: Math.max(8, Math.min(iconPickerAt.y, window.innerHeight - 280)),
+                    }}
+                    onChoose={(next) => {
+                      setIconPickerAt(null);
+                      onSetIcon(next);
+                    }}
+                    onRemove={() => {
+                      setIconPickerAt(null);
+                      onSetIcon(undefined);
+                    }}
+                    onClose={() => setIconPickerAt(null)}
+                    returnFocus={() => iconButtonRef.current}
+                  />,
+                  document.body,
+                )
+              : null}
+          </>
+        ) : (
           <span
             aria-hidden
+            data-testid="collection-icon"
             className="grid size-6 shrink-0 place-items-center rounded-md bg-panel-2 text-muted"
           >
-            <ObjectGlyph kind="collection" size={14} />
+            <ObjectGlyph kind="collection" icon={icon} size={14} />
           </span>
+        )}
+        <h1 className="m-0 flex min-w-0 items-center gap-2 text-base font-semibold text-ink">
           <span className="truncate">{name}</span>
         </h1>
         {count !== undefined ? (

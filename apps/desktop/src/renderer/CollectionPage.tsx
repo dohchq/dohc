@@ -1,5 +1,8 @@
 import { useRequestSequence } from "./useRequestSequence";
-import { collectionVersionError } from "@dohc/workspace-contracts/collection";
+import {
+  collectionVersionError,
+  normalizeCollectionIcon,
+} from "@dohc/workspace-contracts/collection";
 import {
   useCallback,
   useEffect,
@@ -1312,6 +1315,21 @@ export function CollectionPage({
     [changeOptionColor, groupBy],
   );
 
+  const changeCollectionIcon = useCallback(
+    function save(next: string | undefined) {
+      const dialog = currentSchemaDialog.current;
+      void applySchemaChange((current) => {
+        const { icon: _previous, ...rest } = current;
+        return next === undefined ? rest : { ...rest, icon: next };
+      }).then((failure) => {
+        if (failure !== null && currentSchemaDialog.current === dialog) {
+          onError(failure, new Error(failure), () => save(next));
+        }
+      });
+    },
+    [applySchemaChange, onError],
+  );
+
   // The tab strip's view changes: each is one schema rewrite, as the Views
   // dialog's are. Which view is open stays the shell's state, so the page
   // follows a new, renamed or deleted view there. A write that ends after
@@ -1867,6 +1885,8 @@ export function CollectionPage({
   return (
     <CollectionFrame
       name={name}
+      icon={normalizeCollectionIcon(schema?.icon)}
+      onSetIcon={readOnly ? undefined : changeCollectionIcon}
       // An editor, a picker and a menu each take their own Escape. The next one closes the open record.
       onKeyDown={recordPanel.onPageKeyDown}
       count={unread ? undefined : count}

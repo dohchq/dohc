@@ -8,6 +8,7 @@ import {
   CollectionTableView,
   readTableViews,
   validateTableView,
+  writeTableIcon,
   writeTableViews,
   type TableViewsSnapshot,
 } from "./collectionTableViews";
@@ -89,6 +90,10 @@ function FilterValue({
 export interface CollectionTableViewsState {
   /** The saved views, in the order their file lists them. */
   list: readonly CollectionTableView[];
+  /** The Collection's chosen emoji icon, if set in its views file. */
+  icon?: string;
+  /** Saves or clears the Collection's emoji icon. */
+  setIcon(icon: string | undefined): void;
   /** The open saved view, or null for All records. */
   active: CollectionTableView | null;
   /** The views file is being read or written. */
@@ -142,6 +147,7 @@ export function useCollectionTableViews(props: {
   workspaceId: string;
   dataset: DatasetDescription | null;
   tableId: string;
+  externalIcon?: string;
   onError(message: string, error: unknown, retry?: () => void): void;
   onNotice?(message: string, undo?: () => void): void;
 }): CollectionTableViewsState | null {
@@ -228,6 +234,10 @@ export function useCollectionTableViews(props: {
       controller.current.abort();
     };
   }, [workspaceId, dataset?.datasetId, dataset?.revisionSha256, tableId]);
+  useEffect(() => {
+    if (!dataset || !held.current || saving.current) return;
+    if (props.externalIcon !== held.current.document.icon) void refresh();
+  }, [dataset, props.externalIcon]);
   /** Writes the views and opens `selection`. Answers what went wrong, or null. A caller that shows the answer in place passes `report: false`. */
   async function save(
     views: CollectionTableView[],
@@ -721,6 +731,28 @@ export function useCollectionTableViews(props: {
   );
   return {
     list: views,
+    icon: snapshot?.document.icon,
+    setIcon: (next) => {
+      const save = () => {
+        if (!dataset) return;
+        const request = current.current;
+        void writeTableIcon({
+          workspaceId,
+          datasetId: dataset.datasetId,
+          tableId,
+          icon: next,
+          listed: held.current?.contentHash ? true : undefined,
+        })
+          .then(() => {
+            if (request === current.current && !controller.current.signal.aborted) void refresh();
+          })
+          .catch((error) => {
+            if (request === current.current && !controller.current.signal.aborted)
+              onError("dohc could not save the icon.", error, save);
+          });
+      };
+      save();
+    },
     active,
     busy,
     dialog,

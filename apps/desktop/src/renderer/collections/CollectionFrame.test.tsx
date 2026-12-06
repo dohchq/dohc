@@ -988,4 +988,49 @@ describe("what the frame draws again", () => {
     expect(panel.previousElementSibling?.contains(screen.getByText("Records"))).toBe(true);
     expect(screen.getByRole("region", { name: "Launch tracker" }).contains(panel)).toBe(true);
   });
+
+  it("lets a writable Collection pick and remove its emoji icon from the header without closing a record panel on Escape", async () => {
+    const user = userEvent.setup();
+    const onSetIcon = vi.fn();
+    const closedRecord = vi.fn();
+    const view = render(
+      <Frame
+        icon={undefined}
+        onSetIcon={onSetIcon}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && event.currentTarget.contains(event.target as Node)) {
+            closedRecord();
+          }
+        }}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", { name: "Set icon" });
+    await user.click(trigger);
+    const picker = screen.getByTestId("page-icon-picker");
+    expect(screen.getByTestId("collection-page").contains(picker)).toBe(false);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByTestId("page-icon-picker")).toBeNull();
+    expect(closedRecord).not.toHaveBeenCalled();
+
+    await user.click(trigger);
+    await user.click(
+      within(screen.getByTestId("page-icon-picker")).getByRole("button", { name: "Use 🚀" }),
+    );
+    expect(onSetIcon).toHaveBeenCalledWith("🚀");
+    expect(screen.queryByTestId("page-icon-picker")).toBeNull();
+
+    view.rerender(<Frame icon="🚀" onSetIcon={onSetIcon} />);
+    const change = screen.getByRole("button", { name: "Change icon" });
+    expect(change.textContent).toContain("🚀");
+    await user.click(change);
+    await user.click(screen.getByTestId("page-icon-remove"));
+    expect(onSetIcon).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it("shows the Collection emoji icon without a button when read-only", () => {
+    render(<Frame icon="📊" />);
+    expect(screen.getByTestId("collection-icon").textContent).toContain("📊");
+    expect(screen.queryByRole("button", { name: /icon/i })).toBeNull();
+  });
 });

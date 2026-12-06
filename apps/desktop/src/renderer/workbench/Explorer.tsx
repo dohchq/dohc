@@ -32,6 +32,8 @@ import {
 } from "./notVersionedMarks";
 import { basenameOf, dirnameOf } from "../path";
 import { writeAppConfig } from "../appConfig";
+import { tableViewsPath, writeTableIcon } from "../collectionTableViews";
+import { rewriteCollectionSchema } from "../collections/schemaWrite";
 import { IconPicker } from "../IconPicker";
 import { renderCommandIcon } from "../CommandPalette";
 import {
@@ -103,6 +105,7 @@ import {
   parseTab,
   sameNameTabFolders,
   TAB_KINDS,
+  transactionalCollectionTabPath,
   type EditorGroup,
   type CollectionsGroupBy,
   type ExplorerMode,
@@ -174,6 +177,7 @@ export interface ExplorerProps {
   /** Display names for virtual paths that cannot carry a useful file name. */
   tabLabels?: ReadonlyMap<string, string>;
   tabGlyphs?: ReadonlyMap<string, ObjectKind>;
+  tabIcons?: ReadonlyMap<string, string>;
   expandedFolders: string[];
   pinned: string[];
   // Max height of the Open Editors list (workbench state, persisted): the
@@ -711,6 +715,11 @@ function nextChangeId(): string {
 // The context menu that is open: what was right-clicked, where, whether a
 // key opened it, and the entries main returned for it. `many` is the
 // selection it acts on, when the row is one of two or more selected rows.
+type IconPickerTarget =
+  | { kind: "app"; path: string }
+  | { kind: "document-collection"; path: string }
+  | { kind: "data-collection"; path: string; datasetId: string; tableId: string };
+
 type OpenMenu = {
   id: number;
   workspaceId: string;
@@ -718,6 +727,8 @@ type OpenMenu = {
   kind: "file" | "folder" | "root";
   path?: string;
   many?: string[];
+  iconTarget?: IconPickerTarget;
+  pinPath?: string;
   at: { x: number; y: number };
   keyboard: boolean;
   entries: ExplorerMenuEntry[];
@@ -2156,26 +2167,75 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   // them.
   const appFoldersRef = useRef(props.appFolders);
   appFoldersRef.current = props.appFolders;
+  const dataCollectionByFolder = useMemo(() => {
+    const counts = new Map<string, number>();
+    const entries = new Map<string, DataCollection>();
+    for (const entry of props.dataCollections ?? []) {
+      if (!entry.datasetPath) continue;
+      const folder = dirnameOf(entry.datasetPath);
+      if (!folder || props.appFolders?.has(folder) || props.collectionFolders.has(folder)) continue;
+      counts.set(folder, (counts.get(folder) ?? 0) + 1);
+      entries.set(folder, entry);
+    }
+    const single = new Map<string, DataCollection>();
+    for (const [folder, entry] of entries) {
+      if (counts.get(folder) === 1) single.set(folder, entry);
+    }
+    return single;
+  }, [props.appFolders, props.collectionFolders, props.dataCollections]);
+  const dataCollectionByFolderRef = useRef(dataCollectionByFolder);
+  dataCollectionByFolderRef.current = dataCollectionByFolder;
   const [iconPicker, setIconPicker] = useState<{
     workspaceId: string;
-    path: string;
+    target: IconPickerTarget;
     at: OpenMenu["at"];
     origin: HTMLElement | null;
   } | null>(null);
   const closeIconPicker = useCallback(() => setIconPicker(null), []);
-  const saveAppIcon = useCallback(
-    (root: string, icon: string | undefined) => {
+  const saveObjectIcon = useCallback(
+    (target: IconPickerTarget, icon: string | undefined) => {
       setIconPicker(null);
-      const save = () =>
-        writeAppConfig({
-          workspaceId,
-          root,
-          key: "icon",
-          value: icon,
-          listed: fileByPathRef.current.has(root === "." ? "dohc.json" : `${root}/dohc.json`),
-        }).catch((cause: unknown) =>
+      const save = () => {
+        const write =
+          target.kind === "app"
+            ? writeAppConfig({
+                workspaceId,
+                root: target.path,
+                key: "icon",
+                value: icon,
+                listed: fileByPathRef.current.has(
+                  target.path === "." ? "dohc.json" : `${target.path}/dohc.json`,
+                ),
+              })
+            : target.kind === "document-collection"
+              ? rewriteCollectionSchema({
+                  workspaceId,
+                  collectionPath: target.path,
+                  mutate: (schema) => {
+                    const { icon: _previous, ...rest } = schema;
+                    return icon === undefined ? rest : { ...rest, icon };
+                  },
+                }).then((result) => {
+                  if (result.status === "conflict")
+                    throw new Error(
+                      "This Collection changed while the icon was saving. Try again.",
+                    );
+                  if (result.status === "error")
+                    throw new Error(result.detail ?? "dohc could not save the icon.");
+                })
+              : writeTableIcon({
+                  workspaceId,
+                  datasetId: target.datasetId,
+                  tableId: target.tableId,
+                  icon,
+                  listed: fileByPathRef.current.has(
+                    tableViewsPath(target.datasetId, target.tableId),
+                  ),
+                });
+        return write.catch((cause: unknown) =>
           onError(ipcErrorMessage(cause, "dohc could not save the icon."), cause, save),
         );
+      };
       void save();
     },
     [onError, workspaceId],
@@ -2188,14 +2248,53 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       at: OpenMenu["at"],
       keyboard: boolean,
       surface: ExplorerMenuSurface,
+      dataCollection?: { datasetId: string; datasetPath: string; tableId: string },
     ) => {
       const selected = selectionRef.current;
       const many =
         path !== undefined && selected.size > 1 && selected.has(path) ? [...selected] : undefined;
-      const pinnedRow = many ? many.every(isPinned) : path !== undefined && isPinned(path);
+      const pinPath =
+        !many && dataCollection
+          ? transactionalCollectionTabPath(dataCollection.datasetPath, dataCollection.tableId)
+          : undefined;
+      const pinnedRow = many
+        ? many.every(isPinned)
+        : pinPath !== undefined
+          ? isPinned(pinPath)
+          : path !== undefined && isPinned(path);
       const mode = modeRef.current;
       const request = menuRequests.next();
       const origin = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      let menuObject: "app" | "collection" | "data-collection" | undefined;
+      let iconTarget: IconPickerTarget | undefined;
+      if (kind === "folder" && path !== undefined) {
+        if (dataCollection) {
+          menuObject = "data-collection";
+          iconTarget = {
+            kind: "data-collection",
+            path,
+            datasetId: dataCollection.datasetId,
+            tableId: dataCollection.tableId,
+          };
+        } else if (appFoldersRef.current?.has(path)) {
+          menuObject = "app";
+          iconTarget = { kind: "app", path };
+        } else if (collectionFoldersRef.current.has(path)) {
+          menuObject = "collection";
+          iconTarget = { kind: "document-collection", path };
+        } else {
+          const single = dataCollectionByFolderRef.current.get(path);
+          if (single) {
+            menuObject = "data-collection";
+            iconTarget = {
+              kind: "data-collection",
+              path,
+              datasetId: single.datasetId,
+              tableId: single.tableId,
+            };
+          }
+        }
+      }
       // Escape or a press anywhere before main answers retires this open, as
       // either would close the menu once drawn.
       const waiting = new AbortController();
@@ -2218,9 +2317,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           surface,
           pinned: pinnedRow,
           ...(many ? { count: many.length } : {}),
-          ...(kind === "folder" && path !== undefined && appFoldersRef.current?.has(path)
-            ? { object: "app" as const }
-            : {}),
+          ...(menuObject ? { object: menuObject } : {}),
         })
         .finally(() => waiting.abort())
         .then(
@@ -2236,6 +2333,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
               kind,
               ...(path !== undefined ? { path } : {}),
               ...(many ? { many } : {}),
+              ...(iconTarget ? { iconTarget } : {}),
+              ...(pinPath ? { pinPath } : {}),
               at,
               keyboard,
               entries,
@@ -2265,6 +2364,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       command: ExplorerMenuCommand,
       at: OpenMenu["at"],
       origin: HTMLElement | null,
+      iconTarget?: IconPickerTarget,
+      pinPath?: string,
     ) => {
       const targetDir =
         kind === "root" ? "" : kind === "folder" ? (path ?? "") : dirnameOf(path ?? "");
@@ -2284,14 +2385,14 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         case "set-icon":
           if (!path) break;
           if (kind === "file") (props.onSetPageIcon ?? onOpenFile)(path);
-          else setIconPicker({ workspaceId, path, at, origin });
+          else if (iconTarget) setIconPicker({ workspaceId, target: iconTarget, at, origin });
           break;
         case "delete":
           if (path) requestDelete(many ?? [path]);
           break;
         case "pin":
         case "unpin":
-          for (const target of many ?? (path ? [path] : [])) {
+          for (const target of many ?? (pinPath ? [pinPath] : path ? [path] : [])) {
             if (isPinned(target) !== (command === "pin")) onTogglePin(target);
           }
           break;
@@ -2426,7 +2527,15 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             ? "home-object"
             : "home"
           : "files";
-        openMenu(kind, path, { x: box.left, y: box.bottom }, true, surface);
+        const dataCollection =
+          row.dataset.datasetId && row.dataset.datasetPath && row.dataset.tableId
+            ? {
+                datasetId: row.dataset.datasetId,
+                datasetPath: row.dataset.datasetPath,
+                tableId: row.dataset.tableId,
+              }
+            : undefined;
+        openMenu(kind, path, { x: box.left, y: box.bottom }, true, surface, dataCollection);
         return;
       }
       const box = fileTreeRef.current?.getBoundingClientRect();
@@ -2612,9 +2721,15 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   );
   // Home focuses the row first, so the menu gives focus back to it.
   const onHomeMenu = useCallback(
-    (kind: "file" | "folder", path: string, at: OpenMenu["at"], object?: boolean) => {
+    (
+      kind: "file" | "folder",
+      path: string,
+      at: OpenMenu["at"],
+      object?: boolean,
+      dataCollection?: { datasetId: string; datasetPath: string; tableId: string },
+    ) => {
       if (fromMenuKey(keyboardMenu)) return;
-      openMenu(kind, path, at, false, object ? "home-object" : "home");
+      openMenu(kind, path, at, false, object ? "home-object" : "home", dataCollection);
     },
     [openMenu],
   );
@@ -2996,9 +3111,19 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         <TreeRow
           key={item.key}
           row={row}
-          collection={row.isFolder && props.collectionFolders.has(row.fullPath)}
+          collection={
+            row.isFolder &&
+            (props.collectionFolders.has(row.fullPath) || dataCollectionByFolder.has(row.fullPath))
+          }
           app={row.isFolder && (props.appFolders?.has(row.fullPath) ?? false)}
-          objectIcon={row.isFolder ? props.folderIcons?.get(row.fullPath) : undefined}
+          objectIcon={
+            row.isFolder
+              ? (props.folderIcons?.get(row.fullPath) ??
+                (props.collectionFolders.has(row.fullPath)
+                  ? fileByPath.get(`${row.fullPath}/collection.yaml`)?.icon
+                  : dataCollectionByFolder.get(row.fullPath)?.icon))
+              : undefined
+          }
           selected={selection.has(row.fullPath)}
           picked={!selectionIsOpenFile && selection.has(row.fullPath)}
           pickedElsewhere={activeRow === row.fullPath && !selectionIsOpenFile && selection.size > 0}
@@ -3165,7 +3290,12 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                               className="dohc-focus-row flex h-full min-w-0 flex-1 items-center gap-2 rounded-md py-0 pl-2 pr-9 text-left text-[13px]"
                             >
                               <TabGlyph
-                                {...tabMark(tab.path, fileByPath, props.tabGlyphs?.get(tab.path))}
+                                {...tabMark(
+                                  tab.path,
+                                  fileByPath,
+                                  props.tabGlyphs?.get(tab.path),
+                                  props.tabIcons,
+                                )}
                                 size={GLYPH_SIZE}
                                 className={glyphTone(active)}
                               />
@@ -3368,7 +3498,16 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             if (!open) closeMenu();
           }}
           items={explorerMenuItems(menu.entries, (id) =>
-            runMenuCommand(menu.kind, menu.path, menu.many, id, menu.at, menu.origin),
+            runMenuCommand(
+              menu.kind,
+              menu.path,
+              menu.many,
+              id,
+              menu.at,
+              menu.origin,
+              menu.iconTarget,
+              menu.pinPath,
+            ),
           )}
           width={EXPLORER_MENU_WIDTH}
           menuTestId="explorer-menu"
@@ -3390,19 +3529,35 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       {iconPicker && iconPicker.workspaceId === workspaceId
         ? createPortal(
             <IconPicker
-              icon={props.folderIcons?.get(iconPicker.path)}
+              icon={(() => {
+                const { target } = iconPicker;
+                if (target.kind === "app") return props.folderIcons?.get(target.path);
+                if (target.kind === "document-collection") {
+                  return (
+                    fileByPath.get(`${target.path}/collection.yaml`)?.icon ??
+                    props.folderIcons?.get(target.path)
+                  );
+                }
+                return (
+                  fileByPath.get(tableViewsPath(target.datasetId, target.tableId))?.icon ??
+                  props.dataCollections?.find(
+                    (entry) =>
+                      entry.datasetId === target.datasetId && entry.tableId === target.tableId,
+                  )?.icon
+                );
+              })()}
               style={{
                 position: "fixed",
                 left: Math.max(8, Math.min(iconPicker.at.x, window.innerWidth - 280)),
                 top: Math.max(8, Math.min(iconPicker.at.y, window.innerHeight - 280)),
               }}
-              onChoose={(icon) => saveAppIcon(iconPicker.path, icon)}
-              onRemove={() => saveAppIcon(iconPicker.path, undefined)}
+              onChoose={(icon) => saveObjectIcon(iconPicker.target, icon)}
+              onRemove={() => saveObjectIcon(iconPicker.target, undefined)}
               onClose={closeIconPicker}
               returnFocus={() =>
                 iconPicker.origin?.isConnected
                   ? iconPicker.origin
-                  : rowRefs.current.get(iconPicker.path)
+                  : rowRefs.current.get(iconPicker.target.path)
               }
             />,
             document.body,

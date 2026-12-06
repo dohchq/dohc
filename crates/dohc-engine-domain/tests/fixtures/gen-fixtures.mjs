@@ -83,6 +83,30 @@ const schemas = [
     },
   },
   {
+    name: "valid-schema-with-icon",
+    yaml: "version: 1\nname: Tasks\nicon: ✅\nfields:\n  Done:\n    type: checkbox\n",
+    expected: {
+      status: "valid",
+      schema: {
+        name: "Tasks",
+        description: null,
+        icon: "✅",
+        fields: [{ name: "Done", type: "checkbox" }],
+        views: [],
+      },
+      reasons: [],
+    },
+  },
+  {
+    name: "non-text-icon-is-expected-text",
+    yaml: "version: 1\nname: Tasks\nicon: 123\nfields: {}\n",
+    expected: {
+      status: "degraded",
+      schema: { name: "Tasks", description: null, fields: [], views: [] },
+      reasons: [{ code: "expected-text", path: "/icon" }],
+    },
+  },
+  {
     name: "scalar-root-is-rejected",
     yaml: "collection\n",
   },

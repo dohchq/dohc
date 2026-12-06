@@ -1,11 +1,14 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import {
   parseTableViews,
   readTableViews,
+  tableViewsPath,
+  writeTableIcon,
   writeTableViews,
   validateTableView,
   type CollectionTableView,
+  type CollectionTableViews,
 } from "./collectionTableViews";
 const backend = vi.hoisted(() => ({
   readWorkspaceText: vi.fn(),
@@ -145,4 +148,113 @@ it("does not check absence after cancellation", async () => {
   });
   await expect(readTableViews("w", id(1), id(2), controller.signal)).rejects.toThrow();
   expect(backend.listWorkspaceFiles).not.toHaveBeenCalled();
+});
+
+describe("writeTableIcon", () => {
+  it("creates collection-views when absent, updates while keeping views, and removes cleanly", async () => {
+    const path = tableViewsPath(id(1), id(2));
+    const initial = JSON.stringify(
+      { formatVersion: 1, datasetId: id(1), tableId: id(2), icon: "📊", views: [] },
+      null,
+      2,
+    );
+    backend.createWorkspaceFile.mockResolvedValueOnce({ path });
+    backend.readWorkspaceText.mockResolvedValueOnce({
+      text: `${initial}\n`,
+      contentHash: "h1",
+      truncated: false,
+    });
+    await writeTableIcon({ workspaceId: "w", datasetId: id(1), tableId: id(2), icon: "📊" });
+    expect(backend.createWorkspaceFile).toHaveBeenCalledWith({
+      workspaceId: "w",
+      relativePath: path,
+      initialText: `${initial}\n`,
+      exclusive: true,
+    });
+    expect(backend.writeWorkspaceText).not.toHaveBeenCalled();
+
+    const withView: CollectionTableViews = {
+      formatVersion: 1,
+      datasetId: id(1),
+      tableId: id(2),
+      icon: "📊",
+      views: [
+        {
+          viewId: id(3),
+          name: "Open",
+          kind: "table",
+          search: "",
+          filters: [],
+          sort: null,
+        },
+      ],
+    };
+    backend.readWorkspaceText.mockResolvedValueOnce({
+      text: `${JSON.stringify(withView, null, 2)}\n`,
+      contentHash: "h2",
+      truncated: false,
+    });
+    backend.writeWorkspaceText.mockResolvedValueOnce({ status: "written" });
+    await writeTableIcon({
+      workspaceId: "w",
+      datasetId: id(1),
+      tableId: id(2),
+      icon: "🚀",
+      listed: true,
+    });
+    expect(JSON.parse(backend.writeWorkspaceText.mock.calls[0]![0].text)).toEqual({
+      ...withView,
+      icon: "🚀",
+    });
+
+    backend.readWorkspaceText.mockResolvedValueOnce({
+      text: `${JSON.stringify({ ...withView, icon: "🚀" }, null, 2)}\n`,
+      contentHash: "h3",
+      truncated: false,
+    });
+    backend.writeWorkspaceText.mockResolvedValueOnce({ status: "written" });
+    await writeTableIcon({
+      workspaceId: "w",
+      datasetId: id(1),
+      tableId: id(2),
+      icon: undefined,
+      listed: true,
+    });
+    const removed = JSON.parse(backend.writeWorkspaceText.mock.calls[1]![0].text);
+    expect(removed).not.toHaveProperty("icon");
+    expect(removed.views).toEqual(withView.views);
+
+    // Removing when `listed` is omitted still reads disk and clears an icon written elsewhere.
+    backend.readWorkspaceText.mockResolvedValueOnce({
+      text: `${JSON.stringify({ ...withView, icon: "🚀" }, null, 2)}\n`,
+      contentHash: "h4",
+      truncated: false,
+    });
+    backend.writeWorkspaceText.mockResolvedValueOnce({ status: "written" });
+    await writeTableIcon({ workspaceId: "w", datasetId: id(1), tableId: id(2), icon: undefined });
+    expect(backend.writeWorkspaceText).toHaveBeenCalledTimes(3);
+
+    // Removing when the views file does not exist on disk succeeds as a no-op.
+    backend.readWorkspaceText.mockRejectedValueOnce(Error("ENOENT"));
+    backend.listWorkspaceFiles.mockResolvedValueOnce({ files: [], folders: [] });
+    await writeTableIcon({ workspaceId: "w", datasetId: id(1), tableId: id(2), icon: undefined });
+    expect(backend.writeWorkspaceText).toHaveBeenCalledTimes(3);
+  });
+
+  it("creates collection-views exclusively when writing views from a missing snapshot", async () => {
+    const signal = new AbortController().signal;
+    backend.createWorkspaceFile.mockResolvedValueOnce({ path: tableViewsPath(id(1), id(2)) });
+    backend.readWorkspaceText.mockResolvedValueOnce({
+      text: `${JSON.stringify(document, null, 2)}\n`,
+      contentHash: "h-new",
+      truncated: false,
+    });
+    await writeTableViews("w", { document, contentHash: null }, document, signal);
+    expect(backend.createWorkspaceFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        relativePath: tableViewsPath(id(1), id(2)),
+        exclusive: true,
+      }),
+    );
+  });
 });

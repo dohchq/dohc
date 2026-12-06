@@ -1477,17 +1477,29 @@ export function togglePinned(state: WorkbenchState, path: string): WorkbenchStat
 // Rename/move/delete remap: every path-keyed slice re-projects through one
 // projection. Tab collisions are removed within each group.
 //
-// The projection speaks filesystem paths. A collection tab encodes its folder
-// path behind tab://collection/, so the tab projects the DECODED folder and
+// The projection speaks filesystem paths. Collection tabs encode their folder
+// or dataset path behind tab://, so the tab projects the DECODED path and
 // re-encodes the result — projecting the tab path itself matches no rename,
-// and the tab would keep naming the folder the move vacated.
+// and the tab or pin would keep naming the folder the move vacated.
 function projectTab(path: string, project: (path: string) => string | null): string | null {
   const tab = parseTab(path);
-  const collectionPath = tab.kind === "collection" ? tab.collectionPath : null;
-  if (collectionPath === null) return project(path);
-  const next = project(collectionPath);
-  if (next === null) return null;
-  return next === collectionPath ? path : collectionTabPath(next);
+  if (tab.kind === "collection") {
+    if (tab.collectionPath === null) return project(path);
+    const next = project(tab.collectionPath);
+    if (next === null) return null;
+    return next === tab.collectionPath ? path : collectionTabPath(next);
+  }
+  if (tab.kind === "transactionalCollection") {
+    const next = project(tab.datasetPath);
+    if (next === null) return null;
+    if (next === tab.datasetPath) return path;
+    try {
+      return transactionalCollectionTabPath(parseDatasetPath(next), tab.tableId);
+    } catch {
+      return null;
+    }
+  }
+  return project(path);
 }
 
 export function remapWorkbenchPaths(
@@ -1513,10 +1525,13 @@ export function remapWorkbenchPaths(
         : (tabs[tabs.length - 1]?.path ?? null);
     return { ...group, tabs, activeTab };
   });
-  const remapList = (list: string[]): string[] => {
+  const remapList = (
+    list: string[],
+    projectItem: (path: string) => string | null = project,
+  ): string[] => {
     const out: string[] = [];
     for (const path of list) {
-      const next = project(path);
+      const next = projectItem(path);
       if (next !== null && !out.includes(next)) out.push(next);
     }
     return out;
@@ -1534,12 +1549,13 @@ export function remapWorkbenchPaths(
     const next = projectTab(path, project);
     if (next !== null && !Object.hasOwn(openRecords, next)) openRecords[next] = record;
   }
+  const projectTabPath = (path: string): string | null => projectTab(path, project);
   return dropClosedTabRecords({
     ...state,
     editorGroups,
     expandedFolders: remapList(state.expandedFolders),
-    pinned: remapList(state.pinned),
-    recentFiles: remapList(state.recentFiles),
+    pinned: remapList(state.pinned, projectTabPath),
+    recentFiles: remapList(state.recentFiles, projectTabPath),
     collectionViews,
     openRecords,
   });

@@ -17,6 +17,7 @@ import { StopAndRestoreDialog, useStopAndRestore } from "./StopAndRestoreDialog"
 import { useRecordHistory } from "./collections/useRecordHistory";
 import { requestTransactionalRecordFocus } from "./collections/transactionalRecordFocus";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
+import { tableViewsPath } from "./collectionTableViews";
 import {
   SHORTCUTS,
   matchShellShortcut,
@@ -5568,6 +5569,7 @@ function WorkspaceShell(props: {
     focusedTabPath && parseTab(focusedTabPath)?.kind === "chat"
       ? chatEditors.get(focusedTabPath).nav
       : undefined;
+  const fileEntries = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
   const dataCollections = useMemo(
     () =>
       datasets.flatMap((dataset) =>
@@ -5578,10 +5580,11 @@ function WorkspaceShell(props: {
           datasetPaths: dataset.datasetPaths,
           tableId: table.tableId,
           name: table.name,
+          icon: fileEntries.get(tableViewsPath(dataset.datasetId, table.tableId))?.icon,
           archived: dataset.archived,
         })),
       ),
-    [datasets],
+    [datasets, fileEntries],
   );
   // The Collections History can name, with their operations' labels, each
   // opening its History on its first table.
@@ -5632,7 +5635,19 @@ function WorkspaceShell(props: {
       ]),
     [knownTabLabels, appTitles, chatEditors.titles, newPageTitles, dataCollections],
   );
-  const fileEntries = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
+  const tabIcons = useMemo(() => {
+    const icons = new Map<string, string>();
+    for (const folder of collectionFolders) {
+      const icon = fileEntries.get(`${folder}/collection.yaml`)?.icon;
+      if (icon) icons.set(collectionTabPath(folder), icon);
+    }
+    for (const table of dataCollections) {
+      if (table.datasetPath !== null && table.icon) {
+        icons.set(transactionalCollectionTabPath(table.datasetPath, table.tableId), table.icon);
+      }
+    }
+    return icons;
+  }, [collectionFolders, fileEntries, dataCollections]);
   const onChatsThreadRead = useCallback(() => {
     setChatsReadRevision((current) => current + 1);
     chatUnreadTriggerRef.current();
@@ -8516,6 +8531,7 @@ function WorkspaceShell(props: {
           recoveryPaths={recoveryPaths}
           tabLabels={tabLabels}
           tabGlyphs={chatEditors.glyphs}
+          tabIcons={tabIcons}
           expandedFolders={wb.expandedFolders}
           pinned={wb.pinned}
           openEditorsHeight={wb.openEditorsHeight}
@@ -10367,6 +10383,7 @@ function WorkspaceShell(props: {
                                             activeTabDirty={!!tabPath && dirtyPaths.has(tabPath)}
                                             tabLabels={tabLabels}
                                             tabGlyphs={chatEditors.glyphs}
+                                            tabIcons={tabIcons}
                                             tabUnread={
                                               workspaceStopped || (membershipView && shareViewEnded)
                                                 ? undefined
@@ -10764,6 +10781,14 @@ function WorkspaceShell(props: {
                                                           workspaceId={workspaceId}
                                                           datasetPath={groupTab.datasetPath}
                                                           tableId={groupTab.tableId}
+                                                          icon={
+                                                            dataCollections.find(
+                                                              (entry) =>
+                                                                entry.datasetPath ===
+                                                                  groupTab.datasetPath &&
+                                                                entry.tableId === groupTab.tableId,
+                                                            )?.icon
+                                                          }
                                                           onOpenFile={(path) => openFile(path)}
                                                           onOpenScheduleSettings={() =>
                                                             openSettings("advanced")

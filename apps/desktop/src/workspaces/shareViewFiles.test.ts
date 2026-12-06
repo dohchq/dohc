@@ -2854,6 +2854,7 @@ describe("ShareViewFiles", () => {
           text: "---\nicon: telescope\n---\ncanonical store\n",
         },
         { path: "docs/nested/b.md", text: "second\n" },
+        { path: "tasks/collection.yaml", text: "version: 1\nname: Tasks\nicon: ✅\nfields: {}\n" },
       ],
     });
     const files = createShareViewFiles({
@@ -2876,8 +2877,9 @@ describe("ShareViewFiles", () => {
       files: [
         { path: "docs/nested/b.md", kind: "file" },
         { path: "notes/a.md", kind: "file", icon: "telescope" },
+        { path: "tasks/collection.yaml", kind: "file", icon: "✅" },
       ],
-      folders: ["docs", "docs/nested", "notes"],
+      folders: ["docs", "docs/nested", "notes", "tasks"],
     });
     const indexed = await files.list(
       { kind: "standalone", workspaceId: "workspace-a" },
@@ -2886,9 +2888,34 @@ describe("ShareViewFiles", () => {
     expect(Reflect.get(indexed.files[0]!, "contentIdentity")).toMatch(
       /^object-\d+:[a-f0-9]{64}:moment-\d+$/,
     );
-    expect(store.readTextFile).toHaveBeenCalledTimes(3);
+    expect(store.readTextFile).toHaveBeenCalledTimes(4);
     await files.list({ kind: "standalone", workspaceId: "workspace-a" });
-    expect(store.readTextFile).toHaveBeenCalledTimes(3);
+    expect(store.readTextFile).toHaveBeenCalledTimes(4);
+  });
+
+  it("lists icons from collection.yaml files between 64 KiB and 256 KiB", async () => {
+    const rootPath = await workspaceRoot();
+    const paddedFields = Array.from(
+      { length: 1200 },
+      (_, index) =>
+        `  field_${index}:\n    type: text\n    label: Field ${index} description padding\n`,
+    ).join("");
+    const largeSchema = `version: 1\nname: Large\nicon: 🗂️\nfields:\n${paddedFields}`;
+    expect(Buffer.byteLength(largeSchema, "utf8")).toBeGreaterThan(64 * 1024);
+    expect(Buffer.byteLength(largeSchema, "utf8")).toBeLessThan(256 * 1024);
+    const store = readStore({
+      text: "",
+      paths: [{ path: "large/collection.yaml", text: largeSchema }],
+    });
+    const files = createShareViewFiles({
+      ...unusedReconcilePorts,
+      resolveTarget: () => target(rootPath),
+      openStore: () => store,
+    });
+    await expect(files.list({ kind: "standalone", workspaceId: "workspace-a" })).resolves.toEqual({
+      files: [{ path: "large/collection.yaml", kind: "file", icon: "🗂️" }],
+      folders: ["large"],
+    });
   });
 
   it("omits a partial trailing UTF-8 character from a truncated canonical read", async () => {

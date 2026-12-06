@@ -20,11 +20,12 @@ export function tabMark(
   path: string,
   files: ReadonlyMap<string, WorkspaceFileEntry> | undefined,
   object?: ObjectKind,
+  tabIcons?: ReadonlyMap<string, string>,
 ): TabMark {
-  if (object) return { glyph: object, icon: undefined };
+  if (object) return { glyph: object, icon: tabIcons?.get(path) };
   const tab = parseTab(path);
   const glyph = TAB_KINDS[tab.kind].glyph(tab);
-  if (glyph) return { glyph, icon: undefined };
+  if (glyph) return { glyph, icon: tabIcons?.get(path) };
   const entry = files?.get(path);
   return { glyph: listedFileKind(path, entry?.kind).displayKind, icon: entry?.icon };
 }
