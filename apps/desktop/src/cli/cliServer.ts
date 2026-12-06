@@ -806,8 +806,9 @@ export interface CliServerOptions {
   // An agent you run started a chat wait. The returned function runs once
   // when the wait ends, aborts or times out.
   agentWaiting?(agentId: string): (hold?: boolean) => void;
-  // Runs once a command has made its last durable change.
-  onWrite?(workspace: CliWorkspaceContext): void | Promise<void>;
+  // Runs once a command has made its last durable change. "chat" when the
+  // command wrote only chat storage.
+  onWrite?(workspace: CliWorkspaceContext, change: "chat" | "any"): void | Promise<void>;
   // A chat read has no renderer poll behind it — with no window open, nothing
   // else ever runs a sync pass for it. Awaited (up to a bound — see
   // CHAT_READ_SYNC_BUDGET_MS) before the verb reads the store, the same
@@ -1619,10 +1620,14 @@ function safePathSegment(value: string): string {
   return safe || "chat";
 }
 
-async function notifyWrite(options: CliServerOptions, context: CliWorkspaceContext): Promise<void> {
+async function notifyWrite(
+  options: CliServerOptions,
+  context: CliWorkspaceContext,
+  change: "chat" | "any" = "any",
+): Promise<void> {
   signalChatWrite(context.workspaceId);
   try {
-    await options.onWrite?.(context);
+    await options.onWrite?.(context, change);
   } catch (error) {
     options.onError?.(error);
   }
@@ -5281,7 +5286,7 @@ async function dispatchWorkspace(
         },
         options,
       );
-      await notifyWrite(options, context);
+      await notifyWrite(options, context, "chat");
       return {
         group: channel.cli,
         threadId: cliThreadId(started.threadId),
@@ -5399,7 +5404,8 @@ async function dispatchWorkspace(
           options.onError?.(error);
         }
       }
-      await notifyWrite(options, context);
+      // chatWrites reports a decision's answer as broad activity already.
+      await notifyWrite(options, context, decisionMessage ? "any" : "chat");
       const resolutionWarning =
         decisionMessage && !resolvedByReply
           ? `reply ${cliMessageId(message.id)} was posted, but decision ${cliMessageId(decisionMessage.id)} ` +
@@ -5435,7 +5441,7 @@ async function dispatchWorkspace(
         emoji: request.args.emoji,
         state: "toggle",
       });
-      await notifyWrite(options, context);
+      await notifyWrite(options, context, "chat");
       return {
         threadId: cliThreadId(target.thread.thread.id),
         messageId: cliMessageId(target.rootMessage.id),

@@ -513,6 +513,24 @@ describe("CollectionPage", () => {
     expect(screen.queryByTestId("collection-record-drafts")).toBeNull();
   });
 
+  it("reads its records again for a broad change, not for a chat post", async () => {
+    const api = makeBridge([record("rec-1", "Socks")]);
+    renderPage(api);
+    await screen.findByText("Socks");
+    const reads = api.queryCollectionRecords.mock.calls.length;
+    vi.useFakeTimers();
+    try {
+      act(() => api.emitWorkspaceActivity({ workspaceId: "ws-1", chatChanged: true, paths: [] }));
+      await act(() => vi.advanceTimersByTimeAsync(250));
+      expect(api.queryCollectionRecords).toHaveBeenCalledTimes(reads);
+      act(() => api.emitWorkspaceActivity({ workspaceId: "ws-1", chatChanged: true }));
+      await act(() => vi.advanceTimersByTimeAsync(250));
+      expect(api.queryCollectionRecords.mock.calls.length).toBeGreaterThan(reads);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps ended drafts visible and discards a retry response after unmount", async () => {
     const api = {
       ...makeBridge([{ ...record("rec-1", "Socks"), creationDelivery: "pending" as const }]),

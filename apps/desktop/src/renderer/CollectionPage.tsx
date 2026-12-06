@@ -52,7 +52,7 @@ import type {
   OptionColor,
   ViewDefinition,
 } from "@dohc/workspace-contracts";
-import type { WorkspaceActivityEvent } from "../ipc/bridgeContract";
+import { activityAffectsFiles, type WorkspaceActivityEvent } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
 import { createActivityCoalescer } from "./workspaceActivityCoalescer";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
@@ -598,7 +598,10 @@ export function CollectionPage({
     const unsubscribe = bridge().onWorkspaceActivity((event: WorkspaceActivityEvent) => {
       // Another workspace's activity is never this collection's; a
       // scope-free event (logout, registry change) still refreshes.
-      if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) {
+      if (
+        (event.workspaceId !== undefined && event.workspaceId !== workspaceId) ||
+        !activityAffectsFiles(event)
+      ) {
         return;
       }
       if (

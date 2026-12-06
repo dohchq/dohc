@@ -38,11 +38,12 @@ import {
   Share2,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import type {
-  ResolveWorkspaceVersionConflictResult,
-  WorkspaceVersionConflict,
-  WorkspaceVersionFileChange,
-  WorkspaceVersionRecord,
+import {
+  activityAffectsFiles,
+  type ResolveWorkspaceVersionConflictResult,
+  type WorkspaceVersionConflict,
+  type WorkspaceVersionFileChange,
+  type WorkspaceVersionRecord,
 } from "../../ipc/bridgeContract";
 import { exceedsUtf8Bytes } from "../../workspaces/workspaceTextLimits";
 import { bridge } from "../bridge";
@@ -2510,7 +2511,7 @@ export function ConflictReviewDialog(props: {
     });
     const unsubscribe = bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
-      if (event.paths?.length) return;
+      if (event.paths?.length || !activityAffectsFiles(event)) return;
       refresh.schedule();
     });
     return () => {

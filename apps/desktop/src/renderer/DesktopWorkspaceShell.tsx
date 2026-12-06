@@ -66,6 +66,7 @@ import type {
   GetWorkspaceUiStateResult,
 } from "../ipc/bridgeContract";
 import {
+  activityAffectsFiles,
   activityPathsAffectWorkspaceListing,
   isWorkspaceVisibilityPolicyPath,
   ENGINE_STORE_BACKUP_DIR,
@@ -7267,21 +7268,29 @@ function WorkspaceShell(props: {
     //
     // The collections list rides the same cadence: one cheap index read per
     // quieted burst, latest-wins inside refreshCollections.
+    //
+    // A burst of only chat-only events, such as an agent posting through the
+    // CLI, changes no file, so it re-reads just the cloud status.
     let filesRefreshMode: "skip" | "cached" | "full" = "skip";
+    let burstAffectsFiles = false;
     const coalescer = createActivityCoalescer(() => {
       const mode = filesRefreshMode;
+      const affectsFiles = burstAffectsFiles;
       filesRefreshMode = "skip";
+      burstAffectsFiles = false;
       if (mode !== "skip" || !hasCommittedListing()) {
         void refreshFiles(mode === "full" ? {} : { allowCached: true }).catch((error) => {
           if (!workspaceAdmission.superseded)
             reportShellError("dohc could not refresh workspace files.", error);
         });
       }
-      void refreshHistory().catch((error) => {
-        if (!workspaceAdmission.superseded)
-          reportShellError("dohc could not refresh History.", error);
-      });
+      if (affectsFiles)
+        void refreshHistory().catch((error) => {
+          if (!workspaceAdmission.superseded)
+            reportShellError("dohc could not refresh History.", error);
+        });
       readCloudStatusAgainIfBusy();
+      if (!affectsFiles) return;
       if (!shareView || shareViewReadsCollections) void refreshCollections();
       if (!shareView) {
         void refreshDatasets().catch((error) => {
@@ -7307,6 +7316,11 @@ function WorkspaceShell(props: {
         clearIdentity(`live-stop-waiting:${workspaceId}:${event.liveDocumentStopped}`);
         setLiveStopsFinished((count) => count + 1);
       }
+      if (!activityAffectsFiles(event)) {
+        coalescer.schedule();
+        return;
+      }
+      burstAffectsFiles = true;
       const paths = event.workspaceId === workspaceId ? event.paths : undefined;
       if (
         event.workspaceId === workspaceId &&

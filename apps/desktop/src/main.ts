@@ -51,6 +51,7 @@ import {
 } from "./workspaces/outageTypingRecovery";
 import { actOnTypingCopy, type TypingCopyResult } from "./workspaces/typingRecoveryActions";
 import {
+  activityAffectsFiles,
   appViewOperations,
   engineStoreRefusalRecovery,
   liveDraftRecoveryOperations,
@@ -894,6 +895,7 @@ import {
 import {
   broadcastWorkspaceActivity,
   coalesceWorkspaceActivity,
+  forwardMountActivity,
   sendToWorkspaceWindows as sendToWorkspaceWindowsOf,
   workspaceActivityPayload,
   type WorkspaceActivityScope,
@@ -1608,21 +1610,14 @@ function sendRendererActivity(scope?: WorkspaceActivityScope): void {
           mountStoreWorkspaceIdFor(workspace.workspaceId, mount.shareId) === scope?.workspaceId,
       );
       if (mount) {
-        scope = {
-          workspaceId: workspace.workspaceId,
-          ...(scope.summaryChanged ? { summaryChanged: true } : {}),
-          ...(scope.pathSetChanged !== undefined ? { pathSetChanged: scope.pathSetChanged } : {}),
-          ...(scope.paths
-            ? { paths: scope.paths.map((path) => `shared-with-me/${mount.label}/${path}`) }
-            : {}),
-        };
+        scope = forwardMountActivity(scope, workspace.workspaceId, mount.label);
         break;
       }
     }
   }
   const activityEvent = workspaceActivityPayload(scope);
   workspaceFileListings.invalidate(activityEvent);
-  invalidateDatasetAddresses(activityEvent);
+  if (activityAffectsFiles(activityEvent)) invalidateDatasetAddresses(activityEvent);
   broadcastWorkspaceActivity({
     windows: BrowserWindow.getAllWindows(),
     activeWorkspaceIdOf: (webContentsId) => {
