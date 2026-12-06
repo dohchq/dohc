@@ -127,7 +127,7 @@ describe("Posts in a tab", () => {
     // A complete newly-created Group opens immediately without waiting for any list read.
     bridgeMock.listChatChannels.mockClear();
     bridgeMock.listChatChannels.mockImplementation(() => new Promise(() => {}));
-    renderView(vi.fn(), vi.fn(), {
+    const second = renderView(vi.fn(), vi.fn(), {
       variant: "page",
       cachedOverview: {
         workspaceId: "workspace-a",
@@ -144,5 +144,52 @@ describe("Posts in a tab", () => {
       workspaceId: "workspace-a",
       localOnly: true,
     });
+    second.unmount();
+
+    // Fresh Explorer session with NO cachedOverview: partial stub hydrates via localOnly
+    // without blocking on relay sync, then kicks off the background full refresh.
+    bridgeMock.listChatChannels.mockClear();
+    bridgeMock.listChatChannels.mockImplementation((input: { localOnly?: boolean }) =>
+      input.localOnly
+        ? Promise.resolve({ channels: [general, bothGroup], fileThreads: [] })
+        : new Promise(() => {}),
+    );
+    const third = renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      initialNav: {
+        level: "channel",
+        channel: {
+          id: "channel-both",
+          kind: "channel",
+          name: "Launch",
+          slug: "Launch",
+          unreadCount: 0,
+          createdAtMs: 0,
+          updatedAtMs: 0,
+          threadCount: 0,
+        },
+      },
+    });
+    expect(await screen.findByTestId("chats-group-lane-chat")).toBeTruthy();
+    expect(bridgeMock.listChatChannels).toHaveBeenCalledWith({
+      workspaceId: "workspace-a",
+      localOnly: true,
+    });
+    expect(bridgeMock.listChatChannels).toHaveBeenCalledWith({ workspaceId: "workspace-a" });
+    third.unmount();
+
+    // Fresh session with NO cachedOverview + complete newly-created Group opens directly.
+    bridgeMock.listChatChannels.mockClear();
+    bridgeMock.listChatChannels.mockImplementation(() => new Promise(() => {}));
+    renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      initialNav: { level: "channel", channel: bothGroup },
+    });
+    expect(await screen.findByTestId("chats-group-lane-chat")).toBeTruthy();
+    expect(bridgeMock.listChatChannels).not.toHaveBeenCalledWith({
+      workspaceId: "workspace-a",
+      localOnly: true,
+    });
+    expect(bridgeMock.listChatChannels).toHaveBeenCalledWith({ workspaceId: "workspace-a" });
   });
 });

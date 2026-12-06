@@ -755,6 +755,20 @@ export function ChatsView(props: {
         (pageTarget.target.kind === "dm" || pageTarget.target.kind === "new")));
   // Page variant: cap the list-like surfaces at the thread column's width.
   const pageColumn = variant === "page" ? "mx-auto w-full max-w-[640px]" : "";
+  const initialNavRef = useRef(props.initialNav);
+  const seededRef = useRef(false);
+  const cachedListReread = useRef(false);
+  const localOnlyHydrated = useRef(false);
+  const completePageSeed =
+    variant === "page" && !initialCachedOverview
+      ? props.initialNav?.level === "thread"
+        ? props.initialNav.channel
+        : props.initialNav?.level === "channel" &&
+            (props.initialNav.channel.kind !== "channel" ||
+              props.initialNav.channel.type !== undefined)
+          ? props.initialNav.channel
+          : null
+      : null;
   // Feed posts by personal agents name them from the roster.
   const personalNames = usePersonalAgentNames();
   const [overview, setOverview] = useState<OverviewState>(() =>
@@ -765,7 +779,14 @@ export function ChatsView(props: {
           fileThreads: initialCachedOverview.fileThreads,
           readAt: initialCachedOverview.readAt,
         }
-      : { status: "loading" },
+      : completePageSeed
+        ? {
+            status: "ready",
+            channels: [completePageSeed],
+            fileThreads: [],
+            readAt: 0,
+          }
+        : { status: "loading" },
   );
   const activeWorkspace =
     props.workspace ?? props.workspaces?.find((ws) => ws.workspaceId === workspaceId) ?? null;
@@ -1663,7 +1684,22 @@ export function ChatsView(props: {
     setJoiningShareId(null);
     setBookmarks([]);
     setBookmarkBusy(new Set());
-    hasReadyOverviewRef.current = cached !== null;
+    const unseededInitial = seededRef.current ? undefined : initialNavRef.current;
+    const uncachedPartialGroup =
+      variant === "page" &&
+      !cached &&
+      unseededInitial?.level === "channel" &&
+      unseededInitial.channel.kind === "channel" &&
+      unseededInitial.channel.type === undefined;
+    const uncachedCompleteChannel =
+      variant === "page" && !cached
+        ? unseededInitial?.level === "thread"
+          ? unseededInitial.channel
+          : unseededInitial?.level === "channel" && !uncachedPartialGroup
+            ? unseededInitial.channel
+            : null
+        : null;
+    hasReadyOverviewRef.current = cached !== null || uncachedCompleteChannel !== null;
     setOverview(
       cached
         ? {
@@ -1672,11 +1708,26 @@ export function ChatsView(props: {
             fileThreads: cached.fileThreads,
             readAt: cached.readAt,
           }
-        : { status: "loading" },
+        : uncachedCompleteChannel
+          ? {
+              status: "ready",
+              channels: [uncachedCompleteChannel],
+              fileThreads: [],
+              readAt: 0,
+            }
+          : { status: "loading" },
     );
     if (!directPage) {
-      // A page with the cached list opens its conversation first; the seed reads the list after.
-      if (!(variant === "page" && cached)) void refreshOverview();
+      // A page with a cached list or complete seed opens its conversation first, then
+      // refreshes in the background; an uncached partial Group stub hydrates locally first.
+      if (uncachedCompleteChannel) {
+        localOnlyHydrated.current = true;
+      } else if (uncachedPartialGroup) {
+        localOnlyHydrated.current = true;
+        void refreshOverview({ localOnly: true });
+      } else if (!(variant === "page" && cached)) {
+        void refreshOverview();
+      }
       void refreshBookmarks();
     }
     return () => {
@@ -1698,7 +1749,7 @@ export function ChatsView(props: {
   ]);
 
   useEffect(() => {
-    if (overview.status !== "ready") return;
+    if (overview.status !== "ready" || overview.readAt === 0) return;
     onOverviewSnapshotRef.current?.({
       workspaceId,
       channels: overview.channels.map((channel) => ({
@@ -3017,9 +3068,6 @@ export function ChatsView(props: {
   // seeding earlier would cancel the initial overview load. Applied once per
   // mount (the ref guard): workspace switches and later navigation never
   // re-apply a stale seed.
-  const seededRef = useRef(false);
-  const cachedListReread = useRef(false);
-  const localOnlyHydrated = useRef(false);
   useEffect(() => {
     if (seededRef.current || (overview.status !== "ready" && !directPage)) return;
     // A page opened from the cached list, whose own read the workspace reset left to this seed.
