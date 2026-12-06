@@ -229,7 +229,6 @@ const DIAGNOSTIC_SENTENCES: Partial<Record<AutomationDiagnostic["code"], string>
     "This header is managed by dohc or restricted (such as Host, Cookie, Content-Length, or X-Dohc-*).",
   "too-many-http-headers": "A webhook step can send at most 16 headers.",
   "too-many-http-steps": "An automation can have at most 3 webhook steps.",
-  "direct-message-retired": "The direct-message step was retired. Use notify instead.",
 };
 
 /** What a file contract code means for a person building an automation. */

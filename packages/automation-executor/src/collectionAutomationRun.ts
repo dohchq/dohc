@@ -50,7 +50,13 @@ import {
   type ChatDirectory,
   type ChatNeeds,
 } from "./automationChat";
-import type { AutomationRunStore, RunWrite, StoredRun, StoredStep } from "./automationRunStore";
+import type {
+  AutomationRunStore,
+  LegacyDirectMessageEffect,
+  RunWrite,
+  StoredRun,
+  StoredStep,
+} from "./automationRunStore";
 import { KEPT_CHANGING_ERROR, type EffectMode, type StepBackend } from "./automationStepRun";
 
 // One run of one claim: check reach, check the trigger and its conditions,
@@ -60,6 +66,8 @@ import { KEPT_CHANGING_ERROR, type EffectMode, type StepBackend } from "./automa
 export const RECORD_NOT_FOUND = "collection-record-not-found";
 
 export const DEADLINE_ERROR = "The automation did not finish within 5 minutes.";
+export const RETIRED_DIRECT_MESSAGE_ERROR =
+  "The direct-message step was retired. Update this automation to use notify instead.";
 export const GROUP_CHANGED_ERROR =
   "The Group this automation watches changed after this message arrived, so the run stopped before sending anything more.";
 
@@ -503,9 +511,21 @@ export async function checkPlannedMessages(
   const effects = planned.flatMap((step) =>
     step.effects.map((effect) => ({ ordinal: step.ordinal, effect })),
   );
+  if (
+    effects.some(({ effect }) => effect.kind === "message" && effect.to.kind === "direct-message")
+  ) {
+    return { outcome: failed(RETIRED_DIRECT_MESSAGE_ERROR) };
+  }
   const messages = effects.flatMap(
-    ({ ordinal, effect }): Array<{ ordinal: number; effect: PlannedEffect; step: ReachStep }> => {
-      if (effect.kind === "message") {
+    ({
+      ordinal,
+      effect,
+    }): Array<{
+      ordinal: number;
+      effect: PlannedEffect | LegacyDirectMessageEffect;
+      step: ReachStep;
+    }> => {
+      if (effect.kind === "message" && effect.to.kind === "group") {
         return [
           {
             ordinal,
@@ -695,7 +715,7 @@ export async function applyDocumentEffect(
     depth: number;
     chat: ChatDirectory | null;
   },
-  effect: PlannedEffect,
+  effect: PlannedEffect | LegacyDirectMessageEffect,
   mode: EffectMode,
 ): Promise<RunWrite[]> {
   const { run, author, signal, ordinal } = context;
@@ -808,10 +828,13 @@ export async function applyChatEffect(
     depth: number;
     chat: ChatDirectory | null;
   },
-  effect: Extract<PlannedEffect, { kind: "message" | "wake" | "notice" }>,
+  effect:
+    | Extract<PlannedEffect, { kind: "message" | "wake" | "notice" }>
+    | LegacyDirectMessageEffect,
 ): Promise<RunWrite[]> {
   const { run, signal } = context;
   if (effect.kind === "message") {
+    if (effect.to.kind === "direct-message") throw new Error(RETIRED_DIRECT_MESSAGE_ERROR);
     // The engine records the message under its effect id, so a retry, or an
     // attempt that stopped after the write landed, replays it.
     await dependencies.chat.write(

@@ -66,6 +66,7 @@ import {
   readDocumentRecord,
   readsChats,
   LOST_COLLECTION_ERROR,
+  RETIRED_DIRECT_MESSAGE_ERROR,
   RULES_CHANGED_ERROR,
   savedRunOf,
   type CollectionAutomationRunDependencies,
@@ -1441,6 +1442,9 @@ export async function prepareRecordBackend(
       return "unapproved";
     },
     async apply(run, effect, place, chat) {
+      if (effect.kind === "message" && effect.to.kind === "direct-message") {
+        return { outcome: failed(RETIRED_DIRECT_MESSAGE_ERROR) };
+      }
       if (
         current !== null &&
         (effect.kind === "message" || effect.kind === "wake") &&

@@ -3038,6 +3038,134 @@ describe("Collection automations people listing", () => {
     await expect(w.executor.peopleFor("Tasks")).resolves.toEqual({ status: "listed", people: [] });
     expect(w.directoryNeeds).toHaveLength(asked);
   });
+
+  it("reads History and undoes ordinal 0 for a finished run containing a retired direct-message step at ordinal 1", async () => {
+    const w = await world({
+      automations: {
+        Tasks: [
+          "  - id: bump",
+          "    name: Bump count",
+          "    when: {field-changed: Status}",
+          "    do: [{set: {Count: 2}}]",
+        ].join("\n"),
+      },
+    });
+    const task = w.addRecord("Tasks", "one", { Status: "Done", Count: 2 });
+    const claim = w.claim("collection:Tasks#bump", task);
+    claim.state = "done";
+    w.claims.set(claim.claimId, claim);
+    const saved = {
+      durableEffects: 2,
+      version: 13 as const,
+      claimId: claim.claimId,
+      automationId: claim.automationId,
+      definitionHash: "legacy-hash",
+      keySeed: "legacy-hash-1",
+      startedAtMs: 1,
+      finishedAtMs: 2,
+      steps: [
+        {
+          ordinal: 0,
+          effects: [
+            {
+              kind: "set" as const,
+              target: { recordId: task.id, collectionPath: "Tasks", path: task.path },
+              fields: [{ field: "Count", before: 1, after: 2 }],
+            },
+          ],
+        },
+        {
+          ordinal: 1,
+          effects: [
+            {
+              kind: "message" as const,
+              effectId: "legacy/1/dm/user-ana",
+              messageId: "message-auto-legacy",
+              threadId: "thread-dm-ana",
+              to: {
+                kind: "direct-message" as const,
+                userId: "user-ana",
+                threadId: "thread-dm-ana",
+              },
+              name: "your direct message with ana@dohc.test",
+              channelWireId: "dm-ana",
+              body: "Done",
+              byFormula: false,
+            },
+          ],
+        },
+      ],
+      applied: [
+        {
+          ordinal: 0,
+          writes: [
+            {
+              kind: "field" as const,
+              recordId: task.id,
+              path: task.path,
+              field: "Count",
+              before: 1,
+              after: 2,
+            },
+          ],
+        },
+        {
+          ordinal: 1,
+          writes: [
+            {
+              kind: "message" as const,
+              messageId: "message-auto-legacy",
+              name: "your direct message with ana@dohc.test",
+            },
+          ],
+        },
+      ],
+      created: [],
+      replans: [],
+      undoRequests: [],
+      undoCalls: [],
+      undoCovers: [],
+      readableFields: null,
+      collections: [],
+      rules: null,
+      superseded: false,
+      undo: null,
+      undoKept: [],
+      settled: true,
+      outcome: { state: "done" as const },
+    };
+    await w.baseStore.save(saved);
+    await w.executor.open();
+
+    const detail = await w.executor.run(claim.automationId, claim.claimId);
+    expect(detail).toMatchObject({
+      claimId: claim.claimId,
+      state: "done",
+      steps: [
+        {
+          step: 1,
+          writes: [{ kind: "field", recordId: task.id, field: "Count", before: 1, after: 2 }],
+        },
+        {
+          step: 2,
+          writes: [
+            {
+              kind: "message",
+              messageId: "message-auto-legacy",
+              name: "your direct message with ana@dohc.test",
+            },
+          ],
+        },
+      ],
+    });
+    await expect(
+      w.executor.undo(
+        { automationId: claim.automationId, claimId: claim.claimId, deletes: null },
+        async () => {},
+      ),
+    ).resolves.toMatchObject({ status: "undone", reverted: 1 });
+    expect(w.fieldsOf(task)).toMatchObject({ Count: 1 });
+  });
 });
 
 describe("Collection automations that notify", () => {
