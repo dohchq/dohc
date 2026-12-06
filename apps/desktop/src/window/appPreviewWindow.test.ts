@@ -46,7 +46,8 @@ vi.mock("electron", async () => {
   return { BrowserWindow, WebContentsView: class {}, session: { fromPartition: () => isolated } };
 });
 import { BrowserWindow, session } from "electron";
-import { BLOCK_WEBRTC_SCRIPT, deadProxy } from "./appFrontendVerifyBrowser";
+import { BLOCK_WEBRTC_SCRIPT } from "../security/blockWebRtc";
+import { deadProxy } from "./appFrontendVerifyBrowser";
 import { closeAppPreview, openAppPreview, previewOwner } from "./appPreviewWindow";
 
 type FakeWindow = BrowserWindow & {

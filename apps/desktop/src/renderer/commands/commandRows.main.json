@@ -78,7 +78,7 @@
     },
     {
       "id": "toggle-markdown-source",
-      "label": "Show or hide Markdown source"
+      "label": "Show or hide source"
     },
     {
       "id": "share-file",

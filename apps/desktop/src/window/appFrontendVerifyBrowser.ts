@@ -7,6 +7,7 @@ import type {
   AppFrontendStep,
   AppFrontendStepResult,
 } from "@dohc/cli/app-publication";
+import { BLOCK_WEBRTC_SCRIPT } from "../security/blockWebRtc";
 import { appViewNavigationAllowed, hardenAppSession } from "./appViews";
 
 export interface BackendFailureHint {
@@ -48,29 +49,6 @@ class DeadlineExceededError extends Error {}
 const VERIFY_PARTITION = "dohc-app-verify";
 const IDLE_SETTLE_MS = 150;
 const MAX_ITEMS = 64;
-export const BLOCK_WEBRTC_SCRIPT = `(() => {
-  for (const name of [
-    "RTCPeerConnection",
-    "webkitRTCPeerConnection",
-    "mozRTCPeerConnection",
-    "RTCDataChannel",
-    "RTCSessionDescription",
-    "RTCIceCandidate",
-    "RTCIceTransport",
-    "RTCSctpTransport",
-  ]) {
-    if (name in globalThis) {
-      try {
-        Object.defineProperty(globalThis, name, {
-          value: undefined,
-          writable: false,
-          configurable: false,
-          enumerable: false,
-        });
-      } catch {}
-    }
-  }
-})();`;
 const VERIFY_HOST_STUB_SCRIPT = `(() => {
   if (window !== top) return;
   try {

@@ -1,3 +1,4 @@
+import type { AppLookup } from "./workbench/AppsSection";
 import type { SaveState } from "@dohc/workspace-contracts/save-state";
 import type { ReportButtonError } from "./collections/useAutomationButtons";
 import type { RecordHistoryTarget } from "./collections/useRecordHistory";
@@ -29,6 +30,7 @@ import {
   openExternally,
 } from "./fileInspectorUi";
 import { TextEditorView } from "./TextEditorView";
+import { HtmlPreviewView, isHtmlPath } from "./HtmlPreviewView";
 import type { PendingFileUndo } from "./fileEditorUndo";
 import { CsvControls, CsvView } from "./CsvView";
 import { ImageView } from "./ImageView";
@@ -304,6 +306,11 @@ type FileInspectorProps = {
   onSharePath?: (path: string) => void;
   // This file is the entry of the app in `appFolder`: Run opens its preview.
   appFolder?: string | null;
+  // This file is inside an app's folder, so an HTML file opens on its source.
+  inAppFolder?: boolean;
+  // Whether this workspace's files are known to be in an app or not; an HTML
+  // file runs its preview by itself only when known.
+  appLookup?: AppLookup;
   onRunApp?: (folder: string) => void;
   pendingUndo?: PendingFileUndo;
   onPendingUndoConsumed?: (token: number) => void;
@@ -784,11 +791,14 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     if (!activeSurfaceReady || !props.surfaceKey) return;
     props.onSurfaceReady?.(props.path, props.surfaceKey);
   }, [activeSurfaceReady, props.onSurfaceReady, props.path, props.surfaceKey]);
+  // A source editor loads after its text, so it consumes the jump itself once
+  // it lands on the line.
+  const editorTakesJump = kind === "json" || kind === "text" || kind === "code";
   useEffect(() => {
-    if (scrollTarget && scrollTarget.path === props.path && textReady) {
+    if (scrollTarget && scrollTarget.path === props.path && textReady && !editorTakesJump) {
       onScrollConsumed?.(scrollTarget.nonce);
     }
-  }, [scrollTarget, props.path, textReady, onScrollConsumed]);
+  }, [scrollTarget, props.path, textReady, editorTakesJump, onScrollConsumed]);
   // A failed read of a note still waiting for its check shows the failure,
   // even over an earlier text: that note opens only once a read checks it.
   const readFailedUnchecked = error && lossyNote === "checking";
@@ -1142,12 +1152,15 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
       );
     case "json":
     case "text":
-    case "code":
+    case "code": {
+      const TextView: typeof HtmlPreviewView = isHtmlPath(props.path)
+        ? HtmlPreviewView
+        : TextEditorView;
       return (
         <div className="flex min-h-0 flex-1 flex-col bg-bg" data-testid="file-inspector">
           {truncatedNotice}
           {recoveryNotices}
-          <TextEditorView
+          <TextView
             body={text ?? ""}
             contentHash={contentHash}
             contentRequestId={contentRequestId}
@@ -1168,14 +1181,29 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             scrollLine={
               props.scrollTarget?.path === props.path ? props.scrollTarget.line : undefined
             }
+            onScrollLineApplied={() => {
+              if (scrollTarget?.path === props.path) onScrollConsumed?.(scrollTarget.nonce);
+            }}
             pendingUndo={pendingTextUndo}
             onPendingUndoConsumed={props.onPendingUndoConsumed}
             localBuffer={localBuffer}
             onShare={onShareCurrentPath}
             onRun={runApp}
+            inApp={!!props.inAppFolder || !!appFolder}
+            appLookup={props.appLookup}
+            receivedShare={props.receivedShare}
+            registerSourceToggle={props.registerSourceToggle}
+            onOpenExternally={() =>
+              openExternally({
+                workspaceId: props.workspaceId,
+                path: props.path,
+                onError: props.onButtonError,
+              })
+            }
           />
         </div>
       );
+    }
     case "image":
       return (
         <div className="flex min-h-0 flex-1 flex-col bg-bg" data-testid="file-inspector">

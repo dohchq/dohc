@@ -110,6 +110,9 @@ const LISTED_CAPABILITIES = {
   "app.preview": capability(
     "Preview an app awaiting the owner's review in its own window, on temporary data.",
   ),
+  "visual.preview": capability(
+    "Show HTML from the admitted workspace in a sandboxed frame with no network or workspace access.",
+  ),
   "settings.agents.order": capability(
     "Change the order of the agents in this computer's user settings.",
   ),

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import type { MenuItemConstructorOptions } from "electron";
-import { MENU_COMMANDS, isEditorMenuCommand } from "../ipc/channels";
+import { FRAME_KEY_COMMANDS, MENU_COMMANDS, isEditorMenuCommand } from "../ipc/channels";
 import { COMMAND_ROWS, type StaticCommandId } from "../renderer/commands/commandRows";
 import { buildMenuTemplate } from "../window/applicationMenu";
 import {
@@ -135,7 +135,7 @@ describe("shortcut menu contract", () => {
           : {};
       const rowLabels = Object.fromEntries(
         [...MENU_COMMANDS, ...Object.values(zoomIds)].flatMap((id) =>
-          isEditorMenuCommand(id)
+          isEditorMenuCommand(id) || (FRAME_KEY_COMMANDS as readonly string[]).includes(id)
             ? []
             : [
                 [

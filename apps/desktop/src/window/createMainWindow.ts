@@ -1,4 +1,4 @@
-import { app, BrowserWindow, nativeTheme, screen, type WebContents } from "electron";
+import { app, BrowserWindow, nativeTheme, screen, type Input, type WebContents } from "electron";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -11,6 +11,8 @@ import {
   type NavigationPolicy,
 } from "../security/electronSecurity";
 import { isLoopbackHostname } from "../security/loopback";
+import { matchesShortcut } from "../shortcuts/shortcutRegistry";
+import { visualPreviewHost, type VisualPreviewHost } from "../security/visualPreviewHost";
 import { resolveDesktopIconDirectory } from "../systemThemeIcon";
 import { stateDir } from "../workspaces/WorkspaceRegistry";
 import { installRendererCrashRecovery } from "./rendererCrashRecovery";
@@ -156,6 +158,57 @@ export function allowLoopbackFrameOrigin(frameUrl: string): () => void {
 export function isAllowedLoopbackFrameUrl(targetUrl: string): boolean {
   const origin = loopbackHttpOrigin(targetUrl);
   return origin !== null && allowedLoopbackFrameOrigins.has(origin);
+}
+
+// A visual frame is decided first: it may never reach an app preview's origin.
+export function frameNavigationAllowed(
+  owner: Pick<WebContents, "id" | "mainFrame">,
+  event: { url: string; isMainFrame: boolean; frame: { url: string; parent: unknown } | null },
+  host: Pick<VisualPreviewHost, "frameNavigation"> = visualPreviewHost,
+): boolean {
+  const visual = host.frameNavigation({
+    senderId: owner.id,
+    url: event.url,
+    frameUrl: event.frame?.url,
+    parentIsMainFrame: !event.isMainFrame && event.frame?.parent === owner.mainFrame,
+  });
+  if (visual !== "not-visual") return visual === "admit";
+  return (
+    isAllowedLoopbackFrameUrl(event.url) ||
+    decideNavigation(event.url, navigationPolicy()).action !== "deny"
+  );
+}
+
+// A visual frame runs in its own process, so the window's page never hears a
+// key pressed in it. Show or hide source pressed there reaches the shell as a
+// menu command, past the shell's own guards.
+export function visualFrameTogglesSource(
+  input: Pick<
+    Input,
+    "type" | "key" | "code" | "control" | "shift" | "alt" | "meta" | "isAutoRepeat" | "isComposing"
+  >,
+  focusedFrameUrl: string | undefined,
+  platform: string = process.platform,
+  host: Pick<VisualPreviewHost, "isVisualUrl"> = visualPreviewHost,
+): boolean {
+  return (
+    input.type === "keyDown" &&
+    !input.isAutoRepeat &&
+    !input.isComposing &&
+    host.isVisualUrl(focusedFrameUrl) &&
+    matchesShortcut(
+      {
+        key: input.key,
+        code: input.code,
+        ctrlKey: input.control,
+        metaKey: input.meta,
+        shiftKey: input.shift,
+        altKey: input.alt,
+      },
+      "toggle-markdown-source",
+      platform,
+    )
+  );
 }
 
 function loadPlacement(role: WindowRole = "workspace") {
@@ -340,8 +393,12 @@ export function createMainWindow(options?: {
   window.webContents.on("will-navigate", denyDisallowed);
   window.webContents.on("will-redirect", denyDisallowed);
   window.webContents.on("will-frame-navigate", (event) => {
-    if (isAllowedLoopbackFrameUrl(event.url)) return;
-    denyDisallowed(event, event.url);
+    if (!frameNavigationAllowed(window.webContents, event)) event.preventDefault();
+  });
+  window.webContents.on("before-input-event", (event, input) => {
+    if (!visualFrameTogglesSource(input, window.webContents.focusedFrame?.url)) return;
+    event.preventDefault();
+    window.webContents.send(CHANNELS.menuCommand, "toggle-markdown-source");
   });
 
   const retireInitialShow = () => {

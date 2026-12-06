@@ -57,6 +57,7 @@ import type {
 import {
   appViewOperations,
   appPreviewOperations,
+  visualPreviewOperations,
   AppViewEvent,
   workspaceSyncOperations,
   CaptureHoldsEvent,
@@ -314,6 +315,7 @@ const bridge: DohcDesktopBridge = {
     ),
   ...operationBridge(appViewOperations, invoke),
   ...operationBridge(appPreviewOperations, invoke),
+  ...operationBridge(visualPreviewOperations, invoke),
   onAppViewEvent: (listener) => onEvent(CHANNELS.appViewEvent, AppViewEvent, listener),
   ...operationBridge(datasetOperations, invoke),
   ownerAppResponses: async (payload: OwnerAppResponsesRequest) =>

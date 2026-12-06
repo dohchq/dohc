@@ -11,6 +11,7 @@ import {
   FileText,
   FileType,
   Gift,
+  Globe,
   Hash,
   History,
   Image,
@@ -39,6 +40,7 @@ const GLYPHS: Record<FileKindRecord["glyphId"], LucideIcon> = {
   "pen-tool": PenTool,
   image: Image,
   database: Database,
+  globe: Globe,
 };
 
 export function KindGlyph(props: {

@@ -22,7 +22,8 @@ export const COMMAND_AVAILABILITY = {
     workspaceCreateOffers(context.shareView, context.memberRole).folder,
   collectionCreatable: (context: CommandContext) =>
     workspaceCreateOffers(context.shareView, context.memberRole).collection,
-  activeMarkdown: (context: CommandContext) => context.activeDocumentKind === "markdown",
+  activeSourceToggle: (context: CommandContext) =>
+    context.activeDocumentKind === "markdown" || context.activeDocumentKind === "html",
   activeShareable: (context: CommandContext) => context.activeDocumentShareable,
   localWorkspace: (context: CommandContext) => context.shareView === null,
   joinedWorkspace: (context: CommandContext) => context.shareView?.membership === true,
@@ -195,11 +196,11 @@ export const COMMAND_ROWS = {
     keywords: ["editor group", "split", "pane", "side by side", "columns"],
   },
   "toggle-markdown-source": {
-    label: "Show or hide Markdown source",
-    availability: "activeMarkdown",
+    label: "Show or hide source",
+    availability: "activeSourceToggle",
     group: "Editor & layout",
     icon: "code",
-    keywords: ["toggle", "raw", "code", "source", "markdown"],
+    keywords: ["toggle", "raw", "code", "source", "markdown", "html", "preview"],
   },
   "share-file": {
     label: "Share…",

@@ -54,6 +54,7 @@ import {
   activityAffectsFiles,
   appViewOperations,
   appPreviewOperations,
+  visualPreviewOperations,
   engineStoreRefusalRecovery,
   liveDraftRecoveryOperations,
   setAsideDraftOperations,
@@ -190,6 +191,7 @@ import {
   verifyLocalAppFrontend,
 } from "./workspaces/appFrontendVerifier";
 import { closeAppPreview, openAppPreview, previewOwner } from "./window/appPreviewWindow";
+import { denyVisualPermissions, visualPreviewHost } from "./security/visualPreviewHost";
 import { previewStagedApp } from "./workspaces/localStagedApps";
 import { loadServedWorkspaceApp } from "./workspaces/servedWorkspaceApp";
 import { runAppFrontendBrowserVerification } from "./window/appFrontendVerifyBrowser";
@@ -7708,6 +7710,7 @@ function resumeAutomationSessionWaits(): void {
 }
 
 async function stopAllSitePreviews(): Promise<void> {
+  const visualStop = visualPreviewHost.stop();
   // Runs once, from the will-quit teardown — the first moment a quit can no
   // longer be cancelled. Idempotent. The caller awaits it inside
   // WILL_QUIT_BUDGET_MS so quit cannot outrun a preview process's own
@@ -7719,7 +7722,8 @@ async function stopAllSitePreviews(): Promise<void> {
         workspaceAuthorities.withAuthority(workspaceId, (lease) =>
           lease.state.sitePreviews.stopAll(),
         ),
-      ),
+      )
+      .concat(visualStop),
   );
 }
 
@@ -9891,6 +9895,7 @@ const rendererWorkspaceSessions: RendererWorkspaceSessionOwner<WebContents> =
       ...rendererWorkspaceRetirement,
       retireSender: (session) => {
         const closingApps = appViews?.closeOwner(session.sender.id) ?? Promise.resolve();
+        visualPreviewHost.revokeSender(session.senderId);
         shareDirectWriteDelivery.retireSender(session.sender);
         const retiring = rendererWorkspaceRetirement.retireSender(session);
         // The sender no longer shows its workspace.
@@ -10272,6 +10277,7 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
           { urls: [`${DOHC_FILE_SCHEME}://*/*`] },
           workspaceFiles.admit,
         );
+        denyVisualPermissions(session.defaultSession, visualPreviewHost);
       },
       markFirstWindow: () => {
         launchMarks.firstWindow();
@@ -12541,6 +12547,26 @@ function registerIpcHandlers(): void {
       ),
   });
   registerOperations(operationBoundary, appViewOperations, { appView: appViews.appView });
+  registerOperations(operationBoundary, visualPreviewOperations, {
+    visualPreview: async (input, { event, operation }) => {
+      const scope = [event.sender.id, operation.workspace.workspaceId] as const;
+      if (input.action === "close") {
+        visualPreviewHost.close(...scope, input.token);
+        return { kind: "closed" as const };
+      }
+      const opened = await visualPreviewHost.open({
+        senderId: scope[0],
+        workspaceId: scope[1],
+        kind: input.kind,
+        html: input.html,
+      });
+      if (!operation.isCurrent()) {
+        visualPreviewHost.close(...scope, opened.token);
+        operation.assertCurrent();
+      }
+      return { kind: "opened" as const, ...opened };
+    },
+  });
   registerOperations(operationBoundary, appPreviewOperations, {
     appPreview: async (input, { event, operation }) => {
       const caller = String(event.sender.id);

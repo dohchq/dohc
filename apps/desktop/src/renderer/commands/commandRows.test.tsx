@@ -113,15 +113,14 @@ describe("command availability", () => {
     ).toEqual([]);
   });
 
-  it.each([null, "code", "drawing", "markdown"])(
+  it.each([null, "code", "drawing", "markdown", "html"])(
     "source toggle with active kind %s",
     (activeDocumentKind) => {
       const current = { ...context, activeDocumentKind };
-      expect(isCommandAvailable("toggle-markdown-source", current)).toBe(
-        activeDocumentKind === "markdown",
-      );
+      const shows = activeDocumentKind === "markdown" || activeDocumentKind === "html";
+      expect(isCommandAvailable("toggle-markdown-source", current)).toBe(shows);
       expect(paletteCommandRows(current).some((row) => row.id === "toggle-markdown-source")).toBe(
-        activeDocumentKind === "markdown",
+        shows,
       );
     },
   );
