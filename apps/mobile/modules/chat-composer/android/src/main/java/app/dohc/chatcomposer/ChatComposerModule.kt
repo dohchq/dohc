@@ -5,6 +5,8 @@ import android.content.Context
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.InputType
 import android.text.StaticLayout
@@ -118,7 +120,7 @@ class ComposerEditText(context: Context) : EditText(context) {
         (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
       }.orEmpty()
       if (pictures.isNotEmpty()) {
-        startCopyPictures(pictures)
+        startCopyPictures(pictures, payload)
         remaining
       } else {
         payload
@@ -156,44 +158,49 @@ class ComposerEditText(context: Context) : EditText(context) {
     return super.onTextContextMenuItem(id)
   }
 
-  private fun startCopyPictures(pictures: List<Uri>) {
+  private fun startCopyPictures(pictures: List<Uri>, keepAlive: ContentInfoCompat? = null) {
     onPasteStarted?.invoke()
-    Thread { copyPictures(pictures) }.start()
+    Thread { copyPictures(pictures, keepAlive) }.start()
   }
 
   /** Copies each picture off the UI thread, since a provider can be slow, then reports the copies and the failures. */
-  private fun copyPictures(pictures: List<Uri>) {
-    val folder = File(context.cacheDir, "dohc-paste").apply { mkdirs() }
-    val resolver = context.contentResolver
-    val maxBytes = 12L * 1024L * 1024L
-    val copies = pictures.mapNotNull { uri ->
-      val type = resolver.getType(uri) ?: "image/png"
-      val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: "png"
-      val id = UUID.randomUUID().toString().replace("-", "").take(14)
-      val file = File(folder, "image-$id.$extension")
-      try {
-        resolver.openInputStream(uri)?.use { input ->
-          file.outputStream().use { output ->
-            val buf = ByteArray(16 * 1024)
-            var total = 0L
-            while (true) {
-              val read = input.read(buf)
-              if (read < 0) break
-              total += read
-              if (total > maxBytes) {
-                throw IllegalStateException("image too large")
+  private fun copyPictures(pictures: List<Uri>, keepAlive: ContentInfoCompat? = null) {
+    val copies = try {
+      val folder = File(context.cacheDir, "dohc-paste").apply { mkdirs() }
+      val resolver = context.contentResolver
+      val maxBytes = 12L * 1024L * 1024L
+      pictures.mapNotNull { uri ->
+        val type = resolver.getType(uri) ?: "image/png"
+        val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: "png"
+        val id = UUID.randomUUID().toString().replace("-", "").take(14)
+        val file = File(folder, "image-$id.$extension")
+        try {
+          resolver.openInputStream(uri)?.use { input ->
+            file.outputStream().use { output ->
+              val buf = ByteArray(16 * 1024)
+              var total = 0L
+              while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) {
+                  throw IllegalStateException("image too large")
+                }
+                output.write(buf, 0, read)
               }
-              output.write(buf, 0, read)
             }
-          }
-        } ?: return@mapNotNull null
-        Uri.fromFile(file).toString()
-      } catch (_: Exception) {
-        file.delete()
-        null
+          } ?: return@mapNotNull null
+          Uri.fromFile(file).toString()
+        } catch (_: Exception) {
+          file.delete()
+          null
+        }
       }
+    } finally {
+      // Keep the ContentInfoCompat (and its InputContentInfo URI permission grant) reachable until copying finishes.
+      System.identityHashCode(keepAlive)
     }
-    post {
+    Handler(Looper.getMainLooper()).post {
       if (!isAttachedToWindow) {
         for (copy in copies) Uri.parse(copy).path?.let { File(it).delete() }
         return@post

@@ -65,6 +65,13 @@ describe("a field's value", () => {
     expect(utc.getUTCMonth()).toBe(7);
     expect(utc.getUTCDate()).toBe(15);
     expect(utc.getUTCHours()).toBe(0);
+
+    const early = dateOf("0099-01-02");
+    expect(early).not.toBeNull();
+    const earlyUtc = materialPickerDate(early!);
+    expect(earlyUtc.getUTCFullYear()).toBe(99);
+    expect(earlyUtc.getUTCMonth()).toBe(0);
+    expect(earlyUtc.getUTCDate()).toBe(2);
   });
 
   it("shows a web address as a link, a relation by resolved labels or raw IDs, and an attachment by its file's name", () => {

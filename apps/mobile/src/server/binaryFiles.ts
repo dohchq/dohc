@@ -119,6 +119,20 @@ export function clearBinaryCacheOnSignInChange(
 }
 
 const SAFE_CACHE_CHAR_RE = /[\u0000-\u001f\u007f<>:"/\\|?*]/gu;
+const MAX_CACHED_FILE_NAME_BYTES = 180;
+
+function truncateUtf8(text: string, maxBytes: number): string {
+  let bytes = 0;
+  let out = "";
+  for (const ch of text) {
+    const cp = ch.codePointAt(0)!;
+    const size = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes + size > maxBytes) break;
+    out += ch;
+    bytes += size;
+  }
+  return out;
+}
 
 /** Safe cache basename so external viewers see the file's real name (e.g. `brochure.pdf`) inside its own UUID folder. */
 export function safeCachedFileName(rawName: string): string {
@@ -128,10 +142,10 @@ export function safeCachedFileName(rawName: string): string {
     .trim();
   const ext = extensionOf(base);
   const safeExt = /^[a-z0-9]{1,10}$/.test(ext) ? ext : "";
-  const stem = (safeExt ? base.slice(0, -(safeExt.length + 1)) : base)
+  const stemBudget = MAX_CACHED_FILE_NAME_BYTES - (safeExt ? safeExt.length + 1 : 0);
+  const stem = truncateUtf8(safeExt ? base.slice(0, -(safeExt.length + 1)) : base, stemBudget)
     .replace(/\.+$/u, "")
-    .trim()
-    .slice(0, 100);
+    .trim();
   const candidate = stem ? (safeExt ? `${stem}.${safeExt}` : stem) : "";
   if (candidate && workspaceNameError(candidate, "win32") === null) return candidate;
   return safeExt ? `file.${safeExt}` : "file";

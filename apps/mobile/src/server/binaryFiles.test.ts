@@ -200,6 +200,17 @@ describe("binary cache hygiene on Sign out and sign-in changes", () => {
     expect(safeCachedFileName("...hidden")).toBe("hidden");
     expect(safeCachedFileName('bad<>:"|?*.txt')).toBe("bad_______.txt");
 
+    const longCjk = safeCachedFileName(`${"履".repeat(90)}.pdf`);
+    expect(longCjk.endsWith(".pdf")).toBe(true);
+    expect(new TextEncoder().encode(longCjk).byteLength).toBeLessThanOrEqual(255);
+
+    const longEmoji = safeCachedFileName(`${"🚀".repeat(80)}.png`);
+    expect(longEmoji.endsWith(".png")).toBe(true);
+    expect(new TextEncoder().encode(longEmoji).byteLength).toBeLessThanOrEqual(255);
+    expect(
+      new TextDecoder("utf-8", { fatal: true }).decode(new TextEncoder().encode(longEmoji)),
+    ).toBe(longEmoji);
+
     const cached = await writeCachedBinary("brochure.pdf", new Uint8Array([1, 2, 3]));
     expect(cached).not.toBeNull();
     expect(cached!.uri).toMatch(

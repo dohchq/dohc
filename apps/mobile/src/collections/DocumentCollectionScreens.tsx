@@ -554,14 +554,8 @@ export function PropertyEditorSheet(props: {
   readonly onClose: () => void;
   readonly onSave: (value: RecordValue, labels?: Readonly<Record<string, string>>) => void;
 }) {
-  const { open, field, value, onClose } = props;
-  if (!open || !field) {
-    return (
-      <SheetModal open={false} title="" onClose={onClose}>
-        {null}
-      </SheetModal>
-    );
-  }
+  const { open, field, value } = props;
+  if (!open || !field) return null;
   return (
     <PropertyEditorBody key={`${field.name}:${JSON.stringify(value)}`} {...props} field={field} />
   );

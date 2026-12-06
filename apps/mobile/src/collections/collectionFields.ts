@@ -176,7 +176,10 @@ export function dayOf(date: Date): string {
  * aligned with `date` in every timezone (avoiding an off-by-one day east of UTC).
  */
 export function materialPickerDate(date: Date): Date {
-  return new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  const utc = new Date(0);
+  // setUTCFullYear, unlike Date.UTC, keeps years before 100.
+  utc.setUTCFullYear(date.getFullYear(), date.getMonth(), date.getDate());
+  return utc;
 }
 
 export type Draft = string | boolean | readonly RecordId[];
