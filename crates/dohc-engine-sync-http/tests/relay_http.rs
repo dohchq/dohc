@@ -917,6 +917,7 @@ fn expected_relay_error(code: &str) -> RelayError {
         "conflict"
         | "dependents_changed"
         | "direct_message_id_taken"
+        | "direct_staged_limit_reached"
         | "link_name_already_set"
         | "member_exists"
         | "member_removed"
@@ -936,7 +937,9 @@ fn expected_relay_error(code: &str) -> RelayError {
         "collection_write_rate_limited" | "direct_rate_limited" | "held_read_busy" => {
             RelayError::HttpStatus(429)
         }
-        "direct_limit_reached" | "discussion_limit_reached" => RelayError::QuotaExceeded,
+        "direct_attachment_limit_reached" | "direct_limit_reached" | "discussion_limit_reached" => {
+            RelayError::QuotaExceeded
+        }
         "discussion_rate_limited" => RelayError::DiscussionRateLimited,
         "epoch_superseded" => RelayError::EpochSuperseded,
         "identity_not_recognized" => RelayError::IdentityNotRecognized,

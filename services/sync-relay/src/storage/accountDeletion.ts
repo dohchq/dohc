@@ -291,6 +291,7 @@ export const RETAINED_ACCOUNT_HISTORY = new Set([
   "sync_relay_share_discussion_messages",
   // What a deleted account said stays with the people it said it to.
   "sync_relay_direct_messages",
+  "sync_relay_direct_attachments",
 ]);
 const identifier = (value: string) => '"' + value.replaceAll('"', '""') + '"';
 export function purgeAccountRows(
@@ -443,6 +444,14 @@ export function purgeAccountRows(
               .run(Number(row.storage_bytes), String(row.workspace_id));
           }
         }
+      if (table === "sync_relay_direct_attachments") {
+        // Staged uploads never attached to a message belong only to the deleted account.
+        storage.db
+          .prepare(
+            "DELETE FROM sync_relay_direct_attachments WHERE uploader_user_id=? AND conversation_id IS NULL",
+          )
+          .run(userId);
+      }
       if (RETAINED_ACCOUNT_HISTORY.has(table)) continue;
       // A folder or Group rule outlives whoever changed it last.
       if (table === "sync_relay_folder_rules" || table === "sync_relay_group_rules") {

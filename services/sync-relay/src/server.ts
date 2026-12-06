@@ -184,6 +184,7 @@ import {
 } from "./linkSecurity";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { createWorkspaceMemberRoutes, isWorkspaceMemberRoute } from "./workspaceMemberRoutes";
+import { DIRECT_ATTACHMENT_MAX_BYTES } from "@dohc/security-contract/direct-messages";
 import { createDirectMessageRoutes, isDirectMessageRoute } from "./directMessageRoutes";
 import { PresenceHub } from "./presence";
 import { ReplicaWatches } from "./replicaWatches";
@@ -326,6 +327,10 @@ export interface CreateSyncRelayHandlerOptions {
   newLinkBearer?: () => string;
   newLinkHandoffCode?: () => string;
   onWorkspaceCreated?: () => void;
+  /** Test-only override for the relay's shared in-flight blob transfer budget. */
+  inFlightBlobBudget?: { maxTotalBytes?: number; maxPerCallerBytes?: number };
+  /** Test-only override for direct attachment upload body receipt timeout. */
+  directUploadBodyReceiptMs?: number;
 }
 
 const MAX_LINK_CURRENT_FILES = 5_000;
@@ -461,6 +466,8 @@ export function createSyncRelayHandler({
   accountOperationRateLimiter = createAccountOperationRateLimiter(),
   relayPublicOrigin,
   onWorkspaceCreated,
+  inFlightBlobBudget,
+  directUploadBodyReceiptMs,
 }: CreateSyncRelayHandlerOptions): SyncRelayHandler & {
   resolveNamedBrowserSession: ReturnType<typeof createNamedLiveBrowserHttp>["resolve"];
   /** The browser sessions share-web's live socket resolves, when named browser sessions are enabled. */
@@ -641,7 +648,7 @@ export function createSyncRelayHandler({
     respondWithLinkBytes,
     terminateLinkStreamsForGrant,
     terminateLinkStreamsForShare,
-  } = createLinkResponseStreams(nowMs);
+  } = createLinkResponseStreams(nowMs, inFlightBlobBudget);
 
   const {
     chatResolverFor,
@@ -1040,6 +1047,10 @@ export function createSyncRelayHandler({
     nowMs,
     newId,
     lookupUserDisplayName,
+    admitBlobBytes: admitLinkBlobBytes,
+    ...(directUploadBodyReceiptMs === undefined
+      ? {}
+      : { uploadBodyReceiptMs: directUploadBodyReceiptMs }),
   });
   const respondToNamedShareTransport = createNamedShareTransportRoutes(
     storage,
@@ -2065,7 +2076,10 @@ export function createSyncRelayHandler({
         );
       };
       if (isDirectMessageRoute(route)) {
-        return await respondToDirectMessages(request, route, await bearerActor(""));
+        const actor = resolvePhoneCapableAccountSession
+          ? await bearerAccountSession(storage, resolvePhoneCapableAccountSession, request)
+          : await bearerActor("");
+        return await respondToDirectMessages(request, route, actor);
       }
       if (
         route.route === "chat-runners" ||
@@ -2417,6 +2431,8 @@ export function maxRequestBodyBytes(url: URL): number {
       return MAX_OUTBOUND_DISPATCH_BODY_BYTES;
     case "account-operation":
       return accountOperationMaxBodyBytes(route.operation);
+    case "direct-upload-attachment":
+      return DIRECT_ATTACHMENT_MAX_BYTES;
     case "workspace-webhooks":
     case "workspace-webhook":
     case "workspace-webhook-rotate":
@@ -2479,6 +2495,7 @@ export function streamsRequestBody(url: URL, method: string): boolean {
       route.route === "account-operation" ||
       (route.route === "notice-marks" && method === "POST") ||
       (route.route === "member-apps" && route.action === "apps" && method === "POST") ||
+      (route.route === "direct-upload-attachment" && method === "POST") ||
       (route.route === "personal-agent-tools" && route.action === "collection-writes")
     );
   } catch {
