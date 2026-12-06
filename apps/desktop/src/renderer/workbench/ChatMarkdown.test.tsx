@@ -616,4 +616,16 @@ describe("ChatMarkdown file previews", () => {
     const cards = view.getAllByTestId("body-file-visual");
     expect(cards.map((card) => card.textContent)).toEqual([expect.stringContaining("shown.html")]);
   });
+
+  it("keeps the card when a message past the Markdown limit shows as plain text", async () => {
+    const body = `**Long** ${"x ".repeat(CHAT_MARKDOWN_MAX_LENGTH / 2)}see @[charts/big.html].`;
+    const view = render(
+      <WorkspaceSessionProvider workspaceId="ws-1">
+        <ChatMarkdown body={body} candidates={CANDIDATES} testId="body" />
+      </WorkspaceSessionProvider>,
+    );
+    await view.findByTestId("body-file-mention");
+    const cards = await view.findAllByTestId("body-file-visual");
+    expect(cards.map((card) => card.textContent)).toEqual([expect.stringContaining("big.html")]);
+  });
 });

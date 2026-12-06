@@ -45,9 +45,7 @@ export function createVisualPreviewHandlers<
         host.close(...scope, opened.token);
         operation.assertCurrent();
       }
-      return source.offline === undefined
-        ? { kind: "opened" as const, ...opened }
-        : { kind: "opened" as const, ...opened, offline: source.offline };
+      return { kind: "opened" as const, ...opened, offline: source.offline };
     },
   };
 }
