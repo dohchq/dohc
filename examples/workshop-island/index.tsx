@@ -1244,7 +1244,14 @@ function App() {
       hit.tile.y <= CHART_TILE.y &&
       hit.tile.y >= CHART_TILE.y - 3;
     if (hit.line === null && !held && board) {
-      if (!g.walkTo(CHART_TILE, () => g.interact(), true)) mark(g, hit.tile, false);
+      // Read from in front of it, whichever way you came.
+      const front = { x: CHART_TILE.x, y: CHART_TILE.y + 1 };
+      const read = () => {
+        g.faceToward(CHART_TILE);
+        g.interact();
+      };
+      if (!g.walkTo(front, read) && !g.walkTo(CHART_TILE, () => g.interact(), true))
+        mark(g, hit.tile, false);
       return;
     }
     // Hands full, a thing is just the ground it's on, unless it's a boat to board.
@@ -1438,7 +1445,8 @@ function App() {
             changes={crateChanges}
             onClose={() => {
               setChartOpen(false);
-              setCratesShelved(true);
+              // A read at the board puts only the chart away; the list of every crate kept still comes at the end.
+              if (crateShown.kept.length === CRATES.length) setCratesShelved(true);
             }}
             onRules={(open) => {
               rulesOpen.current = open;

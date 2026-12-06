@@ -198,7 +198,6 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     const lean = !clock ? 0 : gust > 0.55 ? 1 : gust < -0.9 ? -1 : 0;
     ctx.drawImage(tuft(lean, light), spot.x - 5, spot.y - 7);
   }
-  drawChart(ctx, frame.chart, frame.landing);
   if (frame.westLight) drawWestLight(ctx, now, frame.reducedMotion, { left, top, width, height });
   if (frame.carryingCrate)
     for (const spot of LAND) {
@@ -226,7 +225,10 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     : held
       ? (game.boatInReach()?.line ?? null)
       : (game.hover ?? game.reachableLine());
-  const bodies: { y: number; paint: () => void }[] = [];
+  // The board stands on its tile, so a visitor behind it is behind it.
+  const bodies: { y: number; paint: () => void }[] = [
+    { y: CHART_TILE.y * TILE + 8, paint: () => drawChart(ctx, frame.chart, frame.landing) },
+  ];
   for (const shown of game.shown) {
     if (shown.under || shown.where === "pack") continue;
     const focused = shown.line === focus && !shown.step;
