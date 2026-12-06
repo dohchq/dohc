@@ -505,6 +505,78 @@ describe("DirectStore", () => {
     offlineStore.stop();
   });
 
+  it("persists an acknowledged first send in cache.db even when a follow-up history read starts before cold cache lookup finishes and fails", async () => {
+    const disk = keptDisk();
+    const cacheRows = createCacheRows(disk.cache.launch());
+    let releaseReadView!: () => void;
+    const delayedCache = {
+      ...cacheRows,
+      readView: (...args: Parameters<typeof cacheRows.readView>) =>
+        new Promise<Awaited<ReturnType<typeof cacheRows.readView>>>((resolve) => {
+          releaseReadView = () => void cacheRows.readView(...args).then(resolve);
+        }),
+    };
+    const fetch: Fetch = () => Promise.resolve({ status: 500, json: async () => ({}) });
+    const store = createDirectStore({
+      signIn: makeSignIn(fetch),
+      cache: delayedCache,
+      writes: true,
+    });
+    const first: DirectMessage = {
+      seq: 1,
+      messageId: "m-first",
+      authorId: USER,
+      authorName: null,
+      body: "hello new chat",
+      createdAtMs: 1_700_000_001_000,
+    };
+
+    // Cold cache lookup starts on send ack; follow-up readMessages starts before it resolves and fails.
+    store.recordSentMessage("c-new", first);
+    await expect(store.readMessages("c-new")).rejects.toThrow();
+    releaseReadView();
+    await vi.waitFor(async () => {
+      await cacheRows.flush();
+      expect(
+        (await cacheRows.readView(directCacheScope(makeSignIn(fetch)), "directMessages:c-new"))
+          ?.value,
+      ).toEqual({
+        conversationId: "c-new",
+        messages: [first],
+        more: false,
+      });
+    });
+    store.stop();
+  });
+
+  it("does not arm automatic history reload on non-offline history failures while directState is live", async () => {
+    const c1 = conversation("c-1", 4, "hi", 0);
+    const fetch: Fetch = (url) => {
+      if (url.endsWith("/sync/direct/conversations")) {
+        return okJson({ revision: 1, conversations: [c1] });
+      }
+      return Promise.resolve({ status: 500, json: async () => ({}) });
+    };
+    const store = createDirectStore({ signIn: makeSignIn(fetch) });
+    await store.refresh();
+    expect(store.state().live).toBe(true);
+
+    // Non-offline 500 on history read keeps directState.live === true so reconnect is not armed.
+    await expect(store.readMessages("c-1")).rejects.toThrow();
+    expect(store.state().live).toBe(true);
+    expect(
+      shouldReloadDirectHistory({
+        activeId: "c-1",
+        directLive: store.state().live,
+        needsReload: false,
+        lastSeq: 4,
+        shownThrough: null,
+        endSeq: 0,
+      }),
+    ).toBe(false);
+    store.stop();
+  });
+
   it("reloads cached conversation history on reconnect even when the sequence is unchanged", () => {
     // Offline: never reload while disconnected.
     expect(
