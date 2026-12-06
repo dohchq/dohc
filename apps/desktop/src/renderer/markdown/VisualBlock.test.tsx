@@ -119,6 +119,53 @@ describe("IncrementalMarkdownDocument visual blocks", () => {
     expect(pres[0]!.textContent).toContain("<p>No workspace</p>");
     expect(pres[1]!.textContent).toContain("<svg><broken");
   });
+
+  it("resets inline execution consent when the document changes, while keeping it across edits to the same document", async () => {
+    const visualPreview = stubBridge();
+    const view = render(
+      <IncrementalMarkdownDocument
+        body={"```html-preview\n<p>First note v1</p>\n```"}
+        components={MARKDOWN_COMPONENTS}
+        imageContext={{ workspaceId: "ws-1", docPath: "first.md" }}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Run preview" }));
+    await screen.findByTitle("HTML preview");
+    expect(visualPreview).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "open", html: "<p>First note v1</p>" }),
+    );
+
+    // Editing the same document preserves consent and refreshes the preview.
+    view.rerender(
+      <IncrementalMarkdownDocument
+        body={"```html-preview\n<p>First note v2</p>\n```"}
+        components={MARKDOWN_COMPONENTS}
+        imageContext={{ workspaceId: "ws-1", docPath: "first.md" }}
+      />,
+    );
+    await waitFor(() =>
+      expect(visualPreview).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "open", html: "<p>First note v2</p>" }),
+      ),
+    );
+
+    // Switching to another document resets consent back to Run preview without opening a frame.
+    const callsBeforeSwitch = visualPreview.mock.calls.filter(
+      ([arg]) => arg.action === "open",
+    ).length;
+    view.rerender(
+      <IncrementalMarkdownDocument
+        body={"```html-preview\n<p>Second note</p>\n```"}
+        components={MARKDOWN_COMPONENTS}
+        imageContext={{ workspaceId: "ws-1", docPath: "second.md" }}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Run preview" })).toBeTruthy();
+    expect(screen.queryByTitle("HTML preview")).toBeNull();
+    expect(visualPreview.mock.calls.filter(([arg]) => arg.action === "open")).toHaveLength(
+      callsBeforeSwitch,
+    );
+  });
 });
 
 describe("svgDataUrl", () => {

@@ -3,7 +3,8 @@ import { SandboxedVisualFrame } from "../SandboxedVisualFrame";
 import { SecondaryButton } from "../ui/controls";
 
 export const MAX_SVG_BYTES = 512 * 1024;
-export const MarkdownVisualContext = createContext<string | null>(null);
+export type MarkdownVisualScope = { workspaceId: string; documentKey: string };
+export const MarkdownVisualContext = createContext<MarkdownVisualScope | null>(null);
 
 export function svgDataUrl(
   source: string,
@@ -34,6 +35,7 @@ export function VisualBlock(props: {
   language: "html-preview" | "svg";
   source: string;
   workspaceId?: string | null;
+  documentKey?: string;
   onEditSource?: () => void;
   actions?: ReactNode;
   fallback?: ReactNode;
@@ -58,6 +60,7 @@ export function VisualBlock(props: {
     return (
       <div className="dohc-visual-block" data-testid="markdown-html-preview">
         <SandboxedVisualFrame
+          key={props.documentKey}
           html={html}
           workspaceId={props.workspaceId}
           title="HTML preview"

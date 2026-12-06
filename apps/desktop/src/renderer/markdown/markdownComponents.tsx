@@ -34,7 +34,7 @@ function codeLanguage(code: ElementContent | undefined): string {
 }
 
 function CodeBlock({ node, ...pre }: ComponentProps<"pre"> & ExtraProps) {
-  const workspaceId = useContext(MarkdownVisualContext);
+  const visualScope = useContext(MarkdownVisualContext);
   const code = node?.children.find((child) => child.type === "element");
   const language = codeLanguage(code);
   const normalized = language.toLowerCase();
@@ -58,12 +58,13 @@ function CodeBlock({ node, ...pre }: ComponentProps<"pre"> & ExtraProps) {
       <pre {...pre} />
     </>
   );
-  if (normalized === "svg" || (normalized === "html-preview" && workspaceId)) {
+  if (normalized === "svg" || (normalized === "html-preview" && visualScope)) {
     return (
       <VisualBlock
         language={normalized}
         source={source}
-        workspaceId={workspaceId}
+        workspaceId={visualScope?.workspaceId}
+        documentKey={visualScope?.documentKey}
         actions={copyButton}
         fallback={plainBlock}
       />
