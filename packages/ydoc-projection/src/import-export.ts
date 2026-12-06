@@ -545,6 +545,9 @@ const markdownParser = new Marked({
       if (token?.type === "image") {
         for (const child of token.tokens ?? []) {
           if (child.type === "text") child.text = fileAngles(child.raw);
+          // Alt text is an attribute, which holds no marks.
+          else if (child.type === "escape" && literalSentinel)
+            child.text = child.text.replace(literalSentinel, "");
         }
       }
       return token;
@@ -566,7 +569,7 @@ function readLiteralSlash(tokens: Token[], at: number, last: boolean): void {
   if (!literalSentinel || token.type !== "dohcEscape" || token.raw !== "\\\\") return;
   const next = tokens[at + 1]?.raw ?? "";
   const reference = /^DOHC_PARSE_\d+/u.exec(next)?.[0];
-  if (last || /^(?:[ \t]*\n|[!-/:-@[-`{-~])/u.test(next) || parseReferences.has(reference ?? ""))
+  if (last || /^(?:\n|[!-/:-@[-`{-~])/u.test(next) || parseReferences.has(reference ?? ""))
     tokens[at] = { type: "escape", raw: token.raw, text: `${literalSentinel}\\` };
 }
 

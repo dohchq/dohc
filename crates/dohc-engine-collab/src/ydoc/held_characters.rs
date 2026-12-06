@@ -210,6 +210,7 @@ enum Cell {
     Held {
         character: char,
         at: usize,
+        literal: bool,
     },
     Opaque {
         written: String,
@@ -325,6 +326,7 @@ fn closes_in_address(cells: &[Cell]) -> bool {
 
 fn decide(cells: &[Cell], holds: bool) -> Option<(Vec<Option<String>>, bool)> {
     let mut escaped = vec![false; cells.len()];
+    escape_literal_beside_bare(cells, &mut escaped);
     escape_backticks_beside_code(cells, &mut escaped);
     escape_marker_runs(cells, &mut escaped);
     let mut pairing = Pairing::new(cells, escaped);
@@ -335,7 +337,7 @@ fn decide(cells: &[Cell], holds: bool) -> Option<(Vec<Option<String>>, bool)> {
     let escaped = pairing.escaped;
     let mut decided = Vec::new();
     for (index, cell) in cells.iter().enumerate() {
-        let Cell::Held { character, at } = *cell else {
+        let Cell::Held { character, at, .. } = *cell else {
             continue;
         };
         let decision = if escaped[index] {
@@ -351,6 +353,43 @@ fn decide(cells: &[Cell], holds: bool) -> Option<(Vec<Option<String>>, bool)> {
         decided[at] = Some(decision);
     }
     Some((decided, strands))
+}
+
+// Spelling one typed `*`, `_` or backtick as a reference changes how the bare ones beside it
+// pair, so where the block shows the same character bare, every typed copy is a reference.
+fn escape_literal_beside_bare(cells: &[Cell], escaped: &mut [bool]) {
+    let mut bare = HashSet::new();
+    for cell in cells {
+        match *cell {
+            Cell::Delimiter(character, _)
+            | Cell::Held {
+                character,
+                literal: false,
+                ..
+            } => {
+                bare.insert(character);
+            }
+            Cell::Text {
+                first: Shown::Character('`'),
+                ..
+            } => {
+                bare.insert('`');
+            }
+            _ => {}
+        }
+    }
+    for (index, cell) in cells.iter().enumerate() {
+        if let Cell::Held {
+            character,
+            literal: true,
+            ..
+        } = *cell
+        {
+            if character != '\\' && bare.contains(&character) {
+                escaped[index] = true;
+            }
+        }
+    }
 }
 
 fn holds_past_cell_limit(markdown: &str) -> bool {
@@ -392,7 +431,7 @@ fn cells_of(markdown: &str) -> Option<Vec<Cell>> {
             return None;
         }
         let written = match character {
-            TYPED | TYPED_LITERAL => {
+            typed @ (TYPED | TYPED_LITERAL) => {
                 let held = characters.next().expect("a held character follows");
                 if depth > 0 {
                     opaque.push(held);
@@ -401,6 +440,7 @@ fn cells_of(markdown: &str) -> Option<Vec<Cell>> {
                     cells.push(Cell::Held {
                         character: held,
                         at,
+                        literal: typed == TYPED_LITERAL,
                     });
                 }
                 at += 1;

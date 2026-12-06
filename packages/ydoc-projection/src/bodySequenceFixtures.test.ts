@@ -884,6 +884,9 @@ function built(): Record<string, Y.Doc> {
   literal.line({ type: "paragraph", path: ["T", "r", "h"] }, "h");
   literal.line({ type: "paragraph", path: ["T", "s", "c"] });
   typed("*a b* `c`");
+  // A bare backtick beside typed ones: each typed one is a reference, or two would pair.
+  literal.line({ type: "paragraph", path: [] }, "x ` ");
+  typed("`y `");
   typedLine("stray: ");
   literal.text("ab", { literalPunctuation: {} });
   literal.text("*", { code: {}, literalPunctuation: {} });

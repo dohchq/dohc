@@ -308,7 +308,10 @@ function blockChange(
   ].join(BLOCK_SEPARATOR);
   const replacement: ProseMirrorNode[] = [];
   if (markdown.trim() !== "") {
-    schema.nodeFromJSON(parseRichdocMarkdown(markdown, "source", note)).forEach((block) => {
+    // Read the edit as the note was read, so its unchanged spellings land on the same characters.
+    const literal = schema.marks[LITERAL_PUNCTUATION]!;
+    const typed = layout.root.rangeHasMark(0, layout.root.content.size, literal);
+    schema.nodeFromJSON(parseRichdocMarkdown(markdown, "source", note, typed)).forEach((block) => {
       replacement.push(block);
     });
   }
@@ -429,34 +432,14 @@ const after = (unit: Unit) =>
   unit.letter !== undefined || unit.node.isTextblock ? unit.pos + 1 : unit.pos + unit.node.nodeSize;
 
 // Literal punctuation is how a character was typed, not formatting, and Markdown reads without it.
-// A typed backslash Markdown writes doubled reads back as an escaped one.
 const shownMarks = (marks: readonly Mark[]) =>
   marks.filter((mark) => mark.type.name !== LITERAL_PUNCTUATION);
 
-const isEscapedSlash = (node: ProseMirrorNode) =>
-  node.type.name === "escapedPunctuation" && node.attrs.value === "\\";
-
-const typedSlash = (unit: Unit) =>
-  unit.letter === "\\" && unit.node.marks.some((mark) => mark.type.name === LITERAL_PUNCTUATION);
-
-function withoutLiteral(doc: ProseMirrorNode): ProseMirrorNode {
-  const transform = new Transform(doc);
-  const slashes: [number, ProseMirrorNode][] = [];
-  doc.descendants((node, pos) => {
-    if (isEscapedSlash(node)) slashes.push([pos, node]);
-  });
-  for (const [pos, node] of slashes.reverse())
-    transform.replaceWith(pos, pos + 1, doc.type.schema.text("\\", node.marks));
-  const { schema } = doc.type;
-  return transform.removeMark(0, transform.doc.content.size, schema.marks[LITERAL_PUNCTUATION]).doc;
-}
+const withoutLiteral = (doc: ProseMirrorNode) =>
+  new Transform(doc).removeMark(0, doc.content.size, doc.type.schema.marks[LITERAL_PUNCTUATION])
+    .doc;
 
 function same(one: Unit, other: Unit): boolean {
-  if (
-    (typedSlash(one) && isEscapedSlash(other.node)) ||
-    (typedSlash(other) && isEscapedSlash(one.node))
-  )
-    return Mark.sameSet(shownMarks(one.node.marks), shownMarks(other.node.marks));
   if (one.letter !== undefined)
     return (
       one.letter === other.letter &&
@@ -476,7 +459,8 @@ function edgesOf(layout: Layout, units: Unit[], match: Match): [number, number] 
     return at < 0 ? units.length : at;
   };
   if (match.start < 0) return [base(match.first), base(match.first)];
-  let code = 0xe000;
+  // The writer's own stand-ins sit at the start of the private-use area.
+  let code = 0xe100;
   while (layout.body.includes(String.fromCharCode(code))) code += 1;
   const marker = String.fromCharCode(code);
   const { schema } = layout.root.type;

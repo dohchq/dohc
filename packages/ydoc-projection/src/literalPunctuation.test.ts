@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { resolveMarkdownSource } from "./artifact-markdown.js";
 import { bodySequenceEngineNodes } from "./bodySequenceIntake.js";
-import { newBodyWeight } from "./bodySequenceWriter.js";
+import { newBodyWeight, writeNewBody } from "./bodySequenceWriter.js";
 import { readBodySequence } from "./bodySequenceYjs.js";
 import { documentEditUpdate } from "./document-edit.js";
 import {
@@ -47,6 +47,20 @@ function reread(markdown: string, literalPunctuation = true) {
   }
 }
 
+/** A one-paragraph note of `pieces`, each made only of `*`, `_`, backticks and backslashes typed as text. */
+function typedDoc(pieces: readonly string[]) {
+  const content = pieces.map((text) =>
+    /^[*_`\\]+$/u.test(text)
+      ? { type: "text", text, marks: [{ type: "literalPunctuation" }] }
+      : { type: "text", text },
+  );
+  const body = schema.nodeFromJSON({ type: "doc", content: [{ type: "paragraph", content }] });
+  const doc = new Y.Doc();
+  doc.getMap("meta").set("schemaVersion", 2);
+  writeNewBody(schema, doc, body, (_node, index) => index.toString(36));
+  return doc;
+}
+
 describe("literal punctuation", () => {
   it("reads back as typed from the spellings the writer gives it, and writes the same file twice", () => {
     const first = reread(typedNote);
@@ -68,6 +82,7 @@ describe("literal punctuation", () => {
       "[*]a[*]",
       "h",
       "[*]a b[*] [`]c`",
+      "x ` [`]y [`]",
       "stray: ab*[*]xx",
     ]);
     expect(first.markdown).toBe(typedNote);
@@ -91,6 +106,33 @@ describe("literal punctuation", () => {
       const first = reread(markdown);
       expect([first.lines, first.markdown]).toEqual([[line], written]);
       expect(reread(written).markdown).toBe(written);
+    }
+  });
+
+  it("keeps a doubled slash before a hard break's spaces, which the writer never doubles", () => {
+    for (const markdown of ["a\\\\  \nb\n", "a\\\\ \nb\n"])
+      expect(reread(markdown).markdown).toBe(markdown);
+  });
+
+  it("holds no mark in an image's alt text", () => {
+    const markdown = "![a\\\\!b](https://a.example/x.png)\n";
+    const doc = markdownToYDoc(markdown, { literalPunctuation: true });
+    readBodySequence(schema, doc).descendants((node) => {
+      if (node.type.name === "image") expect(node.attrs.alt).toBe("a\\!b");
+    });
+    expect(yDocToMarkdown(doc)).toBe(reread(markdown, false).markdown);
+    doc.destroy();
+  });
+
+  it("spells typed punctuation beside a bare copy of it so the two never pair", () => {
+    for (const [pieces, written] of [
+      [["x ` ", "`", "y ", "`"], "x ` &#96;y &#96;\n"],
+      [["`", "`  ", "`", "_", "."], "&#96;`  &#96;_.\n"],
+    ] as const) {
+      const doc = typedDoc(pieces);
+      expect(yDocToMarkdown(doc)).toBe(written);
+      expect(reread(written).markdown).toBe(written);
+      doc.destroy();
     }
   });
 
@@ -183,19 +225,42 @@ describe("a Markdown edit beside literal punctuation", () => {
     doc.destroy();
   });
 
-  it("replaces text beside a doubled slash under either reading", () => {
-    for (const markdown of ["a\\\\! old\n", "a\\\\b old\n"])
+  it("replaces text beside a doubled slash under either reading, and writes the slash asked for", () => {
+    for (const [markdown, find, replacement] of [
+      ["a\\\\! old\n", "old", "new"],
+      ["a\\\\b old\n", "old", "new"],
+      ["a\\\\! old\n", "a\\\\! old", "a\\\\b new"],
+    ])
       for (const literalPunctuation of [false, true]) {
-        const doc = markdownToYDoc(markdown, { literalPunctuation });
+        const doc = markdownToYDoc(markdown!, { literalPunctuation });
         const update = documentEditUpdate(
           Y.encodeStateAsUpdate(doc),
-          { find: "old", replacement: "new" },
+          { find: find!, replacement: replacement! },
           { keepBlocks: true },
         );
         expect(update).toBeDefined();
         Y.applyUpdate(doc, update!);
-        expect(yDocToMarkdown(doc)).toBe(markdown.replace("old", "new"));
+        expect(yDocToMarkdown(doc)).toBe(markdown!.replace(find!, replacement!));
         doc.destroy();
       }
+  });
+
+  it("finds text after a typed slash", () => {
+    for (const [find, replacement] of [
+      ["Users", "Admin"],
+      ["C:\\Users", "C:\\Admin"],
+      ["U", "A"],
+    ]) {
+      const doc = typedDoc(["C:", "\\", "Users"]);
+      const update = documentEditUpdate(
+        Y.encodeStateAsUpdate(doc),
+        { find: find!, replacement: replacement! },
+        { keepBlocks: true },
+      );
+      expect(update).toBeDefined();
+      Y.applyUpdate(doc, update!);
+      expect(yDocToMarkdown(doc)).toBe(`${"C:\\Users".replace(find!, replacement!)}\n`);
+      doc.destroy();
+    }
   });
 });

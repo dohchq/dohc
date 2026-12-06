@@ -19,7 +19,7 @@ type Opaque = {
 type Cell =
   | { kind: "text"; first: string; last: string }
   | { kind: "delimiter"; character: string; group: number | undefined }
-  | { kind: "held"; character: string; at: number }
+  | { kind: "held"; character: string; at: number; literal: boolean }
   | Opaque
   | { kind: "open"; close: number }
   | { kind: "close" };
@@ -48,6 +48,7 @@ export function writeHeldCharacters(
   const cells = cellsOf(markdown, tokens);
   if (cells === undefined) return { written: writtenAsTyped(markdown, tokens), strands: false };
   const escaped = new Set<number>();
+  escapeLiteralBesideBare(cells, escaped);
   escapeBackticksBesideCode(cells, escaped);
   escapeMarkerRuns(cells, escaped);
   const paired = escapePairs(cells, escaped);
@@ -71,6 +72,21 @@ export function writeHeldCharacters(
     return written;
   });
   return { written, strands };
+}
+
+// Spelling one typed `*`, `_` or backtick as a reference changes how the bare ones beside it
+// pair, so where the block shows the same character bare, every typed copy is a reference.
+function escapeLiteralBesideBare(cells: Cell[], escaped: Set<number>): void {
+  const bare = new Set<string>();
+  for (const cell of cells) {
+    if (cell.kind === "delimiter" || (cell.kind === "held" && !cell.literal))
+      bare.add(cell.character);
+    else if (cell.kind === "text" && cell.first === "`") bare.add("`");
+  }
+  cells.forEach((cell, index) => {
+    if (cell.kind === "held" && cell.literal && cell.character !== "\\" && bare.has(cell.character))
+      escaped.add(index);
+  });
 }
 
 function closesInAddress(cells: Cell[]): boolean {
@@ -181,7 +197,7 @@ function cellsOf(markdown: string, tokens: InlineTokens): Cell[] | undefined {
     plain += between;
     flush();
     if (held !== undefined) {
-      cells.push({ kind: "held", character: held, at });
+      cells.push({ kind: "held", character: held, at, literal: tokens.literal.has(token) });
       at += 1;
     } else if (tag !== undefined) {
       const open = groups.get(tag.type) ?? [];
