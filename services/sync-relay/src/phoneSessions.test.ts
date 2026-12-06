@@ -275,3 +275,83 @@ it("scopes phone member reads to showOnPhone workspaces and refuses hidden, non-
     ).status,
   ).toBe(401);
 });
+
+it("withholds admin secrets, emails, rules, non-active invites, and pending-share claims from phone member reads", async () => {
+  const storage = await testStorage();
+  const lookupVerifiedUserEmail = vi.fn(async (userId: string) => `${userId}@dohc.test`);
+  const lookupUserEmail = vi.fn(async (userId: string) => `${userId}@dohc.test`);
+  const h = testHandler(storage, {
+    resolveActor: createSessionActorResolver(auth),
+    resolveAccountSession: createAccountSessionResolver(auth),
+    resolvePhoneCapableAccountSession: createPhoneCapableAccountSessionResolver(auth),
+    accountSessions: sessions,
+    datasetHost: unreachableDatasetHost,
+    linkKey: "phone-members-link-key-at-least-32-bytes",
+    shareWebOrigin: "https://share.dohc.test",
+    lookupVerifiedUserEmail,
+    lookupUserEmail,
+    resolveUserIdByEmail: (email) => (email === "ben@dohc.test" ? "ben" : null),
+  });
+  await claimWorkspace(h, "ana", "trip");
+  // Invite an existing account (active) and an unknown email (stays invited, non-active).
+  expect(
+    (
+      await call(h, "user:ana", [
+        "POST",
+        "/sync/trip/members/invites",
+        { email: "ben@dohc.test", workspaceName: "Trip" },
+      ])
+    ).status,
+  ).toBe(200);
+  expect(
+    (
+      await call(h, "user:ana", [
+        "POST",
+        "/sync/trip/members/invites",
+        { email: "pending@dohc.test", workspaceName: "Trip" },
+      ])
+    ).status,
+  ).toBe(200);
+  // Enable the workspace invite link (a permanent bearer join secret).
+  expect(
+    (
+      await call(h, "user:ana", [
+        "POST",
+        "/sync/trip/members/invite-link",
+        { action: "turn-on", workspaceName: "Trip" },
+      ])
+    ).status,
+  ).toBe(200);
+
+  // Desktop owner receives the full management payload (inviteLink.url, emails, rules, invited row).
+  const desktop = (await (await call(h, "user:ana", ["GET", "/sync/trip/members"])).json()) as {
+    inviteLink: { enabled: boolean; url: string | null } | null;
+    groupRules: unknown;
+    folderRules: unknown;
+    people: Array<{ memberId: string; state: string; email: string | null }>;
+  };
+  expect(desktop.inviteLink?.enabled).toBe(true);
+  expect(desktop.inviteLink?.url).toMatch(/^https:\/\/share\.dohc\.test\/join#/);
+  expect(desktop.groupRules).not.toBeNull();
+  expect(desktop.folderRules).not.toBeNull();
+  expect(desktop.people.some((p) => p.email !== null)).toBe(true);
+  expect(desktop.people.some((p) => p.state === "invited")).toBe(true);
+
+  // Phone owner receives ONLY active members with emails, inviteLink, and rules stripped,
+  // and does not trigger claimPendingShares.
+  lookupVerifiedUserEmail.mockClear();
+  const phoneRes = await call(h, "phone:ana", ["GET", "/sync/trip/members"]);
+  expect(phoneRes.status).toBe(200);
+  const phone = (await phoneRes.json()) as {
+    inviteLink: unknown;
+    groupRules: unknown;
+    folderRules: unknown;
+    people: Array<{ memberId: string; state: string; email: string | null }>;
+  };
+  expect(phone.inviteLink).toBeNull();
+  expect(phone.groupRules).toBeNull();
+  expect(phone.folderRules).toBeNull();
+  expect(phone.people.length).toBe(2);
+  expect(phone.people.every((p) => p.state === "active" && p.email === null)).toBe(true);
+  expect(lookupVerifiedUserEmail).not.toHaveBeenCalled();
+});

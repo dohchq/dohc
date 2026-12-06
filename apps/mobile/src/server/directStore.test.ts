@@ -4,10 +4,10 @@ import { presentDirectNotices } from "../notices/directNotices";
 import { createCacheRows } from "./cacheRows";
 import { createServerClient, ServerError, type Fetch } from "./client";
 import {
-  createDirectPicker,
   createDirectStore,
   directShownThrough,
   mergeDirectPage,
+  shouldReloadDirectHistory,
   visibleDirectReadSeq,
 } from "./directStore";
 import { keptDisk } from "./testKeptDisk";
@@ -461,43 +461,95 @@ describe("DirectStore", () => {
     expect(visibleDirectReadSeq([m(1), m(2), m(4)], new Set(["m-2", "m-4"]), true)).toBe(2);
   });
 
-  it("aborts in-flight person lookup and suppresses navigation when the new-message sheet dismisses", async () => {
-    let seenSignal: AbortSignal | null = null;
-    let resolveLookup!: (value: {
-      conversationId: string | null;
-      person: { personId: string; name: string | null; blocked: boolean };
-    }) => void;
-    const onOpen = vi.fn();
-    const onError = vi.fn();
-    const picker = createDirectPicker({
-      resolve: (_pick, signal) => {
-        seenSignal = signal;
-        return new Promise((resolve) => {
-          resolveLookup = resolve;
-        });
-      },
-      isCurrent: () => true,
-      onOpen,
-      onError,
-    });
+  it("preserves earlier history and authoritative more flag when a send ack lands before initial history resolves", async () => {
+    const disk = keptDisk();
+    const cacheRows = createCacheRows(disk.cache.launch());
+    let resolveInitial!: (page: unknown) => void;
+    const fetch: Fetch = () =>
+      new Promise((resolve) => {
+        resolveInitial = (body) => resolve({ status: 200, json: async () => body });
+      });
+    const signIn = makeSignIn(fetch);
+    const store = createDirectStore({ signIn, cache: cacheRows, writes: true });
 
-    const pending = picker.pick({
-      workspaceId: "ws-1",
-      memberId: "m-sam",
-      name: "Sam",
-      paletteSlot: 1,
+    // Start initial history load; before it resolves, record an acknowledged send at seq 3.
+    const initialReq = store.readMessages("c-1");
+    const msg = (seq: number, body: string): DirectMessage => ({
+      seq,
+      messageId: `m-${seq}`,
+      authorId: seq === 3 ? USER : "user-2",
+      authorName: seq === 3 ? null : "Sam",
+      body,
+      createdAtMs: 1_700_000_000_000 + seq * 1000,
     });
-    expect(seenSignal).not.toBeNull();
-    picker.cancel();
-    expect(seenSignal!.aborted).toBe(true);
+    store.recordSentMessage("c-1", msg(3, "sent during load"));
+    await cacheRows.flush();
 
-    resolveLookup({
+    // Delayed authoritative initial history [1, 2] with more: true arrives after the send ack.
+    resolveInitial({
       conversationId: "c-1",
-      person: { personId: "u-2", name: "Sam", blocked: false },
+      messages: [msg(1, "first"), msg(2, "second")],
+      more: true,
     });
-    await pending;
-    expect(onOpen).not.toHaveBeenCalled();
-    expect(onError).not.toHaveBeenCalled();
+    await initialReq;
+    await cacheRows.flush();
+    store.stop();
+
+    // Offline reopen must see [1, 2, 3] with the authoritative more: true flag intact.
+    const offlineStore = createDirectStore({ signIn: makeSignIn(fetch), cache: cacheRows });
+    expect(await offlineStore.cachedMessages("c-1")).toEqual({
+      conversationId: "c-1",
+      messages: [msg(1, "first"), msg(2, "second"), msg(3, "sent during load")],
+      more: true,
+    });
+    offlineStore.stop();
+  });
+
+  it("reloads cached conversation history on reconnect even when the sequence is unchanged", () => {
+    // Offline: never reload while disconnected.
+    expect(
+      shouldReloadDirectHistory({
+        activeId: "c-1",
+        directLive: false,
+        needsReload: true,
+        lastSeq: 5,
+        shownThrough: 4,
+        endSeq: 4,
+      }),
+    ).toBe(false);
+    // Reconnected with unchanged sequence (lastSeq === shownThrough === 4), needsReload triggers reload.
+    expect(
+      shouldReloadDirectHistory({
+        activeId: "c-1",
+        directLive: true,
+        needsReload: true,
+        lastSeq: 4,
+        shownThrough: 4,
+        endSeq: 4,
+      }),
+    ).toBe(true);
+    // Already live and caught up: no redundant reload.
+    expect(
+      shouldReloadDirectHistory({
+        activeId: "c-1",
+        directLive: true,
+        needsReload: false,
+        lastSeq: 4,
+        shownThrough: 4,
+        endSeq: 4,
+      }),
+    ).toBe(false);
+    // Live list preview ahead of shown history: triggers reload.
+    expect(
+      shouldReloadDirectHistory({
+        activeId: "c-1",
+        directLive: true,
+        needsReload: false,
+        lastSeq: 5,
+        shownThrough: 4,
+        endSeq: 4,
+      }),
+    ).toBe(true);
   });
 
   it("merges pages cleanly and computes unbroken shown-through watermark", () => {

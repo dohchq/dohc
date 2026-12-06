@@ -619,11 +619,10 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   }, [targets, answersFor, reread]);
 
   const openDirect = useCallback(
-    (conversationId: string, seq: number, name: string) => {
-      direct?.markRead(conversationId, seq);
+    (conversationId: string, name: string) => {
       router.push({ pathname: "/direct/[id]", params: { id: conversationId, name } });
     },
-    [direct, router],
+    [router],
   );
   const directNotices = useMemo(
     () =>

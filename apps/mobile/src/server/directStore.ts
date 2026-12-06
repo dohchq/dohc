@@ -37,18 +37,14 @@ export interface DirectListState {
   readonly conversations: readonly DirectConversation[];
   readonly live: boolean;
   readonly fromCache: boolean;
-  readonly loading: boolean;
   readonly problem: ServerProblemKind | null;
-  readonly failures: number;
 }
 
 export const EMPTY_DIRECT: DirectListState = {
   conversations: [],
   live: false,
   fromCache: false,
-  loading: false,
   problem: null,
-  failures: 0,
 };
 
 export interface DirectMemberEntry {
@@ -71,10 +67,7 @@ export interface DirectStore {
     conversationId: string,
     options?: { readonly before?: number; readonly limit?: number; readonly signal?: AbortSignal },
   ): Promise<DirectMessagePage>;
-  cacheMessages(
-    conversationId: string,
-    page: { readonly messages: readonly DirectMessage[]; readonly more: boolean },
-  ): void;
+  recordSentMessage(conversationId: string, message: DirectMessage): void;
   messageIdFor(key: string, body: string): string;
   sent(key: string, messageId: string): void;
   sendMessage(
@@ -184,66 +177,18 @@ export function visibleDirectReadSeq(
   return maxSeq;
 }
 
-export interface DirectRouteTarget {
-  readonly pathname: "/direct/[id]";
-  readonly params: Record<string, string>;
-}
-
-/** Runs one person lookup at a time and aborts/ignores results once cancelled or no longer current. */
-export function createDirectPicker(deps: {
-  readonly resolve: (pick: DirectMemberPick, signal: AbortSignal) => Promise<DirectResolution>;
-  readonly isCurrent: () => boolean;
-  readonly onOpen: (target: DirectRouteTarget) => void;
-  readonly onError: (cause: unknown) => void;
-  readonly onBusy?: (busy: boolean) => void;
-}): { pick(entry: DirectMemberEntry): Promise<void>; cancel(): void } {
-  let active: AbortController | null = null;
-  let closed = false;
-  return {
-    cancel() {
-      closed = true;
-      active?.abort();
-      active = null;
-    },
-    async pick(entry) {
-      if (closed || active !== null) return;
-      const controller = new AbortController();
-      active = controller;
-      deps.onBusy?.(true);
-      try {
-        const res = await deps.resolve(
-          { workspaceId: entry.workspaceId, memberId: entry.memberId },
-          controller.signal,
-        );
-        if (closed || controller.signal.aborted || active !== controller || !deps.isCurrent())
-          return;
-        const name = res.person.name ?? entry.name ?? "Someone";
-        deps.onOpen(
-          res.conversationId !== null
-            ? { pathname: "/direct/[id]", params: { id: res.conversationId, name } }
-            : {
-                pathname: "/direct/[id]",
-                params: {
-                  id: "new",
-                  workspaceId: entry.workspaceId,
-                  memberId: entry.memberId,
-                  name,
-                  blocked: res.person.blocked ? "1" : "0",
-                },
-              },
-        );
-      } catch (cause) {
-        if (closed || controller.signal.aborted || active !== controller || !deps.isCurrent())
-          return;
-        deps.onError(cause);
-      } finally {
-        if (active === controller) {
-          active = null;
-          if (!closed) deps.onBusy?.(false);
-        }
-      }
-    },
-  };
+/** True when an open conversation should fetch its newest page from the relay. */
+export function shouldReloadDirectHistory(input: {
+  readonly activeId: string | null;
+  readonly directLive: boolean;
+  readonly needsReload: boolean;
+  readonly lastSeq: number;
+  readonly shownThrough: number | null;
+  readonly endSeq: number;
+}): boolean {
+  if (!input.activeId || !input.directLive) return false;
+  if (input.needsReload) return true;
+  return input.shownThrough !== null && Math.max(input.lastSeq, input.endSeq) > input.shownThrough;
 }
 
 export function createDirectStore(options: {
@@ -263,7 +208,7 @@ export function createDirectStore(options: {
   const listeners = new Set<() => void>();
   const everything = new AbortController();
 
-  let state: DirectListState = { ...EMPTY_DIRECT, loading: true };
+  let state: DirectListState = EMPTY_DIRECT;
   let revision: number | null = null;
   let stopped = false;
   let restored = false;
@@ -273,6 +218,11 @@ export function createDirectStore(options: {
 
   const readSent = new Map<string, number>();
   const historyGen = new Map<string, number>();
+  const cachedTail = new Map<
+    string,
+    { readonly messages: readonly DirectMessage[]; readonly more: boolean }
+  >();
+  const ackedSends = new Map<string, DirectMessage[]>();
   const unsent = new Map<string, { readonly messageId: string; readonly body: string }>();
   const dirty = new Map<string, SavedView>();
 
@@ -301,7 +251,7 @@ export function createDirectStore(options: {
     const problem = shownProblem(error);
     if (problem === null) return;
     revision = null;
-    set({ ...state, live: false, loading: false, problem, failures: state.failures + 1 });
+    set({ ...state, live: false, problem });
   };
 
   const queueCache = (view: SavedView) => {
@@ -352,9 +302,7 @@ export function createDirectStore(options: {
             conversations: withReadMarks(result.conversations),
             live: true,
             fromCache: false,
-            loading: false,
             problem: null,
-            failures: state.failures,
           });
           queueCache({ id: LIST_VIEW_ID, value: result.conversations, cursor: null, stale: false });
         } catch (error) {
@@ -475,7 +423,6 @@ export function createDirectStore(options: {
                 ...state,
                 conversations: withReadMarks(parsed),
                 fromCache: true,
-                loading: false,
               });
           })
           .catch(() => undefined);
@@ -505,7 +452,16 @@ export function createDirectStore(options: {
     async cachedMessages(conversationId) {
       if (!cache || !alive()) return null;
       const row = await cache.readView(scope, msgViewId(conversationId));
-      return alive() && row ? parseDirectMessagePage(row.value) : null;
+      const parsed = alive() && row ? parseDirectMessagePage(row.value) : null;
+      if (parsed && !cachedTail.has(conversationId)) {
+        const extra = ackedSends.get(conversationId);
+        const messages = extra?.length
+          ? mergeDirectPage(parsed.messages, { messages: extra }, false)
+          : parsed.messages;
+        cachedTail.set(conversationId, { messages, more: parsed.more });
+        return { conversationId, messages, more: parsed.more };
+      }
+      return parsed;
     },
     async readMessages(conversationId, pageOptions = {}) {
       if (!alive()) throw new ServerError("cancelled");
@@ -527,13 +483,56 @@ export function createDirectStore(options: {
         throw error;
       }
       if (!alive()) throw new ServerError("cancelled");
-      if (newest && historyGen.get(conversationId) === gen) writeMessages(conversationId, page);
+      if (newest && historyGen.get(conversationId) === gen) {
+        const lastServerSeq = page.messages.at(-1)?.seq ?? 0;
+        const pending = (ackedSends.get(conversationId) ?? []).filter((m) => m.seq > lastServerSeq);
+        if (pending.length > 0) ackedSends.set(conversationId, pending);
+        else ackedSends.delete(conversationId);
+        const merged = {
+          messages: pending.length
+            ? mergeDirectPage(page.messages, { messages: pending }, false)
+            : page.messages,
+          more: page.more,
+        };
+        cachedTail.set(conversationId, merged);
+        writeMessages(conversationId, merged);
+      }
       return page;
     },
-    cacheMessages(conversationId, page) {
+    recordSentMessage(conversationId, message) {
       if (!alive()) return;
-      bumpHistoryGen(conversationId);
-      writeMessages(conversationId, page);
+      const list = ackedSends.get(conversationId) ?? [];
+      if (!list.some((m) => m.seq === message.seq)) {
+        list.push(message);
+        ackedSends.set(conversationId, list);
+      }
+      const existing = cachedTail.get(conversationId);
+      if (existing) {
+        const next = {
+          messages: mergeDirectPage(existing.messages, { messages: [message] }, false),
+          more: existing.more,
+        };
+        cachedTail.set(conversationId, next);
+        writeMessages(conversationId, next);
+        return;
+      }
+      if (!cache) return;
+      const genAtSend = historyGen.get(conversationId) ?? 0;
+      void cache
+        .readView(scope, msgViewId(conversationId))
+        .then((row) => {
+          if (!alive() || (historyGen.get(conversationId) ?? 0) !== genAtSend) return;
+          if (cachedTail.has(conversationId)) return;
+          const parsed = row ? parseDirectMessagePage(row.value) : null;
+          const pending = ackedSends.get(conversationId) ?? [message];
+          const next = {
+            messages: mergeDirectPage(parsed?.messages ?? [], { messages: pending }, false),
+            more: parsed?.more ?? false,
+          };
+          cachedTail.set(conversationId, next);
+          writeMessages(conversationId, next);
+        })
+        .catch(() => undefined);
     },
     messageIdFor(key, body) {
       const existing = unsent.get(key);

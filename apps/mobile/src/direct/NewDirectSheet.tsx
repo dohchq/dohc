@@ -1,18 +1,20 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { useRouter } from "expo-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { useShownWorkspaces } from "../chats/Workspaces";
-import { useVisible } from "../conversation/useVisible";
+import { useShowing, useVisible } from "../conversation/useVisible";
 import { haptics } from "../haptics";
+import { NotYet } from "../NotYet";
 import { shownProblem } from "../server/client";
-import { createDirectPicker, directInitials, type DirectMemberEntry } from "../server/directStore";
+import { directInitials, type DirectMemberEntry } from "../server/directStore";
 import { serverName } from "../server/origin";
+import { phoneWrites } from "../server/phoneWrites";
 import { useTheme, workspaceMarkFills } from "../theme";
 import { pressFill, ripple, TOUCH } from "../touch";
 import { useRowPress } from "../useRowPress";
-import { HoldRow, RetryRow } from "../workspace/ListStates";
+import { HoldRow, ScreenFailure } from "../workspace/ListStates";
 
 interface Roster {
   readonly workspaceId: string;
@@ -27,16 +29,21 @@ export function NewDirectSheet() {
   const theme = useTheme();
   const router = useRouter();
   const visible = useVisible();
-  const visibleRef = useRef(visible);
-  visibleRef.current = visible;
+  const showing = useShowing(visible);
   const server = serverName(signIn.origin);
   const [rosters, setRosters] = useState<readonly Roster[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const pickAbort = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (!direct) return;
+    if (!visible) pickAbort.current?.abort();
+  }, [visible]);
+  useEffect(() => () => pickAbort.current?.abort(), []);
+
+  useEffect(() => {
+    if (!phoneWrites || !direct) return;
     if (workspaces.length === 0) {
       setRosters([]);
       setError(null);
@@ -70,29 +77,52 @@ export function NewDirectSheet() {
     return () => controller.abort();
   }, [direct, signIn, workspaces, server, attempt]);
 
-  const picker = useMemo(
-    () =>
-      direct
-        ? createDirectPicker({
-            resolve: (pick, signal) => direct.resolvePerson(pick, signal),
-            isCurrent: () => signIn.isCurrent() && visibleRef.current,
-            onBusy: (next) => {
-              setBusy(next);
-              if (next) setError(null);
-            },
-            onOpen: (target) => {
-              haptics.tick();
-              router.replace(target);
-            },
-            onError: (cause) => {
-              const p = shownProblem(cause);
-              setError(p ? accountWords.problem(p, server) : "dohc could not start this message.");
-            },
-          })
-        : null,
-    [direct, signIn, router, server],
+  const pick = useCallback(
+    async (entry: DirectMemberEntry) => {
+      if (!phoneWrites || !direct || busy) return;
+      const stillShowing = showing();
+      const controller = new AbortController();
+      pickAbort.current?.abort();
+      pickAbort.current = controller;
+      setBusy(true);
+      setError(null);
+      try {
+        const res = await direct.resolvePerson(
+          { workspaceId: entry.workspaceId, memberId: entry.memberId },
+          controller.signal,
+        );
+        if (controller.signal.aborted || !stillShowing() || !signIn.isCurrent()) return;
+        haptics.tick();
+        const name = res.person.name ?? entry.name ?? "Someone";
+        router.replace(
+          res.conversationId !== null
+            ? { pathname: "/direct/[id]", params: { id: res.conversationId, name } }
+            : {
+                pathname: "/direct/[id]",
+                params: {
+                  id: "new",
+                  workspaceId: entry.workspaceId,
+                  memberId: entry.memberId,
+                  name,
+                  blocked: res.person.blocked ? "1" : "0",
+                },
+              },
+        );
+      } catch (cause) {
+        if (controller.signal.aborted || !stillShowing() || !signIn.isCurrent()) return;
+        const p = shownProblem(cause);
+        setError(p ? accountWords.problem(p, server) : "dohc could not start this message.");
+      } finally {
+        if (pickAbort.current === controller) {
+          pickAbort.current = null;
+          setBusy(false);
+        }
+      }
+    },
+    [direct, busy, showing, signIn, router, server],
   );
-  useEffect(() => () => picker?.cancel(), [picker]);
+
+  if (!phoneWrites) return <NotYet symbol="hammer" />;
 
   return (
     <ScrollView contentContainerStyle={styles.sheet}>
@@ -102,7 +132,11 @@ export function NewDirectSheet() {
       {rosters === null ? (
         <HoldRow />
       ) : error && rosters.length === 0 ? (
-        <RetryRow label={error} onRetry={() => setAttempt((n) => n + 1)} />
+        <ScreenFailure
+          text="dohc could not read your workspace members."
+          cause={error}
+          onRetry={() => setAttempt((n) => n + 1)}
+        />
       ) : workspaces.length === 0 ? (
         <Text style={[styles.empty, { color: theme.muted }]}>
           Turn on Show on phone for a workspace in Settings to message its people.
@@ -130,7 +164,7 @@ export function NewDirectSheet() {
                   key={`${person.workspaceId}:${person.memberId}`}
                   entry={person}
                   busy={busy}
-                  onPick={(entry) => void picker?.pick(entry)}
+                  onPick={pick}
                 />
               ))}
             </View>

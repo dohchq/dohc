@@ -239,8 +239,11 @@ export function createWorkspaceMemberRoutes(options: {
     }
   };
 
-  const view = async (snapshot: WorkspaceMembersSnapshot): Promise<WorkspaceMembersView> => {
-    const manages = snapshot.viewer.role !== "member";
+  const view = async (
+    snapshot: WorkspaceMembersSnapshot,
+    phone = false,
+  ): Promise<WorkspaceMembersView> => {
+    const manages = !phone && snapshot.viewer.role !== "member";
     const shown = manages
       ? snapshot.members
       : snapshot.members.filter((entry) => entry.state === "active");
@@ -303,16 +306,16 @@ export function createWorkspaceMemberRoutes(options: {
     workspaceId: string,
     userId: string,
     answer?: ShareInvitationEmailAnswer,
-    stillAllowed?: () => boolean,
+    callOptions?: { phone?: boolean; stillAllowed?: () => boolean },
   ) => {
     let snapshot = storage.readWorkspaceMembers(workspaceId, userId);
     for (;;) {
-      if (!snapshot || (stillAllowed && !stillAllowed())) throw notFound();
-      const body = { ...(await view(snapshot)), ...answer };
+      if (!snapshot || (callOptions?.stillAllowed && !callOptions.stillAllowed())) throw notFound();
+      const body = { ...(await view(snapshot, callOptions?.phone)), ...answer };
       // The account lookups wait, and the viewer's role or phone visibility can change meanwhile.
       // Without this check a removed or demoted admin receives emails and the
       // invite link, or a workspace hidden from the phone still answers it.
-      if (stillAllowed && !stillAllowed()) throw notFound();
+      if (callOptions?.stillAllowed && !callOptions.stillAllowed()) throw notFound();
       const current = storage.readWorkspaceMembers(workspaceId, userId);
       if (current?.viewer.role === snapshot.viewer.role)
         return jsonResponse(body, 200, { "cache-control": "private, no-store" });
@@ -470,7 +473,7 @@ export function createWorkspaceMemberRoutes(options: {
     request: Request,
     route: WorkspaceMemberRoute,
     actor: { userId: string },
-    stillAllowed?: () => boolean,
+    callOptions?: { phone?: boolean; stillAllowed?: () => boolean },
   ): Promise<Response> {
     // A browser signs in with a cookie. Only the share site may send it here,
     // so another site cannot invite, remove, or join on a person's behalf.
@@ -482,8 +485,8 @@ export function createWorkspaceMemberRoutes(options: {
     const userId = actor.userId;
     if (route.route === "members") {
       if (request.method !== "GET") throw relayError("method_not_allowed");
-      await options.claimPendingShares(userId, request.signal);
-      return respondWithView(route.workspaceId, userId, undefined, stillAllowed);
+      if (!callOptions?.phone) await options.claimPendingShares(userId, request.signal);
+      return respondWithView(route.workspaceId, userId, undefined, callOptions);
     }
     if (route.route === "members-group-rule") {
       if (request.method !== "PUT") throw relayError("method_not_allowed");
