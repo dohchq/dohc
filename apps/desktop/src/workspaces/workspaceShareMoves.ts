@@ -1,0 +1,124 @@
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { lstat, open, readFile, readdir, realpath } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
+import { sharingWords } from "@dohc/interface-words/sharing";
+import { isShareablePath } from "@dohc/security-contract/share-selector";
+import { atomicWriteFile } from "../atomicReplaceFile";
+import { absentAsNull, diskSpelling } from "./diskSpelling";
+import { withExclusiveWorkspaceOperation } from "./workspaceAssets";
+import { historyPathAdmission, readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
+import { localStateDir, type LocalStateWorkspace } from "./workspaceLocalState";
+
+const Path = z.string().refine(isShareablePath);
+const MAX_MOVED_FILES = 1000;
+const Files = z.array(z.object({ path: Path, sha256: z.string().regex(/^[0-9a-f]{64}$/u) }));
+const Queue = z.array(
+  z.object({
+    sequence: z.number().int().positive(),
+    from: Path,
+    to: Path,
+    files: Files.min(1).max(MAX_MOVED_FILES),
+  }),
+);
+export type ShareMove = z.infer<typeof Queue>[number];
+export type RecordShareMove = (
+  workspace: LocalStateWorkspace,
+  from: string,
+  to: string,
+) => Promise<(() => void) | undefined>;
+export const withinShareMove = (path: string, root: string) =>
+  path === root || path.startsWith(root + "/");
+
+async function hasStoredPath(root: string, path: string) {
+  const stored = await diskSpelling(root, join(root, path));
+  return stored !== null && stored === join(await realpath(root), path);
+}
+
+async function movedFiles(root: string, path: string, to = path) {
+  if (!(await hasStoredPath(root, path))) return [];
+  const admitted = historyPathAdmission(await readWorkspaceEnginePolicy(root));
+  const paths: string[] = [];
+  const walk = async (entry: string): Promise<void> => {
+    if (!isShareablePath(entry) || paths.length > MAX_MOVED_FILES) return;
+    const stat = await lstat(join(root, entry));
+    if (stat.isDirectory()) {
+      for (const name of (await readdir(join(root, entry))).sort()) await walk(entry + "/" + name);
+    } else if (stat.isFile() && admitted(to + entry.slice(path.length))) paths.push(entry);
+  };
+  await walk(path);
+  if (paths.length > MAX_MOVED_FILES) return [];
+  const files = [];
+  for (const entry of paths) {
+    const hash = createHash("sha256");
+    const file = await open(join(root, entry), constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk);
+    } finally {
+      await file.close();
+    }
+    files.push({ path: to + entry.slice(path.length), sha256: hash.digest("hex") });
+  }
+  return files;
+}
+
+const queuePath = async (workspace: LocalStateWorkspace) =>
+  join(await localStateDir(workspace), "share-moves.json");
+async function readQueue(path: string): Promise<ShareMove[]> {
+  const entry = await lstat(path).catch(absentAsNull);
+  if (entry && !entry.isFile()) throw new Error(sharingWords.appLinkMoveRecordError);
+  const body = entry ? await readFile(path, "utf8") : null;
+  return body === null ? [] : Queue.parse(JSON.parse(body));
+}
+
+export function createWorkspaceShareMoves(
+  follow: (workspace: LocalStateWorkspace, move: ShareMove) => Promise<void>,
+  failed: (error: unknown) => void,
+) {
+  const running = new Map<string, Promise<void>>();
+  const resume = (workspace: LocalStateWorkspace): Promise<void> => {
+    const root = workspace.rootPath;
+    const active = running.get(root);
+    if (active) return active;
+    const locked = <T>(work: () => Promise<T>) =>
+      withExclusiveWorkspaceOperation(root, work, { markOnSuccess: false });
+    const pending = (async () => {
+      for (;;) {
+        const next = await locked(async () => {
+          const move = (await readQueue(await queuePath(workspace)))[0];
+          if (!move) {
+            running.delete(root);
+            return null;
+          }
+          const matches =
+            !(await hasStoredPath(root, move.from)) &&
+            JSON.stringify(await movedFiles(root, move.to)) === JSON.stringify(move.files);
+          return { move, matches };
+        });
+        if (!next) return;
+        if (next.matches) await follow(workspace, next.move);
+        await locked(async () => {
+          const path = await queuePath(workspace);
+          const queue = await readQueue(path);
+          await atomicWriteFile(path, JSON.stringify(queue.slice(1)));
+        });
+      }
+    })().finally(() => {
+      if (running.get(root) === pending) running.delete(root);
+    });
+    running.set(root, pending);
+    return pending;
+  };
+  const record: RecordShareMove = async (workspace, from, to) => {
+    if (!isShareablePath(from) || !isShareablePath(to)) return;
+    const files = await movedFiles(workspace.rootPath, from, to);
+    if (!files.length) return;
+    const path = await queuePath(workspace);
+    const queue = await readQueue(path);
+    queue.push({ sequence: (queue.at(-1)?.sequence ?? 0) + 1, from, to, files });
+    await atomicWriteFile(path, JSON.stringify(queue));
+    return () => void resume(workspace).catch(failed);
+  };
+  return { record, resume };
+}

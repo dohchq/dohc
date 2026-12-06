@@ -6,17 +6,20 @@ import { z } from "zod";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import {
   parseAppPublicationCandidate,
+  diffAppCapabilities,
+  type AppPublicationCandidate,
   parseAppCollectionCapability,
   APP_PUBLICATION_MAX_BLOB_BYTES,
   APP_PUBLICATION_MAX_REQUEST_BYTES,
 } from "@dohc/security-contract/app-publication";
 import { createHash, randomUUID } from "node:crypto";
+import { posix } from "node:path";
 import { AppReadiness } from "@dohc/cli/app-publication";
 import { CHANNELS } from "./channels";
 import { localOwnerCliCaller } from "./localOwnerAppPublication";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { isSharedWithMePath } from "@dohc/workspace-core";
-import { RelayShareLinkListResponse } from "./bridgeContract";
+import { RelayShareLinkListResponse, type RelayShareLinkRow } from "./bridgeContract";
 import {
   OwnerAppPublicationRequest,
   OwnerAppPublicationResult,
@@ -26,6 +29,7 @@ import {
   prepareOwnerAppPublication,
   APP_PUBLICATION_LIMITS,
 } from "../workspaces/ownerAppPublication";
+import { withinShareMove, type ShareMove } from "../workspaces/workspaceShareMoves";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { credentialScopedOperation } from "../workspaces/credentialScopedOperation";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
@@ -166,7 +170,17 @@ export function createOwnerAppPublicationHandler<
     for (const entry of pending.values())
       if (entry.signal.aborted || Date.now() - entry.createdAt > 10 * 60_000) entry.clear();
   };
-  return async (caller: Caller, raw: unknown, attribution?: ApprovalAgent | null) => {
+  const handle = async (
+    caller: Caller,
+    raw: unknown,
+    attribution?: ApprovalAgent | null,
+    inherited?: {
+      candidate: AppPublicationCandidate;
+      generation: number;
+      credentialGeneration: number;
+      successor?: { publicationId: string; authorityRevision: number };
+    },
+  ): Promise<OwnerAppPublicationResult> => {
     const agent = parseApprovalAgent(attribution);
     const input = OwnerAppPublicationRequest.parse(raw);
     const callerKey = dependencies.callerKey(caller);
@@ -207,6 +221,8 @@ export function createOwnerAppPublicationHandler<
           ? { allowPaused: true }
           : undefined,
       );
+      if (inherited && inherited.credentialGeneration !== remote.credentialGeneration)
+        throw new Error("Your server session changed. Try again.");
       const session = credentialScopedOperation({
         assertCurrent: () => operation.assertCurrent(),
         capturedGeneration: remote.credentialGeneration,
@@ -565,7 +581,7 @@ export function createOwnerAppPublicationHandler<
         if (
           result.kind !== "listed" ||
           result.publications.some(
-            (row) => !row.manifestUnavailable && row.appRoot !== input.appRoot,
+            (row) => !row.manifestUnavailable && (row.movedToRoot ?? row.appRoot) !== input.appRoot,
           )
         )
           throw new Error("The publication list belongs to another app.");
@@ -705,6 +721,12 @@ export function createOwnerAppPublicationHandler<
             ? resolveAppDatasetCapability(binding, revision)
             : verifyAppDatasetCapability(dataset, revision);
         }
+        if (
+          inherited &&
+          (prepared.generation !== inherited.generation ||
+            !sameMovedApp(inherited.candidate, candidate))
+        )
+          return { kind: "cancelled" };
         const finishPublication = async (publicationId: unknown, authorityRevision: unknown) => {
           const address = (authorityRevision: number) => {
             return OwnerAppPublicationResult.parse({
@@ -804,16 +826,16 @@ export function createOwnerAppPublicationHandler<
             );
           }
         };
-        if (entry.reactivation) {
+        const reactivate = async (target: { publicationId: string; authorityRevision: number }) => {
           const raw = await session.run(() =>
             dependencies.relayJson(
               remote.credentials,
-              `/sync/${encodeURIComponent(input.workspaceId)}/app-publications/${entry.reactivation!.publicationId}/reactivate`,
+              `/sync/${encodeURIComponent(input.workspaceId)}/app-publications/${target.publicationId}/reactivate`,
               {
                 method: "POST",
                 signal: operation.signal,
                 body: JSON.stringify({
-                  expectedAuthorityRevision: entry.reactivation!.authorityRevision,
+                  expectedAuthorityRevision: target.authorityRevision,
                   agent,
                 }),
               },
@@ -832,7 +854,7 @@ export function createOwnerAppPublicationHandler<
           } | null;
           if (
             !row ||
-            row.publicationId !== entry.reactivation.publicationId ||
+            row.publicationId !== target.publicationId ||
             row.active !== true ||
             row.owner?.workspaceId !== input.workspaceId ||
             (entry.input.audience === "workspace"
@@ -845,7 +867,13 @@ export function createOwnerAppPublicationHandler<
               "dohc could not confirm that this app was republished. Refresh the publication list.",
             );
           return finishPublication(row.publicationId, row.authorityRevision);
-        }
+        };
+        if (entry.reactivation) return reactivate(entry.reactivation);
+        if (inherited?.successor)
+          return finishPublication(
+            inherited.successor.publicationId,
+            inherited.successor.authorityRevision,
+          );
         for (const file of prepared.files) {
           await session.run(() =>
             dependencies.upload(
@@ -887,10 +915,20 @@ export function createOwnerAppPublicationHandler<
           throw new Error(
             "The server operator disabled this publication. Contact the server operator.",
           );
-        if (row.active !== true)
+        if (row.active !== true) {
+          if (
+            inherited &&
+            typeof row.publicationId === "string" &&
+            typeof row.authorityRevision === "number"
+          )
+            return reactivate({
+              publicationId: row.publicationId,
+              authorityRevision: row.authorityRevision,
+            });
           throw new Error(
             "This app is already unpublished. Review it from the publication list to republish it.",
           );
+        }
         return finishPublication(row.publicationId, row.authorityRevision);
       }
       if (preparing.has(callerKey))
@@ -912,6 +950,8 @@ export function createOwnerAppPublicationHandler<
           input.audience === "workspace"
             ? null
             : await currentGrant(input.shareId!, input.grantId!);
+        if (inherited && (grant?.generation !== inherited.generation || grant.access !== "view"))
+          return { kind: "cancelled" };
         const capture = await session.run(() => dependencies.flushCapture(operation.workspace));
         const prepared = await session.run(() =>
           dependencies.withAdapter(operation.workspace, (adapter) =>
@@ -953,6 +993,268 @@ export function createOwnerAppPublicationHandler<
       }
     });
   };
+  const follow = async (
+    caller: Caller,
+    workspaceId: string,
+    move: ShareMove,
+    options: {
+      assertCurrent(): void;
+      sync(): Promise<void>;
+      refresh(
+        links: RelayShareLinkRow[],
+        credentials: CloudCredentials,
+        signal: AbortSignal,
+      ): Promise<void>;
+    },
+  ) =>
+    dependencies.withWorkspaceOperation(caller, workspaceId, async (operation) => {
+      options.assertCurrent();
+      if (shareViewIsPresent(operation.workspace.shareView)) return;
+      const { credentials, credentialGeneration } = await dependencies.remoteForWorkspace(
+        operation.workspace,
+      );
+      const session = credentialScopedOperation({
+        assertCurrent: () => {
+          options.assertCurrent();
+          operation.assertCurrent();
+          operation.signal.throwIfAborted();
+        },
+        capturedGeneration: credentialGeneration,
+        currentGeneration: dependencies.currentCredentialGeneration,
+      });
+      const request = (path: string, body?: unknown) =>
+        session.run(() =>
+          dependencies.relayJson(credentials, path, {
+            signal: operation.signal,
+            ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+          }),
+        );
+      const base = `/sync/${encodeURIComponent(workspaceId)}`;
+      const links = async () => {
+        const rows: RelayShareLinkRow[] = [];
+        const named = new Set<string>();
+        const seen = new Set<string>();
+        let cursor: string | undefined;
+        do {
+          let independentGrantCursor: string | undefined;
+          let next: string | undefined;
+          do {
+            const query = new URLSearchParams();
+            if (cursor) query.set("cursor", cursor);
+            if (independentGrantCursor) query.set("independentGrantCursor", independentGrantCursor);
+            const page = RelayShareLinkListResponse.parse(
+              await request(`${base}/shares/links?${query}`),
+            );
+            for (const row of page.links) {
+              if (row.status !== "active" || row.revokedAtMs !== null) continue;
+              if (row.access !== "view" || row.dependents.length) named.add(row.shareId);
+              if (row.selector?.versionId === null) rows.push(row);
+            }
+            for (const grant of page.independentGrants) named.add(grant.shareId);
+            next = page.nextCursor;
+            independentGrantCursor = page.nextIndependentGrantCursor;
+            if (seen.has(query.toString()))
+              throw new Error("The app link listing changed. Try again.");
+            seen.add(query.toString());
+          } while (independentGrantCursor);
+          cursor = next;
+        } while (cursor);
+        return rows.filter((row) => !named.has(row.shareId));
+      };
+      const publications = async () => {
+        const rows = [];
+        const seen = new Set<string>();
+        let cursor: string | null = null;
+        do {
+          const body = z
+            .record(z.string(), z.unknown())
+            .parse(await request(`${base}/app-publications${cursor ? `?cursor=${cursor}` : ""}`));
+          const page = OwnerAppPublicationResult.parse({ ...body, kind: "listed" });
+          if (page.kind !== "listed") throw new Error("Invalid publication list");
+          rows.push(...page.publications);
+          cursor = page.nextCursor;
+          if (cursor && seen.has(cursor))
+            throw new Error("The publication list changed. Try again.");
+          if (cursor) seen.add(cursor);
+        } while (cursor);
+        return rows
+          .filter((row) => !row.manifestUnavailable)
+          .filter((row) => row.linkCurrent && row.audience === "link");
+      };
+      const currentLinks = await links();
+      if (!currentLinks.length) return;
+      let rows = await publications();
+      const moving = new Map<string, NonNullable<RelayShareLinkRow["selector"]>>();
+      for (const { shareId, selector } of currentLinks) {
+        if (
+          selector?.paths.some((path) => withinShareMove(path, move.from)) &&
+          rows.some(
+            (row) =>
+              row.shareId === shareId &&
+              (row.active || row.movedToRoot) &&
+              withinShareMove(row.movedToRoot ?? row.appRoot, move.from),
+          )
+        )
+          moving.set(shareId, selector);
+      }
+      if (moving.size) await session.run(options.sync);
+      for (const [shareId, selector] of moving) {
+        const { from, to, files } = move;
+        const paths = selector.paths.map((path) =>
+          withinShareMove(path, from) ? to + path.slice(from.length) : path,
+        );
+        const expected = JSON.stringify({ paths: [...new Set(paths)].sort(), versionId: null });
+        const expectedSelectorJson = JSON.stringify(selector);
+        try {
+          await request(`/sync/shares/${encodeURIComponent(shareId)}/move-path`, {
+            from,
+            to,
+            files,
+            expectedSelectorJson,
+          });
+        } catch (error) {
+          if (
+            !(error instanceof Error && "status" in error && error.status === 409) ||
+            !(await links()).some(
+              (row) => row.shareId === shareId && JSON.stringify(row.selector) === expected,
+            )
+          )
+            throw error;
+        }
+      }
+      if (moving.size) rows = await publications();
+      const moved = new Map(move.files.map((file) => [file.path, file.sha256]));
+      const available = moving.size ? await links() : currentLinks;
+      await session.run(() =>
+        options.refresh(
+          available.filter(
+            (link) =>
+              moving.has(link.shareId) ||
+              rows.some(
+                (row) =>
+                  row.shareId === link.shareId &&
+                  row.movedToRoot &&
+                  withinShareMove(row.movedToRoot, move.to),
+              ),
+          ),
+          credentials,
+          operation.signal,
+        ),
+      );
+      for (const row of rows) {
+        const appRoot = row.movedToRoot;
+        if (!appRoot || !row.grantId || !withinShareMove(appRoot, move.to)) continue;
+        if (row.appRoot !== move.from + appRoot.slice(move.to.length)) continue;
+        if (
+          row.operatorTakedown ||
+          !available.some((link) => link.grantId === row.grantId) ||
+          rows.some(
+            (other) =>
+              other !== row &&
+              other.grantId === row.grantId &&
+              other.movedToRoot === appRoot &&
+              other.appRoot === row.appRoot,
+          )
+        )
+          continue;
+        const old = z
+          .object({
+            candidate: z.unknown(),
+            active: z.boolean(),
+            operatorTakedown: z.unknown().optional(),
+            owner: z.object({ shareId: z.string(), grantId: z.string(), generation: z.number() }),
+          })
+          .parse(await request(`${base}/app-publications/${row.publicationId}`));
+        if (
+          old.active ||
+          old.operatorTakedown ||
+          old.owner.shareId !== row.shareId ||
+          old.owner.grantId !== row.grantId
+        )
+          continue;
+        const candidate = parseAppPublicationCandidate(old.candidate, APP_PUBLICATION_LIMITS);
+        if (
+          candidate.inputs.some(
+            (file) =>
+              withinShareMove(file.path, candidate.appRoot) &&
+              moved.get(appRoot + file.path.slice(candidate.appRoot.length)) !== file.sha256,
+          )
+        )
+          continue;
+        if (
+          candidate.capabilities.some((cap) => cap.kind === "collection-create") &&
+          JSON.stringify(candidate.capabilities[0]) !== JSON.stringify(row.collectionCapability)
+        )
+          continue;
+        const successor = rows.find(
+          (other) =>
+            other.publicationId === row.successorPublicationId &&
+            other.active &&
+            !other.operatorTakedown &&
+            other.authorityRevision === 1 &&
+            other.grantId === row.grantId &&
+            other.appRoot === appRoot,
+        );
+        if (row.successorPublicationId) {
+          if (!successor || !candidate.capabilities.length) continue;
+          const current = z
+            .object({ candidate: z.unknown() })
+            .parse(await request(`${base}/app-publications/${successor.publicationId}`));
+          if (
+            !sameMovedApp(
+              candidate,
+              parseAppPublicationCandidate(current.candidate, APP_PUBLICATION_LIMITS),
+            )
+          )
+            continue;
+        }
+        const inherited = {
+          candidate,
+          generation: old.owner.generation,
+          credentialGeneration,
+          successor,
+        };
+        session.assertCurrent();
+        const prepared = await handle(
+          caller,
+          { action: "prepare", workspaceId, appRoot, shareId: row.shareId, grantId: row.grantId },
+          null,
+          inherited,
+        );
+        if (prepared.kind === "cancelled") continue;
+        if (prepared.kind !== "prepared") throw new Error("Invalid app preparation");
+        const linkReads = candidate.capabilities.flatMap((cap) =>
+          cap.kind === "dataset" ? (cap.linkReads ?? []) : [],
+        );
+        await handle(
+          caller,
+          {
+            action: "approve",
+            workspaceId,
+            approvalId: prepared.approvalId,
+            candidateDigest: prepared.candidateDigest,
+            ...(linkReads.length ? { linkReads } : {}),
+          },
+          null,
+          inherited,
+        );
+      }
+    });
+  return Object.assign(handle, { follow });
+}
+
+function sameMovedApp(previous: AppPublicationCandidate, next: AppPublicationCandidate) {
+  const inputs = new Map(
+    previous.inputs.map((file) => [posix.relative(previous.appRoot, file.path), file.sha256]),
+  );
+  return (
+    next.versionId === "main" &&
+    inputs.size === next.inputs.length &&
+    next.inputs.every(
+      (file) => inputs.get(posix.relative(next.appRoot, file.path)) === file.sha256,
+    ) &&
+    diffAppCapabilities(previous, next).unchanged
+  );
 }
 
 /** Electron renderer adapter. Agents call createOwnerAppPublicationHandler directly. */

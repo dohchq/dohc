@@ -17,6 +17,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { sharingWords } from "@dohc/interface-words/sharing";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
 import { secretPrefixLabel } from "@dohc/security-contract/secret-prefix";
 import type { RelayShareLinkRow, SyncStatusResult } from "../ipc/bridgeContract";
@@ -727,6 +728,15 @@ function PublicationDialog(
       current = false;
     };
   }, [api, props.workspaceId, props.appRoot, reload]);
+  useEffect(
+    () =>
+      api.onLocalAppsChanged((event) => {
+        if (event.workspaceId !== props.workspaceId) return;
+        setReload((value) => value + 1);
+        setPublicationsReload((value) => value + 1);
+      }),
+    [api, props.workspaceId],
+  );
 
   // Signed out of the workspace's server: Share links offers Connect server instead of reading the list.
   // The links view keeps its own errors, so only the review on this device skips the list.
@@ -766,7 +776,9 @@ function PublicationDialog(
         if (page.kind !== "listed") throw new Error("dohc could not load app publications.");
         for (const row of page.publications) {
           if (
-            (row.manifestUnavailable || row.appRoot === props.appRoot) &&
+            (row.manifestUnavailable ||
+              ((row.movedToRoot ?? row.appRoot) === props.appRoot &&
+                !row.successorPublicationId)) &&
             !rows.some((value) => value.publicationId === row.publicationId)
           )
             rows.push(row);
@@ -1622,6 +1634,14 @@ function PublicationDialog(
       note,
     );
   };
+  const reviewMovedLink = (publication: OwnPublication) => {
+    if (!publication.grantId) return;
+    const link = links.find((row) => row.grantId === publication.grantId);
+    void prepareWith(
+      { ...base, shareId: publication.shareId, grantId: publication.grantId },
+      link ? linkLabel(link) : linkName(publication.grantId),
+    );
+  };
   const publishForMembers = (replaces: Publication[]) => {
     const stored = withdrawn(true, null);
     if (stored) return void reviewReactivation(stored, replaces);
@@ -1719,6 +1739,19 @@ function PublicationDialog(
         ),
       };
     }
+    const moved = publications.find(
+      (row): row is OwnPublication =>
+        !row.manifestUnavailable &&
+        row.movedToRoot === props.appRoot &&
+        row.linkCurrent &&
+        !row.operatorTakedown,
+    );
+    if (moved)
+      return rowState(
+        sharingWords.appLinkPaused,
+        false,
+        rowButton(sharingWords.approveAppAgain, () => reviewMovedLink(moved)),
+      );
     const problem = stopped(false);
     if (problem) return problem;
     if (outsideFolder)
@@ -2428,7 +2461,9 @@ function PublicationDialog(
                                     ? "Link changed"
                                     : publication.active
                                       ? "Published"
-                                      : "Unpublished"}
+                                      : !publication.manifestUnavailable && publication.movedToRoot
+                                        ? sharingWords.appLinkPaused
+                                        : "Unpublished"}
                               </p>
                               {publication.operatorTakedown ? (
                                 <>
@@ -2561,6 +2596,10 @@ function PublicationDialog(
                               ) : publication.operatorTakedown ||
                                 !publication.linkCurrent ? null : publication.manifestUnavailable ? (
                                 <span className="text-[12px] text-muted">Source unavailable</span>
+                              ) : publication.movedToRoot ? (
+                                rowButton(sharingWords.approveAppAgain, () =>
+                                  reviewMovedLink(publication),
+                                )
                               ) : (
                                 <SecondaryButton
                                   disabled={!!busy || responsesBusy}

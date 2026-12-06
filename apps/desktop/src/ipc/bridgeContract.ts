@@ -5065,6 +5065,7 @@ export const RelayShareLinkDependent = z.object({
 export type RelayShareLinkDependent = z.infer<typeof RelayShareLinkDependent>;
 
 const RelayShareLinkRowBase = z.object({
+  subjectName: z.string().nullable().optional(),
   url: z.string().url().max(4096).nullable(),
   shareId: OPAQUE_ID,
   grantId: OPAQUE_ID,

@@ -83,6 +83,10 @@ export const sharingWords = {
       empty: "No shares to your account.",
     },
   },
+  appLinkPaused: "Link paused",
+  appLinkMoveRecordError:
+    "dohc could not read pending link moves. Check the workspace folder, then try again.",
+  approveAppAgain: "Approve again",
   checked: "Checked",
   level: { view: "View", comment: "Comment", edit: "Edit" },
   status: { ended: "Ended", removed: "Removed", damaged: "Damaged" } satisfies Record<

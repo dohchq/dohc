@@ -851,6 +851,25 @@ it("withdraws a moved app subtree and resolves only fresh reads to an active suc
     );
   };
   move("app", "renamed");
+  const listed = (appRoot: string) =>
+    f.storage.listAppPublications({ workspaceId: "w", ownerUserId: "owner", limits, appRoot })
+      .publications;
+  expect(listed("app")).toEqual([]);
+  expect(listed("renamed")).toMatchObject([
+    {
+      publicationId: f.published.publicationId,
+      active: false,
+      appRoot: "app",
+      movedToRoot: "renamed",
+      linkCurrent: true,
+    },
+  ]);
+  expect(listed("renamed/nested")).toMatchObject([
+    {
+      publicationId: nested.publicationId,
+      movedToRoot: "renamed/nested",
+    },
+  ]);
   expect((await f.http()).status).toBe(404);
   for (const publication of [f.published, nested]) {
     expect(
@@ -864,6 +883,17 @@ it("withdraws a moved app subtree and resolves only fresh reads to an active suc
   move("renamed", "final");
   const successor = f.storage.publishAppPublication(request("final"));
   const nestedSuccessor = f.storage.publishAppPublication(request("final/nested"));
+  expect(listed("final")).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        publicationId: f.published.publicationId,
+        movedToRoot: "final",
+        successorPublicationId: successor.publicationId,
+      }),
+      expect.objectContaining({ publicationId: successor.publicationId, active: true }),
+    ]),
+  );
+
   expect(await (await f.http()).json()).toMatchObject({ publicationId: successor.publicationId });
   expect(
     await (await f.http(`/sync/link/app-publications/${nested.publicationId}`)).json(),

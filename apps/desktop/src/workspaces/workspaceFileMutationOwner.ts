@@ -1,3 +1,4 @@
+import type { RecordShareMove } from "./workspaceShareMoves";
 import { duplicateWorkspaceFile } from "./workspaceDuplicate";
 import { DuplicateWorkspaceFilePayload, DuplicateWorkspaceFileResult } from "../ipc/bridgeContract";
 import { randomUUID } from "node:crypto";
@@ -132,6 +133,7 @@ export function createWorkspaceFileMutationOwner<
   /** This computer's person, read when a request arrives. */
   localPerson(): Promise<LocalPersonAuthor>;
   notifyRenderer(workspaceId: string): void;
+  recordShareMove?: RecordShareMove;
   /** Catches a live page, or a folder holding one, up with the server before it moves. */
   beforeMove?(workspaceId: string, storedSpelling: () => Promise<string>): Promise<void>;
   // A file in a share view was created or saved, and its change is in the
@@ -362,6 +364,7 @@ export function createWorkspaceFileMutationOwner<
                         dependencies.beforeMove!(workspace.workspaceId, storedSpelling),
                     }
                   : {}),
+                recordShareMove: dependencies.recordShareMove,
                 linkRewrites: history.rewriteHistoryLinks
                   ? {
                       workspaceId: workspace.workspaceId,

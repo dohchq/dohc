@@ -1518,3 +1518,157 @@ it("refuses a link read for an action two of the app's Collections share", async
   ).rejects.toThrow("Two of this app's Collections share an action");
   expect(h.upload).not.toHaveBeenCalled();
 });
+
+it.each([
+  "unchanged",
+  "edited",
+  "already moved",
+  "conflict",
+  "ambiguous approval",
+  "named grant",
+  "same shared input",
+  "changed shared input",
+] as const)("follows a link move when the app is %s", async (scenario) => {
+  const h = harness();
+  const sharedInput = scenario === "same shared input" || scenario === "changed shared input";
+  if (sharedInput) {
+    h.grant.selector.paths.push("shared");
+    h.source.set(
+      "app/app.publish.json",
+      Buffer.from(
+        JSON.stringify({
+          entryPath: "index.js",
+          inputs: ["index.js", "../shared/util.js"],
+          packageMap: {},
+        }),
+      ),
+    );
+    h.source.set("shared/util.js", Buffer.from("export const value = 1;"));
+  }
+  await h.approve(await h.prepare());
+  const approval = JSON.parse(String(h.relay.mock.lastCall?.[2]?.body));
+  const candidate = parseAppPublicationCandidate(approval.candidate, APP_PUBLICATION_LIMITS);
+  const original = h.relay.getMockImplementation()!;
+  const publicationId = "a".repeat(64);
+  let moved = false;
+  for (const [path, content] of h.source) {
+    if (!path.startsWith("app/")) continue;
+    h.source.delete(path);
+    h.source.set(
+      "renamed" + path.slice(3),
+      scenario === "edited" && path === "app/index.js" ? Buffer.from("alert('changed')") : content,
+    );
+  }
+  if (scenario === "changed shared input")
+    h.source.set("shared/util.js", Buffer.from("export const value = 2;"));
+  const files = [...h.source]
+    .filter(([path]) => path.startsWith("renamed/"))
+    .map(([path, content]) => ({ path, sha256: hash(content) }));
+  const sync = vi.fn(async () => {});
+  const refresh = vi.fn(async () => {});
+  h.relay.mockClear();
+  h.upload.mockClear();
+  h.relay.mockImplementation(async (...args) => {
+    const [, path, init] = args;
+    if (path.includes("/shares/links")) {
+      if (scenario === "named grant")
+        return {
+          ok: true,
+          supportedLinkAccess: ["view", "comment"],
+          links: [h.grant],
+          independentGrants: [
+            {
+              shareId: "s",
+              grantId: "named",
+              recipientUserId: "reader",
+              recipientEmail: null,
+              access: "view",
+            },
+          ],
+        };
+      return original(args[0], "/shares/links");
+    }
+    if (path.endsWith("/move-path")) {
+      expect(sync).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(init?.body))).toEqual({
+        from: "app",
+        to: "renamed",
+        files,
+        expectedSelectorJson: JSON.stringify({
+          paths: sharedInput ? ["app", "shared"] : ["app"],
+          versionId: null,
+        }),
+      });
+      const conflict = Object.assign(new Error("Share changed"), { status: 409 });
+      if (scenario === "conflict") throw conflict;
+      h.grant.selector.paths = sharedInput ? ["renamed", "shared"] : ["renamed"];
+      moved = true;
+      if (scenario === "already moved") throw conflict;
+      return { ok: true };
+    }
+    if (path.endsWith("/app-publications") && init?.method !== "POST") {
+      const row = {
+        publicationId,
+        appRoot: "app",
+        sourceRevision: candidate.sourceRevision,
+        active: !moved,
+        linkCurrent: true,
+        authorityRevision: moved ? 2 : 1,
+        audience: "link",
+        shareId: "s",
+        grantId: "g",
+        createdAtMs: 1,
+        collectionCapability: null,
+        datasetCapabilities: [],
+        manifestUnavailable: false,
+        ...(moved ? { movedToRoot: "renamed" } : {}),
+      };
+      return {
+        publications:
+          scenario === "ambiguous approval"
+            ? [row, { ...row, publicationId: "b".repeat(64), createdAtMs: 2 }]
+            : [row],
+        nextCursor: null,
+      };
+    }
+    if (path.endsWith(publicationId))
+      return { active: false, candidate, owner: { shareId: "s", grantId: "g", generation: 7 } };
+    return original(...args);
+  });
+  const work = h.cli.follow(
+    "move-test",
+    "w",
+    { sequence: 1, from: "app", to: "renamed", files },
+    {
+      assertCurrent() {},
+      sync,
+      refresh,
+    },
+  );
+  if (scenario === "conflict") await expect(work).rejects.toThrow("Share changed");
+  else await work;
+  if (scenario === "named grant") {
+    expect(sync).not.toHaveBeenCalled();
+    expect(h.relay.mock.calls.some(([, path]) => path.endsWith("/move-path"))).toBe(false);
+  }
+  const posts = h.relay.mock.calls.filter(
+    ([, path, init]) => path.endsWith("/app-publications") && init?.method === "POST",
+  );
+  if (
+    scenario === "unchanged" ||
+    scenario === "already moved" ||
+    scenario === "same shared input"
+  ) {
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0]?.[2]?.body))).toMatchObject({
+      shareId: "s",
+      grantId: "g",
+      expectedGrantGeneration: 7,
+      candidate: { appRoot: "renamed" },
+    });
+    expect(refresh).toHaveBeenCalledTimes(1);
+  } else {
+    expect(posts).toEqual([]);
+    expect(h.upload).not.toHaveBeenCalled();
+  }
+});
