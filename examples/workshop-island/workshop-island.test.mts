@@ -653,6 +653,15 @@ describe("Workshop Island visitor", () => {
     expect(game.thing(LINES.map)?.where).toBe("pack");
   });
 
+  it("walks onto a stepping stone with a click, rather than dropping what it carries", () => {
+    const things = seeds().map((thing) =>
+      thing.line === LINES.tree ? { ...thing, word: "stone", where: "stream" } : thing,
+    );
+    const game = new Game(things, world, { send: async () => {}, read: async () => things });
+    expect(game.placesAt(SPOT_TILES.stream)).toBe(false);
+    expect(game.placesAt({ x: SPOT_TILES.stream.x + 1, y: SPOT_TILES.stream.y })).toBe(true);
+  });
+
   it("picks up only what's within reach, whatever is pointed at", () => {
     const things = seeds();
     const game = new Game(things, world, { send: async () => {}, read: async () => things });

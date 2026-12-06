@@ -384,10 +384,11 @@ export class Game {
   }
 
   // A click while carrying puts the thing down only where it can go: in water, on a place things are kept, or on
-  // the solid thing a place sits against (the beacon's housing, the shelf). Anywhere else a click just walks.
+  // the solid thing a place sits against (the beacon's housing, the shelf). Anywhere else a click just walks,
+  // including onto a stepping stone.
   placesAt(tile: Tile): boolean {
-    if (waterAt(tile.x, tile.y)) return true;
     const solid = !walkable(tile.x, tile.y, this.island.ground);
+    if (waterAt(tile.x, tile.y)) return solid;
     return LAND_SPOTS.some(([, spot]) => {
       const distance = Math.abs(spot.x - tile.x) + Math.abs(spot.y - tile.y);
       return distance === 0 || (solid && distance === 1);
