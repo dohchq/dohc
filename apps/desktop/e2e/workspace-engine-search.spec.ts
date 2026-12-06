@@ -260,7 +260,6 @@ test("Match case, Whole word, Regex and file filters change an owned workspace's
     await page.getByTestId("search-exclude").fill("docs");
     await expect(group("docs/ticket.md")).toHaveCount(0, { timeout: 20_000 });
     await expect(group("src/ticket.txt")).toBeVisible();
-    await page.screenshot({ path: test.info().outputPath("search-options.png") });
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

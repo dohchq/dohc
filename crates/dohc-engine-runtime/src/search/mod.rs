@@ -279,21 +279,26 @@ impl SearchOptions {
         }))
     }
 
-    /// Like ripgrep, an option search has no empty line after a final line break.
-    fn lines<'a>(&self, text: &'a str) -> &'a str {
-        match self.matcher {
-            Some(_) => text
-                .strip_suffix("\r\n")
-                .or_else(|| text.strip_suffix(['\n', '\r']))
-                .unwrap_or(text),
-            None => text,
-        }
+    /// Like ripgrep, an option search reads no line in an empty file and no
+    /// empty line after a final line break.
+    fn lines<'a>(&self, text: &'a str) -> impl Iterator<Item = &'a str> {
+        let (lines, count) = match self.matcher {
+            Some(_) => (
+                text.strip_suffix("\r\n")
+                    .or_else(|| text.strip_suffix(['\n', '\r']))
+                    .unwrap_or(text),
+                if text.is_empty() { 0 } else { usize::MAX },
+            ),
+            None => (text, usize::MAX),
+        };
+        split_lines(lines).take(count)
     }
 
     /// Whether some line of `text` matches; `normalized` serves plain search.
     pub(crate) fn text_matches(&self, text: &str, normalized: &str) -> bool {
         match self.matcher {
-            Some(_) => split_lines(self.lines(text))
+            Some(_) => self
+                .lines(text)
                 .any(|line| matches!(self.find_in_line(line), Some(Some(_)))),
             None => text.to_lowercase().contains(normalized),
         }
@@ -423,10 +428,7 @@ fn preview_line_matches_after(
         return out;
     }
     let query_len = query.chars().count();
-    for (index, line) in split_lines(options.lines(text))
-        .enumerate()
-        .skip(after_line)
-    {
+    for (index, line) in options.lines(text).enumerate().skip(after_line) {
         let (match_index, match_len) = match options.find_in_line(line) {
             Some(Some(found)) => found,
             Some(None) => continue,

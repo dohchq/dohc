@@ -1209,6 +1209,8 @@ fn search_options_match_ripgrep_on_files() {
     );
     write_file(&mut store, "obj-b", "docs/sub/b.txt", "foo\n", 12);
     write_file(&mut store, "obj-e", "notes/e.txt", "café\n", 13);
+    write_file(&mut store, "obj-empty", "notes/empty.txt", "", 14);
+    write_file(&mut store, "obj-blank", "notes/blank.txt", "\n", 15);
     ensure_index(&mut store, &root, 20);
     let hits = |query: &str, options: &SearchOptions| -> Vec<(String, usize)> {
         let mut hits: Vec<_> = run_search_with(&store, &root, query, options)
@@ -1252,8 +1254,8 @@ fn search_options_match_ripgrep_on_files() {
     );
     assert_eq!(
         hits("^$", &options("^$", false, false, true)),
-        vec![],
-        "no empty line after a final line break"
+        vec![at("notes/blank.txt", 1)],
+        "no line in an empty file, and none after a final line break"
     );
 
     for (include, exclude, expected) in [
