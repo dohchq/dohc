@@ -357,7 +357,7 @@ export function SharedAutomationsPanel(props: {
                         <p className="m-0">dohc cannot read this automation.</p>
                         {diagnostic ? (
                           <p className="m-0 font-mono text-[11px] text-subtle">
-                            {diagnostic.code} at {diagnostic.path}
+                            {diagnostic.message ?? `${diagnostic.code} at ${diagnostic.path}`}
                           </p>
                         ) : null}
                       </StatusLine>

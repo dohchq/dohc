@@ -328,7 +328,7 @@ export function formulaProblems(automation: Automation): FormulaProblem[] {
           // Every other step sends a message, whose {expressions} must parse.
           const code = step.text.trim() === "" ? null : automationTextProblem(step.text);
           if (code !== null) problems.push({ path: `${at}/${step.kind}`, code });
-          if (step.kind === "notify" || step.kind === "direct-message") {
+          if (step.kind === "notify") {
             values(
               `${at}/to`,
               step.to.map((value, key) => ({ key: String(key), value })),
@@ -738,7 +738,6 @@ export function shapeProblem(
         formulas += 1;
         break;
       case "notify":
-      case "direct-message":
         formulas += 1 + step.to.filter(isFormula).length;
         break;
       case "invoke": {
@@ -935,19 +934,6 @@ export function datasetSubscriptionFor(
   };
 }
 
-/** A post to the direct message with `userId`, as the reach check reads it. */
-export function directMessageReach(chat: ChatDirectory | null, userId: string): ReachStep {
-  const target = chat?.directMessage(userId);
-  return {
-    kind: "post",
-    target: "dm",
-    group:
-      target && !("problem" in target)
-        ? { channelWireId: target.wireId, name: target.name }
-        : { channelWireId: null, name: "a direct message" },
-  };
-}
-
 /** The Group whose messages start the automation, as the reach check reads it. */
 function groupTriggerReach(automation: Automation, chat: ChatDirectory | null): ReachStep[] {
   if (automation.when.kind !== "group-message") return [];
@@ -975,7 +961,6 @@ function chatReachOf(
       return [
         {
           kind: "post",
-          target: "group",
           group:
             group && !("problem" in group)
               ? { channelWireId: group.wireId, name: group.name }
@@ -983,12 +968,6 @@ function chatReachOf(
         },
       ];
     }
-    case "direct-message":
-      return step.to.flatMap((person) =>
-        !isFormula(person) && typeof person.value === "string"
-          ? [directMessageReach(chat, person.value)]
-          : [],
-      );
     case "wake-agent":
       // A personal step: it acts as its person, so it reaches only what they do alone.
       return [
@@ -1017,8 +996,8 @@ function chatReachOf(
 
 /**
  * The Collections and chats each step reaches, for the reach check (ADR
- * 0012). A direct message to a person a formula names is checked once the
- * formula has run.
+ * 0012). A notice to a person a formula names is checked once the formula has
+ * run.
  */
 export function reachStepsOf(
   automation: Automation,
@@ -1203,7 +1182,7 @@ export interface RunContext {
    * when nobody is known. A Group message's person is its author instead.
    */
   person: AutomationScope["person"];
-  /** Where posts and direct messages go; null when the automation sends none. */
+  /** Where posts go; null when the automation sends none. */
   chat: ChatDirectory | null;
   /** The time formulas read as `now`: when the change was claimed, or a schedule's due time. */
   nowMs: number;
@@ -1286,7 +1265,7 @@ type Slot =
   // One key of an action's input.
   | { kind: "input"; ordinal: number; key: string }
   | { kind: "text"; ordinal: number }
-  // A direct message's person that a formula names.
+  // A notice recipient that a formula names.
   | { kind: "person"; ordinal: number; index: number }
   | { kind: "http-header"; ordinal: number; name: string }
   | { kind: "http-body-field"; ordinal: number; key: string }
@@ -1563,7 +1542,7 @@ export function namesUsed(step: AutomationStep): ReadonlySet<string> | "all" {
     default:
       for (const part of automationTextParts(step.text) ?? [])
         if (part.kind === "expression") sources.push(part.expression);
-      if (step.kind === "direct-message" || step.kind === "notify") formulas(step.to);
+      if (step.kind === "notify") formulas(step.to);
   }
   const names = new Set<string>();
   // Every name, a function's own parameters too: reading one result too many
@@ -1691,18 +1670,13 @@ export function stepRequest(
       items: [{ kind: "code", source: code }],
       slots: [{ kind: "code", ordinal, as: step.as }],
     };
-  } else if (
-    step.kind === "post" ||
-    step.kind === "direct-message" ||
-    step.kind === "notify" ||
-    step.kind === "wake-agent"
-  ) {
+  } else if (step.kind === "post" || step.kind === "notify" || step.kind === "wake-agent") {
     slots.push({ kind: "text", ordinal });
     items.push({
       kind: "text",
       parts: automationTextParts(step.text) ?? [{ kind: "text", text: step.text }],
     });
-    if (step.kind === "direct-message" || step.kind === "notify") {
+    if (step.kind === "notify") {
       step.to.forEach((person, index) => {
         if (isFormula(person)) add({ kind: "person", ordinal, index }, person.expression);
       });
@@ -1816,15 +1790,11 @@ export type PlannedEffect =
       effectId: string;
       messageId: string;
       threadId: string;
-      to:
-        | { kind: "group"; channelId: string; lane: "posts" | "chat" }
-        | { kind: "direct-message"; userId: string; threadId: string };
-      /** The Group or direct message, as reach and run history name it. */
+      to: { kind: "group"; channelId: string; lane: "posts" | "chat" };
+      /** The Group, as reach and run history name it. */
       name: string;
       channelWireId: string;
       body: string;
-      /** A formula named the person, so their reach is checked once the plan names them. */
-      byFormula?: boolean;
     }
   | {
       kind: "wake";
@@ -1943,22 +1913,6 @@ function messageBody(value: JsonValue, ordinal: number): string | { problem: str
     if (!(error instanceof Error)) throw error;
     return { problem: `Step ${ordinal + 1}: ${error.message}` };
   }
-}
-
-/** The people a step's formulas named for direct messages, so only their conversations are read. */
-export function formulaPeople(
-  request: EvaluationRequest,
-  results: readonly AutomationOutcome<JsonValue>[],
-): string[] {
-  const people = new Set<string>();
-  request.slots.forEach((slot, index) => {
-    const result = results[index];
-    if (slot.kind !== "person" || !result?.ok) return;
-    for (const value of Array.isArray(result.value) ? result.value : [result.value]) {
-      if (typeof value === "string" && value.length > 0) people.add(value);
-    }
-  });
-  return [...people];
 }
 
 /**
@@ -2150,49 +2104,26 @@ export function planStep(
       }
       return done(effects);
     }
-    case "post":
-    case "direct-message": {
+    case "post": {
       const body = messageBody(answers.get("text") ?? null, ordinal);
       if (typeof body !== "string") return body;
       if (chat === null) return { problem: "dohc could not read this workspace's chats." };
-      if (step.kind === "post") {
-        const group = chat.group(step.group);
-        if ("problem" in group) return { problem: group.problem };
-        if (group.readOnly) return { problem: GROUP_READ_ONLY };
-        const effectId = `${seed}/post`;
-        return done([
-          {
-            kind: "message",
-            effectId,
-            messageId: automationMessageId(effectId),
-            threadId: automationThreadId(effectId),
-            to: { kind: "group", channelId: group.channelId, lane: group.lane },
-            name: group.name,
-            channelWireId: group.wireId,
-            body,
-          },
-        ]);
-      }
-      const people = peopleOf(step.to, ordinal, answers);
-      if (typeof people === "string") return { problem: people };
-      const effects: PlannedEffect[] = [];
-      for (const [userId, byFormula] of people) {
-        const target = chat.directMessage(userId);
-        if ("problem" in target) return { problem: target.problem };
-        const effectId = `${seed}/dm/${userId}`;
-        effects.push({
+      const group = chat.group(step.group);
+      if ("problem" in group) return { problem: group.problem };
+      if (group.readOnly) return { problem: GROUP_READ_ONLY };
+      const effectId = `${seed}/post`;
+      return done([
+        {
           kind: "message",
           effectId,
           messageId: automationMessageId(effectId),
-          threadId: target.threadId,
-          to: { kind: "direct-message", userId, threadId: target.threadId },
-          name: target.name,
-          channelWireId: target.wireId,
+          threadId: automationThreadId(effectId),
+          to: { kind: "group", channelId: group.channelId, lane: group.lane },
+          name: group.name,
+          channelWireId: group.wireId,
           body,
-          ...(byFormula ? { byFormula } : {}),
-        });
-      }
-      return done(effects);
+        },
+      ]);
     }
     case "invoke": {
       const input: JsonObject = {};

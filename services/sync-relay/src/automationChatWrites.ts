@@ -17,14 +17,8 @@ import { parsePostNotice } from "./noticeRoutes";
 import type { SyncRelayStorage } from "./storage";
 
 /** The chat calls an automation's messages make in this server's replica. */
-export type ReplicaChatStore = Pick<
-  LinkedChatStore,
-  "listChannels" | "getChannelWireId" | "listChannelThreads"
-> &
-  Pick<
-    ChatsLiveAdapter,
-    "startChannelThread" | "sendMessage" | "getMessage" | "findThreadChannelId"
-  >;
+export type ReplicaChatStore = Pick<LinkedChatStore, "listChannels" | "getChannelWireId"> &
+  Pick<ChatsLiveAdapter, "startChannelThread" | "getMessage" | "findThreadChannelId">;
 
 /**
  * The chat store of one open replica, for its automations' messages and an
@@ -59,7 +53,6 @@ export function replicaChatStore(
     listAgentUnreadThreads: (workspaceId, reader) =>
       adapter.listAgentUnreadThreads(workspaceId, reader),
     startChannelThread: (input) => adapter.startChannelThread(input),
-    sendMessage: (input) => adapter.sendMessage(input),
     getMessage: (input) => adapter.getMessage(input),
     findThreadChannelId: (input) => adapter.findThreadChannelId(input),
   };
@@ -68,11 +61,11 @@ export function replicaChatStore(
 /**
  * Where an automation on this server posts, and how it writes, in its
  * replica of the workspace. It reaches only what the replica holds: the
- * workspace's own Groups and the direct messages its owner started, never a
- * Group the owner joined in someone else's workspace. Each message names the
- * automation as its author, the owner as the person it ran for, and the
- * run's chain depth, and is recorded under its effect id, so a retry replays
- * it. The owner comes from the relay's records, never from a caller.
+ * workspace's own Groups, never a Group the owner joined in someone else's
+ * workspace. Each message names the automation as its author, the owner as
+ * the person it ran for, and the run's chain depth, and is recorded under its
+ * effect id, so a retry replays it. The owner comes from the relay's records,
+ * never from a caller.
  *
  * The engine refuses a replay whose author names changed, as when the owner
  * renamed themselves. The effect's message id is the effect's alone, so a
@@ -143,14 +136,12 @@ export function replicaAutomationChat(input: {
         body: message.body,
       };
       try {
-        return message.target.kind === "group"
-          ? await store.startChannelThread({
-              ...fields,
-              channelId: message.target.channelId,
-              lane: message.target.lane,
-              threadId: message.threadId,
-            })
-          : await store.sendMessage({ ...fields, threadId: message.target.threadId });
+        return await store.startChannelThread({
+          ...fields,
+          channelId: message.target.channelId,
+          lane: message.target.lane,
+          threadId: message.threadId,
+        });
       } catch (error) {
         const sent = await store
           .getMessage({ workspaceId, messageId: message.messageId })
@@ -162,11 +153,9 @@ export function replicaAutomationChat(input: {
         )
           throw error;
         const where =
-          message.target.kind === "group"
-            ? (await store
-                .findThreadChannelId({ workspaceId, threadId: sent.threadId })
-                .catch(() => null)) === message.target.channelId
-            : sent.threadId === message.target.threadId;
+          (await store
+            .findThreadChannelId({ workspaceId, threadId: sent.threadId })
+            .catch(() => null)) === message.target.channelId;
         if (!where) throw error;
         return sent;
       }

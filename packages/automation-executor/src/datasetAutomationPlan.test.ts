@@ -364,18 +364,17 @@ describe("dataset automation steps", () => {
     [{ kind: "if" as const, if: "false", do: base, otherwise: chat }],
   ];
 
-  it.each([
-    "post: Done\n        group: Team",
-    "direct-message: Done\n        to: [user_ana]",
-    "notify: Done\n        to: [user_ana]",
-  ])("runs chat steps on datasets, in branches too: %s", (step) => {
-    const chat = automation("      - " + step + "\n").do;
-    const base = automation(
-      "      - set:\n          Status: Done\n        operation: invoices.edit\n",
-    );
-    for (const steps of everywhere(chat, base.do))
-      expect(datasetAutomationProblem({ ...base, do: steps }, generated)).toBeNull();
-  });
+  it.each(["post: Done\n        group: Team", "notify: Done\n        to: [user_ana]"])(
+    "runs chat steps on datasets, in branches too: %s",
+    (step) => {
+      const chat = automation("      - " + step + "\n").do;
+      const base = automation(
+        "      - set:\n          Status: Done\n        operation: invoices.edit\n",
+      );
+      for (const steps of everywhere(chat, base.do))
+        expect(datasetAutomationProblem({ ...base, do: steps }, generated)).toBeNull();
+    },
+  );
 
   it("claims no ledger subscription for a schedule or a Group message, which the engine claims", () => {
     for (const when of ["{schedule: day, timezone: UTC}", "group-message: Team"]) {
@@ -798,7 +797,6 @@ describe("dataset automation steps", () => {
           kind: "channel",
           type: "posts",
           wireId: "team-wire",
-          runningThreadId: null,
         },
       ],
       roster,
@@ -828,7 +826,7 @@ describe("dataset automation steps", () => {
     )!;
     // A person a formula names is checked once the formula has run.
     expect(steps.slice(0, 3)).toEqual([
-      { kind: "post", target: "group", group: { channelWireId: "team-wire", name: "Team" } },
+      { kind: "post", group: { channelWireId: "team-wire", name: "Team" } },
       { kind: "notify", person: { userId: "user-owner", name: "you" } },
       { kind: "personal", person: { userId: "user-owner", name: "you" } },
     ]);

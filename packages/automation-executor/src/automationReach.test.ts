@@ -58,13 +58,7 @@ const change = (collection: ReachCollection): ReachStep => ({ kind: "change-reco
 const find = (collection: ReachCollection): ReachStep => ({ kind: "find-records", collection });
 const post = (channelWireId: string | null, name = "Family"): ReachStep => ({
   kind: "post",
-  target: "group",
   group: { channelWireId, name },
-});
-const directMessage = (channelWireId: string | null): ReachStep => ({
-  kind: "post",
-  target: "dm",
-  group: { channelWireId, name: "your direct message" },
 });
 const readGroup = (channelWireId: string | null, name = "Family"): ReachStep => ({
   kind: "read-group",
@@ -629,18 +623,6 @@ describe("Groups a workspace membership reaches", () => {
     ).toEqual(allowed);
   });
 
-  it("never reaches a direct message through a membership", () => {
-    expect(check(owner(member(ana, "edit")), directMessage("dm-ana"))).toEqual(
-      stopped("ana@dohc.test cannot post in your direct message."),
-    );
-    expect(
-      check(
-        owner(member(ana, "edit"), grant(ana, null, { wireId: "dm-ana", canPost: true })),
-        directMessage("dm-ana"),
-      ),
-    ).toEqual(allowed);
-  });
-
   it("never reaches General, an agent chat, or a Group that has not synced", () => {
     for (const wireId of [
       GENERAL_CHANNEL_WIRE_ID,
@@ -655,18 +637,6 @@ describe("Groups a workspace membership reaches", () => {
         stopped("ana@dohc.test cannot read Family."),
       );
     }
-  });
-
-  it("reads a direct message grant only for a direct message", () => {
-    const inDm = grant(
-      ana,
-      { paths: ["Trip"], access: "edit" },
-      { wireId: "dm-ana", canPost: true },
-    );
-    expect(check(owner(inDm), directMessage("dm-ana"))).toEqual(allowed);
-    expect(check(owner(inDm), directMessage("dm-ben"))).toEqual(
-      stopped("ana@dohc.test cannot post in your direct message."),
-    );
   });
 });
 

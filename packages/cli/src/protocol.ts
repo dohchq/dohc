@@ -2797,8 +2797,8 @@ const automationRetryResultSchema = z.union([
     })
     .strict(),
   // Running it again starts from the first step and can repeat changes the
-  // run already made, so it needs startOver. `repeatsMessages` says posts,
-  // direct messages, and notices it sent may be sent again.
+  // run already made, so it needs startOver. `repeatsMessages` says posts and
+  // notices it sent may be sent again.
   z
     .object({
       ok: z.literal(false),

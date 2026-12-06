@@ -66,6 +66,7 @@ import {
   readDocumentRecord,
   readsChats,
   LOST_COLLECTION_ERROR,
+  RETIRED_DIRECT_MESSAGE_ERROR,
   RULES_CHANGED_ERROR,
   savedRunOf,
   type CollectionAutomationRunDependencies,
@@ -1454,6 +1455,9 @@ export async function prepareRecordBackend(
           },
         ];
       }
+      if (effect.kind === "message" && effect.to.kind === "direct-message") {
+        return { outcome: failed(RETIRED_DIRECT_MESSAGE_ERROR) };
+      }
       if (
         effect.kind === "http" &&
         place.mode !== "fresh" &&
@@ -1775,7 +1779,6 @@ export async function prepareRecordBackend(
               ? [
                   {
                     kind: "post",
-                    target: effect.to.kind === "group" ? "group" : "dm",
                     group: { channelWireId: effect.channelWireId, name: effect.name },
                   },
                 ]
@@ -1820,7 +1823,7 @@ export async function prepareRecordBackend(
         if (effect.kind === "message") engineWriteAttempted = true;
         return applyChatEffect(
           deps,
-          { run, signal, automationName: automation.name, depth: claim.depth + 1, chat },
+          { run, signal, automationName: automation.name, depth: claim.depth + 1 },
           effect,
         );
       }
@@ -1841,7 +1844,6 @@ export async function prepareRecordBackend(
           ordinal: place.ordinal,
           automationName: automation.name,
           depth: claim.depth + 1,
-          chat,
         },
         effect,
         place.mode,

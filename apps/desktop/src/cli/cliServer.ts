@@ -1231,7 +1231,7 @@ function automationRetryResult(result: AutomationRunRetry): CliResultByVerb["aut
           "This automation changed since the run failed.",
           "Running it again starts from the first step and can repeat changes it already made.",
           ...(result.repeatsMessages
-            ? ["Posts, direct messages, and notices it already sent may be sent again."]
+            ? ["Posts and notices it already sent may be sent again."]
             : []),
           ...(result.repeatsWebhooks
             ? ["Webhook requests it already sent may be sent again."]

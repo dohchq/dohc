@@ -333,7 +333,6 @@ it.skipIf(engine.missing)(
               ordinal: 0,
               automationName: automation.name,
               depth: 1,
-              chat: null,
             },
             effect,
             "may-have-landed",

@@ -160,9 +160,9 @@ export type ReachStep = (
       reads: readonly ReachDatasetOperation[];
       grants: ReachDatasetGrants;
     }
-  // A post in a Group, or in a direct message the owner started.
+  // A post in a Group.
   // `channelWireId` is null for a chat that has not synced yet.
-  | { kind: "post"; target: "group" | "dm"; group: { channelWireId: string | null; name: string } }
+  | { kind: "post"; group: { channelWireId: string | null; name: string } }
   // A Group whose messages start the automation: every editor must be able
   // to read it, so nobody copies a Group they cannot read into the Collection.
   | { kind: "read-group"; group: { channelWireId: string | null; name: string } }
@@ -364,19 +364,14 @@ export function personHoldsOperation(
   );
 }
 
-// A chat grant reaches its own channel. A membership reaches every Group and
-// never a direct message. A Group step names a channel the chat directory
-// lists as an ordinary channel, so its kind is "channel".
-function reachesChat(
-  person: Person,
-  target: "group" | "dm",
-  channelWireId: string | null,
-  post: boolean,
-): boolean {
+// A chat grant reaches its own channel. A membership reaches every Group.
+// A Group step names a channel the chat directory lists as an ordinary
+// channel, so its kind is "channel".
+function reachesChat(person: Person, channelWireId: string | null, post: boolean): boolean {
   return person.grants.some(({ chat }) => {
     if (chat === null) return false;
     if (chat.kind === "channel") return chat.wireId === channelWireId && (!post || chat.canPost);
-    if (target !== "group" || !isWorkspaceGroup(channelWireId, "channel")) return false;
+    if (!isWorkspaceGroup(channelWireId, "channel")) return false;
     const ruled = chat.groups.find(([wireId]) => wireId === channelWireId);
     const level = ruled ? ruled[1] : chat.level;
     return level !== null && (!post || level !== "view");
@@ -554,7 +549,7 @@ function checkOwnerStep(
     }
     case "post": {
       const blocked = editors.find(
-        (person) => !reachesChat(person, step.target, step.group.channelWireId, true),
+        (person) => !reachesChat(person, step.group.channelWireId, true),
       );
       return blocked
         ? stop(`${nameOf(blocked)} cannot post in ${step.group.name}.`, nameOf(blocked))
@@ -570,7 +565,7 @@ function checkOwnerStep(
     }
     case "read-group": {
       const blocked = editors.find(
-        (person) => !reachesChat(person, "group", step.group.channelWireId, false),
+        (person) => !reachesChat(person, step.group.channelWireId, false),
       );
       return blocked
         ? stop(`${nameOf(blocked)} cannot read ${step.group.name}.`, nameOf(blocked))

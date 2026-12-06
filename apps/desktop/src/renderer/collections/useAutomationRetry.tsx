@@ -14,8 +14,7 @@ import { useRequestSequence } from "../useRequestSequence";
 
 export const START_OVER_SENTENCE =
   "This automation changed since it failed. Running it again starts from the beginning and can repeat changes it already made.";
-export const REPEATS_MESSAGES_SENTENCE =
-  "Posts, direct messages, and notices it already sent may be sent again.";
+export const REPEATS_MESSAGES_SENTENCE = "Posts and notices it already sent may be sent again.";
 export const REPEATS_WEBHOOKS_SENTENCE = "Webhook requests it already sent may be sent again.";
 
 export function useAutomationRetry<Target>(options: {

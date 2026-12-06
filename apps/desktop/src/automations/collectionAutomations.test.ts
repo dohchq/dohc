@@ -48,7 +48,6 @@ import {
 
 import {
   CollectionAutomations,
-  DIRECT_MESSAGE_TO_YOU,
   UNREADABLE_REACH,
   type AutomationFailureReport,
   type AutomationSwitchedOff,
@@ -58,6 +57,7 @@ import {
 import {
   newRun,
   GROUP_CHANGED_ERROR,
+  RETIRED_DIRECT_MESSAGE_ERROR,
   UNFINISHED_UNDO_ERROR,
   UNREADABLE_RUN_ERROR,
 } from "@dohc/automation-executor/collection-automation-run";
@@ -2978,35 +2978,17 @@ describe("Collection automations", () => {
   // bound, and the automation's id past that, alone or beside another author.
 });
 
-describe("Collection automations that post", () => {
-  const DM_ANA: ChatDirectoryChannel = {
-    id: "dm-ana",
-    name: "ana@dohc.test",
-    slug: "dm-ana",
-    kind: "dm",
-    type: "chat",
-    wireId: "dm-ana",
-    runningThreadId: "thread-dm-ana",
-  };
-  // Ana holds the direct message's grant and nothing else, so she is not an editor.
-  const ANA_IN_DM: RosterGrant = {
-    grantId: "grant-dm-ana",
+describe("Collection automations people listing", () => {
+  const ANA_GRANT: RosterGrant = {
+    grantId: "grant-ana",
     recipientUserId: "user-ana",
     recipientEmail: "ana@dohc.test",
     files: null,
-    chat: { kind: "channel", wireId: "dm-ana", canPost: true },
+    chat: null,
   };
-  const post = (...steps: string[]) =>
-    [
-      "  - id: tell",
-      "    name: Tell the trip",
-      "    when: {field-changed: Status}",
-      "    do:",
-      ...steps,
-    ].join("\n");
 
   it("lists this computer's person by its own id when signed out in a workspace never shared, and waits for an unknown roster", async () => {
-    const w = await world({ channels: [DM_ANA], automations: {} });
+    const w = await world({ automations: {} });
     w.setRoster({ kind: "owner", ownerUserId: null, localPersonId: "install-here", grants: [] });
     await w.executor.open();
     await expect(w.executor.peopleFor("Tasks")).resolves.toEqual({
@@ -3016,13 +2998,12 @@ describe("Collection automations that post", () => {
           userId: "install-here",
           name: "you",
           you: true,
-          dmStopped: DIRECT_MESSAGE_TO_YOU,
           noticeStopped: null,
         },
       ],
     });
     // Signed out in a shared workspace, nobody names you, and the people who accepted a share still show.
-    w.setRoster({ kind: "owner", ownerUserId: null, grants: [ANA_IN_DM] });
+    w.setRoster({ kind: "owner", ownerUserId: null, grants: [ANA_GRANT] });
     await expect(w.executor.peopleFor("Tasks")).resolves.toEqual({
       status: "listed",
       people: [
@@ -3030,7 +3011,6 @@ describe("Collection automations that post", () => {
           userId: "user-ana",
           name: "ana@dohc.test",
           you: false,
-          dmStopped: null,
           noticeStopped: "ana@dohc.test cannot view Tasks.",
         },
       ],
@@ -3060,102 +3040,537 @@ describe("Collection automations that post", () => {
     expect(w.directoryNeeds).toHaveLength(asked);
   });
 
-  it("does not send a saved direct message after its people changed", async () => {
+  it("reads History and undoes ordinal 0 for a finished run containing a retired direct-message step at ordinal 1", async () => {
     const w = await world({
-      channels: [DM_ANA],
-      automations: { Tasks: post("      - direct-message: Done", "        to: [user-ana]") },
+      automations: {
+        Tasks: [
+          "  - id: bump",
+          "    name: Bump count",
+          "    when: {field-changed: Status}",
+          "    do: [{set: {Count: 2}}]",
+        ].join("\n"),
+      },
     });
-    w.setRoster({ kind: "owner", ownerUserId: "user-owner", grants: [ANA_IN_DM] });
-    let signedIn = false;
-    w.beforeChatWrite(async () => {
-      if (!signedIn) throw new AutomationChatSessionWait();
-    });
-    const claim = w.claim("collection:Tasks#tell", w.addRecord("Tasks", "one", { Status: "Done" }));
-    await w.executor.open();
-    await w.until(() => w.events.includes(`released ${claim.claimId}`));
-
-    // While the run waited, someone else was invited to the conversation.
-    w.setRoster({
-      kind: "owner",
-      ownerUserId: "user-owner",
-      grants: [
-        ANA_IN_DM,
+    const task = w.addRecord("Tasks", "one", { Status: "Done", Count: 2 });
+    const claim = w.claim("collection:Tasks#bump", task);
+    claim.state = "done";
+    w.claims.set(claim.claimId, claim);
+    const saved = {
+      durableEffects: 2,
+      version: 13 as const,
+      claimId: claim.claimId,
+      automationId: claim.automationId,
+      definitionHash: "legacy-hash",
+      keySeed: "legacy-hash-1",
+      startedAtMs: 1,
+      finishedAtMs: 2,
+      steps: [
         {
-          grantId: "grant-dm-eve",
-          recipientUserId: null,
-          recipientEmail: "eve@dohc.test",
-          files: null,
-          chat: { kind: "channel", wireId: "dm-ana", canPost: true },
+          ordinal: 0,
+          effects: [
+            {
+              kind: "set" as const,
+              target: { recordId: task.id, collectionPath: "Tasks", path: task.path },
+              fields: [{ field: "Count", before: 1, after: 2 }],
+            },
+          ],
+        },
+        {
+          ordinal: 1,
+          effects: [
+            {
+              kind: "message" as const,
+              effectId: "legacy/1/dm/user-ana",
+              messageId: "message-auto-legacy",
+              threadId: "thread-dm-ana",
+              to: {
+                kind: "direct-message" as const,
+                userId: "user-ana",
+                threadId: "thread-dm-ana",
+              },
+              name: "your direct message with ana@dohc.test",
+              channelWireId: "dm-ana",
+              body: "Done",
+              byFormula: false,
+            },
+          ],
+        },
+      ],
+      applied: [
+        {
+          ordinal: 0,
+          writes: [
+            {
+              kind: "field" as const,
+              recordId: task.id,
+              path: task.path,
+              field: "Count",
+              before: 1,
+              after: 2,
+            },
+          ],
+        },
+        {
+          ordinal: 1,
+          writes: [
+            {
+              kind: "message" as const,
+              messageId: "message-auto-legacy",
+              name: "your direct message with ana@dohc.test",
+            },
+          ],
+        },
+      ],
+      created: [],
+      replans: [],
+      undoRequests: [],
+      undoCalls: [],
+      undoCovers: [],
+      readableFields: null,
+      collections: [],
+      rules: null,
+      superseded: false,
+      undo: null,
+      undoKept: [],
+      settled: true,
+      outcome: { state: "done" as const },
+    };
+    await w.baseStore.save(saved);
+    await w.executor.open();
+
+    const detail = await w.executor.run(claim.automationId, claim.claimId);
+    expect(detail).toMatchObject({
+      claimId: claim.claimId,
+      state: "done",
+      steps: [
+        {
+          step: 1,
+          writes: [{ kind: "field", recordId: task.id, field: "Count", before: 1, after: 2 }],
+        },
+        {
+          step: 2,
+          writes: [
+            {
+              kind: "message",
+              messageId: "message-auto-legacy",
+              name: "your direct message with ana@dohc.test",
+            },
+          ],
         },
       ],
     });
-    signedIn = true;
-    w.executor.sessionChanged();
+    await expect(
+      w.executor.undo(
+        { automationId: claim.automationId, claimId: claim.claimId, deletes: null },
+        async () => {},
+      ),
+    ).resolves.toMatchObject({ status: "undone", reverted: 1 });
+    expect(w.fieldsOf(task)).toMatchObject({ Count: 1 });
+  });
+
+  it("fails an interrupted legacy direct-message claim under its original retired YAML instead of settling as done, while keeping History and Undo", async () => {
+    const w = await world({
+      automations: {
+        Tasks: [
+          "  - id: bump",
+          "    name: Bump count",
+          "    when: {field-changed: Status}",
+          "    do:",
+          "      - set:",
+          "          Count: 2",
+          "      - direct-message: Done",
+          "        to: [user-ana]",
+        ].join("\n"),
+      },
+    });
+    const task = w.addRecord("Tasks", "one", { Status: "Done", Count: 2 });
+    const claim = w.claim("collection:Tasks#bump", task);
+    await w.baseStore.save({
+      durableEffects: 1,
+      version: 13 as const,
+      claimId: claim.claimId,
+      automationId: claim.automationId,
+      definitionHash: "legacy-hash",
+      keySeed: "legacy-hash-1",
+      startedAtMs: 1,
+      finishedAtMs: null,
+      steps: [
+        {
+          ordinal: 0,
+          effects: [
+            {
+              kind: "set" as const,
+              target: { recordId: task.id, collectionPath: "Tasks", path: task.path },
+              fields: [{ field: "Count", before: 1, after: 2 }],
+            },
+          ],
+        },
+        {
+          ordinal: 1,
+          effects: [
+            {
+              kind: "message" as const,
+              effectId: "legacy/1/dm/user-ana",
+              messageId: "message-auto-legacy",
+              threadId: "thread-dm-ana",
+              to: {
+                kind: "direct-message" as const,
+                userId: "user-ana",
+                threadId: "thread-dm-ana",
+              },
+              name: "your direct message with ana@dohc.test",
+              channelWireId: "dm-ana",
+              body: "Done",
+              byFormula: false,
+            },
+          ],
+        },
+      ],
+      applied: [
+        {
+          ordinal: 0,
+          writes: [
+            {
+              kind: "field" as const,
+              recordId: task.id,
+              path: task.path,
+              field: "Count",
+              before: 1,
+              after: 2,
+            },
+          ],
+        },
+      ],
+      created: [],
+      replans: [],
+      undoRequests: [],
+      undoCalls: [],
+      undoCovers: [],
+      readableFields: null,
+      collections: [],
+      rules: null,
+      superseded: false,
+      undo: null,
+      undoKept: [],
+      settled: false,
+      outcome: null,
+    });
+
+    await w.executor.open();
     await w.settledClaim(claim);
     expect(claim).toMatchObject({
       state: "failed",
-      error:
-        "The people in your direct message with ana@dohc.test changed since this run began, so dohc did not send its message.",
+      error: RETIRED_DIRECT_MESSAGE_ERROR,
     });
     expect(w.messages).toEqual([]);
+
+    const detail = await w.executor.run(claim.automationId, claim.claimId);
+    expect(detail).toMatchObject({
+      claimId: claim.claimId,
+      state: "failed",
+      failedStep: 2,
+      steps: [
+        {
+          step: 1,
+          writes: [{ kind: "field", recordId: task.id, field: "Count", before: 1, after: 2 }],
+        },
+      ],
+    });
+    await expect(
+      w.executor.undo(
+        { automationId: claim.automationId, claimId: claim.claimId, deletes: null },
+        async () => {},
+      ),
+    ).resolves.toMatchObject({ status: "undone", reverted: 1 });
+    expect(w.fieldsOf(task)).toMatchObject({ Count: 1 });
   });
 
-  it("keeps each formula-named person's hold apart through a restart, until Allow", async () => {
-    const DM_CARA: ChatDirectoryChannel = {
-      ...DM_ANA,
-      id: "dm-cara",
-      name: "cara@dohc.test",
-      slug: "dm-cara",
-      wireId: "dm-cara",
-      runningThreadId: "thread-dm-cara",
-    };
-    const CARA_IN_DM: RosterGrant = {
-      grantId: "grant-dm-cara",
-      recipientUserId: "user-cara",
-      recipientEmail: "cara@dohc.test",
-      files: null,
-      chat: { kind: "channel", wireId: "dm-cara", canPost: true },
-    };
-    const tellBoth = post(
-      "      - direct-message: Done",
-      '        to: [\'=["user-ana", "user-cara"]\']',
-    );
-    const w = await world({ channels: [DM_ANA, DM_CARA], automations: { Tasks: tellBoth } });
-    w.setRoster({
-      kind: "owner",
-      ownerUserId: "user-owner",
-      grants: [editor("bob@dohc.test", ["Tasks"]), ANA_IN_DM, CARA_IN_DM],
+  it("settles an interrupted legacy direct-message claim cleanly when chat already committed the message before the crash", async () => {
+    const w = await world({
+      automations: {
+        Tasks: [
+          "  - id: bump",
+          "    name: Bump count",
+          "    when: {field-changed: Status}",
+          "    do:",
+          "      - set:",
+          "          Count: 2",
+          "      - direct-message: Done",
+          "        to: [user-ana]",
+        ].join("\n"),
+      },
     });
-    const task = w.addRecord("Tasks", "one", { Status: "Done" });
-    const first = w.claim("collection:Tasks#tell", task);
-    await w.executor.open();
-    await w.settledClaim(first);
-    expect(first.state).toBe("failed");
+    const task = w.addRecord("Tasks", "one", { Status: "Done", Count: 2 });
+    const claim = w.claim("collection:Tasks#bump", task);
+    await w.baseStore.save({
+      durableEffects: 1,
+      version: 13 as const,
+      claimId: claim.claimId,
+      automationId: claim.automationId,
+      definitionHash: "legacy-hash",
+      keySeed: "legacy-hash-1",
+      startedAtMs: 1,
+      finishedAtMs: null,
+      steps: [
+        {
+          ordinal: 0,
+          effects: [
+            {
+              kind: "set" as const,
+              target: { recordId: task.id, collectionPath: "Tasks", path: task.path },
+              fields: [{ field: "Count", before: 1, after: 2 }],
+            },
+          ],
+        },
+        {
+          ordinal: 1,
+          effects: [
+            {
+              kind: "message" as const,
+              effectId: "legacy/1/dm/user-ana",
+              messageId: "message-auto-legacy",
+              threadId: "thread-dm-ana",
+              to: {
+                kind: "direct-message" as const,
+                userId: "user-ana",
+                threadId: "thread-dm-ana",
+              },
+              name: "your direct message with ana@dohc.test",
+              channelWireId: "dm-ana",
+              body: "Done",
+              byFormula: false,
+            },
+          ],
+        },
+      ],
+      applied: [
+        {
+          ordinal: 0,
+          writes: [
+            {
+              kind: "field" as const,
+              recordId: task.id,
+              path: task.path,
+              field: "Count",
+              before: 1,
+              after: 2,
+            },
+          ],
+        },
+      ],
+      created: [],
+      replans: [],
+      undoRequests: [],
+      undoCalls: [],
+      undoCovers: [],
+      readableFields: null,
+      collections: [],
+      rules: null,
+      superseded: false,
+      undo: null,
+      undoKept: [],
+      settled: false,
+      outcome: null,
+    });
 
-    w.setRoster({ kind: "owner", ownerUserId: "user-owner", grants: [ANA_IN_DM, CARA_IN_DM] });
-    const second = w.claim("collection:Tasks#tell", task);
-    w.executor.notifyClaimed();
-    await w.until(() => w.events.includes(`released ${second.claimId}`));
-    expect(w.executor.holds().map((hold) => hold.recipient)).toEqual(["user-ana", "user-cara"]);
+    const checkedMessages: string[] = [];
+    let chatWriteCalls = 0;
+    const executor = w.makeExecutor({
+      chat: {
+        hasMessage: async (messageId) => {
+          checkedMessages.push(messageId);
+          return messageId === "message-auto-legacy";
+        },
+        directory: async (current) => chatDirectoryOf([], current),
+        write: async () => {
+          chatWriteCalls += 1;
+        },
+      },
+    });
+    onTestFinished(() => executor.dispose());
 
-    // A restart reads the holds back, one per person, and still sends nothing.
-    await w.executor.dispose();
-    const reopened = w.makeExecutor();
-    await reopened.open();
-    await w.until(
-      () => w.events.filter((event) => event === `released ${second.claimId}`).length >= 2,
+    await executor.open();
+    await w.settledClaim(claim);
+    expect(checkedMessages).toEqual(["message-auto-legacy"]);
+    expect(claim.state).toBe("done");
+    expect(claim.error).toBeUndefined();
+    expect(chatWriteCalls).toBe(0);
+    const savedRun = (await w.baseStore.runsOf(claim.automationId, claim.claimId)).runs[0];
+    expect(savedRun?.durableEffects).toBe(2);
+    expect(savedRun?.applied[1]).toEqual({
+      ordinal: 1,
+      writes: [
+        {
+          kind: "message",
+          messageId: "message-auto-legacy",
+          name: "your direct message with ana@dohc.test",
+        },
+      ],
+    });
+    const detail = await executor.run(claim.automationId, claim.claimId);
+    expect(detail?.steps).toEqual(
+      expect.arrayContaining([
+        {
+          step: 2,
+          writes: [
+            {
+              kind: "message",
+              messageId: "message-auto-legacy",
+              name: "your direct message with ana@dohc.test",
+            },
+          ],
+        },
+      ]),
     );
-    expect(w.messages).toEqual([]);
-    const holds = reopened.holds();
-    expect(holds.map((hold) => hold.recipient)).toEqual(["user-ana", "user-cara"]);
-    await reopened.confirmReach({ ...holds[0]!, recipient: holds[0]!.recipient! });
-    expect(reopened.holds().map((hold) => hold.recipient)).toEqual(["user-cara"]);
-    await reopened.confirmReach({ ...holds[1]!, recipient: holds[1]!.recipient! });
-    await w.settledClaim(second);
-    expect(w.messages.map((message) => message.target)).toEqual([
-      { kind: "direct-message", threadId: "thread-dm-ana" },
-      { kind: "direct-message", threadId: "thread-dm-cara" },
-    ]);
+  });
+
+  it("persists an already-committed recipient before failing on a later unsent legacy direct message", async () => {
+    const w = await world({
+      automations: {
+        Tasks: [
+          "  - id: bump",
+          "    name: Bump count",
+          "    when: {field-changed: Status}",
+          "    do:",
+          "      - set:",
+          "          Count: 2",
+          "      - direct-message: Done",
+          "        to: [user-ana, user-bob]",
+        ].join("\n"),
+      },
+    });
+    const task = w.addRecord("Tasks", "one", { Status: "Done", Count: 2 });
+    const claim = w.claim("collection:Tasks#bump", task);
+    await w.baseStore.save({
+      durableEffects: 1,
+      version: 13 as const,
+      claimId: claim.claimId,
+      automationId: claim.automationId,
+      definitionHash: "legacy-hash",
+      keySeed: "legacy-hash-1",
+      startedAtMs: 1,
+      finishedAtMs: null,
+      steps: [
+        {
+          ordinal: 0,
+          effects: [
+            {
+              kind: "set" as const,
+              target: { recordId: task.id, collectionPath: "Tasks", path: task.path },
+              fields: [{ field: "Count", before: 1, after: 2 }],
+            },
+          ],
+        },
+        {
+          ordinal: 1,
+          effects: [
+            {
+              kind: "message" as const,
+              effectId: "legacy/1/dm/user-ana",
+              messageId: "message-auto-ana",
+              threadId: "thread-dm-ana",
+              to: {
+                kind: "direct-message" as const,
+                userId: "user-ana",
+                threadId: "thread-dm-ana",
+              },
+              name: "your direct message with ana@dohc.test",
+              channelWireId: "dm-ana",
+              body: "Done",
+              byFormula: false,
+            },
+            {
+              kind: "message" as const,
+              effectId: "legacy/1/dm/user-bob",
+              messageId: "message-auto-bob",
+              threadId: "thread-dm-bob",
+              to: {
+                kind: "direct-message" as const,
+                userId: "user-bob",
+                threadId: "thread-dm-bob",
+              },
+              name: "your direct message with bob@dohc.test",
+              channelWireId: "dm-bob",
+              body: "Done",
+              byFormula: false,
+            },
+          ],
+        },
+      ],
+      applied: [
+        {
+          ordinal: 0,
+          writes: [
+            {
+              kind: "field" as const,
+              recordId: task.id,
+              path: task.path,
+              field: "Count",
+              before: 1,
+              after: 2,
+            },
+          ],
+        },
+      ],
+      created: [],
+      replans: [],
+      undoRequests: [],
+      undoCalls: [],
+      undoCovers: [],
+      readableFields: null,
+      collections: [],
+      rules: null,
+      superseded: false,
+      undo: null,
+      undoKept: [],
+      settled: false,
+      outcome: null,
+    });
+
+    let chatWriteCalls = 0;
+    const executor = w.makeExecutor({
+      chat: {
+        hasMessage: async (messageId) => messageId === "message-auto-ana",
+        directory: async (current) => chatDirectoryOf([], current),
+        write: async () => {
+          chatWriteCalls += 1;
+        },
+      },
+    });
+    onTestFinished(() => executor.dispose());
+
+    await executor.open();
+    await w.settledClaim(claim);
+    expect(claim.state).toBe("failed");
+    expect(claim.error).toBe(RETIRED_DIRECT_MESSAGE_ERROR);
+    expect(chatWriteCalls).toBe(0);
+    const savedRun = (await w.baseStore.runsOf(claim.automationId, claim.claimId)).runs[0];
+    expect(savedRun?.durableEffects).toBe(2);
+    expect(savedRun?.applied[1]).toEqual({
+      ordinal: 1,
+      writes: [
+        {
+          kind: "message",
+          messageId: "message-auto-ana",
+          name: "your direct message with ana@dohc.test",
+        },
+      ],
+    });
+    const detail = await executor.run(claim.automationId, claim.claimId);
+    expect(detail?.steps).toEqual(
+      expect.arrayContaining([
+        {
+          step: 2,
+          writes: [
+            {
+              kind: "message",
+              messageId: "message-auto-ana",
+              name: "your direct message with ana@dohc.test",
+            },
+          ],
+        },
+      ]),
+    );
   });
 });
 
@@ -3174,6 +3589,58 @@ describe("Collection automations that notify", () => {
       "    when: {field-changed: Status}",
       `    do: [{notify: '${text}', to: ${to}}]`,
     ].join("\n");
+
+  it("keeps each formula-named person's hold apart through a restart, until Allow", async () => {
+    const w = await world({
+      collections: ["Tasks", "Budget"],
+      automations: { Tasks: notify('[\'=["user-ana@dohc.test", "user-cara@dohc.test"]\']') },
+    });
+    w.setRoster({
+      kind: "owner",
+      ownerUserId: "user-owner",
+      grants: [viewer("ana@dohc.test", ["Budget"]), viewer("cara@dohc.test", ["Budget"])],
+    });
+    const task = w.addRecord("Tasks", "one", { Status: "Done" });
+    const first = w.claim("collection:Tasks#tell", task);
+    await w.executor.open();
+    await w.settledClaim(first);
+    expect(first.state).toBe("failed");
+
+    w.setRoster({
+      kind: "owner",
+      ownerUserId: "user-owner",
+      grants: [viewer("ana@dohc.test", ["Tasks"]), viewer("cara@dohc.test", ["Tasks"])],
+    });
+    const second = w.claim("collection:Tasks#tell", task);
+    w.executor.notifyClaimed();
+    await w.until(() => w.events.includes(`released ${second.claimId}`));
+    expect(w.executor.holds().map((hold) => hold.recipient)).toEqual([
+      "user-ana@dohc.test",
+      "user-cara@dohc.test",
+    ]);
+
+    // A restart reads the holds back, one per person, and still sends nothing.
+    await w.executor.dispose();
+    const reopened = w.makeExecutor();
+    await reopened.open();
+    await w.until(
+      () => w.events.filter((event) => event === `released ${second.claimId}`).length >= 2,
+    );
+    expect(w.notices).toEqual([]);
+    const holds = reopened.holds();
+    expect(holds.map((hold) => hold.recipient)).toEqual([
+      "user-ana@dohc.test",
+      "user-cara@dohc.test",
+    ]);
+    await reopened.confirmReach({ ...holds[0]!, recipient: holds[0]!.recipient! });
+    expect(reopened.holds().map((hold) => hold.recipient)).toEqual(["user-cara@dohc.test"]);
+    await reopened.confirmReach({ ...holds[1]!, recipient: holds[1]!.recipient! });
+    await w.settledClaim(second);
+    expect(w.notices.map((notice) => notice.recipientUserId)).toEqual([
+      "user-ana@dohc.test",
+      "user-cara@dohc.test",
+    ]);
+  });
 
   it("holds a notice to a person a formula named once they can newly view the Collection, until Allow", async () => {
     const w = await world({
@@ -3351,7 +3818,6 @@ describe("Collection automations that a Group message starts", () => {
     kind: "channel",
     type: "posts",
     wireId: "trip",
-    runningThreadId: null,
   };
   const task = [
     "  - id: task",

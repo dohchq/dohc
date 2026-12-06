@@ -17,7 +17,6 @@ import {
   fieldWriteCount,
   filterValues,
   findRequest,
-  formulaPeople,
   MAX_RUN_FIELD_WRITES,
   namesUsed,
   orderSteps,
@@ -35,7 +34,7 @@ import {
   type RunRecord,
   type RunRef,
 } from "./automationPlan";
-import { chatNeedsOf, AutomationChatSessionWait, type ChatDirectory } from "./automationChat";
+import { AutomationChatSessionWait, type ChatDirectory } from "./automationChat";
 import type { ReachCollection, ReachRoster } from "./automationReach";
 import {
   engineWrite,
@@ -523,18 +522,11 @@ async function walkSteps(
             if ("outcome" in checked) return checked;
             codeRecords = checked.records;
           }
-          // Only the conversations of the people the step's formulas named are read.
-          let chat = ctx.chat;
-          const named = formulaPeople(request, results);
-          if (named.length > 0) {
-            const needs = chatNeedsOf([automation]);
-            for (const userId of named) needs.people.add(userId);
-            enter("findMs");
-            chat = await dependencies.chat.directory(input.roster, needs);
-            enter("planMs");
-            if (chat === null) return { outcome: { kind: "wait", reason: "engine" } };
-          }
-          const planned = planStep(ctx, entry, inputs, answers, { chat, codeChanges, codeRecords });
+          const planned = planStep(ctx, entry, inputs, answers, {
+            chat: ctx.chat,
+            codeChanges,
+            codeRecords,
+          });
           if ("problem" in planned) return { outcome: failed(planned.problem) };
           const effects = reads.effects(ordinal, planned.step.effects);
           if ("problem" in effects) return { outcome: failed(effects.problem) };

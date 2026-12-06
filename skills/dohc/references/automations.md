@@ -70,7 +70,6 @@ Each step in `do:` is a mapping with exactly one kind key:
 | `if` | bare JS condition expression | `do` (required list of steps), `otherwise` (optional list of steps) |
 | `post` | message template string | `group` (required Group name) |
 | `notify` | message template string | `to` (required list of person IDs or formulas) |
-| `direct-message` | message template string | `to` (required list of person IDs or formulas) |
 | `wake-agent` | message template string | `person` (required person ID, plain text only, not a formula) |
 | `http` | public HTTPS URL on port 443 or `{ secret: SECRET_NAME }` | `method` (`POST` default, or `GET`), `headers` (`{ Name: scalar or '=formula' }`), `secret-headers` (`{ Name: { secret, prefix? } }`), `body` (`POST` only: non-empty JSON mapping or text template), `as` |
 | `run` | JS function body reading `ctx` | `as` |
@@ -82,7 +81,7 @@ The syntax differs by position:
 
 1. **Values (`set`, `add-record`, `to`, `input`, `http` `headers`, and `http` JSON `body`)**: Start formulas with one `=` and quote them in YAML (`Flagged On: '=today()'`). Plain text without `=` is a literal string. Start literal text that begins with `=` using `==`. `http` `headers` accept scalar values or formulas, not lists or `null`. An `http` JSON `body` must be a non-empty mapping whose values are scalars, lists of literal scalars, or formulas (a formula can return nested JSON).
 2. **Conditions (`if`, `find`, `starts-matching`)**: Write a bare JavaScript expression with **no leading `=`** (`if: record.Amount > 500`). Putting `=` in an `if` condition fails validation.
-3. **Message templates (`post`, `notify`, `direct-message`, `wake-agent`, and `http` text `body`)**: Interpolate expressions with **single braces** `{expr}` (`'Expense needs review: {record.Amount}'`). Double braces `{{` and `}}` render literal `{` and `}` characters.
+3. **Message templates (`post`, `notify`, `wake-agent`, and `http` text `body`)**: Interpolate expressions with **single braces** `{expr}` (`'Expense needs review: {record.Amount}'`). Double braces `{{` and `}}` render literal `{` and `}` characters.
 
 Available names in formulas and conditions: `record`, `previous`, `trigger`, `person`, `message`, plus helpers `today()`, `now()`, `dateAdd`, `dateBetween`, `formatDate`, `lower`, `upper`, `trim`, `contains`, `join`, `length`, `sum`, `min`, `max`, `round`.
 

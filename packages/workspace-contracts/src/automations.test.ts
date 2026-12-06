@@ -144,7 +144,7 @@ automations:
         - Due
     if: record.Estimate > 8
     do:
-      - direct-message: '{record.Name} grew to {record.Estimate} hours'
+      - notify: '{record.Name} grew to {record.Estimate} hours'
         to:
           - '=record.Owner'
 
@@ -931,6 +931,28 @@ const AUTOMATION_CASES: AutomationCase[] = [
     name: "a step with two kinds",
     item: withStep("set: {X: 1}\nnotify: Hi"),
     expected: [{ code: "multiple-kinds", path: at("/do/0") }],
+  },
+  {
+    name: "a retired direct-message step",
+    item: withStep("direct-message: Done\nto: [user_ana]"),
+    expected: [
+      {
+        code: "direct-message-retired",
+        path: at("/do/0/direct-message"),
+        message: "The direct-message step was retired. Use notify instead.",
+      },
+    ],
+  },
+  {
+    name: "a retired direct-message step inside an if branch",
+    item: withStep("if: record.Done\ndo:\n  - direct-message: Done\n    to: [user_ana]"),
+    expected: [
+      {
+        code: "direct-message-retired",
+        path: at("/do/0/do/0/direct-message"),
+        message: "The direct-message step was retired. Use notify instead.",
+      },
+    ],
   },
   {
     name: "a condition written as a formula",

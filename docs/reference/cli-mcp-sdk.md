@@ -2216,7 +2216,7 @@ Check a collection.yaml file and list its problems.
 
 Runs without the dohc app. Exits with status 1 when the file has problems. Each problem names a code and a JSON Pointer into the file.
 
-With `--json`, prints `{ schemaVersion, ok, path, diagnostics: { code, path, line?, automation? }[] }`.
+With `--json`, prints `{ schemaVersion, ok, path, diagnostics: { code, path, line?, message?, automation? }[] }`.
 
 ### `dohc chat`
 
@@ -3672,7 +3672,7 @@ Check an automations.yaml file and list its problems.
 
 Runs without the dohc app. Exits with status 1 when the file has problems. Each problem names a code, a JSON Pointer into the file, and the automation it is in.
 
-With `--json`, prints `{ schemaVersion, ok, path, diagnostics: { code, path, line?, automation? }[] }`.
+With `--json`, prints `{ schemaVersion, ok, path, diagnostics: { code, path, line?, message?, automation? }[] }`.
 
 ### `dohc account`
 

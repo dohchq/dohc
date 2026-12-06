@@ -142,14 +142,22 @@ const EffectSchema = z.union([
     effectId: z.string(),
     messageId: z.string(),
     threadId: z.string(),
-    to: z.union([
-      z.object({
-        kind: z.literal("group"),
-        channelId: z.string(),
-        lane: z.enum(["posts", "chat"]),
-      }),
-      z.object({ kind: z.literal("direct-message"), userId: z.string(), threadId: z.string() }),
-    ]),
+    to: z.object({
+      kind: z.literal("group"),
+      channelId: z.string(),
+      lane: z.enum(["posts", "chat"]),
+    }),
+    name: z.string(),
+    channelWireId: z.string(),
+    body: z.string(),
+  }),
+  // Retired step kind kept readable for History and Undo of saved runs.
+  z.object({
+    kind: z.literal("message"),
+    effectId: z.string(),
+    messageId: z.string(),
+    threadId: z.string(),
+    to: z.object({ kind: z.literal("direct-message"), userId: z.string(), threadId: z.string() }),
     name: z.string(),
     channelWireId: z.string(),
     body: z.string(),
@@ -346,7 +354,7 @@ export const WriteSchema = z.union([
     recordId: DatasetRecordIdSchema,
     reason: z.string(),
   }),
-  // A post or direct message the automation wrote, and where it went.
+  // A post the automation wrote, and where it went.
   z.object({ kind: z.literal("message"), messageId: z.string(), name: z.string() }),
   // A notice the automation sent, and to whom.
   z.object({
@@ -575,6 +583,11 @@ export type DatasetEffect = Extract<
 export type DatasetReplan = z.infer<typeof ReplanSchema>;
 export type DatasetUndoRequest = z.infer<typeof UndoRequestSchema>;
 export type DatasetUndoCall = z.infer<typeof UndoCallSchema>;
+/** A retired direct-message effect kept readable for History and Undo of saved runs. */
+export type LegacyDirectMessageEffect = Extract<
+  z.infer<typeof EffectSchema>,
+  { kind: "message"; to: { kind: "direct-message" } }
+>;
 /** One planned step: its effects, on document records or on dataset records, and its result. */
 export interface StoredStep {
   /** Step reads and Finds, excluding planning and formula evaluation. */
@@ -591,7 +604,7 @@ export interface StoredStep {
     rules: { datasetId: string; revision: number; revisionSha256: string } | null;
   }>;
   ordinal: number;
-  effects: Array<PlannedEffect | DatasetEffect>;
+  effects: Array<PlannedEffect | DatasetEffect | LegacyDirectMessageEffect>;
   output?: StepOutput;
   /**
    * Each document Collection the step writes that the run had not named

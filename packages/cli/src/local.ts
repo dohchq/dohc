@@ -10,6 +10,7 @@ const Diagnostic = z.object({
   code: z.string(),
   path: z.string(),
   line: z.number().optional(),
+  message: z.string().optional(),
   automation: z.string().nullable().optional(),
 });
 export const ValidateResult = z.object({
@@ -94,8 +95,8 @@ export function renderLocalResult(result: LocalResult): string {
   return [
     `${result.ok ? "Valid" : "Problems in"}: ${result.path}`,
     ...result.diagnostics.map(
-      ({ code, path, line, automation }) =>
-        `  ${code} at ${path || "/"}${line === undefined ? "" : ` line ${line}`}${automation ? ` in ${automation}` : ""}`,
+      ({ code, path, line, message, automation }) =>
+        `  ${code} at ${path || "/"}${line === undefined ? "" : ` line ${line}`}${automation ? ` in ${automation}` : ""}${message ? `: ${message}` : ""}`,
     ),
   ].join("\n");
 }
