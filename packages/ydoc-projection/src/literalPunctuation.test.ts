@@ -273,6 +273,10 @@ describe("a Markdown edit beside literal punctuation", () => {
         "![a](https://a.example/i.png)",
         "![b](https://a.example/i.png)",
       ],
+      // Code writes each slash as it is.
+      ["`a\\\\b`\n", "\\\\", "x"],
+      ['```js\nconst s = "\\\\n";\n```\n', '"\\\\', '"/'],
+      ["> ```\n> a\\\\b\n> ```\n", "\\\\", "x"],
     ])
       for (const literalPunctuation of [false, true]) {
         const doc = markdownToYDoc(markdown!, { literalPunctuation });

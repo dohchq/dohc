@@ -500,7 +500,13 @@ function edgesOf(layout: Layout, units: Unit[], match: Match): [number, number] 
     const end = unit.pos + (unit.letter === undefined ? unit.node.nodeSize : 1);
     const text = schema.text(marker, unit.node.isBlock ? [] : unit.node.marks);
     const put = unit.node.isBlock ? schema.nodes.paragraph!.create(null, text) : text;
-    const slash = units[at - 1]?.block === unit.block && units[at - 1]?.letter === "\\";
+    // Code writes each slash as it is.
+    const previous = units[at - 1];
+    const slash =
+      previous?.block === unit.block &&
+      previous.letter === "\\" &&
+      !previous.node.marks.some((mark) => mark.type.spec.code) &&
+      !layout.root.resolve(previous.pos).parent.type.spec.code;
     const replaced = probed(unit, unit.pos, end, put, slash);
     const found =
       replaced >= 0 || unit.node.isBlock ? replaced : probed(unit, unit.pos, unit.pos, text, slash);
