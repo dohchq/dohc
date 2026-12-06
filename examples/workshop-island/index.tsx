@@ -158,6 +158,8 @@ function App() {
   const things = useMemo(() => thingsOf(query.data?.rows), [query.data]);
   const logged = useDatasetQuery<{ rows: Row[] }>("bottles", { limit: 100 }, { live: true });
   const log = useMemo(() => logOf(logged.data?.rows), [logged.data]);
+  // A read that never arrived leaves an empty sea, so say so. A live read that later fails keeps its last rows.
+  const unread = (!query.data && query.error) || (!logged.data && logged.error) || null;
   const canvas = useRef<HTMLCanvasElement>(null);
   const game = useRef<Game | null>(null);
   const audio = useRef<IslandAudio | null>(null);
@@ -1064,6 +1066,22 @@ function App() {
               <li key={problem}>{problem}</li>
             ))}
           </ul>
+        </div>
+      )}
+      {unread && (
+        <div className="island-card island-problems" role="alert">
+          <p>The island's ledger didn't load. {unread.message}</p>
+          <div className="island-card-actions">
+            <button
+              type="button"
+              onClick={() => {
+                query.reload();
+                logged.reload();
+              }}
+            >
+              Try again
+            </button>
+          </div>
         </div>
       )}
       {caption && (
