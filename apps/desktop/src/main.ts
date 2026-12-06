@@ -12440,6 +12440,18 @@ function registerIpcHandlers(): void {
     withAdapter: ownerPublicationDependencies.withAdapter,
     compile: ownerPublicationDependencies.compile,
     verify: frontendVerification,
+    settle: async (workspace) => {
+      const settled = await withStaleSensitiveWorkspaceOperation(workspace.rootPath, (lease) =>
+        shareViewFiles.reconcile(
+          lease,
+          { kind: "standalone", workspaceId: workspace.workspaceId },
+          "settle",
+        ),
+      );
+      if (settled.kind !== "settle")
+        throw new Error("Shared file settlement returned an invalid result.");
+      return { deferredWrites: settled.unjournalablePaths.map((entry) => entry.path) };
+    },
   });
   appViews = registerAppViews<DesktopRendererWorkspaceOperation["workspace"]>({
     activePublication: async (operation, appRoot, versionId) => {

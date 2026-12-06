@@ -84,6 +84,7 @@ function receivedShare(options: {
   /** Action names to run through backend.invoke, or raw broker requests. */
   invoke?: (string | Record<string, unknown>)[];
   without?: string[];
+  settle?: (sources: Map<string, string>) => Promise<{ deferredWrites: readonly string[] }>;
 }) {
   const sources = new Map<string, string>([
     ["trips/dataset.json", JSON.stringify(trips)],
@@ -193,6 +194,7 @@ function receivedShare(options: {
         datasetRuntime: {},
         runBrowser,
       }),
+      ...(options.settle ? { settle: () => options.settle!(sources) } : {}),
     }),
   });
   const invoke = async (request: Record<string, unknown>) =>
@@ -498,6 +500,49 @@ it("verifies a received share's app with no Collection", async () => {
     ok: true,
     diagnostics: [],
   });
+}, 60_000);
+
+it("settles local edits before capturing sources on an active Edit share only", async () => {
+  const settled = vi.fn(async (sources: Map<string, string>) => {
+    sources.set("trip/main.ts", "document.body.textContent = 'updated';");
+    return { deferredWrites: [] };
+  });
+  const edit = receivedShare({
+    paths: ["trip"],
+    files: app({}, "document.body.textContent = 'stale';"),
+    settle: settled,
+  });
+  expect(await edit.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
+    ok: true,
+  });
+  expect(settled).toHaveBeenCalledOnce();
+  const compiledSource = new TextDecoder().decode(
+    edit.compile.mock.calls[0]![0].inputs.find((file) => file.path === "trip/main.ts")?.bytes,
+  );
+  expect(compiledSource).toContain("updated");
+
+  const deferred = receivedShare({
+    paths: ["trip"],
+    files: app({}),
+    settle: async () => ({ deferredWrites: ["trip/main.ts"] }),
+  });
+  expect(await deferred.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
+    ok: false,
+    stage: "compile",
+  });
+  expect(deferred.compile).not.toHaveBeenCalled();
+
+  const viewSettle = vi.fn(async () => ({ deferredWrites: [] }));
+  const view = receivedShare({
+    paths: ["trip"],
+    access: "view",
+    files: app({}),
+    settle: viewSettle,
+  });
+  expect(await view.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
+    ok: true,
+  });
+  expect(viewSettle).not.toHaveBeenCalled();
 }, 60_000);
 
 it("refuses everything else a received share asks of app publication", async () => {

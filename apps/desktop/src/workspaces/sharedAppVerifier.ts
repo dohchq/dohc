@@ -24,6 +24,7 @@ export function createSharedAppVerifier<
   ): Promise<T | null>;
   compile(request: ClosedAppBuildRequest, signal: AbortSignal): Promise<ClosedAppBuild>;
   verify(): Pick<VerifyLocalAppFrontendDeps, "compileDataset" | "datasetRuntime" | "runBrowser">;
+  settle?(workspace: Workspace): Promise<{ deferredWrites: readonly string[] }>;
 }) {
   const byAppRoot = async (): Promise<never> => {
     throw new Error("Verify a shared app by appRoot.");
@@ -58,7 +59,10 @@ export function createSharedAppVerifier<
         workspaceRoot: workspace.rootPath ?? [],
         signal,
         assertCurrent: () => operation.assertCurrent(),
-        flushCapture: async () => ({ deferredWrites: [] }),
+        flushCapture: () =>
+          access === "edit" && deps.settle
+            ? deps.settle(workspace)
+            : Promise.resolve({ deferredWrites: [] }),
         withAdapter: (work) => deps.withAdapter(workspace, work),
         compile: deps.compile,
         ...deps.verify(),
