@@ -16,10 +16,11 @@ export interface WorkspaceSearchDaemonReader {
   queryPage(params: SearchQueryPageParams): Promise<JsonValue>;
 }
 
-export interface QueryWorkspaceSearchDaemonInput {
+export interface QueryWorkspaceSearchDaemonInput extends Omit<
+  WorkspaceSearchEngineInput,
+  "isCurrent"
+> {
   daemon: WorkspaceSearchDaemonReader;
-  query: string;
-  limit: number;
   isCurrent: () => boolean;
 }
 
@@ -41,6 +42,7 @@ function rendererSearchResult(result: SearchResult): SearchResult {
 export async function queryWorkspaceSearchDaemon(
   input: QueryWorkspaceSearchDaemonInput,
 ): Promise<SearchResult[] | null> {
+  const { daemon, isCurrent, ...search } = input;
   const results: SearchResult[] = [];
   const seenCursors = new Set<string>();
   let cursor: string | undefined;
@@ -48,16 +50,12 @@ export async function queryWorkspaceSearchDaemon(
   let restartCount = 0;
 
   for (;;) {
-    if (!input.isCurrent()) return null;
+    if (!isCurrent()) return null;
     const page = decodeWorkspaceResult(
       WORKSPACE_METHOD.searchQueryPage,
-      await input.daemon.queryPage({
-        query: input.query,
-        limit: input.limit,
-        ...(cursor ? { cursor } : {}),
-      }),
+      await daemon.queryPage({ ...search, ...(cursor ? { cursor } : {}) }),
     );
-    if (!input.isCurrent()) return null;
+    if (!isCurrent()) return null;
     if (page.restartRequired) {
       if (cursor === undefined || page.results.length !== 0 || page.nextCursor !== null) {
         throw new Error("Daemon workspace search returned an invalid restart disposition.");
@@ -92,7 +90,7 @@ export async function queryWorkspaceSearchDaemon(
 export function createWorkspaceSearchDaemonQuery<Workspace extends EngineWorkspace>(
   sessions: () => EngineWorkspaceSessions | null,
 ): (workspace: Workspace, input: WorkspaceSearchEngineInput) => Promise<SearchResult[] | null> {
-  return async (workspace, input) => {
+  return async (workspace, { isCurrent, ...search }) => {
     const current = sessions();
     if (!current) {
       throw new Error("Rust engine workspace sessions are unavailable.");
@@ -108,9 +106,8 @@ export function createWorkspaceSearchDaemonQuery<Workspace extends EngineWorkspa
                 workspace: binding.workspace,
               }),
           },
-          query: input.query,
-          limit: input.limit,
-          isCurrent: input.isCurrent,
+          ...search,
+          isCurrent,
         });
       },
       { retryTransportErrors: true },

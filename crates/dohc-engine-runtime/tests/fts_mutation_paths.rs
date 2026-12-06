@@ -42,6 +42,7 @@ async fn search(
             now_ms,
             None,
             None,
+            dohc_engine_runtime::search::SearchOptions::default(),
             CancellationToken::new(),
         )
         .await

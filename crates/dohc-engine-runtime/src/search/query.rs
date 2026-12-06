@@ -22,7 +22,7 @@
 use crate::search::policy::{path_is_search_indexed, read_engine_search_policy};
 use crate::search::{
     MAX_FTS_FETCH, MAX_GRANULAR_CHAT_RESULT_LIMIT, MAX_QUERY_CHARS, MAX_RESULT_LIMIT,
-    MIN_TRIGRAM_QUERY_CHARS, SearchError, THREAD_HEADER_MESSAGE_ID,
+    MIN_TRIGRAM_QUERY_CHARS, SearchError, SearchOptions, THREAD_HEADER_MESSAGE_ID,
 };
 use dohc_engine_domain::is_js_trim_ws;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -169,6 +169,7 @@ pub fn query_search_index_keyset(
     row_byte_budget: usize,
     page_byte_budget: usize,
     short_query_page_row_budget: usize,
+    options: &SearchOptions,
 ) -> Result<SearchCandidateBatch, SearchError> {
     let policy = read_engine_search_policy(root_dir);
     let Some(limit) = clamp_limit(limit, MAX_RESULT_LIMIT) else {
@@ -203,7 +204,7 @@ pub fn query_search_index_keyset(
     let probe_limit_i64 = i64::try_from(probe_limit).unwrap_or(i64::MAX);
     let mut source_text_bytes = 0usize;
     let mut short_query_rows_examined = 0usize;
-    let is_short = matches!(query_term, QueryTerm::TooShort);
+    let is_short = matches!(query_term, QueryTerm::TooShort) || options.regex;
     let mut resume_after: Option<SearchCandidateAnchor> = None;
 
     let file_after = if after_surface == Some(crate::search::SearchSurface::File) {
@@ -299,7 +300,7 @@ pub fn query_search_index_keyset(
             let path: String = row.get(path_column)?;
             // Live re-check: a policy changed after indexing still applies. A
             // degraded policy makes this false for every path (file half closed).
-            if !path_is_search_indexed(&policy, &path) {
+            if !path_is_search_indexed(&policy, &path) || !options.allows_file(&path) {
                 resume_after = Some(scanned_anchor);
                 continue;
             }
@@ -317,9 +318,9 @@ pub fn query_search_index_keyset(
             let text_bytes = usize::try_from(row.get::<_, i64>(length_column)?)
                 .map_err(|_| SearchError::Corrupt("negative search candidate length"))?;
             if text_bytes > row_byte_budget {
-                return Err(SearchError::Bounds(
-                    "search candidate exceeded per-result byte budget",
-                ));
+                // Like ripgrep's file-size cap: skip one oversized file, don't fail the search.
+                resume_after = Some(scanned_anchor);
+                continue;
             }
             if source_text_bytes > 0
                 && text_bytes > page_byte_budget.saturating_sub(source_text_bytes)
@@ -333,7 +334,8 @@ pub fn query_search_index_keyset(
             let text: String = row.get(text_column)?;
             source_text_bytes = source_text_bytes.saturating_add(text_bytes);
             resume_after = Some(scanned_anchor);
-            if is_short && !text.to_lowercase().contains(&normalized) {
+            if (is_short || options.matcher.is_some()) && !options.text_matches(&text, &normalized)
+            {
                 continue;
             }
             candidates.push(SearchCandidate::File {
@@ -361,6 +363,13 @@ pub fn query_search_index_keyset(
         }
     }
 
+    if !options.allows_chats() {
+        return Ok(SearchCandidateBatch {
+            candidates,
+            has_more: false,
+            resume_after,
+        });
+    }
     let chat_after = if after_surface == Some(crate::search::SearchSurface::Chat) {
         after_rowid
     } else {
@@ -444,9 +453,8 @@ pub fn query_search_index_keyset(
                 let text_bytes = usize::try_from(row.get::<_, i64>(2)?)
                     .map_err(|_| SearchError::Corrupt("negative search candidate length"))?;
                 if text_bytes > row_byte_budget {
-                    return Err(SearchError::Bounds(
-                        "search candidate exceeded per-result byte budget",
-                    ));
+                    resume_after = Some(scanned_anchor);
+                    continue;
                 }
                 if source_text_bytes > 0
                     && text_bytes > page_byte_budget.saturating_sub(source_text_bytes)
@@ -460,7 +468,7 @@ pub fn query_search_index_keyset(
                 let text: String = row.get(3)?;
                 source_text_bytes = source_text_bytes.saturating_add(text_bytes);
                 resume_after = Some(scanned_anchor);
-                if !text.to_lowercase().contains(&normalized) {
+                if !options.text_matches(&text, &normalized) {
                     continue;
                 }
                 candidates.push(SearchCandidate::Chat {

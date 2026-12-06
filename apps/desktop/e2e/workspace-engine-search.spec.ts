@@ -94,7 +94,7 @@ test("search finds file content and a chat message; .env.local content never sur
       .locator('[data-testid="search-result-group"]')
       .filter({ hasText: "Roadmap sync" });
     await expect(chatGroup).toBeVisible({ timeout: 20_000 });
-    await expect(chatGroup.getByText("Chat", { exact: true })).toBeVisible();
+    await expect(chatGroup.getByTestId("search-group-toggle")).toContainText(", chat");
 
     await chatGroup.getByTestId("search-result-row").first().click();
     await expect(page.getByTestId("linked-chat-thread")).toBeVisible({
@@ -194,6 +194,73 @@ test("search excludes .env content from a workspace with no engine index yet", a
     await expect(page.getByTestId("search-empty-state")).toBeVisible({
       timeout: 20_000,
     });
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+test("Match case, Whole word, Regex and file filters change an owned workspace's results", async () => {
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  const workspaceId = "engine-search-options-e2e";
+
+  try {
+    await seedWorkspaceManifest(temp, workspaceId);
+    await writeWorkspaceFiles(temp, [
+      { path: "notes/case.md", contents: "Zephyr upper\nzephyr lower\nzephyrine longer\n" },
+      { path: "docs/ticket.md", contents: "ticket 4242\n" },
+      { path: "src/ticket.txt", contents: "ticket abcd\n" },
+    ]);
+    desktop = await launchDesktopApp({ workspace: temp });
+    const page = desktop.page;
+    const workspace = await openWorkspaceFromFirstRun(page, temp);
+    expect(workspace.workspaceId).toBe(workspaceId);
+    await waitForWorkspaceFile(page, workspaceId, "src/ticket.txt");
+    await waitForFileObjectId(page, workspaceId, "src/ticket.txt");
+
+    await page.getByTestId(activityPin("search")).click();
+    const input = page.getByTestId("search-input");
+    const group = (path: string) =>
+      page.locator(`[data-testid="search-result-group"][data-path="${path}"]`);
+    const caseRows = group("notes/case.md").getByTestId("search-result-row");
+    const expectRows = async (texts: string[]) => {
+      await expect(caseRows).toHaveCount(texts.length, { timeout: 20_000 });
+      for (const [index, text] of texts.entries()) {
+        await expect(caseRows.nth(index)).toContainText(text);
+      }
+    };
+
+    await input.fill("zephyr");
+    await expectRows(["Zephyr upper", "zephyr lower", "zephyrine longer"]);
+    await page.getByTestId("search-toggle-case").click();
+    await expectRows(["zephyr lower", "zephyrine longer"]);
+    await page.getByTestId("search-toggle-case").click();
+    await page.getByTestId("search-toggle-word").click();
+    await expectRows(["Zephyr upper", "zephyr lower"]);
+    await page.getByTestId("search-toggle-word").click();
+
+    await page.getByTestId("search-toggle-regex").click();
+    await input.fill(String.raw`ticket \d+`);
+    await expect(group("docs/ticket.md")).toBeVisible({ timeout: 20_000 });
+    await expect(group("src/ticket.txt")).toHaveCount(0);
+    await input.fill("a(");
+    await expect(page.getByTestId("search-policy-notice")).toContainText(
+      "regular expression or file filter",
+      { timeout: 20_000 },
+    );
+    await page.getByTestId("search-toggle-regex").click();
+
+    await input.fill("ticket");
+    await expect(group("src/ticket.txt")).toBeVisible({ timeout: 20_000 });
+    await page.getByTestId("search-filter-toggle").click();
+    await page.getByTestId("search-include").fill("docs/**");
+    await expect(group("src/ticket.txt")).toHaveCount(0, { timeout: 20_000 });
+    await expect(group("docs/ticket.md")).toBeVisible();
+    await page.getByTestId("search-include").fill("");
+    await page.getByTestId("search-exclude").fill("docs");
+    await expect(group("docs/ticket.md")).toHaveCount(0, { timeout: 20_000 });
+    await expect(group("src/ticket.txt")).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath("search-options.png") });
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

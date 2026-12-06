@@ -10,6 +10,7 @@ export {
   engineStoreRefusalOf,
   isConflictStaleTargetRefusal,
   isInvalidInputRefusal,
+  isInvalidSearchPatternRefusal,
   isEngineStoreBusyRefusal,
   isFileLockedRefusal,
   isVolumeSharesNewFilesRefusal,

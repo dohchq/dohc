@@ -156,6 +156,11 @@ export type SearchQueryPageParams = WorkspaceJsonObject & {
   limit?: number;
   cursor?: string;
   nowMs?: number;
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
+  regex?: boolean;
+  includeGlob?: string;
+  excludeGlob?: string;
 };
 type SearchQueryChatMessagesGranularParams = WorkspaceJsonObject & {
   query: string;

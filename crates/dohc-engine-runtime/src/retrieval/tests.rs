@@ -832,7 +832,18 @@ fn retrieval_does_not_invalidate_existing_search_page_generation() {
 
     let first_page = store
         .mutate_with_connection(|conn| {
-            search_workspace_page(conn, root, WS, VER, "alpha", Some(10), 20, None, None)
+            search_workspace_page(
+                conn,
+                root,
+                WS,
+                VER,
+                "alpha",
+                Some(10),
+                20,
+                None,
+                None,
+                &crate::search::SearchOptions::default(),
+            )
         })
         .expect("first page");
     let gen_before = first_page.generation;

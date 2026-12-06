@@ -379,6 +379,154 @@ async fn query_page_short_query_finds_seeded_content() {
     assert_eq!(page["restartRequired"], false);
 }
 
+/// Paths (or "chat") and lines of one page, sorted.
+fn hits(page: &serde_json::Value) -> Vec<(String, u64)> {
+    let mut hits: Vec<(String, u64)> = page["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .map(|row| {
+            let place = if row["surface"] == "chat" {
+                "chat".to_owned()
+            } else {
+                row["path"].as_str().expect("path").to_owned()
+            };
+            (place, row["line"].as_u64().expect("line"))
+        })
+        .collect();
+    hits.sort();
+    hits
+}
+
+fn at(place: &str, line: u64) -> (String, u64) {
+    (place.to_owned(), line)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn query_page_honours_case_word_regex_and_file_filters() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let handle = open_workspace(&transport, &scratch, 1, "workspace-search-options").await;
+    write(
+        &transport,
+        &handle,
+        2,
+        "main",
+        "notes/upper.md",
+        "Needle here\n",
+    )
+    .await;
+    write(
+        &transport,
+        &handle,
+        3,
+        "main",
+        "notes/lower.md",
+        "needle here\nneedles galore\n",
+    )
+    .await;
+    write(
+        &transport,
+        &handle,
+        4,
+        "main",
+        "docs/guide.md",
+        "ticket 4242\n",
+    )
+    .await;
+    write(
+        &transport,
+        &handle,
+        5,
+        "main",
+        "src/code.txt",
+        "ticket abcd\n",
+    )
+    .await;
+    call(
+        &transport,
+        &handle,
+        6,
+        "chats.channels.ensureGeneral",
+        json!({ "nowMs": 100 }),
+    )
+    .await;
+    call(
+        &transport,
+        &handle,
+        7,
+        "chats.threads.start",
+        json!({
+            "channelId": "channel-general",
+            "threadId": "options-thread",
+            "messageId": "options-message",
+            "authorKind": "human",
+            "authorDisplayName": "Alice",
+            "body": "Needle ticket 7",
+            "nowMs": 101,
+        }),
+    )
+    .await;
+    let mut id = 10;
+    let mut search = async |params: serde_json::Value| {
+        id += 1;
+        let mut params = params;
+        params["limit"] = json!(50);
+        hits(&call(&transport, &handle, id, "search.queryPage", params).await)
+    };
+
+    let chat = search(json!({ "query": "needle ticket" })).await;
+    assert_eq!(chat.len(), 1, "{chat:?}");
+    let chat_line = chat[0].1;
+    let plain = search(json!({ "query": "needle" })).await;
+    assert_eq!(
+        plain,
+        vec![
+            at("chat", chat_line),
+            at("notes/lower.md", 1),
+            at("notes/lower.md", 2),
+            at("notes/upper.md", 1),
+        ]
+    );
+    assert_eq!(
+        search(json!({ "query": "needle", "caseSensitive": true })).await,
+        vec![at("notes/lower.md", 1), at("notes/lower.md", 2)]
+    );
+    assert_eq!(
+        search(json!({ "query": "needle", "wholeWord": true })).await,
+        vec![
+            at("chat", chat_line),
+            at("notes/lower.md", 1),
+            at("notes/upper.md", 1),
+        ]
+    );
+    assert_eq!(
+        search(json!({ "query": r"ticket \d+", "regex": true })).await,
+        vec![at("chat", chat_line), at("docs/guide.md", 1)]
+    );
+    // An include filter means "only these files", so chats drop out.
+    assert_eq!(
+        search(json!({ "query": "ticket", "includeGlob": "docs/**" })).await,
+        vec![at("docs/guide.md", 1)]
+    );
+    // ripgrep's exclude also prunes a matching ancestor directory.
+    assert_eq!(
+        search(json!({ "query": "ticket", "excludeGlob": "docs" })).await,
+        vec![at("chat", chat_line), at("src/code.txt", 1)]
+    );
+
+    let error = call_error(
+        &transport,
+        &handle,
+        99,
+        "search.queryPage",
+        json!({ "query": "a(", "regex": true, "limit": 50 }),
+    )
+    .await;
+    assert_eq!(error.code, dohc_engine_protocol::ErrorCode::InvalidParams);
+    assert_eq!(error.message, "invalid-search-pattern");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn query_page_resumes_an_empty_bounded_scan_page() {
     let scratch = ScratchDir::new().expect("scratch");

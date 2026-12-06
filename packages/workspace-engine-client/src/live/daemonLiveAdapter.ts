@@ -126,6 +126,11 @@ export function isInvalidInputRefusal(error: unknown): boolean {
   return refusalMessageOf(error) === "invalid-input";
 }
 
+// Search could not build the regular expression or file filter it was given.
+export function isInvalidSearchPatternRefusal(error: unknown): boolean {
+  return refusalMessageOf(error) === "invalid-search-pattern";
+}
+
 export function isYdocSessionNotFoundRefusal(error: unknown): boolean {
   return refusalMessageOf(error) === "ydoc-session-not-found";
 }
