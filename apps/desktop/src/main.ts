@@ -382,6 +382,7 @@ import {
   directScope,
   type DirectPick,
 } from "./workspaces/directMessages";
+import { createDirectCacheStore } from "./workspaces/directCacheStore";
 import { directNoticeRead, directNoticeRows } from "./notices/directNotices";
 import { directMessageOperations } from "./ipc/directMessageOperations";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "./ipc/joinedAccountWords";
@@ -1784,6 +1785,8 @@ const directMessages = createDirectMessages<CloudSessionCredentials>({
     if (!credentials) await namedDatasetPages.credentialsChanged(null);
     return credentials;
   },
+  sessionGeneration: () => credentialSessionCache.snapshot().generation,
+  cache: createDirectCacheStore({ directory: () => join(stateDir(), "direct-cache") }),
   relayResponse: (credentials, path, init) =>
     relayShareResponseWithCredentials(credentials, path, init),
   changed: () => {
@@ -2095,7 +2098,12 @@ const credentialSessionCache = new CredentialSessionCache<CloudSessionCredential
         notifyCollectionAutomationsChanged,
       );
     }
-    if (settled) localAuthorship.credentialsSettled(snapshot.credentials?.userId ?? null);
+    if (settled) {
+      localAuthorship.credentialsSettled(snapshot.credentials?.userId ?? null);
+      void directMessages
+        .sessionChanged(snapshot.credentials, true)
+        .catch((error) => console.error("Direct message cache cleanup failed", error));
+    }
     void ownerDatasetCopies
       .credentialsChanged(
         snapshot.credentials ? datasetCopyOwnerKey(snapshot.credentials) : null,
@@ -8695,6 +8703,19 @@ const { startDesktopCliServer } = createDesktopCliServer({
     download: () => updateActions.download(),
     install: () => updateActions.install(),
   },
+  direct: {
+    allowed: async () =>
+      (await readCachedUserSettingsFile(stateDir())).settings.allowDirectMessageTools,
+    anyAgentRun,
+    activeViewer: () => directMessages.activeViewer(),
+    list: () => directMessages.list(),
+    history: (viewer, conversationId, before, limit) =>
+      directMessages.history(viewer, conversationId, before, limit),
+    send: (input) => directMessages.send(input),
+    read: (viewer, conversationId, seq) => directMessages.read(viewer, conversationId, seq),
+    block: (viewer, conversationId, blocked) =>
+      directMessages.block(viewer, conversationId, blocked),
+  },
   ownerLiveRecovery: {
     keptEdits: (workspaceId) => desktopEngine.ownerLiveQuarantines(workspaceId),
     pendingShare: (workspaceId) => ownerPendingShare.paths(workspaceId),
@@ -14086,7 +14107,7 @@ function registerIpcHandlers(): void {
         if (!direct?.conversations.length) return listed;
         const notices = [
           ...listed.notices,
-          ...directNoticeRows(direct.viewerId, direct.conversations),
+          ...directNoticeRows(direct.viewerId, direct.conversations, { offline: direct.offline }),
         ];
         return {
           ...listed,

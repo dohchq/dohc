@@ -34,6 +34,11 @@ import {
 } from "@dohc/workspace-contracts/access";
 import { WORKSPACE_POLICY_PATHS } from "@dohc/security-contract/effective-policy";
 import { GROUP_RULE_LEVELS } from "@dohc/security-contract/workspace-members";
+import {
+  DIRECT_MESSAGE_BODY_MAX_BYTES,
+  DIRECT_PAGE_MAX,
+  isDirectMessageBody,
+} from "@dohc/security-contract/direct-messages";
 import type {
   AutomationDefinitionList,
   AutomationSwitchResult,
@@ -968,6 +973,79 @@ const automationPressArgsSchema = z
 const accountDeletePreviewArgsSchema = z.object(argsBase).strict();
 const accountDeleteArgsSchema = ServerAccountDeleteRequest.extend(argsBase).strict();
 
+// Account-scoped direct message verbs. Each requires Settings › Agents opt-in,
+// no active agent run, no run/share context, and a signed-in server account.
+export const directIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
+const directPersonIdSchema = z.string().regex(/^[!-~]{1,256}$/u);
+export const directBodySchema = z
+  .string()
+  .refine(
+    isDirectMessageBody,
+    `Direct message body must be non-empty and at most ${DIRECT_MESSAGE_BODY_MAX_BYTES} bytes.`,
+  );
+const directSeqSchema = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+const directCountSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+export const directLimitSchema = z.number().int().min(1).max(DIRECT_PAGE_MAX);
+const directNameSchema = z.string().min(1).max(200).nullable();
+const directPersonSchema = z
+  .object({ personId: directPersonIdSchema, name: directNameSchema, blocked: z.boolean() })
+  .strict();
+const directMessageSchema = z
+  .object({
+    seq: directSeqSchema,
+    messageId: directIdSchema,
+    authorId: directPersonIdSchema,
+    authorName: directNameSchema,
+    body: z.string(),
+    createdAtMs: directCountSchema,
+  })
+  .strict();
+const directConversationSchema = z
+  .object({
+    conversationId: directIdSchema,
+    person: directPersonSchema,
+    last: directMessageSchema,
+    unread: directCountSchema,
+  })
+  .strict();
+const directRunIdArg = { runId: z.string().min(1).optional() };
+const directListArgsSchema = z.object({ ...argsBase, ...directRunIdArg }).strict();
+const directReadArgsSchema = z
+  .object({
+    ...argsBase,
+    ...directRunIdArg,
+    conversationId: directIdSchema,
+    before: directSeqSchema.optional(),
+    limit: directLimitSchema.optional(),
+  })
+  .strict();
+const directSendArgsSchema = z
+  .object({
+    ...argsBase,
+    ...directRunIdArg,
+    conversationId: directIdSchema,
+    body: directBodySchema,
+    messageId: directIdSchema.optional(),
+  })
+  .strict();
+const directMarkReadArgsSchema = z
+  .object({
+    ...argsBase,
+    ...directRunIdArg,
+    conversationId: directIdSchema,
+    seq: directCountSchema,
+  })
+  .strict();
+const directBlockArgsSchema = z
+  .object({
+    ...argsBase,
+    ...directRunIdArg,
+    conversationId: directIdSchema,
+    blocked: z.boolean(),
+  })
+  .strict();
+const directFailureSchema = z.object({ ok: z.literal(false), reason: z.string().min(1) }).strict();
+
 export const cliRequestSchema = z.discriminatedUnion("verb", [
   z
     .object({
@@ -1025,6 +1103,15 @@ export const cliRequestSchema = z.discriminatedUnion("verb", [
     .strict(),
   z
     .object({ ...requestBase, verb: z.literal("accountDelete"), args: accountDeleteArgsSchema })
+    .strict(),
+  z.object({ ...requestBase, verb: z.literal("directList"), args: directListArgsSchema }).strict(),
+  z.object({ ...requestBase, verb: z.literal("directRead"), args: directReadArgsSchema }).strict(),
+  z.object({ ...requestBase, verb: z.literal("directSend"), args: directSendArgsSchema }).strict(),
+  z
+    .object({ ...requestBase, verb: z.literal("directMarkRead"), args: directMarkReadArgsSchema })
+    .strict(),
+  z
+    .object({ ...requestBase, verb: z.literal("directBlock"), args: directBlockArgsSchema })
     .strict(),
   z
     .object({ ...requestBase, verb: z.literal("accessRefresh"), args: z.object(argsBase).strict() })
@@ -1323,6 +1410,11 @@ export const CLI_CAPABILITIES = distinct(
     members: Object.values(MEMBERS_CAPABILITIES).filter((id) => id !== MEMBERS_CAPABILITIES.leave),
     accountDeletePreview: ["account.delete.preview"],
     accountDelete: ["account.delete"],
+    directList: ["direct.list"],
+    directRead: ["direct.read"],
+    directSend: ["direct.send"],
+    directMarkRead: ["direct.read"],
+    directBlock: ["direct.block"],
     accessRefresh: ["access.refresh"],
     accessObject: ["access.object.read"],
     accessSharing: ["access.sharing.read"],
@@ -2963,6 +3055,59 @@ export const cliResultSchemas = distinct(
     members: MembersResult,
     accountDeletePreview: ServerAccountDeletionPreview,
     accountDelete: ServerAccountDeleteResult,
+    directList: z.discriminatedUnion("ok", [
+      z
+        .object({
+          ok: z.literal(true),
+          viewerId: directPersonIdSchema,
+          conversations: z.array(directConversationSchema),
+          offline: z.boolean().optional(),
+        })
+        .strict(),
+      directFailureSchema,
+    ]),
+    directRead: z.discriminatedUnion("ok", [
+      z
+        .object({
+          ok: z.literal(true),
+          conversationId: directIdSchema,
+          messages: z.array(directMessageSchema),
+          more: z.boolean(),
+          offline: z.boolean().optional(),
+        })
+        .strict(),
+      directFailureSchema,
+    ]),
+    directSend: z.discriminatedUnion("ok", [
+      z
+        .object({
+          ok: z.literal(true),
+          conversationId: directIdSchema,
+          seq: directSeqSchema,
+        })
+        .strict(),
+      directFailureSchema,
+    ]),
+    directMarkRead: z.discriminatedUnion("ok", [
+      z
+        .object({
+          ok: z.literal(true),
+          conversationId: directIdSchema,
+          seq: directCountSchema,
+        })
+        .strict(),
+      directFailureSchema,
+    ]),
+    directBlock: z.discriminatedUnion("ok", [
+      z
+        .object({
+          ok: z.literal(true),
+          conversationId: directIdSchema,
+          blocked: z.boolean(),
+        })
+        .strict(),
+      directFailureSchema,
+    ]),
     accessRefresh: AccessRefreshResult,
     accessObject: AccessAnswer,
     accessSharing: AccessAnswer,

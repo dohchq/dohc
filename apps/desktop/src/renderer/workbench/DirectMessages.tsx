@@ -168,6 +168,11 @@ export function DirectPeopleSection(
           </SectionActionButton>
         ) : null}
       </div>
+      {ready?.offline ? (
+        <RetryRow testId="chats-dms-offline" onRetry={() => void store.refresh()}>
+          Offline. Showing saved direct messages.
+        </RetryRow>
+      ) : null}
       {state.status === "failed" ? (
         <RetryRow testId="chats-dms-retry" onRetry={() => void store.refresh()}>
           {state.message}
@@ -361,6 +366,7 @@ type History =
       status: "ready";
       messages: readonly DirectMessage[];
       more: boolean;
+      offline: boolean;
       olderLoading: boolean;
     };
 
@@ -403,7 +409,7 @@ function ConversationForAccount(props: ConversationProps) {
   const [history, setHistory] = useState<History>(() => {
     const kept = store.shown(conversationId);
     return kept
-      ? { conversationId, status: "ready", ...kept, olderLoading: false }
+      ? { conversationId, status: "ready", ...kept, offline: false, olderLoading: false }
       : { conversationId, status: "loading" };
   });
   const shown =
@@ -454,6 +460,7 @@ function ConversationForAccount(props: ConversationProps) {
             status: "ready",
             messages,
             more: joined ? previous.more : page.more,
+            offline: page.offline === true,
             olderLoading: before === undefined ? (previous?.olderLoading ?? false) : false,
           };
         });
@@ -517,10 +524,12 @@ function ConversationForAccount(props: ConversationProps) {
   );
   const arrivals = useArrivals(scrolledUp, records, conversationId);
   const newestSeq = shownSeq ?? 0;
+  const offline = Boolean(ready?.offline || (shown.status === "ready" && shown.offline));
   useEffect(() => {
-    if (!conversation || conversation.unread === 0 || !newestInView || newestSeq === 0) return;
+    if (offline || !conversation || conversation.unread === 0 || !newestInView || newestSeq === 0)
+      return;
     store.markRead(conversationId, newestSeq);
-  }, [conversation, conversationId, newestInView, newestSeq, store]);
+  }, [conversation, conversationId, newestInView, newestSeq, offline, store]);
   // Notices reads the conversation's row while the conversation shows.
   const root = useRef<HTMLDivElement | null>(null);
   useEffect(
@@ -794,6 +803,28 @@ function ConversationForAccount(props: ConversationProps) {
       <div
         className={`flex min-h-0 flex-1 flex-col ${props.variant === "page" ? "mx-auto w-full max-w-[720px]" : ""}`}
       >
+        {offline && shown.status === "ready" ? (
+          <div
+            data-testid="chats-dm-offline"
+            role="status"
+            className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5"
+          >
+            <CloudOff size={13} aria-hidden className="shrink-0 text-subtle" />
+            <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 text-muted">
+              Offline. Showing saved messages.
+            </p>
+            <SecondaryButton
+              size="compact"
+              data-testid="chats-dm-offline-retry"
+              onClick={() => {
+                void store.refresh();
+                void load();
+              }}
+            >
+              Try again
+            </SecondaryButton>
+          </div>
+        ) : null}
         {body}
         <JumpToLatest
           testId="chats-dm-scroll-to-end"

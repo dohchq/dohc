@@ -39,3 +39,30 @@ it("offers workspace setup only to the owner's own agents", async () => {
   for (const level of ["view", "comment", "edit"] as const)
     expect((await names(level)).filter((name) => setup.includes(name))).toEqual([]);
 });
+
+it("omits opt-in direct message tools by default and exposes them only with --account-dms", async () => {
+  const directTools = [
+    "dohc_list_direct_conversations",
+    "dohc_read_direct_messages",
+    "dohc_send_direct_message",
+    "dohc_mark_direct_read",
+  ];
+  for (const level of [undefined, "view", "comment", "edit"] as const) {
+    const names = (await advertisedCapabilityTools(level)).map((tool) => tool.name);
+    expect(names.filter((name) => directTools.includes(name))).toEqual([]);
+  }
+  const optedIn = (await advertisedCapabilityTools(undefined, { accountDms: true })).map(
+    (tool) => tool.name,
+  );
+  expect(optedIn).toEqual(expect.arrayContaining(directTools));
+  for (const level of ["view", "comment", "edit"] as const) {
+    const shareOptIn = (await advertisedCapabilityTools(level, { accountDms: true })).map(
+      (tool) => tool.name,
+    );
+    expect(shareOptIn.filter((name) => directTools.includes(name))).toEqual([]);
+  }
+  const runOptIn = (
+    await advertisedCapabilityTools(undefined, { accountDms: true, runId: "run_1" })
+  ).map((tool) => tool.name);
+  expect(runOptIn.filter((name) => directTools.includes(name))).toEqual([]);
+});

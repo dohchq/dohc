@@ -219,6 +219,19 @@ export const MCP_TOOL_CAPABILITIES = distinct(
   } as const,
 ) satisfies Record<string, readonly CapabilityId[]>;
 
+// Opt-in account-scoped direct message tools, registered only with --account-dms
+// and never advertised in default MCP tool lists.
+export const DIRECT_MCP_TOOL_CAPABILITIES = {
+  dohc_list_direct_conversations: ["direct.list"],
+  dohc_read_direct_messages: ["direct.read"],
+  dohc_send_direct_message: ["direct.send"],
+  dohc_mark_direct_read: ["direct.read"],
+} as const satisfies Record<string, readonly CapabilityId[]>;
+
+export type AnyMcpToolName =
+  | keyof typeof MCP_TOOL_CAPABILITIES
+  | keyof typeof DIRECT_MCP_TOOL_CAPABILITIES;
+
 export interface ToolContext {
   // Workspace root the server is scoped to (the --workspace arg). All file
   // paths resolve under here and may never escape it.
@@ -229,10 +242,13 @@ export interface ToolContext {
   // --share-access flag. Absent means a local workspace at the Owner level.
   // The capability table decides the levels at which each tool registers.
   shareAccess?: ShareAccess;
+  // Explicit opt-in from --account-dms to expose account-scoped direct message
+  // tools. Refused under --share-access or DOHC_RUN_ID.
+  accountDms?: boolean;
   // The only tools to offer, from repeated --tool flags, within the share
   // level's. Absent offers all of the level's tools. The self-test of a dohc
   // agent run offers only the reply tool.
-  tools?: ReadonlySet<keyof typeof MCP_TOOL_CAPABILITIES>;
+  tools?: ReadonlySet<AnyMcpToolName>;
   // The local agent run this server works for, from DOHC_RUN_ID. A chat
   // write that names no run names this one.
   runId?: string;
@@ -3220,6 +3236,52 @@ export async function startFileChat(
     ...(agent === undefined ? {} : { agent }),
     ...(reported === undefined ? {} : { reported }),
   });
+}
+
+function directOptInRefusal(ctx: ToolContext): { ok: false; reason: string } | null {
+  if (!ctx.accountDms)
+    return {
+      ok: false,
+      reason: "Direct message tools require launching dohc-mcp with --account-dms.",
+    };
+  if (ctx.shareAccess !== undefined)
+    return { ok: false, reason: "--account-dms cannot be combined with --share-access." };
+  if (ctx.runId)
+    return { ok: false, reason: "--account-dms cannot be used inside a dohc agent run." };
+  return null;
+}
+
+export async function listDirectConversations(ctx: ToolContext) {
+  const refused = directOptInRefusal(ctx);
+  if (refused) return refused;
+  return requestCli(ctx, "directList", {});
+}
+
+export async function readDirectMessages(
+  ctx: ToolContext,
+  args: { conversationId: string; before?: number; limit?: number },
+) {
+  const refused = directOptInRefusal(ctx);
+  if (refused) return refused;
+  return requestCli(ctx, "directRead", args);
+}
+
+export async function sendDirectMessage(
+  ctx: ToolContext,
+  args: { conversationId: string; body: string; messageId?: string },
+) {
+  const refused = directOptInRefusal(ctx);
+  if (refused) return refused;
+  return requestCli(ctx, "directSend", args);
+}
+
+export async function markDirectRead(
+  ctx: ToolContext,
+  args: { conversationId: string; seq: number },
+) {
+  const refused = directOptInRefusal(ctx);
+  if (refused) return refused;
+  return requestCli(ctx, "directMarkRead", args);
 }
 
 export { safeResolve };

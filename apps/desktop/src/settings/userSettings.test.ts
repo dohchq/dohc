@@ -75,6 +75,7 @@ describe("desktop user settings model", () => {
       ...legacySettings,
       profile: {},
       agents: {},
+      allowDirectMessageTools: false,
       sidebar: DEFAULT_SIDEBAR_SETTINGS,
       privacy: DEFAULT_PRIVACY_SETTINGS,
       apps: DEFAULT_APPS_SETTINGS,

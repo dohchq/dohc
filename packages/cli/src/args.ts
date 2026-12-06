@@ -44,6 +44,9 @@ import {
   CHAT_WATCH_MAX_TIMEOUT_MS,
   cliAgentIdSchema,
   cliWorkspaceIdSchema,
+  directBodySchema,
+  directIdSchema,
+  directLimitSchema,
   APP_PUBLICATION_CAPABILITIES,
   APP_RESPONSE_CAPABILITIES,
   MAX_VERSION_NAME_LENGTH,
@@ -118,6 +121,11 @@ type CliCommandBody =
   | { verb: "members"; request: AgentMembersRequest }
   | { verb: "accountDeletePreview" }
   | { verb: "accountDelete"; server: string; previewToken: string }
+  | { verb: "directList" }
+  | { verb: "directRead"; conversationId: string; before?: number; limit?: number }
+  | { verb: "directSend"; conversationId: string; body: string; stdin: boolean; messageId?: string }
+  | { verb: "directMarkRead"; conversationId: string; seq: number }
+  | { verb: "directBlock"; conversationId: string; blocked: boolean }
   | { verb: "accessObject"; ref: AccessObjectRef; cursor?: string }
   | { verb: "accessRefresh" }
   | { verb: "accessSharing"; lane: "granted" | "received"; cursor?: string }
@@ -1910,6 +1918,132 @@ const ACCOUNT_VERBS = {
   },
 } satisfies Record<string, CliVerbSpec>;
 
+function directIdOperand(value: string | undefined, command: string): string {
+  if (!value || !directIdSchema.safeParse(value).success)
+    return fail(`${command} requires a valid conversationId`);
+  return value;
+}
+
+function directWholeNumber(value: string, name: string, min: number): number {
+  if (!/^\d{1,15}$/u.test(value)) return fail(`${name} must be a whole number`);
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < min)
+    return fail(`${name} must be an integer >= ${min}`);
+  return parsed;
+}
+
+const DIRECT_VERBS = {
+  list: {
+    capabilityId: "direct.list",
+    summary: "List the signed-in account's direct conversations.",
+    operands: "",
+    parse: ({ operands }) => {
+      noExtraArgs(operands, "direct list");
+      return { verb: "directList" };
+    },
+  },
+  read: {
+    capabilityId: "direct.read",
+    summary: "Read messages in one direct conversation.",
+    operands: "<conversationId>",
+    flags: [
+      { name: "--before", value: "seq", text: "Read messages older than this sequence number." },
+      { name: "--limit", value: "n", text: "Maximum messages to return (1-200)." },
+    ],
+    parse: (input) => {
+      const [id, ...extra] = input.operands;
+      noExtraArgs(extra, "direct read");
+      const conversationId = directIdOperand(id, "direct read");
+      const beforeRaw = lastValue(input, "--before");
+      const limitRaw = lastValue(input, "--limit");
+      const before =
+        beforeRaw !== undefined ? directWholeNumber(beforeRaw, "--before", 1) : undefined;
+      const limit = limitRaw !== undefined ? directWholeNumber(limitRaw, "--limit", 1) : undefined;
+      if (limit !== undefined && !directLimitSchema.safeParse(limit).success)
+        fail("--limit must be between 1 and 200");
+      return {
+        verb: "directRead",
+        conversationId,
+        ...(before !== undefined ? { before } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      };
+    },
+  },
+  send: {
+    capabilityId: "direct.send",
+    summary: "Send a direct message in an existing conversation.",
+    operands: "<conversationId> [body...]",
+    flags: [
+      { name: "--stdin", text: "Read the message body from stdin instead of arguments." },
+      {
+        name: "--message-id",
+        value: "id",
+        text: "Stable message id for safe retries (1-128 letters, digits, _ or -).",
+      },
+    ],
+    freeText: true,
+    parse: (input) => {
+      const [id, ...words] = input.operands;
+      const conversationId = directIdOperand(id, "direct send");
+      const stdin = input.flags.has("--stdin");
+      const messageId = lastValue(input, "--message-id");
+      if (messageId !== undefined && !directIdSchema.safeParse(messageId).success)
+        fail("--message-id must be 1-128 letters, digits, _ or -");
+      if (stdin) {
+        if (words.length > 0) fail("direct send takes either message text or --stdin, not both");
+        return {
+          verb: "directSend",
+          conversationId,
+          body: "",
+          stdin: true,
+          ...(messageId ? { messageId } : {}),
+        };
+      }
+      const body = words.join(" ");
+      if (!directBodySchema.safeParse(body).success)
+        fail("direct send requires non-empty message text or --stdin");
+      return {
+        verb: "directSend",
+        conversationId,
+        body,
+        stdin: false,
+        ...(messageId ? { messageId } : {}),
+      };
+    },
+  },
+  "mark-read": {
+    capabilityId: "direct.read",
+    summary: "Mark a direct conversation read through a sequence number.",
+    operands: "<conversationId> <seq>",
+    parse: ({ operands }) => {
+      const [id, seqRaw, ...extra] = operands;
+      noExtraArgs(extra, "direct mark-read");
+      const conversationId = directIdOperand(id, "direct mark-read");
+      if (seqRaw === undefined) fail("direct mark-read requires <seq>");
+      return {
+        verb: "directMarkRead",
+        conversationId,
+        seq: directWholeNumber(seqRaw, "seq", 0),
+      };
+    },
+  },
+  block: {
+    capabilityId: "direct.block",
+    summary: "Block or unblock the other person in a direct conversation.",
+    operands: "<conversationId>",
+    flags: [{ name: "--unblock", text: "Unblock the person instead of blocking them." }],
+    parse: (input) => {
+      const [id, ...extra] = input.operands;
+      noExtraArgs(extra, "direct block");
+      return {
+        verb: "directBlock",
+        conversationId: directIdOperand(id, "direct block"),
+        blocked: !input.flags.has("--unblock"),
+      };
+    },
+  },
+} satisfies Record<string, CliVerbSpec>;
+
 interface JsonVerbHelp {
   summary: string;
   notes?: readonly string[];
@@ -3403,6 +3537,13 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     summary: "Review and delete the server account the dohc app is connected to.",
     notes: ["Unlike other commands, account verbs also work outside a workspace folder."],
     verbs: ACCOUNT_VERBS,
+  },
+  direct: {
+    summary: "List, read, send, mark read, and block account-scoped direct messages.",
+    notes: [
+      'Works outside a workspace folder. Requires turning on "Allow CLI and MCP direct messages" in Settings › Agents, no active workspace agent run, and a signed-in server account.',
+    ],
+    verbs: DIRECT_VERBS,
   },
   workspace: {
     summary:

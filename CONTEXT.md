@@ -19,6 +19,7 @@ Canonical names for the UI, docs, and code. Use the canonical term rather than i
 | **Moment** | Recorded file change inside a workspace version (writes, renames, deletes, restores). | version, snapshot, checkpoint |
 | **Automation / Personal step** | Collection rule (trigger, conditions, steps). Personal steps run under one person's reach. | workflow, zap, private step |
 | **Group** | Named chat space (posts, chat, or both). Distinct from an editor split group. | channel, room, space |
+| **Direct message** | Account-scoped one-to-one conversation between two people on one server; belongs to no workspace. | workspace DM, private channel |
 | **Posts** | Chats' feed of posts from the Groups, people, agents, and threads a person follows. | Home (for the feed), timeline, all posts |
 | **Comment** | File-attached chat started from About. Distinct from a share's discussion. | linked chat, file chat (in UI) |
 | **Agent / Agent run / Connected agent** | AI program acting for one owner; a recorded work span in History; a CLI/MCP agent dohc did not start. | bot, assistant, job, session, external agent |

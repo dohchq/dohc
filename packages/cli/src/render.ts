@@ -588,6 +588,55 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
   switch (verb) {
     case "accountDeletePreview":
       return renderAccountDeletionPreview(result as CliResultByVerb["accountDeletePreview"]);
+    case "directList": {
+      const listed = result as CliResultByVerb["directList"];
+      if (!listed.ok) throw new DohcCliError(listed.reason);
+      const header = listed.offline ? ["Offline (showing saved direct messages)"] : [];
+      if (listed.conversations.length === 0)
+        return [...header, "No direct messages yet."].join("\n");
+      return [
+        ...header,
+        ...listed.conversations.map((entry) => {
+          const name = lineSafe(entry.person.name ?? entry.person.personId);
+          const tags = [
+            ...(entry.person.blocked ? ["blocked"] : []),
+            ...(entry.unread > 0 && !entry.person.blocked ? [`${entry.unread} unread`] : []),
+          ];
+          const suffix = tags.length > 0 ? ` (${tags.join(", ")})` : "";
+          const preview = lineSafe(entry.last.body.replace(/\s+/gu, " ").trim());
+          return `${entry.conversationId}  ${name}${suffix}  ${preview}`;
+        }),
+      ].join("\n");
+    }
+    case "directRead": {
+      const page = result as CliResultByVerb["directRead"];
+      if (!page.ok) throw new DohcCliError(page.reason);
+      const header = page.offline ? ["Offline (showing saved messages)"] : [];
+      const lines = page.messages.map((message) => {
+        const author = lineSafe(message.authorName ?? message.authorId);
+        return `#${message.seq} ${author}: ${lineSafe(message.body)}`;
+      });
+      const tail =
+        page.more && page.messages.length > 0
+          ? [`More messages; use --before ${page.messages[0]!.seq}`]
+          : [];
+      return [...header, ...(lines.length > 0 ? lines : ["No messages."]), ...tail].join("\n");
+    }
+    case "directSend": {
+      const sent = result as CliResultByVerb["directSend"];
+      if (!sent.ok) throw new DohcCliError(sent.reason);
+      return `Sent #${sent.seq} in ${sent.conversationId}.`;
+    }
+    case "directMarkRead": {
+      const marked = result as CliResultByVerb["directMarkRead"];
+      if (!marked.ok) throw new DohcCliError(marked.reason);
+      return `Marked ${marked.conversationId} read through #${marked.seq}.`;
+    }
+    case "directBlock": {
+      const updated = result as CliResultByVerb["directBlock"];
+      if (!updated.ok) throw new DohcCliError(updated.reason);
+      return `${updated.blocked ? "Blocked" : "Unblocked"} ${updated.conversationId}.`;
+    }
     case "accountDelete": {
       const deleted = result as CliResultByVerb["accountDelete"];
       if (!deleted.ok) throw new DohcCliError(deleted.reason);

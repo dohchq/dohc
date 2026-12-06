@@ -804,6 +804,24 @@ and turn each delivery into a quarantined Markdown record inside a private Colle
   have no door to these operations. As for agent setup, the boundary is the OS account: the run
   refusal reads dohc's own run state and doesn't stop another process running as the same OS
   user.
+- **Direct message doors and offline cache.** Account-scoped direct messages belong to the
+  signed-in server account, not a workspace. Desktop keeps a bounded local offline cache (up to
+  200 conversations and 50 messages per conversation) in `<userData>/direct-cache/<scope-hash>.json`
+  written atomically with `0600` permissions. Every async read, write, and cache commit is fenced
+  by session generation, not just `(relayUrl, userId)`, so signing out and back into the same
+  account never lets a stale pre-sign-out read repopulate the cache or overwrite fresh state.
+  Explicit sign-out and account switch wipe the cache directory. While offline, desktop serves
+  cached conversations and message pages marked offline and suppresses stale cached unread counts
+  from Notices. Local CLI (`dohc direct ...`) and MCP (`dohc-mcp --account-dms`) access to direct
+  messages is off by default and requires three gates on every desktop socket request: (1) the
+  positive `allowDirectMessageTools` toggle in Settings › Agents is enabled, (2) no workspace
+  agent run started by dohc is active and the request carries no run secret, run id, or shared
+  folder context, and (3) desktop holds an active signed-in server account. Default MCP servers
+  never register direct message tools; `--account-dms` is refused when `--share-access` or
+  `DOHC_RUN_ID` is set. As with agent setup and update doors, the local CLI socket trusts the OS
+  user account: enabling `allowDirectMessageTools` allows any process running as the same OS user
+  to read and send direct messages through the running desktop app whenever no dohc workspace
+  agent run is active.
 - **Public ingress defenses.** `POST /sync/hooks/:token` rejects non-`POST` methods with
   `405` and self-loop headers (`X-Dohc-Chain-Depth >= 4`) with `422`. Token lookup runs
   before rate limiting: unknown, malformed, paused, deleted, or fenced endpoints return an

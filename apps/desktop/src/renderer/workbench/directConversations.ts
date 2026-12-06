@@ -30,6 +30,7 @@ export type DirectListState =
       viewerId: string;
       scope: string;
       conversations: readonly DirectConversation[];
+      offline: boolean;
       failure: string | null;
     }
   | { status: "failed"; message: string };
@@ -119,6 +120,7 @@ export function createDirectStore(api: Api) {
               viewerId: result.viewerId,
               scope: result.scope,
               conversations,
+              offline: result.offline === true,
               failure: null,
             });
           }
@@ -312,7 +314,7 @@ export function useDirectUnread(enabled: boolean): number {
   const store = directStore();
   return useSyncExternalStore(enabled ? store.subscribe : noSubscription, () => {
     const state = store.snapshot();
-    if (!enabled || state.status !== "ready") return 0;
+    if (!enabled || state.status !== "ready" || state.offline) return 0;
     return state.conversations.reduce((sum, c) => (c.person.blocked ? sum : sum + c.unread), 0);
   });
 }

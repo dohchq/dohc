@@ -255,6 +255,21 @@
     "accountDelete": [
       "account.delete"
     ],
+    "directList": [
+      "direct.list"
+    ],
+    "directRead": [
+      "direct.read"
+    ],
+    "directSend": [
+      "direct.send"
+    ],
+    "directMarkRead": [
+      "direct.read"
+    ],
+    "directBlock": [
+      "direct.block"
+    ],
     "historyOperation": [
       "history.operation.read"
     ],
@@ -603,6 +618,11 @@
     "update check": "device.update.check",
     "update download": "device.update.download",
     "update restart": "device.update.install",
-    "automation apply": "automation.run.apply"
+    "automation apply": "automation.run.apply",
+    "direct list": "direct.list",
+    "direct read": "direct.read",
+    "direct send": "direct.send",
+    "direct mark-read": "direct.read",
+    "direct block": "direct.block"
   }
 }

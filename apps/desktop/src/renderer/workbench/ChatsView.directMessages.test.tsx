@@ -1473,4 +1473,26 @@ describe("ChatsView direct messages", () => {
       "Message Ana Diaz",
     );
   });
+
+  it("shows cached conversations and messages with offline indicators and does not auto-mark read while offline", async () => {
+    bridgeMock.directConversations.mockResolvedValue({
+      available: true,
+      viewerId: VIEWER,
+      scope: SCOPE,
+      conversations: [conversation({ unread: 2 })],
+      offline: true,
+    });
+    bridgeMock.directHistory.mockResolvedValue({
+      conversationId: "conversation-sam",
+      messages: [sent(2, "sam", "Saved offline message")],
+      more: false,
+      offline: true,
+    });
+    renderView(vi.fn(), vi.fn(), { variant: "panel" });
+    expect(await screen.findByTestId("chats-dms-offline")).toBeTruthy();
+    await openSam();
+    expect(await screen.findByTestId("chats-dm-offline")).toBeTruthy();
+    expect(await screen.findByText("Saved offline message")).toBeTruthy();
+    expect(bridgeMock.directMarkRead).not.toHaveBeenCalled();
+  });
 });

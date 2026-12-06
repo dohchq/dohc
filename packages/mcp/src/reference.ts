@@ -200,6 +200,14 @@ export const ACCOUNT_RESULTS: Record<string, CliSocketVerb> = {
   delete: "accountDelete",
 };
 
+export const DIRECT_RESULTS: Record<string, CliSocketVerb> = {
+  list: "directList",
+  read: "directRead",
+  send: "directSend",
+  "mark-read": "directMarkRead",
+  block: "directBlock",
+};
+
 const DOCUMENT_RESULTS: Record<string, CliSocketVerb> = {
   read: "documentRead",
   held: "documentHeld",
@@ -1115,9 +1123,11 @@ function verbReturns(command: string, name: string): string {
                                           ? VERSION_RESULTS[name]
                                           : command === "account"
                                             ? ACCOUNT_RESULTS[name]
-                                            : command === "collection"
-                                              ? COLLECTION_RESULTS[name]
-                                              : undefined;
+                                            : command === "direct"
+                                              ? DIRECT_RESULTS[name]
+                                              : command === "collection"
+                                                ? COLLECTION_RESULTS[name]
+                                                : undefined;
   if (socketVerb !== undefined) {
     if (!Object.hasOwn(cliResultSchemas, socketVerb))
       throw new Error(`dohc ${command} ${name} has no result schema.`);
@@ -1206,6 +1216,8 @@ function commandSection(name: string, command: CliCommandSpec): string {
     checkCovered(name, Object.keys(command.verbs), Object.keys(ACCESS_RESULTS));
   if (name === "account")
     checkCovered(name, Object.keys(command.verbs), Object.keys(ACCOUNT_RESULTS));
+  if (name === "direct")
+    checkCovered(name, Object.keys(command.verbs), Object.keys(DIRECT_RESULTS));
   const jsonOperands = [
     ...new Set(verbs.filter(([, verb]) => verb.fields).map(([, verb]) => verb.operands)),
   ];
@@ -1223,6 +1235,9 @@ function commandSection(name: string, command: CliCommandSpec): string {
       : "",
     name === "sync"
       ? "The pause result records who paused and when. A person author has kind person, personId, and self. Show you when self is true. Person pause labels do not use profile names. An agent author has kind agent, agentId, onBehalfOf, and depth. Agent names are provenance and grant no authority."
+      : "",
+    name === "direct"
+      ? "Account-scoped direct messages are off by default for CLI and MCP callers. Turn on **Allow CLI and MCP direct messages** in Settings › Agents to enable them. The desktop socket still refuses requests while any workspace agent run is active or when the caller passes a run secret, run id, or shared folder context. Because the local CLI socket trusts the OS user account, turning this setting on lets any program running under your computer account read and send direct messages through the running desktop app when no workspace agent run is active. For MCP, launch `dohc-mcp` with `--account-dms` (refused with `--share-access` or `DOHC_RUN_ID`) to expose `dohc_list_direct_conversations`, `dohc_read_direct_messages`, `dohc_send_direct_message`, and `dohc_mark_direct_read`."
       : "",
     ...verbs.map(([verbName, verb]) => verbSection(name, verbName, verb)),
   ]

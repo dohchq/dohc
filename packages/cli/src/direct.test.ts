@@ -1,0 +1,129 @@
+import { describe, expect, it, vi } from "vitest";
+import { executeCli } from "./index";
+import type { CliRequestWithoutToken } from "./protocol";
+
+const sampleConversation = {
+  conversationId: "conv_1",
+  person: { personId: "bob", name: "Bob", blocked: false },
+  last: {
+    seq: 2,
+    messageId: "m2",
+    authorId: "bob",
+    authorName: "Bob",
+    body: "See you at 5",
+    createdAtMs: 2000,
+  },
+  unread: 1,
+};
+
+describe("dohc direct", () => {
+  it("lists, reads, sends, marks read, and blocks outside a workspace folder", async () => {
+    const sentRequests: CliRequestWithoutToken[] = [];
+    const request = vi.fn(async (req: CliRequestWithoutToken) => {
+      sentRequests.push(req);
+      if (req.verb === "directList")
+        return { ok: true, viewerId: "ann", conversations: [sampleConversation] };
+      if (req.verb === "directRead")
+        return {
+          ok: true,
+          conversationId: "conv_1",
+          messages: [sampleConversation.last],
+          more: true,
+        };
+      if (req.verb === "directSend") return { ok: true, conversationId: "conv_1", seq: 3 };
+      if (req.verb === "directMarkRead") return { ok: true, conversationId: "conv_1", seq: 2 };
+      if (req.verb === "directBlock") return { ok: true, conversationId: "conv_1", blocked: false };
+      throw new Error(`unexpected verb ${req.verb}`);
+    });
+
+    const list = await executeCli({ argv: ["direct", "list"], cwd: "/outside", env: {}, request });
+    expect(list.exitCode).toBe(0);
+    expect(list.stdout).toContain("conv_1");
+    expect(list.stdout).toContain("Bob (1 unread)");
+
+    const read = await executeCli({
+      argv: ["direct", "read", "conv_1", "--before", "10", "--limit", "25"],
+      cwd: "/outside",
+      env: {},
+      request,
+    });
+    expect(read.exitCode).toBe(0);
+    expect(read.stdout).toContain("#2 Bob: See you at 5");
+    expect(read.stdout).toContain("--before 2");
+
+    const send = await executeCli({
+      argv: ["direct", "send", "conv_1", "On", "my", "way"],
+      cwd: "/outside",
+      env: {},
+      request,
+    });
+    expect(send.exitCode).toBe(0);
+    expect(send.stdout).toBe("Sent #3 in conv_1.\n");
+
+    const sendStdin = await executeCli({
+      argv: ["direct", "send", "conv_1", "--stdin", "--message-id", "retry_1"],
+      cwd: "/outside",
+      env: {},
+      readStdin: async () => "From stdin",
+      request,
+    });
+    expect(sendStdin.exitCode).toBe(0);
+
+    const mark = await executeCli({
+      argv: ["direct", "mark-read", "conv_1", "2"],
+      cwd: "/outside",
+      env: {},
+      request,
+    });
+    expect(mark.exitCode).toBe(0);
+    expect(mark.stdout).toBe("Marked conv_1 read through #2.\n");
+
+    const unblock = await executeCli({
+      argv: ["direct", "block", "conv_1", "--unblock"],
+      cwd: "/outside",
+      env: {},
+      request,
+    });
+    expect(unblock.exitCode).toBe(0);
+    expect(unblock.stdout).toBe("Unblocked conv_1.\n");
+
+    expect(sentRequests.map((r) => r.verb)).toEqual([
+      "directList",
+      "directRead",
+      "directSend",
+      "directSend",
+      "directMarkRead",
+      "directBlock",
+    ]);
+    expect(sentRequests[1]?.args).toMatchObject({
+      conversationId: "conv_1",
+      before: 10,
+      limit: 25,
+    });
+    expect(sentRequests[2]?.args).toMatchObject({ conversationId: "conv_1", body: "On my way" });
+    expect(sentRequests[3]?.args).toMatchObject({
+      conversationId: "conv_1",
+      body: "From stdin",
+      messageId: "retry_1",
+    });
+    expect(sentRequests[5]?.args).toMatchObject({ conversationId: "conv_1", blocked: false });
+  });
+
+  it("forwards DOHC_RUN_ID so desktop refuses calls from dispatched agent runs", async () => {
+    const request = vi.fn(async () => ({ ok: false, reason: "Refused during run." }));
+    const res = await executeCli({
+      argv: ["direct", "list"],
+      cwd: "/outside",
+      env: { DOHC_RUN_ID: "run_abc" },
+      request,
+    });
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        verb: "directList",
+        args: expect.objectContaining({ runId: "run_abc" }),
+      }),
+    );
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr).toContain("Refused during run.");
+  });
+});

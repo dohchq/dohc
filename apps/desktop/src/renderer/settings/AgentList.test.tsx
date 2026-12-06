@@ -1781,3 +1781,16 @@ it("shows the outside-dohc disclosure and opened-pages reach wording on personal
     "Grok Bot runs outside dohc. dohc limits what it reaches here, not what it does elsewhere.",
   );
 });
+
+it("defaults Allow CLI and MCP direct messages to off and saves opt-in toggle changes", async () => {
+  const onSave = vi.fn(async (settings: DesktopUserSettings) => ({
+    settings,
+    source: "stored" as const,
+  }));
+  renderList({ onSave });
+  const row = await screen.findByTestId("settings-row-allow-direct-message-tools");
+  const toggle = within(row).getByRole("switch", { name: "Allow CLI and MCP direct messages" });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  await userEvent.click(toggle);
+  expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ allowDirectMessageTools: true }));
+});

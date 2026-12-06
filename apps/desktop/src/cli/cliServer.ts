@@ -723,6 +723,41 @@ export interface CliToolInvocationEvent {
   durationMs: number;
 }
 
+export interface CliDirectPort {
+  allowed(): Promise<boolean> | boolean;
+  anyAgentRun(): boolean;
+  activeViewer(): Promise<{ viewerId: string; scope: string }>;
+  list(): Promise<{
+    viewerId: string;
+    conversations: import("@dohc/security-contract/direct-messages").DirectConversation[];
+    offline?: boolean;
+  }>;
+  history(
+    viewer: { viewerId: string; scope: string },
+    conversationId: string,
+    before?: number,
+    limit?: number,
+  ): Promise<
+    import("@dohc/security-contract/direct-messages").DirectMessagePage & { offline?: boolean }
+  >;
+  send(input: {
+    viewer: { viewerId: string; scope: string };
+    conversationId: string;
+    messageId: string;
+    body: string;
+  }): Promise<import("@dohc/security-contract/direct-messages").DirectSendResult>;
+  read(
+    viewer: { viewerId: string; scope: string },
+    conversationId: string,
+    seq: number,
+  ): Promise<void>;
+  block(
+    viewer: { viewerId: string; scope: string },
+    conversationId: string,
+    blocked: boolean,
+  ): Promise<void>;
+}
+
 export interface CliServerOptions {
   recordSuccess?(invocation: CliUsageInvocation): unknown;
   onToolInvoked?(event: CliToolInvocationEvent): unknown;
@@ -765,6 +800,7 @@ export interface CliServerOptions {
     download(): Promise<UpdateActionResult>;
     install(): Promise<UpdateActionResult>;
   };
+  direct?: CliDirectPort;
   // The app's reader for each declared verb. A verb without one is unavailable.
   reads?: Partial<DeclaredReaders<CliRegistryWorkspace>>;
   // Messages, reactions, and decisions go through the same module renderer
@@ -2642,6 +2678,13 @@ const DECLARED_WRITE_SHARE_RULES = mapNamed(
       ? DECLARED_OWN_ANSWERS[verb as OwnAnswerVerb]
       : admission.receivedShare,
 );
+const DIRECT_TOOLS_OFF =
+  'Direct message tools are turned off. Turn on "Allow CLI and MCP direct messages" in Settings › Agents to use them.';
+const DIRECT_RUN_REFUSED =
+  "Direct message tools can't run while a workspace agent run is active or from an agent run context.";
+const DIRECT_SHARE_REFUSED =
+  "Direct message tools can't run from a shared folder or received share.";
+
 // The type refuses a declared write's verb here, so a rule left behind cannot
 // replace the declared one.
 const HAND_WRITTEN_SHARE_RULES: {
@@ -2666,6 +2709,11 @@ const HAND_WRITTEN_SHARE_RULES: {
   linksResolve: "anywhere",
   accountDeletePreview: "anywhere",
   accountDelete: "anywhere",
+  directList: { answer: { ok: false as const, reason: DIRECT_SHARE_REFUSED } },
+  directRead: { answer: { ok: false as const, reason: DIRECT_SHARE_REFUSED } },
+  directSend: { answer: { ok: false as const, reason: DIRECT_SHARE_REFUSED } },
+  directMarkRead: { answer: { ok: false as const, reason: DIRECT_SHARE_REFUSED } },
+  directBlock: { answer: { ok: false as const, reason: DIRECT_SHARE_REFUSED } },
   accessRefresh: "anywhere",
   accessObject: "anywhere",
   accessSharing: "anywhere",
@@ -3302,6 +3350,90 @@ async function memberAppWrite<Result extends Record<string, unknown>>(
     return { ok: true, ...((await context.memberApps[action](input as never)) as Result) };
   } catch (error) {
     return pathFreeFailure(error, "dohc could not change workspace apps.");
+  }
+}
+
+const DIRECT_VERBS = [
+  "directList",
+  "directRead",
+  "directSend",
+  "directMarkRead",
+  "directBlock",
+] as const;
+type DirectRequest = Extract<CliRequest, { verb: (typeof DIRECT_VERBS)[number] }>;
+
+function isDirectRequest(request: CliRequest): request is DirectRequest {
+  return (DIRECT_VERBS as readonly string[]).includes(request.verb);
+}
+
+async function dispatchDirect(
+  request: DirectRequest,
+  options: CliServerOptions,
+  runSecret: string | undefined,
+): Promise<unknown> {
+  const direct = options.direct;
+  if (!direct) return { ok: false as const, reason: "Direct messages are unavailable here." };
+  if (
+    runSecret !== undefined ||
+    request.args.runId !== undefined ||
+    direct.anyAgentRun() ||
+    options.updates?.anyAgentRun()
+  )
+    return { ok: false as const, reason: DIRECT_RUN_REFUSED };
+  const workspace = await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
+  if (workspace?.readOnly) return { ok: false as const, reason: DIRECT_SHARE_REFUSED };
+  if (!(await direct.allowed())) return { ok: false as const, reason: DIRECT_TOOLS_OFF };
+  try {
+    if (request.verb === "directList") {
+      const listed = await direct.list();
+      return {
+        ok: true as const,
+        viewerId: listed.viewerId,
+        conversations: listed.conversations,
+        ...(listed.offline ? { offline: true } : {}),
+      };
+    }
+    const viewer = await direct.activeViewer();
+    if (request.verb === "directRead") {
+      const page = await direct.history(
+        viewer,
+        request.args.conversationId,
+        request.args.before,
+        request.args.limit,
+      );
+      return {
+        ok: true as const,
+        conversationId: page.conversationId,
+        messages: page.messages,
+        more: page.more,
+        ...(page.offline ? { offline: true } : {}),
+      };
+    }
+    if (request.verb === "directSend") {
+      const sent = await direct.send({
+        viewer,
+        conversationId: request.args.conversationId,
+        messageId: request.args.messageId ?? randomUUID().replaceAll("-", ""),
+        body: request.args.body,
+      });
+      return { ok: true as const, conversationId: sent.conversationId, seq: sent.seq };
+    }
+    if (request.verb === "directMarkRead") {
+      await direct.read(viewer, request.args.conversationId, request.args.seq);
+      return {
+        ok: true as const,
+        conversationId: request.args.conversationId,
+        seq: request.args.seq,
+      };
+    }
+    await direct.block(viewer, request.args.conversationId, request.args.blocked);
+    return {
+      ok: true as const,
+      conversationId: request.args.conversationId,
+      blocked: request.args.blocked,
+    };
+  } catch (error) {
+    return mcpFailure(error, "dohc could not complete the direct message request.");
   }
 }
 
@@ -6132,18 +6264,20 @@ export async function handleCliRequestLine(
         ? await watchMessages(request, options, runSecret, signal)
         : request.verb === "accountDeletePreview" || request.verb === "accountDelete"
           ? await dispatchAccount(request, options)
-          : request.verb === "workspaceStatus"
-            ? await dispatchWorkspaceStatus(request, options)
-            : isUpdateRequest(request)
-              ? await dispatchUpdate(request, options, runSecret)
-              : isDeclaredRequest(request)
-                ? await dispatchDeclaredRead(request, options, runSecret)
-                : await dispatch(
-                    request,
-                    await workspaceContextForRequest(request, options, runSecret),
-                    options,
-                    completion,
-                  );
+          : isDirectRequest(request)
+            ? await dispatchDirect(request, options, runSecret)
+            : request.verb === "workspaceStatus"
+              ? await dispatchWorkspaceStatus(request, options)
+              : isUpdateRequest(request)
+                ? await dispatchUpdate(request, options, runSecret)
+                : isDeclaredRequest(request)
+                  ? await dispatchDeclaredRead(request, options, runSecret)
+                  : await dispatch(
+                      request,
+                      await workspaceContextForRequest(request, options, runSecret),
+                      options,
+                      completion,
+                    );
     const result = parseCliResult(parsed.data.verb, unvalidated);
     const response = cliTransportResponseSchema.parse({
       protocolVersion: CLI_PROTOCOL_VERSION,

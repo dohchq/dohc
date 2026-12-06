@@ -21,7 +21,9 @@ const cut = (text: string, max: number) => {
 export function directNoticeRows(
   viewerId: string,
   conversations: readonly DirectConversation[],
+  options?: { offline?: boolean },
 ): NoticeRow[] {
+  if (options?.offline) return [];
   return conversations.flatMap(({ conversationId, person, last, unread }) => {
     if (unread === 0 || last.authorId === viewerId || person.blocked) return [];
     const name = cut(person.name ?? last.authorName ?? "Someone", NOTICE_SENDER_LABEL_MAX_CHARS);
