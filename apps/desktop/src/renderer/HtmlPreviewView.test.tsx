@@ -256,7 +256,7 @@ describe("an HTML file's Preview and Source", () => {
   it("runs no preview while the app list is pending, and opens an app's file on Source when it arrives", async () => {
     const user = userEvent.setup();
     const view = render(
-      <FileInspector workspaceId="ws-1" path="demo/pages/detail.html" inAppPending />,
+      <FileInspector workspaceId="ws-1" path="demo/pages/detail.html" appLookup="pending" />,
     );
     await screen.findByText("Loading…");
     expect(mode("Preview").getAttribute("aria-checked")).toBe("true");
@@ -271,7 +271,7 @@ describe("an HTML file's Preview and Source", () => {
 
   it("lets a person pick Source while the app list is pending, and runs a standalone file when it arrives", async () => {
     const user = userEvent.setup();
-    const view = render(<FileInspector workspaceId="ws-1" path="chart.html" inAppPending />);
+    const view = render(<FileInspector workspaceId="ws-1" path="chart.html" appLookup="pending" />);
     await screen.findByText("Loading…");
     await user.click(mode("Source"));
     expect(editorHidden()).toBe(false);
@@ -280,10 +280,32 @@ describe("an HTML file's Preview and Source", () => {
     view.rerender(<FileInspector workspaceId="ws-1" path="chart.html" />);
     expect(openedHtml()).toEqual([PAGE]);
 
-    const fresh = render(<FileInspector workspaceId="ws-1" path="other.html" inAppPending />);
+    const fresh = render(
+      <FileInspector workspaceId="ws-1" path="other.html" appLookup="pending" />,
+    );
     await within(fresh.container).findByText("Loading…");
     fresh.rerender(<FileInspector workspaceId="ws-1" path="other.html" />);
     await within(fresh.container).findByTitle("other.html");
+  });
+
+  it("waits for Run preview when the app list failed, with Source a click away", async () => {
+    const user = userEvent.setup();
+    render(<FileInspector workspaceId="ws-1" path="demo/pages/detail.html" appLookup="unknown" />);
+    await screen.findByRole("button", { name: "Run preview" });
+    expect(screen.queryByText("Loading…")).toBeNull();
+    expect(bridgeMock.visualPreview).not.toHaveBeenCalled();
+    await user.click(mode("Source"));
+    expect(editorHidden()).toBe(false);
+    expect(bridgeMock.visualPreview).not.toHaveBeenCalled();
+  });
+
+  it("keeps a running preview while the app list refreshes", async () => {
+    const view = render(<FileInspector workspaceId="ws-1" path="chart.html" />);
+    await screen.findByTitle("chart.html");
+    view.rerender(<FileInspector workspaceId="ws-1" path="chart.html" appLookup="pending" />);
+    expect(screen.getByTitle("chart.html")).toBeTruthy();
+    expect(screen.queryByText("Loading…")).toBeNull();
+    expect(openedHtml()).toEqual([PAGE]);
   });
 
   it("leaves other code files alone", async () => {

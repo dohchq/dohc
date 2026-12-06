@@ -18,14 +18,15 @@ export const VISUAL_PREVIEW_HEADERS = {
 } as const;
 
 const TOKEN_PATH = /^\/v\/([0-9a-f]{64})$/;
-// What may come before a page's first tag without changing its mode: a byte
-// order mark, space, comments, and the doctype.
-const PREAMBLE = /^﻿?(?:\s|<!--[\s\S]*?-->)*(?:<!doctype[^>]*>)?/i;
 
-// The page as served: WebRTC goes before anything of the page's own can run.
-export function withWebRtcBlocked(html: string): string {
-  const preamble = PREAMBLE.exec(html)![0];
-  return `${preamble}<script>${BLOCK_WEBRTC_SCRIPT}</script>${html.slice(preamble.length)}`;
+// The page as served: a frame preload never reaches a sandboxed child frame,
+// so a small page blocks WebRTC first, then replaces its own document with
+// the snapshot once parsed. The window and its blocked constructors carry
+// over; the snapshot parses untouched, keeping its mode and attributes.
+export function visualFramePage(html: string): string {
+  const snapshot = JSON.stringify(html).replaceAll("<", "\\u003c");
+  return `<!doctype html><script>${BLOCK_WEBRTC_SCRIPT}
+addEventListener("DOMContentLoaded", () => { document.open(); document.write(${snapshot}); document.close(); }, { once: true });</script>`;
 }
 type Entry = { senderId: number; workspaceId: string; html: string };
 export type VisualFrameNavigation = "admit" | "deny" | "not-visual";
@@ -47,7 +48,7 @@ export function createVisualPreviewHost() {
     } else if (request.method !== "GET" || !entry) {
       response.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end("Not found");
     } else {
-      response.writeHead(200, VISUAL_PREVIEW_HEADERS).end(withWebRtcBlocked(entry.html));
+      response.writeHead(200, VISUAL_PREVIEW_HEADERS).end(visualFramePage(entry.html));
     }
   };
 

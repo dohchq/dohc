@@ -1,3 +1,4 @@
+import type { AppLookup } from "./workbench/AppsSection";
 import type { SaveState } from "@dohc/workspace-contracts/save-state";
 import type { ReportButtonError } from "./collections/useAutomationButtons";
 import type { RecordHistoryTarget } from "./collections/useRecordHistory";
@@ -307,8 +308,9 @@ type FileInspectorProps = {
   appFolder?: string | null;
   // This file is inside an app's folder, so an HTML file opens on its source.
   inAppFolder?: boolean;
-  // The app list has not arrived, so an HTML file waits to run its preview.
-  inAppPending?: boolean;
+  // Whether this workspace's files are known to be in an app or not; an HTML
+  // file runs its preview by itself only when known.
+  appLookup?: AppLookup;
   onRunApp?: (folder: string) => void;
   pendingUndo?: PendingFileUndo;
   onPendingUndoConsumed?: (token: number) => void;
@@ -1188,7 +1190,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             onShare={onShareCurrentPath}
             onRun={runApp}
             inApp={!!props.inAppFolder || !!appFolder}
-            inAppPending={props.inAppPending}
+            appLookup={props.appLookup}
             receivedShare={props.receivedShare}
             registerSourceToggle={props.registerSourceToggle}
             onOpenExternally={() =>

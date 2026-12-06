@@ -12,6 +12,11 @@ export type AppsLoadState =
   | { status: "ready"; workspaceId: string; apps: SitePackageInfo[] }
   | { status: "failed"; workspaceId: string };
 
+// Whether the workspace's latest files are known to be in an app or not:
+// pending while their list is on its way, unknown when it failed or cannot
+// be read.
+export type AppLookup = "known" | "pending" | "unknown";
+
 export interface WorkspaceApps {
   state: AppsLoadState;
   retry: () => void;
@@ -34,8 +39,10 @@ export function useApps(
   filesSettledRevision: number,
   notices: AboutNotices,
   enabled: boolean,
-): WorkspaceApps {
+): WorkspaceApps & { lookup: AppLookup } {
   const [state, setState] = useState<AppsLoadState>({ status: "loading" });
+  // The settled files revision the last answer read.
+  const [answered, setAnswered] = useState<number | null>(null);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((current) => current + 1), []);
 
@@ -45,6 +52,7 @@ export function useApps(
       onSuccess: (result) => {
         notices.clear(appsIdentity(workspaceId));
         setState({ status: "ready", workspaceId, apps: result.sites });
+        setAnswered(filesSettledRevision);
       },
       onError: (error) => {
         setState({ status: "failed", workspaceId });
@@ -63,16 +71,19 @@ export function useApps(
   // always reads the workspace on screen.
   useEffect(() => () => notices.clear(appsIdentity(workspaceId)), [notices, workspaceId]);
 
-  return useMemo(
-    () => ({
-      state:
-        state.status !== "loading" && state.workspaceId !== workspaceId
-          ? { status: "loading" }
-          : state,
-      retry,
-    }),
-    [retry, state, workspaceId],
-  );
+  return useMemo(() => {
+    const shown: AppsLoadState =
+      state.status !== "loading" && state.workspaceId !== workspaceId
+        ? { status: "loading" }
+        : state;
+    const lookup: AppLookup =
+      !enabled || shown.status === "failed"
+        ? "unknown"
+        : shown.status === "ready" && answered === filesSettledRevision
+          ? "known"
+          : "pending";
+    return { state: shown, lookup, retry };
+  }, [answered, enabled, filesSettledRevision, retry, state, workspaceId]);
 }
 
 function appsIdentity(workspaceId: string): string {

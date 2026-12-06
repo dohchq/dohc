@@ -6,7 +6,7 @@ import {
   denyVisualPermissions,
   VISUAL_PREVIEW_HEADERS,
   VISUAL_PREVIEW_TOKEN_CAP,
-  withWebRtcBlocked,
+  visualFramePage,
 } from "./visualPreviewHost";
 
 function get(
@@ -57,7 +57,7 @@ describe("visual preview host", () => {
     expect(url.endsWith(token)).toBe(true);
     const response = await get(url);
     expect(response.status).toBe(200);
-    expect(response.body).toBe(withWebRtcBlocked(page));
+    expect(response.body).toBe(visualFramePage(page));
     for (const [name, value] of Object.entries(VISUAL_PREVIEW_HEADERS))
       expect(response.headers[name]).toBe(value);
     expect(response.headers["content-security-policy"]).toMatch(/^sandbox allow-scripts; /);
@@ -121,19 +121,20 @@ describe("visual preview host", () => {
     expect(host.isVisualUrl(url)).toBe(false);
   });
 
-  describe("WebRTC block", () => {
-    const block = `<script>${BLOCK_WEBRTC_SCRIPT}</script>`;
+  describe("served page", () => {
     it.each([
-      ["a doctype", "<!DOCTYPE html>", "<html lang='en'><script>go()</script>"],
-      [
-        "a byte order mark, space and comments",
-        "\uFEFF \n<!-- a --><!doctype html>",
-        "\n<!-- b --><svg onload='go()'/>",
-      ],
-      ["no doctype", "", "<script>go()</script>"],
-      ["only space", "  \n", "<p>hi</p>"],
-    ])("goes after %s and before the page's first tag", (_name, preamble, rest) => {
-      expect(withWebRtcBlocked(preamble + rest)).toBe(preamble + block + rest);
+      ["an abrupt comment", "<!--><script>go()</script><!-- -->"],
+      ["head attributes", `<!DOCTYPE html><html lang="en"><head data-theme="dark"></head></html>`],
+      ["a script end inside a string", `<script>"</script><script>go()</script>"</script>`],
+      ["a byte order mark and line separators", "\uFEFF<p>\u2028\u2029</p>\n<!-- x -->"],
+    ])("blocks WebRTC first, then writes %s back untouched", (_name, html) => {
+      const served = visualFramePage(html);
+      expect(served.startsWith(`<!doctype html><script>${BLOCK_WEBRTC_SCRIPT}\n`)).toBe(true);
+      // Nothing of the snapshot can close the script or open a tag.
+      expect(served.match(/</g)).toHaveLength(3);
+      expect(served.endsWith("</script>")).toBe(true);
+      const written = /document\.write\((".*")\); document\.close/s.exec(served)![1]!;
+      expect(JSON.parse(written)).toBe(html);
     });
   });
 

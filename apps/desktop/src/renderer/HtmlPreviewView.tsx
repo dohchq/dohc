@@ -5,6 +5,7 @@ import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { hasBlockingModal } from "./modalFocus";
 import { SandboxedVisualFrame } from "./SandboxedVisualFrame";
 import { TextEditorView } from "./TextEditorView";
+import type { AppLookup } from "./workbench/AppsSection";
 import { PendingState } from "./ui/PendingState";
 import { SegmentedControl, type SegmentedOption } from "./ui/SegmentedControl";
 
@@ -22,16 +23,22 @@ export const isHtmlPath = (path: string) => fileKindForPath(path) === HTML_FILE_
 export function HtmlPreviewView(
   props: ComponentProps<typeof TextEditorView> & {
     inApp?: boolean;
-    // The app list has not arrived: the preview waits to learn whether this
-    // file is an app's before it runs.
-    inAppPending?: boolean;
+    // Unless known, the preview waits while the app list is on its way, and
+    // waits for Run preview when it cannot come. Known by default.
+    appLookup?: AppLookup;
     receivedShare?: boolean;
     registerSourceToggle?: (toggle: (() => void) | null) => void;
     onOpenExternally?: () => void;
   },
 ) {
-  const { inApp, inAppPending, receivedShare, registerSourceToggle, onOpenExternally, ...text } =
-    props;
+  const {
+    inApp,
+    appLookup = "known",
+    receivedShare,
+    registerSourceToggle,
+    onOpenExternally,
+    ...text
+  } = props;
   // An app's file opens on its source until a person picks; the app list can
   // arrive after the file opens.
   const [chosen, setChosen] = useState<HtmlMode | null>(null);
@@ -48,7 +55,12 @@ export function HtmlPreviewView(
     registerSourceToggle(() => toggle.current());
     return () => registerSourceToggle(null);
   }, [registerSourceToggle]);
-  const waiting = mode === "preview" && chosen === null && !!inAppPending;
+  // The first answer decides; a refresh never stops a preview already shown.
+  const [decided, setDecided] = useState(false);
+  const waiting = !decided && mode === "preview" && chosen === null && appLookup === "pending";
+  useEffect(() => {
+    if (!waiting) setDecided(true);
+  }, [waiting]);
   // Focus in this view: Ctrl+/ toggles here, before the source editor's own
   // Ctrl+/ comments out a line. The shell takes it from anywhere else.
   return (
@@ -86,7 +98,7 @@ export function HtmlPreviewView(
               workspaceId={text.workspaceId}
               title={fileDisplayName(text.path)}
               mode="full"
-              autoRun={!receivedShare}
+              autoRun={!receivedShare && appLookup !== "unknown"}
               onOpenExternally={onOpenExternally}
             />
           ) : null

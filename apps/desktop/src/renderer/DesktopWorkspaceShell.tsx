@@ -3057,9 +3057,6 @@ function WorkspaceShell(props: {
       [...appFolders].some((root) => root === "." || root === "" || path.startsWith(`${root}/`)),
     [appFolders],
   );
-  // Until the app list arrives, no file is known to be outside an app.
-  const appListPending =
-    workspaceIsReady && !shareViewEnded && workspaceApps.state.status === "loading";
   const folderIcons = useMemo(() => {
     const icons = new Map<string, string>();
     const listed = workspaceApps.state;
@@ -7500,7 +7497,13 @@ function WorkspaceShell(props: {
       "next-tab": () => showAdjacentTab(1),
       "previous-tab": () => showAdjacentTab(-1),
       "new-editor-group-right": () => openEditorGroupRight(),
-      "toggle-markdown-source": () => toggleSource(wbRef.current.activeEditorGroup),
+      // A click in a visual frame never reaches its group, so focus inside
+      // one names the group it toggles.
+      "toggle-markdown-source": () =>
+        toggleSource(
+          document.activeElement?.closest<HTMLElement>("[data-editor-group-id]")?.dataset
+            .editorGroupId ?? wbRef.current.activeEditorGroup,
+        ),
       "share-file": () => {
         if (activeSharePath) onSharePath(activeSharePath);
       },
@@ -7713,7 +7716,11 @@ function WorkspaceShell(props: {
         return;
       // App-menu commands originate outside the modal; only keydown is guarded.
       if (isEditorMenuCommand(command)) sendToFocusedEditor(command);
-      else if (command === "command-palette") setPaletteOpen(true);
+      // Main forwards Show or hide source from a focused visual frame, whose
+      // group may not be the active one; a modal over it takes the key.
+      else if (command === "toggle-markdown-source") {
+        if (!hasBlockingModal()) runCommand(command);
+      } else if (command === "command-palette") setPaletteOpen(true);
       else if (isCommandAvailable(command, commandContext)) runCommand(command);
     });
   }, [commandContext, runCommand]);
@@ -10359,7 +10366,7 @@ function WorkspaceShell(props: {
                                       knownMarkdownFiles={markdownWikilinkFiles}
                                       appFolder={appEntries.get(path) ?? null}
                                       inAppFolder={inAppFolder(path)}
-                                      inAppPending={appListPending}
+                                      appLookup={workspaceApps.lookup}
                                       onRunApp={openAppTab}
                                       onButtonError={documentReports.onError}
                                       onButtonNotice={documentReports.onNotice}

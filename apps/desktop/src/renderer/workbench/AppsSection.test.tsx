@@ -48,6 +48,7 @@ type HarnessProps = {
   reveal?: boolean;
   onRevealed?: () => void;
   onHasApps?: (has: boolean) => void;
+  onLookup?: (lookup: string) => void;
 };
 
 const noop = () => undefined;
@@ -60,6 +61,7 @@ function Harness(props: HarnessProps) {
     props.enabled ?? true,
   );
   props.onHasApps?.(hasApps(apps));
+  props.onLookup?.(apps.lookup);
   const activeTab = props.activePath ?? null;
   const explorer: ExplorerProps = {
     workspaceId: props.workspaceId ?? "ws-apps",
@@ -257,6 +259,31 @@ describe("Home's Apps section", () => {
       await refetch.promise;
     });
     expect(screen.getByTestId("sites-count").textContent).toBe("2");
+  });
+
+  it("knows the apps only from an answer for the latest files", async () => {
+    const onLookup = vi.fn();
+    const refetch = deferred<{ sites: SitePackageInfo[] }>();
+    const view = render(<Harness enabled={false} onLookup={onLookup} />);
+    expect(onLookup).toHaveBeenLastCalledWith("unknown");
+    view.rerender(<Harness onLookup={onLookup} />);
+    expect(onLookup).toHaveBeenLastCalledWith("pending");
+    await screen.findByText("Client Portal");
+    expect(onLookup).toHaveBeenLastCalledWith("known");
+
+    bridgeMock.listSites.mockReturnValueOnce(refetch.promise);
+    view.rerender(<Harness filesSettledRevision={1} onLookup={onLookup} />);
+    expect(onLookup).toHaveBeenLastCalledWith("pending");
+    await act(async () => {
+      refetch.resolve({ sites: [app, docs] });
+      await refetch.promise;
+    });
+    expect(onLookup).toHaveBeenLastCalledWith("known");
+
+    bridgeMock.listSites.mockRejectedValueOnce(new Error("App scan failed"));
+    view.rerender(<Harness filesSettledRevision={2} onLookup={onLookup} />);
+    await screen.findByTestId("sites-failed");
+    expect(onLookup).toHaveBeenLastCalledWith("unknown");
   });
 
   it("does not reload detected apps for an unchanged settled files revision", async () => {
