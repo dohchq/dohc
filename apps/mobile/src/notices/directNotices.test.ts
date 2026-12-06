@@ -22,7 +22,7 @@ describe("presentDirectNotices", () => {
     expect(presentDirectNotices("u-1", [conv()], false, vi.fn())).toEqual([]);
   });
 
-  it("derives unread non-blocked incoming DMs and invokes onOpen with conversationId, seq, and name", () => {
+  it("derives unread non-blocked DMs including when the viewer replied on another device", () => {
     const onOpen = vi.fn();
     const rows = presentDirectNotices(
       "u-1",
@@ -34,14 +34,20 @@ describe("presentDirectNotices", () => {
           person: { personId: "u-3", name: "Pat", blocked: true },
         }),
         conv({
-          conversationId: "c-self",
-          last: { ...conv().last, authorId: "u-1" },
+          conversationId: "c-self-multi",
+          last: { ...conv().last, seq: 5, authorId: "u-1", authorName: "Me", body: "My reply" },
+          unread: 2,
+        }),
+        conv({
+          conversationId: "c-self-one",
+          last: { ...conv().last, seq: 6, authorId: "u-1", authorName: "Me", body: "My reply" },
+          unread: 1,
         }),
       ],
       true,
       onOpen,
     );
-    expect(rows).toHaveLength(1);
+    expect(rows).toHaveLength(3);
     expect(rows[0]).toMatchObject({
       id: "direct:c-1:4",
       direct: { conversationId: "c-1", seq: 4 },
@@ -52,6 +58,20 @@ describe("presentDirectNotices", () => {
       read: false,
       open: "open",
       dismissible: true,
+    });
+    expect(rows[1]).toMatchObject({
+      id: "direct:c-self-multi:5",
+      direct: { conversationId: "c-self-multi", seq: 5 },
+      senderLabel: "Sam",
+      title: "Sam messaged you",
+      body: "2 unread messages",
+    });
+    expect(rows[2]).toMatchObject({
+      id: "direct:c-self-one:6",
+      direct: { conversationId: "c-self-one", seq: 6 },
+      senderLabel: "Sam",
+      title: "Sam messaged you",
+      body: "1 unread message",
     });
     rows[0]!.onOpen?.();
     expect(onOpen).toHaveBeenCalledWith("c-1", 4, "Sam");

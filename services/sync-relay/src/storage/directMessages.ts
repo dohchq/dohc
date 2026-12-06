@@ -391,7 +391,12 @@ export function readDirectPushMessage(
     .get(conversationId, seq);
   if (!row) return null;
   const authorUserId = String(row.author_user_id);
-  if (authorUserId === recipientUserId || blocks(storage, recipientUserId, authorUserId))
+  if (
+    authorUserId === recipientUserId ||
+    accountIsFenced(storage, authorUserId) ||
+    !isPerson(storage, conversationId, authorUserId) ||
+    blocks(storage, recipientUserId, authorUserId)
+  )
     return null;
   return {
     conversationId,

@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { Platform } from "react-native";
-import { useAccount, useSignIn } from "../account/AccountProvider";
+import { useAccount, useDirectState, useSignIn } from "../account/AccountProvider";
 import { phoneWrites } from "../server/phoneWrites";
 import type { FeedState } from "../server/workspaceData";
 import type { Cover } from "./failureReports";
@@ -30,23 +30,29 @@ export function useCover(store = false): Cover | null {
   );
 }
 
-/** Reads again what failed: the open workspace's views and feed, Notices, Apps and Collections, and its outbox. */
+/** Reads again what failed: the open workspace's views and feed, Notices, direct messages, Apps and Collections, and its outbox. */
 export function useReconnect(): () => void {
-  const { data, notices, apps, collections, outbox } = useAccount();
+  const { data, notices, direct, apps, collections, outbox } = useAccount();
   const signIn = useSignIn();
   return useCallback(() => {
     data?.retryFailed();
     void notices?.refresh();
+    if (direct?.state().problem) direct.retry();
+    else void direct?.refresh();
     if (apps?.state().problem) void apps.refresh();
     if (collections?.state().problem) void collections.refresh();
     const scope = { origin: signIn.origin, accountId: signIn.userId };
     if (phoneWrites && data) outbox.wake({ ...scope, workspaceId: data.workspaceId });
-  }, [data, notices, apps, collections, outbox, signIn]);
+  }, [data, notices, direct, apps, collections, outbox, signIn]);
 }
 
-/** While the open workspace's server doesn't answer, on iOS: Try again for everything that failed. Else null. */
+/** While the server doesn't answer (open workspace or zero-workspace direct messages), on iOS: Try again. Else null. */
 export function useServerUnreachable(): { retry(): void } | null {
-  const offline = useCover()?.reach === "offline";
+  const { data } = useAccount();
+  const { state: directState } = useDirectState();
+  const coverOffline = useCover()?.reach === "offline";
+  const directOffline =
+    Platform.OS === "ios" && !data && !directState.live && directState.problem === "offline";
   const retry = useReconnect();
-  return offline ? { retry } : null;
+  return coverOffline || directOffline ? { retry } : null;
 }

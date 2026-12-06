@@ -30,6 +30,7 @@ export const ChatRow = memo(function ChatRow({
   // An agent that gave no name is "Agent", as on the desktop.
   const name = row.kind === "agent" && row.name.trim() === "" ? chatWords.unnamedAgent : row.name;
   const tone = textTone(row, theme);
+  const quiet = Boolean(row.muted || row.blocked);
   return (
     <Pressable
       {...press.handlers}
@@ -41,7 +42,7 @@ export const ChatRow = memo(function ChatRow({
       <Leading row={row} theme={theme} pressed={press.pressed} />
       <Text
         numberOfLines={1}
-        style={[styles.name, { color: tone, fontWeight: row.unread && !row.muted ? "700" : "400" }]}
+        style={[styles.name, { color: tone, fontWeight: row.unread && !quiet ? "700" : "400" }]}
       >
         {name}
       </Text>
@@ -64,7 +65,7 @@ export const ChatRow = memo(function ChatRow({
           />
         </View>
       ) : null}
-      {row.unread && !row.muted && !row.count ? (
+      {row.unread && !quiet && !row.count ? (
         <View style={styles.trailing}>
           <View style={[styles.dot, { backgroundColor: theme.ink }]} />
         </View>
@@ -127,7 +128,7 @@ function Leading({ row, theme, pressed }: { row: ChatRowData; theme: Theme; pres
 }
 
 function textTone(row: ChatRowData, theme: Theme) {
-  if (row.muted) return theme.subtle;
+  if (row.muted || row.blocked) return theme.subtle;
   return row.unread ? theme.ink : theme.muted;
 }
 

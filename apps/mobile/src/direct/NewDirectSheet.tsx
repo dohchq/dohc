@@ -1,12 +1,13 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { useRouter } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { useShownWorkspaces } from "../chats/Workspaces";
+import { useVisible } from "../conversation/useVisible";
 import { haptics } from "../haptics";
 import { shownProblem } from "../server/client";
-import { directInitials, type DirectMemberEntry } from "../server/directStore";
+import { createDirectPicker, directInitials, type DirectMemberEntry } from "../server/directStore";
 import { serverName } from "../server/origin";
 import { useTheme, workspaceMarkFills } from "../theme";
 import { pressFill, ripple, TOUCH } from "../touch";
@@ -25,6 +26,9 @@ export function NewDirectSheet() {
   const { workspaces } = useShownWorkspaces();
   const theme = useTheme();
   const router = useRouter();
+  const visible = useVisible();
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const server = serverName(signIn.origin);
   const [rosters, setRosters] = useState<readonly Roster[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -66,43 +70,29 @@ export function NewDirectSheet() {
     return () => controller.abort();
   }, [direct, signIn, workspaces, server, attempt]);
 
-  const pick = useCallback(
-    async (entry: DirectMemberEntry) => {
-      if (!direct || busy) return;
-      setBusy(true);
-      setError(null);
-      try {
-        const res = await direct.resolvePerson({
-          workspaceId: entry.workspaceId,
-          memberId: entry.memberId,
-        });
-        if (!signIn.isCurrent()) return;
-        haptics.tick();
-        const name = res.person.name ?? entry.name ?? "Someone";
-        router.replace(
-          res.conversationId !== null
-            ? { pathname: "/direct/[id]", params: { id: res.conversationId, name } }
-            : {
-                pathname: "/direct/[id]",
-                params: {
-                  id: "new",
-                  workspaceId: entry.workspaceId,
-                  memberId: entry.memberId,
-                  name,
-                  blocked: res.person.blocked ? "1" : "0",
-                },
-              },
-        );
-      } catch (cause) {
-        if (!signIn.isCurrent()) return;
-        const p = shownProblem(cause);
-        setError(p ? accountWords.problem(p, server) : "dohc could not start this message.");
-      } finally {
-        setBusy(false);
-      }
-    },
-    [direct, busy, signIn, router, server],
+  const picker = useMemo(
+    () =>
+      direct
+        ? createDirectPicker({
+            resolve: (pick, signal) => direct.resolvePerson(pick, signal),
+            isCurrent: () => signIn.isCurrent() && visibleRef.current,
+            onBusy: (next) => {
+              setBusy(next);
+              if (next) setError(null);
+            },
+            onOpen: (target) => {
+              haptics.tick();
+              router.replace(target);
+            },
+            onError: (cause) => {
+              const p = shownProblem(cause);
+              setError(p ? accountWords.problem(p, server) : "dohc could not start this message.");
+            },
+          })
+        : null,
+    [direct, signIn, router, server],
   );
+  useEffect(() => () => picker?.cancel(), [picker]);
 
   return (
     <ScrollView contentContainerStyle={styles.sheet}>
@@ -140,7 +130,7 @@ export function NewDirectSheet() {
                   key={`${person.workspaceId}:${person.memberId}`}
                   entry={person}
                   busy={busy}
-                  onPick={pick}
+                  onPick={(entry) => void picker?.pick(entry)}
                 />
               ))}
             </View>

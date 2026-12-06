@@ -24,7 +24,14 @@ import {
   DIRECT_SEND_RATE_LIMIT,
   DIRECT_SEND_RATE_WINDOW_MS,
   DIRECT_STORED_BYTES_LIMIT,
+  readDirectPushMessage,
 } from "./storage/directMessages";
+import {
+  claimPushDelivery,
+  nextPushDeliveryAt,
+  PUSH_DELIVERY_EXPIRY_MS,
+  PUSH_DELIVERY_LEASE_MS,
+} from "./storage/pushDeliveries";
 import { closeTestStorages, json, jsonBody, request, testHandler, testStorage } from "./testing";
 
 afterEach(closeTestStorages);
@@ -650,5 +657,107 @@ describe("direct message routes", () => {
     ).toBe(200);
     expect(await sender.runOnce()).toBe(true);
     expect(delivered).toHaveLength(2);
+  });
+
+  it("drops queued or in-flight DM pushes when the author is fenced or deleted, while keeping history for the recipient", async () => {
+    const nowMs = 1_000_000;
+    const { h, storage } = await seed({ apnsConfigured: true, nowMs: () => nowMs });
+    const context = storage as unknown as StorageContext;
+    const ana = await member(h, "ana");
+    storage.bindPushDevice({
+      userId: "ana",
+      sessionId: "ana-phone",
+      sessionExpiresAtMs: nowMs + 1_000_000,
+      token: "cd".repeat(32),
+      environment: "sandbox",
+      topic: "com.example.phone",
+      accountName: "Ana",
+      nowMs,
+    });
+    const delivered: string[] = [];
+    const apns = {
+      config: { topic: "com.example.phone", environments: new Set(["sandbox" as const]) },
+      open: async () => ({
+        send: async (_token: string, _headers: unknown, payload: string) => {
+          delivered.push(payload);
+          return { status: 200, timestampMs: null };
+        },
+      }),
+      forgetToken: () => {},
+      close: async () => {},
+    } as unknown as ApnsClient;
+    const sender = createPushSender({
+      storage: context,
+      config: undefined,
+      apns,
+      sessionIsValid: async () => true,
+      lookupAccountName: () => "Owner Name",
+      now: () => nowMs,
+    });
+
+    const conversationId = await sent(h, OWNER, pick(ana), "Before deletion");
+    const key = "account-deletion-key-at-least-32-bytes";
+    initializeAccountDeletion(context, key);
+    const { manifest } = fenceAccount(context, key, OWNER, `${OWNER}@dohc.test`);
+    // Fenced author's outbound queued DM pushes are purged AND dispatch-time read refuses them.
+    expect(await sender.runOnce()).toBe(false);
+    expect(delivered).toHaveLength(0);
+    expect(readDirectPushMessage(context, conversationId, 1, "ana")).toBeNull();
+    purgeAccountRows(
+      context,
+      OWNER,
+      `${OWNER}@dohc.test`,
+      manifest ?? { workspaces: [], shareIds: [], datasets: [], grantIds: [], publicationIds: [] },
+    );
+    expect(readDirectPushMessage(context, conversationId, 1, "ana")).toBeNull();
+    // History stays readable for the surviving participant.
+    expect(await bodies(h, "ana", conversationId)).toEqual(["Before deletion"]);
+  });
+
+  it("schedules nextPushDeliveryAt at the DM lease expiry when a workspace push waits on an in-flight DM lease", async () => {
+    const nowMs = 2_000_000;
+    const { h, storage } = await seed({ apnsConfigured: true, nowMs: () => nowMs });
+    const context = storage as unknown as StorageContext;
+    const ana = await member(h, "ana");
+    const binding = storage.bindPushDevice({
+      userId: "ana",
+      sessionId: "ana-phone",
+      sessionExpiresAtMs: nowMs + 1_000_000,
+      token: "ef".repeat(32),
+      environment: "sandbox",
+      topic: "com.example.phone",
+      accountName: "Ana",
+      nowMs,
+    });
+    // Queue a DM push first (created_at_ms = nowMs), then a workspace push slightly later.
+    await sent(h, OWNER, pick(ana), "First DM");
+    context.db
+      .prepare(
+        `INSERT INTO sync_relay_push_deliveries (
+          delivery_id, workspace_id, thread_id, message_id, relay_seq,
+          account_user_id, installation_id, generation, reason, state,
+          attempts, created_at_ms, expires_at_ms, available_at_ms, sender_key
+        ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 'mention', 'pending', 0, ?, ?, ?, ?)`,
+      )
+      .run(
+        "ws-del-1",
+        WORKSPACE,
+        "thread-1",
+        "msg-ws-1",
+        1,
+        "ana",
+        binding.generation,
+        nowMs + 1,
+        nowMs + PUSH_DELIVERY_EXPIRY_MS,
+        nowMs,
+        `user:${OWNER}`,
+      );
+
+    // Unified scheduling picks the earlier DM push first, holds the recipient's lease,
+    // blocks the workspace push from claiming, and schedules the next wake at lease expiry.
+    const claimed = claimPushDelivery(context, nowMs);
+    expect(claimed?.direct).toBeDefined();
+    expect(claimPushDelivery(context, nowMs)).toBeNull();
+    expect(nextPushDeliveryAt(context, nowMs)).toBe(nowMs + PUSH_DELIVERY_LEASE_MS);
   });
 });

@@ -1,8 +1,15 @@
 import type { DirectConversation, DirectMessage } from "@dohc/security-contract/direct-messages";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { presentDirectNotices } from "../notices/directNotices";
 import { createCacheRows } from "./cacheRows";
-import { createServerClient, type Fetch } from "./client";
-import { createDirectStore, directShownThrough, mergeDirectPage } from "./directStore";
+import { createServerClient, ServerError, type Fetch } from "./client";
+import {
+  createDirectPicker,
+  createDirectStore,
+  directShownThrough,
+  mergeDirectPage,
+  visibleDirectReadSeq,
+} from "./directStore";
 import { keptDisk } from "./testKeptDisk";
 import { createReadCache, directCacheScope } from "./workspaceData";
 
@@ -261,7 +268,7 @@ describe("DirectStore", () => {
       return okJson({ ok: true });
     };
     const signIn = makeSignIn(fetch);
-    const store = createDirectStore({ signIn });
+    const store = createDirectStore({ signIn, writes: true });
     await store.refresh();
 
     // Idempotent messageId stays stable until sent() clears it.
@@ -292,9 +299,205 @@ describe("DirectStore", () => {
     // listWorkspaceMembers excludes self and non-active entries.
     const members = await store.listWorkspaceMembers("ws-1");
     expect(members).toEqual([
-      { workspaceId: "ws-1", memberId: "m-sam", name: "Sam", paletteSlot: 2, role: "member" },
+      { workspaceId: "ws-1", memberId: "m-sam", name: "Sam", paletteSlot: 2 },
     ]);
     store.stop();
+  });
+
+  it("marks DM state offline on failed list refresh and activity poll, clears live Notices while keeping cache readable, and refreshes on reconnect", async () => {
+    const disk = keptDisk();
+    const cacheRows = createCacheRows(disk.cache.launch());
+    const c1 = conversation("c-1", 2, "Cached hello", 1);
+    let online = true;
+    let listCalls = 0;
+    const sleepers: Array<() => void> = [];
+    const activityPending: Array<() => void> = [];
+    const fetch: Fetch = (url, init) => {
+      if (!online) return Promise.reject(new Error("offline"));
+      if (url.endsWith("/sync/direct/conversations")) {
+        listCalls += 1;
+        return okJson({ revision: 3, conversations: [c1] });
+      }
+      if (url.includes("/conversations/c-1/messages")) {
+        return okJson({ conversationId: "c-1", messages: [c1.last], more: false });
+      }
+      return new Promise((_resolve, reject) => {
+        activityPending.push(() => reject(new Error("offline")));
+        init.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+    };
+    const signIn = makeSignIn(fetch);
+    const store = createDirectStore({
+      signIn,
+      cache: cacheRows,
+      sleep: (_ms, signal) =>
+        new Promise((resolve, reject) => {
+          sleepers.push(resolve);
+          signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        }),
+    });
+
+    await store.refresh();
+    await store.readMessages("c-1");
+    await cacheRows.flush();
+    expect(store.state().live).toBe(true);
+    expect(
+      presentDirectNotices(USER, store.state().conversations, store.state().live, vi.fn()),
+    ).toHaveLength(1);
+
+    // Failed list refresh flips live -> false while keeping cached conversations and messages readable.
+    online = false;
+    await store.refresh();
+    expect(store.state().live).toBe(false);
+    expect(store.state().problem).toBe("offline");
+    expect(store.state().conversations).toEqual([c1]);
+    expect(
+      presentDirectNotices(USER, store.state().conversations, store.state().live, vi.fn()),
+    ).toEqual([]);
+    expect((await store.cachedMessages("c-1"))?.messages).toEqual([c1.last]);
+
+    // Reconnect restores live state even when revision is unchanged (3).
+    online = true;
+    await store.refresh();
+    expect(store.state().live).toBe(true);
+    expect(store.state().problem).toBeNull();
+
+    // Failed activity poll also flips live -> false and triggers a full list refresh on reconnect.
+    store.resume();
+    await vi.waitFor(() => {
+      expect(activityPending.length).toBeGreaterThan(0);
+    });
+    const callsBeforeDisconnect = listCalls;
+    online = false;
+    activityPending.pop()?.();
+    await vi.waitFor(() => {
+      expect(store.state().live).toBe(false);
+      expect(store.state().problem).toBe("offline");
+      expect(sleepers.length).toBeGreaterThan(0);
+    });
+    online = true;
+    sleepers.pop()?.();
+    await vi.waitFor(() => {
+      expect(store.state().live).toBe(true);
+      expect(store.state().problem).toBeNull();
+      expect(listCalls).toBeGreaterThan(callsBeforeDisconnect);
+    });
+    store.stop();
+  });
+
+  it("prevents a slower older newest-page read from overwriting newer history in cache.db", async () => {
+    const disk = keptDisk();
+    const cacheRows = createCacheRows(disk.cache.launch());
+    const resolvers: Array<(page: unknown) => void> = [];
+    const fetch: Fetch = () =>
+      new Promise((resolve) => {
+        resolvers.push((body) => resolve({ status: 200, json: async () => body }));
+      });
+    const signIn = makeSignIn(fetch);
+    const store = createDirectStore({ signIn, cache: cacheRows });
+
+    const olderReq = store.readMessages("c-1");
+    const newerReq = store.readMessages("c-1");
+    expect(resolvers).toHaveLength(2);
+
+    const newerPage = {
+      conversationId: "c-1",
+      messages: [conversation("c-1", 2, "newer").last],
+      more: false,
+    };
+    const olderPage = {
+      conversationId: "c-1",
+      messages: [conversation("c-1", 1, "older").last],
+      more: false,
+    };
+    // Resolve newer first, then older slower response second.
+    resolvers[1]!(newerPage);
+    await newerReq;
+    resolvers[0]!(olderPage);
+    await olderReq;
+    await cacheRows.flush();
+
+    expect(await store.cachedMessages("c-1")).toEqual(newerPage);
+    store.stop();
+  });
+
+  it("refuses sendMessage and setBlocked without network calls when phone writes are disabled", async () => {
+    const calls: string[] = [];
+    const fetch: Fetch = (url) => {
+      calls.push(url);
+      return okJson({ ok: true });
+    };
+    const signIn = makeSignIn(fetch);
+    const store = createDirectStore({ signIn, writes: false });
+
+    await expect(
+      store.sendMessage({ conversationId: "c-1", messageId: "m-1", body: "hi" }),
+    ).rejects.toSatisfy((e: unknown) => e instanceof ServerError && e.problem === "refused");
+    await expect(store.setBlocked("c-1", true)).rejects.toSatisfy(
+      (e: unknown) => e instanceof ServerError && e.problem === "refused",
+    );
+    expect(calls).toEqual([]);
+    store.stop();
+  });
+
+  it("gates read marks on screen visibility and viewable messages", () => {
+    const m = (seq: number): DirectMessage => ({
+      seq,
+      messageId: `m-${seq}`,
+      authorId: "u-2",
+      authorName: "Sam",
+      body: `msg-${seq}`,
+      createdAtMs: seq * 1000,
+    });
+    const msgs = [m(1), m(2), m(3)];
+    // Never marks read when unfocused/backgrounded or before any item is viewable.
+    expect(visibleDirectReadSeq(msgs, new Set(["m-3"]), false)).toBe(0);
+    expect(visibleDirectReadSeq(msgs, new Set(), true)).toBe(0);
+    // Marks only through the highest viewable message, leaving offscreen newer messages unread.
+    expect(visibleDirectReadSeq(msgs, new Set(["m-1", "m-2"]), true)).toBe(2);
+    expect(visibleDirectReadSeq(msgs, new Set(["m-3"]), true)).toBe(3);
+    // Respects contiguous shown-through watermark across gaps.
+    expect(visibleDirectReadSeq([m(1), m(2), m(4)], new Set(["m-4"]), true)).toBe(0);
+    expect(visibleDirectReadSeq([m(1), m(2), m(4)], new Set(["m-2", "m-4"]), true)).toBe(2);
+  });
+
+  it("aborts in-flight person lookup and suppresses navigation when the new-message sheet dismisses", async () => {
+    let seenSignal: AbortSignal | null = null;
+    let resolveLookup!: (value: {
+      conversationId: string | null;
+      person: { personId: string; name: string | null; blocked: boolean };
+    }) => void;
+    const onOpen = vi.fn();
+    const onError = vi.fn();
+    const picker = createDirectPicker({
+      resolve: (_pick, signal) => {
+        seenSignal = signal;
+        return new Promise((resolve) => {
+          resolveLookup = resolve;
+        });
+      },
+      isCurrent: () => true,
+      onOpen,
+      onError,
+    });
+
+    const pending = picker.pick({
+      workspaceId: "ws-1",
+      memberId: "m-sam",
+      name: "Sam",
+      paletteSlot: 1,
+    });
+    expect(seenSignal).not.toBeNull();
+    picker.cancel();
+    expect(seenSignal!.aborted).toBe(true);
+
+    resolveLookup({
+      conversationId: "c-1",
+      person: { personId: "u-2", name: "Sam", blocked: false },
+    });
+    await pending;
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it("merges pages cleanly and computes unbroken shown-through watermark", () => {
