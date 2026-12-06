@@ -330,6 +330,7 @@ export const AppFrontendDiagnostic = z
       "step_text_mismatch",
       "external_network_blocked",
       "verification_timeout",
+      "collection_rules_unavailable",
     ]),
     severity: z.enum(["error", "warning"]),
     detail: z.string().min(1).max(240).optional(),
@@ -537,6 +538,7 @@ export const PERSONAL_APP_ACTIONS: ReadonlySet<OwnerAppPublicationRequest["actio
   "listLocal",
   "checkLocal",
   "launchLocal",
+  "verifyFrontend",
   "withdraw",
 ]);
 const collectionAccess = z.enum(["view", "comment", "edit"]);

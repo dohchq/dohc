@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
 import { serveFetchHandler } from "@dohc/service-http";
+import { compileDatasetOperations } from "@dohc/app-backend-runtime/dataset-compiler";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { fixture, limits } from "../../../../services/sync-relay/src/datasetTestFixture";
@@ -15,6 +16,7 @@ import { createLocalAppLaunchHost } from "./localAppLaunch";
 import { createNamedDatasetData } from "./namedDataset";
 import { createPersonalAppPublication, createPersonalApps, personalAppEdits } from "./personalApps";
 import type { CloudCredentials } from "./cloudCredentialStore";
+import type { AppFrontendBrowserVerifyInput } from "../window/appFrontendVerifyBrowser";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const reads = vi.hoisted(() => [] as string[]);
@@ -70,6 +72,7 @@ function collection(n: number, name: string, folder: string): DatasetDefinition 
       ["edit", "helper", false],
       ["audit", "owner", true],
       ["remove", "helper", false],
+      ["whoami", "helper", true],
     ].map(([operation, access, readOnly], index) => ({
       operationId: id(n + 4 + index),
       name: operation as string,
@@ -99,7 +102,7 @@ async function memberWorkspace() {
   const actor = { kind: "named" as const, workspaceId: "w", userId: "owner" };
   const schemaSql = `CREATE TABLE trips(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL);
     INSERT INTO trips VALUES('a','Kyoto');`;
-  const operationSource = `globalThis.operations={read(ctx){const rows=ctx.db.query('SELECT id,name FROM trips ORDER BY id');return {rows,count:rows.length,nextCursor:null};},edit(){return null;},remove(){return null;},audit(){return {rows:[],count:0,nextCursor:null};}};`;
+  const operationSource = `globalThis.operations={read(ctx){const rows=ctx.db.query('SELECT id,name FROM trips ORDER BY id');return {rows,count:rows.length,nextCursor:null};},edit(ctx){return {caller:ctx.caller.kind,access:ctx.caller.access};},whoami(ctx){return {caller:ctx.caller.kind,access:ctx.caller.access};},remove(){return null;},audit(){return {rows:[],count:0,nextCursor:null};}};`;
   const trips = collection(1, "Trips", "trips"),
     budget = collection(21, "Budget", "budget");
   const revisions = [trips, budget].map((definition) =>
@@ -120,7 +123,7 @@ async function memberWorkspace() {
     grant: {
       revision: 1,
       revisionSha256: revisions[0]!.revisionSha256,
-      operationIds: [id(5), id(6)],
+      operationIds: [id(5), id(6), id(9)],
       discover: true,
     },
   });
@@ -169,8 +172,9 @@ async function memberWorkspace() {
     role: "member",
     reach: undefined as unknown,
   };
-  const workspace = { workspaceId: "local", shareView };
-  const data = () =>
+  const workspace = { workspaceId: "local", shareView, rootPath: "D:/Team Drive/ws" };
+  const memberCalls: string[] = [];
+  const named = () =>
     createNamedDatasetData({
       workspaceId: "local",
       shareView,
@@ -192,19 +196,46 @@ async function memberWorkspace() {
         return body;
       },
     });
+  const data = () => {
+    const member = named();
+    return {
+      ...member,
+      describe: (datasetId: string) => (memberCalls.push("describe"), member.describe(datasetId)),
+      invoke: ((input) => (
+        memberCalls.push("invoke"),
+        member.invoke(input)
+      )) as typeof member.invoke,
+    };
+  };
   const synced: string[] = [];
-  const adapter = sourceCaptureAdapter(
-    new Map([
-      ["trips/dataset.json", JSON.stringify(trips)],
-      ["budget/dataset.json", JSON.stringify(budget)],
-    ]),
-    {
-      workspaceId: "local",
-      onRequest(_method, params) {
-        if (Array.isArray(params.paths)) synced.push(...(params.paths as string[]));
-      },
-    },
+  const sources = new Map([
+    ["trips/dataset.json", JSON.stringify(trips)],
+    ["trips/schema.sql", schemaSql],
+    ["trips/actions.js", operationSource],
+    ["budget/dataset.json", JSON.stringify(budget)],
+    ["budget/schema.sql", schemaSql],
+    ["budget/actions.js", operationSource],
+  ]);
+  const compileDataset = vi.fn((source: string, path: string) =>
+    compileDatasetOperations(source, path),
   );
+  const runBrowser = vi.fn(async (_input: AppFrontendBrowserVerifyInput) => ({
+    ok: true,
+    stage: "complete" as const,
+    startupOk: true,
+    stepsOk: true,
+    handshake: { delivered: true, messageCount: 1 },
+    brokerCalls: [],
+    steps: [],
+    diagnostics: [],
+    externalRequestsBlocked: 0,
+  }));
+  const adapter = sourceCaptureAdapter(sources, {
+    workspaceId: "local",
+    onRequest(_method, params) {
+      if (Array.isArray(params.paths)) synced.push(...(params.paths as string[]));
+    },
+  });
   const lifetime = new AbortController();
   cleanups.push(async () => lifetime.abort());
   const apps = createPersonalApps({
@@ -252,6 +283,7 @@ async function memberWorkspace() {
       withAdapter: async (_workspace, work) => work(adapter),
       compile: (request) => compileClosedApp(request),
       openFolder,
+      verify: () => ({ compileDataset, datasetRuntime: {}, runBrowser }),
     }),
   });
   const invoke = async (request: Record<string, unknown>) =>
@@ -286,10 +318,28 @@ async function memberWorkspace() {
     if (published.kind !== "published") throw new Error("Not approved");
     return { prepared, publicationId: published.publicationId };
   };
+  const grantBudget = () =>
+    host.setDataGrant(actor, {
+      workspaceId: "w",
+      datasetId: budget.datasetId,
+      grantId: "ana-grant",
+      grant: {
+        revision: 1,
+        revisionSha256: revisions[1]!.revisionSha256,
+        operationIds: [id(25)],
+        discover: true,
+      },
+    });
   return {
     f,
     directory,
     shareView,
+    grantBudget,
+    sources,
+    operationSource,
+    memberCalls,
+    compileDataset,
+    runBrowser,
     apps,
     synced,
     invoke,
@@ -429,7 +479,6 @@ it("keeps the owner's publishing actions refused in a joined workspace, and Pers
     { action: "createLink", appRoot: "trip", operationId: id(91) },
     { action: "prepare", appRoot: "trip", shareId: "s", grantId: "ana-grant" },
     { action: "approve", approvalId: id(92), candidateDigest: hash },
-    { action: "verifyFrontend", appRoot: "trip" },
     { action: "revokeCollection", publicationId: hash, expectedAuthorityRevision: 1 },
   ])
     await expect(m.invoke(request)).rejects.toThrow("Only the original workspace");
@@ -444,3 +493,265 @@ it("keeps the owner's publishing actions refused in a joined workspace, and Pers
   );
   expect(m.localPublication).not.toHaveBeenCalled();
 });
+
+it("verifies a Personal app against the workspace's Collection rules, as the member, on an empty copy", async () => {
+  const m = await memberWorkspace();
+  await m.writeApp("trip", { operations: ["read", "edit"] });
+  const results: unknown[] = [];
+  let scrubbed = "";
+  m.runBrowser.mockImplementationOnce(async (input) => {
+    scrubbed = input.scrub(
+      `Read D:/Team Drive/ws/trips/schema.sql and ${join(m.directory, "personal-apps", "local")}/trip/main.ts`,
+    );
+    const started = await input.startSession();
+    try {
+      const url = new URL(started.url);
+      const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+        fetch(url.origin + path, {
+          method: "POST",
+          headers: { origin: url.origin, "content-type": "application/json", ...headers },
+          body: JSON.stringify(body),
+        });
+      const { proof } = (await (await post("/session", { handoff: url.hash.slice(1) })).json()) as {
+        proof: string;
+      };
+      for (const operation of ["read", "edit"])
+        results.push(
+          await (
+            await post(
+              "/backend",
+              {
+                id: operation,
+                op: "backend.invoke",
+                operation,
+                idempotencyKey: operation,
+                input: {},
+              },
+              { "x-dohc-app-proof": proof },
+            )
+          ).json(),
+        );
+    } finally {
+      await started.stop();
+    }
+    return {
+      ok: true,
+      stage: "complete",
+      startupOk: true,
+      stepsOk: true,
+      handshake: { delivered: true, messageCount: 2 },
+      brokerCalls: [],
+      steps: [],
+      diagnostics: [],
+      externalRequestsBlocked: 0,
+    };
+  });
+  m.synced.length = 0;
+  reads.length = 0;
+  const result = await m.invoke({ action: "verifyFrontend", appRoot: "trip" });
+  expect(result).toMatchObject({ kind: "frontendVerified", ok: true, target: { appRoot: "trip" } });
+  expect(results).toEqual([
+    expect.objectContaining({ result: expect.objectContaining({ count: 1 }) }),
+    expect.objectContaining({ result: { caller: "named", access: "edit" } }),
+  ]);
+  expect(reads.some((path) => path.endsWith("main.ts"))).toBe(true);
+  expect(m.synced).toEqual(expect.arrayContaining(["trips/schema.sql", "trips/actions.js"]));
+  expect(m.memberCalls).not.toContain("invoke");
+  expect(scrubbed).toBe("Read <workspace>/trips/schema.sql and <workspace>/trip/main.ts");
+}, 60_000);
+
+it("refuses to verify a Personal app when the Collection's rule files are missing or differ from what the owner approved", async () => {
+  const m = await memberWorkspace();
+  await m.writeApp("trip", { operations: ["read"] });
+  const verify = async () => {
+    const result = await m.invoke({ action: "verifyFrontend", appRoot: "trip" });
+    if (result.kind !== "frontendVerified") throw new Error("Not verified");
+    return result;
+  };
+  m.sources.delete("trips/schema.sql");
+  expect(await verify()).toMatchObject({
+    ok: false,
+    diagnostics: [
+      { code: "collection_rules_unavailable", detail: expect.stringMatching(/aren't available/) },
+    ],
+  });
+  m.sources.set("trips/schema.sql", "CREATE TABLE trips(id TEXT PRIMARY KEY NOT NULL);");
+  expect(await verify()).toMatchObject({
+    ok: false,
+    diagnostics: [
+      { code: "collection_rules_unavailable", detail: expect.stringMatching(/don't match/) },
+    ],
+  });
+  expect(m.compileDataset).not.toHaveBeenCalled();
+  expect(m.runBrowser).not.toHaveBeenCalled();
+  const hidden = await memberWorkspace();
+  await hidden.writeApp("trip", { operations: ["read"] });
+  hidden.sources.delete("trips/dataset.json");
+  expect(await hidden.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({
+    ok: false,
+    diagnostics: [{ code: "collection_rules_unavailable" }],
+  });
+}, 60_000);
+
+it("refuses to verify a Personal app's view-only writes, owner actions, or anything but its folder on Main", async () => {
+  const m = await memberWorkspace();
+  m.shareView.reach = {
+    signature: "s1",
+    visibilitySignature: "v1",
+    rootLevel: "edit",
+    folders: [{ path: "trips", level: "view" }],
+    groupDefault: "edit",
+    groups: [],
+  };
+  for (const [appRoot, operations, refusal] of [
+    ["writes", ["read", "edit"], /edit changes records, and you can only view Trips/],
+    ["owner", ["audit"], /audit is not an action you can use in Trips/],
+  ] as const) {
+    await m.writeApp(appRoot, { operations });
+    expect(await m.invoke({ action: "verifyFrontend", appRoot })).toMatchObject({
+      ok: false,
+      diagnostics: [{ detail: expect.stringMatching(refusal) }],
+    });
+  }
+  const hash = "a".repeat(64);
+  for (const request of [
+    { action: "verifyFrontend", publicationId: hash },
+    { action: "verifyFrontend", publicationId: hash, memberId: "member" },
+    { action: "verifyFrontend", appRoot: "writes", versionId: "draft" },
+  ])
+    await expect(m.invoke(request)).rejects.toThrow(/appRoot on Main|on Main only/);
+  expect(m.runBrowser).not.toHaveBeenCalled();
+}, 60_000);
+
+it("verifies a Personal app with no Collection without looking any up", async () => {
+  const m = await memberWorkspace();
+  const folder = await m.writeApp("plain", {});
+  await writeFile(
+    join(folder, "plain", "app.publish.json"),
+    JSON.stringify({ version: 1, entryPath: "main.ts", inputs: ["main.ts"], packageMap: {} }),
+  );
+  m.synced.length = 0;
+  expect(await m.invoke({ action: "verifyFrontend", appRoot: "plain" })).toMatchObject({
+    ok: true,
+    target: { kind: "candidate", appRoot: "plain" },
+  });
+  expect(m.memberCalls).toEqual([]);
+  expect(m.synced).toEqual([]);
+  expect(m.compileDataset).not.toHaveBeenCalled();
+}, 60_000);
+
+it("runs a Comment member's Personal app actions at Comment access", async () => {
+  const m = await memberWorkspace();
+  m.shareView.reach = {
+    signature: "s1",
+    visibilitySignature: "v1",
+    rootLevel: "edit",
+    folders: [{ path: "trips", level: "comment" }],
+    groupDefault: "edit",
+    groups: [],
+  };
+  await m.writeApp("trip", { operations: ["whoami"] });
+  let caller: unknown;
+  m.runBrowser.mockImplementationOnce(async (input) => {
+    const started = await input.startSession();
+    try {
+      const url = new URL(started.url);
+      const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+        fetch(url.origin + path, {
+          method: "POST",
+          headers: { origin: url.origin, "content-type": "application/json", ...headers },
+          body: JSON.stringify(body),
+        });
+      const { proof } = (await (await post("/session", { handoff: url.hash.slice(1) })).json()) as {
+        proof: string;
+      };
+      caller = await (
+        await post(
+          "/backend",
+          { id: "w", op: "backend.invoke", operation: "whoami", idempotencyKey: "w", input: {} },
+          { "x-dohc-app-proof": proof },
+        )
+      ).json();
+    } finally {
+      await started.stop();
+    }
+    return {
+      ok: true,
+      stage: "complete",
+      startupOk: true,
+      stepsOk: true,
+      handshake: { delivered: true, messageCount: 1 },
+      brokerCalls: [],
+      steps: [],
+      diagnostics: [],
+      externalRequestsBlocked: 0,
+    };
+  });
+  expect(await m.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({ ok: true });
+  expect(caller).toMatchObject({ result: { caller: "named", access: "comment" } });
+}, 60_000);
+
+it("refuses a Personal app that adds files to a document Collection, in prepareLocal and verifyFrontend", async () => {
+  const m = await memberWorkspace();
+  const folder = await m.writeApp("form", {});
+  await mkdir(join(folder, "signups"), { recursive: true });
+  await writeFile(
+    join(folder, "signups", "collection.yaml"),
+    "version: 1\nname: Signups\nfields:\n  Name:\n    type: text\n",
+  );
+  await writeFile(
+    join(folder, "form", "app.publish.json"),
+    JSON.stringify({
+      version: 1,
+      entryPath: "main.ts",
+      inputs: ["main.ts"],
+      packageMap: {},
+      collection: {
+        kind: "collection-create",
+        collectionPath: "../signups",
+        allowedFields: ["Name"],
+        requiredFields: ["Name"],
+        readFields: ["Name"],
+      },
+    }),
+  );
+  await expect(m.invoke({ action: "prepareLocal", appRoot: "form" })).rejects.toThrow(
+    /can't add files to a document Collection/,
+  );
+  expect(await m.invoke({ action: "verifyFrontend", appRoot: "form" })).toMatchObject({
+    ok: false,
+    diagnostics: [{ detail: expect.stringMatching(/can't add files to a document Collection/) }],
+  });
+  expect(m.runBrowser).not.toHaveBeenCalled();
+}, 60_000);
+
+it("refuses to verify a Personal app when a second Collection's synced rules drifted, without compiling them", async () => {
+  const m = await memberWorkspace();
+  m.grantBudget();
+  const folder = await m.writeApp("both", {});
+  await writeFile(
+    join(folder, "both", "app.publish.json"),
+    JSON.stringify({
+      version: 1,
+      entryPath: "main.ts",
+      inputs: ["main.ts"],
+      packageMap: {},
+      datasets: {
+        trips: { kind: "dataset", datasetPath: "trips/dataset.json", operations: ["read"] },
+        budget: { kind: "dataset", datasetPath: "budget/dataset.json", operations: ["read"] },
+      },
+    }),
+  );
+  m.sources.set("budget/actions.js", `${m.operationSource}\n// changed here`);
+  expect(await m.invoke({ action: "verifyFrontend", appRoot: "both" })).toMatchObject({
+    ok: false,
+    diagnostics: [
+      {
+        code: "collection_rules_unavailable",
+        detail: expect.stringMatching(/Budget's rule files here don't match/),
+      },
+    ],
+  });
+  expect(m.compileDataset.mock.calls.map(([, path]) => path)).toEqual(["trips/actions.js"]);
+  expect(m.runBrowser).not.toHaveBeenCalled();
+}, 60_000);

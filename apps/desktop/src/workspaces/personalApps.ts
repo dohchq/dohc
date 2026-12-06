@@ -5,16 +5,24 @@ import { createRequire } from "node:module";
 import { join, sep } from "node:path";
 import {
   parseAppDatasetCapability,
+  parseDatasetDefinition,
   type AppDatasetCapability,
   type AppDatasetReference,
   type DatasetDescription,
 } from "@dohc/security-contract/dataset";
+import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
+import { isSharedWithMePath } from "@dohc/workspace-core";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
 import type { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
 import { atomicWriteFile } from "../atomicReplaceFile";
 import { createLocalOwnerAppPublicationHandler } from "../ipc/localOwnerAppPublication";
+import {
+  CollectionRulesUnavailableError,
+  verifyLocalAppFrontend,
+  type VerifyLocalAppFrontendDeps,
+} from "./appFrontendVerifier";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
 import type { LocalAppLaunchBackend, LocalAppLaunchHost } from "./localAppLaunch";
 import { datasetTypes, DATASET_TYPES_FOLDER } from "./datasetTypes";
@@ -159,12 +167,16 @@ export function personalAppSource(
   };
 }
 
-/** Whether the member's level on a Collection's folder lets a Personal app change its records. */
-export function personalAppEdits(shareView: unknown, datasetPath: string) {
+/** The member's level on a Collection's folder, which caps what a Personal app does with its records. */
+function personalAppAccess(shareView: unknown, datasetPath: string) {
   const scope = shareViewWriteScopeOf(shareView, null);
   const folder = datasetPath.slice(0, Math.max(0, datasetPath.lastIndexOf("/")));
-  return scope !== null && shareViewWriteLevel(scope, { folder }) === "edit";
+  return scope === null ? null : shareViewWriteLevel(scope, { folder });
 }
+
+/** Whether the member's level on a Collection's folder lets a Personal app change its records. */
+export const personalAppEdits = (shareView: unknown, datasetPath: string) =>
+  personalAppAccess(shareView, datasetPath) === "edit";
 
 /** What a Personal app may do with a Collection: what it declares, within what the member's own grant shows them. */
 export function memberDatasetCapability(
@@ -408,7 +420,7 @@ export function createPersonalApps(options: {
 
 /** A joined workspace member's Personal app actions. Answers null for anyone else, so the caller refuses. */
 export function createPersonalAppPublication<
-  Workspace extends { workspaceId: string; shareView?: unknown },
+  Workspace extends { workspaceId: string; shareView?: unknown; rootPath?: string },
   Operation extends {
     workspace: Workspace;
     signal: AbortSignal;
@@ -431,9 +443,128 @@ export function createPersonalAppPublication<
   ): Promise<T | null>;
   compile(request: ClosedAppBuildRequest, signal: AbortSignal): Promise<ClosedAppBuild>;
   openFolder(path: string): Promise<void>;
+  verify?(): Pick<VerifyLocalAppFrontendDeps, "compileDataset" | "datasetRuntime" | "runBrowser">;
 }) {
   const folderOf = (workspace: Workspace) =>
     personalAppFolder(deps.stateDir(), workspace.workspaceId);
+  const describe = async (
+    workspace: Workspace,
+    reference: AppDatasetReference,
+    datasetId: string,
+    signal: AbortSignal,
+  ) => {
+    const access = personalAppAccess(workspace.shareView, reference.datasetPath);
+    return {
+      datasetPath: reference.datasetPath,
+      description: await (await deps.data(workspace, signal)).describe(datasetId),
+      access,
+      edits: access === "edit",
+    };
+  };
+  const appSource = (workspace: Workspace, adapter: VersionedLiveAdapter) =>
+    personalAppSource(folderOf(workspace), workspace.workspaceId, adapter.workspace);
+  const byAppRoot = async (): Promise<never> => {
+    throw new Error("Verify a Personal app by appRoot on Main.");
+  };
+  // Checks the app against the Collection rules synced into this workspace, run as the member
+  // on an empty copy. It refuses rules that differ from the revision the owner approved.
+  const verifyFrontend = async (
+    workspace: Workspace,
+    input: Parameters<typeof verifyLocalAppFrontend>[0],
+    operation: Operation,
+  ) => {
+    if (
+      input.publicationId !== undefined ||
+      input.memberId !== undefined ||
+      input.versionId !== "main"
+    )
+      return byAppRoot();
+    const { signal } = operation;
+    const bindings = new Map<string, Awaited<ReturnType<typeof describe>>>();
+    const artifacts = (datasetPath: string, revision: number) =>
+      deps.withAdapter(workspace, async (adapter) => {
+        const read = async (paths: string[]) => {
+          if (paths.some((path) => !isShareablePath(path) || isSharedWithMePath(path)))
+            throw new Error("Collection rules must stay in this workspace.");
+          const metadata = await adapter.captureSourceMetadata({
+            workspaceId: workspace.workspaceId,
+            versionId: "main",
+            paths,
+            bounds: { maxInputFiles: paths.length, maxInputBytes: paths.length * 256 * 1024 },
+            signal,
+          });
+          const files = await adapter.hydrateCapturedSources(metadata, signal);
+          return paths.map((path) => {
+            const file = files.find((found) => found.path === path);
+            if (!file) throw new Error(`${path} is unavailable.`);
+            return new TextDecoder("utf-8", { fatal: true }).decode(file.bytes);
+          });
+        };
+        const [descriptor] = await read([datasetPath]);
+        const definition = parseDatasetDefinition(JSON.parse(descriptor!), {
+          descriptorPath: datasetPath,
+        });
+        const [schemaSql, operationSource] = await read([
+          definition.schemaPath,
+          definition.operationsPath,
+        ]);
+        return {
+          revision: describeDatasetRevision({
+            definition,
+            revision,
+            schemaSql: schemaSql!,
+            operationSource: operationSource!,
+          }),
+          schemaSql: schemaSql!,
+          operationSource: operationSource!,
+        };
+      });
+    return verifyLocalAppFrontend(input, {
+      workspaceId: workspace.workspaceId,
+      workspaceRoot: [...(workspace.rootPath ? [workspace.rootPath] : []), folderOf(workspace)],
+      signal,
+      assertCurrent: () => operation.assertCurrent(),
+      flushCapture: async () => ({ deferredWrites: [] }),
+      withAdapter: (work) => deps.withAdapter(workspace, work),
+      compile: deps.compile,
+      ...deps.verify!(),
+      appSource: (adapter) => appSource(workspace, adapter),
+      async resolveDatasetCapability(reference, datasetId, alias) {
+        const binding = await describe(workspace, reference, datasetId, signal);
+        bindings.set(datasetId, binding);
+        return memberDatasetCapability(
+          reference,
+          datasetId,
+          binding.description,
+          binding.edits,
+          alias,
+        );
+      },
+      datasetCaller: (datasetId) => ({
+        access: bindings.get(datasetId)?.access ?? "view",
+        helper: true,
+      }),
+      async approvedArtifacts(datasetId) {
+        const { datasetPath, description } = bindings.get(datasetId)!;
+        const read = await artifacts(datasetPath, description.revision).catch(() => {
+          signal.throwIfAborted();
+          return null;
+        });
+        if (!read)
+          throw new CollectionRulesUnavailableError(
+            `${description.name}'s rule files aren't available in this workspace. Its folder may be hidden from you, or still syncing.`,
+          );
+        if (read.revision.revisionSha256 !== description.revisionSha256)
+          throw new CollectionRulesUnavailableError(
+            `${description.name}'s rule files here don't match the rules the owner approved. Wait for them to finish syncing.`,
+          );
+        return { ...read, active: true };
+      },
+      verificationPublication: byAppRoot,
+      hasLocalPublication: byAppRoot,
+      workspacePublication: byAppRoot,
+    });
+  };
   const handler = createLocalOwnerAppPublicationHandler<Workspace, Operation>({
     flushCapture: async () => ({ deferredWrites: [] }),
     withAdapter: deps.withAdapter,
@@ -441,16 +572,12 @@ export function createPersonalAppPublication<
     datasetForWorkspace: async (workspace, signal) => ({
       apps: (await deps.hostFor(workspace, signal)).apps,
     }),
-    datasetCapability: async (workspace, reference, datasetId, alias, signal) =>
-      memberDatasetCapability(
-        reference,
-        datasetId,
-        await (await deps.data(workspace, signal)).describe(datasetId),
-        personalAppEdits(workspace.shareView, reference.datasetPath),
-        alias,
-      ),
-    appSource: (workspace, adapter) =>
-      personalAppSource(folderOf(workspace), workspace.workspaceId, adapter.workspace),
+    datasetCapability: async (workspace, reference, datasetId, alias, signal) => {
+      const { description, edits } = await describe(workspace, reference, datasetId, signal);
+      return memberDatasetCapability(reference, datasetId, description, edits, alias);
+    },
+    appSource,
+    ...(deps.verify ? { verifyFrontend } : {}),
     launchLocalDataset: async (workspace, publicationId, signal) =>
       (await deps.hostFor(workspace, signal)).launcher.launch(publicationId, signal),
   });

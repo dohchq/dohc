@@ -4,6 +4,7 @@ import { compileDatasetOperations } from "@dohc/app-backend-runtime/dataset-comp
 import {
   datasetDefinitionDigestContent,
   datasetRevisionDigestContent,
+  parseAppDatasetCapability,
   type DatasetDefinition,
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
@@ -14,6 +15,7 @@ import {
 } from "../window/appFrontendVerifyBrowser";
 import type { AppReadiness } from "@dohc/cli/app-publication";
 import {
+  CollectionRulesUnavailableError,
   createDiagnosticScrubber,
   verifyLocalAppFrontend,
   type VerifyLocalAppFrontendDeps,
@@ -1718,6 +1720,111 @@ describe("verifyLocalAppFrontend", () => {
         path: "tournament/spectator.tsx",
       }),
     ]);
+  });
+
+  it("verifies an app read from elsewhere against workspace Collection rules, as a member, and reports unavailable rules", async () => {
+    const workspaceFiles = { "workshop/dataset.json": JSON.stringify(WORKSHOP_DEF) };
+    const appFiles = {
+      "booking/app.publish.json": JSON.stringify({
+        version: 1,
+        entryPath: "index.html",
+        inputs: ["index.html"],
+        packageMap: {},
+        dataset: {
+          kind: "dataset",
+          datasetPath: "workshop/dataset.json",
+          operationIds: [BOOK_OP_ID],
+        },
+      }),
+      "booking/index.html": "<!doctype html><p>book</p>",
+    };
+    const approvedArtifacts = vi.fn(async () => ({
+      revision: WORKSHOP_REVISION,
+      schemaSql: WORKSHOP_SCHEMA,
+      operationSource: WORKSHOP_BACKEND,
+      active: true,
+    }));
+    const datasetCaller = vi.fn(() => ({ access: "edit" as const, helper: true }));
+    let booked: unknown;
+    const verify = () =>
+      verifyLocalAppFrontend(
+        { action: "verifyFrontend", workspaceId: "ws-1", appRoot: "booking", versionId: "main" },
+        {
+          workspaceId: "ws-1",
+          workspaceRoot: ["D:/Team Drive/ws", "C:/personal"],
+          signal: new AbortController().signal,
+          assertCurrent: () => {},
+          flushCapture: async () => ({ deferredWrites: [] }),
+          withAdapter: async (work) => work(makeMemoryAdapter(workspaceFiles)),
+          appSource: () => makeMemoryAdapter(appFiles),
+          resolveDatasetCapability: async (_reference, datasetId) =>
+            parseAppDatasetCapability({
+              kind: "dataset",
+              datasetId,
+              revision: 1,
+              revisionSha256: WORKSHOP_REVISION.revisionSha256,
+              operationIds: [BOOK_OP_ID],
+              operations: [
+                { operationId: BOOK_OP_ID, name: "bookSeat", access: "link", readOnly: false },
+              ],
+              name: "Workshop",
+            }),
+          datasetCaller,
+          compile: (req) => compileClosedApp(req),
+          compileDataset: (src, path) => compileDatasetOperations(src, path),
+          datasetRuntime: {},
+          approvedArtifacts,
+          hasLocalPublication: vi.fn(),
+          workspacePublication: vi.fn(),
+          verificationPublication: vi.fn(),
+          runBrowser: async (browserInput: AppFrontendBrowserVerifyInput) => {
+            const started = await browserInput.startSession();
+            try {
+              const { backend } = await exchangeLaunchProof(started.url);
+              booked = await (
+                await backend({
+                  id: "r1",
+                  op: "backend.invoke",
+                  operation: "bookSeat",
+                  idempotencyKey: "k1",
+                  input: { name: "Ada", seats: 1 },
+                })
+              ).json();
+            } finally {
+              await started.stop();
+            }
+            return {
+              ok: true,
+              stage: "complete",
+              startupOk: true,
+              stepsOk: true,
+              handshake: { delivered: true, messageCount: 1 },
+              brokerCalls: [],
+              steps: [],
+              diagnostics: [],
+              externalRequestsBlocked: 0,
+            };
+          },
+        },
+      );
+    expect(await verify()).toMatchObject({ ok: true, target: { appRoot: "booking" } });
+    expect(booked).toMatchObject({ result: { seats: 1 } });
+    expect(datasetCaller).toHaveBeenCalledWith(WORKSHOP_DEF.datasetId);
+    approvedArtifacts.mockRejectedValueOnce(
+      new CollectionRulesUnavailableError(
+        "D:/Team Drive/ws/workshop/schema.sql is hidden, see C:/personal/booking.",
+      ),
+    );
+    expect(await verify()).toMatchObject({
+      ok: false,
+      stage: "compile",
+      diagnostics: [
+        {
+          code: "collection_rules_unavailable",
+          detail: "<workspace>/workshop/schema.sql is hidden, see <workspace>/booking.",
+        },
+      ],
+    });
   });
 
   it("matches overlapping backend expectations using complete one-to-one bipartite matching", () => {
