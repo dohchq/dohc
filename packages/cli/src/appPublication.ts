@@ -331,6 +331,8 @@ export const AppFrontendDiagnostic = z
       "external_network_blocked",
       "verification_timeout",
       "collection_rules_unavailable",
+      "collection_rules_not_shared",
+      "collection_rules_as_shared",
     ]),
     severity: z.enum(["error", "warning"]),
     detail: z.string().min(1).max(240).optional(),

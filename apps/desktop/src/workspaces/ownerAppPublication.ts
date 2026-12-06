@@ -135,9 +135,15 @@ export interface AppPublicationPreparationDependencies {
   ): Promise<AppDatasetCapability>;
   /** Where the app's dataset.json references resolve, when the app's files are read from elsewhere. */
   datasetAdapter?: SourceAdapter;
+  /** A received share's files, read from the local Main whatever version it pins. Its app compiles first. */
+  sharedPath?(path: string): boolean;
+  /** A received share's Collection id, read from its one descriptor rather than the workspace's. */
+  sharedDatasetId?(reference: AppDatasetReference, adapter: SourceAdapter): Promise<string>;
   onCollectionSchema?(text: string): void;
   onSelected?(paths: readonly string[]): void;
 }
+/** A received share holds the app but not the Collection rule files it binds. */
+export class CollectionRulesNotSharedError extends Error {}
 function describeJsonSyntaxLocation(error: unknown): string | undefined {
   if (!(error instanceof Error)) return undefined;
   const posLineCol = / at position \d+ \(line (\d+) column (\d+)\)$/.exec(error.message);
@@ -412,7 +418,8 @@ export async function prepareLocalAppPublication(
   input: Pick<OwnerPublicationSelection, "workspaceId" | "appRoot"> & { versionId: string },
   dependencies: AppPublicationPreparationDependencies,
 ): Promise<PreparedAppSources> {
-  return prepareAppSources(input, input.versionId, localAllowed, dependencies, true);
+  const allowed = dependencies.sharedPath ?? localAllowed;
+  return prepareAppSources(input, input.versionId, allowed, dependencies, true);
 }
 
 /** Selects the files local preparation would capture, without compiling them. Its sourceRevision matches an unchanged approval's. */
@@ -429,7 +436,7 @@ export async function readLocalAppSource(
 
 type SourceDependencies = Pick<
   AppPublicationPreparationDependencies,
-  "adapter" | "signal" | "assertCurrent" | "deferredWrites" | "onSelected"
+  "adapter" | "signal" | "assertCurrent" | "deferredWrites" | "onSelected" | "sharedPath"
 >;
 
 async function selectAppSources(
@@ -440,20 +447,26 @@ async function selectAppSources(
   requireManifest = false,
 ) {
   const { adapter, signal, assertCurrent } = dependencies;
-  if (!allowed(input.appRoot)) throw new Error("The app is outside this link's shared files.");
+  // A received share may grant an app's files one by one, without its folder.
+  const shared = dependencies.sharedPath !== undefined;
+  if (!shared && !allowed(input.appRoot))
+    throw new Error("The app is outside this link's shared files.");
   const manifestPath = `${input.appRoot}/app.publish.json`;
   if (!allowed(manifestPath))
     throw new Error("The app declaration is outside this link's shared files.");
   assertCurrent();
   signal.throwIfAborted();
   assertSourcePathsNotDeferred(dependencies.deferredWrites, [], input.appRoot);
-  const folder = (
-    await adapter.listTextFileMetadata({
-      workspaceId: input.workspaceId,
-      versionId,
-      under: input.appRoot,
-    })
-  ).map((file) => file.path);
+  // Files under appRoot that a received share doesn't hold aren't the app's.
+  const listFolder = async () =>
+    (
+      await adapter.listTextFileMetadata({
+        workspaceId: input.workspaceId,
+        versionId,
+        under: input.appRoot,
+      })
+    ).filter((file) => !shared || allowed(file.path));
+  const folder = (await listFolder()).map((file) => file.path);
   assertCurrent();
   signal.throwIfAborted();
   const hasManifest = folder.includes(manifestPath);
@@ -564,7 +577,8 @@ async function selectAppSources(
     ? parseAppPublicationDeclaration(manifest.bytes, input.appRoot, { folder, extraExcluded })
     : staticDeclaration(input.appRoot, folder);
   const schemaPath = declared.collection && `${declared.collection.collectionPath}/collection.yaml`;
-  if (declared.collection && !allowed(declared.collection.collectionPath))
+  // A received share's Collection rules may be outside it. Preparation reads them after compiling.
+  if (declared.collection && !shared && !allowed(declared.collection.collectionPath))
     throw new Error(
       `${manifestPath} names the collection ${declared.collection.collectionPath}, which is outside this link's shared files. Choose a link that includes it.`,
     );
@@ -572,7 +586,7 @@ async function selectAppSources(
     ...new Set([
       ...(first ? [manifestPath] : []),
       ...declared.inputs,
-      ...(schemaPath ? [schemaPath] : []),
+      ...(schemaPath && !shared ? [schemaPath] : []),
     ]),
   ];
   dependencies.onSelected?.(paths);
@@ -598,11 +612,7 @@ async function selectAppSources(
   )
     throw new Error("The app declaration changed. Prepare the app again.");
   if (autoDiscovered) {
-    const afterList = await adapter.listTextFileMetadata({
-      workspaceId: input.workspaceId,
-      versionId,
-      under: input.appRoot,
-    });
+    const afterList = await listFolder();
     assertCurrent();
     signal.throwIfAborted();
     const afterDescriptor = afterList.find((file) => file.path === colocatedDescriptor);
@@ -642,18 +652,21 @@ async function prepareAppSources(
   requireManifest = false,
 ): Promise<PreparedAppSources> {
   const { adapter, signal, assertCurrent } = dependencies;
+  const readVersion = dependencies.sharedPath ? "main" : versionId;
   const { declared, schemaPath, metadata } = await selectAppSources(
     input,
-    versionId,
+    readVersion,
     allowed,
     dependencies,
     requireManifest,
   );
+  if (declared.external && dependencies.sharedPath)
+    throw new Error("Shared app verification does not run external service calls.");
   if (declared.external && dependencies.resolveDatasetCapability)
     throw new Error(
       "Personal apps can't call outside services. Only the workspace's owner can approve that.",
     );
-  if (declared.collection && dependencies.resolveDatasetCapability)
+  if (declared.collection && dependencies.resolveDatasetCapability && !dependencies.sharedPath)
     throw new Error(
       "Personal apps can't add files to a document Collection. Use a Collection with actions instead.",
     );
@@ -667,6 +680,27 @@ async function prepareAppSources(
     const prefix = likelySecretPrefix(decoder.decode(file.bytes));
     return prefix ? [{ path: file.path, prefix }] : [];
   });
+  const compileApp = async () => {
+    const built = await dependencies.compile(
+      {
+        entryPath: declared.entryPath,
+        inputs: selected.files,
+        packageMap: declared.packageMap,
+        bounds: {
+          ...inputBounds,
+          maxOutputBytes: APP_PUBLICATION_LIMITS.maxBundleBytes,
+          maxOutputFileBytes: APP_PUBLICATION_MAX_BLOB_BYTES,
+        },
+      },
+      signal,
+    );
+    assertCurrent();
+    signal.throwIfAborted();
+    return built;
+  };
+  // Others refuse bad Collection bindings before compiling. A received share may lack its Collection
+  // rules, so it compiles first and still reports frontend errors.
+  const sharedBuild = dependencies.sharedPath && (await compileApp());
   const capabilities: AppPublicationCandidate["capabilities"] = [];
   const datasetBindings: ReadonlyArray<{ alias?: string; reference: AppDatasetReference }> =
     declared.datasets ?? (declared.dataset ? [{ reference: declared.dataset }] : []);
@@ -679,13 +713,15 @@ async function prepareAppSources(
     );
     const seenDatasetIds = new Set<string>();
     for (const { alias, reference } of datasetBindings) {
-      const datasetId = await resolveDatasetAddress(
-        dependencies.datasetAdapter ?? adapter,
-        input.workspaceId,
-        reference.datasetPath,
-        signal,
-        versionId,
-      );
+      const datasetId = dependencies.sharedDatasetId
+        ? await dependencies.sharedDatasetId(reference, dependencies.datasetAdapter ?? adapter)
+        : await resolveDatasetAddress(
+            dependencies.datasetAdapter ?? adapter,
+            input.workspaceId,
+            reference.datasetPath,
+            signal,
+            versionId,
+          );
       assertCurrent();
       signal.throwIfAborted();
       if (seenDatasetIds.has(datasetId)) {
@@ -727,7 +763,25 @@ async function prepareAppSources(
     }
   }
   if (declared.collection && schemaPath) {
-    const file = selected.files.find((file) => file.path === schemaPath);
+    const [file] = !dependencies.sharedPath
+      ? selected.files.filter((file) => file.path === schemaPath)
+      : dependencies.sharedPath(schemaPath)
+        ? await adapter
+            .captureSourceMetadata({
+              workspaceId: input.workspaceId,
+              versionId: readVersion,
+              paths: [schemaPath],
+              bounds: { maxInputFiles: 1, maxInputBytes: 65_536 },
+              signal,
+            })
+            .then((captured) => adapter.hydrateCapturedSources(captured, signal))
+            .catch(() => {
+              signal.throwIfAborted();
+              return [];
+            })
+        : [];
+    assertCurrent();
+    if (!file && dependencies.sharedPath) throw new CollectionRulesNotSharedError();
     if (!file || file.bytes.byteLength > 65_536)
       throw new Error("The collection schema is unavailable or too large.");
     const schemaText = new TextDecoder("utf-8", { fatal: true }).decode(file.bytes);
@@ -746,21 +800,7 @@ async function prepareAppSources(
       parseAppCollectionCapability({ ...declared.collection, schemaSha256: file.sha256 }),
     );
   }
-  const built = await dependencies.compile(
-    {
-      entryPath: declared.entryPath,
-      inputs: selected.files,
-      packageMap: declared.packageMap,
-      bounds: {
-        ...inputBounds,
-        maxOutputBytes: APP_PUBLICATION_LIMITS.maxBundleBytes,
-        maxOutputFileBytes: APP_PUBLICATION_MAX_BLOB_BYTES,
-      },
-    },
-    signal,
-  );
-  assertCurrent();
-  signal.throwIfAborted();
+  const built = sharedBuild || (await compileApp());
   const candidate = parseAppPublicationCandidate(
     {
       versionId,
