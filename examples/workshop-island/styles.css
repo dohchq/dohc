@@ -167,9 +167,10 @@ body {
   top: 76px;
 }
 
+/* Clear of a caption four lines tall, the most a narrow window wraps one to. */
 .island-problems {
   top: auto;
-  bottom: 84px;
+  bottom: 140px;
   font-size: 13px;
 }
 
