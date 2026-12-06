@@ -139,7 +139,7 @@ export const BOTTLES: readonly BottleLines[] = [
     read: "Gull Rock. Nobody's ever lit Gull Rock.",
     hints: [
       "You can't throw a light that far. The gull flies, though.",
-      "Send the gull something shiny. Then change what it is.",
+      "Send the gull something it takes. Shiny, or tasty once it's fed. Then change what it is.",
     ],
     solved: "A light on the rock. The gull's never had it so good.",
   },
