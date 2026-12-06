@@ -604,10 +604,12 @@ function App() {
       const beat: Beat = BEATS[current]!;
       state.pointerShown = beat.pointer !== undefined && beat.pointerAfter === undefined;
       setPointer(state.pointerShown ? beat.pointer! : null);
+      // A load that's already morning skips the folder speech; the closing card said it.
+      const morningLoad = current === 8 && !before;
       if (state.introduced.has(current)) say(beat.again, false, current);
       else if (state.barrelBurst) {
         state.introduced.add(current);
-        say(beat.intro, false, current);
+        if (!morningLoad) say(beat.intro, false, current);
       }
       // The closing card follows the morning you make, not a load that's already morning, and not one undone since.
       if (current === 8 && before && before.current < 8) {
