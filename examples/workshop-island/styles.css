@@ -215,6 +215,15 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.island-bottle summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.island-bottle summary::-webkit-details-marker {
+  display: none;
+}
+
 .island-bottle ol {
   margin: 0 0 12px;
   padding-left: 18px;

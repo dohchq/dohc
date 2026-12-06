@@ -867,7 +867,10 @@ function App() {
 
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLElement && event.target.closest("input, textarea, button"))
+      if (
+        event.target instanceof HTMLElement &&
+        event.target.closest("input, textarea, button, summary")
+      )
         return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (!ui.current.barrelBurst || !started) {
@@ -1155,15 +1158,15 @@ function BottleCard(props: {
           Bottle {read + 1} of {MESSAGES.length}
         </h2>
         <p className="island-bottle-message">{message.text}</p>
-        <p className="island-bottle-count">
-          {changeCount(changes)} so far. Par {message.par}.
-        </p>
-        {read === 0 && (
-          <p className="island-bottle-count">
-            Writing or rewriting a line is a change, and so is an Undo. Moving things and changing
-            laws are free.
-          </p>
-        )}
+        {/* Closed, so the card stays short enough to leave the beacon in view in a narrow pane. A click doesn't
+            focus the summary, so the arrow keys still walk afterwards. */}
+        <details className="island-bottle-count">
+          <summary onMouseDown={(event) => event.preventDefault()}>
+            {changeCount(changes)} so far. Par {message.par}. <u>What counts?</u>
+          </summary>
+          Writing or rewriting a line is a change, and so is an Undo. Moving things and changing
+          laws are free.
+        </details>
       </div>
     );
   if (read >= MESSAGES.length)
