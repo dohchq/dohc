@@ -299,9 +299,21 @@ export function IncrementalMarkdownDocument(props: {
   onOpenWorkspaceLink?: (target: WorkspaceLinkTarget) => void;
   imageContext?: ImageSrcContext;
   workspaceId?: string;
+  documentKey?: string;
 }) {
   const onOpenWorkspaceLinkRef = useRef(props.onOpenWorkspaceLink);
   onOpenWorkspaceLinkRef.current = props.onOpenWorkspaceLink;
+  const visualWorkspaceId = props.workspaceId ?? props.imageContext?.workspaceId ?? null;
+  const visualDocumentKey =
+    props.documentKey ??
+    (props.imageContext
+      ? `${props.imageContext.workspaceId}:${props.imageContext.docPath}`
+      : (visualWorkspaceId ?? ""));
+  const visualScope = useMemo(
+    () =>
+      visualWorkspaceId ? { workspaceId: visualWorkspaceId, documentKey: visualDocumentKey } : null,
+    [visualWorkspaceId, visualDocumentKey],
+  );
   const chunks = useMemo(
     () =>
       props.body.length <= INCREMENTAL_THRESHOLD_BYTES
@@ -339,9 +351,7 @@ export function IncrementalMarkdownDocument(props: {
   return (
     <ReadOnlyImageContext.Provider value={props.imageContext ?? null}>
       <OpenWorkspaceLink.Provider value={onOpenWorkspaceLinkRef}>
-        <MarkdownVisualContext.Provider
-          value={props.workspaceId ?? props.imageContext?.workspaceId ?? null}
-        >
+        <MarkdownVisualContext.Provider value={visualScope}>
           {chunks.slice(0, visibleCount).map((chunk, i) => (
             // Chunks are content-stable for a given body; index keys are correct
             // because a body change rebuilds the whole list.
@@ -358,6 +368,7 @@ export type MarkdownReadViewProps = {
   onOpenWorkspaceLink?: (target: WorkspaceLinkTarget) => void;
   imageContext?: ImageSrcContext;
   workspaceId?: string;
+  documentKey?: string;
   onRendered?: () => void;
 };
 
@@ -375,6 +386,7 @@ export default function MarkdownReadView(props: MarkdownReadViewProps) {
       onOpenWorkspaceLink={props.onOpenWorkspaceLink}
       imageContext={props.imageContext}
       workspaceId={props.workspaceId}
+      documentKey={props.documentKey}
     />
   );
 }
