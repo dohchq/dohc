@@ -163,8 +163,8 @@ export function DirectConversationScreen() {
       if (!direct || !activeId) return;
       const req = before === undefined ? newestReq : olderReq;
       const mine = ++req.current;
-      if (before === undefined) setHistoryProblem(null);
-      else setHistory((cur) => (cur.status === "ready" ? { ...cur, olderLoading: true } : cur));
+      if (before !== undefined)
+        setHistory((cur) => (cur.status === "ready" ? { ...cur, olderLoading: true } : cur));
       try {
         const page = await direct.readMessages(activeId, before === undefined ? {} : { before });
         if (mine !== req.current || !signIn.isCurrent()) return;
