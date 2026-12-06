@@ -63,7 +63,10 @@ import {
   visibleDirectReadSeq,
 } from "../server/directStore";
 import { DirectMessageAttachments, DirectStagedStrip } from "./DirectAttachments";
-import { stageMobileDirectAttachment } from "./directAttachmentActions";
+import {
+  createMobileDirectStagingController,
+  stageMobileDirectAttachment,
+} from "./directAttachmentActions";
 import { serverName } from "../server/origin";
 import { phoneWrites } from "../server/phoneWrites";
 import { useTheme, workspaceMarkFills } from "../theme";
@@ -158,9 +161,8 @@ export function DirectConversationScreen() {
   );
   const historyRef = useRef(history);
   historyRef.current = history;
+  const [staging] = useState(() => createMobileDirectStagingController());
   const [staged, setStaged] = useState<readonly DirectAttachment[]>([]);
-  const stagedRef = useRef(staged);
-  stagedRef.current = staged;
   const [uploading, setUploading] = useState(0);
   const [needsReload, setNeedsReload] = useState(false);
   const [historyProblem, setHistoryProblem] = useState<ServerProblemKind | null>(null);
@@ -192,9 +194,6 @@ export function DirectConversationScreen() {
     setNeedsReload(false);
     setHistoryProblem(null);
     setOlderError(null);
-    setStaged([]);
-    stagedRef.current = [];
-    setUploading(0);
     loadedRevisionRef.current = null;
     if (!direct || !activeId) {
       setHistory({ status: "ready", messages: [], more: false, olderLoading: false });
@@ -391,6 +390,15 @@ export function DirectConversationScreen() {
     activeId ?? (initialPick ? `pick:${initialPick.workspaceId}:${initialPick.memberId}` : null);
   const retryKeyRef = useRef(retryKey);
   retryKeyRef.current = retryKey;
+  useEffect(() => {
+    return () => {
+      const next = staging.discardAbandoned(
+        direct && signIn.isCurrent() ? (id) => direct.deleteStagedAttachment(id) : null,
+      );
+      setStaged(next);
+      setUploading(0);
+    };
+  }, [staging, retryKey, direct, signIn]);
   const draftKey = retryKey
     ? JSON.stringify(["direct", signIn.origin, signIn.userId, retryKey])
     : null;
@@ -423,8 +431,12 @@ export function DirectConversationScreen() {
   const pickAttachments = useCallback(() => {
     if (!phoneWrites || !direct || blocked || sending) return;
     const mineKey = retryKeyRef.current;
+    const mineGen = staging.generation();
     const isCurrent = () =>
-      mountedRef.current && signIn.isCurrent() && retryKeyRef.current === mineKey;
+      mountedRef.current &&
+      signIn.isCurrent() &&
+      retryKeyRef.current === mineKey &&
+      staging.generation() === mineGen;
     void choose({
       title: workspaceWords.addFiles,
       options: [{ label: workspaceWords.photosAndVideos }, { label: workspaceWords.chooseFiles }],
@@ -440,7 +452,7 @@ export function DirectConversationScreen() {
       if (!files.length || !isCurrent()) return;
       setUploading((count) => count + 1);
       try {
-        let count = stagedRef.current.length;
+        let count = staging.list().length;
         for (const pickedFile of files) {
           const temp = new File(pickedFile.uri);
           try {
@@ -485,10 +497,7 @@ export function DirectConversationScreen() {
               upload: () => direct.uploadAttachment({ filename, mimeType, bytes }),
               deleteStaged: (id) => direct.deleteStagedAttachment(id),
               isCurrent,
-              onStaged: (uploaded) => {
-                stagedRef.current = [...stagedRef.current, uploaded];
-                setStaged(stagedRef.current);
-              },
+              onStaged: (uploaded) => setStaged(staging.add(uploaded)),
               onError: (error) => {
                 const problem = shownProblem(error);
                 showToast({
@@ -509,14 +518,15 @@ export function DirectConversationScreen() {
         if (isCurrent()) setUploading((count) => Math.max(0, count - 1));
       }
     });
-  }, [direct, blocked, sending, signIn, showToast, server]);
+  }, [direct, blocked, sending, signIn, showToast, server, staging]);
 
   const removeStaged = useCallback(
     (attachmentId: string) => {
-      setStaged((current) => current.filter((entry) => entry.attachmentId !== attachmentId));
-      void direct?.deleteStagedAttachment(attachmentId).catch(() => undefined);
+      setStaged(
+        staging.remove(attachmentId, direct ? (id) => direct.deleteStagedAttachment(id) : null),
+      );
     },
-    [direct],
+    [direct, staging],
   );
 
   const deleteAttachment = useCallback(
@@ -546,7 +556,7 @@ export function DirectConversationScreen() {
 
   const submit = useCallback(async () => {
     const body = draft.trim();
-    const attachments = stagedRef.current;
+    const attachments = staging.list();
     const attachmentIds = attachments.map((entry) => entry.attachmentId);
     if (
       !phoneWrites ||
@@ -568,6 +578,7 @@ export function DirectConversationScreen() {
     if (!target) return;
     const messageId = direct.messageIdFor(retryKey, body, attachmentIds);
     const sentDraftKey = draftKey;
+    const finishSend = staging.beginSend(attachmentIds);
     setSending(true);
     setSendError(null);
     try {
@@ -577,14 +588,14 @@ export function DirectConversationScreen() {
         body,
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
       });
-      if (!signIn.isCurrent()) return;
+      if (!signIn.isCurrent()) {
+        finishSend({ committed: true });
+        return;
+      }
       direct.sent(retryKey, messageId);
       if (sentDraftKey && !mountedRef.current) drafts.take(sentDraftKey);
       setDraft("");
-      if (attachmentIds.length > 0) {
-        const sentIds = new Set(attachmentIds);
-        setStaged((current) => current.filter((entry) => !sentIds.has(entry.attachmentId)));
-      }
+      setStaged(finishSend({ committed: true }));
       haptics.landed();
       const mine: DirectMessage = {
         seq: result.seq,
@@ -611,14 +622,24 @@ export function DirectConversationScreen() {
       });
       requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
     } catch (error) {
-      if (!signIn.isCurrent()) return;
+      if (!signIn.isCurrent()) {
+        finishSend({ committed: false, definitiveFailure: false });
+        return;
+      }
       const code = error instanceof ServerError ? error.code : null;
+      const problem = shownProblem(error);
+      const definitiveFailure =
+        code === "direct_blocked" || code === "direct_limit_reached" || problem === "refused";
+      finishSend({
+        committed: false,
+        definitiveFailure,
+        deleteStaged: (id) => direct.deleteStagedAttachment(id),
+      });
       if (code === "direct_blocked")
         setSendError({ text: `You can't send messages to ${name}.`, retryable: false });
       else if (code === "direct_limit_reached")
         setSendError({ text: "Direct message storage limit reached.", retryable: false });
       else {
-        const problem = shownProblem(error);
         setSendError({
           text: problem
             ? accountWords.problem(problem, server)
@@ -644,6 +665,7 @@ export function DirectConversationScreen() {
     signIn,
     name,
     server,
+    staging,
   ]);
 
   const toggleBlock = useCallback(

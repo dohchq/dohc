@@ -70,3 +70,70 @@ export async function stageMobileDirectAttachment(input: {
     return false;
   }
 }
+
+export interface MobileDirectSendFinish {
+  readonly committed: boolean;
+  readonly definitiveFailure?: boolean;
+  readonly deleteStaged?: (attachmentId: string) => Promise<void>;
+}
+
+/**
+ * Tracks completed staged attachments and in-flight send ownership for a mobile DM composer.
+ * Discarding on conversation/recipient switch or unmount deletes abandoned unsent uploads
+ * without touching attachment IDs currently owned by an in-flight send.
+ */
+export function createMobileDirectStagingController() {
+  let staged: readonly DirectAttachment[] = [];
+  let gen = 0;
+  const sendingIds = new Set<string>();
+
+  return {
+    list: (): readonly DirectAttachment[] => staged,
+    generation: (): number => gen,
+    add(uploaded: DirectAttachment): readonly DirectAttachment[] {
+      staged = [...staged, uploaded];
+      return staged;
+    },
+    remove(
+      attachmentId: string,
+      deleteStaged: ((attachmentId: string) => Promise<void>) | null,
+    ): readonly DirectAttachment[] {
+      staged = staged.filter((entry) => entry.attachmentId !== attachmentId);
+      if (deleteStaged) void deleteStaged(attachmentId).catch(() => undefined);
+      return staged;
+    },
+    beginSend(ids: readonly string[]) {
+      const mineGen = gen;
+      for (const id of ids) sendingIds.add(id);
+      return (outcome: MobileDirectSendFinish): readonly DirectAttachment[] => {
+        for (const id of ids) sendingIds.delete(id);
+        if (ids.length === 0) return staged;
+        if (outcome.committed) {
+          if (mineGen === gen) {
+            const sent = new Set(ids);
+            staged = staged.filter((entry) => !sent.has(entry.attachmentId));
+          }
+          return staged;
+        }
+        if (outcome.definitiveFailure && mineGen !== gen && outcome.deleteStaged) {
+          for (const id of ids) void outcome.deleteStaged(id).catch(() => undefined);
+        }
+        return staged;
+      };
+    },
+    discardAbandoned(
+      deleteStaged: ((attachmentId: string) => Promise<void>) | null,
+    ): readonly DirectAttachment[] {
+      gen += 1;
+      const abandoned = staged;
+      staged = [];
+      if (deleteStaged) {
+        for (const entry of abandoned) {
+          if (sendingIds.has(entry.attachmentId)) continue;
+          void deleteStaged(entry.attachmentId).catch(() => undefined);
+        }
+      }
+      return staged;
+    },
+  };
+}

@@ -44,6 +44,8 @@ export interface DirectShown {
   messages: readonly DirectMessage[];
   more: boolean;
   offline?: boolean;
+  /** The list revision at which these cached pages were last synced online. */
+  revision?: number | null;
 }
 
 type Api = Pick<

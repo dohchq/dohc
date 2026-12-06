@@ -922,6 +922,34 @@ describe("desktop direct message offline cache", () => {
         writeDirectAttachmentFile(join(linkParent, "escaped.bin"), pngBytes),
       ).rejects.toThrow(/symlink/i);
       expect(await readdir(realParent)).toEqual([]);
+
+      // Exempted macOS system links (e.g. /tmp -> /private/tmp) allow direct writes when resolving to a real directory,
+      // while user symlinks and non-darwin platforms stay rejected.
+      await expect(
+        writeDirectAttachmentFile(join(linkParent, "user-link.bin"), pngBytes, {
+          platform: "darwin",
+        }),
+      ).rejects.toThrow(/symlink/i);
+      await expect(
+        writeDirectAttachmentFile(join(linkParent, "linux-link.bin"), pngBytes, {
+          platform: "linux",
+          systemLinks: new Set([linkParent]),
+        }),
+      ).rejects.toThrow(/symlink/i);
+      await writeDirectAttachmentFile(join(linkParent, "darwin-tmp.bin"), pngBytes, {
+        platform: "darwin",
+        systemLinks: new Set([linkParent]),
+      });
+      expect(await readdir(realParent)).toEqual(["darwin-tmp.bin"]);
+    }
+    if (linked) {
+      // Even an exempted Darwin system link must resolve to a directory, not a regular file.
+      await expect(
+        writeDirectAttachmentFile(join(link, "not-a-dir.bin"), pngBytes, {
+          platform: "darwin",
+          systemLinks: new Set([link]),
+        }),
+      ).rejects.toThrow(/directory/i);
     }
   });
 });

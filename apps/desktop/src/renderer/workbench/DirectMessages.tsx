@@ -377,6 +377,7 @@ type History =
       messages: readonly DirectMessage[];
       more: boolean;
       offline: boolean;
+      revision: number | null;
       olderLoading: boolean;
     };
 
@@ -429,20 +430,35 @@ function ConversationForAccount(props: ConversationProps) {
           messages: kept.messages,
           more: kept.more,
           offline: kept.offline === true,
+          revision: kept.revision ?? null,
           olderLoading: false,
         }
       : { conversationId, status: "loading" };
   });
-  const shown =
+  const shown: History =
     history.conversationId === conversationId
       ? history
-      : ({ conversationId, status: "loading" } as const);
+      : (() => {
+          const kept = store.shown(conversationId);
+          return kept
+            ? {
+                conversationId,
+                status: "ready",
+                messages: kept.messages,
+                more: kept.more,
+                offline: kept.offline === true,
+                revision: kept.revision ?? null,
+                olderLoading: false,
+              }
+            : { conversationId, status: "loading" };
+        })();
   const shownRef = useRef(shown);
   shownRef.current = shown;
   // The newest page and an older page are read apart, so loading earlier messages doesn't drop a newest read that fills a gap.
   const newestRequest = useRef(0);
   const olderRequest = useRef(0);
   const loadedRevision = useRef<number | null>(null);
+  const loadingRevision = useRef<number | null>(null);
   const latestRevision = useRef<number | null>(null);
   latestRevision.current = ready && !ready.offline ? ready.revision : null;
   const historyIdentity = `direct-history:${conversationId}`;
@@ -453,6 +469,7 @@ function ConversationForAccount(props: ConversationProps) {
       const request = before === undefined ? newestRequest : olderRequest;
       const mine = ++request.current;
       const loadRev = before === undefined ? latestRevision.current : null;
+      if (before === undefined && loadRev !== null) loadingRevision.current = loadRev;
       const targetOldestSeq =
         before === undefined && refreshOlder && shownRef.current.status === "ready"
           ? (shownRef.current.messages[0]?.seq ?? null)
@@ -503,14 +520,29 @@ function ConversationForAccount(props: ConversationProps) {
             cursor = nextCursor;
           }
         }
-        if (before === undefined && !page.offline && loadRev !== null)
+        if (before === undefined && !page.offline && loadRev !== null) {
           loadedRevision.current = loadRev;
+          if (loadingRevision.current === loadRev) loadingRevision.current = null;
+        }
         reporting.current.onClearError?.(historyIdentity);
         setHistory((current) => {
           const previous =
             current.conversationId === conversationId && current.status === "ready"
               ? current
-              : null;
+              : (() => {
+                  const kept = store.shown(conversationId);
+                  return kept
+                    ? {
+                        conversationId,
+                        status: "ready" as const,
+                        messages: kept.messages,
+                        more: kept.more,
+                        offline: kept.offline === true,
+                        revision: kept.revision ?? null,
+                        olderLoading: false,
+                      }
+                    : null;
+                })();
           const messages = mergeDirectPage(
             previous?.messages ?? [],
             { messages: combinedMessages },
@@ -529,11 +561,18 @@ function ConversationForAccount(props: ConversationProps) {
             messages,
             more: joined ? previous.more : combinedMore,
             offline: page.offline === true,
+            revision:
+              before === undefined
+                ? !page.offline && loadRev !== null
+                  ? loadRev
+                  : (previous?.revision ?? null)
+                : (previous?.revision ?? null),
             olderLoading: before === undefined ? (previous?.olderLoading ?? false) : false,
           };
         });
       } catch (cause) {
         if (mine !== request.current) return;
+        if (before === undefined) loadingRevision.current = null;
         const message = ipcErrorMessage(cause, "dohc could not read this conversation.");
         // Signed out, the view says to sign in once the list learns it, so a notice would only repeat that.
         if (refusalCode(cause) === DIRECT_SIGNED_OUT) void store.refresh();
@@ -552,13 +591,21 @@ function ConversationForAccount(props: ConversationProps) {
   );
 
   useEffect(() => {
-    loadedRevision.current = null;
-    void load();
+    const kept = store.shown(conversationId);
+    const restoredRev = kept?.revision ?? null;
+    loadedRevision.current = restoredRev;
+    loadingRevision.current = null;
+    const currentRev = latestRevision.current;
+    const needsOlderRefresh =
+      kept !== undefined &&
+      kept.messages.length > 0 &&
+      (restoredRev === null || (currentRev !== null && restoredRev !== currentRev));
+    void load(undefined, needsOlderRefresh);
     return () => {
       newestRequest.current += 1;
       olderRequest.current += 1;
     };
-  }, [load]);
+  }, [conversationId, load, store]);
   // The server says something new arrived, an attachment changed (revision bumped), a send skipped past a message, or we reconnected from offline.
   const lastSeq = conversation?.last.seq ?? 0;
   useEffect(() => {
@@ -567,6 +614,7 @@ function ConversationForAccount(props: ConversationProps) {
         messages: shown.messages,
         more: shown.more,
         offline: shown.offline,
+        revision: shown.revision,
       });
   }, [conversationId, session, shown, store]);
   const shownSeq = shown.status === "ready" ? directShownThrough(shown.messages) : null;
@@ -579,7 +627,8 @@ function ConversationForAccount(props: ConversationProps) {
       listOnline &&
       shown.status === "ready" &&
       loadedRevision.current !== null &&
-      listRevision !== loadedRevision.current;
+      listRevision !== loadedRevision.current &&
+      listRevision !== loadingRevision.current;
     if (
       (shownSeq !== null && Math.max(lastSeq, endSeq) > shownSeq) ||
       (listOnline && shownOffline) ||
@@ -733,6 +782,7 @@ function ConversationForAccount(props: ConversationProps) {
       setSending(true);
       const session = store.session();
       const attachmentIds = attachments.map((entry) => entry.attachmentId);
+      const finishSend = staging.beginSend(attachmentIds);
       try {
         const result = await bridge().directSend({
           ...sender,
@@ -741,14 +791,17 @@ function ConversationForAccount(props: ConversationProps) {
           body,
           ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
         });
-        if (session !== store.session()) return;
+        if (session !== store.session()) {
+          finishSend({ committed: true, viewer: null });
+          return;
+        }
         store.sent(conversationId, messageId);
         reporting.current.onClearError?.(sendIdentity);
         if (store.draft(conversationId).trim() === body) {
           store.setDraft(conversationId, "");
           setDraftState((current) => (current.trim() === body ? "" : current));
         }
-        staging.clearSent(attachmentIds);
+        finishSend({ committed: true, viewer: sender });
         setHistory((current) => {
           if (current.conversationId !== conversationId || current.status !== "ready")
             return current;
@@ -770,9 +823,15 @@ function ConversationForAccount(props: ConversationProps) {
       } catch (cause) {
         // The words stay in the composer. A failure that lands after the account changed only takes its notice back.
         if (session !== store.session()) {
+          finishSend({ committed: false, definitiveFailure: false, viewer: null });
           reporting.current.onClearError?.(sendIdentity);
           return;
         }
+        finishSend({
+          committed: false,
+          definitiveFailure: readError(cause).canRetry === false,
+          viewer: sender,
+        });
         const message = ipcErrorMessage(cause, "dohc could not send your message.");
         reportDirect(
           reporting.current,
@@ -792,7 +851,7 @@ function ConversationForAccount(props: ConversationProps) {
         setSending(false);
       }
     },
-    [conversationId, sendIdentity, store, staging.clearSent],
+    [conversationId, sendIdentity, store, staging.beginSend],
   );
   const submit = () => {
     const body = draft.trim();
@@ -1352,7 +1411,7 @@ function NewMessageForAccount(props: NewMessageProps) {
     store.setDraft("new", value);
   };
   const staging = useDirectStaging({
-    key: "new",
+    key: `new:${workspaceId}:${pick ?? ""}`,
     viewer,
     store,
     onError: (message, cause) => reporting.current.onError(message, cause),
@@ -1371,7 +1430,7 @@ function NewMessageForAccount(props: NewMessageProps) {
   // A start and its Try again name the account that wrote them, so main refuses them once another account signs in.
   const start = useCallback(
     async (
-      sender: string,
+      sender: DirectViewer,
       memberId: string,
       body: string,
       attachmentIds: readonly string[],
@@ -1382,32 +1441,42 @@ function NewMessageForAccount(props: NewMessageProps) {
       sendingRef.current = true;
       setSending(true);
       const session = store.session();
+      const finishSend = staging.beginSend(attachmentIds);
       try {
         const result = await bridge().directStart({
-          viewerId: sender,
+          viewerId: sender.viewerId,
           workspaceId,
           memberId,
           messageId,
           body,
           ...(attachmentIds.length > 0 ? { attachmentIds: [...attachmentIds] } : {}),
         });
-        if (session !== store.session()) return;
+        if (session !== store.session()) {
+          finishSend({ committed: true, viewer: null });
+          return;
+        }
         store.sent(`new:${memberId}`, messageId);
         // A Try again can land after the person wrote something else here.
         if (store.draft("new").trim() === body) {
           store.setDraft("new", "");
           setDraftState((current) => (current.trim() === body ? "" : current));
         }
-        staging.clearSent(attachmentIds);
+        finishSend({ committed: true, viewer: sender });
         reporting.current.onClearError?.(sendIdentity);
         void store.refresh();
         openConversation.current(result.conversationId, to);
       } catch (cause) {
         // The words stay in the composer. A failure that lands after the account changed only takes its notice back.
         if (session !== store.session()) {
+          finishSend({ committed: false, definitiveFailure: false, viewer: null });
           reporting.current.onClearError?.(sendIdentity);
           return;
         }
+        finishSend({
+          committed: false,
+          definitiveFailure: readError(cause).canRetry === false,
+          viewer: sender,
+        });
         const message = ipcErrorMessage(cause, "dohc could not send your message.");
         reportDirect(
           reporting.current,
@@ -1428,19 +1497,19 @@ function NewMessageForAccount(props: NewMessageProps) {
         setSending(false);
       }
     },
-    [sendIdentity, store, workspaceId, staging.clearSent],
+    [sendIdentity, store, workspaceId, staging.beginSend],
   );
   const submit = () => {
     const body = draft.trim();
     const attachmentIds = staging.stagedRef.current.map((entry) => entry.attachmentId);
-    if (staging.uploading || (!body && attachmentIds.length === 0) || viewerId === null) return;
+    if (staging.uploading || (!body && attachmentIds.length === 0) || viewer === null) return;
     if (pick === null) {
       setPickError(true);
       inputRef.current?.focus();
       return;
     }
     void start(
-      viewerId,
+      viewer,
       pick,
       body,
       attachmentIds,

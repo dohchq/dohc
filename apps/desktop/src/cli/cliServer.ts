@@ -184,7 +184,7 @@ import {
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type Server, type Socket } from "node:net";
 import { chmod, mkdir, open, realpath, rm, writeFile } from "node:fs/promises";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { constants as fsConstants, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { Worker } from "node:worker_threads";
 import { z } from "zod";
@@ -3417,12 +3417,13 @@ export async function readBoundedLocalAttachment(
     return { ok: false, reason: `Attachment filename is invalid: ${filename}` };
   let handle;
   try {
-    handle = await open(resolved, "r");
+    // O_NONBLOCK prevents hanging a libuv threadpool worker on a POSIX FIFO/named pipe before fstat.
+    handle = await open(resolved, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code;
     if (code === "ENOENT")
       return { ok: false, reason: `Attachment file does not exist: ${rawPath}` };
-    if (code === "EISDIR")
+    if (code === "EISDIR" || code === "ENXIO")
       return { ok: false, reason: `Attachment path must be a regular file: ${rawPath}` };
     throw error;
   }

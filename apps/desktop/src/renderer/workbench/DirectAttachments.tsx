@@ -54,6 +54,7 @@ export function createDirectPreviewCache(
 
   return {
     get(forSession: number, key: string): string | undefined {
+      if (forSession < session) return undefined;
       if (session !== forSession) {
         reset(forSession);
         return undefined;
@@ -65,6 +66,7 @@ export function createDirectPreviewCache(
       return value;
     },
     set(forSession: number, key: string, dataUrl: string): void {
+      if (forSession < session) return;
       if (session !== forSession) reset(forSession);
       const bytes = dataUrl.length;
       if (bytes > maxBytes) return;
@@ -97,6 +99,12 @@ function uploadMimeType(fileType: string, filename: string): string {
   return isDirectAttachmentMimeType(rawMime) ? rawMime : directMimeForFilename(filename);
 }
 
+export interface DirectSendFinish {
+  committed: boolean;
+  definitiveFailure?: boolean;
+  viewer: DirectViewer | null;
+}
+
 /** Shared serialized staging state for DM conversation and New message composers. */
 export function useDirectStaging(input: {
   key: string;
@@ -109,8 +117,14 @@ export function useDirectStaging(input: {
   const [uploadingCount, setUploadingCount] = useState(0);
   const [forKey, setForKey] = useState(input.key);
   const keyRef = useRef(input.key);
-  keyRef.current = input.key;
+  const generationRef = useRef(0);
   const mountedRef = useRef(true);
+  const viewerRef = useRef(input.viewer);
+  viewerRef.current = input.viewer;
+  const stagedRef = useRef<readonly DirectAttachment[]>([]);
+  const inFlightRef = useRef(0);
+  const sendingIdsRef = useRef(new Set<string>());
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -118,17 +132,30 @@ export function useDirectStaging(input: {
     };
   }, []);
 
-  const stagedRef = useRef(staged);
-  const inFlightRef = useRef(0);
-  if (forKey !== input.key) {
+  useEffect(() => {
+    keyRef.current = input.key;
     setForKey(input.key);
-    setStaged([]);
-    setUploadingCount(0);
-    stagedRef.current = [];
-    inFlightRef.current = 0;
-  } else {
-    stagedRef.current = staged;
-  }
+    return () => {
+      generationRef.current += 1;
+      const abandoned = stagedRef.current;
+      stagedRef.current = [];
+      inFlightRef.current = 0;
+      setStaged([]);
+      setUploadingCount(0);
+      const targetViewer = viewerRef.current;
+      if (!targetViewer) return;
+      for (const entry of abandoned) {
+        if (sendingIdsRef.current.has(entry.attachmentId)) continue;
+        void bridge()
+          .directDeleteStagedAttachment({
+            viewerId: targetViewer.viewerId,
+            scope: targetViewer.scope,
+            attachmentId: entry.attachmentId,
+          })
+          .catch(() => undefined);
+      }
+    };
+  }, [input.key]);
 
   const queueRef = useRef<Promise<void>>(Promise.resolve());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -142,8 +169,12 @@ export function useDirectStaging(input: {
       if (viewerId === null || scope === null || files.length === 0) return;
       const mineSession = input.store.session();
       const mineKey = keyRef.current;
+      const mineGen = generationRef.current;
       const isCurrent = () =>
-        mountedRef.current && mineSession === input.store.session() && mineKey === keyRef.current;
+        mountedRef.current &&
+        mineSession === input.store.session() &&
+        mineKey === keyRef.current &&
+        mineGen === generationRef.current;
 
       const available = Math.max(
         0,
@@ -246,22 +277,53 @@ export function useDirectStaging(input: {
     [viewerId, scope],
   );
 
-  const clearSent = useCallback((ids: readonly string[]) => {
-    if (ids.length === 0) return;
-    const sent = new Set(ids);
-    stagedRef.current = stagedRef.current.filter((entry) => !sent.has(entry.attachmentId));
-    setStaged(stagedRef.current);
+  /**
+   * Claims staged attachment IDs for an in-flight send so conversation switches or unmount
+   * will not delete them while pending. Returns a finisher that clears committed IDs or
+   * cleans up definitively failed IDs if the composer already switched/unmounted.
+   */
+  const beginSend = useCallback((ids: readonly string[]) => {
+    const mineGen = generationRef.current;
+    for (const id of ids) sendingIdsRef.current.add(id);
+    return (outcome: DirectSendFinish) => {
+      for (const id of ids) sendingIdsRef.current.delete(id);
+      if (ids.length === 0) return;
+      if (outcome.committed) {
+        if (mountedRef.current && mineGen === generationRef.current) {
+          const sent = new Set(ids);
+          stagedRef.current = stagedRef.current.filter((entry) => !sent.has(entry.attachmentId));
+          setStaged(stagedRef.current);
+        }
+        return;
+      }
+      if (
+        outcome.definitiveFailure &&
+        outcome.viewer &&
+        (!mountedRef.current || mineGen !== generationRef.current)
+      ) {
+        for (const attachmentId of ids) {
+          void bridge()
+            .directDeleteStagedAttachment({
+              viewerId: outcome.viewer.viewerId,
+              scope: outcome.viewer.scope,
+              attachmentId,
+            })
+            .catch(() => undefined);
+        }
+      }
+    };
   }, []);
 
+  const currentKey = forKey === input.key;
   return {
-    staged,
+    staged: currentKey ? staged : [],
     stagedRef,
-    uploading: uploadingCount > 0,
+    uploading: currentKey && uploadingCount > 0,
     fileInputRef,
     uploadFiles,
     onAddFiles,
     remove,
-    clearSent,
+    beginSend,
   };
 }
 

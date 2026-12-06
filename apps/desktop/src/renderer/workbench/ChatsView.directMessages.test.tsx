@@ -1854,4 +1854,316 @@ describe("ChatsView direct messages", () => {
     await waitFor(() => expect(screen.queryByText("old.pdf")).toBeNull());
     expect(await screen.findByText("Attachment removed")).toBeTruthy();
   });
+
+  it("binds New message staging to the selected recipient and deletes abandoned/late uploads on recipient change", async () => {
+    const user = userEvent.setup();
+    signedIn([]);
+    members([
+      { memberId: "sam", name: "Sam Rivera" },
+      { memberId: "ana", name: "Ana Diaz" },
+    ]);
+    bridgeMock.directResolve.mockImplementation(async ({ memberId }: { memberId: string }) => ({
+      conversationId: null,
+      person: memberId === "sam" ? sam : ana,
+    }));
+    bridgeMock.directDeleteStagedAttachment.mockResolvedValue(undefined);
+    let resolveLate!: () => void;
+    let uploadNum = 0;
+    bridgeMock.directUploadAttachment.mockImplementation((input: { filename: string }) => {
+      const id = `att_new_${++uploadNum}`;
+      const record = {
+        attachmentId: id,
+        filename: input.filename,
+        mimeType: "text/plain",
+        byteLength: 4,
+        sha256: "d".repeat(64),
+        previewable: false,
+      };
+      if (uploadNum === 1) return Promise.resolve(record);
+      return new Promise((resolve) => {
+        resolveLate = () => resolve(record);
+      });
+    });
+
+    const makeFile = (name: string) => {
+      const file = new File([new Uint8Array([1, 2, 3, 4])], name, { type: "text/plain" });
+      Object.defineProperty(file, "arrayBuffer", {
+        value: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      return file;
+    };
+
+    renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      initialNav: { level: "direct-new", memberId: "sam" },
+    });
+    const fileInput = (await screen.findByTestId("chats-dm-new-file-input")) as HTMLInputElement;
+
+    // Complete first upload and leave a second upload pending for Sam.
+    fireEvent.change(fileInput, { target: { files: [makeFile("done-for-sam.txt")] } });
+    expect(await screen.findByText("done-for-sam.txt")).toBeTruthy();
+    fireEvent.change(fileInput, { target: { files: [makeFile("late-for-sam.txt")] } });
+    await waitFor(() => expect(resolveLate).toBeDefined());
+
+    // Change recipient from Sam to Ana: completed upload must be cleared & deleted immediately.
+    await user.click(screen.getByRole("button", { name: "Remove Sam Rivera" }));
+    await user.click(await screen.findByText("Ana Diaz"));
+    await waitFor(() =>
+      expect(bridgeMock.directDeleteStagedAttachment).toHaveBeenCalledWith({
+        viewerId: VIEWER,
+        scope: SCOPE,
+        attachmentId: "att_new_1",
+      }),
+    );
+    expect(screen.queryByTestId("chats-dm-new-staged-attachment")).toBeNull();
+
+    // Late upload from Sam resolves after switching to Ana: discarded & deleted, never shown for Ana.
+    act(() => resolveLate());
+    await waitFor(() =>
+      expect(bridgeMock.directDeleteStagedAttachment).toHaveBeenCalledWith({
+        viewerId: VIEWER,
+        scope: SCOPE,
+        attachmentId: "att_new_2",
+      }),
+    );
+    expect(screen.queryByTestId("chats-dm-new-staged-attachment")).toBeNull();
+  });
+
+  it("refreshes restored cached older pages when reopening a conversation after listRevision changed while away", async () => {
+    const user = userEvent.setup();
+    const oldDoc = {
+      attachmentId: "att_old_reopen",
+      filename: "reopen-old.pdf",
+      mimeType: "application/pdf",
+      byteLength: 500,
+      sha256: "c".repeat(64),
+      previewable: false,
+    };
+    let directChanged!: () => void;
+    bridgeMock.onDirectChanged.mockImplementation((listener: () => void) => {
+      directChanged = listener;
+      return () => undefined;
+    });
+    let rev = 1;
+    let deleted = false;
+    bridgeMock.directConversations.mockImplementation(async () => ({
+      available: true,
+      viewerId: VIEWER,
+      scope: SCOPE,
+      revision: rev,
+      conversations: [conversation({ last: sent(2, "sam", "Newest") })],
+    }));
+    bridgeMock.directHistory.mockImplementation(async ({ before }: { before?: number }) => {
+      if (before === 2) {
+        return {
+          conversationId: "conversation-sam",
+          messages: [
+            deleted
+              ? sent(1, "sam", "Attachment removed")
+              : { ...sent(1, "sam", "Attachment: reopen-old.pdf"), attachments: [oldDoc] },
+          ],
+          more: false,
+        };
+      }
+      return {
+        conversationId: "conversation-sam",
+        messages: [sent(2, "sam", "Newest")],
+        more: true,
+      };
+    });
+
+    // Open Sam at rev 1, load older page, then unmount (navigate away).
+    const first = render(
+      <DirectConversationView conversationId="conversation-sam" variant="page" onError={vi.fn()} />,
+    );
+    await user.click(await screen.findByTestId("chats-dm-older"));
+    expect(await screen.findByText("reopen-old.pdf")).toBeTruthy();
+    first.unmount();
+
+    // Reopen while revision is STILL 1: only page 1 should be fetched (no redundant older walk).
+    bridgeMock.directHistory.mockClear();
+    const sameRev = render(
+      <DirectConversationView conversationId="conversation-sam" variant="page" onError={vi.fn()} />,
+    );
+    await waitFor(() => expect(bridgeMock.directHistory).toHaveBeenCalledTimes(1));
+    expect(bridgeMock.directHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: "conversation-sam" }),
+    );
+    expect(screen.getByText("reopen-old.pdf")).toBeTruthy();
+    sameRev.unmount();
+
+    // While away, remote attachment delete on older page bumps revision to 2.
+    rev = 2;
+    deleted = true;
+    await act(async () => {
+      directChanged();
+      await directStore().refresh();
+    });
+
+    // Reopen Sam at rev 2: restores cached older pages AND walks back to refresh seq 1 so reopen-old.pdf disappears.
+    bridgeMock.directHistory.mockClear();
+    render(
+      <DirectConversationView conversationId="conversation-sam" variant="page" onError={vi.fn()} />,
+    );
+    await waitFor(() => expect(screen.queryByText("reopen-old.pdf")).toBeNull());
+    expect(await screen.findByText("Attachment removed")).toBeTruthy();
+    expect(
+      bridgeMock.directHistory.mock.calls.some(
+        (call) => (call[0] as { before?: number } | undefined)?.before === 2,
+      ),
+    ).toBe(true);
+  });
+
+  it("cleans up abandoned completed staged uploads on switch/unmount, guards A->B->A races, and protects IDs owned by an in-flight send", async () => {
+    const user = userEvent.setup();
+    const convSam = conversation({
+      conversationId: "conversation-sam",
+      person: sam,
+      last: sent(1, "sam", "Hi"),
+    });
+    const convAna = conversation({
+      conversationId: "conversation-ana",
+      person: ana,
+      last: sent(1, "ana", "Hey"),
+    });
+    signedIn([convSam, convAna]);
+    bridgeMock.directHistory.mockImplementation(
+      async ({ conversationId }: { conversationId: string }) => ({
+        conversationId,
+        messages: [sent(1, conversationId === "conversation-sam" ? "sam" : "ana", "Hi")],
+        more: false,
+      }),
+    );
+    bridgeMock.directDeleteStagedAttachment.mockResolvedValue(undefined);
+    let uploadNum = 0;
+    const pendingUploads: Array<() => void> = [];
+    let deferNextUpload = false;
+    bridgeMock.directUploadAttachment.mockImplementation((input: { filename: string }) => {
+      const record = {
+        attachmentId: `att_life_${++uploadNum}`,
+        filename: input.filename,
+        mimeType: "text/plain",
+        byteLength: 4,
+        sha256: "b".repeat(64),
+        previewable: false,
+      };
+      if (!deferNextUpload) return Promise.resolve(record);
+      return new Promise((resolve) => {
+        pendingUploads.push(() => resolve(record));
+      });
+    });
+
+    const makeFile = (name: string) => {
+      const file = new File([new Uint8Array([1, 2, 3, 4])], name, { type: "text/plain" });
+      Object.defineProperty(file, "arrayBuffer", {
+        value: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      return file;
+    };
+
+    const view = render(
+      <DirectConversationView conversationId="conversation-sam" variant="page" onError={vi.fn()} />,
+    );
+    await screen.findByTestId("chats-dm-composer");
+
+    // (a) Completed unsent attachment is deleted when switching from Sam to Ana.
+    fireEvent.change(screen.getByTestId("chats-dm-file-input"), {
+      target: { files: [makeFile("abandoned.txt")] },
+    });
+    expect(await screen.findByText("abandoned.txt")).toBeTruthy();
+
+    // Start a deferred upload on Sam, then switch Sam -> Ana -> Sam (A->B->A):
+    // completed abandoned.txt is deleted on Sam->Ana, and late upload from first Sam visit
+    // must NOT re-stage into the second Sam visit.
+    deferNextUpload = true;
+    fireEvent.change(screen.getByTestId("chats-dm-file-input"), {
+      target: { files: [makeFile("late-aba.txt")] },
+    });
+    await waitFor(() => expect(pendingUploads).toHaveLength(1));
+
+    view.rerender(
+      <DirectConversationView conversationId="conversation-ana" variant="page" onError={vi.fn()} />,
+    );
+    await waitFor(() =>
+      expect(bridgeMock.directDeleteStagedAttachment).toHaveBeenCalledWith({
+        viewerId: VIEWER,
+        scope: SCOPE,
+        attachmentId: "att_life_1",
+      }),
+    );
+
+    view.rerender(
+      <DirectConversationView conversationId="conversation-sam" variant="page" onError={vi.fn()} />,
+    );
+    act(() => pendingUploads.shift()!());
+    await waitFor(() =>
+      expect(bridgeMock.directDeleteStagedAttachment).toHaveBeenCalledWith({
+        viewerId: VIEWER,
+        scope: SCOPE,
+        attachmentId: "att_life_2",
+      }),
+    );
+    expect(screen.queryByTestId("chats-dm-staged-attachment")).toBeNull();
+
+    // (b) Switching away while directSend is in flight must NOT delete the in-flight attachment ID.
+    deferNextUpload = false;
+    bridgeMock.directDeleteStagedAttachment.mockClear();
+    let resolveSend!: (val: { seq: number }) => void;
+    bridgeMock.directSend.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSend = resolve;
+        }),
+    );
+    fireEvent.change(screen.getByTestId("chats-dm-file-input"), {
+      target: { files: [makeFile("in-flight-commit.txt")] },
+    });
+    expect(await screen.findByText("in-flight-commit.txt")).toBeTruthy();
+    await user.click(screen.getByTestId("chats-dm-send"));
+    await waitFor(() => expect(resolveSend).toBeDefined());
+
+    view.rerender(
+      <DirectConversationView conversationId="conversation-ana" variant="page" onError={vi.fn()} />,
+    );
+    expect(bridgeMock.directDeleteStagedAttachment).not.toHaveBeenCalled();
+
+    // Once directSend commits, the attachment is still never deleted.
+    await act(async () => {
+      resolveSend({ seq: 2 });
+    });
+    expect(bridgeMock.directDeleteStagedAttachment).not.toHaveBeenCalled();
+
+    // (c) Unmounting while directSend is in flight protects the ID until a definitive refusal cleans it up.
+    let rejectSend!: (err: Error) => void;
+    bridgeMock.directSend.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectSend = reject;
+        }),
+    );
+    fireEvent.change(screen.getByTestId("chats-dm-file-input"), {
+      target: { files: [makeFile("in-flight-refused.txt")] },
+    });
+    expect(await screen.findByText("in-flight-refused.txt")).toBeTruthy();
+    await user.click(screen.getByTestId("chats-dm-send"));
+    await waitFor(() => expect(rejectSend).toBeDefined());
+
+    view.unmount();
+    expect(bridgeMock.directDeleteStagedAttachment).not.toHaveBeenCalled();
+
+    await act(async () => {
+      rejectSend(
+        new Error(
+          "Error invoking remote method 'desktop:direct-send': DirectMessageError [direct-final]: You can't message this person.",
+        ),
+      );
+    });
+    await waitFor(() =>
+      expect(bridgeMock.directDeleteStagedAttachment).toHaveBeenCalledWith({
+        viewerId: VIEWER,
+        scope: SCOPE,
+        attachmentId: "att_life_4",
+      }),
+    );
+  });
 });

@@ -1,6 +1,7 @@
 import type { DirectConversation, DirectMessage } from "@dohc/security-contract/direct-messages";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  createMobileDirectStagingController,
   handoffDirectAttachment,
   stageMobileDirectAttachment,
 } from "../direct/directAttachmentActions";
@@ -1154,5 +1155,61 @@ describe("DirectStore", () => {
     ];
     const rows = presentDirectNotices(USER, [conv], true, () => undefined);
     expect(rows[0]?.body).toBe("Photo: sunset.png");
+  });
+
+  it("releases abandoned completed staged uploads on switch/unmount without deleting IDs owned by an in-flight send", async () => {
+    const deleted: string[] = [];
+    const deleteStaged = async (id: string) => {
+      deleted.push(id);
+    };
+    const makeAtt = (id: string) => ({
+      attachmentId: id,
+      filename: `${id}.txt`,
+      mimeType: "text/plain",
+      byteLength: 4,
+      sha256: "c".repeat(64),
+      previewable: false,
+    });
+
+    // (a) Switching away or unmounting with completed unsent uploads deletes them on the relay.
+    const staging = createMobileDirectStagingController();
+    staging.add(makeAtt("att_unsent_1"));
+    staging.add(makeAtt("att_unsent_2"));
+    expect(staging.list()).toHaveLength(2);
+    const genBefore = staging.generation();
+    expect(staging.discardAbandoned(deleteStaged)).toEqual([]);
+    expect(staging.generation()).toBeGreaterThan(genBefore);
+    expect(deleted).toEqual(["att_unsent_1", "att_unsent_2"]);
+
+    // (b) Switching/unmounting while a send is in flight protects in-flight IDs; commit never deletes them.
+    deleted.length = 0;
+    staging.add(makeAtt("att_sending"));
+    const finishCommit = staging.beginSend(["att_sending"]);
+    expect(staging.discardAbandoned(deleteStaged)).toEqual([]);
+    expect(deleted).toEqual([]);
+    finishCommit({ committed: true, deleteStaged });
+    expect(deleted).toEqual([]);
+
+    // (c) Definitive failure AFTER switching/unmounting cleans up the abandoned send's IDs.
+    staging.add(makeAtt("att_failed_after_leave"));
+    const finishDefinitive = staging.beginSend(["att_failed_after_leave"]);
+    staging.discardAbandoned(deleteStaged);
+    expect(deleted).toEqual([]);
+    finishDefinitive({ committed: false, definitiveFailure: true, deleteStaged });
+    expect(deleted).toEqual(["att_failed_after_leave"]);
+
+    // (d) Failure while still on the same composer keeps the staged attachment for retry.
+    deleted.length = 0;
+    staging.add(makeAtt("att_retry"));
+    const finishRetry = staging.beginSend(["att_retry"]);
+    expect(
+      finishRetry({ committed: false, definitiveFailure: false, deleteStaged }).map(
+        (a) => a.attachmentId,
+      ),
+    ).toEqual(["att_retry"]);
+    expect(deleted).toEqual([]);
+    // Leaving afterwards without retrying cleans it up.
+    staging.discardAbandoned(deleteStaged);
+    expect(deleted).toEqual(["att_retry"]);
   });
 });

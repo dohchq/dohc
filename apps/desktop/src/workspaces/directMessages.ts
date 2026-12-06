@@ -22,7 +22,7 @@ import {
   type DirectSendResult,
 } from "@dohc/security-contract/direct-messages";
 import { createHash } from "node:crypto";
-import { lstat, writeFile } from "node:fs/promises";
+import { lstat, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { extractChatFileReferences } from "@dohc/workspace-contracts/chat-mentions";
 import { atomicReplaceFile } from "../atomicReplaceFile";
@@ -914,27 +914,45 @@ export type DirectMessages = ReturnType<typeof createDirectMessages>;
 
 const DARWIN_SYSTEM_LINKS = new Set(["/var", "/tmp", "/etc"]);
 
-async function assertRealParentChain(parentDir: string): Promise<void> {
+interface RealParentOptions {
+  platform?: NodeJS.Platform;
+  systemLinks?: ReadonlySet<string>;
+}
+
+async function assertRealParentChain(
+  parentDir: string,
+  options?: RealParentOptions,
+): Promise<void> {
+  const platform = options?.platform ?? process.platform;
+  const systemLinks = options?.systemLinks ?? DARWIN_SYSTEM_LINKS;
+  const isExemptDarwinLink = (dir: string) => platform === "darwin" && systemLinks.has(dir);
   const parentStats = await lstat(parentDir).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT")
       throw new DirectMessageError("refused", "Destination directory does not exist.");
     throw error;
   });
-  if (parentStats.isSymbolicLink())
-    throw new DirectMessageError(
-      "refused",
-      "Refusing to write attachment inside a symlinked directory.",
-    );
-  if (!parentStats.isDirectory())
+  if (parentStats.isSymbolicLink()) {
+    if (!isExemptDarwinLink(parentDir)) {
+      throw new DirectMessageError(
+        "refused",
+        "Refusing to write attachment inside a symlinked directory.",
+      );
+    }
+    const targetStats = await stat(parentDir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT")
+        throw new DirectMessageError("refused", "Destination directory does not exist.");
+      throw error;
+    });
+    if (!targetStats.isDirectory())
+      throw new DirectMessageError("refused", "Destination parent must be a directory.");
+  } else if (!parentStats.isDirectory()) {
     throw new DirectMessageError("refused", "Destination parent must be a directory.");
+  }
   let current = dirname(parentDir);
   let previous = parentDir;
   while (current !== previous) {
     const stats = await lstat(current).catch(() => null);
-    if (
-      stats?.isSymbolicLink() &&
-      !(process.platform === "darwin" && DARWIN_SYSTEM_LINKS.has(current))
-    ) {
+    if (stats?.isSymbolicLink() && !isExemptDarwinLink(current)) {
       throw new DirectMessageError(
         "refused",
         "Refusing to write attachment inside a symlinked directory.",
@@ -949,9 +967,10 @@ async function assertRealParentChain(parentDir: string): Promise<void> {
 export async function writeDirectAttachmentFile(
   destination: string,
   bytes: Uint8Array,
+  options?: RealParentOptions,
 ): Promise<void> {
   const resolved = resolve(destination);
-  await assertRealParentChain(dirname(resolved));
+  await assertRealParentChain(dirname(resolved), options);
   const existing = await lstat(resolved).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
     throw error;

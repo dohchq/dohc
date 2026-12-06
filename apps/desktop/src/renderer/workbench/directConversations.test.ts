@@ -170,9 +170,14 @@ describe("direct store", () => {
     expect(cache.get(1, "huge")).toBeUndefined();
     expect(cache.stats()).toEqual({ size: 2, totalBytes: 80 });
 
-    // Session bump clears cache.
+    // Session bump clears cache, and stale-session writes never rewind or evict newer sessions.
     expect(cache.get(2, "a")).toBeUndefined();
     expect(cache.stats()).toEqual({ size: 0, totalBytes: 0 });
+    cache.set(2, "fresh", "n".repeat(30));
+    cache.set(1, "stale", "o".repeat(30));
+    expect(cache.get(1, "stale")).toBeUndefined();
+    expect(cache.get(2, "fresh")).toBe("n".repeat(30));
+    expect(cache.stats()).toEqual({ size: 1, totalBytes: 30 });
   });
 });
 
