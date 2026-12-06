@@ -186,6 +186,45 @@ export const BOTTLE_STALE = "That one was there before the bottle. It wants one 
 export const BOTTLE_SELF = "The bottle was its own answer. Just glass now.";
 export const BOTTLE_WAITING = "There's a bottle out there. Write bottle in Things.";
 
+// After the bottles, crates. Lines follow CRATES in crates.ts, one entry per crate.
+export const CRATE_ARRIVES =
+  "A crate. Somebody packed that. Carry it up off the shore and it'll open.";
+export const CRATE_FORFEIT =
+  "Moved from the table, or the laws changed. This one won't count for par.";
+export const CRATES_DONE = "That's the last crate. For now.";
+
+export const CRATE_LINES: readonly BottleLines[] = [
+  {
+    read: "A nest and a map. In the nest. Who packs a nest?",
+    hints: [
+      "Nothing leaves the nest while there's a nest.",
+      "No nest, no perch. Make the nest something else.",
+    ],
+    solved: "Map's home. The sea can have the nest back.",
+  },
+  {
+    read: "A coin on the ledge. The wind won't shift it, and the gull's too full to care.",
+    hints: ["Wind on the ledge: what's heavy goes in the bay.", "Heavy now, a coin later."],
+    solved: "Back on the beach, shiny as ever.",
+  },
+  {
+    read: "Two maps and a coin in a nest. Someone wants those maps gone.",
+    hints: [
+      "Fire burns what burns beside it. Nests burn too.",
+      "One line can light the lot. Embers, say.",
+    ],
+    solved: "Ash and a coin. Tidy.",
+  },
+  {
+    read: "A fish in the nest. Drop it and the gull has it.",
+    hints: [
+      "Water puts fire out, and what's put out is ash. Ash floats home.",
+      "Make the fish embers. Once the ash is home, make it a fish.",
+    ],
+    solved: "A fish on the beach. The gull's furious.",
+  },
+];
+
 export interface Caption {
   readonly text: string;
   // The beat a line belongs to, or null for a reaction to something that just happened.

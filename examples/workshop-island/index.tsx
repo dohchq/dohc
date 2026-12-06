@@ -12,6 +12,7 @@ import {
   type Bottles,
   type Logged,
 } from "./game/bottles.ts";
+import { CRATES, crates, digest, type CrateCall, type Crates, type Opened } from "./game/crates.ts";
 import { Game, STEP, type Facing, type GameEvent } from "./game/game.ts";
 import {
   BEATS,
@@ -22,6 +23,10 @@ import {
   BOTTLE_SELF,
   BOTTLE_ARRIVES,
   BOTTLE_WAITING,
+  CRATE_ARRIVES,
+  CRATE_FORFEIT,
+  CRATE_LINES,
+  CRATES_DONE,
   noticeChange,
   reaction,
   enqueue,
@@ -52,6 +57,13 @@ const BOTTLE_LINE = "82a98c6a-f2fc-5be4-9c09-963e5c89f746";
 const SINCE = "01e9ac04-bc5e-5b76-9118-b0bd8c9774cd";
 const STOOD = "a8f3620e-b8d5-5800-b46f-8de80fac645e";
 const LINES_TAKEN = "c495d56a-a573-5333-9f47-95923ab0c268";
+// The Crates table's fields.
+const CRATE_LINE = "48650626-3699-5f17-9c5a-07e2fc6dfc3a";
+const CRATE_SINCE = "1d855f9c-1fe2-5a97-88f7-647ceaf0de0d";
+const CRATE_PIECES = "3c86cb45-5fe8-5271-a14c-a25550d287fc";
+const CRATE_TOOK = "23272e2e-b031-5eb6-8dc7-1ac88faa2951";
+const CRATE_FAIR = "e9471087-12d7-5cca-bfb2-b2056fe804a1";
+const CRATE_WORLD = "d5fd2a11-c48b-55c3-bf2c-2c308c223670";
 
 interface Row {
   readonly id: number;
@@ -136,7 +148,37 @@ function logOf(rows: readonly Row[] | undefined): Logged[] | null {
   });
 }
 
+function cratesOf(rows: readonly Row[] | undefined): Opened[] | null {
+  if (!rows) return null;
+  return rows.flatMap((row) => {
+    const v = row.values;
+    const line = v[CRATE_LINE];
+    const pieces = v[CRATE_PIECES];
+    const world = v[CRATE_WORLD];
+    const since = v[CRATE_SINCE] ?? null;
+    const lines = v[CRATE_TOOK] ?? null;
+    return typeof line === "number" &&
+      typeof pieces === "string" &&
+      typeof world === "string" &&
+      (since === null || typeof since === "number") &&
+      (lines === null || typeof lines === "number")
+      ? [
+          {
+            crate: row.id,
+            line,
+            since,
+            pieces: pieces.split(" ").filter(Boolean).map(Number),
+            lines,
+            fair: v[CRATE_FAIR] !== false,
+            world,
+          },
+        ]
+      : [];
+  });
+}
+
 const LAWS_TEXT = JSON.stringify(worldJson);
+const LAWS_DIGEST = digest(LAWS_TEXT);
 const WORLD: World = parseWorld(LAWS_TEXT);
 const MOVED = reaction("moved");
 
@@ -158,8 +200,14 @@ function App() {
   const things = useMemo(() => thingsOf(query.data?.rows), [query.data]);
   const logged = useDatasetQuery<{ rows: Row[] }>("bottles", { limit: 100 }, { live: true });
   const log = useMemo(() => logOf(logged.data?.rows), [logged.data]);
+  const opened = useDatasetQuery<{ rows: Row[] }>("crates", { limit: 100 }, { live: true });
+  const crateLog = useMemo(() => cratesOf(opened.data?.rows), [opened.data]);
   // A read that never arrived leaves an empty sea, so say so. A live read that later fails keeps its last rows.
-  const unread = (!query.data && query.error) || (!logged.data && logged.error) || null;
+  const unread =
+    (!query.data && query.error) ||
+    (!logged.data && logged.error) ||
+    (!opened.data && opened.error) ||
+    null;
   const canvas = useRef<HTMLCanvasElement>(null);
   const game = useRef<Game | null>(null);
   const audio = useRef<IslandAudio | null>(null);
@@ -182,6 +230,8 @@ function App() {
   const [held, setHeld] = useState(false);
   const [shelved, setShelved] = useState(false);
   const [result, setResult] = useState<string | null>(null);
+  const [crate, setCrate] = useState<Crates | null>(null);
+  const [cratesShelved, setCratesShelved] = useState(false);
   const [muted, setMuted] = useState(false);
   const [copied, setCopied] = useState(false);
   const [moved, setMoved] = useState(false);
@@ -220,6 +270,12 @@ function App() {
     bottles: null as Bottles | null,
     bottleKey: "",
     log: null as Logged[] | null,
+    crates: null as Crates | null,
+    crateKey: "",
+    crateLog: null as Opened[] | null,
+    blocked: null as string | null,
+    // The last bottle's card is put away; the first crate waits for that.
+    shelved: false,
     // The bottle write in flight, and the last one sent, so a frame never sends the same one twice.
     asking: false,
     asked: "",
@@ -227,6 +283,7 @@ function App() {
     endingAt: null as number | null,
   });
   ui.current.log = log;
+  ui.current.crateLog = crateLog;
 
   // Captions: each line stays long enough to read, but the keeper never falls behind the player.
   const say = useCallback(
@@ -444,6 +501,11 @@ function App() {
         // The board reads until you do something; it never holds up what the island says next.
         if (event.topic === "board") say(BOARD, true);
         else say(reaction(event.topic, event.detail), true);
+        // A move from the table, while a crate is open, takes its best mark.
+        if (event.topic === "moved") {
+          const open = state.crates?.open ? state.crates.out : null;
+          if (open?.fair) askLedger({ op: "forfeit", crate: open.crate });
+        }
         break;
       case "sfx":
         audio.current?.sfx(event.name as Sfx);
@@ -713,6 +775,7 @@ function App() {
     }
     // After the beat, so a beat's intro on a reload queues ahead of the bottle instead of replacing it.
     watchBottles(settled);
+    watchCrates(settled);
   }
 
   function moveKeeper(g: Game, island: Island, now: number) {
@@ -822,9 +885,43 @@ function App() {
     askLedger(now.next);
   }
 
-  // The island opens and empties its bottles through the ledger, one write at a time. A refused write is tried
-  // again after a moment, on whatever the island looks like then.
-  function askLedger(call: BottleCall | null) {
+  // After the bottles, crates: the keeper reads each as it opens, names what keeps one shut, and the bell rings when
+  // one's kept.
+  function watchCrates(settled: Island) {
+    const state = ui.current;
+    const bottlesRead = state.bottles?.read === MESSAGES.length;
+    if (!state.crateLog || !bottlesRead) return;
+    const last = state.crates;
+    const now = crates(settled, state.crateLog, bottlesRead, LAWS_DIGEST);
+    state.crates = now;
+    const key = `${now.out?.crate} ${now.open} ${now.changes} ${now.out?.fair} ${now.kept.length}`;
+    if (key !== state.crateKey) {
+      state.crateKey = key;
+      setCrate(now);
+    }
+    if (last) {
+      const out = now.out;
+      if (out && out.crate !== last.out?.crate) say(CRATE_ARRIVES);
+      else if (out && now.open && !last.open) {
+        say(CRATE_LINES[out.crate - 1]!.read);
+        state.hint = 0;
+      } else if (out && !out.fair && last.out?.fair) say(CRATE_FORFEIT, true);
+      if (now.kept.length > last.kept.length) {
+        const done = now.kept.at(-1)!;
+        const solved = CRATE_LINES[done.crate - 1]!.solved;
+        say(done.crate === CRATES.length ? [solved, CRATES_DONE] : solved, true);
+        audio.current?.sfx("bell");
+        audio.current?.resolve();
+      }
+    }
+    if (now.blocked && now.blocked !== state.blocked) say(now.blocked, true);
+    state.blocked = now.blocked;
+    if (now.next?.op !== "tide" || state.shelved || now.kept.length) askLedger(now.next);
+  }
+
+  // The island opens and empties its bottles, and brings, opens and keeps its crates, through the ledger, one write
+  // at a time. A refused write is tried again after a moment, on whatever the island looks like then.
+  function askLedger(call: BottleCall | CrateCall | null) {
     const state = ui.current;
     const key = JSON.stringify(call);
     if (!call || state.asking || key === state.asked) return;
@@ -850,6 +947,14 @@ function App() {
     if (!g) return;
     const state = ui.current;
     const shelf = state.bottles;
+    const out = state.crates?.out;
+    if (out && state.crates?.open) {
+      const hints = CRATE_LINES[out.crate - 1]!.hints;
+      say(hints[Math.min(state.hint, hints.length - 1)]!, true);
+      state.hint = Math.min(state.hint + 1, hints.length);
+      return;
+    }
+    if (out) return say(CRATE_ARRIVES, true);
     if (shelf?.active && shelf.read < MESSAGES.length) {
       const hints = shelf.open ? BOTTLES[shelf.read]!.hints : [BOTTLE_WAITING];
       say(hints[Math.min(state.hint, hints.length - 1)]!, true);
@@ -1010,6 +1115,7 @@ function App() {
   }
 
   const beat = game.current?.island.current ?? 1;
+  const crateShown = crate && (crate.out || crate.kept.length > 0) ? crate : null;
   const showStart = !started || !burst;
 
   return (
@@ -1077,6 +1183,7 @@ function App() {
               onClick={() => {
                 query.reload();
                 logged.reload();
+                opened.reload();
               }}
             >
               Try again
@@ -1136,15 +1243,30 @@ function App() {
           </div>
         </div>
       )}
-      {bottle && burst && !held && !ending && !(shelved && bottle.read === MESSAGES.length) && (
-        <BottleCard
-          bottle={bottle}
-          result={result}
-          onOpen={() => void openThings({})}
-          onClose={() => setShelved(true)}
+      {crateShown && burst && !held && !ending && (crateShown.out || !cratesShelved) && (
+        <CrateCard
+          crates={crateShown}
+          onClose={() => setCratesShelved(true)}
           onRules={() => canvas.current?.focus()}
         />
       )}
+      {bottle &&
+        burst &&
+        !held &&
+        !ending &&
+        !crateShown &&
+        !(shelved && bottle.read === MESSAGES.length) && (
+          <BottleCard
+            bottle={bottle}
+            result={result}
+            onOpen={() => void openThings({})}
+            onClose={() => {
+              setShelved(true);
+              ui.current.shelved = true;
+            }}
+            onRules={() => canvas.current?.focus()}
+          />
+        )}
       <button
         type="button"
         className="island-mute"
@@ -1224,6 +1346,61 @@ function BottleCard(props: {
       <div className="island-card-actions">
         <button type="button" onClick={props.onOpen}>
           Open Things
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// The lid says the goal; the count reads like a bottle's.
+function CrateCard(props: { crates: Crates; onClose: () => void; onRules: () => void }) {
+  const { out, crate, open, changes, kept } = props.crates;
+  const last = kept.at(-1);
+  const mark = (row: Opened, par: number) =>
+    `${changeCount(row.lines ?? 0)}, par ${par}. ${row.fair ? verdict(row.lines ?? 0, par) : "No mark: a shortcut was used."}`;
+  if (out && crate && open)
+    return (
+      <div className="island-card island-bottle" role="status">
+        <h2>
+          Crate {out.crate} of {CRATES.length}
+        </h2>
+        <p className="island-bottle-message">{crate.text}</p>
+        <details className="island-bottle-count">
+          <summary onClick={(event) => event.detail > 0 && props.onRules()}>
+            {changeCount(changes)} so far. Par {crate.par}. <u>What counts?</u>
+          </summary>
+          Writing or rewriting a line is a change, and so is an Undo. Moving things is free, and so
+          is what the laws write. A move from the table, or a world.json edit, while the crate is
+          open costs its mark.
+        </details>
+        {!out.fair && <p className="island-bottle-count">No mark for this one.</p>}
+      </div>
+    );
+  if (out)
+    return (
+      <div className="island-card island-bottle" role="status">
+        {last && (
+          <p className="island-bottle-count">
+            Crate {last.crate}: {mark(last, CRATES[last.crate - 1]!.par)}
+          </p>
+        )}
+        <p>A crate's washed up. Carry it off the shore onto land to open it.</p>
+      </div>
+    );
+  return (
+    <div className="island-card island-bottle" role="status">
+      <h2>{kept.length === CRATES.length ? "Every crate kept" : "Crates kept"}</h2>
+      <ol>
+        {kept.map((row) => (
+          <li key={row.crate}>
+            {CRATES[row.crate - 1]!.text}{" "}
+            <span className="island-bottle-count">{mark(row, CRATES[row.crate - 1]!.par)}</span>
+          </li>
+        ))}
+      </ol>
+      <div className="island-card-actions">
+        <button type="button" className="quiet" onClick={props.onClose}>
+          Close
         </button>
       </div>
     </div>

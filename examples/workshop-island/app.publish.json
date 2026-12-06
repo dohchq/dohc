@@ -4,6 +4,18 @@
   "dataset": {
     "kind": "dataset",
     "datasetPath": "workshop-island/dataset.json",
-    "operations": ["things", "rewrite", "move", "bottles", "open", "empty"]
+    "operations": [
+      "things",
+      "rewrite",
+      "move",
+      "bottles",
+      "open",
+      "empty",
+      "crates",
+      "tide",
+      "unpack",
+      "keep",
+      "forfeit"
+    ]
   }
 }

@@ -62,7 +62,7 @@ interface Row {
   values: Record<string, unknown>;
 }
 
-it("stages Workshop Island, and its grant lets the app move, rewrite, and read bottles but not write things", async () => {
+it("stages Workshop Island, and its grant lets the app move, rewrite, read bottles and bring crates but not write things", async () => {
   const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-workshop-island-"));
   roots.push(workspaceRoot);
   await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
@@ -199,6 +199,22 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, and read b
     expectedVersion: (await line(13)).version,
     values: { [WORD]: "bell" },
   });
+  await invoke("move", { line: 2, version: plank.version, from: "bay", to: "beach" });
+  await invoke("move", { line: 2, version: plank.version, from: "beach", to: "pack" });
+  await invoke("move", { line: 2, version: plank.version, from: "pack", to: "hearth" });
+  // Only what a law makes, where it acts, is the island's: naming a law buys nothing else.
+  for (const [word, law] of [
+    ["bell", "fire"],
+    ["ash", "doused"],
+  ])
+    await expect(
+      invoke("rewrite", {
+        id: 2,
+        expectedVersion: plank.version,
+        values: { [WORD]: word },
+        law,
+      }),
+    ).rejects.toMatchObject({ refusal: { code: "invalid_input" } });
   await invoke("rewrite", {
     id: 2,
     expectedVersion: plank.version,
@@ -239,6 +255,11 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, and read b
   });
   await expect(invoke("open", { line: 3 })).rejects.toMatchObject({
     refusal: { code: "not_unique" },
+  });
+
+  // The app may bring in crates, but only once every bottle is read.
+  await expect(invoke("tide", { crate: 1 })).rejects.toMatchObject({
+    refusal: { code: "bottles_unread" },
   });
 
   // Writing a new thing is the person's job: the app's grant leaves it out.
