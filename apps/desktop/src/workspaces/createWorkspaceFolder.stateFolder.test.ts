@@ -18,49 +18,18 @@ vi.mock("node:fs", async (importOriginal) => {
   return { ...fs, default: { ...fs, realpathSync }, realpathSync };
 });
 
-const { assertBindingNotStateFolder, bindingOverlapsStateFolder, canonicalWorkspaceRoot } =
+const { assertNotStateFolder, canonicalWorkspaceRoot, overlapsStateFolder } =
   await import("./createWorkspaceFolder");
-const { createWorkspaceAuthorityOwner } = await import("./workspaceAuthorityOwner");
-
-interface Workspace {
-  workspaceId: string;
-  rootPath: string;
-}
 
 // The refusal for a root inside the folder that holds dohc's settings.
-const stateFolderRefusal = "is inside the folder that holds dohc's own settings";
+const insideStateFolder = "is inside the folder that holds dohc's own settings";
 
 let scratch: string;
-let stateDir: string;
-let registry: Map<string, Workspace>;
-
-function owner() {
-  return createWorkspaceAuthorityOwner<Workspace, object>({
-    findWorkspace: (workspaceId) => registry.get(workspaceId) ?? null,
-    canonicalizeRoot: canonicalWorkspaceRoot,
-    createState: () => ({}),
-  });
-}
 
 function folder(name: string): string {
   const path = join(scratch, name);
   mkdirSync(path, { recursive: true });
   return canonicalWorkspaceRoot(path);
-}
-
-// One authority-scoped call, as main's activity, dispatch, and engine-store paths make.
-function check(authority: ReturnType<typeof owner>, workspaceId: string): void {
-  const lease = authority.acquire(workspaceId);
-  try {
-    assertBindingNotStateFolder(lease.binding, () => stateDir);
-  } finally {
-    lease.release();
-  }
-}
-
-// Attaches the workspace, which resolves its root once.
-function open(authority: ReturnType<typeof owner>, workspaceId: string): void {
-  authority.acquire(workspaceId).release();
 }
 
 function realpathsDuring(work: () => void): number {
@@ -71,67 +40,55 @@ function realpathsDuring(work: () => void): number {
 
 beforeEach(() => {
   scratch = mkdtempSync(join(tmpdir(), "dohc-state-folder-"));
-  stateDir = folder("state");
-  registry = new Map();
 });
 
 afterEach(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-describe("the state folder check for an open workspace", () => {
-  it("resolves the state folder once for a burst of 30 calls", () => {
-    registry.set("trip", { workspaceId: "trip", rootPath: folder("Trip") });
-    const authority = owner();
-    open(authority, "trip");
+describe("the state folder check", () => {
+  it("resolves the state folder once for a burst of 30 checks", () => {
+    const stateDir = join(scratch, "state");
+    mkdirSync(stateDir);
+    const trip = folder("Trip");
 
     expect(
       realpathsDuring(() => {
-        for (let call = 0; call < 30; call += 1) check(authority, "trip");
+        for (let call = 0; call < 30; call += 1) {
+          assertNotStateFolder(trip, stateDir);
+          expect(overlapsStateFolder(trip, stateDir)).toBe(false);
+        }
       }),
     ).toBe(1);
   });
 
-  it("checks again after a close and re-open", async () => {
-    registry.set("trip", { workspaceId: "trip", rootPath: folder("Trip") });
-    const authority = owner();
-    check(authority, "trip");
-
-    await authority.invalidate("trip");
-    open(authority, "trip");
-    expect(realpathsDuring(() => check(authority, "trip"))).toBe(1);
-    expect(realpathsDuring(() => check(authority, "trip"))).toBe(0);
-  });
-
-  it("checks again when the registered root moves, also into the state folder", async () => {
-    registry.set("trip", { workspaceId: "trip", rootPath: folder("Trip") });
-    const authority = owner();
-    check(authority, "trip");
-
-    const moved = join(scratch, "state", "Trip");
-    renameSync(join(scratch, "Trip"), moved);
-    registry.set("trip", { workspaceId: "trip", rootPath: canonicalWorkspaceRoot(moved) });
-    expect(() => check(authority, "trip")).toThrow("This workspace changed while this ran.");
-    await authority.invalidate("trip");
-    open(authority, "trip");
-    expect(() => check(authority, "trip")).toThrow(stateFolderRefusal);
-    expect(() => check(authority, "trip")).toThrow(stateFolderRefusal);
-  });
-
-  it("keeps each workspace's answer to itself across a switch", () => {
-    registry.set("trip", { workspaceId: "trip", rootPath: folder("Trip") });
-    registry.set("inside", { workspaceId: "inside", rootPath: folder("state/Inside") });
-    const authority = owner();
+  it("refuses a root moved into the state folder, and judges each root on its own", () => {
+    const stateDir = join(scratch, "state");
+    mkdirSync(stateDir);
+    const trip = folder("Trip");
+    const inside = folder("state/Inside");
+    assertNotStateFolder(trip, stateDir);
 
     for (let round = 0; round < 3; round += 1) {
-      check(authority, "trip");
-      expect(() => check(authority, "inside")).toThrow(stateFolderRefusal);
+      expect(overlapsStateFolder(trip, stateDir)).toBe(false);
+      expect(() => assertNotStateFolder(inside, stateDir)).toThrow(insideStateFolder);
     }
-    const inside = authority.acquire("inside");
-    expect(bindingOverlapsStateFolder(inside.binding, () => stateDir)).toBe(true);
-    inside.release();
-    const trip = authority.acquire("trip");
-    expect(bindingOverlapsStateFolder(trip.binding, () => stateDir)).toBe(false);
-    trip.release();
+    renameSync(trip, join(stateDir, "Trip"));
+    const moved = canonicalWorkspaceRoot(join(stateDir, "Trip"));
+    expect(() => assertNotStateFolder(moved, stateDir)).toThrow(insideStateFolder);
+  });
+
+  it("resolves a different state folder, and keeps no failed read", () => {
+    const first = join(scratch, "first");
+    const second = join(scratch, "second");
+    mkdirSync(first);
+    const root = folder("Trip");
+    overlapsStateFolder(root, first);
+
+    expect(() => overlapsStateFolder(root, second)).toThrow();
+    mkdirSync(second);
+    const inside = folder("second/Inside");
+    expect(realpathsDuring(() => expect(overlapsStateFolder(inside, second)).toBe(true))).toBe(1);
+    expect(realpathsDuring(() => expect(overlapsStateFolder(inside, first)).toBe(false))).toBe(1);
   });
 });
