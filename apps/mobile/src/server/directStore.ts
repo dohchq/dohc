@@ -471,7 +471,7 @@ export function createDirectStore(options: {
       if (!alive()) return null;
       const inMemory = cachedTail.get(conversationId);
       if (inMemory) {
-        return { conversationId, messages: inMemory.messages, more: inMemory.more };
+        return { conversationId, messages: [...inMemory.messages], more: inMemory.more };
       }
       if (!cache) {
         const extra = ackedSends.get(conversationId);
@@ -481,7 +481,7 @@ export function createDirectStore(options: {
       if (!alive()) return null;
       const liveMemory = cachedTail.get(conversationId);
       if (liveMemory) {
-        return { conversationId, messages: liveMemory.messages, more: liveMemory.more };
+        return { conversationId, messages: [...liveMemory.messages], more: liveMemory.more };
       }
       const parsed = row ? parseDirectMessagePage(row.value) : null;
       if (parsed) {
