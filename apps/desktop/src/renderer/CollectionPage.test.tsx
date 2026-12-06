@@ -1062,6 +1062,20 @@ describe("records read alongside the schema", () => {
     expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(2);
   });
 
+  it("does not wait on an early read that changes made out of date before the schema arrived", async () => {
+    const bridge = makeBridge([]);
+    const schema = deferred<GetCollectionResult>();
+    bridge.getCollection.mockReturnValueOnce(schema.promise);
+    bridge.queryCollectionRecords.mockResolvedValue(result("Late"));
+    bridge.queryCollectionRecords.mockReturnValueOnce(new Promise(() => {}));
+    renderPage(bridge);
+
+    bridge.emitWorkspaceActivity({ workspaceId: "ws-1", paths: ["notes/today.md"] });
+    await act(async () => schema.resolve(loaded));
+    expect(await screen.findByText("Late")).toBeDefined();
+    expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(2);
+  });
+
   it("reads again when anything in the workspace changes while the view waits on the early read", async () => {
     const bridge = makeBridge([]);
     const early = deferred<QueryCollectionRecordsResult>();

@@ -386,7 +386,11 @@ export function CollectionPage({
     async (params: CollectionQueryParams) => {
       const taken = prefetched.current;
       prefetched.current = null;
-      if (taken?.key === JSON.stringify(params) && detailsRequest.isCurrent(taken.request)) {
+      if (
+        taken?.key === JSON.stringify(params) &&
+        detailsRequest.isCurrent(taken.request) &&
+        activitySeen.current === taken.activity
+      ) {
         const early = await taken.result;
         if (activitySeen.current === taken.activity) return early;
       }
