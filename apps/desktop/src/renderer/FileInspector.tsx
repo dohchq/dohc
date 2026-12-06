@@ -305,6 +305,8 @@ type FileInspectorProps = {
   onSharePath?: (path: string) => void;
   // This file is the entry of the app in `appFolder`: Run opens its preview.
   appFolder?: string | null;
+  // This file is inside an app's folder, so an HTML file opens on its source.
+  inAppFolder?: boolean;
   onRunApp?: (folder: string) => void;
   pendingUndo?: PendingFileUndo;
   onPendingUndoConsumed?: (token: number) => void;
@@ -785,11 +787,14 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     if (!activeSurfaceReady || !props.surfaceKey) return;
     props.onSurfaceReady?.(props.path, props.surfaceKey);
   }, [activeSurfaceReady, props.onSurfaceReady, props.path, props.surfaceKey]);
+  // A source editor loads after its text, so it consumes the jump itself once
+  // it lands on the line.
+  const editorTakesJump = kind === "json" || kind === "text" || kind === "code";
   useEffect(() => {
-    if (scrollTarget && scrollTarget.path === props.path && textReady) {
+    if (scrollTarget && scrollTarget.path === props.path && textReady && !editorTakesJump) {
       onScrollConsumed?.(scrollTarget.nonce);
     }
-  }, [scrollTarget, props.path, textReady, onScrollConsumed]);
+  }, [scrollTarget, props.path, textReady, editorTakesJump, onScrollConsumed]);
   // A failed read of a note still waiting for its check shows the failure,
   // even over an earlier text: that note opens only once a read checks it.
   const readFailedUnchecked = error && lossyNote === "checking";
@@ -1172,14 +1177,18 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             scrollLine={
               props.scrollTarget?.path === props.path ? props.scrollTarget.line : undefined
             }
+            onScrollLineApplied={() => {
+              if (scrollTarget?.path === props.path) onScrollConsumed?.(scrollTarget.nonce);
+            }}
             pendingUndo={pendingTextUndo}
             onPendingUndoConsumed={props.onPendingUndoConsumed}
             localBuffer={localBuffer}
             onShare={onShareCurrentPath}
             onRun={runApp}
-            inApp={!!appFolder}
+            inApp={!!props.inAppFolder || !!appFolder}
             receivedShare={props.receivedShare}
             registerSourceToggle={props.registerSourceToggle}
+            autoFocus={props.autoFocus}
             onOpenExternally={() =>
               openExternally({
                 workspaceId: props.workspaceId,

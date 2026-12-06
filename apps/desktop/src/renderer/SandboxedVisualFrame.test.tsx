@@ -112,10 +112,9 @@ describe("SandboxedVisualFrame", () => {
     await screen.findByTitle("chart.html");
   });
 
-  it("says a preview that loads from the web is offline, with the ways out it was given", async () => {
+  it("says a preview that loads from the web is offline, with Open externally", async () => {
     stubBridge();
     const onOpenExternally = vi.fn();
-    const onRunApp = vi.fn();
     const html = `<script src="https://cdn.example.com/d3.js"></script>`;
     render(
       <SandboxedVisualFrame
@@ -124,16 +123,14 @@ describe("SandboxedVisualFrame", () => {
         mode="full"
         autoRun
         onOpenExternally={onOpenExternally}
-        onRunApp={onRunApp}
       />,
     );
     expect(
       screen.getByText("This preview is offline. Anything it loads from the web is blocked."),
     ).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Open externally" }));
-    await userEvent.click(screen.getByRole("button", { name: "Run app" }));
     expect(onOpenExternally).toHaveBeenCalledOnce();
-    expect(onRunApp).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "Run app" })).toBeNull();
   });
 
   it("stays quiet for a self-contained page", () => {

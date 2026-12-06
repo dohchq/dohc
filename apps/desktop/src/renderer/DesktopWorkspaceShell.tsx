@@ -255,7 +255,7 @@ import {
 } from "./commands/commandRows";
 import { QuickOpenPalette } from "./QuickOpenPalette";
 import { FileInspector } from "./FileInspector";
-import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
+import { fileKindForPath, HTML_FILE_KIND } from "@dohc/workspace-contracts/kinds";
 import type { HeadingTarget, ScrollTarget } from "./MarkdownView";
 import { preloadMarkdownEditor } from "./editor/LazyMarkdownEditor";
 import {
@@ -7441,9 +7441,12 @@ function WorkspaceShell(props: {
           }
         : null,
       ...(membershipRole ? { memberRole: membershipRole } : {}),
-      activeDocumentKind: activeDocumentPath
-        ? fileKindForPath(activeDocumentPath).displayKind
-        : null,
+      // An HTML file is code with a Preview, so its source toggles too.
+      activeDocumentKind: !activeDocumentPath
+        ? null
+        : fileKindForPath(activeDocumentPath) === HTML_FILE_KIND
+          ? "html"
+          : fileKindForPath(activeDocumentPath).displayKind,
       activeDocumentShareable: activeSharePath !== null,
       pinnedApps,
       updateStatus: desktopUpdate.state?.status ?? null,
@@ -10331,6 +10334,9 @@ function WorkspaceShell(props: {
                                       }
                                       knownMarkdownFiles={markdownWikilinkFiles}
                                       appFolder={appEntries.get(path) ?? null}
+                                      inAppFolder={[...appFolders].some((root) =>
+                                        path.startsWith(`${root}/`),
+                                      )}
                                       onRunApp={openAppTab}
                                       onButtonError={documentReports.onError}
                                       onButtonNotice={documentReports.onNotice}

@@ -65,6 +65,7 @@ export function TextEditorView({
   onRun,
   controls,
   renderPreview,
+  onScrollLineApplied,
 }: {
   reopenKey?: number;
   switchReadPending: boolean;
@@ -89,6 +90,7 @@ export function TextEditorView({
   // Search-result landing for read-only text views: scroll the
   // pre so the matched line sits in the upper third.
   scrollLine?: number;
+  onScrollLineApplied?: () => void;
   onShare?: () => void;
   onRun?: () => void;
   // Beside Share in the tab row.
@@ -136,6 +138,7 @@ export function TextEditorView({
             path={path}
             readOnly={truncated || readOnly}
             scrollLine={scrollLine}
+            onScrollLineApplied={onScrollLineApplied}
             pendingUndo={pendingUndo}
             onPendingUndoConsumed={onPendingUndoConsumed}
             onChange={editor.setDraft}

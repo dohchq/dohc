@@ -15,7 +15,6 @@ export type SandboxedVisualFrameProps = {
   // false waits for Run preview before any script runs.
   autoRun: boolean;
   onOpenExternally?: () => void;
-  onRunApp?: () => void;
   onClose?: () => void;
 };
 
@@ -116,11 +115,6 @@ export function SandboxedVisualFrame(props: SandboxedVisualFrameProps) {
           {offline && props.onOpenExternally ? (
             <SecondaryButton size="row" onClick={props.onOpenExternally}>
               Open externally
-            </SecondaryButton>
-          ) : null}
-          {offline && props.onRunApp ? (
-            <SecondaryButton size="row" onClick={props.onRunApp}>
-              Run app
             </SecondaryButton>
           ) : null}
           {inline ? (

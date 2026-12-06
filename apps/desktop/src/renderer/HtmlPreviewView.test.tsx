@@ -141,6 +141,30 @@ describe("an HTML file's Preview and Source", () => {
     expect(bridgeMock.visualPreview).not.toHaveBeenCalled();
   });
 
+  it.each(["notes-app/details.html", "notes-app/pages/details.htm"])(
+    "opens %s, inside an app's folder, on its source without running it",
+    async (path) => {
+      render(<FileInspector workspaceId="ws-1" path={path} inAppFolder />);
+      await waitFor(() => expect(editorHost().querySelector(".cm-content")).not.toBeNull());
+      expect(mode("Source").getAttribute("aria-checked")).toBe("true");
+      expect(editorHidden()).toBe(false);
+      expect(screen.queryByTestId("file-run-app")).toBeNull();
+      expect(bridgeMock.visualPreview).not.toHaveBeenCalled();
+    },
+  );
+
+  it("switches to the source when the app list arrives after the file opens, until a person picks", async () => {
+    const user = userEvent.setup();
+    const view = render(<FileInspector workspaceId="ws-1" path="notes-app/details.html" />);
+    await screen.findByTitle("details.html");
+    view.rerender(<FileInspector workspaceId="ws-1" path="notes-app/details.html" inAppFolder />);
+    expect(mode("Source").getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByTitle("details.html")).toBeNull();
+    await user.click(mode("Preview"));
+    view.rerender(<FileInspector workspaceId="ws-1" path="notes-app/details.html" inAppFolder />);
+    expect(mode("Preview").getAttribute("aria-checked")).toBe("true");
+  });
+
   it("waits for Run preview on a file someone shared", async () => {
     render(<FileInspector workspaceId="ws-1" path="orbit.html" receivedShare />);
     await userEvent.click(await screen.findByRole("button", { name: "Run preview" }));
@@ -161,6 +185,28 @@ describe("an HTML file's Preview and Source", () => {
     expect(screen.queryByTitle("orbit.html")).toBeNull();
   });
 
+  it("consumes a search hit only once the editor lands on its line", async () => {
+    const landed: Array<string | null> = [];
+    render(
+      <FileInspector
+        workspaceId="ws-1"
+        path="orbit.html"
+        scrollTarget={{ path: "orbit.html", line: 2, nonce: 1 }}
+        onScrollConsumed={() => {
+          const view = editorHost().querySelector(".cm-content")
+            ? codeEditorView(editorHost())
+            : null;
+          landed.push(
+            view
+              ? view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)
+              : null,
+          );
+        }}
+      />,
+    );
+    await waitFor(() => expect(landed).toEqual(["<svg><circle r='4'/></svg>"]));
+  });
+
   it("toggles from the shell's source command", async () => {
     let toggle: (() => void) | null = null;
     render(
@@ -176,6 +222,27 @@ describe("an HTML file's Preview and Source", () => {
     act(() => toggle!());
     expect(mode("Source").getAttribute("aria-checked")).toBe("true");
     act(() => toggle!());
+    expect(mode("Preview").getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("toggles on Ctrl+/ in the active group, even from inside the source, without editing it", async () => {
+    const user = userEvent.setup();
+    render(<FileInspector workspaceId="ws-1" path="orbit.html" autoFocus />);
+    await screen.findByTitle("orbit.html");
+    await waitFor(() => expect(editorHost().querySelector(".cm-content")).not.toBeNull());
+    await user.keyboard("{Control>}/{/Control}");
+    expect(mode("Source").getAttribute("aria-checked")).toBe("true");
+    codeEditorView(editorHost()).focus();
+    await user.keyboard("{Control>}/{/Control}");
+    expect(mode("Preview").getAttribute("aria-checked")).toBe("true");
+    expect(codeEditorText(editorHost())).toBe(PAGE);
+  });
+
+  it("leaves Ctrl+/ to the active group", async () => {
+    const user = userEvent.setup();
+    render(<FileInspector workspaceId="ws-1" path="orbit.html" autoFocus={false} />);
+    await screen.findByTitle("orbit.html");
+    await user.keyboard("{Control>}/{/Control}");
     expect(mode("Preview").getAttribute("aria-checked")).toBe("true");
   });
 
