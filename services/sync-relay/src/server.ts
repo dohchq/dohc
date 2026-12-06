@@ -61,10 +61,12 @@ import {
   createNamedLiveBrowserHttp,
   type NamedLiveBrowserHttpLimits,
 } from "./namedLiveBrowserHttp";
-import type {
-  AccountSessions,
-  ResolveAccountSession,
-  ResolveActor,
+import {
+  UnauthorizedError,
+  type AccountSession,
+  type AccountSessions,
+  type ResolveAccountSession,
+  type ResolveActor,
 } from "@dohc/workspace-auth/session";
 import {
   MEMBER_IDENTITY_MAX_AGE_MS,
@@ -2088,21 +2090,21 @@ export function createSyncRelayHandler({
         !request.headers.has("cookie") &&
         /^Bearer [^\s]+$/.test(request.headers.get("authorization") ?? "")
       ) {
-        const session = await bearerAccountSession(
-          storage,
-          resolvePhoneCapableAccountSession,
-          request,
-        );
-        const phone = session.clientKind === "phone";
-        if (phone && !storage.showsOnPhone(session.userId, route.workspaceId)) {
-          throw notFound();
+        let session: AccountSession | null = null;
+        try {
+          session = await bearerAccountSession(storage, resolvePhoneCapableAccountSession, request);
+        } catch (error) {
+          if (!(error instanceof UnauthorizedError)) throw error;
         }
-        return await respondToWorkspaceMembers(request, route, session, {
-          phone,
-          ...(phone
-            ? { stillAllowed: () => storage.showsOnPhone(session.userId, route.workspaceId) }
-            : {}),
-        });
+        if (session?.clientKind === "phone") {
+          if (!storage.showsOnPhone(session.userId, route.workspaceId)) {
+            throw notFound();
+          }
+          return await respondToWorkspaceMembers(request, route, session, {
+            phone: true,
+            stillAllowed: () => storage.showsOnPhone(session.userId, route.workspaceId),
+          });
+        }
       }
       if (
         route.route === "chat-runners" ||

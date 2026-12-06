@@ -38,6 +38,7 @@ export interface DirectListState {
   readonly live: boolean;
   readonly fromCache: boolean;
   readonly problem: ServerProblemKind | null;
+  readonly failures: number;
 }
 
 export const EMPTY_DIRECT: DirectListState = {
@@ -45,6 +46,7 @@ export const EMPTY_DIRECT: DirectListState = {
   live: false,
   fromCache: false,
   problem: null,
+  failures: 0,
 };
 
 export interface DirectMemberEntry {
@@ -217,8 +219,10 @@ export function createDirectStore(options: {
   let loop: AbortController | null = null;
   let reading: Promise<void> | null = null;
   let again = false;
+  let reportNextFailure = true;
 
   const readSent = new Map<string, number>();
+  const readRetry = new Map<string, { seq: number; failures: number; after: number }>();
   const historyGen = new Map<string, number>();
   const cachedTail = new Map<
     string,
@@ -253,7 +257,10 @@ export function createDirectStore(options: {
     const problem = shownProblem(error);
     if (problem === null) return;
     revision = null;
-    set({ ...state, live: false, problem });
+    const failures =
+      reportNextFailure || state.problem !== problem ? state.failures + 1 : state.failures;
+    reportNextFailure = false;
+    set({ ...state, live: false, problem, failures });
   };
 
   const queueCache = (view: SavedView) => {
@@ -299,12 +306,16 @@ export function createDirectStore(options: {
             { signal: signal ?? everything.signal },
           );
           if (!alive()) return;
+          const reconnected = !state.live;
           revision = result.revision;
+          reportNextFailure = true;
+          if (reconnected) readRetry.clear();
           set({
             conversations: withReadMarks(result.conversations),
             live: true,
             fromCache: false,
             problem: null,
+            failures: state.failures,
           });
           queueCache({ id: LIST_VIEW_ID, value: result.conversations, cursor: null, stale: false });
         } catch (error) {
@@ -443,19 +454,37 @@ export function createDirectStore(options: {
       everything.abort();
       dirty.clear();
     },
-    refresh: () => fetchList(),
+    refresh() {
+      reportNextFailure = true;
+      return fetchList();
+    },
     retry() {
       if (!alive()) return;
+      reportNextFailure = true;
+      readRetry.clear();
       revision = null;
       loop?.abort();
       loop = null;
       startLoop();
     },
     async cachedMessages(conversationId) {
-      if (!cache || !alive()) return null;
+      if (!alive()) return null;
+      const inMemory = cachedTail.get(conversationId);
+      if (inMemory) {
+        return { conversationId, messages: inMemory.messages, more: inMemory.more };
+      }
+      if (!cache) {
+        const extra = ackedSends.get(conversationId);
+        return extra?.length ? { conversationId, messages: [...extra], more: false } : null;
+      }
       const row = await cache.readView(scope, msgViewId(conversationId));
-      const parsed = alive() && row ? parseDirectMessagePage(row.value) : null;
-      if (parsed && !cachedTail.has(conversationId)) {
+      if (!alive()) return null;
+      const liveMemory = cachedTail.get(conversationId);
+      if (liveMemory) {
+        return { conversationId, messages: liveMemory.messages, more: liveMemory.more };
+      }
+      const parsed = row ? parseDirectMessagePage(row.value) : null;
+      if (parsed) {
         const extra = ackedSends.get(conversationId);
         const messages = extra?.length
           ? mergeDirectPage(parsed.messages, { messages: extra }, false)
@@ -463,7 +492,11 @@ export function createDirectStore(options: {
         cachedTail.set(conversationId, { messages, more: parsed.more });
         return { conversationId, messages, more: parsed.more };
       }
-      return parsed;
+      const extra = ackedSends.get(conversationId);
+      if (extra?.length) {
+        return { conversationId, messages: [...extra], more: false };
+      }
+      return null;
     },
     async readMessages(conversationId, pageOptions = {}) {
       if (!alive()) throw new ServerError("cancelled");
@@ -559,11 +592,23 @@ export function createDirectStore(options: {
     },
     markRead(conversationId, seq) {
       if (!alive() || !state.live || (readSent.get(conversationId) ?? -1) >= seq) return;
+      const blocked = readRetry.get(conversationId);
+      if (blocked && seq <= blocked.seq && now() < blocked.after) return;
       readSent.set(conversationId, seq);
       patch(conversationId, (c) => (c.unread === 0 || c.last.seq > seq ? c : { ...c, unread: 0 }));
-      void call("POST", routeFor(DIRECT_ROUTES.read, conversationId), parseOk, { seq }).catch(
+      void call("POST", routeFor(DIRECT_ROUTES.read, conversationId), parseOk, { seq }).then(
+        () => {
+          if (readRetry.get(conversationId)?.seq === seq) readRetry.delete(conversationId);
+        },
         () => {
           if (!alive()) return;
+          const prev = readRetry.get(conversationId);
+          const failures = prev && prev.seq === seq ? prev.failures + 1 : 1;
+          readRetry.set(conversationId, {
+            seq,
+            failures,
+            after: now() + backoff(failures),
+          });
           if (readSent.get(conversationId) === seq) readSent.delete(conversationId);
           void fetchList();
         },

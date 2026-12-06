@@ -84,6 +84,23 @@ export function ServerChats() {
   );
   const unreachable = useServerUnreachable() !== null;
   const offline = unreachable && state.problem === "offline";
+  const directNoticeState = useMemo(
+    () => ({
+      problem: directState.problem === "offline" && unreachable ? null : directState.problem,
+      failures: directState.failures,
+    }),
+    [directState.problem, directState.failures, unreachable],
+  );
+  const retryDirect = useCallback(() => {
+    direct?.retry();
+  }, [direct]);
+  useFailureNotice(
+    `read:direct:${signIn.origin}:${signIn.userId}`,
+    "dohc could not read your direct messages.",
+    directNoticeState,
+    retryDirect,
+    true,
+  );
   const groups = current ? state.value : null;
   const kept = useOutboxState(phoneWrites && current ? outbox : null);
   const unsent =

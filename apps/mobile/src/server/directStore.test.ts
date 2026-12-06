@@ -721,4 +721,122 @@ describe("DirectStore", () => {
       mergeDirectPage([m(1), m(2)], { messages: [m(5), m(6)] }, true).map((x) => x.seq),
     ).toEqual([5, 6]);
   });
+
+  it("backs off failed read marks instead of looping when /read fails and /conversations succeeds", async () => {
+    let clock = 10_000;
+    let readPosts = 0;
+    let listGets = 0;
+    let failRead = true;
+    const fetch: Fetch = (url, init) => {
+      if (url.endsWith("/sync/direct/conversations")) {
+        listGets += 1;
+        return okJson({
+          revision: 1,
+          conversations: [conversation("c-1", 5, "unread", 1)],
+        });
+      }
+      if (url.endsWith("/read") && init?.method === "POST") {
+        readPosts += 1;
+        return failRead
+          ? Promise.resolve({ status: 500, json: async () => ({}) })
+          : okJson({ ok: true });
+      }
+      return Promise.resolve({ status: 404, json: async () => ({}) });
+    };
+    const store = createDirectStore({
+      signIn: makeSignIn(fetch),
+      now: () => clock,
+    });
+    await store.refresh();
+    expect(store.state().conversations[0]?.unread).toBe(1);
+
+    // Simulate screen effect re-invoking markRead whenever conversation refreshes with unread > 0.
+    const unsubscribe = store.subscribe(() => {
+      const conv = store.state().conversations[0];
+      if (conv && conv.unread > 0) store.markRead("c-1", 5);
+    });
+    store.markRead("c-1", 5);
+    await vi.waitFor(() => expect(listGets).toBe(2));
+    // Backoff stops an immediate second POST /read even though unread was restored to 1.
+    expect(readPosts).toBe(1);
+    store.markRead("c-1", 5);
+    expect(readPosts).toBe(1);
+
+    // Once backoff expires and /read recovers, the next markRead succeeds cleanly.
+    clock += 1_500;
+    failRead = false;
+    store.markRead("c-1", 5);
+    await vi.waitFor(() => expect(readPosts).toBe(2));
+    expect(store.state().conversations[0]?.unread).toBe(0);
+    unsubscribe();
+    store.stop();
+  });
+
+  it("restores the in-memory sent message tail before a delayed disk cache flush completes", async () => {
+    const disk = keptDisk();
+    const cacheRows = createCacheRows(disk.cache.launch());
+    const msg1: DirectMessage = {
+      seq: 1,
+      messageId: "m-1",
+      authorId: "user-2",
+      authorName: "Sam",
+      body: "older",
+      createdAtMs: 1_700_000_001_000,
+    };
+    const msg2: DirectMessage = {
+      seq: 2,
+      messageId: "m-2",
+      authorId: USER,
+      authorName: null,
+      body: "just sent",
+      createdAtMs: 1_700_000_002_000,
+    };
+    const fetch: Fetch = () => okJson({ conversationId: "c-1", messages: [msg1], more: false });
+    const store = createDirectStore({
+      signIn: makeSignIn(fetch),
+      cache: cacheRows,
+      writes: true,
+    });
+    await store.readMessages("c-1");
+    await cacheRows.flush();
+
+    // Send updates cachedTail immediately, before cacheRows flushes to disk.
+    store.recordSentMessage("c-1", msg2);
+    expect(await store.cachedMessages("c-1")).toEqual({
+      conversationId: "c-1",
+      messages: [msg1, msg2],
+      more: false,
+    });
+    store.stop();
+  });
+
+  it("tracks list failure counts monotonically for failure notices across retries and recovery", async () => {
+    let fail = true;
+    const fetch: Fetch = () =>
+      fail
+        ? Promise.resolve({ status: 500, json: async () => ({}) })
+        : okJson({ revision: 1, conversations: [] });
+    const store = createDirectStore({ signIn: makeSignIn(fetch) });
+
+    await store.refresh();
+    expect(store.state().problem).toBe("server");
+    expect(store.state().failures).toBe(1);
+
+    // Explicit refresh increments failures again if still failing.
+    await store.refresh();
+    expect(store.state().failures).toBe(2);
+
+    // Recovery clears problem while keeping failures monotonic.
+    fail = false;
+    await store.refresh();
+    expect(store.state().problem).toBeNull();
+    expect(store.state().failures).toBe(2);
+
+    // A later failure advances failures past the previous count.
+    fail = true;
+    await store.refresh();
+    expect(store.state().problem).toBe("server");
+    expect(store.state().failures).toBe(3);
+    store.stop();
+  });
 });

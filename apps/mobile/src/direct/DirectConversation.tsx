@@ -19,7 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useDirectState, useSignIn } from "../account/AccountProvider";
+import { useAccount, useDirectState, useSignIn } from "../account/AccountProvider";
 import { ProblemLine } from "../account/ProblemLine";
 import { HeaderButton } from "../AndroidHeader";
 import { choose } from "../confirm";
@@ -51,6 +51,7 @@ import { useTheme, workspaceMarkFills } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useServerUnreachable } from "../workspace/serverUnreachable";
+import { useFailureReport } from "../workspace/useView";
 
 const param = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 const ON_SCREEN: ViewabilityConfig = { viewAreaCoveragePercentThreshold: 1 };
@@ -92,6 +93,7 @@ export function DirectConversationScreen() {
     return routeId === "new" && workspaceId && memberId ? { workspaceId, memberId } : null;
   }, [routeId, params.workspaceId, params.memberId]);
 
+  const { drafts } = useAccount();
   const { direct, state: directState } = useDirectState();
   const signIn = useSignIn();
   const theme = useTheme();
@@ -99,7 +101,15 @@ export function DirectConversationScreen() {
   const visible = useVisible();
   const unreachable = useServerUnreachable() !== null;
   const showToast = useShowToast();
+  const { report: reportFailure, clear: clearFailure } = useFailureReport();
   const listRef = useRef<LegendListRef>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [activeId, setActiveId] = useState<string | null>(
     routeId && routeId !== "new" ? routeId : null,
@@ -126,10 +136,21 @@ export function DirectConversationScreen() {
   );
   const [needsReload, setNeedsReload] = useState(false);
   const [historyProblem, setHistoryProblem] = useState<ServerProblemKind | null>(null);
+  const [olderError, setOlderError] = useState<{
+    readonly before: number;
+    readonly text: string;
+  } | null>(null);
   const [onScreen, setOnScreen] = useState<ReadonlySet<string>>(() => new Set());
   const promotedIdRef = useRef<string | null>(null);
   const newestReq = useRef(0);
   const olderReq = useRef(0);
+  const loadRef = useRef<(before?: number) => Promise<void>>(async () => {});
+  const olderFailureId = activeId ? `direct:older:${activeId}` : null;
+
+  useEffect(() => {
+    if (!olderFailureId) return;
+    return () => clearFailure(olderFailureId);
+  }, [olderFailureId, clearFailure]);
 
   useEffect(() => {
     if (promotedIdRef.current !== null && promotedIdRef.current === activeId) {
@@ -139,6 +160,7 @@ export function DirectConversationScreen() {
     setOnScreen(new Set());
     setNeedsReload(false);
     setHistoryProblem(null);
+    setOlderError(null);
     if (!direct || !activeId) {
       setHistory({ status: "ready", messages: [], more: false, olderLoading: false });
       return;
@@ -163,14 +185,20 @@ export function DirectConversationScreen() {
       if (!direct || !activeId) return;
       const req = before === undefined ? newestReq : olderReq;
       const mine = ++req.current;
-      if (before !== undefined)
+      if (before !== undefined) {
+        setOlderError(null);
+        if (olderFailureId) clearFailure(olderFailureId);
         setHistory((cur) => (cur.status === "ready" ? { ...cur, olderLoading: true } : cur));
+      }
       try {
         const page = await direct.readMessages(activeId, before === undefined ? {} : { before });
         if (mine !== req.current || !signIn.isCurrent()) return;
         if (before === undefined) {
           setNeedsReload(false);
           setHistoryProblem(null);
+        } else {
+          setOlderError(null);
+          if (olderFailureId) clearFailure(olderFailureId);
         }
         setHistory((cur) => {
           const prev = cur.status === "ready" ? cur : null;
@@ -191,6 +219,20 @@ export function DirectConversationScreen() {
         if (mine !== req.current || !signIn.isCurrent()) return;
         const problem = shownProblem(error);
         if (before === undefined && problem !== null) setHistoryProblem(problem);
+        if (before !== undefined) {
+          const text = problem
+            ? accountWords.problem(problem, server)
+            : "dohc could not load earlier messages.";
+          setOlderError({ before, text });
+          if (olderFailureId) {
+            reportFailure(
+              olderFailureId,
+              "dohc could not load earlier messages.",
+              problem ? text : undefined,
+              () => void loadRef.current(before),
+            );
+          }
+        }
         setHistory((cur) =>
           cur.status === "ready"
             ? { ...cur, olderLoading: before === undefined ? cur.olderLoading : false }
@@ -201,8 +243,9 @@ export function DirectConversationScreen() {
         );
       }
     },
-    [direct, activeId, signIn, server],
+    [direct, activeId, signIn, server, olderFailureId, clearFailure, reportFailure],
   );
+  loadRef.current = load;
 
   useEffect(() => {
     if (!activeId) return;
@@ -279,7 +322,29 @@ export function DirectConversationScreen() {
     [history, signIn.userId],
   );
 
-  const [draft, setDraft] = useState("");
+  const retryKey =
+    activeId ?? (initialPick ? `pick:${initialPick.workspaceId}:${initialPick.memberId}` : null);
+  const draftKey = retryKey
+    ? JSON.stringify(["direct", signIn.origin, signIn.userId, retryKey])
+    : null;
+  const draftRef = useRef("");
+  const [draft, setDraftState] = useState("");
+  const setDraft = useCallback((next: string) => {
+    draftRef.current = next;
+    setDraftState(next);
+  }, []);
+  useEffect(() => {
+    if (!draftKey) {
+      setDraft("");
+      return;
+    }
+    const epoch = drafts.epoch;
+    setDraft(drafts.take(draftKey));
+    return () => {
+      if (draftRef.current !== "") drafts.set(draftKey, draftRef.current, epoch);
+    };
+  }, [drafts, draftKey, setDraft]);
+
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<{
     readonly text: string;
@@ -288,8 +353,6 @@ export function DirectConversationScreen() {
   const [composerHeight, setComposerHeight] = useState(64);
   const [blocking, setBlocking] = useState(false);
 
-  const retryKey =
-    activeId ?? (initialPick ? `pick:${initialPick.workspaceId}:${initialPick.memberId}` : null);
   const submit = useCallback(async () => {
     const body = draft.trim();
     if (!phoneWrites || !direct || !body || !retryKey || sending || blocked) return;
@@ -302,12 +365,14 @@ export function DirectConversationScreen() {
         : null;
     if (!target) return;
     const messageId = direct.messageIdFor(retryKey, body);
+    const sentDraftKey = draftKey;
     setSending(true);
     setSendError(null);
     try {
       const result = await direct.sendMessage({ ...target, messageId, body });
       if (!signIn.isCurrent()) return;
       direct.sent(retryKey, messageId);
+      if (sentDraftKey && !mountedRef.current) drafts.take(sentDraftKey);
       setDraft("");
       haptics.landed();
       const mine: DirectMessage = {
@@ -352,7 +417,21 @@ export function DirectConversationScreen() {
     } finally {
       setSending(false);
     }
-  }, [draft, direct, retryKey, sending, blocked, activeId, initialPick, signIn, name, server]);
+  }, [
+    draft,
+    direct,
+    retryKey,
+    draftKey,
+    drafts,
+    setDraft,
+    sending,
+    blocked,
+    activeId,
+    initialPick,
+    signIn,
+    name,
+    server,
+  ]);
 
   const toggleBlock = useCallback(
     async (nextBlocked: boolean) => {
@@ -455,7 +534,11 @@ export function DirectConversationScreen() {
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ paddingBottom: showFooter ? composerHeight + 16 : 24 }}
           ListHeaderComponent={
-            history.more ? (
+            olderError ? (
+              <View style={styles.olderProblem}>
+                <ProblemLine text={olderError.text} onRetry={() => void load(olderError.before)} />
+              </View>
+            ) : history.more ? (
               <View style={styles.olderWrap}>
                 <ActionPill
                   label={history.olderLoading ? "Loading…" : "Show earlier messages"}
@@ -588,6 +671,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   problem: { paddingHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   olderWrap: { alignItems: "center", paddingVertical: 10 },
+  olderProblem: { paddingHorizontal: 16, paddingVertical: 6 },
   dayRow: { alignItems: "center", paddingTop: 12, paddingBottom: 6 },
   day: {
     fontSize: 12,
