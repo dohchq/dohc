@@ -3,7 +3,6 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     tags: [{ name: "chromium" }],
-    // publicLinkAuthenticatedNative needs a hashed public release admission, which no gate supplies.
     include: [
       "src/selfHostedLiveNative.integration.ts",
       "src/ownerMultiDeviceNative.integration.ts",
