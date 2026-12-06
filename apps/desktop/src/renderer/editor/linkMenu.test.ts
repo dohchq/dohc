@@ -223,9 +223,11 @@ describe("applyLinkMenu / removeLinkMenu (real Editor instance)", () => {
       { href: "https://a.example/path", spelling: "bareUrl" },
     ],
     ["https://a.example", "https://a.example", { href: "https://a.example", spelling: "bareUrl" }],
+    // A link the file spelled in brackets takes the destination as typed.
+    ["notes.md", "https://notes.md", { href: "https://notes.md/", spelling: null }, null],
   ])(
-    "keeps the spelling of short link %s only while its destination stays: %s",
-    (href, url, attrs) => {
+    "keeps the spelling of link %s only while its destination stays: %s",
+    (href, url, attrs, spelling: string | null = "bareUrl") => {
       const editor = new Editor({
         extensions: [StarterKit.configure({ link: false }), DohcLink],
         content: {
@@ -237,7 +239,7 @@ describe("applyLinkMenu / removeLinkMenu (real Editor instance)", () => {
                 {
                   type: "text",
                   text: href,
-                  marks: [{ type: "link", attrs: { href, spelling: "bareUrl" } }],
+                  marks: [{ type: "link", attrs: { href, spelling } }],
                 },
               ],
             },
