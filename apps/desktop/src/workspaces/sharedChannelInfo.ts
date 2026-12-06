@@ -1,10 +1,6 @@
 import { isChatShareAccessValue, type ChatShareAccess } from "@dohc/security-contract/share-grant";
-import {
-  RelayUnauthorizedError,
-  ShareUnavailableError,
-  type SyncRelayConnection,
-} from "@dohc/workspace-contracts/relay";
-import { relayApiFetch } from "./sharedChannels";
+import { ShareUnavailableError, type SyncRelayConnection } from "@dohc/workspace-contracts/relay";
+import { relayRequest } from "./relayRequest";
 
 export interface SharedChannelInfo {
   shareId: string;
@@ -17,35 +13,16 @@ export interface SharedChannelInfo {
   createdAtMs: number;
 }
 
-function shareUrl(relay: SyncRelayConnection, path: string): string {
-  return `${relay.baseUrl.replace(/\/+$/u, "")}${path}`;
-}
-
-async function shareFetch(
-  relay: SyncRelayConnection,
-  path: string,
-  init: RequestInit = {},
-): Promise<Response> {
-  const headers = new Headers(init.headers);
-  headers.set("authorization", `Bearer ${relay.token}`);
-  const response = await (relay.fetch ?? relayApiFetch())(shareUrl(relay, path), {
-    ...init,
-    headers,
-  });
-  if (response.status === 401) throw new RelayUnauthorizedError();
-  if (response.status === 404) throw new ShareUnavailableError();
-  return response;
-}
-
 export async function fetchSharedChannelInfo(input: {
   relay: SyncRelayConnection;
   shareId: string;
 }): Promise<SharedChannelInfo> {
-  const response = await shareFetch(
-    input.relay,
-    `/sync/shares/${encodeURIComponent(input.shareId)}`,
-  );
-  if (!response.ok) throw new Error(`Share request failed (${response.status})`);
+  const response = await relayRequest({
+    relay: input.relay,
+    path: `/sync/shares/${encodeURIComponent(input.shareId)}`,
+    errors: { 404: () => new ShareUnavailableError() },
+    label: "Share request",
+  });
   const body = (await response.json()) as Record<string, unknown>;
   const selector =
     body.selector && typeof body.selector === "object" && !Array.isArray(body.selector)

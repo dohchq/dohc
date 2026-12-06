@@ -7,14 +7,14 @@ import {
   isValidShareVersionId,
 } from "@dohc/security-contract/share-selector";
 import {
-  RelayUnauthorizedError,
   ShareUnavailableError,
   type ShareReachSignatures,
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
 import { isChatShareAccessValue } from "@dohc/security-contract/share-grant";
 import { parseListedReach, type ListedReach } from "@dohc/security-contract/listed-reach";
-import { relayApiFetch } from "./sharedChannels";
+import { relayRequest } from "./relayRequest";
+import { isRecord } from "@dohc/workspace-core/records";
 
 export interface ShareViewSelector {
   paths: string[];
@@ -78,25 +78,18 @@ export class ShareSelectorInvalidError extends Error {
   }
 }
 
-function shareUrl(relay: SyncRelayConnection, path: string): string {
-  return `${relay.baseUrl.replace(/\/+$/u, "")}${path}`;
-}
-
-async function shareFetch(
+function shareFetch(
   relay: SyncRelayConnection,
   path: string,
-  init: RequestInit = {},
+  init?: RequestInit,
 ): Promise<Response> {
-  const headers = new Headers(init.headers);
-  headers.set("authorization", `Bearer ${relay.token}`);
-  const response = await (relay.fetch ?? relayApiFetch())(shareUrl(relay, path), {
-    ...init,
-    headers,
+  return relayRequest({
+    relay,
+    path,
+    init,
+    errors: { 404: () => new ShareUnavailableError() },
+    label: "Share request",
   });
-  if (response.status === 401) throw new RelayUnauthorizedError();
-  if (response.status === 404) throw new ShareUnavailableError();
-  if (!response.ok) throw new Error(`Share request failed (${response.status})`);
-  return response;
 }
 
 // Strict, because this value becomes the pinned grant every later pull is
@@ -226,23 +219,21 @@ export async function fetchShareViewAccess(input: {
   shareId: string;
   signal?: AbortSignal;
 }): Promise<{ access: ShareAccess; role?: WorkspaceRole; levelChangedBy?: string }> {
-  const response = await (input.relay.fetch ?? relayApiFetch())(
-    shareUrl(input.relay, `/sync/shares/${encodeURIComponent(input.shareId)}/access`),
-    { headers: { authorization: `Bearer ${input.relay.token}` }, signal: input.signal },
-  );
-  if (response.status === 401) throw new RelayUnauthorizedError();
-  if (response.status === 404) {
-    const body: unknown = await response.json();
-    if (
-      body &&
-      typeof body === "object" &&
-      "code" in body &&
-      body.code === "share_access_removed"
-    ) {
-      throw new ShareUnavailableError();
-    }
-  }
-  if (!response.ok) throw new Error(`Share access request failed (${response.status})`);
+  const response = await relayRequest({
+    relay: input.relay,
+    path: `/sync/shares/${encodeURIComponent(input.shareId)}/access`,
+    init: { signal: input.signal },
+    errors: {
+      // Only a removed grant ends the share. Any other 404 is a failed request.
+      404: async (refused) => {
+        const body: unknown = await refused.json();
+        return isRecord(body) && body.code === "share_access_removed"
+          ? new ShareUnavailableError()
+          : new Error("Share access request failed (404)");
+      },
+    },
+    label: "Share access request",
+  });
   const body: unknown = await response.json();
   if (
     !body ||

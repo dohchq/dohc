@@ -1,3 +1,4 @@
+import { errorMessage } from "./workspaceError";
 import { posix } from "node:path";
 import { z } from "zod";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
@@ -127,7 +128,6 @@ function unsentApps(failures: ReadonlyMap<string, Failure>): Unsent[] {
   }
   return apps;
 }
-const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 type Publishing = Required<
   Pick<
@@ -290,7 +290,7 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
         settle(workspaceId, "", null);
       } catch (error) {
         if (!controller.signal.aborted && !(error instanceof Error && error.name === "AbortError"))
-          settle(workspaceId, "", { revision: null, reason: reasonOf(error) });
+          settle(workspaceId, "", { revision: null, reason: errorMessage(error) });
       } finally {
         if (entry.pass === controller) entry.pass = undefined;
       }
@@ -464,7 +464,7 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
           epoch: datasetEpoch,
           needsRefresh: stale,
           ...(stale ? { staleAttempts, failedAtMs: Date.now() } : {}),
-          reason: reasonOf(error),
+          reason: errorMessage(error),
           seen,
         });
       }

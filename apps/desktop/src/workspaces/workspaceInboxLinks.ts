@@ -2,7 +2,11 @@ import { dump } from "js-yaml";
 import type { Definition, Image, Link, Nodes as MdNodes, Root as MdRoot } from "mdast";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
-import { INBOX_COLLECTION_PATH, isInboxAttachmentPath } from "@dohc/workspace-contracts/inbox";
+import {
+  encodeMarkdownTarget,
+  INBOX_COLLECTION_PATH,
+  isInboxAttachmentPath,
+} from "@dohc/workspace-contracts/inbox";
 
 const markdownParser = unified().use(remarkParse);
 
@@ -26,13 +30,6 @@ function splitMarkdownFrontmatter(markdown: string): {
     close: match[3]!,
     body: markdown.slice(match[0].length),
   };
-}
-
-function encodeMarkdownTarget(relativePath: string): string {
-  return relativePath
-    .split("/")
-    .map((segment) => encodeURIComponent(segment).replace(/\(/gu, "%28").replace(/\)/gu, "%29"))
-    .join("/");
 }
 
 function decodeMarkdownTarget(encoded: string): string | null {
