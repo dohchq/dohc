@@ -1,7 +1,8 @@
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import { CloudOff, CloudUpload, LogIn, X, type LucideIcon } from "lucide-react";
+import { CloudOff, CloudUpload, Database, LogIn, X, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { withErrorWords } from "../ipc/errorWords";
+import { appShareNotices, type AppShareNotice } from "./appShareNotice";
 import { bridge } from "./bridge";
 import { SYNC_UNCONFIRMED_ACCOUNT } from "./cloudSyncWords";
 import { EmailShareForm } from "./EmailShareForm";
@@ -230,6 +231,26 @@ export function RelayShareDialog(props: {
   const reason = accessReasonForLane(props.accessContext.facts, "granted");
   const held = reason !== "unexplained";
   const scope = shareScope(props.workspaceId, props.target);
+  // A version share gets no notice: these reads see only the current files.
+  const sharedPaths = !held && props.target.kind === "paths" ? props.target.paths : null;
+  const noticeQuery = useWorkspaceQuery(useWorkspaceSession(), {
+    key: sharedPaths === null ? "none" : scope,
+    load: async (signal) => {
+      if (sharedPaths === null) return [];
+      const { sites } = await bridge().listSites({ workspaceId: props.workspaceId });
+      if (signal.aborted) return [];
+      return appShareNotices(
+        sharedPaths,
+        sites.filter((site) => site.authority.kind === "workspace"),
+        (relativePath) =>
+          bridge()
+            .readWorkspaceText({ workspaceId: props.workspaceId, relativePath })
+            .then((answer) => answer.text),
+        signal,
+      );
+    },
+  });
+  const notices = noticeQuery.value ?? [];
   const [invitedRevision, setInvitedRevision] = useState(0);
   const scopeNow = useRef(scope);
   scopeNow.current = scope;
@@ -319,6 +340,28 @@ export function RelayShareDialog(props: {
             {...(props.onStartSetup ? { onStartSetup: props.onStartSetup } : {})}
           />
           {held ? null : <NotSent target={props.target} notSent={props.notSentWhileOpen ?? []} />}
+          {held ? null : noticeQuery.error !== null && notices.length === 0 ? (
+            <RetryRow testId="share-app-notice-failed" onRetry={() => void noticeQuery.retry()}>
+              dohc could not check whether this share includes an app's Collection.
+            </RetryRow>
+          ) : notices.length === 0 ? null : (
+            <div
+              data-testid="share-app-notice"
+              className="flex gap-2 rounded-lg bg-panel-2 p-2 text-[12px] leading-4 text-ink"
+            >
+              <Database size={14} aria-hidden className="mt-0.5 shrink-0 text-muted" />
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                {notices.map((notice) => (
+                  <p
+                    key={`${notice.kind}\0${notice.kind === "dataset" ? notice.datasetPath : notice.collectionPath}`}
+                    className="m-0 break-words"
+                  >
+                    {appNoticeWords(notice)}
+                  </p>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div inert={held || undefined} className={held ? "hidden" : "flex flex-col gap-6"}>
             <EmailShareForm
@@ -685,4 +728,44 @@ function SetupBand(props: {
       </PrimaryButton>
     </div>
   );
+}
+
+// What sharing an app folder does with the Collection its app uses.
+function appNoticeWords(notice: AppShareNotice): string {
+  const one = notice.apps.length === 1 ? notice.apps[0]! : null;
+  const app =
+    one === null
+      ? "apps in this share"
+      : one === "."
+        ? "this workspace's app"
+        : `the app in ${one}`;
+  if (notice.kind === "collection") {
+    if (notice.records === "all")
+      return `Recipients can read the records ${app} saves to ${notice.collectionPath}, with all fields.`;
+    if (notice.records === "some")
+      return `Recipients can read selected records ${app} saves to ${notice.collectionPath}, with all fields.`;
+    return `Records ${app} saves to ${notice.collectionPath} stay outside this share.`;
+  }
+  const collection = notice.name === null ? "a Collection" : `the ${notice.name} Collection`;
+  const lead =
+    one === null
+      ? "Apps in this share use"
+      : one === "."
+        ? "This workspace's app uses"
+        : `The app in ${one} uses`;
+  if (notice.unresolved) {
+    const descriptor =
+      notice.shared.length > 0
+        ? `${notice.datasetPath} is in this share, but dohc could not check its other rules files.`
+        : `${notice.datasetPath} stays outside this share, and dohc could not check its other rules files.`;
+    return `${lead} ${collection}. Recipients get app files, not live records. ${descriptor} Any shared rules files can include values written in them; rule changes apply only after an Owner or Admin approves them.`;
+  }
+  const missing = notice.unshared.length > 0 ? ` (${notice.unshared.join(", ")})` : "";
+  if (notice.shared.length === 0)
+    return `${lead} ${collection}. Recipients get app files, not live records. Its rules files stay outside this share${missing}.`;
+  const coverage =
+    notice.unshared.length > 0
+      ? `Some rules files stay outside this share${missing}.`
+      : "Its rules files are in this share.";
+  return `${lead} ${collection}. Recipients get app files, not live records. ${coverage} Shared rules files can include values written in them; rule changes apply only after an Owner or Admin approves them.`;
 }
