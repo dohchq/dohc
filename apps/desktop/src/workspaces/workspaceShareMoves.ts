@@ -42,7 +42,12 @@ async function movedFiles(root: string, path: string, to = path) {
   const admitted = historyPathAdmission(await readWorkspaceEnginePolicy(root));
   const paths: string[] = [];
   const walk = async (entry: string): Promise<void> => {
-    if (!isShareablePath(entry) || paths.length > MAX_MOVED_FILES) return;
+    if (
+      !isShareablePath(entry) ||
+      !isShareablePath(to + entry.slice(path.length)) ||
+      paths.length > MAX_MOVED_FILES
+    )
+      return;
     const stat = await lstat(join(root, entry));
     if (stat.isDirectory()) {
       for (const name of (await readdir(join(root, entry))).sort()) await walk(entry + "/" + name);
@@ -127,5 +132,7 @@ export function createWorkspaceShareMoves(
     await atomicWriteFile(path, JSON.stringify(queue));
     return () => resume(workspace).catch(failed);
   };
-  return { record, resume };
+  const pending = async (workspace: LocalStateWorkspace) =>
+    (await readQueue(await queuePath(workspace))).length > 0;
+  return { record, resume, pending };
 }

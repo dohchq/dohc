@@ -8422,10 +8422,19 @@ const shareMoveFailed = (error: unknown) => console.warn("[desktop] shared app m
 const recordShareMove: RecordShareMove = async (workspace, from, to) => {
   const entry = findWorkspace(workspace.workspaceId);
   if (!(entry?.remote || entry?.pausedRemote) || shareViewIsPresent(entry.shareView)) return;
+  const isApp = await Promise.any(
+    ["app.publish.json", "index.html"].map((name) => lstat(join(workspace.rootPath, from, name))),
+  ).then(
+    (stat) => stat.isFile(),
+    () => false,
+  );
+  if (!isApp) return;
   const listing = shareRosters.observation(workspace.workspaceId).listing;
   const linked =
-    listing?.grants !== null &&
-    listing?.links.some(
+    !listing ||
+    (await workspaceShareMoves?.pending(workspace)) ||
+    listing.grants === null ||
+    listing.links.some(
       ({ grant, ended }) =>
         !ended &&
         grant.status === "active" &&

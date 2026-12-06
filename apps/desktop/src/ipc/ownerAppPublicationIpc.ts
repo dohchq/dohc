@@ -14,6 +14,7 @@ import {
 } from "@dohc/security-contract/app-publication";
 import { createHash, randomUUID } from "node:crypto";
 import { posix } from "node:path";
+import { RelaySessionError } from "../mainChatIpcHandlers";
 import { AppReadiness } from "@dohc/cli/app-publication";
 import { CHANNELS } from "./channels";
 import { localOwnerCliCaller } from "./localOwnerAppPublication";
@@ -783,6 +784,7 @@ export function createOwnerAppPublicationHandler<
               if (error instanceof Error && error.name === "AbortError") throw error;
               throw new Error(
                 `The app is published. ${error instanceof Error ? error.message : "Collection access could not be confirmed."} Reload the publications before trying again.`,
+                { cause: error },
               );
             }
           }
@@ -823,6 +825,7 @@ export function createOwnerAppPublicationHandler<
               error instanceof Error ? error.message : "Collection access could not be confirmed.";
             throw new Error(
               `The app is published. ${detail} Reload the publications before trying again.`,
+              { cause: error },
             );
           }
         };
@@ -1245,20 +1248,27 @@ export function createOwnerAppPublicationHandler<
           );
           changed = true;
         } catch (error) {
-          if (
-            operation.signal.aborted ||
-            error instanceof TypeError ||
-            (error instanceof Error &&
-              "status" in error &&
-              typeof error.status === "number" &&
-              error.status >= 500)
-          )
-            throw error;
+          session.assertCurrent();
+          if (operation.signal.aborted || transientFailure(error)) throw error;
         }
       }
       return changed;
     });
   return Object.assign(handle, { follow });
+}
+
+function transientFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (
+    error instanceof TypeError ||
+    error instanceof RelaySessionError ||
+    ["AbortError", "TimeoutError"].includes(error.name) ||
+    ("status" in error &&
+      typeof error.status === "number" &&
+      (error.status === 401 || error.status === 429 || error.status >= 500))
+  )
+    return true;
+  return transientFailure(error.cause);
 }
 
 function sameMovedApp(previous: AppPublicationCandidate, next: AppPublicationCandidate) {
