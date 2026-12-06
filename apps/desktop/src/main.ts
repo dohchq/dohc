@@ -895,7 +895,6 @@ import {
 import {
   broadcastWorkspaceActivity,
   coalesceWorkspaceActivity,
-  forwardMountActivity,
   sendToWorkspaceWindows as sendToWorkspaceWindowsOf,
   workspaceActivityPayload,
   type WorkspaceActivityScope,
@@ -1610,7 +1609,15 @@ function sendRendererActivity(scope?: WorkspaceActivityScope): void {
           mountStoreWorkspaceIdFor(workspace.workspaceId, mount.shareId) === scope?.workspaceId,
       );
       if (mount) {
-        scope = forwardMountActivity(scope, workspace.workspaceId, mount.label);
+        scope = {
+          workspaceId: workspace.workspaceId,
+          ...(scope.summaryChanged ? { summaryChanged: true } : {}),
+          ...(scope.chatChanged ? { chatChanged: true } : {}),
+          ...(scope.pathSetChanged !== undefined ? { pathSetChanged: scope.pathSetChanged } : {}),
+          ...(scope.paths
+            ? { paths: scope.paths.map((path) => `shared-with-me/${mount.label}/${path}`) }
+            : {}),
+        };
         break;
       }
     }

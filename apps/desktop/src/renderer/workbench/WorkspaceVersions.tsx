@@ -38,13 +38,13 @@ import {
   Share2,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import {
-  activityAffectsFiles,
-  type ResolveWorkspaceVersionConflictResult,
-  type WorkspaceVersionConflict,
-  type WorkspaceVersionFileChange,
-  type WorkspaceVersionRecord,
+import type {
+  ResolveWorkspaceVersionConflictResult,
+  WorkspaceVersionConflict,
+  WorkspaceVersionFileChange,
+  WorkspaceVersionRecord,
 } from "../../ipc/bridgeContract";
+import { activityAffectsFiles } from "../../ipc/bridgeContract";
 import { exceedsUtf8Bytes } from "../../workspaces/workspaceTextLimits";
 import { bridge } from "../bridge";
 import { Overlay } from "../Overlay";

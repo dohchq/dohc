@@ -598,12 +598,10 @@ export function CollectionPage({
     const unsubscribe = bridge().onWorkspaceActivity((event: WorkspaceActivityEvent) => {
       // Another workspace's activity is never this collection's; a
       // scope-free event (logout, registry change) still refreshes.
-      if (
-        (event.workspaceId !== undefined && event.workspaceId !== workspaceId) ||
-        !activityAffectsFiles(event)
-      ) {
+      if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) {
         return;
       }
+      if (!activityAffectsFiles(event)) return;
       if (
         event.paths?.length &&
         !event.paths.some((path) => path === collectionPath || path.startsWith(prefix))

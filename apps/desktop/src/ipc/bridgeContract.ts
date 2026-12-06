@@ -4574,8 +4574,7 @@ export const MAX_ACTIVITY_EVENT_PATHS = 32;
 // path-scoped refresh, not an authorization fact. Absent workspaceId = a
 // global event (logout, registry change, daemon relaunch) delivered to every
 // window. `paths` is a bounded hint from the daemon's capture payload; a
-// batch too large to enumerate omits it and means "refresh broadly". An
-// empty list with `chatChanged` means only chat changed.
+// batch too large to enumerate omits it and means "refresh broadly".
 export const WorkspaceActivityEvent = z
   .object({
     workspaceId: z.string().min(1).optional(),
@@ -4601,13 +4600,8 @@ export function activityPathsAffectWorkspaceListing(
   );
 }
 
-// Chat-only activity, such as an agent's post through the CLI, travels as
-// `chatChanged` with an empty path list. Every reader of files skips it;
-// readers that show chat refresh on any event.
-export function activityAffectsFiles(event: {
-  chatChanged?: true;
-  paths?: readonly string[];
-}): boolean {
+// `chatChanged` with an empty path list means only chat changed, as for an agent's CLI post.
+export function activityAffectsFiles(event: { chatChanged?: true; paths?: readonly string[] }) {
   return !(event.chatChanged && event.paths?.length === 0);
 }
 

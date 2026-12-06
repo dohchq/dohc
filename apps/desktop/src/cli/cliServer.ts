@@ -806,8 +806,7 @@ export interface CliServerOptions {
   // An agent you run started a chat wait. The returned function runs once
   // when the wait ends, aborts or times out.
   agentWaiting?(agentId: string): (hold?: boolean) => void;
-  // Runs once a command has made its last durable change. "chat" when the
-  // command wrote only chat storage.
+  // Runs once a command has made its last durable change; "chat" if only chat changed.
   onWrite?(workspace: CliWorkspaceContext, change: "chat" | "any"): void | Promise<void>;
   // A chat read has no renderer poll behind it — with no window open, nothing
   // else ever runs a sync pass for it. Awaited (up to a bound — see

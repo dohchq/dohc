@@ -10,9 +10,7 @@ import {
 import { CHANNELS } from "../ipc/channels";
 import {
   broadcastWorkspaceActivity,
-  cliWriteActivity,
   coalesceWorkspaceActivity,
-  forwardMountActivity,
   workspaceActivityPayload,
   type WorkspaceActivityScope,
 } from "../ipc/workspaceActivityBroadcast";
@@ -26,6 +24,9 @@ import {
 import { WORKSPACE_ACTIVITY_REFRESH_DELAY_MS } from "./workspaceActivityCoalescer";
 
 const MOUNT_STORE = "mount-store-trip";
+// What the desktop CLI server reports for a chat-only write and for any other.
+const CHAT = { workspaceId: WORKSPACE.workspaceId, chatChanged: true, paths: [] } as const;
+const BROAD = { workspaceId: WORKSPACE.workspaceId, chatChanged: true } as const;
 // Longer than main's 100 ms coalescing window and the shell's refresh delay.
 const SETTLE_MS = 100 + WORKSPACE_ACTIVITY_REFRESH_DELAY_MS + 50;
 
@@ -62,8 +63,15 @@ function mainProcess(bridge: ReturnType<typeof makeBridge>) {
     },
   };
   const notify = coalesceWorkspaceActivity((scope?: WorkspaceActivityScope) => {
+    // As main forwards a mounted share's activity.
     if (scope?.workspaceId === MOUNT_STORE)
-      scope = forwardMountActivity(scope, WORKSPACE.workspaceId, "Trip");
+      scope = {
+        workspaceId: WORKSPACE.workspaceId,
+        ...(scope.summaryChanged ? { summaryChanged: true } : {}),
+        ...(scope.chatChanged ? { chatChanged: true } : {}),
+        ...(scope.pathSetChanged !== undefined ? { pathSetChanged: scope.pathSetChanged } : {}),
+        ...(scope.paths ? { paths: scope.paths.map((path) => `shared-with-me/Trip/${path}`) } : {}),
+      };
     cache.invalidate(workspaceActivityPayload(scope));
     broadcastWorkspaceActivity({
       windows: [window],
@@ -104,7 +112,7 @@ describe("an agent posting through the CLI", () => {
     vi.useFakeTimers();
 
     for (let post = 0; post < 30; post += 1) {
-      notify(cliWriteActivity(WORKSPACE.workspaceId, "chat"));
+      notify(CHAT);
       await advance(150);
     }
     await advance();
@@ -116,17 +124,29 @@ describe("an agent posting through the CLI", () => {
     expect(bridge.listChatUnread.mock.calls.length - unread).toBe(30);
   });
 
-  it.each([
-    ["a CLI file write or rename", cliWriteActivity(WORKSPACE.workspaceId, "any")],
-    ["a post that provisions General", cliWriteActivity(WORKSPACE.workspaceId, "any")],
-  ])("still lists files after %s", async (_name, broad) => {
+  it("lists no files while the first listing is still out", async () => {
+    const bridge = makeBridge(Promise.resolve(null));
+    bridge.listWorkspaceFiles.mockReturnValue(new Promise(() => {}));
+    const { notify } = mainProcess(bridge);
+    renderShell(bridge);
+    await waitFor(() => expect(bridge.workspaceActivitySubscriberCount()).toBeGreaterThan(1));
+    const listings = bridge.listWorkspaceFiles.mock.calls.length;
+    vi.useFakeTimers();
+
+    notify(CHAT);
+    await advance();
+
+    expect(bridge.listWorkspaceFiles.mock.calls.length - listings).toBe(0);
+  });
+
+  it("still lists files after a CLI file write, rename, or General provisioning", async () => {
     const { bridge, notify, counts } = await readyShell();
     const collections = bridge.listCollections.mock.calls.length;
     vi.useFakeTimers();
 
     // Provisioning reports broadly, then the post reports chat only.
-    notify(broad);
-    notify(cliWriteActivity(WORKSPACE.workspaceId, "chat"));
+    notify(BROAD);
+    notify(CHAT);
     await advance();
 
     expect(counts.walks).toBe(2);
@@ -139,7 +159,7 @@ describe("an agent posting through the CLI", () => {
       const { notify, counts } = await readyShell();
       const listings = counts.listings;
       vi.useFakeTimers();
-      const chat = cliWriteActivity(WORKSPACE.workspaceId, "chat");
+      const chat = CHAT;
       const edit = { workspaceId: WORKSPACE.workspaceId, paths: ["a.md"], pathSetChanged: false };
 
       notify(chatFirst ? chat : edit);
@@ -156,7 +176,7 @@ describe("an agent posting through the CLI", () => {
     async (chatFirst) => {
       const { notify, counts } = await readyShell();
       vi.useFakeTimers();
-      const chat = cliWriteActivity(WORKSPACE.workspaceId, "chat");
+      const chat = CHAT;
       const created = { workspaceId: WORKSPACE.workspaceId, paths: ["c.md"] };
 
       notify(chatFirst ? chat : created);
@@ -188,7 +208,7 @@ describe("an agent posting through the CLI", () => {
     bridge.getSyncStatus.mockImplementation(async () => status);
     vi.useFakeTimers();
 
-    notify(cliWriteActivity(WORKSPACE.workspaceId, "chat"));
+    notify(CHAT);
     await advance();
     // The queued cloud sync reports each state change itself.
     status = { ...SYNC_STATUS, state: "syncing" };
@@ -214,7 +234,7 @@ describe("an agent posting through the CLI", () => {
     await screen.findByTestId("search-name-suggestion");
     vi.useFakeTimers();
 
-    notify(cliWriteActivity(WORKSPACE.workspaceId, "chat"));
+    notify(CHAT);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(100);
     });

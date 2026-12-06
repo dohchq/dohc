@@ -1,9 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   broadcastWorkspaceActivity,
-  cliWriteActivity,
   coalesceWorkspaceActivity,
-  forwardMountActivity,
   sendToWorkspaceWindows,
   type WorkspaceActivityScope,
 } from "./workspaceActivityBroadcast";
@@ -207,7 +205,7 @@ describe("broadcastWorkspaceActivity", () => {
 });
 
 describe("chat-only activity", () => {
-  const chat = cliWriteActivity("ws-a", "chat");
+  const chat = { workspaceId: "ws-a", chatChanged: true, paths: [] } as const;
   async function merged(first: WorkspaceActivityScope, second: WorkspaceActivityScope) {
     vi.useFakeTimers();
     try {
@@ -223,13 +221,8 @@ describe("chat-only activity", () => {
     }
   }
 
-  it("travels as an empty path list, also when merged or forwarded from a mount", async () => {
+  it("travels as an empty path list, also when merged", async () => {
     expect(await merged(chat, chat)).toEqual({ workspaceId: "ws-a", paths: [], chatChanged: true });
-    expect(forwardMountActivity(chat, "ws-owner", "Trip")).toEqual({
-      workspaceId: "ws-owner",
-      paths: [],
-      chatChanged: true,
-    });
     const win = fakeWindow(1);
     broadcastWorkspaceActivity({ windows: [win], activeWorkspaceIdOf: () => "ws-a", scope: chat });
     expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith(CHANNELS.workspaceActivity, {
@@ -259,7 +252,7 @@ describe("chat-only activity", () => {
   });
 
   it.each([true, false])("stays broad beside a broad event (chat first: %s)", async (chatFirst) => {
-    const broad = cliWriteActivity("ws-a", "any");
+    const broad = { workspaceId: "ws-a", chatChanged: true } as const;
     expect(await merged(chatFirst ? chat : broad, chatFirst ? broad : chat)).toEqual(broad);
   });
 });
