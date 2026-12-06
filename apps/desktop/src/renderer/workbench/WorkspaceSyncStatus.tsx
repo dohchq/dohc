@@ -1,4 +1,4 @@
-import { Check, Clock, CloudCheck, CloudOff, TriangleAlert } from "lucide-react";
+import { Clock, CloudOff, TriangleAlert } from "lucide-react";
 import { historyHeldWords } from "@dohc/interface-words/notices";
 import type { SyncStatusResult } from "../../ipc/bridgeContract";
 import { formatChatTime } from "../time";
@@ -26,7 +26,7 @@ const SYNC_DESCRIPTION: Partial<Record<SyncStatusResult["state"], string>> = {
   "sign-in-expired": "Not syncing. Your sign-in expired.",
 };
 
-type DotKind = "synced" | "saved" | "ring" | "stalled" | "off" | "attention";
+type DotKind = "synced" | "saved" | "ring" | "waiting" | "stalled" | "off" | "attention";
 
 const SYNC_DOT: Record<SyncStatusResult["state"], DotKind> = {
   synced: "saved",
@@ -43,17 +43,39 @@ const SYNC_DOT: Record<SyncStatusResult["state"], DotKind> = {
 
 function Dot(props: { kind: DotKind }) {
   switch (props.kind) {
+    // A server status light: green once a server has the work, grey when
+    // only this computer does, an orange ring while a sync is under way.
+    // A contrast theme repaints backgrounds as the panel, so the filled dots
+    // take system colors there.
     case "synced":
       return (
-        <CloudCheck aria-hidden data-dot="synced" size={14} className="shrink-0 text-subtle" />
+        <span
+          aria-hidden
+          data-dot="synced"
+          className="size-1.5 shrink-0 rounded-full bg-success forced-colors:bg-[CanvasText] forced-colors:forced-color-adjust-none"
+        />
       );
     case "saved":
-      return <Check aria-hidden data-dot="saved" size={12} className="shrink-0 text-subtle" />;
+      return (
+        <span
+          aria-hidden
+          data-dot="saved"
+          className="size-1.5 shrink-0 rounded-full bg-subtle forced-colors:bg-[GrayText] forced-colors:forced-color-adjust-none"
+        />
+      );
     case "ring":
       return (
         <span
           aria-hidden
           data-dot="ring"
+          className="size-2 shrink-0 rounded-full border-[1.5px] border-warning"
+        />
+      );
+    case "waiting":
+      return (
+        <span
+          aria-hidden
+          data-dot="waiting"
           className="size-2 shrink-0 rounded-full border-[1.5px] border-subtle"
         />
       );
@@ -266,7 +288,7 @@ export function WorkspaceSyncStatus({
               ? SYNC_DOT[state]
               : phase === "stalled"
                 ? "stalled"
-                : "ring";
+                : "waiting";
   // A state that needs the person, waits on the person to connect, or has
   // waited too long says so in words beside the mark.
   const worded = !ended && (dot === "attention" || dot === "off" || dot === "stalled");

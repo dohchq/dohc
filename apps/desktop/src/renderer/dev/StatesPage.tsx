@@ -7207,7 +7207,12 @@ const SYNCED_STATUS: SyncStatusResult = {
 };
 
 const TITLE_BAR_STATUSES: { label: string; syncStatus: SyncStatusResult; failedSaves: number }[] = [
-  { label: "saved", syncStatus: SYNCED_STATUS, failedSaves: 0 },
+  {
+    label: "synced with a server",
+    syncStatus: { ...SYNCED_STATUS, lastSyncedAtMs: Date.UTC(2026, 0, 1) },
+    failedSaves: 0,
+  },
+  { label: "saved on this computer only", syncStatus: SYNCED_STATUS, failedSaves: 0 },
   { label: "syncing", syncStatus: { ...SYNCED_STATUS, state: "syncing" }, failedSaves: 0 },
   { label: "a file couldn't save", syncStatus: SYNCED_STATUS, failedSaves: 1 },
   {
