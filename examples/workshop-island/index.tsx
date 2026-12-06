@@ -970,7 +970,9 @@ function App() {
   const onClick = (event: React.PointerEvent<HTMLCanvasElement>) => {
     event.currentTarget.focus();
     if (!ui.current.barrelBurst || !started) return begin();
-    audio.current?.unlock();
+    // Back past the first beat, the first click may be the first gesture, as a key press may be.
+    audio.current ??= createIslandAudio();
+    void audio.current.unlock();
     const g = game.current;
     const hit = pointAt(event);
     if (!g || !hit) return;
