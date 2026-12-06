@@ -20,6 +20,9 @@ export interface ChatRowData {
   readonly initials?: string;
   readonly hue?: string;
   readonly unsent?: boolean;
+  /** Account-scoped direct conversation: opens /direct/[id] instead of /chat/[id]. */
+  readonly direct?: true;
+  readonly blocked?: boolean;
 }
 
 export interface ChatSection {

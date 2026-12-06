@@ -12,7 +12,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { useAccount, useSignIn } from "../account/AccountProvider";
+import { useAccount, useDirectState, useSignIn } from "../account/AccountProvider";
 import { blockedBy, type OutboxRecord } from "../conversation/conversationWrites";
 import { createPollDraftStore, PollDrafts } from "../conversation/pollDrafts";
 import { useLocalActions, useOutboxState } from "../conversation/useOutbox";
@@ -46,6 +46,7 @@ import {
   type MessageTarget,
   type TargetRead,
 } from "./noticeWrites";
+import { presentDirectNotices } from "./directNotices";
 import { phoneTarget, presentNotice, type PhoneNotice, type PhoneTarget } from "./phoneNotice";
 import { useHideToast, useShowToast } from "./Toast";
 import { markDone } from "./toastSlots";
@@ -254,6 +255,7 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
     wakes,
   } = useAccount();
   const relay = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.state ?? noState);
+  const { direct, state: directState } = useDirectState();
   const local = useLocalNotices([]);
   const router = useRouter();
   const showToast = useShowToast();
@@ -616,7 +618,27 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
     rereadSaved(questions, answersFor, targets.retry, reread);
   }, [targets, answersFor, reread]);
 
-  const notices = useMemo(() => [...local.notices, ...relayNotices], [local.notices, relayNotices]);
+  const openDirect = useCallback(
+    (conversationId: string, seq: number, name: string) => {
+      direct?.markRead(conversationId, seq);
+      router.push({ pathname: "/direct/[id]", params: { id: conversationId, name } });
+    },
+    [direct, router],
+  );
+  const directNotices = useMemo(
+    () =>
+      presentDirectNotices(signIn.userId, directState.conversations, directState.live, openDirect),
+    [signIn.userId, directState.conversations, directState.live, openDirect],
+  );
+  const notices = useMemo(() => {
+    const server =
+      directNotices.length === 0
+        ? relayNotices
+        : [...relayNotices, ...directNotices].sort(
+            (a, b) => (b.atMs ?? 0) - (a.atMs ?? 0) || (a.id < b.id ? -1 : 1),
+          );
+    return [...local.notices, ...server];
+  }, [local.notices, relayNotices, directNotices]);
   // The handlers read the list through this, so they keep their identity: a failure report takes itself back when its
   // `dismiss` changes.
   const shown = useRef(notices);
@@ -624,31 +646,50 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
 
   const dismiss = useCallback(
     (id: string) => {
-      const relayId = shown.current.find((notice) => notice.id === id)?.relayId;
+      const entry = shown.current.find((notice) => notice.id === id);
+      if (entry?.direct) {
+        direct?.markRead(entry.direct.conversationId, entry.direct.seq);
+        return;
+      }
+      const relayId = entry?.relayId;
       if (relayId === undefined) return local.remove(id);
       if (store) void markDone(store.mark, relayId, showToast);
     },
-    [store, local.remove, showToast],
+    [direct, store, local.remove, showToast],
   );
   const setRead = useCallback(
     (id: string, read: boolean) => {
-      const relayId = shown.current.find((entry) => entry.id === id)?.relayId;
+      const entry = shown.current.find((notice) => notice.id === id);
+      if (entry?.direct) {
+        if (read) direct?.markRead(entry.direct.conversationId, entry.direct.seq);
+        return;
+      }
+      const relayId = entry?.relayId;
       if (relayId !== undefined) void store?.mark(relayId, read ? "read" : "unread");
     },
-    [store],
+    [direct, store],
   );
   const markAllRead = useCallback(() => {
     store?.markAllRead();
     local.readAll();
-  }, [store, local.readAll]);
+    if (direct) {
+      const current = direct.state();
+      if (current.live) {
+        for (const c of current.conversations) {
+          if (c.unread > 0 && !c.person.blocked) direct.markRead(c.conversationId, c.last.seq);
+        }
+      }
+    }
+  }, [direct, store, local.readAll]);
   // A refresh reads the workspace list too, for a Show on phone change made on another device, and the mentions'
   // messages and agents' questions.
   const refresh = useCallback(() => {
     const settled = store?.refresh() ?? Promise.resolve();
+    void direct?.refresh();
     reloadWorkspaces();
     targets?.refresh();
     return settled;
-  }, [store, reloadWorkspaces, targets]);
+  }, [direct, store, reloadWorkspaces, targets]);
 
   const instance = store?.instance ?? 0;
   const cover = useCover(true);

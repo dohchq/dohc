@@ -2,6 +2,7 @@ import { NativeTabs } from "expo-router/native-tabs";
 import { File, Paths } from "expo-file-system";
 import { useEffect } from "react";
 import { Platform, View } from "react-native";
+import { useDirectState } from "../../src/account/AccountProvider";
 import { useWorkspaces, WorkspacesProvider } from "../../src/chats/Workspaces";
 import { demoMode } from "../../src/demo";
 import { useNoticesUnread } from "../../src/notices/NoticesState";
@@ -20,8 +21,17 @@ export default function TabsLayout() {
   );
 }
 
-const useServerChatsUnread = () =>
-  (useView(views.chats).state.value ?? []).reduce((sum, group) => sum + group.unreadCount, 0);
+const useServerChatsUnread = () => {
+  const workspaceUnread = (useView(views.chats).state.value ?? []).reduce(
+    (sum, group) => sum + group.unreadCount,
+    0,
+  );
+  const { state: directState } = useDirectState();
+  const directUnread = directState.live
+    ? directState.conversations.reduce((sum, c) => (c.person.blocked ? sum : sum + c.unread), 0)
+    : 0;
+  return workspaceUnread + directUnread;
+};
 const useChatsUnread = sampleBuild ? () => 0 : useServerChatsUnread;
 
 function Tabs() {

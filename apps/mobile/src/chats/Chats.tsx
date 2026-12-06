@@ -12,10 +12,12 @@ import {
   type RefObject,
 } from "react";
 import { View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
-import { useAccount, useSignIn } from "../account/AccountProvider";
+import type { DirectConversation } from "@dohc/security-contract/direct-messages";
+import { useAccount, useDirectState, useSignIn } from "../account/AccountProvider";
 import { unsentChats } from "../conversation/outboxMessages";
 import { useOutboxState } from "../conversation/useOutbox";
 import { OfflineBand } from "../notices/OfflineBand";
+import { directInitials, directPersonName } from "../server/directStore";
 import { phoneWrites, writesIn } from "../server/phoneWrites";
 import { launchTimings } from "../startup";
 import { views } from "../server/workspaceData";
@@ -46,14 +48,71 @@ type Item =
 const keyOf = (item: Item) => item.key;
 const typeOf = (item: Item) => item.type;
 
+function directRow(conversation: DirectConversation, live: boolean): ChatRowData {
+  const name = directPersonName(conversation.person);
+  const blocked = conversation.person.blocked;
+  const unread = live && !blocked && conversation.unread > 0;
+  return {
+    id: conversation.conversationId,
+    kind: "person",
+    name,
+    unread,
+    ...(unread ? { count: conversation.unread } : {}),
+    ...(blocked ? { muted: true, blocked: true } : {}),
+    initials: directInitials(name),
+    hue: markColor(conversation.person.personId),
+    direct: true,
+  };
+}
+
 // Chats in a signed-in build, from the server's reads. A sample build feeds ChatsScreen its own sections instead
 // (app/(tabs)/(chats)/index.tsx).
 export function ServerChats() {
   const { current } = useWorkspaces();
-  return current ? (
-    <ServerChatList key={current.id} workspace={current} />
-  ) : (
-    <ChatsScreen current={null} sections={null} notice={<NoWorkspace />} />
+  const router = useRouter();
+  const { direct, state: directState } = useDirectState();
+  const directSection = useMemo<ChatSection | null>(
+    () =>
+      directState.conversations.length > 0
+        ? {
+            key: "direct-people",
+            title: workspaceWords.people,
+            rows: directState.conversations.map((c) => directRow(c, directState.live)),
+          }
+        : null,
+    [directState.conversations, directState.live],
+  );
+  const [pulling, setPulling] = useState(false);
+  const openNewMessage = useCallback(() => router.push("/direct-new"), [router]);
+  const refreshDirect = useCallback(() => {
+    if (!direct) return;
+    setPulling(true);
+    void direct.refresh().finally(() => setPulling(false));
+  }, [direct]);
+  if (current) {
+    return (
+      <ServerChatList
+        key={current.id}
+        workspace={current}
+        directSection={directSection}
+        onRefreshDirect={() => direct?.refresh()}
+        onNewMessage={openNewMessage}
+      />
+    );
+  }
+  return (
+    <ChatsScreen
+      current={null}
+      sections={directSection ? [directSection] : []}
+      notice={<NoWorkspace />}
+      onNewMessage={openNewMessage}
+      failure={
+        directState.problem && !directSection
+          ? { label: "dohc could not read your direct messages.", onRetry: refreshDirect }
+          : null
+      }
+      refresh={direct ? { refreshing: pulling, onRefresh: refreshDirect } : undefined}
+    />
   );
 }
 
@@ -91,7 +150,17 @@ function chatRow(group: ChatGroup): ChatRowData {
   };
 }
 
-function ServerChatList({ workspace }: { workspace: PhoneWorkspace }) {
+function ServerChatList({
+  workspace,
+  directSection,
+  onRefreshDirect,
+  onNewMessage,
+}: {
+  workspace: PhoneWorkspace;
+  directSection: ChatSection | null;
+  onRefreshDirect?: () => Promise<void> | undefined;
+  onNewMessage: () => void;
+}) {
   const { data, apps, collections, outbox } = useAccount();
   const signIn = useSignIn();
   const { state, retry } = useView(views.chats);
@@ -108,17 +177,18 @@ function ServerChatList({ workspace }: { workspace: PhoneWorkspace }) {
       ...chatRow(group),
       ...(marked.has(group.id) && { unsent: true }),
     });
-    return (
-      groups &&
-      SECTIONS.map((section) => ({
-        ...section,
-        rows: groups.filter((group) => sectionOf(group) === section.key).map(row),
-      })).filter((section) => section.rows.length > 0)
-    );
-  }, [groups, unsent]);
+    const workspaceSections = groups
+      ? SECTIONS.map((section) => ({
+          ...section,
+          rows: groups.filter((group) => sectionOf(group) === section.key).map(row),
+        })).filter((section) => section.rows.length > 0)
+      : null;
+    if (!workspaceSections) return directSection ? [directSection] : null;
+    return directSection ? [directSection, ...workspaceSections] : workspaceSections;
+  }, [groups, unsent, directSection]);
   const prefetch = useCallback(
     (row: ChatRowData) => {
-      if (data) prefetchChat(data, row, writesIn(data));
+      if (data && !row.direct) prefetchChat(data, row, writesIn(data));
     },
     [data],
   );
@@ -127,8 +197,10 @@ function ServerChatList({ workspace }: { workspace: PhoneWorkspace }) {
   const refresh = useCallback(() => {
     if (!data) return;
     setPulling(true);
-    void data.refresh(views.chats).finally(() => setPulling(false));
-  }, [data]);
+    void Promise.all([data.refresh(views.chats), onRefreshDirect?.()]).finally(() =>
+      setPulling(false),
+    );
+  }, [data, onRefreshDirect]);
   useEffect(() => {
     if (sections) launchTimings?.mark("chats", state.fromCache ? "cache" : "server");
     if (sections && data) {
@@ -142,6 +214,7 @@ function ServerChatList({ workspace }: { workspace: PhoneWorkspace }) {
       current={workspace}
       sections={sections}
       onPressIn={prefetch}
+      onNewMessage={onNewMessage}
       notice={<OfflineBand />}
       failure={state.problem && !offline ? { label: failed, onRetry: retry } : null}
       refresh={{ refreshing: pulling, onRefresh: refresh }}
@@ -161,6 +234,7 @@ export function ChatsScreen({
   list,
   refresh,
   onPressIn,
+  onNewMessage,
 }: {
   current: PhoneWorkspace | null;
   /** Null while the chats are read. */
@@ -174,6 +248,8 @@ export function ChatsScreen({
   refresh?: { readonly refreshing: boolean; onRefresh(): void };
   /** A finger is on a chat's row, before it opens. */
   onPressIn?: (row: ChatRowData) => void;
+  /** Opens the new direct message sheet in signed-in builds. */
+  onNewMessage?: () => void;
 }) {
   const theme = useTheme();
   const router = useRouter();
@@ -219,7 +295,9 @@ export function ChatsScreen({
   }, []);
   const open = useCallback(
     (row: ChatRowData) =>
-      router.push({ pathname: "/chat/[id]", params: { id: row.id, name: row.name } }),
+      row.direct
+        ? router.push({ pathname: "/direct/[id]", params: { id: row.id, name: row.name } })
+        : router.push({ pathname: "/chat/[id]", params: { id: row.id, name: row.name } }),
     [router],
   );
   const placeholder = useMemo(
@@ -250,12 +328,13 @@ export function ChatsScreen({
       ),
     [toggle, open, onPressIn, placeholder],
   );
+  const showList = current !== null || Boolean(sections?.length) || Boolean(failure);
   return (
     <View style={{ flex: 1, backgroundColor: theme.bg }}>
       <Stack.Screen options={{ headerShown: false }} />
-      <ChatsHeader workspace={current} scrolled={scrolled} />
+      <ChatsHeader workspace={current} scrolled={scrolled} onNewMessage={onNewMessage} />
       {notice}
-      {current ? (
+      {showList ? (
         <LegendList
           ref={listRef}
           data={items}

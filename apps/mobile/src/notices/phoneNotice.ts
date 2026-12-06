@@ -17,6 +17,8 @@ export interface PhoneNotice {
   readonly id: string;
   /** The server's ID of a Notice it sent: marks go to the server. Absent for a failure held on this phone. */
   readonly relayId?: string;
+  /** An unread direct message from DirectStore: read/dismiss routes to /sync/direct/.../read. */
+  readonly direct?: { readonly conversationId: string; readonly seq: number };
   /** Null for a failure held on this phone, which has no sender. */
   readonly senderKind: SenderKind | null;
   readonly senderLabel: string;
