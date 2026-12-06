@@ -4582,6 +4582,40 @@ export const appPreviewOperations = {
   },
 } as const satisfies OperationTable;
 
+// One sandboxed HTML snapshot the renderer already holds, served to a frame in
+// this window under an unguessable URL until it closes.
+const VisualPreviewToken = z.string().regex(/^[0-9a-f]{64}$/);
+export const VisualPreviewRequest = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("open"),
+    workspaceId: WORKSPACE_ID,
+    kind: z.enum(["file", "inline"]),
+    html: z.string().max(2 * 1024 * 1024),
+  }),
+  z.strictObject({
+    action: z.literal("close"),
+    workspaceId: WORKSPACE_ID,
+    token: VisualPreviewToken,
+  }),
+]);
+export type VisualPreviewRequest = z.infer<typeof VisualPreviewRequest>;
+export const VisualPreviewResult = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("opened"), token: VisualPreviewToken, url: z.url() }),
+  z.strictObject({ kind: z.literal("closed") }),
+]);
+export type VisualPreviewResult = z.infer<typeof VisualPreviewResult>;
+export const visualPreviewOperations = {
+  visualPreview: {
+    capabilityId: "visual.preview",
+    channel: "desktop:visual-preview",
+    payload: VisualPreviewRequest,
+    result: VisualPreviewResult,
+    guard: "active-workspace",
+    scope: "workspace",
+    inactiveMessage: "Open this preview from its workspace window.",
+  },
+} as const satisfies OperationTable;
+
 export const GetSitePreviewLogsPayload = z.object({
   workspaceId: WORKSPACE_ID,
   versionId: OPAQUE_ID,
@@ -9835,7 +9869,8 @@ export interface DohcDesktopBridge
     OperationBridge<typeof stopAndRestoreRecoveryOperations>,
     OperationBridge<typeof engineYDocSaveOperations>,
     OperationBridge<typeof appViewOperations>,
-    OperationBridge<typeof appPreviewOperations> {
+    OperationBridge<typeof appPreviewOperations>,
+    OperationBridge<typeof visualPreviewOperations> {
   publishOwnerApp(payload: OwnerAppPublicationRequest): Promise<OwnerAppPublicationResult>;
   onAppViewEvent(listener: (event: AppViewEvent) => void): () => void;
   ownerAppResponses(payload: OwnerAppResponsesRequest): Promise<OwnerAppResponsesResult>;

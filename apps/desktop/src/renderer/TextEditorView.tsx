@@ -1,4 +1,5 @@
 import type { SaveState } from "@dohc/workspace-contracts/save-state";
+import type { ReactNode } from "react";
 import { LazySourceCodeEditor } from "./LazySourceCodeEditor";
 import { PreloadableFallback } from "./preloadableLazy";
 import { ViewActions } from "./fileInspectorUi";
@@ -15,6 +16,7 @@ export function TextViewActions(props: {
   onShare?: () => void;
   // The app this file is the entry of: Run opens its local preview.
   onRun?: () => void;
+  controls?: ReactNode;
   saveState: SaveState;
   truncated?: boolean;
   readOnly?: boolean;
@@ -23,6 +25,7 @@ export function TextViewActions(props: {
     <ViewActions
       onShare={props.onShare}
       onRun={props.onRun}
+      actions={props.controls}
       status={
         <StateMark
           testId={`${props.testId}-save-state`}
@@ -60,6 +63,8 @@ export function TextEditorView({
   localBuffer,
   onShare,
   onRun,
+  controls,
+  renderPreview,
 }: {
   reopenKey?: number;
   switchReadPending: boolean;
@@ -86,6 +91,10 @@ export function TextEditorView({
   scrollLine?: number;
   onShare?: () => void;
   onRun?: () => void;
+  // Beside Share in the tab row.
+  controls?: ReactNode;
+  // Shown in place of the editor, which stays mounted to keep its undo history.
+  renderPreview?: (draft: string) => ReactNode;
 }) {
   const editor = useAutosavedTextDraft({
     body,
@@ -104,31 +113,36 @@ export function TextEditorView({
     registerDraftFlush,
     localBuffer,
   });
+  const preview = renderPreview?.(editor.draft);
   return (
     <div data-testid={testId} className="flex min-h-0 flex-1 flex-col">
       <TextViewActions
         testId={testId}
         onShare={onShare}
         onRun={onRun}
+        controls={controls}
         saveState={editor.saveState}
         truncated={truncated}
         readOnly={readOnly}
       />
-      <PreloadableFallback fallback={<PendingState layout="panel" label="Loading editor…" />}>
-        <LazySourceCodeEditor
-          testId={`${testId}-editor`}
-          value={editor.draft}
-          valueRevision={editor.valueRevision}
-          language={language}
-          path={path}
-          readOnly={truncated || readOnly}
-          scrollLine={scrollLine}
-          pendingUndo={pendingUndo}
-          onPendingUndoConsumed={onPendingUndoConsumed}
-          onChange={editor.setDraft}
-          onSave={() => void editor.saveNow()}
-        />
-      </PreloadableFallback>
+      {preview}
+      <div className={preview ? "hidden" : "contents"}>
+        <PreloadableFallback fallback={<PendingState layout="panel" label="Loading editor…" />}>
+          <LazySourceCodeEditor
+            testId={`${testId}-editor`}
+            value={editor.draft}
+            valueRevision={editor.valueRevision}
+            language={language}
+            path={path}
+            readOnly={truncated || readOnly}
+            scrollLine={scrollLine}
+            pendingUndo={pendingUndo}
+            onPendingUndoConsumed={onPendingUndoConsumed}
+            onChange={editor.setDraft}
+            onSave={() => void editor.saveNow()}
+          />
+        </PreloadableFallback>
+      </div>
     </div>
   );
 }

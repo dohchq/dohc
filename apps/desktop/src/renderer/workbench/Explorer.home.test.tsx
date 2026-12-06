@@ -726,6 +726,43 @@ describe("Explorer Home", () => {
     expect(onModeChange).toHaveBeenCalledWith("files");
   });
 
+  it("lists HTML files outside apps under Visuals, after Sketches, with their own glyph", async () => {
+    const onModeChange = vi.fn();
+    const onOpenFile = vi.fn();
+    const user = userEvent.setup();
+    const files = [
+      ...explorerProps().files,
+      file("charts/sales.html"),
+      file("orbit.htm"),
+      file(".hidden/skip.html"),
+    ];
+    const view = render(<Explorer {...explorerProps({ onModeChange, onOpenFile, files })} />);
+    const headings = [...document.querySelectorAll("section[aria-label]")].map((region) =>
+      region.getAttribute("aria-label"),
+    );
+    expect(headings.indexOf("Visuals")).toBe(headings.indexOf("Sketches") + 1);
+    // trip/index.html is the Trip app's entry and stays out.
+    expect(rowLabels("Visuals")).toEqual(["orbit.htm", "sales.html"]);
+    expect(screen.getByLabelText("2 visuals").textContent).toBe("2");
+    expect(rowLabels("Other files")).not.toContain("sales.html");
+    const row = within(section("Visuals")).getByRole("button", { name: /^sales\.html/ });
+    expect(row.querySelector("svg")?.classList.contains("lucide-globe")).toBe(true);
+    await user.click(row);
+    expect(onOpenFile).toHaveBeenCalledWith("charts/sales.html");
+    expect(screen.queryByTestId("visuals-show-all")).toBeNull();
+
+    const many = Array.from({ length: FILES_SHOWN + 1 }, (_, index) =>
+      file(`v/${String(index).padStart(2, "0")}.html`),
+    );
+    view.rerender(<Explorer {...explorerProps({ onModeChange, files: many, folders: ["v"] })} />);
+    expect(rowLabels("Visuals")).toHaveLength(FILES_SHOWN);
+    await user.click(screen.getByTestId("visuals-show-all"));
+    expect(onModeChange).toHaveBeenCalledWith("files");
+
+    view.rerender(<Explorer {...explorerProps({ files: [file("notes.md")] })} />);
+    expect(screen.queryByRole("region", { name: "Visuals" })).toBeNull();
+  });
+
   it("shows the files a deleted Collection left in its folder, and still leaves out a listed Collection's", () => {
     const files = [
       file("guests/dataset.json"),
@@ -745,7 +782,8 @@ describe("Explorer Home", () => {
       />,
     );
     expect(rowLabels("Pages")).toEqual(["old", "plan"]);
-    expect(rowLabels("Other files")).toEqual(["dataset.json", "index.html"]);
+    expect(rowLabels("Other files")).toEqual(["dataset.json"]);
+    expect(rowLabels("Visuals")).toEqual(["index.html"]);
   });
 
   it("pins apps first, then everything else pinned, once each", () => {

@@ -29,6 +29,7 @@ import {
   openExternally,
 } from "./fileInspectorUi";
 import { TextEditorView } from "./TextEditorView";
+import { HtmlPreviewView, isHtmlPath } from "./HtmlPreviewView";
 import type { PendingFileUndo } from "./fileEditorUndo";
 import { CsvControls, CsvView } from "./CsvView";
 import { ImageView } from "./ImageView";
@@ -1142,12 +1143,15 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
       );
     case "json":
     case "text":
-    case "code":
+    case "code": {
+      const TextView: typeof HtmlPreviewView = isHtmlPath(props.path)
+        ? HtmlPreviewView
+        : TextEditorView;
       return (
         <div className="flex min-h-0 flex-1 flex-col bg-bg" data-testid="file-inspector">
           {truncatedNotice}
           {recoveryNotices}
-          <TextEditorView
+          <TextView
             body={text ?? ""}
             contentHash={contentHash}
             contentRequestId={contentRequestId}
@@ -1173,9 +1177,20 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             localBuffer={localBuffer}
             onShare={onShareCurrentPath}
             onRun={runApp}
+            inApp={!!appFolder}
+            receivedShare={props.receivedShare}
+            registerSourceToggle={props.registerSourceToggle}
+            onOpenExternally={() =>
+              openExternally({
+                workspaceId: props.workspaceId,
+                path: props.path,
+                onError: props.onButtonError,
+              })
+            }
           />
         </div>
       );
+    }
     case "image":
       return (
         <div className="flex min-h-0 flex-1 flex-col bg-bg" data-testid="file-inspector">

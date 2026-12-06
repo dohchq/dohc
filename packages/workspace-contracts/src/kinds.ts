@@ -22,7 +22,8 @@ type KindGlyphId =
   | "file-headphone"
   | "pen-tool"
   | "image"
-  | "database";
+  | "database"
+  | "globe";
 
 type FileKindAction =
   | "open"
@@ -218,8 +219,16 @@ export const FILE_KIND_RECORDS = {
   };
 };
 
+/** An HTML file opens as code; only its glyph sets it apart. */
+export const HTML_FILE_KIND: FileKindRecord = {
+  ...FILE_KIND_RECORDS.code,
+  name: "Web page",
+  glyphId: "globe",
+  extensions: ["html", "htm"],
+};
+
 const KIND_BY_EXTENSION = new Map<string, FileKindRecord>(
-  Object.values(FILE_KIND_RECORDS).flatMap((record) =>
+  [...Object.values(FILE_KIND_RECORDS), HTML_FILE_KIND].flatMap((record) =>
     record.extensions.map((extension) => [extension, record] as const),
   ),
 );

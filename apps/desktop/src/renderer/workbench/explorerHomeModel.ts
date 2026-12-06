@@ -1,4 +1,4 @@
-import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
+import { fileDisplayName, fileKindForPath, HTML_FILE_KIND } from "@dohc/workspace-contracts/kinds";
 import type { SitePackageInfo, WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { basenameOf, dirnameOf } from "../path";
 import { tabMark, type TabMark } from "./tabGlyph";
@@ -15,7 +15,14 @@ import {
 // a page's name is its file name, which dohc takes from the title a person
 // gave it when the page was made.
 
-export type HomeSectionId = "pinned" | "pages" | "sketches" | "collections" | "apps" | "other";
+export type HomeSectionId =
+  | "pinned"
+  | "pages"
+  | "sketches"
+  | "visuals"
+  | "collections"
+  | "apps"
+  | "other";
 
 export type HomeGlyph = TabMark | { glyph: "folder"; open: boolean };
 
@@ -81,7 +88,12 @@ export const FILES_SHOWN = 20;
 
 export type FirstFiles = { shown: WorkspaceFileEntry[]; count: number };
 
-export type HomeKinds = { pages: WorkspaceFileEntry[]; sketches: FirstFiles; others: FirstFiles };
+export type HomeKinds = {
+  pages: WorkspaceFileEntry[];
+  sketches: FirstFiles;
+  visuals: FirstFiles;
+  others: FirstFiles;
+};
 
 const compareByName = (a: WorkspaceFileEntry, b: WorkspaceFileEntry) =>
   collator.compare(basenameOf(a.path), basenameOf(b.path)) || collator.compare(a.path, b.path);
@@ -124,15 +136,19 @@ export function classifyFiles(
   }
   const pages: WorkspaceFileEntry[] = [];
   const sketches: FirstFiles = { shown: [], count: 0 };
+  const visuals: FirstFiles = { shown: [], count: 0 };
   const others: FirstFiles = { shown: [], count: 0 };
   for (const file of files) {
     if (ownedBy(file.path, owners) || inHiddenFolder(file.path)) continue;
     if (file.kind === "file" && TABLE_VIEWS_PATH.test(file.path)) continue;
     const kind = file.kind === "file" ? fileKindForPath(file.path).displayKind : null;
     if (kind === "markdown") pages.push(file);
-    else keepFirst(kind === "drawing" ? sketches : others, file);
+    else if (kind === "drawing") keepFirst(sketches, file);
+    else if (file.kind === "file" && fileKindForPath(file.path) === HTML_FILE_KIND)
+      keepFirst(visuals, file);
+    else keepFirst(others, file);
   }
-  return { pages, sketches, others };
+  return { pages, sketches, visuals, others };
 }
 
 type PageFolder = { path: string; folders: Map<string, PageFolder>; pages: WorkspaceFileEntry[] };
@@ -205,9 +221,9 @@ export function pageRows(tree: PageFolder, expanded: ReadonlySet<string>): HomeR
   return out;
 }
 
-// A Sketches or Other files row: the file's name, then its folder.
+// A Sketches, Visuals or Other files row: the file's name, then its folder.
 export function fileRows(
-  section: "sketches" | "other",
+  section: "sketches" | "visuals" | "other",
   files: readonly WorkspaceFileEntry[],
   lookup: ReadonlyMap<string, WorkspaceFileEntry>,
 ): HomeRowModel[] {

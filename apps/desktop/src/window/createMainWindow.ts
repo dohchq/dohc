@@ -11,6 +11,7 @@ import {
   type NavigationPolicy,
 } from "../security/electronSecurity";
 import { isLoopbackHostname } from "../security/loopback";
+import { visualPreviewHost, type VisualPreviewHost } from "../security/visualPreviewHost";
 import { resolveDesktopIconDirectory } from "../systemThemeIcon";
 import { stateDir } from "../workspaces/WorkspaceRegistry";
 import { installRendererCrashRecovery } from "./rendererCrashRecovery";
@@ -156,6 +157,25 @@ export function allowLoopbackFrameOrigin(frameUrl: string): () => void {
 export function isAllowedLoopbackFrameUrl(targetUrl: string): boolean {
   const origin = loopbackHttpOrigin(targetUrl);
   return origin !== null && allowedLoopbackFrameOrigins.has(origin);
+}
+
+// A visual frame is decided first: it may never reach an app preview's origin.
+export function frameNavigationAllowed(
+  owner: Pick<WebContents, "id" | "mainFrame">,
+  event: { url: string; isMainFrame: boolean; frame: { url: string; parent: unknown } | null },
+  host: Pick<VisualPreviewHost, "frameNavigation"> = visualPreviewHost,
+): boolean {
+  const visual = host.frameNavigation({
+    senderId: owner.id,
+    url: event.url,
+    frameUrl: event.frame?.url,
+    parentIsMainFrame: !event.isMainFrame && event.frame?.parent === owner.mainFrame,
+  });
+  if (visual !== "not-visual") return visual === "admit";
+  return (
+    isAllowedLoopbackFrameUrl(event.url) ||
+    decideNavigation(event.url, navigationPolicy()).action !== "deny"
+  );
 }
 
 function loadPlacement(role: WindowRole = "workspace") {
@@ -340,8 +360,7 @@ export function createMainWindow(options?: {
   window.webContents.on("will-navigate", denyDisallowed);
   window.webContents.on("will-redirect", denyDisallowed);
   window.webContents.on("will-frame-navigate", (event) => {
-    if (isAllowedLoopbackFrameUrl(event.url)) return;
-    denyDisallowed(event, event.url);
+    if (!frameNavigationAllowed(window.webContents, event)) event.preventDefault();
   });
 
   const retireInitialShow = () => {

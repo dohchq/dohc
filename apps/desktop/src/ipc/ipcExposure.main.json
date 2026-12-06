@@ -23,6 +23,7 @@
     "desktop:open-agent-thread",
     "desktop:personal-agents",
     "desktop:app-preview",
+    "desktop:visual-preview",
     "desktop:app-view",
     "desktop:app-view-event",
     "desktop:append-relay-share-discussion",
