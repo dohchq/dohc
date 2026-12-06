@@ -430,6 +430,8 @@ function noticeElement(props: Partial<Parameters<typeof NoticeCenter>[0]> = {}) 
     <NoticeCenter
       workspaceId={props.workspaceId ?? "ws-status-test"}
       {...(props.host ? { host: props.host } : {})}
+      {...(props.agentRunning ? { agentRunning: props.agentRunning } : {})}
+      {...(props.hasConflict ? { hasConflict: props.hasConflict } : {})}
       syncStatus={props.syncStatus ?? null}
       {...(props.failedSaves !== undefined ? { failedSaves: props.failedSaves } : {})}
       activeAgentRun={props.activeAgentRun ?? null}
@@ -560,6 +562,50 @@ function declinedStatus(...sharingDeclined: SharingDeclined[]): SyncStatusResult
     sharingDeclined,
   };
 }
+
+describe("a title bar host", () => {
+  it("keeps its bell out of the drag region and opens Notices and toasts outside the title bar", async () => {
+    const titlebar = document.createElement("div");
+    titlebar.className = "titlebar-drag";
+    document.body.append(titlebar);
+    const failure: WorkspaceErrorNotice = {
+      id: "failed",
+      message: "dohc could not save a.md.",
+      atMs: 1,
+      canRetry: false,
+      seen: false,
+    };
+    render(
+      noticeElement({
+        host: "titlebar",
+        agentRunning: true,
+        hasConflict: true,
+        conflictSummaries: ["a.md"],
+        workspaceErrors: [failure],
+      }),
+      { container: titlebar },
+    );
+    const bell = screen.getByTestId("notice-center-toggle");
+    expect(titlebar.contains(bell)).toBe(true);
+    expect(bell.className).toContain("size-7");
+    expect(bell.className).toContain("titlebar-no-drag");
+    expect(bell.getAttribute("aria-label")).toContain("conflict to review");
+    expect(within(bell).getByRole("status", { name: "Agent running" }).dataset.testid).toBe(
+      "agent-run-indicator",
+    );
+    expect(within(bell).getByTestId("notice-conflict-dot").className).toContain("bg-danger");
+    expect(titlebar.contains(screen.getByTestId("notice-toasts"))).toBe(false);
+
+    await userEvent.click(bell);
+    const panel = screen.getByTestId("notice-center");
+    expect(titlebar.contains(panel)).toBe(false);
+    expect(panel.className).toContain("top-11");
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByTestId("notice-center")).toBeNull();
+    expect(document.activeElement).toBe(bell);
+    titlebar.remove();
+  });
+});
 
 describe("automation notices", () => {
   it("asks once to allow a step that reaches more only because an editor left", async () => {

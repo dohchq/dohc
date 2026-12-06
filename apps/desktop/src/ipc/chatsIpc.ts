@@ -270,6 +270,7 @@ export function registerChatsIpcHandlers<
   pullJoinedWorkspace(workspaceId: string): Promise<unknown>;
   // Whether the person's message asks an agent that Restricted Mode holds.
   agentWaitsForTrust(workspaceId: string, messageId: string): Promise<boolean>;
+  liveThreadIdForWorkspace?(workspaceId: string): string | null;
 }) {
   const {
     registerHandler,
@@ -294,6 +295,7 @@ export function registerChatsIpcHandlers<
     ensureGroupFolder,
     automationCollectionOf,
     agentWaitsForTrust,
+    liveThreadIdForWorkspace = () => null,
     createJoinedWorkspaceGroup,
     createOwnedWorkspaceGroup,
     subscribeChatWrites,
@@ -849,8 +851,15 @@ export function registerChatsIpcHandlers<
   const listChatUnread: ChatHandler<"listChatUnread"> = async (input, { operation }) => {
     const { workspace, store } = await requireChatScope(operation.workspace.workspaceId);
     operation.assertCurrent();
-    const channels = await store.listChannels({ workspaceId: workspace.workspaceId });
+    const { workspaceId } = workspace;
+    const channels = await store.listChannels({ workspaceId });
     operation.assertCurrent();
+    const threadId = liveThreadIdForWorkspace(workspaceId);
+    let activeChannelId: string | null = null;
+    if (threadId !== null) {
+      activeChannelId = await store.findThreadChannelId({ workspaceId, threadId });
+      operation.assertCurrent();
+    }
     return ListChatUnreadResult.parse({
       chats: channels
         .filter((channel) => channel.kind !== "dm")
@@ -859,6 +868,8 @@ export function registerChatsIpcHandlers<
           kind: channel.kind,
           ...(channel.agentId !== undefined ? { agentId: channel.agentId } : {}),
           unreadCount: channel.unreadCount,
+          title: channel.name,
+          ...(channel.id === activeChannelId ? { activeRun: true } : {}),
         })),
     });
   };

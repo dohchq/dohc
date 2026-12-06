@@ -50,7 +50,11 @@ function shown<Result extends object>(result: Result): Exclude<Result, { failure
   return result as Exclude<Result, { failure: string }>;
 }
 
-function fixture(kind: ScopeKind = "local", persistedStore?: DesktopLinkedChatStore) {
+function fixture(
+  kind: ScopeKind = "local",
+  persistedStore?: DesktopLinkedChatStore,
+  liveThreadIdForWorkspace?: (workspaceId: string) => string | null,
+) {
   const stateDirectory = createTestScratchSync("chats-ipc-settings-");
   const workspace: RegistryEntry = {
     workspaceId: "workspace",
@@ -473,6 +477,7 @@ function fixture(kind: ScopeKind = "local", persistedStore?: DesktopLinkedChatSt
     automationCollectionOf: () => () => null,
     ensureGroupFolder,
     agentWaitsForTrust,
+    ...(liveThreadIdForWorkspace ? { liveThreadIdForWorkspace } : {}),
     createJoinedWorkspaceGroup,
     createOwnedWorkspaceGroup,
     subscribeChatWrites,
@@ -2905,57 +2910,78 @@ it("IPC, CLI and MCP share Links, cursors, omissions and conversation admission"
   ).rejects.toThrow();
 });
 
-it("listChatUnread returns channel kinds and agent ids while dropping legacy dm rows", async () => {
-  const h = fixture();
-  h.storeMethods.listChannels.mockResolvedValue([
-    {
-      id: "group-1",
-      workspaceId: "workspace",
-      name: "General",
-      slug: "general",
-      kind: "channel",
-      type: "posts",
-      purpose: "",
-      createdAtMs: 1,
-      updatedAtMs: 1,
-      threadCount: 1,
-      unreadCount: 2,
-    },
-    {
-      id: "agent-1",
-      workspaceId: "workspace",
-      name: "Nova",
-      slug: "agent-nova",
-      kind: "agent",
-      agentId: "nova",
-      type: "chat",
-      purpose: "",
-      createdAtMs: 2,
-      updatedAtMs: 2,
-      threadCount: 1,
-      unreadCount: 3,
-    },
-    {
-      id: "legacy-dm",
-      workspaceId: "workspace",
-      name: "Alice",
-      slug: "dm-alice",
-      kind: "dm",
-      type: "chat",
-      purpose: "",
-      createdAtMs: 3,
-      updatedAtMs: 3,
-      threadCount: 1,
-      unreadCount: 7,
-    },
-  ]);
+it.each([false, true])(
+  "listChatUnread returns chat titles with a live run: %s",
+  async (running) => {
+    const liveThreadIdForWorkspace = vi.fn(() => "running-thread");
+    const h = fixture("local", undefined, running ? liveThreadIdForWorkspace : undefined);
+    h.storeMethods.findThreadChannelId.mockResolvedValue("agent-1");
+    h.storeMethods.listChannels.mockResolvedValue([
+      {
+        id: "group-1",
+        workspaceId: "workspace",
+        name: "General",
+        slug: "general",
+        kind: "channel",
+        type: "posts",
+        purpose: "",
+        createdAtMs: 1,
+        updatedAtMs: 1,
+        threadCount: 1,
+        unreadCount: 2,
+      },
+      {
+        id: "agent-1",
+        workspaceId: "workspace",
+        name: "Nova",
+        slug: "agent-nova",
+        kind: "agent",
+        agentId: "nova",
+        type: "chat",
+        purpose: "",
+        createdAtMs: 2,
+        updatedAtMs: 2,
+        threadCount: 1,
+        unreadCount: 3,
+      },
+      {
+        id: "legacy-dm",
+        workspaceId: "workspace",
+        name: "Alice",
+        slug: "dm-alice",
+        kind: "dm",
+        type: "chat",
+        purpose: "",
+        createdAtMs: 3,
+        updatedAtMs: 3,
+        threadCount: 1,
+        unreadCount: 7,
+      },
+    ]);
 
-  await expect(
-    h.invoke(chatOperations.listChatUnread.channel, { workspaceId: "workspace" }),
-  ).resolves.toEqual({
-    chats: [
-      { channelId: "group-1", kind: "channel", unreadCount: 2 },
-      { channelId: "agent-1", kind: "agent", agentId: "nova", unreadCount: 3 },
-    ],
-  });
-});
+    await expect(
+      h.invoke(chatOperations.listChatUnread.channel, { workspaceId: "workspace" }),
+    ).resolves.toEqual({
+      chats: [
+        { channelId: "group-1", kind: "channel", title: "General", unreadCount: 2 },
+        {
+          channelId: "agent-1",
+          kind: "agent",
+          agentId: "nova",
+          title: "Nova",
+          unreadCount: 3,
+          ...(running ? { activeRun: true } : {}),
+        },
+      ],
+    });
+    if (running) {
+      expect(liveThreadIdForWorkspace).toHaveBeenCalledWith("workspace");
+      expect(h.storeMethods.findThreadChannelId).toHaveBeenCalledExactlyOnceWith({
+        workspaceId: "workspace",
+        threadId: "running-thread",
+      });
+    } else {
+      expect(h.storeMethods.findThreadChannelId).not.toHaveBeenCalled();
+    }
+  },
+);

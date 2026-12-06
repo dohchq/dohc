@@ -13892,6 +13892,7 @@ function registerIpcHandlers(): void {
     },
     agentWaitsForTrust: (workspaceId, messageId) =>
       chatDispatchService.waitsForTrust(workspaceId, messageId),
+    liveThreadIdForWorkspace: chatDispatchService.liveThreadIdForWorkspace,
     createJoinedWorkspaceGroup,
     createOwnedWorkspaceGroup,
     subscribeChatWrites,

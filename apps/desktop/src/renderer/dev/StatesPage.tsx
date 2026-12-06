@@ -781,6 +781,7 @@ const OBJECT_SAMPLES: Record<ObjectKind, string> = {
   history: "History",
   home: "Home",
   news: "What's new",
+  sharing: "Sharing",
 };
 const OBJECTS = Object.keys(OBJECT_SAMPLES) as ObjectKind[];
 // The kind and object name columns share one width, wider than the longest

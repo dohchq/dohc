@@ -76,7 +76,8 @@ import {
   type JoinedLaneOrder,
   type ShareListing,
 } from "./chatShareLanes";
-import { EmptyState, RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
+import { EmptyState, GhostButton, RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
+import { useDirectConversations } from "./directConversations";
 import { PendingState } from "../ui/PendingState";
 import { chatViews, keepChatView, type ChatViewCache, type GroupLane } from "./chatViewCache";
 import { JoinedWorkspaceMark, workspaceName } from "../Titlebar";
@@ -4650,12 +4651,189 @@ export function ChatsView(props: {
     );
   }
 
+  const settingsWireId = groupSettingsFor ? groupSettingsWireId(groupSettingsFor) : null;
+  const groupSettingsDialog =
+    groupSettingsFor && settingsWireId ? (
+      <GroupSettingsDialog
+        groupName={groupSettingsFor.name}
+        {...(groupSettingsFor.folderPath ? { folderPath: groupSettingsFor.folderPath } : {})}
+        load={() => loadGroupAccess(settingsWireId)}
+        save={(level) => saveGroupAccess(settingsWireId, level)}
+        {...(props.onShowFolder ? { onOpenFolder: props.onShowFolder } : {})}
+        {...(props.onOpenSettings
+          ? { onInviteMembers: () => props.onOpenSettings?.("members") }
+          : {})}
+        onClose={() => setGroupSettingsFor(null)}
+      />
+    ) : null;
+
+  const selectedChannelId =
+    props.selectedNav?.level === "channel" || props.selectedNav?.level === "thread"
+      ? props.selectedNav.channel.id
+      : null;
+  const selectedConversationId =
+    props.selectedNav?.level === "direct" ? props.selectedNav.conversationId : null;
+
+  // Archived chats leave their sections for Archived at the bottom. A new
+  // message never brings one back; Archived goes bold and counts it instead.
+  const menuFor = (menu: Omit<RowMenu, "workspaceId" | "at" | "fromKeyboard">) => ({
+    menuOpen: rowMenu?.key === menu.key,
+    onMenu: (at: { x: number; y: number }, fromKeyboard: boolean) =>
+      setRowMenu({ ...menu, workspaceId, at, fromKeyboard }),
+  });
+  const readAt = settled?.at ?? overview.readAt;
+  const groupChannels = overview.channels.filter((channel) => channel.kind === "channel");
+  const activeGroups = groupChannels.filter((channel) => !archivedIds.has(channel.id));
+  const activeAgentChats = agentChats.filter(
+    (channel) => !archivedIds.has(channel.id) && !agentRemoved(channel),
+  );
+  const archivedRows: Array<{ key: string; unread: number; row: React.ReactNode }> = [
+    ...groupChannels
+      .filter((channel) => archivedIds.has(channel.id))
+      .map((channel) => ({
+        key: channel.id,
+        unread: channelUnread(channel),
+        row: groupRow(channel, true),
+      })),
+    ...agentChats
+      .filter((channel) =>
+        agentRemoved(channel) ? !hiddenIds.has(channel.id) : archivedIds.has(channel.id),
+      )
+      .map((channel) => ({
+        key: channel.id,
+        unread: channelUnread(channel),
+        row: <li key={channel.id}>{agentRow(channel, true)}</li>,
+      })),
+  ];
+  const archivedUnread = archivedRows.reduce((sum, entry) => sum + entry.unread, 0);
+
+  // The row menu and the dialogs it opens, for the Chats list and for Posts.
+  const chatOverlays = (
+    <>
+      {rowMenu && rowMenuItems.length > 0 ? (
+        <Menu
+          label={`${rowMenu.label} options`}
+          menuTestId="chat-row-menu"
+          items={rowMenuItems}
+          at={rowMenu.at}
+          fromKeyboard={rowMenu.fromKeyboard}
+          width={200}
+          open
+          onOpenChange={(open) => {
+            if (!open) setRowMenu(null);
+          }}
+        />
+      ) : null}
+      {agentDialog?.kind === "remove" && props.userSettings ? (
+        <RemoveAgentDialog
+          agent={{ id: agentDialog.agentId, name: agentDialog.name }}
+          settings={props.userSettings}
+          onCancel={() => setAgentDialog(null)}
+          onConfirm={() => {
+            setAgentDialog(null);
+            void removeAgent(agentDialog.agentId);
+          }}
+        />
+      ) : null}
+      {agentDialog?.kind === "hide" ? (
+        <HideAgentChatDialog
+          name={agentDialog.name}
+          onCancel={() => setAgentDialog(null)}
+          onConfirm={() => {
+            setAgentDialog(null);
+            void hideAgentChat({
+              workspaceId,
+              channelId: agentDialog.channelId,
+              name: agentDialog.name,
+              onError: props.onError,
+              onNotice: props.onNotice,
+            });
+          }}
+        />
+      ) : null}
+      {membersFor && membersFor.session === sessionGeneration.current && channelShares !== null ? (
+        <ChatMembersDialog
+          groupName={membersFor.channel.name}
+          members={
+            membersFor.channel.wireId ? (grantedByWire.get(membersFor.channel.wireId) ?? []) : []
+          }
+          knownPeople={knownPeople}
+          readFailure={shareReadFailure}
+          blocked={grantedLaneIsOverLimit(shareReadFailure)}
+          onAdd={(input) =>
+            membersFor.session === sessionGeneration.current
+              ? submitShare(membersFor.channel.id, input)
+              : Promise.resolve(false)
+          }
+          onRemove={(grant) =>
+            void revokeShare(
+              grant.shareId,
+              grant.recipientEmail ?? "the invited person",
+              membersFor.channel.name,
+            )
+          }
+          onRetryRead={() => void refreshShares()}
+          onClose={() => setMembersFor(null)}
+        />
+      ) : null}
+      {groupSettingsDialog}
+      {creatingGroup ? (
+        <NewGroupDialog
+          onCreate={createChannel}
+          access={loadNewGroupAccess}
+          onClose={closeGroupDialog}
+        />
+      ) : null}
+    </>
+  );
+
   if (nav.level === "feed") {
     const feedRetry = personalFeedFailed ? (
       <RetryRow testId="chats-feed-retry" onRetry={personalFeedFailed.retry}>
         dohc could not load Posts.
       </RetryRow>
     ) : null;
+    // In a tab, Posts starts what the Chats list starts, so the list need not be open.
+    const feedActions = (
+      <>
+        {createsGroups ? (
+          <GhostButton
+            size="toolbar"
+            data-testid="chats-feed-new-group"
+            onClick={() => setCreatingGroup(true)}
+          >
+            <Plus size={14} aria-hidden />
+            New Group
+          </GhostButton>
+        ) : null}
+        {/* New message picks from this workspace's members, as People's does. */}
+        {props.joinedWorkspace?.ended ? null : (
+          <FeedNewMessage onNew={() => openConversation({ level: "direct-new" })} />
+        )}
+        {archivedRows.length > 0 ? (
+          <GhostButton
+            size="toolbar"
+            data-testid="chats-feed-archived"
+            aria-expanded={archiveOpen}
+            onClick={() => setArchiveOpen((open) => !open)}
+            className={archivedUnread > 0 ? "font-medium text-ink" : ""}
+          >
+            <Archive size={14} aria-hidden />
+            Archived
+            {archivedUnread > 0 ? (
+              <UnreadPill count={archivedUnread} tone="quiet" testId="chats-feed-archived-unread" />
+            ) : (
+              <span className="tabular-nums text-subtle">{archivedRows.length}</span>
+            )}
+            {archiveOpen ? (
+              <ChevronDown size={13} aria-hidden className="text-subtle" />
+            ) : (
+              <ChevronRight size={13} aria-hidden className="text-subtle" />
+            )}
+          </GhostButton>
+        ) : null}
+      </>
+    );
     return (
       <div
         data-testid="chats-personal-feed"
@@ -4668,7 +4846,18 @@ export function ChatsView(props: {
           testId="chats-feed"
           onBack={variant === "panel" ? goBack : undefined}
           icon={<Newspaper size={14} aria-hidden className="shrink-0 text-subtle" />}
+          trailing={variant === "page" ? feedActions : undefined}
         />
+        {variant === "page" && archiveOpen && archivedRows.length > 0 ? (
+          <nav aria-label="Archived" className={`shrink-0 border-b border-line ${pageColumn}`}>
+            <ul
+              data-testid="chats-archived-list"
+              className="m-0 max-h-64 list-none overflow-y-auto p-0 py-1"
+            >
+              {archivedRows.map((entry) => entry.row)}
+            </ul>
+          </nav>
+        ) : null}
         <PostFeedList
           key={`${workspaceId}:home`}
           items={homeFeed}
@@ -4954,6 +5143,7 @@ export function ChatsView(props: {
             );
           }}
         />
+        {chatOverlays}
       </div>
     );
   }
@@ -5248,22 +5438,6 @@ export function ChatsView(props: {
   // The Agents list's rule: a name to post as, and a runner that starts it.
   // The row keeps one name while any agent exists, whether or not it's on.
   const hasAgent = (props.agentSetup?.agents.length ?? 0) > 0;
-
-  const settingsWireId = groupSettingsFor ? groupSettingsWireId(groupSettingsFor) : null;
-  const groupSettingsDialog =
-    groupSettingsFor && settingsWireId ? (
-      <GroupSettingsDialog
-        groupName={groupSettingsFor.name}
-        {...(groupSettingsFor.folderPath ? { folderPath: groupSettingsFor.folderPath } : {})}
-        load={() => loadGroupAccess(settingsWireId)}
-        save={(level) => saveGroupAccess(settingsWireId, level)}
-        {...(props.onShowFolder ? { onOpenFolder: props.onShowFolder } : {})}
-        {...(props.onOpenSettings
-          ? { onInviteMembers: () => props.onOpenSettings?.("members") }
-          : {})}
-        onClose={() => setGroupSettingsFor(null)}
-      />
-    ) : null;
 
   if (nav.level === "channel") {
     const channelJoined = joinedFor(nav.channel);
@@ -5743,46 +5917,6 @@ export function ChatsView(props: {
     );
   }
 
-  const selectedChannelId =
-    props.selectedNav?.level === "channel" || props.selectedNav?.level === "thread"
-      ? props.selectedNav.channel.id
-      : null;
-  const selectedConversationId =
-    props.selectedNav?.level === "direct" ? props.selectedNav.conversationId : null;
-
-  // Archived chats leave their sections for Archived at the bottom. A new
-  // message never brings one back; Archived goes bold and counts it instead.
-  const menuFor = (menu: Omit<RowMenu, "workspaceId" | "at" | "fromKeyboard">) => ({
-    menuOpen: rowMenu?.key === menu.key,
-    onMenu: (at: { x: number; y: number }, fromKeyboard: boolean) =>
-      setRowMenu({ ...menu, workspaceId, at, fromKeyboard }),
-  });
-  const readAt = settled?.at ?? overview.readAt;
-  const groupChannels = overview.channels.filter((channel) => channel.kind === "channel");
-  const activeGroups = groupChannels.filter((channel) => !archivedIds.has(channel.id));
-  const activeAgentChats = agentChats.filter(
-    (channel) => !archivedIds.has(channel.id) && !agentRemoved(channel),
-  );
-  const archivedRows: Array<{ key: string; unread: number; row: React.ReactNode }> = [
-    ...groupChannels
-      .filter((channel) => archivedIds.has(channel.id))
-      .map((channel) => ({
-        key: channel.id,
-        unread: channelUnread(channel),
-        row: groupRow(channel, true),
-      })),
-    ...agentChats
-      .filter((channel) =>
-        agentRemoved(channel) ? !hiddenIds.has(channel.id) : archivedIds.has(channel.id),
-      )
-      .map((channel) => ({
-        key: channel.id,
-        unread: channelUnread(channel),
-        row: <li key={channel.id}>{agentRow(channel, true)}</li>,
-      })),
-  ];
-  const archivedUnread = archivedRows.reduce((sum, entry) => sum + entry.unread, 0);
-
   function channelUnread(channel: ChatChannelRecord): number {
     if (chatReadHeld(readHolds, workspaceId, channel.id, readAt)) return 0;
     if (channel.kind === "channel" && props.joinedWorkspace?.ended) return 0;
@@ -6150,80 +6284,20 @@ export function ChatsView(props: {
           {otherWorkspacesSection}
         </nav>
       </div>
-      {rowMenu && rowMenuItems.length > 0 ? (
-        <Menu
-          label={`${rowMenu.label} options`}
-          menuTestId="chat-row-menu"
-          items={rowMenuItems}
-          at={rowMenu.at}
-          fromKeyboard={rowMenu.fromKeyboard}
-          width={200}
-          open
-          onOpenChange={(open) => {
-            if (!open) setRowMenu(null);
-          }}
-        />
-      ) : null}
-      {agentDialog?.kind === "remove" && props.userSettings ? (
-        <RemoveAgentDialog
-          agent={{ id: agentDialog.agentId, name: agentDialog.name }}
-          settings={props.userSettings}
-          onCancel={() => setAgentDialog(null)}
-          onConfirm={() => {
-            setAgentDialog(null);
-            void removeAgent(agentDialog.agentId);
-          }}
-        />
-      ) : null}
-      {agentDialog?.kind === "hide" ? (
-        <HideAgentChatDialog
-          name={agentDialog.name}
-          onCancel={() => setAgentDialog(null)}
-          onConfirm={() => {
-            setAgentDialog(null);
-            void hideAgentChat({
-              workspaceId,
-              channelId: agentDialog.channelId,
-              name: agentDialog.name,
-              onError: props.onError,
-              onNotice: props.onNotice,
-            });
-          }}
-        />
-      ) : null}
-      {membersFor && membersFor.session === sessionGeneration.current && channelShares !== null ? (
-        <ChatMembersDialog
-          groupName={membersFor.channel.name}
-          members={
-            membersFor.channel.wireId ? (grantedByWire.get(membersFor.channel.wireId) ?? []) : []
-          }
-          knownPeople={knownPeople}
-          readFailure={shareReadFailure}
-          blocked={grantedLaneIsOverLimit(shareReadFailure)}
-          onAdd={(input) =>
-            membersFor.session === sessionGeneration.current
-              ? submitShare(membersFor.channel.id, input)
-              : Promise.resolve(false)
-          }
-          onRemove={(grant) =>
-            void revokeShare(
-              grant.shareId,
-              grant.recipientEmail ?? "the invited person",
-              membersFor.channel.name,
-            )
-          }
-          onRetryRead={() => void refreshShares()}
-          onClose={() => setMembersFor(null)}
-        />
-      ) : null}
-      {groupSettingsDialog}
-      {creatingGroup ? (
-        <NewGroupDialog
-          onCreate={createChannel}
-          access={loadNewGroupAccess}
-          onClose={closeGroupDialog}
-        />
-      ) : null}
+      {chatOverlays}
     </div>
+  );
+}
+
+// Its own component, so a direct message list change re-renders this button
+// and not the whole Chats view. People shows nothing while signed out.
+function FeedNewMessage(props: { onNew: () => void }) {
+  const status = useDirectConversations().state.status;
+  if (status === "signed-out" || status === "loading") return null;
+  return (
+    <GhostButton size="toolbar" data-testid="chats-feed-new-message" onClick={props.onNew}>
+      <MessageSquare size={14} aria-hidden />
+      New message
+    </GhostButton>
   );
 }

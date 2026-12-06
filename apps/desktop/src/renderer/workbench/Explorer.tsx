@@ -159,6 +159,7 @@ export type LivePageRefused =
 
 export interface ExplorerProps {
   workspaceId: string;
+  chatsSection?: ReactNode;
   // A row someone points at or focuses, so its view can load before the click.
   onRowPointed?: (path: string, collection: boolean) => void;
   onShareIntent?: () => void;
@@ -3182,6 +3183,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
 
   return (
     <>
+      {props.chatsSection}
       <nav
         ref={fileTreeRef}
         tabIndex={-1}

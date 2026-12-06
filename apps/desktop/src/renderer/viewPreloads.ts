@@ -73,6 +73,9 @@ export function preloadViewForTab(tabPath: string): void {
     case "graph":
       void LazyGraphView.preload();
       return;
+    case "sharing":
+      void LazySharingView.preload();
+      return;
     default:
       return;
   }

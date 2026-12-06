@@ -2627,6 +2627,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     runnerSelfTest,
     setPaused,
     isPaused: () => paused,
+    liveThreadIdForWorkspace: (workspaceId: string): string | null =>
+      liveRuns.get(workspaceId)?.claim.run.threadId ?? null,
     hasLiveRun: (workspaceId: string) => {
       const workspace = options.workspaceFor(workspaceId);
       return workspace ? workspaceProcessReserved(workspace) : false;

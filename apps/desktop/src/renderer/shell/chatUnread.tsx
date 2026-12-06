@@ -6,6 +6,7 @@ import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 
 export const NO_CHAT_UNREAD: readonly ChatUnreadRow[] = [];
+export type ChatUnreadSnapshot = { workspaceId: string; chats: readonly ChatUnreadRow[] };
 
 const sameRows = (a: readonly ChatUnreadRow[], b: readonly ChatUnreadRow[]) =>
   a.length === b.length &&
@@ -14,7 +15,9 @@ const sameRows = (a: readonly ChatUnreadRow[], b: readonly ChatUnreadRow[]) =>
       r.channelId === b[i]?.channelId &&
       r.kind === b[i]?.kind &&
       r.agentId === b[i]?.agentId &&
-      r.unreadCount === b[i]?.unreadCount,
+      r.unreadCount === b[i]?.unreadCount &&
+      r.title === b[i]?.title &&
+      r.activeRun === b[i]?.activeRun,
   );
 
 function createGate(
@@ -30,9 +33,10 @@ export function ChatUnreadWatcher(props: {
   workspaceId: string;
   enabled: boolean;
   triggerRef: MutableRefObject<() => void>;
-  onUnread: (state: { workspaceId: string; chats: readonly ChatUnreadRow[] }) => void;
+  onUnread: (state: ChatUnreadSnapshot) => void;
+  runRevision?: number;
 }) {
-  const { workspaceId, enabled, triggerRef, onUnread } = props;
+  const { workspaceId, enabled, triggerRef, onUnread, runRevision } = props;
   const session = useWorkspaceSession();
   const holds = useChatReadHolds();
   const query = useWorkspaceQuery(session, {
@@ -75,7 +79,7 @@ export function ChatUnreadWatcher(props: {
       stopSettled();
       if (triggerRef.current === request) triggerRef.current = () => undefined;
     };
-  }, [enabled, gate, triggerRef, workspaceId]);
+  }, [enabled, gate, runRevision, triggerRef, workspaceId]);
 
   useEffect(() => {
     if (!enabled || query.value === undefined) return;

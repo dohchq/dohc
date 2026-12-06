@@ -121,6 +121,7 @@ export const HISTORY_TAB_PATH = "tab://history";
 // Every version in the workspace, one tab per workspace.
 export const VERSIONS_TAB_PATH = "tab://versions";
 export const WHATS_NEW_TAB_PATH = "tab://whats-new";
+export const SHARING_TAB_PATH = "tab://sharing";
 // Home and each conversation have their own workspace-scoped tab identity.
 export const CHATS_TAB_PATH = "tab://chats";
 const APP_TAB_PREFIX = "tab://app/";
@@ -186,6 +187,7 @@ export type ParsedTab = { path: string } & (
   | { kind: "history" }
   | { kind: "versions" }
   | { kind: "whatsNew" }
+  | { kind: "sharing" }
   | { kind: "chat"; target: ChatTabTarget }
   | { kind: "site"; siteRoot: string | null }
   | { kind: "momentDiff"; momentId: string | null }
@@ -214,6 +216,7 @@ export function parseTab(path: string | null): ParsedTab | null {
   if (path === HISTORY_TAB_PATH) return { kind: "history", path };
   if (path === VERSIONS_TAB_PATH) return { kind: "versions", path };
   if (path === WHATS_NEW_TAB_PATH) return { kind: "whatsNew", path };
+  if (path === SHARING_TAB_PATH) return { kind: "sharing", path };
   if (path === CHATS_TAB_PATH) return { kind: "chat", path, target: { kind: "home" } };
   if (path === CHATS_TAB_PATH + "/new") return { kind: "chat", path, target: { kind: "new" } };
   if (path.startsWith(CHATS_TAB_PATH + "/")) {
@@ -291,6 +294,8 @@ export function tabPath(tab: ParsedTab): string {
       return VERSIONS_TAB_PATH;
     case "whatsNew":
       return WHATS_NEW_TAB_PATH;
+    case "sharing":
+      return SHARING_TAB_PATH;
     case "file":
     case "removed":
     case "newPage":
@@ -391,6 +396,14 @@ export const TAB_KINDS: Record<ParsedTab["kind"], TabRules> = {
     tooltip: () => "What's new in dohc",
     explorerTitle: () => "What's new",
     glyph: () => "news",
+  },
+  sharing: {
+    virtual: true,
+    singleton: false,
+    title: () => "Sharing",
+    tooltip: () => "Workspace sharing",
+    explorerTitle: () => "Sharing",
+    glyph: () => "sharing",
   },
   chat: {
     virtual: true,
