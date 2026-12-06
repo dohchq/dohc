@@ -640,6 +640,8 @@ function App() {
 
   // The first press: unlock sound, burst the barrel or turn the page, and start.
   const begin = useCallback(() => {
+    // The ledger has not loaded yet, so the opening would play over an empty sea.
+    if (!things) return;
     const state = ui.current;
     audio.current ??= createIslandAudio();
     void audio.current.unlock();
@@ -664,7 +666,7 @@ function App() {
       state.introduced.add(current);
       say(BEATS[current]!.intro, false, current);
     }
-  }, [started, say]);
+  }, [started, say, things]);
 
   const rewrite = useCallback(() => {
     const g = game.current;
@@ -937,7 +939,7 @@ function App() {
           <p>What's written is true.</p>
         </div>
       )}
-      {showStart && (
+      {showStart && things && (
         <div className={pageTurn ? "island-start island-page" : "island-start"}>
           {pageTurn ? <p>A new law. Press any key.</p> : <p>Press any key</p>}
         </div>
