@@ -47,6 +47,8 @@ function looseAfter(written: string): boolean {
 export type InlineTokens = {
   write: (text: string) => string;
   held: ReadonlyMap<string, string>;
+  /** The held tokens of literal punctuation. */
+  literal: ReadonlySet<string>;
   opaque: readonly [string, string];
   scope: readonly [string, string];
   starred: Readonly<Record<string, readonly [string, string]>>;
@@ -57,6 +59,7 @@ export type InlineTokens = {
 const NO_TOKENS: InlineTokens = {
   write: (text) => text,
   held: new Map(),
+  literal: new Set(),
   opaque: ["", ""],
   scope: ["", ""],
   starred: { bold: ["", ""], italic: ["", ""] },

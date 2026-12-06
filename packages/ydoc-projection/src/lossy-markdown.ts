@@ -5,6 +5,7 @@ import * as Y from "yjs";
 import { readBodySequence } from "./bodySequenceYjs.js";
 import {
   getDohcProseMirrorSchema,
+  MARKDOWN_READINGS,
   markdownToYDoc,
   NoteDoesNotFitError,
   yDocToMarkdown,
@@ -136,13 +137,13 @@ export function checkMarkdownWitness(
     !/^[a-f0-9]{64}$/.test(projectionSha)
   )
     return false;
-  // A witness saved before short link spellings reads back without them. One saved since reads
-  // back with them, and only proves when it recorded that reading's projection.
-  return [false, true].some((linkSpelling) => {
+  // A witness saved under a reading later than the first proves only when it recorded that
+  // reading's projection.
+  return MARKDOWN_READINGS.some((reading, since) => {
     let canonical: string;
     let sealed: boolean;
     try {
-      const imported = markdownToYDoc(source, { linkSpelling });
+      const imported = markdownToYDoc(source, reading);
       try {
         canonical = yDocToMarkdown(imported);
         sealed = holdsSealedPieces(imported);
@@ -156,7 +157,7 @@ export function checkMarkdownWitness(
     // how dohc writes a note changes its projection but not its meaning.
     return (
       sameMarkdownMeaning(source, canonical) &&
-      (!(sealed || linkSpelling) || projectionSha === sha256(canonical))
+      ((!sealed && since === 0) || projectionSha === sha256(canonical))
     );
   });
 }

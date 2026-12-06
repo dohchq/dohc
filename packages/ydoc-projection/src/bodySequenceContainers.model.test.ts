@@ -79,7 +79,16 @@ const INLINE: Record<string, SequenceAttrs> = {
   image: { src: "", alt: "", title: null },
   mathInline: { tex: "" },
 };
-const MARKS = new Set(["link", "highlight", "bold", "code", "italic", "strike", "underline"]);
+const MARKS = new Set([
+  "link",
+  "highlight",
+  "literalPunctuation",
+  "bold",
+  "code",
+  "italic",
+  "strike",
+  "underline",
+]);
 
 const FAULT = {
   defaultMapUndo: "Yjs's default undo of map changes",

@@ -18,7 +18,7 @@ import {
   type BodyWriting,
 } from "./bodySequenceWriting.js";
 import { readBodySequence } from "./bodySequenceYjs.js";
-import { escapeHighlightMarkdown } from "./dohc-markdown-extensions.js";
+import { escapeHighlightMarkdown, LITERAL_PUNCTUATION } from "./dohc-markdown-extensions.js";
 import { frontmatterYaml } from "./frontmatter.js";
 import {
   getDohcProseMirrorSchema,
@@ -306,36 +306,48 @@ function blockChange(
     markdown,
     ...layout.chunks.slice(last + 1).map((chunk) => chunk.markdown),
   ].join(BLOCK_SEPARATOR);
-  const replacement: ProseMirrorNode[] = [];
-  if (markdown.trim() !== "") {
-    schema.nodeFromJSON(parseRichdocMarkdown(markdown, "source", note)).forEach((block) => {
-      replacement.push(block);
-    });
-  }
-  const blocks = [
-    ...layout.blocks.slice(0, first),
-    ...replacement,
-    ...layout.blocks.slice(last + 1),
-  ];
-  const target = schema.topNodeType.createChecked(
-    null,
-    blocks.length > 0 ? blocks : [schema.nodes.paragraph!.create()],
-  );
-  if (!replacement.every(holdsMarkup)) throw new Error(SHAPE_REFUSAL);
-  return () => writeSequenceEdit(writing, layout, target, { first, last, start, end });
+  const targetOf = (literalPunctuation: boolean) => {
+    const replacement: ProseMirrorNode[] = [];
+    if (markdown.trim() !== "") {
+      const parsed = parseRichdocMarkdown(markdown, "source", note, literalPunctuation);
+      schema.nodeFromJSON(parsed).forEach((block) => {
+        replacement.push(block);
+      });
+    }
+    const blocks = [
+      ...layout.blocks.slice(0, first),
+      ...replacement,
+      ...layout.blocks.slice(last + 1),
+    ];
+    if (!replacement.every(holdsMarkup)) throw new Error(SHAPE_REFUSAL);
+    return schema.topNodeType.createChecked(
+      null,
+      blocks.length > 0 ? blocks : [schema.nodes.paragraph!.create()],
+    );
+  };
+  // A note holding typed punctuation reads the edit as the proof reading does, so the punctuation
+  // it spells as text stays text. Today's reading is the fallback where that one would change
+  // text outside the edit.
+  const literal = schema.marks[LITERAL_PUNCTUATION]!;
+  const typed = layout.root.rangeHasMark(0, layout.root.content.size, literal);
+  const targets = typed ? [targetOf(true), targetOf(false)] : [targetOf(false)];
+  return () => writeSequenceEdit(writing, layout, targets, { first, last, start, end });
 }
 
 function writeSequenceEdit(
   writing: BodyWriting,
   layout: Layout,
-  asked: ProseMirrorNode,
+  asked: ProseMirrorNode[],
   match: Match,
 ) {
-  const target = storedForm(asked);
   const before = unitsOf(layout.root);
-  const wanted = unitsOf(target);
   const [from, to] = edgesOf(layout, before, match);
-  const kept = middleOf(before, wanted, from, to);
+  const tries = asked.map((each) => {
+    const target = storedForm(each);
+    const wanted = unitsOf(target);
+    return { target, wanted, kept: middleOf(before, wanted, from, to) };
+  });
+  const { target, wanted, kept } = tries.find((each) => each.kept) ?? tries[0]!;
   if (!kept)
     throw new Error(
       columnsChanged(layout.root, target)
@@ -428,9 +440,20 @@ const isLine = (units: Unit[], at: number) => at >= units.length || units[at]!.n
 const after = (unit: Unit) =>
   unit.letter !== undefined || unit.node.isTextblock ? unit.pos + 1 : unit.pos + unit.node.nodeSize;
 
+// Literal punctuation is how a character was typed, not formatting, and Markdown reads without it.
+const shownMarks = (marks: readonly Mark[]) =>
+  marks.filter((mark) => mark.type.name !== LITERAL_PUNCTUATION);
+
+const withoutLiteral = (doc: ProseMirrorNode) =>
+  new Transform(doc).removeMark(0, doc.content.size, doc.type.schema.marks[LITERAL_PUNCTUATION])
+    .doc;
+
 function same(one: Unit, other: Unit): boolean {
   if (one.letter !== undefined)
-    return one.letter === other.letter && Mark.sameSet(one.node.marks, other.node.marks);
+    return (
+      one.letter === other.letter &&
+      Mark.sameSet(shownMarks(one.node.marks), shownMarks(other.node.marks))
+    );
   if (one.node.isBlock && other.node.isBlock)
     return (one.node.isTextblock && other.node.isTextblock) || one.node.eq(other.node);
   return other.letter === undefined && !other.node.isBlock && one.node.eq(other.node);
@@ -445,11 +468,12 @@ function edgesOf(layout: Layout, units: Unit[], match: Match): [number, number] 
     return at < 0 ? units.length : at;
   };
   if (match.start < 0) return [base(match.first), base(match.first)];
-  let code = 0xe000;
+  // The writer's own stand-ins sit at the start of the private-use area.
+  let code = 0xe100;
   while (layout.body.includes(String.fromCharCode(code))) code += 1;
   const marker = String.fromCharCode(code);
   const { schema } = layout.root.type;
-  const probed = (unit: Unit, from: number, to: number, put: ProseMirrorNode) => {
+  const probed = (unit: Unit, from: number, to: number, put: ProseMirrorNode, slash = false) => {
     const { start } = layout.chunks[unit.block]!;
     const root = unlessRangeError(
       () => layout.root.replace(from, to, new Slice(Fragment.from(put), 0, 0)),
@@ -457,11 +481,13 @@ function edgesOf(layout: Layout, units: Unit[], match: Match): [number, number] 
     );
     const markdown = root ? blockMarkdown(root.child(unit.block), unit.block === 0) : "";
     const at = markdown.indexOf(marker);
-    const exact =
-      at >= 0 &&
-      at === markdown.lastIndexOf(marker) &&
-      markdown.slice(0, at) === layout.body.slice(start, start + at);
-    return exact ? start + at : -1;
+    if (at < 0 || at !== markdown.lastIndexOf(marker)) return -1;
+    const before = markdown.slice(0, at);
+    const written = layout.body.slice(start, start + at + 1);
+    // A slash is doubled before punctuation but not before the marker, so after a slash, one
+    // written once may stand for the two the note has.
+    if (slash && before.endsWith("\\") && `${before}\\` === written) return start + at + 1;
+    return before === written.slice(0, at) ? start + at : -1;
   };
   const contentOf = (unit: Unit) => probed(unit, unit.pos + 1, unit.pos + 1, schema.text(marker));
   const startOf = (at: number): number => {
@@ -474,9 +500,16 @@ function edgesOf(layout: Layout, units: Unit[], match: Match): [number, number] 
     const end = unit.pos + (unit.letter === undefined ? unit.node.nodeSize : 1);
     const text = schema.text(marker, unit.node.isBlock ? [] : unit.node.marks);
     const put = unit.node.isBlock ? schema.nodes.paragraph!.create(null, text) : text;
-    const replaced = probed(unit, unit.pos, end, put);
+    // Code writes each slash as it is.
+    const previous = units[at - 1];
+    const slash =
+      previous?.block === unit.block &&
+      previous.letter === "\\" &&
+      !previous.node.marks.some((mark) => mark.type.spec.code) &&
+      !layout.root.resolve(previous.pos).parent.type.spec.code;
+    const replaced = probed(unit, unit.pos, end, put, slash);
     const found =
-      replaced >= 0 || unit.node.isBlock ? replaced : probed(unit, unit.pos, unit.pos, text);
+      replaced >= 0 || unit.node.isBlock ? replaced : probed(unit, unit.pos, unit.pos, text, slash);
     if (found < 0) throw new Error(OUTSIDE_REFUSAL);
     return found;
   };
@@ -686,5 +719,8 @@ function readsAsAsked(
     const kept = wasCode[index] && read.sameMarkup(line) && unmarked(read).eq(unmarked(line));
     return kept ? read : line;
   });
-  return unlessRangeError(() => result.eq(withLines(target, expected)), false);
+  return unlessRangeError(
+    () => withoutLiteral(result).eq(withoutLiteral(withLines(target, expected))),
+    false,
+  );
 }

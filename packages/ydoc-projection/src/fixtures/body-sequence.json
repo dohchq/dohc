@@ -1600,6 +1600,730 @@
     "markdown": "See https://a.example/x_y, www.a.example and a@b.example.\n\n## Angle <https://a.example>\n\n- <c@d.example>\n\n> quote https://a.example\n\nbrackets: [https://e.example](https://e.example), [https://f.example](https://f.example), [https://g.example](https://g.example), [https://h.example](https://other.example), [https://i.example](https://i.example \"T\"), [**https://j.example**](https://j.example), `https://k.example`, x[https://l.example](https://l.example), one run: [https://m.example](https://m.example)\n\n\\--- https://n.example\n\nSee &lt;a https://o.example b&gt;\n\nThen [https://p.example](https://p.example).**bold** and [q@r.example](mailto:q@r.example),`code`\n\n_foo [https://s.example/a_/](https://s.example/a_/) [WWW.t.example](http://WWW.t.example) [a&#43;&#43;b@u.example](mailto:a++b@u.example) [&#95;&#95;v&#95;&#95;@w.example](mailto:__v__@w.example) end\n"
   },
   {
+    "name": "punctuation typed as text, beside every escape",
+    "update": "AfwBKQAoAQRtZXRhDXNjaGVtYVZlcnNpb24BfQIoAQpjb250YWluZXJzAVQBdwV0YWJsZSgBCmNvbnRhaW5lcnMBcgF3CHRhYmxlUm93KAEKY29udGFpbmVycwhyLmhlaWdodAF+KAEKY29udGFpbmVycwFzAXcIdGFibGVSb3coAQpjb250YWluZXJzCHMuaGVpZ2h0AX4oAQpjb250YWluZXJzAWgBdwt0YWJsZUhlYWRlcigBCmNvbnRhaW5lcnMJaC5jb2xzcGFuAX0BKAEKY29udGFpbmVycwloLnJvd3NwYW4BfQEoAQpjb250YWluZXJzCmguY29sd2lkdGgBfigBCmNvbnRhaW5lcnMHaC5hbGlnbgF+KAEKY29udGFpbmVycwFjAXcJdGFibGVDZWxsKAEKY29udGFpbmVycwljLmNvbHNwYW4BfQEoAQpjb250YWluZXJzCWMucm93c3BhbgF9ASgBCmNvbnRhaW5lcnMKYy5jb2x3aWR0aAF+KAEKY29udGFpbmVycwdjLmFsaWduAX4HAQhzZXF1ZW5jZQMFYmxvY2soACkQBHR5cGUBdwlwYXJhZ3JhcGgoACkQBHBhdGgBdQCGKRASbGl0ZXJhbFB1bmN0dWF0aW9uAnt9hCkTASqGKRQSbGl0ZXJhbFB1bmN0dWF0aW9uBG51bGyEKRUDYSBihikYEmxpdGVyYWxQdW5jdHVhdGlvbgJ7fYQpGQEqhikaEmxpdGVyYWxQdW5jdHVhdGlvbgRudWxshykbAwVibG9jaygAKRwEdHlwZQF3CXBhcmFncmFwaCgAKRwEcGF0aAF1AIYpHBJsaXRlcmFsUHVuY3R1YXRpb24Ce32EKR8BX4YpIBJsaXRlcmFsUHVuY3R1YXRpb24EbnVsbIQpIQNhIGKGKSQSbGl0ZXJhbFB1bmN0dWF0aW9uAnt9hCklAV+GKSYSbGl0ZXJhbFB1bmN0dWF0aW9uBG51bGyHKScDBWJsb2NrKAApKAR0eXBlAXcJcGFyYWdyYXBoKAApKARwYXRoAXUAhCkoAWGGKSsSbGl0ZXJhbFB1bmN0dWF0aW9uAnt9hCksAlwqhikuEmxpdGVyYWxQdW5jdHVhdGlvbgRudWxshCkvAWKGKTASbGl0ZXJhbFB1bmN0dWF0aW9uAnt9hCkxASqGKTISbGl0ZXJhbFB1bmN0dWF0aW9uBG51bGyHKTMDBWJsb2NrKAApNAR0eXBlAXcJcGFyYWdyYXBoKAApNARwYXRoAXUAhCk0A2Zvb4YpORJsaXRlcmFsUHVuY3R1YXRpb24Ce32EKToBX4YpOxJsaXRlcmFsUHVuY3R1YXRpb24EbnVsbIQpPAZiYXIgQzqGKUISbGl0ZXJhbFB1bmN0dWF0aW9uAnt9hClDAVyGKUQSbGl0ZXJhbFB1bmN0dWF0aW9uBG51bGyEKUUHVXNlcnMgMoYpTBJsaXRlcmFsUHVuY3R1YXRpb24Ce32EKU0BKoYpThJsaXRlcmFsUHVuY3R1YXRpb24EbnVsbIQpTwEzhylQAwVibG9jaygAKVEEdHlwZQF3CXBhcmFncmFwaCgAKVEEcGF0aAF1AIYpURJsaXRlcmFsUHVuY3R1YXRpb24Ce32EKVQBKoYpVRJsaXRlcmFsUHVuY3R1YXRpb24EbnVsbIQpVgIgYYcpWAMFYmxvY2soAClZBHR5cGUBdwlwYXJhZ3JhcGgoAClZBHBhdGgBdQCGKVkSbGl0ZXJhbFB1bmN0dWF0aW9uAnt9hClcA2BgYIYpXxJsaXRlcmFsUHVuY3R1YXRpb24EbnVsbIcpYAMFYmxvY2soAClhBHR5cGUBdwlwYXJhZ3JhcGgoAClhBHBhdGgBdQCEKWEDLSB4hylmAwVibG9jaygAKWcEdHlwZQF3CXBhcmFncmFwaCgAKWcEcGF0aAF1AIQpZwJhIIYpaxJsaXRlcmFsUHVuY3R1YXRpb24Ce32EKWwBYIYpbRJsaXRlcmFsUHVuY3R1YXRpb24EbnVsbIQpbgMgYiCGKXEEY29kZQJ7fYQpcgF4hilzBGNvZGUEbnVsbIQpdAcgYW5kIGEghil7EmxpdGVyYWxQdW5jdHVhdGlvbgJ7fYQpfAFchil9EmxpdGVyYWxQdW5jdHVhdGlvbgRudWxshil+BGNvZGUCe32EKX8BeIYpgAEEY29kZQRudWxshymBAQMFYmxvY2soACmCAQR0eXBlAXcJcGFyYWdyYXBoKAApggEEcGF0aAF1AIQpggEcW3JlZl06IGh0dHBzOi8vZXhhbXBsZS5jb20vYYYpoAESbGl0ZXJhbFB1bmN0dWF0aW9uAnt9hCmhAQFfhimiARJsaXRlcmFsUHVuY3R1YXRpb24EbnVsbIQpowEBYocppAEDBWJsb2NrKAAppQEEdHlwZQF3CXBhcmFncmFwaCgAKaUBBHBhdGgBdQCEKaUBAWGGKagBEmxpdGVyYWxQdW5jdHVhdGlvbgJ7fYQpqQEBXIYpqgESbGl0ZXJhbFB1bmN0dWF0aW9uBG51bGyEKasBBQpiLCBhhimwARJsaXRlcmFsUHVuY3R1YXRpb24Ce32EKbEBAlxchimzARJsaXRlcmFsUHVuY3R1YXRpb24EbnVsbIQptAECYiCGKbYBEmxpdGVyYWxQdW5jdHVhdGlvbgJ7fYQptwEDXFwqhim6ARJsaXRlcmFsUHVuY3R1YXRpb24EbnVsbIQpuwECIGOHKb0BAwVibG9jaygAKb4BBHR5cGUBdwlwYXJhZ3JhcGgoACm+AQRwYXRoAXUAhCm+AQFhhinBARJsaXRlcmFsUHVuY3R1YXRpb24Ce32EKcIBAVyGKcMBEmxpdGVyYWxQdW5jdHVhdGlvbgRudWxshynEAQMJaGFyZEJyZWFrhCnFAQ1iIDxiPip4KjwvYj4ghynSAQMKbWF0aElubGluZSgAKdMBA3RleAF3A2EqYocp0wEDBWJsb2NrKAAp1QEEdHlwZQF3CXBhcmFncmFwaCgAKdUBBHBhdGgBdQCEKdUBAngghinZARJsaXRlcmFsUHVuY3R1YXRpb24Ce32EKdoBASqGKdsBEmxpdGVyYWxQdW5jdHVhdGlvbgRudWxshCncAQF5hindARJsaXRlcmFsUHVuY3R1YXRpb24Ce32EKd4BASqGKd8BEmxpdGVyYWxQdW5jdHVhdGlvbgRudWxshCngAQEghinhAQRib2xkAnt9hCniAQF6hinjAQRib2xkBG51bGzEKeMBKeQBASDGKeUBKeQBEmxpdGVyYWxQdW5jdHVhdGlvbgJ7fcQp5gEp5AEBKsYp5wEp5AESbGl0ZXJhbFB1bmN0dWF0aW9uBG51bGzEKegBKeQBAmluxinqASnkARJsaXRlcmFsUHVuY3R1YXRpb24Ce33EKesBKeQBASrGKewBKeQBEmxpdGVyYWxQdW5jdHVhdGlvbgRudWxsxCntASnkAQUgYm9sZIQp5AECIGGGKfQBBGxpbmsceyJocmVmIjoiaHR0cHM6Ly9hLmV4YW1wbGUifYYp9QESbGl0ZXJhbFB1bmN0dWF0aW9uAnt9hCn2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",
+    "document": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "*"
+            },
+            {
+              "type": "text",
+              "text": "a b"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "*"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "_"
+            },
+            {
+              "type": "text",
+              "text": "a b"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "_"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "\\*"
+            },
+            {
+              "type": "text",
+              "text": "b"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "*"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "foo"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "_"
+            },
+            {
+              "type": "text",
+              "text": "bar C:"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "\\"
+            },
+            {
+              "type": "text",
+              "text": "Users 2"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "*"
+            },
+            {
+              "type": "text",
+              "text": "3"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "*"
+            },
+            {
+              "type": "text",
+              "text": " a"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "```"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "- x"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "`"
+            },
+            {
+              "type": "text",
+              "text": " b "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ],
+              "text": "x"
+            },
+            {
+              "type": "text",
+              "text": " and a "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "\\"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ],
+              "text": "x"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "[ref]: https://example.com/a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "_"
+            },
+            {
+              "type": "text",
+              "text": "b"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "\\"
+            },
+            {
+              "type": "text",
+              "text": "\nb, a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "\\\\"
+            },
+            {
+              "type": "text",
+              "text": "b "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "\\\\*"
+            },
+            {
+              "type": "text",
+              "text": " c"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "\\"
+            },
+            {
+              "type": "hardBreak"
+            },
+            {
+              "type": "text",
+              "text": "b <b>*x*</b> "
+            },
+            {
+              "type": "mathInline",
+              "attrs": {
+                "tex": "a*b"
+              }
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "*"
+            },
+            {
+              "type": "text",
+              "text": "y"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "*"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ],
+              "text": "z "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                },
+                {
+                  "type": "bold"
+                }
+              ],
+              "text": "*"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ],
+              "text": "in"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                },
+                {
+                  "type": "bold"
+                }
+              ],
+              "text": "*"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ],
+              "text": " bold"
+            },
+            {
+              "type": "text",
+              "text": " a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://a.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": null
+                  }
+                },
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "_"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://a.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": null
+                  }
+                }
+              ],
+              "text": "b"
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 2
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "*"
+            },
+            {
+              "type": "text",
+              "text": "a"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "*"
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "tableRow",
+              "attrs": {
+                "height": null
+              },
+              "content": [
+                {
+                  "type": "tableHeader",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "align": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "h"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "tableRow",
+              "attrs": {
+                "height": null
+              },
+              "content": [
+                {
+                  "type": "tableCell",
+                  "attrs": {
+                    "colspan": 1,
+                    "rowspan": 1,
+                    "colwidth": null,
+                    "align": null
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "marks": [
+                            {
+                              "type": "literalPunctuation"
+                            }
+                          ],
+                          "text": "*"
+                        },
+                        {
+                          "type": "text",
+                          "text": "a b"
+                        },
+                        {
+                          "type": "text",
+                          "marks": [
+                            {
+                              "type": "literalPunctuation"
+                            }
+                          ],
+                          "text": "*"
+                        },
+                        {
+                          "type": "text",
+                          "text": " "
+                        },
+                        {
+                          "type": "text",
+                          "marks": [
+                            {
+                              "type": "literalPunctuation"
+                            }
+                          ],
+                          "text": "`"
+                        },
+                        {
+                          "type": "text",
+                          "text": "c"
+                        },
+                        {
+                          "type": "text",
+                          "marks": [
+                            {
+                              "type": "literalPunctuation"
+                            }
+                          ],
+                          "text": "`"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "x ` "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "`"
+            },
+            {
+              "type": "text",
+              "text": "y "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "`"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "a "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "bold"
+                }
+              ],
+              "text": "!"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "*_"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "*"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "_"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "stray: "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "ab"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "code"
+                }
+              ],
+              "text": "*"
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "literalPunctuation"
+                }
+              ],
+              "text": "*"
+            },
+            {
+              "type": "text",
+              "text": "x*x*"
+            }
+          ]
+        }
+      ]
+    },
+    "markdown": "&#42;a b&#42;\n\n&#95;a b&#95;\n\na\\\\&#42;b&#42;\n\nfoo_bar C:\\Users 2*3\n\n\\* a\n\n\\```\n\n\\- x\n\na &#96; b `x` and a \\\\`x`\n\n&#91;ref&#93;&#58; https&#58;//example&#46;com/a&#95;b\n\na\\\\\nb, a\\\\\\b \\\\\\\\* c\n\na\\  \nb &lt;b&gt;&#42;x&#42;&lt;/b&gt; $a*b$\n\nx &#42;y&#42; **z &#42;in&#42; bold** a[_b](https://a.example)\n\n## &#42;a&#42;\n\n| h                     |\n| --------------------- |\n| &#42;a b&#42; &#96;c` |\n\nx ` &#96;y &#96;\n\na **!***_ &#42; _\n\nstray: ab`*`&#42;x*x*\n"
+  },
+  {
     "name": "every inline item",
     "update": "AUEKACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9AgcBCHNlcXVlbmNlAwVibG9jaygACgEEdHlwZQF3CXBhcmFncmFwaCgACgEEcGF0aAF1AIQKAQdhIGJyZWFrhwoKAwloYXJkQnJlYWuECgsJYW4gaW1hZ2UghwoUAwVpbWFnZSgAChUDc3JjAXcZaHR0cHM6Ly9leGFtcGxlLmNvbS9hLnBuZygAChUDYWx0AXcIQW4gaW1hZ2UoAAoVBXRpdGxlAXcJSXRzIHRpdGxlhAoVDCwgYW4gZXNjYXBlIIcKJAMSZXNjYXBlZFB1bmN0dWF0aW9uKAAKJQV2YWx1ZQF3ASqECiUNLCBhIHdpa2lsaW5rIIcKMwMId2lraWxpbmsoAAo0BnRhcmdldAF3BFBhZ2UoAAo0BWxhYmVsAXcFTGFiZWyECjQKLCBhbiBhdG9tIIcKQAMKaW5saW5lQXRvbSgACkEGYXRvbUlkAXcEZGF0ZSgACkEGcGFyYW1zAXcAKAAKQQZzb3VyY2UBdwCECkEaLCBhbiBhdG9tIHdpdGggaXRzIHNvdXJjZSCHCl4DCmlubGluZUF0b20oAApfBmF0b21JZAF3BGRhdGUoAApfBnBhcmFtcwF3BXNob3J0KAAKXwZzb3VyY2UBdw9hdG9tOmRhdGUgc2hvcnSECl8HLCBtYXRoIIcKaQMKbWF0aElubGluZSgACmoDdGV4AXcDeF4yhApqCSBhbmQgcmF3IIcKdAMJcmF3SW5saW5lKAAKdQZzb3VyY2UBdww8a2JkPks8L2tiZD6ECnUBLocKdwMFYmxvY2soAAp4BHR5cGUBdwdoZWFkaW5nKAAKeAVsZXZlbAF9AigACngEcGF0aAF1AIQKeA5JbiBhIGhlYWRpbmc6IIcKiQEDCHdpa2lsaW5rKAAKigEGdGFyZ2V0AXcEUGFnZYQKigEBIIcKjAEDCm1hdGhJbmxpbmUoAAqNAQN0ZXgBdwF5hAqNAQEghwqPAQMFaW1hZ2UoAAqQAQNzcmMBdwViLnBuZygACpABA2FsdAF3AWKECpABASCHCpMBAxJlc2NhcGVkUHVuY3R1YXRpb24oAAqUAQV2YWx1ZQF3ASOECpQBASCHCpYBAwppbmxpbmVBdG9tKAAKlwEGYXRvbUlkAXcBeIQKlwEBIIcKmQEDCXJhd0lubGluZSgACpoBBnNvdXJjZQF3AzxiPocKmgEDBWJsb2NrKAAKnAEEdHlwZQF3CXBhcmFncmFwaCgACpwBBHBhdGgBdQCHCpwBAwh3aWtpbGluaygACp8BBnRhcmdldAF3EUZpcnN0IGluIGl0cyBsaW5lhwqfAQMId2lraWxpbmsoAAqhAQZ0YXJnZXQBdw9OZXh0IHRvIGFub3RoZXIA",
     "document": {

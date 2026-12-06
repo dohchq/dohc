@@ -1149,7 +1149,7 @@ pub(super) fn insert_pieces(
                 let attrs: Attrs = run
                     .marks
                     .iter()
-                    .map(|mark| (mark_name(mark.kind).into(), json_to_any(&mark.attrs)))
+                    .map(|mark| (mark.kind.name().into(), json_to_any(&mark.attrs)))
                     .collect();
                 runs.push(Delta::Inserted(
                     run.text.clone(),
@@ -1174,18 +1174,6 @@ pub(super) fn insert_pieces(
         }
     }
     flush(txn, &mut runs, &mut index);
-}
-
-fn mark_name(kind: MarkKind) -> &'static str {
-    match kind {
-        MarkKind::Link => "link",
-        MarkKind::Highlight => "highlight",
-        MarkKind::Bold => "bold",
-        MarkKind::Code => "code",
-        MarkKind::Italic => "italic",
-        MarkKind::Strike => "strike",
-        MarkKind::Underline => "underline",
-    }
 }
 
 #[cfg(test)]

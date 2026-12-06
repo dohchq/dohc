@@ -19,7 +19,7 @@ type Opaque = {
 type Cell =
   | { kind: "text"; first: string; last: string }
   | { kind: "delimiter"; character: string; group: number | undefined }
-  | { kind: "held"; character: string; at: number }
+  | { kind: "held"; character: string; at: number; literal: boolean }
   | Opaque
   | { kind: "open"; close: number }
   | { kind: "close" };
@@ -48,6 +48,7 @@ export function writeHeldCharacters(
   const cells = cellsOf(markdown, tokens);
   if (cells === undefined) return { written: writtenAsTyped(markdown, tokens), strands: false };
   const escaped = new Set<number>();
+  escapeLiteralBesideBare(cells, escaped);
   escapeBackticksBesideCode(cells, escaped);
   escapeMarkerRuns(cells, escaped);
   const paired = escapePairs(cells, escaped);
@@ -73,6 +74,31 @@ export function writeHeldCharacters(
   return { written, strands };
 }
 
+// Spelling one typed `*`, `_` or backtick as a reference changes how the bare ones beside it
+// pair, so where the block shows the same character bare, every typed copy is a reference.
+// One touching a formatting delimiter is left to the pairing, as a reference there can end the
+// formatting.
+function escapeLiteralBesideBare(cells: Cell[], escaped: Set<number>): void {
+  const bare = new Set<string>();
+  for (const cell of cells) {
+    if (cell.kind === "delimiter" || (cell.kind === "held" && !cell.literal))
+      bare.add(cell.character);
+    else if (cell.kind === "text" && cell.first === "`") bare.add("`");
+  }
+  const delimits = (index: number) => cells[index]?.kind === "delimiter";
+  cells.forEach((cell, index) => {
+    if (
+      cell.kind === "held" &&
+      cell.literal &&
+      cell.character !== "\\" &&
+      bare.has(cell.character) &&
+      !delimits(index - 1) &&
+      !delimits(index + 1)
+    )
+      escaped.add(index);
+  });
+}
+
 function closesInAddress(cells: Cell[]): boolean {
   const open = new Set<string>();
   for (const cell of cells) {
@@ -86,10 +112,14 @@ function closesInAddress(cells: Cell[]): boolean {
   return false;
 }
 
+// Past the work bound, literal punctuation, whose role nothing proved, is
+// written in a spelling that reads back as text anywhere.
 function writtenAsTyped(markdown: string, tokens: InlineTokens): string {
   return markdown.replace(TOKEN, (token) => {
     const character = tokens.held.get(token);
     if (character === undefined) return token;
+    if (tokens.literal.has(token))
+      return character === "\\" ? tokens.raw("\\\\") : tokens.reference(character);
     return MARKERS.includes(character) ? tokens.reference(character) : tokens.raw(character);
   });
 }
@@ -177,7 +207,7 @@ function cellsOf(markdown: string, tokens: InlineTokens): Cell[] | undefined {
     plain += between;
     flush();
     if (held !== undefined) {
-      cells.push({ kind: "held", character: held, at });
+      cells.push({ kind: "held", character: held, at, literal: tokens.literal.has(token) });
       at += 1;
     } else if (tag !== undefined) {
       const open = groups.get(tag.type) ?? [];
@@ -248,7 +278,10 @@ function backtickShape(cell: Opaque, escapes: boolean): BacktickShape {
 function escapesNext(cells: Cell[], escaped: Set<number>, index: number): boolean {
   if (endsUnderline(cells, index)) return false;
   const next = charAfter(cells, escaped, index + 1, cells.length, "first");
-  return next === REFERENCE || (next !== undefined && ASCII_PUNCTUATION.test(next));
+  // Before a newline, a backslash would make a hard break.
+  return (
+    next === REFERENCE || next === "\n" || (next !== undefined && ASCII_PUNCTUATION.test(next))
+  );
 }
 
 function endsUnderline(cells: Cell[], index: number): boolean {
