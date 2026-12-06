@@ -58,6 +58,7 @@ const workspaceSettingsResult = {
 };
 
 const bridgeMock = {
+  onLocalAppsChanged: vi.fn(() => () => undefined),
   getSitePackage: vi.fn(
     async (_payload: SitePackagePayload): Promise<SitePackageInfo | null> => site,
   ),
