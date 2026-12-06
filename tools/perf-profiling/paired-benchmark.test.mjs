@@ -13,6 +13,7 @@ import {
   noiseFloor,
   noiseProblems,
   percentile,
+  profiledSettings,
   readPairedRuns,
 } from "./compare-paired-benchmark.mjs";
 import {
@@ -226,9 +227,28 @@ test("headline metrics read each journey from its receipt; startup reads the app
       ],
     });
   const traced = full(true);
-  assert.equal(traced["full.typing.p50Ms"].value, 14.5);
-  assert.deepEqual(traced["full.typing.p90Ms"], { unit: "ms", value: 18, guard: true });
-  assert.equal(full(false)["full.typing.p90Ms"].value, 108);
+  assert.equal(traced["full.typing.small.p50Ms"].value, 14.5);
+  assert.deepEqual(traced["full.typing.small.p90Ms"], { unit: "ms", value: 18, guard: true });
+  assert.equal(full(false)["full.typing.small.p90Ms"].value, 108);
+  assert.deepEqual(full(false)["full.typing.large.p50Ms"], { unit: "ms", value: 999 });
+  assert.deepEqual(full(false)["full.typing.large.p90Ms"], { unit: "ms", value: 999, guard: true });
+  // A run that typed only small.md leaves large.md missing, and a comparison fails on it.
+  const smallOnly = (side, pair) => ({
+    pair,
+    journey: "full",
+    side,
+    metrics: headlineMetrics({
+      settings: { scenario: "full" },
+      runs: [{ typing: [{ name: "small.md", samples: keys }], idle: [] }],
+    }),
+  });
+  assert.equal(smallOnly("baseline", 1).metrics["full.typing.large.p50Ms"].value, null);
+  const missing = comparePairs([smallOnly("baseline", 1), smallOnly("candidate", 1)], {
+    targets: ["full.typing.large.p50Ms"],
+  });
+  assert.equal(missing.pass, false);
+  assert.ok(missing.problems.includes("full.typing.large.p50Ms: pair 1 is missing a sample"));
+  assert.ok(missing.problems.includes("full.typing.large.p90Ms: pair 1 is missing a sample"));
   assert.deepEqual(traced["full.idle.visible.cpuSecondsPerMinute"], {
     unit: "cpu-s/min",
     value: 3,
@@ -713,6 +733,16 @@ test("paired receipts are read from the manifest's plan and refuse failed, profi
     await writeFile(join(directory, plan[index].directory, "result.json"), JSON.stringify(body));
   }
   const { runs } = await readPairedRuns(directory);
+  for (const settings of [
+    { profileMain: true },
+    { profileRenderer: true },
+    { profileTrace: true },
+    { traceStartup: true },
+    { logpoints: "points.json" },
+    { heapSnapshotMinutes: [10] },
+  ])
+    assert.equal(profiledSettings(settings), true, JSON.stringify(settings));
+  assert.equal(profiledSettings({ scenario: "collection", heapSnapshotMinutes: [] }), false);
   assert.deepEqual(
     runs.map((row) => [
       row.pair,

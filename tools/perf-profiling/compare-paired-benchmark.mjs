@@ -59,19 +59,24 @@ export function headlineMetrics(receipt) {
       runs.map((run) => median((run.switches ?? []).map((row) => row.editablePaintObservedMs))),
     );
   if (scenario === "full") {
-    // The rich 100-paragraph document. A traced key's time is its EventLatency slice.
-    const keys = runs.map((run) =>
-      (run.typing?.find((row) => row.name === "small.md")?.samples ?? []).map((sample) =>
-        receipt.settings.typingTrace ? sample.inputToNextPaintMs : sample.dispatchToTwoRafMs,
-      ),
-    );
-    put("typing.p50Ms", "ms", keys.map(median));
-    put(
-      "typing.p90Ms",
-      "ms",
-      keys.map((values) => percentile(values, 0.9)),
-      { guard: true },
-    );
+    // small.md has 100 paragraphs, large.md 5,000. A traced key's time is its EventLatency slice.
+    for (const [document, file] of [
+      ["small", "small.md"],
+      ["large", "large.md"],
+    ]) {
+      const keys = runs.map((run) =>
+        (run.typing?.find((row) => row.name === file)?.samples ?? []).map((sample) =>
+          receipt.settings.typingTrace ? sample.inputToNextPaintMs : sample.dispatchToTwoRafMs,
+        ),
+      );
+      put(`typing.${document}.p50Ms`, "ms", keys.map(median));
+      put(
+        `typing.${document}.p90Ms`,
+        "ms",
+        keys.map((values) => percentile(values, 0.9)),
+        { guard: true },
+      );
+    }
     for (const state of ["visible", "minimized"]) {
       // A run without a window in this state counts as one missing sample.
       const idle = runs.flatMap((run) => {
@@ -359,6 +364,18 @@ export function noiseProblems(noise, manifest) {
   return problems;
 }
 
+/** A receipt recorded with a profiler, trace, logpoint or heap snapshot, which slow the app it measures. */
+export function profiledSettings(settings) {
+  return Boolean(
+    settings.profileMain ||
+    settings.profileRenderer ||
+    settings.profileTrace ||
+    settings.traceStartup ||
+    settings.logpoints ||
+    settings.heapSnapshotMinutes?.length,
+  );
+}
+
 /**
  * Reads a paired run's manifest and each planned run's receipt into comparePairs input. A planned
  * run with a failed attempt keeps that problem even after a later attempt completed, since
@@ -387,11 +404,7 @@ export async function readPairedRuns(directory) {
     const settings = receipt.settings ?? {};
     if (receipt.status !== "complete") run.problem = `receipt is ${receipt.status}`;
     else if (receipt.label !== planned.side) run.problem = `receipt is labelled ${receipt.label}`;
-    else if (
-      settings.profileMain ||
-      settings.profileRenderer ||
-      settings.heapSnapshotMinutes?.length
-    )
+    else if (profiledSettings(settings))
       run.problem = "a profiled receipt cannot serve as a performance comparison";
     else if (receipt.packageSha256 !== manifest[planned.side]?.packageSha256)
       run.problem = `receipt package ${receipt.packageSha256 ?? "has no digest"}, not the planned ${planned.side} package ${manifest[planned.side]?.packageSha256}`;

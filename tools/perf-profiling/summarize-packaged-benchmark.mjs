@@ -60,6 +60,9 @@ export async function summarize(data, readLog = async () => "") {
     engineSha256: data.engineSha256,
     diagnostic: Boolean(
       data.settings?.profileMain ||
+      data.settings?.profileTrace ||
+      data.settings?.traceStartup ||
+      data.settings?.logpoints ||
       data.settings?.profileRenderer ||
       data.settings?.heapSnapshotMinutes?.length ||
       (data.settings?.scenario === "document-size" && data.settings?.documentMode !== "gate"),

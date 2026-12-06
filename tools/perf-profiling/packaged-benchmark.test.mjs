@@ -919,6 +919,26 @@ test("traced typing is a full-scenario option", () => {
   );
   assert.throws(() => parseOptions([...required, "--typing-trace", "yes"]), /typing-trace/);
 });
+test("trace and logpoint options are diagnostic and take the one tracing session", async () => {
+  const traced = parseOptions([
+    ...required,
+    "--profile-trace",
+    "true",
+    "--trace-startup",
+    "true",
+    "--logpoints",
+    "points.json",
+  ]);
+  assert.equal(traced.profileTrace, true);
+  assert.equal(traced.traceStartup, true);
+  assert.ok(traced.logpoints.endsWith("points.json"));
+  assert.throws(
+    () => parseOptions([...required, "--profile-trace", "true", "--typing-trace", "true"]),
+    /one tracing session/,
+  );
+  for (const settings of [{ profileTrace: true }, { traceStartup: true }, { logpoints: "p.json" }])
+    assert.equal((await summarize({ settings, runs: [] })).diagnostic, true);
+});
 test("profiling admission is opt-in except for presence", () => {
   assert.equal(parseOptions(required).admission, false);
   assert.equal(parseOptions([...required, "--admission", "true"]).admission, true);
