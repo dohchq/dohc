@@ -11660,6 +11660,7 @@ function registerIpcHandlers(): void {
     withRendererWorkspaceOperation,
     remoteForWorkspace,
     currentCredentialGeneration: () => credentialCacheGeneration,
+    sharesChanged: shareRosters.sharesChanged,
     flushCapture: async (workspace) => {
       await openWorkspaceActivity(workspace);
       const capture = activity.engineCaptureFor(workspace.workspaceId, workspace.rootPath);

@@ -133,7 +133,9 @@ function harness() {
     }),
   );
   let handler!: (event: { sender: { id: number } }, payload: unknown) => unknown;
+  const sharesChanged = vi.fn<(workspaceId: string) => void>();
   const shared = {
+    sharesChanged,
     remoteForWorkspace: remote,
     currentCredentialGeneration: () => credentialGeneration,
     flushCapture: flush,
@@ -200,6 +202,7 @@ function harness() {
     relay,
     relayOrUnavailable,
     flush,
+    sharesChanged,
     invoke,
     cli,
     prepare,
@@ -1279,6 +1282,7 @@ it("returns the scoped link credential only from creation and app suffixes from 
     appRoot: "app",
     operationId: id(101),
   });
+  expect(h.sharesChanged.mock.calls).toEqual([["w"]]);
   expect(link).toMatchObject({
     kind: "linkCreated",
     url: "https://relay.example/s/#secret",
@@ -1336,6 +1340,7 @@ it("returns the orphan grant after retry without receiving another credential", 
       operationId: id(101),
     }),
   ).toMatchObject({ kind: "urlUnavailable", grantId: "g", shareId: "s" });
+  expect(h.sharesChanged.mock.calls).toEqual([["w"]]);
 });
 
 it.each(["", ".env", "app/.env", ".dohc/secret", "shared-with-me/app"])(

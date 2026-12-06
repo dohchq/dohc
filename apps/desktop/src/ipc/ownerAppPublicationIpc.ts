@@ -83,6 +83,7 @@ export function createOwnerAppPublicationHandler<
     options?: { allowPaused: boolean },
   ): Promise<{ credentials: CloudCredentials; credentialGeneration: number }>;
   currentCredentialGeneration(): number;
+  sharesChanged(workspaceId: string): void;
   flushCapture(workspace: Workspace): Promise<{ deferredWrites: readonly string[] }>;
   withAdapter<Result>(
     workspace: Workspace,
@@ -309,8 +310,8 @@ export function createOwnerAppPublicationHandler<
         const paths = input.paths ?? [input.appRoot];
         if (paths.some((path) => !isShareablePath(path) || isSharedWithMePath(path)))
           throw new Error("Choose shareable paths in your workspace.");
-        const raw = await session.run(() =>
-          dependencies.relayJson(
+        const raw = await session.run(async () => {
+          const result = await dependencies.relayJson(
             remote.credentials,
             `/sync/${encodeURIComponent(input.workspaceId)}/shares/links`,
             {
@@ -323,8 +324,10 @@ export function createOwnerAppPublicationHandler<
                 agent,
               }),
             },
-          ),
-        );
+          );
+          dependencies.sharesChanged(input.workspaceId);
+          return result;
+        });
         operation.signal.throwIfAborted();
         const row = z
           .object({

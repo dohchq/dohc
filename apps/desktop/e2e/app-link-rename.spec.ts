@@ -43,10 +43,6 @@ async function renameFolder(page: Page, from: string, to: string) {
 }
 
 test("@app-link-rename a published app keeps its view link across folder renames", async ({}, info) => {
-  test.fixme(
-    true,
-    "After Explorer renames the app, the base view link still names the old folder and the new folder shows Not published.",
-  );
   test.setTimeout(240_000);
   const workspace = await createTempWorkspace();
   const workspaceId = randomUUID();
