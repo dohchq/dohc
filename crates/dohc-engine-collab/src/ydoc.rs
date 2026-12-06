@@ -2946,6 +2946,7 @@ enum MdBlock<'src> {
         language: String,
         content: String,
     },
+    MathBlock(String),
     Rule,
     /// A GFM table. An annotated table cannot stay paragraph text, because
     /// the projector entity-encodes `<` in text, so the fold rebuilds the
@@ -3163,9 +3164,10 @@ fn blocks_read_alike(
                             })
                     })
             }
-            (source @ (MdBlock::CodeBlock { .. } | MdBlock::Rule), projection) => {
-                source == projection
-            }
+            (
+                source @ (MdBlock::CodeBlock { .. } | MdBlock::MathBlock(_) | MdBlock::Rule),
+                projection,
+            ) => source == projection,
             _ => false,
         })
 }
@@ -3943,6 +3945,10 @@ enum FileFold {
 
 /// Whether marked's block tokenizer starts block HTML at this line.
 fn html_block(line: &str) -> bool {
+    html_block_opens(line, false)
+}
+
+fn html_block_opens(line: &str, after_text: bool) -> bool {
     let Some(tag) = line.strip_prefix('<') else {
         return false;
     };
@@ -3981,6 +3987,9 @@ fn html_block(line: &str) -> bool {
         {
             return false;
         }
+    }
+    if after_text {
+        return false;
     }
     // Marked permits underscores in custom tag names. Keep this local:
     // the existing inline reader has its own spelling contract.
@@ -4367,7 +4376,19 @@ fn parse_markdown_blocks_at<'src>(
             index += 1;
             continue;
         }
-        if let Some((delimiter, width, fence_language)) = markdown_fence(line, source_fences) {
+        if let Some((tex, count)) = sequence_fold
+            .then(|| closed_math(&lines[index..]))
+            .flatten()
+        {
+            blocks.push(MdBlock::MathBlock(tex));
+            index += count;
+            continue;
+        }
+        if let Some((delimiter, width, fence_language)) = markdown_fence(line, source_fences)
+            .filter(|&(delimiter, _, info)| {
+                !sequence_fold || delimiter != b'`' || !info.contains('`')
+            })
+        {
             let (closers, longest) = closers.get_or_insert_with(|| {
                 let found: Vec<_> = lines
                     .iter()
@@ -4431,7 +4452,10 @@ fn parse_markdown_blocks_at<'src>(
                 index = closer + 1;
                 continue;
             }
-            // An unclosed fence is not a code block: fall through to text.
+            if sequence_fold {
+                *refused = true;
+                break;
+            }
         }
         // Indented code cannot interrupt a paragraph, and a quote or list
         // item right before it takes it as a lazy line. Inside an item, and
@@ -4587,6 +4611,10 @@ fn parse_markdown_blocks_at<'src>(
             index += consumed;
             continue;
         }
+        if sequence_fold && held_html_start(line, false) {
+            *refused = true;
+            break;
+        }
         *refused |= matches!(
             reading,
             MarkdownReading::Source | MarkdownReading::Projection | MarkdownReading::SequenceFold
@@ -4601,6 +4629,10 @@ fn parse_markdown_blocks_at<'src>(
         index += 1;
         while index < lines.len() {
             let next = lines[index];
+            if sequence_fold && held_html_start(next, true) {
+                *refused = true;
+                break;
+            }
             if !sequence_fold && in_list && next.trim_end_matches([' ', '\t']) == "-" {
                 heading = Some((2, para.join("\n")));
                 break;
@@ -4623,6 +4655,7 @@ fn parse_markdown_blocks_at<'src>(
             if blank_line(next)
                 || thematic_break(next)
                 || markdown_fence(next, source_fences).is_some()
+                || (sequence_fold && closed_math(&lines[index..]).is_some())
                 || if sequence_fold {
                     quote_marker(next).is_some()
                 } else {
@@ -4649,6 +4682,15 @@ fn parse_markdown_blocks_at<'src>(
         }
         let mut paragraph = para.join("\n");
         let code_spans = inline_code_spans(&paragraph);
+        let multiline_link = sequence_fold && multiline_wikilink(&paragraph, &code_spans);
+        let inline_math = sequence_fold
+            && paragraph.contains('$')
+            && (multiline_link || paragraph.contains("&#"))
+            && inline_reading::reads_inline_math(&paragraph);
+        if multiline_link && !inline_math {
+            *refused = true;
+            break;
+        }
         let trusted_spans: &[std::ops::Range<usize>] = if ["](", "[[", "{{", "$"]
             .iter()
             .any(|mark| paragraph.contains(mark))
@@ -4657,7 +4699,8 @@ fn parse_markdown_blocks_at<'src>(
         } else {
             &code_spans
         };
-        if reading != MarkdownReading::Source
+        if !inline_math
+            && reading != MarkdownReading::Source
             && paragraph.contains("&#")
             && !may_seal_a_reference(&paragraph, trusted_spans)
         {
@@ -4712,7 +4755,7 @@ fn parse_markdown_blocks_at<'src>(
                 .collect::<Vec<_>>()
                 .join("\n");
         }
-        if paragraph.contains("&#") {
+        if !inline_math && paragraph.contains("&#") {
             for span in inline_code_spans(&paragraph).into_iter().rev() {
                 let normalized = paragraph[span.clone()].replace('\n', " ");
                 paragraph.replace_range(span, &normalized);
@@ -4721,6 +4764,68 @@ fn parse_markdown_blocks_at<'src>(
         blocks.push(MdBlock::Paragraph(paragraph));
     }
     blocks
+}
+
+fn closed_math(lines: &[&str]) -> Option<(String, usize)> {
+    let first = lines.first()?.trim_start_matches(' ');
+    let first_tex = first
+        .strip_prefix("$$")
+        .filter(|_| lines[0].len() - first.len() <= 3)?;
+    let mut tex = String::new();
+    for (index, line) in std::iter::once(first_tex)
+        .chain(lines[1..].iter().copied())
+        .enumerate()
+    {
+        if let Some((prefix, tail)) = line.split_once("$$") {
+            tex.push_str(prefix);
+            return tail.is_empty().then_some((tex, index + 1));
+        }
+        tex.push_str(line);
+        tex.push('\n');
+    }
+    None
+}
+
+fn held_html_start(line: &str, after_text: bool) -> bool {
+    let trimmed = line.trim_start_matches(' ');
+    line.len() - trimmed.len() <= 3 && html_block_opens(trimmed, after_text)
+}
+
+fn multiline_wikilink(text: &str, code_spans: &[std::ops::Range<usize>]) -> bool {
+    if !text.contains('\n') || !text.contains("[[") {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let mut spans = code_spans.iter().peekable();
+    let mut wiki = None;
+    let mut at = 0;
+    while at < bytes.len() {
+        while spans.next_if(|span| span.end <= at).is_some() {}
+        if wiki.is_none() {
+            if let Some(span) = spans.peek().filter(|span| span.contains(&at)) {
+                at = span.end;
+                continue;
+            }
+        }
+        if bytes[at] == b'\\' {
+            at += 2;
+            continue;
+        }
+        if let Some(open) = wiki {
+            if bytes[at..].starts_with(b"]]") {
+                if bytes[open..at].contains(&b'\n') {
+                    return true;
+                }
+                wiki = None;
+                at += 1;
+            }
+        } else if bytes[at..].starts_with(b"[[") {
+            wiki = Some(at);
+            at += 1;
+        }
+        at += 1;
+    }
+    false
 }
 
 fn quote_marker(line: &str) -> Option<&str> {
@@ -4797,7 +4902,6 @@ fn parse_sequence_quote<'src>(
             } else {
                 fence = markdown_fence(text, false).map(|(delimiter, width, _)| (delimiter, width));
                 if fence.is_none() {
-                    *refused |= html_block(text.trim_start_matches(' '));
                     *refused |= blank_line(text) && text.contains('\t');
                     nested |= quote_marker(text).is_some()
                         || list_marker(text, MarkdownReading::SequenceFold).is_some();
@@ -4828,7 +4932,7 @@ fn parse_sequence_quote<'src>(
                 html_block(line.trim_start_matches(' '))
                     || matches!(
                         block_start(line, false, false),
-                        Some("heading" | "fence" | "rule" | "math")
+                        Some("heading" | "fence" | "rule")
                     )
                     || marker.is_some_and(|marker| {
                         line.len() > marker.indent + marker.spelling.len()
@@ -5614,7 +5718,7 @@ fn parse_list<'src>(
                 && !list_lazy_end(line, lazy_limit, true)
                 && match block_start(line, false, false) {
                     None => true,
-                    Some("setext") => reading == MarkdownReading::SequenceFold,
+                    Some("setext" | "math") => reading == MarkdownReading::SequenceFold,
                     _ => false,
                 }
             {
@@ -5958,6 +6062,10 @@ fn insert_md_block<F: XmlFragment, const WIRE_DEFAULTS: bool>(
             if !content.is_empty() {
                 el.insert(txn, 0, XmlTextPrelim::new(content.as_str()));
             }
+        }
+        MdBlock::MathBlock(tex) => {
+            let el = parent.insert(txn, index, XmlElementPrelim::empty("mathBlock"));
+            el.insert_attribute(txn, "tex", tex.as_str());
         }
         MdBlock::Rule => {
             parent.insert(txn, index, XmlElementPrelim::empty("horizontalRule"));

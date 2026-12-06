@@ -10,7 +10,7 @@ const LINK_REL: &str = "noopener noreferrer nofollow";
 #[derive(PartialEq)]
 pub(super) enum InlinePiece {
     Text(TextRun),
-    Image(BTreeMap<String, Value>),
+    Atom(&'static str, BTreeMap<String, Value>),
     HardBreak,
 }
 
@@ -54,6 +54,14 @@ pub(super) fn read_sequence_inline(text: &str, paragraph: bool) -> Option<Vec<In
     Some(pieces)
 }
 
+pub(super) fn reads_inline_math(text: &str) -> bool {
+    read_sequence_inline(text, true).is_some_and(|pieces| {
+        pieces
+            .iter()
+            .any(|piece| matches!(piece, InlinePiece::Atom("mathInline", _)))
+    })
+}
+
 pub(super) fn read_table_inline(text: &str) -> Option<Vec<InlinePiece>> {
     let (pieces, written) = read_and_write(text, true, Reading::Table)?;
     if pieces.iter().any(|piece| {
@@ -80,11 +88,13 @@ fn read_and_write(
     reading: Reading,
 ) -> Option<(Vec<InlinePiece>, String)> {
     let breaks = paragraph && reading == Reading::Sequence;
+    let math = reading != Reading::Legacy && text.contains('$');
     if !text
         .bytes()
         .any(|byte| matches!(byte, b'*' | b'_' | b'`' | b'~' | b'[' | b'!' | b'&'))
-        && !(breaks && (text.contains("  \n") || text.contains("\\\n")))
-        || (unsure_text(text, breaks)
+        && !(math || breaks && (text.contains("  \n") || text.contains("\\\n")))
+        || (!math
+            && unsure_text(text, breaks)
             && (reading == Reading::Legacy
                 || !text.contains('`')
                 || unsure_text(&outside_code_spans(text), breaks)))
@@ -97,7 +107,7 @@ fn read_and_write(
     let mut work = units.len().saturating_mul(SCAN_WORK_PER_UNIT);
     lex(&units, &[], false, reading, &mut work, &mut pieces).ok()?;
     let mut pieces = merged(pieces);
-    if pieces.iter().any(unsure_piece) {
+    if pieces.iter().any(|piece| unsure_piece(piece, math, breaks)) {
         return None;
     }
     for piece in &mut pieces {
@@ -111,8 +121,8 @@ fn read_and_write(
         .iter()
         .map(|piece| match piece {
             InlinePiece::Text(run) => MarkdownNode::Text(vec![run.clone()]),
-            InlinePiece::Image(attrs) => MarkdownNode::Element {
-                tag: "image".into(),
+            InlinePiece::Atom(tag, attrs) => MarkdownNode::Element {
+                tag: (*tag).into(),
                 attrs: attrs.clone(),
                 children: Vec::new(),
             },
@@ -144,10 +154,12 @@ const SCAN_WORK_PER_UNIT: usize = 32;
 // The editor sets character references aside before marked reads the text,
 // inside code spans too, which changes where emphasis closes.
 fn unsure_text(text: &str, breaks: bool) -> bool {
-    text.ends_with(' ')
-        || text.contains("&#")
+    text.ends_with(' ') || (!breaks && text.contains(" \n")) || unsure_characters(text, breaks)
+}
+
+fn unsure_characters(text: &str, breaks: bool) -> bool {
+    text.contains("&#")
         || text.to_ascii_lowercase().contains("&amp;#")
-        || (!breaks && text.contains(" \n"))
         || text.char_indices().any(|(index, character)| {
             (character == '\\' && !(breaks && text[index + 1..].starts_with('\n')))
                 || matches!(character, '\r' | '\u{a0}')
@@ -158,11 +170,12 @@ fn unsure_text(text: &str, breaks: bool) -> bool {
 
 // These open syntax this reader doesn't follow, except inside a code span,
 // which holds its text as written.
-fn unsure_syntax(text: &str) -> bool {
+fn unsure_syntax(text: &str, math: bool) -> bool {
     text.contains("==")
         || text.contains("++")
         || text.contains("[[")
-        || text.contains(['<', '>', '&', '$', '{'])
+        || text.contains(['<', '>', '&', '{'])
+        || (!math && text.contains('$'))
 }
 
 // The projector writes `&`, `<` and `>` in text as these references, so a
@@ -195,22 +208,27 @@ fn replaced_references(text: &str, decode: bool) -> String {
     out
 }
 
-fn unsure_piece(piece: &InlinePiece) -> bool {
+fn unsure_piece(piece: &InlinePiece, math: bool, breaks: bool) -> bool {
     match piece {
         InlinePiece::Text(run) => {
             (!run.marks.iter().any(|mark| mark.kind == MarkKind::Code)
-                && unsure_syntax(&replaced_references(&run.text, false)))
+                && (math && unsure_characters(&run.text, breaks)
+                    || unsure_syntax(&replaced_references(&run.text, false), math)))
                 || run.marks.iter().any(|mark| {
                     mark.kind == MarkKind::Link
-                        && ["href", "title"]
-                            .iter()
-                            .any(|key| mark.attrs[key].as_str().is_some_and(unsure_syntax))
+                        && ["href", "title"].iter().any(|key| {
+                            mark.attrs[key]
+                                .as_str()
+                                .is_some_and(|text| unsure_syntax(text, false))
+                        })
                 })
         }
-        InlinePiece::Image(attrs) => attrs
-            .values()
-            .any(|value| value.as_str().is_some_and(unsure_syntax)),
-        InlinePiece::HardBreak => false,
+        InlinePiece::Atom("image", attrs) => attrs.values().any(|value| {
+            value
+                .as_str()
+                .is_some_and(|text| unsure_syntax(text, false))
+        }),
+        InlinePiece::Atom(_, _) | InlinePiece::HardBreak => false,
     }
 }
 
@@ -405,7 +423,16 @@ fn lex(
     work: &mut usize,
     out: &mut Vec<InlinePiece>,
 ) -> Read<()> {
-    let mask = masked(src)?;
+    let mask = if reading != Reading::Legacy
+        && src.contains(&0x24)
+        && !src
+            .iter()
+            .any(|&unit| matches!(ascii(unit), Some(b'*' | b'_' | b'~')))
+    {
+        src.to_vec()
+    } else {
+        masked(src)?
+    };
     let mut at = 0;
     let mut previous: Option<u16> = None;
     let mut after_text = false;
@@ -416,6 +443,22 @@ fn lex(
         after_text = false;
         let rest = &src[at..];
         let first = ascii(rest[0]);
+        if reading != Reading::Legacy {
+            if rest.starts_with(&[0x5c, 0x24]) {
+                let attrs = BTreeMap::from([("value".into(), json!("$"))]);
+                out.push(InlinePiece::Atom("escapedPunctuation", attrs));
+                at += 2;
+                continue;
+            }
+            if first == Some(b'$') {
+                if let Some(end) = inline_math_end(rest, work)? {
+                    let attrs = BTreeMap::from([("tex".into(), json!(string(&rest[1..end])?))]);
+                    out.push(InlinePiece::Atom("mathInline", attrs));
+                    at += end + 1;
+                    continue;
+                }
+            }
+        }
         if matches!(first, Some(b'['))
             || (first == Some(b'!') && rest.get(1) == Some(&u16::from(b'[')))
         {
@@ -490,6 +533,39 @@ fn lex(
     Ok(())
 }
 
+fn nonspace(unit: u16) -> bool {
+    char::from_u32(u32::from(unit)).is_none_or(|c| !is_js_whitespace(c))
+}
+
+fn math_opens(src: &[u16]) -> bool {
+    src.get(1)
+        .is_some_and(|&next| next != 0x24 && nonspace(next))
+}
+
+fn inline_math_end(src: &[u16], work: &mut usize) -> Read<Option<usize>> {
+    if !math_opens(src) {
+        return Ok(None);
+    }
+    let mut at = 1;
+    while let Some(&unit) = src.get(at) {
+        match unit {
+            0x5c => at += 2,
+            0x24 => {
+                spend(work, at)?;
+                return Ok((nonspace(src[at - 1])
+                    && !src
+                        .get(at + 1)
+                        .and_then(|&unit| ascii(unit))
+                        .is_some_and(|byte| byte.is_ascii_digit()))
+                .then_some(at));
+            }
+            _ => at += 1,
+        }
+    }
+    spend(work, src.len())?;
+    Ok(None)
+}
+
 fn hard_break(src: &[u16]) -> Option<usize> {
     let marker = if src.first() == Some(&u16::from(b'\\')) {
         1
@@ -498,11 +574,8 @@ fn hard_break(src: &[u16]) -> Option<usize> {
     } else {
         return None;
     };
-    (src.get(marker) == Some(&0x0a)
-        && src[marker + 1..]
-            .iter()
-            .any(|&unit| char::from_u32(u32::from(unit)).is_none_or(|ch| !is_js_whitespace(ch))))
-    .then_some(marker + 1)
+    (src.get(marker) == Some(&0x0a) && src[marker + 1..].iter().copied().any(nonspace))
+        .then_some(marker + 1)
 }
 
 fn email_unit(unit: u16) -> bool {
@@ -562,6 +635,13 @@ fn inline_text(src: &[u16], reading: Reading, work: &mut usize) -> Read<usize> {
     }
     let mut at = first;
     while at < src.len() {
+        if reading != Reading::Legacy
+            && src[at] == 0x24
+            && (at == 1 || !matches!(src[at - 1], 0x24 | 0x5c))
+            && math_opens(&src[at..])
+        {
+            return Ok(at);
+        }
         if reading == Reading::Sequence && src[at - 1] != 0x20 && hard_break(&src[at..]).is_some() {
             return Ok(at);
         }
@@ -992,7 +1072,7 @@ fn link(
         if let Some(title) = title {
             attrs.insert("title".to_owned(), Value::String(title));
         }
-        out.push(InlinePiece::Image(attrs));
+        out.push(InlinePiece::Atom("image", attrs));
     } else {
         let attrs = json!({
             "href": destination,
@@ -1085,12 +1165,12 @@ pub(super) fn insert_pieces(
                     (!attrs.is_empty()).then(|| Box::new(attrs)),
                 ));
             }
-            InlinePiece::Image(attrs) => {
+            InlinePiece::Atom(tag, attrs) => {
                 flush(txn, &mut runs, &mut index);
-                let image = element.insert(txn, index, XmlElementPrelim::empty("image"));
+                let atom = element.insert(txn, index, XmlElementPrelim::empty(*tag));
                 for (key, value) in attrs {
                     if let Value::String(value) = value {
-                        image.insert_attribute(txn, key.as_str(), value.as_str());
+                        atom.insert_attribute(txn, key.as_str(), value.as_str());
                     }
                 }
                 index += 1;
@@ -1406,7 +1486,7 @@ Run `make` and see [`npm install`](https://docs.example/install).
                     InlinePiece::Text(run) => {
                         (run.text, run.marks.iter().map(|mark| mark.kind).collect())
                     }
-                    InlinePiece::Image(_) | InlinePiece::HardBreak => panic!("expected text"),
+                    InlinePiece::Atom(_, _) | InlinePiece::HardBreak => panic!("expected text"),
                 })
                 .collect()
         })
