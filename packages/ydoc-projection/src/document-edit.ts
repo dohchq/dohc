@@ -306,39 +306,47 @@ function blockChange(
     markdown,
     ...layout.chunks.slice(last + 1).map((chunk) => chunk.markdown),
   ].join(BLOCK_SEPARATOR);
-  const replacement: ProseMirrorNode[] = [];
-  if (markdown.trim() !== "") {
-    // Read the edit as the note was read, so its unchanged spellings land on the same characters.
-    const literal = schema.marks[LITERAL_PUNCTUATION]!;
-    const typed = layout.root.rangeHasMark(0, layout.root.content.size, literal);
-    schema.nodeFromJSON(parseRichdocMarkdown(markdown, "source", note, typed)).forEach((block) => {
-      replacement.push(block);
-    });
-  }
-  const blocks = [
-    ...layout.blocks.slice(0, first),
-    ...replacement,
-    ...layout.blocks.slice(last + 1),
-  ];
-  const target = schema.topNodeType.createChecked(
-    null,
-    blocks.length > 0 ? blocks : [schema.nodes.paragraph!.create()],
-  );
-  if (!replacement.every(holdsMarkup)) throw new Error(SHAPE_REFUSAL);
-  return () => writeSequenceEdit(writing, layout, target, { first, last, start, end });
+  const targetOf = (literalPunctuation: boolean) => {
+    const replacement: ProseMirrorNode[] = [];
+    if (markdown.trim() !== "") {
+      const parsed = parseRichdocMarkdown(markdown, "source", note, literalPunctuation);
+      schema.nodeFromJSON(parsed).forEach((block) => {
+        replacement.push(block);
+      });
+    }
+    const blocks = [
+      ...layout.blocks.slice(0, first),
+      ...replacement,
+      ...layout.blocks.slice(last + 1),
+    ];
+    if (!replacement.every(holdsMarkup)) throw new Error(SHAPE_REFUSAL);
+    return schema.topNodeType.createChecked(
+      null,
+      blocks.length > 0 ? blocks : [schema.nodes.paragraph!.create()],
+    );
+  };
+  // A note holding typed punctuation may have spelled some of it as the proof reading reads it,
+  // so that reading is the fallback where today's would change text outside the edit.
+  const literal = schema.marks[LITERAL_PUNCTUATION]!;
+  const typed = layout.root.rangeHasMark(0, layout.root.content.size, literal);
+  const targets = typed ? [targetOf(false), targetOf(true)] : [targetOf(false)];
+  return () => writeSequenceEdit(writing, layout, targets, { first, last, start, end });
 }
 
 function writeSequenceEdit(
   writing: BodyWriting,
   layout: Layout,
-  asked: ProseMirrorNode,
+  asked: ProseMirrorNode[],
   match: Match,
 ) {
-  const target = storedForm(asked);
   const before = unitsOf(layout.root);
-  const wanted = unitsOf(target);
   const [from, to] = edgesOf(layout, before, match);
-  const kept = middleOf(before, wanted, from, to);
+  const tries = asked.map((each) => {
+    const target = storedForm(each);
+    const wanted = unitsOf(target);
+    return { target, wanted, kept: middleOf(before, wanted, from, to) };
+  });
+  const { target, wanted, kept } = tries.find((each) => each.kept) ?? tries[0]!;
   if (!kept)
     throw new Error(
       columnsChanged(layout.root, target)

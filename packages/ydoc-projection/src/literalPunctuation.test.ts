@@ -245,6 +245,24 @@ describe("a Markdown edit beside literal punctuation", () => {
       }
   });
 
+  it("keeps an escaped slash beside an edit when the note holds typed punctuation elsewhere", () => {
+    for (const [markdown, find, replacement] of [
+      ["a\\\\b\n\n&#42;x&#42;\n", "b", "!"],
+      ["&#42;x&#42;\n\na\\\\b old\n", "old", "new"],
+    ] as const) {
+      const doc = markdownToYDoc(markdown, { literalPunctuation: true });
+      const update = documentEditUpdate(
+        Y.encodeStateAsUpdate(doc),
+        { find, replacement },
+        { keepBlocks: true },
+      );
+      expect(update).toBeDefined();
+      Y.applyUpdate(doc, update!);
+      expect(yDocToMarkdown(doc)).toBe(markdown.replace(find, replacement));
+      doc.destroy();
+    }
+  });
+
   it("finds text after a typed slash", () => {
     for (const [find, replacement] of [
       ["Users", "Admin"],
