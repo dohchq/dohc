@@ -27,6 +27,7 @@ import {
   escapeHighlightMarkdown,
   GFM_TABLE_CELL_BLOCK_SEPARATOR,
   joinSealedBlocks,
+  LITERAL_PUNCTUATION,
   TABLE_CELL_FENCED_CODE,
   TABLE_CELL_INLINE_CODE,
   MarkdownBulletList,
@@ -79,6 +80,8 @@ const PLAIN_TEXT_CONTENT_KIND = "plain-text";
 const PARSE_SENTINEL_RE = /\uE000DOHC_PARSE_\d+\uE001/gu;
 // The block escapes the serializer writes anywhere: references the parser
 // reads as their character wherever they appear.
+// The writer's spellings of literal punctuation that a proof reads back as it.
+const LITERAL_REFERENCES = new Set(["&#42;", "&#95;", "&#96;"]);
 const BLOCK_ESCAPE_CODES = new Set([13, 35, 36, 41, 42, 43, 45, 46, 61, 91, 95, 96, 126, 160]);
 // A block escape, its once-encoded spelling, or a decimal reference to ASCII
 // punctuation, a space, a tab, or a newline, which the serializer writes
@@ -95,6 +98,8 @@ const PARSE_REFERENCE_RE = new RegExp(
 let parseReferences: ReadonlyMap<string, string> = new Map();
 let parseTabs: ReadonlyMap<string, string> = new Map();
 let noteLinks: TokensList["links"] | undefined;
+// While a proof reads literal punctuation, the sentinel put before each character read as it.
+let literalSentinel: string | undefined;
 let rawHtmlMarkup = { lt: "<", gt: ">", used: false };
 
 // Raw HTML and link reference definitions are sealed: the document holds the
@@ -540,6 +545,9 @@ const markdownParser = new Marked({
       if (token?.type === "image") {
         for (const child of token.tokens ?? []) {
           if (child.type === "text") child.text = fileAngles(child.raw);
+          // Alt text is an attribute, which holds no marks.
+          else if (child.type === "escape" && literalSentinel)
+            child.text = child.text.replace(literalSentinel, "");
         }
       }
       return token;
@@ -554,6 +562,17 @@ const markdownParser = new Marked({
 
 const MARK_TOKENS = new Set(["strong", "em", "del", "link", "highlight", "underline"]);
 
+// Reads `\\` as a literal backslash where the writer would spell one so: before punctuation, a
+// reference, or a line break. Any other `\\` keeps its escaped-punctuation atom and its bytes.
+function readLiteralSlash(tokens: Token[], at: number, last: boolean): void {
+  const token = tokens[at]!;
+  if (!literalSentinel || token.type !== "dohcEscape" || token.raw !== "\\\\") return;
+  const next = tokens[at + 1]?.raw ?? "";
+  const reference = /^DOHC_PARSE_\d+/u.exec(next)?.[0];
+  if (last || /^(?:\n|[!-/:-@[-`{-~])/u.test(next) || parseReferences.has(reference ?? ""))
+    tokens[at] = { type: "escape", raw: token.raw, text: `${literalSentinel}\\` };
+}
+
 // Block lexing must protect content tabs from list indentation expansion, but
 // inline lexing must see whitespace when it decides emphasis boundaries.
 class ContentTabLexer<ParserOutput = string, RendererOutput = string> extends Lexer<
@@ -564,9 +583,13 @@ class ContentTabLexer<ParserOutput = string, RendererOutput = string> extends Le
     const source = parseTabs.size ? restoreParseSentinels(src, parseTabs) : src;
     const read = readInline(this, tokens, source, () => super.inlineTokens(source, tokens));
     inlineRuns.add(read);
+    for (let at = 0; at < read.length - 1; at += 1) readLiteralSlash(read, at, false);
     for (const token of read) {
       if (!MARK_TOKENS.has(token.type) || !("tokens" in token)) continue;
-      token.tokens?.forEach((child, at, children) => {
+      token.tokens?.forEach((_, at, children) => {
+        // A mark's last child is followed by its closing delimiter.
+        if (at === children.length - 1) readLiteralSlash(children, at, true);
+        const child = children[at]!;
         const breaks = children[at + 1]?.raw.startsWith("\n");
         if (child.type === "dohcEscape" && child.raw === "\\\\" && !breaks) {
           children[at] = { type: "escape", raw: child.raw, text: "\\" };
@@ -699,17 +722,30 @@ export function formatOneNote(markdown: string, options: NewNoteOptions = {}): Y
 
 let formatOne: Schema | undefined;
 
-/** The schema a format-1 body is written in: the shared one without a link's spelling, which format 1 never stores. */
+/**
+ * The schema a format-1 body is written in: the shared one without a link's spelling or literal
+ * punctuation, which format 1 never stores.
+ */
 export function formatOneSchema(): Schema {
   if (formatOne) return formatOne;
   const link = schema.spec.marks.get("link")!;
   const { spelling: _spelling, ...attrs } = link.attrs ?? {};
   formatOne = new Schema({
     ...schema.spec,
-    marks: schema.spec.marks.update("link", { ...link, attrs }),
+    marks: schema.spec.marks.update("link", { ...link, attrs }).remove(LITERAL_PUNCTUATION),
   });
   return formatOne;
 }
+
+/**
+ * Each reading a witness of a file's text may have been saved under, oldest first: before short
+ * link spellings, since them, and since literal punctuation.
+ */
+export const MARKDOWN_READINGS = [
+  {},
+  { linkSpelling: true },
+  { linkSpelling: true, literalPunctuation: true },
+] as const satisfies readonly NewNoteOptions[];
 
 type NewNoteOptions = {
   clientID?: number;
@@ -717,13 +753,15 @@ type NewNoteOptions = {
   maxElements?: number;
   /** Whether each bare URL, bare email, and angle-bracket link keeps its spelling. */
   linkSpelling?: boolean;
+  /** Whether the spellings the writer gives literal punctuation read back as it. */
+  literalPunctuation?: boolean;
 };
 
 function newNote(markdown: string, options: NewNoteOptions) {
   const usesCrlf = markdown.includes("\r\n");
   const { meta, body, frontmatterSource } = parseFrontmatter(markdown, usesCrlf);
   const tiptapJson = readingLinkSpelling(options.linkSpelling ?? false, () =>
-    parseRichdocMarkdown(body, options.reading),
+    parseRichdocMarkdown(body, options.reading, undefined, options.literalPunctuation),
   );
   // Checked before the Y.Doc is built, which costs far more memory than parsing.
   if (options.maxElements !== undefined && !withinElements(tiptapJson, options.maxElements))
@@ -753,6 +791,7 @@ export function parseRichdocMarkdown(
   markdown: string,
   reading: "source" | "projection" = "source",
   note?: string,
+  literalPunctuation = false,
 ): JSONContent {
   markdown = markdown.replace(/\r\n?/gu, "\n");
   const reservedSentinels = new Set(markdown.match(PARSE_SENTINEL_RE) ?? []);
@@ -829,6 +868,7 @@ export function parseRichdocMarkdown(
     },
   );
   const markup = { lt: reserveSentinel(), gt: reserveSentinel(), used: false };
+  const literal = literalPunctuation ? reserveSentinel() : undefined;
   const markupEntities = [
     [markup.lt, "<"],
     [markup.gt, ">"],
@@ -854,6 +894,7 @@ export function parseRichdocMarkdown(
   );
   parseReferences = entitySentinels;
   parseTabs = projectionTabs;
+  literalSentinel = literal;
   if (note !== undefined) {
     const lexer = new Lexer();
     lexer.blockTokens(note.replace(/\r\n?/gu, "\n"));
@@ -877,20 +918,37 @@ export function parseRichdocMarkdown(
     parseReferences = new Map();
     parseTabs = new Map();
     noteLinks = undefined;
+    literalSentinel = undefined;
     markdownListParseState.references = true;
     rawHtmlMarkup = { lt: "<", gt: ">", used: false };
     writtenLinks = { openers: new Set(), runs: new Map(), length: -1, sentinels: new WeakMap() };
   }
-  return ensureListItemParagraphs(
+  const restored =
     entitySentinels.size || markup.used || projectionTabs.size
       ? restoreBlockEntityParseSentinels(parsed, {
           decodedEntities,
           encodedEntities,
           tagEntities,
           markerWhitespaceEntities,
+          literal,
         })
-      : parsed,
-  );
+      : parsed;
+  return ensureListItemParagraphs(literal ? markLiteralPunctuation(restored, literal) : restored);
+}
+
+// Splits each character the reader put `literal` before into its own text, marked as literal
+// punctuation.
+function markLiteralPunctuation(node: JSONContent, literal: string): JSONContent {
+  node.content = node.content?.flatMap((child) => {
+    if (typeof child.text !== "string") return [markLiteralPunctuation(child, literal)];
+    const [first, ...rest] = child.text.split(literal);
+    const marked = [...(child.marks ?? []), { type: LITERAL_PUNCTUATION }];
+    const texts = [{ ...child, text: first! }];
+    for (const part of rest)
+      texts.push({ ...child, text: part[0]!, marks: marked }, { ...child, text: part.slice(1) });
+    return texts.filter((text) => text.text !== "");
+  });
+  return node;
 }
 
 // A list item's schema starts with a paragraph. Tiptap hands an item whose
@@ -939,6 +997,8 @@ type ParseReferences = {
   decodedEntities: Map<string, string>;
   // Each reference read as its character, inside a tag the text holds.
   tagEntities: Map<string, string>;
+  // Put before each canonical reference read as literal punctuation, while a proof reads it.
+  literal?: string;
 };
 
 // Where a text node sits in its block's tag span, if the block has one.
@@ -997,6 +1057,9 @@ function restoreBlockEntityParseSentinels(
         : node.text.replace(PARSE_SENTINEL_RE, (sentinel, at: number) => {
             const inTag =
               span !== undefined && span.from + at >= span.start && span.from + at < span.end;
+            const spelling = encodedEntities.get(sentinel) ?? "";
+            if (references.literal && !inTag && LITERAL_REFERENCES.has(spelling))
+              return `${references.literal}${decodedEntities.get(sentinel)}`;
             return (
               (inTag ||
               ((at === 0 || node.text![at - 1] === "\n") &&
@@ -1269,12 +1332,15 @@ export function serializeRichdocBody(root: JSONContent): string {
     replaceCharacters(text, characterSentinels, () => reserveToken("CHARACTER"), /[\s\S]+/g);
   const heldCharacters = new Map<string, string>();
   const heldTokens = new Map<string, string>();
-  const holdCharacter = (character: string): string => {
-    const existing = heldTokens.get(character);
+  const literalTokens = new Set<string>();
+  const holdCharacter = (character: string, literal: boolean): string => {
+    const key = literal ? `${LITERAL_PUNCTUATION}${character}` : character;
+    const existing = heldTokens.get(key);
     if (existing) return existing;
     const token = reserveToken("HELD");
-    heldTokens.set(character, token);
+    heldTokens.set(key, token);
     heldCharacters.set(token, character);
+    if (literal) literalTokens.add(token);
     return token;
   };
   const opaque = [reserveToken("MARK"), reserveToken("MARK")] as const;
@@ -1285,7 +1351,9 @@ export function serializeRichdocBody(root: JSONContent): string {
   } as const;
   const formattedBeyondCode = (content: JSONContent[]): boolean =>
     content.some(
-      (node) => node.type === "text" && node.marks?.some((mark) => mark.type !== "code"),
+      (node) =>
+        node.type === "text" &&
+        node.marks?.some((mark) => mark.type !== "code" && mark.type !== LITERAL_PUNCTUATION),
     );
   const holdTypedSyntax = (content: JSONContent[]): JSONContent[] =>
     content.map((node) => {
@@ -1295,18 +1363,52 @@ export function serializeRichdocBody(root: JSONContent): string {
       const syntax = node.marks?.some((mark) => mark.type === "highlight")
         ? /\\=|[*_`\\~=+]/g
         : /[*_`\\~=+]/g;
-      const text = node.text
-        .split(/(DOHC(?:[A-Z_]+_\d+|[A-Z]+\d+))/u)
-        .map((part, index) =>
-          index % 2
-            ? part
-            : part.replace(syntax, (found) =>
-                found.length > 1 ? encodeRaw(found) : holdCharacter(found),
-              ),
-        )
-        .join("");
+      const text = holdText(node.text, syntax, false);
       return text === node.text ? node : { ...node, text };
     });
+  function holdText(text: string, syntax: RegExp, literal: boolean): string {
+    return text
+      .split(/(DOHC(?:[A-Z_]+_\d+|[A-Z]+\d+))/u)
+      .map((part, index) =>
+        index % 2
+          ? part
+          : part.replace(syntax, (found) =>
+              found.length > 1 ? encodeRaw(found) : holdCharacter(found, literal),
+            ),
+      )
+      .join("");
+  }
+  // Literal punctuation leaves the marks the writer reads, so text beside it
+  // stays one run for definitions, block openers, and marks. Its run keeps a
+  // `literal` key through the escapes, which split runs with their keys, and
+  // its characters are held after them.
+  const literalView = (node: JSONContent): JSONContent => {
+    if (!node.marks?.some((mark) => mark.type === LITERAL_PUNCTUATION)) return node;
+    const marks = node.marks.filter((mark) => mark.type !== LITERAL_PUNCTUATION);
+    const code = marks.some((mark) => mark.type === "code");
+    return { ...node, marks, ...(code ? {} : { literal: true }) };
+  };
+  // Each literal run joins the run before and after it when their marks match.
+  const holdLiteral = (content: JSONContent[]): JSONContent[] => {
+    if (!content.some((node) => node.literal)) return content;
+    const held: JSONContent[] = [];
+    let joins = false;
+    for (const { literal, ...node } of content) {
+      if (literal && typeof node.text === "string")
+        node.text = holdText(node.text, /[*_`\\]/g, true);
+      const before = held.at(-1);
+      if (
+        (joins || literal) &&
+        before?.type === "text" &&
+        node.type === "text" &&
+        JSON.stringify(before.marks ?? []) === JSON.stringify(node.marks ?? [])
+      )
+        before.text += node.text ?? "";
+      else held.push(node);
+      joins = Boolean(literal);
+    }
+    return held;
+  };
   // An empty link the parser keeps as the file holds it reads back only from
   // the same bytes, so its `&`, `<`, `>`, and NBSP are written as they are,
   // and so is each line it starts, which no block opener or indent escape
@@ -1380,9 +1482,16 @@ export function serializeRichdocBody(root: JSONContent): string {
     }
 
     const formatted = formattedBeyondCode(node.content ?? []);
-    let content = node.content?.map((child) => visit(child, insideTableCell, node.type));
+    let content = node.content?.map((child) =>
+      literalView(visit(child, insideTableCell, node.type)),
+    );
     if (content?.length) {
-      const definition = node.type === "paragraph" && isDefinitionParagraph(content);
+      const plain = content.every((child) => child.type === "text" && !child.marks?.length);
+      const definition =
+        node.type === "paragraph" &&
+        isDefinitionParagraph(
+          plain ? [{ type: "text", text: content.map((child) => child.text).join("") }] : content,
+        );
       // A short link is written as its exact bytes. Until then every escape
       // passes over it as it does inline code, as the Rust writer does.
       content = content.map((child, index, all) => {
@@ -1424,6 +1533,7 @@ export function serializeRichdocBody(root: JSONContent): string {
       }
       if (insideTableCell) content = content.map(markCellBreaks);
       content = escapeLinkTextBrackets(content, encodeRaw);
+      content = holdLiteral(content);
       if (formatted) content = holdTypedSyntax(content);
       content = content.map((child) =>
         child.marks?.[0]?.attrs?.short
@@ -1496,6 +1606,7 @@ export function serializeRichdocBody(root: JSONContent): string {
   const inlineTokens: InlineTokens = {
     write: writeTokens,
     held: heldCharacters,
+    literal: literalTokens,
     opaque,
     scope,
     starred,

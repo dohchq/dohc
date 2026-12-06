@@ -14,6 +14,8 @@ pub(super) const BOLD_OPEN: char = '\u{e006}';
 pub(super) const BOLD_CLOSE: char = '\u{e007}';
 pub(super) const ITALIC_OPEN: char = '\u{e008}';
 pub(super) const ITALIC_CLOSE: char = '\u{e009}';
+/// Holds literal punctuation, as [`TYPED`] holds other typed text.
+pub(super) const TYPED_LITERAL: char = '\u{e00a}';
 
 const PAIRING_WORK_PER_CELL: usize = 256;
 const PAIRING_MINIMUM_CELLS: usize = 256;
@@ -21,7 +23,7 @@ const PAIRING_WORK_LIMIT: usize = 1 << 21;
 const PAIRING_CELL_LIMIT: usize = 1 << 16;
 
 pub(super) fn is_marker(character: char) -> bool {
-    (OPAQUE_OPEN..=ITALIC_CLOSE).contains(&character)
+    (OPAQUE_OPEN..=TYPED_LITERAL).contains(&character)
 }
 
 pub(super) fn written_len(text: &str) -> usize {
@@ -55,7 +57,7 @@ pub(super) fn hold_typed(text: &str, highlighted: bool) -> String {
     let mut characters = text.chars();
     while let Some(character) = characters.next() {
         match character {
-            LITERAL => {
+            LITERAL | TYPED_LITERAL => {
                 held.push(character);
                 held.extend(characters.next());
                 continue;
@@ -71,12 +73,41 @@ pub(super) fn hold_typed(text: &str, highlighted: bool) -> String {
     held
 }
 
+/// Holds each `*`, `_`, backtick, and backslash `literal` picks, in order, as literal
+/// punctuation. One a block escape already wrote after its backslash, in opaque text, still
+/// takes its turn.
+pub(super) fn hold_literal(text: &str, mut literal: impl FnMut() -> bool) -> String {
+    let mut held = String::with_capacity(text.len());
+    let (mut depth, mut escape) = (0usize, false);
+    let mut characters = text.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            LITERAL => {
+                held.push(character);
+                held.extend(characters.next());
+                continue;
+            }
+            OPAQUE_OPEN => (depth, escape) = (depth + 1, true),
+            OPAQUE_CLOSE => depth = depth.saturating_sub(1),
+            '*' | '_' | '`' | '\\' if depth > 0 => {
+                if !std::mem::take(&mut escape) {
+                    literal();
+                }
+            }
+            '*' | '_' | '`' | '\\' if literal() => held.push(TYPED_LITERAL),
+            _ => escape = false,
+        }
+        held.push(character);
+    }
+    held
+}
+
 pub(super) fn resolved(text: &str) -> String {
     let mut written = String::with_capacity(text.len());
     let mut characters = text.chars();
     while let Some(character) = characters.next() {
         match character {
-            TYPED | LITERAL => written.extend(characters.next()),
+            TYPED | TYPED_LITERAL | LITERAL => written.extend(characters.next()),
             _ if is_marker(character) => {}
             _ => written.push(character),
         }
@@ -179,6 +210,7 @@ enum Cell {
     Held {
         character: char,
         at: usize,
+        literal: bool,
     },
     Opaque {
         written: String,
@@ -197,7 +229,7 @@ enum Side {
 }
 
 pub(super) fn write_held_characters(markdown: String, judged: bool) -> ProjectionResult<Written> {
-    let holds = markdown.contains(TYPED);
+    let holds = markdown.contains([TYPED, TYPED_LITERAL]);
     let addresses =
         judged && (markdown.contains("++") || markdown.contains("==")) && markdown.contains("](");
     let (decided, strands) = if holds || addresses || (judged && markdown.contains(['*', '_', '~']))
@@ -228,7 +260,7 @@ pub(super) fn write_held_characters(markdown: String, judged: bool) -> Projectio
                     written.push(literal)?;
                 }
             }
-            TYPED => {
+            typed @ (TYPED | TYPED_LITERAL) => {
                 let held = characters.next().expect("a held character follows");
                 match decided
                     .as_ref()
@@ -239,7 +271,10 @@ pub(super) fn write_held_characters(markdown: String, judged: bool) -> Projectio
                             push_held(&mut written, character)?;
                         }
                     }
-                    None if MARKERS.contains(&held) => {
+                    // Past the work bound, literal punctuation, whose role nothing proved, is
+                    // written in a spelling that reads back as text anywhere.
+                    None if typed == TYPED_LITERAL && held == '\\' => written.push_str("\\\\")?,
+                    None if MARKERS.contains(&held) || typed == TYPED_LITERAL => {
                         written.push_str(&format!("&#{};", u32::from(held)))?;
                     }
                     _ => push_held(&mut written, held)?,
@@ -291,6 +326,7 @@ fn closes_in_address(cells: &[Cell]) -> bool {
 
 fn decide(cells: &[Cell], holds: bool) -> Option<(Vec<Option<String>>, bool)> {
     let mut escaped = vec![false; cells.len()];
+    escape_literal_beside_bare(cells, &mut escaped);
     escape_backticks_beside_code(cells, &mut escaped);
     escape_marker_runs(cells, &mut escaped);
     let mut pairing = Pairing::new(cells, escaped);
@@ -301,7 +337,7 @@ fn decide(cells: &[Cell], holds: bool) -> Option<(Vec<Option<String>>, bool)> {
     let escaped = pairing.escaped;
     let mut decided = Vec::new();
     for (index, cell) in cells.iter().enumerate() {
-        let Cell::Held { character, at } = *cell else {
+        let Cell::Held { character, at, .. } = *cell else {
             continue;
         };
         let decision = if escaped[index] {
@@ -319,6 +355,55 @@ fn decide(cells: &[Cell], holds: bool) -> Option<(Vec<Option<String>>, bool)> {
     Some((decided, strands))
 }
 
+// Spelling one typed `*`, `_` or backtick as a reference changes how the bare ones beside it
+// pair, so where the block shows the same character bare, every typed copy is a reference.
+// One touching a formatting delimiter is left to the pairing, as a reference there can end the
+// formatting.
+fn escape_literal_beside_bare(cells: &[Cell], escaped: &mut [bool]) {
+    let mut bare = HashSet::new();
+    for cell in cells {
+        match *cell {
+            Cell::Delimiter(character, _)
+            | Cell::Held {
+                character,
+                literal: false,
+                ..
+            } => {
+                bare.insert(character);
+            }
+            Cell::Text {
+                first: Shown::Character('`'),
+                ..
+            } => {
+                bare.insert('`');
+            }
+            _ => {}
+        }
+    }
+    let delimits = |index: Option<usize>| {
+        matches!(
+            index.and_then(|index| cells.get(index)),
+            Some(Cell::Delimiter(..))
+        )
+    };
+    for (index, cell) in cells.iter().enumerate() {
+        if let Cell::Held {
+            character,
+            literal: true,
+            ..
+        } = *cell
+        {
+            if character != '\\'
+                && bare.contains(&character)
+                && !delimits(index.checked_sub(1))
+                && !delimits(Some(index + 1))
+            {
+                escaped[index] = true;
+            }
+        }
+    }
+}
+
 fn holds_past_cell_limit(markdown: &str) -> bool {
     let mut held = 0usize;
     let mut characters = markdown.chars();
@@ -327,7 +412,7 @@ fn holds_past_cell_limit(markdown: &str) -> bool {
             LITERAL => {
                 characters.next();
             }
-            TYPED => {
+            TYPED | TYPED_LITERAL => {
                 held += 1;
                 if held > PAIRING_CELL_LIMIT {
                     return true;
@@ -358,7 +443,7 @@ fn cells_of(markdown: &str) -> Option<Vec<Cell>> {
             return None;
         }
         let written = match character {
-            TYPED => {
+            typed @ (TYPED | TYPED_LITERAL) => {
                 let held = characters.next().expect("a held character follows");
                 if depth > 0 {
                     opaque.push(held);
@@ -367,6 +452,7 @@ fn cells_of(markdown: &str) -> Option<Vec<Cell>> {
                     cells.push(Cell::Held {
                         character: held,
                         at,
+                        literal: typed == TYPED_LITERAL,
                     });
                 }
                 at += 1;
@@ -523,7 +609,8 @@ fn escapes_next(cells: &[Cell], escaped: &[bool], index: usize) -> bool {
     }
     match char_after(cells, escaped, index + 1, cells.len()) {
         Some(Shown::Reference) => true,
-        Some(Shown::Character(next)) => next.is_ascii_punctuation(),
+        // Before a newline, a backslash would make a hard break.
+        Some(Shown::Character(next)) => next.is_ascii_punctuation() || next == '\n',
         None => false,
     }
 }

@@ -47,7 +47,7 @@ describe("the nodes the engine's Markdown writer spends reading a format-2 body"
       update: string;
       engineNodes: number;
     }[];
-    expect(written).toHaveLength(24);
+    expect(written).toHaveLength(25);
     for (const { name, update, engineNodes } of written)
       expect([name, bodySequenceEngineNodes(opened(update))]).toEqual([name, engineNodes]);
   });

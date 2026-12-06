@@ -269,11 +269,11 @@ fn each_shared_note_a_successor_takes_gives_the_pinned_bytes() {
         }
         updates.extend(first.update);
     }
-    assert_eq!(markdown.len(), 25);
+    assert_eq!(markdown.len(), 26);
     assert_eq!(
         (crate::hex_sha256(&updates), not_format_two),
         (
-            "798889a66eddd06d9335be6a0cb6df3c6bbc8171bcd11ea14f8c04d3ad729a4e".to_owned(),
+            "379891a43e5ee985e6cfc424ae17d6df40b5341d18389e54c68acacb66401ace".to_owned(),
             [
                 "lists, a to-do, a callout and an uneven table",
                 "values and paths a reader must repair",

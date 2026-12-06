@@ -238,7 +238,16 @@ describe("the names intake goes by", () => {
   it("are the format's: marks, a boundary's attributes, each inline item's, and a record's", () => {
     const names = bodySequenceNames();
     expect([...names.marks].sort()).toEqual(
-      ["bold", "code", "highlight", "italic", "link", "strike", "underline"].sort(),
+      [
+        "bold",
+        "code",
+        "highlight",
+        "italic",
+        "link",
+        "literalPunctuation",
+        "strike",
+        "underline",
+      ].sort(),
     );
     expect([...names.boundaryAttributes].sort()).toEqual(
       ["language", "level", "path", "source", "tex", "type"].sort(),
