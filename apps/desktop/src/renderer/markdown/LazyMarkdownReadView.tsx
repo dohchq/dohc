@@ -44,7 +44,7 @@ export function LazyMarkdownReadView(
           />
         }
       >
-        <View key={attempt} {...viewProps} />
+        <View key={attempt} {...viewProps} documentKey={viewProps.documentKey ?? resetKey} />
       </PreloadableFallback>
     </ErrorBoundary>
   );
