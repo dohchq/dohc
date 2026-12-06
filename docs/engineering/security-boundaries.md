@@ -392,6 +392,26 @@ Member's own limit and never the owner's.
 See the [Member phone read tests](../../services/sync-relay/src/accountOperationRoutes.test.ts)
 and the [joined workspace list tests](../../services/sync-relay/src/accountWorkspaceRoutes.test.ts).
 
+## A phone reads and sends account direct messages
+
+Direct messages between two accounts on a server (`/sync/direct/*`) belong to no workspace and take
+a cookie-less Bearer account session (`resolvePhoneCapableAccountSession`, desktop or phone).
+Browser cookies remain refused with 404.
+
+To start a new direct message from a workspace's member list, `GET /sync/:workspaceId/members`
+accepts a phone Bearer session only when the account belongs to the workspace and that person's own
+`Show on phone` is on for it (rechecked after async display-name lookups). Hidden, unowned, deleted,
+or non-member workspaces answer 404, and every member mutation route still refuses phone sessions
+with 401. Picking a person by `{ workspaceId, memberId }` on `/sync/direct/resolve` or
+`/sync/direct/send` enforces the same `Show on phone` check for phone sessions; existing
+conversations reached by `conversationId` stay accessible regardless of workspace visibility.
+
+Sending a new direct message queues an APNs push delivery for the recipient under the `dm` alert
+category when the recipient has not blocked the sender and has not muted direct-message alerts.
+Delivery rechecks the phone session, block status, read mark, and alert preferences before sending.
+See the [phone session tests](../../services/sync-relay/src/phoneSessions.test.ts) and the
+[direct message tests](../../services/sync-relay/src/directMessages.test.ts).
+
 ## Dataset hosts commit authority
 
 A transactional dataset's checkpoint and committed journal are authoritative.

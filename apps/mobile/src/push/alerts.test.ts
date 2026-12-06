@@ -884,4 +884,18 @@ describe("a tapped alert", () => {
     expect(await tapped).toBe("home");
     expect(workspaces.state()).toMatchObject({ workspaces: [{ showOnPhone: false }] });
   });
+
+  it("routes a direct message push tap straight to the conversation without needing workspaces", async () => {
+    const { signIn } = tapping();
+    const directData = { generation: 4, directConversationId: "dm-conv-1", messageId: "m-1" };
+    expect(alertTarget(directData, 4, [])).toEqual({
+      kind: "direct",
+      conversationId: "dm-conv-1",
+    });
+    expect(alertTarget(directData, 5, [])).toBeNull();
+    expect(await openTap(signIn, directData, () => 4, null)).toEqual({
+      kind: "direct",
+      conversationId: "dm-conv-1",
+    });
+  });
 });

@@ -50,7 +50,11 @@ import {
   initializePushRevokedSessionSchema,
   initializePushSchema,
 } from "./pushSchema";
-import { initializeNativePushDeliveries, initializePushDeliveries } from "./pushDeliveries";
+import {
+  initializeDirectPushDeliveries,
+  initializeNativePushDeliveries,
+  initializePushDeliveries,
+} from "./pushDeliveries";
 import { initializePushPreferencesSchema } from "./pushPreferences";
 import {
   LINK_DISCUSSION_NAME_CODE_POINT_LIMIT,
@@ -1736,6 +1740,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializeOwnerAppRollback(db);
   initializeLinkPublicationMoves(db);
   initializeDirectMessageSchema(db);
+  initializeDirectPushDeliveries(db);
   initializeGroupRuleSchema(db);
   initializeDeletedMessageSchema(db);
   initializeWorkspaceSecretSchema(db);

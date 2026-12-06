@@ -1,6 +1,6 @@
 import { chatWords as messageWords } from "@dohc/interface-words/notices";
 import { SymbolView } from "expo-symbols";
-import { CircleAlert } from "lucide-react-native";
+import { Ban, CircleAlert } from "lucide-react-native";
 import { memo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { AgentMark } from "../AgentMark";
@@ -30,18 +30,19 @@ export const ChatRow = memo(function ChatRow({
   // An agent that gave no name is "Agent", as on the desktop.
   const name = row.kind === "agent" && row.name.trim() === "" ? chatWords.unnamedAgent : row.name;
   const tone = textTone(row, theme);
+  const quiet = Boolean(row.muted || row.blocked);
   return (
     <Pressable
       {...press.handlers}
       android_ripple={ripple(theme)}
       style={[styles.row, press.pressed && { backgroundColor: theme.panel2 }]}
       accessibilityRole="button"
-      accessibilityLabel={`${name}${row.kind === "agent" ? (row.connected ? ", connected agent" : ", agent") : ""}${row.unread ? ", unread" : ""}${row.count ? `, ${row.count} new` : ""}${row.muted ? ", muted" : ""}${row.unsent ? `, ${messageWords.unsentInChat}` : ""}`}
+      accessibilityLabel={`${name}${row.kind === "agent" ? (row.connected ? ", connected agent" : ", agent") : ""}${row.unread ? ", unread" : ""}${row.count ? `, ${row.count} new` : ""}${row.blocked ? ", blocked" : row.muted ? ", muted" : ""}${row.unsent ? `, ${messageWords.unsentInChat}` : ""}`}
     >
       <Leading row={row} theme={theme} pressed={press.pressed} />
       <Text
         numberOfLines={1}
-        style={[styles.name, { color: tone, fontWeight: row.unread && !row.muted ? "700" : "400" }]}
+        style={[styles.name, { color: tone, fontWeight: row.unread && !quiet ? "700" : "400" }]}
       >
         {name}
       </Text>
@@ -50,7 +51,11 @@ export const ChatRow = memo(function ChatRow({
           <CircleAlert size={17} color={theme.danger} strokeWidth={2} />
         </View>
       ) : null}
-      {row.muted ? (
+      {row.blocked ? (
+        <View style={styles.trailing}>
+          <Ban size={15} color={theme.subtle} strokeWidth={2} />
+        </View>
+      ) : row.muted ? (
         <View style={styles.trailing}>
           <SymbolView
             name="bell.slash"
@@ -60,7 +65,7 @@ export const ChatRow = memo(function ChatRow({
           />
         </View>
       ) : null}
-      {row.unread && !row.muted && !row.count ? (
+      {row.unread && !quiet && !row.count ? (
         <View style={styles.trailing}>
           <View style={[styles.dot, { backgroundColor: theme.ink }]} />
         </View>
@@ -123,7 +128,7 @@ function Leading({ row, theme, pressed }: { row: ChatRowData; theme: Theme; pres
 }
 
 function textTone(row: ChatRowData, theme: Theme) {
-  if (row.muted) return theme.subtle;
+  if (row.muted || row.blocked) return theme.subtle;
   return row.unread ? theme.ink : theme.muted;
 }
 

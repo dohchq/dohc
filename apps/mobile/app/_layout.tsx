@@ -216,6 +216,18 @@ export default function RootLayout() {
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
           <Stack.Screen name="checks" options={{ title: "dohc checks" }} />
           <Stack.Screen name="chat/[id]" />
+          <Stack.Screen name="direct/[id]" />
+          <Stack.Screen
+            name="direct-new"
+            options={{
+              presentation: "formSheet",
+              sheetAllowedDetents: [0.65, 1],
+              sheetGrabberVisible: true,
+              sheetCornerRadius: sheetCorner,
+              headerShown: false,
+              contentStyle: sheetContent,
+            }}
+          />
           {/* An agent's card: a sheet that fits its lines and closes by swiping down or tapping outside it. */}
           <Stack.Screen
             name="agent-card"

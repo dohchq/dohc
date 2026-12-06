@@ -88,6 +88,7 @@ type DirectRouteStorage = Pick<
   | "markDirectRead"
   | "setDirectBlock"
   | "directRevision"
+  | "showsOnPhone"
 >;
 
 function parsePick(value: unknown): DirectMemberPick {
@@ -138,8 +139,14 @@ export function createDirectMessageRoutes(options: {
     for (const userId of userIds) activity.wake(directWaitGroup(userId));
   };
 
-  const resolve = (userId: string, input: Record<string, unknown>) => {
-    const other = storage.resolveDirectPick(userId, parsePick(input.person));
+  const resolve = (
+    actor: { userId: string; clientKind?: string },
+    input: Record<string, unknown>,
+  ) => {
+    const pick = parsePick(input.person);
+    if (actor.clientKind === "phone" && !storage.showsOnPhone(actor.userId, pick.workspaceId))
+      throw notFound();
+    const other = storage.resolveDirectPick(actor.userId, pick);
     if (!other) throw notFound();
     return other;
   };
@@ -147,7 +154,7 @@ export function createDirectMessageRoutes(options: {
   return async function respondToDirectMessages(
     request: Request,
     route: DirectMessageRoute,
-    actor: { userId: string },
+    actor: { userId: string; clientKind?: string },
   ): Promise<Response> {
     const { userId } = actor;
     const url = new URL(request.url);
@@ -170,7 +177,7 @@ export function createDirectMessageRoutes(options: {
       }
       case "direct-resolve": {
         if (request.method !== "POST") throw relayError("method_not_allowed");
-        const other = resolve(userId, await readJsonObject(request));
+        const other = resolve(actor, await readJsonObject(request));
         const person = storage.directPerson(userId, other);
         const body: DirectResolution = {
           conversationId: storage.findDirectConversation(userId, other),
@@ -191,7 +198,7 @@ export function createDirectMessageRoutes(options: {
           if (!isDirectId(input.conversationId)) throw badRequest("conversationId is invalid");
           target = { conversationId: input.conversationId };
         } else {
-          target = { personId: resolve(userId, input) };
+          target = { personId: resolve(actor, input) };
         }
         const result = storage.sendDirectMessage({
           callerUserId: userId,
