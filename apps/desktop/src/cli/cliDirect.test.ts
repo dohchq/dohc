@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -77,6 +77,19 @@ function makeHarness(
       more: false,
     })),
     send: vi.fn(async ({ conversationId }) => ({ conversationId, seq: 3 })),
+    uploadAttachment: vi.fn(async (_viewer, input) => ({
+      attachmentId: `att_${input.filename.replace(/[^A-Za-z0-9]/g, "_")}`,
+      filename: input.filename,
+      mimeType: input.mimeType ?? "application/octet-stream",
+      byteLength: input.bytes.byteLength,
+      sha256: "a".repeat(64),
+      previewable: input.mimeType === "image/png",
+    })),
+    deleteStagedAttachment: vi.fn(async () => undefined),
+    downloadAttachment: vi.fn(async () => ({
+      bytes: new Uint8Array([1, 2, 3, 4]),
+      mimeType: "application/pdf",
+    })),
     read: vi.fn(async () => undefined),
     block: vi.fn(async () => undefined),
   };
@@ -305,6 +318,135 @@ describe("CLI direct message verbs", () => {
     expect(await h.send("directList", { cwd: "/outside", actor: "human" })).toMatchObject({
       ok: true,
       result: { ok: false, reason: expect.stringMatching(/Sign in/) },
+    });
+  });
+
+  it("stages and sends local files via directSend and downloads attachments safely via directAttachment", async () => {
+    const dir = await makeTempDir();
+    const notePath = join(dir, "notes.txt");
+    await writeFile(notePath, "hello attachment");
+    const h = makeHarness({ allowed: true });
+
+    const sent = await h.send("directSend", {
+      cwd: dir,
+      actor: "human",
+      conversationId: "conv_1",
+      body: "",
+      files: ["notes.txt"],
+    });
+    expect(sent).toMatchObject({
+      ok: true,
+      result: { ok: true, conversationId: "conv_1", seq: 3 },
+    });
+    expect(h.direct.uploadAttachment).toHaveBeenCalledWith(
+      { viewerId: "ann", scope: "c".repeat(64) },
+      expect.objectContaining({ filename: "notes.txt", mimeType: "text/plain" }),
+    );
+    expect(h.direct.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: "conv_1",
+        body: "",
+        attachmentIds: ["att_notes_txt"],
+      }),
+    );
+
+    const outPath = join(dir, "saved.pdf");
+    const dl = await h.send("directAttachment", {
+      cwd: dir,
+      actor: "human",
+      conversationId: "conv_1",
+      attachmentId: "att_1",
+      outPath: "saved.pdf",
+    });
+    expect(dl).toMatchObject({
+      ok: true,
+      result: {
+        ok: true,
+        conversationId: "conv_1",
+        attachmentId: "att_1",
+        outPath,
+        byteLength: 4,
+        mimeType: "application/pdf",
+      },
+    });
+    expect(await readFile(outPath)).toEqual(Buffer.from([1, 2, 3, 4]));
+  });
+
+  it("refuses directAttachment symlink targets and enforces opt-in, active-run, and share gates", async () => {
+    const dir = await makeTempDir();
+    const realFile = join(dir, "real.txt");
+    const linkFile = join(dir, "link.txt");
+    await writeFile(realFile, "keep");
+    let symlinkCreated = true;
+    try {
+      await symlink(realFile, linkFile);
+    } catch {
+      symlinkCreated = false;
+    }
+
+    const h = makeHarness({ allowed: true });
+    if (symlinkCreated) {
+      const symRes = await h.send("directAttachment", {
+        cwd: dir,
+        actor: "human",
+        conversationId: "conv_1",
+        attachmentId: "att_1",
+        outPath: linkFile,
+      });
+      expect(symRes).toMatchObject({
+        ok: true,
+        result: { ok: false, reason: expect.stringMatching(/symlink/i) },
+      });
+      expect(h.direct.downloadAttachment).not.toHaveBeenCalled();
+    }
+
+    // Opt-in off
+    h.setAllowed(false);
+    expect(
+      await h.send("directAttachment", {
+        cwd: dir,
+        actor: "human",
+        conversationId: "conv_1",
+        attachmentId: "att_1",
+        outPath: join(dir, "blocked.bin"),
+      }),
+    ).toMatchObject({ ok: true, result: { ok: false } });
+
+    // Active agent run
+    h.setAllowed(true);
+    h.setRunning(true);
+    expect(
+      await h.send("directAttachment", {
+        cwd: dir,
+        actor: "human",
+        conversationId: "conv_1",
+        attachmentId: "att_1",
+        outPath: join(dir, "blocked2.bin"),
+      }),
+    ).toMatchObject({
+      ok: true,
+      result: { ok: false, reason: expect.stringMatching(/agent run/i) },
+    });
+
+    // Share context refused
+    h.setRunning(false);
+    const shareDir = join(dir, "received-share");
+    await mkdir(shareDir, { recursive: true });
+    const hShare = makeHarness({
+      allowed: true,
+      workspaces: [{ workspaceId: "ws-share", rootPath: shareDir, readOnly: true }],
+    });
+    expect(
+      await hShare.send("directAttachment", {
+        cwd: shareDir,
+        actor: "human",
+        conversationId: "conv_1",
+        attachmentId: "att_1",
+        outPath: join(dir, "blocked3.bin"),
+      }),
+    ).toMatchObject({
+      ok: true,
+      result: { ok: false, reason: expect.stringMatching(/shared|received share/i) },
     });
   });
 });

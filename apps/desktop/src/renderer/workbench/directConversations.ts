@@ -1,9 +1,11 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { actorHueSlot } from "@dohc/workspace-contracts/actor-presentation";
-import type {
-  DirectConversation,
-  DirectMessage,
-  DirectPerson,
+import {
+  DIRECT_ATTACHMENT_REMOVED_BODY,
+  directAttachmentSummary,
+  type DirectConversation,
+  type DirectMessage,
+  type DirectPerson,
 } from "@dohc/security-contract/direct-messages";
 import type { ChatMessageRecord, DohcDesktopBridge } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
@@ -30,6 +32,7 @@ export type DirectListState =
       viewerId: string;
       scope: string;
       conversations: readonly DirectConversation[];
+      revision: number;
       offline: boolean;
       failure: string | null;
     }
@@ -71,7 +74,10 @@ export function createDirectStore(api: Api) {
   const handedOff = new Set<(key: string) => void>();
   // Conversations New message handed over to whose composer hasn't taken focus yet.
   const focusOn = new Set<string>();
-  const unsent = new Map<string, { messageId: string; body: string }>();
+  const unsent = new Map<
+    string,
+    { messageId: string; body: string; attachmentIds: readonly string[] }
+  >();
   // What each conversation last showed, so it shows again at once while it reads.
   const shown = new Map<string, DirectShown>();
   // Why the last send failed, until a send works. A list read that fails the same way files no notice of its own.
@@ -121,6 +127,7 @@ export function createDirectStore(api: Api) {
               viewerId: result.viewerId,
               scope: result.scope,
               conversations,
+              revision: result.revision ?? (state.status === "ready" ? state.revision : 0),
               offline: result.offline === true,
               failure: null,
             });
@@ -251,12 +258,18 @@ export function createDirectStore(api: Api) {
       handedOff.add(listener);
       return () => handedOff.delete(listener);
     },
-    /** The id to send `body` with: the failed send's id when the words are the same. */
-    messageIdFor(key: string, body: string): string {
+    /** The id to send `body` + ordered `attachmentIds` with: reuses a failed send's id only when both match. */
+    messageIdFor(key: string, body: string, attachmentIds: readonly string[] = []): string {
       const failed = unsent.get(key);
-      if (failed && failed.body === body) return failed.messageId;
+      if (
+        failed &&
+        failed.body === body &&
+        failed.attachmentIds.length === attachmentIds.length &&
+        failed.attachmentIds.every((id, index) => id === attachmentIds[index])
+      )
+        return failed.messageId;
       const messageId = crypto.randomUUID().replaceAll("-", "");
-      unsent.set(key, { messageId, body });
+      unsent.set(key, { messageId, body, attachmentIds: [...attachmentIds] });
       return messageId;
     },
     sent(key: string, messageId: string): void {
@@ -329,6 +342,38 @@ export function directPresentation(personId: string, viewerId: string | null) {
   return personId === viewerId ? ownPresentation : relayPresentation(actorHueSlot(personId));
 }
 
+/** Suppresses the relay's fallback attachment summary when attachment chips render it directly. */
+export function directDisplayBody(message: Pick<DirectMessage, "body" | "attachments">): string {
+  const attachments = message.attachments;
+  if (
+    attachments &&
+    attachments.length > 0 &&
+    message.body === directAttachmentSummary(attachments)
+  )
+    return "";
+  return message.body;
+}
+
+/** Updates a message list locally after an attachment is deleted. */
+export function removeDirectAttachment(
+  messages: readonly DirectMessage[],
+  attachmentId: string,
+): DirectMessage[] {
+  return messages.map((message) => {
+    const prev = message.attachments;
+    if (!prev || !prev.some((entry) => entry.attachmentId === attachmentId)) return message;
+    const next = prev.filter((entry) => entry.attachmentId !== attachmentId);
+    const wasFallback = message.body === "" || message.body === directAttachmentSummary(prev);
+    const body = wasFallback
+      ? next.length > 0
+        ? directAttachmentSummary(next)
+        : DIRECT_ATTACHMENT_REMOVED_BODY
+      : message.body;
+    const { attachments: _removed, ...rest } = message;
+    return next.length > 0 ? { ...rest, body, attachments: next } : { ...rest, body };
+  });
+}
+
 /** A direct message as the chat list draws it. */
 export function directMessageRecord(
   conversationId: string,
@@ -345,7 +390,7 @@ export function directMessageRecord(
     // server named them or this window just sent them.
     authorDisplayName: self ? "You" : (message.authorName ?? "Someone"),
     authorUserId: message.authorId,
-    body: message.body,
+    body: directDisplayBody(message),
     createdAtMs: message.createdAtMs,
   };
 }

@@ -20,7 +20,7 @@ import {
   DIRECT_CACHE_MAX_MESSAGES_PER_CONVERSATION,
   type DirectCacheStore,
 } from "./directCacheStore";
-import { createDirectMessages, directScope } from "./directMessages";
+import { createDirectMessages, directScope, writeDirectAttachmentFile } from "./directMessages";
 
 interface Account {
   relayUrl?: string;
@@ -758,6 +758,153 @@ describe("desktop direct message offline cache", () => {
       expect(listedNotifications).toBeGreaterThan(notificationsBeforeRefresh);
     } finally {
       stop();
+    }
+  });
+
+  it("uploads, deletes staged, sends via send-attached, previews CSP-safe rasters with session fencing, deletes attachments, and preserves attachments in offline cache", async () => {
+    const dir = await makeTempDir();
+    const cache = createDirectCacheStore({ directory: () => dir });
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+    const photo = {
+      attachmentId: "att_png",
+      filename: "cat.png",
+      mimeType: "image/png",
+      byteLength: pngBytes.byteLength,
+      sha256: "a".repeat(64),
+      previewable: true,
+    };
+    let generation = 1;
+    let offline = false;
+    const requests: Array<{ path: string; method: string; body?: unknown }> = [];
+    const viewer = { viewerId: ANN.userId, scope: directScope(ANN) };
+
+    const service = createDirectMessages<Account>({
+      credentials: async () => ANN,
+      sessionGeneration: () => generation,
+      cache,
+      relayResponse: async (_creds, path, init) => {
+        if (offline) throw new TypeError("fetch failed");
+        requests.push({
+          path,
+          method: init.method ?? "GET",
+          body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
+        });
+        if (path === "/sync/direct/attachments" && init.method === "POST")
+          return Response.json(photo);
+        if (path === "/sync/direct/attachments/att_png" && init.method === "DELETE")
+          return Response.json({ ok: true });
+        if (path === "/sync/direct/send-attached" && init.method === "POST")
+          return Response.json({ conversationId: "c1", seq: 4 });
+        if (path === "/sync/direct/conversations/c1/attachments/att_png" && init.method === "GET")
+          return new Response(pngBytes, { headers: { "content-type": "image/png" } });
+        if (path === "/sync/direct/conversations/c1/attachments/att_bad" && init.method === "GET")
+          return new Response(new Uint8Array([1, 2, 3]), {
+            headers: { "content-type": "image/png" },
+          });
+        if (
+          path === "/sync/direct/conversations/c1/attachments/att_png" &&
+          init.method === "DELETE"
+        )
+          return Response.json({ ok: true });
+        if (path === "/sync/direct/conversations/c1/messages")
+          return Response.json({
+            conversationId: "c1",
+            messages: [
+              {
+                seq: 4,
+                messageId: "m4",
+                authorId: "ann",
+                authorName: "Ann",
+                body: "Photo: cat.png",
+                createdAtMs: 4000,
+                attachments: [photo],
+              },
+            ],
+            more: false,
+          });
+        return Response.json({ error: "not found" }, { status: 404 });
+      },
+      changed: () => undefined,
+      listedChanged: () => undefined,
+    });
+
+    const uploaded = await service.uploadAttachment(viewer, {
+      filename: "cat.png",
+      mimeType: "image/png",
+      bytes: pngBytes,
+    });
+    expect(uploaded).toEqual(photo);
+
+    await service.deleteStagedAttachment(viewer, "att_png");
+    const sent = await service.send({
+      viewer,
+      conversationId: "c1",
+      messageId: "m4",
+      body: "",
+      attachmentIds: ["att_png"],
+    });
+    expect(sent).toEqual({ conversationId: "c1", seq: 4 });
+    expect(requests.find((r) => r.path === "/sync/direct/send-attached")?.body).toEqual({
+      conversationId: "c1",
+      messageId: "m4",
+      body: "",
+      attachmentIds: ["att_png"],
+    });
+
+    // CSP-safe data URL preview succeeds for real PNG bytes and rejects fake magic bytes.
+    const preview = await service.previewAttachment(viewer, "c1", "att_png");
+    expect(preview.dataUrl.startsWith("data:image/png;base64,")).toBe(true);
+    await expect(service.previewAttachment(viewer, "c1", "att_bad")).rejects.toThrow(/preview/i);
+
+    // Offline cache preserves attachments cleanly.
+    await service.history(viewer, "c1");
+    offline = true;
+    const cached = await service.history(viewer, "c1");
+    expect(cached.offline).toBe(true);
+    expect(cached.messages[0]?.attachments).toEqual([photo]);
+
+    // Deleting attachment hits conversation attachment endpoint.
+    offline = false;
+    await service.deleteAttachment(viewer, "c1", "att_png");
+    expect(
+      requests.some(
+        (r) =>
+          r.path === "/sync/direct/conversations/c1/attachments/att_png" && r.method === "DELETE",
+      ),
+    ).toBe(true);
+
+    // Session generation fence rejects an in-flight download that lands after account change.
+    let releaseDownload!: () => void;
+    const fencedService = createDirectMessages<Account>({
+      credentials: async () => ANN,
+      sessionGeneration: () => generation,
+      relayResponse: async () => {
+        await new Promise<void>((resolve) => {
+          releaseDownload = resolve;
+        });
+        return new Response(pngBytes, { headers: { "content-type": "image/png" } });
+      },
+      changed: () => undefined,
+      listedChanged: () => undefined,
+    });
+    const pendingPreview = fencedService.previewAttachment(viewer, "c1", "att_png");
+    await vi.waitFor(() => expect(releaseDownload).toBeDefined());
+    generation += 1;
+    releaseDownload();
+    await expect(pendingPreview).rejects.toThrow(/signed in as someone else/i);
+
+    // Atomic file write refuses symlink destination.
+    const target = join(dir, "real.bin");
+    const link = join(dir, "link.bin");
+    await writeFile(target, "keep");
+    let linked = true;
+    try {
+      await symlink(target, link);
+    } catch {
+      linked = false;
+    }
+    if (linked) {
+      await expect(writeDirectAttachmentFile(link, pngBytes)).rejects.toThrow(/symlink/i);
     }
   });
 });

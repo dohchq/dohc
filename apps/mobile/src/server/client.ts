@@ -351,6 +351,14 @@ export interface ServerClient {
     body?: unknown,
     options?: SendOptions,
   ): Promise<T>;
+  /** Sends raw binary bytes with custom headers and parses a JSON response. */
+  upload?<T>(
+    path: string,
+    read: (body: unknown) => T | null,
+    bytes: Uint8Array,
+    headers: Readonly<Record<string, string>>,
+    options?: SendOptions,
+  ): Promise<T>;
   /** Sends a request with the sign-in's Bearer token and returns raw response bytes, bounded by `maxBytes`. */
   bytes(
     method: Method,
@@ -482,6 +490,48 @@ export function createServerClient(options: {
         const value = read(answer.body);
         if (value === null) throw new ServerError("invalid", answer.status);
         return value;
+      });
+    },
+    upload(path, read, bytes, headers, request) {
+      return withScopedSignals([options.signal, request?.signal], async (signal) => {
+        const started = Date.now();
+        const headerTimeout = effectiveTimeout(request?.timeoutMs ?? 60_000);
+        const { response, clearTimer, timedOut, done } = await fetchTimed(
+          options.fetch,
+          `${options.origin}${path}`,
+          {
+            method: "POST",
+            headers: {
+              accept: "application/json",
+              ...headers,
+              authorization: `Bearer ${options.token}`,
+            },
+            body: new Uint8Array(bytes) as unknown as string,
+          },
+          signal,
+          headerTimeout,
+        ).catch((error) => {
+          if (error instanceof ServerError && error.problem === "offline")
+            observe(Date.now() - started, true, request?.held);
+          throw error;
+        });
+        observe(Date.now() - started, false, request?.held);
+        try {
+          clearTimer();
+          const body = await response.json().catch(() => undefined);
+          if (timedOut()) throw new ServerError("offline");
+          if (signal.aborted) throw new ServerError("cancelled");
+          if (response.status < 200 || response.status > 299) {
+            const problem = statusProblem(response.status);
+            if (problem === "signed-out") options.onSignedOut?.();
+            throw new ServerError(problem, response.status, refusalCode(body));
+          }
+          const value = read(body);
+          if (value === null) throw new ServerError("invalid", response.status);
+          return value;
+        } finally {
+          done();
+        }
       });
     },
     bytes(method, path, body, request) {

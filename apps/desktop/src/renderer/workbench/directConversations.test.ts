@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDirectStore, directStore, useDirectUnread } from "./directConversations";
+import {
+  createDirectStore,
+  directDisplayBody,
+  directStore,
+  removeDirectAttachment,
+  useDirectUnread,
+} from "./directConversations";
 
 afterEach(() => {
   cleanup();
@@ -91,6 +97,57 @@ describe("direct store", () => {
       seq: 7,
     });
     stop();
+  });
+
+  it("keys messageIdFor on ordered attachmentIds alongside body", () => {
+    const { api } = fakeApi();
+    const store = createDirectStore(api as unknown as Parameters<typeof createDirectStore>[0]);
+    const id1 = store.messageIdFor("c1", "", ["a1", "a2"]);
+    expect(store.messageIdFor("c1", "", ["a1", "a2"])).toBe(id1);
+    const reordered = store.messageIdFor("c1", "", ["a2", "a1"]);
+    expect(reordered).not.toBe(id1);
+    const added = store.messageIdFor("c1", "", ["a2", "a1", "a3"]);
+    expect(added).not.toBe(reordered);
+    store.sent("c1", added);
+    expect(store.messageIdFor("c1", "", ["a2", "a1", "a3"])).not.toBe(added);
+  });
+
+  it("suppresses duplicate fallback summary body and updates attachments locally on delete", () => {
+    const photo = {
+      attachmentId: "att_1",
+      filename: "cat.png",
+      mimeType: "image/png",
+      byteLength: 1024,
+      sha256: "a".repeat(64),
+      previewable: true,
+    };
+    const doc = {
+      attachmentId: "att_2",
+      filename: "notes.pdf",
+      mimeType: "application/pdf",
+      byteLength: 2048,
+      sha256: "b".repeat(64),
+      previewable: false,
+    };
+    expect(directDisplayBody({ body: "Photo: cat.png", attachments: [photo] })).toBe("");
+    expect(directDisplayBody({ body: "Look at this", attachments: [photo] })).toBe("Look at this");
+    expect(directDisplayBody({ body: "Attachment removed" })).toBe("Attachment removed");
+
+    const msg = {
+      seq: 1,
+      messageId: "m1",
+      authorId: "ana",
+      authorName: null,
+      body: "2 attachments",
+      createdAtMs: 1,
+      attachments: [photo, doc],
+    };
+    const afterOne = removeDirectAttachment([msg], "att_2");
+    expect(afterOne[0]!.attachments).toEqual([photo]);
+    expect(afterOne[0]!.body).toBe("Photo: cat.png");
+    const afterAll = removeDirectAttachment(afterOne, "att_1");
+    expect(afterAll[0]!.attachments).toBeUndefined();
+    expect(afterAll[0]!.body).toBe("Attachment removed");
   });
 });
 

@@ -3,7 +3,10 @@ import {
   NOTICE_SENDER_LABEL_MAX_CHARS,
   NOTICE_TITLE_MAX_CHARS,
 } from "@dohc/workspace-contracts/relay";
-import type { DirectConversation } from "@dohc/security-contract/direct-messages";
+import {
+  directMessagePreview,
+  type DirectConversation,
+} from "@dohc/security-contract/direct-messages";
 import type { NoticeRow } from "../ipc/bridgeContract";
 
 // A direct message that arrived and is not read yet shows in Notices. The row
@@ -35,7 +38,7 @@ export function directNoticeRows(
         senderKind: "person",
         senderLabel: name,
         title: cut(`${name} messaged you`, NOTICE_TITLE_MAX_CHARS),
-        body: cut(last.body.replace(/\s+/gu, " ").trim(), NOTICE_BODY_MAX_CHARS),
+        body: cut(directMessagePreview(last).replace(/\s+/gu, " ").trim(), NOTICE_BODY_MAX_CHARS),
         target: { thread: conversationId },
         createdAtMs: last.createdAtMs,
         readAtMs: null,

@@ -9,6 +9,7 @@ import { renderCliHelp } from "./help";
 import {
   CLI_JSON_SCHEMA_VERSION,
   CLI_PROTOCOL_VERSION,
+  directBodyOptionalSchema,
   directBodySchema,
   documentEditTextSchema,
   versionResolutionSchema,
@@ -86,9 +87,15 @@ async function bodyForCommand(
   }
   if (command.verb === "directSend") {
     const body = command.stdin ? await readStdin() : command.body;
-    if (!directBodySchema.safeParse(body).success)
+    const hasFiles = Boolean(command.files && command.files.length > 0);
+    const valid = hasFiles
+      ? directBodyOptionalSchema.safeParse(body).success
+      : directBodySchema.safeParse(body).success;
+    if (!valid)
       throw new DohcCliError(
-        `direct message body must be non-empty and at most ${DIRECT_MESSAGE_BODY_MAX_BYTES} bytes`,
+        hasFiles
+          ? `direct message body must be at most ${DIRECT_MESSAGE_BODY_MAX_BYTES} bytes`
+          : `direct message body must be non-empty and at most ${DIRECT_MESSAGE_BODY_MAX_BYTES} bytes`,
       );
     return body;
   }
@@ -343,6 +350,7 @@ function buildCliRequest(
     case "directList":
     case "directRead":
     case "directSend":
+    case "directAttachment":
     case "directMarkRead":
     case "directBlock": {
       const {
@@ -359,6 +367,7 @@ function buildCliRequest(
               conversationId: command.conversationId,
               body: stdinBody ?? command.body,
               ...(command.messageId ? { messageId: command.messageId } : {}),
+              ...(command.files?.length ? { files: command.files } : {}),
             }
           : rest;
       return {

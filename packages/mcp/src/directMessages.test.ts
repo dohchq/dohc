@@ -8,6 +8,7 @@ const DIRECT_TOOLS = [
   "dohc_list_direct_conversations",
   "dohc_read_direct_messages",
   "dohc_send_direct_message",
+  "dohc_download_direct_attachment",
   "dohc_mark_direct_read",
 ] as const;
 
@@ -37,6 +38,15 @@ describe("MCP opt-in account direct message tools", () => {
       if (req.verb === "directRead")
         return { ok: true, conversationId: "conv_1", messages: [], more: false };
       if (req.verb === "directSend") return { ok: true, conversationId: "conv_1", seq: 4 };
+      if (req.verb === "directAttachment")
+        return {
+          ok: true,
+          conversationId: "conv_1",
+          attachmentId: "att_1",
+          outPath: "/tmp/file.pdf",
+          byteLength: 100,
+          mimeType: "application/pdf",
+        };
       if (req.verb === "directMarkRead") return { ok: true, conversationId: "conv_1", seq: 4 };
       throw new Error(`unexpected ${req.verb}`);
     });
@@ -72,6 +82,24 @@ describe("MCP opt-in account direct message tools", () => {
       });
       expect(sendRes.isError).toBeFalsy();
 
+      const sendFilesRes = await client.callTool({
+        name: "dohc_send_direct_message",
+        arguments: { conversationId: "conv_1", files: ["/tmp/photo.png"] },
+      });
+      expect(sendFilesRes.isError).toBeFalsy();
+
+      const dlRes = await client.callTool({
+        name: "dohc_download_direct_attachment",
+        arguments: { conversationId: "conv_1", attachmentId: "att_1", outPath: "/tmp/file.pdf" },
+      });
+      expect(dlRes.isError).toBeFalsy();
+
+      const emptyRes = await client.callTool({
+        name: "dohc_send_direct_message",
+        arguments: { conversationId: "conv_1" },
+      });
+      expect(emptyRes.isError).toBe(true);
+
       const markRes = await client.callTool({
         name: "dohc_mark_direct_read",
         arguments: { conversationId: "conv_1", seq: 4 },
@@ -82,6 +110,8 @@ describe("MCP opt-in account direct message tools", () => {
         "directList",
         "directRead",
         "directSend",
+        "directSend",
+        "directAttachment",
         "directMarkRead",
       ]);
     } finally {

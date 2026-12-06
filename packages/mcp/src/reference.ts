@@ -204,6 +204,7 @@ export const DIRECT_RESULTS: Record<string, CliSocketVerb> = {
   list: "directList",
   read: "directRead",
   send: "directSend",
+  attachment: "directAttachment",
   "mark-read": "directMarkRead",
   block: "directBlock",
 };
@@ -1237,7 +1238,7 @@ function commandSection(name: string, command: CliCommandSpec): string {
       ? "The pause result records who paused and when. A person author has kind person, personId, and self. Show you when self is true. Person pause labels do not use profile names. An agent author has kind agent, agentId, onBehalfOf, and depth. Agent names are provenance and grant no authority."
       : "",
     name === "direct"
-      ? "Account-scoped direct messages are off by default for CLI and MCP callers. Turn on **Allow CLI and MCP direct messages** in Settings › Agents to enable them. The desktop socket still refuses requests while any workspace agent run is active or when the caller passes a run secret, run id, or shared folder context. Because the local CLI socket trusts the OS user account, turning this setting on lets any program running under your computer account read and send direct messages through the running desktop app when no workspace agent run is active. For MCP, launch `dohc-mcp` with `--account-dms` (refused with `--share-access` or `DOHC_RUN_ID`) to expose `dohc_list_direct_conversations`, `dohc_read_direct_messages`, `dohc_send_direct_message`, and `dohc_mark_direct_read`."
+      ? "Account-scoped direct messages are off by default for CLI and MCP callers. Turn on **Allow CLI and MCP direct messages** in Settings › Agents to enable them. The desktop socket still refuses requests while any workspace agent run is active or when the caller passes a run secret, run id, or shared folder context. Because the local CLI socket trusts the OS user account, turning this setting on lets any program running under your computer account read and send direct messages through the running desktop app when no workspace agent run is active. For MCP, launch `dohc-mcp` with `--account-dms` (refused with `--share-access` or `DOHC_RUN_ID`) to expose `dohc_list_direct_conversations`, `dohc_read_direct_messages`, `dohc_send_direct_message`, `dohc_download_direct_attachment`, and `dohc_mark_direct_read`."
       : "",
     ...verbs.map(([verbName, verb]) => verbSection(name, verbName, verb)),
   ]

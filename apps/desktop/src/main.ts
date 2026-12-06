@@ -382,6 +382,7 @@ import {
   createDirectMessages,
   DirectMessageError,
   directScope,
+  writeDirectAttachmentFile,
   type DirectPick,
 } from "./workspaces/directMessages";
 import { createDirectCacheStore } from "./workspaces/directCacheStore";
@@ -8740,6 +8741,11 @@ const { startDesktopCliServer } = createDesktopCliServer({
     history: (viewer, conversationId, before, limit) =>
       directMessages.history(viewer, conversationId, before, limit),
     send: (input) => directMessages.send(input),
+    uploadAttachment: (viewer, input) => directMessages.uploadAttachment(viewer, input),
+    deleteStagedAttachment: (viewer, attachmentId) =>
+      directMessages.deleteStagedAttachment(viewer, attachmentId),
+    downloadAttachment: (viewer, conversationId, attachmentId) =>
+      directMessages.downloadAttachment(viewer, conversationId, attachmentId),
     read: (viewer, conversationId, seq) => directMessages.read(viewer, conversationId, seq),
     block: (viewer, conversationId, blocked) =>
       directMessages.block(viewer, conversationId, blocked),
@@ -11062,15 +11068,54 @@ function registerIpcHandlers(): void {
         viewerId,
         await directPick(operation.workspace, memberId, () => operation.assertCurrent()),
       ),
-    directStart: async ({ viewerId, memberId, messageId, body }, { operation }) =>
+    directStart: async ({ viewerId, memberId, messageId, body, attachmentIds }, { operation }) =>
       directMessages.send({
         viewerId,
         messageId,
         body,
+        ...(attachmentIds ? { attachmentIds } : {}),
         pick: await directPick(operation.workspace, memberId, () => operation.assertCurrent()),
       }),
-    directSend: ({ viewerId, scope, conversationId, messageId, body }) =>
-      directMessages.send({ viewer: { viewerId, scope }, conversationId, messageId, body }),
+    directSend: ({ viewerId, scope, conversationId, messageId, body, attachmentIds }) =>
+      directMessages.send({
+        viewer: { viewerId, scope },
+        conversationId,
+        messageId,
+        body,
+        ...(attachmentIds ? { attachmentIds } : {}),
+      }),
+    directUploadAttachment: ({ viewerId, scope, filename, mimeType, bytes }) =>
+      directMessages.uploadAttachment({ viewerId, scope }, { filename, mimeType, bytes }),
+    directDeleteStagedAttachment: ({ viewerId, scope, attachmentId }) =>
+      directMessages.deleteStagedAttachment({ viewerId, scope }, attachmentId),
+    directDownloadAttachment: async (
+      { viewerId, scope, conversationId, attachmentId, mode, filename },
+      { event },
+    ) => {
+      if (mode === "preview") {
+        const preview = await directMessages.previewAttachment(
+          { viewerId, scope },
+          conversationId,
+          attachmentId,
+        );
+        return { mode: "preview" as const, dataUrl: preview.dataUrl };
+      }
+      const parent = BrowserWindow.fromWebContents(event.sender) ?? undefined;
+      const defaultPath = filename ? basename(filename) : attachmentId;
+      const chosen = parent
+        ? await dialog.showSaveDialog(parent, { title: "Save attachment", defaultPath })
+        : await dialog.showSaveDialog({ title: "Save attachment", defaultPath });
+      if (chosen.canceled || !chosen.filePath) return { mode: "save" as const, saved: false };
+      const { bytes } = await directMessages.downloadAttachment(
+        { viewerId, scope },
+        conversationId,
+        attachmentId,
+      );
+      await writeDirectAttachmentFile(chosen.filePath, bytes);
+      return { mode: "save" as const, saved: true };
+    },
+    directDeleteAttachment: ({ viewerId, scope, conversationId, attachmentId }) =>
+      directMessages.deleteAttachment({ viewerId, scope }, conversationId, attachmentId),
     directMarkRead: ({ viewerId, scope, conversationId, seq }) =>
       directMessages.read({ viewerId, scope }, conversationId, seq),
     directBlock: ({ viewerId, scope, conversationId, blocked }) =>

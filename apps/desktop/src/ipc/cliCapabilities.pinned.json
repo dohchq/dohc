@@ -264,6 +264,9 @@
     "directSend": [
       "direct.send"
     ],
+    "directAttachment": [
+      "direct.read"
+    ],
     "directMarkRead": [
       "direct.read"
     ],
@@ -622,6 +625,7 @@
     "direct list": "direct.list",
     "direct read": "direct.read",
     "direct send": "direct.send",
+    "direct attachment": "direct.read",
     "direct mark-read": "direct.read",
     "direct block": "direct.block"
   }

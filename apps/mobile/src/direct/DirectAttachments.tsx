@@ -1,0 +1,318 @@
+import { workspaceWords } from "@dohc/interface-words/workspace";
+import { isSafeRasterImage, type DirectAttachment } from "@dohc/security-contract/direct-messages";
+import { FileText, Share as ShareIcon, Trash2, X } from "lucide-react-native";
+import { useEffect, useState } from "react";
+import {
+  Image,
+  Platform,
+  Pressable,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
+import { choose } from "../confirm";
+import { RipplePressable } from "../RipplePressable";
+import type { SignIn } from "../server/account";
+import { formatByteSize, writeCachedBinary } from "../server/binaryFiles";
+import type { DirectStore } from "../server/directStore";
+import { useTheme, type Theme } from "../theme";
+import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
+
+/** Thin workspace-agnostic strip of staged DM attachments above the mobile composer. */
+export function DirectStagedStrip({
+  attachments,
+  disabled,
+  onRemove,
+}: {
+  readonly attachments: readonly DirectAttachment[];
+  readonly disabled: boolean;
+  readonly onRemove: (attachmentId: string) => void;
+}) {
+  const theme = useTheme();
+  if (attachments.length === 0) return null;
+  return (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      contentContainerStyle={styles.stagedRow}
+    >
+      {attachments.map((attachment) => (
+        <View
+          key={attachment.attachmentId}
+          style={[styles.stagedChip, { backgroundColor: theme.panel2, borderColor: theme.line }]}
+        >
+          <FileText size={14} color={theme.muted} />
+          <Text numberOfLines={1} style={[styles.chipName, { color: theme.ink }]}>
+            {attachment.filename}
+          </Text>
+          <Text style={[styles.chipSize, { color: theme.muted }]}>
+            {formatByteSize(attachment.byteLength)}
+          </Text>
+          <Pressable
+            disabled={disabled}
+            onPress={() => onRemove(attachment.attachmentId)}
+            accessibilityRole="button"
+            accessibilityLabel={`Remove ${attachment.filename}`}
+            style={({ pressed }) => [styles.removeBtn, pressOpacity(pressed)]}
+          >
+            <X size={14} color={theme.muted} />
+          </Pressable>
+        </View>
+      ))}
+    </ScrollView>
+  );
+}
+
+async function openNativeShare(filename: string, bytes: Uint8Array): Promise<() => void> {
+  const cached = await writeCachedBinary(filename, bytes);
+  if (!cached) throw new Error("The file cache was cleared.");
+  if (Platform.OS === "ios") {
+    await Share.share({ url: cached.uri, title: filename });
+  } else {
+    try {
+      await cached.file.preview({ title: filename });
+    } catch {
+      await cached.file.preview({ title: filename, mimeType: "application/octet-stream" });
+    }
+  }
+  return cached.remove;
+}
+
+function DirectPreviewImage({
+  direct,
+  signIn,
+  conversationId,
+  attachment,
+  theme,
+  onPress,
+}: {
+  readonly direct: DirectStore;
+  readonly signIn: Pick<SignIn, "isCurrent">;
+  readonly conversationId: string;
+  readonly attachment: DirectAttachment;
+  readonly theme: Theme;
+  readonly onPress: () => void;
+}) {
+  const [uri, setUri] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let remove: (() => void) | null = null;
+    setUri(null);
+    setFailed(false);
+    void (async () => {
+      try {
+        const bytes = await direct.downloadAttachment(
+          conversationId,
+          attachment.attachmentId,
+          controller.signal,
+        );
+        if (controller.signal.aborted || !signIn.isCurrent()) return;
+        if (!isSafeRasterImage(attachment.mimeType, bytes)) {
+          setFailed(true);
+          return;
+        }
+        const cached = await writeCachedBinary(attachment.filename, bytes);
+        if (!cached || controller.signal.aborted || !signIn.isCurrent()) {
+          cached?.remove();
+          return;
+        }
+        remove = cached.remove;
+        setUri(cached.uri);
+      } catch {
+        if (!controller.signal.aborted && signIn.isCurrent()) setFailed(true);
+      }
+    })();
+    return () => {
+      controller.abort();
+      remove?.();
+      remove = null;
+    };
+  }, [
+    direct,
+    signIn,
+    conversationId,
+    attachment.attachmentId,
+    attachment.filename,
+    attachment.mimeType,
+  ]);
+
+  if (failed) return null;
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="imagebutton"
+      accessibilityLabel={workspaceWords.openFile(attachment.filename)}
+      android_ripple={{ ...ripple(theme), foreground: true }}
+      style={({ pressed }) => [styles.previewFrame, pressOpacity(pressed)]}
+    >
+      {uri ? (
+        <Image
+          source={{ uri }}
+          resizeMode="contain"
+          onError={() => setFailed(true)}
+          style={[styles.previewImage, { borderColor: theme.line }]}
+        />
+      ) : (
+        <View style={[styles.previewPlaceholder, { backgroundColor: theme.panel2 }]} />
+      )}
+    </Pressable>
+  );
+}
+
+/** Workspace-agnostic attachment previews, native share/save chips, and sender-only delete for mobile DMs. */
+export function DirectMessageAttachments({
+  direct,
+  signIn,
+  conversationId,
+  attachments,
+  canDelete,
+  onDelete,
+  onError,
+}: {
+  readonly direct: DirectStore;
+  readonly signIn: Pick<SignIn, "isCurrent">;
+  readonly conversationId: string;
+  readonly attachments: readonly DirectAttachment[];
+  readonly canDelete: boolean;
+  readonly onDelete: (attachment: DirectAttachment) => Promise<void>;
+  readonly onError: (title: string) => void;
+}) {
+  const theme = useTheme();
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const shareAttachment = async (attachment: DirectAttachment) => {
+    if (busyId !== null) return;
+    setBusyId(attachment.attachmentId);
+    let remove: (() => void) | null = null;
+    try {
+      const bytes = await direct.downloadAttachment(conversationId, attachment.attachmentId);
+      if (!signIn.isCurrent()) return;
+      remove = await openNativeShare(attachment.filename, bytes);
+    } catch {
+      if (signIn.isCurrent()) onError(`dohc could not download "${attachment.filename}".`);
+    } finally {
+      remove?.();
+      setBusyId(null);
+    }
+  };
+
+  const confirmDelete = async (attachment: DirectAttachment) => {
+    const picked = await choose({
+      title: `Delete "${attachment.filename}"?`,
+      options: [{ label: "Delete attachment", destructive: true }],
+    });
+    if (picked === 0) await onDelete(attachment);
+  };
+
+  return (
+    <View style={styles.list}>
+      {attachments.map((attachment) => (
+        <View key={attachment.attachmentId} style={styles.item}>
+          {attachment.previewable ? (
+            <DirectPreviewImage
+              direct={direct}
+              signIn={signIn}
+              conversationId={conversationId}
+              attachment={attachment}
+              theme={theme}
+              onPress={() => void shareAttachment(attachment)}
+            />
+          ) : null}
+          <View style={styles.chipRow}>
+            <RipplePressable
+              radius={8}
+              disabled={busyId === attachment.attachmentId}
+              onPress={() => void shareAttachment(attachment)}
+              android_ripple={ripple(theme)}
+              accessibilityRole="button"
+              accessibilityLabel={`Share or save ${attachment.filename}`}
+              style={({ pressed }) => [
+                styles.fileChip,
+                { backgroundColor: theme.panel, borderColor: theme.line },
+                pressFill(theme, pressed),
+              ]}
+            >
+              <FileText size={16} color={theme.muted} />
+              <Text numberOfLines={1} style={[styles.fileName, { color: theme.ink }]}>
+                {attachment.filename}
+              </Text>
+              <Text style={[styles.fileSize, { color: theme.muted }]}>
+                {formatByteSize(attachment.byteLength)}
+              </Text>
+              <ShareIcon size={14} color={theme.muted} />
+            </RipplePressable>
+            {canDelete ? (
+              <RipplePressable
+                radius={8}
+                onPress={() => void confirmDelete(attachment)}
+                android_ripple={ripple(theme)}
+                accessibilityRole="button"
+                accessibilityLabel={`Delete ${attachment.filename}`}
+                style={({ pressed }) => [
+                  styles.deleteBtn,
+                  { borderColor: theme.line },
+                  pressFill(theme, pressed),
+                ]}
+              >
+                <Trash2 size={16} color={theme.danger} />
+              </RipplePressable>
+            ) : null}
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  stagedRow: { flexDirection: "row", gap: 8, paddingBottom: 8 },
+  stagedChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    minHeight: 36,
+    paddingLeft: 10,
+    paddingRight: 4,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  chipName: { maxWidth: 160, fontSize: 13, fontWeight: "500" },
+  chipSize: { fontSize: 12 },
+  removeBtn: {
+    width: 32,
+    height: 32,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 16,
+  },
+  list: { gap: 8, marginTop: 6 },
+  item: { gap: 4 },
+  previewFrame: { alignSelf: "flex-start", borderRadius: 8, overflow: "hidden" },
+  previewImage: { width: 220, height: 180, borderRadius: 8, borderWidth: 1 },
+  previewPlaceholder: { width: 220, height: 140, borderRadius: 8 },
+  chipRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  fileChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    minHeight: TOUCH,
+    flexShrink: 1,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  fileName: { flexShrink: 1, fontSize: 15, fontWeight: "500" },
+  fileSize: { fontSize: 12 },
+  deleteBtn: {
+    width: TOUCH,
+    height: TOUCH,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+});

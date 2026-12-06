@@ -35,6 +35,7 @@ import {
 import { WORKSPACE_POLICY_PATHS } from "@dohc/security-contract/effective-policy";
 import { GROUP_RULE_LEVELS } from "@dohc/security-contract/workspace-members";
 import {
+  DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
   DIRECT_MESSAGE_BODY_MAX_BYTES,
   DIRECT_PAGE_MAX,
   isDirectId,
@@ -989,6 +990,16 @@ export const directBodySchema = z
     isDirectMessageBody,
     `Direct message body must be non-empty and at most ${DIRECT_MESSAGE_BODY_MAX_BYTES} bytes.`,
   );
+export const directBodyOptionalSchema = z
+  .string()
+  .refine(
+    (value) => new TextEncoder().encode(value).length <= DIRECT_MESSAGE_BODY_MAX_BYTES,
+    `Direct message body must be at most ${DIRECT_MESSAGE_BODY_MAX_BYTES} bytes.`,
+  );
+export const directFilesSchema = z
+  .array(z.string().min(1).max(4096))
+  .min(1)
+  .max(DIRECT_ATTACHMENTS_MAX_PER_MESSAGE);
 const directSeqSchema = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const directCountSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const directLimitSchema = z.number().int().min(1).max(DIRECT_PAGE_MAX);
@@ -1082,10 +1093,29 @@ export const cliRequestSchema = z.discriminatedUnion("verb", [
     before: directSeqSchema.optional(),
     limit: directLimitSchema.optional(),
   }),
-  directRequest("directSend", {
+  z
+    .object({
+      ...requestBase,
+      verb: z.literal("directSend"),
+      args: z
+        .object({
+          ...directArgsBase,
+          conversationId: directIdSchema,
+          body: directBodyOptionalSchema,
+          messageId: directIdSchema.optional(),
+          files: directFilesSchema.optional(),
+        })
+        .strict()
+        .refine(
+          (value) => (value.files && value.files.length > 0) || isDirectMessageBody(value.body),
+          "Direct message requires non-empty body or at least one file.",
+        ),
+    })
+    .strict(),
+  directRequest("directAttachment", {
     conversationId: directIdSchema,
-    body: directBodySchema,
-    messageId: directIdSchema.optional(),
+    attachmentId: directIdSchema,
+    outPath: z.string().min(1).max(4096),
   }),
   directRequest("directMarkRead", { conversationId: directIdSchema, seq: directCountSchema }),
   directRequest("directBlock", { conversationId: directIdSchema, blocked: z.boolean() }),
@@ -1389,6 +1419,7 @@ export const CLI_CAPABILITIES = distinct(
     directList: ["direct.list"],
     directRead: ["direct.read"],
     directSend: ["direct.send"],
+    directAttachment: ["direct.read"],
     directMarkRead: ["direct.read"],
     directBlock: ["direct.block"],
     accessRefresh: ["access.refresh"],
@@ -3043,6 +3074,13 @@ export const cliResultSchemas = distinct(
       offline: z.boolean().optional(),
     }),
     directSend: directResult({ conversationId: directIdSchema, seq: directSeqSchema }),
+    directAttachment: directResult({
+      conversationId: directIdSchema,
+      attachmentId: directIdSchema,
+      outPath: z.string().min(1),
+      byteLength: directCountSchema,
+      mimeType: z.string().min(1),
+    }),
     directMarkRead: directResult({ conversationId: directIdSchema, seq: directCountSchema }),
     directBlock: directResult({ conversationId: directIdSchema, blocked: z.boolean() }),
     accessRefresh: AccessRefreshResult,

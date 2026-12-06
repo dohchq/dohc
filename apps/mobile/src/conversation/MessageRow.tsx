@@ -69,6 +69,7 @@ export const MessageRow = memo(function MessageRow({
   onRetryWakes,
   wakeRetries,
   onRetryWake,
+  footer,
 }: {
   message: Message;
   continued: boolean;
@@ -91,6 +92,8 @@ export const MessageRow = memo(function MessageRow({
   wakeRetries?: ReadonlyMap<string, WakeRetry>;
   /** Try again on one of its lines, where writes are on and the read holds. */
   onRetryWake?(wake: PhoneChatWake): void;
+  /** Optional attachments or extra content rendered under the message body. */
+  footer?: ReactNode;
 }) {
   const theme = useTheme();
   const paddingTop = continued ? (afterExtras ? 12 : 8) : 14;
@@ -129,9 +132,10 @@ export const MessageRow = memo(function MessageRow({
         ) : null}
         {message.working ? (
           <Working label={message.working} theme={theme} />
-        ) : (
+        ) : message.body.length > 0 ? (
           <Body segments={message.body} theme={theme} />
-        )}
+        ) : null}
+        {footer}
         {message.local && actions ? (
           <LocalFooter mark={message.local} actions={actions} theme={theme} />
         ) : null}

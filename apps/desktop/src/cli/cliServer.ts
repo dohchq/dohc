@@ -183,11 +183,18 @@ import {
 } from "@dohc/security-contract/chat-wire-ids";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type Server, type Socket } from "node:net";
-import { chmod, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { Worker } from "node:worker_threads";
 import { z } from "zod";
+import {
+  DIRECT_ATTACHMENT_MAX_BYTES,
+  DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
+  isDirectAttachmentFilename,
+  type DirectAttachment,
+} from "@dohc/security-contract/direct-messages";
+import { writeDirectAttachmentFile } from "../workspaces/directMessages";
 import { DatasetSchemaChangeError } from "../workspaces/datasetSchemaChanges";
 import { isInside } from "../security/pathContainment";
 import { deepestRoot, pathUnderRoot } from "../workspaces/workspaceRootIdentity";
@@ -744,7 +751,21 @@ export interface CliDirectPort {
     conversationId: string;
     messageId: string;
     body: string;
+    attachmentIds?: readonly string[];
   }): Promise<import("@dohc/security-contract/direct-messages").DirectSendResult>;
+  uploadAttachment?(
+    viewer: { viewerId: string; scope: string },
+    input: { filename: string; mimeType?: string; bytes: Uint8Array },
+  ): Promise<DirectAttachment>;
+  deleteStagedAttachment?(
+    viewer: { viewerId: string; scope: string },
+    attachmentId: string,
+  ): Promise<void>;
+  downloadAttachment?(
+    viewer: { viewerId: string; scope: string },
+    conversationId: string,
+    attachmentId: string,
+  ): Promise<{ bytes: Uint8Array; mimeType: string }>;
   read(
     viewer: { viewerId: string; scope: string },
     conversationId: string,
@@ -2711,6 +2732,7 @@ const HAND_WRITTEN_SHARE_RULES: {
   directList: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
   directRead: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
   directSend: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
+  directAttachment: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
   directMarkRead: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
   directBlock: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
   accessRefresh: "anywhere",
@@ -3371,10 +3393,29 @@ const DIRECT_VERBS = [
   "directList",
   "directRead",
   "directSend",
+  "directAttachment",
   "directMarkRead",
   "directBlock",
 ] as const;
 type DirectRequest = Extract<CliRequest, { verb: (typeof DIRECT_VERBS)[number] }>;
+
+const DIRECT_MIME_BY_EXT: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  pdf: "application/pdf",
+  txt: "text/plain",
+  md: "text/markdown",
+  json: "application/json",
+};
+
+function directMimeForFilename(filename: string): string {
+  const dot = filename.lastIndexOf(".");
+  const ext = dot > 0 && dot < filename.length - 1 ? filename.slice(dot + 1).toLowerCase() : "";
+  return DIRECT_MIME_BY_EXT[ext] ?? "application/octet-stream";
+}
 
 function isDirectRequest(request: CliRequest): request is DirectRequest {
   return (DIRECT_VERBS as readonly string[]).includes(request.verb);
@@ -3415,13 +3456,98 @@ async function dispatchDirect(
       };
     }
     if (request.verb === "directSend") {
+      const files = request.args.files ?? [];
+      let attachmentIds: string[] | undefined;
+      if (files.length > 0) {
+        if (!direct.uploadAttachment)
+          return { ok: false as const, reason: "Direct message attachments are unavailable here." };
+        if (files.length > DIRECT_ATTACHMENTS_MAX_PER_MESSAGE)
+          return {
+            ok: false as const,
+            reason: `At most ${DIRECT_ATTACHMENTS_MAX_PER_MESSAGE} files can be attached per message.`,
+          };
+        const stagedIds: string[] = [];
+        try {
+          for (const rawPath of files) {
+            const resolved = isAbsolute(rawPath) ? rawPath : resolve(request.args.cwd, rawPath);
+            const info = await stat(resolved).catch(() => null);
+            if (!info)
+              return { ok: false as const, reason: `Attachment file does not exist: ${rawPath}` };
+            if (!info.isFile())
+              return {
+                ok: false as const,
+                reason: `Attachment path must be a regular file: ${rawPath}`,
+              };
+            if (info.size < 1)
+              return { ok: false as const, reason: `Attachment file is empty: ${rawPath}` };
+            if (info.size > DIRECT_ATTACHMENT_MAX_BYTES)
+              return {
+                ok: false as const,
+                reason: `Attachment "${basename(resolved)}" is ${info.size} bytes, exceeding the ${DIRECT_ATTACHMENT_MAX_BYTES} byte limit.`,
+              };
+            const filename = basename(resolved);
+            if (!isDirectAttachmentFilename(filename))
+              return { ok: false as const, reason: `Attachment filename is invalid: ${filename}` };
+            const bytes = new Uint8Array(await readFile(resolved));
+            if (bytes.byteLength < 1 || bytes.byteLength > DIRECT_ATTACHMENT_MAX_BYTES)
+              return {
+                ok: false as const,
+                reason: `Attachment "${filename}" size is out of bounds (1-${DIRECT_ATTACHMENT_MAX_BYTES} bytes).`,
+              };
+            if (agentRunning()) throw new Error(DIRECT_RUN_REFUSED);
+            const uploaded = await direct.uploadAttachment(viewer, {
+              filename,
+              mimeType: directMimeForFilename(filename),
+              bytes,
+            });
+            stagedIds.push(uploaded.attachmentId);
+          }
+          if (agentRunning()) throw new Error(DIRECT_RUN_REFUSED);
+          attachmentIds = stagedIds;
+        } catch (error) {
+          for (const id of stagedIds)
+            await direct.deleteStagedAttachment?.(viewer, id).catch(() => undefined);
+          throw error;
+        }
+      }
       const sent = await direct.send({
         viewer,
         conversationId: request.args.conversationId,
         messageId: request.args.messageId ?? randomUUID().replaceAll("-", ""),
         body: request.args.body,
+        ...(attachmentIds ? { attachmentIds } : {}),
       });
       return { ok: true as const, ...sent };
+    }
+    if (request.verb === "directAttachment") {
+      if (!direct.downloadAttachment)
+        return { ok: false as const, reason: "Direct message attachments are unavailable here." };
+      const outPath = isAbsolute(request.args.outPath)
+        ? request.args.outPath
+        : resolve(request.args.cwd, request.args.outPath);
+      const existing = await lstat(outPath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (existing?.isSymbolicLink())
+        return { ok: false as const, reason: "Refusing to write attachment to a symlink." };
+      if (existing && !existing.isFile())
+        return { ok: false as const, reason: "Output path must be a file path." };
+      const { bytes, mimeType } = await direct.downloadAttachment(
+        viewer,
+        request.args.conversationId,
+        request.args.attachmentId,
+      );
+      if (agentRunning()) return { ok: false as const, reason: DIRECT_RUN_REFUSED };
+      await writeDirectAttachmentFile(outPath, bytes);
+      return {
+        ok: true as const,
+        conversationId: request.args.conversationId,
+        attachmentId: request.args.attachmentId,
+        outPath,
+        byteLength: bytes.byteLength,
+        mimeType,
+      };
     }
     if (request.verb === "directMarkRead") {
       await direct.read(viewer, request.args.conversationId, request.args.seq);

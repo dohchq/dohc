@@ -184,6 +184,7 @@ export const CLI_DISPATCH_ARGUMENTS: Readonly<Record<string, readonly string[]>>
   "direct list": [],
   "direct read": ["conv_1"],
   "direct send": ["conv_1", "Hello"],
+  "direct attachment": ["conv_1", "att_1", "--out", "out.bin"],
   "direct mark-read": ["conv_1", "1"],
   "direct block": ["conv_1"],
   "workspace search": ["tokyo"],

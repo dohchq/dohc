@@ -1525,4 +1525,142 @@ describe("ChatsView direct messages", () => {
       }),
     );
   });
+
+  it("uploads and sends DM attachments, renders CSP-safe data previews without duplicate fallback summary, deletes own attachments, and refreshes on revision change", async () => {
+    const user = userEvent.setup();
+    const photo = {
+      attachmentId: "att_photo",
+      filename: "cat.png",
+      mimeType: "image/png",
+      byteLength: 1024,
+      sha256: "a".repeat(64),
+      previewable: true,
+    };
+    const doc = {
+      attachmentId: "att_doc",
+      filename: "spec.pdf",
+      mimeType: "application/pdf",
+      byteLength: 2048,
+      sha256: "b".repeat(64),
+      previewable: false,
+    };
+    let directChanged!: () => void;
+    bridgeMock.onDirectChanged.mockImplementation((listener: () => void) => {
+      directChanged = listener;
+      return () => undefined;
+    });
+    bridgeMock.directConversations.mockResolvedValue({
+      available: true,
+      viewerId: VIEWER,
+      scope: SCOPE,
+      revision: 1,
+      conversations: [
+        conversation({ last: { ...sent(2, "sam", "Photo: cat.png"), attachments: [photo] } }),
+      ],
+    });
+    bridgeMock.directHistory.mockResolvedValue({
+      conversationId: "conversation-sam",
+      messages: [
+        { ...sent(1, VIEWER, "Attachment: spec.pdf"), attachments: [doc] },
+        { ...sent(2, "sam", "Photo: cat.png"), attachments: [photo] },
+      ],
+      more: false,
+    });
+    bridgeMock.directDownloadAttachment.mockImplementation(
+      async (input: { mode: "save" | "preview" }) =>
+        input.mode === "preview"
+          ? { mode: "preview", dataUrl: "data:image/png;base64,iVBORw0KGgo=" }
+          : { mode: "save", saved: true },
+    );
+    bridgeMock.directUploadAttachment.mockResolvedValue({
+      attachmentId: "att_staged",
+      filename: "notes.txt",
+      mimeType: "text/plain",
+      byteLength: 5,
+      sha256: "c".repeat(64),
+      previewable: false,
+    });
+    bridgeMock.directDeleteStagedAttachment.mockResolvedValue(undefined);
+    bridgeMock.directDeleteAttachment.mockResolvedValue(undefined);
+    bridgeMock.directSend.mockResolvedValue({ conversationId: "conversation-sam", seq: 3 });
+
+    renderView(vi.fn(), vi.fn(), { variant: "panel" });
+    await openSam();
+
+    // Inline CSP-safe data URL preview loads (never blob:), and duplicate fallback summaries are suppressed.
+    const previewBtn = await screen.findByTestId("chats-dm-attachment-preview");
+    const img = within(previewBtn).getByRole("img");
+    expect(img.getAttribute("src")).toMatch(/^data:image\/png;base64,/);
+    expect(screen.queryByText("Photo: cat.png")).toBeNull();
+    expect(screen.queryByText("Attachment: spec.pdf")).toBeNull();
+
+    // Only own attachment has Delete; other person's attachment does not.
+    const deleteButtons = screen.getAllByTestId("chats-dm-attachment-delete");
+    expect(deleteButtons).toHaveLength(1);
+    expect(deleteButtons[0]!.getAttribute("aria-label")).toBe("Delete spec.pdf");
+
+    // Download button calls directDownloadAttachment in save mode.
+    await user.click(previewBtn);
+    expect(bridgeMock.directDownloadAttachment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: "conversation-sam",
+        attachmentId: "att_photo",
+        mode: "save",
+        filename: "cat.png",
+      }),
+    );
+
+    // Stage a file via file input, verify staged chip appears, then send attachment-only message.
+    const fileInput = screen.getByTestId("chats-dm-file-input") as HTMLInputElement;
+    const file = new File([new Uint8Array([104, 101, 108, 108, 111])], "notes.txt", {
+      type: "text/plain",
+    });
+    Object.defineProperty(file, "arrayBuffer", {
+      value: async () => new Uint8Array([104, 101, 108, 108, 111]).buffer,
+    });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+    expect(await screen.findByTestId("chats-dm-staged-attachment")).toBeTruthy();
+
+    await user.click(screen.getByTestId("chats-dm-send"));
+    await waitFor(() =>
+      expect(bridgeMock.directSend).toHaveBeenCalledWith(
+        expect.objectContaining({
+          conversationId: "conversation-sam",
+          body: "",
+          attachmentIds: ["att_staged"],
+        }),
+      ),
+    );
+
+    // Deleting own attachment opens ConfirmDialog and removes it.
+    await user.click(screen.getByLabelText("Delete spec.pdf"));
+    await user.click(await screen.findByTestId("chats-dm-attachment-delete-confirm"));
+    await waitFor(() =>
+      expect(bridgeMock.directDeleteAttachment).toHaveBeenCalledWith({
+        viewerId: VIEWER,
+        scope: SCOPE,
+        conversationId: "conversation-sam",
+        attachmentId: "att_doc",
+      }),
+    );
+
+    // Remote delete bumps revision without advancing seq: open conversation refreshes history.
+    const historyCallsBefore = bridgeMock.directHistory.mock.calls.length;
+    bridgeMock.directConversations.mockResolvedValue({
+      available: true,
+      viewerId: VIEWER,
+      scope: SCOPE,
+      revision: 2,
+      conversations: [conversation({ last: sent(2, "sam", "Attachment removed") })],
+    });
+    bridgeMock.directHistory.mockResolvedValue({
+      conversationId: "conversation-sam",
+      messages: [sent(1, VIEWER, "Attachment removed"), sent(2, "sam", "Attachment removed")],
+      more: false,
+    });
+    act(() => directChanged());
+    await waitFor(() =>
+      expect(bridgeMock.directHistory.mock.calls.length).toBeGreaterThan(historyCallsBefore),
+    );
+  });
 });

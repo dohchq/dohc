@@ -10,10 +10,13 @@ import {
   type RefObject,
 } from "react";
 import { Ban, Check, CloudOff, PenSquare, Plus, User, Users, X } from "lucide-react";
-import type {
-  DirectConversation,
-  DirectMessage,
-  DirectPerson,
+import {
+  directAttachmentSummary,
+  directMessagePreview,
+  type DirectAttachment,
+  type DirectConversation,
+  type DirectMessage,
+  type DirectPerson,
 } from "@dohc/security-contract/direct-messages";
 import type { MembersResult } from "@dohc/cli/members";
 import type { MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
@@ -43,6 +46,11 @@ import { JumpToLatest, useArrivals, useScrolledUp } from "./JumpToLatest";
 import { MentionComposer, type MentionComposerHandle } from "./MentionComposer";
 import type { ChatErrorNotice } from "./ChatsView";
 import {
+  DirectMessageAttachments,
+  DirectStagedAttachments,
+  useDirectStaging,
+} from "./DirectAttachments";
+import {
   DIRECT_LIST_IDENTITY as LIST_IDENTITY,
   directMessageRecord,
   directPersonName,
@@ -50,6 +58,7 @@ import {
   directScreenKey,
   mergeDirectPage,
   directShownThrough,
+  removeDirectAttachment,
   useDirectConversations,
   type DirectListState,
   type DirectStore,
@@ -107,7 +116,7 @@ function BlockedMark(props: { testId: string; name: string }) {
 }
 
 function preview(conversation: DirectConversation, viewerId: string): string {
-  const words = conversation.last.body.replace(/\s+/gu, " ").trim();
+  const words = directMessagePreview(conversation.last).replace(/\s+/gu, " ").trim();
   return conversation.last.authorId === viewerId ? `You: ${words}` : words;
 }
 
@@ -426,6 +435,9 @@ function ConversationForAccount(props: ConversationProps) {
   // The newest page and an older page are read apart, so loading earlier messages doesn't drop a newest read that fills a gap.
   const newestRequest = useRef(0);
   const olderRequest = useRef(0);
+  const loadedRevision = useRef<number | null>(null);
+  const latestRevision = useRef<number | null>(null);
+  latestRevision.current = ready && !ready.offline ? ready.revision : null;
   const historyIdentity = `direct-history:${conversationId}`;
   // The history is read as the account the list names, once the list has read.
   const load = useCallback(
@@ -433,6 +445,7 @@ function ConversationForAccount(props: ConversationProps) {
       if (viewerId === null || scope === null) return;
       const request = before === undefined ? newestRequest : olderRequest;
       const mine = ++request.current;
+      const loadRev = before === undefined ? latestRevision.current : null;
       if (before !== undefined) {
         setHistory((current) =>
           current.conversationId === conversationId && current.status === "ready"
@@ -448,6 +461,8 @@ function ConversationForAccount(props: ConversationProps) {
           ...(before === undefined ? {} : { before }),
         });
         if (mine !== request.current) return;
+        if (before === undefined && !page.offline && loadRev !== null)
+          loadedRevision.current = loadRev;
         reporting.current.onClearError?.(historyIdentity);
         setHistory((current) => {
           const previous =
@@ -491,13 +506,14 @@ function ConversationForAccount(props: ConversationProps) {
   );
 
   useEffect(() => {
+    loadedRevision.current = null;
     void load();
     return () => {
       newestRequest.current += 1;
       olderRequest.current += 1;
     };
   }, [load]);
-  // The server says something new arrived, a send skipped past a message, or we reconnected from offline: read the newest page again.
+  // The server says something new arrived, an attachment changed (revision bumped), a send skipped past a message, or we reconnected from offline.
   const lastSeq = conversation?.last.seq ?? 0;
   useEffect(() => {
     if (shown.status === "ready")
@@ -510,12 +526,29 @@ function ConversationForAccount(props: ConversationProps) {
   const shownSeq = shown.status === "ready" ? directShownThrough(shown.messages) : null;
   const endSeq = shown.status === "ready" ? (shown.messages.at(-1)?.seq ?? 0) : 0;
   const listOnline = ready !== null && !ready.offline;
+  const listRevision = ready?.revision ?? 0;
   const shownOffline = shown.status === "ready" && shown.offline;
   useEffect(() => {
-    if ((shownSeq !== null && Math.max(lastSeq, endSeq) > shownSeq) || (listOnline && shownOffline))
+    if (
+      (shownSeq !== null && Math.max(lastSeq, endSeq) > shownSeq) ||
+      (listOnline && shownOffline) ||
+      (listOnline &&
+        shown.status === "ready" &&
+        loadedRevision.current !== null &&
+        listRevision !== loadedRevision.current)
+    )
       void load();
-  }, [lastSeq, endSeq, shownSeq, listOnline, shownOffline, load]);
+  }, [lastSeq, endSeq, shownSeq, listOnline, listRevision, shownOffline, shown.status, load]);
 
+  const messageById = useMemo(
+    () =>
+      new Map(
+        shown.status === "ready"
+          ? shown.messages.map((message) => [message.messageId, message] as const)
+          : [],
+      ),
+    [shown],
+  );
   const records = useMemo(
     () =>
       shown.status === "ready"
@@ -561,6 +594,65 @@ function ConversationForAccount(props: ConversationProps) {
     setDraftState(value);
     store.setDraft(conversationId, value);
   };
+  const staging = useDirectStaging({
+    key: conversationId,
+    viewer: viewerId !== null && scope !== null ? { viewerId, scope } : null,
+    store,
+    onError: (message, cause) => reporting.current.onError(message, cause),
+  });
+  const downloadAttachment = useCallback(
+    (attachment: DirectAttachment) => {
+      if (viewerId === null || scope === null) return;
+      void bridge()
+        .directDownloadAttachment({
+          viewerId,
+          scope,
+          conversationId,
+          attachmentId: attachment.attachmentId,
+          mode: "save",
+          filename: attachment.filename,
+        })
+        .catch((cause) => {
+          reporting.current.onError(
+            ipcErrorMessage(cause, `dohc could not download "${attachment.filename}".`),
+            cause,
+          );
+        });
+    },
+    [viewerId, scope, conversationId],
+  );
+  const deleteAttachment = useCallback(
+    async (attachment: DirectAttachment) => {
+      if (viewerId === null || scope === null) return;
+      const mineSession = store.session();
+      try {
+        await bridge().directDeleteAttachment({
+          viewerId,
+          scope,
+          conversationId,
+          attachmentId: attachment.attachmentId,
+        });
+        if (mineSession !== store.session()) return;
+        setHistory((current) =>
+          current.conversationId === conversationId && current.status === "ready"
+            ? {
+                ...current,
+                messages: removeDirectAttachment(current.messages, attachment.attachmentId),
+              }
+            : current,
+        );
+        void store.refresh();
+        void load();
+      } catch (cause) {
+        if (mineSession !== store.session()) return;
+        reporting.current.onError(
+          ipcErrorMessage(cause, `dohc could not delete "${attachment.filename}".`),
+          cause,
+        );
+      }
+    },
+    [viewerId, scope, conversationId, store, load],
+  );
   // New message handed over: take its words and focus, whether this conversation already showed or just opened.
   const composer = useRef<MentionComposerHandle | null>(null);
   const [handedOff, setHandedOff] = useState(0);
@@ -581,17 +673,25 @@ function ConversationForAccount(props: ConversationProps) {
     : (!ready && state.status !== "signed-out" && props.savedName) || "Direct message";
   // A send and its Try again name the account that wrote them, so main refuses them once another account signs in.
   const send = useCallback(
-    async (sender: DirectViewer, body: string, messageId: string, to: string) => {
+    async (
+      sender: DirectViewer,
+      body: string,
+      attachments: readonly DirectAttachment[],
+      messageId: string,
+      to: string,
+    ) => {
       if (sendingRef.current) return;
       sendingRef.current = true;
       setSending(true);
       const session = store.session();
+      const attachmentIds = attachments.map((entry) => entry.attachmentId);
       try {
         const result = await bridge().directSend({
           ...sender,
           conversationId,
           messageId,
           body,
+          ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
         });
         if (session !== store.session()) return;
         store.sent(conversationId, messageId);
@@ -600,6 +700,7 @@ function ConversationForAccount(props: ConversationProps) {
           store.setDraft(conversationId, "");
           setDraftState((current) => (current.trim() === body ? "" : current));
         }
+        staging.clearSent(attachmentIds);
         setHistory((current) => {
           if (current.conversationId !== conversationId || current.status !== "ready")
             return current;
@@ -608,8 +709,9 @@ function ConversationForAccount(props: ConversationProps) {
             messageId,
             authorId: sender.viewerId,
             authorName: null,
-            body,
+            body: body || directAttachmentSummary(attachments),
             createdAtMs: Date.now(),
+            ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
           };
           return {
             ...current,
@@ -628,7 +730,7 @@ function ConversationForAccount(props: ConversationProps) {
           reporting.current,
           message,
           cause,
-          () => void send(sender, body, messageId, to),
+          () => void send(sender, body, attachments, messageId, to),
           undefined,
           { identity: sendIdentity, title: `Your message to ${to} wasn't sent` },
         );
@@ -642,12 +744,20 @@ function ConversationForAccount(props: ConversationProps) {
         setSending(false);
       }
     },
-    [conversationId, sendIdentity, store],
+    [conversationId, sendIdentity, store, staging.clearSent],
   );
   const submit = () => {
     const body = draft.trim();
-    if (!body || viewerId === null || scope === null) return;
-    void send({ viewerId, scope }, body, store.messageIdFor(conversationId, body), name);
+    const attachments = staging.stagedRef.current;
+    if ((!body && attachments.length === 0) || viewerId === null || scope === null) return;
+    const attachmentIds = attachments.map((entry) => entry.attachmentId);
+    void send(
+      { viewerId, scope },
+      body,
+      attachments,
+      store.messageIdFor(conversationId, body, attachmentIds),
+      name,
+    );
   };
 
   // Signed out, or as another account, the name stays hidden with the rest of the conversation.
@@ -765,6 +875,26 @@ function ConversationForAccount(props: ConversationProps) {
         listRef={listRef}
         mentionCandidates={NO_CANDIDATES}
         column={props.variant === "page"}
+        renderMessageFooter={
+          viewerId !== null && scope !== null
+            ? (record) => {
+                const raw = messageById.get(record.id);
+                if (!raw?.attachments?.length) return null;
+                return (
+                  <DirectMessageAttachments
+                    viewer={{ viewerId, scope }}
+                    session={session}
+                    conversationId={conversationId}
+                    attachments={raw.attachments}
+                    canDelete={raw.authorId === viewerId}
+                    offline={offline}
+                    onDownload={downloadAttachment}
+                    onDelete={deleteAttachment}
+                  />
+                );
+              }
+            : undefined
+        }
       />
     );
   }
@@ -787,21 +917,45 @@ function ConversationForAccount(props: ConversationProps) {
         {`You blocked ${name}. They can't message you.`}
       </DirectComposerLine>
     ) : (
-      <MentionComposer
-        handle={composer}
-        pinned
-        testIdPrefix="chats-dm"
-        composerId={`chats-dm-composer-${conversationId}`}
-        value={draft}
-        sending={sending}
-        placeholder={`Message ${name}`}
-        sendLabel="Send message"
-        candidates={NO_CANDIDATES}
-        noMentions
-        onChange={setDraft}
-        onSend={submit}
-        inset={props.variant === "page" ? "stream" : "narrow"}
-      />
+      <>
+        <input
+          ref={staging.fileInputRef}
+          type="file"
+          multiple
+          data-testid="chats-dm-file-input"
+          className="hidden"
+          onChange={(event) => {
+            const files = Array.from(event.target.files ?? []);
+            event.target.value = "";
+            if (files.length > 0) void staging.uploadFiles(files);
+          }}
+        />
+        <MentionComposer
+          handle={composer}
+          pinned
+          testIdPrefix="chats-dm"
+          composerId={`chats-dm-composer-${conversationId}`}
+          value={draft}
+          sending={sending}
+          placeholder={`Message ${name}`}
+          sendLabel="Send message"
+          candidates={NO_CANDIDATES}
+          noMentions
+          allowEmptySend={staging.staged.length > 0}
+          onAddFiles={offline ? undefined : staging.onAddFiles}
+          above={
+            <DirectStagedAttachments
+              testIdPrefix="chats-dm"
+              attachments={staging.staged}
+              disabled={sending}
+              onRemove={staging.remove}
+            />
+          }
+          onChange={setDraft}
+          onSend={submit}
+          inset={props.variant === "page" ? "stream" : "narrow"}
+        />
+      </>
     );
   }
 
@@ -947,6 +1101,7 @@ function NewMessageForAccount(props: NewMessageProps) {
   const { workspaceId } = props;
   const { state, store } = useDirectConversations();
   const viewerId = state.status === "ready" ? state.viewerId : null;
+  const scope = state.status === "ready" ? state.scope : null;
   const reporting = useRef<Reporting>(props);
   reporting.current = props;
   const [list, setList] = useState<MemberList>({ workspaceId, status: "loading" });
@@ -1134,6 +1289,15 @@ function NewMessageForAccount(props: NewMessageProps) {
     setDraftState(value);
     store.setDraft("new", value);
   };
+  const staging = useDirectStaging({
+    key: "new",
+    viewer: viewerId !== null && scope !== null ? { viewerId, scope } : null,
+    store,
+    onError: (message, cause) => reporting.current.onError(message, cause),
+    onStartUpload: () => {
+      goStraight.current = false;
+    },
+  });
   // Words written here go along to the conversation, unless it already holds words of its own.
   const openExisting = (conversationId: string) => {
     if (store.handOff(conversationId, draft)) setDraft("");
@@ -1144,7 +1308,14 @@ function NewMessageForAccount(props: NewMessageProps) {
   const sendIdentity = `direct-start:${workspaceId}`;
   // A start and its Try again name the account that wrote them, so main refuses them once another account signs in.
   const start = useCallback(
-    async (sender: string, memberId: string, body: string, messageId: string, to: string) => {
+    async (
+      sender: string,
+      memberId: string,
+      body: string,
+      attachmentIds: readonly string[],
+      messageId: string,
+      to: string,
+    ) => {
       if (sendingRef.current) return;
       sendingRef.current = true;
       setSending(true);
@@ -1156,6 +1327,7 @@ function NewMessageForAccount(props: NewMessageProps) {
           memberId,
           messageId,
           body,
+          ...(attachmentIds.length > 0 ? { attachmentIds: [...attachmentIds] } : {}),
         });
         if (session !== store.session()) return;
         store.sent(`new:${memberId}`, messageId);
@@ -1164,6 +1336,7 @@ function NewMessageForAccount(props: NewMessageProps) {
           store.setDraft("new", "");
           setDraftState((current) => (current.trim() === body ? "" : current));
         }
+        staging.clearSent(attachmentIds);
         reporting.current.onClearError?.(sendIdentity);
         void store.refresh();
         openConversation.current(result.conversationId, to);
@@ -1178,7 +1351,7 @@ function NewMessageForAccount(props: NewMessageProps) {
           reporting.current,
           message,
           cause,
-          () => void start(sender, memberId, body, messageId, to),
+          () => void start(sender, memberId, body, attachmentIds, messageId, to),
           undefined,
           {
             identity: sendIdentity,
@@ -1193,17 +1366,25 @@ function NewMessageForAccount(props: NewMessageProps) {
         setSending(false);
       }
     },
-    [sendIdentity, store, workspaceId],
+    [sendIdentity, store, workspaceId, staging.clearSent],
   );
   const submit = () => {
     const body = draft.trim();
-    if (!body || viewerId === null) return;
+    const attachmentIds = staging.stagedRef.current.map((entry) => entry.attachmentId);
+    if ((!body && attachmentIds.length === 0) || viewerId === null) return;
     if (pick === null) {
       setPickError(true);
       inputRef.current?.focus();
       return;
     }
-    void start(viewerId, pick, body, store.messageIdFor(`new:${pick}`, body), title);
+    void start(
+      viewerId,
+      pick,
+      body,
+      attachmentIds,
+      store.messageIdFor(`new:${pick}`, body, attachmentIds),
+      title,
+    );
   };
 
   let content: ReactNode;
@@ -1424,20 +1605,46 @@ function NewMessageForAccount(props: NewMessageProps) {
             {`You blocked ${title}. They can't message you.`}
           </DirectComposerLine>
         ) : canPick ? (
-          <MentionComposer
-            pinned
-            testIdPrefix="chats-dm-new"
-            composerId="chats-dm-new-composer"
-            value={draft}
-            sending={sending}
-            placeholder={pick !== null ? `Message ${title}` : "Write a message"}
-            sendLabel="Send message"
-            candidates={NO_CANDIDATES}
-            noMentions
-            onChange={setDraft}
-            onSend={submit}
-            inset={props.variant === "page" ? "stream" : "narrow"}
-          />
+          <>
+            <input
+              ref={staging.fileInputRef}
+              type="file"
+              multiple
+              data-testid="chats-dm-new-file-input"
+              className="hidden"
+              onChange={(event) => {
+                const files = Array.from(event.target.files ?? []);
+                event.target.value = "";
+                if (files.length > 0) void staging.uploadFiles(files);
+              }}
+            />
+            <MentionComposer
+              pinned
+              testIdPrefix="chats-dm-new"
+              composerId="chats-dm-new-composer"
+              value={draft}
+              sending={sending}
+              placeholder={pick !== null ? `Message ${title}` : "Write a message"}
+              sendLabel="Send message"
+              candidates={NO_CANDIDATES}
+              noMentions
+              allowEmptySend={staging.staged.length > 0}
+              onAddFiles={
+                state.status === "ready" && !state.offline ? staging.onAddFiles : undefined
+              }
+              above={
+                <DirectStagedAttachments
+                  testIdPrefix="chats-dm-new"
+                  attachments={staging.staged}
+                  disabled={sending}
+                  onRemove={staging.remove}
+                />
+              }
+              onChange={setDraft}
+              onSend={submit}
+              inset={props.variant === "page" ? "stream" : "narrow"}
+            />
+          </>
         ) : null}
       </div>
     </div>

@@ -5,8 +5,10 @@ import { createCacheRows } from "./cacheRows";
 import { createServerClient, ServerError, shownProblem, type Fetch } from "./client";
 import {
   createDirectStore,
+  directDisplayBody,
   directShownThrough,
   mergeDirectPage,
+  sanitizeDirectAttachmentFilename,
   shouldReloadDirectHistory,
   visibleDirectReadSeq,
 } from "./directStore";
@@ -837,6 +839,134 @@ describe("DirectStore", () => {
     await store.refresh();
     expect(store.state().problem).toBe("server-busy");
     expect(store.state().failures).toBe(3);
+    store.stop();
+  });
+
+  it("uploads, deletes staged, sends via send-attached with attachment-keyed messageIdFor, downloads, deletes, and caches attachments", async () => {
+    const disk = keptDisk();
+    const cacheRows = createCacheRows(disk.cache.launch());
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+    const attachment = {
+      attachmentId: "att_1",
+      filename: "photo.png",
+      mimeType: "image/png",
+      byteLength: pngBytes.byteLength,
+      sha256: "a".repeat(64),
+      previewable: true,
+    };
+    const seen: Array<{ method: string; url: string; body?: unknown }> = [];
+    const fetch: Fetch = (url, init) => {
+      seen.push({
+        method: init.method,
+        url,
+        body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
+      });
+      if (url.endsWith("/sync/direct/attachments") && init.method === "POST")
+        return okJson(attachment);
+      if (url.endsWith("/sync/direct/attachments/att_1") && init.method === "DELETE")
+        return okJson({ ok: true });
+      if (url.endsWith("/sync/direct/send-attached") && init.method === "POST")
+        return okJson({ conversationId: "c-1", seq: 2 });
+      if (url.endsWith("/sync/direct/conversations/c-1/attachments/att_1") && init.method === "GET")
+        return Promise.resolve({
+          status: 200,
+          json: async () => ({}),
+          arrayBuffer: async () => pngBytes.buffer,
+        });
+      if (
+        url.endsWith("/sync/direct/conversations/c-1/attachments/att_1") &&
+        init.method === "DELETE"
+      )
+        return okJson({ ok: true });
+      if (url.endsWith("/sync/direct/conversations"))
+        return okJson({ revision: 2, conversations: [] });
+      if (url.includes("/sync/direct/conversations/c-1/messages"))
+        return okJson({
+          conversationId: "c-1",
+          messages: [
+            {
+              seq: 2,
+              messageId: "m-2",
+              authorId: USER,
+              authorName: null,
+              body: "Photo: photo.png",
+              createdAtMs: 2000,
+              attachments: [attachment],
+            },
+          ],
+          more: false,
+        });
+      return okJson({ ok: true });
+    };
+
+    const store = createDirectStore({
+      signIn: makeSignIn(fetch),
+      cache: cacheRows,
+      writes: true,
+    });
+
+    // DM-safe filename sanitizer allows .md/.pdf/.txt/images and strips paths/control chars.
+    expect(sanitizeDirectAttachmentFilename("folder/notes.md")).toBe("notes.md");
+    expect(sanitizeDirectAttachmentFilename("report.pdf")).toBe("report.pdf");
+    expect(sanitizeDirectAttachmentFilename("a\u202eb.txt")).toBe("ab.txt");
+    expect(sanitizeDirectAttachmentFilename("..")).toBeNull();
+    expect(sanitizeDirectAttachmentFilename("   ")).toBeNull();
+
+    // Suppress duplicate fallback summary body.
+    expect(directDisplayBody({ body: "Photo: photo.png", attachments: [attachment] })).toBe("");
+    expect(directDisplayBody({ body: "Caption", attachments: [attachment] })).toBe("Caption");
+
+    // messageIdFor keys on ordered attachmentIds alongside body.
+    const idA = store.messageIdFor("c-1", "", ["att_1", "att_2"]);
+    expect(store.messageIdFor("c-1", "", ["att_1", "att_2"])).toBe(idA);
+    expect(store.messageIdFor("c-1", "", ["att_2", "att_1"])).not.toBe(idA);
+
+    // Upload + staged delete + send-attached + download + cache + delete.
+    const uploaded = await store.uploadAttachment({
+      filename: "photo.png",
+      mimeType: "image/png",
+      bytes: pngBytes,
+    });
+    expect(uploaded).toEqual(attachment);
+    await store.deleteStagedAttachment("att_1");
+    const sent = await store.sendMessage({
+      conversationId: "c-1",
+      messageId: idA,
+      body: "",
+      attachmentIds: ["att_1"],
+    });
+    expect(sent).toEqual({ conversationId: "c-1", seq: 2 });
+    expect(seen.find((r) => r.url.endsWith("/sync/direct/send-attached"))?.body).toEqual({
+      conversationId: "c-1",
+      messageId: idA,
+      body: "",
+      attachmentIds: ["att_1"],
+    });
+
+    const bytes = await store.downloadAttachment("c-1", "att_1");
+    expect(bytes).toEqual(pngBytes);
+
+    await store.readMessages("c-1");
+    await cacheRows.flush();
+    expect((await store.cachedMessages("c-1"))?.messages[0]?.attachments).toEqual([attachment]);
+
+    await store.deleteAttachment("c-1", "att_1");
+    expect((await store.cachedMessages("c-1"))?.messages[0]?.attachments).toBeUndefined();
+    expect((await store.cachedMessages("c-1"))?.messages[0]?.body).toBe("Attachment removed");
+
+    // Revision bump triggers reload even when seq did not advance.
+    expect(
+      shouldReloadDirectHistory({
+        activeId: "c-1",
+        directLive: true,
+        needsReload: false,
+        lastSeq: 2,
+        shownThrough: 2,
+        endSeq: 2,
+        listRevision: 3,
+        loadedRevision: 2,
+      }),
+    ).toBe(true);
     store.stop();
   });
 });

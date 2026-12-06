@@ -1,7 +1,12 @@
 import { accountWords, type ServerProblemKind } from "@dohc/interface-words/account";
 import { chatWords } from "@dohc/interface-words/notices";
+import { workspaceWords } from "@dohc/interface-words/workspace";
 import {
+  DIRECT_ATTACHMENT_MAX_BYTES,
+  DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
   DIRECT_MESSAGE_BODY_MAX_BYTES,
+  directAttachmentSummary,
+  type DirectAttachment,
   type DirectMemberPick,
   type DirectMessage,
 } from "@dohc/security-contract/direct-messages";
@@ -12,9 +17,10 @@ import {
   type OnViewableItemsChangedInfo,
   type ViewabilityConfig,
 } from "@legendapp/list/react-native";
+import { File } from "expo-file-system";
 import { Stack, useLocalSearchParams } from "expo-router";
 import { SymbolView } from "expo-symbols";
-import { ArrowUp, Ban, Ellipsis } from "lucide-react-native";
+import { ArrowUp, Ban, Ellipsis, Plus } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
@@ -37,14 +43,24 @@ import { haptics } from "../haptics";
 import { ActionPill } from "../notices/ActionPill";
 import { OfflineBand } from "../notices/OfflineBand";
 import { useShowToast } from "../notices/Toast";
+import {
+  formatByteSize,
+  pickChatDocuments,
+  pickChatMedia,
+  safeUploadContentType,
+} from "../server/binaryFiles";
 import { ServerError, shownProblem } from "../server/client";
 import {
+  directDisplayBody,
   directPersonName,
   directShownThrough,
   mergeDirectPage,
+  removeDirectAttachment,
+  sanitizeDirectAttachmentFilename,
   shouldReloadDirectHistory,
   visibleDirectReadSeq,
 } from "../server/directStore";
+import { DirectMessageAttachments, DirectStagedStrip } from "./DirectAttachments";
 import { serverName } from "../server/origin";
 import { phoneWrites } from "../server/phoneWrites";
 import { useTheme, workspaceMarkFills } from "../theme";
@@ -66,17 +82,38 @@ type HistoryState =
       readonly olderLoading: boolean;
     };
 
-const toMessage = (m: DirectMessage, viewerId: string): Message => ({
-  id: m.messageId,
-  author: personAuthor(
-    m.authorId,
-    m.authorId === viewerId ? chatWords.you : (m.authorName ?? "Someone"),
-    workspaceMarkFills,
-  ),
-  at: timeOf(m.createdAtMs),
-  minute: Math.floor(m.createdAtMs / 60_000),
-  body: [{ text: m.body }],
-});
+const MIME_BY_EXT: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  pdf: "application/pdf",
+  txt: "text/plain",
+  md: "text/markdown",
+  json: "application/json",
+};
+const mimeForFilename = (name: string): string | undefined => {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && dot < name.length - 1
+    ? MIME_BY_EXT[name.slice(dot + 1).toLowerCase()]
+    : undefined;
+};
+
+const toMessage = (m: DirectMessage, viewerId: string): Message => {
+  const display = directDisplayBody(m);
+  return {
+    id: m.messageId,
+    author: personAuthor(
+      m.authorId,
+      m.authorId === viewerId ? chatWords.you : (m.authorName ?? "Someone"),
+      workspaceMarkFills,
+    ),
+    at: timeOf(m.createdAtMs),
+    minute: Math.floor(m.createdAtMs / 60_000),
+    body: display === "" ? [] : [{ text: display }],
+  };
+};
 
 export function DirectConversationScreen() {
   const params = useLocalSearchParams<{
@@ -144,6 +181,9 @@ export function DirectConversationScreen() {
   const promotedIdRef = useRef<string | null>(null);
   const newestReq = useRef(0);
   const olderReq = useRef(0);
+  const loadedRevisionRef = useRef<number | null>(null);
+  const listRevisionRef = useRef<number | null>(null);
+  listRevisionRef.current = directState.live ? directState.revision : null;
   const loadRef = useRef<(before?: number) => Promise<void>>(async () => {});
   const olderFailureId = activeId ? `direct:older:${activeId}` : null;
 
@@ -161,6 +201,7 @@ export function DirectConversationScreen() {
     setNeedsReload(false);
     setHistoryProblem(null);
     setOlderError(null);
+    loadedRevisionRef.current = null;
     if (!direct || !activeId) {
       setHistory({ status: "ready", messages: [], more: false, olderLoading: false });
       return;
@@ -185,6 +226,7 @@ export function DirectConversationScreen() {
       if (!direct || !activeId) return;
       const req = before === undefined ? newestReq : olderReq;
       const mine = ++req.current;
+      const loadRev = before === undefined ? listRevisionRef.current : null;
       if (before !== undefined) {
         setOlderError(null);
         if (olderFailureId) clearFailure(olderFailureId);
@@ -194,6 +236,7 @@ export function DirectConversationScreen() {
         const page = await direct.readMessages(activeId, before === undefined ? {} : { before });
         if (mine !== req.current || !signIn.isCurrent()) return;
         if (before === undefined) {
+          if (loadRev !== null) loadedRevisionRef.current = loadRev;
           setNeedsReload(false);
           setHistoryProblem(null);
         } else {
@@ -275,6 +318,8 @@ export function DirectConversationScreen() {
         lastSeq,
         shownThrough,
         endSeq,
+        listRevision: directState.revision,
+        loadedRevision: loadedRevisionRef.current,
       })
     ) {
       setNeedsReload(false);
@@ -283,6 +328,7 @@ export function DirectConversationScreen() {
   }, [
     activeId,
     directState.live,
+    directState.revision,
     needsReload,
     historyProblem,
     lastSeq,
@@ -311,6 +357,15 @@ export function DirectConversationScreen() {
     [],
   );
 
+  const messageById = useMemo(
+    () =>
+      new Map(
+        history.status === "ready"
+          ? history.messages.map((message) => [message.messageId, message] as const)
+          : [],
+      ),
+    [history],
+  );
   const items = useMemo(
     () =>
       history.status === "ready"
@@ -345,6 +400,10 @@ export function DirectConversationScreen() {
     };
   }, [drafts, draftKey, setDraft]);
 
+  const [staged, setStaged] = useState<readonly DirectAttachment[]>([]);
+  const stagedRef = useRef(staged);
+  stagedRef.current = staged;
+  const [uploading, setUploading] = useState(0);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<{
     readonly text: string;
@@ -353,9 +412,135 @@ export function DirectConversationScreen() {
   const [composerHeight, setComposerHeight] = useState(64);
   const [blocking, setBlocking] = useState(false);
 
+  const pickAttachments = useCallback(() => {
+    if (!phoneWrites || !direct || blocked || sending) return;
+    void choose({
+      title: workspaceWords.addFiles,
+      options: [{ label: workspaceWords.photosAndVideos }, { label: workspaceWords.chooseFiles }],
+    }).then(async (picked) => {
+      if (picked === null || !signIn.isCurrent()) return;
+      let files;
+      try {
+        files = picked === 0 ? await pickChatMedia() : await pickChatDocuments();
+      } catch {
+        if (signIn.isCurrent())
+          showToast({ tone: "failure", title: workspaceWords.fileUploadFailed });
+        return;
+      }
+      if (!files.length || !signIn.isCurrent()) return;
+      setUploading((count) => count + 1);
+      try {
+        let count = stagedRef.current.length;
+        for (const pickedFile of files) {
+          const temp = new File(pickedFile.uri);
+          try {
+            if (count >= DIRECT_ATTACHMENTS_MAX_PER_MESSAGE) {
+              showToast({
+                tone: "failure",
+                title: `You can attach up to ${DIRECT_ATTACHMENTS_MAX_PER_MESSAGE} files per message.`,
+              });
+              break;
+            }
+            const filename = sanitizeDirectAttachmentFilename(pickedFile.name);
+            if (!filename) {
+              showToast({
+                tone: "failure",
+                title: `Invalid filename "${pickedFile.name}".`,
+              });
+              continue;
+            }
+            const knownSize = pickedFile.size ?? temp.size;
+            if (knownSize > DIRECT_ATTACHMENT_MAX_BYTES) {
+              showToast({
+                tone: "failure",
+                title: `"${filename}" exceeds the ${formatByteSize(DIRECT_ATTACHMENT_MAX_BYTES)} limit.`,
+              });
+              continue;
+            }
+            const bytes = await temp.bytes();
+            if (!signIn.isCurrent()) return;
+            if (bytes.byteLength === 0 || bytes.byteLength > DIRECT_ATTACHMENT_MAX_BYTES) {
+              showToast({
+                tone: "failure",
+                title:
+                  bytes.byteLength === 0
+                    ? `"${filename}" is empty.`
+                    : `"${filename}" exceeds the ${formatByteSize(DIRECT_ATTACHMENT_MAX_BYTES)} limit.`,
+              });
+              continue;
+            }
+            const mimeType = safeUploadContentType(mimeForFilename(filename), bytes);
+            const uploaded = await direct.uploadAttachment({ filename, mimeType, bytes });
+            if (!signIn.isCurrent()) return;
+            count += 1;
+            setStaged((current) => [...current, uploaded]);
+          } catch (error) {
+            if (!signIn.isCurrent()) return;
+            const problem = shownProblem(error);
+            showToast({
+              tone: "failure",
+              title: `dohc could not upload "${pickedFile.name}".`,
+              body: problem ? accountWords.problem(problem, server) : undefined,
+            });
+          } finally {
+            try {
+              if (temp.exists) temp.delete();
+            } catch {}
+          }
+        }
+      } finally {
+        setUploading((count) => Math.max(0, count - 1));
+      }
+    });
+  }, [direct, blocked, sending, signIn, showToast, server]);
+
+  const removeStaged = useCallback(
+    (attachmentId: string) => {
+      setStaged((current) => current.filter((entry) => entry.attachmentId !== attachmentId));
+      void direct?.deleteStagedAttachment(attachmentId).catch(() => undefined);
+    },
+    [direct],
+  );
+
+  const deleteAttachment = useCallback(
+    async (attachment: DirectAttachment) => {
+      if (!direct || !activeId) return;
+      try {
+        await direct.deleteAttachment(activeId, attachment.attachmentId);
+        if (!signIn.isCurrent()) return;
+        setHistory((cur) =>
+          cur.status === "ready"
+            ? { ...cur, messages: removeDirectAttachment(cur.messages, attachment.attachmentId) }
+            : cur,
+        );
+        void load();
+      } catch (error) {
+        if (!signIn.isCurrent()) return;
+        const problem = shownProblem(error);
+        showToast({
+          tone: "failure",
+          title: `dohc could not delete "${attachment.filename}".`,
+          body: problem ? accountWords.problem(problem, server) : undefined,
+        });
+      }
+    },
+    [direct, activeId, signIn, load, showToast, server],
+  );
+
   const submit = useCallback(async () => {
     const body = draft.trim();
-    if (!phoneWrites || !direct || !body || !retryKey || sending || blocked) return;
+    const attachments = stagedRef.current;
+    const attachmentIds = attachments.map((entry) => entry.attachmentId);
+    if (
+      !phoneWrites ||
+      !direct ||
+      (!body && attachmentIds.length === 0) ||
+      !retryKey ||
+      sending ||
+      uploading > 0 ||
+      blocked
+    )
+      return;
     if (new TextEncoder().encode(body).length > DIRECT_MESSAGE_BODY_MAX_BYTES)
       return setSendError({ text: "Message is too long.", retryable: false });
     const target = activeId
@@ -364,24 +549,34 @@ export function DirectConversationScreen() {
         ? { person: initialPick }
         : null;
     if (!target) return;
-    const messageId = direct.messageIdFor(retryKey, body);
+    const messageId = direct.messageIdFor(retryKey, body, attachmentIds);
     const sentDraftKey = draftKey;
     setSending(true);
     setSendError(null);
     try {
-      const result = await direct.sendMessage({ ...target, messageId, body });
+      const result = await direct.sendMessage({
+        ...target,
+        messageId,
+        body,
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+      });
       if (!signIn.isCurrent()) return;
       direct.sent(retryKey, messageId);
       if (sentDraftKey && !mountedRef.current) drafts.take(sentDraftKey);
       setDraft("");
+      if (attachmentIds.length > 0) {
+        const sentIds = new Set(attachmentIds);
+        setStaged((current) => current.filter((entry) => !sentIds.has(entry.attachmentId)));
+      }
       haptics.landed();
       const mine: DirectMessage = {
         seq: result.seq,
         messageId,
         authorId: signIn.userId,
         authorName: null,
-        body,
+        body: body || directAttachmentSummary(attachments),
         createdAtMs: Date.now(),
+        ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
       };
       direct.recordSentMessage(result.conversationId, mine);
       if (!activeId) {
@@ -425,6 +620,7 @@ export function DirectConversationScreen() {
     drafts,
     setDraft,
     sending,
+    uploading,
     blocked,
     activeId,
     initialPick,
@@ -473,7 +669,12 @@ export function DirectConversationScreen() {
   const showFooter = phoneWrites || blocked;
   const List = phoneWrites ? KeyboardAwareLegendList : LegendList;
   const canSend =
-    phoneWrites && draft.trim().length > 0 && !sending && !blocked && retryKey !== null;
+    phoneWrites &&
+    (draft.trim().length > 0 || staged.length > 0) &&
+    !sending &&
+    uploading === 0 &&
+    !blocked &&
+    retryKey !== null;
   const activeProblem = directState.problem ?? historyProblem;
   const showProblemBar = history.status === "ready" && activeProblem !== null && !unreachable;
 
@@ -551,21 +752,38 @@ export function DirectConversationScreen() {
           ListEmptyComponent={
             <EmptyLine text={`This is the start of your conversation with ${name}.`} />
           }
-          renderItem={({ item }) =>
-            item.type === "day" ? (
-              <View style={styles.dayRow}>
-                <Text style={[styles.day, { color: theme.muted, backgroundColor: theme.panel2 }]}>
-                  {item.label}
-                </Text>
-              </View>
-            ) : (
+          renderItem={({ item }) => {
+            if (item.type === "day") {
+              return (
+                <View style={styles.dayRow}>
+                  <Text style={[styles.day, { color: theme.muted, backgroundColor: theme.panel2 }]}>
+                    {item.label}
+                  </Text>
+                </View>
+              );
+            }
+            const raw = messageById.get(item.message.id);
+            return (
               <MessageRow
                 message={item.message}
                 continued={item.continued}
                 afterExtras={item.afterExtras}
+                footer={
+                  direct && activeId && raw?.attachments?.length ? (
+                    <DirectMessageAttachments
+                      direct={direct}
+                      signIn={signIn}
+                      conversationId={activeId}
+                      attachments={raw.attachments}
+                      canDelete={phoneWrites && raw.authorId === signIn.userId}
+                      onDelete={deleteAttachment}
+                      onError={(title) => showToast({ tone: "failure", title })}
+                    />
+                  ) : undefined
+                }
               />
-            )
-          }
+            );
+          }}
         />
       )}
       {showFooter ? (
@@ -609,7 +827,28 @@ export function DirectConversationScreen() {
                     </Text>
                   )
                 ) : null}
+                <DirectStagedStrip
+                  attachments={staged}
+                  disabled={sending}
+                  onRemove={removeStaged}
+                />
                 <View style={styles.composerRow}>
+                  <Pressable
+                    disabled={sending || uploading > 0}
+                    accessibilityRole="button"
+                    accessibilityLabel={workspaceWords.addFiles}
+                    onPress={pickAttachments}
+                    android_ripple={ripple(theme, false)}
+                    style={({ pressed }) => [styles.send, pressOpacity(pressed, 0.85)]}
+                  >
+                    <SymbolView
+                      name="plus"
+                      size={18}
+                      weight="semibold"
+                      tintColor={theme.muted}
+                      fallback={<Plus size={20} color={theme.muted} strokeWidth={2.2} />}
+                    />
+                  </Pressable>
                   <View
                     style={[
                       styles.field,

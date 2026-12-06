@@ -1,0 +1,390 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Download, FileText, Trash2, X } from "lucide-react";
+import {
+  DIRECT_ATTACHMENT_MAX_BYTES,
+  DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
+  DIRECT_FILENAME_MAX_CHARS,
+  isDirectAttachmentFilename,
+  type DirectAttachment,
+} from "@dohc/security-contract/direct-messages";
+import { bridge } from "../bridge";
+import { ipcErrorMessage } from "../ipcError";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
+import type { DirectStore, DirectViewer } from "./directConversations";
+
+const CONTROL_CHARS = /[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+const MIME_EXT: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+};
+
+/** Sanitizes a browser File name to satisfy the DM attachment filename contract. */
+export function sanitizeDirectFilename(rawName: string, mimeType: string): string {
+  const leaf = (rawName.split(/[\\/]/u).at(-1) ?? "").replace(CONTROL_CHARS, "").trim();
+  const clipped = [...leaf].slice(0, DIRECT_FILENAME_MAX_CHARS).join("").trim();
+  if (clipped && clipped !== "." && clipped !== ".." && isDirectAttachmentFilename(clipped))
+    return clipped;
+  const ext = MIME_EXT[mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? ""];
+  return ext ? `image.${ext}` : "attachment";
+}
+
+export function formatDirectBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+// Bounded in-memory data-URL cache for inline raster previews, scoped by account session.
+const MAX_PREVIEW_CACHE = 48;
+let previewSession = -1;
+const previewCache = new Map<string, string>();
+
+function cachedPreview(session: number, key: string): string | undefined {
+  if (previewSession !== session) {
+    previewSession = session;
+    previewCache.clear();
+    return undefined;
+  }
+  return previewCache.get(key);
+}
+
+function storePreview(session: number, key: string, dataUrl: string): void {
+  if (previewSession !== session) {
+    previewSession = session;
+    previewCache.clear();
+  }
+  previewCache.set(key, dataUrl);
+  while (previewCache.size > MAX_PREVIEW_CACHE) {
+    const oldest = previewCache.keys().next().value;
+    if (oldest !== undefined) previewCache.delete(oldest);
+  }
+}
+
+export async function uploadDirectFiles(input: {
+  files: readonly File[];
+  viewer: DirectViewer;
+  existingCount: number;
+  onUploaded: (attachment: DirectAttachment) => void;
+  onError: (message: string, cause?: unknown) => void;
+}): Promise<void> {
+  let count = input.existingCount;
+  for (const file of input.files) {
+    if (count >= DIRECT_ATTACHMENTS_MAX_PER_MESSAGE) {
+      input.onError(
+        `You can attach up to ${DIRECT_ATTACHMENTS_MAX_PER_MESSAGE} files per message.`,
+      );
+      break;
+    }
+    const filename = sanitizeDirectFilename(file.name, file.type);
+    if (file.size === 0) {
+      input.onError(`"${filename}" is empty and cannot be attached.`);
+      continue;
+    }
+    if (file.size > DIRECT_ATTACHMENT_MAX_BYTES) {
+      input.onError(
+        `"${filename}" is ${formatDirectBytes(file.size)}, above the ${formatDirectBytes(DIRECT_ATTACHMENT_MAX_BYTES)} limit.`,
+      );
+      continue;
+    }
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (bytes.byteLength === 0 || bytes.byteLength > DIRECT_ATTACHMENT_MAX_BYTES) {
+        input.onError(`"${filename}" could not be attached.`);
+        continue;
+      }
+      const rawMime = file.type.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+      const staged = await bridge().directUploadAttachment({
+        ...input.viewer,
+        filename,
+        ...(rawMime ? { mimeType: rawMime } : {}),
+        bytes,
+      });
+      count += 1;
+      input.onUploaded(staged);
+    } catch (cause) {
+      input.onError(`dohc could not upload "${filename}".`, cause);
+    }
+  }
+}
+
+/** Shared staging state for DM conversation and New message composers. */
+export function useDirectStaging(input: {
+  key: string;
+  viewer: DirectViewer | null;
+  store: DirectStore;
+  onError: (message: string, cause?: unknown) => void;
+  onStartUpload?: () => void;
+}) {
+  const [staged, setStaged] = useState<readonly DirectAttachment[]>([]);
+  const [forKey, setForKey] = useState(input.key);
+  if (forKey !== input.key) {
+    setForKey(input.key);
+    setStaged([]);
+  }
+  const stagedRef = useRef(staged);
+  stagedRef.current = staged;
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const viewerId = input.viewer?.viewerId ?? null;
+  const scope = input.viewer?.scope ?? null;
+  const callbacks = useRef(input);
+  callbacks.current = input;
+
+  const uploadFiles = useCallback(
+    async (files: readonly File[]) => {
+      if (viewerId === null || scope === null || files.length === 0) return;
+      callbacks.current.onStartUpload?.();
+      const mineSession = input.store.session();
+      await uploadDirectFiles({
+        files,
+        viewer: { viewerId, scope },
+        existingCount: stagedRef.current.length,
+        onUploaded: (attachment) => {
+          if (mineSession !== input.store.session()) return;
+          setStaged((current) => [...current, attachment]);
+        },
+        onError: (message, cause) => {
+          if (mineSession !== input.store.session()) return;
+          callbacks.current.onError(ipcErrorMessage(cause, message), cause);
+        },
+      });
+    },
+    [viewerId, scope, input.store],
+  );
+
+  const onAddFiles = useCallback(
+    async (_link: (paths: readonly string[]) => number, files?: readonly File[]) => {
+      if (!files) {
+        fileInputRef.current?.click();
+        return;
+      }
+      await uploadFiles(files);
+    },
+    [uploadFiles],
+  );
+
+  const remove = useCallback(
+    (attachmentId: string) => {
+      setStaged((current) => current.filter((entry) => entry.attachmentId !== attachmentId));
+      if (viewerId === null || scope === null) return;
+      void bridge()
+        .directDeleteStagedAttachment({ viewerId, scope, attachmentId })
+        .catch(() => undefined);
+    },
+    [viewerId, scope],
+  );
+
+  const clearSent = useCallback((ids: readonly string[]) => {
+    if (ids.length === 0) return;
+    const sent = new Set(ids);
+    setStaged((current) => current.filter((entry) => !sent.has(entry.attachmentId)));
+  }, []);
+
+  return { staged, stagedRef, fileInputRef, uploadFiles, onAddFiles, remove, clearSent };
+}
+
+/** Workspace-agnostic strip of staged DM attachments shown above the composer. */
+export function DirectStagedAttachments(props: {
+  testIdPrefix: string;
+  attachments: readonly DirectAttachment[];
+  disabled?: boolean;
+  onRemove: (attachmentId: string) => void;
+}) {
+  if (props.attachments.length === 0) return null;
+  return (
+    <div
+      data-testid={`${props.testIdPrefix}-staged-attachments`}
+      className="flex flex-wrap gap-1.5 border-b border-line px-3 py-2"
+    >
+      {props.attachments.map((attachment) => (
+        <span
+          key={attachment.attachmentId}
+          data-testid={`${props.testIdPrefix}-staged-attachment`}
+          data-attachment-id={attachment.attachmentId}
+          className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-line bg-panel-2 py-1 pl-2 pr-1 text-[12px] text-ink"
+        >
+          <FileText size={13} aria-hidden className="shrink-0 text-subtle" />
+          <span className="max-w-44 truncate">{attachment.filename}</span>
+          <span className="shrink-0 tabular-nums text-[11px] text-muted">
+            {formatDirectBytes(attachment.byteLength)}
+          </span>
+          <button
+            type="button"
+            disabled={props.disabled}
+            data-testid={`${props.testIdPrefix}-staged-remove`}
+            aria-label={`Remove ${attachment.filename}`}
+            title={`Remove ${attachment.filename}`}
+            onClick={() => props.onRemove(attachment.attachmentId)}
+            className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-subtle hover:bg-hover hover:text-ink disabled:opacity-40"
+          >
+            <X size={12} aria-hidden />
+          </button>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function DirectImagePreview(props: {
+  viewer: DirectViewer;
+  session: number;
+  conversationId: string;
+  attachment: DirectAttachment;
+  offline: boolean;
+  onDownload: () => void;
+}) {
+  const key = `${props.conversationId}:${props.attachment.attachmentId}`;
+  const [src, setSrc] = useState<string | null>(() => cachedPreview(props.session, key) ?? null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const existing = cachedPreview(props.session, key);
+    if (existing) {
+      setSrc(existing);
+      setFailed(false);
+      return;
+    }
+    if (props.offline) return;
+    let active = true;
+    bridge()
+      .directDownloadAttachment({
+        ...props.viewer,
+        conversationId: props.conversationId,
+        attachmentId: props.attachment.attachmentId,
+        mode: "preview",
+      })
+      .then(
+        (result) => {
+          if (!active || result.mode !== "preview") return;
+          storePreview(props.session, key, result.dataUrl);
+          setSrc(result.dataUrl);
+        },
+        () => {
+          if (active) setFailed(true);
+        },
+      );
+    return () => {
+      active = false;
+    };
+  }, [
+    props.viewer,
+    props.session,
+    props.conversationId,
+    props.attachment.attachmentId,
+    props.offline,
+    key,
+  ]);
+
+  if (!src || failed) return null;
+  return (
+    <button
+      type="button"
+      data-testid="chats-dm-attachment-preview"
+      aria-label={`Download ${props.attachment.filename}`}
+      title={`Download ${props.attachment.filename}`}
+      onClick={props.onDownload}
+      className="block max-w-[320px] cursor-pointer overflow-hidden rounded-md border border-line bg-panel-2 text-left"
+    >
+      <img
+        src={src}
+        alt={props.attachment.filename}
+        className="block max-h-[220px] max-w-full object-contain"
+      />
+    </button>
+  );
+}
+
+/** Workspace-agnostic attachment chips and CSP-safe inline raster previews for one DM. */
+export function DirectMessageAttachments(props: {
+  viewer: DirectViewer;
+  session: number;
+  conversationId: string;
+  attachments: readonly DirectAttachment[];
+  canDelete: boolean;
+  offline: boolean;
+  onDownload: (attachment: DirectAttachment) => void;
+  onDelete: (attachment: DirectAttachment) => Promise<void>;
+}) {
+  const [confirming, setConfirming] = useState<DirectAttachment | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  return (
+    <div data-testid="chats-dm-attachments" className="mt-1.5 flex flex-col gap-1.5">
+      {props.attachments.map((attachment) => (
+        <div
+          key={attachment.attachmentId}
+          data-testid="chats-dm-attachment"
+          data-attachment-id={attachment.attachmentId}
+          className="flex flex-col items-start gap-1"
+        >
+          {attachment.previewable ? (
+            <DirectImagePreview
+              viewer={props.viewer}
+              session={props.session}
+              conversationId={props.conversationId}
+              attachment={attachment}
+              offline={props.offline}
+              onDownload={() => props.onDownload(attachment)}
+            />
+          ) : null}
+          <div className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-line bg-panel-2 py-1 pl-2 pr-1 text-[12px] text-ink">
+            <FileText size={13} aria-hidden className="shrink-0 text-subtle" />
+            <span className="max-w-52 truncate">{attachment.filename}</span>
+            <span className="shrink-0 tabular-nums text-[11px] text-muted">
+              {formatDirectBytes(attachment.byteLength)}
+            </span>
+            <button
+              type="button"
+              disabled={props.offline}
+              data-testid="chats-dm-attachment-download"
+              aria-label={`Download ${attachment.filename}`}
+              title={`Download ${attachment.filename}`}
+              onClick={() => props.onDownload(attachment)}
+              className="grid size-6 shrink-0 cursor-pointer place-items-center rounded text-muted hover:bg-hover hover:text-ink disabled:opacity-40"
+            >
+              <Download size={13} aria-hidden />
+            </button>
+            {props.canDelete && !props.offline ? (
+              <button
+                type="button"
+                data-testid="chats-dm-attachment-delete"
+                aria-label={`Delete ${attachment.filename}`}
+                title={`Delete ${attachment.filename}`}
+                onClick={() => setConfirming(attachment)}
+                className="grid size-6 shrink-0 cursor-pointer place-items-center rounded text-muted hover:bg-hover hover:text-danger"
+              >
+                <Trash2 size={13} aria-hidden />
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ))}
+      {confirming ? (
+        <ConfirmDialog
+          title="Delete attachment?"
+          icon={Trash2}
+          intent="danger"
+          confirmLabel={deleting ? "Deleting…" : "Delete"}
+          confirmDisabled={deleting}
+          testId="chats-dm-attachment-delete-dialog"
+          cancelTestId="chats-dm-attachment-delete-cancel"
+          confirmTestId="chats-dm-attachment-delete-confirm"
+          onCancel={() => {
+            if (!deleting) setConfirming(null);
+          }}
+          onConfirm={() => {
+            const target = confirming;
+            setDeleting(true);
+            void props.onDelete(target).finally(() => {
+              setDeleting(false);
+              setConfirming(null);
+            });
+          }}
+        >
+          {`Remove "${confirming.filename}" from this conversation for both people. This cannot be undone.`}
+        </ConfirmDialog>
+      ) : null}
+    </div>
+  );
+}

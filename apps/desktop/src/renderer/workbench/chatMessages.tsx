@@ -1295,7 +1295,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
                 ) : null}
                 {message.deletedAtMs !== undefined ? (
                   <DeletedMessageLine testId={`${props.testIdPrefix}-message-deleted`} />
-                ) : (
+                ) : message.body !== "" ? (
                   <ChatMarkdown
                     body={message.body}
                     candidates={candidates}
@@ -1303,7 +1303,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
                     testId={`${props.testIdPrefix}-message-body`}
                     onOpenPath={props.onOpenPath}
                   />
-                )}
+                ) : null}
                 {props.renderMessageFooter?.(message)}
                 {props.reactionControls && message.deletedAtMs === undefined ? (
                   <MessageReactions
