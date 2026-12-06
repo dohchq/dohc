@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
+import { DohcLink } from "@dohc/ydoc-projection/markdown-extensions";
 import { bridge } from "../bridge";
 import { normalizeLinkUrl, openLinkExternally } from "../linkActivation";
 import {
@@ -211,6 +212,39 @@ describe("applyLinkMenu / removeLinkMenu (real Editor instance)", () => {
     expect(applyLinkMenu(editor, state, "new.example.com")).toBe(true);
     expect(editor.getHTML()).toContain('href="https://new.example.com/"');
     expect(editor.getHTML()).not.toContain("old.example.com");
+    editor.destroy();
+  });
+
+  it("drops a short link's spelling when its destination changes", () => {
+    const editor = new Editor({
+      extensions: [StarterKit.configure({ link: false }), DohcLink],
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "text",
+                text: "https://a.example",
+                marks: [
+                  { type: "link", attrs: { href: "https://a.example", spelling: "bareUrl" } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    editor.commands.setTextSelection(3);
+    const state = computeLinkMenuState(editor.view);
+    if (!state.open) throw new Error("expected open state");
+
+    expect(applyLinkMenu(editor, state, "https://b.example")).toBe(true);
+    expect(editor.getJSON().content?.[0]?.content?.[0]?.marks?.[0]?.attrs).toMatchObject({
+      href: "https://b.example/",
+      spelling: null,
+    });
     editor.destroy();
   });
 

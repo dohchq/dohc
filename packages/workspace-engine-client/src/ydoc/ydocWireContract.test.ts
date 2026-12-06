@@ -485,10 +485,9 @@ describe("ydoc.open result", () => {
     ).toBe("scene");
   });
 
-  it("carries optional seed content and its seed client through", () => {
-    expect(
-      decodeYdocResult(YDOC_METHOD.open, openResult({ seedContent: "# Seed\n", seedClientId: 7 })),
-    ).toMatchObject({ seedContent: "# Seed\n", seedClientId: 7 });
+  it("carries optional seed content and its seed clients through", () => {
+    const seed = { seedContent: "# Seed\n", seedClientId: 7, reshapedSeedClientId: 8 };
+    expect(decodeYdocResult(YDOC_METHOD.open, openResult(seed))).toMatchObject(seed);
   });
 
   it("carries validated artifact asset descriptors through", () => {

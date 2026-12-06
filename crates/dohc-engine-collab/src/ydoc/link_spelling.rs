@@ -128,7 +128,7 @@ fn loose_underscore(text: &str) -> bool {
 }
 
 /// `^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]*[A-Za-z0-9])+$`
-fn is_email(text: &str) -> bool {
+pub(super) fn is_email(text: &str) -> bool {
     let Some((local, domain)) = text.split_once('@') else {
         return false;
     };
@@ -263,4 +263,16 @@ mod tests {
             );
         }
     }
+}
+
+/// Whether `text`, an email, is one marked reads between angle brackets: each
+/// label of its domain 1 to 63 letters, digits and inner hyphens.
+pub(super) fn angle_email(text: &str) -> bool {
+    text.split_once('@').is_some_and(|(_, domain)| {
+        domain.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
+    })
 }

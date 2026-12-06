@@ -2,7 +2,12 @@ import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createEngineMarkdownReader } from "./engine-markdown-reader.js";
-import { getDohcProseMirrorSchema, formatOneNote, yDocToMarkdown } from "./import-export.js";
+import {
+  getDohcProseMirrorSchema,
+  formatOneNote,
+  markdownToYDoc,
+  yDocToMarkdown,
+} from "./import-export.js";
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import { forgedSources } from "./artifact-witness.fixture.js";
 import rows from "./engine-markdown-reader.fixture.json";
@@ -151,6 +156,22 @@ function bind(doc: Y.Doc, source: string) {
 function tree(doc: Y.Doc) {
   return yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment("body"), getDohcProseMirrorSchema());
 }
+
+it.each([false, true])(
+  "proves the source of a note seeded with short links kept: %s",
+  (linkSpelling) => {
+    const source = "* See https://a.example now\n";
+    const doc = markdownToYDoc(source, { linkSpelling });
+    try {
+      bind(doc, source);
+      expect(
+        reader.prove({ ...context, source, checkpoint: Y.encodeStateAsUpdate(doc) }).kind,
+      ).toBe("accepted");
+    } finally {
+      doc.destroy();
+    }
+  },
+);
 
 it("marks only engine construction as reader-owned source", () => {
   const source = "- parent\n  - child\n",

@@ -29,6 +29,7 @@ import {
   serializeRichdocBody,
   startsWithFrontmatter,
 } from "./import-export.js";
+import { writingAround } from "./linkSpelling.js";
 import { bodySequenceEditRefusal } from "./liveDocumentValidation.js";
 
 // An agent reads a live document as Markdown and edits it by replacing text in
@@ -440,13 +441,26 @@ const isLine = (units: Unit[], at: number) => at >= units.length || units[at]!.n
 const after = (unit: Unit) =>
   unit.letter !== undefined || unit.node.isTextblock ? unit.pos + 1 : unit.pos + unit.node.nodeSize;
 
-// Literal punctuation is how a character was typed, not formatting, and Markdown reads without it.
-const shownMarks = (marks: readonly Mark[]) =>
-  marks.filter((mark) => mark.type.name !== LITERAL_PUNCTUATION);
+// Literal punctuation and a link's short spelling are how a file spelled text, not formatting,
+// and an edit's Markdown reads without them.
+const shown = (mark: Mark) =>
+  mark.attrs.spelling ? mark.type.create({ ...mark.attrs, spelling: null }) : mark;
 
-const withoutLiteral = (doc: ProseMirrorNode) =>
-  new Transform(doc).removeMark(0, doc.content.size, doc.type.schema.marks[LITERAL_PUNCTUATION])
-    .doc;
+const shownMarks = (marks: readonly Mark[]) =>
+  marks.filter((mark) => mark.type.name !== LITERAL_PUNCTUATION).map(shown);
+
+function withoutLiteral(doc: ProseMirrorNode) {
+  const transform = new Transform(doc).removeMark(
+    0,
+    doc.content.size,
+    doc.type.schema.marks[LITERAL_PUNCTUATION],
+  );
+  transform.doc.descendants((node, pos) => {
+    for (const mark of node.marks)
+      if (mark.attrs.spelling) transform.addMark(pos, pos + node.nodeSize, shown(mark));
+  });
+  return transform.doc;
+}
 
 function same(one: Unit, other: Unit): boolean {
   if (one.letter !== undefined)
@@ -479,7 +493,9 @@ function edgesOf(layout: Layout, units: Unit[], match: Match): [number, number] 
       () => layout.root.replace(from, to, new Slice(Fragment.from(put), 0, 0)),
       null,
     );
-    const markdown = root ? blockMarkdown(root.child(unit.block), unit.block === 0) : "";
+    const markdown = root
+      ? writingAround(marker, () => blockMarkdown(root.child(unit.block), unit.block === 0))
+      : "";
     const at = markdown.indexOf(marker);
     if (at < 0 || at !== markdown.lastIndexOf(marker)) return -1;
     const before = markdown.slice(0, at);

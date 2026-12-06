@@ -26,6 +26,22 @@ export function readingLinkSpelling<T>(on: boolean, read: () => T): T {
   }
 }
 
+let probe = "";
+
+/**
+ * Runs `write` with the writer keeping each short link short around `marker`, a character an
+ * edit puts in a note to find where text was written: it is no part of a label, and may follow one.
+ */
+export function writingAround<T>(marker: string, write: () => T): T {
+  const was = probe;
+  probe = marker;
+  try {
+    return write();
+  } finally {
+    probe = was;
+  }
+}
+
 /**
  * The Link mark with its `spelling`. It renders and parses no HTML attribute,
  * so a copy, a paste, and every link the editor makes have none.
@@ -71,19 +87,20 @@ const LOOSE_UNDERSCORE = /(?:^|[^A-Za-z0-9])_|_(?:[^A-Za-z0-9]|$)/u;
 
 /** The short spelling's bytes for a link with this label and destination, if it has one. */
 export function shortLink(spelling: LinkSpelling, text: string, href: string): string | null {
-  if (!PLAIN.test(text) || REFERENCE.test(text)) return null;
-  const email = EMAIL.test(text) && href === `mailto:${text}`;
+  const label = probe ? text.replaceAll(probe, "") : text;
+  if (!PLAIN.test(label) || REFERENCE.test(label)) return null;
+  const email = EMAIL.test(label) && href === `mailto:${label}`;
   // A bare form must also read back whole: `++` starts an underline inside an email.
-  const bare = !LOOSE_UNDERSCORE.test(text);
+  const bare = !LOOSE_UNDERSCORE.test(label);
   switch (spelling) {
     case "angle":
-      return email || (href === text && WEB.test(text)) ? `<${text}>` : null;
+      return email || (href === label && WEB.test(label)) ? `<${text}>` : null;
     case "bareEmail":
-      return email && bare && !text.includes("++") ? text : null;
+      return email && bare && !label.includes("++") ? text : null;
     case "bareUrl":
-      if (!bare || TRAILING.test(text)) return null;
-      return (href === text && WEB.test(text)) ||
-        (/^www\.[A-Za-z0-9]/u.test(text) && href === `http://${text}`)
+      if (!bare || TRAILING.test(label)) return null;
+      return (href === label && WEB.test(label)) ||
+        (/^www\.[A-Za-z0-9]/u.test(label) && href === `http://${label}`)
         ? text
         : null;
   }
@@ -99,6 +116,7 @@ function closes(content: JSONContent[], at: number): boolean {
   if (node.type !== "text" || node.marks?.length) return false;
   const rest = (node.text ?? "").replace(/^[.,:!?]+/u, "");
   // Punctuation alone must end the line, or what follows it could join the URL.
+  if (probe && rest.startsWith(probe)) return true;
   return rest ? /^[ \t\n]/u.test(rest) : [undefined, "hardBreak"].includes(content[at + 1]?.type);
 }
 

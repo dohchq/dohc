@@ -4,7 +4,12 @@ import { YDOC_PENDING_MAX_BYTES, YDOC_PENDING_MAX_RECORDS } from "./ydocPendingL
 import { ydocUpdateDependsOn } from "./ydocUpdateDependencies";
 import { isWellFormedUtf16, Utf16Ledger } from "./utf16Ledger";
 import { EXCALIDRAW_SCENE_ROOTS } from "@dohc/workspace-contracts/live-documents";
-import { markdownToYDoc, NoteDoesNotFitError, yDocToMarkdown } from "@dohc/ydoc-projection";
+import {
+  keepsLinkSpelling,
+  markdownToYDoc,
+  NoteDoesNotFitError,
+  yDocToMarkdown,
+} from "@dohc/ydoc-projection";
 import { EngineRequestDeadlineError, EngineRequestError } from "../daemon/engineClient";
 import {
   DaemonRefusalError,
@@ -248,13 +253,33 @@ export interface OpenYdocAdapterSessionInput {
   largeSeed?: LargeSeedReading;
 }
 
+const validClient = (id: number | undefined): id is number =>
+  id !== undefined && Number.isInteger(id) && id >= 1 && id <= 0xffff_ffff;
+
+// A rich document whose file keeps a link's short spelling seeds under its own client, so one
+// client never names both that seed and the one an older build makes from the same file.
+function seedClientOf(
+  result: { contentKind: string; seedClientId?: number; reshapedSeedClientId?: number },
+  seedContent: string,
+): number {
+  const reshaped = result.contentKind === "richdoc" && keepsLinkSpelling(seedContent);
+  const id = reshaped ? result.reshapedSeedClientId : result.seedClientId;
+  if (!validClient(id))
+    throw new YdocAdapterError(
+      "response-mismatch",
+      "The engine returned seed content without a valid seed client id.",
+    );
+  return id;
+}
+
 export interface LargeSeedReading {
   workspaceId: string;
   maxBytes: number;
 }
 
+/** A file's seed keeps its short links, under the client `seedClientOf` picks for it. */
 export function buildRichdocSeed(markdown: string, clientID: number): Uint8Array {
-  const doc = markdownToYDoc(markdown, { clientID });
+  const doc = markdownToYDoc(markdown, { clientID, linkSpelling: true });
   try {
     let projection: string | undefined;
     try {
@@ -1694,18 +1719,7 @@ export class YdocLiveAdapter {
         if (!isWellFormedUtf16(seedContent)) {
           throw new IllFormedUtf16EditError();
         }
-        const clientID = result.seedClientId;
-        if (
-          clientID === undefined ||
-          !Number.isInteger(clientID) ||
-          clientID < 1 ||
-          clientID > 0xffff_ffff
-        ) {
-          throw new YdocAdapterError(
-            "response-mismatch",
-            "The engine returned seed content without a valid seed client id.",
-          );
-        }
+        const clientID = seedClientOf(result, seedContent);
         let update: Uint8Array;
         if (result.contentKind === "plaintext") {
           const seedDoc = createPlaintextSeedDoc(seedContent, clientID);

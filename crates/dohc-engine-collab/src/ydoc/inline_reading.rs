@@ -83,7 +83,9 @@ fn read_and_write(
     let math = reading != Reading::Legacy && text.contains('$');
     if !text
         .bytes()
-        .any(|byte| matches!(byte, b'*' | b'_' | b'`' | b'~' | b'[' | b'!' | b'&'))
+        .any(|byte| matches!(byte, b'*' | b'_' | b'`' | b'~' | b'[' | b'!' | b'&' | b'<' | b'@'))
+        && !text.contains("://")
+        && !text.contains("www.")
         && !(math || breaks && (text.contains("  \n") || text.contains("\\\n")))
         || (!math
             && unsure_text(text, breaks)
@@ -504,6 +506,12 @@ fn lex(
                 continue;
             }
         }
+        if reading != Reading::Legacy && !in_link && marks.is_empty() {
+            if let Some(length) = short_link(rest, work, out)? {
+                at += length;
+                continue;
+            }
+        }
         if !in_link && starts_url(rest, work)? {
             return Err(Unsure);
         }
@@ -592,6 +600,60 @@ fn protocol_at(src: &[u16], at: usize) -> bool {
     ["http://", "https://", "ftp://"]
         .iter()
         .any(|word| lower(src, at, word))
+}
+
+// A bare URL or email, or one in angle brackets, read as marked reads it, with
+// the spelling the writer gives back. The writer's check of what stands beside
+// it, and the reading's write-back, refuse the rest.
+fn short_link(src: &[u16], work: &mut usize, out: &mut Vec<InlinePiece>) -> Read<Option<usize>> {
+    let angle = src[0] == u16::from(b'<');
+    let start = usize::from(angle);
+    let end = start
+        + src[start..]
+            .iter()
+            .take_while(|unit| ascii(**unit).is_some_and(|byte| byte.is_ascii_graphic() && byte != b'<' && byte != b'>'))
+            .count();
+    spend(work, end)?;
+    if angle && src.get(end) != Some(&u16::from(b'>')) {
+        return Ok(None);
+    }
+    let token = string(&src[start..end])?;
+    let text = if angle {
+        token.as_str()
+    } else {
+        token.trim_end_matches(['.', ',', ':', '!', '?'])
+    };
+    let email = link_spelling::is_email(text);
+    let (spelling, href) = match (angle, email) {
+        // marked's angle email takes only labels of 1 to 63 letters, digits and
+        // inner hyphens.
+        (true, true) if !link_spelling::angle_email(text) => return Ok(None),
+        (true, true) => ("angle", format!("mailto:{text}")),
+        (true, false) => ("angle", text.to_owned()),
+        (false, true) => ("bareEmail", format!("mailto:{text}")),
+        // marked stops plain text only before a lowercase scheme or `www.`.
+        (false, false) if text.starts_with("www.") => ("bareUrl", format!("http://{text}")),
+        (false, false) if text.starts_with("http://") || text.starts_with("https://") => {
+            ("bareUrl", text.to_owned())
+        }
+        (false, false) => return Ok(None),
+    };
+    if link_spelling::short_link(spelling, text, &href).is_none() {
+        return Ok(None);
+    }
+    let attrs = json!({
+        "href": href,
+        "target": "_blank",
+        "rel": LINK_REL,
+        "class": null,
+        "title": null,
+        "spelling": spelling,
+    });
+    out.push(InlinePiece::Text(TextRun {
+        text: text.to_owned(),
+        marks: vec![MarkdownMark::new(MarkKind::Link, attrs)],
+    }));
+    Ok(Some(text.encode_utf16().count() + 2 * start))
 }
 
 fn starts_url(src: &[u16], work: &mut usize) -> Read<bool> {
@@ -1606,6 +1668,62 @@ Run `make` and see [`npm install`](https://docs.example/install).
             )
             .expect("folds");
         assert!(update.len() < 1_000, "{} bytes", update.len());
+    }
+
+    #[test]
+    fn a_short_link_reads_with_its_spelling_where_the_writer_gives_it_back() {
+        let links = |text: &str| {
+            read_sequence_inline(text, true).map(|pieces| {
+                pieces
+                    .iter()
+                    .filter_map(|piece| match piece {
+                        InlinePiece::Text(run) => run.marks.first().map(|mark| {
+                            let attribute = |key: &str| mark.attrs[key].as_str().unwrap_or("");
+                            [&run.text, attribute("href"), attribute("spelling")].map(str::to_owned)
+                        }),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let link = |text: &str, href: &str, spelling: &str| [text, href, spelling].map(str::to_owned);
+        let both = "See https://a.example, then www.b.example.";
+        assert_eq!(
+            links(both),
+            Some(vec![
+                link("https://a.example", "https://a.example", "bareUrl"),
+                link("www.b.example", "http://www.b.example", "bareUrl"),
+            ])
+        );
+        assert_eq!(
+            links("Mail a@b.example or <c@d.example> about **<https://e.example>**"),
+            None,
+            "a short link is its run's only mark"
+        );
+        assert_eq!(
+            links("Mail a@b.example or <c@d.example>"),
+            Some(vec![
+                link("a@b.example", "mailto:a@b.example", "bareEmail"),
+                link("c@d.example", "mailto:c@d.example", "angle"),
+            ])
+        );
+        assert_eq!(
+            links("Go <https://e.example> now"),
+            Some(vec![link("https://e.example", "https://e.example", "angle")])
+        );
+        // The editor reads these differently, or the writer would not give them back.
+        for text in [
+            "See https://a.example; then",
+            "See HTTPS://A.EXAMPLE now",
+            "See WWW.a.example now",
+            "Seehttps://a.example",
+            "See https://a.example/?a=1&b=2 now",
+            "Go <a@-b.example> now",
+            "Go <ftp://a.example> now",
+            "See https://a.example/(x) now",
+        ] {
+            assert_eq!(links(text), None, "{text:?}");
+        }
     }
 
     #[test]

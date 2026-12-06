@@ -374,6 +374,10 @@ struct YdocOpenResult {
     /// device seeding the same head originates the same base.
     #[serde(skip_serializing_if = "Option::is_none")]
     seed_client_id: Option<u32>,
+    /// The client to seed `seed_content` under instead when the client's
+    /// import keeps a link's short spelling.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reshaped_seed_client_id: Option<u32>,
     /// Set to 2 when the client must seed in format 2, or, with no head and
     /// no lineage, must start the note it creates in format 2; see
     /// `YdocOpenState::first_state_schema_version`.
@@ -1856,6 +1860,7 @@ impl EngineService {
             },
             seed_content,
             seed_client_id: state.seed_client_id,
+            reshaped_seed_client_id: state.reshaped_seed_client_id,
             seed_schema_version,
             seed_blob_sha256,
             kept_edits_path: state.kept_edits_path.clone(),

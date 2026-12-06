@@ -13,7 +13,11 @@ import {
 } from "react";
 import { ShellErrorReporter } from "../shell/useShellError";
 import { Extension, resolveFocusPosition, type Editor, type JSONContent } from "@tiptap/core";
-import { parseRichdocMarkdown, serializeRichdocBody } from "@dohc/ydoc-projection";
+import {
+  parseRichdocMarkdown,
+  readingLinkSpelling,
+  serializeRichdocBody,
+} from "@dohc/ydoc-projection";
 import {
   DohcLink,
   DohcMarkdownTable,
@@ -329,8 +333,12 @@ const STATIC_EDITOR_EXTENSIONS = [
 // The editor reads Markdown through the projection's parser, so it keeps
 // exactly what every other surface keeps. An empty body is left to the
 // editor's own empty document, which fills in a paragraph.
+/** A file's body, keeping each short link as the file spells it. */
+const fileBody = (markdown: string) =>
+  readingLinkSpelling(true, () => parseRichdocMarkdown(markdown));
+
 function markdownContent(markdown: string): JSONContent | string {
-  const json = parseRichdocMarkdown(markdown);
+  const json = fileBody(markdown);
   return json.content?.length ? json : "";
 }
 
@@ -1087,7 +1095,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       const current = serializeRichdocBody(escapeHighlightMarkdown(editor.getJSON()));
       // The restore arrives as the file's source, which can spell raw HTML and
       // escapes differently from a save, so compare the document it reads as.
-      const restored = editor.schema.nodeFromJSON(parseRichdocMarkdown(pendingUndo.restoredText));
+      const restored = editor.schema.nodeFromJSON(fileBody(pendingUndo.restoredText));
       if (current !== serializeRichdocBody(escapeHighlightMarkdown(restored.toJSON()))) {
         onPendingUndoConsumed?.(pendingUndo.token);
         return;

@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { seedClientId } from "@dohc/live-session-contract/seed-client";
+import { reshapedSeedClientId, seedClientId } from "@dohc/live-session-contract/seed-client";
 import { yDocToMarkdown } from "@dohc/ydoc-projection";
 import { EXCALIDRAW_SCENE_ROOTS } from "@dohc/workspace-contracts/live-documents";
 import type { CompletedDaemonBlob } from "../live/daemonLiveAdapter";
@@ -617,6 +617,14 @@ export class YdocLoopbackEngine implements EngineTransport {
       this.seedBlobs.set(seedBlobSha256, seed);
     const seedContent = seedBlobSha256 === undefined ? seed : undefined;
     const seedSchemaVersion = contentKind === "richdoc" ? 2 : 1;
+    const seedFields = file && [
+      request.workspace,
+      versionId,
+      objectId,
+      contentKind,
+      file.headMomentId,
+      sha256(file.content),
+    ];
     this.sessions.set(sessionId, {
       sessionId,
       workspace: request.workspace,
@@ -643,21 +651,14 @@ export class YdocLoopbackEngine implements EngineTransport {
         lineageOriginatedHere: false,
         head: file ? file.head : "absent",
         headSha256: file?.head === "present" ? sha256(file.content) : null,
-        ...(seed !== undefined && file !== undefined
+        ...(seed !== undefined && seedFields
           ? {
               ...(seedContent !== undefined ? { seedContent } : { seedBlobSha256 }),
-              seedClientId: seedClientId(
-                [
-                  request.workspace,
-                  versionId,
-                  objectId,
-                  contentKind,
-                  file.headMomentId,
-                  sha256(file.content),
-                ],
-                seedSchemaVersion,
-              ),
+              seedClientId: seedClientId(seedFields, seedSchemaVersion),
               ...(seedSchemaVersion === 2 ? { seedSchemaVersion } : {}),
+              ...(seedSchemaVersion === 2 && contentKind === "richdoc"
+                ? { reshapedSeedClientId: reshapedSeedClientId(seedFields) }
+                : {}),
             }
           : !lineage && file?.head !== "present" && seedSchemaVersion === 2
             ? { seedSchemaVersion }

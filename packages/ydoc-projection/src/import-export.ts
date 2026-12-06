@@ -705,6 +705,14 @@ export function markdownToYDoc(markdown: string, options: NewNoteOptions = {}): 
   return doc;
 }
 
+/** Whether a file's note keeps a link's short spelling, which gives its seed another client. */
+export function keepsLinkSpelling(markdown: string): boolean {
+  const { body } = parseFrontmatter(markdown, markdown.includes("\r\n"));
+  const keeps = (node: JSONContent): boolean =>
+    !!node.marks?.some((mark) => mark.attrs?.spelling) || !!node.content?.some(keeps);
+  return keeps(readingLinkSpelling(true, () => parseRichdocMarkdown(body)));
+}
+
 /**
  * A note in format 1, whose body is the `body` XML fragment. dohc makes no new note in it. The
  * engine's reader builds one to fold a changed file into a format-1 note that hasn't been opened

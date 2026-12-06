@@ -13,6 +13,7 @@ export {
   getDohcYDocFrontmatter,
   getDohcYDocMeta,
   getDohcYDocPlainText,
+  keepsLinkSpelling,
   markdownToYDoc,
   NoteDoesNotFitError,
   parseRichdocMarkdown,
@@ -21,6 +22,7 @@ export {
   startsWithFrontmatter,
   yDocToMarkdown,
 } from "./import-export.js";
+export { readingLinkSpelling } from "./linkSpelling.js";
 export { placedBoundaries } from "./bodySequenceYjs.js";
 export { startingRecords } from "./bodySequenceGrammar.js";
 export { yDocToArtifactMarkdown, createArtifactMarkdownProjector } from "./artifact-markdown.js";

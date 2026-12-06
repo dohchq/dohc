@@ -136,11 +136,17 @@ function checkCapacity(doc: Y.Doc, policy: OrderedLiveUpdateCutPolicy): void {
 }
 /** Each element is also a struct, so a source past this many elements is over capacity before it is built. */
 const MAX_SOURCE_ELEMENTS = Math.floor(LIVE_NOTE_CAPACITY / (LIVE_NOTE_ELEMENT_WEIGHT + 1));
-function importSource(source: string, policy: OrderedLiveUpdateCutPolicy, like: Y.Doc): Y.Doc {
+function importSource(
+  source: string,
+  policy: OrderedLiveUpdateCutPolicy,
+  like: Y.Doc,
+  linkSpelling = false,
+): Y.Doc {
   let doc: Y.Doc;
   try {
     doc = (readsBodySequence(like) ? markdownToYDoc : formatOneNote)(source, {
       maxElements: MAX_SOURCE_ELEMENTS,
+      linkSpelling,
     });
   } catch (error) {
     if (error instanceof MarkdownCapacityError) throw new Refusal("capacity-refused");
@@ -381,6 +387,12 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
           };
         }
         requireReading(witness.source === source, "witness-mismatch");
+        // A note seeded since files keep their short links reads back with them.
+        if (readsBodySequence(doc) && !root(doc).eq(root(imported))) {
+          imported.destroy();
+          imported = undefined;
+          imported = importSource(source, policy, doc, true);
+        }
         compareReadings(doc, imported);
         // A no-op candidate gives existing state the journal's strict, non-dropping check.
         return validate(input, new Uint8Array([0, 0]), doc, canonical);

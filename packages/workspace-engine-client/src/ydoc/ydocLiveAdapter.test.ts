@@ -2273,6 +2273,44 @@ describe("seeding an absent lineage", () => {
     },
   );
 
+  it.each([
+    ["keeps a short link", "See https://a.example now.\n", true],
+    ["has only a bracket link", "Read [x](https://a.example) now.\n", false],
+  ] as const)(
+    "seeds a file that %s under the client the engine names for it, as the file spells it",
+    async (_name, content, short) => {
+      const engine = new YdocLoopbackEngine();
+      engine.seedFile({ workspace: WORKSPACE, versionId: VERSION, path: PATH, content });
+      let opened: { seedClientId?: number; reshapedSeedClientId?: number } = {};
+      const adapter = new YdocLiveAdapter({
+        ...forwardYdocBlobEgress(engine),
+        onEvent: (handler) => engine.onEvent(handler),
+        async sendRequest(request) {
+          const response = await engine.sendRequest(request);
+          if (request.method === YDOC_METHOD.open) opened = response.result as typeof opened;
+          return response;
+        },
+      });
+      const session = await adapter.openSession({
+        workspace: WORKSPACE,
+        versionId: VERSION,
+        path: PATH,
+        contentKind: "richdoc",
+      });
+      await session.close({ settle: false });
+      adapter.dispose();
+      const [seed] = recordedUpdates(engine, true);
+      expect(opened.reshapedSeedClientId).not.toBe(opened.seedClientId);
+      expect([...clientsOf(seed!)]).toEqual([
+        short ? opened.reshapedSeedClientId : opened.seedClientId,
+      ]);
+      const note = new Y.Doc();
+      Y.applyUpdate(note, seed!);
+      expect(ydocProjection.yDocToMarkdown(note)).toBe(content);
+      expect(note.getMap("meta").has("dohcMarkdownSource")).toBe(false);
+    },
+  );
+
   it("authors every edit after the seed under another client", async () => {
     const engine = seedPlaintextEngine("seed");
     const adapter = new YdocLiveAdapter(engine);
