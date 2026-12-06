@@ -5,6 +5,7 @@ import { cornerTime, relativeTime } from "../relativeTime";
 import { ROW_PRESS } from "../ui/controls";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
+import type { AboutNotices } from "./About";
 import { summarizePageAccess } from "./accessSummary";
 import {
   MomentAuthor,
@@ -56,12 +57,13 @@ export function PageProvenanceStrip(props: {
   sharesRevision?: number | undefined;
   // True when About/FileCommentsReader already owns this page's comment read.
   isActiveDocument?: boolean | undefined;
+  notices?: AboutNotices | undefined;
   onOpenMomentDiff: (momentId: string, path: string) => void;
   onOpenAboutSection: (section: "access" | "chats") => void;
 }) {
-  const { workspaceId, path, historyEnabled, accessEnabled } = props;
+  const { workspaceId, path, historyEnabled, accessEnabled, notices } = props;
   const session = useWorkspaceSession();
-  // About publishes the focused page's comments. Another visible page reads its own.
+  // About publishes the focused page's comments. An unfocused split page reads its own.
   const published = useFileComments(workspaceId, path);
   const listed = useWorkspaceQuery(session, {
     key: JSON.stringify(["provenance-chats", workspaceId, path]),
@@ -69,7 +71,9 @@ export function PageProvenanceStrip(props: {
     manual: true,
   });
   const chats = listed.value && !("status" in listed.value) ? listed.value : null;
-  const threadCount = published?.threadCount ?? chats?.threads.length ?? 0;
+  const threadCount = props.isActiveDocument
+    ? (published?.threadCount ?? chats?.threads.length ?? 0)
+    : (chats?.threads.length ?? published?.threadCount ?? 0);
   const objectId = props.engineObjectId ?? published?.fileObjectId ?? chats?.fileObjectId ?? null;
   const moments = useWorkspaceQuery(session, {
     key: JSON.stringify(["provenance-moments", workspaceId, objectId]),
@@ -101,15 +105,25 @@ export function PageProvenanceStrip(props: {
     manual: true,
   });
   const [readChats, readMoments, readAccess] = [listed.retry, moments.retry, access.retry];
-  const needsFallbackChats = published === undefined && !props.isActiveDocument;
   useEffect(
-    () => void (needsFallbackChats && readChats()),
-    [needsFallbackChats, props.refreshKey, readChats],
+    () => void (!props.isActiveDocument && readChats()),
+    [props.isActiveDocument, props.refreshKey, readChats],
   );
   useEffect(
     () => void (historyEnabled && objectId !== null && readMoments()),
     [historyEnabled, objectId, props.refreshKey, readMoments],
   );
+  const momentsUpdating =
+    historyEnabled &&
+    objectId !== null &&
+    moments.value !== undefined &&
+    "status" in moments.value &&
+    moments.value.status === "updating";
+  useEffect(() => {
+    if (!momentsUpdating) return;
+    const timer = setTimeout(() => void readMoments(), 1_000);
+    return () => clearTimeout(timer);
+  }, [momentsUpdating, readMoments]);
   const sharing = props.sharing === true;
   const wasSharing = useRef(sharing);
   useEffect(() => {
@@ -129,6 +143,50 @@ export function PageProvenanceStrip(props: {
     props.sharesRevision,
     shareCloseEpoch,
     readAccess,
+  ]);
+
+  // Route read failures to Notices with Try again, and clear on recovery or leave.
+  useEffect(() => {
+    if (!notices) return;
+    const reports: readonly [string, unknown, string, () => Promise<void>][] = [
+      [
+        `provenance-moments:${path}`,
+        historyEnabled ? moments.error : null,
+        "dohc could not check the latest change on this page.",
+        readMoments,
+      ],
+      [
+        `provenance-access:${path}`,
+        accessEnabled ? access.error : null,
+        "dohc could not check who has access to this page.",
+        readAccess,
+      ],
+      [
+        `provenance-chats:${path}`,
+        !props.isActiveDocument ? listed.error : null,
+        "dohc could not check comments on this page.",
+        readChats,
+      ],
+    ];
+    for (const [identity, error, message, retry] of reports) {
+      if (error) notices.report({ identity, message, cause: error, retry: () => void retry() });
+      else notices.clear(identity);
+    }
+    return () => {
+      for (const [identity] of reports) notices.clear(identity);
+    };
+  }, [
+    access.error,
+    accessEnabled,
+    historyEnabled,
+    listed.error,
+    moments.error,
+    notices,
+    path,
+    props.isActiveDocument,
+    readAccess,
+    readChats,
+    readMoments,
   ]);
 
   const moment =

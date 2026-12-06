@@ -10627,6 +10627,7 @@ function WorkspaceShell(props: {
                                       }
                                       sharing={aboutAccessContext.sharing === true}
                                       sharesRevision={sharesRevision}
+                                      provenanceNotices={aboutNotices}
                                       onOpenMomentDiff={recordBody ? undefined : openMomentDiffTab}
                                       onOpenAboutSection={recordBody ? undefined : openAboutSection}
                                       online={

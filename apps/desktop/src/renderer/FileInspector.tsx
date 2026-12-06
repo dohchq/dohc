@@ -69,6 +69,7 @@ import {
 } from "./sharedLocalDocument";
 import { documentVersionKey } from "./documentVersionKey";
 import { PageProvenanceStrip } from "./workbench/PageProvenanceStrip";
+import type { AboutNotices } from "./workbench/About";
 
 // Builds the privileged URL the dohc-file protocol serves bytes from. The
 // main process resolves <workspaceId> to a real workspace root and enforces
@@ -366,6 +367,7 @@ type FileInspectorProps = {
   isActiveDocument?: boolean;
   sharing?: boolean;
   sharesRevision?: number;
+  provenanceNotices?: AboutNotices;
   online?: boolean;
   signedIn?: boolean;
   historyEnabled?: boolean;
@@ -1038,6 +1040,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
                   sharing={props.sharing}
                   sharesRevision={props.sharesRevision}
                   isActiveDocument={props.isActiveDocument}
+                  notices={props.provenanceNotices}
                   onOpenMomentDiff={props.onOpenMomentDiff}
                   onOpenAboutSection={(section) =>
                     props.onOpenAboutSection?.(section, props.path, props.groupId)

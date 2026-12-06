@@ -78,7 +78,13 @@ it("shows the latest change, access and comments, each opening its own place", a
   });
   const onOpenMomentDiff = vi.fn();
   const onOpenAboutSection = vi.fn();
-  render(<Strip onOpenMomentDiff={onOpenMomentDiff} onOpenAboutSection={onOpenAboutSection} />);
+  render(
+    <Strip
+      isActiveDocument
+      onOpenMomentDiff={onOpenMomentDiff}
+      onOpenAboutSection={onOpenAboutSection}
+    />,
+  );
 
   const change = await screen.findByTestId("page-provenance-change");
   expect(change.textContent).toContain("Nova · 12m");
@@ -121,13 +127,82 @@ it("claims nothing offline, and hides what History and Access are not asked for"
   await waitFor(() => expect(screen.queryByTestId("page-provenance")).toBeNull());
 });
 
-it("hides the change while History is still taking changes in", async () => {
-  const listEngineMoments = vi.fn().mockResolvedValue({ status: "updating" });
-  stubBridge({ listEngineMoments });
-  render(<Strip path="docs/third.md" engineObjectId="object-3" accessEnabled={false} />);
-  await waitFor(() => expect(listEngineMoments).toHaveBeenCalledTimes(1));
-  await listEngineMoments.mock.results[0]!.value;
-  expect(screen.queryByTestId("page-provenance")).toBeNull();
+it("retries History after an updating response and reports read failures with Try again", async () => {
+  vi.useFakeTimers();
+  try {
+    const listEngineMoments = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "updating" })
+      .mockResolvedValueOnce({
+        moments: [
+          {
+            id: "moment-2",
+            versionId: "main",
+            path: "docs/third.md",
+            recordedAtMs: Date.now() - 60_000,
+            operation: "write",
+            origin: "ydoc",
+            momentOrder: 5,
+            personAuthorName: "Sam",
+          },
+        ],
+        nextCursor: null,
+      });
+    const getObjectAccess = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Offline"))
+      .mockResolvedValueOnce(ONLY_OWNER);
+    const notices = { report: vi.fn(), clear: vi.fn() };
+    stubBridge({ listEngineMoments, getObjectAccess });
+    render(
+      <Strip path="docs/third.md" engineObjectId="object-3" isActiveDocument notices={notices} />,
+    );
+    await vi.waitFor(() => expect(listEngineMoments).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(notices.report).toHaveBeenCalledTimes(1));
+    expect(notices.report.mock.calls[0]![0]).toMatchObject({
+      identity: "provenance-access:docs/third.md",
+    });
+
+    // Retrying the reported failure clears the notice and renders the Access pill.
+    notices.report.mock.calls[0]![0].retry();
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("page-provenance-access").textContent).toBe("Only you"),
+    );
+    expect(notices.clear).toHaveBeenCalledWith("provenance-access:docs/third.md");
+
+    // Advancing the timer re-reads after `{ status: "updating" }` and renders the change pill.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("page-provenance-change").textContent).toContain("Sam"),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("refreshes comments on a visible split page even when an older published entry exists", async () => {
+  publishFileComments("workspace-1", "docs/split.md", {
+    anchors: [],
+    canComment: true,
+    threadCount: 1,
+    fileObjectId: "object-split",
+  });
+  const listFileChats = vi.fn().mockResolvedValue({
+    fileObjectId: "object-split",
+    threads: [{ id: "t1" }, { id: "t2" }, { id: "t3" }],
+  });
+  stubBridge({ listFileChats });
+  render(
+    <Strip
+      path="docs/split.md"
+      historyEnabled={false}
+      accessEnabled={false}
+      isActiveDocument={false}
+      refreshKey={2}
+    />,
+  );
+  await waitFor(() => expect(listFileChats).toHaveBeenCalledTimes(1));
+  expect((await screen.findByTestId("page-provenance-comments")).textContent).toBe("3 comments");
 });
 
 it("refreshes Access after the Share dialog closes so Only you does not stay stale", async () => {
