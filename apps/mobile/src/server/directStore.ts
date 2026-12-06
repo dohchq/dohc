@@ -218,6 +218,7 @@ export function createDirectStore(options: {
 
   const readSent = new Map<string, number>();
   const historyGen = new Map<string, number>();
+  const historyLoadedGen = new Map<string, number>();
   const cachedTail = new Map<
     string,
     { readonly messages: readonly DirectMessage[]; readonly more: boolean }
@@ -494,6 +495,7 @@ export function createDirectStore(options: {
             : page.messages,
           more: page.more,
         };
+        historyLoadedGen.set(conversationId, (historyLoadedGen.get(conversationId) ?? 0) + 1);
         cachedTail.set(conversationId, merged);
         writeMessages(conversationId, merged);
       }
@@ -517,11 +519,11 @@ export function createDirectStore(options: {
         return;
       }
       if (!cache) return;
-      const genAtSend = historyGen.get(conversationId) ?? 0;
+      const loadedAtSend = historyLoadedGen.get(conversationId) ?? 0;
       void cache
         .readView(scope, msgViewId(conversationId))
         .then((row) => {
-          if (!alive() || (historyGen.get(conversationId) ?? 0) !== genAtSend) return;
+          if (!alive() || (historyLoadedGen.get(conversationId) ?? 0) !== loadedAtSend) return;
           if (cachedTail.has(conversationId)) return;
           const parsed = row ? parseDirectMessagePage(row.value) : null;
           const pending = ackedSends.get(conversationId) ?? [message];

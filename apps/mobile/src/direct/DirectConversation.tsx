@@ -184,7 +184,6 @@ export function DirectConversationScreen() {
         });
       } catch (error) {
         if (mine !== req.current || !signIn.isCurrent()) return;
-        if (before === undefined) setNeedsReload(true);
         const problem = shownProblem(error);
         setHistory((cur) =>
           cur.status === "ready"
@@ -377,7 +376,7 @@ export function DirectConversationScreen() {
   }, [direct, load]);
 
   const showFooter = phoneWrites || blocked;
-  const List = showFooter ? KeyboardAwareLegendList : LegendList;
+  const List = phoneWrites ? KeyboardAwareLegendList : LegendList;
   const canSend =
     phoneWrites && draft.trim().length > 0 && !sending && !blocked && retryKey !== null;
   const showProblemBar = history.status === "ready" && directState.problem !== null && !unreachable;
