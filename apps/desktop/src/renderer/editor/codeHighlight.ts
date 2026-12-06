@@ -33,6 +33,8 @@ const REGISTERED_GRAMMARS: Readonly<Record<string, LanguageFn>> = {
   json,
   markdown,
   html: xml,
+  "html-preview": xml,
+  svg: xml,
   css,
   sql,
   yaml,

@@ -763,7 +763,9 @@ body {
 .dohc-notion-editor > pre,
 .dohc-notion-editor > .dohc-code-block-toolbar,
 .dohc-notion-editor > .dohc-callout,
-.dohc-notion-editor > .dohc-mermaid-preview {
+.dohc-notion-editor > .dohc-mermaid-preview,
+.dohc-notion-editor > .dohc-visual-block,
+.dohc-notion-editor > .dohc-visual-block-host {
   max-width: none;
   margin-left: calc(max(0px, (100% - var(--dohc-editor-measure)) / 2) - var(--dohc-editor-block-inset));
   margin-right: calc(max(0px, (100% - var(--dohc-editor-measure)) / 2) - var(--dohc-editor-block-inset));
@@ -3008,6 +3010,21 @@ mark.dohc-highlight,
   /* subtle-on-panel-2 fails WCAG AA at this size (light 3.46:1, dark
    * 4.16:1). muted clears AA in both themes (light 6.37:1, dark 7.28:1). */
   color: var(--dohc-muted);
+}
+
+.dohc-visual-block {
+  margin: 0 auto 12px;
+  overflow: hidden;
+  border: 1px solid var(--dohc-line);
+  border-radius: 10px;
+  background: var(--dohc-bg);
+}
+
+.dohc-visual-svg-canvas {
+  display: flex;
+  justify-content: center;
+  overflow: auto;
+  padding: 18px calc(var(--dohc-editor-block-inset) - 1px);
 }
 
 /* Where the `:shortcode:` emoji picker sits. Its frame and options are the

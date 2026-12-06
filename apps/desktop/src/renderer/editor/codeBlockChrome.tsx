@@ -176,8 +176,14 @@ function isSelectionAtEndOfCodeBlock(state: EditorState): boolean {
 
 const NO_MERMAID: readonly number[] = [];
 
+const COLLAPSIBLE_PREVIEW_LANGUAGES = new Set(["mermaid", "html-preview", "svg"]);
+
 function isMermaidCodeBlock(node: ProseMirrorNode | null | undefined): node is ProseMirrorNode {
-  return !!node && isCodeBlockNode(node) && normalizeLanguage(node.attrs.language) === "mermaid";
+  return (
+    !!node &&
+    isCodeBlockNode(node) &&
+    COLLAPSIBLE_PREVIEW_LANGUAGES.has(normalizeLanguage(node.attrs.language))
+  );
 }
 
 function expandedMermaidPositions(state: EditorState): readonly number[] {
