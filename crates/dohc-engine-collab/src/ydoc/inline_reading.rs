@@ -111,7 +111,16 @@ fn read_and_write(
 ) -> Option<(Vec<InlinePiece>, String)> {
     let breaks = paragraph && reading == Reading::Sequence;
     let math = reading != Reading::Legacy && text.contains('$');
-    let literal = reading == Reading::Sequence && !math;
+    // The editor leaves a reference inside a written tag as it is, and a
+    // character this reader sets references aside as must not be one already.
+    let literal = reading == Reading::Sequence
+        && !math
+        && !text.contains("&lt;")
+        && !text.contains(|character| {
+            LITERAL_REFERENCES
+                .iter()
+                .any(|(_, _, aside)| *aside == character)
+        });
     if !text.bytes().any(|byte| {
         matches!(
             byte,
@@ -257,13 +266,8 @@ fn decoded_literals(text: &str) -> String {
 
 fn with_literal(marks: &[MarkdownMark]) -> Vec<MarkdownMark> {
     let mut marks = marks.to_vec();
-    if !marks
-        .iter()
-        .any(|mark| mark.kind == MarkKind::LiteralPunctuation)
-    {
-        marks.push(plain(MarkKind::LiteralPunctuation));
-        marks.sort_by_key(|mark| mark.kind.rank());
-    }
+    marks.push(plain(MarkKind::LiteralPunctuation));
+    marks.sort_by_key(|mark| mark.kind.rank());
     marks
 }
 
@@ -1890,6 +1894,8 @@ Run `make` and see [`npm install`](https://docs.example/install).
             "https://a.example&#42; x",
             "[a](https://e.example \"&#42;\") *x*",
             "a\\\\$x$",
+            "&lt;b&gt;x&#42;y&lt;/b&gt;",
+            "`\u{f8f0}` and &#42;",
         ] {
             assert_eq!(typed(text), None, "{text:?}");
         }
