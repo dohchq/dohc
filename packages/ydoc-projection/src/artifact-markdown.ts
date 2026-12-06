@@ -1,7 +1,12 @@
 import { exceedsLiveMarkdownLimit, exceedsUtf8Bytes } from "@dohc/live-session-contract";
 import { digest } from "lib0/hash/sha256";
 import type * as Y from "yjs";
-import { markdownToYDoc, NoteDoesNotFitError, yDocToMarkdown } from "./import-export.js";
+import {
+  MARKDOWN_READINGS,
+  markdownToYDoc,
+  NoteDoesNotFitError,
+  yDocToMarkdown,
+} from "./import-export.js";
 import { canPreserveMarkdownSource, omitsFinalMarkdownNewline } from "./artifact-markdown-guard.js";
 
 export const SOURCE_META_KEYS = [
@@ -74,16 +79,11 @@ export function resolveMarkdownSource(
     else if (omitsFinalMarkdownNewline(witness.source, canonical))
       result = { kind: "verified", markdown: witness.source };
     else {
-      // A witness saved before short link spellings and literal punctuation reads back without
-      // them, and one saved since reads back with them, so the source may reproduce the note
-      // under either reading.
+      // The source may reproduce the note under any reading a witness was saved with.
       let failed = 0;
-      const reproduces = (since: boolean) => {
+      const reproduces = (reading: (typeof MARKDOWN_READINGS)[number]) => {
         try {
-          const imported = markdownToYDoc(witness.source, {
-            linkSpelling: since,
-            literalPunctuation: since,
-          });
+          const imported = markdownToYDoc(witness.source, reading);
           try {
             return yDocToMarkdown(imported) === canonical;
           } finally {
@@ -95,12 +95,11 @@ export function resolveMarkdownSource(
           return false;
         }
       };
-      result =
-        reproduces(false) || reproduces(true)
-          ? { kind: "verified", markdown: witness.source }
-          : failed === 2
-            ? { kind: "import-failed" }
-            : { kind: "unverified" };
+      result = MARKDOWN_READINGS.some(reproduces)
+        ? { kind: "verified", markdown: witness.source }
+        : failed === MARKDOWN_READINGS.length
+          ? { kind: "import-failed" }
+          : { kind: "unverified" };
     }
   }
   resolved.set(doc, { tuple, canonicalSha, result });

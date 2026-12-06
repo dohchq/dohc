@@ -116,6 +116,19 @@ describe("literal punctuation", () => {
     doc.destroy();
   });
 
+  it("still proves a witness that recorded the link reading's projection", () => {
+    const source = "* item <https://a.example>\n\nx&#96;`c`\n";
+    const doc = markdownToYDoc(source, { linkSpelling: true });
+    const canonical = yDocToMarkdown(doc);
+    expect(reread(source).markdown).not.toBe(canonical);
+    const meta = doc.getMap("meta");
+    meta.set("dohcMarkdownSource", source);
+    meta.set("dohcMarkdownSourceSha256", sha(source));
+    meta.set("dohcMarkdownSourceProjectionSha256", sha(canonical));
+    expect(resolveMarkdownSource(doc, canonical)).toEqual({ kind: "verified", markdown: source });
+    doc.destroy();
+  });
+
   it("costs one run for each change of marks, and dense punctuation reaches the struct limit first", () => {
     const weigh = (markdown: string) => {
       const doc = markdownToYDoc(markdown, { literalPunctuation: true });
@@ -168,5 +181,21 @@ describe("a Markdown edit beside literal punctuation", () => {
     ]);
     expect(yDocToMarkdown(doc)).toBe("foo_bar &#42;then&#42; new *x*\n");
     doc.destroy();
+  });
+
+  it("replaces text beside a doubled slash under either reading", () => {
+    for (const markdown of ["a\\\\! old\n", "a\\\\b old\n"])
+      for (const literalPunctuation of [false, true]) {
+        const doc = markdownToYDoc(markdown, { literalPunctuation });
+        const update = documentEditUpdate(
+          Y.encodeStateAsUpdate(doc),
+          { find: "old", replacement: "new" },
+          { keepBlocks: true },
+        );
+        expect(update).toBeDefined();
+        Y.applyUpdate(doc, update!);
+        expect(yDocToMarkdown(doc)).toBe(markdown.replace("old", "new"));
+        doc.destroy();
+      }
   });
 });

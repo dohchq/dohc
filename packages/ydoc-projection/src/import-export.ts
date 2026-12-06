@@ -560,13 +560,13 @@ const markdownParser = new Marked({
 const MARK_TOKENS = new Set(["strong", "em", "del", "link", "highlight", "underline"]);
 
 // Reads `\\` as a literal backslash where the writer would spell one so: before punctuation, a
-// reference, or a newline. Any other `\\` keeps its escaped-punctuation atom and its bytes.
+// reference, or a line break. Any other `\\` keeps its escaped-punctuation atom and its bytes.
 function readLiteralSlash(tokens: Token[], at: number, last: boolean): void {
   const token = tokens[at]!;
   if (!literalSentinel || token.type !== "dohcEscape" || token.raw !== "\\\\") return;
   const next = tokens[at + 1]?.raw ?? "";
   const reference = /^DOHC_PARSE_\d+/u.exec(next)?.[0];
-  if (last || /^[\n!-/:-@[-`{-~]/u.test(next) || (reference && parseReferences.has(reference)))
+  if (last || /^(?:[ \t]*\n|[!-/:-@[-`{-~])/u.test(next) || parseReferences.has(reference ?? ""))
     tokens[at] = { type: "escape", raw: token.raw, text: `${literalSentinel}\\` };
 }
 
@@ -733,6 +733,16 @@ export function formatOneSchema(): Schema {
   });
   return formatOne;
 }
+
+/**
+ * Each reading a witness of a file's text may have been saved under, oldest first: before short
+ * link spellings, since them, and since literal punctuation.
+ */
+export const MARKDOWN_READINGS = [
+  {},
+  { linkSpelling: true },
+  { linkSpelling: true, literalPunctuation: true },
+] as const satisfies readonly NewNoteOptions[];
 
 type NewNoteOptions = {
   clientID?: number;
