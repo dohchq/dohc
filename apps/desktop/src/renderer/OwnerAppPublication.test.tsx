@@ -2623,7 +2623,7 @@ it("shows the failed review state instead of falling back when loading staged pr
 });
 
 it.each([false, true])(
-  "stages the island's Collection on Review app, retries, and closes on Discard (saved approval: %s)",
+  "stages the island's Collection on Review app, retries, and closes on Discard (approval of older source: %s)",
   async (saved) => {
     const user = userEvent.setup();
     const requests: OwnerAppPublicationRequest[] = [];
@@ -2639,7 +2639,7 @@ it.each([false, true])(
                   publicationId: published.publicationId,
                   authorityRevision: 1,
                   appRoot: "workshop-island",
-                  sourceRevision: prepared.sourceRevision,
+                  sourceRevision: "a".repeat(64),
                   datasetCapabilities: [],
                   approved: true,
                   active: true,
@@ -2722,6 +2722,54 @@ it.each([false, true])(
     }
   },
 );
+
+it("shows an approved, unchanged island's approval without staging it again", async () => {
+  const requests: OwnerAppPublicationRequest[] = [];
+  api.publishOwnerApp.mockImplementation(async (request) => {
+    requests.push(request);
+    if (request.action === "listLocal")
+      return {
+        kind: "localListed",
+        publications: [
+          {
+            publicationId: published.publicationId,
+            authorityRevision: 1,
+            appRoot: "workshop-island",
+            sourceRevision: prepared.sourceRevision,
+            datasetCapabilities: [],
+            approved: true,
+            active: true,
+            versionId: "main",
+          },
+        ],
+      };
+    if (request.action === "checkLocal")
+      return {
+        kind: "localChecked",
+        appRoot: "workshop-island",
+        sourceRevision: prepared.sourceRevision,
+        sourcePaths: ["workshop-island/index.tsx"],
+      };
+    if (request.action === "listStaged") return { kind: "stagedListed", stages: [] };
+    return answer(request);
+  });
+  vi.stubGlobal("dohcDesktop", api);
+  try {
+    render(
+      <OwnerAppPublication workspaceId="ws-island" appRoot="workshop-island" localApproval="tab" />,
+    );
+    await userEvent.setup().click(screen.getByRole("button", { name: "Review app" }));
+    expect(await screen.findByRole("button", { name: "Remove approval" })).toBeTruthy();
+    expect(screen.queryByTestId("staged-app-review-card")).toBeNull();
+    expect(
+      requests.filter((request) => request.action === "stage" || request.action === "prepareLocal"),
+    ).toEqual([]);
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+    api.publishOwnerApp.mockImplementation(answer);
+  }
+});
 
 describe("appLinkUrl and Copy app link", () => {
   const pubId = "c".repeat(64);

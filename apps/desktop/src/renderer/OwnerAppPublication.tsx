@@ -952,8 +952,9 @@ function PublicationDialog(
   );
   const changed =
     !!approval && !!review?.source && review.source.sourceRevision !== approval.sourceRevision;
-  const stageIsland = props.appRoot === ISLAND_APP_ROOT && versionId === "main";
-  const needsCandidate = !!review && !staged && (!approval || changed || stageIsland);
+  const stageIsland =
+    props.appRoot === ISLAND_APP_ROOT && versionId === "main" && (!approval || changed);
+  const needsCandidate = !!review && !staged && (!approval || changed);
 
   // A first review or changed source shows the exact candidate, so approval binds what the person read.
   const prepareLocalCandidate = async () => {
