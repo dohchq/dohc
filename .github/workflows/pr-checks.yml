@@ -123,6 +123,7 @@ jobs:
               - 'packages/workspace-auth/**'
               - 'packages/service-http/**'
               # Native paired-backup proof invokes the production relay fixture.
+              - 'services/sync-relay/relay-error-codes.json'
               - 'services/sync-relay/**'
               - 'packages/app-backend-runtime/**'
               - 'packages/live-session-contract/**'

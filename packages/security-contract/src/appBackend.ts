@@ -412,36 +412,12 @@ export function parseAppBackendUploadRequest(value: unknown): AppBackendUploadRe
   return request;
 }
 
-const startsAt = (content: Uint8Array, offset: number, expected: readonly number[]) =>
-  content.byteLength >= offset + expected.length &&
-  expected.every((value, index) => content[offset + index] === value);
-
-/** Safe inline raster MIME types previewable once their magic bytes match. */
-export const SAFE_RASTER_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "image/gif",
-]);
-
-/** True only when `contentType` is a safe raster image format and `content` matches its magic bytes. */
-export function isSafeRasterImage(contentType: string, content: Uint8Array): boolean {
-  if (contentType === "image/png") return startsAt(content, 0, [137, 80, 78, 71, 13, 10, 26, 10]);
-  if (contentType === "image/jpeg") return startsAt(content, 0, [255, 216, 255]);
-  if (contentType === "image/gif")
-    return (
-      startsAt(content, 0, [71, 73, 70, 56, 55, 97]) ||
-      startsAt(content, 0, [71, 73, 70, 56, 57, 97])
-    );
-  if (contentType === "image/webp")
-    return startsAt(content, 0, [82, 73, 70, 70]) && startsAt(content, 8, [87, 69, 66, 80]);
-  return false;
-}
-
 /** Check known binary signatures after validating the upload's nominal MIME type. */
 export function appBackendFileSignatureMatches(contentType: string, content: Uint8Array): boolean {
-  if (SAFE_RASTER_IMAGE_MIME_TYPES.has(contentType)) return isSafeRasterImage(contentType, content);
-  if (contentType === "application/pdf") return startsAt(content, 0, [37, 80, 68, 70, 45]);
+  const starts = (expected: number[]) => expected.every((value, index) => content[index] === value);
+  if (contentType === "image/png") return starts([137, 80, 78, 71, 13, 10, 26, 10]);
+  if (contentType === "image/jpeg") return starts([255, 216, 255]);
+  if (contentType === "application/pdf") return starts([37, 80, 68, 70, 45]);
   return true;
 }
 

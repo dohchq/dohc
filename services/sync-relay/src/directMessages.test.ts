@@ -1,7 +1,7 @@
 import {
   DIRECT_ATTACHMENT_FILENAME_HEADER,
   DIRECT_ATTACHMENT_MAX_BYTES,
-  DIRECT_ATTACHMENT_MIME_HEADER,
+  DIRECT_ATTACHMENT_REMOVED_BODY,
   DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
   parseDirectAttachment,
   parseDirectConversationList,
@@ -18,10 +18,16 @@ import {
   createSessionActorResolver,
   type SessionKind,
 } from "@dohc/workspace-auth/session";
-import { request as httpRequest } from "node:http";
+import { EventEmitter } from "node:events";
+import { request as httpRequest, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { DatabaseSync } from "node:sqlite";
-import { serveFetchHandler } from "@dohc/service-http";
+import {
+  DRAIN_TIMEOUT_HEADER,
+  DRAIN_TIMEOUT_MS,
+  pipeResponseBody,
+  serveFetchHandler,
+} from "@dohc/service-http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { errorBody } from "./errors";
@@ -39,7 +45,6 @@ import {
   DIRECT_ATTACHMENT_STAGED_MAX_COUNT,
   DIRECT_ATTACHMENT_STORAGE_LIMIT_BYTES,
   DIRECT_ATTACHMENT_UPLOAD_RATE_LIMIT,
-  DIRECT_ATTACHMENT_UPLOAD_RATE_WINDOW_MS,
   DIRECT_MESSAGE_ROW_BYTES,
   DIRECT_NEW_CONVERSATION_LIMIT,
   DIRECT_NEW_CONVERSATION_WINDOW_MS,
@@ -772,20 +777,18 @@ describe("direct message attachments", () => {
     expect(overStream.status).toBe(413);
     expect(await code(overStream)).toBe("payload_too_large");
 
-    // Empty body and bad filenames are refused with 400.
+    // Empty body and bad filenames (including bidi override chars) are refused with 400.
     expect((await h(uploadReq(OWNER, "empty.txt", new Uint8Array(0)))).status).toBe(400);
-    for (const bad of ["../escape.txt", "sub/dir.txt", "a\\b.txt", "bad\x00.txt", ""]) {
+    for (const bad of [
+      "../escape.txt",
+      "sub/dir.txt",
+      "a\\b.txt",
+      "bad\x00.txt",
+      "photo\u202Egnp.exe",
+      "",
+    ]) {
       expect((await h(uploadReq(OWNER, bad, "x"))).status).toBe(400);
     }
-
-    // Optional x-dohc-mime-type header overrides content-type cleanly.
-    const viaHeader = await h(
-      uploadReq(OWNER, "pic.png", PNG_BYTES, "application/octet-stream", {
-        [DIRECT_ATTACHMENT_MIME_HEADER]: "image/png",
-      }),
-    );
-    expect(viaHeader.status).toBe(200);
-    expect(await json(viaHeader)).toMatchObject({ mimeType: "image/png", previewable: true });
   });
 
   it("enforces staged upload count/byte caps, lazy expiry sweep, and upload rate limits", async () => {
@@ -890,8 +893,26 @@ describe("direct message attachments", () => {
     expect(rateLimited.status).toBe(429);
     expect(await code(rateLimited)).toBe("direct_rate_limited");
     expect(bodyRead).toBe(false);
-    now += DIRECT_ATTACHMENT_UPLOAD_RATE_WINDOW_MS + 1;
-    expect((await h(uploadReq(OWNER, "after-window.txt", "x", "text/plain"))).status).toBe(200);
+    // Neon B1 regression: 130 older expired rows from other accounts must not starve cleaning caller's own 20 expired rows.
+    now += DIRECT_ATTACHMENT_STAGE_TTL_MS + 1;
+    const insertExpired = context.db.prepare(
+      "INSERT INTO sync_relay_direct_attachments (attachment_id, uploader_user_id, conversation_id, message_seq, position, filename, mime_type, byte_length, sha256, previewable, content, created_at_ms, expires_at_ms) VALUES (?, ?, NULL, NULL, 0, 'old.txt', 'text/plain', 1, ?, 0, zeroblob(1), ?, ?)",
+    );
+    for (let i = 0; i < 130; i += 1) {
+      insertExpired.run(`other-exp-${i}`, `other-${i}`, "0".repeat(64), now - 5000, now - 4000 + i);
+    }
+    for (let i = 0; i < DIRECT_ATTACHMENT_STAGED_MAX_COUNT; i += 1) {
+      insertExpired.run(`owner-exp-${i}`, OWNER, "0".repeat(64), now - 2000, now - 1000 + i);
+    }
+    const pastStarvation = await h(uploadReq(OWNER, "unblocked.txt", "ok", "text/plain"));
+    expect(pastStarvation.status, await pastStarvation.clone().text()).toBe(200);
+    expect(
+      context.db
+        .prepare(
+          "SELECT count(*) AS n FROM sync_relay_direct_attachments WHERE uploader_user_id = ? AND conversation_id IS NULL",
+        )
+        .get(OWNER)!.n,
+    ).toBe(1);
   });
 
   it("atomically binds attachments, preserves order, renders list previews, and retries idempotently", async () => {
@@ -1009,17 +1030,17 @@ describe("direct message attachments", () => {
       (await sendAttached(h, OWNER, { conversationId }, [first.attachmentId], "reuse")).status,
     ).toBe(404);
 
-    // readDirectMessages returns exact body ("") and attachments in exact order; listDirectConversations sets preview fallback + attachments.
+    // Sol B2 regression: attachment-only messages return a nonempty display fallback in both history and list, while retry checks raw "".
     const history = await page(h, "ana", conversationId);
     expect(history.messages).toHaveLength(1);
-    expect(history.messages[0]!.body).toBe("");
+    expect(history.messages[0]!.body).toBe("2 attachments");
     expect(history.messages[0]!.attachments).toEqual([first, second]);
 
     const listed = only((await list(h, "ana")).conversations);
     expect(listed.last.body).toBe("2 attachments");
     expect(listed.last.attachments).toEqual([first, second]);
 
-    // B1 regression: deleting a committed attachment does NOT change the committed message's retry identity.
+    // B1 + Sol B2 regression: deleting the last attachment on an attachment-only message yields a nonempty fallback AND preserves raw-body retry identity.
     const third = await upload(h, OWNER, "gone.png", PNG_BYTES, "image/png");
     const fourth = await upload(h, OWNER, "other.png", PNG_BYTES, "image/png");
     const committed = await sendAttached(
@@ -1043,6 +1064,12 @@ describe("direct message attachments", () => {
         )
       ).status,
     ).toBe(200);
+    const afterDeletePage = await page(h, "ana", conversationId);
+    expect(afterDeletePage.messages.at(-1)!.body).toBe(DIRECT_ATTACHMENT_REMOVED_BODY);
+    expect(afterDeletePage.messages.at(-1)!.attachments).toBeUndefined();
+    expect(only((await list(h, "ana")).conversations).last.body).toBe(
+      DIRECT_ATTACHMENT_REMOVED_BODY,
+    );
     const retryAfterDelete = await sendAttached(
       h,
       OWNER,
@@ -1530,7 +1557,7 @@ describe("direct message attachments", () => {
     const second = holdUpload("ana", 100);
     await Promise.all([first.onStart, second.onStart]);
 
-    // A third account with 0 bytes of its own hits the aggregate 200-byte cap -> canonical 503 server_busy.
+    // A third account with 0 bytes of its own hits the aggregate 200-byte cap -> canonical 503 server_busy, and burns zero rate-limit slots.
     const third = await h(
       request("bea", "/sync/direct/attachments", {
         method: "POST",
@@ -1544,6 +1571,12 @@ describe("direct message attachments", () => {
     );
     expect(third.status).toBe(503);
     expect(await json(third)).toMatchObject({ ok: false, code: "server_busy" });
+    const context = storage as unknown as StorageContext;
+    expect(
+      context.db
+        .prepare("SELECT count(*) AS n FROM sync_relay_direct_upload_events WHERE user_id = ?")
+        .get("bea")!.n,
+    ).toBe(0);
 
     // Download also fails with canonical 503 server_busy while aggregate cap is full.
     const busyDownload = await h(
@@ -1582,5 +1615,80 @@ describe("direct message attachments", () => {
     ).toBe(200);
     second.release();
     expect((await second.response).status).toBe(200);
+  });
+
+  it("sets DRAIN_TIMEOUT_HEADER on guarded attachment downloads and releases shared transfer budget when a download stalls", async () => {
+    const storage = await testStorage();
+    const h = testHandler(storage, {
+      lookupUserDisplayName: (userId: string) => `Name ${userId}`,
+      inFlightBlobBudget: { maxTotalBytes: 128 * 1024, maxPerCallerBytes: 128 * 1024 },
+    });
+    expect(
+      (await h(request(OWNER, "/sync/workspaces", jsonBody({ workspaceId: WORKSPACE })))).status,
+    ).toBe(200);
+    const ana = await member(h, "ana");
+    const payload = new Uint8Array(100 * 1024).fill(7);
+    const up = await h(
+      uploadReq(OWNER, "big.bin", payload, "application/octet-stream", {
+        "content-length": String(payload.byteLength),
+      }),
+    );
+    expect(up.status).toBe(200);
+    const att = parseDirectAttachment(await up.json())!;
+    const { conversationId } = (await json(
+      await sendAttached(h, OWNER, pick(ana), [att.attachmentId]),
+    )) as { conversationId: string };
+
+    vi.useFakeTimers();
+    try {
+      const download = await h(
+        request(
+          "ana",
+          `/sync/direct/conversations/${conversationId}/attachments/${att.attachmentId}`,
+        ),
+      );
+      expect(download.status).toBe(200);
+      expect(download.headers.has(DRAIN_TIMEOUT_HEADER)).toBe(true);
+
+      // Simulate a stalled client whose socket applies backpressure (write returns false and never emits drain).
+      const emitter = new EventEmitter();
+      const outgoing = Object.assign(emitter, {
+        destroyed: false,
+        writableFinished: false,
+        write: () => false,
+        end: () => undefined,
+        destroy() {
+          if (this.destroyed) return this;
+          this.destroyed = true;
+          emitter.emit("close");
+          return this;
+        },
+      }) as unknown as ServerResponse;
+
+      const piping = pipeResponseBody(download, outgoing);
+      await vi.advanceTimersByTimeAsync(0);
+      // While the download is stalled, 100 KiB of the 128 KiB shared budget is held, so another 50 KiB upload gets 503.
+      const blocked = await h(
+        uploadReq("bea", "wait.bin", new Uint8Array(50 * 1024), "application/octet-stream", {
+          "content-length": String(50 * 1024),
+        }),
+      );
+      expect(blocked.status).toBe(503);
+      expect(await code(blocked)).toBe("server_busy");
+
+      // Advancing past DRAIN_TIMEOUT_MS destroys the stalled response and releases the shared transfer budget.
+      await vi.advanceTimersByTimeAsync(DRAIN_TIMEOUT_MS);
+      await piping;
+      expect(outgoing.destroyed).toBe(true);
+
+      const unblocked = await h(
+        uploadReq("bea", "go.bin", new Uint8Array(50 * 1024), "application/octet-stream", {
+          "content-length": String(50 * 1024),
+        }),
+      );
+      expect(unblocked.status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

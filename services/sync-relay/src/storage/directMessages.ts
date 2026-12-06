@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import {
-  appBackendFileSignatureMatches,
-  SAFE_RASTER_IMAGE_MIME_TYPES,
-} from "@dohc/security-contract/app-backend";
-import {
   DIRECT_ATTACHMENT_MAX_BYTES,
+  DIRECT_ATTACHMENT_REMOVED_BODY,
   DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
   DIRECT_PAGE_MAX,
+  directAttachmentSummary,
   directMessagePreview,
+  isSafeRasterImage,
+  SAFE_RASTER_IMAGE_MIME_TYPES,
   type DirectAttachment,
   type DirectConversation,
   type DirectMemberPick,
@@ -399,6 +399,11 @@ export function stageDirectAttachment(
     const byteLength = input.content.byteLength;
     storage.db
       .prepare(
+        `DELETE FROM ${ATTACHMENTS} WHERE uploader_user_id = ? AND conversation_id IS NULL AND expires_at_ms <= ?`,
+      )
+      .run(caller, input.nowMs);
+    storage.db
+      .prepare(
         `DELETE FROM ${ATTACHMENTS} WHERE attachment_id IN (SELECT attachment_id FROM ${ATTACHMENTS} WHERE conversation_id IS NULL AND expires_at_ms <= ? LIMIT ?)`,
       )
       .run(input.nowMs, EXPIRED_STAGE_SWEEP_BATCH);
@@ -431,8 +436,7 @@ export function stageDirectAttachment(
       );
     const sha256 = createHash("sha256").update(input.content).digest("hex");
     const claimedRaster = SAFE_RASTER_IMAGE_MIME_TYPES.has(input.mimeType);
-    const previewable =
-      claimedRaster && appBackendFileSignatureMatches(input.mimeType, input.content);
+    const previewable = isSafeRasterImage(input.mimeType, input.content);
     const mimeType = claimedRaster && !previewable ? "application/octet-stream" : input.mimeType;
     const attachmentId = input.newId();
     storage.db
@@ -649,12 +653,17 @@ function messageRow(
 ): DirectMessage {
   const body = String(row.body);
   const authorId = String(row.author_user_id);
+  const displayBody = preview
+    ? directMessagePreview({ body, attachments })
+    : body.trim() !== ""
+      ? body
+      : directAttachmentSummary(attachments) || DIRECT_ATTACHMENT_REMOVED_BODY;
   return {
     seq: Number(row.seq),
     messageId: String(row.message_id),
     authorId,
     authorName: nameOf(storage, authorId),
-    body: preview ? directMessagePreview({ body, attachments }) : body,
+    body: displayBody,
     createdAtMs: Number(row.created_at_ms),
     ...(attachments.length > 0 ? { attachments } : {}),
   };

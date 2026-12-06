@@ -1,9 +1,8 @@
-import { jsonResponse } from "@dohc/service-http";
+import { DRAIN_TIMEOUT_HEADER, jsonResponse } from "@dohc/service-http";
 import {
   DIRECT_ACTIVITY_MAX_WAIT_MS,
   DIRECT_ATTACHMENT_FILENAME_HEADER,
   DIRECT_ATTACHMENT_MAX_BYTES,
-  DIRECT_ATTACHMENT_MIME_HEADER,
   DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
   DIRECT_MESSAGE_BODY_MAX_BYTES,
   DIRECT_PAGE_MAX,
@@ -12,7 +11,6 @@ import {
   isDirectAttachmentMimeType,
   isDirectId,
   isDirectMessageBody,
-  isDirectMessageBodyForSend,
   type DirectConversationList,
   type DirectMemberPick,
   type DirectMessagePage,
@@ -160,12 +158,9 @@ function parseUploadFilename(request: Request): string {
 }
 
 function parseUploadMimeType(request: Request): string {
-  const override = request.headers.get(DIRECT_ATTACHMENT_MIME_HEADER);
   const raw =
-    override ??
-    request.headers.get("content-type")?.split(";", 1)[0]?.trim() ??
-    "application/octet-stream";
-  const normalized = raw.trim().toLowerCase();
+    request.headers.get("content-type")?.split(";", 1)[0]?.trim() ?? "application/octet-stream";
+  const normalized = raw.toLowerCase();
   if (!isDirectAttachmentMimeType(normalized)) throw badRequest("mimeType is invalid");
   return normalized;
 }
@@ -188,7 +183,7 @@ function throwAttachmentLimitError(refusal: {
   const staged = refusal.reason === "staged_limit_reached";
   throw relayError(
     staged ? "direct_staged_limit_reached" : "direct_attachment_limit_reached",
-    `${staged ? "Pending direct message attachments" : "Direct message attachments"} exceeded its limit of ${refusal.limit} ${refusal.unit} (used ${refusal.used} ${refusal.unit}).`,
+    `${staged ? "Pending direct message attachments" : "Direct message attachments"} exceeded their limit of ${refusal.limit} ${refusal.unit} (used ${refusal.used} ${refusal.unit}).`,
   );
 }
 
@@ -200,7 +195,7 @@ export function createDirectMessageRoutes(options: {
   nowMs: () => number;
   newId: () => string;
   lookupUserDisplayName?: LookupUserDisplayName;
-  admitBlobBytes?(callerKey: string, byteLength: number): (() => void) | null;
+  admitBlobBytes(callerKey: string, byteLength: number): (() => void) | null;
   uploadBodyReceiptMs?: number;
 }) {
   const { storage, activity } = options;
@@ -231,7 +226,6 @@ export function createDirectMessageRoutes(options: {
     return other;
   };
   const admitTransfer = (userId: string, byteLength: number): (() => void) => {
-    if (!options.admitBlobBytes) return () => undefined;
     const release = options.admitBlobBytes(`direct:${userId}`, byteLength);
     if (!release)
       throw relayError("server_busy", "Too many transfers are in flight. Try again shortly.");
@@ -293,7 +287,10 @@ export function createDirectMessageRoutes(options: {
             );
           attachmentIds = input.attachmentIds;
           const rawBody = input.body ?? "";
-          if (!isDirectMessageBodyForSend(rawBody, true))
+          if (
+            typeof rawBody !== "string" ||
+            Buffer.byteLength(rawBody) > DIRECT_MESSAGE_BODY_MAX_BYTES
+          )
             throw badRequest(`body must be at most ${DIRECT_MESSAGE_BODY_MAX_BYTES} bytes`);
           body = rawBody;
         } else {
@@ -355,11 +352,11 @@ export function createDirectMessageRoutes(options: {
             `Direct message attachment upload exceeded its limit of ${DIRECT_ATTACHMENT_MAX_BYTES} bytes (used ${declared} bytes).`,
           );
         if (declared === 0) throw badRequest("attachment body must not be empty");
-        const admitted = storage.admitDirectAttachmentUpload(userId, options.nowMs());
-        if (admitted === "not_found") throw notFound();
-        if (admitted === "rate_limited") throw relayError("direct_rate_limited");
         const releaseBytes = admitTransfer(userId, declared ?? DIRECT_ATTACHMENT_MAX_BYTES);
         try {
+          const admitted = storage.admitDirectAttachmentUpload(userId, options.nowMs());
+          if (admitted === "not_found") throw notFound();
+          if (admitted === "rate_limited") throw relayError("direct_rate_limited");
           const bytes = await readStreamedBytes(
             request,
             DIRECT_ATTACHMENT_MAX_BYTES,
@@ -431,6 +428,7 @@ export function createDirectMessageRoutes(options: {
               "cache-control": "private, no-store",
               "content-disposition": contentDispositionAttachment(meta.filename),
               "content-length": String(meta.byteLength),
+              [DRAIN_TIMEOUT_HEADER]: "1",
             },
             {
               register: () => () => undefined,

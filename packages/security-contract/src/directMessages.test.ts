@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { appBackendFileSignatureMatches, isSafeRasterImage } from "./appBackend";
 import {
   DIRECT_ATTACHMENT_MAX_BYTES,
+  DIRECT_ATTACHMENT_REMOVED_BODY,
   DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
   DIRECT_FILENAME_MAX_CHARS,
   DIRECT_ROUTES,
@@ -10,7 +10,7 @@ import {
   isDirectAttachmentFilename,
   isDirectAttachmentMimeType,
   isDirectMessageBody,
-  isDirectMessageBodyForSend,
+  isSafeRasterImage,
   parseDirectAttachment,
   parseDirectMessage,
   type DirectAttachment,
@@ -41,7 +41,7 @@ describe("direct message attachment contract", () => {
     expect(DIRECT_ROUTES.sendAttached).toBe("/sync/direct/send-attached");
   });
 
-  it("validates filenames, MIME types, and message bodies with or without attachments", () => {
+  it("validates filenames (blocking path separators, controls, and bidi format chars) and MIME types", () => {
     expect(isDirectAttachmentFilename("report (final).pdf")).toBe(true);
     expect(isDirectAttachmentFilename("写真.png")).toBe(true);
     expect(isDirectAttachmentFilename("")).toBe(false);
@@ -51,6 +51,8 @@ describe("direct message attachment contract", () => {
     expect(isDirectAttachmentFilename("a/b.txt")).toBe(false);
     expect(isDirectAttachmentFilename("a\\b.txt")).toBe(false);
     expect(isDirectAttachmentFilename("bad\x00name.txt")).toBe(false);
+    expect(isDirectAttachmentFilename("photo\u202Egnp.exe")).toBe(false);
+    expect(isDirectAttachmentFilename("hidden\u200B.txt")).toBe(false);
     expect(isDirectAttachmentFilename("x".repeat(DIRECT_FILENAME_MAX_CHARS + 1))).toBe(false);
 
     expect(isDirectAttachmentMimeType("image/png")).toBe(true);
@@ -61,9 +63,7 @@ describe("direct message attachment contract", () => {
     expect(isDirectAttachmentMimeType("not-a-mime")).toBe(false);
 
     expect(isDirectMessageBody("")).toBe(false);
-    expect(isDirectMessageBodyForSend("", false)).toBe(false);
-    expect(isDirectMessageBodyForSend("", true)).toBe(true);
-    expect(isDirectMessageBodyForSend("caption", true)).toBe(true);
+    expect(isDirectMessageBody("hello")).toBe(true);
   });
 
   it("parses messages backwards-compatibly with optional attachments", () => {
@@ -103,7 +103,7 @@ describe("direct message attachment contract", () => {
     expect(parseDirectAttachment({ ...sampleAttachment, sha256: "not-hex" })).toBeNull();
   });
 
-  it("formats attachment summaries and previews when body is empty", () => {
+  it("formats attachment summaries and nonempty previews when body is empty or attachments are removed", () => {
     expect(directAttachmentSummary([])).toBe("");
     expect(directAttachmentSummary([{ filename: "cat.png", previewable: true }])).toBe(
       "Photo: cat.png",
@@ -129,9 +129,12 @@ describe("direct message attachment contract", () => {
     expect(directMessagePreview({ body: "", attachments: [sampleAttachment] })).toBe(
       "Photo: photo.png",
     );
+    expect(directMessagePreview({ body: "", attachments: [] })).toBe(
+      DIRECT_ATTACHMENT_REMOVED_BODY,
+    );
   });
 
-  it("verifies safe raster magic bytes and rejects SVG/HTML/spoofed payloads", () => {
+  it("verifies DM safe raster magic bytes and rejects SVG/HTML/spoofed payloads", () => {
     const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0]);
     const jpeg = new Uint8Array([255, 216, 255, 224]);
     const gif89 = new TextEncoder().encode("GIF89a\x01\x00");
@@ -150,9 +153,5 @@ describe("direct message attachment contract", () => {
     expect(isSafeRasterImage("text/html", html)).toBe(false);
     expect(isSafeRasterImage("image/png", svg)).toBe(false);
     expect(isSafeRasterImage("image/webp", new TextEncoder().encode("RIFF1234WAVE"))).toBe(false);
-    expect(appBackendFileSignatureMatches("image/webp", webp)).toBe(true);
-    expect(appBackendFileSignatureMatches("image/webp", svg)).toBe(false);
-    expect(appBackendFileSignatureMatches("image/gif", gif89)).toBe(true);
-    expect(appBackendFileSignatureMatches("image/gif", html)).toBe(false);
   });
 });

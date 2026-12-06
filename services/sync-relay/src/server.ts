@@ -327,7 +327,9 @@ export interface CreateSyncRelayHandlerOptions {
   newLinkBearer?: () => string;
   newLinkHandoffCode?: () => string;
   onWorkspaceCreated?: () => void;
+  /** Test-only override for the relay's shared in-flight blob transfer budget. */
   inFlightBlobBudget?: { maxTotalBytes?: number; maxPerCallerBytes?: number };
+  /** Test-only override for direct attachment upload body receipt timeout. */
   directUploadBodyReceiptMs?: number;
 }
 

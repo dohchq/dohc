@@ -14,7 +14,8 @@ export const DIRECT_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 export const DIRECT_ATTACHMENTS_MAX_PER_MESSAGE = 10;
 export const DIRECT_FILENAME_MAX_CHARS = 255;
 export const DIRECT_ATTACHMENT_FILENAME_HEADER = "x-dohc-filename";
-export const DIRECT_ATTACHMENT_MIME_HEADER = "x-dohc-mime-type";
+/** Fallback display body when an attachment-only message has had all its attachments deleted. */
+export const DIRECT_ATTACHMENT_REMOVED_BODY = "Attachment removed";
 /** The longest preview of a conversation's last message, in code points. */
 export const DIRECT_PREVIEW_MAX_CHARS = 200;
 /** The most messages one page returns. */
@@ -24,7 +25,7 @@ export const DIRECT_ACTIVITY_MAX_WAIT_MS = 25_000;
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/u;
 const MIME_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/u;
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f\p{Cf}]/u;
 
 /** A conversation, message, or attachment id. */
 export function isDirectId(value: unknown): value is string {
@@ -38,17 +39,9 @@ export function isDirectPersonId(value: unknown): value is string {
 
 /** Words to send: not only spaces, and at most DIRECT_MESSAGE_BODY_MAX_BYTES. */
 export function isDirectMessageBody(value: unknown): value is string {
-  return isDirectMessageBodyForSend(value, false);
-}
-
-/** Words to send: empty is allowed only when `hasAttachments` is true. */
-export function isDirectMessageBodyForSend(
-  value: unknown,
-  hasAttachments: boolean,
-): value is string {
   return (
     typeof value === "string" &&
-    (hasAttachments || value.trim() !== "") &&
+    value.trim() !== "" &&
     new TextEncoder().encode(value).length <= DIRECT_MESSAGE_BODY_MAX_BYTES
   );
 }
@@ -68,6 +61,32 @@ export function isDirectAttachmentFilename(value: unknown): value is string {
 
 export function isDirectAttachmentMimeType(value: unknown): value is string {
   return typeof value === "string" && value.length <= 127 && MIME_TYPE.test(value);
+}
+
+/** Safe inline raster MIME types previewable in DMs once their magic bytes match. */
+export const SAFE_RASTER_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
+const startsAt = (content: Uint8Array, offset: number, expected: readonly number[]) =>
+  content.byteLength >= offset + expected.length &&
+  expected.every((value, index) => content[offset + index] === value);
+
+/** True only when `mimeType` is a safe DM raster format and `content` matches its magic bytes. */
+export function isSafeRasterImage(mimeType: string, content: Uint8Array): boolean {
+  if (mimeType === "image/png") return startsAt(content, 0, [137, 80, 78, 71, 13, 10, 26, 10]);
+  if (mimeType === "image/jpeg") return startsAt(content, 0, [255, 216, 255]);
+  if (mimeType === "image/gif")
+    return (
+      startsAt(content, 0, [71, 73, 70, 56, 55, 97]) ||
+      startsAt(content, 0, [71, 73, 70, 56, 57, 97])
+    );
+  if (mimeType === "image/webp")
+    return startsAt(content, 0, [82, 73, 70, 70]) && startsAt(content, 8, [87, 69, 66, 80]);
+  return false;
 }
 
 export interface DirectAttachment {
@@ -147,7 +166,7 @@ export const DIRECT_ROUTES = {
   send: "/sync/direct/send",
   /** POST {conversationId} or {person}, plus {messageId, body?, attachmentIds} → DirectSendResult. */
   sendAttached: "/sync/direct/send-attached",
-  /** POST raw bytes (headers x-dohc-filename, content-type / x-dohc-mime-type) → DirectAttachment. */
+  /** POST raw bytes (headers x-dohc-filename, content-type) → DirectAttachment. */
   uploadAttachment: "/sync/direct/attachments",
   /** DELETE → {ok}. Removes the caller's own staged (unattached) upload. */
   deleteStagedAttachment: "/sync/direct/attachments/:attachmentId",
@@ -189,7 +208,9 @@ export function directMessagePreview(
   maxChars = DIRECT_PREVIEW_MAX_CHARS,
 ): string {
   const source =
-    message.body.trim() !== "" ? message.body : directAttachmentSummary(message.attachments ?? []);
+    message.body.trim() !== ""
+      ? message.body
+      : directAttachmentSummary(message.attachments ?? []) || DIRECT_ATTACHMENT_REMOVED_BODY;
   return [...source].slice(0, maxChars).join("");
 }
 
