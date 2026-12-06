@@ -4494,6 +4494,7 @@ export const AppPreviewRequest = z.discriminatedUnion("action", [
     approvalId: z.uuid(),
     candidateDigest: AppPreviewDigest,
     title: AppPreviewTitle.optional(),
+    exampleData: z.boolean().optional(),
   }),
   z.strictObject({
     action: z.literal("openStaged"),
@@ -4502,11 +4503,15 @@ export const AppPreviewRequest = z.discriminatedUnion("action", [
     stageId: z.uuid(),
     reviewDigest: AppPreviewDigest,
     title: AppPreviewTitle.optional(),
+    exampleData: z.boolean().optional(),
   }),
   z.strictObject({ action: z.literal("close"), workspaceId: WORKSPACE_ID, previewId: z.uuid() }),
 ]);
 export type AppPreviewRequest = z.infer<typeof AppPreviewRequest>;
-export const AppPreviewResult = z.strictObject({ kind: z.enum(["opened", "closed"]) });
+export const AppPreviewResult = z.strictObject({
+  kind: z.enum(["opened", "closed"]),
+  notes: z.array(z.string().min(1).max(2000)).max(50).optional(),
+});
 export type AppPreviewResult = z.infer<typeof AppPreviewResult>;
 const appNoticeLine = (max: number) =>
   z

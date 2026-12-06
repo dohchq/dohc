@@ -369,8 +369,25 @@ describe("verifyFrontend app publication contract", () => {
           { kind: "waitFor", selector: "#status", textIncludes: "Full" },
         ],
         timeoutMs: 5000,
+        seed: [
+          { kind: "invoke", operation: "bookSeat", input: null },
+          { kind: "invoke", operation: "bookSeat", input: "Ada" },
+          { kind: "record", fields: { Name: "Ada" } },
+        ],
+        exampleData: true,
       }).success,
     ).toBe(true);
+    // Deep nesting is refused as invalid input instead of overflowing the stack.
+    let deep: unknown = 1;
+    for (let level = 0; level < 10_000; level++) deep = [deep];
+    expect(
+      OwnerAppPublicationRequest.safeParse({
+        action: "verifyFrontend",
+        workspaceId: "w1",
+        appRoot: "apps/booking",
+        seed: [{ kind: "invoke", operation: "bookSeat", input: deep }],
+      }).success,
+    ).toBe(false);
     expect(
       OwnerAppPublicationRequest.safeParse({
         action: "verifyFrontend",

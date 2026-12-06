@@ -184,6 +184,7 @@ import {
   localOwnerCliCaller,
 } from "./ipc/localOwnerAppPublication";
 import {
+  createDiagnosticScrubber,
   createDryRunAppHost,
   resolveDryRunData,
   verifyLocalAppFrontend,
@@ -12505,6 +12506,8 @@ function registerIpcHandlers(): void {
           : undefined;
       const preview =
         peeked && peeked.candidate.versionId !== "main" ? "Read-only preview" : "Preview";
+      const exampleData = input.exampleData === true;
+      let notes: string[] = [];
       const opened = openAppPreview({
         owner,
         title: `${input.title ?? "App"} · ${preview} (temporary data, not saved)`,
@@ -12537,7 +12540,18 @@ function registerIpcHandlers(): void {
                   files: peeked!.files,
                   ...(await resolveDryRunData(peeked!.candidate, deps)),
                 };
-          const dryRun = await createDryRunAppHost({ ...deps, ...data });
+          const dryRun = await createDryRunAppHost({ ...deps, ...data, exampleData });
+          const scrub = createDiagnosticScrubber(rootPath ?? []);
+          const allNotes = dryRun.seedDiagnostics.flatMap(
+            ({ detail }) => scrub(detail ?? "") || [],
+          );
+          notes =
+            allNotes.length > 50
+              ? [
+                  ...allNotes.slice(0, 49),
+                  `${allNotes.length - 49} more example-data notes omitted.`,
+                ]
+              : allNotes;
           // Closing the host ends its session.
           const url = await dryRun.host
             .launch(dryRun.publicationId, signal)
@@ -12548,7 +12562,8 @@ function registerIpcHandlers(): void {
           return { url, stop: dryRun.close };
         },
       });
-      return { kind: await opened };
+      const kind = await opened;
+      return kind === "opened" && notes.length ? { kind, notes } : { kind };
     },
   });
   const resolveDatasetArtifacts = async (

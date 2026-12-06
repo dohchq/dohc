@@ -29,7 +29,7 @@ import {
   OwnerAppReviewDialog,
   appLinkUrl,
 } from "./OwnerAppPublication";
-import { AppPreviewRequest } from "../ipc/bridgeContract";
+import { AppPreviewRequest, type AppPreviewResult } from "../ipc/bridgeContract";
 import { formatDayClock } from "./time";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
@@ -157,7 +157,7 @@ const api = {
   getUserSettings: vi.fn(async () => phoneSettings(true)),
   retryPhoneApp: vi.fn(async () => undefined),
   onLocalAppsChanged: vi.fn((_listener: (event: { workspaceId: string }) => void) => () => {}),
-  appPreview: vi.fn(async (_request: unknown) => ({ kind: "opened" as const })),
+  appPreview: vi.fn(async (_request: unknown): Promise<AppPreviewResult> => ({ kind: "opened" })),
 };
 const previewIdOf = (index: number) =>
   (api.appPreview.mock.calls[index]![0] as { previewId: string }).previewId;
@@ -1260,6 +1260,44 @@ describe("owner app publication", () => {
       expect(request).toMatchObject({ title: `Trip planner ${"x".repeat(187)}` });
     });
 
+    it("offers example data only for an app that uses a Collection, and sends it once checked", async () => {
+      api.publishOwnerApp.mockImplementation(local([], { capabilities: [] }));
+      renderLocal();
+      await openLocal();
+      await ready();
+      expect(screen.queryByTestId("app-publication-preview-example-data")).toBeNull();
+      await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(dialog()).toBeNull());
+      api.publishOwnerApp.mockImplementation(local());
+      await openLocal();
+      await ready();
+      const box = screen.getByTestId("app-publication-preview-example-data") as HTMLInputElement;
+      expect(box.checked).toBe(false);
+      const user = userEvent.setup();
+      const skipped = 'Collection "Workshop" uses custom actions, so it gets no example rows.';
+      api.appPreview.mockResolvedValueOnce({ kind: "opened", notes: [skipped] });
+      await user.click(box);
+      await user.click(screen.getByTestId("app-publication-preview"));
+      await waitFor(() => expect(api.appPreview).toHaveBeenCalled());
+      expect(AppPreviewRequest.parse(api.appPreview.mock.calls[0]![0])).toMatchObject({
+        action: "openLocal",
+        exampleData: true,
+      });
+      // Why the preview has no example rows shows beside Preview, until a clean preview or close.
+      expect((await screen.findByRole("status")).textContent).toBe(skipped);
+      api.appPreview.mockResolvedValueOnce({ kind: "opened" });
+      await user.click(screen.getByTestId("app-publication-preview"));
+      await waitFor(() => expect(screen.queryByText(skipped)).toBeNull());
+      api.appPreview.mockResolvedValueOnce({ kind: "opened", notes: [skipped] });
+      await user.click(screen.getByTestId("app-publication-preview"));
+      await screen.findByText(skipped);
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(dialog()).toBeNull());
+      await openLocal();
+      await ready();
+      expect(screen.queryByText(skipped)).toBeNull();
+    });
+
     it("closes its preview when the review closes, and asks nothing when it opened none", async () => {
       api.publishOwnerApp.mockImplementation(local());
       renderLocal();
@@ -1570,6 +1608,10 @@ describe("owner app publication", () => {
       await user.tab();
       expect(document.activeElement).toBe(
         screen.getByRole("button", { name: "Manage publications" }),
+      );
+      await user.tab();
+      expect(document.activeElement).toBe(
+        screen.getByRole("checkbox", { name: "With example data" }),
       );
       await user.tab();
       expect(document.activeElement).toBe(screen.getByTestId("app-publication-preview"));
@@ -2499,7 +2541,11 @@ it("renders a single plain-English staged review card for new/updated Collection
       "control-tower/index.tsx",
     );
 
+    const exampleBox = screen.getByTestId("app-publication-preview-example-data");
+    expect((exampleBox as HTMLInputElement).checked).toBe(false);
+    api.appPreview.mockResolvedValueOnce({ kind: "opened", notes: ["No example rows."] });
     await user.click(screen.getByTestId("app-publication-preview"));
+    await screen.findByText("No example rows.");
     expect(api.appPreview.mock.calls).toEqual([
       [
         {
@@ -2526,6 +2572,8 @@ it("renders a single plain-English staged review card for new/updated Collection
     stagedVisible = true;
     await user.click(screen.getByRole("button", { name: "Review app" }));
     await screen.findByTestId("staged-app-review-card");
+    // The closed preview's notes went with it.
+    expect(screen.queryByText("No example rows.")).toBeNull();
     await user.click(screen.getByTestId("staged-app-discard"));
     await waitFor(() =>
       expect(discardedCalls).toEqual([
