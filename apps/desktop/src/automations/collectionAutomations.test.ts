@@ -3374,6 +3374,7 @@ describe("Collection automations people listing", () => {
     });
 
     const checkedMessages: string[] = [];
+    let chatWriteCalls = 0;
     const executor = w.makeExecutor({
       chat: {
         hasMessage: async (messageId) => {
@@ -3381,7 +3382,9 @@ describe("Collection automations people listing", () => {
           return messageId === "message-auto-legacy";
         },
         directory: async (current) => chatDirectoryOf([], current),
-        write: async () => undefined,
+        write: async () => {
+          chatWriteCalls += 1;
+        },
       },
     });
     onTestFinished(() => executor.dispose());
@@ -3391,7 +3394,183 @@ describe("Collection automations people listing", () => {
     expect(checkedMessages).toEqual(["message-auto-legacy"]);
     expect(claim.state).toBe("done");
     expect(claim.error).toBeUndefined();
-    expect(w.messages).toEqual([]);
+    expect(chatWriteCalls).toBe(0);
+    const savedRun = (await w.baseStore.runsOf(claim.automationId, claim.claimId)).runs[0];
+    expect(savedRun?.durableEffects).toBe(2);
+    expect(savedRun?.applied[1]).toEqual({
+      ordinal: 1,
+      writes: [
+        {
+          kind: "message",
+          messageId: "message-auto-legacy",
+          name: "your direct message with ana@dohc.test",
+        },
+      ],
+    });
+    const detail = await executor.run(claim.automationId, claim.claimId);
+    expect(detail?.steps).toEqual(
+      expect.arrayContaining([
+        {
+          step: 2,
+          writes: [
+            {
+              kind: "message",
+              messageId: "message-auto-legacy",
+              name: "your direct message with ana@dohc.test",
+            },
+          ],
+        },
+      ]),
+    );
+  });
+
+  it("persists an already-committed recipient before failing on a later unsent legacy direct message", async () => {
+    const w = await world({
+      automations: {
+        Tasks: [
+          "  - id: bump",
+          "    name: Bump count",
+          "    when: {field-changed: Status}",
+          "    do:",
+          "      - set:",
+          "          Count: 2",
+          "      - direct-message: Done",
+          "        to: [user-ana, user-bob]",
+        ].join("\n"),
+      },
+    });
+    const task = w.addRecord("Tasks", "one", { Status: "Done", Count: 2 });
+    const claim = w.claim("collection:Tasks#bump", task);
+    await w.baseStore.save({
+      durableEffects: 1,
+      version: 13 as const,
+      claimId: claim.claimId,
+      automationId: claim.automationId,
+      definitionHash: "legacy-hash",
+      keySeed: "legacy-hash-1",
+      startedAtMs: 1,
+      finishedAtMs: null,
+      steps: [
+        {
+          ordinal: 0,
+          effects: [
+            {
+              kind: "set" as const,
+              target: { recordId: task.id, collectionPath: "Tasks", path: task.path },
+              fields: [{ field: "Count", before: 1, after: 2 }],
+            },
+          ],
+        },
+        {
+          ordinal: 1,
+          effects: [
+            {
+              kind: "message" as const,
+              effectId: "legacy/1/dm/user-ana",
+              messageId: "message-auto-ana",
+              threadId: "thread-dm-ana",
+              to: {
+                kind: "direct-message" as const,
+                userId: "user-ana",
+                threadId: "thread-dm-ana",
+              },
+              name: "your direct message with ana@dohc.test",
+              channelWireId: "dm-ana",
+              body: "Done",
+              byFormula: false,
+            },
+            {
+              kind: "message" as const,
+              effectId: "legacy/1/dm/user-bob",
+              messageId: "message-auto-bob",
+              threadId: "thread-dm-bob",
+              to: {
+                kind: "direct-message" as const,
+                userId: "user-bob",
+                threadId: "thread-dm-bob",
+              },
+              name: "your direct message with bob@dohc.test",
+              channelWireId: "dm-bob",
+              body: "Done",
+              byFormula: false,
+            },
+          ],
+        },
+      ],
+      applied: [
+        {
+          ordinal: 0,
+          writes: [
+            {
+              kind: "field" as const,
+              recordId: task.id,
+              path: task.path,
+              field: "Count",
+              before: 1,
+              after: 2,
+            },
+          ],
+        },
+      ],
+      created: [],
+      replans: [],
+      undoRequests: [],
+      undoCalls: [],
+      undoCovers: [],
+      readableFields: null,
+      collections: [],
+      rules: null,
+      superseded: false,
+      undo: null,
+      undoKept: [],
+      settled: false,
+      outcome: null,
+    });
+
+    let chatWriteCalls = 0;
+    const executor = w.makeExecutor({
+      chat: {
+        hasMessage: async (messageId) => messageId === "message-auto-ana",
+        directory: async (current) => chatDirectoryOf([], current),
+        write: async () => {
+          chatWriteCalls += 1;
+        },
+      },
+    });
+    onTestFinished(() => executor.dispose());
+
+    await executor.open();
+    await w.settledClaim(claim);
+    expect(claim.state).toBe("failed");
+    expect(claim.error).toBe(RETIRED_DIRECT_MESSAGE_ERROR);
+    expect(chatWriteCalls).toBe(0);
+    const savedRun = (await w.baseStore.runsOf(claim.automationId, claim.claimId)).runs[0];
+    expect(savedRun?.durableEffects).toBe(2);
+    expect(savedRun?.applied[1]).toEqual({
+      ordinal: 1,
+      writes: [
+        {
+          kind: "message",
+          messageId: "message-auto-ana",
+          name: "your direct message with ana@dohc.test",
+        },
+      ],
+    });
+    const detail = await executor.run(claim.automationId, claim.claimId);
+    expect(detail?.steps).toEqual(
+      expect.arrayContaining([
+        {
+          step: 2,
+          writes: [
+            {
+              kind: "message",
+              messageId: "message-auto-ana",
+              name: "your direct message with ana@dohc.test",
+            },
+          ],
+        },
+      ]),
+    );
   });
 });
 

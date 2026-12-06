@@ -7571,9 +7571,11 @@ export class CollectionAutomations {
   }
 
   /**
-   * If a claim whose YAML no longer parses has an unfinished run with an unsent
-   * retired direct-message effect, fails the run cleanly so it does not settle
-   * as done while keeping earlier saved writes available for History and Undo.
+   * Reconciles unfinished runs for a claim whose YAML no longer parses when the
+   * saved plan contains retired direct-message effects. Persists receipts for
+   * legacy messages chat already committed before failing on the first unsent
+   * retired direct-message effect, keeping saved writes available for History
+   * and Undo.
    */
   private async failRetiredDirectMessageRun(
     claim: Pick<AutomationClaim, "automationId" | "claimId" | "run">,
@@ -7581,33 +7583,66 @@ export class CollectionAutomations {
     const { runs } = await this.options.store.runsOf(claim.automationId, claim.claimId);
     for (const saved of runs) {
       if (saved.superseded || saved.outcome?.state === "done") continue;
-      const pending = saved.steps
-        .flatMap((step) => step.effects.map((effect) => ({ ordinal: step.ordinal, effect })))
-        .slice(saved.durableEffects);
+      const effects = saved.steps.flatMap((step) =>
+        step.effects.map((effect) => ({ ordinal: step.ordinal, effect })),
+      );
+      const applied = [...saved.applied];
+      let durableEffects = saved.durableEffects;
+      let recovered = false;
       let retired: { ordinal: number } | null = null;
-      for (const entry of pending) {
+      for (let index = saved.durableEffects; index < effects.length; index += 1) {
+        const entry = effects[index]!;
         if (entry.effect.kind !== "message" || entry.effect.to.kind !== "direct-message") continue;
-        if (await this.options.chat.hasMessage(entry.effect.messageId)) continue;
+        if (await this.options.chat.hasMessage(entry.effect.messageId)) {
+          if (index === applied.length) {
+            applied.push({
+              ordinal: entry.ordinal,
+              writes: [
+                {
+                  kind: "message",
+                  messageId: entry.effect.messageId,
+                  name: entry.effect.name,
+                },
+              ],
+            });
+            recovered = true;
+          }
+          if (index === durableEffects && index < applied.length) {
+            durableEffects = index + 1;
+            recovered = true;
+          }
+          continue;
+        }
         retired = entry;
         break;
       }
-      if (!retired) continue;
-      await this.options.store.save({
-        ...saved,
-        outcome: {
-          state: "failed",
-          error: RETIRED_DIRECT_MESSAGE_ERROR,
-          run: claim.run,
-          step: retired.ordinal,
-        },
-        finishedAtMs: this.nowMs(),
-      });
-      return {
-        kind: "settle",
-        input: { state: "failed", error: RETIRED_DIRECT_MESSAGE_ERROR },
-        outcome: "failed",
-        settled: () => this.afterSettle(),
-      };
+      if (retired) {
+        await this.options.store.save({
+          ...saved,
+          applied,
+          durableEffects,
+          outcome: {
+            state: "failed",
+            error: RETIRED_DIRECT_MESSAGE_ERROR,
+            run: claim.run,
+            step: retired.ordinal,
+          },
+          finishedAtMs: this.nowMs(),
+        });
+        return {
+          kind: "settle",
+          input: { state: "failed", error: RETIRED_DIRECT_MESSAGE_ERROR },
+          outcome: "failed",
+          settled: () => this.afterSettle(),
+        };
+      }
+      if (recovered) {
+        await this.options.store.save({
+          ...saved,
+          applied,
+          durableEffects,
+        });
+      }
     }
     return null;
   }
