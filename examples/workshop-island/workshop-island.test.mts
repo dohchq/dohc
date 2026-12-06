@@ -693,6 +693,18 @@ describe("Workshop Island visitor", () => {
     expect(game.heldThing()).toBeUndefined();
   });
 
+  it("notices a move the island didn't make, and lets it stand", () => {
+    const things = seeds();
+    const game = new Game(things, world, { send: async () => {}, read: async () => things });
+    const said: string[] = [];
+    game.emit = (event) => void (event.kind === "say" && said.push(event.topic));
+    game.read(things);
+    expect(said).toEqual([]);
+    game.read(things.map((thing) => (thing.line === 2 ? { ...thing, where: "lamp" } : thing)));
+    expect(said).toEqual(["moved"]);
+    expect(game.thing(2)?.where).toBe("lamp");
+  });
+
   it("walks onto a stepping stone with a click, rather than dropping what it carries", () => {
     const things = seeds().map((thing) =>
       thing.line === LINES.tree ? { ...thing, word: "stone", where: "stream" } : thing,

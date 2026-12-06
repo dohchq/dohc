@@ -24,6 +24,7 @@ import {
   STRAIT,
   has,
   isFloor,
+  isSpot,
   kindOf,
   type Kind,
   type Region,
@@ -160,6 +161,13 @@ export class Game {
   // A read from the live query: a change in the table, or the island's own writes landing.
   read(things: Thing[]): void {
     if (this.writer.busy) return;
+    // The island's own writes are already in the scene, so a thing somewhere else was moved from outside.
+    const target = new Map(this.scene.target.map((thing) => [thing.line, thing.where]));
+    const moved = things.some((thing) => {
+      const was = target.get(thing.line);
+      return was !== undefined && was !== thing.where && isSpot(was) && isSpot(thing.where);
+    });
+    if (moved) this.emit({ kind: "say", topic: "moved" });
     this.follow(things);
     this.writer.observe(things);
   }
