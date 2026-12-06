@@ -1,6 +1,6 @@
 import { Code, Eye } from "lucide-react";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
-import { fileDisplayName, fileKindForPath, HTML_FILE_KIND } from "@dohc/workspace-contracts/kinds";
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { hasBlockingModal } from "./modalFocus";
 import { SandboxedVisualFrame } from "./SandboxedVisualFrame";
@@ -14,8 +14,6 @@ const HTML_MODES: ReadonlyArray<SegmentedOption<HtmlMode>> = [
   { value: "preview", label: "Preview", icon: Eye },
   { value: "source", label: "Source", icon: Code },
 ];
-
-export const isHtmlPath = (path: string) => fileKindForPath(path) === HTML_FILE_KIND;
 
 // An .html file shows as its page or its source. A file in an app's folder
 // opens on its source; its entry sits beside Run app. A file someone shared

@@ -1,3 +1,4 @@
+import { Code, Eye, Globe, Play } from "lucide-react";
 import {
   createContext,
   memo,
@@ -12,18 +13,21 @@ import {
   type ReactNode,
 } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
-import type { Root as HastRoot } from "hast";
+import type { Nodes as HastNodes, Root as HastRoot } from "hast";
 import { toJsxRuntime, type Components, type ExtraProps } from "hast-util-to-jsx-runtime";
 import { scanChatLinks, type MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
-import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
+import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import type { ChatAttachmentRecord } from "../../ipc/bridgeContract";
 import { activateReadOnlyLinkHref } from "../linkActivation";
 import { highlightCodeTree, type HighlightHastNode } from "../editor/codeHighlight";
 import { normalizeLanguage } from "../editor/pmHelpers";
 import { stripMarkdown } from "../markdown/stripMarkdown";
 import { assetUrl } from "../editor/imageSrc";
-import { basenameOf } from "../path";
+import { basenameOf, isHtmlPath } from "../path";
+import { SandboxedVisualFrame, type VisualSource } from "../SandboxedVisualFrame";
+import { SecondaryButton } from "../ui/controls";
 import { CopyButton } from "../ui/CopyButton";
+import { SegmentedControl, type SegmentedOption } from "../ui/SegmentedControl";
 import { useShownWorkspaceId } from "../workspace/workspaceSession";
 import { Ref } from "../ui/Ref";
 import { WorkRef } from "./workReferences";
@@ -42,6 +46,8 @@ interface ChatTextScope {
   chips: readonly Chip[];
   testId?: string;
   onOpenPath?: (path: string, headingAnchor?: string) => void;
+  // A clipped peek draws previews as their code and leaves out file previews.
+  suppressVisuals?: boolean;
 }
 
 const ChatTextContext = createContext<ChatTextScope>({ chips: [] });
@@ -236,23 +242,106 @@ function renderHighlightedCode(code: string, language: string): ReactNode {
   return nodes.length > 0 ? renderHighlightNodes(nodes, "hl") : code;
 }
 
+type VisualView = "preview" | "code";
+const VISUAL_VIEWS: ReadonlyArray<SegmentedOption<VisualView>> = [
+  { value: "preview", label: "Preview", icon: Eye },
+  { value: "code", label: "Code", icon: Code },
+];
+
+// A visual in a message waits for Run preview, then shows in a fixed-height
+// frame until Close, so the list keeps its place.
+function ChatVisualRun(props: { source: VisualSource; title: string; testId?: string }) {
+  const workspaceId = useShownWorkspaceId();
+  const [running, setRunning] = useState(false);
+  if (running && workspaceId) {
+    return (
+      <SandboxedVisualFrame
+        {...props.source}
+        workspaceId={workspaceId}
+        title={props.title}
+        mode="inline"
+        autoRun
+        onClose={() => setRunning(false)}
+      />
+    );
+  }
+  return (
+    <div data-chat-control className="flex items-center gap-2 px-3 py-1.5 text-[12px] text-muted">
+      <Play aria-hidden className="size-3.5 shrink-0" />
+      <span className="min-w-0 flex-1">This preview runs scripts.</span>
+      <SecondaryButton
+        size="row"
+        data-testid={props.testId ? `${props.testId}-run` : undefined}
+        disabled={!workspaceId}
+        onClick={() => setRunning(true)}
+      >
+        Run preview
+      </SecondaryButton>
+    </div>
+  );
+}
+
 function CodeBlock(props: ExtraProps) {
+  const { suppressVisuals, testId } = useContext(ChatTextContext);
+  const [view, setView] = useState<VisualView>("preview");
   const node = props.node as HastNode | undefined;
   const code = hastText(node).replace(/\n$/u, "");
   const language = codeBlockLanguage(node);
-  const highlighted = renderHighlightedCode(code, language);
+  const visual = language === "html-preview" && !suppressVisuals;
   return (
     <div className="mt-1.5 overflow-hidden rounded-md border border-line bg-panel-2 first:mt-0">
       <div
         data-chat-control
-        className="flex h-7 items-center justify-between border-b border-line bg-panel px-3"
+        className="flex min-h-7 items-center gap-2 border-b border-line bg-panel px-3"
       >
-        <span className="truncate text-[12px] text-muted">{language}</span>
+        <span className="min-w-0 flex-1 truncate text-[12px] text-muted">{language}</span>
+        {visual ? (
+          <SegmentedControl
+            testId={testId ? `${testId}-visual-view` : undefined}
+            label="Show as"
+            value={view}
+            options={VISUAL_VIEWS}
+            onChange={setView}
+          />
+        ) : null}
         <CopyButton iconOnly label="Copy code" getText={() => code} />
       </div>
-      <pre className="m-0 overflow-x-auto whitespace-pre px-3 py-2.5 font-mono text-[12px] leading-5 text-ink">
-        <code className="dohc-code-syntax">{highlighted}</code>
-      </pre>
+      {visual && view === "preview" ? (
+        <ChatVisualRun
+          source={{ html: code }}
+          title="HTML preview"
+          testId={testId ? `${testId}-visual` : undefined}
+        />
+      ) : (
+        <pre className="m-0 overflow-x-auto whitespace-pre px-3 py-2.5 font-mono text-[12px] leading-5 text-ink">
+          <code className="dohc-code-syntax">{renderHighlightedCode(code, language)}</code>
+        </pre>
+      )}
+    </div>
+  );
+}
+
+// An .html file the message names, as a card under it that runs on request.
+function ChatFileVisual(props: { path: string; onOpen?: () => void; testId?: string }) {
+  const name = fileDisplayName(props.path);
+  return (
+    <div
+      data-chat-control
+      data-testid={props.testId}
+      className="mt-1.5 overflow-hidden rounded-md border border-line bg-panel-2"
+    >
+      <div className="flex min-h-7 items-center gap-2 border-b border-line bg-panel px-3">
+        <Globe aria-hidden className="size-3.5 shrink-0 text-muted" />
+        <span title={props.path} className="min-w-0 flex-1 truncate text-[12px] text-ink">
+          {name}
+        </span>
+        {props.onOpen ? (
+          <SecondaryButton size="row" onClick={props.onOpen}>
+            Open file
+          </SecondaryButton>
+        ) : null}
+      </div>
+      <ChatVisualRun source={{ path: props.path }} title={name} testId={props.testId} />
     </div>
   );
 }
@@ -355,13 +444,14 @@ function chatLinkRanges(body: string) {
 
 // The words of the body with its chips, as one paragraph with its line
 // breaks. `strip` drops Markdown syntax; a body without any skips it. Before
-// its chips are known, page references still keep their names as typed.
-function PlainText(props: { body: string; chips: readonly Chip[]; strip: boolean }) {
-  const kept = props.chips.length > 0 || !props.strip ? props.chips : chatLinkRanges(props.body);
-  const { text, atoms } = props.strip
-    ? stripMarkdown(props.body, kept)
+// its chips are known, page references still keep their names as typed. Its
+// .html files are the ones among the chips it keeps.
+function drawPlainText(body: string, chips: readonly Chip[], strip: boolean) {
+  const kept = chips.length > 0 || !strip ? chips : chatLinkRanges(body);
+  const { text, atoms } = strip
+    ? stripMarkdown(body, kept)
     : {
-        text: props.body,
+        text: body,
         atoms: kept.map((chip, index) => ({ start: chip.start, end: chip.end, index })),
       };
   const content: ReactNode[] = [];
@@ -375,7 +465,7 @@ function PlainText(props: { body: string; chips: readonly Chip[]; strip: boolean
     pushText(text.slice(cursor, atom.start), cursor);
     const words = text.slice(atom.start, atom.end);
     content.push(
-      props.chips[atom.index] ? (
+      chips[atom.index] ? (
         <ChipView key={`chip:${atom.start}`} index={atom.index}>
           {words}
         </ChipView>
@@ -386,7 +476,8 @@ function PlainText(props: { body: string; chips: readonly Chip[]; strip: boolean
     cursor = atom.end;
   }
   pushText(text.slice(cursor), cursor);
-  return <p className={BLOCK}>{content}</p>;
+  const shown = atoms.flatMap((atom) => chips[atom.index] ?? []);
+  return { content: <p className={BLOCK}>{content}</p>, htmlFiles: htmlFilesOf(shown) };
 }
 
 // Copying a whole message copies what its author wrote, Markdown and all,
@@ -444,16 +535,33 @@ const MARKDOWN_SYNTAX = /[\\`*_~[\]<>&|#!:]|\w@|www\.|^\s|\s$|^(?:[-+=]|\d+[.)])
 interface Drawn {
   content: ReactNode;
   chips: readonly Chip[];
+  // The .html files the shown text names, each once, for preview cards.
+  htmlFiles: readonly string[];
   copiesSource: boolean;
   weight: number;
 }
 
 const textOnly = (body: string, chips: readonly Chip[]): Drawn => ({
-  content: <PlainText body={body} chips={chips} strip />,
+  ...drawPlainText(body, chips, true),
   chips,
   copiesSource: false,
   weight: 0,
 });
+
+// Only the chips the tree draws count, so a name inside code adds no card.
+function htmlFilesOf(chips: readonly Chip[], tree?: HastRoot): string[] {
+  const drawn: Chip[] = [];
+  const walk = (node: HastNodes) => {
+    const chip = node.type === "element" ? chips[Number(node.properties.dataChatChip)] : undefined;
+    if (chip) drawn.push(chip);
+    if ("children" in node) node.children.forEach(walk);
+  };
+  if (tree) walk(tree);
+  const paths = (tree ? drawn : chips).flatMap((chip) =>
+    chip.kind === "file" && !chip.heading && isHtmlPath(chip.target.path) ? [chip.target.path] : [],
+  );
+  return [...new Set(paths)];
+}
 
 // Drawn bodies of recent messages, so reopening a chat or scrolling back to a
 // message skips the parse, oldest dropped first past the size limit. The key
@@ -557,7 +665,7 @@ function drawNow(
   if (!MARKDOWN_SYNTAX.test(body)) {
     const chips = chatChips(body, candidates, attachments);
     return {
-      content: <PlainText body={body} chips={chips} strip={false} />,
+      ...drawPlainText(body, chips, false),
       chips,
       copiesSource: true,
       weight: 0,
@@ -575,6 +683,7 @@ function drawNow(
       value = {
         content: drawTree(parsed.tree),
         chips,
+        htmlFiles: htmlFilesOf(chips, parsed.tree),
         copiesSource: parsed.copiesSource,
         weight: chatMarkdownWeight(parsed),
       };
@@ -604,7 +713,13 @@ function drawLater(
     if (answer?.parsed) {
       try {
         const { tree, copiesSource, weight } = answer.parsed;
-        value = { content: drawTree(tree), chips: answer.chips, copiesSource, weight };
+        value = {
+          content: drawTree(tree),
+          chips: answer.chips,
+          htmlFiles: htmlFilesOf(answer.chips, tree),
+          copiesSource,
+          weight,
+        };
       } catch {
         value = undefined;
       }
@@ -630,6 +745,7 @@ export const ChatMarkdown = memo(function ChatMarkdown(props: {
   attachments?: readonly ChatAttachmentRecord[];
   testId?: string;
   onOpenPath?: (path: string, headingAnchor?: string) => void;
+  suppressVisuals?: boolean;
   className?: string;
 }) {
   const { body, candidates } = props;
@@ -655,10 +771,12 @@ export const ChatMarkdown = memo(function ChatMarkdown(props: {
   }, [now, key, body, candidates, attachments]);
   const ready = now ?? (later?.key === key ? later.value : null);
   const shown = useMemo(() => ready ?? textOnly(body, []), [ready, body]);
+  const { testId, onOpenPath, suppressVisuals } = props;
   const scope = useMemo(
-    () => ({ chips: shown.chips, testId: props.testId, onOpenPath: props.onOpenPath }),
-    [shown.chips, props.testId, props.onOpenPath],
+    () => ({ chips: shown.chips, testId, onOpenPath, suppressVisuals }),
+    [shown.chips, testId, onOpenPath, suppressVisuals],
   );
+  const htmlFiles = suppressVisuals ? [] : shown.htmlFiles;
   return (
     <div
       data-testid={props.testId}
@@ -666,6 +784,14 @@ export const ChatMarkdown = memo(function ChatMarkdown(props: {
       className={`min-w-0 select-text cursor-text break-words text-[14px] leading-[22px] text-ink ${props.className ?? ""}`}
     >
       <ChatTextContext value={scope}>{shown.content}</ChatTextContext>
+      {htmlFiles.map((path) => (
+        <ChatFileVisual
+          key={path}
+          path={path}
+          onOpen={onOpenPath ? () => onOpenPath(path) : undefined}
+          testId={testId ? `${testId}-file-visual` : undefined}
+        />
+      ))}
     </div>
   );
 });

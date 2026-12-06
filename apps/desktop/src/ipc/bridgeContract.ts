@@ -4592,6 +4592,12 @@ export const VisualPreviewRequest = z.discriminatedUnion("action", [
     kind: z.enum(["file", "inline"]),
     html: z.string().max(2 * 1024 * 1024),
   }),
+  // An .html file in the workspace, which main reads the way the file's tab does.
+  z.strictObject({
+    action: z.literal("openFile"),
+    workspaceId: WORKSPACE_ID,
+    path: SAFE_RELATIVE_PATH.refine((path) => /\.html?$/i.test(path), "path must be an .html file"),
+  }),
   z.strictObject({
     action: z.literal("close"),
     workspaceId: WORKSPACE_ID,
@@ -4600,10 +4606,21 @@ export const VisualPreviewRequest = z.discriminatedUnion("action", [
 ]);
 export type VisualPreviewRequest = z.infer<typeof VisualPreviewRequest>;
 export const VisualPreviewResult = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("opened"), token: VisualPreviewToken, url: z.url() }),
+  z.strictObject({
+    kind: z.literal("opened"),
+    token: VisualPreviewToken,
+    url: z.url(),
+    // For a file, whether it loads anything from the web, which the frame blocks.
+    offline: z.boolean().optional(),
+  }),
   z.strictObject({ kind: z.literal("closed") }),
 ]);
 export type VisualPreviewResult = z.infer<typeof VisualPreviewResult>;
+// An attribute or stylesheet that loads from another site, which the frame's
+// policy blocks.
+const WEB_ASSET =
+  /(?:\b(?:src|href|srcset|poster)\s*=\s*["']?|url\(\s*["']?|@import\s+["'])\s*(?:https?:)?\/\//i;
+export const loadsFromWeb = (html: string) => WEB_ASSET.test(html);
 export const visualPreviewOperations = {
   visualPreview: {
     capabilityId: "visual.preview",
