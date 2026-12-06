@@ -327,6 +327,13 @@ export function CollectionPage({
   // (workspaceId, collectionPath) is fixed for this component's lifetime —
   // the token guards out-of-order responses within it.
   const detailsRequest = useRequestSequence();
+  // The default view's records, read alongside the schema. The first query takes it, and uses it
+  // only when it asks for the same records under the same schema request.
+  const prefetched = useRef<{
+    key: string;
+    request: number;
+    result: Promise<CollectionQueryResult>;
+  } | null>(null);
   const refreshDetails = useCallback(async () => {
     const request = detailsRequest.next();
     try {
@@ -374,6 +381,13 @@ export function CollectionPage({
   const readFrom = useRef(new WeakMap<CollectionRecord, number>());
   const executor = useCallback(
     async (params: CollectionQueryParams) => {
+      const taken = prefetched.current;
+      prefetched.current = null;
+      if (
+        taken?.key === JSON.stringify([workspaceId, params]) &&
+        detailsRequest.isCurrent(taken.request)
+      )
+        return taken.result;
       // Only index commits confirmed before this query belong to its acknowledgement.
       const acknowledged = new Map(completedEdits.current);
       const landings = collectionFieldWriteLandings();
@@ -406,6 +420,16 @@ export function CollectionPage({
     () => createCollectionStore({ collectionPath, executor }),
     [collectionPath, executor],
   );
+  useEffect(() => {
+    const params = { collectionPath, resolveRelations: true };
+    const result = executor(params);
+    result.catch(() => undefined);
+    prefetched.current = {
+      key: JSON.stringify([workspaceId, params]),
+      request: detailsRequest.current(),
+      result,
+    };
+  }, [workspaceId, collectionPath, executor]);
   const refreshStore = useCallback(() => {
     invalidateRelationPeekCache(workspaceId, collectionPath);
     return store.refresh();
@@ -439,8 +463,8 @@ export function CollectionPage({
   const activeView: ViewDefinition | null =
     views.find((view) => view.name === activeViewName) ?? views[0] ?? null;
 
-  // One query per (schema arrival, view change): columns need the schema
-  // anyway, so nothing is gained by querying before it loads.
+  // One query per (schema arrival, view change). The first takes the records
+  // read alongside the schema when its view asks for the same ones.
   const activeViewKey = activeView
     ? JSON.stringify([activeView.name, activeView.kind, activeView.groupBy, activeView.sort])
     : "";
@@ -596,6 +620,8 @@ export function CollectionPage({
     const prefix = `${collectionPath}/`;
     const automationsPath = `${prefix}${AUTOMATIONS_FILE}`;
     const unsubscribe = bridge().onWorkspaceActivity((event: WorkspaceActivityEvent) => {
+      // Records read before any activity may miss it.
+      prefetched.current = null;
       // Another workspace's activity is never this collection's; a
       // scope-free event (logout, registry change) still refreshes.
       if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) {

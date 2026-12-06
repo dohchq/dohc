@@ -967,6 +967,127 @@ const TWO_VIEW_SCHEMA: CollectionSchema = {
   ],
 };
 
+describe("records read alongside the schema", () => {
+  const result = (title: string): QueryCollectionRecordsResult => ({
+    collection: { path: "tasks", objectId: "object-test", status: "valid", reasons: [] },
+    records: [record(`rec-${title}`, title)],
+    groups: null,
+    nextCursor: null,
+  });
+  // The read that starts with the schema answers Early; any later read answers Late.
+  function earlyThenLate(schema: CollectionSchema = SCHEMA) {
+    const bridge = makeBridge([], schema);
+    bridge.queryCollectionRecords.mockResolvedValue(result("Late"));
+    bridge.queryCollectionRecords.mockResolvedValueOnce(result("Early"));
+    return bridge;
+  }
+  const loaded: GetCollectionResult = {
+    path: "tasks",
+    objectId: "object-test",
+    status: "valid",
+    reasons: [],
+    schema: SCHEMA,
+    recordCount: 1,
+  };
+
+  it("starts the default view's read with the schema's and uses it, with no second read", async () => {
+    const bridge = earlyThenLate();
+    const schema = deferred<GetCollectionResult>();
+    bridge.getCollection.mockReturnValueOnce(schema.promise);
+    renderPage(bridge);
+
+    expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(1);
+    expect(bridge.queryCollectionRecords).toHaveBeenCalledWith({
+      workspaceId: "ws-1",
+      collectionPath: "tasks",
+      resolveRelations: true,
+    });
+    await act(async () => schema.resolve(loaded));
+    expect(await screen.findByText("Early")).toBeDefined();
+    expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads again when the open view asks for other records", async () => {
+    const bridge = earlyThenLate(TWO_VIEW_SCHEMA);
+    renderPage(bridge, undefined, undefined, { activeViewName: "Sorted" });
+
+    expect(await screen.findByText("Late")).toBeDefined();
+    expect(screen.queryByText("Early")).toBeNull();
+    expect(bridge.queryCollectionRecords).toHaveBeenLastCalledWith({
+      workspaceId: "ws-1",
+      collectionPath: "tasks",
+      sort: [{ field: "title", direction: "desc" }],
+      resolveRelations: true,
+    });
+  });
+
+  it("reads again after a schema from a newer version, once Try again loads it", async () => {
+    const bridge = earlyThenLate();
+    bridge.getCollection.mockResolvedValueOnce({
+      ...loaded,
+      reasons: [{ code: "unsupported-version", path: "version" }],
+    });
+    renderPage(bridge);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Late")).toBeDefined();
+    expect(screen.queryByText("Early")).toBeNull();
+    // The early read, then Try again's read of records, then the view's.
+    expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads again after the schema fails to load, once Try again loads it", async () => {
+    const bridge = earlyThenLate();
+    bridge.getCollection.mockRejectedValueOnce(new Error("engine stopped"));
+    renderPage(bridge);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Late")).toBeDefined();
+    expect(screen.queryByText("Early")).toBeNull();
+    // The early read, then Try again's read of records, then the view's.
+    expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads again when anything in the workspace changes before the schema arrives", async () => {
+    const bridge = earlyThenLate();
+    const schema = deferred<GetCollectionResult>();
+    bridge.getCollection.mockReturnValueOnce(schema.promise);
+    renderPage(bridge);
+
+    // Outside this Collection, so the page schedules no refresh of its own.
+    bridge.emitWorkspaceActivity({ workspaceId: "ws-1", paths: ["notes/today.md"] });
+    await act(async () => schema.resolve(loaded));
+    expect(await screen.findByText("Late")).toBeDefined();
+    expect(screen.queryByText("Early")).toBeNull();
+    expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(2);
+  });
+
+  it("never shows records read for the workspace the page showed before", async () => {
+    const bridge = makeBridge([]);
+    const first = deferred<QueryCollectionRecordsResult>();
+    bridge.queryCollectionRecords.mockReturnValueOnce(first.promise);
+    bridge.queryCollectionRecords.mockResolvedValue(result("Second"));
+    vi.stubGlobal("dohcDesktop", bridge);
+    const props = {
+      collectionPath: "tasks",
+      activeViewName: null,
+      onActiveViewChange: () => undefined,
+      onNewRecord: () => undefined,
+      onOpenRecord: () => undefined,
+      ...SHELL_PROPS,
+    };
+    const page = render(<CollectionPage workspaceId="ws-1" {...props} />);
+    page.rerender(<CollectionPage workspaceId="ws-2" {...props} />);
+
+    expect(await screen.findByText("Second")).toBeDefined();
+    await act(async () => first.resolve(result("First")));
+    expect(screen.queryByText("First")).toBeNull();
+    expect(bridge.queryCollectionRecords).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workspaceId: "ws-2" }),
+    );
+  });
+});
+
 describe("view persistence", () => {
   it("shows every saved view as a tab, the open one pressed, and counts the records beside the name", async () => {
     const bridge = makeBridge([record("rec-1", "Plan")], TWO_VIEW_SCHEMA);
@@ -2401,7 +2522,8 @@ describe("pagination", () => {
 
     expect(await screen.findByText("Plan")).toBeDefined();
     expect(await screen.findByText("Ship")).toBeDefined();
-    expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(2);
+    // The ungrouped read started with the schema, which the board does not use, then both pages.
+    expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(3);
     expect(bridge.queryCollectionRecords).toHaveBeenLastCalledWith(
       expect.objectContaining({
         cursor: expect.objectContaining({ recordId: "page-0" }),
