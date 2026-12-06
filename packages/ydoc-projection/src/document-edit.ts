@@ -20,7 +20,6 @@ import {
 import { readBodySequence } from "./bodySequenceYjs.js";
 import { escapeHighlightMarkdown, LITERAL_PUNCTUATION } from "./dohc-markdown-extensions.js";
 import { frontmatterYaml } from "./frontmatter.js";
-import { PUNCTUATION_PROBE } from "./held-characters.js";
 import {
   getDohcProseMirrorSchema,
   getDohcYDocFrontmatter,
@@ -326,11 +325,12 @@ function blockChange(
       blocks.length > 0 ? blocks : [schema.nodes.paragraph!.create()],
     );
   };
-  // A note holding typed punctuation may have spelled some of it as the proof reading reads it,
-  // so that reading is the fallback where today's would change text outside the edit.
+  // A note holding typed punctuation reads the edit as the proof reading does, so the punctuation
+  // it spells as text stays text. Today's reading is the fallback where that one would change
+  // text outside the edit.
   const literal = schema.marks[LITERAL_PUNCTUATION]!;
   const typed = layout.root.rangeHasMark(0, layout.root.content.size, literal);
-  const targets = typed ? [targetOf(false), targetOf(true)] : [targetOf(false)];
+  const targets = typed ? [targetOf(true), targetOf(false)] : [targetOf(false)];
   return () => writeSequenceEdit(writing, layout, targets, { first, last, start, end });
 }
 
@@ -471,20 +471,9 @@ function edgesOf(layout: Layout, units: Unit[], match: Match): [number, number] 
   // The writer's own stand-ins sit at the start of the private-use area.
   let code = 0xe100;
   while (layout.body.includes(String.fromCharCode(code))) code += 1;
-  const letterMarker = String.fromCharCode(code);
-  // A typed slash is doubled only before punctuation, so a probe in punctuation's place must
-  // read as punctuation too.
-  const punctuationMarker = layout.body.includes(PUNCTUATION_PROBE)
-    ? letterMarker
-    : PUNCTUATION_PROBE;
+  const marker = String.fromCharCode(code);
   const { schema } = layout.root.type;
-  const probed = (
-    unit: Unit,
-    from: number,
-    to: number,
-    put: ProseMirrorNode,
-    marker = letterMarker,
-  ) => {
+  const probed = (unit: Unit, from: number, to: number, put: ProseMirrorNode, slash = false) => {
     const { start } = layout.chunks[unit.block]!;
     const root = unlessRangeError(
       () => layout.root.replace(from, to, new Slice(Fragment.from(put), 0, 0)),
@@ -492,14 +481,15 @@ function edgesOf(layout: Layout, units: Unit[], match: Match): [number, number] 
     );
     const markdown = root ? blockMarkdown(root.child(unit.block), unit.block === 0) : "";
     const at = markdown.indexOf(marker);
-    const exact =
-      at >= 0 &&
-      at === markdown.lastIndexOf(marker) &&
-      markdown.slice(0, at) === layout.body.slice(start, start + at);
-    return exact ? start + at : -1;
+    if (at < 0 || at !== markdown.lastIndexOf(marker)) return -1;
+    const before = markdown.slice(0, at);
+    const written = layout.body.slice(start, start + at + 1);
+    // A slash is doubled before punctuation but not before the marker, so after a slash, one
+    // written once may stand for the two the note has.
+    if (slash && before.endsWith("\\") && `${before}\\` === written) return start + at + 1;
+    return before === written.slice(0, at) ? start + at : -1;
   };
-  const contentOf = (unit: Unit) =>
-    probed(unit, unit.pos + 1, unit.pos + 1, schema.text(letterMarker));
+  const contentOf = (unit: Unit) => probed(unit, unit.pos + 1, unit.pos + 1, schema.text(marker));
   const startOf = (at: number): number => {
     const unit = units[at]!;
     if (unit.node.isTextblock) {
@@ -508,14 +498,12 @@ function edgesOf(layout: Layout, units: Unit[], match: Match): [number, number] 
       return units[at + 1]?.block === unit.block ? startOf(at + 1) : layout.chunks[unit.block]!.end;
     }
     const end = unit.pos + (unit.letter === undefined ? unit.node.nodeSize : 1);
-    const marker = /^[!-/:-@[-`{-~]$/u.test(unit.letter ?? "") ? punctuationMarker : letterMarker;
     const text = schema.text(marker, unit.node.isBlock ? [] : unit.node.marks);
     const put = unit.node.isBlock ? schema.nodes.paragraph!.create(null, text) : text;
-    const replaced = probed(unit, unit.pos, end, put, marker);
+    const slash = units[at - 1]?.block === unit.block && units[at - 1]?.letter === "\\";
+    const replaced = probed(unit, unit.pos, end, put, slash);
     const found =
-      replaced >= 0 || unit.node.isBlock
-        ? replaced
-        : probed(unit, unit.pos, unit.pos, text, marker);
+      replaced >= 0 || unit.node.isBlock ? replaced : probed(unit, unit.pos, unit.pos, text, slash);
     if (found < 0) throw new Error(OUTSIDE_REFUSAL);
     return found;
   };

@@ -268,6 +268,11 @@ describe("a Markdown edit beside literal punctuation", () => {
       // An edit that starts right after the slash.
       ["a\\\\! old\n", "!", "?"],
       ["a\\\\! old\n", "! old", "? new"],
+      [
+        "x\\\\![a](https://a.example/i.png) z\n",
+        "![a](https://a.example/i.png)",
+        "![b](https://a.example/i.png)",
+      ],
     ])
       for (const literalPunctuation of [false, true]) {
         const doc = markdownToYDoc(markdown!, { literalPunctuation });
@@ -287,6 +292,8 @@ describe("a Markdown edit beside literal punctuation", () => {
     for (const [markdown, find, replacement] of [
       ["a\\\\b\n\n&#42;x&#42;\n", "b", "!"],
       ["&#42;x&#42;\n\na\\\\b old\n", "old", "new"],
+      // Punctuation the edit spells as text stays text.
+      ["abc\n\n&#42;y&#42;\n", "abc", "&#42;x&#42;"],
     ] as const) {
       const doc = markdownToYDoc(markdown, { literalPunctuation: true });
       const update = documentEditUpdate(
@@ -318,5 +325,19 @@ describe("a Markdown edit beside literal punctuation", () => {
       expect(yDocToMarkdown(doc)).toBe(`${"C:\\Users".replace(find!, replacement!)}\n`);
       doc.destroy();
     }
+  });
+
+  it("finds text after a typed slash before any character", () => {
+    const doc = typedDoc(["a", "\\", "\u{E0FF}b"]);
+    expect(yDocToMarkdown(doc)).toBe("a\\\u{E0FF}b\n");
+    const update = documentEditUpdate(
+      Y.encodeStateAsUpdate(doc),
+      { find: "b", replacement: "z" },
+      { keepBlocks: true },
+    );
+    expect(update).toBeDefined();
+    Y.applyUpdate(doc, update!);
+    expect(yDocToMarkdown(doc)).toBe("a\\\u{E0FF}z\n");
+    doc.destroy();
   });
 });

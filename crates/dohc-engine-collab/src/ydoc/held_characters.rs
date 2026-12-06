@@ -21,9 +21,6 @@ const PAIRING_WORK_PER_CELL: usize = 256;
 const PAIRING_MINIMUM_CELLS: usize = 256;
 const PAIRING_WORK_LIMIT: usize = 1 << 21;
 const PAIRING_CELL_LIMIT: usize = 1 << 16;
-// Where a Markdown edit looks for a punctuation character's place, it puts this in its stead,
-// so a typed slash before it is doubled the same way.
-const PUNCTUATION_PROBE: char = '\u{E0FF}';
 
 pub(super) fn is_marker(character: char) -> bool {
     (OPAQUE_OPEN..=TYPED_LITERAL).contains(&character)
@@ -613,9 +610,7 @@ fn escapes_next(cells: &[Cell], escaped: &[bool], index: usize) -> bool {
     match char_after(cells, escaped, index + 1, cells.len()) {
         Some(Shown::Reference) => true,
         // Before a newline, a backslash would make a hard break.
-        Some(Shown::Character(next)) => {
-            next.is_ascii_punctuation() || next == '\n' || next == PUNCTUATION_PROBE
-        }
+        Some(Shown::Character(next)) => next.is_ascii_punctuation() || next == '\n',
         None => false,
     }
 }

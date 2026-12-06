@@ -31,8 +31,6 @@ const PAIRING_WORK_PER_CELL = 256;
 const PAIRING_MINIMUM_CELLS = 256;
 const PAIRING_WORK_LIMIT = 2 ** 21;
 const PAIRING_CELL_LIMIT = 2 ** 16;
-/** Stands in for punctuation where an edit looks for a character's place: a typed slash before it is doubled. */
-export const PUNCTUATION_PROBE = "\u{E0FF}";
 const REFERENCE = "";
 const TOKEN = /DOHC[A-Z]+\d+/gu;
 
@@ -282,10 +280,7 @@ function escapesNext(cells: Cell[], escaped: Set<number>, index: number): boolea
   const next = charAfter(cells, escaped, index + 1, cells.length, "first");
   // Before a newline, a backslash would make a hard break.
   return (
-    next === REFERENCE ||
-    next === PUNCTUATION_PROBE ||
-    next === "\n" ||
-    (next !== undefined && ASCII_PUNCTUATION.test(next))
+    next === REFERENCE || next === "\n" || (next !== undefined && ASCII_PUNCTUATION.test(next))
   );
 }
 
