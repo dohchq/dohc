@@ -2082,6 +2082,33 @@ export function createSyncRelayHandler({
         return await respondToDirectMessages(request, route, actor);
       }
       if (
+        route.route === "members" &&
+        request.method === "GET" &&
+        resolvePhoneCapableAccountSession &&
+        !request.headers.has("cookie") &&
+        /^Bearer [^\s]+$/.test(request.headers.get("authorization") ?? "")
+      ) {
+        const session = await bearerAccountSession(
+          storage,
+          resolvePhoneCapableAccountSession,
+          request,
+        );
+        if (
+          session.clientKind === "phone" &&
+          !storage.showsOnPhone(session.userId, route.workspaceId)
+        ) {
+          throw notFound();
+        }
+        return await respondToWorkspaceMembers(
+          request,
+          route,
+          session,
+          session.clientKind === "phone"
+            ? () => storage.showsOnPhone(session.userId, route.workspaceId)
+            : undefined,
+        );
+      }
+      if (
         route.route === "chat-runners" ||
         route.route === "chat-wakes" ||
         route.route === "chat-wake"

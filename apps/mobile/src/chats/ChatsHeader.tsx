@@ -1,5 +1,6 @@
 import { useRouter } from "expo-router";
 import { SymbolView } from "expo-symbols";
+import { SquarePen } from "lucide-react-native";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Mark, SettingsButton } from "../account/SettingsButton";
@@ -21,9 +22,11 @@ const sampleMe = __DEV__ || process.env.EXPO_PUBLIC_DOHC_SAMPLE === "1" ? (requi
 export function ChatsHeader({
   workspace,
   scrolled,
+  onNewMessage,
 }: {
   workspace: PhoneWorkspace | null;
   scrolled: boolean;
+  onNewMessage?: () => void;
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -74,7 +77,23 @@ export function ChatsHeader({
         <View />
       )}
       <View style={styles.actions}>
-        {/* New message joins here when compose exists; a button that does nothing tells the person nothing. */}
+        {onNewMessage ? (
+          <Pressable
+            onPress={onNewMessage}
+            accessibilityRole="button"
+            accessibilityLabel="New message"
+            android_ripple={ripple(theme, true)}
+            style={({ pressed }) => [styles.action, pressOpacity(pressed)]}
+          >
+            <SymbolView
+              name="square.and.pencil"
+              size={20}
+              weight="medium"
+              tintColor={theme.ink}
+              fallback={<SquarePen size={20} color={theme.ink} strokeWidth={2} />}
+            />
+          </Pressable>
+        ) : null}
         {sampleMe ? (
           // The sample has no Settings: nothing to press, so it isn't a button.
           <View accessible accessibilityRole="image" accessibilityLabel="You" style={styles.action}>

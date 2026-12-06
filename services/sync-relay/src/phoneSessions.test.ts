@@ -155,6 +155,9 @@ it("still answers the owner's phone on every relay route the phone calls", async
     ["GET", "/sync/trip/ops/wakeChanges?since=0"],
     ["POST", "/sync/trip/ops/retryWake", {}],
     ["GET", "/sync/personal-agents"],
+    ["GET", "/sync/direct/conversations"],
+    ["GET", "/sync/direct/activity?since=0&waitMs=0"],
+    ["GET", "/sync/trip/members"],
   ] as const;
   for (const route of routes) {
     const label = `${route[0]} ${route[1]}`;
@@ -165,4 +168,110 @@ it("still answers the owner's phone on every relay route the phone calls", async
     expect(phone.status, label).toBe(desktop.status);
     expect(signedOut.status, label).toBe(401);
   }
+});
+
+it("lets a phone read and send direct messages while still refusing cookies", async () => {
+  const h = await relay();
+  const invited = await call(h, "user:ana", [
+    "POST",
+    "/sync/trip/members/invites",
+    { email: "ben@dohc.test", workspaceName: "Trip" },
+  ]);
+  expect(invited.status).toBe(200);
+  const view = (await invited.json()) as { people: Array<{ memberId: string; role: string }> };
+  const benMemberId = view.people.find((p) => p.role === "member")!.memberId;
+
+  // Phone resolves and sends a DM, then reads conversations, history, read mark, and block.
+  const resolved = await call(h, "phone:ana", [
+    "POST",
+    "/sync/direct/resolve",
+    { person: { workspaceId: "trip", memberId: benMemberId } },
+  ]);
+  expect(resolved.status).toBe(200);
+  expect(await resolved.json()).toMatchObject({
+    conversationId: null,
+    person: { personId: "ben" },
+  });
+
+  const sent = await call(h, "phone:ana", [
+    "POST",
+    "/sync/direct/send",
+    { person: { workspaceId: "trip", memberId: benMemberId }, messageId: "pm1", body: "hey ben" },
+  ]);
+  expect(sent.status).toBe(200);
+  const { conversationId } = (await sent.json()) as { conversationId: string };
+
+  const benList = await call(h, "phone:ben", ["GET", "/sync/direct/conversations"]);
+  expect(benList.status).toBe(200);
+  expect(await benList.json()).toMatchObject({
+    conversations: [{ conversationId, unread: 1, last: { body: "hey ben" } }],
+  });
+
+  const benRead = await call(h, "phone:ben", [
+    "POST",
+    `/sync/direct/conversations/${conversationId}/read`,
+    { seq: 1 },
+  ]);
+  expect(benRead.status).toBe(200);
+
+  // Cookies are still refused on /sync/direct/* even with a valid Bearer header.
+  const withCookie = await h(
+    new Request("http://relay.test/sync/direct/conversations", {
+      headers: { authorization: "Bearer phone:ana", cookie: "session=abc" },
+    }),
+  );
+  expect(withCookie.status).toBe(404);
+});
+
+it("scopes phone member reads to showOnPhone workspaces and refuses hidden, non-member, and mutation routes", async () => {
+  const h = await relay();
+  await claimWorkspace(h, "other", "secret-ws");
+  const invited = await call(h, "user:ana", [
+    "POST",
+    "/sync/trip/members/invites",
+    { email: "ben@dohc.test", workspaceName: "Trip" },
+  ]);
+  expect(invited.status).toBe(200);
+  const { people } = (await invited.json()) as {
+    people: Array<{ memberId: string; role: string }>;
+  };
+  const benMemberId = people.find((p) => p.role === "member")!.memberId;
+
+  // Owner and active member can read members while showOnPhone is on.
+  expect((await call(h, "phone:ana", ["GET", "/sync/trip/members"])).status).toBe(200);
+  expect((await call(h, "phone:ben", ["GET", "/sync/trip/members"])).status).toBe(200);
+
+  // Non-member and nonexistent workspaces answer 404.
+  expect((await call(h, "phone:ana", ["GET", "/sync/secret-ws/members"])).status).toBe(404);
+  expect((await call(h, "phone:ana", ["GET", "/sync/missing-ws/members"])).status).toBe(404);
+
+  // Hiding the workspace from phone refuses GET /members and /direct/resolve pick with 404 on phone,
+  // while desktop still reads members and the other member's phone is unaffected.
+  expect(
+    (await call(h, "phone:ana", ["PATCH", "/sync/account/workspaces/trip", { showOnPhone: false }]))
+      .status,
+  ).toBe(200);
+  expect((await call(h, "phone:ana", ["GET", "/sync/trip/members"])).status).toBe(404);
+  expect(
+    (
+      await call(h, "phone:ana", [
+        "POST",
+        "/sync/direct/resolve",
+        { person: { workspaceId: "trip", memberId: benMemberId } },
+      ])
+    ).status,
+  ).toBe(404);
+  expect((await call(h, "user:ana", ["GET", "/sync/trip/members"])).status).toBe(200);
+  expect((await call(h, "phone:ben", ["GET", "/sync/trip/members"])).status).toBe(200);
+
+  // Member mutations stay refused on phone with 401.
+  expect(
+    (
+      await call(h, "phone:ana", [
+        "POST",
+        "/sync/trip/members/invites",
+        { email: "carl@dohc.test", workspaceName: "Trip" },
+      ])
+    ).status,
+  ).toBe(401);
 });

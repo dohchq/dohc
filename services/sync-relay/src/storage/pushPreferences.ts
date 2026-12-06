@@ -93,6 +93,13 @@ export function phoneAlertCategory(
   return reason === "agent" || isOwnAgentMessage(message, userId) ? "agent" : reason;
 }
 
+export function phoneDirectAlertAllowed(
+  preferences: PushNotificationPreferences,
+  nowMs: number,
+): boolean {
+  return preferences.categories.dm && !isPushAlertMuted(preferences, nowMs);
+}
+
 export function phoneAlertAllowed(
   preferences: PushNotificationPreferences,
   input: { workspaceId: string; category: ChatMessageReason; nowMs: number },
@@ -168,6 +175,15 @@ function invalidateSuppressedPhoneDeliveries(
   preferences: PushNotificationPreferences,
   nowMs: number,
 ): void {
+  if (!phoneDirectAlertAllowed(preferences, nowMs)) {
+    storage.db
+      .prepare(
+        `UPDATE sync_relay_direct_push_deliveries
+        SET state = 'dropped', lease_token = NULL, lease_until_ms = NULL
+        WHERE account_user_id = ? AND state = 'pending'`,
+      )
+      .run(userId);
+  }
   if (isPushAlertMuted(preferences, nowMs)) {
     storage.db
       .prepare(

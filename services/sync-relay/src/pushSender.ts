@@ -35,8 +35,10 @@ import { readLivePushDevice, removeUnregisteredPushDevice } from "./storage/push
 import {
   phoneAlertAllowed,
   phoneAlertCategory,
+  phoneDirectAlertAllowed,
   readPushNotificationPreferences,
 } from "./storage/pushPreferences";
+import { readDirectPushMessage } from "./storage/directMessages";
 import { noticeIsListed } from "./storage/notices";
 import {
   readPushSubscription,
@@ -291,17 +293,44 @@ export function createPushSender(options: {
   const currentNative = (delivery: PushDelivery, client: ApnsClient) => {
     const nowMs = now();
     const binding = readLivePushDevice(storage, delivery.generation, nowMs);
-    const message = readPushMessage(storage, delivery.relaySeq);
     const lease = readPushLease(storage, delivery, nowMs);
     if (
       !binding ||
-      !message ||
       !lease ||
       binding.userId !== delivery.userId ||
       binding.topic !== client.config.topic ||
-      !client.config.environments.has(binding.environment) ||
-      !phoneCanShow(storage, delivery.userId, message.workspaceId, message.threadId)
+      !client.config.environments.has(binding.environment)
     )
+      return null;
+    const preferences = readPushNotificationPreferences(storage, delivery.userId, nowMs);
+    if (delivery.direct) {
+      if (!phoneDirectAlertAllowed(preferences, nowMs)) return null;
+      const dm = readDirectPushMessage(
+        storage,
+        delivery.direct.conversationId,
+        delivery.direct.seq,
+        delivery.userId,
+      );
+      if (!dm) return null;
+      return {
+        binding,
+        preferences,
+        authorUserId: dm.authorUserId,
+        threadKeyParts: [binding.generation, "direct", dm.conversationId],
+        title: (name: string | null) =>
+          `${apnsText(pushPlainText(name, "Someone"))} sent you a message`,
+        body: apnsText(dm.body),
+        privateBody: privateAlertBody("dm"),
+        data: {
+          generation: binding.generation,
+          directConversationId: dm.conversationId,
+          messageId: dm.messageId,
+          deliveryId: delivery.deliveryId,
+        },
+      };
+    }
+    const message = readPushMessage(storage, delivery.relaySeq);
+    if (!message || !phoneCanShow(storage, delivery.userId, message.workspaceId, message.threadId))
       return null;
     const { noticeId } = lease;
     const agentAlertWithdrawn =
@@ -309,12 +338,28 @@ export function createPushSender(options: {
       (!isOwnAgentMessage(message, delivery.userId) ||
         (noticeId !== null && !noticeIsListed(storage, delivery.userId, noticeId, nowMs)));
     if (agentAlertWithdrawn) return null;
-    const preferences = readPushNotificationPreferences(storage, delivery.userId, nowMs);
     const category = phoneAlertCategory(message, delivery.userId, delivery.reason);
     if (!phoneAlertAllowed(preferences, { workspaceId: message.workspaceId, category, nowMs }))
       return null;
     const access = pushMessageAccess(storage, message, delivery.userId);
-    return access ? { binding, message, access, noticeId, preferences, category } : null;
+    if (!access) return null;
+    return {
+      binding,
+      preferences,
+      authorUserId: message.authorUserId,
+      threadKeyParts: [binding.generation, message.workspaceId, message.threadId],
+      title: (name: string | null) => alertLabel({ message, access }, delivery.reason, name, true),
+      body: apnsText(message.body),
+      privateBody: privateAlertBody(category),
+      data: {
+        generation: binding.generation,
+        workspaceId: message.workspaceId,
+        threadId: message.threadId,
+        messageId: message.messageId,
+        deliveryId: delivery.deliveryId,
+        ...(noticeId !== null ? { noticeId } : {}),
+      },
+    };
   };
 
   const attemptNative = async (
@@ -326,8 +371,8 @@ export function createPushSender(options: {
     if (!before) return drop(delivery);
     const stream = await client.open(before.binding.environment, signal);
     const accountName =
-      before.preferences.showPreviews && before.message.authorUserId
-        ? await options.lookupAccountName(before.message.authorUserId, signal)
+      before.preferences.showPreviews && before.authorUserId
+        ? await options.lookupAccountName(before.authorUserId, signal)
         : null;
     signal.throwIfAborted();
     const valid = await options.sessionIsValid(before.binding, signal);
@@ -343,12 +388,15 @@ export function createPushSender(options: {
       expiration <= Math.floor(nowMs / 1000)
     )
       return drop(delivery);
-    const { binding, message, noticeId, preferences, category } = fresh;
+    const { binding, preferences } = fresh;
     const showPreviews = before.preferences.showPreviews && preferences.showPreviews;
     const threadKey = createHash("sha256")
-      .update(JSON.stringify([binding.generation, message.workspaceId, message.threadId]))
+      .update(JSON.stringify(fresh.threadKeyParts))
       .digest("base64url")
       .slice(0, 22);
+    const { noticeId, ...baseData } = fresh.data as Record<string, string | number> & {
+      noticeId?: string;
+    };
     const response = await stream.send(
       binding.token,
       {
@@ -359,18 +407,11 @@ export function createPushSender(options: {
         "apns-collapse-id": threadKey,
       },
       apnsPayload({
-        title: showPreviews ? alertLabel(fresh, delivery.reason, accountName, true) : "dohc",
-        body: showPreviews ? apnsText(message.body) : privateAlertBody(category),
+        title: showPreviews ? fresh.title(accountName) : "dohc",
+        body: showPreviews ? fresh.body : fresh.privateBody,
         threadKey,
         sound: preferences.sound,
-        data: {
-          generation: binding.generation,
-          workspaceId: message.workspaceId,
-          threadId: message.threadId,
-          messageId: message.messageId,
-          deliveryId: delivery.deliveryId,
-          ...(showPreviews && noticeId !== null ? { noticeId } : {}),
-        },
+        data: showPreviews && noticeId !== undefined ? { ...baseData, noticeId } : baseData,
       }),
       signal,
     );

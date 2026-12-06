@@ -38,16 +38,18 @@ export interface RowHandlers {
   dismiss(): void;
 }
 
-/** Whether the row offers Mark read or Mark unread: a Notice from the server can take them. */
+/** Whether the row offers Mark read or Mark unread: a Notice from the server (or a direct message) can take them. */
 export const marksRead = (notice: PhoneNotice) =>
-  notice.relayId !== undefined && notice.dismissible;
+  (notice.relayId !== undefined || notice.direct !== undefined) && notice.dismissible;
 
 /** Whether swiping the row right marks it unread: only a read Notice from the server. */
 export const swipesUnread = (notice: PhoneNotice) => marksRead(notice) && notice.read;
 
 /** The row's × and swipe left: Done for a Notice from the server, Dismiss for a failure held on this phone. */
 export const dismissLabel = (notice: PhoneNotice) =>
-  notice.relayId === undefined ? noticesWords.dismissNotice : noticesWords.done;
+  notice.relayId === undefined && notice.direct === undefined
+    ? noticesWords.dismissNotice
+    : noticesWords.done;
 
 /** What the row says of its answer's wakes, in order: each line and its note, then a failed read. */
 const answerWakes = (notice: PhoneNotice) => {
