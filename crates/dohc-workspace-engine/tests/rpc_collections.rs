@@ -22,8 +22,7 @@ use dohc_engine_sync::{
 };
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use dohc_workspace_engine::{
-    AUTOMATION_CLAIMED_EVENT, EngineEventNotice, EngineService, RECORD_CREATED_EVENT,
-    RECORD_FIELD_CHANGED_EVENT, RECORD_UPDATED_EVENT, root_binding::write_root_binding,
+    AUTOMATION_CLAIMED_EVENT, EngineEventNotice, EngineService, root_binding::write_root_binding,
 };
 use serde_json::{Value, json};
 
@@ -996,79 +995,36 @@ async fn park_remote_status_update(
     }
 }
 
-async fn wait_for_record_events(
-    events: &mut tokio::sync::mpsc::Receiver<EngineEventNotice>,
-) -> Vec<EngineEventNotice> {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-    let mut seen = Vec::new();
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let notice = tokio::time::timeout(remaining, events.recv())
-            .await
-            .expect("timed out waiting for record events")
-            .expect("event channel stays open");
-        let done = notice.name == RECORD_UPDATED_EVENT;
-        if notice.name.starts_with("record.") || notice.name == AUTOMATION_CLAIMED_EVENT {
-            seen.push(notice);
-        }
-        if done {
-            return seen;
-        }
-    }
-}
-
-fn assert_parked_drain_events(notices: &[EngineEventNotice]) {
+/// The drain records the parked update's one field change, credited to
+/// the remote editor at its replication coordinate.
+fn assert_parked_drain_history(scratch: &ScratchDir) {
+    let db = engine_db_path(scratch).expect("engine db path");
+    let store = EngineStore::open(&db, 10).expect("open history probe store");
+    let rows: Vec<(String, String, String, String, i64)> = store
+        .read_with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT field_name,previous_value_json,next_value_json,source_origin_id,source_origin_seq
+                   FROM collection_field_history WHERE workspace_id=?1 AND record_id=?2
+                    AND source_origin_id=?3",
+            )?;
+            statement
+                .query_map(
+                    rusqlite::params![WORKSPACE_ID, RECORD_ID, PARKED_REMOTE_ORIGIN],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                )?
+                .collect()
+        })
+        .expect("read field history");
     assert_eq!(
-        notices.len(),
-        2,
-        "one field change and one update: {notices:?}"
-    );
-    assert_eq!(
-        notices
-            .iter()
-            .filter(|notice| notice.name == RECORD_UPDATED_EVENT)
-            .count(),
-        1,
-        "exactly one record update fires: {notices:?}"
-    );
-    for notice in notices {
-        assert_eq!(
-            notice.payload["source"],
-            json!({ "originId": PARKED_REMOTE_ORIGIN, "originSeq": 0 })
-        );
-    }
-    assert!(
-        notices
-            .iter()
-            .all(|notice| notice.name != AUTOMATION_CLAIMED_EVENT),
-        "a drained synced update must not claim automation triggers (ADR 0008): {notices:?}"
-    );
-    assert!(
-        notices
-            .iter()
-            .all(|notice| notice.name != RECORD_CREATED_EVENT),
-        "an adopted record's parked edit is not a creation: {notices:?}"
-    );
-    let field_changed: Vec<_> = notices
-        .iter()
-        .filter(|notice| notice.name == RECORD_FIELD_CHANGED_EVENT)
-        .collect();
-    assert_eq!(
-        field_changed.len(),
-        1,
-        "exactly one field change fires: {notices:?}"
-    );
-    let payload = &field_changed[0].payload;
-    assert_eq!(payload["workspaceId"], json!(WORKSPACE_ID));
-    assert_eq!(payload["collectionPath"], json!("tasks"));
-    assert_eq!(payload["recordId"], json!(RECORD_ID));
-    assert_eq!(payload["field"], json!("status"));
-    assert_eq!(payload["previous"], json!("open"));
-    assert_eq!(payload["next"], json!("remote"));
-    assert_eq!(payload["author"], json!(PARKED_REMOTE_ORIGIN));
-    assert_eq!(
-        payload["source"],
-        json!({ "originId": PARKED_REMOTE_ORIGIN, "originSeq": 0 })
+        rows,
+        vec![(
+            "status".to_owned(),
+            "\"open\"".to_owned(),
+            "\"remote\"".to_owned(),
+            PARKED_REMOTE_ORIGIN.to_owned(),
+            0,
+        )],
+        "the drain records one field change"
     );
 }
 
@@ -1105,7 +1061,7 @@ fn deferred_update_rows(scratch: &ScratchDir) -> i64 {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn resync_emits_parked_record_events_once_after_a_claim_mismatch() {
+async fn resync_drains_a_parked_record_update_once_after_a_claim_mismatch() {
     let parked = park_remote_status_update(None, 10).await;
     let db = engine_db_path(&parked.scratch).expect("engine db");
     let mut events = parked.service.events().subscribe();
@@ -1149,7 +1105,6 @@ async fn resync_emits_parked_record_events_once_after_a_claim_mismatch() {
     assert_eq!(state["lineageClaimId"], json!(replacement));
     assert_eq!(deferred_update_rows(&parked.scratch), 1);
     while let Ok(notice) = events.try_recv() {
-        assert!(!notice.name.starts_with("record."), "{notice:?}");
         assert_ne!(notice.name, AUTOMATION_CLAIMED_EVENT);
     }
     connection
@@ -1169,7 +1124,6 @@ async fn resync_emits_parked_record_events_once_after_a_claim_mismatch() {
     .await;
     assert_eq!(deferred_update_rows(&parked.scratch), 1);
     while let Ok(notice) = events.try_recv() {
-        assert!(!notice.name.starts_with("record."), "{notice:?}");
         assert_ne!(notice.name, AUTOMATION_CLAIMED_EVENT);
     }
 
@@ -1190,8 +1144,7 @@ async fn resync_emits_parked_record_events_once_after_a_claim_mismatch() {
             .contains("status: remote")
     );
     assert_eq!(deferred_update_rows(&parked.scratch), 0);
-    let notices = wait_for_record_events(&mut events).await;
-    assert_parked_drain_events(&notices);
+    assert_parked_drain_history(&parked.scratch);
     call(
         &parked.transport,
         &parked.handle,
@@ -1209,12 +1162,9 @@ async fn resync_emits_parked_record_events_once_after_a_claim_mismatch() {
     )
     .await;
     while let Ok(notice) = events.try_recv() {
-        assert!(
-            !notice.name.starts_with("record."),
-            "no repeated event: {notice:?}"
-        );
         assert_ne!(notice.name, AUTOMATION_CLAIMED_EVENT);
     }
+    assert_parked_drain_history(&parked.scratch);
     assert_no_automation_claims(&parked.scratch);
     call(
         &parked.transport,

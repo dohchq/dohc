@@ -2526,8 +2526,8 @@ pub fn collection_value_exceeds_depth(value: &Value, maximum: usize) -> bool {
     false
 }
 
-/// A changed field's value travels whole, on `record.*` events and on
-/// automation claims, up to this many bytes of stored JSON.
+/// A changed field's value travels whole on automation claims, up to this
+/// many bytes of stored JSON.
 pub const MAX_FIELD_FACT_VALUE_BYTES: usize = 8 * 1024;
 
 /// A traveling value nests inside its envelope, so it may use only the

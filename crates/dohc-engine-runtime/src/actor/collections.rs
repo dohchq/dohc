@@ -1809,10 +1809,8 @@ fn adopt_collection_record_on_store(
         }
     };
     // `drain_deferred = false`: this engine-internal open must not consume
-    // the parked deferred queue. Its caller discards `state.record_facts`,
-    // so a parked update drained here would fire no record events on any
-    // path. The rows stay queued for the next pull, open, settle, or close,
-    // which all emit. Skipping the drain can change what this pass sees: a
+    // the parked deferred queue. The rows stay queued for the next pull,
+    // open, settle, or close. Skipping the drain can change what this pass sees: a
     // queued update whose base has arrived would otherwise be applied
     // first. The result still converges: at worst adoption writes a record
     // id the queued update also carries, which the CRDT merge and the

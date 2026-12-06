@@ -1950,7 +1950,6 @@
   "services/sync-relay/src/pushSender.test.ts": 2.421,
   "services/sync-relay/src/readerConfig.test.ts": 0.05,
   "services/sync-relay/src/receivedIdentity.test.ts": 0.982,
-  "services/sync-relay/src/redundantRecoveries.test.ts": 1.78,
   "services/sync-relay/src/relayAnswers.test.ts": 0.355,
   "services/sync-relay/src/relayClientAddress.test.ts": 0.87,
   "services/sync-relay/src/relayContentSalvage.test.ts": 8.433,

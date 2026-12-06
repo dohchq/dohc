@@ -36,7 +36,7 @@ describe("bridgeAutomationClaimsToExecutors", () => {
     // A closed workspace, a foreign event name, and a malformed payload are
     // all dropped: the claim table drains on the workspace's next open.
     stub.emit(claimed({ workspaceId: "ws-closed" }));
-    stub.emit({ ...claimed({ workspaceId: "ws-a" }), name: "record.updated" });
+    stub.emit({ ...claimed({ workspaceId: "ws-a" }), name: "capture.momentRecorded" });
     stub.emit(claimed(null));
     stub.emit(claimed({ workspaceId: "" }));
 

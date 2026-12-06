@@ -1,7 +1,6 @@
 use crate::EngineService;
 use crate::capture_driver;
 use crate::events::emit_automation_claimed;
-use crate::events::emit_record_events;
 use crate::lock;
 use crate::rpc::collections::collection_in_band_cap;
 use crate::rpc::dispatch::initial_capture_phase_requires_fence;
@@ -837,9 +836,6 @@ impl EngineService {
                 if row.state != "released" {
                     continue;
                 }
-                for facts in &row.record_facts {
-                    emit_record_events(&self.events, &open.workspace_id, facts);
-                }
                 let (wrote, reason) = self
                     .settle_owner_release(&open, &handle, row, &cancellation)
                     .await?;
@@ -1668,14 +1664,7 @@ impl EngineService {
                 cancellation.token(),
             )
             .await
-            .map_err(|error| {
-                if let RuntimeError::YdocOpenConflict { record_facts } = &error {
-                    for facts in record_facts {
-                        emit_record_events(&self.events, &open.workspace_id, facts);
-                    }
-                }
-                map_ydoc_open_runtime(error)
-            })?;
+            .map_err(map_ydoc_open_runtime)?;
         if state.key != probe.key {
             // The path's owner changed between the probe and the lease: the
             // held lease guards the wrong key. Refuse; the client retries.
@@ -1683,13 +1672,6 @@ impl EngineService {
                 ErrorCode::InvalidParams,
                 "ydoc-session-busy",
             ));
-        }
-        // Post-commit: the open's drain committed these history rows, and no
-        // other path fires a parked update's events. Never claims —
-        // drained updates are synced, and only the origin device claims its
-        // automation triggers (ADR 0008).
-        for facts in &state.record_facts {
-            emit_record_events(&self.events, &open.workspace_id, facts);
         }
         if params.require_exact_seed
             && (state.lineage_existing || state.owner_seed_source.is_none())
@@ -2082,7 +2064,6 @@ impl EngineService {
             let token = cancellation.token();
             let settle_open = Arc::clone(&open);
             let settle_writes = Arc::new(self.self_writes.scoped(&open.root));
-            let settle_events = self.events.clone();
             let record_task = tokio::spawn(async move {
                 let _serial = serial;
                 let outcome = actor
@@ -2194,17 +2175,8 @@ impl EngineService {
                                 false
                             }
                             Ok(dohc_engine_runtime::YdocSettleOutcome::RemoteUpdatesPending {
-                                record_facts,
-                            }) => {
-                                for facts in &record_facts {
-                                    emit_record_events(
-                                        &settle_events,
-                                        &settle_open.workspace_id,
-                                        facts,
-                                    );
-                                }
-                                true
-                            }
+                                ..
+                            }) => true,
                             Err(error @ RuntimeError::MarkdownWriteHeld { .. }) => {
                                 eprintln!(
                                     "engine: queued author coverage settlement held: {error}"
@@ -2249,12 +2221,8 @@ impl EngineService {
         let lineage_originated_here = outcome.lineage_originated_here;
         let automation_claims = outcome.automation_claims;
         let outcome = outcome.outcome;
-        // Post-commit: the append transaction already holds the history rows
-        // these facts mirror — and the automation claims it inserted
-        // (pending, or failed `chain-stopped` at the depth cap).
-        if let Some(facts) = &outcome.record_facts {
-            emit_record_events(&self.events, &open.workspace_id, facts);
-        }
+        // Post-commit: the append transaction already holds the automation
+        // claims it inserted (pending, or failed `chain-stopped` at the depth cap).
         emit_automation_claimed(&self.events, &open.workspace_id, &automation_claims);
         serde_json::to_value(YdocRecordUpdateResult {
             seq: outcome.seq,
@@ -2418,12 +2386,8 @@ impl EngineService {
             // A distinct wire message the client acts on: remote edits
             // drained under this session's lease mean the client's doc is
             // behind — it must resync (which returns the full drained
-            // state) and settle again. The drained updates' record facts
-            // ride the refusal and fire here, post-commit.
-            dohc_engine_runtime::YdocSettleOutcome::RemoteUpdatesPending { record_facts } => {
-                for facts in &record_facts {
-                    emit_record_events(&self.events, &open.workspace_id, facts);
-                }
+            // state) and settle again.
+            dohc_engine_runtime::YdocSettleOutcome::RemoteUpdatesPending { .. } => {
                 if session.owner_draft.is_none() && session.restore_generation.is_none() {
                     self.ydoc_write_owed(&open, session.key, "settle").await;
                 }
@@ -2589,8 +2553,6 @@ impl EngineService {
         let close_root = open.root.clone();
         let close_self_writes = Arc::new(self.self_writes.scoped(&open.root));
         let taken = lock(&self.sessions).remove(&params.session_id);
-        let close_events = self.events.clone();
-        let close_workspace_id = open.workspace_id.clone();
         let unfinished_closes = Arc::clone(&open.unfinished_closes);
         let close_task = tokio::spawn(async move {
             let _serial = serial;
@@ -2639,8 +2601,8 @@ impl EngineService {
                     CancellationToken::new(),
                 )
                 .await;
-            let record_facts = match drained {
-                Ok(record_facts) => record_facts,
+            match drained {
+                Ok(_) => Ok(()),
                 Err(error) => {
                     let failure = map_runtime(error);
                     // Keep the record even without its head, so the retry
@@ -2659,16 +2621,9 @@ impl EngineService {
                             reported: false,
                         },
                     );
-                    return Err(failure);
+                    Err(failure)
                 }
-            };
-            // Post-commit, inside the spawned task — it runs to completion
-            // even when the RPC future is dropped, and the close's drain
-            // committed these history rows.
-            for facts in &record_facts {
-                emit_record_events(&close_events, &close_workspace_id, facts);
             }
-            Ok(())
         });
         let close_result = close_task
             .await
@@ -2683,7 +2638,7 @@ impl EngineService {
     /// owed, report the first close's failure. One that conflicted with an
     /// outside edit never lands, so report it once and then answer closed:
     /// keeping the session would trap the note. Spawned for the reason the
-    /// close is: the drain's record events must outlive a dropped request.
+    /// close is: the drain must finish even if the request is dropped.
     async fn ydoc_close_unfinished(
         &self,
         open: Arc<OpenWorkspace>,
@@ -2693,7 +2648,6 @@ impl EngineService {
     ) -> Result<Value, WireError> {
         let now = now_ms()?;
         let self_writes = Arc::new(self.self_writes.scoped(&open.root));
-        let events = self.events.clone();
         // The drain can replace the note's lineage, so it runs only under the
         // note's lease. A session that reopened the note drains at its own
         // close; until then the retry only replays the writes owed. Another
@@ -2715,8 +2669,7 @@ impl EngineService {
                 self_writes: self_writes.clone(),
             };
             if note_lease.is_some() {
-                let record_facts = open
-                    .actor
+                open.actor
                     .ydoc_close_drain(
                         unfinished.key.clone(),
                         Some(materialization()),
@@ -2726,9 +2679,6 @@ impl EngineService {
                     )
                     .await
                     .map_err(map_runtime)?;
-                for facts in &record_facts {
-                    emit_record_events(&events, &open.workspace_id, facts);
-                }
             }
             if let Some(head) = unfinished.head {
                 let state = open
@@ -2876,13 +2826,6 @@ impl EngineService {
                 None,
             ),
         };
-        // Post-commit: the resync's drain committed these history rows, and no
-        // other path fires a parked update's events. Never claims —
-        // drained updates are synced, and only the origin device claims its
-        // automation triggers (ADR 0008).
-        for facts in &state.record_facts {
-            emit_record_events(&self.events, &open.workspace_id, facts);
-        }
         if let Some(session) = lock(&self.sessions).get_mut(&params.session_id) {
             session
                 .set_lineage_claim(state.lineage_claim_id.clone())

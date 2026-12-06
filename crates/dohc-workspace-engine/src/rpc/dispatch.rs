@@ -42,7 +42,6 @@ fn method_requires_initial_capture_ready(method: &str) -> bool {
                 | "files.materializeHeads"
                 | "workReferences.make"
                 | "workReferences.resolve"
-                | "documents.keepRetainedVersion"
                 | "documents.heldChange"
                 | "capture.reconcile"
                 | "capture.retryHeld"
@@ -555,14 +554,6 @@ impl EngineService {
                     request.workspace,
                     request.params,
                     request.id,
-                ))
-                .await?
-            }
-            "documents.keepRetainedVersion" => {
-                Box::pin(self.documents_keep_retained_version(
-                    &ctx,
-                    request.workspace,
-                    request.params,
                 ))
                 .await?
             }
@@ -1412,12 +1403,6 @@ impl EngineService {
                     "received shares do not host live applications",
                 ));
             }
-            if method == "documents.keepRetainedVersion" {
-                return Err(WireError::new(
-                    ErrorCode::Forbidden,
-                    "received shares do not keep retained versions",
-                ));
-            }
             if method == "workReferences.make" {
                 return Err(WireError::new(
                     ErrorCode::Forbidden,
@@ -1877,7 +1862,6 @@ mod tests {
             "conflicts.list",
             "conflicts.open",
             "conflicts.resolve",
-            "documents.keepRetainedVersion",
             "documents.heldChange",
             "engine.ping",
             "files.materializeHeads",

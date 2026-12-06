@@ -474,8 +474,7 @@ pub struct YdocApplyResult {
     /// Present only when this apply changed the active immutable lineage.
     pub lineage_replacement: Option<YdocLineageReplacement>,
     /// What this apply did to bound collection records, in commit order: the
-    /// envelope's own facts, then any parked updates it let drain. The source
-    /// of the record events the pull pass reports for post-commit emission.
+    /// envelope's own facts, then any parked updates it let drain.
     pub record_facts: Vec<dohc_engine_domain::CollectionRecordApplyFacts>,
 }
 
@@ -9227,7 +9226,7 @@ fn collapse_lineage_replacements(
 }
 
 /// Appends the facts a deferred drain committed to the envelope's own, in
-/// commit order, so the pull pass emits every record event this apply
+/// commit order, so the pull pass reports every record change this apply
 /// caused. A skipped primary still carries the drain's facts: those rows
 /// are committed whatever the primary did. Use this where the drain ran
 /// after the primary apply.

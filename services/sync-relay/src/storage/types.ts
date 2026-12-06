@@ -191,16 +191,6 @@ export interface AppendLogBatchResult {
     settlementId: string;
     reason: string;
   }[];
-  // Copies of retained work this batch published again, each with the creation the log accepted first.
-  redundantRecoveries?: RedundantRecovery[];
-}
-
-export interface RedundantRecovery {
-  originSeq: number;
-  recoveryMomentId: string;
-  acceptedOriginId: string;
-  acceptedOriginSeq: number;
-  acceptedRelaySeq: number;
 }
 
 export interface FetchLogPageResult {
@@ -1542,9 +1532,6 @@ export interface SyncRelayStorage {
     // Runs after settlement and application confirmation, still under the
     // lock, with the same ops. It may refuse an op that confirmation did not prove.
     confirm?: (ops: SyncRelayLogInput[]) => void;
-    // The owner's publication lane: a copy of retained work another device
-    // already published keeps its coordinate and changes nothing else.
-    classifyRedundantRecoveries?: boolean;
     workReferences?: {
       userId: string;
       references: readonly import("@dohc/workspace-engine-client/daemon").WorkReferenceMapping[];

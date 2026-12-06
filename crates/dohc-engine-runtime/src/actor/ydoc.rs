@@ -3572,10 +3572,8 @@ fn ydoc_settle_attempt_on_store(
             // client resyncs (which also drains) and settles again.
             // Engine-internal settles (collection adoption, relation
             // cleanup) pass `drain_deferred = false` and skip this drain,
-            // like their opens: their refusal path has no event route, so a
-            // parked update they drained would fire no record events. The
-            // rows stay queued for the next pull, open, settle, or close,
-            // which all emit; the later drain applies and projects the
+            // like their opens. The rows stay queued for the next pull,
+            // open, settle, or close; the later drain applies and projects the
             // remote content over whatever the pass settled.
             if drain_deferred && restore_generation.is_none() && marker.regime == Regime::Replicated
             {

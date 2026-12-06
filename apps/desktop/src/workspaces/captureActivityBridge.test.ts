@@ -200,7 +200,7 @@ describe("onWorkspaceCaptureSettled", () => {
 
     emit(captureEvent(CAPTURE_MOMENT_RECORDED_EVENT, momentPayload("ws-a", ["tasks/two.md"])));
     emit(captureEvent(CAPTURE_MOMENT_RECORDED_EVENT, momentPayload("ws-b", ["tasks/two.md"])));
-    emit(captureEvent("record.created", momentPayload("ws-a", ["tasks/two.md"])));
+    emit(captureEvent("automation.claimed", momentPayload("ws-a", ["tasks/two.md"])));
     emit(
       captureEvent(CAPTURE_MOMENT_RECORDED_EVENT, {
         workspaceId: "ws-a",
