@@ -570,7 +570,8 @@ import {
   titleBarOverlayOptions,
 } from "./window/createMainWindow";
 import {
-  assertNotStateFolder,
+  assertBindingNotStateFolder,
+  bindingOverlapsStateFolder,
   overlapsStateFolder,
   canonicalWorkspaceRoot,
   createWorkspaceFolder,
@@ -4133,7 +4134,7 @@ const activity = {
   open: (workspace: RegistryEntry) =>
     workspaceAuthorities.withAuthority(workspace.workspaceId, (lease) => {
       const canonical = canonicalWorkspaceFor(lease);
-      assertNotStateFolder(canonical.rootPath, stateDir());
+      assertBindingNotStateFolder(lease.binding, stateDir);
       return workspaceActivity.open(canonical, lease.state.activity);
     }),
   close: (
@@ -4732,7 +4733,7 @@ function workspaceForDispatch(workspaceId: string): ChatDispatchWorkspace | null
   }
   const lease = requireWorkspaceAuthority(workspaceId);
   try {
-    if (overlapsStateFolder(lease.binding.canonicalRootPath, stateDir())) return null;
+    if (bindingOverlapsStateFolder(lease.binding, stateDir)) return null;
     return {
       workspaceId: lease.binding.workspaceId,
       rootPath: lease.binding.canonicalRootPath,
@@ -4890,7 +4891,7 @@ function withEngineStoreRecoveredForAuthority<Result>(
 ): Promise<Result> {
   const workspace = canonicalWorkspaceFor(lease);
   // Recovery writes in the workspace's .dohc, so a refused folder stops here.
-  assertNotStateFolder(workspace.rootPath, stateDir());
+  assertBindingNotStateFolder(lease.binding, stateDir);
   return runInWorkspaceAuthorityLane(lease, "engine-store", () =>
     withEngineStoreRecoveredUnderEngineStoreLock(workspace, body, (rootPath) =>
       completePendingEngineStoreMoveForWorkspace(workspace, rootPath),
@@ -5063,7 +5064,7 @@ async function ensureWorkspaceActivityOpenUnderEngineStoreLock(
 ): Promise<SyncStatusResult> {
   return workspaceAuthorities.withAuthority(workspace.workspaceId, (lease) => {
     const canonicalWorkspace = canonicalWorkspaceFor(lease);
-    assertNotStateFolder(canonicalWorkspace.rootPath, stateDir());
+    assertBindingNotStateFolder(lease.binding, stateDir);
     return withEngineStoreRecoveredUnderEngineStoreLock(
       canonicalWorkspace,
       () => ensureWorkspaceActivityOpenBody(lease, options),
