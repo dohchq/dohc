@@ -4,7 +4,7 @@ import { workshopIslandOperations } from "./bridgeContract";
 import { operationBridge } from "./operationTable";
 import { registerWorkshopIslandIpc } from "./workshopIslandIpc";
 
-it("offers and adds only on Main in the sending window's own workspace without other members", async () => {
+it("offers and adds only in the sending window's own workspace without other members, and adds only on Main", async () => {
   const workspace: { shareView?: unknown; remote?: unknown; pausedRemote?: unknown } = {};
   const view: Extract<MembersResult, { status: "ready" }>["view"] = {
     workspaceId: "current",
