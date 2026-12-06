@@ -229,7 +229,7 @@ export function createWorkspaceReplicationRoutes(
           : { workReferences: { userId: actor.userId, references, datasetAccess } }),
         ...(route.serviceHost
           ? { admit: route.serviceHost.admit, confirm: route.serviceHost.confirm }
-          : { classifyRedundantRecoveries: true }),
+          : {}),
         // Identity claim/verification rides the append's BEGIN IMMEDIATE
         // transaction. A gap/conflict/quota/blob failure later in append
         // rolls back a first-adopt claim together with the batch.
@@ -266,7 +266,6 @@ export function createWorkspaceReplicationRoutes(
           ? {}
           : { registeredReferences: result.registeredReferences ?? [] }),
         ...(result.settlementRefusals ? { settlementRefusals: result.settlementRefusals } : {}),
-        ...(result.redundantRecoveries ? { redundantRecoveries: result.redundantRecoveries } : {}),
         ...(refusals.length ? { refusals } : {}),
       });
     }

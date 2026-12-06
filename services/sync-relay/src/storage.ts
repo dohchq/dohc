@@ -1662,7 +1662,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     guard?: (context: AppendLogBatchGuardContext) => void;
     admit?: (ops: SyncRelayLogInput[]) => void;
     confirm?: (ops: SyncRelayLogInput[]) => void;
-    classifyRedundantRecoveries?: boolean;
     workReferences?: {
       userId: string;
       references: readonly import("@dohc/workspace-engine-client/daemon").WorkReferenceMapping[];

@@ -1457,9 +1457,6 @@ impl EngineService {
             )
             .await
             .map_err(map_runtime)?;
-        for facts in &outcome.record_facts {
-            crate::events::emit_record_events(&self.events, &open.workspace_id, facts);
-        }
         crate::events::emit_automation_claimed(
             &self.events,
             &open.workspace_id,

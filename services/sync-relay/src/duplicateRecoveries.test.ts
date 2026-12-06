@@ -135,7 +135,6 @@ describe("a recovery that a second replica publishes late", () => {
     const late = await f.push("server-copy", [op(0, creation), op(1, continuation)]);
     expect(late).toMatchObject({ inserted: 2 });
     expect(late).not.toHaveProperty("refusals");
-    expect(late).not.toHaveProperty("redundantRecoveries");
 
     const projected = f.projected();
     expect(projected.paths).toEqual([{ path: "Renamed.md" }]);

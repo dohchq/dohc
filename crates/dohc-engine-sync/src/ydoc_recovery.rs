@@ -23,17 +23,18 @@ use crate::file_search::{
 };
 use crate::{MomentMaterializationChange, ReplicationEnvelope, SyncError};
 
-mod released;
-
-pub use released::{
-    CopyPublication, CopyPublicationState, CopyResolutionOutcome, KeepRetainedVersion,
-    KeptRetainedVersion, RELEASED_COPY_MOMENT_PREFIX, RedundantRecovery, keep_retained_version,
-};
-pub(crate) use released::{
-    ReceivedCreation, equivalent_released_copy_in_tx, record_redundant_publication,
-    record_released_copy_acceptance_in_tx, record_released_copy_echo_in_tx,
-    validate_redundant_recoveries,
-};
+/// An incoming creation, as the moment it would apply.
+pub(crate) struct ReceivedCreation<'a> {
+    pub moment_id: &'a str,
+    pub version_id: &'a str,
+    pub object_id: &'a str,
+    pub operation: &'a str,
+    pub before_present: &'a str,
+    pub after_content_kind: Option<&'a str>,
+    pub after_blob_sha256: &'a str,
+    pub after_byte_length: Option<i64>,
+    pub correlation_id: Option<&'a str>,
+}
 
 const RECOVERY_MOMENT_PREFIX: &str = "ydoc-recovery-moment-";
 const INACTIVE_RECOVERY_MOMENT_PREFIX: &str = "ydoc-inactive-recovery-";
@@ -161,9 +162,6 @@ enum RecoveryCause {
     RelayArbitration,
     /// A local write replaced text a closed lineage held but never settled.
     LocalUnsettled,
-    /// The owner kept what a hosted replica holds for a released chain
-    /// before a later change could remove it.
-    ReleasedRetained,
     /// A note in the old body format opened again from its file, which
     /// never received these edits.
     RebuiltNote,
@@ -172,7 +170,7 @@ enum RecoveryCause {
 impl RecoveryCause {
     fn origin(self) -> &'static str {
         match self {
-            RecoveryCause::RelayArbitration | RecoveryCause::ReleasedRetained => "sync",
+            RecoveryCause::RelayArbitration => "sync",
             RecoveryCause::LocalUnsettled | RecoveryCause::RebuiltNote => "ydoc",
         }
     }
@@ -186,10 +184,6 @@ impl RecoveryCause {
             RecoveryCause::LocalUnsettled => (
                 "Recovered unsaved edits from ",
                 " after a later write changed the file.",
-            ),
-            RecoveryCause::ReleasedRetained => (
-                "Kept unsaved edits from ",
-                " before a later change could remove them.",
             ),
             RecoveryCause::RebuiltNote => (
                 "Kept unsaved edits from ",

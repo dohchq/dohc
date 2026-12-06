@@ -326,7 +326,6 @@ impl RelayTransport for FakeRelay {
             registered_references,
             settlement_refusals,
             hosted_refusals: Vec::new(),
-            redundant_recoveries: Vec::new(),
             accepted,
             inserted: accepted,
             skipped: 0,
@@ -551,7 +550,6 @@ impl RelayTransport for PagedRelay {
             registered_references: Vec::new(),
             settlement_refusals: Vec::new(),
             hosted_refusals: Vec::new(),
-            redundant_recoveries: Vec::new(),
             accepted,
             inserted,
             skipped: accepted - inserted,
@@ -870,7 +868,6 @@ impl RelayTransport for PagedShareRelay {
             registered_references: Vec::new(),
             settlement_refusals: Vec::new(),
             hosted_refusals: Vec::new(),
-            redundant_recoveries: Vec::new(),
             accepted,
             inserted: accepted,
             skipped: 0,
@@ -1470,7 +1467,6 @@ mod recover;
 mod recovery_converges;
 mod relay_pull;
 mod relay_pull_bench;
-mod released_copy;
 mod remote_changes;
 mod secret;
 mod share_direct_write;

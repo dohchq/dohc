@@ -306,12 +306,7 @@ async fn run(
                             .await
                             .map(|()| true)
                     }
-                    Ok(dohc_engine_runtime::YdocSettleOutcome::RemoteUpdatesPending {
-                        record_facts,
-                    }) => {
-                        for facts in &record_facts {
-                            crate::events::emit_record_events(&events, &open.workspace_id, facts);
-                        }
+                    Ok(dohc_engine_runtime::YdocSettleOutcome::RemoteUpdatesPending { .. }) => {
                         notify_sessions(&sessions, &handle, &owed, &events, false);
                         Ok(false)
                     }

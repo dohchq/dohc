@@ -3,7 +3,6 @@ use crate::SelfWriteSuppression;
 use crate::capture_driver;
 use crate::capture_sink;
 use crate::events::EngineEvents;
-use crate::events::emit_record_events;
 use crate::lock;
 use crate::rpc::error::map_runtime;
 use crate::rpc::error::map_switch_reconcile_error;
@@ -82,11 +81,9 @@ pub(super) enum VersionFenceOutcome {
     Committed(VersionRecord),
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn settle_fence_session(
     sessions: &Arc<Mutex<HashMap<String, YdocSession>>>,
     self_writes: &SelfWriteSuppression,
-    events: &EngineEvents,
     open: &OpenWorkspace,
     handle: &WorkspaceHandle,
     session_id: &str,
@@ -100,7 +97,6 @@ async fn settle_fence_session(
         let first = settle_ydoc_session_for_version_fence(
             sessions,
             self_writes,
-            events,
             open,
             session_id,
             &session,
@@ -114,7 +110,6 @@ async fn settle_fence_session(
                 settle_ydoc_session_for_version_fence(
                     sessions,
                     self_writes,
-                    events,
                     open,
                     session_id,
                     &refreshed,
@@ -128,27 +123,16 @@ async fn settle_fence_session(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn close_ydoc_session_for_version_fence(
     sessions: &Arc<Mutex<HashMap<String, YdocSession>>>,
     self_writes: &SelfWriteSuppression,
-    events: &EngineEvents,
     open: &OpenWorkspace,
     handle: &WorkspaceHandle,
     session_id: &str,
     _summary: &str,
     token: &CancellationToken,
 ) -> Result<(), WireError> {
-    settle_fence_session(
-        sessions,
-        self_writes,
-        events,
-        open,
-        handle,
-        session_id,
-        token,
-    )
-    .await?;
+    settle_fence_session(sessions, self_writes, open, handle, session_id, token).await?;
 
     let session = version_fence_session_view(sessions, handle, session_id)?;
     let now = now_ms()?;
@@ -171,11 +155,7 @@ async fn close_ydoc_session_for_version_fence(
     {
         lock(sessions).insert(session_id.to_owned(), entry);
     }
-    let closed = close.map_err(map_runtime)?;
-    // Post-commit: the close's drain committed these history rows.
-    for facts in &closed.record_facts {
-        emit_record_events(events, &open.workspace_id, facts);
-    }
+    close.map_err(map_runtime)?;
     Ok(())
 }
 
@@ -210,7 +190,6 @@ fn version_fence_session_view(
 async fn settle_ydoc_session_for_version_fence(
     sessions: &Arc<Mutex<HashMap<String, YdocSession>>>,
     self_writes: &SelfWriteSuppression,
-    events: &EngineEvents,
     open: &OpenWorkspace,
     session_id: &str,
     session: &YdocSessionView,
@@ -237,11 +216,8 @@ async fn settle_ydoc_session_for_version_fence(
         .map_err(map_runtime)?;
     let settled = match settled {
         dohc_engine_runtime::YdocSettleOutcome::Settled(settlement) => *settlement,
-        dohc_engine_runtime::YdocSettleOutcome::RemoteUpdatesPending { record_facts } => {
-            // Post-commit; the fence's caller retries the settle.
-            for facts in &record_facts {
-                emit_record_events(events, &open.workspace_id, facts);
-            }
+        dohc_engine_runtime::YdocSettleOutcome::RemoteUpdatesPending { .. } => {
+            // The fence's caller retries the settle.
             return Err(WireError::new(
                 ErrorCode::InvalidParams,
                 "ydoc-remote-updates-pending",
@@ -943,7 +919,6 @@ impl VersionFence {
                     settle_fence_session(
                         &sessions,
                         &self_writes,
-                        &events,
                         &open,
                         &handle,
                         &session_id,
@@ -954,7 +929,6 @@ impl VersionFence {
                     close_ydoc_session_for_version_fence(
                         &sessions,
                         &self_writes,
-                        &events,
                         &open,
                         &handle,
                         &session_id,

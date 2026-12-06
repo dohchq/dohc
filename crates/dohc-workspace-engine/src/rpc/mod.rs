@@ -24,7 +24,6 @@ pub(super) mod relay;
 pub(crate) mod replica;
 pub(super) mod request;
 pub(super) mod retained_copies;
-pub(super) mod retained_versions;
 pub(super) mod search;
 pub(super) mod secrets;
 mod share_view_rebuild;

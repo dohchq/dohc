@@ -1,5 +1,4 @@
 use crate::EngineService;
-use crate::events::emit_record_events;
 use crate::lock;
 use crate::rpc::error::map_runtime;
 use crate::rpc::error::workspace_unavailable;
@@ -1593,19 +1592,6 @@ impl EngineService {
                 })
             );
         drop(pulling);
-        // Post-commit: every applied envelope's record changes are durable,
-        // even on a crash after apply (the cursor retries; the durable layer
-        // dedupes, so a replay derives no second fact set).
-        if !passive
-            && let RelayOperationOutcome::Sync(
-                SyncPassOutcome::Complete { record_facts, .. }
-                | SyncPassOutcome::CrashedAfterApply { record_facts, .. },
-            ) = &outcome
-        {
-            for facts in record_facts {
-                emit_record_events(&self.events, &open.workspace_id, facts);
-            }
-        }
         // Every terminal page asks, whether or not it applied anything, once
         // its files are written and its cursor commits: an earlier request may
         // have been dropped, and the parked updates are the debt, which only
@@ -2317,9 +2303,6 @@ impl EngineService {
                 "unexpected hosted pass outcome",
             ));
         };
-        for facts in std::mem::take(&mut pass.record_facts) {
-            emit_record_events(&self.events, &open.workspace_id, &facts);
-        }
         let notify_editors = !pass.has_more;
         let pending_cursor = match pass.pending_cursor.take() {
             Some(cursor) => {

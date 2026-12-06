@@ -46,19 +46,6 @@ pub const CAPTURE_NO_ATOMIC_PLACEMENT_EVENT: &str = "capture.noAtomicPlacement";
 /// at most once; `watcher.status` supplies the deferred paths if a wake is lost.
 pub const CAPTURE_WRITE_DEFERRED_EVENT: &str = "capture.writeDeferred";
 
-/// Record events fire on every device as that device's engine applies an
-/// update — local `ydoc.recordUpdate` and pulled replication alike. One
-/// applied update emits together: `record.created` first, then
-/// `record.field.changed` in field-name order, then one `record.updated`.
-/// Delivery is at most once (the emitter drops under backpressure); every
-/// `record.field.changed` carries the device's history row id so a
-/// subscriber that missed events reads history past its last seen id.
-pub const RECORD_CREATED_EVENT: &str = "record.created";
-
-pub const RECORD_UPDATED_EVENT: &str = "record.updated";
-
-pub const RECORD_FIELD_CHANGED_EVENT: &str = "record.field.changed";
-
 /// Emitted post-commit, once per automation claim a local record apply
 /// inserted (ADR 0008: only the origin device claims). A wake-up, not the
 /// claim transport: delivery is at most once, and the durable claim row is
@@ -239,18 +226,6 @@ impl EngineEvents {
     }
 }
 
-/// One event value: the stored history JSON parsed whole, `null` for an
-/// absent side of the change, or `{ "truncated": true, "bytes": N }` for a
-/// value past the field fact bounds (`field_fact_value`): the subscriber
-/// reads the record for the whole value.
-fn record_event_value(json: Option<&str>) -> Value {
-    let Some(json) = json else {
-        return Value::Null;
-    };
-    dohc_engine_domain::field_fact_value(json)
-        .unwrap_or_else(|| json!({ "truncated": true, "bytes": json.len() }))
-}
-
 /// Emit `automation.claimed` post-commit for each claim a local apply
 /// inserted or a retry requeued, in order. The payload is the claim row plus its
 /// workspace — enough for the desktop to route the wake-up without a read.
@@ -265,71 +240,6 @@ pub(super) fn emit_automation_claimed(
             automation_claimed_event_json(workspace_id, claim),
         );
     }
-}
-
-/// Emit one applied update's record events, post-commit, in the settled
-/// order: created, field changes in field-name order, then updated.
-pub(super) fn emit_record_events(
-    events: &EngineEvents,
-    workspace_id: &str,
-    facts: &dohc_engine_domain::CollectionRecordApplyFacts,
-) {
-    let record = |payload: &mut serde_json::Map<String, Value>| {
-        payload.insert("workspaceId".to_owned(), json!(workspace_id));
-        payload.insert(
-            "collectionPath".to_owned(),
-            json!(facts.collection_path.clone()),
-        );
-        payload.insert("recordId".to_owned(), json!(facts.record_id.clone()));
-        payload.insert("author".to_owned(), json!(facts.author_origin_id.clone()));
-        payload.insert("timestamp".to_owned(), json!(facts.recorded_at_ms));
-        // Declared attribution and the op's replication coordinate, `null`
-        // when absent: the automation executor and loop guard read these, and
-        // a subscriber must be able to tell "unattributed" from "missing".
-        let attribution = facts.attribution.as_ref();
-        payload.insert(
-            "actorKind".to_owned(),
-            json!(attribution.map(|attribution| attribution.actor_kind.as_str())),
-        );
-        payload.insert(
-            "onBehalfOf".to_owned(),
-            json!(attribution.and_then(|attribution| attribution.on_behalf_of.clone())),
-        );
-        payload.insert(
-            "depth".to_owned(),
-            json!(attribution.map(|attribution| attribution.depth)),
-        );
-        payload.insert(
-            "source".to_owned(),
-            json!(facts.source.as_ref().map(|(origin_id, origin_seq)| {
-                json!({ "originId": origin_id, "originSeq": origin_seq })
-            })),
-        );
-    };
-    let record_payload = || {
-        let mut payload = serde_json::Map::new();
-        record(&mut payload);
-        Value::Object(payload)
-    };
-    if facts.created {
-        events.emit(RECORD_CREATED_EVENT, record_payload());
-    }
-    for field in &facts.fields {
-        let mut payload = serde_json::Map::new();
-        record(&mut payload);
-        payload.insert("field".to_owned(), json!(field.field_name.clone()));
-        payload.insert(
-            "previous".to_owned(),
-            record_event_value(field.previous_json.as_deref()),
-        );
-        payload.insert(
-            "next".to_owned(),
-            record_event_value(field.next_json.as_deref()),
-        );
-        payload.insert("historyId".to_owned(), json!(field.history_id));
-        events.emit(RECORD_FIELD_CHANGED_EVENT, Value::Object(payload));
-    }
-    events.emit(RECORD_UPDATED_EVENT, record_payload());
 }
 
 impl EngineService {
@@ -483,7 +393,6 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap().name, CAPTURE_INITIAL_SETTLED_EVENT);
         assert!(lock(&events.wakes.workspaces).is_empty());
     }
-    use serde_json::Value;
     use serde_json::json;
 
     #[tokio::test]
@@ -617,142 +526,6 @@ mod tests {
                 "liveCursor": null,
             }),
             "an undeclared actor travels as nulls"
-        );
-    }
-
-    #[test]
-    fn record_events_emit_in_settled_order_and_cap_oversized_values() {
-        let events = EngineEvents::default();
-        let mut rx = events.subscribe();
-        let big = format!(
-            "\"{}\"",
-            "x".repeat(dohc_engine_domain::MAX_FIELD_FACT_VALUE_BYTES)
-        );
-        let facts = dohc_engine_domain::CollectionRecordApplyFacts {
-            shared_author: None,
-            live_cursor: None,
-            collection_path: "tasks".to_owned(),
-            record_id: "rec_a".to_owned(),
-            created: true,
-            author_origin_id: Some("alice".to_owned()),
-            attribution: Some(dohc_engine_domain::ChangeAttribution {
-                actor_kind: dohc_engine_domain::ChangeActorKind::Agent,
-                on_behalf_of: Some("automation:triage".to_owned()),
-                depth: 1,
-                run: None,
-                agent_run_id: None,
-            }),
-            source: Some(("origin-a".to_owned(), 41)),
-            recorded_at_ms: 1_100,
-            fields: vec![
-                dohc_engine_domain::CollectionFieldChangeFact {
-                    field_name: "alpha".to_owned(),
-                    previous_json: None,
-                    next_json: Some(big.clone()),
-                    history_id: 7,
-                },
-                dohc_engine_domain::CollectionFieldChangeFact {
-                    field_name: "beta".to_owned(),
-                    previous_json: Some("\"open\"".to_owned()),
-                    next_json: Some("\"done\"".to_owned()),
-                    history_id: 8,
-                },
-            ],
-        };
-
-        emit_record_events(&events, "ws-1", &facts);
-
-        let mut notices = Vec::new();
-        while let Ok(notice) = rx.try_recv() {
-            notices.push(notice);
-        }
-        assert_eq!(
-            notices
-                .iter()
-                .map(|notice| notice.name.as_str())
-                .collect::<Vec<_>>(),
-            vec![
-                RECORD_CREATED_EVENT,
-                RECORD_FIELD_CHANGED_EVENT,
-                RECORD_FIELD_CHANGED_EVENT,
-                RECORD_UPDATED_EVENT,
-            ],
-            "created first, field changes in field-name order, then updated"
-        );
-        assert_eq!(
-            notices[0].payload,
-            json!({
-                "workspaceId": "ws-1",
-                "collectionPath": "tasks",
-                "recordId": "rec_a",
-                "author": "alice",
-                "timestamp": 1_100,
-                "actorKind": "agent",
-                "onBehalfOf": "automation:triage",
-                "depth": 1,
-                "source": { "originId": "origin-a", "originSeq": 41 },
-            })
-        );
-        assert_eq!(
-            notices[1].payload["actorKind"], "agent",
-            "field events carry the declared attribution too"
-        );
-        assert_eq!(notices[1].payload["onBehalfOf"], "automation:triage");
-        assert_eq!(notices[1].payload["depth"], 1);
-        assert_eq!(
-            notices[1].payload["source"],
-            json!({ "originId": "origin-a", "originSeq": 41 })
-        );
-        assert_eq!(notices[1].payload["field"], "alpha");
-        assert_eq!(
-            notices[1].payload["previous"],
-            Value::Null,
-            "an absent side travels as null"
-        );
-        assert_eq!(
-            notices[1].payload["next"],
-            json!({ "truncated": true, "bytes": big.len() }),
-            "an oversized value travels as the truncated marker"
-        );
-        assert_eq!(notices[1].payload["historyId"], 7);
-        assert_eq!(notices[2].payload["field"], "beta");
-        let deep = format!(
-            "{}1{}",
-            "[".repeat(dohc_engine_domain::MAX_FIELD_FACT_VALUE_DEPTH),
-            "]".repeat(dohc_engine_domain::MAX_FIELD_FACT_VALUE_DEPTH)
-        );
-        assert_eq!(
-            record_event_value(Some(&deep)),
-            json!({ "truncated": true, "bytes": deep.len() })
-        );
-        // The helper counts the value itself as depth 1, so the deepest
-        // value that still travels whole nests one level fewer than the cap.
-        let shallow = format!(
-            "{}1{}",
-            "[".repeat(dohc_engine_domain::MAX_FIELD_FACT_VALUE_DEPTH - 1),
-            "]".repeat(dohc_engine_domain::MAX_FIELD_FACT_VALUE_DEPTH - 1)
-        );
-        assert_eq!(
-            record_event_value(Some(&shallow)),
-            serde_json::from_str::<Value>(&shallow).unwrap()
-        );
-        assert_eq!(notices[2].payload["previous"], "open");
-        assert_eq!(notices[2].payload["next"], "done");
-        assert_eq!(notices[2].payload["historyId"], 8);
-        assert_eq!(notices[3].payload, notices[0].payload);
-    }
-
-    #[test]
-    fn record_event_values_at_the_cap_travel_whole() {
-        let at_cap = format!(
-            "\"{}\"",
-            "x".repeat(dohc_engine_domain::MAX_FIELD_FACT_VALUE_BYTES - 2)
-        );
-        assert_eq!(at_cap.len(), dohc_engine_domain::MAX_FIELD_FACT_VALUE_BYTES);
-        assert_eq!(
-            record_event_value(Some(&at_cap)),
-            Value::String("x".repeat(dohc_engine_domain::MAX_FIELD_FACT_VALUE_BYTES - 2)),
-            "a value at the cap travels whole"
         );
     }
 }
