@@ -233,24 +233,24 @@ export function RelayShareDialog(props: {
   const scope = shareScope(props.workspaceId, props.target);
   // A version share gets no notice: these reads see only the current files.
   const sharedPaths = !held && props.target.kind === "paths" ? props.target.paths : null;
-  const notices =
-    useWorkspaceQuery(useWorkspaceSession(), {
-      key: sharedPaths === null ? "none" : scope,
-      load: async (signal) => {
-        if (sharedPaths === null) return [];
-        const { sites } = await bridge().listSites({ workspaceId: props.workspaceId });
-        if (signal.aborted) return [];
-        return appShareNotices(
-          sharedPaths,
-          sites.filter((site) => site.authority.kind === "workspace"),
-          (relativePath) =>
-            bridge()
-              .readWorkspaceText({ workspaceId: props.workspaceId, relativePath })
-              .then((answer) => answer.text),
-          signal,
-        );
-      },
-    }).value ?? [];
+  const noticeQuery = useWorkspaceQuery(useWorkspaceSession(), {
+    key: sharedPaths === null ? "none" : scope,
+    load: async (signal) => {
+      if (sharedPaths === null) return [];
+      const { sites } = await bridge().listSites({ workspaceId: props.workspaceId });
+      if (signal.aborted) return [];
+      return appShareNotices(
+        sharedPaths,
+        sites.filter((site) => site.authority.kind === "workspace"),
+        (relativePath) =>
+          bridge()
+            .readWorkspaceText({ workspaceId: props.workspaceId, relativePath })
+            .then((answer) => answer.text),
+        signal,
+      );
+    },
+  });
+  const notices = noticeQuery.value ?? [];
   const [invitedRevision, setInvitedRevision] = useState(0);
   const scopeNow = useRef(scope);
   scopeNow.current = scope;
@@ -340,7 +340,11 @@ export function RelayShareDialog(props: {
             {...(props.onStartSetup ? { onStartSetup: props.onStartSetup } : {})}
           />
           {held ? null : <NotSent target={props.target} notSent={props.notSentWhileOpen ?? []} />}
-          {held || notices.length === 0 ? null : (
+          {held ? null : noticeQuery.error !== null && notices.length === 0 ? (
+            <RetryRow testId="share-app-notice-failed" onRetry={() => void noticeQuery.retry()}>
+              dohc could not check whether this share includes an app's Collection.
+            </RetryRow>
+          ) : notices.length === 0 ? null : (
             <div
               data-testid="share-app-notice"
               className="flex gap-2 rounded-lg bg-panel-2 p-2 text-[12px] leading-4 text-ink"
@@ -754,7 +758,7 @@ function appNoticeWords(notice: AppShareNotice): string {
       notice.shared.length > 0
         ? `${notice.datasetPath} is in this share, but dohc could not check its other rules files.`
         : `${notice.datasetPath} stays outside this share, and dohc could not check its other rules files.`;
-    return `${lead} ${collection}. Recipients get app files, not live records. ${descriptor} Any shared rules files can include values written in them; rule changes apply only after you approve them.`;
+    return `${lead} ${collection}. Recipients get app files, not live records. ${descriptor} Any shared rules files can include values written in them; rule changes apply only after an Owner or Admin approves them.`;
   }
   const missing = notice.unshared.length > 0 ? ` (${notice.unshared.join(", ")})` : "";
   if (notice.shared.length === 0)
@@ -763,5 +767,5 @@ function appNoticeWords(notice: AppShareNotice): string {
     notice.unshared.length > 0
       ? `Some rules files stay outside this share${missing}.`
       : "Its rules files are in this share.";
-  return `${lead} ${collection}. Recipients get app files, not live records. ${coverage} Shared rules files can include values written in them; rule changes apply only after you approve them.`;
+  return `${lead} ${collection}. Recipients get app files, not live records. ${coverage} Shared rules files can include values written in them; rule changes apply only after an Owner or Admin approves them.`;
 }

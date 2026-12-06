@@ -9433,7 +9433,7 @@ describe("an app that uses a Collection", () => {
       />,
     );
     expect((await screen.findByTestId("share-app-notice")).textContent).toBe(
-      "The app in trip/app uses the Budget Collection. Recipients get app files, not live records. Some rules files stay outside this share (budget/dataset.json, budget/operations.js). Shared rules files can include values written in them; rule changes apply only after you approve them.",
+      "The app in trip/app uses the Budget Collection. Recipients get app files, not live records. Some rules files stay outside this share (budget/dataset.json, budget/operations.js). Shared rules files can include values written in them; rule changes apply only after an Owner or Admin approves them.",
     );
     cleanup();
     render(
@@ -9444,7 +9444,7 @@ describe("an app that uses a Collection", () => {
       />,
     );
     expect((await screen.findByTestId("share-app-notice")).textContent).toBe(
-      "The app in trip/app uses the Budget Collection. Recipients get app files, not live records. Its rules files are in this share. Shared rules files can include values written in them; rule changes apply only after you approve them.",
+      "The app in trip/app uses the Budget Collection. Recipients get app files, not live records. Its rules files are in this share. Shared rules files can include values written in them; rule changes apply only after an Owner or Admin approves them.",
     );
   });
 
@@ -9529,7 +9529,27 @@ describe("an app that uses a Collection", () => {
       />,
     );
     expect((await screen.findByTestId("share-app-notice")).textContent).toBe(
-      "The app in trip/app uses a Collection. Recipients get app files, not live records. budget/dataset.json stays outside this share, and dohc could not check its other rules files. Any shared rules files can include values written in them; rule changes apply only after you approve them.",
+      "The app in trip/app uses a Collection. Recipients get app files, not live records. budget/dataset.json stays outside this share, and dohc could not check its other rules files. Any shared rules files can include values written in them; rule changes apply only after an Owner or Admin approves them.",
+    );
+  });
+
+  it("shows Try again when checking app Collections fails and recovers on retry", async () => {
+    bridgeMock.listSites.mockRejectedValueOnce(new Error("disk busy"));
+    const user = userEvent.setup();
+    render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths: ["trip/app"] }}
+        onClose={() => {}}
+      />,
+    );
+    const failed = await screen.findByTestId("share-app-notice-failed");
+    expect(failed.textContent).toContain(
+      "dohc could not check whether this share includes an app's Collection.",
+    );
+    await user.click(within(failed).getByRole("button", { name: "Try again" }));
+    expect((await screen.findByTestId("share-app-notice")).textContent).toContain(
+      "The app in trip/app uses the Budget Collection.",
     );
   });
 });
