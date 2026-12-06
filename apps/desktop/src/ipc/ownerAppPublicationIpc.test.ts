@@ -1528,6 +1528,8 @@ it.each([
   "named grant",
   "same shared input",
   "changed shared input",
+  "refused by the server",
+  "unreachable",
 ] as const)("follows a link move when the app is %s", async (scenario) => {
   const h = harness();
   const sharedInput = scenario === "same shared input" || scenario === "changed shared input";
@@ -1636,6 +1638,11 @@ it.each([
     }
     if (path.endsWith(publicationId))
       return { active: false, candidate, owner: { shareId: "s", grantId: "g", generation: 7 } };
+    if (path.endsWith("/app-publications") && init?.method === "POST") {
+      if (scenario === "refused by the server")
+        throw Object.assign(new Error("Refused"), { status: 403 });
+      if (scenario === "unreachable") throw Object.assign(new Error("Down"), { status: 503 });
+    }
     return original(...args);
   });
   const work = h.cli.follow(
@@ -1649,6 +1656,7 @@ it.each([
     },
   );
   if (scenario === "conflict") await expect(work).rejects.toThrow("Share changed");
+  else if (scenario === "unreachable") await expect(work).rejects.toThrow("Down");
   else await work;
   if (scenario === "named grant") {
     expect(sync).not.toHaveBeenCalled();
@@ -1657,7 +1665,10 @@ it.each([
   const posts = h.relay.mock.calls.filter(
     ([, path, init]) => path.endsWith("/app-publications") && init?.method === "POST",
   );
-  if (
+  if (scenario === "refused by the server" || scenario === "unreachable") {
+    expect(posts).toHaveLength(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  } else if (
     scenario === "unchanged" ||
     scenario === "two approved versions" ||
     scenario === "already moved" ||

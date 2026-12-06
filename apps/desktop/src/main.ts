@@ -8422,27 +8422,34 @@ const shareMoveFailed = (error: unknown) => console.warn("[desktop] shared app m
 const recordShareMove: RecordShareMove = async (workspace, from, to) => {
   const entry = findWorkspace(workspace.workspaceId);
   if (!(entry?.remote || entry?.pausedRemote) || shareViewIsPresent(entry.shareView)) return;
-  const isApp = await Promise.any(
-    ["app.publish.json", "index.html"].map((name) => lstat(join(workspace.rootPath, from, name))),
-  ).then(
-    (stat) => stat.isFile(),
-    () => false,
-  );
-  if (!isApp) return;
-  const listing = shareRosters.observation(workspace.workspaceId).listing;
+  const holdsApp = async (folder: string) =>
+    (
+      await Promise.all(
+        ["app.publish.json", "index.html"].map((name) =>
+          lstat(join(workspace.rootPath, folder, name)).then(
+            (stat) => stat.isFile(),
+            () => false,
+          ),
+        ),
+      )
+    ).some(Boolean);
+  const { listing, freshness } = shareRosters.observation(workspace.workspaceId);
   const linked =
-    !listing ||
-    (await workspaceShareMoves?.pending(workspace)) ||
-    listing.grants === null ||
-    listing.links.some(
-      ({ grant, ended }) =>
-        !ended &&
-        grant.status === "active" &&
-        grant.selector.kind === undefined &&
-        grant.selector.versionId === null &&
-        grant.selector.paths.some((path) => withinShareMove(path, from)),
-    );
-  if (linked) return workspaceShareMoves?.record(workspace, from, to);
+    freshness === "fresh" &&
+    listing &&
+    listing.grants !== null &&
+    !(await workspaceShareMoves?.pending(workspace))
+      ? listing.links.flatMap(({ grant, ended }) =>
+          !ended &&
+          grant.status === "active" &&
+          grant.selector.kind === undefined &&
+          grant.selector.versionId === null
+            ? grant.selector.paths.filter((path) => withinShareMove(path, from))
+            : [],
+        )
+      : [from];
+  for (const folder of new Set(linked))
+    if (await holdsApp(folder)) return workspaceShareMoves?.record(workspace, from, to);
 };
 function resumeShareMoves(workspace: EngineWorkspace): void {
   const entry = findWorkspace(workspace.workspaceId);
