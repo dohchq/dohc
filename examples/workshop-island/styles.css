@@ -110,6 +110,13 @@ body {
   pointer-events: none;
 }
 
+/* A narrow pane: the caption spans it, so it sits above the sound button. */
+@media (max-width: 520px) {
+  .island-caption {
+    bottom: 48px;
+  }
+}
+
 /* Where to look in dohc: a chip at the left edge, pointing at the sidebar. */
 .island-pointer {
   position: absolute;

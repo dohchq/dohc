@@ -243,6 +243,15 @@ export class Game {
     // A boat in reach takes you and whatever you carry; the gull may have a say on the way.
     const boat = this.boatInReach(line);
     if (boat) return this.gullWarns(held, this.island) ? undefined : this.board(boat);
+    this.putDown();
+  }
+
+  // What you carry goes in the water you face, or on the nearest place. A click on water or by a place does this
+  // even with a boat in reach; E, or a click on the boat, boards it.
+  putDown(): void {
+    const v = this.visitor;
+    const held = this.heldThing();
+    if (!held || v.crossing || v.swimming) return;
     const face = this.facingTile();
     const water = waterAt(face.x, face.y);
     if (water) return this.putIn(held, water);
@@ -415,7 +424,7 @@ export class Game {
     if (!edge) return false;
     return this.walkTo(edge.stand, () => {
       this.faceToward(edge.face);
-      this.interact();
+      this.putDown();
     });
   }
 

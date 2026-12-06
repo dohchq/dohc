@@ -777,6 +777,9 @@ describe("Workshop Island keeper", () => {
     expect(notice(fire, (play) => play.move(flame, "pack").move(flame, "bank"))).toBe("tree-fire");
     const early = new Play().rewrite(LINES.embers, "stone");
     expect(notice(early, (play) => play.move(LINES.key, "gate"))).toBe("embers-early");
+    // Embers gone and the compass burnt too: nothing was saved, so the keeper doesn't say it was.
+    const burned = new Play().rewrite(LINES.compass, "ash").rewrite(LINES.embers, "ash");
+    expect(notice(burned, (play) => play.move(LINES.key, "gate"))).not.toBe("embers-early");
     const rules = withFlags({ raft: { floats: true, carries: true, art: "boat" } });
     expect(notice(new Play(seeds(), rules), (play) => play.write("raft"))).toBe("boat");
     const copy = new Play().write("key");
@@ -802,27 +805,32 @@ describe("Workshop Island keeper", () => {
       "gull-fed",
       "gull-took",
     ]);
-    const drift = {
-      kind: "move",
-      line: 20,
-      version: 1,
-      from: "strait-3",
-      to: "islet-shore",
-      law: "water",
-    } as const;
-    const washed = (word: string) =>
+    const washed = (word: string, from: string, to: string) =>
       stepReaction(
-        drift,
+        { kind: "move", line: 20, version: 1, from, to, law: "water" },
         "drift",
         word,
-        { line: 20, word, where: "islet-shore", version: 1 },
+        { line: 20, word, where: to, version: 1 },
         world,
       );
-    expect([washed("lantern"), washed("plank")]).toEqual(["light-home", null]);
-    const out = { kind: "rewrite", line: 20, version: 2, word: "ash", law: "out" } as const;
-    const ash = (where: string) =>
-      stepReaction(out, "burn", "embers", { line: 20, word: "ash", where, version: 2 }, world);
-    expect([ash("beach"), ash("shelf")]).toEqual(["embers-out", null]);
+    expect([
+      washed("lantern", "bay", "beach"),
+      washed("plank", "bay", "beach"),
+      washed("lantern", "strait-3", "islet-shore"),
+    ]).toEqual(["light-home", null, "light-home"]);
+    const ash = (law: "out" | "doused", where: string) =>
+      stepReaction(
+        { kind: "rewrite", line: 20, version: 2, word: "ash", law },
+        "burn",
+        "embers",
+        { line: 20, word: "ash", where, version: 2 },
+        world,
+      );
+    expect([ash("out", "beach"), ash("out", "shelf"), ash("doused", "bay")]).toEqual([
+      "embers-out",
+      null,
+      "doused",
+    ]);
     // Undo edit on the embers: the shelf burns again and settles back to ash, so only the write shows it.
     const undo = {
       kind: "rewrite",

@@ -143,6 +143,16 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, and read b
   ).rejects.toMatchObject({
     refusal: { code: "invalid_input" },
   });
+  // Gull Rock and the sea floors take only what the water or the visitor's hands bring, as the laws move things.
+  const refused = (from: string, to: string) =>
+    expect(invoke("move", { line: 2, version: plank.version, from, to })).rejects.toMatchObject({
+      refusal: { code: "invalid_input" },
+    });
+  await refused("bay", "nest");
+  await refused("bay", "strait-floor-1");
+  await invoke("move", { line: 2, version: plank.version, from: "bay", to: "ledge" });
+  await refused("ledge", "bay-floor");
+  await invoke("move", { line: 2, version: plank.version, from: "ledge", to: "bay" });
 
   const tree = await line(13);
   await invoke("rewrite", {

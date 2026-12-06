@@ -156,6 +156,7 @@ export const BOTTLES: readonly BottleLines[] = [
     hints: [
       "Heavy things fall off the ledge. That's a law.",
       "Laws live in world.json. Take heavy off bell, then approve it.",
+      "A fed gull won't fetch a bell. It still takes food. Make that the bell.",
     ],
     solved: "Hear that? Rings all the way to the workshop.",
   },
@@ -164,7 +165,7 @@ export const BOTTLES: readonly BottleLines[] = [
     hints: [
       "Send something up, then light it.",
       "Bread burns. Not everything tasty does.",
-      "A fed gull won't fetch shiny things. Fire first, then dinner.",
+      "A hungry gull takes shiny things. A fed one still takes food. Light whatever it took.",
     ],
     solved: "Fire and a fish. That gull lives better than me.",
   },
@@ -216,6 +217,7 @@ const REACTIONS: Readonly<Record<string, string>> = {
   swim: "Splash. Back to the shore with you.",
   "tree-fire": "Still soaked from the storm. Fire won't take. Change what it is.",
   "embers-out": "Embers go out on wet sand. Something that stays lit.",
+  doused: "Water puts fire out. Light it once it's there.",
   "toy-sun": "Bright. Small, though. It'll do.",
   "first-light": "There. Now I can see you.",
   drift: "Stream's quick. Floating things go where it goes.",
@@ -225,7 +227,7 @@ const REACTIONS: Readonly<Record<string, string>> = {
   empty: "Nothing there to pick up.",
   far: "Out of reach from here.",
   moved: "That moved without anyone carrying it. Somebody wrote it there.",
-  "nest-broke": "That's a stone now. The gull won't like it.",
+  "nest-broke": "The nest's just sticks now. The gull won't like it.",
   "compass-back": "My compass! History keeps everything, you know. I mostly don't.",
   "not-own": "A copy. Looks right. The island knows its own.",
   "map-back": "The map. Look. The old causeway, under the strait.",
@@ -290,6 +292,7 @@ export function stepReaction(
     return "boat-bay";
   const shore = thing && isShore(thing.where);
   if (write.kind === "rewrite" && write.law === "out" && shore) return "embers-out";
+  if (write.kind === "rewrite" && write.law === "doused") return "doused";
   // Embers written back on the shelf catch it again before the next settled look, so the write itself tells.
   if (
     write.kind === "rewrite" &&
@@ -329,7 +332,12 @@ export function noticeChange(before: Island, after: Island): string | null {
   if (copies(after) > copies(before)) return "not-own";
   const fireAtBank = (island: Island) => island.at("bank").some((thing) => island.is(thing, "hot"));
   if (after.bankBlocked && fireAtBank(after) && !fireAtBank(before)) return "tree-fire";
-  if (!before.gateOpen && after.gateOpen && word(after, LINES.embers) !== "embers")
+  if (
+    !before.gateOpen &&
+    after.gateOpen &&
+    word(after, LINES.embers) !== "embers" &&
+    word(after, LINES.compass) === "compass"
+  )
     return "embers-early";
   if (word(before, LINES.compass) === "ash" && word(after, LINES.compass) === "compass")
     return "compass-back";

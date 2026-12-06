@@ -692,6 +692,20 @@
   ]);
   // The sky's line decides day and night. It never moves, and nothing moves into the sky.
   const SKY = 6;
+  // Things reach Gull Rock only from open water or the visitor's hands, and a sea floor only from the water above
+  // it, the way the laws move them. Nothing is put in the nest. Keep in step with game/laws.ts.
+  const FLOOR_UNDER = {
+    bay: "bay-floor",
+    "strait-1": "strait-floor-1",
+    "strait-2": "strait-floor-2",
+    "strait-3": "strait-floor-3",
+  };
+  function reaches(from, to) {
+    if (to === "nest") return false;
+    if (to === "ledge") return own(FLOOR_UNDER, from) || from === "pack";
+    if (!Object.values(FLOOR_UNDER).includes(to)) return true;
+    return own(FLOOR_UNDER, from) && FLOOR_UNDER[from] === to;
+  }
   const generatedRewrite = globalThis.operations.rewrite;
 
   function ownerOnly(ctx) {
@@ -758,6 +772,8 @@
       input.line === VISITOR ? own(SHORE_OF, input.to) : input.line !== SKY && SPOTS.has(input.to);
     if (!allowed || input.to === input.from)
       ctx.refuse("invalid_input", "That isn't a place on the island.");
+    if (!reaches(input.from, input.to))
+      ctx.refuse("invalid_input", "Only the sea or the gull puts things there.");
     const current = ctx.db.query('SELECT "place","_record_version" FROM "things" WHERE "line"=?', [
       input.line,
     ])[0];

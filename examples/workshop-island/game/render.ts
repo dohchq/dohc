@@ -292,7 +292,8 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     if (sign(effect)) drawEffect(ctx, effect, now, light, frame.reducedMotion);
   // The focus ring stays; its label shows only when it says what E would pick up.
   const named = held || frame.ending ? null : focus;
-  if (frame.labels || named !== null) drawLabels(ctx, game, frame.labels, named, light, now);
+  const all = frame.labels && !frame.ending;
+  if (all || named !== null) drawLabels(ctx, game, all, named, light, now);
 
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   drawSky(ctx, game.world, island, light, width, now, frame.reducedMotion);

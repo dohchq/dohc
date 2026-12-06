@@ -130,6 +130,7 @@ function logOf(rows: readonly Row[] | undefined): Logged[] | null {
 
 const LAWS_TEXT = JSON.stringify(worldJson);
 const WORLD: World = parseWorld(LAWS_TEXT);
+const MOVED = reaction("moved");
 
 function agentRequest(word: string): string {
   return `Teach Workshop Island the word "${word}". In the island's folder, add "${word}" to the words in world.json with the flags it should have and art drawn in the palette, like the raft example at the top. Then I'll approve the change.`;
@@ -201,6 +202,8 @@ function App() {
     lines: new Set<number>(),
     autoHinted: false,
     pointerShown: false,
+    // The keeper has said why a thrown light came back.
+    toldCurrent: false,
     scene: "",
     bottles: null as Bottles | null,
     bottleKey: "",
@@ -394,14 +397,25 @@ function App() {
         const far = Math.hypot(step.to.x - state.camera.x, step.to.y - state.camera.y) > 150;
         const held = state.focus?.full && g.now < state.focus.until;
         if (far && !held) state.focus = { x: step.to.x, y: step.to.y, until: g.now + 1400 };
-        // Something you did makes a reaction still waiting about the moment before old news.
-        if (write.law === "visitor") state.queue = state.queue.filter((line) => line.beat !== null);
-        const topic = stepReaction(write, step.motion, step.fromWord, g.thing(write.line), WORLD);
-        if (topic) say(reaction(topic));
+        // Something you did makes a reaction still waiting about the moment before old news. A note that this
+        // very change came from outside the island isn't old.
+        if (write.law === "visitor")
+          state.queue = state.queue.filter((line) => line.beat !== null || line.text === MOVED);
+        let topic = stepReaction(write, step.motion, step.fromWord, g.thing(write.line), WORLD);
+        // A light washing home is worth a word once, while a bottle wants something on Gull Rock.
+        if (topic === "light-home") {
+          const asked = state.bottles?.open && state.bottles.message?.rock;
+          topic = asked && !state.toldCurrent ? topic : null;
+          if (topic) state.toldCurrent = true;
+        }
+        if (write.kind === "rewrite" && write.law === "visitor" && !kindOf(WORLD, write.word).known)
+          say(reaction("parcel", write.word));
+        else if (topic) say(reaction(topic));
         break;
       }
       case "say":
-        if (event.topic === "board") say(BOARD, false, state.beat);
+        // The board reads until you do something; it never holds up what the island says next.
+        if (event.topic === "board") say(BOARD, true);
         else say(reaction(event.topic, event.detail), true);
         break;
       case "sfx":
@@ -753,13 +767,17 @@ function App() {
     }
     if (now.open?.line !== last?.open?.line) state.hint = 0;
     if (now.open) setResult(null);
-    // A message on Gull Rock comes true there: the view goes to the rock while the bottle empties.
+    // A message on Gull Rock comes true there: the view goes to the rock while the bottle empties, and stays
+    // until the keeper has said so.
     const g = game.current;
-    if (g && now.message?.rock && now.next?.op === "empty" && last?.next?.op !== "empty") {
-      const rock = SPOT_TILES.ledge;
-      state.focus = { x: rock.x * TILE + 8, y: rock.y * TILE + 8, until: g.now + 1800, full: true };
-    }
+    const rock = SPOT_TILES.ledge;
+    const toRock = (ms: number) => {
+      if (g)
+        state.focus = { x: rock.x * TILE + 8, y: rock.y * TILE + 8, until: g.now + ms, full: true };
+    };
+    if (now.message?.rock && now.next?.op === "empty" && last?.next?.op !== "empty") toRock(1800);
     if (last && now.read > last.read) {
+      if (MESSAGES[now.read - 1]!.rock) toRock(2500);
       const solved = BOTTLES[now.read - 1]!.solved;
       say(now.read === MESSAGES.length ? [solved, BOTTLES_DONE] : solved, true);
       const took = now.took[now.read - 1] ?? 0;
@@ -938,7 +956,7 @@ function App() {
       return;
     }
     // While carrying, a click on water walks to the edge and throws; a click by a place puts the thing there.
-    const walked = g.walkTo(hit.tile, held && g.placesAt(hit.tile) ? () => g.interact() : null);
+    const walked = g.walkTo(hit.tile, held && g.placesAt(hit.tile) ? () => g.putDown() : null);
     mark(g, hit.tile, walked || g.throwToward(hit.tile));
   };
 
