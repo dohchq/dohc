@@ -4,7 +4,7 @@ import {
   type DirectConversation,
   type DirectMessagePage,
 } from "@dohc/security-contract/direct-messages";
-import { mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rmdir, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { atomicWriteFile } from "../atomicReplaceFile";
 
@@ -12,6 +12,7 @@ export const DIRECT_CACHE_MAX_CONVERSATIONS = 200;
 export const DIRECT_CACHE_MAX_MESSAGES_PER_CONVERSATION = 50;
 
 const SCOPE_RE = /^[0-9a-f]{64}$/u;
+const CACHE_FILE_RE = /^[0-9a-f]{64}\.json$/u;
 
 export interface DirectCacheSnapshot {
   // `null` means no conversation list has been saved yet (distinct from an empty list `[]`).
@@ -83,8 +84,54 @@ export function createDirectCacheStore(options: { directory(): string }): Direct
     if (!SCOPE_RE.test(scope)) throw new Error("invalid direct cache scope");
     return join(resolve(options.directory()), `${scope}.json`);
   };
+  const assertRealDirectory = async (dir: string): Promise<boolean> => {
+    let stats;
+    try {
+      stats = await lstat(dir);
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === "ENOENT") return false;
+      throw error;
+    }
+    if (stats.isSymbolicLink() || !stats.isDirectory()) {
+      throw new Error("direct cache directory is not a real directory");
+    }
+    return true;
+  };
+  const purgeCacheFiles = async (dir: string, keepFile: string | null): Promise<void> => {
+    if (!(await assertRealDirectory(dir))) return;
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (
+        entry.name === keepFile ||
+        !CACHE_FILE_RE.test(entry.name) ||
+        !entry.isFile() ||
+        entry.isSymbolicLink()
+      ) {
+        continue;
+      }
+      const filePath = join(dir, entry.name);
+      let entryStats;
+      try {
+        entryStats = await lstat(filePath);
+      } catch (error) {
+        if ((error as { code?: string } | null)?.code === "ENOENT") continue;
+        throw error;
+      }
+      if (!entryStats.isFile() || entryStats.isSymbolicLink()) continue;
+      try {
+        await unlink(filePath);
+      } catch (error) {
+        if ((error as { code?: string } | null)?.code !== "ENOENT") throw error;
+      }
+    }
+    if (keepFile === null) {
+      await rmdir(dir).catch(() => undefined);
+    }
+  };
   const readUnsafe = async (scope: string): Promise<DirectCacheSnapshot | null> => {
     try {
+      const dir = resolve(options.directory());
+      if (!(await assertRealDirectory(dir))) return null;
       return parseSnapshot(await readFile(fileFor(scope), "utf8"));
     } catch {
       return null;
@@ -97,12 +144,11 @@ export function createDirectCacheStore(options: { directory(): string }): Direct
   ): Promise<void> => {
     if (!isCurrent()) return;
     const dir = resolve(options.directory());
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    const keepFile = `${scope}.json`;
-    for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
-      if (entry.name !== keepFile && entry.name.endsWith(".json"))
-        await rm(join(dir, entry.name), { force: true }).catch(() => undefined);
+    if (!(await assertRealDirectory(dir))) {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      await assertRealDirectory(dir);
     }
+    await purgeCacheFiles(dir, `${scope}.json`);
     if (!isCurrent()) return;
     await atomicWriteFile(fileFor(scope), JSON.stringify({ version: 1, ...snapshot }));
   };
@@ -141,29 +187,17 @@ export function createDirectCacheStore(options: { directory(): string }): Direct
       }),
     reconcileScope: (keepScope) =>
       enqueue(async () => {
-        const dir = resolve(options.directory());
-        if (keepScope === null) {
-          await rm(dir, { recursive: true, force: true });
-          return;
+        if (keepScope !== null && !SCOPE_RE.test(keepScope)) {
+          throw new Error("invalid direct cache scope");
         }
-        if (!SCOPE_RE.test(keepScope)) throw new Error("invalid direct cache scope");
-        const keepFile = `${keepScope}.json`;
-        let entries;
-        try {
-          entries = await readdir(dir, { withFileTypes: true });
-        } catch (error) {
-          if ((error as { code?: string } | null)?.code === "ENOENT") return;
-          throw error;
-        }
-        for (const entry of entries) {
-          if (entry.name !== keepFile) {
-            await rm(join(dir, entry.name), { recursive: true, force: true });
-          }
-        }
+        await purgeCacheFiles(
+          resolve(options.directory()),
+          keepScope === null ? null : `${keepScope}.json`,
+        );
       }),
     wipeAll: () =>
       enqueue(async () => {
-        await rm(resolve(options.directory()), { recursive: true, force: true });
+        await purgeCacheFiles(resolve(options.directory()), null);
       }),
   };
 }

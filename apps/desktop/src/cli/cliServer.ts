@@ -3398,6 +3398,7 @@ async function dispatchDirect(
       return { ok: true as const, viewerId, conversations, ...(offline ? { offline: true } : {}) };
     }
     const viewer = await direct.activeViewer();
+    if (agentRunning()) return { ok: false as const, reason: DIRECT_RUN_REFUSED };
     if (request.verb === "directRead") {
       const { conversationId, messages, more, offline } = await direct.history(
         viewer,

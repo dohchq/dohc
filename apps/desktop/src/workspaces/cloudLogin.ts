@@ -134,6 +134,17 @@ async function adoptCredentialTransition(
   if (failures.length > 0) throwTransitionFailures(failures);
 }
 
+export async function settleStartupAccountCaches(options: {
+  cleanupSiblingCaches(): Promise<void>;
+  reconcileDirectCache(): Promise<void>;
+}): Promise<void> {
+  try {
+    await options.cleanupSiblingCaches();
+  } finally {
+    await options.reconcileDirectCache();
+  }
+}
+
 export interface CloudLogoutTransitionOptions {
   clearCachedCredentials(): void;
   logout(): Promise<void>;

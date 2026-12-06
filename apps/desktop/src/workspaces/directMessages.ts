@@ -144,10 +144,7 @@ function isOfflineFallbackError(error: unknown): boolean {
   if (error.failure === "unreachable") return true;
   return (
     error.failure === "refused" &&
-    (error.status === 502 ||
-      error.status === 503 ||
-      error.status === 504 ||
-      error.code === "server_busy")
+    (error.status === 502 || error.status === 503 || error.status === 504)
   );
 }
 

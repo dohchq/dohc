@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import {
   adoptCompletedCloudLoginSession,
   createCloudLogin,
   runCloudLogoutTransition,
+  settleStartupAccountCaches,
   type CloudLoginStore,
   type InvalidSessionMarker,
 } from "./cloudLogin";
@@ -619,5 +620,76 @@ describe("desktop direct message offline cache", () => {
         status,
       });
     }
+  });
+
+  it("still wipes direct cache on signed-out startup when sibling cleanup throws (Sol B3)", async () => {
+    const dir = await makeTempDir();
+    const cache = createDirectCacheStore({ directory: () => dir });
+    const annScope = directScope(ANN);
+    await cache.writeConversations(annScope, [conv("c1", msg(1, "ann-secret"))], () => true);
+    expect(await cache.read(annScope)).not.toBeNull();
+
+    const signedOutService = createDirectMessages<Account>({
+      credentials: async () => null,
+      sessionGeneration: () => 1,
+      cache,
+      relayResponse: async () => {
+        throw new TypeError("fetch failed");
+      },
+      changed: () => undefined,
+      listedChanged: () => undefined,
+    });
+
+    const siblingError = Object.assign(new Error("EEXIST: collection cache locked"), {
+      code: "EEXIST",
+    });
+    await expect(
+      settleStartupAccountCaches({
+        cleanupSiblingCaches: async () => {
+          throw siblingError;
+        },
+        reconcileDirectCache: () => signedOutService.reconcileStartup(null),
+      }),
+    ).rejects.toThrow("EEXIST");
+
+    expect(await cache.read(annScope)).toBeNull();
+  });
+
+  it("never follows junctions or deletes unknown files during reconcileScope and rejects symlinked cache roots (Sol B6)", async () => {
+    const dir = await makeTempDir();
+    const externalDir = await makeTempDir();
+    const preciousFile = join(externalDir, "precious.txt");
+    await writeFile(preciousFile, "keep-me", "utf8");
+
+    const cache = createDirectCacheStore({ directory: () => dir });
+    const annScope = directScope(ANN);
+    const beaScope = directScope(BEA);
+    await cache.writeConversations(annScope, [conv("c1", msg(1, "stale-ann"))], () => true);
+    await writeFile(join(dir, "notes.txt"), "unknown-file", "utf8");
+    const junctionPath = join(dir, "ext-link");
+    await symlink(externalDir, junctionPath, process.platform === "win32" ? "junction" : "dir");
+
+    await cache.reconcileScope(beaScope);
+
+    // Stale recognized scope file is removed, while unknown files and junction target stay untouched.
+    expect(await cache.read(annScope)).toBeNull();
+    expect(await readFile(preciousFile, "utf8")).toBe("keep-me");
+    expect(await readFile(join(dir, "notes.txt"), "utf8")).toBe("unknown-file");
+    expect((await readdir(dir)).sort()).toEqual(["ext-link", "notes.txt"]);
+
+    // Full wipe also never follows junctions or removes unknown files.
+    await cache.writeConversations(beaScope, [conv("c2", msg(2, "stale-bea"))], () => true);
+    await cache.wipeAll();
+    expect(await cache.read(beaScope)).toBeNull();
+    expect(await readFile(preciousFile, "utf8")).toBe("keep-me");
+
+    // If the cache directory itself is a junction/symlink, refuse reconciliation and fail closed.
+    const parent = await makeTempDir();
+    const symlinkedRoot = join(parent, "direct-cache");
+    await mkdir(externalDir, { recursive: true });
+    await symlink(externalDir, symlinkedRoot, process.platform === "win32" ? "junction" : "dir");
+    const badCache = createDirectCacheStore({ directory: () => symlinkedRoot });
+    await expect(badCache.reconcileScope(null)).rejects.toThrow("not a real directory");
+    expect(await readFile(preciousFile, "utf8")).toBe("keep-me");
   });
 });

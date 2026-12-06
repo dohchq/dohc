@@ -256,7 +256,7 @@ describe("CLI direct message verbs", () => {
     expect(h.direct.list).not.toHaveBeenCalled();
   });
 
-  it("rechecks anyAgentRun after awaiting settings opt-in (B1 TOCTOU)", async () => {
+  it("rechecks anyAgentRun after awaiting settings opt-in and activeViewer lookup (B1/B5 TOCTOU)", async () => {
     const h = makeHarness({ allowed: true });
     let releaseAllowed!: (value: boolean) => void;
     h.direct.allowed = vi.fn(
@@ -274,6 +274,30 @@ describe("CLI direct message verbs", () => {
       result: { ok: false, reason: expect.stringMatching(/agent run/i) },
     });
     expect(h.direct.list).not.toHaveBeenCalled();
+
+    // Sol B5: also recheck after activeViewer() awaits disk I/O before executing read/write.
+    h.setRunning(false);
+    h.direct.allowed = vi.fn(() => true);
+    let releaseViewer!: (viewer: { viewerId: string; scope: string }) => void;
+    h.direct.activeViewer = vi.fn(
+      () =>
+        new Promise<{ viewerId: string; scope: string }>((resolve) => {
+          releaseViewer = resolve;
+        }),
+    );
+    const pendingRead = h.send("directRead", {
+      cwd: "/outside",
+      actor: "human",
+      conversationId: "conv_1",
+    });
+    await vi.waitFor(() => expect(releaseViewer).toBeDefined());
+    h.setRunning(true);
+    releaseViewer({ viewerId: "ann", scope: "c".repeat(64) });
+    expect(await pendingRead).toMatchObject({
+      ok: true,
+      result: { ok: false, reason: expect.stringMatching(/agent run/i) },
+    });
+    expect(h.direct.history).not.toHaveBeenCalled();
   });
 
   it("refuses when signed out", async () => {
