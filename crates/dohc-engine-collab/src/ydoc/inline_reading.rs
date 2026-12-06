@@ -54,14 +54,6 @@ pub(super) fn read_sequence_inline(text: &str, paragraph: bool) -> Option<Vec<In
     Some(pieces)
 }
 
-pub(super) fn reads_inline_math(text: &str) -> bool {
-    read_sequence_inline(text, true).is_some_and(|pieces| {
-        pieces
-            .iter()
-            .any(|piece| matches!(piece, InlinePiece::Atom("mathInline", _)))
-    })
-}
-
 pub(super) fn read_table_inline(text: &str) -> Option<Vec<InlinePiece>> {
     let (pieces, written) = read_and_write(text, true, Reading::Table)?;
     if pieces.iter().any(|piece| {
@@ -209,6 +201,7 @@ fn replaced_references(text: &str, decode: bool) -> String {
 }
 
 fn unsure_piece(piece: &InlinePiece, math: bool, breaks: bool) -> bool {
+    let unsafe_attribute = |text: &str| unsure_syntax(text, false);
     match piece {
         InlinePiece::Text(run) => {
             (!run.marks.iter().any(|mark| mark.kind == MarkKind::Code)
@@ -216,18 +209,14 @@ fn unsure_piece(piece: &InlinePiece, math: bool, breaks: bool) -> bool {
                     || unsure_syntax(&replaced_references(&run.text, false), math)))
                 || run.marks.iter().any(|mark| {
                     mark.kind == MarkKind::Link
-                        && ["href", "title"].iter().any(|key| {
-                            mark.attrs[key]
-                                .as_str()
-                                .is_some_and(|text| unsure_syntax(text, false))
-                        })
+                        && ["href", "title"]
+                            .iter()
+                            .any(|key| mark.attrs[key].as_str().is_some_and(unsafe_attribute))
                 })
         }
-        InlinePiece::Atom("image", attrs) => attrs.values().any(|value| {
-            value
-                .as_str()
-                .is_some_and(|text| unsure_syntax(text, false))
-        }),
+        InlinePiece::Atom("image", attrs) => attrs
+            .values()
+            .any(|value| value.as_str().is_some_and(unsafe_attribute)),
         InlinePiece::Atom(_, _) | InlinePiece::HardBreak => false,
     }
 }
@@ -555,8 +544,7 @@ fn inline_math_end(src: &[u16], work: &mut usize) -> Read<Option<usize>> {
                 return Ok((nonspace(src[at - 1])
                     && !src
                         .get(at + 1)
-                        .and_then(|&unit| ascii(unit))
-                        .is_some_and(|byte| byte.is_ascii_digit()))
+                        .is_some_and(|unit| (0x30..=0x39).contains(unit)))
                 .then_some(at));
             }
             _ => at += 1,
@@ -574,8 +562,11 @@ fn hard_break(src: &[u16]) -> Option<usize> {
     } else {
         return None;
     };
-    (src.get(marker) == Some(&0x0a) && src[marker + 1..].iter().copied().any(nonspace))
-        .then_some(marker + 1)
+    (src.get(marker) == Some(&0x0a)
+        && src[marker + 1..]
+            .iter()
+            .any(|&unit| char::from_u32(u32::from(unit)).is_none_or(|ch| !is_js_whitespace(ch))))
+    .then_some(marker + 1)
 }
 
 fn email_unit(unit: u16) -> bool {

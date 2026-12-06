@@ -4370,6 +4370,7 @@ fn parse_markdown_blocks_at<'src>(
     // Find fence closers once; repeated unclosed openers must not rescan the body.
     let mut closers = None;
     let mut next_closer = 0;
+    let mut setext_checked_until = 0;
     while index < lines.len() {
         let line = lines[index];
         if blank_line(line) {
@@ -4652,10 +4653,27 @@ fn parse_markdown_blocks_at<'src>(
                     _ => *refused = true,
                 }
             }
+            if sequence_fold && closed_math(&lines[index..]).is_some() {
+                setext_checked_until = index.max(setext_checked_until);
+                while let Some(&after) = lines.get(setext_checked_until) {
+                    if setext_underline(after, true).is_some() {
+                        *refused = true;
+                        break;
+                    }
+                    let block = block_start(after, true, false);
+                    if blank_line(after)
+                        || matches!(block, Some("heading" | "quote" | "fence" | "code"))
+                        || (block == Some("list") && after.trim_start_matches(' ').contains(' '))
+                    {
+                        break;
+                    }
+                    setext_checked_until += 1;
+                }
+                break;
+            }
             if blank_line(next)
                 || thematic_break(next)
                 || markdown_fence(next, source_fences).is_some()
-                || (sequence_fold && closed_math(&lines[index..]).is_some())
                 || if sequence_fold {
                     quote_marker(next).is_some()
                 } else {
@@ -4683,11 +4701,11 @@ fn parse_markdown_blocks_at<'src>(
         let mut paragraph = para.join("\n");
         let code_spans = inline_code_spans(&paragraph);
         let multiline_link = sequence_fold && multiline_wikilink(&paragraph, &code_spans);
-        let inline_math = sequence_fold
+        let inline_read = sequence_fold
             && paragraph.contains('$')
             && (multiline_link || paragraph.contains("&#"))
-            && inline_reading::reads_inline_math(&paragraph);
-        if multiline_link && !inline_math {
+            && inline_reading::read_sequence_inline(&paragraph, true).is_some();
+        if multiline_link && !inline_read {
             *refused = true;
             break;
         }
@@ -4699,7 +4717,7 @@ fn parse_markdown_blocks_at<'src>(
         } else {
             &code_spans
         };
-        if !inline_math
+        if !inline_read
             && reading != MarkdownReading::Source
             && paragraph.contains("&#")
             && !may_seal_a_reference(&paragraph, trusted_spans)
@@ -4755,7 +4773,7 @@ fn parse_markdown_blocks_at<'src>(
                 .collect::<Vec<_>>()
                 .join("\n");
         }
-        if !inline_math && paragraph.contains("&#") {
+        if !inline_read && paragraph.contains("&#") {
             for span in inline_code_spans(&paragraph).into_iter().rev() {
                 let normalized = paragraph[span.clone()].replace('\n', " ");
                 paragraph.replace_range(span, &normalized);
@@ -4772,10 +4790,8 @@ fn closed_math(lines: &[&str]) -> Option<(String, usize)> {
         .strip_prefix("$$")
         .filter(|_| lines[0].len() - first.len() <= 3)?;
     let mut tex = String::new();
-    for (index, line) in std::iter::once(first_tex)
-        .chain(lines[1..].iter().copied())
-        .enumerate()
-    {
+    let tail = std::iter::once(first_tex).chain(lines[1..].iter().copied());
+    for (index, line) in tail.enumerate() {
         if let Some((prefix, tail)) = line.split_once("$$") {
             tex.push_str(prefix);
             return tail.is_empty().then_some((tex, index + 1));
@@ -4801,11 +4817,12 @@ fn multiline_wikilink(text: &str, code_spans: &[std::ops::Range<usize>]) -> bool
     let mut at = 0;
     while at < bytes.len() {
         while spans.next_if(|span| span.end <= at).is_some() {}
-        if wiki.is_none() {
-            if let Some(span) = spans.peek().filter(|span| span.contains(&at)) {
-                at = span.end;
-                continue;
-            }
+        if let Some(span) = spans
+            .peek()
+            .filter(|span| wiki.is_none() && span.contains(&at))
+        {
+            at = span.end;
+            continue;
         }
         if bytes[at] == b'\\' {
             at += 2;

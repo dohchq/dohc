@@ -385,6 +385,32 @@ fn held_source_leaves_the_note_untouched_until_a_supported_save() {
 }
 
 #[test]
+fn display_math_does_not_split_an_ambiguous_setext_heading() {
+    // Marked tries Setext before the paragraph scan finds display math.
+    let doc = seeded(2, "Before\n");
+    let before = doc.encode_full_state();
+    for source in [
+        "Heading\n$$x$$\n---\n",
+        "Heading\n$$\nx\n$$\nother text\n===\n",
+        "- Heading\n  $$x$$\n  ---\n",
+        "> [!note]\n> Heading\n> $$x$$\n> ===\n",
+    ] {
+        assert!(
+            matches!(
+                doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some("Before\n")),
+                Err(CollabError::MarkdownNotRepresentable)
+            ),
+            "{source:?}"
+        );
+        assert_eq!(doc.encode_full_state(), before);
+    }
+    let saved = "Heading\n$$x$$\n\nOther\n---\n";
+    doc.fold_outside_save_derived(ContentKind::Richdoc, saved, Some("Before\n"))
+        .unwrap();
+    assert_eq!(reading(&doc).unwrap().0["content"][1]["type"], "mathBlock");
+}
+
+#[test]
 fn a_fence_with_lone_carriage_returns_keeps_its_tab_and_source() {
     let doc = seeded(2, "Before\n");
     let source = "```text\r\tkeep this tab\r```\r";
