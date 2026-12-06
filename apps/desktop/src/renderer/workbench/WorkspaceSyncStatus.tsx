@@ -45,13 +45,23 @@ function Dot(props: { kind: DotKind }) {
   switch (props.kind) {
     // A server status light: green once a server has the work, grey when
     // only this computer does, an orange ring while a sync is under way.
+    // A contrast theme repaints backgrounds as the panel, so the filled dots
+    // take system colors there.
     case "synced":
       return (
-        <span aria-hidden data-dot="synced" className="size-1.5 shrink-0 rounded-full bg-success" />
+        <span
+          aria-hidden
+          data-dot="synced"
+          className="size-1.5 shrink-0 rounded-full bg-success forced-colors:bg-[CanvasText] forced-colors:forced-color-adjust-none"
+        />
       );
     case "saved":
       return (
-        <span aria-hidden data-dot="saved" className="size-1.5 shrink-0 rounded-full bg-subtle" />
+        <span
+          aria-hidden
+          data-dot="saved"
+          className="size-1.5 shrink-0 rounded-full bg-subtle forced-colors:bg-[GrayText] forced-colors:forced-color-adjust-none"
+        />
       );
     case "ring":
       return (
