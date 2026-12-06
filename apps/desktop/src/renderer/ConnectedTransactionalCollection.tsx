@@ -73,6 +73,7 @@ export interface ConnectedTransactionalCollectionProps {
   workspaceId: string;
   datasetPath: string;
   tableId: string;
+  icon?: string;
   onError(fallback: string, error: unknown, retry?: (() => void) | null, identity?: string): void;
   /** Keeps Collections that no computer keeps yet on this one, then runs `then`. */
   onKeepCollections?(then: () => void): void;
@@ -112,26 +113,29 @@ export function ConnectedTransactionalCollection(props: ConnectedTransactionalCo
     />
   );
 }
-function ScopedCollection({
-  workspaceId,
-  datasetPath,
-  tableId,
-  onError: reportError,
-  onKeepCollections,
-  onSettled,
-  onFormCreated,
-  onLifecycleChanged,
-  onNotice,
-  onOpenFile,
-  onOpenScheduleSettings,
-  historyRequest,
-  onHistoryShown,
-  initialOpenRecord,
-  onOpenRecordChange,
-  initialRecordPanelWidth,
-  onRecordPanelWidthChange,
-  role = "owner",
-}: ConnectedTransactionalCollectionProps) {
+function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
+  const {
+    workspaceId,
+    datasetPath,
+    tableId,
+    icon,
+    onError: reportError,
+    onKeepCollections,
+    onSettled,
+    onFormCreated,
+    onLifecycleChanged,
+    onNotice,
+    onOpenFile,
+    onOpenScheduleSettings,
+    historyRequest,
+    onHistoryShown,
+    initialOpenRecord,
+    onOpenRecordChange,
+    initialRecordPanelWidth,
+    onRecordPanelWidthChange,
+    role = "owner",
+  } = props;
+  const hasListingIcon = Object.hasOwn(props, "icon");
   const owner = role === "owner",
     governs = role !== "member",
     reviewer = owner ? "owner" : governs ? "admin" : "former-admin";
@@ -633,6 +637,7 @@ function ScopedCollection({
     workspaceId,
     dataset,
     tableId,
+    externalIcon: icon,
     onError,
     onNotice,
   });
@@ -927,6 +932,8 @@ function ScopedCollection({
           fieldMarks={automations.fieldMarks}
           onNotice={(message) => onNotice?.(message)}
           activeView={views?.active ?? null}
+          icon={hasListingIcon ? icon : views?.icon}
+          onSetIcon={views?.setIcon}
           views={views ?? undefined}
           onOpenSource={() => onOpenFile(datasetPath)}
           copy={copy}

@@ -34,7 +34,12 @@ export type HomeRowModel = {
   // The workspace path whose Explorer menu this row shows, its kind, and
   // whether the row is a folder-backed Home object (App, Collection, or
   // pinned folder) rather than an expandable Pages folder.
-  menu: { path: string; kind: "file" | "folder"; object?: true } | null;
+  menu: {
+    path: string;
+    kind: "file" | "folder";
+    object?: true;
+    dataCollection?: { datasetId: string; datasetPath: string; tableId: string };
+  } | null;
   // Pages folders and Collection groups fold; everything else is a leaf.
   folder: boolean;
   expanded: boolean;
@@ -56,6 +61,7 @@ export type DataCollection = {
   datasetPaths?: readonly string[];
   tableId: string;
   name: string;
+  icon?: string;
   archived?: boolean;
 };
 
@@ -224,6 +230,7 @@ export type HomeLookup = {
   files: ReadonlyMap<string, WorkspaceFileEntry>;
   folders: ReadonlySet<string>;
   collectionFolders: ReadonlySet<string>;
+  collectionIcons?: ReadonlyMap<string, string>;
   apps: ReadonlyMap<string, Pick<SitePackageInfo, "title" | "icon">>;
   dataCollections: readonly DataCollection[];
 };
@@ -255,7 +262,11 @@ function pinnedRow(path: string, lookup: HomeLookup): HomeRowModel | null {
   if (tab.kind === "collection") {
     const folder = tab.collectionPath;
     if (folder === null || !lookup.collectionFolders.has(folder)) return null;
-    return collectionRow(base, folder);
+    return collectionRow(
+      base,
+      folder,
+      lookup.collectionIcons?.get(folder) ?? lookup.files.get(`${folder}/collection.yaml`)?.icon,
+    );
   }
   if (tab.kind === "transactionalCollection") {
     const collection = lookup.dataCollections.find(
@@ -265,9 +276,13 @@ function pinnedRow(path: string, lookup: HomeLookup): HomeRowModel | null {
     return {
       ...base,
       label: collection.name,
-      glyph: { glyph: "collection", icon: undefined },
+      glyph: { glyph: "collection", icon: collection.icon },
       open: path,
-      menu: datasetMenu(tab.datasetPath),
+      menu: datasetMenu(tab.datasetPath, {
+        datasetId: collection.datasetId,
+        datasetPath: tab.datasetPath,
+        tableId: collection.tableId,
+      }),
     };
   }
   if (tab.kind !== "file") return null;
@@ -282,7 +297,12 @@ function pinnedRow(path: string, lookup: HomeLookup): HomeRowModel | null {
       menu: { path, kind: "folder", object: true },
     };
   }
-  if (lookup.collectionFolders.has(path)) return collectionRow(base, path);
+  if (lookup.collectionFolders.has(path))
+    return collectionRow(
+      base,
+      path,
+      lookup.collectionIcons?.get(path) ?? lookup.files.get(`${path}/collection.yaml`)?.icon,
+    );
   if (lookup.folders.has(path)) {
     return {
       ...base,
@@ -305,19 +325,25 @@ function pinnedRow(path: string, lookup: HomeLookup): HomeRowModel | null {
 
 // A dataset Collection's menu is its folder's. One kept at the workspace's
 // top has no folder of its own, so it has no menu.
-function datasetMenu(datasetPath: string): HomeRowModel["menu"] {
+function datasetMenu(
+  datasetPath: string,
+  dataCollection?: { datasetId: string; datasetPath: string; tableId: string },
+): HomeRowModel["menu"] {
   const folder = dirnameOf(datasetPath);
-  return folder ? { path: folder, kind: "folder", object: true } : null;
+  return folder
+    ? { path: folder, kind: "folder", object: true, ...(dataCollection ? { dataCollection } : {}) }
+    : null;
 }
 
 function collectionRow(
   base: Omit<HomeRowModel, "label" | "glyph" | "open" | "menu">,
   folder: string,
+  icon?: string,
 ): HomeRowModel {
   return {
     ...base,
     label: basenameOf(folder),
-    glyph: { glyph: "collection", icon: undefined },
+    glyph: { glyph: "collection", icon },
     open: collectionTabPath(folder),
     menu: { path: folder, kind: "folder", object: true },
   };
@@ -391,6 +417,7 @@ export function collectionRows(
   data: readonly DataCollection[],
   collectionFolders: ReadonlySet<string>,
   grouping?: CollectionGrouping,
+  collectionIcons?: ReadonlyMap<string, string>,
 ): HomeRowModel[] {
   const leaf = (parentKey: string, depth: number) => ({
     section: "collections" as const,
@@ -407,12 +434,19 @@ export function collectionRows(
         ...leaf(parentKey, depth),
         key: `${keyPrefix}${entry.datasetId}:${entry.tableId}`,
         label: entry.name,
-        glyph: { glyph: "collection", icon: undefined },
+        glyph: { glyph: "collection", icon: entry.icon },
         open:
           entry.datasetPath === null
             ? null
             : transactionalCollectionTabPath(entry.datasetPath, entry.tableId),
-        menu: entry.datasetPath === null ? null : datasetMenu(entry.datasetPath),
+        menu:
+          entry.datasetPath === null
+            ? null
+            : datasetMenu(entry.datasetPath, {
+                datasetId: entry.datasetId,
+                datasetPath: entry.datasetPath,
+                tableId: entry.tableId,
+              }),
         ...(entry.datasetPath === null
           ? unavailableWords(entry)
           : entry.archived
@@ -426,7 +460,11 @@ export function collectionRows(
         kind: "folder",
         path: folder,
         toRow: (parentKey, depth, keyPrefix) =>
-          collectionRow({ ...leaf(parentKey, depth), key: `${keyPrefix}${folder}/` }, folder),
+          collectionRow(
+            { ...leaf(parentKey, depth), key: `${keyPrefix}${folder}/` },
+            folder,
+            collectionIcons?.get(folder),
+          ),
       })),
   ];
   const flat = () => items.map((item) => item.toRow("collections", 1, "collections:"));

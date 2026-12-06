@@ -895,6 +895,7 @@ const CollectionFieldDefinitionSchema = Schema.Union([
 const CollectionSchemaSchema = mutableStruct({
   name: NullableString,
   description: NullableString,
+  icon: Schema.optionalKey(Schema.String),
   fields: Schema.mutable(Schema.Array(CollectionFieldDefinitionSchema)),
   views: Schema.mutable(
     Schema.Array(

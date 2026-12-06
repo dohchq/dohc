@@ -173,6 +173,8 @@ export interface TransactionalCollectionPageProps extends CollectionResources, R
   /** The fields switched-on automations set, by name, with those automations' names. */
   fieldMarks?: FieldMarks;
   activeView?: CollectionTableView | null;
+  icon?: string;
+  onSetIcon?(icon: string | undefined): void;
   /** What someone who can save views does with them. Without it, the tabs change the layout on this computer and save nothing. */
   views?: TransactionalViewControls;
   copy?: DatasetCopyStatus;
@@ -2777,6 +2779,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   return (
     <CollectionFrame
       name={table.name}
+      icon={props.icon}
+      onSetIcon={props.onSetIcon}
       aria-busy={busy}
       onKeyDown={recordPanel.onPageKeyDown}
       // A count of this page's records. It says so when the Collection holds more pages.

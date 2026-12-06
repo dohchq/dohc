@@ -1343,3 +1343,29 @@ it("looks up one file through the registered channel without loading or replacin
   });
   expect(h.listing).toHaveBeenCalledOnce();
 });
+
+it("offers Set icon… for Collections in Explorer menus and withholds data-collection icons in share views", async () => {
+  const h = await harness();
+  const ids = async (object: "app" | "collection" | "data-collection" | undefined) => {
+    const entries = (await h.invoke(explorerMenuOperations.readExplorerMenu.channel, {
+      workspaceId: "workspace",
+      path: "tasks",
+      kind: "folder",
+      surface: "home-object",
+      pinned: false,
+      ...(object ? { object } : {}),
+    })) as Array<{ kind: string; id?: string }>;
+    return entries.flatMap((entry) => (entry.kind === "item" && entry.id ? [entry.id] : []));
+  };
+
+  expect(await ids("collection")).toContain("set-icon");
+  expect(await ids("data-collection")).toContain("set-icon");
+  expect(await ids(undefined)).not.toContain("set-icon");
+
+  h.setSharedScope({ access: "edit", ended: false });
+  expect(await ids("collection")).toContain("set-icon");
+  expect(await ids("data-collection")).not.toContain("set-icon");
+
+  h.setSharedScope({ access: "view", ended: false });
+  expect(await ids("collection")).not.toContain("set-icon");
+});

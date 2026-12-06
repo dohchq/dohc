@@ -340,4 +340,30 @@ describe("serializeCollectionSchema", () => {
       ],
     });
   });
+
+  it("round-trips a Collection icon and omits blank icons", () => {
+    const withIcon = serializeCollectionSchema({
+      name: "Tasks",
+      description: null,
+      icon: "  ✅  ",
+      fields: [],
+      views: [],
+    });
+    expect(withIcon).toContain("icon: ✅\n");
+    expect(parseCollectionSchema(withIcon)).toEqual({
+      status: "valid",
+      schema: { name: "Tasks", description: null, icon: "✅", fields: [], views: [] },
+      reasons: [],
+    });
+
+    const blankIcon = serializeCollectionSchema({
+      name: "Tasks",
+      description: null,
+      icon: "   ",
+      fields: [],
+      views: [],
+    });
+    expect(blankIcon).not.toContain("icon:");
+    expect(parseCollectionSchema(blankIcon).schema).not.toHaveProperty("icon");
+  });
 });

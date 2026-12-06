@@ -36,7 +36,8 @@ import {
   workspaceTextReadResultFromBytes,
 } from "./workspaceAssets";
 import {
-  extractFrontmatterIcon,
+  extractListedFileIcon,
+  listedIconMaxBytes,
   type ImportCopyOutcome,
   type WorkspaceFileListingEntry,
 } from "./workspaceFiles";
@@ -1428,13 +1429,12 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
           const visible = metadata.filter(
             (entry) => classifyEngineFilePath(entry.path).kind === "tracked",
           );
-          const markdown = visible.filter(
-            (entry) =>
-              entry.contentKind === "text" &&
-              (entry.byteLength ?? Number.POSITIVE_INFINITY) <= ICON_SOURCE_MAX_BYTES &&
-              /\.(md|markdown)$/i.test(entry.path),
-          );
-          const uncached = markdown.filter((entry) => {
+          const iconSources = visible.filter((entry) => {
+            if (entry.contentKind !== "text") return false;
+            const maxBytes = listedIconMaxBytes(entry.path, ICON_SOURCE_MAX_BYTES);
+            return maxBytes !== null && (entry.byteLength ?? Number.POSITIVE_INFINITY) <= maxBytes;
+          });
+          const uncached = iconSources.filter((entry) => {
             const key = `${target.storeWorkspaceId}\0${entry.path}`;
             const stamp = entry.sha256 ?? entry.latestMomentId;
             return iconCache.get(key)?.stamp !== stamp;
@@ -1459,7 +1459,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
                       path: entry.path,
                     });
                     if (snapshot && snapshot.contentKind !== "binary") {
-                      icon = extractFrontmatterIcon(snapshot.text.slice(0, 1024));
+                      icon = extractListedFileIcon(entry.path, snapshot.text);
                     }
                   } catch {
                     // Listing stays available if one optional icon cannot be read.
@@ -1478,7 +1478,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
             if (options?.includeContentIdentity === true) {
               file.contentIdentity = [entry.objectId, entry.sha256, entry.latestMomentId].join(":");
             }
-            if (/\.(md|markdown)$/i.test(entry.path)) {
+            if (listedIconMaxBytes(entry.path, ICON_SOURCE_MAX_BYTES) !== null) {
               const cached = iconCache.get(`${target.storeWorkspaceId}\0${entry.path}`);
               const stamp = entry.sha256 ?? entry.latestMomentId;
               if (cached?.stamp === stamp && cached.icon) {

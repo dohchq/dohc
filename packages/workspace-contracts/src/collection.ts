@@ -75,9 +75,18 @@ export interface ViewDefinition {
   dateField: string | null;
 }
 
+export const COLLECTION_ICON_MAX_LENGTH = 64;
+
+export function normalizeCollectionIcon(value: string | null | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= COLLECTION_ICON_MAX_LENGTH ? trimmed : undefined;
+}
+
 export interface CollectionSchema {
   name: string | null;
   description: string | null;
+  icon?: string;
   fields: FieldDefinition[];
   views: ViewDefinition[];
 }

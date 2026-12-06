@@ -968,6 +968,7 @@ const CollectionViewDefinitionSchema: z.ZodType<ViewDefinition> = z.object({
 export const CollectionSchemaSchema: z.ZodType<CollectionSchemaContract> = z.object({
   name: z.string().max(500).nullable(),
   description: z.string().max(5_000).nullable(),
+  icon: z.string().max(500).optional(),
   fields: z.array(CollectionFieldDefinitionSchema).max(MAX_SCHEMA_COLLECTION_ITEMS),
   views: z.array(CollectionViewDefinitionSchema).max(MAX_SCHEMA_COLLECTION_ITEMS),
 });
@@ -1296,7 +1297,7 @@ export const ReadExplorerMenuPayload = z.object({
   // or more. The menu then offers only what acts on every row, and says how
   // many.
   count: z.number().int().min(2).optional(),
-  object: z.enum(["app", "collection"]).optional(),
+  object: z.enum(["app", "collection", "data-collection"]).optional(),
 });
 export type ReadExplorerMenuPayload = z.infer<typeof ReadExplorerMenuPayload>;
 

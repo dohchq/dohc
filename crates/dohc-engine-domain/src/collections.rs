@@ -204,6 +204,8 @@ pub struct ViewDefinition {
 pub struct CollectionSchema {
     pub name: Option<String>,
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub fields: Vec<FieldDefinition>,
     pub views: Vec<ViewDefinition>,
 }
@@ -213,6 +215,7 @@ impl CollectionSchema {
         Self {
             name: None,
             description: None,
+            icon: None,
             fields: Vec::new(),
             views: Vec::new(),
         }
@@ -1365,13 +1368,14 @@ pub fn parse_collection_schema(yaml_text: &str) -> CollectionSchemaParseResult {
     let mut reasons = Vec::new();
     report_unknown_properties(
         root,
-        &["version", "name", "description", "fields", "views"],
+        &["version", "name", "description", "icon", "fields", "views"],
         "",
         &mut reasons,
     );
     let mut fields = parse_fields(mapping_get(root, "fields"), &mut reasons);
     let name = read_optional_text(root, "name", "", &mut reasons);
     let description = read_optional_text(root, "description", "", &mut reasons);
+    let icon = read_optional_text(root, "icon", "", &mut reasons);
     if fields.len() > MAX_SCHEMA_COLLECTION_ITEMS {
         fields.truncate(MAX_SCHEMA_COLLECTION_ITEMS);
         push_reason(
@@ -1392,6 +1396,7 @@ pub fn parse_collection_schema(yaml_text: &str) -> CollectionSchemaParseResult {
     let schema = CollectionSchema {
         name,
         description,
+        icon,
         views,
         fields,
     };

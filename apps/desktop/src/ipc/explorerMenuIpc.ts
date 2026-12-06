@@ -58,7 +58,10 @@ export function createExplorerMenuIpc<
           iconable:
             input.kind === "file"
               ? !!input.path && /\.(md|markdown)$/i.test(input.path)
-              : input.kind === "folder" && input.object === "app",
+              : input.kind === "folder" &&
+                (input.object === "app" ||
+                  input.object === "collection" ||
+                  (input.object === "data-collection" && shareView === null)),
         },
         platform,
       );

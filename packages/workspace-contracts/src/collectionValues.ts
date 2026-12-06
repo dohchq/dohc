@@ -1,6 +1,7 @@
 import { CORE_SCHEMA, dump, load, realMapTag } from "js-yaml";
 import {
   chosenOptionColor,
+  normalizeCollectionIcon,
   RECORD_ID_FRONTMATTER_KEY,
   type CollectionFieldType,
   type CollectionSchema,
@@ -597,13 +598,14 @@ export function parseCollectionSchema(yamlText: string): CollectionSchemaParseRe
   const reasons: CollectionSchemaReason[] = [];
   reportUnknownProperties(
     raw,
-    new Set(["version", "name", "description", "fields", "views"]),
+    new Set(["version", "name", "description", "icon", "fields", "views"]),
     "",
     reasons,
   );
   const fields = parseFields(raw.fields, reasons, preservedFieldEntries);
   const name = readOptionalText(raw, "name", "", reasons);
   const description = readOptionalText(raw, "description", "", reasons);
+  const icon = readOptionalText(raw, "icon", "", reasons);
   if (fields.length > MAX_SCHEMA_COLLECTION_ITEMS) {
     fields.length = MAX_SCHEMA_COLLECTION_ITEMS;
     reason(reasons, "schema-collection-limit-exceeded", "/fields");
@@ -616,6 +618,7 @@ export function parseCollectionSchema(yamlText: string): CollectionSchemaParseRe
   const schema: CollectionSchema = {
     name,
     description,
+    ...(icon !== null ? { icon } : {}),
     fields,
     views,
   };
@@ -769,6 +772,8 @@ export function serializeCollectionSchema(schema: CollectionSchema): string {
   const document: Record<string, unknown> = { version: 1 };
   if (schema.name !== null) document.name = schema.name;
   if (schema.description !== null) document.description = schema.description;
+  const icon = normalizeCollectionIcon(schema.icon);
+  if (icon !== undefined) document.icon = icon;
   document.fields = Object.fromEntries(
     schema.fields.map((field) => [field.name, serializeFieldEntry(field)]),
   );

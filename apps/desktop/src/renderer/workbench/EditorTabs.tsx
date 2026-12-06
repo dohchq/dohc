@@ -767,6 +767,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
   tabLabels?: ReadonlyMap<string, string>;
   // A tab whose object its path doesn't name, such as an agent's chat.
   tabGlyphs?: ReadonlyMap<string, ObjectKind>;
+  tabIcons?: ReadonlyMap<string, string>;
   // Hidden conversations' unread message counts, by path.
   tabUnread?: ReadonlyMap<string, number>;
   /** The listing by path: a file tab's header-checked kind and page emoji. */
@@ -1076,7 +1077,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
             groupId={props.groupId}
             path={tab.path}
             label={props.tabLabels?.get(tab.path)}
-            {...tabMark(tab.path, props.files, props.tabGlyphs?.get(tab.path))}
+            {...tabMark(tab.path, props.files, props.tabGlyphs?.get(tab.path), props.tabIcons)}
             folder={folders.get(tab.path) || undefined}
             active={tab.path === props.activeTab}
             unread={props.tabUnread?.get(tab.path) ?? 0}
@@ -1284,7 +1285,12 @@ export const EditorTabs = memo(function EditorTabs(props: {
               // as Explorer's open editors tone the same glyph.
               icon: (
                 <TabGlyph
-                  {...tabMark(tab.path, props.files, props.tabGlyphs?.get(tab.path))}
+                  {...tabMark(
+                    tab.path,
+                    props.files,
+                    props.tabGlyphs?.get(tab.path),
+                    props.tabIcons,
+                  )}
                   size={TAB_GLYPH_SIZE}
                   className={tab.path === props.activeTab ? "text-ink" : "text-subtle"}
                 />

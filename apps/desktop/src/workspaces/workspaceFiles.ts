@@ -23,6 +23,11 @@ import {
   classifyEngineFilePath,
   classifyEngineFilePathForRead,
 } from "@dohc/security-contract/engine-path-floor";
+import {
+  COLLECTION_SCHEMA_FILENAME,
+  normalizeCollectionIcon,
+} from "@dohc/workspace-contracts/collection";
+import { parseCollectionSchema } from "@dohc/workspace-contracts/collection-values";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import {
   directoryMayContainListedFiles,
@@ -99,6 +104,48 @@ export interface WorkspaceFileListingEntry extends WorkspaceFileEntry {
 // short scalar near the top (id, title, icon priority order), so a small
 // bounded read covers it without ever loading a whole document.
 const MARKDOWN_ICON_HEAD_BYTES = 1024;
+const COLLECTION_ICON_MAX_BYTES = 256 * 1024;
+const TABLE_VIEWS_ICON_PATH =
+  /^collection-views\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/i;
+
+type IconSourceKind = "markdown" | "collection-yaml" | "table-views";
+
+function iconSourceKind(path: string): IconSourceKind | null {
+  if (/\.(md|markdown)$/i.test(path)) return "markdown";
+  if (path.endsWith(`/${COLLECTION_SCHEMA_FILENAME}`)) return "collection-yaml";
+  if (TABLE_VIEWS_ICON_PATH.test(path)) return "table-views";
+  return null;
+}
+
+export function listedIconMaxBytes(path: string, markdownMaxBytes: number): number | null {
+  const kind = iconSourceKind(path);
+  if (kind === null) return null;
+  return kind === "markdown" ? markdownMaxBytes : COLLECTION_ICON_MAX_BYTES;
+}
+
+export function extractListedFileIcon(path: string, text: string): string | undefined {
+  const kind = iconSourceKind(path);
+  if (!kind) return undefined;
+  if (kind === "markdown") return extractFrontmatterIcon(text.slice(0, MARKDOWN_ICON_HEAD_BYTES));
+  if (kind === "collection-yaml") {
+    return normalizeCollectionIcon(parseCollectionSchema(text).schema.icon);
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed) ||
+      (parsed as Record<string, unknown>).formatVersion !== 1
+    ) {
+      return undefined;
+    }
+    const icon = (parsed as Record<string, unknown>).icon;
+    return typeof icon === "string" ? normalizeCollectionIcon(icon) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 // Minimal, dependency-free scan for `icon:` inside a leading `--- ... ---`
 // frontmatter block. Intentionally not a full YAML parse: the buffer may be
@@ -128,6 +175,47 @@ export function extractFrontmatterIcon(head: string): string | undefined {
     return value.slice(0, 64) || undefined;
   }
   return undefined;
+}
+
+async function readBoundedText(
+  absolutePath: string,
+  size: number,
+  maxBytes: number,
+): Promise<string | undefined> {
+  if (size > maxBytes) return undefined;
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(absolutePath, "r");
+    const buffer = Buffer.alloc(Math.min(size, maxBytes) + 1);
+    let total = 0;
+    while (total < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+    }
+    if (total > maxBytes) return undefined;
+    return buffer.subarray(0, total).toString("utf8");
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
+async function readIconForKind(
+  absolutePath: string,
+  size: number,
+  kind: IconSourceKind,
+): Promise<string | undefined> {
+  if (kind === "markdown") return readMarkdownIcon(absolutePath);
+  const text = await readBoundedText(absolutePath, size, COLLECTION_ICON_MAX_BYTES);
+  if (text === undefined) return undefined;
+  return extractListedFileIcon(
+    kind === "collection-yaml"
+      ? `a/${COLLECTION_SCHEMA_FILENAME}`
+      : "collection-views/00000000-0000-4000-8000-000000000000/00000000-0000-4000-8000-000000000000.json",
+    text,
+  );
 }
 
 async function readMarkdownIcon(absolutePath: string): Promise<string | undefined> {
@@ -170,7 +258,7 @@ function rememberIcon(absolutePath: string, entry: IconCacheEntry): void {
 // readMarkdownIcon's own failure-tolerant contract.
 export async function getMarkdownListingMetadata(
   absolutePath: string,
-  includeIcon: boolean,
+  source: IconSourceKind | null,
 ): Promise<IconCacheEntry | undefined> {
   let mtimeMs: number;
   let size: number;
@@ -193,9 +281,9 @@ export async function getMarkdownListingMetadata(
   const entry = {
     mtimeMs,
     size,
-    icon: includeIcon ? await readMarkdownIcon(absolutePath) : undefined,
+    icon: source ? await readIconForKind(absolutePath, size, source) : undefined,
   };
-  if (includeIcon) rememberIcon(absolutePath, entry);
+  if (source) rememberIcon(absolutePath, entry);
   return entry;
 }
 
@@ -218,7 +306,7 @@ export async function getWorkspaceListingMetadata(
       )
         return undefined;
     }
-    return await getMarkdownListingMetadata(absolute, /\.(md|markdown)$/i.test(path));
+    return await getMarkdownListingMetadata(absolute, iconSourceKind(path));
   } catch {
     return undefined;
   }
@@ -309,14 +397,14 @@ export async function listFiles(
         if (targets ? !targets.has(rel) : !matchesFileListingScope(rel, options)) continue;
         const kind = classifyPath(rel).kind;
         const entry: WorkspaceFileListingEntry = { path: rel, kind };
+        const iconSource = kind === "file" ? iconSourceKind(rel) : null;
         if (
           kind === "file" &&
-          (/\.(md|markdown)$/i.test(rel) ||
-            (options.includeContentIdentity === true && /\.mdx$/i.test(rel)))
+          (iconSource !== null || (options.includeContentIdentity === true && /\.mdx$/i.test(rel)))
         ) {
           pending.push(
             runMarkdownIconRead(() =>
-              getMarkdownListingMetadata(join(dir, dirent.name), /\.(md|markdown)$/i.test(rel)),
+              getMarkdownListingMetadata(join(dir, dirent.name), iconSource),
             ).then((metadata) => {
               if (!metadata) return;
               if (options.includeContentIdentity === true) {

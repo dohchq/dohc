@@ -183,6 +183,7 @@ function scrolledHome(props: ExplorerProps, offset: () => number) {
 }
 
 const RENAME: ExplorerMenuEntry = { kind: "item", label: "Rename", id: "rename" };
+const SET_ICON: ExplorerMenuEntry = { kind: "item", label: "Set icon…", id: "set-icon" };
 const DELETE: ExplorerMenuEntry = { kind: "item", label: "Delete", id: "delete" };
 
 const bridge = {
@@ -195,6 +196,9 @@ const bridge = {
     operationId: "dohc-operation:22222222-2222-4222-8222-222222222222",
     undo: { available: true as const },
   })),
+  createWorkspaceFile: vi.fn(),
+  readWorkspaceText: vi.fn(),
+  writeWorkspaceText: vi.fn(),
 };
 
 beforeEach(() => {
@@ -1451,6 +1455,19 @@ describe("selecting several rows in Home", () => {
       kind: "folder",
       surface: "home-object",
       pinned: false,
+      object: "data-collection",
+    });
+
+    const tasks = within(section("Collections")).getByRole("button", { name: "tasks" });
+    fireEvent.contextMenu(tasks);
+    await screen.findByRole("menu", { name: "tasks" });
+    expect(bridge.readExplorerMenu).toHaveBeenLastCalledWith({
+      workspaceId: "workspace-1",
+      path: "tasks",
+      kind: "folder",
+      surface: "home-object",
+      pinned: true,
+      object: "collection",
     });
 
     const pinnedApp = within(section("Pinned")).getByRole("button", { name: "Trip" });
@@ -1800,5 +1817,123 @@ describe("Explorer Home Collection grouping", () => {
         .getByRole("button", { name: "Money" })
         .getAttribute("aria-expanded"),
     ).toBe("true");
+  });
+
+  it("sets and shows icons for document Collections and multi-table or co-located data Collections", async () => {
+    const user = userEvent.setup();
+    const datasetId = "11111111-1111-4111-8111-111111111111";
+    const contactsId = "22222222-2222-4222-8222-222222222222";
+    const dealsId = "33333333-3333-4333-8333-333333333333";
+    const SET_ICON_AND_PIN: ExplorerMenuEntry[] = [
+      RENAME,
+      SET_ICON,
+      { kind: "item", label: "Pin", id: "pin" },
+      DELETE,
+    ];
+    bridge.readExplorerMenu.mockResolvedValue(SET_ICON_AND_PIN);
+    const onTogglePin = vi.fn();
+    bridge.readWorkspaceText.mockImplementation(
+      async ({ relativePath }: { relativePath: string }) => {
+        if (relativePath === "tasks/collection.yaml") {
+          return {
+            text: "version: 1\nname: Tasks\nfields: {}\n",
+            contentHash: "h1",
+            truncated: false,
+          };
+        }
+        return {
+          text: JSON.stringify(
+            { formatVersion: 1, datasetId, tableId: dealsId, icon: "🚀", views: [] },
+            null,
+            2,
+          ),
+          contentHash: "h2",
+          truncated: false,
+        };
+      },
+    );
+    bridge.createWorkspaceFile.mockResolvedValue({
+      path: `collection-views/${datasetId}/${dealsId}.json`,
+    });
+    bridge.writeWorkspaceText.mockResolvedValue({ status: "written" });
+
+    render(
+      <Explorer
+        {...explorerProps({
+          onTogglePin,
+          files: [
+            { path: "tasks/collection.yaml", kind: "file", icon: "✅" },
+            file("crm/index.html"),
+            file("crm/dataset.json"),
+          ],
+          folders: ["tasks", "crm"],
+          collectionFolders: new Set(["tasks"]),
+          appFolders: new Set(["crm"]),
+          apps: apps({
+            state: { status: "ready", workspaceId: "workspace-1", apps: [siteApp("crm", "CRM")] },
+          }),
+          dataCollections: [
+            {
+              datasetId,
+              datasetPath: "crm/dataset.json",
+              tableId: contactsId,
+              name: "Contacts",
+              icon: "👤",
+            },
+            {
+              datasetId,
+              datasetPath: "crm/dataset.json",
+              tableId: dealsId,
+              name: "Deals",
+            },
+          ],
+        })}
+      />,
+    );
+
+    expect(
+      within(section("Collections")).getByRole("button", { name: "tasks" }).textContent,
+    ).toContain("✅");
+    expect(
+      within(section("Collections")).getByRole("button", { name: "Contacts" }).textContent,
+    ).toContain("👤");
+
+    fireEvent.contextMenu(within(section("Collections")).getByRole("button", { name: "tasks" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Set icon…" }));
+    await user.click(
+      within(screen.getByTestId("page-icon-picker")).getByRole("button", { name: "Use 🌱" }),
+    );
+    await waitFor(() =>
+      expect(bridge.writeWorkspaceText).toHaveBeenCalledWith(
+        expect.objectContaining({
+          relativePath: "tasks/collection.yaml",
+          text: expect.stringContaining("icon: 🌱"),
+        }),
+      ),
+    );
+
+    // Co-located app + multi-table dataset: right-clicking Deals targets dealsId, not crm/dohc.json.
+    fireEvent.contextMenu(within(section("Collections")).getByRole("button", { name: "Deals" }));
+    expect(bridge.readExplorerMenu).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: "crm", kind: "folder", object: "data-collection" }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Set icon…" }));
+    await user.click(
+      within(screen.getByTestId("page-icon-picker")).getByRole("button", { name: "Use 🚀" }),
+    );
+    await waitFor(() =>
+      expect(bridge.createWorkspaceFile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          relativePath: `collection-views/${datasetId}/${dealsId}.json`,
+        }),
+      ),
+    );
+
+    // Pinning a data Collection row from Home pins its table tab path, not the folder.
+    fireEvent.contextMenu(within(section("Collections")).getByRole("button", { name: "Deals" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Pin" }));
+    expect(onTogglePin).toHaveBeenCalledWith(
+      transactionalCollectionTabPath("crm/dataset.json", dealsId),
+    );
   });
 });

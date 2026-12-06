@@ -294,6 +294,35 @@ describe("listFiles", () => {
     const second = await listFiles(root);
     expect(second.files).toEqual([{ path: "plan.md", kind: "file", icon: "📝" }]);
   });
+
+  it("extracts Collection icons from collection.yaml and collection-views JSON files", async () => {
+    const datasetId = "11111111-1111-4111-8111-111111111111";
+    const tableId = "22222222-2222-4222-8222-222222222222";
+    await mkdir(join(root, "tasks"), { recursive: true });
+    await writeFile(
+      join(root, "tasks", "collection.yaml"),
+      "version: 1\nname: Tasks\nicon: ✅\nfields: {}\n",
+    );
+    await writeFile(join(root, "collection.yaml"), "version: 1\nicon: 🚫\nfields: {}\n");
+    await mkdir(join(root, "collection-views", datasetId), { recursive: true });
+    await writeFile(
+      join(root, "collection-views", datasetId, `${tableId}.json`),
+      JSON.stringify({ formatVersion: 1, datasetId, tableId, icon: "📊", views: [] }),
+    );
+
+    const listed = await listFiles(root);
+    expect(listed.files).toEqual([
+      { path: `collection-views/${datasetId}/${tableId}.json`, kind: "file", icon: "📊" },
+      { path: "collection.yaml", kind: "file" },
+      { path: "tasks/collection.yaml", kind: "file", icon: "✅" },
+    ]);
+    expect(await getWorkspaceListingMetadata(root, "tasks/collection.yaml")).toMatchObject({
+      icon: "✅",
+    });
+    expect(
+      await getWorkspaceListingMetadata(root, `collection-views/${datasetId}/${tableId}.json`),
+    ).toMatchObject({ icon: "📊" });
+  });
 });
 
 describe("createFolder", () => {

@@ -73,6 +73,7 @@ export interface ExplorerHomeProps {
     path: string,
     at: { x: number; y: number },
     object?: boolean,
+    dataCollection?: { datasetId: string; datasetPath: string; tableId: string },
   ) => void;
   onRename: (path: string, isFolder: boolean) => void;
   onDelete: (paths: string[]) => void;
@@ -197,15 +198,25 @@ export function ExplorerHome(props: ExplorerHomeProps) {
     [kinds.others, fileByPath],
   );
   const dataCollections = explorer.dataCollections;
+  const collectionIcons = useMemo(() => {
+    const icons = new Map<string, string>();
+    for (const folder of explorer.collectionFolders) {
+      const icon =
+        fileByPath.get(`${folder}/collection.yaml`)?.icon ?? explorer.folderIcons?.get(folder);
+      if (icon) icons.set(folder, icon);
+    }
+    return icons;
+  }, [explorer.collectionFolders, explorer.folderIcons, fileByPath]);
   const lookup = useMemo<HomeLookup>(
     () => ({
       files: fileByPath,
       folders,
       collectionFolders: explorer.collectionFolders,
+      collectionIcons,
       apps: appByRoot,
       dataCollections: dataCollections ?? [],
     }),
-    [appByRoot, dataCollections, explorer.collectionFolders, fileByPath, folders],
+    [appByRoot, collectionIcons, dataCollections, explorer.collectionFolders, fileByPath, folders],
   );
   const pinnedApps = apps?.pinnedApps;
   const pinned = useMemo(
@@ -227,11 +238,16 @@ export function ExplorerHome(props: ExplorerHomeProps) {
     () =>
       waitingForApps
         ? []
-        : collectionRows(dataCollections ?? [], explorer.collectionFolders, {
-            groupBy: collectionsGroupBy,
-            apps: appList,
-            collapsedGroups: collapsedCollectionGroups,
-          }),
+        : collectionRows(
+            dataCollections ?? [],
+            explorer.collectionFolders,
+            {
+              groupBy: collectionsGroupBy,
+              apps: appList,
+              collapsedGroups: collapsedCollectionGroups,
+            },
+            collectionIcons,
+          ),
     [
       waitingForApps,
       dataCollections,
@@ -239,6 +255,7 @@ export function ExplorerHome(props: ExplorerHomeProps) {
       collectionsGroupBy,
       appList,
       collapsedCollectionGroups,
+      collectionIcons,
     ],
   );
   const collectionsGrouped = collections.some((row) => row.groupId !== undefined);
@@ -743,6 +760,7 @@ export function ExplorerHome(props: ExplorerHomeProps) {
       row.menu.path,
       { x: event.clientX, y: event.clientY },
       row.menu.object,
+      row.menu.dataCollection,
     );
   }, []);
   const editingPath = props.editingPath;
@@ -1155,6 +1173,9 @@ const HomeRow = memo(function HomeRow(props: {
           data-path={path}
           data-menu-kind={row.menu?.kind}
           data-menu-object={row.menu?.object ? "true" : undefined}
+          data-dataset-id={row.menu?.dataCollection?.datasetId}
+          data-dataset-path={row.menu?.dataCollection?.datasetPath}
+          data-table-id={row.menu?.dataCollection?.tableId}
           // The Explorer leaves the Menu key and Shift+F10 to a row with its own menu.
           data-own-menu={row.fix ? "" : undefined}
           data-root={app?.root}
