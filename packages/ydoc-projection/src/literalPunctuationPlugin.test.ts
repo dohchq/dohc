@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { AllSelection, EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
-import { Fragment, Slice } from "@tiptap/pm/model";
+import { DOMSerializer, Fragment, Slice } from "@tiptap/pm/model";
 import { EditorView } from "@tiptap/pm/view";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { getDohcProseMirrorSchema } from "./import-export.js";
@@ -127,6 +127,26 @@ describe("literal punctuation in a view", () => {
     input.composing = false;
     note.dispatch(typing(3, "_")(note.state).setMeta("composition", 1));
     expect(shown(note.state.doc)).toEqual([":a", "literalPunctuation:*_"]);
+    note.destroy();
+  });
+
+  it("keeps punctuation typed as text through a copy and a rich paste", () => {
+    const literal = schema.marks.literalPunctuation!.create();
+    const copied = schema.nodes.paragraph!.create(null, [
+      schema.text("a"),
+      schema.text("*", [literal]),
+      schema.text("b"),
+    ]);
+    const html = document.createElement("div");
+    html.append(DOMSerializer.fromSchema(schema).serializeFragment(Fragment.from(copied)));
+    const { view: note } = view(paragraph("x"));
+    note.dispatch(note.state.tr.setSelection(TextSelection.create(note.state.doc, 2)));
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", {
+      value: { getData: (type: string) => (type === "text/html" ? html.innerHTML : "a*b") },
+    });
+    note.dom.dispatchEvent(event);
+    expect(shown(note.state.doc)).toEqual([":xa", "literalPunctuation:*", ":b"]);
     note.destroy();
   });
 
