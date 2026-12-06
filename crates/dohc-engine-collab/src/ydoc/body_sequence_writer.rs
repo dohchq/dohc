@@ -98,7 +98,6 @@ pub(super) fn stored(
         .collect()
 }
 
-
 pub(super) fn marks_of(marks: &[MarkdownMark]) -> Attrs {
     marks
         .iter()

@@ -1176,7 +1176,6 @@ pub(super) fn insert_pieces(
     flush(txn, &mut runs, &mut index);
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

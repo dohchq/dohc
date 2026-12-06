@@ -10561,9 +10561,10 @@ fn render_inline(
                 let mut marks = run.marks;
                 marks.retain(|mark| mark.kind != MarkKind::LiteralPunctuation);
                 match pieces.last_mut() {
-                    Some(inline_marks::Piece::Text { text: before, marks: shown })
-                        if (joins || literal) && *shown == marks =>
-                    {
+                    Some(inline_marks::Piece::Text {
+                        text: before,
+                        marks: shown,
+                    }) if (joins || literal) && *shown == marks => {
                         before.push_str(&text);
                     }
                     _ if text.is_empty() => {}

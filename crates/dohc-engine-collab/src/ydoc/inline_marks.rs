@@ -87,7 +87,9 @@ fn delimiter(kind: MarkKind) -> &'static str {
         MarkKind::Strike => "~~",
         MarkKind::Underline => "++",
         MarkKind::Code => unreachable!("inline code marks are rendered before mark serialization"),
-        MarkKind::LiteralPunctuation => unreachable!("literal punctuation is held before mark serialization"),
+        MarkKind::LiteralPunctuation => {
+            unreachable!("literal punctuation is held before mark serialization")
+        }
     }
 }
 

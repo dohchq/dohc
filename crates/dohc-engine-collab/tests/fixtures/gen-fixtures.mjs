@@ -75,9 +75,9 @@ const projectionUrl = pathToFileURL(
   join(repoRoot, "packages/ydoc-projection/src/index.ts"),
 ).href;
 const unregisterTsx = register();
-const { getDohcProseMirrorSchema, yDocToMarkdown } = await import(projectionUrl);
+const { yDocToMarkdown } = await import(projectionUrl);
 // These fixtures pin the Rust format-1 reader that rebuilds an old note, so they still build format 1.
-const { formatOneNote } = await import(
+const { formatOneNote, formatOneSchema } = await import(
   pathToFileURL(join(repoRoot, "packages/ydoc-projection/src/import-export.ts")).href
 );
 const { getDohcYDocBodyFragment } = await import(
@@ -1928,7 +1928,8 @@ const coveredNodes = new Set(
 const coveredMarks = new Set(
   projectionFixtures.flatMap((fixture) => fixture.coverage.marks),
 );
-const schema = getDohcProseMirrorSchema();
+// Format 1 holds every node and mark but literal punctuation.
+const schema = formatOneSchema();
 const missingNodes = Object.keys(schema.nodes).filter(
   (node) => !coveredNodes.has(node),
 );
