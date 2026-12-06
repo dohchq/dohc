@@ -15,6 +15,7 @@ import {
   type RefObject,
 } from "react";
 import type { SitePackageInfo, WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import { ISLAND_APP_ROOT } from "../../ipc/bridgeContract";
 import { hasPrimaryModifier } from "../../shortcuts/shortcutRegistry";
 import { RetryRow } from "../ui/controls";
 import { isContextMenuKey, isDeleteKey } from "../ui/keys";
@@ -285,6 +286,8 @@ export function ExplorerHome(props: ExplorerHomeProps) {
   // saying when it has nothing. A share view shows only the kinds it holds.
   const appsShown =
     appsStatus === "failed" || appList.length > 0 || (!!apps && !explorer.shareView);
+  const addIsland = apps?.onAddWorkshopIsland;
+  const islandName = (path: string) => path.toLowerCase() === ISLAND_APP_ROOT;
   const collectionActions: MenuEntry[] = [];
   if (
     !refusal &&
@@ -345,6 +348,14 @@ export function ExplorerHome(props: ExplorerHomeProps) {
       count: appList.length,
       countLabel: (count) => plural(count, "app", "apps"),
       rows: appRows,
+      actions:
+        addIsland &&
+        explorer.listed &&
+        !explorer.shareView &&
+        !files.some(({ path }) => islandName(path)) &&
+        ![...folders].some(islandName)
+          ? [{ id: "add-workshop-island", label: "Add Workshop Island", onSelect: addIsland }]
+          : undefined,
       ...(apps?.state.status === "failed"
         ? { body: <RetryRow testId="sites-failed" onRetry={apps.retry} /> }
         : {}),

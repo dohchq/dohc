@@ -9689,6 +9689,7 @@ const FOLDER_NAME = z
     "Expected one folder name.",
   );
 
+export const DEFAULT_WORKSPACE_FOLDER_NAME = "Personal";
 export const workspaceFolderNameOperations = {
   suggestWorkspaceFolderName: {
     capabilityId: "workspace.name.suggest",
@@ -9700,15 +9701,20 @@ export const workspaceFolderNameOperations = {
   },
 } as const satisfies OperationTable;
 
-// Play Workshop Island, on the workspace manager. Offered where local apps run.
+export const ISLAND_APP_ROOT = "workshop-island";
 export const workshopIslandOperations = {
   workshopIslandOffered: {
     capabilityId: "workspace.example.offer.read",
-    scope: "device",
+    scope: "workspace",
     channel: "desktop:workshop-island-offered",
-    payload: z.object({}).strict(),
+    payload: z.strictObject({ workspaceId: z.string().min(1).optional() }),
     result: z.boolean(),
     guard: "trusted-sender",
+    handlerCheck: {
+      check: "workshopIslandIpc.withActiveWorkspace",
+      reason:
+        "Only the workspace window may check its eligibility. The manager checks the computer.",
+    },
   },
   playWorkshopIsland: {
     capabilityId: "workspace.example.create",
@@ -9717,6 +9723,14 @@ export const workshopIslandOperations = {
     payload: z.object({}).strict(),
     result: WorkspaceSummary,
     guard: "trusted-sender",
+  },
+  addWorkshopIsland: {
+    capabilityId: "workspace.example.add",
+    scope: "workspace",
+    channel: "desktop:add-workshop-island",
+    payload: z.strictObject({ workspaceId: z.string().min(1) }),
+    guard: "active-workspace",
+    inactiveMessage: "This window changed workspaces. Reopen the workspace and try again.",
   },
 } as const satisfies OperationTable;
 

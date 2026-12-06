@@ -69,6 +69,7 @@ import {
   activityAffectsFiles,
   activityPathsAffectWorkspaceListing,
   isWorkspaceVisibilityPolicyPath,
+  ISLAND_APP_ROOT,
   ENGINE_STORE_BACKUP_DIR,
   engineStoreRefusalRecovery,
   SHARE_EDITING_NOT_READY_MESSAGE,
@@ -922,6 +923,7 @@ function WorkspaceShell(props: {
   // edit it. OpenElsewhere: another window shows it now.
   oldWindow?: { readonly openElsewhere: boolean } | null;
 }) {
+  const workspaceSession = useWorkspaceSession();
   const workspaceShareMounts = props.workspace.shareMounts ?? EMPTY_SHARE_MOUNTS;
   const {
     files,
@@ -975,10 +977,6 @@ function WorkspaceShell(props: {
   const [workspaceAppsOpen, setWorkspaceAppsOpen] = useState(false);
   // The folder a Member app was just promoted into: its app page opens Review app for Workspace members.
   const [promotedApp, setPromotedApp] = useState<string | null>(null);
-  // The app Play Workshop Island put here: its review stages it with its
-  // Collection for as long as this window shows the workspace. `open` opens
-  // its tab once the saved layout applies, and `review` its review once the
-  // tab loads.
   const [seededApp, setSeededApp] = useState<{
     root: string;
     open: boolean;
@@ -7604,6 +7602,25 @@ function WorkspaceShell(props: {
     }),
     [commandContext, commandHandlers, createNewApp, createUntitledDrawing, createsApps],
   );
+  const { value: islandOffered } = useWorkspaceQuery(workspaceSession, {
+    key: `workshop-island:${workspaceIsReady}:${isShareView}:${sharesRevision}`,
+    manual: !workspaceIsReady || isShareView,
+    load: () => bridge().workshopIslandOffered({ workspaceId }),
+  });
+  const addIsland = useCallback(
+    async function addIsland() {
+      if (workspaceAdmission.superseded || workspaceStoppedRef.current) return;
+      try {
+        await bridge().addWorkshopIsland({ workspaceId });
+        if (!workspaceAdmission.superseded)
+          setSeededApp({ root: ISLAND_APP_ROOT, open: true, review: true });
+      } catch (error) {
+        if (!workspaceAdmission.superseded)
+          reportShellError("dohc could not add Workshop Island.", error, () => void addIsland());
+      }
+    },
+    [reportShellError, workspaceAdmission, workspaceId],
+  );
   const explorerApps = useMemo<ExplorerApps>(
     () => ({
       ...workspaceApps,
@@ -7612,12 +7629,15 @@ function WorkspaceShell(props: {
       reveal: appsReveal === workspaceId,
       onRevealed: clearAppsReveal,
       onNewApp: createsApps ? () => void createNewApp() : undefined,
+      onAddWorkshopIsland: islandOffered ? addIsland : undefined,
     }),
     [
+      addIsland,
       appsReveal,
       clearAppsReveal,
       createNewApp,
       createsApps,
+      islandOffered,
       pinnedRoots,
       setAppPinned,
       workspaceApps,
@@ -9030,7 +9050,6 @@ function WorkspaceShell(props: {
     !isShareView &&
     typeof accessContext.facts.cloud === "object" &&
     accessReasonForLane(accessContext.facts, "granted") === "unexplained";
-  const workspaceSession = useWorkspaceSession();
   const resumeVersionQuery = useWorkspaceQuery(workspaceSession, {
     key: pendingShareVersionCheck
       ? `${workspaceId}:${pendingShareVersionCheck.token}:${pendingShareVersionCheck.target.versionId}`
@@ -12084,7 +12103,6 @@ function WorkspaceShell(props: {
                             title={review.title}
                             localApproval={review.localApproval}
                             forMembers={review.forMembers}
-                            stageFirst={review.appRoot === seededApp?.root}
                             visible={visible}
                             reportError={reportShellError}
                             access={appAccess}
