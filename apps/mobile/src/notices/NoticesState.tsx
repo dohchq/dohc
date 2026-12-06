@@ -685,7 +685,8 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   // messages and agents' questions.
   const refresh = useCallback(() => {
     const settled = store?.refresh() ?? Promise.resolve();
-    void direct?.refresh();
+    if (direct?.state().problem) direct.retry();
+    else void direct?.refresh();
     reloadWorkspaces();
     targets?.refresh();
     return settled;
@@ -697,7 +698,8 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   const retryMarks = useCallback(() => store?.retryMarks(), [store]);
   useReport("notices:marks", noticesWords.marksFailed, relay.marks, instance, retryMarks, local);
 
-  const readFailed = relay.reads.problem !== null;
+  const readFailed = relay.reads.problem !== null || directState.problem !== null;
+  const confirmed = relay.confirmed && (!direct || directState.live);
   const unread = useMemo(() => notices.filter((notice) => !notice.read).length, [notices]);
   const actionsValue = useMemo<NoticesActions>(
     () => ({ add: local.add, dismiss }),
@@ -707,7 +709,7 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
     () => ({
       notices,
       unread,
-      confirmed: relay.confirmed,
+      confirmed,
       readFailed,
       add: local.add,
       dismiss,
@@ -719,7 +721,7 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
     [
       notices,
       unread,
-      relay.confirmed,
+      confirmed,
       readFailed,
       local.add,
       dismiss,

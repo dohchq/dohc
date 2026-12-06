@@ -559,6 +559,18 @@ export interface PushDelivery {
   };
 }
 
+const ALL_DELIVERIES_CTE = `WITH all_deliveries AS (
+  SELECT delivery_id, account_user_id, installation_id, generation, reason, state, attempts,
+    created_at_ms, expires_at_ms, available_at_ms, last_attempt_at_ms, lease_until_ms,
+    sender_key, relay_seq, NULL AS conversation_id, NULL AS seq, 0 AS is_direct, rowid AS sort_rowid
+  FROM ${TABLE}
+  UNION ALL
+  SELECT delivery_id, account_user_id, NULL AS installation_id, generation, 'dm' AS reason, state, attempts,
+    created_at_ms, expires_at_ms, available_at_ms, last_attempt_at_ms, lease_until_ms,
+    sender_key, 0 AS relay_seq, conversation_id, seq, 1 AS is_direct, rowid AS sort_rowid
+  FROM ${DIRECT_TABLE}
+)`;
+
 export function claimPushDelivery(
   storage: StorageContext,
   nowMs: number,
@@ -581,50 +593,40 @@ export function claimPushDelivery(
         WHERE state = 'pending' AND (expires_at_ms <= ? OR attempts >= ?) AND (lease_until_ms IS NULL OR lease_until_ms <= ?)`,
       ).run(nowMs, PUSH_DELIVERY_ATTEMPTS, nowMs);
     }
-    const commonGuard = `AND available_at_ms <= ? AND expires_at_ms > ? AND attempts < ?
-      AND (lease_until_ms IS NULL OR lease_until_ms <= ?)
-      AND NOT EXISTS (SELECT 1 FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id AND o.state = 'pending' AND o.lease_until_ms > ?)
-      AND NOT EXISTS (SELECT 1 FROM ${DIRECT_TABLE} o WHERE o.account_user_id = d.account_user_id AND o.state = 'pending' AND o.lease_until_ms > ?)
-      AND coalesce((SELECT attempts FROM sync_relay_push_rate r WHERE r.account_user_id = d.account_user_id AND r.minute = ?), 0) < ?`;
-    const senderRate = `coalesce((SELECT attempts FROM sync_relay_push_sender_rate s WHERE s.account_user_id = d.account_user_id AND s.sender_key = d.sender_key AND s.minute = ?), 0) < ?`;
-    const guardParams = [
-      nowMs,
-      nowMs,
-      PUSH_DELIVERY_ATTEMPTS,
-      nowMs,
-      nowMs,
-      nowMs,
-      minute,
-      PUSH_RECIPIENT_ATTEMPTS_PER_MINUTE,
-      minute,
-      PUSH_SENDER_ATTEMPTS_PER_MINUTE,
-    ] as const;
-    const pick = (table: string, extra: string, params: readonly unknown[]) =>
-      db
-        .prepare(
-          `SELECT d.* FROM ${table} d WHERE state = 'pending' ${commonGuard} ${extra}
-          ORDER BY coalesce((SELECT max(o.last_attempt_at_ms) FROM ${table} o WHERE o.account_user_id = d.account_user_id), 0),
-            created_at_ms, rowid LIMIT 1`,
-        )
-        .get(...guardParams.slice(0, 8), ...params);
-    const workspaceRow = pick(
-      TABLE,
-      `AND relay_seq IS NOT NULL AND (? OR installation_id IS NOT NULL) AND (installation_id IS NOT NULL OR ${senderRate})`,
-      [options.native === false ? 0 : 1, ...guardParams.slice(8)],
-    );
-    const isDirect = !workspaceRow;
-    const row =
-      workspaceRow ??
-      (options.native === false
-        ? undefined
-        : pick(DIRECT_TABLE, `AND ${senderRate}`, guardParams.slice(8)));
+    const row = db
+      .prepare(
+        `${ALL_DELIVERIES_CTE}
+        SELECT d.* FROM all_deliveries d
+        WHERE d.state = 'pending' AND d.relay_seq IS NOT NULL
+          AND (? OR d.installation_id IS NOT NULL)
+          AND d.available_at_ms <= ? AND d.expires_at_ms > ? AND d.attempts < ?
+          AND (d.lease_until_ms IS NULL OR d.lease_until_ms <= ?)
+          AND NOT EXISTS (SELECT 1 FROM all_deliveries o WHERE o.account_user_id = d.account_user_id AND o.state = 'pending' AND o.lease_until_ms > ?)
+          AND coalesce((SELECT attempts FROM sync_relay_push_rate r WHERE r.account_user_id = d.account_user_id AND r.minute = ?), 0) < ?
+          AND (d.installation_id IS NOT NULL OR coalesce((SELECT attempts FROM sync_relay_push_sender_rate s WHERE s.account_user_id = d.account_user_id AND s.sender_key = d.sender_key AND s.minute = ?), 0) < ?)
+        ORDER BY coalesce((SELECT max(o.last_attempt_at_ms) FROM all_deliveries o WHERE o.account_user_id = d.account_user_id), 0),
+          d.created_at_ms, d.is_direct, d.sort_rowid LIMIT 1`,
+      )
+      .get(
+        options.native === false ? 0 : 1,
+        nowMs,
+        nowMs,
+        PUSH_DELIVERY_ATTEMPTS,
+        nowMs,
+        nowMs,
+        minute,
+        PUSH_RECIPIENT_ATTEMPTS_PER_MINUTE,
+        minute,
+        PUSH_SENDER_ATTEMPTS_PER_MINUTE,
+      );
     if (!row) return null;
+    const isDirect = Number(row.is_direct) === 1;
     const userId = String(row.account_user_id);
     db.prepare(
       `INSERT INTO sync_relay_push_rate (account_user_id, minute, attempts) VALUES (?, ?, 1)
       ON CONFLICT(account_user_id, minute) DO UPDATE SET attempts = attempts + 1`,
     ).run(userId, minute);
-    if (isDirect || row.installation_id === null) {
+    if (row.installation_id === null) {
       db.prepare(
         `INSERT INTO sync_relay_push_sender_rate (account_user_id, sender_key, minute, attempts)
         VALUES (?, ?, ?, 1) ON CONFLICT(account_user_id, sender_key, minute) DO UPDATE SET attempts = attempts + 1`,
@@ -636,11 +638,11 @@ export function claimPushDelivery(
     ).run(leaseToken, nowMs + PUSH_DELIVERY_LEASE_MS, nowMs, String(row.delivery_id));
     return {
       deliveryId: String(row.delivery_id),
-      relaySeq: isDirect ? 0 : Number(row.relay_seq),
+      relaySeq: Number(row.relay_seq),
       userId,
-      installationId: isDirect || row.installation_id === null ? null : String(row.installation_id),
+      installationId: row.installation_id === null ? null : String(row.installation_id),
       generation: Number(row.generation),
-      reason: isDirect ? "dm" : (row.reason as ChatMessageReason),
+      reason: row.reason as ChatMessageReason,
       attempts: Number(row.attempts) + 1,
       expiresAtMs: Number(row.expires_at_ms),
       leaseToken,
@@ -721,19 +723,22 @@ export function nextPushDeliveryAt(
   const minute = Math.floor(nowMs / 60_000);
   const nextMinute = (minute + 1) * 60_000;
   const row = storage.db
-    .prepare(`SELECT min(
-    CASE WHEN state <> 'pending' THEN expires_at_ms + ?
-    WHEN relay_seq IS NULL THEN expires_at_ms
-    ELSE max(coalesce(lease_until_ms, 0), min(expires_at_ms, max(available_at_ms,
-      CASE WHEN installation_id IS NULL THEN ? ELSE 0 END,
-      coalesce((SELECT max(o.lease_until_ms) FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id
-        AND o.state = 'pending' AND o.lease_until_ms > ?), 0),
-      CASE WHEN coalesce((SELECT attempts FROM sync_relay_push_rate r
-        WHERE r.account_user_id = d.account_user_id AND r.minute = ?), 0) >= ? THEN ? ELSE 0 END,
-      CASE WHEN installation_id IS NULL AND coalesce((SELECT attempts FROM sync_relay_push_sender_rate s
-        WHERE s.account_user_id = d.account_user_id AND s.sender_key = d.sender_key AND s.minute = ?), 0) >= ?
-        THEN ? ELSE 0 END))) END) AS next_at
-    FROM ${TABLE} d`)
+    .prepare(
+      `${ALL_DELIVERIES_CTE}
+      SELECT min(
+        CASE WHEN d.state <> 'pending' THEN d.expires_at_ms + ?
+        WHEN d.relay_seq IS NULL THEN d.expires_at_ms
+        ELSE max(coalesce(d.lease_until_ms, 0), min(d.expires_at_ms, max(d.available_at_ms,
+          CASE WHEN d.installation_id IS NULL THEN ? ELSE 0 END,
+          coalesce((SELECT max(o.lease_until_ms) FROM all_deliveries o WHERE o.account_user_id = d.account_user_id
+            AND o.state = 'pending' AND o.lease_until_ms > ?), 0),
+          CASE WHEN coalesce((SELECT attempts FROM sync_relay_push_rate r
+            WHERE r.account_user_id = d.account_user_id AND r.minute = ?), 0) >= ? THEN ? ELSE 0 END,
+          CASE WHEN d.installation_id IS NULL AND coalesce((SELECT attempts FROM sync_relay_push_sender_rate s
+            WHERE s.account_user_id = d.account_user_id AND s.sender_key = d.sender_key AND s.minute = ?), 0) >= ?
+            THEN ? ELSE 0 END))) END) AS next_at
+      FROM all_deliveries d`,
+    )
     .get(
       PUSH_DELIVERY_EXPIRY_MS,
       nativeFromMs,
@@ -745,35 +750,7 @@ export function nextPushDeliveryAt(
       PUSH_SENDER_ATTEMPTS_PER_MINUTE,
       nextMinute,
     );
-  const directRow = storage.db
-    .prepare(`SELECT min(
-    CASE WHEN state <> 'pending' THEN expires_at_ms + ?
-    ELSE max(coalesce(lease_until_ms, 0), min(expires_at_ms, max(available_at_ms, ?,
-      coalesce((SELECT max(o.lease_until_ms) FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id
-        AND o.state = 'pending' AND o.lease_until_ms > ?), 0),
-      coalesce((SELECT max(o.lease_until_ms) FROM ${DIRECT_TABLE} o WHERE o.account_user_id = d.account_user_id
-        AND o.state = 'pending' AND o.lease_until_ms > ?), 0),
-      CASE WHEN coalesce((SELECT attempts FROM sync_relay_push_rate r
-        WHERE r.account_user_id = d.account_user_id AND r.minute = ?), 0) >= ? THEN ? ELSE 0 END,
-      CASE WHEN coalesce((SELECT attempts FROM sync_relay_push_sender_rate s
-        WHERE s.account_user_id = d.account_user_id AND s.sender_key = d.sender_key AND s.minute = ?), 0) >= ?
-        THEN ? ELSE 0 END))) END) AS next_at
-    FROM ${DIRECT_TABLE} d`)
-    .get(
-      PUSH_DELIVERY_EXPIRY_MS,
-      nativeFromMs,
-      nowMs,
-      nowMs,
-      minute,
-      PUSH_RECIPIENT_ATTEMPTS_PER_MINUTE,
-      nextMinute,
-      minute,
-      PUSH_SENDER_ATTEMPTS_PER_MINUTE,
-      nextMinute,
-    );
-  const a = row?.next_at == null ? null : Math.max(nowMs, Number(row.next_at));
-  const b = directRow?.next_at == null ? null : Math.max(nowMs, Number(directRow.next_at));
-  return a === null ? b : b === null ? a : Math.min(a, b);
+  return row?.next_at == null ? null : Math.max(nowMs, Number(row.next_at));
 }
 
 export function readPushLease(

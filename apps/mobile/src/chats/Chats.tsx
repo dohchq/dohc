@@ -58,7 +58,7 @@ function directRow(conversation: DirectConversation, live: boolean): ChatRowData
     name,
     unread,
     ...(unread ? { count: conversation.unread } : {}),
-    ...(blocked ? { muted: true, blocked: true } : {}),
+    ...(blocked ? { blocked: true } : {}),
     initials: directInitials(name),
     hue: markColor(conversation.person.personId),
     direct: true,
@@ -83,10 +83,13 @@ export function ServerChats() {
     [directState.conversations, directState.live],
   );
   const [pulling, setPulling] = useState(false);
+  const unreachable = useServerUnreachable() !== null;
   const openNewMessage = useCallback(() => router.push("/direct-new"), [router]);
+  const onNewMessage = phoneWrites ? openNewMessage : undefined;
   const refreshDirect = useCallback(() => {
     if (!direct) return;
     setPulling(true);
+    if (direct.state().problem) direct.retry();
     void direct.refresh().finally(() => setPulling(false));
   }, [direct]);
   if (current) {
@@ -95,8 +98,11 @@ export function ServerChats() {
         key={current.id}
         workspace={current}
         directSection={directSection}
-        onRefreshDirect={() => direct?.refresh()}
-        onNewMessage={openNewMessage}
+        onRefreshDirect={() => {
+          if (direct?.state().problem) direct.retry();
+          return direct?.refresh();
+        }}
+        onNewMessage={onNewMessage}
       />
     );
   }
@@ -104,10 +110,15 @@ export function ServerChats() {
     <ChatsScreen
       current={null}
       sections={directSection ? [directSection] : []}
-      notice={<NoWorkspace />}
-      onNewMessage={openNewMessage}
+      notice={
+        <>
+          <OfflineBand />
+          <NoWorkspace />
+        </>
+      }
+      onNewMessage={onNewMessage}
       failure={
-        directState.problem && !directSection
+        directState.problem && !directSection && !unreachable
           ? { label: "dohc could not read your direct messages.", onRetry: refreshDirect }
           : null
       }
@@ -133,12 +144,7 @@ function chatRow(group: ChatGroup): ChatRowData {
   if (kind === "group") return { id: group.id, kind, name: group.name, unread };
   const count = unread ? { count: group.unreadCount } : {};
   if (kind === "agent") return { id: group.id, kind, name: group.name, unread, ...count };
-  const initials = group.name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((word) => [...word][0]?.toUpperCase() ?? "")
-    .join("");
+  const initials = directInitials(group.name);
   return {
     id: group.id,
     kind,
@@ -159,7 +165,7 @@ function ServerChatList({
   workspace: PhoneWorkspace;
   directSection: ChatSection | null;
   onRefreshDirect?: () => Promise<void> | undefined;
-  onNewMessage: () => void;
+  onNewMessage?: () => void;
 }) {
   const { data, apps, collections, outbox } = useAccount();
   const signIn = useSignIn();

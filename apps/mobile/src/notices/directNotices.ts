@@ -24,9 +24,17 @@ export function presentDirectNotices(
 ): PhoneNotice[] {
   if (!live) return [];
   return conversations.flatMap(({ conversationId, person, last, unread }) => {
-    if (unread === 0 || last.authorId === viewerId || person.blocked) return [];
-    const name = cut(person.name ?? last.authorName ?? "Someone", NOTICE_SENDER_LABEL_MAX_CHARS);
-    const body = cut(last.body.replace(/\s+/gu, " ").trim(), NOTICE_BODY_MAX_CHARS);
+    if (unread === 0 || person.blocked) return [];
+    const viewerReplied = last.authorId === viewerId;
+    const name = cut(
+      person.name ?? (viewerReplied ? null : last.authorName) ?? "Someone",
+      NOTICE_SENDER_LABEL_MAX_CHARS,
+    );
+    const body = viewerReplied
+      ? unread === 1
+        ? "1 unread message"
+        : `${unread} unread messages`
+      : cut(last.body.replace(/\s+/gu, " ").trim(), NOTICE_BODY_MAX_CHARS);
     return [
       {
         id: `direct:${conversationId}:${last.seq}`,
