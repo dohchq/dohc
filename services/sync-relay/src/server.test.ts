@@ -1316,6 +1316,7 @@ describe("sync relay handler", () => {
       accountOpAttachmentUpload: cap("/sync/w1/ops/collectionAttachmentUpload"),
       accountOpSaveSketch: cap("/sync/w1/ops/saveSketch"),
       accountOpDefault: cap("/sync/w1/ops/files"),
+      directAttachmentUpload: cap("/sync/direct/attachments"),
     }).toEqual({
       log: largest,
       blob: largest,
@@ -1341,6 +1342,7 @@ describe("sync relay handler", () => {
       accountOpAttachmentUpload: 28 * 1024 * 1024,
       accountOpSaveSketch: 4 * 1024 * 1024,
       accountOpDefault: 256 * 1024,
+      directAttachmentUpload: 10 * 1024 * 1024,
     });
     // The largest bodies shipped desktops send here: 100 paths of 1,024 three-byte
     // characters, and a full batch of blob hashes.

@@ -184,6 +184,7 @@ import {
 } from "./linkSecurity";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { createWorkspaceMemberRoutes, isWorkspaceMemberRoute } from "./workspaceMemberRoutes";
+import { DIRECT_ATTACHMENT_MAX_BYTES } from "@dohc/security-contract/direct-messages";
 import { createDirectMessageRoutes, isDirectMessageRoute } from "./directMessageRoutes";
 import { PresenceHub } from "./presence";
 import { ReplicaWatches } from "./replicaWatches";
@@ -1040,6 +1041,7 @@ export function createSyncRelayHandler({
     nowMs,
     newId,
     lookupUserDisplayName,
+    admitBlobBytes: admitLinkBlobBytes,
   });
   const respondToNamedShareTransport = createNamedShareTransportRoutes(
     storage,
@@ -2065,7 +2067,10 @@ export function createSyncRelayHandler({
         );
       };
       if (isDirectMessageRoute(route)) {
-        return await respondToDirectMessages(request, route, await bearerActor(""));
+        const actor = resolvePhoneCapableAccountSession
+          ? await bearerAccountSession(storage, resolvePhoneCapableAccountSession, request)
+          : await bearerActor("");
+        return await respondToDirectMessages(request, route, actor);
       }
       if (
         route.route === "chat-runners" ||
@@ -2417,6 +2422,8 @@ export function maxRequestBodyBytes(url: URL): number {
       return MAX_OUTBOUND_DISPATCH_BODY_BYTES;
     case "account-operation":
       return accountOperationMaxBodyBytes(route.operation);
+    case "direct-upload-attachment":
+      return DIRECT_ATTACHMENT_MAX_BYTES;
     case "workspace-webhooks":
     case "workspace-webhook":
     case "workspace-webhook-rotate":
@@ -2479,6 +2486,7 @@ export function streamsRequestBody(url: URL, method: string): boolean {
       route.route === "account-operation" ||
       (route.route === "notice-marks" && method === "POST") ||
       (route.route === "member-apps" && route.action === "apps" && method === "POST") ||
+      (route.route === "direct-upload-attachment" && method === "POST") ||
       (route.route === "personal-agent-tools" && route.action === "collection-writes")
     );
   } catch {

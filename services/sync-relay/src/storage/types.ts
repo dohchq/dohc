@@ -1979,9 +1979,13 @@ export interface SyncRelayStorage {
   resolveDirectPick: DirectMessagesMethod<"resolveDirectPick">;
   findDirectConversation: DirectMessagesMethod<"findDirectConversation">;
   directPerson: DirectMessagesMethod<"directPerson">;
+  stageDirectAttachment: DirectMessagesMethod<"stageDirectAttachment">;
   sendDirectMessage: DirectMessagesMethod<"sendDirectMessage">;
   listDirectConversations: DirectMessagesMethod<"listDirectConversations">;
   readDirectMessages: DirectMessagesMethod<"readDirectMessages">;
+  readDirectAttachmentMeta: DirectMessagesMethod<"readDirectAttachmentMeta">;
+  readDirectAttachmentContent: DirectMessagesMethod<"readDirectAttachmentContent">;
+  deleteDirectAttachment: DirectMessagesMethod<"deleteDirectAttachment">;
   markDirectRead: DirectMessagesMethod<"markDirectRead">;
   setDirectBlock: DirectMessagesMethod<"setDirectBlock">;
   directRevision: DirectMessagesMethod<"directRevision">;

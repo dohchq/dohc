@@ -1966,6 +1966,9 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   directPerson(...args: Parameters<SyncRelayStorage["directPerson"]>) {
     return directMessagesStorage.directPerson(this, ...args);
   }
+  stageDirectAttachment(...args: Parameters<SyncRelayStorage["stageDirectAttachment"]>) {
+    return directMessagesStorage.stageDirectAttachment(this, ...args);
+  }
   sendDirectMessage(...args: Parameters<SyncRelayStorage["sendDirectMessage"]>) {
     return directMessagesStorage.sendDirectMessage(this, ...args);
   }
@@ -1974,6 +1977,17 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   }
   readDirectMessages(...args: Parameters<SyncRelayStorage["readDirectMessages"]>) {
     return directMessagesStorage.readDirectMessages(this, ...args);
+  }
+  readDirectAttachmentMeta(...args: Parameters<SyncRelayStorage["readDirectAttachmentMeta"]>) {
+    return directMessagesStorage.readDirectAttachmentMeta(this, ...args);
+  }
+  readDirectAttachmentContent(
+    ...args: Parameters<SyncRelayStorage["readDirectAttachmentContent"]>
+  ) {
+    return directMessagesStorage.readDirectAttachmentContent(this, ...args);
+  }
+  deleteDirectAttachment(...args: Parameters<SyncRelayStorage["deleteDirectAttachment"]>) {
+    return directMessagesStorage.deleteDirectAttachment(this, ...args);
   }
   markDirectRead(...args: Parameters<SyncRelayStorage["markDirectRead"]>) {
     return directMessagesStorage.markDirectRead(this, ...args);

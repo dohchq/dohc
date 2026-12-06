@@ -1,14 +1,28 @@
 import {
+  DIRECT_ATTACHMENT_FILENAME_HEADER,
+  DIRECT_ATTACHMENT_MAX_BYTES,
+  DIRECT_ATTACHMENT_MIME_HEADER,
+  DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
+  parseDirectAttachment,
   parseDirectConversationList,
   parseDirectMessagePage,
   parseDirectResolution,
+  type DirectAttachment,
   type DirectConversation,
   type DirectMemberPick,
 } from "@dohc/security-contract/direct-messages";
+import type { WorkspaceAuth } from "@dohc/workspace-auth/betterAuth";
+import {
+  createAccountSessionResolver,
+  createPhoneCapableAccountSessionResolver,
+  createSessionActorResolver,
+  type SessionKind,
+} from "@dohc/workspace-auth/session";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { parseRoute } from "./relayRoute";
-import type { SyncRelayHandler } from "./server";
+import { maxRequestBodyBytes, streamsRequestBody, type SyncRelayHandler } from "./server";
 import {
   fenceAccount,
   initializeAccountDeletion,
@@ -16,14 +30,29 @@ import {
 } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import {
+  DIRECT_ATTACHMENT_STAGE_TTL_MS,
+  DIRECT_ATTACHMENT_STAGED_MAX_BYTES,
+  DIRECT_ATTACHMENT_STAGED_MAX_COUNT,
+  DIRECT_ATTACHMENT_STORAGE_LIMIT_BYTES,
+  DIRECT_ATTACHMENT_UPLOAD_RATE_LIMIT,
+  DIRECT_ATTACHMENT_UPLOAD_RATE_WINDOW_MS,
   DIRECT_MESSAGE_ROW_BYTES,
   DIRECT_NEW_CONVERSATION_LIMIT,
   DIRECT_NEW_CONVERSATION_WINDOW_MS,
   DIRECT_SEND_RATE_LIMIT,
   DIRECT_SEND_RATE_WINDOW_MS,
   DIRECT_STORED_BYTES_LIMIT,
+  initializeDirectMessageSchema,
 } from "./storage/directMessages";
-import { closeTestStorages, json, jsonBody, request, testHandler, testStorage } from "./testing";
+import {
+  closeTestStorages,
+  json,
+  jsonBody,
+  request,
+  sha256,
+  testHandler,
+  testStorage,
+} from "./testing";
 
 afterEach(closeTestStorages);
 
@@ -135,6 +164,17 @@ describe("direct message routes", () => {
     expect(parse("/sync/direct/conversations")).toEqual({ route: "direct-conversations" });
     expect(parse("/sync/direct/resolve")).toEqual({ route: "direct-resolve" });
     expect(parse("/sync/direct/send")).toEqual({ route: "direct-send" });
+    expect(parse("/sync/direct/send-attached")).toEqual({ route: "direct-send-attached" });
+    expect(parse("/sync/direct/attachments")).toEqual({ route: "direct-upload-attachment" });
+    expect(parse("/sync/direct/attachments/a-1")).toEqual({
+      route: "direct-staged-attachment",
+      attachmentId: "a-1",
+    });
+    expect(parse("/sync/direct/conversations/c-1/attachments/a-1")).toEqual({
+      route: "direct-attachment",
+      conversationId: "c-1",
+      attachmentId: "a-1",
+    });
     expect(parse("/sync/direct/activity")).toEqual({ route: "direct-activity" });
     for (const [tail, route] of [
       ["messages", "direct-messages"],
@@ -535,5 +575,721 @@ describe("direct message routes", () => {
         .get(OWNER)!.stored_bytes,
     ).toBe(DIRECT_STORED_BYTES_LIMIT);
     expect(await bodies(h, OWNER, conversationId)).toEqual(["1234567890", "1234567890"]);
+  });
+});
+
+const PNG_BYTES = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 1, 2, 3]);
+const JPEG_BYTES = new Uint8Array([255, 216, 255, 224, 0, 16]);
+const WEBP_BYTES = new Uint8Array([82, 73, 70, 70, 4, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56]);
+const GIF_BYTES = new TextEncoder().encode("GIF89a\x01\x00\x01\x00");
+const SVG_BYTES = new TextEncoder().encode(
+  '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>',
+);
+const HTML_BYTES = new TextEncoder().encode("<!doctype html><script>alert(1)</script>");
+
+function uploadReq(
+  as: string,
+  filename: string,
+  content: Uint8Array | string,
+  mimeType = "application/octet-stream",
+  extraHeaders: Record<string, string> = {},
+) {
+  const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
+  return request(as, "/sync/direct/attachments", {
+    method: "POST",
+    headers: {
+      "content-type": mimeType,
+      [DIRECT_ATTACHMENT_FILENAME_HEADER]: encodeURIComponent(filename),
+      ...extraHeaders,
+    },
+    body: Buffer.from(bytes),
+  });
+}
+
+async function upload(
+  h: SyncRelayHandler,
+  as: string,
+  filename: string,
+  content: Uint8Array | string,
+  mimeType = "application/octet-stream",
+): Promise<DirectAttachment> {
+  const response = await h(uploadReq(as, filename, content, mimeType));
+  expect(response.status, await response.clone().text()).toBe(200);
+  const parsed = parseDirectAttachment(await response.json());
+  expect(parsed).not.toBeNull();
+  return parsed!;
+}
+
+function sendAttached(
+  h: SyncRelayHandler,
+  as: string,
+  target: Target | Record<string, unknown>,
+  attachmentIds: string[],
+  body?: string,
+  messageId = `ma-${++messageSeq}`,
+) {
+  return post(h, as, "/sync/direct/send-attached", {
+    ...target,
+    messageId,
+    ...(body === undefined ? {} : { body }),
+    attachmentIds,
+  });
+}
+
+async function page(h: SyncRelayHandler, as: string, conversationId: string) {
+  const response = await h(request(as, `/sync/direct/conversations/${conversationId}/messages`));
+  expect(response.status, await response.clone().text()).toBe(200);
+  const parsed = parseDirectMessagePage(await response.json());
+  expect(parsed).not.toBeNull();
+  return parsed!;
+}
+
+describe("direct message attachments", () => {
+  it("verifies safe raster magic bytes and refuses inline preview for SVG, HTML, and spoofed rasters", async () => {
+    const { h } = await seed();
+    const ana = await member(h, "ana");
+
+    const png = await upload(h, OWNER, "photo.png", PNG_BYTES, "image/png");
+    const jpg = await upload(h, OWNER, "pic.jpg", JPEG_BYTES, "image/jpeg");
+    const webp = await upload(h, OWNER, "shot.webp", WEBP_BYTES, "image/webp");
+    const gif = await upload(h, OWNER, "anim.gif", GIF_BYTES, "image/gif");
+    expect([png, jpg, webp, gif].map((a) => [a.mimeType, a.previewable])).toEqual([
+      ["image/png", true],
+      ["image/jpeg", true],
+      ["image/webp", true],
+      ["image/gif", true],
+    ]);
+    expect(png.sha256).toBe(sha256(PNG_BYTES));
+
+    // SVG and HTML are never previewable; spoofed raster MIME types lose their declared image type too.
+    const svg = await upload(h, OWNER, "vector.svg", SVG_BYTES, "image/svg+xml");
+    const html = await upload(h, OWNER, "page.html", HTML_BYTES, "text/html");
+    const spoofPng = await upload(h, OWNER, "evil.png", SVG_BYTES, "image/png");
+    const spoofWebp = await upload(h, OWNER, "fake.webp", HTML_BYTES, "image/webp");
+    expect(svg.previewable).toBe(false);
+    expect(html.previewable).toBe(false);
+    expect(spoofPng).toMatchObject({ mimeType: "application/octet-stream", previewable: false });
+    expect(spoofWebp).toMatchObject({ mimeType: "application/octet-stream", previewable: false });
+
+    const res = await sendAttached(
+      h,
+      OWNER,
+      pick(ana),
+      [png.attachmentId, svg.attachmentId, html.attachmentId, spoofPng.attachmentId],
+      "",
+    );
+    expect(res.status, await res.clone().text()).toBe(200);
+    const { conversationId } = (await json(res)) as { conversationId: string };
+
+    // Download serves verified raster with its MIME type, and non-previewable files as octet-stream + nosniff + attachment.
+    const pngDl = await h(
+      request(
+        "ana",
+        `/sync/direct/conversations/${conversationId}/attachments/${png.attachmentId}`,
+      ),
+    );
+    expect(pngDl.status).toBe(200);
+    expect(pngDl.headers.get("content-type")).toBe("image/png");
+    expect(pngDl.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(pngDl.headers.get("cache-control")).toBe("private, no-store");
+    expect(pngDl.headers.get("content-disposition")).toBe(
+      `attachment; filename="photo.png"; filename*=UTF-8''photo.png`,
+    );
+    expect(new Uint8Array(await pngDl.arrayBuffer())).toEqual(PNG_BYTES);
+
+    for (const [att, expectedBytes] of [
+      [svg, SVG_BYTES],
+      [html, HTML_BYTES],
+      [spoofPng, SVG_BYTES],
+    ] as const) {
+      const dl = await h(
+        request(
+          "ana",
+          `/sync/direct/conversations/${conversationId}/attachments/${att.attachmentId}`,
+        ),
+      );
+      expect(dl.status).toBe(200);
+      expect(dl.headers.get("content-type")).toBe("application/octet-stream");
+      expect(dl.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(dl.headers.get("cache-control")).toBe("private, no-store");
+      expect(dl.headers.get("content-disposition")).toContain("attachment;");
+      expect(new Uint8Array(await dl.arrayBuffer())).toEqual(expectedBytes);
+    }
+  });
+
+  it("enforces the 10 MiB upload limit, streaming admission, and filename validation", async () => {
+    const { h } = await seed();
+    expect(maxRequestBodyBytes(new URL("http://relay.test/sync/direct/attachments"))).toBe(
+      DIRECT_ATTACHMENT_MAX_BYTES,
+    );
+    expect(streamsRequestBody(new URL("http://relay.test/sync/direct/attachments"), "POST")).toBe(
+      true,
+    );
+    expect(streamsRequestBody(new URL("http://relay.test/sync/direct/attachments"), "GET")).toBe(
+      false,
+    );
+
+    // Declared content-length over 10 MiB is refused with 413 naming limit and usage.
+    const overHeader = await h(
+      uploadReq(OWNER, "huge.bin", new Uint8Array([1]), "application/octet-stream", {
+        "content-length": String(DIRECT_ATTACHMENT_MAX_BYTES + 1),
+      }),
+    );
+    expect(overHeader.status).toBe(413);
+    expect(await code(overHeader)).toBe("payload_too_large");
+
+    // Streaming body over 10 MiB without content-length is also refused with 413.
+    const chunk = new Uint8Array(1024 * 1024);
+    let sentChunks = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sentChunks < 10) {
+          sentChunks += 1;
+          controller.enqueue(chunk);
+        } else if (sentChunks === 10) {
+          sentChunks += 1;
+          controller.enqueue(new Uint8Array([1]));
+        } else {
+          controller.close();
+        }
+      },
+    });
+    const overStream = await h(
+      request(OWNER, "/sync/direct/attachments", {
+        method: "POST",
+        headers: {
+          "content-type": "application/octet-stream",
+          [DIRECT_ATTACHMENT_FILENAME_HEADER]: "over.bin",
+        },
+        body: stream,
+        duplex: "half",
+      } as RequestInit),
+    );
+    expect(overStream.status).toBe(413);
+    expect(await code(overStream)).toBe("payload_too_large");
+
+    // Empty body and bad filenames are refused with 400.
+    expect((await h(uploadReq(OWNER, "empty.txt", new Uint8Array(0)))).status).toBe(400);
+    for (const bad of ["../escape.txt", "sub/dir.txt", "a\\b.txt", "bad\x00.txt", ""]) {
+      expect((await h(uploadReq(OWNER, bad, "x"))).status).toBe(400);
+    }
+
+    // Optional x-dohc-mime-type header overrides content-type cleanly.
+    const viaHeader = await h(
+      uploadReq(OWNER, "pic.png", PNG_BYTES, "application/octet-stream", {
+        [DIRECT_ATTACHMENT_MIME_HEADER]: "image/png",
+      }),
+    );
+    expect(viaHeader.status).toBe(200);
+    expect(await json(viaHeader)).toMatchObject({ mimeType: "image/png", previewable: true });
+  });
+
+  it("enforces staged upload count/byte caps, lazy expiry sweep, and upload rate limits", async () => {
+    let now = 10_000_000;
+    const { h, storage } = await seed({ nowMs: () => now });
+    const ana = await member(h, "ana");
+
+    // Fill staged count cap (20 pending uploads).
+    const stagedIds: string[] = [];
+    for (let i = 0; i < DIRECT_ATTACHMENT_STAGED_MAX_COUNT; i += 1) {
+      stagedIds.push(
+        (await upload(h, OWNER, `f-${i}.txt`, `payload-${i}`, "text/plain")).attachmentId,
+      );
+    }
+    const overCount = await h(uploadReq(OWNER, "extra.txt", "overflow", "text/plain"));
+    expect(overCount.status).toBe(409);
+    expect(await code(overCount)).toBe("direct_staged_limit_reached");
+
+    // Another user cannot delete OWNER's staged attachment; OWNER can, freeing a slot.
+    expect(
+      (await h(request("ana", `/sync/direct/attachments/${stagedIds[0]}`, { method: "DELETE" })))
+        .status,
+    ).toBe(404);
+    expect(
+      (await h(request(OWNER, `/sync/direct/attachments/${stagedIds[0]}`, { method: "DELETE" })))
+        .status,
+    ).toBe(200);
+    const replacement = await upload(h, OWNER, "replacement.txt", "ok", "text/plain");
+    expect(replacement.attachmentId).toBeTruthy();
+
+    // Advance past 24h TTL: binding an expired staged attachment fails with 404, and uploading sweeps expired rows.
+    now += DIRECT_ATTACHMENT_STAGE_TTL_MS + 1;
+    expect((await sendAttached(h, OWNER, pick(ana), [replacement.attachmentId])).status).toBe(404);
+    const fresh = await upload(h, OWNER, "fresh.txt", "fresh", "text/plain");
+    const context = storage as unknown as StorageContext;
+    expect(
+      context.db
+        .prepare(
+          "SELECT count(*) AS n FROM sync_relay_direct_attachments WHERE conversation_id IS NULL",
+        )
+        .get()!.n,
+    ).toBe(1);
+
+    // Staged byte cap (50 MiB): seed five 10 MiB staged rows (= 50 MiB) and verify overflow refusal.
+    for (let i = 0; i < DIRECT_ATTACHMENT_STAGED_MAX_BYTES / DIRECT_ATTACHMENT_MAX_BYTES; i += 1) {
+      context.db
+        .prepare(
+          "INSERT INTO sync_relay_direct_attachments (attachment_id, uploader_user_id, conversation_id, message_seq, position, filename, mime_type, byte_length, sha256, previewable, content, created_at_ms, expires_at_ms) VALUES (?, ?, NULL, NULL, 0, ?, 'application/octet-stream', ?, ?, 0, zeroblob(?), ?, ?)",
+        )
+        .run(
+          `big-${i}`,
+          OWNER,
+          `big-${i}.bin`,
+          DIRECT_ATTACHMENT_MAX_BYTES,
+          "0".repeat(64),
+          DIRECT_ATTACHMENT_MAX_BYTES,
+          now,
+          now + DIRECT_ATTACHMENT_STAGE_TTL_MS,
+        );
+    }
+    const overBytes = await h(uploadReq(OWNER, "too-much.bin", new Uint8Array(64)));
+    expect(overBytes.status).toBe(409);
+    expect(await code(overBytes)).toBe("direct_staged_limit_reached");
+    expect(fresh.attachmentId).toBeTruthy();
+
+    // Upload rate limit (30/min): bind batches of 10 so staged cap doesn't trip first.
+    now += DIRECT_ATTACHMENT_STAGE_TTL_MS + 1;
+    const convId = await sent(h, OWNER, pick(ana), "seed");
+    let batch: string[] = [];
+    for (let i = 0; i < DIRECT_ATTACHMENT_UPLOAD_RATE_LIMIT; i += 1) {
+      batch.push((await upload(h, OWNER, `r-${i}.txt`, "x", "text/plain")).attachmentId);
+      if (batch.length === DIRECT_ATTACHMENTS_MAX_PER_MESSAGE) {
+        expect((await sendAttached(h, OWNER, { conversationId: convId }, batch)).status).toBe(200);
+        batch = [];
+      }
+    }
+    const rateLimited = await h(uploadReq(OWNER, "rate.txt", "x", "text/plain"));
+    expect(rateLimited.status).toBe(429);
+    expect(await code(rateLimited)).toBe("direct_rate_limited");
+    now += DIRECT_ATTACHMENT_UPLOAD_RATE_WINDOW_MS + 1;
+    expect((await h(uploadReq(OWNER, "after-window.txt", "x", "text/plain"))).status).toBe(200);
+  });
+
+  it("atomically binds attachments, preserves order, renders list previews, and retries idempotently", async () => {
+    const activity = new DiscussionActivityHub();
+    const { h, storage } = await seed({ activity });
+    const ana = await member(h, "ana");
+
+    const first = await upload(h, OWNER, "one.png", PNG_BYTES, "image/png");
+    const second = await upload(h, OWNER, "two.pdf", "%PDF-1.4\nhello", "application/pdf");
+    const anaUpload = await upload(h, "ana", "hers.txt", "secret", "text/plain");
+
+    // Old /sync/direct/send refuses attachmentIds; send-attached refuses duplicates, >10, or another user's upload.
+    expect(
+      (
+        await post(h, OWNER, "/sync/direct/send", {
+          ...pick(ana),
+          messageId: "m-wrong-route",
+          body: "hi",
+          attachmentIds: [first.attachmentId],
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (await sendAttached(h, OWNER, pick(ana), [first.attachmentId, first.attachmentId])).status,
+    ).toBe(400);
+    expect(
+      (
+        await sendAttached(
+          h,
+          OWNER,
+          pick(ana),
+          Array.from({ length: DIRECT_ATTACHMENTS_MAX_PER_MESSAGE + 1 }, (_, i) => `a-${i}`),
+        )
+      ).status,
+    ).toBe(400);
+    expect((await sendAttached(h, OWNER, pick(ana), [anaUpload.attachmentId])).status).toBe(404);
+    // Refusals leave no empty conversation behind.
+    expect((await list(h, OWNER)).conversations).toEqual([]);
+
+    // Send two attachments with empty body on a new conversation.
+    const sentRes = await sendAttached(
+      h,
+      OWNER,
+      pick(ana),
+      [first.attachmentId, second.attachmentId],
+      "",
+      "attach-retry-1",
+    );
+    expect(sentRes.status, await sentRes.clone().text()).toBe(200);
+    const { conversationId, seq } = (await json(sentRes)) as {
+      conversationId: string;
+      seq: number;
+    };
+    expect(seq).toBe(1);
+
+    // Retry with identical messageId, body, and exact ordered attachmentIds succeeds idempotently without double-charging or waking.
+    const context = storage as unknown as StorageContext;
+    const usageAfterFirst = Number(
+      context.db
+        .prepare("SELECT stored_bytes FROM sync_relay_direct_attachment_usage WHERE user_id = ?")
+        .get(OWNER)!.stored_bytes,
+    );
+    expect(usageAfterFirst).toBe(first.byteLength + second.byteLength);
+    const wakeSpy = vi.spyOn(activity, "wake");
+    const retryExact = await sendAttached(
+      h,
+      OWNER,
+      { conversationId },
+      [first.attachmentId, second.attachmentId],
+      "",
+      "attach-retry-1",
+    );
+    expect(retryExact.status).toBe(200);
+    expect(await json(retryExact)).toEqual({ conversationId, seq });
+    expect(wakeSpy).not.toHaveBeenCalled();
+    expect(
+      Number(
+        context.db
+          .prepare("SELECT stored_bytes FROM sync_relay_direct_attachment_usage WHERE user_id = ?")
+          .get(OWNER)!.stored_bytes,
+      ),
+    ).toBe(usageAfterFirst);
+
+    // Retrying same messageId with reordered, subset, or missing attachmentIds is refused with 409 direct_message_id_taken.
+    expect(
+      await code(
+        await sendAttached(
+          h,
+          OWNER,
+          { conversationId },
+          [second.attachmentId, first.attachmentId],
+          "",
+          "attach-retry-1",
+        ),
+      ),
+    ).toBe("direct_message_id_taken");
+    expect(
+      await code(
+        await sendAttached(
+          h,
+          OWNER,
+          { conversationId },
+          [first.attachmentId],
+          "",
+          "attach-retry-1",
+        ),
+      ),
+    ).toBe("direct_message_id_taken");
+    expect(await code(await send(h, OWNER, { conversationId }, "changed", "attach-retry-1"))).toBe(
+      "direct_message_id_taken",
+    );
+
+    // Already-bound attachment cannot be re-bound to a second message.
+    expect(
+      (await sendAttached(h, OWNER, { conversationId }, [first.attachmentId], "reuse")).status,
+    ).toBe(404);
+
+    // readDirectMessages returns exact body ("") and attachments in exact order; listDirectConversations sets preview fallback + attachments.
+    const history = await page(h, "ana", conversationId);
+    expect(history.messages).toHaveLength(1);
+    expect(history.messages[0]!.body).toBe("");
+    expect(history.messages[0]!.attachments).toEqual([first, second]);
+
+    const listed = only((await list(h, "ana")).conversations);
+    expect(listed.last.body).toBe("2 attachments");
+    expect(listed.last.attachments).toEqual([first, second]);
+  });
+
+  it("tracks attachment quota separately from text quota and reclaims bytes on delete", async () => {
+    const activity = new DiscussionActivityHub();
+    const { h, storage } = await seed({ activity });
+    const ana = await member(h, "ana");
+    const att = await upload(h, OWNER, "photo.png", PNG_BYTES, "image/png");
+    const sentRes = await sendAttached(h, OWNER, pick(ana), [att.attachmentId], "see attached");
+    const { conversationId } = (await json(sentRes)) as { conversationId: string };
+
+    // Fill attachment quota to cap: uploads & binds fail with 413 direct_attachment_limit_reached, while text DMs still succeed!
+    const context = storage as unknown as StorageContext;
+    context.db
+      .prepare("UPDATE sync_relay_direct_attachment_usage SET stored_bytes = ? WHERE user_id = ?")
+      .run(DIRECT_ATTACHMENT_STORAGE_LIMIT_BYTES, OWNER);
+    const overUpload = await h(uploadReq(OWNER, "blocked.txt", "hi", "text/plain"));
+    expect(overUpload.status).toBe(413);
+    expect(await code(overUpload)).toBe("direct_attachment_limit_reached");
+    expect((await send(h, OWNER, { conversationId }, "text still works")).status).toBe(200);
+
+    // Recipient cannot delete sender's attachment; outsider gets 404.
+    expect(
+      (
+        await h(
+          request(
+            "ana",
+            `/sync/direct/conversations/${conversationId}/attachments/${att.attachmentId}`,
+            {
+              method: "DELETE",
+            },
+          ),
+        )
+      ).status,
+    ).toBe(404);
+
+    // Sender deletes attachment: quota reclaims, both participants wake, download becomes 404, and uploads work again.
+    const revBefore = (await list(h, "ana")).revision;
+    const wakeSpy = vi.spyOn(activity, "wake");
+    const del = await h(
+      request(
+        OWNER,
+        `/sync/direct/conversations/${conversationId}/attachments/${att.attachmentId}`,
+        {
+          method: "DELETE",
+        },
+      ),
+    );
+    expect(del.status).toBe(200);
+    expect(wakeSpy).toHaveBeenCalledTimes(2);
+    expect((await list(h, "ana")).revision).toBeGreaterThan(revBefore);
+    expect(
+      Number(
+        context.db
+          .prepare("SELECT stored_bytes FROM sync_relay_direct_attachment_usage WHERE user_id = ?")
+          .get(OWNER)!.stored_bytes,
+      ),
+    ).toBe(DIRECT_ATTACHMENT_STORAGE_LIMIT_BYTES - att.byteLength);
+    expect(
+      (
+        await h(
+          request(
+            "ana",
+            `/sync/direct/conversations/${conversationId}/attachments/${att.attachmentId}`,
+          ),
+        )
+      ).status,
+    ).toBe(404);
+    expect((await h(uploadReq(OWNER, "fits.txt", "1234", "text/plain"))).status).toBe(200);
+  });
+
+  it("restricts downloads to participants, sanitizes RFC 5987 headers, and accepts phone Bearer sessions", async () => {
+    const KINDS: Record<string, SessionKind> = {
+      user: "desktop",
+      phone: "phone",
+      browser: "browser",
+    };
+    const auth = {
+      api: {
+        getSession: async ({ headers }: { headers: Headers }) => {
+          const match = /^Bearer (user|phone|browser):([\w-]+)$/u.exec(
+            headers.get("authorization") ?? "",
+          );
+          const clientKind = match ? KINDS[match[1]!] : undefined;
+          if (!match || !clientKind) return null;
+          return {
+            user: { id: match[2]! },
+            session: {
+              id: `${match[1]}-${match[2]}`,
+              userId: match[2]!,
+              expiresAt: 8e12,
+              clientKind,
+            },
+          };
+        },
+      },
+    } as unknown as WorkspaceAuth;
+    const storage = await testStorage();
+    const h = testHandler(storage, {
+      lookupUserDisplayName: (userId: string) => `Name ${userId}`,
+      resolveActor: createSessionActorResolver(auth),
+      resolveAccountSession: createAccountSessionResolver(auth),
+      resolvePhoneCapableAccountSession: createPhoneCapableAccountSessionResolver(auth),
+    });
+    expect(
+      (await h(request(OWNER, "/sync/workspaces", jsonBody({ workspaceId: WORKSPACE })))).status,
+    ).toBe(200);
+    const ana = await member(h, "ana");
+    await member(h, "bea");
+
+    // Phone Bearer session can upload, send-attached, and download!
+    const phoneReq = (who: string, path: string, init: RequestInit = {}) =>
+      new Request(`http://relay.test${path}`, {
+        ...init,
+        headers: {
+          ...Object.fromEntries(new Headers(init.headers)),
+          authorization: `Bearer phone:${who}`,
+        },
+      });
+    const trickyName = 'my "quote";写真 (1).pdf';
+    const up = await h(
+      phoneReq(OWNER, "/sync/direct/attachments", {
+        method: "POST",
+        headers: {
+          "content-type": "application/pdf",
+          [DIRECT_ATTACHMENT_FILENAME_HEADER]: encodeURIComponent(trickyName),
+        },
+        body: Buffer.from("%PDF-1.4\ndata"),
+      }),
+    );
+    expect(up.status, await up.clone().text()).toBe(200);
+    const att = parseDirectAttachment(await up.json())!;
+
+    // Staged (unbound) attachment is not downloadable via any conversation URL.
+    const sentRes = await h(
+      phoneReq(
+        OWNER,
+        "/sync/direct/send-attached",
+        jsonBody({ ...pick(ana), messageId: "phone-att-1", attachmentIds: [att.attachmentId] }),
+      ),
+    );
+    expect(sentRes.status, await sentRes.clone().text()).toBe(200);
+    const { conversationId } = (await json(sentRes)) as { conversationId: string };
+    const stagedOnly = await upload(h, OWNER, "staged.txt", "not sent");
+    expect(
+      (
+        await h(
+          phoneReq(
+            "ana",
+            `/sync/direct/conversations/${conversationId}/attachments/${stagedOnly.attachmentId}`,
+          ),
+        )
+      ).status,
+    ).toBe(404);
+
+    // Participant downloads via phone Bearer with RFC 5987 sanitized Content-Disposition.
+    const dl = await h(
+      phoneReq(
+        "ana",
+        `/sync/direct/conversations/${conversationId}/attachments/${att.attachmentId}`,
+      ),
+    );
+    expect(dl.status).toBe(200);
+    expect(dl.headers.get("content-disposition")).toBe(
+      `attachment; filename="my _quote____ (1).pdf"; filename*=UTF-8''my%20%22quote%22%3B%E5%86%99%E7%9C%9F%20%281%29.pdf`,
+    );
+    expect(dl.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(dl.headers.get("cache-control")).toBe("private, no-store");
+
+    // Outsider and cookie-bearing requests get 404.
+    expect(
+      (
+        await h(
+          request(
+            "bea",
+            `/sync/direct/conversations/${conversationId}/attachments/${att.attachmentId}`,
+          ),
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await h(
+          request(
+            "ana",
+            `/sync/direct/conversations/${conversationId}/attachments/${att.attachmentId}`,
+            {
+              headers: { cookie: "session=ana" },
+            },
+          ),
+        )
+      ).status,
+    ).toBe(404);
+  });
+
+  it("retains bound attachments for the surviving participant on account deletion, purges staged uploads, and drops all rows once both accounts leave", async () => {
+    const { h, storage } = await seed();
+    await member(h, "ana");
+
+    // Ana uploads one bound attachment and one staged unattached upload.
+    const bound = await upload(h, "ana", "kept.png", PNG_BYTES, "image/png");
+    const staged = await upload(h, "ana", "abandoned.txt", "never sent", "text/plain");
+    const sentRes = await sendAttached(h, "ana", pick("owner"), [bound.attachmentId], "");
+    expect(sentRes.status).toBe(200);
+    const { conversationId } = (await json(sentRes)) as { conversationId: string };
+
+    const context = storage as unknown as StorageContext;
+    const key = "account-deletion-key-at-least-32-bytes";
+    initializeAccountDeletion(context, key);
+
+    // Delete Ana's account: her staged upload and usage row go, while OWNER can still read and download her bound attachment!
+    const anaFence = fenceAccount(context, key, "ana", "ana@dohc.test");
+    purgeAccountRows(
+      context,
+      "ana",
+      "ana@dohc.test",
+      anaFence.manifest ?? {
+        workspaces: [],
+        shareIds: [],
+        datasets: [],
+        grantIds: [],
+        publicationIds: [],
+      },
+    );
+    deletedAccounts.add("ana");
+
+    expect(
+      context.db
+        .prepare("SELECT count(*) AS n FROM sync_relay_direct_attachments WHERE attachment_id = ?")
+        .get(staged.attachmentId)!.n,
+    ).toBe(0);
+    expect(
+      context.db
+        .prepare("SELECT count(*) AS n FROM sync_relay_direct_attachment_usage WHERE user_id = ?")
+        .get("ana")!.n,
+    ).toBe(0);
+
+    const ownerList = only((await list(h, OWNER)).conversations);
+    expect(ownerList.last.body).toBe("Photo: kept.png");
+    expect(ownerList.last.attachments).toEqual([bound]);
+    const ownerDl = await h(
+      request(
+        OWNER,
+        `/sync/direct/conversations/${conversationId}/attachments/${bound.attachmentId}`,
+      ),
+    );
+    expect(ownerDl.status).toBe(200);
+    expect(new Uint8Array(await ownerDl.arrayBuffer())).toEqual(PNG_BYTES);
+
+    // Delete OWNER too: unheld conversation cascades and removes every message and attachment BLOB.
+    const ownerFence = fenceAccount(context, key, OWNER, `${OWNER}@dohc.test`);
+    purgeAccountRows(context, OWNER, `${OWNER}@dohc.test`, ownerFence.manifest!);
+    expect(
+      context.db.prepare("SELECT count(*) AS n FROM sync_relay_direct_messages").get()!.n,
+    ).toBe(0);
+    expect(
+      context.db.prepare("SELECT count(*) AS n FROM sync_relay_direct_attachments").get()!.n,
+    ).toBe(0);
+  });
+
+  it("upgrades an existing direct-messages-v1 database cleanly to direct-messages-v2", () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec("PRAGMA foreign_keys = ON");
+      db.exec(
+        `CREATE TABLE sync_relay_migrations (migration_id TEXT PRIMARY KEY, completed_at_ms INTEGER NOT NULL) STRICT`,
+      );
+      // Simulate an already-migrated v1 database by running full init, then rolling back only v2.
+      initializeDirectMessageSchema(db as unknown as StorageContext["db"]);
+      db.exec("DROP TABLE sync_relay_direct_attachments");
+      db.exec("DROP TABLE sync_relay_direct_attachment_usage");
+      db.prepare(
+        "DELETE FROM sync_relay_migrations WHERE migration_id = 'direct-messages-v2'",
+      ).run();
+      db.prepare(
+        "INSERT INTO sync_relay_direct_conversations (conversation_id, people_key, created_at_ms, last_seq) VALUES ('c1', '[\"a\",\"b\"]', 1, 1)",
+      ).run();
+      db.prepare(
+        "INSERT INTO sync_relay_direct_messages (conversation_id, seq, message_id, author_user_id, body, created_at_ms) VALUES ('c1', 1, 'm1', 'a', 'existing', 1)",
+      ).run();
+
+      // Re-running schema init preserves v1 data and applies v2 append-only.
+      initializeDirectMessageSchema(db as unknown as StorageContext["db"]);
+      expect(
+        db
+          .prepare(
+            "SELECT count(*) AS n FROM sync_relay_migrations WHERE migration_id IN ('direct-messages-v1', 'direct-messages-v2')",
+          )
+          .get()!.n,
+      ).toBe(2);
+      expect(
+        db
+          .prepare("SELECT body FROM sync_relay_direct_messages WHERE conversation_id = 'c1'")
+          .get()!.body,
+      ).toBe("existing");
+      expect(
+        db
+          .prepare("SELECT name FROM sqlite_schema WHERE name = 'sync_relay_direct_attachments'")
+          .get(),
+      ).toBeTruthy();
+    } finally {
+      db.close();
+    }
   });
 });
