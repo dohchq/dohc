@@ -16,7 +16,7 @@ it("resumes moves in order, keeps the first failure pending, and skips a changed
   const workspace = { rootPath: root, workspaceId: "workspace" };
   await openedLocalState(workspace);
   const fail = new Error("Offline");
-  const follow = vi.fn(async (_workspace: typeof workspace, _move: ShareMove) => {
+  const follow = vi.fn(async (_workspace: typeof workspace, _move: ShareMove): Promise<void> => {
     throw fail;
   });
   const failed = vi.fn();
