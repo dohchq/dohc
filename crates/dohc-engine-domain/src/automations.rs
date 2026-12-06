@@ -1658,7 +1658,7 @@ pub(crate) fn unsubscribe_automation_in_tx(
 }
 
 /// One side of a changed field as a claim carries it: whole when `whole` is
-/// allowed and the value is within the `record.*` event bounds, otherwise
+/// allowed and the value is within `MAX_FIELD_FACT_VALUE_BYTES`, otherwise
 /// its truncated size.
 fn fact_value(json: Option<&str>, whole: bool) -> Option<AutomationFactValue> {
     let json = json?;

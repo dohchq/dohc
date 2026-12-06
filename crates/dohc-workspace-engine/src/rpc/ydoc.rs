@@ -2638,7 +2638,7 @@ impl EngineService {
     /// owed, report the first close's failure. One that conflicted with an
     /// outside edit never lands, so report it once and then answer closed:
     /// keeping the session would trap the note. Spawned for the reason the
-    /// close is: the drain's record events must outlive a dropped request.
+    /// close is: the drain must finish even if the request is dropped.
     async fn ydoc_close_unfinished(
         &self,
         open: Arc<OpenWorkspace>,

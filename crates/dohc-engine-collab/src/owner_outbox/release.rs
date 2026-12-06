@@ -827,7 +827,7 @@ pub fn copy_written_in_tx(
 /// credit, so a release replays and stores each run once rather than each edit.
 /// An edit already in the note's log stays alone, so the recorder still skips it
 /// instead of recording it again inside a run. A Collection record's edits all
-/// stay alone: its field history and record events need every value it held.
+/// stay alone: its field history needs every value it held.
 fn credited_runs(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
