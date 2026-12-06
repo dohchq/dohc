@@ -776,95 +776,102 @@ it.each([true, false])(
   },
 );
 
-it("refuses to replay a persisted legacy direct-message effect while still allowing Undo of ordinal 0", async () => {
-  const definition = automation(
-    "id: chain\nname: Chain\nwhen: record-added\ndo: [{set: {Done: true}}, {notify: Hello, to: [friend]}]",
-  );
-  const space = workspace([task("rec_t", { Done: true })]);
-  const store = await scratchStore();
-  const run = newRun(added(), definition, `${definitionHash(definition)}-1`, 1);
-  run.durableEffects = 1;
-  run.steps = [
-    {
-      ordinal: 0,
-      effects: [
-        {
-          kind: "set",
-          target: { recordId: "rec_t", collectionPath: "Tasks", path: "Tasks/rec_t.md" },
-          fields: [{ field: "Done", before: false, after: true }],
-        },
-      ],
-    },
-    {
-      ordinal: 1,
-      effects: [
-        {
-          kind: "message",
-          effectId: "legacy/1/dm/friend",
-          messageId: "message-legacy-dm",
-          threadId: "thread-dm",
-          body: "Hello",
-          name: "your direct message with friend@dohc.test",
-          to: { kind: "direct-message", userId: "friend", threadId: "thread-dm" },
-          channelWireId: "dm-friend",
-          byFormula: false,
-        },
-      ],
-    },
-  ];
-  run.applied = [
-    {
-      ordinal: 0,
-      writes: [
-        {
-          kind: "field",
-          recordId: "rec_t",
-          path: "Tasks/rec_t.md",
-          field: "Done",
-          before: false,
-          after: true,
-        },
-      ],
-    },
-  ];
-  await store.save(run);
-  const roster = { kind: "owner" as const, ownerUserId: "owner", grants: [] };
-  const dependencies = space.dependencies(store);
-  const sent: string[] = [];
-  let checkedMessage = false;
-  dependencies.chat = {
-    hasMessage: async () => {
-      checkedMessage = true;
-      return true;
-    },
-    directory: async () => chatDirectoryOf([], roster),
-    write: async (_signal, effect) => {
-      sent.push(effect.effectId);
-    },
-  };
-  const signal = new AbortController().signal;
-  const outcome = await runCollectionAutomation(dependencies, {
-    claim: added(),
-    automation: definition,
-    collection: { path: "Tasks", name: "Tasks" },
-    roster,
-    signal,
-    stopped: signal,
-  });
-  expect(outcome).toEqual({
-    kind: "failed",
-    error: RETIRED_DIRECT_MESSAGE_ERROR,
-    timedOut: false,
-  });
-  expect(checkedMessage).toBe(false);
-  expect(sent).toEqual([]);
+it.each([false, true])(
+  "handles a resumed legacy direct-message effect according to whether chat already committed it (committed=%s) while allowing Undo of ordinal 0",
+  async (committed) => {
+    const definition = automation(
+      "id: chain\nname: Chain\nwhen: record-added\ndo: [{set: {Done: true}}, {notify: Hello, to: [friend]}]",
+    );
+    const space = workspace([task("rec_t", { Done: true })]);
+    const store = await scratchStore();
+    const run = newRun(added(), definition, `${definitionHash(definition)}-1`, 1);
+    run.durableEffects = 1;
+    run.steps = [
+      {
+        ordinal: 0,
+        effects: [
+          {
+            kind: "set",
+            target: { recordId: "rec_t", collectionPath: "Tasks", path: "Tasks/rec_t.md" },
+            fields: [{ field: "Done", before: false, after: true }],
+          },
+        ],
+      },
+      {
+        ordinal: 1,
+        effects: [
+          {
+            kind: "message",
+            effectId: "legacy/1/dm/friend",
+            messageId: "message-legacy-dm",
+            threadId: "thread-dm",
+            body: "Hello",
+            name: "your direct message with friend@dohc.test",
+            to: { kind: "direct-message", userId: "friend", threadId: "thread-dm" },
+            channelWireId: "dm-friend",
+            byFormula: false,
+          },
+        ],
+      },
+    ];
+    run.applied = [
+      {
+        ordinal: 0,
+        writes: [
+          {
+            kind: "field",
+            recordId: "rec_t",
+            path: "Tasks/rec_t.md",
+            field: "Done",
+            before: false,
+            after: true,
+          },
+        ],
+      },
+    ];
+    await store.save(run);
+    const roster = { kind: "owner" as const, ownerUserId: "owner", grants: [] };
+    const dependencies = space.dependencies(store);
+    const sent: string[] = [];
+    const checkedMessages: string[] = [];
+    dependencies.chat = {
+      hasMessage: async (messageId) => {
+        checkedMessages.push(messageId);
+        return committed && messageId === "message-legacy-dm";
+      },
+      directory: async () => chatDirectoryOf([], roster),
+      write: async (_signal, effect) => {
+        sent.push(effect.effectId);
+      },
+    };
+    const signal = new AbortController().signal;
+    const outcome = await runCollectionAutomation(dependencies, {
+      claim: added(),
+      automation: definition,
+      collection: { path: "Tasks", name: "Tasks" },
+      roster,
+      signal,
+      stopped: signal,
+    });
+    expect(outcome).toEqual(
+      committed
+        ? { kind: "done" }
+        : {
+            kind: "failed",
+            error: RETIRED_DIRECT_MESSAGE_ERROR,
+            timedOut: false,
+          },
+    );
+    expect(checkedMessages).toEqual(["message-legacy-dm"]);
+    expect(sent).toEqual([]);
 
-  const saved = await store.runsOf(added().automationId, added().claimId);
-  expect(saved.unreadable).toBe(false);
-  const undone = await undoCollectionAutomationRuns(space.undo([]), saved.runs, signal);
-  expect(undone.undone).toMatchObject({ reverted: 1 });
-  expect(space.records.get("rec_t")?.values.Done).toBe(false);
-});
+    const saved = await store.runsOf(added().automationId, added().claimId);
+    expect(saved.unreadable).toBe(false);
+    const undone = await undoCollectionAutomationRuns(space.undo([]), saved.runs, signal);
+    expect(undone.undone).toMatchObject({ reverted: 1 });
+    expect(space.records.get("rec_t")?.values.Done).toBe(false);
+  },
+);
 
 it("holds an unsent resumed post that now needs Allow, but never reauthorizes an existing message", async () => {
   for (const exists of [false, true]) {

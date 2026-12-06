@@ -1442,9 +1442,6 @@ export async function prepareRecordBackend(
       return "unapproved";
     },
     async apply(run, effect, place, chat) {
-      if (effect.kind === "message" && effect.to.kind === "direct-message") {
-        return { outcome: failed(RETIRED_DIRECT_MESSAGE_ERROR) };
-      }
       if (
         current !== null &&
         (effect.kind === "message" || effect.kind === "wake") &&
@@ -1457,6 +1454,9 @@ export async function prepareRecordBackend(
             name: effect.kind === "message" ? effect.name : "your agent",
           },
         ];
+      }
+      if (effect.kind === "message" && effect.to.kind === "direct-message") {
+        return { outcome: failed(RETIRED_DIRECT_MESSAGE_ERROR) };
       }
       if (
         effect.kind === "http" &&

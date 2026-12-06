@@ -7581,10 +7581,16 @@ export class CollectionAutomations {
     const { runs } = await this.options.store.runsOf(claim.automationId, claim.claimId);
     for (const saved of runs) {
       if (saved.superseded || saved.outcome?.state === "done") continue;
-      const retired = saved.steps
+      const pending = saved.steps
         .flatMap((step) => step.effects.map((effect) => ({ ordinal: step.ordinal, effect })))
-        .slice(saved.durableEffects)
-        .find(({ effect }) => effect.kind === "message" && effect.to.kind === "direct-message");
+        .slice(saved.durableEffects);
+      let retired: { ordinal: number } | null = null;
+      for (const entry of pending) {
+        if (entry.effect.kind !== "message" || entry.effect.to.kind !== "direct-message") continue;
+        if (await this.options.chat.hasMessage(entry.effect.messageId)) continue;
+        retired = entry;
+        break;
+      }
       if (!retired) continue;
       await this.options.store.save({
         ...saved,
