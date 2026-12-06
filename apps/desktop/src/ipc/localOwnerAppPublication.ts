@@ -693,5 +693,25 @@ export function createLocalOwnerAppPublicationHandler<
       entry.clear();
       return entry.prepared;
     },
+    /** The exact candidate its caller is reviewing, left pending so the caller can still approve it. */
+    peek(
+      approvalId: string,
+      callerKey: string,
+      scope: string,
+      candidateDigest: string,
+      signal: AbortSignal,
+    ): Prepared {
+      const entry = pending.get(approvalId);
+      if (
+        !entry ||
+        entry.callerKey !== callerKey ||
+        entry.scope !== scope ||
+        entry.signal !== signal
+      )
+        throw new Error("This local app preparation expired. Prepare it again.");
+      if (entry.digest !== candidateDigest)
+        throw new Error("The app candidate changed. Review it again.");
+      return entry.prepared;
+    },
   });
 }

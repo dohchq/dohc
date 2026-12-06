@@ -107,6 +107,9 @@ const LISTED_CAPABILITIES = {
   "app.view": capability(
     "Open, theme or close an approved app in a tab of the admitted workspace.",
   ),
+  "app.preview": capability(
+    "Preview an app awaiting the owner's review in its own window, on temporary data.",
+  ),
   "settings.agents.order": capability(
     "Change the order of the agents in this computer's user settings.",
   ),

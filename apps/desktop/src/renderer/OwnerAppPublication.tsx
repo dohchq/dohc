@@ -552,7 +552,7 @@ function PublicationDialog(
   const [preparedLink, setPreparedLink] = useState("");
   const [preparedForMembers, setPreparedForMembers] = useState(false);
   const [busy, setBusy] = useState<
-    "prepare" | "approve" | "withdraw" | "revokeCollection" | "open" | null
+    "prepare" | "approve" | "withdraw" | "revokeCollection" | "open" | "preview" | null
   >(null);
   const [busyPublicationId, setBusyPublicationId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -602,11 +602,15 @@ function PublicationDialog(
   const clearLocal = () => {
     localNotice.current = null;
     setLocalFailure(null);
+    setPreviewFailed(null);
   };
   const [approveFailed, setApproveFailed] = useState<string | null>(null);
   // Opening an approved app in the browser failed. It shows here while the dialog is open, and goes to Notices when it closes.
   const [openFailed, setOpenFailed] = useState<string | null>(null);
   const openFailure = useRef<{ publicationId: string; cause: unknown } | null>(null);
+  const [previewFailed, setPreviewFailed] = useState<string | null>(null);
+  // The preview this dialog opened. It closes with the dialog or its candidate, so it never outlives the review.
+  const previewId = useRef<string | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
   // Links and publications need this workspace synced; approval for this device does not. A failed check counts as
   // synced, so the link loaders still report their own errors.
@@ -649,6 +653,16 @@ function PublicationDialog(
   };
   const folder = props.appRoot.split("/").pop() || props.appRoot;
   const title = props.title || folder;
+  const closePreview = () => {
+    const shown = previewId.current;
+    if (!shown) return;
+    previewId.current = null;
+    void api
+      .appPreview({ action: "close", workspaceId: props.workspaceId, previewId: shown })
+      .catch(() => undefined);
+  };
+  const closePreviewRef = useRef(closePreview);
+  closePreviewRef.current = closePreview;
 
   useEffect(() => {
     if (!props.visible) return;
@@ -927,6 +941,10 @@ function PublicationDialog(
   const review = localReview.status === "ready" ? localReview : null;
   const approval = review?.approval ?? null;
   const staged = review?.staged ?? null;
+  useEffect(
+    () => () => closePreviewRef.current(),
+    [localCandidate, staged?.stageId, staged?.reviewDigest],
+  );
   const changed =
     !!approval && !!review?.source && review.source.sourceRevision !== approval.sourceRevision;
   const needsCandidate = !!review && !staged && (!approval || changed);
@@ -1040,6 +1058,51 @@ function PublicationDialog(
     }
   };
 
+  const openPreview = async (
+    target:
+      | { action: "openLocal"; approvalId: string; candidateDigest: string }
+      | { action: "openStaged"; stageId: string; reviewDigest: string },
+  ) => {
+    if (busy || responsesBusy) return;
+    const mine = ++request.current;
+    setBusy("preview");
+    setPreviewFailed(null);
+    const id = previewId.current ?? (previewId.current = crypto.randomUUID());
+    // A window title is one line of at most 200 characters.
+    const line = Array.from(title.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").trim())
+      .slice(0, 200)
+      .join("");
+    try {
+      await api.appPreview({
+        ...target,
+        workspaceId: props.workspaceId,
+        previewId: id,
+        ...(line ? { title: line } : {}),
+      });
+    } catch (cause) {
+      if (!alive.current || mine !== request.current) return;
+      setPreviewFailed(ipcErrorMessage(cause, "dohc could not open a preview of this app."));
+    } finally {
+      if (alive.current && mine === request.current) setBusy(null);
+    }
+  };
+  const previewButton = (target: Parameters<typeof openPreview>[0] | null, disabled: boolean) => (
+    <SecondaryButton
+      data-testid="app-publication-preview"
+      aria-busy={busy === "preview"}
+      disabled={!target || disabled || !!busy || responsesBusy}
+      onClick={() => target && void openPreview(target)}
+    >
+      {busy === "preview" ? "Opening…" : "Preview"}
+    </SecondaryButton>
+  );
+
+  const previewFailure = previewFailed !== null && (
+    <p role="alert" title={previewFailed} className="m-0 text-right text-[13px] text-danger">
+      {previewFailed}
+    </p>
+  );
+
   const approveStaged = async (proposal: StagedProposal) => {
     if (busy || responsesBusy) return;
     const mine = ++request.current;
@@ -1056,6 +1119,7 @@ function PublicationDialog(
       if (!alive.current || mine !== request.current) return;
       if (result.kind !== "stagedApproved")
         throw new Error("dohc could not confirm this approval.");
+      closePreview();
       localChanged();
       if (result.collectionsApplied.length > 0) props.onCollectionsChange?.();
       if (props.localApproval === "browser") await openApproved(result.publicationId);
@@ -1085,6 +1149,7 @@ function PublicationDialog(
       if (!alive.current || mine !== request.current) return;
       if (result.kind !== "stagedDiscarded")
         throw new Error("dohc could not discard this staged review.");
+      closePreview();
       localChanged();
     } catch (cause) {
       if (!alive.current || mine !== request.current) return;
@@ -1111,6 +1176,7 @@ function PublicationDialog(
       if (!alive.current || mine !== request.current) return;
       if (result.kind !== "published" || result.local !== true)
         throw new Error("dohc could not confirm this approval.");
+      closePreview();
       localCandidateRef.current = null;
       setLocalCandidate(null);
       localChanged();
@@ -1933,6 +1999,7 @@ function PublicationDialog(
                     {approveFailed}
                   </p>
                 ) : null}
+                {previewFailure}
                 <footer className="flex items-center gap-2">
                   <SecondaryButton
                     data-testid="staged-app-discard"
@@ -1943,6 +2010,14 @@ function PublicationDialog(
                     {busy === "withdraw" ? "Discarding…" : "Discard"}
                   </SecondaryButton>
                   <span className="flex-1" />
+                  {previewButton(
+                    {
+                      action: "openStaged",
+                      stageId: staged.stageId,
+                      reviewDigest: staged.reviewDigest,
+                    },
+                    false,
+                  )}
                   <SecondaryButton disabled={committing} onClick={props.onClose}>
                     Cancel
                   </SecondaryButton>
@@ -2196,6 +2271,7 @@ function PublicationDialog(
                     dohc could not open this app in your browser. Try again.
                   </p>
                 ) : null}
+                {previewFailure}
                 <footer className="flex items-center gap-2">
                   {approval ? (
                     <SecondaryButton
@@ -2227,6 +2303,14 @@ function PublicationDialog(
                     </>
                   ) : (
                     <>
+                      {previewButton(
+                        localCandidate && {
+                          action: "openLocal",
+                          approvalId: localCandidate.approvalId,
+                          candidateDigest: localCandidate.candidateDigest,
+                        },
+                        candidateState !== "idle",
+                      )}
                       <SecondaryButton disabled={committing} onClick={props.onClose}>
                         Cancel
                       </SecondaryButton>

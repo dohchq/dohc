@@ -48,7 +48,7 @@ class DeadlineExceededError extends Error {}
 const VERIFY_PARTITION = "dohc-app-verify";
 const IDLE_SETTLE_MS = 150;
 const MAX_ITEMS = 64;
-const BLOCK_WEBRTC_SCRIPT = `(() => {
+export const BLOCK_WEBRTC_SCRIPT = `(() => {
   for (const name of [
     "RTCPeerConnection",
     "webkitRTCPeerConnection",
@@ -136,7 +136,7 @@ let activeRun: {
   onExternalBlocked(): void;
 } | null = null;
 
-function allowRequestUrl(raw: string, resourceType: string, origin: string): boolean {
+export function allowRequestUrl(raw: string, resourceType: string, origin: string): boolean {
   if (resourceType === "subFrame") return raw === "about:srcdoc" || raw === "about:blank";
   if (
     raw === "about:blank" ||
@@ -157,6 +157,79 @@ function allowRequestUrl(raw: string, resourceType: string, origin: string): boo
   } catch {
     return false;
   }
+}
+
+// Requests reach only loopback and the app's own host.
+export const deadProxy = (host?: string): Electron.ProxyConfig => ({
+  mode: "fixed_servers",
+  proxyRules: "http://127.0.0.1:1",
+  proxyBypassRules: host ? `<-loopback>,${host}` : "<-loopback>",
+});
+
+// Electron 43 creates the initial RenderFrameHost on the first navigation; a fresh WebContentsView
+// can emit did-stop-loading for its initial empty entry and reject loadURL with ERR_FAILED (-2).
+export async function warmUpGuest(
+  wc: WebContents,
+  race: <T>(work: Promise<T>) => Promise<T>,
+): Promise<void> {
+  const waitNotLoading = async () => {
+    if (!wc.isLoading() || wc.isDestroyed()) return;
+    await race(
+      new Promise<void>((resolve) => {
+        const done = () => {
+          wc.removeListener("did-stop-loading", done);
+          wc.removeListener("destroyed", done);
+          resolve();
+        };
+        wc.once("did-stop-loading", done);
+        wc.once("destroyed", done);
+      }),
+    );
+  };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await waitNotLoading();
+    try {
+      await race(wc.loadURL("data:text/html,"));
+      break;
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code;
+      if (attempt === 2 || code !== "ERR_FAILED" || wc.isDestroyed()) throw error;
+    }
+  }
+  await waitNotLoading();
+}
+
+export function gateGuestNavigation(wc: WebContents, origin: string): void {
+  const gateNav = (details: { url: string; isMainFrame: boolean; preventDefault(): void }) => {
+    if (!appViewNavigationAllowed(details.url, details.isMainFrame, origin))
+      details.preventDefault();
+  };
+  wc.on("will-navigate", gateNav);
+  wc.on("will-redirect", gateNav);
+  wc.on("will-frame-navigate", gateNav);
+}
+
+// A child frame waits for the debugger, so it starts only once it has the WebRTC block. A frame
+// that could not get it stays paused, and `refuse` runs.
+export function releaseChildFrame(
+  send: (method: string, params: Record<string, unknown>, sessionId: string) => Promise<unknown>,
+  childId: string,
+  domains: readonly string[],
+  refuse: () => void = () => {},
+): void {
+  const enabled = domains.map((domain) => send(`${domain}.enable`, {}, childId));
+  const blocked = send(
+    "Page.addScriptToEvaluateOnNewDocument",
+    { source: BLOCK_WEBRTC_SCRIPT },
+    childId,
+  );
+  const evaluated = send("Runtime.evaluate", { expression: BLOCK_WEBRTC_SCRIPT }, childId);
+  void Promise.allSettled([...enabled, blocked, evaluated]).then(() =>
+    blocked.then(
+      () => send("Runtime.runIfWaitingForDebugger", {}, childId).catch(() => {}),
+      refuse,
+    ),
+  );
 }
 
 function ensureVerifySession(): Electron.Session {
@@ -273,11 +346,7 @@ async function executeVerification(
 
   const launchUrl = new URL(launchedSession.url);
   const origin = launchUrl.origin;
-  await isolated.setProxy({
-    mode: "fixed_servers",
-    proxyRules: "http://127.0.0.1:1",
-    proxyBypassRules: `<-loopback>,${launchUrl.host}`,
-  });
+  await isolated.setProxy(deadProxy(launchUrl.host));
   input.signal.throwIfAborted();
   const deadlineAt = Date.now() + input.timeoutMs;
   const remainingMs = () => Math.max(0, deadlineAt - Date.now());
@@ -575,16 +644,7 @@ async function executeVerification(
       if (!childId) return;
       if ((params.targetInfo as { type?: string } | undefined)?.type === "iframe")
         iframeSessions.add(childId);
-      void Promise.allSettled([
-        cdpRaw("Runtime.enable", {}, childId),
-        cdpRaw("Log.enable", {}, childId),
-        cdpRaw("Audits.enable", {}, childId),
-        cdpRaw("Page.enable", {}, childId),
-        cdpRaw("Page.addScriptToEvaluateOnNewDocument", { source: BLOCK_WEBRTC_SCRIPT }, childId),
-        cdpRaw("Runtime.evaluate", { expression: BLOCK_WEBRTC_SCRIPT }, childId),
-      ]).finally(() => {
-        void cdpRaw("Runtime.runIfWaitingForDebugger", {}, childId).catch(() => {});
-      });
+      releaseChildFrame(cdpRaw, childId, ["Runtime", "Log", "Audits", "Page"]);
       return;
     }
     if (isMain && method === "Page.frameNavigated") {
@@ -739,40 +799,8 @@ async function executeVerification(
   };
 
   try {
-    const waitNotLoading = async () => {
-      if (!wc.isLoading() || wc.isDestroyed()) return;
-      await raceDeadline(
-        new Promise<void>((resolve) => {
-          const done = () => {
-            wc.removeListener("did-stop-loading", done);
-            wc.removeListener("destroyed", done);
-            resolve();
-          };
-          wc.once("did-stop-loading", done);
-          wc.once("destroyed", done);
-        }),
-      );
-    };
-    // Electron 43 creates the initial RenderFrameHost on the first navigation; a fresh WebContentsView
-    // can emit did-stop-loading for its initial empty entry and reject loadURL with ERR_FAILED (-2).
-    for (let attempt = 0; attempt < 3; attempt++) {
-      await waitNotLoading();
-      try {
-        await raceDeadline(wc.loadURL("data:text/html,"));
-        break;
-      } catch (error) {
-        const code = (error as { code?: unknown } | null)?.code;
-        if (attempt === 2 || code !== "ERR_FAILED" || wc.isDestroyed()) throw error;
-      }
-    }
-    await waitNotLoading();
-    const gateNav = (details: { url: string; isMainFrame: boolean; preventDefault(): void }) => {
-      if (!appViewNavigationAllowed(details.url, details.isMainFrame, origin))
-        details.preventDefault();
-    };
-    wc.on("will-navigate", gateNav);
-    wc.on("will-redirect", gateNav);
-    wc.on("will-frame-navigate", gateNav);
+    await warmUpGuest(wc, raceDeadline);
+    gateGuestNavigation(wc, origin);
 
     wc.debugger.attach("1.3");
     wc.debugger.on("message", handleCdpMessage);
@@ -1030,13 +1058,7 @@ async function executeVerification(
       await closed;
     }
     await launchedSession.stop().catch(() => {});
-    await isolated
-      .setProxy({
-        mode: "fixed_servers",
-        proxyRules: "http://127.0.0.1:1",
-        proxyBypassRules: "<-loopback>",
-      })
-      .catch(() => {});
+    await isolated.setProxy(deadProxy()).catch(() => {});
     await clearSession(true);
   }
 }

@@ -56,6 +56,7 @@ import type {
 } from "./ipc/bridgeContract";
 import {
   appViewOperations,
+  appPreviewOperations,
   AppViewEvent,
   workspaceSyncOperations,
   CaptureHoldsEvent,
@@ -312,6 +313,7 @@ const bridge: DohcDesktopBridge = {
       await ipcRenderer.invoke(CHANNELS.publishOwnerApp, OwnerAppPublicationRequest.parse(payload)),
     ),
   ...operationBridge(appViewOperations, invoke),
+  ...operationBridge(appPreviewOperations, invoke),
   onAppViewEvent: (listener) => onEvent(CHANNELS.appViewEvent, AppViewEvent, listener),
   ...operationBridge(datasetOperations, invoke),
   ownerAppResponses: async (payload: OwnerAppResponsesRequest) =>

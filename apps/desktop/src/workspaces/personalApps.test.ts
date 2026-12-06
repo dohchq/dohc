@@ -752,6 +752,6 @@ it("refuses to verify a Personal app when a second Collection's synced rules dri
       },
     ],
   });
-  expect(m.compileDataset.mock.calls.map(([, path]) => path)).toEqual(["trips/actions.js"]);
+  expect(m.compileDataset).not.toHaveBeenCalled();
   expect(m.runBrowser).not.toHaveBeenCalled();
 }, 60_000);

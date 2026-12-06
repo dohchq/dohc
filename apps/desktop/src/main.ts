@@ -52,6 +52,7 @@ import {
 import { actOnTypingCopy, type TypingCopyResult } from "./workspaces/typingRecoveryActions";
 import {
   appViewOperations,
+  appPreviewOperations,
   engineStoreRefusalRecovery,
   liveDraftRecoveryOperations,
   setAsideDraftOperations,
@@ -181,7 +182,13 @@ import {
   createLocalOwnerAppPublicationHandler,
   localOwnerCliCaller,
 } from "./ipc/localOwnerAppPublication";
-import { verifyLocalAppFrontend } from "./workspaces/appFrontendVerifier";
+import {
+  createDryRunAppHost,
+  resolveDryRunData,
+  verifyLocalAppFrontend,
+} from "./workspaces/appFrontendVerifier";
+import { closeAppPreview, openAppPreview, previewOwner } from "./window/appPreviewWindow";
+import { previewStagedApp } from "./workspaces/localStagedApps";
 import { loadServedWorkspaceApp } from "./workspaces/servedWorkspaceApp";
 import { runAppFrontendBrowserVerification } from "./window/appFrontendVerifyBrowser";
 import {
@@ -12258,15 +12265,18 @@ function registerIpcHandlers(): void {
       operation.assertCurrent();
       return launcher;
     });
-  const frontendVerification = () => ({
-    compileDataset: async (source: string, path: string, signal: AbortSignal) => {
+  const dryRunRuntime = () => ({
+    compileDataset: async (source: string, path: string, compileSignal: AbortSignal) => {
       installedDatasetCompiler ??= createInstalledDatasetCompiler(resourcesBasePath());
-      return (await installedDatasetCompiler)(source, path, signal);
+      return (await installedDatasetCompiler)(source, path, compileSignal);
     },
     datasetRuntime: {
       launch: createDesktopAppRuntimeLauncher(utilityProcess, true),
       entryPath: join(datasetRuntimePath(), "child.mjs"),
     },
+  });
+  const frontendVerification = () => ({
+    ...dryRunRuntime(),
     runBrowser: runAppFrontendBrowserVerification,
   });
   const localPublication = createLocalOwnerAppPublicationHandler<
@@ -12452,6 +12462,75 @@ function registerIpcHandlers(): void {
       ),
   });
   registerOperations(operationBoundary, appViewOperations, { appView: appViews.appView });
+  registerOperations(operationBoundary, appPreviewOperations, {
+    appPreview: async (input, { event, operation }) => {
+      const caller = String(event.sender.id);
+      const { owner, signal: lifetime } = previewOwner(caller, operation, input.previewId);
+      if (input.action === "close") {
+        await closeAppPreview(owner);
+        return { kind: "closed" as const };
+      }
+      if (shareViewIsPresent(operation.workspace.shareView))
+        throw new Error("Only the original workspace can preview this app.");
+      const workspace = operation.workspace;
+      const peeked =
+        input.action === "openLocal"
+          ? localPublication.peek(
+              input.approvalId,
+              caller,
+              `${operation.session.generation}`,
+              input.candidateDigest,
+              operation.signal,
+            )
+          : undefined;
+      const preview =
+        peeked && peeked.candidate.versionId !== "main" ? "Read-only preview" : "Preview";
+      const opened = openAppPreview({
+        owner,
+        title: `${input.title ?? "App"} · ${preview} (temporary data, not saved)`,
+        signal: lifetime,
+        start: async (signal) => {
+          const deps = {
+            workspaceId: workspace.workspaceId,
+            signal,
+            assertCurrent: () => operation.assertCurrent(),
+            withAdapter: <T>(work: (adapter: VersionedLiveAdapter) => Promise<T>) =>
+              ownerPublicationDependencies.withAdapter(workspace, work),
+            ...dryRunRuntime(),
+            // Read where the automations panel reads: never wait for, resume or retry a Collection's move or send.
+            approvedArtifacts: async (datasetId: string) => {
+              const server = await serverCollectionOf(workspace, datasetId, signal);
+              if (server && "unfinished" in server) throw new Error(server.unfinished);
+              return (
+                server?.data ?? (await localDatasetHostFor(workspace, signal))
+              ).approvedArtifacts(datasetId);
+            },
+          };
+          const rootPath = workspace.rootPath;
+          if (input.action === "openStaged" && !rootPath)
+            throw new Error("Staged app reviews are unavailable for this workspace.");
+          const data =
+            input.action === "openStaged"
+              ? await previewStagedApp({ ...deps, ...input, workspaceRoot: rootPath! })
+              : {
+                  candidate: peeked!.candidate,
+                  files: peeked!.files,
+                  ...(await resolveDryRunData(peeked!.candidate, deps)),
+                };
+          const dryRun = await createDryRunAppHost({ ...deps, ...data });
+          // Closing the host ends its session.
+          const url = await dryRun.host
+            .launch(dryRun.publicationId, signal)
+            .catch(async (error) => {
+              await dryRun.close();
+              throw error;
+            });
+          return { url, stop: dryRun.close };
+        },
+      });
+      return { kind: await opened };
+    },
+  });
   const resolveDatasetArtifacts = async (
     workspace: DesktopRendererWorkspaceOperation["workspace"],
     binding: import("@dohc/security-contract/dataset").AppDatasetRevisionLookup,
