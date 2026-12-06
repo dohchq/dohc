@@ -301,6 +301,27 @@ async function titles(computer: Computer): Promise<string[]> {
   );
 }
 
+it("keeps one local share move failure per workspace until it clears", async () => {
+  const each = await computer(null);
+  await each.store.setShareMoveFailure(WORKSPACE, true);
+  await each.store.setShareMoveFailure(WORKSPACE, true);
+  await each.store.setShareMoveFailure("other", true);
+  const row = expect.objectContaining({
+    store: "local",
+    kind: "share-move-failed",
+    workspaceId: WORKSPACE,
+  });
+  const other = expect.objectContaining({ workspaceId: "other" });
+  const first = (await each.store.list()).notices;
+  expect(first).toEqual([row, other]);
+  await each.store.setShareMoveFailure(WORKSPACE, false);
+  expect((await each.store.list()).notices).toEqual([other]);
+  await each.store.setShareMoveFailure(WORKSPACE, true);
+  const openedAgain = (await each.store.list()).notices;
+  expect(openedAgain).toEqual([other, row]);
+  expect(openedAgain[1]?.noticeId).not.toBe(first[0]?.noticeId);
+});
+
 describe("Notices passes requested by a shared view", () => {
   it("drops a late missing-route response instead of moving Notices into another account's local list", async () => {
     const server = await relay();

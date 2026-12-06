@@ -177,6 +177,7 @@ export function createOwnerAppPublicationHandler<
     raw: unknown,
     attribution?: ApprovalAgent | null,
     inherited?: {
+      publicationId: string;
       candidate: AppPublicationCandidate;
       generation: number;
       credentialGeneration: number;
@@ -843,6 +844,9 @@ export function createOwnerAppPublicationHandler<
                 body: JSON.stringify({
                   expectedAuthorityRevision: target.authorityRevision,
                   agent,
+                  ...(inherited && candidate.external
+                    ? { movedFromPublicationId: inherited.publicationId }
+                    : {}),
                 }),
               },
             ),
@@ -898,7 +902,12 @@ export function createOwnerAppPublicationHandler<
             {
               method: "POST",
               signal: operation.signal,
-              body: JSON.stringify(publishBody(entry.input, prepared.generation, candidate)),
+              body: JSON.stringify({
+                ...publishBody(entry.input, prepared.generation, candidate),
+                ...(inherited && candidate.external
+                  ? { movedFromPublicationId: inherited.publicationId }
+                  : {}),
+              }),
             },
           ),
         );
@@ -1090,22 +1099,29 @@ export function createOwnerAppPublicationHandler<
       const currentLinks = await links();
       if (!currentLinks.length) return;
       let rows = await publications();
-      const moving = new Map<string, NonNullable<RelayShareLinkRow["selector"]>>();
+      const sources = [move.from, ...(move.via ?? [])];
+      const moving = new Map<
+        string,
+        { from: string; selector: NonNullable<RelayShareLinkRow["selector"]> }
+      >();
       for (const { shareId, selector } of currentLinks) {
-        if (
-          selector?.paths.some((path) => withinShareMove(path, move.from)) &&
-          rows.some(
-            (row) =>
-              row.shareId === shareId &&
-              (row.active || row.movedToRoot) &&
-              withinShareMove(row.movedToRoot ?? row.appRoot, move.from),
-          )
-        )
-          moving.set(shareId, selector);
+        if (!selector) continue;
+        const from = sources.find(
+          (source) =>
+            source !== move.to &&
+            selector.paths.some((path) => withinShareMove(path, source)) &&
+            rows.some(
+              (row) =>
+                row.shareId === shareId &&
+                (row.active || row.movedToRoot) &&
+                withinShareMove(row.movedToRoot ?? row.appRoot, source),
+            ),
+        );
+        if (from !== undefined) moving.set(shareId, { from, selector });
       }
       if (moving.size) await session.run(options.sync);
-      for (const [shareId, selector] of moving) {
-        const { from, to, files } = move;
+      for (const [shareId, { from, selector }] of moving) {
+        const { to, files } = move;
         const paths = selector.paths.map((path) =>
           withinShareMove(path, from) ? to + path.slice(from.length) : path,
         );
@@ -1151,7 +1167,7 @@ export function createOwnerAppPublicationHandler<
       for (const row of rows) {
         const appRoot = row.movedToRoot;
         if (!appRoot || !row.grantId || !withinShareMove(appRoot, move.to)) continue;
-        if (row.appRoot !== move.from + appRoot.slice(move.to.length)) continue;
+        if (!sources.some((from) => row.appRoot === from + appRoot.slice(move.to.length))) continue;
         if (
           row.operatorTakedown ||
           !available.some((link) => link.grantId === row.grantId) ||
@@ -1220,6 +1236,7 @@ export function createOwnerAppPublicationHandler<
               continue;
           }
           const inherited = {
+            publicationId: row.publicationId,
             candidate,
             generation: old.owner.generation,
             credentialGeneration,

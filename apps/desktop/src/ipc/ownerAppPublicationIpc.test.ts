@@ -1528,15 +1528,39 @@ it.each([
   "unchanged",
   "edited",
   "already moved",
+  "partially followed chain",
   "conflict",
   "two approved versions",
   "named grant",
   "same shared input",
   "changed shared input",
   "refused by the server",
+  "secret bindings changed",
   "unreachable",
 ] as const)("follows a link move when the app is %s", async (scenario) => {
   const h = harness();
+  const partialChain = scenario === "partially followed chain";
+  const secretChanged = scenario === "secret bindings changed";
+  if (secretChanged) {
+    h.source.set(
+      "app/app.publish.json",
+      Buffer.from(
+        JSON.stringify({
+          entryPath: "index.js",
+          inputs: ["index.js"],
+          packageMap: {},
+          external: {
+            usage: {
+              method: "GET",
+              url: "https://api.example.com/v1/usage",
+              secret: { name: "EXAMPLE_KEY", header: "X-Api-Key" },
+              access: "viewers",
+            },
+          },
+        }),
+      ),
+    );
+  }
   const sharedInput = scenario === "same shared input" || scenario === "changed shared input";
   if (sharedInput) {
     h.grant.selector.paths.push("shared");
@@ -1558,6 +1582,7 @@ it.each([
   const original = h.relay.getMockImplementation()!;
   const publicationId = "a".repeat(64);
   let moved = false;
+  if (partialChain) h.grant.selector.paths = ["intermediate"];
   for (const [path, content] of h.source) {
     if (!path.startsWith("app/")) continue;
     h.source.delete(path);
@@ -1598,11 +1623,11 @@ it.each([
     if (path.endsWith("/move-path")) {
       expect(sync).toHaveBeenCalledTimes(1);
       expect(JSON.parse(String(init?.body))).toEqual({
-        from: "app",
+        from: partialChain ? "intermediate" : "app",
         to: "renamed",
         files,
         expectedSelectorJson: JSON.stringify({
-          paths: sharedInput ? ["app", "shared"] : ["app"],
+          paths: partialChain ? ["intermediate"] : sharedInput ? ["app", "shared"] : ["app"],
           versionId: null,
         }),
       });
@@ -1618,7 +1643,7 @@ it.each([
         publicationId,
         appRoot: "app",
         sourceRevision: candidate.sourceRevision,
-        active: !moved,
+        active: !moved && !partialChain,
         linkCurrent: true,
         authorityRevision: moved ? 2 : 1,
         audience: "link",
@@ -1628,7 +1653,11 @@ it.each([
         collectionCapability: null,
         datasetCapabilities: [],
         manifestUnavailable: false,
-        ...(moved ? { movedToRoot: "renamed" } : {}),
+        ...(moved
+          ? { movedToRoot: "renamed" }
+          : partialChain
+            ? { movedToRoot: "intermediate" }
+            : {}),
       };
       return {
         publications:
@@ -1644,6 +1673,8 @@ it.each([
     if (path.endsWith(publicationId))
       return { active: false, candidate, owner: { shareId: "s", grantId: "g", generation: 7 } };
     if (path.endsWith("/app-publications") && init?.method === "POST") {
+      if (secretChanged)
+        throw Object.assign(new Error("The app's secrets changed."), { status: 409 });
       if (scenario === "refused by the server")
         throw Object.assign(new Error("Refused"), { status: 403 });
       if (scenario === "unreachable") throw Object.assign(new Error("Down"), { status: 503 });
@@ -1653,7 +1684,13 @@ it.each([
   const work = h.cli.follow(
     "move-test",
     "w",
-    { sequence: 1, from: "app", to: "renamed", files },
+    {
+      sequence: 1,
+      from: "app",
+      to: "renamed",
+      files,
+      ...(partialChain ? { via: ["intermediate"] } : {}),
+    },
     {
       assertCurrent() {},
       sync,
@@ -1670,13 +1707,19 @@ it.each([
   const posts = h.relay.mock.calls.filter(
     ([, path, init]) => path.endsWith("/app-publications") && init?.method === "POST",
   );
-  if (scenario === "refused by the server" || scenario === "unreachable") {
+  if (secretChanged) {
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0]?.[2]?.body))).toMatchObject({
+      movedFromPublicationId: publicationId,
+    });
+  } else if (scenario === "refused by the server" || scenario === "unreachable") {
     expect(posts).toHaveLength(1);
     expect(refresh).toHaveBeenCalledTimes(1);
   } else if (
     scenario === "unchanged" ||
     scenario === "two approved versions" ||
     scenario === "already moved" ||
+    partialChain ||
     scenario === "same shared input"
   ) {
     expect(posts).toHaveLength(1);

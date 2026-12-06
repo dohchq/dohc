@@ -84,6 +84,9 @@ export const sharingWords = {
     },
   },
   appLinkPaused: "Link paused",
+  appLinkMoveFailed: "Shared app link update is incomplete",
+  appLinkMoveFailedBody:
+    "The folder moved. Its share link may still open under the old name or be unavailable.",
   appLinkMoveRecordError:
     "dohc could not read pending link moves. Check the workspace folder, then try again.",
   appLinkMoveTooLarge: (limit: number) =>

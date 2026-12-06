@@ -527,6 +527,7 @@ const LISTED_CAPABILITIES = {
   ),
   "automation.schedule.run": capability("Run a skipped schedule."),
   "automation.notice.retry": capability("Retry an automation from a Notice."),
+  "share.move.retry": capability("Retry updating share links after a folder move."),
   "workspace.open.failures.take": capability("Take the launch open failures held for this window."),
   "workspace.open.retry": capability("Open a folder again after a launch could not open it."),
   "chat.bookmarks.list": capability("List the local person's saved chat bookmarks."),

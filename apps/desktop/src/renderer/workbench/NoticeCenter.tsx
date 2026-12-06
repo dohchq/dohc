@@ -228,6 +228,7 @@ const retriesRun = (notice: NoticeRow): boolean =>
 const isFailure = (notice: NoticeRow): boolean =>
   notice.kind === "markdown-write-held" ||
   notice.kind === "automation-failed" ||
+  notice.kind === "share-move-failed" ||
   (notice.kind === "agent-run" && notice.body !== "" && notice.target?.message === undefined);
 
 // A held change to a lossy note, from another workspace. dohc held it on

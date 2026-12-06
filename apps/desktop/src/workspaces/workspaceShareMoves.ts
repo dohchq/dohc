@@ -23,7 +23,7 @@ const Queue = z.array(
     files: Files.min(1).max(MAX_MOVED_FILES),
   }),
 );
-export type ShareMove = z.infer<typeof Queue>[number];
+export type ShareMove = z.infer<typeof Queue>[number] & { via?: string[] };
 export type RecordShareMove = (
   workspace: LocalStateWorkspace,
   from: string,
@@ -85,7 +85,10 @@ async function readQueue(path: string): Promise<ShareMove[]> {
 
 export function createWorkspaceShareMoves(
   follow: (workspace: LocalStateWorkspace, move: ShareMove) => Promise<void>,
-  failed: (error: unknown) => void,
+  report: (
+    workspace: LocalStateWorkspace,
+    failure: { error: unknown } | null,
+  ) => void | Promise<void>,
 ) {
   const running = new Map<string, Promise<void>>();
   const resume = (workspace: LocalStateWorkspace): Promise<void> => {
@@ -97,27 +100,45 @@ export function createWorkspaceShareMoves(
     const pending = (async () => {
       for (;;) {
         const next = await locked(async () => {
-          const move = (await readQueue(await queuePath(workspace)))[0];
+          const queue = await readQueue(await queuePath(workspace));
+          let [move] = queue;
           if (!move) {
+            await report(workspace, null);
             running.delete(root);
             return null;
           }
+          const { from, sequence } = move;
+          const via: string[] = [];
+          for (const next of queue.slice(1)) {
+            if (move.to !== next.from || (await hasStoredPath(root, move.to))) break;
+            via.push(move.to);
+            move = next;
+          }
           const matches =
-            !(await hasStoredPath(root, move.from)) &&
+            (from === move.to || !(await hasStoredPath(root, from))) &&
             JSON.stringify(await movedFiles(root, move.to)) === JSON.stringify(move.files);
-          return { move, matches };
+          return {
+            move: { ...move, from, sequence, ...(via.length ? { via } : {}) },
+            count: matches ? via.length + 1 : 1,
+            matches,
+          };
         });
         if (!next) return;
         if (next.matches) await follow(workspace, next.move);
         await locked(async () => {
           const path = await queuePath(workspace);
           const queue = await readQueue(path);
-          await atomicWriteFile(path, JSON.stringify(queue.slice(1)));
+          await atomicWriteFile(path, JSON.stringify(queue.slice(next.count)));
         });
       }
-    })().finally(() => {
-      if (running.get(root) === pending) running.delete(root);
-    });
+    })()
+      .catch(async (error: unknown) => {
+        await report(workspace, { error });
+        throw error;
+      })
+      .finally(() => {
+        if (running.get(root) === pending) running.delete(root);
+      });
     running.set(root, pending);
     return pending;
   };
@@ -130,7 +151,7 @@ export function createWorkspaceShareMoves(
     const queue = await readQueue(path);
     queue.push({ sequence: (queue.at(-1)?.sequence ?? 0) + 1, from, to, files });
     await atomicWriteFile(path, JSON.stringify(queue));
-    return () => resume(workspace).catch(failed);
+    return () => resume(workspace).catch(() => undefined);
   };
   const pending = async (workspace: LocalStateWorkspace) =>
     (await readQueue(await queuePath(workspace))).length > 0;

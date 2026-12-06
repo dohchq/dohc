@@ -9231,6 +9231,13 @@ export const noticeOperations = {
     result: RetryAutomationNoticeResult,
     guard: "trusted-sender",
   },
+  retryShareMove: {
+    capabilityId: "share.move.retry",
+    scope: "device",
+    channel: "desktop:retry-share-move",
+    payload: z.object({ workspaceId: RelayWorkspaceId }),
+    guard: "trusted-sender",
+  },
   // The failures main holds for the sending window. Each is given once.
   // Main bounds the list as it holds it; a bound here could refuse a reply
   // whose failures were already given, and lose them.

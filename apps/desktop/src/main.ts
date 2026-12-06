@@ -3811,7 +3811,7 @@ function engineForWorkspace(
       void noticeStore().sync();
       void shareRosters.pulled(workspace.workspaceId, recovered);
       if (recovered) receivedShareAcquisition.relayAnswered();
-      if (recovered) resumeShareMoves(workspace);
+      if (recovered) void resumeShareMoves(workspace);
       refreshShareLabels();
       automationHosts.relayAnswered(workspace.workspaceId);
       collectionAutomationsOf(workspace.workspaceId)?.relayAnswered();
@@ -8418,7 +8418,6 @@ let personalMemberApps:
 type PhoneAppWorkspace = DesktopWorkspaceOperation["workspace"];
 let phoneAppSender: ReturnType<typeof createPhoneAppSender<PhoneAppWorkspace>> | null = null;
 let workspaceShareMoves: ReturnType<typeof createWorkspaceShareMoves> | undefined;
-const shareMoveFailed = (error: unknown) => console.warn("[desktop] shared app move:", error);
 const recordShareMove: RecordShareMove = async (workspace, from, to) => {
   const entry = findWorkspace(workspace.workspaceId);
   if (!(entry?.remote || entry?.pausedRemote) || shareViewIsPresent(entry.shareView)) return;
@@ -8451,10 +8450,10 @@ const recordShareMove: RecordShareMove = async (workspace, from, to) => {
   for (const folder of new Set(linked))
     if (await holdsApp(folder)) return workspaceShareMoves?.record(workspace, from, to);
 };
-function resumeShareMoves(workspace: EngineWorkspace): void {
+function resumeShareMoves(workspace: EngineWorkspace): Promise<void> | undefined {
   const entry = findWorkspace(workspace.workspaceId);
   if (entry?.remote && !shareViewIsPresent(entry.shareView))
-    void workspaceShareMoves?.resume(workspace).catch(shareMoveFailed);
+    return workspaceShareMoves?.resume(workspace).catch(() => undefined);
 }
 let ownerAppPublicationForCli:
   | ((
@@ -12508,8 +12507,10 @@ function registerIpcHandlers(): void {
             sync: async () => {
               const { deferredWrites } = await ownerPublicationDependencies.flushCapture(workspace);
               if (
-                deferredWrites.some(
-                  (path) => withinShareMove(path, move.from) || withinShareMove(path, move.to),
+                deferredWrites.some((path) =>
+                  [move.from, ...(move.via ?? []), move.to].some((root) =>
+                    withinShareMove(path, root),
+                  ),
                 )
               )
                 throw new Error("The moved files are waiting to be saved.");
@@ -12540,7 +12541,14 @@ function registerIpcHandlers(): void {
         );
         if (changed) notifyWorkspaceWindows(workspace.workspaceId, CHANNELS.localAppsChanged);
       }),
-    shareMoveFailed,
+    async ({ workspaceId }, failure) => {
+      if (failure) console.warn("[desktop] shared app move:", failure.error);
+      await noticeStore()
+        .setShareMoveFailure(workspaceId, failure !== null)
+        .catch((error) => {
+          console.warn("[desktop] shared app move notice:", error);
+        });
+    },
   );
   const sendsToPhones = async () =>
     (await readCachedUserSettingsFile(stateDir())).settings.apps.sendToPhones;
@@ -13989,6 +13997,10 @@ function registerIpcHandlers(): void {
       }),
       retryAutomationNotice: (input) =>
         retryFromFailureNotice({ notices: noticeStore(), retry: retryAutomationFromNotice }, input),
+      retryShareMove: async ({ workspaceId }) => {
+        const workspace = findWorkspace(workspaceId);
+        if (workspace) await resumeShareMoves(workspace);
+      },
       takeWorkspacePathOpenFailures: (_input, { event }) => openPathFailures.take(event.sender),
       retryWorkspacePathOpen: (input, { event }) =>
         openPathFailures.retry(input.attemptId, event.sender),
