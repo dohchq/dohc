@@ -808,14 +808,16 @@
   // Keep in step with MESSAGES in game/bottles.ts.
   const BOTTLES = 5;
   const EMPTY = "empty bottle";
-  // "A Bottle!" is a bottle to the game (kindOf in game/world.ts), so it opens here too. An empty one doesn't.
+  // The game reads "A Bottle!" or "half empty bottle" by its last word (kindOf in game/world.ts), so either opens
+  // here too. Only "empty bottle" itself is the empty, so Open is never stricter than the game.
   function sealed(word) {
     const words = word
       .toLowerCase()
       .replace(/[^\p{L}\p{N}\s-]/gu, " ")
       .trim()
       .split(/\s+/);
-    return /^bottles?$/.test(words.at(-1)) && words.at(-2) !== "empty";
+    const name = words.join(" ");
+    return /^bottles?$/.test(words.at(-1)) && name !== EMPTY && name !== `${EMPTY}s`;
   }
   // An empty fills and sinks just off the shore it washed up on, so read bottles don't bury what's written next.
   const SINKS_TO = {

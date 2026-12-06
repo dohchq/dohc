@@ -179,7 +179,7 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, and read b
   await invoke("rewrite", {
     id: 3,
     expectedVersion: (await line(3)).version,
-    values: { [WORD]: "A Bottle!" },
+    values: { [WORD]: "Half empty Bottle!" },
   });
   await expect(invoke("open", { line: 3 })).resolves.toEqual({ bottle: 1, line: 3 });
   await expect(invoke("open", { line: 2 })).rejects.toMatchObject({
@@ -205,6 +205,9 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, and read b
   });
   const [read] = (await invoke<{ rows: Row[] }>("bottles", { limit: 100 })).rows;
   expect(read).toMatchObject({ id: 1, values: { [LINES]: 0 } });
+  await expect(invoke("open", { line: 3 })).rejects.toMatchObject({
+    refusal: { message: "Only a bottle opens." },
+  });
   await invoke("rewrite", {
     id: 3,
     expectedVersion: shell.version + 1,
