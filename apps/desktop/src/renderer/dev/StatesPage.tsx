@@ -779,6 +779,7 @@ const OBJECT_SAMPLES: Record<ObjectKind, string> = {
   change: "Diff: plan.md",
   graph: "Graph",
   history: "History",
+  home: "Home",
   news: "What's new",
 };
 const OBJECTS = Object.keys(OBJECT_SAMPLES) as ObjectKind[];

@@ -11,6 +11,8 @@ export function anchorsOf(threads: ReadonlyArray<{ id: string; quote?: string }>
 export type FileComments = {
   anchors: CommentAnchor[];
   canComment: boolean;
+  threadCount: number;
+  fileObjectId: string | null;
 };
 
 export type FileCommentRequest =
@@ -46,14 +48,19 @@ export function publishFileComments(
   comments: FileComments,
 ): void {
   const shown = entries.get(keyOf(workspaceId, path))?.comments;
-  if (!shown || !sameAnchors(shown.anchors, comments.anchors)) {
-    update(workspaceId, path, (entry) => ({ ...entry, comments }));
-  } else if (shown.canComment !== comments.canComment) {
-    update(workspaceId, path, (entry) => ({
-      ...entry,
-      comments: { anchors: shown.anchors, canComment: comments.canComment },
-    }));
-  }
+  const anchors = shown && sameAnchors(shown.anchors, comments.anchors) ? shown.anchors : null;
+  if (
+    anchors &&
+    shown?.canComment === comments.canComment &&
+    shown.threadCount === comments.threadCount &&
+    shown.fileObjectId === comments.fileObjectId
+  )
+    return;
+  // The editor keeps the anchors it holds while only the rest changes.
+  update(workspaceId, path, (entry) => ({
+    ...entry,
+    comments: anchors ? { ...comments, anchors } : comments,
+  }));
 }
 
 function sameAnchors(shown: readonly CommentAnchor[], next: readonly CommentAnchor[]) {

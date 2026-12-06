@@ -113,6 +113,10 @@
       "label": "Workspace apps…"
     },
     {
+      "id": "open-home",
+      "label": "Open Home"
+    },
+    {
       "id": "open-versions",
       "label": "Show all versions"
     },

@@ -1177,6 +1177,8 @@ describe("LinkedChatsPanel comment on a passage", () => {
       expect(published()).toEqual({
         anchors: [{ threadId: "thread-quoted", quote: anchored.quote }],
         canComment: true,
+        threadCount: 2,
+        fileObjectId: "object-1",
       }),
     );
     expect(screen.getAllByTestId("linked-chat-quote").map((row) => row.textContent)).toEqual([
@@ -1542,5 +1544,23 @@ describe("LinkedChatsPanel reads that fail", () => {
     await screen.findByText("the comet tail");
     await act(async () => {});
     expect(screen.queryByTestId("linked-chat-gone")).toBeNull();
+  });
+
+  it("expands and focuses the requested About section for the matching page", async () => {
+    bridgeMock.listFileChats.mockResolvedValue({
+      fileObjectId: "object-1",
+      threads: [searchThread],
+    });
+    const onError = vi.fn();
+    render(
+      <LinkedChatsPanel
+        workspaceId="workspace-1"
+        filePath="docs/plan.md"
+        onError={onError}
+        focusSection={{ id: "chats", nonce: 1, path: "docs/plan.md", workspaceId: "workspace-1" }}
+      />,
+    );
+    const chatsButton = await screen.findByRole("button", { name: /Comments/i });
+    await waitFor(() => expect(chatsButton.getAttribute("aria-expanded")).toBe("true"));
   });
 });

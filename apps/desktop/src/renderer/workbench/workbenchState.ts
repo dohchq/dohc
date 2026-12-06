@@ -114,6 +114,8 @@ export function toggleSidebarOnRail(
 // way, so a persisted tab carrying it is always one of the kinds below.
 const INTERNAL_TAB_SCHEME = "tab://";
 const V2_TAB_SCHEME = "dohc://";
+// The workspace's own page. Closing the last tab shows the same canvas without a tab.
+export const HOME_TAB_PATH = "tab://home";
 export const GRAPH_TAB_PATH = "tab://graph";
 export const HISTORY_TAB_PATH = "tab://history";
 // Every version in the workspace, one tab per workspace.
@@ -179,6 +181,7 @@ export function versionCompareTabPath(versionId: string): string {
 export type ParsedTab = { path: string } & (
   | { kind: "file" }
   | { kind: "removed" }
+  | { kind: "home" }
   | { kind: "graph" }
   | { kind: "history" }
   | { kind: "versions" }
@@ -206,6 +209,7 @@ export function parseTab(path: string | null): ParsedTab | null {
   if (!path.startsWith(INTERNAL_TAB_SCHEME)) {
     return { kind: path.startsWith(V2_TAB_SCHEME) ? "removed" : "file", path };
   }
+  if (path === HOME_TAB_PATH) return { kind: "home", path };
   if (path === GRAPH_TAB_PATH) return { kind: "graph", path };
   if (path === HISTORY_TAB_PATH) return { kind: "history", path };
   if (path === VERSIONS_TAB_PATH) return { kind: "versions", path };
@@ -277,6 +281,8 @@ export function tabPath(tab: ParsedTab): string {
       return tab.collectionPath === null ? tab.path : collectionTabPath(tab.collectionPath);
     case "transactionalCollection":
       return transactionalCollectionTabPath(tab.datasetPath, tab.tableId);
+    case "home":
+      return HOME_TAB_PATH;
     case "graph":
       return GRAPH_TAB_PATH;
     case "history":
@@ -344,6 +350,14 @@ export const TAB_KINDS: Record<ParsedTab["kind"], TabRules> = {
     singleton: false,
     ...fileTitles,
     glyph: () => null,
+  },
+  home: {
+    virtual: true,
+    singleton: false,
+    title: () => "Home",
+    tooltip: () => "Workspace home",
+    explorerTitle: () => "Home",
+    glyph: () => "home",
   },
   graph: {
     virtual: true,

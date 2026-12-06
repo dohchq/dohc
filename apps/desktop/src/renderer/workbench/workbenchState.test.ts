@@ -30,6 +30,7 @@ import {
   momentDiffTabPath,
   versionCompareTabPath,
   GRAPH_TAB_PATH,
+  HOME_TAB_PATH,
   moveTab,
   newPageTabPath,
   openMomentDiff,
@@ -402,6 +403,29 @@ describe("tabs", () => {
     expect(state.activeEditorGroup).toBe("right");
     expect(state.editorGroups[0].activeTab).toBe(collection);
     expect(openTabInBackground(defaultWorkbenchState(), form).editorGroups[0].activeTab).toBe(form);
+  });
+
+  it("opens Home once across groups and closes it like any tab", () => {
+    let state = withTabs(HOME_TAB_PATH, "a.md", "b.md");
+    state = moveTabToNewGroup(state, DEFAULT_EDITOR_GROUP_ID, "b.md", "right");
+    state = openTabOnce(state, HOME_TAB_PATH);
+    expect(allTabs(state).filter((tab) => tab.path === HOME_TAB_PATH)).toHaveLength(1);
+    expect(state.activeEditorGroup).toBe(DEFAULT_EDITOR_GROUP_ID);
+    expect(activeTabPath(state)).toBe(HOME_TAB_PATH);
+
+    state = closeTab(state, DEFAULT_EDITOR_GROUP_ID, HOME_TAB_PATH);
+    expect(state.editorGroups[0]).toMatchObject({ tabs: [{ path: "a.md" }], activeTab: "a.md" });
+    // Closing the last tab leaves the canvas without inserting a Home tab.
+    state = closeTab(state, DEFAULT_EDITOR_GROUP_ID, "a.md");
+    expect(state.editorGroups[0]).toMatchObject({ tabs: [], activeTab: null });
+    const reopened = openTabOnce(withTabs(HOME_TAB_PATH, "a.md"), HOME_TAB_PATH);
+    expect(
+      ["a.md", HOME_TAB_PATH].reduce(
+        (next, path) => closeTab(next, DEFAULT_EDITOR_GROUP_ID, path),
+        reopened,
+      ).editorGroups[0].tabs,
+    ).toEqual([]);
+    expect(parseUiState(serializeUiState(reopened))).toEqual(reopened);
   });
 
   it("keeps Chats in its existing editor group", () => {

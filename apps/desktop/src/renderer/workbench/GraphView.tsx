@@ -38,6 +38,7 @@ import { bridge } from "../bridge";
 import { isChatMentionPageChanged, refusalCode } from "../../ipc/errorWords";
 import { ipcErrorMessage } from "../ipcError";
 import { EmptyState, IconButton, RetryRow } from "../ui/controls";
+import { middleClick, onMiddleAuxClick, type OpenIn } from "../ui/middleClick";
 import { sharedNameFolders } from "../path";
 import { GROUP_HUES, GraphCanvas, LINK_STYLE } from "./GraphCanvas";
 import type { ApprovalSurge, CanvasNode, GraphLink } from "./GraphCanvas";
@@ -339,7 +340,7 @@ function GraphRows(props: {
   model: GraphViewModel;
   groups: Int16Array;
   activePath: string | null;
-  onOpen: (node: GraphNode) => void;
+  onOpen: (node: GraphNode, openIn?: OpenIn) => void;
   onFocusNode: (index: number) => void;
   onPointNode: (index: number) => void;
 }) {
@@ -412,6 +413,7 @@ function GraphRows(props: {
               title={nodeSubtitle(node)}
               style={{ position: "absolute", top: row * ROW_HEIGHT, left: 0, right: 0 }}
               onClick={() => props.onOpen(node)}
+              {...middleClick(() => props.onOpen(node, "tab"))}
               onFocus={() => props.onFocusNode(index)}
               onBlur={() => props.onFocusNode(-1)}
               onMouseEnter={() => props.onPointNode(index)}
@@ -457,7 +459,7 @@ function GraphSearch(props: {
   model: GraphViewModel;
   groups: Int16Array;
   onChange: (value: string) => void;
-  onOpen: (node: GraphNode) => void;
+  onOpen: (node: GraphNode, openIn?: OpenIn) => void;
   onPointNode: (index: number) => void;
 }) {
   const folders = useGraphFolders(props.model);
@@ -550,6 +552,7 @@ function GraphSearch(props: {
               onMouseDown={(event) => event.preventDefault()}
               onMouseEnter={() => setActive(position)}
               onClick={() => props.onOpen(props.model.sources[index]!)}
+              onAuxClick={onMiddleAuxClick(() => props.onOpen(props.model.sources[index]!, "tab"))}
               className={`flex h-7 cursor-pointer items-center gap-2 rounded-md px-2 text-[13px] ${
                 activeMatch?.index === index ? "bg-selected text-ink" : "text-muted"
               }`}
@@ -592,7 +595,7 @@ export function GraphView(props: {
   cachedGraph?: GraphSidebarSnapshot | null;
   onGraphSnapshot?: (snapshot: GraphSidebarSnapshot) => void;
   onOpenPath: (path: string, headingAnchor?: string) => void;
-  onOpenChatThread?: (node: GraphNode) => void;
+  onOpenChatThread?: (node: GraphNode, openIn?: OpenIn) => void;
   chatMentionsAvailable?: boolean;
   variant?: GraphVariant;
   onError?: (message: string, error: unknown, retry: (() => void) | null) => void;
@@ -1038,8 +1041,8 @@ export function GraphView(props: {
   }, [model]);
 
   const openNode = useCallback(
-    (node: GraphNode) => {
-      if (node.kind === "chat-thread") props.onOpenChatThread?.(node);
+    (node: GraphNode, ...openIn: [OpenIn?]) => {
+      if (node.kind === "chat-thread") props.onOpenChatThread?.(node, ...openIn);
       else if (node.kind === "heading") props.onOpenPath(node.filePath, node.headingAnchor);
       else if (node.kind === "connection") props.onOpenPath(connectionTabPath(node.connection));
       else props.onOpenPath(node.filePath);
@@ -1047,9 +1050,9 @@ export function GraphView(props: {
     [props],
   );
   const openIndex = useCallback(
-    (index: number) => {
+    (index: number, ...openIn: [OpenIn?]) => {
       const node = model.sources[index];
-      if (node) openNode(node);
+      if (node) openNode(node, ...openIn);
     },
     [model, openNode],
   );

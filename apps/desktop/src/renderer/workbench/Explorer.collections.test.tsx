@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExplorerMenuEntry } from "../../ipc/bridgeContract";
 import { editorTitle, Explorer, type ExplorerProps } from "./Explorer";
-import { collectionTabPath, transactionalCollectionTabPath } from "./workbenchState";
+import { collectionTabPath, siteTabPath, transactionalCollectionTabPath } from "./workbenchState";
 
 afterEach(cleanup);
 
@@ -70,6 +70,41 @@ function treeRow(path: string): HTMLElement {
 }
 
 describe("Explorer collection folders", () => {
+  it("opens files, Collections, and apps with the middle button without selecting or expanding", () => {
+    const props = explorerProps({
+      folders: ["tasks", "archive", "site", "rooms"],
+      appFolders: new Set(["site"]),
+      onOpenDataCollection: vi.fn(),
+      dataCollections: [
+        {
+          datasetId: "d1",
+          datasetPath: "rooms/dataset.json",
+          tableId: "00000000-0000-4000-8000-000000000002",
+          name: "Rooms",
+        },
+      ],
+    });
+    render(<Explorer {...props} />);
+    for (const path of ["notes.md", "tasks", "site", "rooms", "archive"]) {
+      const row = treeRow(path);
+      fireEvent.mouseDown(row, { button: 1 });
+      fireEvent(row, new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
+      expect(row.getAttribute("aria-selected")).toBe("false");
+    }
+    expect(props.onOpenFile).toHaveBeenNthCalledWith(1, "notes.md");
+    expect(props.onOpenFile).toHaveBeenNthCalledWith(2, siteTabPath("site"));
+    expect(props.onOpenFile).toHaveBeenCalledTimes(2);
+    expect(props.onOpenCollection).toHaveBeenCalledExactlyOnceWith("tasks");
+    expect(props.onOpenDataCollection).toHaveBeenCalledExactlyOnceWith(
+      "rooms/dataset.json",
+      "00000000-0000-4000-8000-000000000002",
+    );
+    expect(props.onToggleFolder).not.toHaveBeenCalled();
+
+    fireEvent.click(treeRow("notes.md"), { ctrlKey: true });
+    expect(treeRow("notes.md").getAttribute("aria-selected")).toBe("true");
+    expect(props.onOpenFile).toHaveBeenCalledTimes(2);
+  });
   it("uses the human table label for open data Collections and a neutral loading label", () => {
     const path = transactionalCollectionTabPath(
       "data/dataset.json",

@@ -21,6 +21,7 @@ import {
   type ObjectKind,
 } from "../ui/KindGlyph";
 import { MiddleCutName } from "../ui/MiddleCutName";
+import { middleClick } from "../ui/middleClick";
 import { SAVE_STATE } from "../ui/StateMark";
 import { usePendingShareMark } from "./pendingShareMarks";
 import {
@@ -104,6 +105,7 @@ import { buildTree, type TreeNode } from "./path-tree";
 import {
   parseTab,
   sameNameTabFolders,
+  siteTabPath,
   TAB_KINDS,
   transactionalCollectionTabPath,
   type EditorGroup,
@@ -546,6 +548,7 @@ export const TreeRow = memo(function TreeRow(props: {
   onRowFocus: (path: string) => void;
   onRowPointed?: (path: string, collection: boolean) => void;
   onRowClick: (path: string, event: MouseEvent) => void;
+  onMiddleOpen?: (row: VisibleRow) => void;
   onRowChevronClick: (path: string, event: MouseEvent) => void;
   onRowContextMenu: (path: string, event: MouseEvent) => void;
   onRowDragStart: (path: string, event: DragEvent) => void;
@@ -564,6 +567,7 @@ export const TreeRow = memo(function TreeRow(props: {
   const notVersioned = useNotVersionedMark(row.fullPath, !row.isFolder);
   const glyphClass = props.dropPreview ? "" : glyphTone(props.picked || props.active);
   const openEdge = !props.dropPreview && props.pickedElsewhere === true && props.active;
+  const canOpen = props.onMiddleOpen && (!row.isFolder || props.collection || props.app);
   // The view's code loads while the pointer travels to the click.
   const preloadView = () => {
     if (props.collection || !row.isFolder) props.onRowPointed?.(row.fullPath, props.collection);
@@ -611,6 +615,7 @@ export const TreeRow = memo(function TreeRow(props: {
           props.onRowFocus(row.fullPath);
         }}
         onClick={(event) => props.onRowClick(row.fullPath, event)}
+        {...middleClick(canOpen ? () => props.onMiddleOpen?.(row) : undefined)}
         onContextMenu={(event) => props.onRowContextMenu(row.fullPath, event)}
         onDragStart={(event) => props.onRowDragStart(row.fullPath, event)}
         onDragOver={(event) => props.onRowDragOver(row.fullPath, event)}
@@ -2185,6 +2190,19 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   }, [props.appFolders, props.collectionFolders, props.dataCollections]);
   const dataCollectionByFolderRef = useRef(dataCollectionByFolder);
   dataCollectionByFolderRef.current = dataCollectionByFolder;
+  const onOpenDataCollection = props.onOpenDataCollection;
+  const onMiddleOpen = useCallback(
+    ({ fullPath: path, isFolder }: VisibleRow) => {
+      if (!isFolder) onOpenFile(path);
+      else if (appFoldersRef.current?.has(path)) onOpenFile(siteTabPath(path));
+      else if (collectionFoldersRef.current.has(path)) onOpenCollection(path);
+      else {
+        const table = dataCollectionByFolderRef.current.get(path);
+        if (table?.datasetPath) onOpenDataCollection?.(table.datasetPath, table.tableId);
+      }
+    },
+    [onOpenFile, onOpenCollection, onOpenDataCollection],
+  );
   const [iconPicker, setIconPicker] = useState<{
     workspaceId: string;
     target: IconPickerTarget;
@@ -3135,6 +3153,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           onRowFocus={setFocusedPath}
           onRowPointed={props.onRowPointed}
           onRowClick={onRowClick}
+          onMiddleOpen={onMiddleOpen}
           onRowChevronClick={onRowChevronClick}
           onRowContextMenu={onRowContextMenu}
           movable={changes}

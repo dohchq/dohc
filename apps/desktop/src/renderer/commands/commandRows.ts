@@ -57,6 +57,7 @@ export type CommandIconId =
   | "message-circle"
   | "waypoints"
   | "history"
+  | "home"
   | "layers"
   | "app-window"
   | "cloud"
@@ -266,6 +267,13 @@ export const COMMAND_ROWS = {
     group: "Views",
     icon: "app-window",
     keywords: ["apps", "members", "shared", "review"],
+  },
+  "open-home": {
+    label: "Open Home",
+    availability: "always",
+    group: "Views",
+    icon: "home",
+    keywords: ["start", "overview", "workspace"],
   },
   "open-versions": {
     label: "Show all versions",

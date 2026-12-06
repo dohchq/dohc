@@ -14,6 +14,7 @@ import {
   Globe,
   Hash,
   History,
+  House,
   Image,
   Layers,
   MessageCircle,
@@ -103,6 +104,7 @@ export type ObjectKind =
   | "change"
   | "graph"
   | "history"
+  | "home"
   | "news";
 
 export const AgentGlyph: LucideIcon = Bot;
@@ -117,6 +119,7 @@ export const OBJECT_GLYPHS: Record<ObjectKind, LucideIcon> = {
   change: FileDiff,
   graph: Waypoints,
   history: History,
+  home: House,
   news: Gift,
 };
 

@@ -69,6 +69,7 @@ import {
   groupTimeline,
 } from "./EngineHistory";
 import { historyHiddenWords } from "./HistoryPolicyStates";
+import { listsOnlyOwner } from "./accessSummary";
 
 // The About tab: everything about the open file or chat, one section each. A
 // section shows only what its own query answers, and every answer is held to
@@ -1686,6 +1687,7 @@ function AboutMemberAccess(props: {
   expanded: boolean;
   onToggle: () => void;
   onRetry: () => void;
+  toggleRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const { people } = props;
   return (
@@ -1695,6 +1697,7 @@ function AboutMemberAccess(props: {
       count={people.status === "ready" ? String(activePeople(people.view)) : undefined}
       expanded={props.expanded}
       onToggle={props.onToggle}
+      toggleRef={props.toggleRef}
     >
       {people.status === "loading" ? (
         <PendingState className="px-2 py-1" />
@@ -1724,6 +1727,7 @@ export function AboutAccess(props: {
   onToggle: () => void;
   notices: AboutNotices;
   context: AccessContext;
+  toggleRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const { workspaceId, subject } = props;
   const { facts, openSyncSettings, connect } = props.context;
@@ -1892,6 +1896,7 @@ export function AboutAccess(props: {
         expanded={props.expanded}
         onToggle={props.onToggle}
         onRetry={members.retry}
+        toggleRef={props.toggleRef}
       />
     );
   }
@@ -1903,6 +1908,7 @@ export function AboutAccess(props: {
       {...(people ? { people } : {})}
       expanded={props.expanded}
       onToggle={props.onToggle}
+      toggleRef={props.toggleRef}
       onRetry={() => void load({ refresh: true })}
       onMore={(answer) => void load({ after: answer })}
       setup={setup}
@@ -2058,6 +2064,7 @@ export function AboutAccessView(props: {
   view: AccessView;
   expanded: boolean;
   onToggle: () => void;
+  toggleRef?: RefObject<HTMLButtonElement | null>;
   onRetry: () => void;
   onMore: (answer: AccessAnswer) => void;
   setup: AccessSetup;
@@ -2090,7 +2097,8 @@ export function AboutAccessView(props: {
   const listedNone = answer !== null && answer.rows.length === 0 && empty?.only === true;
   const listedAll = answer !== null && answer.coverage.complete && answer.nextCursor === null;
   const quietCheck = fresh && !(listedNone && !listedAll);
-  const onlyYou = fresh && listedNone && listedAll && !people;
+  // The page strip's Access says Only you under the same rule.
+  const onlyYou = answer !== null && listsOnlyOwner(answer) && !people;
   return (
     <AboutSection
       id="access"
@@ -2102,6 +2110,7 @@ export function AboutAccessView(props: {
       }
       empty={onlyYou}
       summary={onlyYou ? <OnlyYou /> : undefined}
+      toggleRef={props.toggleRef}
       {...(quietCheck && answer !== null && answer.checkedAtMs !== null
         ? { title: `Checked ${formatChatTime(answer.checkedAtMs).label}` }
         : {})}

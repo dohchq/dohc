@@ -350,7 +350,12 @@ import { ActivityBar } from "./workbench/ActivityBar";
 import { EditorTabs } from "./workbench/EditorTabs";
 import { EditorGroupFrame, OwnActionsRow } from "./workbench/tabRowActions";
 import { EditorGroupLayout } from "./workbench/EditorGroupLayout";
-import { EmptyEditorGroup } from "./workbench/EmptyEditorGroup";
+import {
+  EmptyEditorGroup,
+  type HomeApp,
+  type HomeAttention,
+  type HomeCollection,
+} from "./workbench/EmptyEditorGroup";
 import { Explorer, type LivePageRefused } from "./workbench/Explorer";
 import { createPathMarks, PendingShareMarks } from "./workbench/pendingShareMarks";
 import { createNotVersionedMarks, NotVersionedMarks } from "./workbench/notVersionedMarks";
@@ -449,6 +454,7 @@ import {
   defaultWorkbenchState,
   GRAPH_TAB_PATH,
   HISTORY_TAB_PATH,
+  HOME_TAB_PATH,
   VERSIONS_TAB_PATH,
   WHATS_NEW_TAB_PATH,
   isViewId,
@@ -1438,6 +1444,13 @@ function WorkspaceShell(props: {
   const runDesktopUpdate = desktopUpdate.run;
   // The row or lane Settings search opened the Sharing view on.
   const [sharingFocus, setSharingFocus] = useState<SharingFocus | null>(null);
+  const aboutFocusNonce = useRef(0);
+  const [aboutFocusSection, setAboutFocusSection] = useState<{
+    id: "access" | "chats";
+    nonce: number;
+    path: string;
+    workspaceId: string;
+  } | null>(null);
   const clearSharingFocus = useCallback(() => setSharingFocus(null), []);
   // Keeps the row to scroll to, and drops the open the view has taken.
   const takeSharingOpen = useCallback(
@@ -5563,6 +5576,24 @@ function WorkspaceShell(props: {
   const openHistoryTab = useCallback(() => {
     openVirtualTab(HISTORY_TAB_PATH);
   }, [openVirtualTab]);
+  const openHomeTab = useCallback(() => {
+    openVirtualTab(HOME_TAB_PATH, false, openTabOnce);
+  }, [openVirtualTab]);
+  const openAboutSection = useCallback(
+    (id: "access" | "chats", path: string) => {
+      mutateWb((state) => {
+        const owner = state.editorGroups.find((g) => g.tabs.some((t) => t.path === path));
+        let next = state.aboutVisible ? state : { ...state, aboutVisible: true };
+        if (owner) {
+          if (owner.activeTab !== path) next = activateTab(next, path, owner.id);
+          if (next.activeEditorGroup !== owner.id) next = focusEditorGroup(next, owner.id);
+        }
+        return next;
+      });
+      setAboutFocusSection({ id, nonce: ++aboutFocusNonce.current, path, workspaceId });
+    },
+    [mutateWb, workspaceId],
+  );
   // Opening it again goes to the open tab, in any group.
   const openVersionsTab = useCallback(() => {
     openVirtualTab(VERSIONS_TAB_PATH, false, openTabOnce);
@@ -7560,6 +7591,7 @@ function WorkspaceShell(props: {
       "show-search": () => mutateWb((state) => showView(state, "search")),
       "show-graph": () => mutateWb((state) => showView(state, "graph")),
       "show-history": () => mutateWb((state) => showView(state, "history")),
+      "open-home": openHomeTab,
       "open-versions": openVersionsTab,
       "connect-cloud": openCloud,
       settings: () => openSettings(),
@@ -7601,6 +7633,7 @@ function WorkspaceShell(props: {
       openCloud,
       openEditorGroupRight,
       openSettings,
+      openHomeTab,
       openVersionsTab,
       exportWorkspace,
       stepZoom,
@@ -7623,6 +7656,13 @@ function WorkspaceShell(props: {
   );
   const commands = useMemo<Command[]>(() => {
     const platform = bridge().platform;
+    const tabOpeners: Partial<Record<CommandId, () => void>> = {
+      "open-home": openHomeTab,
+      "show-graph": openGraphTab,
+      "show-history": openHistoryTab,
+      "open-versions": openVersionsTab,
+      "whats-new": () => openVirtualTab(WHATS_NEW_TAB_PATH),
+    };
     return paletteCommandRows(commandContext).map((row) => ({
       id: row.id,
       label: row.label,
@@ -7633,8 +7673,17 @@ function WorkspaceShell(props: {
         ? shortcutText(row.id as ShortcutId, platform)
         : undefined,
       run: () => runCommand(row.id, true),
+      ...(tabOpeners[row.id] ? { openInTab: tabOpeners[row.id] } : {}),
     }));
-  }, [commandContext, runCommand]);
+  }, [
+    commandContext,
+    openGraphTab,
+    openHistoryTab,
+    openHomeTab,
+    openVersionsTab,
+    openVirtualTab,
+    runCommand,
+  ]);
   // The start surface's tiles: each kind's existing create action, where the
   // workspace allows it.
   const createsApps = commandContext.shareView === null;
@@ -8626,6 +8675,89 @@ function WorkspaceShell(props: {
       folders: joinedWorkspaceOffers?.folder ?? false,
     }),
     [joinedWorkspaceOffers?.write, joinedWorkspaceOffers?.folder],
+  );
+  const openHomeTarget = useCallback(
+    (path: string) => {
+      const parsed = parseTab(path);
+      if (parsed.kind === "site" && parsed.siteRoot) openAppTab(parsed.siteRoot);
+      else if (parsed.kind === "collection" || parsed.kind === "transactionalCollection")
+        openVirtualTab(path, true);
+      else openFile(path);
+    },
+    [openAppTab, openFile, openVirtualTab],
+  );
+  const homeApps: readonly HomeApp[] =
+    workspaceApps.state.status === "ready" && workspaceApps.state.workspaceId === workspaceId
+      ? workspaceApps.state.apps.map((app) => ({
+          root: app.root,
+          name: app.title,
+          icon: app.icon,
+          tabPath: siteTabPath(app.root),
+        }))
+      : [];
+  const homeCollections: readonly HomeCollection[] = [
+    ...[...collectionFolders].map((path) => ({
+      path,
+      name: path.split("/").pop() || path,
+      icon: folderIcons.get(path),
+      tabPath: collectionTabPath(path),
+    })),
+    ...dataCollections
+      .filter((c) => !c.archived && c.datasetPath !== null)
+      .map((c) => ({
+        path: c.datasetPath!,
+        name: c.name,
+        icon: c.icon,
+        tabPath: transactionalCollectionTabPath(c.datasetPath!, c.tableId),
+      })),
+  ];
+  const workspaceHeldFiles = heldFiles?.filter((file) => file.workspaceId === workspaceId) ?? [];
+  const homeAttention: HomeAttention = {
+    proposalCount: shareProposals.length,
+    onReviewProposal: shareProposals[0]
+      ? () => setReviewProposalId(shareProposals[0].proposalId)
+      : undefined,
+    conflictCount: syncStatus?.state === "conflict" ? (syncStatus.conflictCount ?? 0) : 0,
+    onReviewConflicts: () => setConflictReviewOpen(true),
+    heldCount: workspaceHeldFiles.length,
+    onReviewHeld: workspaceHeldFiles[0] ? () => openFile(workspaceHeldFiles[0].path) : undefined,
+  };
+  const homeShareBanner = shareView
+    ? {
+        granter: shareSenderShort,
+        accessLabel:
+          shareAccess === "edit"
+            ? "Can edit"
+            : shareAccess === "comment"
+              ? "Can comment"
+              : "Can view",
+        ended: shareViewEnded,
+        damaged: shareViewDamaged,
+      }
+    : null;
+  const homeCanvas = (
+    <EmptyEditorGroup
+      platform={bridge().platform}
+      create={startActions}
+      recent={wb.recentFiles}
+      files={fileListingCommit ? files : null}
+      onOpen={openHomeTarget}
+      workspaceName={workspaceName(props.workspace)}
+      onShare={shareView ? undefined : () => openSharing({ lane: "granted", shareId: null })}
+      needsAttention={homeAttention}
+      apps={homeApps}
+      collections={homeCollections}
+      shareBanner={homeShareBanner}
+      onConnectAgent={commandHandlers["settings-agents"]}
+      onDropFiles={
+        isCommandAvailable("import-files", commandContext) ? importDroppedFiles : undefined
+      }
+      onImportFiles={
+        isCommandAvailable("import-files", commandContext)
+          ? () => void importFiles("start-surface")
+          : undefined
+      }
+    />
   );
   const explorerView = (
     <PendingShareMarks.Provider value={pendingShareMarks}>
@@ -10487,6 +10619,22 @@ function WorkspaceShell(props: {
                                         ? {}
                                         : { onSharePath })}
                                       recordBody={recordBody}
+                                      onOpenMomentDiff={recordBody ? undefined : openMomentDiffTab}
+                                      onOpenAboutSection={recordBody ? undefined : openAboutSection}
+                                      online={
+                                        syncStatus?.state !== "sync-failed" &&
+                                        syncStatus?.state !== "not-connected"
+                                      }
+                                      signedIn={cloudStatus?.connected === true}
+                                      historyEnabled={
+                                        !recordBody &&
+                                        captureDecided &&
+                                        historyReadable(syncStatus) &&
+                                        !historyPaused
+                                      }
+                                      accessEnabled={
+                                        !recordBody && (captureAvailable || !!shareView)
+                                      }
                                     />
                                   );
                                   return {
@@ -10546,6 +10694,8 @@ function WorkspaceShell(props: {
                                           >
                                             {(() => {
                                               switch (groupTab?.kind) {
+                                                case "home":
+                                                  return homeCanvas;
                                                 case "graph":
                                                   return (
                                                     <PreloadableFallback
@@ -11202,41 +11352,13 @@ function WorkspaceShell(props: {
                                                     ? bornPages.get(tabPath)
                                                     : undefined;
                                                   const fileView: NewPageFile = (onEditorReady) =>
-                                                    tabPath && tab && editorCallbacks ? (
-                                                      fileInspector(
-                                                        tabPath,
-                                                        editorCallbacks,
-                                                        onEditorReady,
-                                                      )
-                                                    ) : (
-                                                      <EmptyEditorGroup
-                                                        platform={bridge().platform}
-                                                        create={startActions}
-                                                        recent={wb.recentFiles}
-                                                        files={fileListingCommit ? files : null}
-                                                        onOpen={openFile}
-                                                        onConnectAgent={
-                                                          commandHandlers["settings-agents"]
-                                                        }
-                                                        onDropFiles={
-                                                          isCommandAvailable(
-                                                            "import-files",
-                                                            commandContext,
-                                                          )
-                                                            ? importDroppedFiles
-                                                            : undefined
-                                                        }
-                                                        onImportFiles={
-                                                          isCommandAvailable(
-                                                            "import-files",
-                                                            commandContext,
-                                                          )
-                                                            ? () =>
-                                                                void importFiles("start-surface")
-                                                            : undefined
-                                                        }
-                                                      />
-                                                    );
+                                                    tabPath && tab && editorCallbacks
+                                                      ? fileInspector(
+                                                          tabPath,
+                                                          editorCallbacks,
+                                                          onEditorReady,
+                                                        )
+                                                      : homeCanvas;
                                                   return born && tabPath ? (
                                                     <NewPage
                                                       key={born.id}
@@ -11417,6 +11539,7 @@ function WorkspaceShell(props: {
                                 openChatMention={openChatMention}
                                 aboutNotices={aboutNotices}
                                 accessContext={aboutAccessContext}
+                                focusSection={aboutFocusSection}
                               />
                             ) : activeDocumentPath &&
                               fileKindForPath(activeDocumentPath).displayKind === "markdown" ? (

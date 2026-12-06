@@ -20,6 +20,7 @@ import { hasPrimaryModifier } from "../../shortcuts/shortcutRegistry";
 import { RetryRow } from "../ui/controls";
 import { isContextMenuKey, isDeleteKey } from "../ui/keys";
 import { MENU_SEPARATOR, Menu, type MenuEntry } from "../ui/Menu";
+import { middleClick } from "../ui/middleClick";
 import { PendingState } from "../ui/PendingState";
 import { AppMarks } from "./AppsSection";
 import {
@@ -919,6 +920,7 @@ export function ExplorerHome(props: ExplorerHomeProps) {
       onFocus: setFocusedKey,
       onPoint: explorer.onRowPointed,
       onClick: onRowClick,
+      onOpen: openRow,
       onChevronClick,
       onContextMenu: onRowMenu,
     };
@@ -1147,6 +1149,7 @@ const HomeRow = memo(function HomeRow(props: {
   onFocus: (key: string) => void;
   onPoint?: (path: string, collection: boolean) => void;
   onClick: (row: HomeRowModel, event?: MouseEvent) => void;
+  onOpen: (row: HomeRowModel) => void;
   onChevronClick: (row: HomeRowModel, event: MouseEvent) => void;
   onContextMenu: (row: HomeRowModel, event: MouseEvent) => void;
 }) {
@@ -1239,6 +1242,7 @@ const HomeRow = memo(function HomeRow(props: {
             props.onFocus(row.key);
           }}
           onClick={(event) => props.onClick(row, event)}
+          {...middleClick(row.open !== null ? () => props.onOpen(row) : undefined)}
           onKeyDown={
             row.fix
               ? (event) => {

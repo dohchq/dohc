@@ -68,6 +68,7 @@ import {
   type SharedLocalDocument,
 } from "./sharedLocalDocument";
 import { documentVersionKey } from "./documentVersionKey";
+import { PageProvenanceStrip } from "./workbench/PageProvenanceStrip";
 
 // Builds the privileged URL the dohc-file protocol serves bytes from. The
 // main process resolves <workspaceId> to a real workspace root and enforces
@@ -358,6 +359,13 @@ type FileInspectorProps = {
   // The file is a record's body in the record panel, which draws the
   // record's name, buttons and fields: a document draws none of the three.
   recordBody?: boolean;
+  // A page's strip of its latest change, access and comments, shown once both opens are passed.
+  onOpenMomentDiff?: (momentId: string, path: string) => void;
+  onOpenAboutSection?: (section: "access" | "chats", path: string) => void;
+  online?: boolean;
+  signedIn?: boolean;
+  historyEnabled?: boolean;
+  accessEnabled?: boolean;
 };
 
 function useRetainedLocalDocument(key: string): SharedLocalDocument {
@@ -1011,6 +1019,23 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             fileOpenStartMark={props.fileOpenStartMark ?? "file-open-start"}
             truncated={truncated}
             truncatedNotice={truncatedNotice}
+            provenanceStrip={
+              props.onOpenMomentDiff && props.onOpenAboutSection && !props.recordBody ? (
+                <PageProvenanceStrip
+                  workspaceId={props.workspaceId}
+                  path={props.path}
+                  engineObjectId={engine.objectId}
+                  historyEnabled={props.historyEnabled ?? false}
+                  accessEnabled={props.accessEnabled ?? false}
+                  online={props.online ?? false}
+                  signedIn={props.signedIn ?? false}
+                  receivedShare={props.receivedShare ?? false}
+                  refreshKey={props.refreshKey}
+                  onOpenMomentDiff={props.onOpenMomentDiff}
+                  onOpenAboutSection={(section) => props.onOpenAboutSection?.(section, props.path)}
+                />
+              ) : null
+            }
             scrollTarget={props.scrollTarget}
             headingTarget={props.headingTarget}
             iconRequest={props.iconRequest}

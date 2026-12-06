@@ -1,6 +1,7 @@
 import { MoreHorizontal } from "lucide-react";
 import { useRef, type ReactNode } from "react";
 import { isContextMenuKey } from "../ui/keys";
+import { middleClick } from "../ui/middleClick";
 
 // One row of the chat nav: an icon, a name, and what is waiting on the right.
 // The active row is the one the panel currently shows.
@@ -43,6 +44,7 @@ export function NavRow(props: {
         aria-haspopup={onMenu ? "menu" : undefined}
         title={props.title}
         onClick={props.onClick}
+        {...middleClick(props.onClick)}
         onKeyDown={
           onMenu
             ? (event) => {

@@ -20,6 +20,7 @@ import { rendererMarks } from "../../performance/rendererMarks";
 import { EmptyState, ROW_PRESS, SecondaryButton, SectionLabel } from "../ui/controls";
 import { isComposingKey } from "../ui/keys";
 import { FileGlyph, listedFileKind } from "../ui/KindGlyph";
+import { middleClick, type OpenIn } from "../ui/middleClick";
 import { REVEAL_MS, useShownAfter } from "../ui/useShownAfter";
 import { EMPTY_ART } from "./EmptyArt";
 import {
@@ -101,7 +102,7 @@ const FileGroup = memo(function FileGroup(props: {
   selectedEntryIndex: number;
   onToggle: (path: string) => void;
   onShowAll: (path: string) => void;
-  onOpen: (path: string, line: number, column: number, entry: SearchResultsEventEntry) => void;
+  onOpen: SearchViewProps["onOpenResult"];
 }) {
   const { group } = props;
   const visible = groupVisibleEntries(group, props.showAll);
@@ -169,6 +170,9 @@ const FileGroup = memo(function FileGroup(props: {
                 data-line={entry.line}
                 data-selected={index === props.selectedEntryIndex || undefined}
                 onClick={() => props.onOpen(group.path, entry.line, entry.column, entry)}
+                {...middleClick(() =>
+                  props.onOpen(group.path, entry.line, entry.column, entry, "tab"),
+                )}
                 // py-[4px] around the leading-5 preview = a 28px line box,
                 // matching the h-7 workbench row pitch.
                 className={`dohc-focus-row flex w-full items-center gap-2 rounded-md py-[4px] pl-6 pr-2 text-left transition-colors duration-75 ${
@@ -279,6 +283,7 @@ function NameSuggestions(props: {
           type="button"
           data-testid="search-name-suggestion"
           onClick={() => props.onOpen(file.path)}
+          {...middleClick(() => props.onOpen(file.path))}
           className={`dohc-focus-row flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-[13px] text-ink transition-colors hover:bg-hover ${ROW_PRESS}`}
         >
           <FileGlyph
@@ -299,16 +304,19 @@ function NameSuggestions(props: {
   );
 }
 
-export function SearchView(props: {
+interface SearchViewProps {
   search: WorkspaceSearchApi;
   onOpenResult: (
     path: string,
     line: number,
     column: number,
     entry?: SearchResultsEventEntry,
+    openIn?: OpenIn,
   ) => void;
   names?: SearchNames;
-}) {
+}
+
+export function SearchView(props: SearchViewProps) {
   // The criteria come from the shell (see useWorkspaceSearch): this view
   // unmounts on every panel toggle, and the form must keep describing the
   // results it sits above. Only the presentation of those results — collapse,

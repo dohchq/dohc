@@ -79,6 +79,9 @@ type ThreadsState =
   | { status: "unavailable"; key: string }
   | { status: "ready"; key: string; fileObjectId: string | null; threads: ChatThreadRecord[] };
 
+// The last section request acted on. It outlives the panel, so a remount never takes focus again.
+let focusedNonce: number | null = null;
+
 const SECTIONS_OPEN: Record<AboutSectionId, boolean> = {
   access: true,
   chats: true,
@@ -154,6 +157,13 @@ export function LinkedChatsPanel(props: {
   // answer that covers nothing. Both stay the same object between renders.
   notices: AboutNotices;
   accessContext: AccessContext;
+  // A page's strip asks to open one section for that page. A new nonce asks again.
+  focusSection?: {
+    id: "access" | "chats";
+    nonce: number;
+    path: string;
+    workspaceId: string;
+  } | null;
 }) {
   const { workspaceId, filePath } = props;
   const threadsKey = `${workspaceId}\0${filePath ?? ""}`;
@@ -161,6 +171,18 @@ export function LinkedChatsPanel(props: {
   const [sectionsOpen, setSectionsOpen] = useState(SECTIONS_OPEN);
   const toggleSection = (id: AboutSectionId) => () =>
     setSectionsOpen((current) => ({ ...current, [id]: !current[id] }));
+  const toggles = {
+    access: useRef<HTMLButtonElement>(null),
+    chats: useRef<HTMLButtonElement>(null),
+  };
+  const focusSection = props.focusSection ?? null;
+  useEffect(() => {
+    if (!focusSection || focusSection.nonce === focusedNonce) return;
+    if (focusSection.workspaceId !== workspaceId || focusSection.path !== filePath) return;
+    focusedNonce = focusSection.nonce;
+    setSectionsOpen((current) => ({ ...current, [focusSection.id]: true }));
+    toggles[focusSection.id].current?.focus();
+  });
   const readOnlyReason = props.readOnly;
   const readOnly = readOnlyReason !== undefined;
   const [threadsState, setThreadsState] = useState<ThreadsState>({ status: "loading" });
@@ -568,13 +590,16 @@ export function LinkedChatsPanel(props: {
     threadsState.status === "ready" && threadsState.key === threadsKey ? threadsState : null;
   const canComment = listed !== null && !readOnly && listed.fileObjectId !== null;
   const listedThreads = listed?.threads;
+  const listedObjectId = listed?.fileObjectId ?? null;
   useEffect(() => {
     if (!filePath || listedThreads === undefined) return;
     publishFileComments(workspaceId, filePath, {
       anchors: anchorsOf(listedThreads),
       canComment,
+      threadCount: listedThreads.length,
+      fileObjectId: listedObjectId,
     });
-  }, [canComment, filePath, listedThreads, workspaceId]);
+  }, [canComment, filePath, listedObjectId, listedThreads, workspaceId]);
 
   const request = useFileCommentRequest(workspaceId, filePath);
   useEffect(() => {
@@ -871,6 +896,7 @@ export function LinkedChatsPanel(props: {
           subject={{ kind: "path", path: filePath }}
           expanded={sectionsOpen.access}
           onToggle={toggleSection("access")}
+          toggleRef={toggles.access}
           notices={notices}
           context={props.accessContext}
         />
@@ -887,6 +913,7 @@ export function LinkedChatsPanel(props: {
           }
           expanded={sectionsOpen.chats}
           onToggle={toggleSection("chats")}
+          toggleRef={toggles.chats}
           actions={
             canComment ? (
               <AboutSectionAction

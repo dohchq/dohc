@@ -97,12 +97,12 @@ describe("the work link store", () => {
       ([reference]) => new Promise((resolve) => answers.set(reference!, resolve)),
     );
     const first = links.open(ref("A"));
-    const second = links.open(ref("B"));
+    const second = links.open(ref("B"), "tab");
     answers.get(ref("B"))!([{ ...chat(ref("B")), open: { to: "chat-channel", channel: "c-2" } }]);
     await second;
     answers.get(ref("A"))!([chat(ref("A"))]);
     await first;
-    expect(open.mock.calls).toEqual([[{ to: "chat-channel", channel: "c-2" }]]);
+    expect(open.mock.calls).toEqual([[{ to: "chat-channel", channel: "c-2" }, "tab"]]);
   });
 
   it("keeps a click's newer answer when an older read of the same link answers last", async () => {
@@ -136,12 +136,12 @@ describe("the work link store", () => {
     const open = vi.fn();
     const failed = vi.fn();
     const links = createWorkReferenceLinks("ws", handlers(open, failed), describe);
-    await links.open(ref("A"));
+    await links.open(ref("A"), "tab");
     expect(open).not.toHaveBeenCalled();
     expect(failed).toHaveBeenCalledWith(error, expect.any(Function));
     failed.mock.calls[0]![1]();
     await vi.waitFor(() =>
-      expect(open).toHaveBeenCalledWith({ to: "chat-channel", channel: "c-1" }),
+      expect(open).toHaveBeenCalledWith({ to: "chat-channel", channel: "c-1" }, "tab"),
     );
   });
 });
@@ -166,6 +166,16 @@ describe("a work link in a chat message", () => {
     expect(chip.dataset.testid).toBe("body-work-link");
     await act(async () => chip.click());
     await waitFor(() => expect(open).toHaveBeenCalledWith({ to: "chat-channel", channel: "c-1" }));
+  });
+
+  it("opens the chip in a tab with the middle button", async () => {
+    const { view, open } = renderLinks(`@[work:${ref("A")}]`, [chat(ref("A"))]);
+    const chip = await waitFor(() => view.getByRole("button", { name: "Open Trip" }));
+    expect(fireEvent.mouseDown(chip, { button: 1 })).toBe(false);
+    fireEvent(chip, new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
+    await waitFor(() =>
+      expect(open).toHaveBeenCalledExactlyOnceWith({ to: "chat-channel", channel: "c-1" }, "tab"),
+    );
   });
 
   it("names a file by its basename and a thread without a title as Thread", async () => {

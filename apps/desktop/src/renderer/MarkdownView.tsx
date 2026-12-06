@@ -342,6 +342,8 @@ export function MarkdownView(props: {
   fileOpenStartMark: string;
   truncated?: boolean;
   truncatedNotice?: React.ReactNode;
+  // The page's latest change, access and comments, above its text.
+  provenanceStrip?: React.ReactNode;
   // A pending search-result jump for this path.
   scrollTarget?: ScrollTarget;
   headingTarget?: HeadingTarget;
@@ -2576,6 +2578,7 @@ export function MarkdownView(props: {
             />
           }
         />
+        {props.provenanceStrip}
         {props.truncatedNotice}
         {largeForRichEditor && !props.truncated && !props.recordBody ? (
           <div
@@ -2793,6 +2796,7 @@ export function MarkdownView(props: {
           />
         }
       />
+      {props.provenanceStrip}
       {props.truncatedNotice}
       {unfit && !opening ? (
         <div

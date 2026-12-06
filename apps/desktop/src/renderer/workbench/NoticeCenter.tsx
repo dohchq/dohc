@@ -1,4 +1,5 @@
 import { useFocusReturn, useFocusSurface } from "../ui/focusReturn";
+import { middleClick } from "../ui/middleClick";
 import { modalReturnTarget } from "../modalFocus";
 import { onOverlayOpen } from "../overlayStack";
 import { createPortal, flushSync } from "react-dom";
@@ -392,6 +393,9 @@ function RowTitle(props: {
       data-notice-open=""
       data-testid={`${props.testId}-open-row`}
       aria-busy={props.busy || undefined}
+      {...middleClick((event: MouseEvent<HTMLButtonElement>) => {
+        if (!selecting(event.currentTarget)) props.onOpen?.();
+      })}
       onClick={(event) => {
         // Enter and Space click with no pointer, so a selection never stops them.
         if (event.detail === 0 || !selecting(event.currentTarget)) props.onOpen?.();
@@ -2711,6 +2715,10 @@ export function NoticeCenter(props: {
       openRow(`local:${notice.id}`, (signal) => onOpenTarget(target, signal));
     };
   };
+  const openSentToast = () => {
+    hideSentToast?.();
+    if (sentToast) openSentNotice(sentToast.notice);
+  };
   const sentShownRows = sentNotices.slice(0, sentShown);
   const sentHidden = sentNotices.length - sentShownRows.length;
 
@@ -2791,10 +2799,8 @@ export function NoticeCenter(props: {
                               <button
                                 type="button"
                                 data-testid="sent-notice-toast-open"
-                                onClick={() => {
-                                  hideSentToast?.();
-                                  openSentNotice(sentToast.notice);
-                                }}
+                                onClick={openSentToast}
+                                {...middleClick(openSentToast)}
                                 className={ACTION_CLASS}
                               >
                                 {isHeld(sentToast.notice) ? "Open note" : "Open"}
@@ -3377,6 +3383,7 @@ export function NoticeCenter(props: {
                                             data-testid={`sent-notice-${notice.noticeId}-open`}
                                             aria-busy={busy || undefined}
                                             onClick={openNotice}
+                                            {...middleClick(openButton)}
                                             className={ACTION_CLASS}
                                           >
                                             {busy

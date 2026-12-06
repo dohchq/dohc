@@ -40,6 +40,7 @@ import type { CommandIconId } from "./commands/commandRows";
 import { Overlay } from "./Overlay";
 import { ROW_PRESS } from "./ui/controls";
 import { MENU_ACTIVE_OPTION, movedPointer } from "./ui/Menu";
+import { middleClick } from "./ui/middleClick";
 import { OBJECT_GLYPHS } from "./ui/KindGlyph";
 import { PendingState } from "./ui/PendingState";
 
@@ -65,6 +66,7 @@ const COMMAND_ICONS: Record<CommandIconId, LucideIcon> = {
   "message-circle": MessageCircle,
   waypoints: Waypoints,
   history: History,
+  home: OBJECT_GLYPHS.home,
   layers: Layers,
   "app-window": AppWindow,
   cloud: Cloud,
@@ -88,6 +90,7 @@ export interface Command {
   id: string;
   label: string;
   run: () => void;
+  openInTab?: () => void;
   icon?: ReactNode;
   subtitle?: string;
   badge?: ReactNode;
@@ -294,10 +297,10 @@ export function CommandPalette(props: {
     listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [selected]);
 
-  function runCommand(command: Command | undefined) {
-    if (!command) return;
+  function runCommand(command: Command | undefined, run = command?.run) {
+    if (!run) return;
     props.onClose();
-    command.run();
+    run();
   }
 
   const showGroups = query === "";
@@ -431,6 +434,9 @@ export function CommandPalette(props: {
                         if (movedPointer(event)) setSelectedIndex(index);
                       }}
                       onClick={() => runCommand(command)}
+                      {...middleClick(
+                        command.openInTab && (() => runCommand(command, command.openInTab)),
+                      )}
                       className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors focus-visible:outline-none ${ROW_PRESS} ${MENU_ACTIVE_OPTION} ${
                         index === selected ? "text-ink" : "text-muted"
                       }`}

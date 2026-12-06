@@ -90,6 +90,7 @@ import {
   workspaceAccessFingerprint,
 } from "./workspaceChatsCache";
 import { AgentGlyph } from "../ui/KindGlyph";
+import { middleClick } from "../ui/middleClick";
 import { EMPTY_ART } from "./EmptyArt";
 import { formatChatTime, formatShortTime } from "../time";
 import { basenameOf } from "../path";
@@ -4807,6 +4808,7 @@ export function ChatsView(props: {
                 <button
                   type="button"
                   onClick={open}
+                  {...middleClick(open)}
                   className="dohc-focus-row flex w-full cursor-pointer gap-3 rounded-md text-left"
                 >
                   <ChatAvatar
