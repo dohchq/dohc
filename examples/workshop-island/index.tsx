@@ -1122,6 +1122,7 @@ function App() {
           result={result}
           onOpen={() => void openThings({})}
           onClose={() => setShelved(true)}
+          onRules={() => canvas.current?.focus()}
         />
       )}
       <button
@@ -1149,6 +1150,7 @@ function BottleCard(props: {
   result: string | null;
   onOpen: () => void;
   onClose: () => void;
+  onRules: () => void;
 }) {
   const { read, open, message, changes, took } = props.bottle;
   if (open && message)
@@ -1158,10 +1160,10 @@ function BottleCard(props: {
           Bottle {read + 1} of {MESSAGES.length}
         </h2>
         <p className="island-bottle-message">{message.text}</p>
-        {/* Closed, so the card stays short enough to leave the beacon in view in a narrow pane. A click doesn't
-            focus the summary, so the arrow keys still walk afterwards. */}
+        {/* Closed, so the card stays short enough to leave the beacon in view in a narrow pane. A click hands the
+            keys back to the island; Enter or Space on the focused summary opens and closes it as usual. */}
         <details className="island-bottle-count">
-          <summary onMouseDown={(event) => event.preventDefault()}>
+          <summary onClick={(event) => event.detail > 0 && props.onRules()}>
             {changeCount(changes)} so far. Par {message.par}. <u>What counts?</u>
           </summary>
           Writing or rewriting a line is a change, and so is an Undo. Moving things and changing
