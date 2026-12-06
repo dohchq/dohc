@@ -4,11 +4,11 @@ import {
   isDirectMessageBody,
   isDirectPersonId,
   parseDirectConversation,
-  parseDirectMessagePage,
+  parseDirectMessage,
   parseDirectResolution,
   parseDirectSendResult,
   type DirectConversation,
-  type DirectMessagePage,
+  type DirectMessage,
   type DirectResolution,
   type DirectSendResult,
 } from "@dohc/security-contract/direct-messages";
@@ -47,9 +47,19 @@ const DirectListResult = z.discriminatedUnion("available", [
       conversations: z.array(
         contract<DirectConversation>(parseDirectConversation, "invalid conversation"),
       ),
+      offline: z.boolean().optional(),
     })
     .strict(),
 ]);
+
+const DirectHistoryResult = z
+  .object({
+    conversationId: id,
+    messages: z.array(contract<DirectMessage>(parseDirectMessage, "invalid message")),
+    more: z.boolean(),
+    offline: z.boolean().optional(),
+  })
+  .strict();
 
 export const directMessageOperations = {
   directConversations: {
@@ -66,7 +76,7 @@ export const directMessageOperations = {
     payload: z
       .object({ viewerId, scope, conversationId: id, before: count.min(1).optional() })
       .strict(),
-    result: contract<DirectMessagePage>(parseDirectMessagePage, "invalid page"),
+    result: DirectHistoryResult,
     guard: "trusted-sender",
     scope: "device",
   },

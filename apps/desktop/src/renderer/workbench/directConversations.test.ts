@@ -157,4 +157,15 @@ describe("useDirectUnread", () => {
     expect(result.current).toBe(0);
     expect(api.directConversations).not.toHaveBeenCalled();
   });
+
+  it("suppresses stale unread counts while offline", async () => {
+    const { api } = fakeApi();
+    api.directConversations.mockResolvedValue({ ...list(["bob", 2]), offline: true } as never);
+    vi.stubGlobal("dohcDesktop", api);
+    const { result } = renderHook(() => useDirectUnread(true));
+    await waitFor(() =>
+      expect(directStore().snapshot()).toMatchObject({ status: "ready", offline: true }),
+    );
+    expect(result.current).toBe(0);
+  });
 });

@@ -34,6 +34,17 @@ import {
 } from "@dohc/workspace-contracts/access";
 import { WORKSPACE_POLICY_PATHS } from "@dohc/security-contract/effective-policy";
 import { GROUP_RULE_LEVELS } from "@dohc/security-contract/workspace-members";
+import {
+  DIRECT_MESSAGE_BODY_MAX_BYTES,
+  DIRECT_PAGE_MAX,
+  isDirectId,
+  isDirectMessageBody,
+  isDirectPersonId,
+  parseDirectConversation,
+  parseDirectMessage,
+  type DirectConversation,
+  type DirectMessage,
+} from "@dohc/security-contract/direct-messages";
 import type {
   AutomationDefinitionList,
   AutomationSwitchResult,
@@ -968,6 +979,45 @@ const automationPressArgsSchema = z
 const accountDeletePreviewArgsSchema = z.object(argsBase).strict();
 const accountDeleteArgsSchema = ServerAccountDeleteRequest.extend(argsBase).strict();
 
+// Account-scoped direct message verbs. Each requires Settings › Agents opt-in,
+// no active agent run, no run/share context, and a signed-in server account.
+export const directIdSchema = z.string().refine(isDirectId, "Invalid direct message id.");
+const directPersonIdSchema = z.string().refine(isDirectPersonId, "Invalid direct account id.");
+export const directBodySchema = z
+  .string()
+  .refine(
+    isDirectMessageBody,
+    `Direct message body must be non-empty and at most ${DIRECT_MESSAGE_BODY_MAX_BYTES} bytes.`,
+  );
+const directSeqSchema = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+const directCountSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+export const directLimitSchema = z.number().int().min(1).max(DIRECT_PAGE_MAX);
+const directContract = <T>(parse: (value: unknown) => T | null, what: string) =>
+  z.custom<T>((value) => parse(value) !== null, what);
+const directMessageSchema = directContract<DirectMessage>(parseDirectMessage, "invalid message");
+const directConversationSchema = directContract<DirectConversation>(
+  parseDirectConversation,
+  "invalid conversation",
+);
+const directArgsBase = { ...argsBase, runId: z.string().min(1).optional() };
+const directFailureSchema = z.object({ ok: z.literal(false), reason: z.string().min(1) }).strict();
+const directResult = <Shape extends z.ZodRawShape>(shape: Shape) =>
+  z.discriminatedUnion("ok", [
+    z.object({ ok: z.literal(true), ...shape }).strict(),
+    directFailureSchema,
+  ]);
+const directRequest = <Verb extends string, Shape extends z.ZodRawShape>(
+  verb: Verb,
+  shape: Shape,
+) =>
+  z
+    .object({
+      ...requestBase,
+      verb: z.literal(verb),
+      args: z.object({ ...directArgsBase, ...shape }).strict(),
+    })
+    .strict();
+
 export const cliRequestSchema = z.discriminatedUnion("verb", [
   z
     .object({
@@ -1026,6 +1076,19 @@ export const cliRequestSchema = z.discriminatedUnion("verb", [
   z
     .object({ ...requestBase, verb: z.literal("accountDelete"), args: accountDeleteArgsSchema })
     .strict(),
+  directRequest("directList", {}),
+  directRequest("directRead", {
+    conversationId: directIdSchema,
+    before: directSeqSchema.optional(),
+    limit: directLimitSchema.optional(),
+  }),
+  directRequest("directSend", {
+    conversationId: directIdSchema,
+    body: directBodySchema,
+    messageId: directIdSchema.optional(),
+  }),
+  directRequest("directMarkRead", { conversationId: directIdSchema, seq: directCountSchema }),
+  directRequest("directBlock", { conversationId: directIdSchema, blocked: z.boolean() }),
   z
     .object({ ...requestBase, verb: z.literal("accessRefresh"), args: z.object(argsBase).strict() })
     .strict(),
@@ -1323,6 +1386,11 @@ export const CLI_CAPABILITIES = distinct(
     members: Object.values(MEMBERS_CAPABILITIES).filter((id) => id !== MEMBERS_CAPABILITIES.leave),
     accountDeletePreview: ["account.delete.preview"],
     accountDelete: ["account.delete"],
+    directList: ["direct.list"],
+    directRead: ["direct.read"],
+    directSend: ["direct.send"],
+    directMarkRead: ["direct.read"],
+    directBlock: ["direct.block"],
     accessRefresh: ["access.refresh"],
     accessObject: ["access.object.read"],
     accessSharing: ["access.sharing.read"],
@@ -2963,6 +3031,20 @@ export const cliResultSchemas = distinct(
     members: MembersResult,
     accountDeletePreview: ServerAccountDeletionPreview,
     accountDelete: ServerAccountDeleteResult,
+    directList: directResult({
+      viewerId: directPersonIdSchema,
+      conversations: z.array(directConversationSchema),
+      offline: z.boolean().optional(),
+    }),
+    directRead: directResult({
+      conversationId: directIdSchema,
+      messages: z.array(directMessageSchema),
+      more: z.boolean(),
+      offline: z.boolean().optional(),
+    }),
+    directSend: directResult({ conversationId: directIdSchema, seq: directSeqSchema }),
+    directMarkRead: directResult({ conversationId: directIdSchema, seq: directCountSchema }),
+    directBlock: directResult({ conversationId: directIdSchema, blocked: z.boolean() }),
     accessRefresh: AccessRefreshResult,
     accessObject: AccessAnswer,
     accessSharing: AccessAnswer,

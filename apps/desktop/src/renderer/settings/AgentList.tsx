@@ -37,6 +37,7 @@ import {
   agentNameTaken,
   automationAgent,
   DEFAULT_AGENT_ID,
+  DEFAULT_USER_SETTINGS,
   newAgentDefaults,
   newAgentId,
   withAgent,
@@ -89,6 +90,7 @@ import {
 } from "./agentRemoval";
 import { RemoveAgentDialog } from "./agentDialogs";
 import { ArchivedAgents, archivedAgentChats, useAgentChats } from "./ArchivedAgents";
+import { SettingRow, SettingsSection, SwitchControl } from "./SettingRow";
 import { T3_CODE } from "./T3CodeThread";
 import { archivedChatsFor } from "../../settings/archivedChats";
 import { isPersonalAgentId } from "../workbench/chosenColors";
@@ -1465,6 +1467,32 @@ export function AgentList(props: {
             </SecondaryButton>
           </div>
         ) : null}
+        <div className="mt-8">
+          <SettingsSection title="Direct messages">
+            <SettingRow
+              title="Allow CLI and MCP direct messages"
+              description="Lets local CLI commands and MCP servers on this computer read and send your direct messages while no workspace agent run started by dohc is active. Any program running under your computer account can use the local socket while this is on."
+              modified={
+                settings.allowDirectMessageTools !== DEFAULT_USER_SETTINGS.allowDirectMessageTools
+              }
+              onReset={() =>
+                void props.onSave({
+                  ...settings,
+                  allowDirectMessageTools: DEFAULT_USER_SETTINGS.allowDirectMessageTools,
+                })
+              }
+              testId="settings-row-allow-direct-message-tools"
+            >
+              <SwitchControl
+                label="Allow CLI and MCP direct messages"
+                checked={settings.allowDirectMessageTools}
+                onChange={(allowDirectMessageTools) =>
+                  void props.onSave({ ...settings, allowDirectMessageTools })
+                }
+              />
+            </SettingRow>
+          </SettingsSection>
+        </div>
       </div>
       {sheetOpen ? (
         <AddAgentSheet

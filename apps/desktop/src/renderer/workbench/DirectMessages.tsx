@@ -168,6 +168,11 @@ export function DirectPeopleSection(
           </SectionActionButton>
         ) : null}
       </div>
+      {ready?.offline ? (
+        <RetryRow testId="chats-dms-offline" onRetry={() => void store.refresh()}>
+          Offline. Showing saved direct messages.
+        </RetryRow>
+      ) : null}
       {state.status === "failed" ? (
         <RetryRow testId="chats-dms-retry" onRetry={() => void store.refresh()}>
           {state.message}
@@ -361,6 +366,7 @@ type History =
       status: "ready";
       messages: readonly DirectMessage[];
       more: boolean;
+      offline: boolean;
       olderLoading: boolean;
     };
 
@@ -403,7 +409,14 @@ function ConversationForAccount(props: ConversationProps) {
   const [history, setHistory] = useState<History>(() => {
     const kept = store.shown(conversationId);
     return kept
-      ? { conversationId, status: "ready", ...kept, olderLoading: false }
+      ? {
+          conversationId,
+          status: "ready",
+          messages: kept.messages,
+          more: kept.more,
+          offline: kept.offline === true,
+          olderLoading: false,
+        }
       : { conversationId, status: "loading" };
   });
   const shown =
@@ -454,6 +467,7 @@ function ConversationForAccount(props: ConversationProps) {
             status: "ready",
             messages,
             more: joined ? previous.more : page.more,
+            offline: page.offline === true,
             olderLoading: before === undefined ? (previous?.olderLoading ?? false) : false,
           };
         });
@@ -483,17 +497,24 @@ function ConversationForAccount(props: ConversationProps) {
       olderRequest.current += 1;
     };
   }, [load]);
-  // The server says something new arrived, or a send skipped past a message: read the newest page again.
+  // The server says something new arrived, a send skipped past a message, or we reconnected from offline: read the newest page again.
   const lastSeq = conversation?.last.seq ?? 0;
   useEffect(() => {
     if (shown.status === "ready")
-      store.keepShown(conversationId, session, { messages: shown.messages, more: shown.more });
+      store.keepShown(conversationId, session, {
+        messages: shown.messages,
+        more: shown.more,
+        offline: shown.offline,
+      });
   }, [conversationId, session, shown, store]);
   const shownSeq = shown.status === "ready" ? directShownThrough(shown.messages) : null;
   const endSeq = shown.status === "ready" ? (shown.messages.at(-1)?.seq ?? 0) : 0;
+  const listOnline = ready !== null && !ready.offline;
+  const shownOffline = shown.status === "ready" && shown.offline;
   useEffect(() => {
-    if (shownSeq !== null && Math.max(lastSeq, endSeq) > shownSeq) void load();
-  }, [lastSeq, endSeq, shownSeq, load]);
+    if ((shownSeq !== null && Math.max(lastSeq, endSeq) > shownSeq) || (listOnline && shownOffline))
+      void load();
+  }, [lastSeq, endSeq, shownSeq, listOnline, shownOffline, load]);
 
   const records = useMemo(
     () =>
@@ -517,10 +538,12 @@ function ConversationForAccount(props: ConversationProps) {
   );
   const arrivals = useArrivals(scrolledUp, records, conversationId);
   const newestSeq = shownSeq ?? 0;
+  const offline = Boolean(ready?.offline || (shown.status === "ready" && shown.offline));
   useEffect(() => {
-    if (!conversation || conversation.unread === 0 || !newestInView || newestSeq === 0) return;
+    if (offline || !conversation || conversation.unread === 0 || !newestInView || newestSeq === 0)
+      return;
     store.markRead(conversationId, newestSeq);
-  }, [conversation, conversationId, newestInView, newestSeq, store]);
+  }, [conversation, conversationId, newestInView, newestSeq, offline, store]);
   // Notices reads the conversation's row while the conversation shows.
   const root = useRef<HTMLDivElement | null>(null);
   useEffect(
@@ -718,7 +741,7 @@ function ConversationForAccount(props: ConversationProps) {
         testIdPrefix="chats-dm"
         // At the top of the history, so it scrolls away with the messages and covers none of them.
         header={
-          shown.more ? (
+          shown.more && !offline ? (
             <div className="flex justify-center pb-2 pt-1">
               <SecondaryButton
                 size="compact"
@@ -794,6 +817,28 @@ function ConversationForAccount(props: ConversationProps) {
       <div
         className={`flex min-h-0 flex-1 flex-col ${props.variant === "page" ? "mx-auto w-full max-w-[720px]" : ""}`}
       >
+        {offline && shown.status === "ready" ? (
+          <div
+            data-testid="chats-dm-offline"
+            role="status"
+            className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5"
+          >
+            <CloudOff size={13} aria-hidden className="shrink-0 text-subtle" />
+            <p className="m-0 min-w-0 flex-1 text-[12px] leading-4 text-muted">
+              Offline. Showing saved messages.
+            </p>
+            <SecondaryButton
+              size="compact"
+              data-testid="chats-dm-offline-retry"
+              onClick={() => {
+                void store.refresh();
+                void load();
+              }}
+            >
+              Try again
+            </SecondaryButton>
+          </div>
+        ) : null}
         {body}
         <JumpToLatest
           testId="chats-dm-scroll-to-end"

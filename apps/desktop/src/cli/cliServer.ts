@@ -723,6 +723,40 @@ export interface CliToolInvocationEvent {
   durationMs: number;
 }
 
+export interface CliDirectPort {
+  allowed(): Promise<boolean> | boolean;
+  activeViewer(): Promise<{ viewerId: string; scope: string }>;
+  list(): Promise<{
+    viewerId: string;
+    conversations: import("@dohc/security-contract/direct-messages").DirectConversation[];
+    offline?: boolean;
+  }>;
+  history(
+    viewer: { viewerId: string; scope: string },
+    conversationId: string,
+    before?: number,
+    limit?: number,
+  ): Promise<
+    import("@dohc/security-contract/direct-messages").DirectMessagePage & { offline?: boolean }
+  >;
+  send(input: {
+    viewer: { viewerId: string; scope: string };
+    conversationId: string;
+    messageId: string;
+    body: string;
+  }): Promise<import("@dohc/security-contract/direct-messages").DirectSendResult>;
+  read(
+    viewer: { viewerId: string; scope: string },
+    conversationId: string,
+    seq: number,
+  ): Promise<void>;
+  block(
+    viewer: { viewerId: string; scope: string },
+    conversationId: string,
+    blocked: boolean,
+  ): Promise<void>;
+}
+
 export interface CliServerOptions {
   recordSuccess?(invocation: CliUsageInvocation): unknown;
   onToolInvoked?(event: CliToolInvocationEvent): unknown;
@@ -765,6 +799,7 @@ export interface CliServerOptions {
     download(): Promise<UpdateActionResult>;
     install(): Promise<UpdateActionResult>;
   };
+  direct?: CliDirectPort;
   // The app's reader for each declared verb. A verb without one is unavailable.
   reads?: Partial<DeclaredReaders<CliRegistryWorkspace>>;
   // Messages, reactions, and decisions go through the same module renderer
@@ -2642,6 +2677,13 @@ const DECLARED_WRITE_SHARE_RULES = mapNamed(
       ? DECLARED_OWN_ANSWERS[verb as OwnAnswerVerb]
       : admission.receivedShare,
 );
+const DIRECT_TOOLS_OFF =
+  'Direct message tools are turned off. Turn on "Allow CLI and MCP direct messages" in Settings › Agents to use them.';
+const DIRECT_RUN_REFUSED =
+  "Direct message tools can't run while a workspace agent run is active or from an agent run context.";
+const DIRECT_SHARE_REFUSED =
+  "Direct message tools can't run from a shared folder or received share.";
+
 // The type refuses a declared write's verb here, so a rule left behind cannot
 // replace the declared one.
 const HAND_WRITTEN_SHARE_RULES: {
@@ -2666,6 +2708,11 @@ const HAND_WRITTEN_SHARE_RULES: {
   linksResolve: "anywhere",
   accountDeletePreview: "anywhere",
   accountDelete: "anywhere",
+  directList: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
+  directRead: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
+  directSend: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
+  directMarkRead: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
+  directBlock: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
   accessRefresh: "anywhere",
   accessObject: "anywhere",
   accessSharing: "anywhere",
@@ -2769,11 +2816,26 @@ const RECEIVED_SHARE_RULES: {
     | ((request: Extract<CliRequest, { verb: Verb }>) => ReceivedShareRule);
 } = { ...HAND_WRITTEN_SHARE_RULES, ...DECLARED_WRITE_SHARE_RULES };
 
+async function isInReceivedShare(
+  cwd: string,
+  options: CliServerOptions,
+  includeReadOnly = false,
+): Promise<boolean> {
+  const workspace = await resolveCliWorkspace(cwd, options.listWorkspaces());
+  if (!workspace) return false;
+  if (includeReadOnly && workspace.readOnly) return true;
+  // Needs the native realpath: the folder's real name, as the system reports it.
+  const root = await realpath(workspace.rootPath);
+  const folder = await pathUnderRoot(root, await realpath(cwd));
+  return folder !== null && isSharedWithMePath(relative(root, folder).split(sep).join("/"));
+}
+
 // The answer a command gives instead of running from a received share's
 // folder, or undefined when it runs.
 async function receivedShareRefusal(
   request: CliRequest,
   options: CliServerOptions,
+  callerCwd = request.args.cwd,
 ): Promise<{ answer: unknown } | undefined> {
   const rule = RECEIVED_SHARE_RULES[request.verb];
   const resolved =
@@ -2781,13 +2843,13 @@ async function receivedShareRefusal(
       ? (rule as (request: CliRequest) => ReceivedShareRule)(request)
       : rule;
   if (resolved === "anywhere") return undefined;
-  const workspace = await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
-  if (!workspace) return undefined;
-  // Needs the native realpath: the folder's real name, as the system reports it.
-  const root = await realpath(workspace.rootPath);
-  const folder = await pathUnderRoot(root, await realpath(request.args.cwd));
-  if (folder === null || !isSharedWithMePath(relative(root, folder).split(sep).join("/")))
-    return undefined;
+  const direct = isDirectRequest(request);
+  const inShare =
+    (await isInReceivedShare(request.args.cwd, options, direct)) ||
+    (direct &&
+      callerCwd !== request.args.cwd &&
+      (await isInReceivedShare(callerCwd, options, true)));
+  if (!inShare) return undefined;
   if (resolved === "owner") throw new CliCommandError(OWNER_COMMAND_IN_RECEIVED_SHARE);
   if (resolved === "chat") throw new CliCommandError(CHAT_IN_RECEIVED_SHARE);
   return resolved;
@@ -3302,6 +3364,81 @@ async function memberAppWrite<Result extends Record<string, unknown>>(
     return { ok: true, ...((await context.memberApps[action](input as never)) as Result) };
   } catch (error) {
     return pathFreeFailure(error, "dohc could not change workspace apps.");
+  }
+}
+
+const DIRECT_VERBS = [
+  "directList",
+  "directRead",
+  "directSend",
+  "directMarkRead",
+  "directBlock",
+] as const;
+type DirectRequest = Extract<CliRequest, { verb: (typeof DIRECT_VERBS)[number] }>;
+
+function isDirectRequest(request: CliRequest): request is DirectRequest {
+  return (DIRECT_VERBS as readonly string[]).includes(request.verb);
+}
+
+async function dispatchDirect(
+  request: DirectRequest,
+  options: CliServerOptions,
+  runSecret: string | undefined,
+): Promise<unknown> {
+  const direct = options.direct;
+  if (!direct) return { ok: false as const, reason: "Direct messages are unavailable here." };
+  const agentRunning = () => Boolean(options.updates?.anyAgentRun());
+  if (runSecret !== undefined || request.args.runId !== undefined || agentRunning())
+    return { ok: false as const, reason: DIRECT_RUN_REFUSED };
+  if ((await direct.allowed()) !== true) return { ok: false as const, reason: DIRECT_TOOLS_OFF };
+  if (agentRunning()) return { ok: false as const, reason: DIRECT_RUN_REFUSED };
+  try {
+    if (request.verb === "directList") {
+      const { viewerId, conversations, offline } = await direct.list();
+      return { ok: true as const, viewerId, conversations, ...(offline ? { offline: true } : {}) };
+    }
+    const viewer = await direct.activeViewer();
+    if (agentRunning()) return { ok: false as const, reason: DIRECT_RUN_REFUSED };
+    if (request.verb === "directRead") {
+      const { conversationId, messages, more, offline } = await direct.history(
+        viewer,
+        request.args.conversationId,
+        request.args.before,
+        request.args.limit,
+      );
+      return {
+        ok: true as const,
+        conversationId,
+        messages,
+        more,
+        ...(offline ? { offline: true } : {}),
+      };
+    }
+    if (request.verb === "directSend") {
+      const sent = await direct.send({
+        viewer,
+        conversationId: request.args.conversationId,
+        messageId: request.args.messageId ?? randomUUID().replaceAll("-", ""),
+        body: request.args.body,
+      });
+      return { ok: true as const, ...sent };
+    }
+    if (request.verb === "directMarkRead") {
+      await direct.read(viewer, request.args.conversationId, request.args.seq);
+      return {
+        ok: true as const,
+        conversationId: request.args.conversationId,
+        seq: request.args.seq,
+      };
+    }
+    await direct.block(viewer, request.args.conversationId, request.args.blocked);
+    return {
+      ok: true as const,
+      conversationId: request.args.conversationId,
+      blocked: request.args.blocked,
+    };
+  } catch (error) {
+    return mcpFailure(error, "dohc could not complete the direct message request.");
   }
 }
 
@@ -6105,6 +6242,7 @@ export async function handleCliRequestLine(
     // The caller's door labels counting only; authority never receives it. The
     // run secret only proves the request is a run's; no verb receives it.
     const { door: _door, runSecret, workspaceId, ...request } = parsed.data;
+    const callerCwd = request.args.cwd;
     // A request that names its workspace runs from that workspace's folder, as
     // if the caller stood there. Only an id this computer's registry lists
     // selects one; a workspace's name never does, because other people can change it.
@@ -6125,25 +6263,27 @@ export async function handleCliRequestLine(
       request.args.cwd = named.rootPath;
     }
     const completion = { replayed: false };
-    const refusal = await receivedShareRefusal(request, options);
+    const refusal = await receivedShareRefusal(request, options, callerCwd);
     const unvalidated = refusal
       ? refusal.answer
       : request.verb === "watch"
         ? await watchMessages(request, options, runSecret, signal)
         : request.verb === "accountDeletePreview" || request.verb === "accountDelete"
           ? await dispatchAccount(request, options)
-          : request.verb === "workspaceStatus"
-            ? await dispatchWorkspaceStatus(request, options)
-            : isUpdateRequest(request)
-              ? await dispatchUpdate(request, options, runSecret)
-              : isDeclaredRequest(request)
-                ? await dispatchDeclaredRead(request, options, runSecret)
-                : await dispatch(
-                    request,
-                    await workspaceContextForRequest(request, options, runSecret),
-                    options,
-                    completion,
-                  );
+          : isDirectRequest(request)
+            ? await dispatchDirect(request, options, runSecret)
+            : request.verb === "workspaceStatus"
+              ? await dispatchWorkspaceStatus(request, options)
+              : isUpdateRequest(request)
+                ? await dispatchUpdate(request, options, runSecret)
+                : isDeclaredRequest(request)
+                  ? await dispatchDeclaredRead(request, options, runSecret)
+                  : await dispatch(
+                      request,
+                      await workspaceContextForRequest(request, options, runSecret),
+                      options,
+                      completion,
+                    );
     const result = parseCliResult(parsed.data.verb, unvalidated);
     const response = cliTransportResponseSchema.parse({
       protocolVersion: CLI_PROTOCOL_VERSION,

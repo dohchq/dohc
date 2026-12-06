@@ -382,6 +382,7 @@ import {
   directScope,
   type DirectPick,
 } from "./workspaces/directMessages";
+import { createDirectCacheStore } from "./workspaces/directCacheStore";
 import { directNoticeRead, directNoticeRows } from "./notices/directNotices";
 import { directMessageOperations } from "./ipc/directMessageOperations";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "./ipc/joinedAccountWords";
@@ -797,6 +798,7 @@ import { createLocalAuthorship } from "./workspaces/localAuthorship";
 import {
   createCloudLogin,
   runCloudLogoutTransition,
+  settleStartupAccountCaches,
   type CloudLogin,
 } from "./workspaces/cloudLogin";
 import { createServerAccountDeletion } from "./workspaces/serverAccountDeletion";
@@ -1784,6 +1786,8 @@ const directMessages = createDirectMessages<CloudSessionCredentials>({
     if (!credentials) await namedDatasetPages.credentialsChanged(null);
     return credentials;
   },
+  sessionGeneration: () => credentialSessionCache.snapshot().generation,
+  cache: createDirectCacheStore({ directory: () => join(stateDir(), "direct-cache") }),
   relayResponse: (credentials, path, init) =>
     relayShareResponseWithCredentials(credentials, path, init),
   changed: () => {
@@ -1826,7 +1830,7 @@ const personalAgentRoster = createPersonalAgentRoster({
           currentCredentials: cachedCredentials,
           clearCachedCredentials: () => clearCachedCredentials(),
           ...cloudSessionChange(),
-          invalidatePersistedSessionIf: (expected) => cloudLogin().invalidateSessionIf(expected),
+          invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
         });
       },
     };
@@ -2066,7 +2070,7 @@ function chatWakeSession(
         currentCredentials: cachedCredentials,
         clearCachedCredentials: () => clearCachedCredentials(),
         ...cloudSessionChange(),
-        invalidatePersistedSessionIf: (expected) => cloudLogin().invalidateSessionIf(expected),
+        invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
       }).catch((error: unknown) => console.error("[desktop] chat wake sign-in:", error));
     },
   };
@@ -2095,6 +2099,7 @@ const credentialSessionCache = new CredentialSessionCache<CloudSessionCredential
         notifyCollectionAutomationsChanged,
       );
     }
+    if (!snapshot.credentials) directMessages.dropInMemory();
     if (settled) localAuthorship.credentialsSettled(snapshot.credentials?.userId ?? null);
     void ownerDatasetCopies
       .credentialsChanged(
@@ -2116,15 +2121,44 @@ const credentialSessionCache = new CredentialSessionCache<CloudSessionCredential
   },
 );
 async function refreshCredentialCache(): Promise<void> {
+  let refreshed = false;
   try {
     await credentialSessionCache.refresh(() => cloudLogin().credentials());
+    refreshed = true;
   } finally {
-    if (!cachedCredentials) await namedDatasetPages.credentialsChanged(null);
+    await settleStartupAccountCaches({
+      cleanupSiblingCaches: async () => {
+        if (!cachedCredentials) await namedDatasetPages.credentialsChanged(null);
+      },
+      reconcileDirectCache: async () => {
+        if (refreshed) await directMessages.accountSettled(cachedCredentials);
+      },
+    });
   }
 }
 async function warmCredentialCache(): Promise<void> {
   await credentialSessionCache.warm(() => cloudLogin().credentials());
   if (!cachedCredentials) await namedDatasetPages.credentialsChanged(null);
+}
+async function invalidateSessionAndDirectCache(expected: {
+  serverUrl: string;
+  userId: string;
+  token: string;
+}): Promise<void> {
+  try {
+    if (await cloudLogin().invalidateSessionIf(expected)) {
+      await directMessages.wipeCache();
+    }
+  } catch (error) {
+    if (
+      (await cloudLogin()
+        .credentials()
+        .catch(() => undefined)) === null
+    ) {
+      await directMessages.wipeCache();
+    }
+    throw error;
+  }
 }
 function clearCachedCredentials(): void {
   credentialSessionCache.clear();
@@ -2238,7 +2272,7 @@ const shareHandoffRedemption = createShareHandoffRedemptionCoordinator({
       currentCredentials: cachedCredentials,
       clearCachedCredentials: () => clearCachedCredentials(),
       ...cloudSessionChange(),
-      invalidatePersistedSessionIf: (expected) => cloudLogin().invalidateSessionIf(expected),
+      invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
     }),
   publishStatus: publishShareHandoffStatus,
 });
@@ -2403,7 +2437,7 @@ async function relayShareResponseWithCredentials(
       currentCredentials: cachedCredentials,
       clearCachedCredentials: () => clearCachedCredentials(),
       ...cloudSessionChange(),
-      invalidatePersistedSessionIf: (expected) => cloudLogin().invalidateSessionIf(expected),
+      invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
     });
   }
   return response;
@@ -2471,7 +2505,7 @@ async function relayShareJsonWithCredentials<T>(
       currentCredentials: cachedCredentials,
       clearCachedCredentials: () => clearCachedCredentials(),
       ...cloudSessionChange(),
-      invalidatePersistedSessionIf: (expected) => cloudLogin().invalidateSessionIf(expected),
+      invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
     });
     throw new RelaySessionError("Your server session expired. Sign in again, then try again.", {
       sessionWasCurrent,
@@ -8583,6 +8617,7 @@ const serverAccountDeletion = createServerAccountDeletion({
     await runCloudLogoutTransition({
       clearCachedCredentials: () => clearCachedCredentials(),
       logout: () => cloudLogin().invalidateAccount(deleted),
+      clearAccountCaches: () => directMessages.wipeCache(),
       stopEngines: () => activity.stopEngines(),
       closeRelayTransportWorkspaces: () =>
         closeAllRelayTransportWorkspaces({ accountChanged: true }),
@@ -8692,6 +8727,18 @@ const { startDesktopCliServer } = createDesktopCliServer({
     check: () => updateActions.check(),
     download: () => updateActions.download(),
     install: () => updateActions.install(),
+  },
+  direct: {
+    allowed: async () =>
+      (await readCachedUserSettingsFile(stateDir())).settings.allowDirectMessageTools,
+    activeViewer: () => directMessages.activeViewer(),
+    list: () => directMessages.list(),
+    history: (viewer, conversationId, before, limit) =>
+      directMessages.history(viewer, conversationId, before, limit),
+    send: (input) => directMessages.send(input),
+    read: (viewer, conversationId, seq) => directMessages.read(viewer, conversationId, seq),
+    block: (viewer, conversationId, blocked) =>
+      directMessages.block(viewer, conversationId, blocked),
   },
   ownerLiveRecovery: {
     keptEdits: (workspaceId) => desktopEngine.ownerLiveQuarantines(workspaceId),
@@ -9298,7 +9345,7 @@ const showOnPhone = createShowOnPhone({
           currentCredentials: cachedCredentials,
           clearCachedCredentials: () => clearCachedCredentials(),
           ...cloudSessionChange(),
-          invalidatePersistedSessionIf: (expected) => cloudLogin().invalidateSessionIf(expected),
+          invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
         });
       },
     };
@@ -10179,9 +10226,21 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
         void automationWakeConsumer.resume();
         // Reads the account without waiting for a window, so wakes start at login on an idle computer.
         chatWakes.start();
-        void warmCredentialCache().catch((error: unknown) =>
-          console.error("[desktop] chat wake sign-in:", error),
-        );
+        void credentialSessionCache
+          .warm(() => cloudLogin().credentials())
+          .then(async (unreadable) => {
+            await settleStartupAccountCaches({
+              cleanupSiblingCaches: async () => {
+                if (!cachedCredentials) await namedDatasetPages.credentialsChanged(null);
+              },
+              reconcileDirectCache: async () => {
+                if (!unreadable && !ownerDatasetCopies.sessionChanging()) {
+                  await directMessages.reconcileStartup(cachedCredentials);
+                }
+              },
+            });
+          })
+          .catch((error: unknown) => console.error("[desktop] chat wake sign-in:", error));
         app.on("browser-window-focus", () => {
           telemetry.markActive();
           resumeRunNow();
@@ -11405,6 +11464,7 @@ function registerIpcHandlers(): void {
     assertTrustedSender,
     cloudLogin,
     clearCachedCredentials,
+    clearAccountCaches: () => directMessages.wipeCache(),
     refreshCredentialCache,
     warmCredentialCache,
     currentCredentials: () => cachedCredentials,
