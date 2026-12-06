@@ -1,0 +1,899 @@
+import {
+  LIGHT_WASH,
+  drawWater,
+  glow,
+  gull,
+  keeper,
+  pennant,
+  sprite,
+  terrain,
+  tuft,
+  tuftSpots,
+  visitor,
+  waterBase,
+  type Facing,
+  type TerrainState,
+} from "./art.ts";
+import type { Bottles } from "./bottles.ts";
+import type { Game } from "./game.ts";
+import { HEIGHT, SPOT_TILES, TILE, WIDTH, type Tile } from "./map.ts";
+import type { Island, Light } from "./progress.ts";
+import type { Shown, Step } from "./scene.ts";
+import { LINES, kindOf, type Region, type World } from "./world.ts";
+
+// Where an unwritten bottle bobs, in sight of each region's shore.
+const OFFSHORE: Readonly<Record<Region, Tile>> = {
+  south: { x: 8, y: 28 },
+  yard: { x: 38, y: 11 },
+  islet: { x: 35, y: 6 },
+};
+
+export interface Effect {
+  readonly kind:
+    | "splash"
+    | "ripple"
+    | "puff"
+    | "letters"
+    | "sparkle"
+    | "swell"
+    | "burst"
+    | "dust"
+    | "mark"
+    | "nope";
+  readonly x: number;
+  readonly y: number;
+  readonly start: number;
+  readonly end: number;
+  readonly text?: string;
+}
+
+export interface KeeperView {
+  readonly x: number;
+  readonly y: number;
+  readonly facing: Facing;
+  readonly step: 0 | 1;
+  readonly pose: "stand" | "wave" | "look-up" | "point";
+  readonly alpha: number;
+}
+
+export interface Frame {
+  readonly game: Game;
+  readonly island: Island;
+  readonly keeper: KeeperView;
+  readonly effects: readonly Effect[];
+  readonly labels: boolean;
+  readonly reducedMotion: boolean;
+  readonly barrelBurst: boolean;
+  // The morning's ending is playing: the island speaks for itself, without labels.
+  readonly ending: boolean;
+  readonly camera: { readonly x: number; readonly y: number };
+  readonly scale: number;
+  // The bottles as the app last read them; a waiting message bobs offshore until a bottle is written.
+  readonly shelf: Bottles | null;
+}
+
+export function effectsFor(step: Step, now: number): Effect[] {
+  const at = (
+    point: { x: number; y: number },
+    kind: Effect["kind"],
+    delay: number,
+    length: number,
+    text?: string,
+  ): Effect => ({
+    kind,
+    x: point.x,
+    y: point.y,
+    start: now + delay,
+    end: now + delay + length,
+    text,
+  });
+  const end = step.end - step.start;
+  const write = step.write;
+  switch (step.motion) {
+    case "hop":
+      // Out of your hands: a splash where it meets water, a little dust where it lands.
+      if (write.kind !== "move" || write.from !== "pack") return [];
+      return [at(step.to, WATER.test(write.to) ? "splash" : "dust", end * LANDS, 500)];
+    case "toss":
+    case "fall":
+      return write.kind === "move" && WATER.test(write.to) ? [at(step.to, "splash", end, 500)] : [];
+    case "sink":
+      return [at(step.from, "ripple", 0, 700)];
+    case "rise":
+      return [at(step.to, "ripple", end * 0.5, 700)];
+    case "drift":
+      return [at(step.to, "swell", end - 120, 420)];
+    case "morph":
+      return [
+        at(step.from, "letters", 0, end, step.fromWord),
+        at(step.from, "sparkle", end * 0.45, 380),
+      ];
+    case "burn":
+      return [at(step.from, "puff", 0, end + 300)];
+    case "break":
+      return [at(step.from, "puff", 0, end)];
+    case "carried":
+      return [at(step.from, "splash", 0, 380)];
+    default:
+      return [];
+  }
+}
+
+const WATER = /^(stream|bay|strait-\d)$/;
+// A thing set down touches the ground three quarters of the way through, then settles with a bounce.
+const LANDS = 0.75;
+
+// The visitor's height while their hands are busy: a dip to pick up, a crouch and a stretch to put down or throw.
+function bodySquash(shown: readonly Shown[], now: number): number {
+  for (const { step } of shown) {
+    if (step?.motion !== "hop" || step.write.kind !== "move") continue;
+    const t = progress(step, now);
+    if (step.write.to === "pack") return 1 - 0.16 * Math.sin(Math.PI * t);
+    return t < 0.2 ? 1 - t : t < 0.5 ? 0.8 + (t - 0.2) * 1.2 : 1.16 - (t - 0.5) * 0.32;
+  }
+  return 1;
+}
+
+function progress(step: Step, now: number): number {
+  return Math.min(1, Math.max(0, (now - step.start) / (step.end - step.start)));
+}
+
+// One frame of the island, drawn at an integer scale so every pixel stays crisp.
+export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
+  const { game, island, scale, camera } = frame;
+  const now = game.now;
+  const light = island.light;
+  const width = ctx.canvas.width / scale;
+  const height = ctx.canvas.height / scale;
+  const left = Math.round(Math.max(0, Math.min(WIDTH * TILE - width, camera.x - width / 2)));
+  const top = Math.round(Math.max(0, Math.min(HEIGHT * TILE - height, camera.y - height / 2)));
+  ctx.imageSmoothingEnabled = false;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = "#0b1626";
+  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  ctx.setTransform(scale, 0, 0, scale, -left * scale, -top * scale);
+
+  const view = {
+    x: Math.floor(left / TILE),
+    y: Math.floor(top / TILE),
+    w: Math.ceil(width / TILE) + 1,
+    h: Math.ceil(height / TILE) + 1,
+  };
+  const clock = frame.reducedMotion ? 0 : now;
+  const thing = (shown: Shown) =>
+    drawThing(ctx, game.world, shown, light, now, frame.reducedMotion);
+  const state = {
+    gateOpen: island.gateOpen,
+    barrelBurst: frame.barrelBurst,
+    lampLit: island.lampLit,
+    beacon: { lit: island.beacon.lit, aimed: island.beacon.aimed },
+  };
+  // A new light fades in over the last one, so dawn comes up rather than switching on.
+  if (grade.to !== light)
+    grade = { from: grade.to ?? light, to: light, at: grade.to ? now : 0, state: grade.state };
+  const fade = faded(now);
+  drawWater(ctx, light, clock, view);
+  if (fade < 1) fadeOver(ctx, waterBase(grade.from), 1 - fade);
+  drawFish(ctx, clock, game.visitorPoint(now));
+  for (const shown of game.shown) if (shown.under) thing(shown);
+  ctx.drawImage(terrain(light, state), 0, 0);
+  if (fade < 1) fadeOver(ctx, terrain(grade.from, grade.state ?? state), 1 - fade);
+  else grade.state = state;
+  for (const spot of tuftSpots()) {
+    if (spot.x < left - 8 || spot.x > left + width + 8 || spot.y < top || spot.y > top + height + 8)
+      continue;
+    // A gust rolls east across the island; between gusts the grass leans a little with the breeze.
+    const gust = Math.sin(clock / 520 - spot.x / 40 + Math.sin(spot.y / 37));
+    const lean = !clock ? 0 : gust > 0.55 ? 1 : gust < -0.9 ? -1 : 0;
+    ctx.drawImage(tuft(lean, light), spot.x - 5, spot.y - 7);
+  }
+  const flag = pennant((Math.floor(now / 260) % 3) as 0 | 1 | 2, light);
+  ctx.drawImage(flag, 4 * TILE, 22 * TILE - 6);
+  ctx.drawImage(flag, 16 * TILE, 23 * TILE - 8);
+
+  // Things, the keeper, and the visitor, back to front.
+  const v = game.visitor;
+  const you = game.visitorPoint(now);
+  const walking = game.moving || v.crossing !== null;
+  const held = game.heldThing();
+  // What E or R would act on wears its line number, so the keyboard and the ledger always agree. It also stands
+  // on a ring, a pixel up, ready to be taken.
+  const focus = !frame.barrelBurst
+    ? null
+    : held
+      ? (game.boatInReach()?.line ?? null)
+      : (game.hover ?? game.reachableLine());
+  const bodies: { y: number; paint: () => void }[] = [];
+  for (const shown of game.shown) {
+    if (shown.under || shown.where === "pack") continue;
+    const focused = shown.line === focus && !shown.step;
+    bodies.push({
+      y: shown.y,
+      paint: () => {
+        if (focused) {
+          const pulse = frame.reducedMotion ? 0 : Math.sin(now / 240) * 0.2;
+          ctx.strokeStyle = `rgba(255,233,168,${(0.65 + pulse).toFixed(2)})`;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.ellipse(shown.x, shown.y + 5, 7, 3, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        thing(focused ? { ...shown, z: shown.z + 1 } : shown);
+      },
+    });
+  }
+  const k = frame.keeper;
+  if (k.alpha > 0)
+    bodies.push({
+      y: k.y,
+      paint: () => {
+        ctx.globalAlpha = k.alpha;
+        blit(ctx, keeper(k.facing, k.step, k.pose, light), k.x, k.y - 4);
+        ctx.globalAlpha = 1;
+      },
+    });
+  // Until the first press, the visitor is still in the barrel.
+  if (frame.barrelBurst)
+    bodies.push({
+      y: you.y,
+      paint: () => {
+        const look = island.line(LINES.visitor)?.word ?? "visitor";
+        const kind = kindOf(game.world, look);
+        // Feet follow the steps: one stride and one small hop per tile, and a waddle under something heavy.
+        const t = game.stepProgress(now);
+        const stride = v.crossing
+          ? Math.floor(now / 110) % 2
+          : walking
+            ? (v.tile.x + v.tile.y) & 1
+            : 0;
+        const bob = v.crossing ? -stride : -Math.round(Math.sin(Math.PI * t) * 1.5);
+        const heavy = game.moving && held !== undefined && island.is(held, "heavy");
+        const sway = heavy ? Math.round(Math.sin(Math.PI * t)) * (stride ? 1 : -1) : 0;
+        const squash = frame.reducedMotion ? 1 : bodySquash(game.shown, now);
+        if (v.swimming) {
+          ctx.globalAlpha = 0.85;
+          blit(ctx, visitor(v.facing, 0, light), you.x, you.y + 4, 0.6);
+          ctx.globalAlpha = 1;
+          return;
+        }
+        const body =
+          kind.name === "visitor"
+            ? visitor(v.facing, stride as 0 | 1, light)
+            : sprite(kind.art, light);
+        blit(ctx, body, you.x + sway, you.y - 4 + bob, squash, 2 - squash);
+        for (const shown of game.shown)
+          if (shown.where === "pack")
+            thing({
+              ...shown,
+              x: you.x + sway,
+              y: you.y,
+              z: 14 - bob - Math.round((1 - squash) * 12),
+            });
+      },
+    });
+  bodies.sort((a, b) => a.y - b.y);
+  for (const body of bodies) body.paint();
+
+  const shelf = frame.shelf;
+  if (shelf?.message && !shelf.open && !shelf.next && !frame.ending) {
+    const at = OFFSHORE[island.region];
+    const bob = frame.reducedMotion ? 0 : Math.round(Math.sin(now / 380) * 1.5);
+    blit(ctx, sprite("bottle", light), at.x * TILE + 8, at.y * TILE + 8 + bob);
+  }
+  drawGull(ctx, game, island, light, now, you);
+  // The island's effects sit in its light; a click's mark sits above it, like the labels.
+  const sign = (effect: Effect) => effect.kind === "mark" || effect.kind === "nope";
+  for (const effect of frame.effects)
+    if (!sign(effect)) drawEffect(ctx, effect, now, light, frame.reducedMotion);
+  drawFog(ctx, light, now, frame.reducedMotion);
+  drawLight(ctx, island, game.shown, light, now, frame.reducedMotion, { left, top, width, height });
+  drawBeam(ctx, island, light, now, frame.reducedMotion);
+  for (const effect of frame.effects)
+    if (sign(effect)) drawEffect(ctx, effect, now, light, frame.reducedMotion);
+  // The focus ring stays; its label shows only when it says what E would pick up.
+  const named = held || frame.ending ? null : focus;
+  const all = frame.labels && !frame.ending;
+  if (all || named !== null) drawLabels(ctx, game, all, named, light, now);
+
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  drawSky(ctx, game.world, island, light, width, now, frame.reducedMotion);
+  drawOffscreen(ctx, game.shown, left, top, width, height, now);
+}
+
+function blit(
+  ctx: CanvasRenderingContext2D,
+  image: HTMLCanvasElement,
+  x: number,
+  y: number,
+  squash = 1,
+  stretch = 1,
+): void {
+  const w = image.width * stretch;
+  const h = image.height * squash;
+  ctx.drawImage(image, Math.round(x - w / 2), Math.round(y - h + 6), w, h);
+}
+
+function drawThing(
+  ctx: CanvasRenderingContext2D,
+  world: World,
+  shown: Shown,
+  light: Light,
+  now: number,
+  still: boolean,
+): void {
+  const kind = kindOf(world, shown.word);
+  const image = sprite(kind.art, light);
+  const floating = WATER.test(shown.where) && !shown.step;
+  const bob = floating ? Math.round(Math.sin(now / 420 + shown.line) * 1) : 0;
+  let z = shown.z;
+  let squash = 1;
+  const step = shown.step;
+  // Set down on land: the arc lands early, squashes on contact, and bounces once, less for heavy things.
+  if (
+    !still &&
+    step?.motion === "hop" &&
+    step.write.kind === "move" &&
+    step.write.from === "pack"
+  ) {
+    const t = progress(step, now);
+    const land = !WATER.test(step.write.to);
+    const arc = land ? Math.min(1, t / LANDS) : t;
+    const e = arc * arc * (3 - 2 * arc);
+    z = 14 * (1 - e) + 8 * Math.sin(Math.PI * arc);
+    if (land && t > LANDS)
+      z = (kind.flags.heavy ? 1 : 3) * Math.sin((Math.PI * (t - LANDS)) / (1 - LANDS));
+    if (land) squash = 1 - 0.3 * Math.max(0, 1 - Math.abs(t - LANDS) / 0.1);
+  }
+  if (z > 1) {
+    ctx.fillStyle = "rgba(0,0,0,0.25)";
+    ctx.beginPath();
+    ctx.ellipse(shown.x, shown.y + 5, 5, 2, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = shown.under ? 0.42 * shown.alpha : shown.alpha;
+  blit(ctx, image, shown.x, shown.y - z + bob, squash, 2 - squash);
+  ctx.globalAlpha = 1;
+}
+
+function drawGull(
+  ctx: CanvasRenderingContext2D,
+  game: Game,
+  island: Island,
+  light: Light,
+  now: number,
+  you: { x: number; y: number },
+): void {
+  const carried = game.shown.find((shown) => shown.step?.motion === "carried");
+  const nest = SPOT_TILES.nest;
+  let x = nest.x * TILE + 8;
+  let y = nest.y * TILE + 2;
+  let pose: "sleep" | "perch" | "fly0" | "fly1" = island.light === "night" ? "sleep" : "perch";
+  const flap = Math.floor(now / 140) % 2 ? "fly1" : "fly0";
+  if (carried) {
+    x = carried.x;
+    y = carried.y - carried.z - 10;
+    pose = flap;
+  } else if (now - game.gullAlert < 2600) {
+    const angle = now / 380;
+    x = you.x + Math.cos(angle) * 22;
+    y = you.y - 26 + Math.sin(angle) * 8;
+    pose = flap;
+    ctx.fillStyle = "rgba(0,0,0,0.22)";
+    ctx.beginPath();
+    ctx.ellipse(
+      you.x + Math.cos(angle) * 22,
+      you.y + 6 + Math.sin(angle) * 4,
+      6,
+      2.5,
+      0,
+      0,
+      Math.PI * 2,
+    );
+    ctx.fill();
+  } else if (island.at("nest").length === 0 || island.at("ledge").length > 0) {
+    const ledge = SPOT_TILES.ledge;
+    x = ledge.x * TILE + 10;
+    y = ledge.y * TILE;
+  }
+  blit(ctx, gull(pose, light), x, y);
+}
+
+function drawEffect(
+  ctx: CanvasRenderingContext2D,
+  effect: Effect,
+  now: number,
+  light: Light,
+  still: boolean,
+): void {
+  if (now < effect.start || now > effect.end) return;
+  const t = (now - effect.start) / (effect.end - effect.start);
+  const ink = light === "night" ? "rgba(210,230,255," : "rgba(255,255,255,";
+  switch (effect.kind) {
+    case "splash":
+    case "swell":
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        const r = 3 + t * 9;
+        ctx.fillStyle = `${ink}${(1 - t).toFixed(2)})`;
+        ctx.fillRect(
+          Math.round(effect.x + Math.cos(a) * r),
+          Math.round(effect.y + Math.sin(a) * r * 0.5 - Math.sin(Math.PI * t) * 6),
+          1,
+          1,
+        );
+      }
+      break;
+    case "ripple":
+      ctx.strokeStyle = `${ink}${(0.8 * (1 - t)).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.ellipse(effect.x, effect.y + 3, 3 + t * 10, 1.5 + t * 4, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      break;
+    case "puff":
+      for (let i = 0; i < 5; i++) {
+        ctx.fillStyle = `rgba(120,120,130,${(0.6 * (1 - t)).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(
+          effect.x + Math.sin(i * 2.1 + t * 3) * 4,
+          effect.y - 4 - t * 14 - i * 2,
+          2 + t * 2,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+      }
+      break;
+    case "letters": {
+      // The old Word breaks into its letters, which swirl round the thing as it becomes the new one.
+      const letters = (effect.text ?? "").slice(0, 10).split("");
+      ctx.font = "bold 6px monospace";
+      ctx.textAlign = "center";
+      letters.forEach((letter, i) => {
+        const a = (i / letters.length) * Math.PI * 2 + t * 5;
+        const r = 4 + Math.sin(Math.PI * t) * 10;
+        ctx.fillStyle = `rgba(255,236,170,${(1 - t * t).toFixed(2)})`;
+        ctx.fillText(letter, effect.x + Math.cos(a) * r, effect.y - 4 + Math.sin(a) * r * 0.6);
+      });
+      break;
+    }
+    case "dust":
+      // Two low puffs of sand kicked out sideways.
+      ctx.fillStyle = `rgba(200,190,160,${(0.7 * (1 - t)).toFixed(2)})`;
+      for (const side of [-1, 1])
+        ctx.fillRect(
+          Math.round(effect.x + side * (3 + t * 6)),
+          Math.round(effect.y + 4 - t * 2),
+          2,
+          1,
+        );
+      break;
+    case "mark":
+    case "nope": {
+      // Where a click sends you: four corners closing in. Red, with a shake, when you can't get there.
+      const nope = effect.kind === "nope";
+      const r = nope || still ? 5 : Math.round(7 - t * 4);
+      const x = Math.round(effect.x + (nope && !still ? Math.sin(t * 40) * 2 * (1 - t) : 0));
+      ctx.fillStyle = nope
+        ? `rgba(255,120,100,${(1 - t).toFixed(2)})`
+        : `rgba(255,233,168,${(0.9 * (1 - t * t)).toFixed(2)})`;
+      for (const dx of [-1, 1])
+        for (const dy of [-1, 1]) {
+          const cx = x + dx * r;
+          const cy = Math.round(effect.y) + dy * r;
+          ctx.fillRect(dx < 0 ? cx : cx - 1, cy, 2, 1);
+          ctx.fillRect(cx, dy < 0 ? cy : cy - 1, 1, 2);
+        }
+      break;
+    }
+    case "sparkle":
+    case "burst":
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const r = t * (effect.kind === "burst" ? 20 : 12);
+        ctx.fillStyle = `rgba(255,240,190,${(1 - t).toFixed(2)})`;
+        ctx.fillRect(
+          Math.round(effect.x + Math.cos(a) * r),
+          Math.round(effect.y - 4 + Math.sin(a) * r),
+          1,
+          1,
+        );
+      }
+      break;
+  }
+}
+
+// Night is a wash of dark blue with holes of light round anything that glows, and the lamp's sweeping light.
+// Then light adds back on top: warm halos, the lamp's shaft, and fireflies at night.
+let mask: HTMLCanvasElement | null = null;
+function drawLight(
+  ctx: CanvasRenderingContext2D,
+  island: Island,
+  shown: readonly Shown[],
+  light: Light,
+  now: number,
+  still: boolean,
+  view: { left: number; top: number; width: number; height: number },
+): void {
+  const fade = faded(now);
+  const before = LIGHT_WASH[grade.from];
+  const wash = LIGHT_WASH[light];
+  const old = before.alpha * (1 - fade);
+  const dark = Math.min(1, (old + wash.alpha * fade) / 0.22);
+  const t = still ? 0 : now;
+  if (dark <= 0) return;
+  mask ??= document.createElement("canvas");
+  const w = Math.ceil(view.width);
+  const h = Math.ceil(view.height);
+  if (mask.width !== w || mask.height !== h) {
+    mask.width = w;
+    mask.height = h;
+  }
+  const m = mask.getContext("2d")!;
+  m.globalCompositeOperation = "source-over";
+  m.clearRect(0, 0, w, h);
+  m.fillStyle = before.color;
+  m.globalAlpha = old;
+  m.fillRect(0, 0, w, h);
+  m.fillStyle = wash.color;
+  m.globalAlpha = wash.alpha * fade;
+  m.fillRect(0, 0, w, h);
+  m.globalAlpha = 1;
+  m.globalCompositeOperation = "destination-out";
+  const hole = (x: number, y: number, radius: number, strength: number) => {
+    const g = m.createRadialGradient(
+      x - view.left,
+      y - view.top,
+      0,
+      x - view.left,
+      y - view.top,
+      radius,
+    );
+    g.addColorStop(0, `rgba(0,0,0,${strength})`);
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    m.fillStyle = g;
+    m.fillRect(x - view.left - radius, y - view.top - radius, radius * 2, radius * 2);
+  };
+  const glows = (thing: Shown) => {
+    const flags = kindOf(island.world, thing.word).flags;
+    return flags.hot ? 46 : flags.glows ? 38 : 0;
+  };
+  for (const thing of shown) if (glows(thing)) hole(thing.x, thing.y - thing.z, glows(thing), 0.9);
+  const lamp = { x: SPOT_TILES.lamp.x * TILE + 16, y: 24 * TILE + 6 };
+  const angle = still ? -0.6 : now / 1400;
+  if (island.lampLit) {
+    hole(lamp.x, lamp.y, 70, 0.75);
+    m.save();
+    m.translate(lamp.x - view.left, lamp.y - view.top);
+    m.rotate(angle);
+    const sweep = m.createLinearGradient(0, 0, 220, 0);
+    sweep.addColorStop(0, "rgba(0,0,0,0.85)");
+    sweep.addColorStop(1, "rgba(0,0,0,0)");
+    m.fillStyle = sweep;
+    m.beginPath();
+    m.moveTo(0, 0);
+    m.lineTo(220, -34);
+    m.lineTo(220, 34);
+    m.closePath();
+    m.fill();
+    m.restore();
+  }
+  const beacon = { x: SPOT_TILES.beacon.x * TILE + 16, y: 3 * TILE };
+  if (island.beacon.lit) hole(beacon.x, beacon.y, 60, 0.85);
+  ctx.drawImage(mask, view.left, view.top);
+
+  // The light itself, added on top, so a lit lamp reads from across the island.
+  ctx.globalCompositeOperation = "lighter";
+  const warm = glow("255,190,100");
+  const halo = (x: number, y: number, r: number, a: number) => {
+    ctx.globalAlpha = a * dark;
+    ctx.drawImage(warm, x - r, y - r, r * 2, r * 2);
+  };
+  for (const thing of shown) if (glows(thing)) halo(thing.x, thing.y - thing.z - 4, 22, 0.3);
+  if (island.lampLit) {
+    halo(lamp.x, lamp.y, 30, 0.5);
+    ctx.save();
+    ctx.translate(lamp.x, lamp.y);
+    ctx.rotate(angle);
+    ctx.globalAlpha = 0.32 * dark;
+    ctx.drawImage(cone(), 0, -34);
+    ctx.restore();
+  }
+  if (island.beacon.lit) halo(beacon.x, beacon.y, 36, 0.6);
+  if (light === "night" || light === "lit") {
+    const firefly = glow("200,255,120");
+    FIREFLIES.forEach(([tx, ty], i) => {
+      const x =
+        tx * TILE + 8 + (t ? Math.sin(t / 1300 + i * 1.7) * 10 + Math.sin(t / 610 + i) * 3 : 0);
+      const y = ty * TILE + 4 + (t ? Math.cos(t / 1700 + i * 2.3) * 6 : 0);
+      if (x < view.left || y < view.top || x > view.left + w || y > view.top + h) return;
+      const blink = t ? Math.max(0, Math.sin(t / 700 + i * 2.9)) : 0.7;
+      ctx.globalAlpha = blink * dark * 0.7;
+      ctx.drawImage(firefly, x - 7, y - 7, 14, 14);
+      ctx.globalAlpha = blink * dark;
+      ctx.fillStyle = "#f4ffb0";
+      ctx.fillRect(Math.round(x), Math.round(y), 1, 1);
+    });
+  }
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = 1;
+}
+
+// The fog bank beyond the islet, in tiles and a radius in pixels: where the aimed beacon looks, and the way home.
+const FOG: readonly (readonly [number, number, number])[] = [
+  [39, 2, 40],
+  [42, 4, 48],
+  [38, 6, 34],
+  [42, 8, 40],
+  [40, 10, 30],
+  [43, 1, 36],
+];
+
+// How far the morning has come in, eased, 0 to 1. Reduced motion shows where it ends.
+function sunrise(light: Light, now: number, still: boolean): number {
+  if (light !== "morning") return 0;
+  const t = still ? 1 : faded(now);
+  return t * t * (3 - 2 * t);
+}
+
+// The fog sits all night, lies under the night wash, and lifts and drifts off east as the morning comes in.
+function drawFog(ctx: CanvasRenderingContext2D, light: Light, now: number, still: boolean): void {
+  const lift = sunrise(light, now, still);
+  if (lift >= 1) return;
+  const puff = glow("228,233,240");
+  FOG.forEach(([tx, ty, r], i) => {
+    const drift = still ? 0 : Math.sin(now / 2600 + i * 1.9) * 4;
+    const x = tx * TILE + drift + lift * 70;
+    const y = ty * TILE - lift * 30;
+    ctx.globalAlpha = 0.55 * (1 - lift);
+    ctx.drawImage(puff, x - r, y - r, r * 2, r * 2);
+  });
+  ctx.globalAlpha = 1;
+}
+
+// A guiding beacon in the morning draws its line of light out across the sea, toward where the fog was.
+function drawBeam(
+  ctx: CanvasRenderingContext2D,
+  island: Island,
+  light: Light,
+  now: number,
+  still: boolean,
+): void {
+  if (!island.beacon.guiding || light !== "morning") return;
+  const length = 30 + 280 * sunrise(light, now, still);
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  ctx.translate(SPOT_TILES.beacon.x * TILE + 22, 2 * TILE + 8);
+  ctx.rotate(-0.18);
+  const ray = ctx.createLinearGradient(0, 0, length, 0);
+  ray.addColorStop(0, "rgba(255,226,150,0.55)");
+  ray.addColorStop(0.6, "rgba(255,214,130,0.25)");
+  ray.addColorStop(1, "rgba(255,214,130,0)");
+  ctx.fillStyle = ray;
+  ctx.beginPath();
+  ctx.moveTo(0, -2);
+  ctx.lineTo(length, -9);
+  ctx.lineTo(length, 9);
+  ctx.lineTo(0, 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+// Where fireflies hang at night, in tiles: the yard's long grass, the old garden, the islet, the south meadow.
+const FIREFLIES: readonly (readonly [number, number])[] = [
+  [17, 14],
+  [20, 13],
+  [23, 16],
+  [26, 15],
+  [29, 14],
+  [19, 17],
+  [27, 26],
+  [31, 27],
+  [29, 29],
+  [33, 25],
+  [26, 4],
+  [32, 4],
+  [21, 28],
+  [24, 25],
+];
+
+// The lamp's shaft: a warm wedge fading with distance, baked once.
+let shaft: HTMLCanvasElement | null = null;
+function cone(): HTMLCanvasElement {
+  if (shaft) return shaft;
+  shaft = document.createElement("canvas");
+  shaft.width = 220;
+  shaft.height = 68;
+  const c = shaft.getContext("2d")!;
+  const g = c.createLinearGradient(0, 0, 220, 0);
+  g.addColorStop(0, "rgba(255,214,140,0.9)");
+  g.addColorStop(0.5, "rgba(255,200,120,0.3)");
+  g.addColorStop(1, "rgba(255,200,120,0)");
+  c.fillStyle = g;
+  c.beginPath();
+  c.moveTo(0, 34);
+  c.lineTo(220, 0);
+  c.lineTo(220, 68);
+  c.closePath();
+  c.fill();
+  return shaft;
+}
+
+// Fish shadows under open water, in pixels. They dart on when the visitor comes near.
+const FISH = [
+  { x: 48, y: 464, rx: 36, ry: 10, v: 0.0007, a: 0 },
+  { x: 128, y: 352, rx: 24, ry: 6, v: -0.0009, a: 2 },
+  { x: 352, y: 152, rx: 60, ry: 6, v: 0.0005, a: 4 },
+  { x: 600, y: 504, rx: 40, ry: 5, v: -0.0006, a: 1 },
+];
+let fishAt = 0;
+function drawFish(ctx: CanvasRenderingContext2D, now: number, you: { x: number; y: number }): void {
+  const dt = now && fishAt ? Math.min(64, now - fishAt) : 0;
+  fishAt = now;
+  ctx.fillStyle = "rgba(2,14,30,0.5)";
+  for (const f of FISH) {
+    const x = Math.round(f.x + Math.cos(f.a) * f.rx);
+    const y = Math.round(f.y + Math.sin(f.a) * f.ry);
+    f.a += dt * f.v * (Math.hypot(x - you.x, y - you.y) < 56 ? 5 : 1);
+    const dir = -Math.sin(f.a) * f.v >= 0 ? 1 : -1;
+    ctx.fillRect(x - 2, y, 5, 2);
+    ctx.fillRect(x - dir * 3, y, 1, 1);
+    ctx.fillRect(x - dir * 4, y - 1, 1, 4);
+  }
+}
+
+// How far the current light has faded in over the last one, 0 to 1.
+let grade: { from: Light; to: Light | null; at: number; state: TerrainState | null } = {
+  from: "night",
+  to: null,
+  at: 0,
+  state: null,
+};
+function faded(now: number): number {
+  return Math.min(1, Math.max(0, (now - grade.at) / (grade.to === "morning" ? 3200 : 1200)));
+}
+
+function fadeOver(ctx: CanvasRenderingContext2D, image: HTMLCanvasElement, alpha: number): void {
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(image, 0, 0);
+  ctx.globalAlpha = 1;
+}
+
+function drawLabels(
+  ctx: CanvasRenderingContext2D,
+  game: Game,
+  all: boolean,
+  focus: number | null,
+  light: Light,
+  now: number,
+): void {
+  ctx.font = "6px monospace";
+  ctx.textAlign = "center";
+  const labels = game.shown
+    .filter((shown) => all || shown.line === focus)
+    .map((shown) => {
+      const text = `${shown.line} ${shown.word}`;
+      const w = Math.ceil(ctx.measureText(text).width) + 6;
+      return {
+        line: shown.line,
+        text,
+        w,
+        x: Math.round(shown.x),
+        y: Math.round(shown.y - shown.z - 16),
+      };
+    })
+    // The pointed-at label keeps its place; the rest, nearest the front first, step up until each one is clear.
+    .sort((a, b) => Number(b.line === focus) - Number(a.line === focus) || b.y - a.y);
+  const placed: typeof labels = [];
+  for (const label of labels) {
+    const hits = (other: (typeof labels)[number]) =>
+      Math.abs(other.x - label.x) * 2 < other.w + label.w && Math.abs(other.y - label.y) < 10;
+    while (placed.some(hits)) label.y -= 10;
+    placed.push(label);
+  }
+  for (const { line, text, w, x, y } of placed.reverse()) {
+    ctx.fillStyle = light === "night" ? "rgba(10,18,34,0.85)" : "rgba(30,24,16,0.8)";
+    ctx.fillRect(x - w / 2, y - 6, w, 9);
+    ctx.fillStyle = line === focus ? "#ffe9a8" : "#f4efe4";
+    ctx.fillText(text, x, y + 1);
+    if (line === focus) {
+      const bob = Math.floor(now / 300) % 2;
+      ctx.fillRect(x - 2, y + 4 + bob, 5, 1);
+      ctx.fillRect(x - 1, y + 5 + bob, 3, 1);
+      ctx.fillRect(x, y + 6 + bob, 1, 1);
+    }
+  }
+}
+
+// The sky's line hangs in the top corner, whatever it says.
+function drawSky(
+  ctx: CanvasRenderingContext2D,
+  world: World,
+  island: Island,
+  light: Light,
+  width: number,
+  now: number,
+  still: boolean,
+): void {
+  const sky = island.line(LINES.sky);
+  if (!sky) return;
+  const kind = kindOf(world, sky.word);
+  const image = sprite(kind.art, light);
+  const x = width - 26;
+  // The first sun climbs out of the sea as the dawn fades in.
+  const night = grade.from === "night" || grade.from === "lit";
+  const day = light === "grey" || light === "morning";
+  const rise = !still && night && day ? (1 - faded(now)) ** 2 * 28 : 0;
+  const y = 22 + (still ? 0 : Math.sin(now / 1800)) + rise;
+  const aura = ctx.createRadialGradient(x, y, 2, x, y, 22);
+  aura.addColorStop(0, light === "morning" ? "rgba(255,220,140,0.55)" : "rgba(220,230,255,0.35)");
+  aura.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = aura;
+  ctx.fillRect(x - 22, y - 22, 44, 44);
+  ctx.drawImage(image, Math.round(x - image.width / 2), Math.round(y - image.height / 2));
+}
+
+// A chain step off screen gets a small arrow at the edge pointing at it.
+function drawOffscreen(
+  ctx: CanvasRenderingContext2D,
+  shown: readonly Shown[],
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+  now: number,
+): void {
+  for (const s of shown) {
+    if (!s.step) continue;
+    const x = s.x - left;
+    const y = s.y - top;
+    if (x >= 0 && x <= width && y >= 0 && y <= height) continue;
+    const cx = Math.max(8, Math.min(width - 8, x));
+    const cy = Math.max(8, Math.min(height - 8, y));
+    const a = Math.atan2(y - cy, x - cx);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(a);
+    ctx.fillStyle = `rgba(255,233,168,${0.6 + 0.4 * Math.sin(now / 120)})`;
+    ctx.beginPath();
+    ctx.moveTo(5, 0);
+    ctx.lineTo(-3, -4);
+    ctx.lineTo(-3, 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+export function tileAt(
+  x: number,
+  y: number,
+  frame: { camera: { x: number; y: number }; scale: number },
+  canvas: HTMLCanvasElement,
+): Tile {
+  const width = canvas.width / frame.scale;
+  const height = canvas.height / frame.scale;
+  const left = Math.round(Math.max(0, Math.min(WIDTH * TILE - width, frame.camera.x - width / 2)));
+  const top = Math.round(
+    Math.max(0, Math.min(HEIGHT * TILE - height, frame.camera.y - height / 2)),
+  );
+  return {
+    x: Math.floor((x / frame.scale + left) / TILE),
+    y: Math.floor((y / frame.scale + top) / TILE),
+  };
+}
+
+export function worldPoint(
+  x: number,
+  y: number,
+  frame: { camera: { x: number; y: number }; scale: number },
+  canvas: HTMLCanvasElement,
+): { x: number; y: number } {
+  const width = canvas.width / frame.scale;
+  const height = canvas.height / frame.scale;
+  const left = Math.round(Math.max(0, Math.min(WIDTH * TILE - width, frame.camera.x - width / 2)));
+  const top = Math.round(
+    Math.max(0, Math.min(HEIGHT * TILE - height, frame.camera.y - height / 2)),
+  );
+  return { x: x / frame.scale + left, y: y / frame.scale + top };
+}

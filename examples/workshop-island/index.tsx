@@ -1,0 +1,1219 @@
+import "./styles.css";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { AppProvider, copyText, useApp, useDatasetQuery, type AppClient } from "dohc/app";
+import worldJson from "./world.json";
+import { createIslandAudio, voiceOf, type IslandAudio, type Sfx } from "./game/audio.ts";
+import {
+  MESSAGES,
+  SEALED,
+  bottles,
+  type BottleCall,
+  type Bottles,
+  type Logged,
+} from "./game/bottles.ts";
+import { Game, STEP, type Facing, type GameEvent } from "./game/game.ts";
+import {
+  BEATS,
+  BOARD,
+  BOTTLES,
+  BOTTLES_DONE,
+  BOTTLE_STALE,
+  BOTTLE_SELF,
+  BOTTLE_ARRIVES,
+  BOTTLE_WAITING,
+  noticeChange,
+  reaction,
+  enqueue,
+  stepReaction,
+  type Beat,
+  type Caption,
+  type Pointer,
+} from "./game/keeper.ts";
+import { GATE_TILE, SPOT_TILES, TILE, at, findPath, type Tile } from "./game/map.ts";
+import type { Island } from "./game/progress.ts";
+import {
+  draw,
+  effectsFor,
+  tileAt,
+  worldPoint,
+  type Effect,
+  type KeeperView,
+} from "./game/render.ts";
+import type { Motion } from "./game/scene.ts";
+import { nextReaction } from "./game/laws.ts";
+import { ON_LAND, type Thing, type Write } from "./game/types.ts";
+import { has, kindOf, parseWorld, type World } from "./game/world.ts";
+
+const WORD = "2257a409-09a6-54f4-88a0-74069dae9a13";
+const WHERE = "02aada63-86da-54f3-ada1-6934a4b25c2b";
+// The Bottles table's line, since and lines fields.
+const BOTTLE_LINE = "82a98c6a-f2fc-5be4-9c09-963e5c89f746";
+const SINCE = "01e9ac04-bc5e-5b76-9118-b0bd8c9774cd";
+const STOOD = "a8f3620e-b8d5-5800-b46f-8de80fac645e";
+const LINES_TAKEN = "c495d56a-a573-5333-9f47-95923ab0c268";
+
+interface Row {
+  readonly id: number;
+  readonly version: number;
+  readonly values: Readonly<Record<string, unknown>>;
+}
+
+// openCollection is newer than some hosts. The island asks for it and falls back to words when it's missing.
+type Host = AppClient & {
+  openCollection?(input: { table?: string; history?: boolean; record?: number }): Promise<boolean>;
+};
+
+const KEYS: Readonly<Record<string, Facing>> = {
+  ArrowUp: "up",
+  ArrowDown: "down",
+  ArrowLeft: "left",
+  ArrowRight: "right",
+  KeyW: "up",
+  KeyS: "down",
+  KeyA: "left",
+  KeyD: "right",
+};
+
+const SOUND_OF: Partial<Record<Motion, Sfx>> = {
+  hop: "pickup",
+  toss: "putdown",
+  sink: "plop",
+  rise: "rise",
+  fall: "splash",
+  carried: "gull-swoop",
+  blown: "gust",
+  morph: "morph",
+  burn: "burn",
+  break: "putdown",
+};
+
+// Laws heavy enough to earn a beat of stillness: a nest breaking, a fire taking, the gull's snatch.
+const WEIGHTY: ReadonlySet<Motion> = new Set<Motion>(["break", "burn", "carried"]);
+
+// Footsteps by what's underfoot.
+const STEP_SOUND: Readonly<Record<string, Sfx>> = {
+  ".": "step-sand",
+  ",": "step-wet",
+  "'": "step-grass",
+  ":": "step-grass",
+  w: "step-wood",
+  G: "step-wood",
+};
+
+function thingsOf(rows: readonly Row[] | undefined): Thing[] | null {
+  if (!rows) return null;
+  return rows.flatMap((row) => {
+    const word = row.values[WORD];
+    const where = row.values[WHERE];
+    return typeof word === "string" && typeof where === "string"
+      ? [{ line: row.id, word, where, version: row.version }]
+      : [];
+  });
+}
+
+function logOf(rows: readonly Row[] | undefined): Logged[] | null {
+  if (!rows) return null;
+  return rows.flatMap((row) => {
+    const line = row.values[BOTTLE_LINE];
+    const since = row.values[SINCE];
+    const stood = row.values[STOOD];
+    const lines = row.values[LINES_TAKEN] ?? null;
+    return typeof line === "number" &&
+      typeof since === "number" &&
+      typeof stood === "string" &&
+      (lines === null || typeof lines === "number")
+      ? [
+          {
+            bottle: row.id,
+            line,
+            since,
+            stood: stood.split(" ").filter(Boolean).map(Number),
+            lines,
+          },
+        ]
+      : [];
+  });
+}
+
+const LAWS_TEXT = JSON.stringify(worldJson);
+const WORLD: World = parseWorld(LAWS_TEXT);
+const MOVED = reaction("moved");
+
+function agentRequest(word: string): string {
+  return `Teach Workshop Island the word "${word}". In the island's folder, add "${word}" to the words in world.json with the flags it should have and art drawn in the palette, like the raft example at the top. Then I'll approve the change.`;
+}
+
+const LAWS_REQUEST =
+  "In the Workshop Island folder, open world.json. Teach the island a word that carries, like the raft example at the top, or let stones float. Then I'll approve the change.";
+
+interface Shown extends Caption {
+  readonly start: number;
+  readonly until: number;
+}
+
+function App() {
+  const client = useApp() as Host;
+  const query = useDatasetQuery<{ rows: Row[] }>("things", { limit: 100 }, { live: true });
+  const things = useMemo(() => thingsOf(query.data?.rows), [query.data]);
+  const logged = useDatasetQuery<{ rows: Row[] }>("bottles", { limit: 100 }, { live: true });
+  const log = useMemo(() => logOf(logged.data?.rows), [logged.data]);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const game = useRef<Game | null>(null);
+  const audio = useRef<IslandAudio | null>(null);
+  // Apps run in an opaque origin with no storage, so everything here is derived from the ledger on each load.
+  // A page turn waits for its press before the island exists; a first visit shows the island, with you in the barrel.
+  const [pageTurn, setPageTurn] = useState(false);
+  const turning = useRef(false);
+  const checked = useRef(false);
+  const [started, setStarted] = useState(true);
+  const [burst, setBurst] = useState(false);
+  const [caption, setCaption] = useState<Shown | null>(null);
+  const [pointer, setPointer] = useState<Pointer | null>(null);
+  const [parcel, setParcel] = useState<{ readonly line: number; readonly word: string } | null>(
+    null,
+  );
+  const [title, setTitle] = useState(false);
+  const [ending, setEnding] = useState(false);
+  // Bottles wait for the morning card to close, and their last card can be put away.
+  const [bottle, setBottle] = useState<Bottles | null>(null);
+  const [held, setHeld] = useState(false);
+  const [shelved, setShelved] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+  const [muted, setMuted] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [moved, setMoved] = useState(false);
+  const [problems] = useState(() => WORLD.problems);
+
+  const ui = useRef({
+    beat: 0,
+    beatStart: 0,
+    introduced: new Set<number>(),
+    hint: 0,
+    queue: [] as Caption[],
+    showing: null as string | null,
+    cut: false,
+    settled: null as Island | null,
+    effects: [] as Effect[],
+    labels: false,
+    barrelBurst: false,
+    keeper: { x: 0, y: 0, path: [] as Tile[], next: 0, alpha: 1, facing: "down" as Facing },
+    camera: { x: 0, y: 0 },
+    // The camera's lead, the shake left from a heavy moment, and when a weighty law's stillness ends.
+    lead: { x: 0, y: 0 },
+    trauma: 0,
+    stillUntil: 0,
+    // Sounds and shakes that wait for the moment something lands.
+    later: [] as { at: number; sound: Sfx; pan: number; gain: number; trauma: number }[],
+    // Where the view leans for a moment; full looks right at it.
+    focus: null as { x: number; y: number; until: number; full?: boolean } | null,
+    scale: 2,
+    reducedMotion: false,
+    lines: new Set<number>(),
+    autoHinted: false,
+    pointerShown: false,
+    // The keeper has said why a thrown light came back.
+    toldCurrent: false,
+    scene: "",
+    bottles: null as Bottles | null,
+    bottleKey: "",
+    log: null as Logged[] | null,
+    // The bottle write in flight, and the last one sent, so a frame never sends the same one twice.
+    asking: false,
+    asked: "",
+    // When the morning you made began, on the island's clock, until its card is put away.
+    endingAt: null as number | null,
+  });
+  ui.current.log = log;
+
+  // Captions: each line stays long enough to read, but the keeper never falls behind the player.
+  const say = useCallback(
+    (text: string | readonly string[] | null, urgent = false, beat: number | null = null) => {
+      if (!text) return;
+      const state = ui.current;
+      // A reaction the keeper is saying right now isn't said twice, when a step and the settled island both see it.
+      if (beat === null && text === state.showing) return;
+      const lines = (typeof text === "string" ? [text] : text).map((line) => ({
+        text: line,
+        beat,
+      }));
+      state.queue = enqueue(state.queue, lines, state.beat, urgent);
+      if (urgent) state.cut = true;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const now = performance.now();
+      setCaption((current) => {
+        const state = ui.current;
+        // An urgent line, or a beat that's over, ends the caption showing once it has been seen.
+        const stale =
+          current &&
+          (state.cut || (current.beat !== null && current.beat !== state.beat)) &&
+          now - current.start > 900;
+        if (current && now < current.until && !stale) return current;
+        state.cut = false;
+        const next = state.queue.shift();
+        if (!next) {
+          const keep = current && now < current.until + 400 && !stale ? current : null;
+          state.showing = keep?.text ?? null;
+          return keep;
+        }
+        state.showing = next.text;
+        return { ...next, start: now, until: now + Math.max(2600, next.text.length * 62) };
+      });
+    }, 120);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const openThings = useCallback(
+    async (input: { history?: boolean; record?: number }) => {
+      if (!client.openCollection) {
+        say("Things is in your sidebar, under the island's folder.", true);
+        return;
+      }
+      const opened = await client.openCollection({ table: "things", ...input }).catch(() => false);
+      if (!opened) say("Things is in your sidebar, under the island's folder.", true);
+    },
+    [client, say],
+  );
+
+  const copy = useCallback(async (text: string) => {
+    try {
+      await copyText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      setCopied(false);
+    }
+  }, []);
+
+  // Make the game once the ledger has loaded, and feed it every later read.
+  useEffect(() => {
+    if (!things) return;
+    if (game.current) {
+      game.current.read(things);
+      return;
+    }
+    // The first read decides whether an approval turned the page: if the laws now have something to do,
+    // wait for one press before they move anything.
+    if (!checked.current) {
+      checked.current = true;
+      if (nextReaction(things, WORLD, ON_LAND)) {
+        turning.current = true;
+        setPageTurn(true);
+        setStarted(false);
+        return;
+      }
+    }
+    if (!started) return;
+    const backend = {
+      async send(write: Write) {
+        if (write.kind === "move")
+          await client.invoke(
+            "move",
+            { line: write.line, version: write.version, from: write.from, to: write.to },
+            `move:${crypto.randomUUID()}`,
+          );
+        else
+          await client.invoke(
+            "rewrite",
+            {
+              id: write.line,
+              expectedVersion: write.version,
+              values: { [WORD]: write.word },
+              law: write.law,
+            },
+            `rewrite:${crypto.randomUUID()}`,
+          );
+      },
+      async read() {
+        const reply = await client.read<{ rows: Row[] }>("things", { limit: 100 });
+        return thingsOf(reply.rows) ?? [];
+      },
+    };
+    const made = new Game(things, WORLD, backend);
+    game.current = made;
+    const state = ui.current;
+    state.lines = new Set(things.map((thing) => thing.line));
+    const start = made.visitorPoint(0);
+    state.camera = { ...start };
+    const beat = BEATS[made.island.current]!;
+    state.keeper.x = beat.at.x * TILE + 8;
+    state.keeper.y = beat.at.y * TILE + 8;
+    made.emit = (event) => onEvent(event);
+    // Anyone past the first beat, or back after a page turn, is long out of the barrel.
+    if (
+      !state.barrelBurst &&
+      (turning.current || made.island.region !== "south" || made.island.current > 1)
+    ) {
+      state.barrelBurst = true;
+      setBurst(true);
+    }
+    if (turning.current) {
+      turning.current = false;
+      audio.current?.sfx("page-turn");
+      say(reaction("page-turn"), true);
+      // Only while the causeway is the point: a later page turn shouldn't remark on old stones.
+      if (made.island.current === 5 && has(kindOf(WORLD, "stone"), "floats"))
+        say(reaction("stones-float"));
+    }
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the game is made once; later reads go through game.read
+  }, [things, started]);
+
+  const onEvent = (event: GameEvent) => {
+    const g = game.current;
+    if (!g) return;
+    const state = ui.current;
+    switch (event.kind) {
+      case "step": {
+        const step = event.step;
+        const effects = effectsFor(step, g.now);
+        state.effects.push(...effects);
+        const write = step.write;
+        const heavy = has(kindOf(WORLD, step.fromWord), "heavy");
+        const pan = Math.max(-1, Math.min(1, (step.to.x - state.camera.x) / 240));
+        // A thing thrown, set down or falling sounds where it lands; a heavy one jolts the camera.
+        const landing =
+          step.motion === "fall" ||
+          (step.motion === "hop" && write.kind === "move" && write.from === "pack")
+            ? effects.find((effect) => effect.kind === "splash" || effect.kind === "dust")
+            : undefined;
+        if (landing) {
+          if (step.motion === "hop" && landing.kind === "splash")
+            audio.current?.sfx("throw", { pan, gain: 0.7 });
+          state.later.push({
+            at: landing.start,
+            sound: landing.kind === "splash" ? "splash" : "putdown",
+            pan,
+            gain: heavy ? 1.3 : 0.8,
+            trauma: heavy ? 0.25 : 0,
+          });
+        } else {
+          const sound = SOUND_OF[step.motion];
+          if (sound) audio.current?.sfx(sound, { pan });
+        }
+        // A weighty law takes a beat of stillness before it moves, so you see the island act.
+        const weighty =
+          write.law !== "visitor" &&
+          (WEIGHTY.has(step.motion) || (step.motion === "rise" && heavy));
+        const real = performance.now();
+        if (weighty && real > state.stillUntil + 250) state.stillUntil = real + 80;
+        if (step.motion === "break") shake(0.45);
+        if (step.motion === "rise" && heavy) shake(0.4);
+        if (write.kind === "rewrite") {
+          audio.current?.chime(write.line);
+          const kind = kindOf(WORLD, write.word);
+          audio.current?.voice(voiceOf(kind.name, kind.flags));
+        }
+        // A change off screen pulls the camera toward it for a moment, unless it's looking right at something.
+        const far = Math.hypot(step.to.x - state.camera.x, step.to.y - state.camera.y) > 150;
+        const held = state.focus?.full && g.now < state.focus.until;
+        if (far && !held) state.focus = { x: step.to.x, y: step.to.y, until: g.now + 1400 };
+        // Something you did makes a reaction still waiting about the moment before old news. A note that this
+        // very change came from outside the island isn't old.
+        if (write.law === "visitor")
+          state.queue = state.queue.filter((line) => line.beat !== null || line.text === MOVED);
+        let topic = stepReaction(write, step.motion, step.fromWord, g.thing(write.line), WORLD);
+        // A light washing home is worth a word once, while a bottle wants something on Gull Rock.
+        if (topic === "light-home") {
+          const asked = state.bottles?.open && state.bottles.message?.rock;
+          topic = asked && !state.toldCurrent ? topic : null;
+          if (topic) state.toldCurrent = true;
+        }
+        // A word the island doesn't know is said even over a beat's intro, and its card follows its line until the
+        // island knows the word.
+        if (write.kind === "rewrite")
+          setParcel((card) =>
+            card?.line !== write.line
+              ? card
+              : kindOf(WORLD, write.word).known
+                ? null
+                : { line: write.line, word: write.word },
+          );
+        if (write.kind === "rewrite" && write.law === "visitor" && !kindOf(WORLD, write.word).known)
+          say(reaction("parcel", write.word), true);
+        else if (topic) say(reaction(topic));
+        break;
+      }
+      case "say":
+        // The board reads until you do something; it never holds up what the island says next.
+        if (event.topic === "board") say(BOARD, true);
+        else say(reaction(event.topic, event.detail), true);
+        break;
+      case "sfx":
+        audio.current?.sfx(event.name as Sfx);
+        break;
+      case "region":
+        break;
+      case "refused":
+        audio.current?.sfx("refused");
+        say(reaction("refused"), true);
+        break;
+      case "rewrite-asked":
+        break;
+      case "parcel":
+        audio.current?.sfx("parcel");
+        setParcel({ line: event.line, word: event.word });
+        break;
+    }
+  };
+
+  function shake(amount: number) {
+    const state = ui.current;
+    state.trauma = Math.min(1, state.trauma + amount);
+  }
+
+  // The frame loop. The island runs on its own clock, which stands still while a weighty law holds its beat.
+  useEffect(() => {
+    let frame = 0;
+    let last = performance.now();
+    let clock = last;
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const tick = (time: number) => {
+      frame = requestAnimationFrame(tick);
+      const real = Math.min(64, time - last);
+      last = time;
+      const still = time < ui.current.stillUntil;
+      const dt = still ? 0 : real;
+      clock += dt;
+      const now = clock;
+      const element = canvas.current;
+      const g = game.current;
+      const state = ui.current;
+      state.reducedMotion = media.matches;
+      if (!element) return;
+      const dpr = window.devicePixelRatio || 1;
+      const width = Math.round(element.clientWidth * dpr);
+      const height = Math.round(element.clientHeight * dpr);
+      if (element.width !== width || element.height !== height) {
+        element.width = width;
+        element.height = height;
+      }
+      const ctx = element.getContext("2d");
+      if (!ctx) return;
+      const css = Math.max(2, Math.min(4, Math.floor(element.clientWidth / 300)));
+      state.scale = Math.max(1, Math.round(css * dpr));
+      if (!g) {
+        ctx.fillStyle = "#0b1626";
+        ctx.fillRect(0, 0, width, height);
+        return;
+      }
+      const was = g.visitor.tile;
+      g.update(now, dt);
+      g.checkFooting();
+      if (g.visitor.tile !== was && !g.visitor.crossing && !g.visitor.swimming) {
+        const sound = STEP_SOUND[at(g.visitor.tile.x, g.visitor.tile.y)];
+        if (sound) audio.current?.sfx(sound, { gain: 0.5 });
+      }
+      if (state.later.length) {
+        for (const later of state.later)
+          if (later.at <= now) {
+            audio.current?.sfx(later.sound, { pan: later.pan, gain: later.gain });
+            if (later.trauma) shake(later.trauma);
+          }
+        state.later = state.later.filter((later) => later.at > now);
+      }
+      const island = g.island;
+      watch(g, now);
+      // The camera follows the visitor a little ahead of where they walk, and leans toward anything the island is
+      // busy with off screen. The lead moves only while walking, so the view holds still under a resting cursor.
+      const you = g.visitorPoint(now);
+      const focus = state.focus && now < state.focus.until ? state.focus : null;
+      const facing = STEP[g.visitor.facing];
+      const walk = g.moving || g.visitor.path.length > 0;
+      const lean = state.reducedMotion ? 1 : walk ? 1 - Math.exp(-dt / 480) : 0;
+      const ahead = state.reducedMotion ? 0 : 16;
+      state.lead.x += (facing.x * ahead - state.lead.x) * lean;
+      state.lead.y += (facing.y * ahead - state.lead.y) * lean;
+      // The ending draws the view slowly out toward the beacon and the sea it lights.
+      const ending = state.endingAt !== null;
+      const target = ending
+        ? { x: (you.x + 620) / 2, y: (you.y + 40) / 2 }
+        : focus
+          ? focus.full
+            ? { x: focus.x, y: focus.y }
+            : { x: (you.x + focus.x * 2) / 3, y: (you.y + focus.y * 2) / 3 }
+          : { x: you.x + state.lead.x, y: you.y + state.lead.y };
+      const ease = state.reducedMotion ? 1 : 1 - Math.exp(-dt / (ending ? 900 : 220));
+      state.camera.x += (target.x - state.camera.x) * ease;
+      state.camera.y += (target.y - state.camera.y) * ease;
+      // Shake follows the square of the trauma left, and fades on real time even while the island holds still.
+      state.trauma = Math.max(0, state.trauma - real / 700);
+      const jolt = state.reducedMotion ? 0 : state.trauma * state.trauma * 4;
+      const camera = jolt
+        ? {
+            x: state.camera.x + jolt * Math.sin(time / 23) * Math.cos(time / 41),
+            y: state.camera.y + jolt * Math.sin(time / 31 + 1),
+          }
+        : state.camera;
+      moveKeeper(g, island, now);
+      state.effects = state.effects.filter((effect) => effect.end > now);
+      const k = state.keeper;
+      const beat = island.current;
+      const keeperView: KeeperView = {
+        x: k.x,
+        y: k.y,
+        facing: k.facing,
+        step: k.path.length && Math.floor(now / 160) % 2 ? 1 : 0,
+        pose:
+          beat === 7
+            ? "look-up"
+            : beat === 1 && !state.barrelBurst
+              ? "wave"
+              : state.pointerShown
+                ? "point"
+                : "stand",
+        alpha: k.alpha,
+      };
+      // The view's top-left corner and scale, for scripts that click a tile the way a player would.
+      const corner = worldPoint(0, 0, state, element);
+      const view = `${Math.round(corner.x)},${Math.round(corner.y)},${state.scale}`;
+      if (element.dataset.view !== view) element.dataset.view = view;
+      draw(ctx, {
+        game: g,
+        island,
+        keeper: keeperView,
+        effects: state.effects,
+        labels: state.labels,
+        reducedMotion: state.reducedMotion,
+        barrelBurst: state.barrelBurst,
+        ending: state.endingAt !== null,
+        camera,
+        scale: state.scale,
+        shelf: state.bottles,
+      });
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the loop reads everything it needs through refs
+  }, []);
+
+  // Once the island settles, the keeper and the beat catch up with it.
+  function watch(g: Game, now: number) {
+    const state = ui.current;
+    const settled = g.settledIsland;
+    // New lines wash up with a swell, wherever they land.
+    const lines = new Set(g.scene.things.map((thing) => thing.line));
+    for (const thing of g.scene.things) {
+      if (state.lines.has(thing.line)) continue;
+      const shown = g.shown.find((s) => s.line === thing.line);
+      if (shown) {
+        state.effects.push({ kind: "swell", x: shown.x, y: shown.y, start: now, end: now + 520 });
+        state.focus = { x: shown.x, y: shown.y, until: now + 1400 };
+      }
+      audio.current?.sfx("washup");
+      const kind = kindOf(WORLD, thing.word);
+      audio.current?.voice(voiceOf(kind.name, kind.flags));
+      if (!kind.known) say(reaction("parcel", thing.word));
+      else if ((kind.name === "sun" || kind.name === "moon") && thing.line !== 6)
+        say(reaction("toy", kind.name));
+    }
+    state.lines = lines;
+    // The bottles as they loaded, so a reload doesn't read the open bottle aloud again.
+    if (state.log) state.bottles ??= bottles(g.island, state.log);
+    if (!settled) return;
+    const before = state.settled;
+    state.settled = settled;
+    if (before) {
+      const topic = noticeChange(before, settled);
+      if (topic) say(topic.startsWith("sky:") ? reaction("sky", topic.slice(4)) : reaction(topic));
+      if (!before.lampLit && settled.lampLit) {
+        setTitle(true);
+        window.setTimeout(() => setTitle(false), 4200);
+      }
+      for (const index of settled.undone)
+        if (!before.undone.includes(index)) say(BEATS[index]!.again);
+      if (settled.current > before.current) audio.current?.resolve();
+      // Each of the island's big moments is heard, seen where it happens, and felt.
+      const cue = (sound: Sfx, is: boolean, was: boolean, trauma = 0) => {
+        if (!is || was) return false;
+        audio.current?.sfx(sound);
+        shake(trauma);
+        return true;
+      };
+      const flash = (kind: Effect["kind"], at: { x: number; y: number }) =>
+        state.effects.push({ kind, ...at, start: now, end: now + 700 });
+      const lamp = { x: SPOT_TILES.lamp.x * TILE + 16, y: 24 * TILE + 6 };
+      const beacon = { x: SPOT_TILES.beacon.x * TILE + 16, y: 3 * TILE };
+      const gate = { x: GATE_TILE.x * TILE + 8, y: GATE_TILE.y * TILE + 8 };
+      if (cue("lamp-roar", settled.lampLit, before.lampLit, 0.35)) flash("burst", lamp);
+      if (cue("gate-open", settled.gateOpen, before.gateOpen, 0.25)) flash("puff", gate);
+      cue("gate-shut", !settled.gateOpen, !before.gateOpen, 0.15);
+      if (cue("beacon-lit", settled.beacon.lit, before.beacon.lit, 0.5)) flash("burst", beacon);
+      if (cue("beacon-aim", settled.beacon.aimed, before.beacon.aimed, 0.2))
+        flash("sparkle", beacon);
+      cue("grey-dawn", settled.light === "grey", before.light === "grey");
+      cue("dawn", settled.light === "morning", before.light === "morning", 0.3);
+    }
+    const scene = {
+      light: settled.light,
+      layers: settled.lampLit ? 2 : 1,
+      region: settled.region,
+    } as const;
+    const key = `${scene.light} ${scene.layers} ${scene.region}`;
+    if (audio.current && key !== state.scene) {
+      state.scene = key;
+      audio.current.setScene(scene);
+    }
+    const current = settled.current;
+    if (current !== state.beat) {
+      state.beat = current;
+      state.beatStart = now;
+      state.hint = 0;
+      state.autoHinted = false;
+      const beat: Beat = BEATS[current]!;
+      state.pointerShown = beat.pointer !== undefined && beat.pointerAfter === undefined;
+      setPointer(state.pointerShown ? beat.pointer! : null);
+      // A load past the first beat skips its intro: it was said when the beat began, and may no longer be true.
+      const loaded = current > 1 && !before;
+      // The beats before it were said too, so one that comes undone later says its again line.
+      if (loaded) for (let each = 0; each < current; each++) state.introduced.add(each);
+      if (state.introduced.has(current)) say(beat.again, false, current);
+      else if (state.barrelBurst) {
+        state.introduced.add(current);
+        if (!loaded) say(beat.intro, false, current);
+      }
+      // The closing card follows the morning you make, not a load that's already morning, and not one undone since.
+      if (current === 8 && before && before.current < 8) {
+        setHeld(true);
+        state.endingAt = now;
+        window.setTimeout(() => {
+          const made = ui.current.beat === 8;
+          setEnding(made);
+          if (!made) {
+            setHeld(false);
+            ui.current.endingAt = null;
+          }
+        }, 9000);
+      }
+      const k = state.keeper;
+      const path = findPath(tileOf(k), beat.at, settled.ground);
+      if (path && path.length < 40) k.path = path;
+      else {
+        k.path = [];
+        k.alpha = 0;
+        k.x = beat.at.x * TILE + 8;
+        k.y = beat.at.y * TILE + 8;
+      }
+    }
+    const beat = BEATS[current]!;
+    if (beat.pointerAfter && !state.pointerShown && now - state.beatStart > beat.pointerAfter) {
+      state.pointerShown = true;
+      setPointer(beat.pointer!);
+    }
+    if (beat.autoHintAfter && !state.autoHinted && now - state.beatStart > beat.autoHintAfter) {
+      state.autoHinted = true;
+      state.hint = 1;
+      say(beat.hints[0]!, false, current);
+    }
+    // After the beat, so a beat's intro on a reload queues ahead of the bottle instead of replacing it.
+    watchBottles(settled);
+  }
+
+  function moveKeeper(g: Game, island: Island, now: number) {
+    const k = ui.current.keeper;
+    if (k.alpha < 1) k.alpha = Math.min(1, k.alpha + 0.03);
+    if (k.path.length && now >= k.next) {
+      const next = k.path.shift()!;
+      k.facing =
+        next.x > k.x / TILE - 0.5 ? (next.x * TILE + 8 > k.x ? "right" : k.facing) : "left";
+      k.next = now + 170;
+      k.x = next.x * TILE + 8;
+      k.y = next.y * TILE + 8;
+    }
+    if (!k.path.length) {
+      const you = g.visitorPoint(now);
+      const dx = you.x - k.x;
+      const dy = you.y - k.y;
+      k.facing = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : dy > 0 ? "down" : "up";
+    }
+    void island;
+  }
+
+  function tileOf(point: { x: number; y: number }): Tile {
+    return { x: Math.floor(point.x / TILE), y: Math.floor(point.y / TILE) };
+  }
+
+  // The first press: unlock sound, burst the barrel or turn the page, and start.
+  const begin = useCallback(() => {
+    // The ledger has not loaded yet, so the opening would play over an empty sea.
+    if (!things) return;
+    const state = ui.current;
+    audio.current ??= createIslandAudio();
+    void audio.current.unlock();
+    if (!started) setStarted(true);
+    // A page turn's press only starts the island; the game, made next, plays the turn.
+    if (turning.current) return;
+    if (!state.barrelBurst) {
+      state.barrelBurst = true;
+      setBurst(true);
+      const g = game.current;
+      const barrel = SPOT_TILES.barrel;
+      state.effects.push({
+        kind: "burst",
+        x: barrel.x * TILE + 8,
+        y: barrel.y * TILE + 8,
+        start: g?.now ?? 0,
+        end: (g?.now ?? 0) + 600,
+      });
+      audio.current.sfx("burst");
+      shake(0.5);
+      const current = g?.island.current ?? 1;
+      state.introduced.add(current);
+      say(BEATS[current]!.intro, false, current);
+    }
+  }, [started, say, things]);
+
+  const rewrite = useCallback(() => {
+    const g = game.current;
+    if (!g) return;
+    const line = g.hover ?? g.reachableLine() ?? g.heldThing()?.line ?? null;
+    if (line === null) {
+      say("Point at something first. Then R opens its line in Things.", true);
+      return;
+    }
+    const thing = g.thing(line);
+    void openThings({ record: line });
+    if (thing) say(`Line ${line}, ${thing.word}. Change its Word in Things.`, true);
+  }, [openThings, say]);
+
+  // The card follows the ledger, the keeper reads each bottle as it lands, and a solve rings the bell.
+  function watchBottles(settled: Island) {
+    const state = ui.current;
+    if (!state.log) return;
+    const last = state.bottles;
+    const now = bottles(settled, state.log);
+    state.bottles = now;
+    const key = `${now.active} ${now.read} ${now.open?.line} ${now.changes}`;
+    if (key !== state.bottleKey) {
+      state.bottleKey = key;
+      setBottle(now.active ? now : null);
+    }
+    if (now.open?.line !== last?.open?.line) state.hint = 0;
+    if (now.open) setResult(null);
+    // A message on Gull Rock comes true there: the view goes to the rock while the bottle empties, and stays
+    // until the keeper has said so.
+    const g = game.current;
+    const rock = SPOT_TILES.ledge;
+    const toRock = (ms: number) => {
+      if (g)
+        state.focus = { x: rock.x * TILE + 8, y: rock.y * TILE + 8, until: g.now + ms, full: true };
+    };
+    if (now.message?.rock && now.next?.op === "empty" && last?.next?.op !== "empty") toRock(1800);
+    if (last && now.read > last.read) {
+      if (MESSAGES[now.read - 1]!.rock) toRock(2500);
+      // A bottle rewritten into its own answer is gone once it's read.
+      const self = last.open && kindOf(WORLD, last.open.word).name !== SEALED;
+      const solved = self ? BOTTLE_SELF : BOTTLES[now.read - 1]!.solved;
+      say(now.read === MESSAGES.length ? [solved, BOTTLES_DONE] : solved, true);
+      const took = now.took[now.read - 1] ?? 0;
+      const par = MESSAGES[now.read - 1]!.par;
+      setResult(`Bottle ${now.read}: ${changeCount(took)}. Par ${par}. ${verdict(took, par)}`);
+      audio.current?.sfx("bell");
+      audio.current?.resolve();
+    } else if (now.open && now.open.line !== last?.open?.line)
+      say(now.stale ? [BOTTLES[now.read]!.read, BOTTLE_STALE] : BOTTLES[now.read]!.read);
+    else if (now.stale && !last?.stale) say(BOTTLE_STALE, true);
+    askLedger(now.next);
+  }
+
+  // The island opens and empties its bottles through the ledger, one write at a time. A refused write is tried
+  // again after a moment, on whatever the island looks like then.
+  function askLedger(call: BottleCall | null) {
+    const state = ui.current;
+    const key = JSON.stringify(call);
+    if (!call || state.asking || key === state.asked) return;
+    state.asking = true;
+    const { op, ...input } = call;
+    client.invoke(op, input, `${op}:${crypto.randomUUID()}`).then(
+      () => {
+        state.asked = key;
+        state.asking = false;
+      },
+      () => {
+        state.asked = key;
+        state.asking = false;
+        window.setTimeout(() => {
+          if (state.asked === key) state.asked = "";
+        }, 1500);
+      },
+    );
+  }
+
+  const hint = useCallback(() => {
+    const g = game.current;
+    if (!g) return;
+    const state = ui.current;
+    const shelf = state.bottles;
+    if (shelf?.active && shelf.read < MESSAGES.length) {
+      const hints = shelf.open ? BOTTLES[shelf.read]!.hints : [BOTTLE_WAITING];
+      say(hints[Math.min(state.hint, hints.length - 1)]!, true);
+      state.hint = Math.min(state.hint + 1, hints.length);
+      return;
+    }
+    const beat = BEATS[g.island.current]!;
+    if (beat.pointer && !state.pointerShown) {
+      state.pointerShown = true;
+      setPointer(beat.pointer);
+    }
+    state.hint = Math.max(state.hint, beat.hintFrom?.(g.island) ?? 0);
+    const text = beat.hints[Math.min(state.hint, beat.hints.length - 1)];
+    state.hint = Math.min(state.hint + 1, beat.hints.length);
+    say(text ?? null, true, g.island.current);
+  }, [say]);
+
+  useEffect(() => {
+    const down = (event: KeyboardEvent) => {
+      if (
+        event.target instanceof HTMLElement &&
+        event.target.closest("input, textarea, button, summary")
+      )
+        return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (!ui.current.barrelBurst || !started) {
+        begin();
+        event.preventDefault();
+        return;
+      }
+      audio.current ??= createIslandAudio();
+      void audio.current.unlock();
+      const g = game.current;
+      if (!g) return;
+      const direction = KEYS[event.code];
+      if (direction) {
+        event.preventDefault();
+        if (!event.repeat) g.press(direction);
+        setMoved(true);
+        return;
+      }
+      if (event.repeat) return;
+      switch (event.code) {
+        case "KeyE":
+        case "Space":
+        case "Enter":
+          event.preventDefault();
+          g.interact();
+          break;
+        case "KeyR":
+          rewrite();
+          break;
+        case "KeyQ":
+          ui.current.labels = !ui.current.labels;
+          break;
+        case "KeyH":
+          hint();
+          break;
+        case "KeyM":
+          audio.current.muted = !audio.current.muted;
+          setMuted(audio.current.muted);
+          break;
+        case "Escape":
+          setParcel(null);
+          break;
+      }
+    };
+    const up = (event: KeyboardEvent) => {
+      const direction = KEYS[event.code];
+      if (direction) game.current?.release(direction);
+    };
+    const blur = () => game.current?.releaseAll();
+    const hidden = () => audio.current?.setHidden(document.hidden);
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", blur);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", blur);
+      document.removeEventListener("visibilitychange", hidden);
+    };
+  }, [begin, rewrite, hint, started]);
+
+  useEffect(() => () => audio.current?.dispose(), []);
+
+  const pointAt = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const g = game.current;
+    const element = canvas.current;
+    if (!g || !element) return null;
+    const rect = element.getBoundingClientRect();
+    const dpr = element.width / rect.width;
+    const x = (event.clientX - rect.left) * dpr;
+    const y = (event.clientY - rect.top) * dpr;
+    const state = ui.current;
+    const frame = { camera: state.camera, scale: state.scale };
+    const point = worldPoint(x, y, frame, element);
+    let line: number | null = null;
+    let best = 11;
+    for (const shown of g.shown) {
+      if (shown.where === "pack") continue;
+      const distance = Math.hypot(shown.x - point.x, shown.y - shown.z - 2 - point.y);
+      if (distance < best) {
+        best = distance;
+        line = shown.line;
+      }
+    }
+    return { line, tile: tileAt(x, y, frame, element) };
+  };
+
+  const onMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const g = game.current;
+    const hit = pointAt(event);
+    if (!g || !hit) return;
+    g.hover = hit.line;
+    event.currentTarget.style.cursor = hit.line !== null ? "pointer" : "default";
+  };
+
+  const onClick = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    event.currentTarget.focus();
+    if (!ui.current.barrelBurst || !started) return begin();
+    audio.current?.unlock();
+    const g = game.current;
+    const hit = pointAt(event);
+    if (!g || !hit) return;
+    setMoved(true);
+    const held = g.heldThing();
+    // Hands full, a thing is just the ground it's on, unless it's a boat to board.
+    const word = hit.line === null ? undefined : g.thing(hit.line)?.word;
+    if (hit.line !== null && (!held || (word && has(kindOf(WORLD, word), "carries")))) {
+      // Walk to the thing where it's drawn, so one at the end of a long shore is in reach on arrival.
+      const shown = g.shown.find((each) => each.line === hit.line);
+      const where = shown ? tileOf(shown) : hit.tile;
+      const line = hit.line;
+      if (!g.walkTo(where, () => g.interact(line))) mark(g, hit.tile, false);
+      return;
+    }
+    // While carrying, a click on water walks to the edge and throws; a click by a place puts the thing there.
+    const walked = g.walkTo(
+      hit.tile,
+      held && g.placesAt(hit.tile) ? () => g.putDown(hit.tile) : null,
+    );
+    mark(g, hit.tile, walked || g.throwToward(hit.tile));
+  };
+
+  // Where a click sends you, or a shake where it can't.
+  function mark(g: Game, tile: Tile, reached: boolean) {
+    ui.current.effects.push({
+      kind: reached ? "mark" : "nope",
+      x: tile.x * TILE + 8,
+      y: tile.y * TILE + 8,
+      start: g.now,
+      end: g.now + (reached ? 420 : 380),
+    });
+  }
+
+  const beat = game.current?.island.current ?? 1;
+  const showStart = !started || !burst;
+
+  return (
+    <main className="island" data-beat={beat}>
+      <canvas
+        ref={canvas}
+        className="island-canvas"
+        tabIndex={0}
+        aria-label="Workshop Island. Arrow keys or WASD to walk, E to pick up or put down, R to rewrite, H for a hint."
+        onPointerMove={onMove}
+        onPointerDown={onClick}
+      />
+      {pointer && burst && (
+        <div className="island-pointer" role="note">
+          <span className="island-pointer-arrow" aria-hidden="true">
+            ◀
+          </span>
+          <span>{pointer.label}</span>
+          {pointer.action === "open" && (
+            <button type="button" onClick={() => void openThings({})}>
+              Open
+            </button>
+          )}
+          {pointer.action === "history" && (
+            <button type="button" onClick={() => void openThings({ history: true })}>
+              Open
+            </button>
+          )}
+          {pointer.action === "request" && (
+            <button type="button" onClick={() => void copy(LAWS_REQUEST)}>
+              {copied ? "Copied" : "Copy a request for your agent"}
+            </button>
+          )}
+        </div>
+      )}
+      {parcel && (
+        <div className="island-card island-parcel" role="dialog" aria-label="An unknown word">
+          <p>The island doesn't know "{parcel.word}". Yet.</p>
+          <div className="island-card-actions">
+            <button type="button" onClick={() => void copy(agentRequest(parcel.word))}>
+              {copied ? "Copied" : "Copy a request for your agent"}
+            </button>
+            <button type="button" className="quiet" onClick={() => setParcel(null)}>
+              Close
+            </button>
+          </div>
+        </div>
+      )}
+      {problems.length > 0 && (
+        <div className="island-card island-problems" role="status">
+          <p>world.json has words the island skipped:</p>
+          <ul>
+            {problems.slice(0, 4).map((problem) => (
+              <li key={problem}>{problem}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {caption && (
+        <p key={caption.start} className="island-caption" aria-live="polite">
+          {caption.text}
+        </p>
+      )}
+      {title && (
+        <div className="island-title" aria-hidden="true">
+          <h1>Workshop Island</h1>
+          <p>What's written is true.</p>
+        </div>
+      )}
+      {showStart && things && (
+        <div className={pageTurn ? "island-start island-page" : "island-start"}>
+          {pageTurn ? <p>A new law. Press any key.</p> : <p>Press any key</p>}
+        </div>
+      )}
+      {beat === 1 && !showStart && !moved && !ending && (
+        <p className="island-keys">
+          Walk with the arrow keys or a click. Click a thing, or press E, to pick it up.
+        </p>
+      )}
+      {ending && (
+        <div className="island-card island-ending" role="dialog" aria-label="Morning">
+          <h2>Morning on Workshop Island</h2>
+          <p>Everything here is a folder you own: world.json, the ledger, and this app's source.</p>
+          <div className="island-card-actions">
+            <button
+              type="button"
+              onClick={() =>
+                void copy(
+                  "Build me a small app in a new folder in this workspace, with its own Collection, for something I do every week.",
+                )
+              }
+            >
+              {copied ? "Copied" : "Copy a request for your agent"}
+            </button>
+            <button
+              type="button"
+              className="quiet"
+              onClick={() => {
+                setEnding(false);
+                setHeld(false);
+                ui.current.endingAt = null;
+                const shelf = ui.current.bottles;
+                if (shelf?.read === 0 && !shelf.open) say(BOTTLE_ARRIVES);
+              }}
+            >
+              Keep playing
+            </button>
+          </div>
+        </div>
+      )}
+      {bottle && burst && !held && !ending && !(shelved && bottle.read === MESSAGES.length) && (
+        <BottleCard
+          bottle={bottle}
+          result={result}
+          onOpen={() => void openThings({})}
+          onClose={() => setShelved(true)}
+          onRules={() => canvas.current?.focus()}
+        />
+      )}
+      <button
+        type="button"
+        className="island-mute"
+        aria-pressed={muted}
+        onClick={() => {
+          audio.current ??= createIslandAudio();
+          audio.current.muted = !audio.current.muted;
+          setMuted(audio.current.muted);
+        }}
+      >
+        {muted ? "Sound off" : "Sound on"}
+      </button>
+    </main>
+  );
+}
+
+const changeCount = (count: number) => `${count} ${count === 1 ? "change" : "changes"}`;
+const verdict = (took: number, par: number) =>
+  took < par ? "Under par." : took === par ? "At par." : "Over par.";
+
+function BottleCard(props: {
+  bottle: Bottles;
+  result: string | null;
+  onOpen: () => void;
+  onClose: () => void;
+  onRules: () => void;
+}) {
+  const { read, open, message, changes, took } = props.bottle;
+  if (open && message)
+    return (
+      <div className="island-card island-bottle" role="status">
+        <h2>
+          Bottle {read + 1} of {MESSAGES.length}
+        </h2>
+        <p className="island-bottle-message">{message.text}</p>
+        {/* Closed, so the card stays short enough to leave the beacon in view in a narrow pane. A click hands the
+            keys back to the island; Enter or Space on the focused summary opens and closes it as usual. */}
+        <details className="island-bottle-count">
+          <summary onClick={(event) => event.detail > 0 && props.onRules()}>
+            {changeCount(changes)} so far. Par {message.par}. <u>What counts?</u>
+          </summary>
+          Writing or rewriting a line is a change, and so is an Undo. Moving things and changing
+          laws are free.
+        </details>
+      </div>
+    );
+  if (read >= MESSAGES.length)
+    return (
+      <div className="island-card island-bottle" role="status">
+        <h2>Every bottle read</h2>
+        <p>
+          The gull wrote them all, and it's out of paper. The island still learns: write a word it
+          doesn't know.
+        </p>
+        <ol>
+          {MESSAGES.map((each, index) => (
+            <li key={each.text}>
+              {each.text}{" "}
+              <span className="island-bottle-count">
+                {changeCount(took[index] ?? 0)}, par {each.par}.{" "}
+                {verdict(took[index] ?? 0, each.par)}
+              </span>
+            </li>
+          ))}
+        </ol>
+        <div className="island-card-actions">
+          <button type="button" className="quiet" onClick={props.onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+    );
+  return (
+    <div className="island-card island-bottle" role="status">
+      {props.result && <p className="island-bottle-count">{props.result}</p>}
+      <p>A bottle's bobbing offshore. Write bottle in Things to bring it in.</p>
+      <div className="island-card-actions">
+        <button type="button" onClick={props.onOpen}>
+          Open Things
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const mount =
+  document.getElementById("root") ?? document.body.appendChild(document.createElement("div"));
+createRoot(mount).render(
+  <AppProvider>
+    <App />
+  </AppProvider>,
+);

@@ -1,0 +1,374 @@
+import type { Tile } from "./map.ts";
+import type { Island } from "./progress.ts";
+import type { Motion } from "./scene.ts";
+import type { Thing, Write } from "./types.ts";
+import { LINES, has, isShore, kindOf, type World } from "./world.ts";
+
+// The keeper: where they wait in each beat, what they say, and the hints H climbs through. Dry and warm, under
+// 90 characters a line, and a dohc control is always named the way dohc names it.
+
+export interface Pointer {
+  // Where to look, in dohc's words.
+  readonly label: string;
+  readonly action: "open" | "history" | "request";
+}
+
+export interface Beat {
+  readonly at: Tile;
+  readonly intro: readonly string[];
+  readonly hints: readonly string[];
+  readonly again: string;
+  readonly pointer?: Pointer;
+  // B4's pointer and B7's first hint wait this long, in milliseconds, after the beat starts.
+  readonly pointerAfter?: number;
+  // The first hint H gives, when the island already shows an earlier step done.
+  readonly hintFrom?: (island: Island) => number;
+  readonly autoHintAfter?: number;
+}
+
+export const BEATS: Readonly<Record<number, Beat>> = {
+  1: {
+    at: { x: 14, y: 28 },
+    intro: [
+      "Ah. The ledger brought you. It brings everything.",
+      "The lamp's out. Anything bright will do.",
+    ],
+    hints: [
+      "Bright things. A torch, a lantern, a candle. Write one in Things.",
+      "Things is in your sidebar. New record, a Word, Create record.",
+      "It washes up on the beach. Carry it to the lamp, by the lighthouse door.",
+    ],
+    again: "The lamp's out again.",
+    pointer: { label: "Things, in your sidebar", action: "open" },
+  },
+  2: {
+    at: { x: 21, y: 20 },
+    intro: ["That tree fell in the storm. It's in the ledger, same as you."],
+    hints: [
+      "Point at the tree to see its line. Press R to rewrite it.",
+      "Rewrite it into anything. Then there's the stream.",
+      "Something heavy stays put in a stream. You can stand on it.",
+    ],
+    again: "The way north is gone again.",
+    hintFrom: (island) => (island.bankBlocked ? 0 : 2),
+  },
+  3: {
+    at: { x: 34, y: 12 },
+    intro: ["My key's in the gull's nest. Has been for years."],
+    hints: [
+      "You can't walk to Gull Rock. The ledger can.",
+      "What falls out of a nest? What does the bay bring back?",
+      "Make it heavy, then make it float. Make it a key once it's on the sand.",
+    ],
+    again: "The gate's shut again. It wants its key.",
+  },
+  4: {
+    at: { x: 36, y: 16 },
+    intro: ["My shelf! The compass was there. Was that you?"],
+    hints: [
+      "The ledger keeps a History. It knows who wrote what.",
+      "Open History beside Things. Look for the island's own rewrites.",
+      "Undo edit on the compass's line. Line 7, if you must know.",
+    ],
+    again: "My compass is ash again.",
+    pointer: { label: "Things, then History", action: "history" },
+    pointerAfter: 20_000,
+  },
+  5: {
+    at: { x: 25, y: 11 },
+    intro: [
+      "There was a causeway once. It's down there. Stones don't float. Not under these laws.",
+      "And the island's never heard of a boat.",
+    ],
+    hints: [
+      "The laws are in world.json, in the island's folder. Change one, then sign it.",
+      "Find stone. Set floats to true. Then approve the change above the island.",
+      "Or teach a word that carries. The example at the top is a raft.",
+    ],
+    again: "The way across is gone again.",
+    pointer: { label: "world.json, in the island's folder", action: "request" },
+    // Time to walk out and see the strait first.
+    pointerAfter: 15_000,
+  },
+  6: {
+    at: { x: 25, y: 11 },
+    intro: ["The beacon needs its lens and my compass. Then it shows the way home."],
+    hints: [
+      "The lens is on the strait floor, by the wreck. Glass sinks.",
+      "The gull takes shiny things off open water. Even out of your hands.",
+      "Make a thing dull for the crossing and change it back. Or feed the gull first.",
+    ],
+    hintFrom: (island) => (island.beacon.lit ? 1 : 0),
+    again: "The beacon's lost something again.",
+  },
+  7: {
+    at: { x: 31, y: 4 },
+    intro: ["That's the way home. You'll see it at sunrise. Sunrise is hours off."],
+    hints: [
+      "The beacon wants daylight.",
+      "The sky's in the ledger, same as everything.",
+      "Line 6.",
+    ],
+    again: "",
+    autoHintAfter: 20_000,
+  },
+  8: {
+    at: { x: 31, y: 4 },
+    intro: [
+      "All of this is a folder on your computer. Nobody else holds it.",
+      "Come back whenever you like. Every word you teach stays.",
+    ],
+    hints: ["It's yours now. Write anything. Rewrite me, if you like. Well. Not me."],
+    again: "",
+  },
+};
+
+// After morning, the bottles. Lines follow MESSAGES in bottles.ts, one entry per bottle.
+export const BOTTLE_ARRIVES: readonly string[] = [
+  "Something's bobbing past the rocks. A bottle.",
+  "The sea brings what's written. Write bottle in Things.",
+];
+
+export interface BottleLines {
+  readonly read: string;
+  readonly hints: readonly string[];
+  readonly solved: string;
+}
+
+export const BOTTLES: readonly BottleLines[] = [
+  {
+    read: "Gull Rock. Nobody's ever lit Gull Rock.",
+    hints: [
+      "You can't throw a light that far. The gull flies, though.",
+      "Send the gull something it takes. Shiny, or tasty once it's fed. Then change what it is.",
+    ],
+    solved: "A light on the rock. The gull's never had it so good.",
+  },
+  {
+    read: "Under the water. The gull doesn't dive.",
+    hints: [
+      "Shiny things float up to the gull. Heavy ones don't.",
+      "Heavy and shiny. A bell. Or glass.",
+    ],
+    solved: "Sunk. The gull's looking for it. Good luck to the gull.",
+  },
+  {
+    read: "A bell on that rock. Bells are heavy. Rocks are steep.",
+    hints: [
+      "Heavy things fall off the ledge. That's a law.",
+      "Laws live in world.json. Take heavy off bell, then approve it.",
+      "A fed gull won't fetch a bell. It still takes food. Make that the bell.",
+    ],
+    solved: "Hear that? Rings all the way to the workshop.",
+  },
+  {
+    read: "Fire on the rock, and the gull fed. It'll be insufferable.",
+    hints: [
+      "Send something up, then light it.",
+      "Bread burns. Not everything tasty does.",
+      "A hungry gull takes shiny things. A fed one still takes food. Light whatever it took.",
+    ],
+    solved: "Fire and a fish. That gull lives better than me.",
+  },
+  {
+    read: "Send it back? To who?",
+    hints: [
+      "The bottle's a line too. Like everything.",
+      "Make it something the gull will take. It's fed, so not shiny.",
+      "Once it's up there, make it a bottle again. Or Undo edit in History.",
+    ],
+    solved: "The gull. It was the gull all along. Writing to us.",
+  },
+];
+
+export const BOTTLES_DONE = "That's all of them. The gull's out of paper.";
+export const BOTTLE_STALE = "That one was there before the bottle. It wants one brought.";
+export const BOTTLE_SELF = "The bottle was its own answer. Just glass now.";
+export const BOTTLE_WAITING = "There's a bottle out there. Write bottle in Things.";
+
+export interface Caption {
+  readonly text: string;
+  // The beat a line belongs to, or null for a reaction to something that just happened.
+  readonly beat: number | null;
+}
+
+// The keeper's queue after new lines. A beat's lines wait only while that beat is current. A reaction waits ahead of
+// a beat's lines that arrive after it, and a newer reaction replaces any older one still waiting.
+export function enqueue(
+  queue: readonly Caption[],
+  lines: readonly Caption[],
+  current: number,
+  urgent: boolean,
+): Caption[] {
+  const reacting = lines.some((line) => line.beat === null);
+  const kept = queue.filter(
+    (line) =>
+      (line.beat === null ? !reacting : line.beat === current) &&
+      !lines.some((next) => next.text === line.text),
+  );
+  return urgent ? [...lines, ...kept] : [...kept, ...lines];
+}
+
+// One-off reactions, keyed by what happened.
+const REACTIONS: Readonly<Record<string, string>> = {
+  nowhere: "Put it down by something. The barrel, the lamp, a shore.",
+  rooted: "That won't lift. It's a tree.",
+  "standing-on": "That's what you're standing on.",
+  "gate-shut": "Shut. The gate opens for its own key.",
+  tree: "The tree's in the way. It's in the ledger, though.",
+  swim: "Splash. Back to the shore with you.",
+  "tree-fire": "Still soaked from the storm. Fire won't take. Change what it is.",
+  "embers-out": "Embers go out on wet sand. Something that stays lit.",
+  doused: "Water puts fire out. Light it once it's there.",
+  "toy-sun": "Bright. Small, though. It'll do.",
+  "first-light": "There. Now I can see you.",
+  drift: "Stream's quick. Floating things go where it goes.",
+  "light-home": "Lights wash home. The current won't take one out to the rock.",
+  "gull-took": "Gulls. Anything shiny on the water is theirs.",
+  "gull-fed": "Fed. It'll leave the shiny things alone for a while.",
+  empty: "Nothing there to pick up.",
+  far: "Out of reach from here.",
+  moved: "That moved without anyone carrying it. Somebody wrote it there.",
+  "nest-broke": "The nest's just sticks now. The gull won't like it.",
+  "compass-back": "My compass! History keeps everything, you know. I mostly don't.",
+  "not-own": "A copy. Looks right. The island knows its own.",
+  "map-back": "The map. Look. The old causeway, under the strait.",
+  "map-pretending": "That's my map's ash, pretending. History knows which was which.",
+  "embers-pretending": "That's my embers' ash, pretending. History knows which was which.",
+  "embers-back": "Not the embers. Please.",
+  "embers-early": "History says it was you, line 9. Saved my compass.",
+  "stones-float": "Stones, floating. You signed that?",
+  boat: "A boat. The island's never had one.",
+  "boat-bay": "The bay's the gull's. Boats cross the strait.",
+  "lens-lit": "Light. Going nowhere, but light.",
+  "compass-aimed": "It's pointing. Nothing to point with yet.",
+  "grey-dawn": "Sun's up. Fog isn't.",
+  "gull-warn": "The gull's watching that.",
+  refused: "The ledger changed under me. Try that again.",
+  "page-turn": "A new law. I felt that.",
+};
+
+// The board in the workshop: the laws, as the keeper chalked them up.
+export const BOARD: readonly string[] = [
+  "The board says: heavy things sink, unless they float. Floating things follow the current.",
+  "The stream keeps heavy things. Everything else goes to the cove.",
+  "Fire burns what burns beside it. Water puts it out. Embers keep only at the hearth.",
+  "The gull takes food and shiny things off open water. Once fed, it leaves the shiny ones.",
+  "Wind on the ledge: what flies goes to the beach, what's heavy goes in the bay.",
+];
+
+export function reaction(topic: string, detail?: string): string | null {
+  if (topic === "parcel") return `The island doesn't know "${detail ?? "that"}". Yet.`;
+  if (topic === "toy") return `That's a toy ${detail ?? "one"}. Cute. The island knows its own.`;
+  if (topic === "sky") return skyLine(detail ?? "");
+  return REACTIONS[topic] ?? null;
+}
+
+function skyLine(name: string): string {
+  if (name === "sun") return "Sun's up.";
+  if (name === "moon") return "Moon's back. Fine by me.";
+  return `A ${name} in the sky. Doesn't clear the fog.`;
+}
+
+// What the keeper says about one step of a chain, when it's worth a word. The thing is as the step leaves it.
+// The gull is judged by the word it took, not one written over it while it flies.
+export function stepReaction(
+  write: Write,
+  motion: Motion,
+  took: string,
+  thing: Thing | undefined,
+  world: World,
+) {
+  const kind = thing && kindOf(world, thing.word);
+  if (motion === "carried") return has(kindOf(world, took), "shiny") ? "gull-took" : "gull-fed";
+  if (write.kind === "move" && motion === "drift" && write.from === "stream") return "drift";
+  if (
+    write.kind === "move" &&
+    motion === "drift" &&
+    isShore(write.to) &&
+    kind &&
+    has(kind, "glows")
+  )
+    return "light-home";
+  // Shiny things drift home only past a fed gull (laws.ts, water).
+  if (
+    write.kind === "move" &&
+    motion === "drift" &&
+    isShore(write.to) &&
+    kind &&
+    has(kind, "shiny")
+  )
+    return "gull-fed";
+  if (write.kind === "move" && write.to === "bay" && kind && has(kind, "carries"))
+    return "boat-bay";
+  const shore = thing && isShore(thing.where);
+  if (write.kind === "rewrite" && write.law === "out" && shore) return "embers-out";
+  if (write.kind === "rewrite" && write.law === "doused") return "doused";
+  // Embers written back on the shelf catch it again before the next settled look, so the write itself tells.
+  if (
+    write.kind === "rewrite" &&
+    write.line === LINES.embers &&
+    thing?.where === "shelf" &&
+    kindOf(world, write.word).name === "embers"
+  )
+    return "embers-back";
+  return null;
+}
+
+const OWN: Readonly<Record<string, number>> = {
+  key: LINES.key,
+  compass: LINES.compass,
+  lens: LINES.lens,
+};
+
+// The keeper says something when a later snapshot shows the island did something worth a word.
+export function noticeChange(before: Island, after: Island): string | null {
+  const word = (island: Island, line: number) => {
+    const thing = island.line(line);
+    return thing ? kindOf(island.world, thing.word).name : "";
+  };
+  if (!before.lampLit && after.lampLit)
+    return after.at("lamp").some((thing) => word(after, thing.line) === "sun")
+      ? "toy-sun"
+      : "first-light";
+  if (!before.carrierExists && after.carrierExists) return "boat";
+  // A key, compass or lens written fresh looks the part, but the gate and beacon want the keeper's own line.
+  const copies = (island: Island) =>
+    (["gate", "beacon"] as const).flatMap((spot) =>
+      island.at(spot).filter((thing) => {
+        const own = OWN[word(island, thing.line)];
+        return own !== undefined && own !== thing.line;
+      }),
+    ).length;
+  if (copies(after) > copies(before)) return "not-own";
+  const fireAtBank = (island: Island) => island.at("bank").some((thing) => island.is(thing, "hot"));
+  if (after.bankBlocked && fireAtBank(after) && !fireAtBank(before)) return "tree-fire";
+  if (
+    !before.gateOpen &&
+    after.gateOpen &&
+    word(after, LINES.embers) !== "embers" &&
+    word(after, LINES.compass) === "compass"
+  )
+    return "embers-early";
+  if (word(before, LINES.compass) === "ash" && word(after, LINES.compass) === "compass")
+    return "compass-back";
+  if (word(before, LINES.map) === "ash" && word(after, LINES.map) === "map") return "map-back";
+  // A guess at the piles: the wrong one rewritten into a compass.
+  for (const [line, topic] of [
+    [LINES.map, "map-pretending"],
+    [LINES.embers, "embers-pretending"],
+  ] as const)
+    if (word(before, line) === "ash" && word(after, line) === "compass") return topic;
+  if (word(before, LINES.nest) === "nest" && word(after, LINES.nest) === "sticks")
+    return "nest-broke";
+  const taken = after
+    .at("ledge")
+    .some((thing) => after.is(thing, "shiny") && before.line(thing.line)?.where !== "ledge");
+  if (taken) return "gull-took";
+  if (!before.beacon.lit && after.beacon.lit && !after.beacon.aimed) return "lens-lit";
+  if (!before.beacon.aimed && after.beacon.aimed && !after.beacon.lit) return "compass-aimed";
+  if (after.light === "grey" && before.light !== "grey") return "grey-dawn";
+  const sky = word(after, LINES.sky);
+  if (sky !== word(before, LINES.sky) && sky !== "sun") return `sky:${sky}`;
+  return null;
+}
