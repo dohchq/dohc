@@ -376,11 +376,11 @@ test("a gate run refuses profiling options", async (t) => {
   assert.match(traced.stderr, /Document-size gating refuses profiling options/);
 });
 
-// Receipts load after the benchmark's Windows-or-macOS check.
+// Receipts load after the platform checks, and document-size runs only on Windows.
 test(
   "a gated candidate refuses a profiled baseline",
   {
-    skip: !["win32", "darwin"].includes(process.platform),
+    skip: process.platform !== "win32",
   },
   async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "dohc-document-size-profiled-"));
