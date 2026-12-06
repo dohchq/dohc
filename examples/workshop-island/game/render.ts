@@ -275,7 +275,7 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   for (const body of bodies) body.paint();
 
   const shelf = frame.shelf;
-  if (shelf?.message && !shelf.open && !shelf.next) {
+  if (shelf?.message && !shelf.open && !shelf.next && !frame.ending) {
     const at = OFFSHORE[island.region];
     const bob = frame.reducedMotion ? 0 : Math.round(Math.sin(now / 380) * 1.5);
     blit(ctx, sprite("bottle", light), at.x * TILE + 8, at.y * TILE + 8 + bob);

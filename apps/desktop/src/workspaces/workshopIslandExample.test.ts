@@ -15,6 +15,7 @@ const EXAMPLE_ROOT = resolve(import.meta.dirname, "../../../../examples/workshop
 const WORD = "2257a409-09a6-54f4-88a0-74069dae9a13";
 const WHERE = "02aada63-86da-54f3-ada1-6934a4b25c2b";
 const LINES = "c495d56a-a573-5333-9f47-95923ab0c268";
+const STOOD = "a8f3620e-b8d5-5800-b46f-8de80fac645e";
 const roots: string[] = [];
 const hosts: LocalDatasetHost[] = [];
 
@@ -159,6 +160,12 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, and read b
   await expect(invoke("open", { line: 2 })).rejects.toMatchObject({
     refusal: { code: "bottle_open" },
   });
+  // It notes what already sat on Gull Rock and the sea floors, and forgets each one as it moves.
+  const stood = async () => (await invoke<{ rows: Row[] }>("bottles", { limit: 100 })).rows[0]!;
+  expect((await stood()).values[STOOD]).toBe("4 5 10 11 12 14");
+  const lens = await line(14);
+  await invoke("move", { line: 14, version: lens.version, from: "strait-floor-2", to: "strait-2" });
+  expect((await stood()).values[STOOD]).toBe("4 5 10 11 12");
   const shell = await line(3);
   await expect(
     invoke("empty", { bottle: 1, line: 3, version: shell.version + 1 }),

@@ -95,6 +95,7 @@ body {
   left: 50%;
   bottom: 24px;
   transform: translateX(-50%);
+  width: max-content;
   max-width: min(560px, calc(100% - 32px));
   margin: 0;
   padding: 10px 16px;

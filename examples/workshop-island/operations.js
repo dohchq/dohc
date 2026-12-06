@@ -71,6 +71,14 @@
             unique: false,
           },
           {
+            fieldId: "a8f3620e-b8d5-5800-b46f-8de80fac645e",
+            name: "a8f3620e-b8d5-5800-b46f-8de80fac645e",
+            sqlColumn: "stood",
+            type: "text",
+            required: true,
+            unique: false,
+          },
+          {
             fieldId: "c495d56a-a573-5333-9f47-95923ab0c268",
             name: "c495d56a-a573-5333-9f47-95923ab0c268",
             sqlColumn: "lines",
@@ -143,6 +151,7 @@
           "197c62a9-7b80-58cf-893e-a254619964fe",
           "82a98c6a-f2fc-5be4-9c09-963e5c89f746",
           "01e9ac04-bc5e-5b76-9118-b0bd8c9774cd",
+          "a8f3620e-b8d5-5800-b46f-8de80fac645e",
           "c495d56a-a573-5333-9f47-95923ab0c268",
         ],
       },
@@ -761,6 +770,13 @@
     )
       ctx.refuse("hands_full", "The visitor is already carrying something.");
     ctx.db.execute('UPDATE "things" SET "place"=? WHERE "line"=?', [input.to, input.line]);
+    // Moved, it's been brought: the open bottle stops counting it as already there.
+    const mark = ` ${input.line} `;
+    ctx.db.execute(
+      `UPDATE "bottles" SET "stood"=TRIM(REPLACE(' '||"stood"||' ',?,' ')),"_record_version"="_record_version"+1
+        WHERE "lines" IS NULL AND INSTR(' '||"stood"||' ',?)>0`,
+      [mark, mark],
+    );
     return { line: input.line, to: input.to };
   };
 
@@ -768,8 +784,18 @@
   // Keep in step with MESSAGES in game/bottles.ts.
   const BOTTLES = 5;
   const EMPTY = "empty bottle";
+  // Where a bottle's answer has to be brought to. Keep in step with game/bottles.ts.
+  const ANSWERED = [
+    "ledge",
+    "nest",
+    "bay-floor",
+    "strait-floor-1",
+    "strait-floor-2",
+    "strait-floor-3",
+  ];
 
-  // Open makes a line the next bottle, whatever it reads later. One is open at a time. Since is the last line then.
+  // Open makes a line the next bottle, whatever it reads later. One is open at a time. Since is the last line then,
+  // and Stood lists what's already on Gull Rock and the sea floors, which the bottle doesn't count until it moves.
   globalThis.operations.open = (ctx, input) => {
     ownerOnly(ctx);
     if (
@@ -787,11 +813,19 @@
     if (!ctx.db.query('SELECT 1 AS found FROM "things" WHERE "line"=?', [input.line]).length)
       ctx.refuse("not_found", "This record no longer exists. Refresh the table.");
     const { last } = ctx.db.query('SELECT MAX("line") AS last FROM "things"', [])[0];
+    const stood = ctx.db
+      .query(
+        `SELECT "line" FROM "things" WHERE "place" IN (${ANSWERED.map(() => "?").join(",")}) ORDER BY "line"`,
+        ANSWERED,
+      )
+      .map((row) => row.line)
+      .join(" ");
     const bottle = opened + 1;
-    write(ctx, 'INSERT INTO "bottles" ("bottle","line","since") VALUES (?,?,?)', [
+    write(ctx, 'INSERT INTO "bottles" ("bottle","line","since","stood") VALUES (?,?,?,?)', [
       bottle,
       input.line,
       last,
+      stood,
     ]);
     return { bottle, line: input.line };
   };

@@ -162,7 +162,7 @@ export const BOTTLES: readonly BottleLines[] = [
   {
     read: "Fire on the rock, and the gull fed. It'll be insufferable.",
     hints: [
-      "Fire won't cross water. Light it up there.",
+      "Send something up, then light it.",
       "Bread burns. Not everything tasty does.",
       "A fed gull won't fetch shiny things. Fire first, then dinner.",
     ],
@@ -180,6 +180,7 @@ export const BOTTLES: readonly BottleLines[] = [
 ];
 
 export const BOTTLES_DONE = "That's all of them. The gull's out of paper.";
+export const BOTTLE_STALE = "That one was there before the bottle. It wants one brought.";
 export const BOTTLE_WAITING = "There's a bottle out there. Write bottle in Things.";
 
 export interface Caption {
@@ -218,6 +219,7 @@ const REACTIONS: Readonly<Record<string, string>> = {
   "toy-sun": "Bright. Small, though. It'll do.",
   "first-light": "There. Now I can see you.",
   drift: "Stream's quick. Floating things go where it goes.",
+  "light-home": "Lights wash home. The current won't take one out to the rock.",
   "gull-took": "Gulls. Anything shiny on the water is theirs.",
   "gull-fed": "Fed. It'll leave the shiny things alone for a while.",
   empty: "Nothing there to pick up.",
@@ -265,10 +267,25 @@ function skyLine(name: string): string {
 }
 
 // What the keeper says about one step of a chain, when it's worth a word. The thing is as the step leaves it.
-export function stepReaction(write: Write, motion: Motion, thing: Thing | undefined, world: World) {
+// The gull is judged by the word it took, not one written over it while it flies.
+export function stepReaction(
+  write: Write,
+  motion: Motion,
+  took: string,
+  thing: Thing | undefined,
+  world: World,
+) {
   const kind = thing && kindOf(world, thing.word);
-  if (motion === "carried") return kind && has(kind, "shiny") ? "gull-took" : "gull-fed";
+  if (motion === "carried") return has(kindOf(world, took), "shiny") ? "gull-took" : "gull-fed";
   if (write.kind === "move" && motion === "drift" && write.from === "stream") return "drift";
+  if (
+    write.kind === "move" &&
+    motion === "drift" &&
+    isShore(write.to) &&
+    kind &&
+    has(kind, "glows")
+  )
+    return "light-home";
   if (write.kind === "move" && write.to === "bay" && kind && has(kind, "carries"))
     return "boat-bay";
   const shore = thing && isShore(thing.where);

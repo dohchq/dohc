@@ -11,6 +11,7 @@ import {
   BOARD,
   BOTTLES,
   BOTTLES_DONE,
+  BOTTLE_STALE,
   BOTTLE_ARRIVES,
   BOTTLE_WAITING,
   noticeChange,
@@ -41,6 +42,7 @@ const WHERE = "02aada63-86da-54f3-ada1-6934a4b25c2b";
 // The Bottles table's line, since and lines fields.
 const BOTTLE_LINE = "82a98c6a-f2fc-5be4-9c09-963e5c89f746";
 const SINCE = "01e9ac04-bc5e-5b76-9118-b0bd8c9774cd";
+const STOOD = "a8f3620e-b8d5-5800-b46f-8de80fac645e";
 const LINES_TAKEN = "c495d56a-a573-5333-9f47-95923ab0c268";
 
 interface Row {
@@ -107,11 +109,21 @@ function logOf(rows: readonly Row[] | undefined): Logged[] | null {
   return rows.flatMap((row) => {
     const line = row.values[BOTTLE_LINE];
     const since = row.values[SINCE];
+    const stood = row.values[STOOD];
     const lines = row.values[LINES_TAKEN] ?? null;
     return typeof line === "number" &&
       typeof since === "number" &&
+      typeof stood === "string" &&
       (lines === null || typeof lines === "number")
-      ? [{ bottle: row.id, line, since, lines }]
+      ? [
+          {
+            bottle: row.id,
+            line,
+            since,
+            stood: stood.split(" ").filter(Boolean).map(Number),
+            lines,
+          },
+        ]
       : [];
   });
 }
@@ -182,7 +194,8 @@ function App() {
     stillUntil: 0,
     // Sounds and shakes that wait for the moment something lands.
     later: [] as { at: number; sound: Sfx; pan: number; gain: number; trauma: number }[],
-    focus: null as { x: number; y: number; until: number } | null,
+    // Where the view leans for a moment; full looks right at it.
+    focus: null as { x: number; y: number; until: number; full?: boolean } | null,
     scale: 2,
     reducedMotion: false,
     lines: new Set<number>(),
@@ -325,7 +338,9 @@ function App() {
       turning.current = false;
       audio.current?.sfx("page-turn");
       say(reaction("page-turn"), true);
-      if (has(kindOf(WORLD, "stone"), "floats")) say(reaction("stones-float"));
+      // Only while the causeway is the point: a later page turn shouldn't remark on old stones.
+      if (made.island.current === 5 && has(kindOf(WORLD, "stone"), "floats"))
+        say(reaction("stones-float"));
     }
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the game is made once; later reads go through game.read
   }, [things, started]);
@@ -375,10 +390,13 @@ function App() {
           const kind = kindOf(WORLD, write.word);
           audio.current?.voice(voiceOf(kind.name, kind.flags));
         }
-        // A change off screen pulls the camera toward it for a moment.
+        // A change off screen pulls the camera toward it for a moment, unless it's looking right at something.
         const far = Math.hypot(step.to.x - state.camera.x, step.to.y - state.camera.y) > 150;
-        if (far) state.focus = { x: step.to.x, y: step.to.y, until: g.now + 1400 };
-        const topic = stepReaction(write, step.motion, g.thing(write.line), WORLD);
+        const held = state.focus?.full && g.now < state.focus.until;
+        if (far && !held) state.focus = { x: step.to.x, y: step.to.y, until: g.now + 1400 };
+        // Something you did makes a reaction still waiting about the moment before old news.
+        if (write.law === "visitor") state.queue = state.queue.filter((line) => line.beat !== null);
+        const topic = stepReaction(write, step.motion, step.fromWord, g.thing(write.line), WORLD);
         if (topic) say(reaction(topic));
         break;
       }
@@ -476,7 +494,9 @@ function App() {
       const target = ending
         ? { x: (you.x + 620) / 2, y: (you.y + 40) / 2 }
         : focus
-          ? { x: (you.x + focus.x * 2) / 3, y: (you.y + focus.y * 2) / 3 }
+          ? focus.full
+            ? { x: focus.x, y: focus.y }
+            : { x: (you.x + focus.x * 2) / 3, y: (you.y + focus.y * 2) / 3 }
           : { x: you.x + state.lead.x, y: you.y + state.lead.y };
       const ease = state.reducedMotion ? 1 : 1 - Math.exp(-dt / (ending ? 900 : 220));
       state.camera.x += (target.x - state.camera.x) * ease;
@@ -733,17 +753,24 @@ function App() {
     }
     if (now.open?.line !== last?.open?.line) state.hint = 0;
     if (now.open) setResult(null);
+    // A message on Gull Rock comes true there: the view goes to the rock while the bottle empties.
+    const g = game.current;
+    if (g && now.message?.rock && now.next?.op === "empty" && last?.next?.op !== "empty") {
+      const rock = SPOT_TILES.ledge;
+      state.focus = { x: rock.x * TILE + 8, y: rock.y * TILE + 8, until: g.now + 1800, full: true };
+    }
     if (last && now.read > last.read) {
       const solved = BOTTLES[now.read - 1]!.solved;
       say(now.read === MESSAGES.length ? [solved, BOTTLES_DONE] : solved, true);
       const took = now.took[now.read - 1] ?? 0;
       const par = MESSAGES[now.read - 1]!.par;
-      setResult(
-        `Bottle ${now.read}: ${lineCount(took)}. Par ${par}.${took < par ? " Under par." : ""}`,
-      );
+      const score = took < par ? "Under par." : took === par ? "At par." : "Over par.";
+      setResult(`Bottle ${now.read}: ${lineCount(took)}. Par ${par}. ${score}`);
       audio.current?.sfx("bell");
       audio.current?.resolve();
-    } else if (now.open && now.open.line !== last?.open?.line) say(BOTTLES[now.read]!.read);
+    } else if (now.open && now.open.line !== last?.open?.line)
+      say(now.stale ? [BOTTLES[now.read]!.read, BOTTLE_STALE] : BOTTLES[now.read]!.read);
+    else if (now.stale && !last?.stale) say(BOTTLE_STALE, true);
     askLedger(now.next);
   }
 
@@ -899,7 +926,10 @@ function App() {
     const hit = pointAt(event);
     if (!g || !hit) return;
     setMoved(true);
-    if (hit.line !== null) {
+    const held = g.heldThing();
+    // Hands full, a thing is just the ground it's on, unless it's a boat to board.
+    const word = hit.line === null ? undefined : g.thing(hit.line)?.word;
+    if (hit.line !== null && (!held || (word && has(kindOf(WORLD, word), "carries")))) {
       // Walk to the thing where it's drawn, so one at the end of a long shore is in reach on arrival.
       const shown = g.shown.find((each) => each.line === hit.line);
       const where = shown ? tileOf(shown) : hit.tile;
@@ -908,7 +938,6 @@ function App() {
       return;
     }
     // While carrying, a click on water walks to the edge and throws; a click by a place puts the thing there.
-    const held = g.heldThing();
     const walked = g.walkTo(hit.tile, held && g.placesAt(hit.tile) ? () => g.interact() : null);
     mark(g, hit.tile, walked || g.throwToward(hit.tile));
   };
@@ -1084,6 +1113,10 @@ function BottleCard(props: {
     return (
       <div className="island-card island-bottle" role="status">
         <h2>Every bottle read</h2>
+        <p>
+          The gull wrote them all, and it's out of paper. The island still learns: write a word it
+          doesn't know.
+        </p>
         <ol>
           {MESSAGES.map((each, index) => (
             <li key={each.text}>

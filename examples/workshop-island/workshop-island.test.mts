@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { EMPTY, MESSAGES, bottles, type Logged } from "./game/bottles.ts";
+import { ANSWERED, EMPTY, MESSAGES, bottles, type Logged } from "./game/bottles.ts";
 import { Game } from "./game/game.ts";
 import { enqueue, noticeChange, stepReaction } from "./game/keeper.ts";
 import { nextReaction, settle } from "./game/laws.ts";
@@ -35,7 +35,7 @@ function seeds(): Thing[] {
 }
 
 // A small stand-in for the app: every write commits, then the island settles from the new snapshot, and the app
-// opens or empties a bottle the way operations.js would.
+// opens or empties a bottle the way operations.js would, and moves take lines off the open bottle's Stood.
 class Play {
   things: Thing[];
   log: Logged[];
@@ -63,20 +63,33 @@ class Play {
   commit(write: Write, player: PlayerState = ON_LAND): this {
     this.things = applyWrite(this.things, write);
     this.lines.push(write);
+    this.brought([write]);
     return this.settled(player);
+  }
+
+  brought(writes: readonly Write[]): void {
+    const moved = new Set(writes.flatMap((write) => (write.kind === "move" ? [write.line] : [])));
+    this.log = this.log.map((row) =>
+      row.lines === null ? { ...row, stood: row.stood.filter((line) => !moved.has(line)) } : row,
+    );
   }
 
   settled(player: PlayerState = ON_LAND): this {
     const result = settle(this.things, this.rules, player);
     expect(result.settled).toBe(true);
     this.lines.push(...result.writes);
+    this.brought(result.writes);
     this.things = result.things;
     this.beats.push(this.island.current);
     const call = bottles(this.island, this.log).next;
     if (call?.op === "open") {
       const since = Math.max(...this.things.map((thing) => thing.line));
       const bottle = this.log.length + 1;
-      this.log = [...this.log, { bottle, line: call.line, since, lines: null }];
+      const stood = this.things
+        .filter((thing) => ANSWERED.includes(thing.where))
+        .map((thing) => thing.line)
+        .sort((a, b) => a - b);
+      this.log = [...this.log, { bottle, line: call.line, since, stood, lines: null }];
       return this.settled(player);
     }
     if (call?.op === "empty") {
@@ -466,11 +479,14 @@ describe("Workshop Island bottles", () => {
     expect(light.thing(bell).where).toBe("ledge");
     solved(light, bottle, 2);
 
-    // 4. A fire on the rock and the gull fed: light what's up there, then a fish, which doesn't burn.
+    // 4. Fire brought to the rock and the gull fed. The old light up there doesn't count: it was there first.
     bottle = arrive(light, 3);
     light.rewrite(coin, "fire");
     const fish = throwFrom(light, "fish");
     expect(light.thing(fish)).toMatchObject({ word: "fish", where: "ledge" });
+    expect(light.shelf).toMatchObject({ stale: true, next: null });
+    // The fed gull ignores a coin now, but still fetches a fish, and a fish up there can be fire.
+    light.rewrite(throwFrom(light, "fish"), "fire");
     solved(light, bottle, 3);
 
     // 5. Send this bottle back: a thrown bottle drifts home; disguised as a fish, the gull takes it.
@@ -489,10 +505,10 @@ describe("Workshop Island bottles", () => {
     light.rewrite(bottle, "bottle");
     solved(light, bottle, 4);
     expect(light.shelf).toMatchObject({ read: 5, open: null, message: null, next: null });
-    expect(light.shelf.took).toEqual([2, 1, 0, 1, 0]);
+    expect(light.shelf.took).toEqual([2, 1, 0, 2, 0]);
     // A score is kept when the bottle is read: lines written afterwards don't change it.
     light.write("plank").write("bottle");
-    expect(reload(light).took).toEqual([2, 1, 0, 1, 0]);
+    expect(reload(light).took).toEqual([2, 1, 0, 2, 0]);
   });
 
   it("counts only bottles the island read, not a word that says empty bottle", () => {
@@ -511,14 +527,19 @@ describe("Workshop Island bottles", () => {
     expect(source).toContain(`const EMPTY = "${EMPTY}";`);
   });
 
-  it("empties a bottle at once when the island already says what it asks", () => {
+  it("wants its answer brought, not found already in place", () => {
     const play = morning();
     const coin = throwFrom(play, "coin");
     play.rewrite(coin, "lantern");
-    // A light already on the rock: the next bottle is answered the moment it lands.
-    play.write("bottle");
-    expect(play.things.at(-1)!.word).toBe(EMPTY);
-    expect(play.shelf).toMatchObject({ read: 1, took: [0] });
+    // A light already on the rock when the bottle lands: the bottle stays sealed, and says so.
+    const bottle = arrive(play, 0);
+    expect(play.log[0]!.stood).toContain(coin);
+    expect(play.shelf).toMatchObject({ stale: true, next: null });
+    expect(reload(play)).toEqual(play.shelf);
+    // One brought up there answers it.
+    play.rewrite(throwFrom(play, "coin"), "lantern");
+    solved(play, bottle, 0);
+    expect(play.shelf.took).toEqual([1]);
   });
 });
 
@@ -767,17 +788,40 @@ describe("Workshop Island keeper", () => {
     const gull = new Play().move(LINES.visitor, "yard").move(LINES.compass, "pack");
     expect(notice(gull, (play) => play.settled({ onOpenWater: true }))).toBe("gull-took");
 
-    const carried = (word: string) =>
+    // The gull is judged by what it took, even when the line is rewritten while it flies.
+    const carried = (took: string, word = took) =>
       stepReaction(
         { kind: "move", line: 20, version: 1, from: "strait-1", to: "ledge", law: "gull" },
         "carried",
+        took,
         { line: 20, word, where: "ledge", version: 1 },
         world,
       );
-    expect([carried("key"), carried("fish")]).toEqual(["gull-took", "gull-fed"]);
+    expect([carried("key"), carried("fish"), carried("coin", "lantern")]).toEqual([
+      "gull-took",
+      "gull-fed",
+      "gull-took",
+    ]);
+    const drift = {
+      kind: "move",
+      line: 20,
+      version: 1,
+      from: "strait-3",
+      to: "islet-shore",
+      law: "water",
+    } as const;
+    const washed = (word: string) =>
+      stepReaction(
+        drift,
+        "drift",
+        word,
+        { line: 20, word, where: "islet-shore", version: 1 },
+        world,
+      );
+    expect([washed("lantern"), washed("plank")]).toEqual(["light-home", null]);
     const out = { kind: "rewrite", line: 20, version: 2, word: "ash", law: "out" } as const;
     const ash = (where: string) =>
-      stepReaction(out, "burn", { line: 20, word: "ash", where, version: 2 }, world);
+      stepReaction(out, "burn", "embers", { line: 20, word: "ash", where, version: 2 }, world);
     expect([ash("beach"), ash("shelf")]).toEqual(["embers-out", null]);
     // Undo edit on the embers: the shelf burns again and settles back to ash, so only the write shows it.
     const undo = {
@@ -788,6 +832,6 @@ describe("Workshop Island keeper", () => {
       law: "visitor",
     } as const;
     const back = { line: LINES.embers, word: "ash", where: "shelf", version: 6 };
-    expect(stepReaction(undo, "morph", back, world)).toBe("embers-back");
+    expect(stepReaction(undo, "morph", "ash", back, world)).toBe("embers-back");
   });
 });

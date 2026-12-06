@@ -21,6 +21,7 @@
         { "name": "Bottle", "sqlColumn": "bottle", "type": "number", "required": true, "unique": true },
         { "name": "Line", "sqlColumn": "line", "type": "number", "required": true, "unique": true },
         { "name": "Since line", "sqlColumn": "since", "type": "number", "required": true },
+        { "name": "Already there", "sqlColumn": "stood", "type": "text", "required": true },
         { "name": "Lines", "sqlColumn": "lines", "type": "number" }
       ]
     }
@@ -63,7 +64,7 @@
       "label": "Read bottles",
       "table": "bottles",
       "kind": "read",
-      "fields": ["bottle", "line", "since", "lines"]
+      "fields": ["bottle", "line", "since", "stood", "lines"]
     },
     {
       "name": "open",

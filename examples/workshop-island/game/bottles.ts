@@ -8,6 +8,8 @@ import { FLOORS, kindOf } from "./world.ts";
 //   - The open bottle is the row with no Lines yet, whatever its line reads now.
 //   - Its message is the next one unread: one per read row.
 //   - Lines are the lines written since the bottle opened. Rewrites are free. Par is a target, not a limit.
+//   - An answer has to be brought: what already sat on Gull Rock or a sea floor when the bottle opened doesn't count
+//     until it moves. The row keeps those lines as Stood, and the move operation takes each one off as it goes.
 
 export const SEALED = "bottle";
 export const EMPTY = "empty bottle";
@@ -17,14 +19,21 @@ export interface Logged {
   readonly bottle: number;
   readonly line: number;
   readonly since: number;
+  readonly stood: readonly number[];
   readonly lines: number | null;
 }
 
 export interface Message {
   readonly text: string;
   readonly par: number;
-  readonly holds: (island: Island, open: Thing) => boolean;
+  // The answer is on Gull Rock, where the view goes when the bottle empties.
+  readonly rock: boolean;
+  // Brought is false for a line that was already in place when the bottle opened and hasn't moved since.
+  readonly holds: (island: Island, open: Thing, brought: (thing: Thing) => boolean) => boolean;
 }
+
+// Where an answer is brought to. Keep in step with ANSWERED in operations.js.
+export const ANSWERED: readonly string[] = ["ledge", "nest", ...FLOORS];
 
 const onRock = (island: Island, test: (thing: Thing) => boolean) =>
   [...island.at("ledge"), ...island.at("nest")].some(test);
@@ -34,28 +43,36 @@ const fed = (island: Island) => island.at("ledge").some((thing) => island.is(thi
 
 export const MESSAGES: readonly Message[] = [
   {
-    text: "Put a light on Gull Rock.",
+    text: "Bring a light to Gull Rock.",
+    rock: true,
     par: 1,
-    holds: (island) => onRock(island, (t) => island.is(t, "glows") || island.is(t, "hot")),
+    holds: (island, _open, brought) =>
+      onRock(island, (t) => brought(t) && (island.is(t, "glows") || island.is(t, "hot"))),
   },
   {
-    text: "Hide something shiny under the water. The gull mustn't get it.",
+    text: "Sink something shiny. The gull mustn't get it.",
+    rock: false,
     par: 1,
-    holds: (island) =>
-      FLOORS.some((floor) => island.at(floor).some((thing) => island.is(thing, "shiny"))),
+    holds: (island, _open, brought) =>
+      FLOORS.some((floor) => island.at(floor).some((t) => brought(t) && island.is(t, "shiny"))),
   },
   {
-    text: "Ring a bell on Gull Rock.",
+    text: "Bring a bell to Gull Rock.",
+    rock: true,
     par: 1,
-    holds: (island) => onRock(island, named(island, "bell")),
+    holds: (island, _open, brought) =>
+      onRock(island, (t) => brought(t) && named(island, "bell")(t)),
   },
   {
-    text: "Light a fire on Gull Rock. Keep the gull fed.",
+    text: "Bring fire to Gull Rock. Keep the gull fed.",
+    rock: true,
     par: 2,
-    holds: (island) => onRock(island, (t) => island.is(t, "hot")) && fed(island),
+    holds: (island, _open, brought) =>
+      onRock(island, (t) => brought(t) && island.is(t, "hot")) && fed(island),
   },
   {
     text: "Send this bottle back to Gull Rock.",
+    rock: true,
     par: 0,
     holds: (island, open) =>
       onRock(island, (t) => t.line === open.line && named(island, SEALED)(t)),
@@ -82,6 +99,8 @@ export interface Bottles {
   readonly lines: number;
   // What each read bottle took, in order.
   readonly took: readonly number[];
+  // The message would hold if what was already there counted.
+  readonly stale: boolean;
   // Open the lowest sealed bottle, or empty the open one once its message holds on a settled island.
   readonly next: BottleCall | null;
 }
@@ -94,8 +113,11 @@ export function bottles(island: Island, log: readonly Logged[]): Bottles {
   const message = active ? (MESSAGES[took.length] ?? null) : null;
   const open = (message && unread && island.line(unread.line)) || null;
   const lines = unread ? island.things.filter((thing) => thing.line > unread.since).length : 0;
+  const stood = new Set(unread?.stood);
+  const holds = !!(open && message?.holds(island, open, (thing) => !stood.has(thing.line)));
+  const stale = !!(open && message && !holds && message.holds(island, open, () => true));
   let next: BottleCall | null = null;
-  if (open && unread && message?.holds(island, open))
+  if (open && unread && holds)
     next = { op: "empty", bottle: unread.bottle, line: open.line, version: open.version };
   else if (message && !unread) {
     const opened = new Set(rows.map((row) => row.line));
@@ -104,5 +126,5 @@ export function bottles(island: Island, log: readonly Logged[]): Bottles {
       .find((thing) => !opened.has(thing.line) && named(island, SEALED)(thing));
     if (sealed) next = { op: "open", line: sealed.line };
   }
-  return { active, read: took.length, open, message, lines, took, next };
+  return { active, read: took.length, open, message, lines, took, stale, next };
 }
