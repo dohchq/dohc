@@ -40,6 +40,46 @@
           },
         ],
       },
+      {
+        tableId: "e1f582ec-49d5-5a66-a4e6-38b011307c47",
+        name: "e1f582ec-49d5-5a66-a4e6-38b011307c47",
+        sqlName: "bottles",
+        primaryKey: "bottle",
+        fields: [
+          {
+            fieldId: "197c62a9-7b80-58cf-893e-a254619964fe",
+            name: "197c62a9-7b80-58cf-893e-a254619964fe",
+            sqlColumn: "bottle",
+            type: "number",
+            required: true,
+            unique: true,
+          },
+          {
+            fieldId: "82a98c6a-f2fc-5be4-9c09-963e5c89f746",
+            name: "82a98c6a-f2fc-5be4-9c09-963e5c89f746",
+            sqlColumn: "line",
+            type: "number",
+            required: true,
+            unique: true,
+          },
+          {
+            fieldId: "01e9ac04-bc5e-5b76-9118-b0bd8c9774cd",
+            name: "01e9ac04-bc5e-5b76-9118-b0bd8c9774cd",
+            sqlColumn: "since",
+            type: "number",
+            required: true,
+            unique: false,
+          },
+          {
+            fieldId: "c495d56a-a573-5333-9f47-95923ab0c268",
+            name: "c495d56a-a573-5333-9f47-95923ab0c268",
+            sqlColumn: "lines",
+            type: "number",
+            required: false,
+            unique: false,
+          },
+        ],
+      },
     ],
     operations: [
       {
@@ -89,6 +129,49 @@
         contract: {
           input: { object: { from: "string", line: "number", to: "string", version: "number" } },
           output: { object: { line: "number", to: "string" } },
+        },
+      },
+      {
+        operationId: "a8db8bad-94b9-5054-8441-ff9a206cbbe0",
+        name: "bottles",
+        label: "Read bottles",
+        tableId: "e1f582ec-49d5-5a66-a4e6-38b011307c47",
+        kind: "read",
+        access: "owner",
+        readOnly: true,
+        fieldIds: [
+          "197c62a9-7b80-58cf-893e-a254619964fe",
+          "82a98c6a-f2fc-5be4-9c09-963e5c89f746",
+          "01e9ac04-bc5e-5b76-9118-b0bd8c9774cd",
+          "c495d56a-a573-5333-9f47-95923ab0c268",
+        ],
+      },
+      {
+        operationId: "27d89b1d-e186-5ffc-ae93-2bfe1fd026b8",
+        name: "open",
+        label: "Open a bottle",
+        tableId: "e1f582ec-49d5-5a66-a4e6-38b011307c47",
+        kind: "action",
+        access: "owner",
+        readOnly: false,
+        fieldIds: [],
+        contract: {
+          input: { object: { line: "number" } },
+          output: { object: { bottle: "number", line: "number" } },
+        },
+      },
+      {
+        operationId: "fcbda8be-3eaf-5c0d-86e0-925278c82af5",
+        name: "empty",
+        label: "Empty a bottle",
+        tableId: "e1f582ec-49d5-5a66-a4e6-38b011307c47",
+        kind: "action",
+        access: "owner",
+        readOnly: false,
+        fieldIds: [],
+        contract: {
+          input: { object: { bottle: "number", line: "number", version: "number" } },
+          output: { object: { bottle: "number", lines: "number" } },
         },
       },
     ],
@@ -679,5 +762,71 @@
       ctx.refuse("hands_full", "The visitor is already carrying something.");
     ctx.db.execute('UPDATE "things" SET "place"=? WHERE "line"=?', [input.to, input.line]);
     return { line: input.line, to: input.to };
+  };
+
+  // The bottles the island has opened, one row each, so a read bottle and its count outlast a reload or a rewrite.
+  // Keep in step with MESSAGES in game/bottles.ts.
+  const BOTTLES = 5;
+  const EMPTY = "empty bottle";
+
+  // Open makes a line the next bottle, whatever it reads later. One is open at a time. Since is the last line then.
+  globalThis.operations.open = (ctx, input) => {
+    ownerOnly(ctx);
+    if (
+      !object(input) ||
+      Object.keys(input).some((key) => key !== "line") ||
+      !Number.isSafeInteger(input.line)
+    )
+      invalid(ctx);
+    const { opened, unread } = ctx.db.query(
+      'SELECT COUNT(*) AS opened, COUNT(*) - COUNT("lines") AS unread FROM "bottles"',
+      [],
+    )[0];
+    if (unread) ctx.refuse("bottle_open", "A bottle is already open.");
+    if (opened >= BOTTLES) ctx.refuse("bottles_read", "Every bottle has been read.");
+    if (!ctx.db.query('SELECT 1 AS found FROM "things" WHERE "line"=?', [input.line]).length)
+      ctx.refuse("not_found", "This record no longer exists. Refresh the table.");
+    const { last } = ctx.db.query('SELECT MAX("line") AS last FROM "things"', [])[0];
+    const bottle = opened + 1;
+    write(ctx, 'INSERT INTO "bottles" ("bottle","line","since") VALUES (?,?,?)', [
+      bottle,
+      input.line,
+      last,
+    ]);
+    return { bottle, line: input.line };
+  };
+
+  // Empty reads the open bottle: its Word becomes "empty bottle" as a rewrite would, and Lines counts the lines
+  // written since it opened. It refuses when the bottle or its line changed after the caller looked.
+  globalThis.operations.empty = (ctx, input) => {
+    ownerOnly(ctx);
+    if (
+      !object(input) ||
+      Object.keys(input).some((key) => !["bottle", "line", "version"].includes(key)) ||
+      ![input.bottle, input.line, input.version].every((value) => Number.isSafeInteger(value))
+    )
+      invalid(ctx);
+    const open = ctx.db.query('SELECT "line","since","lines" FROM "bottles" WHERE "bottle"=?', [
+      input.bottle,
+    ])[0];
+    if (!open || open.line !== input.line || open.lines !== null)
+      ctx.refuse("stale_record", "This bottle changed. Refresh the table.");
+    const thing = ctx.db.query('SELECT "_record_version" FROM "things" WHERE "line"=?', [
+      input.line,
+    ])[0];
+    if (!thing || thing._record_version !== input.version)
+      ctx.refuse("stale_record", "This thing changed before the island could read it.");
+    const { lines } = ctx.db.query('SELECT COUNT(*) AS lines FROM "things" WHERE "line">?', [
+      open.since,
+    ])[0];
+    ctx.db.execute(
+      'UPDATE "things" SET "word"=?,"_record_version"="_record_version"+1 WHERE "line"=?',
+      [EMPTY, input.line],
+    );
+    ctx.db.execute(
+      'UPDATE "bottles" SET "lines"=?,"_record_version"="_record_version"+1 WHERE "bottle"=?',
+      [lines, input.bottle],
+    );
+    return { bottle: input.bottle, lines };
   };
 })();

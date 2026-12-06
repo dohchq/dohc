@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { AppProvider, copyText, useApp, useDatasetQuery, type AppClient } from "dohc/app";
 import worldJson from "./world.json";
 import { createIslandAudio, voiceOf, type IslandAudio, type Sfx } from "./game/audio.ts";
-import { MESSAGES, bottles, type Bottles } from "./game/bottles.ts";
+import { MESSAGES, bottles, type BottleCall, type Bottles, type Logged } from "./game/bottles.ts";
 import { Game, STEP, type Facing, type GameEvent } from "./game/game.ts";
 import {
   BEATS,
@@ -36,6 +36,10 @@ import { has, kindOf, parseWorld, type World } from "./game/world.ts";
 
 const WORD = "2257a409-09a6-54f4-88a0-74069dae9a13";
 const WHERE = "02aada63-86da-54f3-ada1-6934a4b25c2b";
+// The Bottles table's line, since and lines fields.
+const BOTTLE_LINE = "82a98c6a-f2fc-5be4-9c09-963e5c89f746";
+const SINCE = "01e9ac04-bc5e-5b76-9118-b0bd8c9774cd";
+const LINES_TAKEN = "c495d56a-a573-5333-9f47-95923ab0c268";
 
 interface Row {
   readonly id: number;
@@ -96,6 +100,20 @@ function thingsOf(rows: readonly Row[] | undefined): Thing[] | null {
   });
 }
 
+function logOf(rows: readonly Row[] | undefined): Logged[] | null {
+  if (!rows) return null;
+  return rows.flatMap((row) => {
+    const line = row.values[BOTTLE_LINE];
+    const since = row.values[SINCE];
+    const lines = row.values[LINES_TAKEN] ?? null;
+    return typeof line === "number" &&
+      typeof since === "number" &&
+      (lines === null || typeof lines === "number")
+      ? [{ bottle: row.id, line, since, lines }]
+      : [];
+  });
+}
+
 const LAWS_TEXT = JSON.stringify(worldJson);
 const WORLD: World = parseWorld(LAWS_TEXT);
 
@@ -121,6 +139,8 @@ function App() {
   const client = useApp() as Host;
   const query = useDatasetQuery<{ rows: Row[] }>("things", { limit: 100 }, { live: true });
   const things = useMemo(() => thingsOf(query.data?.rows), [query.data]);
+  const logged = useDatasetQuery<{ rows: Row[] }>("bottles", { limit: 100 }, { live: true });
+  const log = useMemo(() => logOf(logged.data?.rows), [logged.data]);
   const canvas = useRef<HTMLCanvasElement>(null);
   const game = useRef<Game | null>(null);
   const audio = useRef<IslandAudio | null>(null);
@@ -174,8 +194,12 @@ function App() {
     scene: "",
     bottles: null as Bottles | null,
     bottleKey: "",
-    kept: null as number | null,
+    log: null as Logged[] | null,
+    // The bottle write in flight, and the last one sent, so a frame never sends the same one twice.
+    asking: false,
+    asked: "",
   });
+  ui.current.log = log;
 
   // Captions: each line stays long enough to read, but the keeper never falls behind the player. A beat's lines
   // wait only while that beat is current, and a newer reaction replaces any older one still waiting.
@@ -493,6 +517,7 @@ function App() {
         barrelBurst: state.barrelBurst,
         camera,
         scale: state.scale,
+        shelf: state.bottles,
       });
     };
     frame = requestAnimationFrame(tick);
@@ -521,8 +546,8 @@ function App() {
         say(reaction("toy", kind.name));
     }
     state.lines = lines;
-    // The island as it loaded, so a solve during a page turn's chain still rings.
-    state.bottles ??= bottles(g.island);
+    // The bottles as they loaded, so a reload doesn't read the open bottle aloud again.
+    if (state.log) state.bottles ??= bottles(g.island, state.log);
     if (!settled) return;
     const before = state.settled;
     state.settled = settled;
@@ -684,17 +709,9 @@ function App() {
   // The card follows the ledger, the keeper reads each bottle as it lands, and a solve rings the bell.
   function watchBottles(settled: Island) {
     const state = ui.current;
+    if (!state.log) return;
     const last = state.bottles;
-    let now = bottles(settled, state.kept);
-    if (state.kept !== null && now.read !== last?.read) {
-      state.kept = null;
-      now = bottles(settled);
-    }
-    // A bottle rewritten into something else stays open, so the card and hints don't ask for a new one.
-    if (last?.open && !now.open && now.read === last.read) {
-      state.kept = last.open.line;
-      now = bottles(settled, state.kept);
-    }
+    const now = bottles(settled, state.log);
     state.bottles = now;
     const key = `${now.active} ${now.read} ${now.open?.line} ${now.lines}`;
     if (key !== state.bottleKey) {
@@ -706,12 +723,38 @@ function App() {
     if (last && now.read > last.read) {
       const solved = BOTTLES[now.read - 1]!.solved;
       say(now.read === MESSAGES.length ? [solved, BOTTLES_DONE] : solved, true);
-      // Counted now, while nothing later can blur where this bottle's lines end.
-      const took = lineCount(now.took[now.read - 1] ?? 0);
-      setResult(`Bottle ${now.read}: ${took}. Par ${MESSAGES[now.read - 1]!.par}.`);
+      const took = now.took[now.read - 1] ?? 0;
+      const par = MESSAGES[now.read - 1]!.par;
+      setResult(
+        `Bottle ${now.read}: ${lineCount(took)}. Par ${par}.${took < par ? " Under par." : ""}`,
+      );
       audio.current?.sfx("bell");
       audio.current?.resolve();
     } else if (now.open && now.open.line !== last?.open?.line) say(BOTTLES[now.read]!.read);
+    askLedger(now.next);
+  }
+
+  // The island opens and empties its bottles through the ledger, one write at a time. A refused write is tried
+  // again after a moment, on whatever the island looks like then.
+  function askLedger(call: BottleCall | null) {
+    const state = ui.current;
+    const key = JSON.stringify(call);
+    if (!call || state.asking || key === state.asked) return;
+    state.asking = true;
+    const { op, ...input } = call;
+    client.invoke(op, input, `${op}:${crypto.randomUUID()}`).then(
+      () => {
+        state.asked = key;
+        state.asking = false;
+      },
+      () => {
+        state.asked = key;
+        state.asking = false;
+        window.setTimeout(() => {
+          if (state.asked === key) state.asked = "";
+        }, 1500);
+      },
+    );
   }
 
   const hint = useCallback(() => {

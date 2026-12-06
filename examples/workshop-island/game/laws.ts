@@ -1,5 +1,3 @@
-import { seaReaction } from "./bottles.ts";
-import { Island } from "./progress.ts";
 import { applyWrite, type Law, type PlayerState, type Thing, type Write } from "./types.ts";
 import {
   CURRENT_TO,
@@ -204,6 +202,4 @@ const LAWS: readonly LawFn[] = [
     const held = island.at("pack")[0];
     return held && island.is(held, "shiny") ? move(held, "ledge", "gull") : null;
   },
-  // 10. The sea reads its bottles: one whose message came true is emptied.
-  (island) => seaReaction(new Island(island.things, island.world)),
 ];

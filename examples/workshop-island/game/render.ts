@@ -14,7 +14,7 @@ import {
   type Facing,
   type TerrainState,
 } from "./art.ts";
-import { bottles } from "./bottles.ts";
+import type { Bottles } from "./bottles.ts";
 import type { Game } from "./game.ts";
 import { HEIGHT, SPOT_TILES, TILE, WIDTH, type Tile } from "./map.ts";
 import type { Island, Light } from "./progress.ts";
@@ -66,6 +66,8 @@ export interface Frame {
   readonly barrelBurst: boolean;
   readonly camera: { readonly x: number; readonly y: number };
   readonly scale: number;
+  // The bottles as the app last read them; a waiting message bobs offshore until a bottle is written.
+  readonly shelf: Bottles | null;
 }
 
 export function effectsFor(step: Step, now: number): Effect[] {
@@ -270,8 +272,8 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   bodies.sort((a, b) => a.y - b.y);
   for (const body of bodies) body.paint();
 
-  const shelf = bottles(island);
-  if (shelf.message && !shelf.open) {
+  const shelf = frame.shelf;
+  if (shelf?.message && !shelf.open && !shelf.next) {
     const at = OFFSHORE[island.region];
     const bob = frame.reducedMotion ? 0 : Math.round(Math.sin(now / 380) * 1.5);
     blit(ctx, sprite("bottle", light), at.x * TILE + 8, at.y * TILE + 8 + bob);

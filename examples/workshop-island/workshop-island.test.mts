@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { EMPTY, MESSAGES, bottles } from "./game/bottles.ts";
+import { EMPTY, MESSAGES, bottles, type Logged } from "./game/bottles.ts";
 import { Game } from "./game/game.ts";
 import { noticeChange, stepReaction } from "./game/keeper.ts";
 import { nextReaction, settle } from "./game/laws.ts";
@@ -34,17 +34,20 @@ function seeds(): Thing[] {
   }));
 }
 
-// A small stand-in for the app: every write commits, then the island settles from the new snapshot.
+// A small stand-in for the app: every write commits, then the island settles from the new snapshot, and the app
+// opens or empties a bottle the way operations.js would.
 class Play {
   things: Thing[];
+  log: Logged[];
   lines: Write[] = [];
   readonly beats: number[] = [];
 
   readonly rules: World;
 
-  constructor(things: Thing[] = seeds(), rules: World = world) {
+  constructor(things: Thing[] = seeds(), rules: World = world, log: Logged[] = []) {
     this.things = things;
     this.rules = rules;
+    this.log = log;
   }
 
   get island(): Island {
@@ -69,7 +72,31 @@ class Play {
     this.lines.push(...result.writes);
     this.things = result.things;
     this.beats.push(this.island.current);
+    const call = bottles(this.island, this.log).next;
+    if (call?.op === "open") {
+      const since = Math.max(...this.things.map((thing) => thing.line));
+      const bottle = this.log.length + 1;
+      this.log = [...this.log, { bottle, line: call.line, since, lines: null }];
+      return this.settled(player);
+    }
+    if (call?.op === "empty") {
+      const read = {
+        kind: "rewrite",
+        line: call.line,
+        version: call.version,
+        word: EMPTY,
+      } as const;
+      this.things = applyWrite(this.things, { ...read, law: "visitor" });
+      const since = this.log.find((row) => row.bottle === call.bottle)!.since;
+      const lines = this.things.filter((thing) => thing.line > since).length;
+      this.log = this.log.map((row) => (row.bottle === call.bottle ? { ...row, lines } : row));
+      return this.settled(player);
+    }
     return this;
+  }
+
+  get shelf() {
+    return bottles(this.island, this.log);
   }
 
   write(word: string): this {
@@ -360,28 +387,31 @@ function morning(): Play {
 }
 
 describe("Workshop Island bottles", () => {
+  // What a reload reads: the same rows from the ledger, and nothing the app held in memory.
+  const reload = (play: Play) =>
+    bottles(
+      new Island(
+        play.things.map((thing) => ({ ...thing })),
+        play.rules,
+      ),
+      play.log.map((row) => ({ ...row })),
+    );
   // Writes a bottle, checks the sea leaves it sealed, and returns its line.
   const arrive = (play: Play, index: number) => {
     play.write("bottle");
     const line = play.things.at(-1)!.line;
-    const now = bottles(play.island);
+    const now = play.shelf;
     expect(now).toMatchObject({ read: index, lines: 0 });
     expect(now.open?.line).toBe(line);
     expect(now.message).toBe(MESSAGES[index]);
     expect(play.thing(line).word).toBe("bottle");
     // A reload reads the same rows and lands on the same bottle.
-    const reloaded = bottles(
-      new Island(
-        play.things.map((thing) => ({ ...thing })),
-        play.rules,
-      ),
-    );
-    expect(reloaded).toEqual(now);
+    expect(reload(play)).toEqual(now);
     return line;
   };
   const solved = (play: Play, line: number, index: number) => {
     expect(play.thing(line).word).toBe(EMPTY);
-    const now = bottles(play.island);
+    const now = play.shelf;
     expect(now.read).toBe(index + 1);
     expect(now.took[index]).toBeLessThanOrEqual(MESSAGES[index]!.par);
   };
@@ -394,13 +424,13 @@ describe("Workshop Island bottles", () => {
 
   it("waits for morning", () => {
     const night = new Play().write("bottle");
-    expect(bottles(night.island)).toMatchObject({ active: false, open: null, message: null });
+    expect(night.shelf).toMatchObject({ active: false, open: null, message: null, next: null });
     expect(night.things.at(-1)!.word).toBe("bottle");
   });
 
   it("plays all five within par, each answer setting up the next", () => {
     const play = morning();
-    expect(bottles(play.island)).toMatchObject({ active: true, read: 0, open: null });
+    expect(play.shelf).toMatchObject({ active: true, read: 0, open: null });
 
     // 1. A light on Gull Rock: a thrown lantern drifts back, a coin the gull carries up becomes one.
     let bottle = arrive(play, 0);
@@ -410,9 +440,9 @@ describe("Workshop Island bottles", () => {
     const coin = throwFrom(play, "coin");
     expect(play.thing(coin).where).toBe("ledge");
     play.rewrite(coin, "lantern");
-    expect(bottles(play.island).took).toEqual([2]);
+    expect(play.shelf.took).toEqual([2]);
     // Par is a target: the same answer without the wrong try is one line.
-    const par = new Play(morning().things, play.rules);
+    const par = morning();
     const first = arrive(par, 0);
     par.rewrite(throwFrom(par, "coin"), "lantern");
     solved(par, first, 0);
@@ -431,6 +461,7 @@ describe("Workshop Island bottles", () => {
         stone: { heavy: true, floats: true, art: "stone" },
         bell: { shiny: true, art: "bell" },
       }),
+      play.log,
     ).settled();
     expect(light.thing(bell).where).toBe("ledge");
     solved(light, bottle, 2);
@@ -448,13 +479,36 @@ describe("Workshop Island bottles", () => {
     expect(light.thing(bottle).where).toBe("islet-shore");
     light.rewrite(bottle, "fish").move(bottle, "pack").move(bottle, "strait-3");
     expect(light.thing(bottle).where).toBe("ledge");
-    // Disguised, it's still the open bottle for a player who saw it go, not a call for a new one.
-    expect(bottles(light.island)).toMatchObject({ read: 4, open: null });
-    expect(bottles(light.island, bottle).open?.line).toBe(bottle);
+    // Disguised, it's still the open bottle, after a reload too, and not a call for a new one.
+    expect(light.shelf).toMatchObject({
+      read: 4,
+      open: { line: bottle, word: "fish" },
+      next: null,
+    });
+    expect(reload(light)).toEqual(light.shelf);
     light.rewrite(bottle, "bottle");
     solved(light, bottle, 4);
-    expect(bottles(light.island)).toMatchObject({ read: 5, open: null, message: null });
-    expect(bottles(light.island).took).toEqual([2, 1, 0, 1, 0]);
+    expect(light.shelf).toMatchObject({ read: 5, open: null, message: null, next: null });
+    expect(light.shelf.took).toEqual([2, 1, 0, 1, 0]);
+    // A score is kept when the bottle is read: lines written afterwards don't change it.
+    light.write("plank").write("bottle");
+    expect(reload(light).took).toEqual([2, 1, 0, 1, 0]);
+  });
+
+  it("counts only bottles the island read, not a word that says empty bottle", () => {
+    const play = morning();
+    const bottle = arrive(play, 0);
+    play.rewrite(LINES.compass, EMPTY).rewrite(bottle, EMPTY);
+    expect(play.shelf).toMatchObject({ read: 0, open: { line: bottle }, next: null });
+    // Written back, it is the same open bottle.
+    play.rewrite(bottle, "bottle");
+    expect(play.shelf).toMatchObject({ read: 0, open: { line: bottle } });
+  });
+
+  it("keeps the Bottles table in step with operations.js", () => {
+    const source = readFileSync(join(here, "operations.js"), "utf8");
+    expect(source).toContain(`const BOTTLES = ${MESSAGES.length};`);
+    expect(source).toContain(`const EMPTY = "${EMPTY}";`);
   });
 
   it("empties a bottle at once when the island already says what it asks", () => {
@@ -464,7 +518,7 @@ describe("Workshop Island bottles", () => {
     // A light already on the rock: the next bottle is answered the moment it lands.
     play.write("bottle");
     expect(play.things.at(-1)!.word).toBe(EMPTY);
-    expect(bottles(play.island)).toMatchObject({ read: 1, took: [0] });
+    expect(play.shelf).toMatchObject({ read: 1, took: [0] });
   });
 });
 

@@ -14,6 +14,7 @@ import { unguardedCollections } from "../testing/collectionsHolder";
 const EXAMPLE_ROOT = resolve(import.meta.dirname, "../../../../examples/workshop-island");
 const WORD = "2257a409-09a6-54f4-88a0-74069dae9a13";
 const WHERE = "02aada63-86da-54f3-ada1-6934a4b25c2b";
+const LINES = "c495d56a-a573-5333-9f47-95923ab0c268";
 const roots: string[] = [];
 const hosts: LocalDatasetHost[] = [];
 
@@ -59,7 +60,7 @@ interface Row {
   values: Record<string, unknown>;
 }
 
-it("stages Workshop Island, and its grant lets the app read, move, and rewrite things but not write them", async () => {
+it("stages Workshop Island, and its grant lets the app move, rewrite, and read bottles but not write things", async () => {
   const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-workshop-island-"));
   roots.push(workspaceRoot);
   await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
@@ -151,6 +152,29 @@ it("stages Workshop Island, and its grant lets the app read, move, and rewrite t
   expect(await line(13)).toMatchObject({
     version: tree.version + 1,
     values: { [WORD]: "big stone" },
+  });
+
+  // A bottle is opened once, then read: its Word empties and its count is kept.
+  await expect(invoke("open", { line: 3 })).resolves.toEqual({ bottle: 1, line: 3 });
+  await expect(invoke("open", { line: 2 })).rejects.toMatchObject({
+    refusal: { code: "bottle_open" },
+  });
+  const shell = await line(3);
+  await expect(
+    invoke("empty", { bottle: 1, line: 3, version: shell.version + 1 }),
+  ).rejects.toMatchObject({ refusal: { code: "stale_record" } });
+  await expect(invoke("empty", { bottle: 1, line: 3, version: shell.version })).resolves.toEqual({
+    bottle: 1,
+    lines: 0,
+  });
+  expect(await line(3)).toMatchObject({
+    version: shell.version + 1,
+    values: { [WORD]: "empty bottle" },
+  });
+  const [read] = (await invoke<{ rows: Row[] }>("bottles", { limit: 100 })).rows;
+  expect(read).toMatchObject({ id: 1, values: { [LINES]: 0 } });
+  await expect(invoke("open", { line: 3 })).rejects.toMatchObject({
+    refusal: { code: "not_unique" },
   });
 
   // Writing a new thing is the person's job: the app's grant leaves it out.
