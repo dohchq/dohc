@@ -328,12 +328,15 @@ export function CollectionPage({
   // the token guards out-of-order responses within it.
   const detailsRequest = useRequestSequence();
   // The default view's records, read alongside the schema. The first query takes it, and uses it
-  // only when it asks for the same records under the same schema request.
+  // only when it asks for the same records under the same schema request, with no workspace
+  // activity from when it was issued until it answered.
   const prefetched = useRef<{
     key: string;
     request: number;
+    activity: number;
     result: Promise<CollectionQueryResult>;
   } | null>(null);
+  const activitySeen = useRef(0);
   const refreshDetails = useCallback(async () => {
     const request = detailsRequest.next();
     try {
@@ -383,11 +386,10 @@ export function CollectionPage({
     async (params: CollectionQueryParams) => {
       const taken = prefetched.current;
       prefetched.current = null;
-      if (
-        taken?.key === JSON.stringify([workspaceId, params]) &&
-        detailsRequest.isCurrent(taken.request)
-      )
-        return taken.result;
+      if (taken?.key === JSON.stringify(params) && detailsRequest.isCurrent(taken.request)) {
+        const early = await taken.result;
+        if (activitySeen.current === taken.activity) return early;
+      }
       // Only index commits confirmed before this query belong to its acknowledgement.
       const acknowledged = new Map(completedEdits.current);
       const landings = collectionFieldWriteLandings();
@@ -425,11 +427,12 @@ export function CollectionPage({
     const result = executor(params);
     result.catch(() => undefined);
     prefetched.current = {
-      key: JSON.stringify([workspaceId, params]),
+      key: JSON.stringify(params),
       request: detailsRequest.current(),
+      activity: activitySeen.current,
       result,
     };
-  }, [workspaceId, collectionPath, executor]);
+  }, [collectionPath, executor]);
   const refreshStore = useCallback(() => {
     invalidateRelationPeekCache(workspaceId, collectionPath);
     return store.refresh();
@@ -620,8 +623,7 @@ export function CollectionPage({
     const prefix = `${collectionPath}/`;
     const automationsPath = `${prefix}${AUTOMATIONS_FILE}`;
     const unsubscribe = bridge().onWorkspaceActivity((event: WorkspaceActivityEvent) => {
-      // Records read before any activity may miss it.
-      prefetched.current = null;
+      activitySeen.current += 1;
       // Another workspace's activity is never this collection's; a
       // scope-free event (logout, registry change) still refreshes.
       if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) {

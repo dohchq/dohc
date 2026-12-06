@@ -1062,6 +1062,23 @@ describe("records read alongside the schema", () => {
     expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(2);
   });
 
+  it("reads again when anything in the workspace changes while the view waits on the early read", async () => {
+    const bridge = makeBridge([]);
+    const early = deferred<QueryCollectionRecordsResult>();
+    bridge.queryCollectionRecords.mockResolvedValue(result("Late"));
+    bridge.queryCollectionRecords.mockReturnValueOnce(early.promise);
+    renderPage(bridge);
+
+    // The columns are drawn, so the view's first query has taken the early read.
+    await screen.findByRole("grid");
+    expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(1);
+    bridge.emitWorkspaceActivity({ workspaceId: "ws-1", paths: ["people/Ana.md"] });
+    await act(async () => early.resolve(result("Early")));
+    expect(await screen.findByText("Late")).toBeDefined();
+    expect(screen.queryByText("Early")).toBeNull();
+    expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(2);
+  });
+
   it("never shows records read for the workspace the page showed before", async () => {
     const bridge = makeBridge([]);
     const first = deferred<QueryCollectionRecordsResult>();
