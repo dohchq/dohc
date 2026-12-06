@@ -7,10 +7,12 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type Dispatch,
   type ReactNode,
   type SetStateAction,
 } from "react";
+import { createPortal } from "react-dom";
 import { ShellErrorReporter } from "../shell/useShellError";
 import { Extension, resolveFocusPosition, type Editor, type JSONContent } from "@tiptap/core";
 import { parseRichdocMarkdown, serializeRichdocBody } from "@dohc/ydoc-projection";
@@ -132,6 +134,12 @@ import {
   type CollaborationExtensions,
 } from "./collaborationExtensions";
 import { makeMermaidPreviewPlugin } from "./mermaidRender";
+import {
+  createVisualBlockStore,
+  focusVisualBlockSource,
+  makeVisualBlockPlugin,
+} from "./visualBlockRender";
+import { VisualBlock } from "../markdown/VisualBlock";
 import {
   FLASH_CLASS,
   OutlinePanel,
@@ -696,6 +704,11 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       onOpenWorkspaceLinkRef.current = onOpenWorkspaceLink ?? null;
     }, [onOpenWorkspaceLink]);
 
+    const visualBlocksStore = useMemo(
+      () => createVisualBlockStore(),
+      [collab?.ydoc, positions, publishSlashState],
+    );
+
     const dohcPlugins = useMemo(
       () =>
         Extension.create({
@@ -763,6 +776,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
               makeCalloutChromePlugin(),
               makeCodeHighlightPlugin(),
               makeMermaidPreviewPlugin(),
+              makeVisualBlockPlugin(visualBlocksStore),
               makeEmptyListItemFocusPlugin(),
               makeInlineAtomPlugin(),
               makeTableControlsPlugin({
@@ -773,7 +787,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
             ];
           },
         }),
-      [collab?.ydoc, positions, publishSlashState],
+      [collab?.ydoc, positions, publishSlashState, visualBlocksStore],
     );
 
     // Cmd/Ctrl+K registered via addKeyboardShortcuts on its own extension —
@@ -1259,6 +1273,11 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       [collabActive, editor, value],
     );
 
+    const visualBlocks = useSyncExternalStore(
+      visualBlocksStore.subscribe,
+      visualBlocksStore.getSnapshot,
+    );
+
     const pickerView = editor ? editor.view : null;
     const pickerState: WikilinkPickerState = acState.active
       ? { open: true, from: acState.from, query: acState.query }
@@ -1370,6 +1389,19 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
             />
           </>
         ) : null}
+        {visualBlocks.map((block) =>
+          createPortal(
+            <VisualBlock
+              language={block.language}
+              source={block.text}
+              workspaceId={workspaceId}
+              debounceMs={block.language === "html-preview" ? 300 : 0}
+              onEditSource={() => focusVisualBlockSource(editor?.view, block.id)}
+            />,
+            block.host,
+            block.id,
+          ),
+        )}
       </div>
     );
   },

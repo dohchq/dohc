@@ -12,6 +12,8 @@ export const CODE_LANGUAGE_OPTIONS = [
   { value: "json", label: "JSON" },
   { value: "markdown", label: "Markdown" },
   { value: "mermaid", label: "Mermaid" },
+  { value: "html-preview", label: "HTML preview" },
+  { value: "svg", label: "SVG" },
   { value: "html", label: "HTML" },
   { value: "css", label: "CSS" },
   { value: "sql", label: "SQL" },

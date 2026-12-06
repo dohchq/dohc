@@ -1,5 +1,5 @@
 import { Play } from "lucide-react";
-import { useContext, useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
 import { ShellErrorReporter, ShellNoticeClear } from "./shell/useShellError";
@@ -15,6 +15,8 @@ export type SandboxedVisualFrameProps = {
   mode: "full" | "inline";
   // false waits for Run preview before any script runs.
   autoRun: boolean;
+  headerLabel?: string;
+  actions?: ReactNode;
   onOpenExternally?: () => void;
   onClose?: () => void;
 };
@@ -125,8 +127,11 @@ export function SandboxedVisualFrame(props: SandboxedVisualFrameProps) {
       {offline || inline ? (
         <div className="flex items-center gap-2 border-b border-line bg-panel-2 px-4 py-1 text-[12px] text-muted">
           <span className="min-w-0 flex-1">
-            {offline ? "This preview is offline. Anything it loads from the web is blocked." : null}
+            {offline
+              ? "This preview is offline. Anything it loads from the web is blocked."
+              : (props.headerLabel ?? null)}
           </span>
+          {props.actions}
           {offline && props.onOpenExternally ? (
             <SecondaryButton size="row" onClick={props.onOpenExternally}>
               Open externally
