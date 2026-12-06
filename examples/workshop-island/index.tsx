@@ -669,6 +669,8 @@ function App() {
       setPointer(state.pointerShown ? beat.pointer! : null);
       // A load past the first beat skips its intro: it was said when the beat began, and may no longer be true.
       const loaded = current > 1 && !before;
+      // The beats before it were said too, so one that comes undone later says its again line.
+      if (loaded) for (let each = 0; each < current; each++) state.introduced.add(each);
       if (state.introduced.has(current)) say(beat.again, false, current);
       else if (state.barrelBurst) {
         state.introduced.add(current);
@@ -1156,6 +1158,12 @@ function BottleCard(props: {
         <p className="island-bottle-count">
           {changeCount(changes)} so far. Par {message.par}.
         </p>
+        {read === 0 && (
+          <p className="island-bottle-count">
+            Writing or rewriting a line is a change, and so is an Undo. Moving things and changing
+            laws are free.
+          </p>
+        )}
       </div>
     );
   if (read >= MESSAGES.length)

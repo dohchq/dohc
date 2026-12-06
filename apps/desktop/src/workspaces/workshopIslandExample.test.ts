@@ -227,6 +227,14 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, and read b
   await invoke("rewrite", {
     id: 3,
     expectedVersion: shell.version + 1,
+    values: { [WORD]: "An empty bottle" },
+  });
+  await expect(invoke("open", { line: 3 })).rejects.toMatchObject({
+    refusal: { message: "Only a bottle opens." },
+  });
+  await invoke("rewrite", {
+    id: 3,
+    expectedVersion: shell.version + 2,
     values: { [WORD]: "bottle" },
   });
   await expect(invoke("open", { line: 3 })).rejects.toMatchObject({

@@ -822,14 +822,29 @@
   // Keep in step with MESSAGES in game/bottles.ts.
   const BOTTLES = 5;
   const EMPTY = "empty bottle";
-  // The game reads "A Bottle!" or "half empty bottle" by its last word (kindOf in game/world.ts), so either opens
-  // here too. Only "empty bottle" itself is the empty, so Open is never stricter than the game.
+  // The game skips these leading words (ARTICLES in game/world.ts), then reads "A Bottle!" or "half empty bottle" by
+  // its last word, so either opens here too. Only "empty bottle" itself, such as "an empty bottle", is the empty, so
+  // Open is no stricter than the game and no looser.
+  const ARTICLES = [
+    "a",
+    "an",
+    "the",
+    "some",
+    "my",
+    "your",
+    "one",
+    "another",
+    "big",
+    "small",
+    "little",
+  ];
   function sealed(word) {
     const words = word
       .toLowerCase()
       .replace(/[^\p{L}\p{N}\s-]/gu, " ")
       .trim()
       .split(/\s+/);
+    while (words.length > 1 && ARTICLES.includes(words[0])) words.shift();
     const name = words.join(" ");
     return /^bottles?$/.test(words.at(-1)) && name !== EMPTY && name !== `${EMPTY}s`;
   }
