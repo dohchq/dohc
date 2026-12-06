@@ -150,9 +150,9 @@ function shifted(rgb: Rgb, light: Light): Rgb {
       return [r + 6, g + 6, b + 8];
     }
     case "morning": {
-      // Clear gold from the east.
-      const [r, g, b] = saturate(rgb, 1.12);
-      return [r * 1.07 + 16, g * 0.99 + 7, b * 0.84 - 4];
+      // Soft gold from the east.
+      const [r, g, b] = saturate(rgb, 0.96);
+      return [r * 1.02 + 14, g * 0.97 + 10, b * 0.88 + 8];
     }
   }
 }

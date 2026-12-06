@@ -471,10 +471,14 @@ function App() {
       const ahead = state.reducedMotion ? 0 : 16;
       state.lead.x += (facing.x * ahead - state.lead.x) * lean;
       state.lead.y += (facing.y * ahead - state.lead.y) * lean;
-      const target = focus
-        ? { x: (you.x + focus.x * 2) / 3, y: (you.y + focus.y * 2) / 3 }
-        : { x: you.x + state.lead.x, y: you.y + state.lead.y };
-      const ease = state.reducedMotion ? 1 : 1 - Math.exp(-dt / 220);
+      // The ending draws the view slowly out toward the beacon and the sea it lights.
+      const ending = state.endingAt !== null;
+      const target = ending
+        ? { x: (you.x + 620) / 2, y: (you.y + 40) / 2 }
+        : focus
+          ? { x: (you.x + focus.x * 2) / 3, y: (you.y + focus.y * 2) / 3 }
+          : { x: you.x + state.lead.x, y: you.y + state.lead.y };
+      const ease = state.reducedMotion ? 1 : 1 - Math.exp(-dt / (ending ? 900 : 220));
       state.camera.x += (target.x - state.camera.x) * ease;
       state.camera.y += (target.y - state.camera.y) * ease;
       // Shake follows the square of the trauma left, and fades on real time even while the island holds still.

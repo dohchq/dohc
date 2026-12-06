@@ -285,7 +285,9 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   const sign = (effect: Effect) => effect.kind === "mark" || effect.kind === "nope";
   for (const effect of frame.effects)
     if (!sign(effect)) drawEffect(ctx, effect, now, light, frame.reducedMotion);
+  drawFog(ctx, light, now, frame.reducedMotion);
   drawLight(ctx, island, game.shown, light, now, frame.reducedMotion, { left, top, width, height });
+  drawBeam(ctx, island, light, now, frame.reducedMotion);
   for (const effect of frame.effects)
     if (sign(effect)) drawEffect(ctx, effect, now, light, frame.reducedMotion);
   // The focus ring stays; its label shows only when it says what E would pick up.
@@ -613,6 +615,67 @@ function drawLight(
   }
   ctx.globalCompositeOperation = "source-over";
   ctx.globalAlpha = 1;
+}
+
+// The fog bank beyond the islet, in tiles and a radius in pixels: where the aimed beacon looks, and the way home.
+const FOG: readonly (readonly [number, number, number])[] = [
+  [39, 2, 40],
+  [42, 4, 48],
+  [38, 6, 34],
+  [42, 8, 40],
+  [40, 10, 30],
+  [43, 1, 36],
+];
+
+// How far the morning has come in, eased, 0 to 1. Reduced motion shows where it ends.
+function sunrise(light: Light, now: number, still: boolean): number {
+  if (light !== "morning") return 0;
+  const t = still ? 1 : faded(now);
+  return t * t * (3 - 2 * t);
+}
+
+// The fog sits all night, lies under the night wash, and lifts and drifts off east as the morning comes in.
+function drawFog(ctx: CanvasRenderingContext2D, light: Light, now: number, still: boolean): void {
+  const lift = sunrise(light, now, still);
+  if (lift >= 1) return;
+  const puff = glow("228,233,240");
+  FOG.forEach(([tx, ty, r], i) => {
+    const drift = still ? 0 : Math.sin(now / 2600 + i * 1.9) * 4;
+    const x = tx * TILE + drift + lift * 70;
+    const y = ty * TILE - lift * 30;
+    ctx.globalAlpha = 0.55 * (1 - lift);
+    ctx.drawImage(puff, x - r, y - r, r * 2, r * 2);
+  });
+  ctx.globalAlpha = 1;
+}
+
+// A guiding beacon in the morning draws its line of light out across the sea, toward where the fog was.
+function drawBeam(
+  ctx: CanvasRenderingContext2D,
+  island: Island,
+  light: Light,
+  now: number,
+  still: boolean,
+): void {
+  if (!island.beacon.guiding || light !== "morning") return;
+  const length = 30 + 280 * sunrise(light, now, still);
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  ctx.translate(SPOT_TILES.beacon.x * TILE + 22, 2 * TILE + 8);
+  ctx.rotate(-0.18);
+  const ray = ctx.createLinearGradient(0, 0, length, 0);
+  ray.addColorStop(0, "rgba(255,226,150,0.55)");
+  ray.addColorStop(0.6, "rgba(255,214,130,0.25)");
+  ray.addColorStop(1, "rgba(255,214,130,0)");
+  ctx.fillStyle = ray;
+  ctx.beginPath();
+  ctx.moveTo(0, -2);
+  ctx.lineTo(length, -9);
+  ctx.lineTo(length, 9);
+  ctx.lineTo(0, 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
 }
 
 // Where fireflies hang at night, in tiles: the yard's long grass, the old garden, the islet, the south meadow.
