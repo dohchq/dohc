@@ -1,3 +1,4 @@
+import { isRecord } from "@dohc/workspace-core/records";
 import { isChatShareAccessValue } from "@dohc/security-contract/share-grant";
 import { recordedShareSelector, sharePinAtStatedLevel } from "./shareViewRecords";
 import type { ShareViewSelector } from "./shareViewInfo";
@@ -22,10 +23,6 @@ export interface ReceivedShareListing {
   received: ReadonlySet<string>;
   removed: readonly ConfirmedShareRemoval[];
   statedFileSelectors: ReadonlyMap<string, ShareViewSelector>;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**

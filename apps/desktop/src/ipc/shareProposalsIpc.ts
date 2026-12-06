@@ -25,11 +25,8 @@ import { requireCredentials } from "../workspaces/credentialScopedOperation";
 import { workspaceRemoteMatchesCredentials } from "../workspaces/chatRelayIdentity";
 import { relayUrlsMatch } from "../workspaces/syncCode";
 import { assertShareChangesJournalable } from "../workspaces/shareViewRecords";
-import {
-  relayApiFetch,
-  relayFetchWithTimeout,
-  RELAY_FETCH_TIMEOUT_MS,
-} from "../workspaces/sharedChannels";
+import { relayFetchWithTimeout, RELAY_FETCH_TIMEOUT_MS } from "../workspaces/sharedChannels";
+import { relayRequest } from "../workspaces/relayRequest";
 import { WORKSPACE_TEXT_EDITOR_MAX_BYTES } from "../workspaces/workspaceTextLimits";
 import {
   RelayConflictError,
@@ -350,12 +347,11 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
     if (op.operation === "delete" || !op.afterBlobSha256) return null;
     if (op.afterContentKind !== "text") return null;
     try {
-      const response = await (relay.fetch ?? relayApiFetch())(
-        `${relay.baseUrl}/sync/${encodeURIComponent(workspaceId)}/blobs/` +
-          encodeURIComponent(op.afterBlobSha256),
-        { headers: { authorization: `Bearer ${relay.token}` } },
-      );
-      if (!response.ok) return null;
+      const response = await relayRequest({
+        relay,
+        path: `/sync/${encodeURIComponent(workspaceId)}/blobs/${encodeURIComponent(op.afterBlobSha256)}`,
+        label: "Proposed change read",
+      });
       const bytes = await response.arrayBuffer();
       // The bound the CONTRACT enforces on this very field, not a larger one
       // from somewhere else. `incomingText` is validated by

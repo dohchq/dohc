@@ -1,3 +1,4 @@
+import { isRecord } from "@dohc/workspace-core/records";
 import { SharedFileReadOnlyError } from "@dohc/workspace-contracts/relay";
 import { recordedShareSelector } from "./shareViewRecords";
 import type { ShareViewSelector } from "./shareViewInfo";
@@ -20,10 +21,6 @@ import type { ListedReach } from "@dohc/security-contract/listed-reach";
 // outright rather than answering an empty list. Both rules live here rather
 // than inside main's IPC closure so the tests that prove them drive the real
 // thing.
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /**
  * What a recipient needs to reach the proposal routes: the share it is a view

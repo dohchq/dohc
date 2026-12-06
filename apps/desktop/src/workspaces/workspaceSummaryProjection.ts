@@ -1,3 +1,4 @@
+import { isRecord } from "@dohc/workspace-core/records";
 import { normalizeShareLabel } from "@dohc/security-contract/share-labels";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import { ShareSkippedOpsSummary, WorkspaceSummary } from "../ipc/bridgeContract";
@@ -35,10 +36,6 @@ import { storedShareViewReach } from "./shareViewReach";
 // Damage to the workspace itself still throws, and the refusal screen shows
 // it (see `nativeWorkspaceSummaries`). Hiding a workspace would be a silent,
 // unrecoverable answer to a fault the user needs to be told about.
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 // Every field carried into a damaged shape has to satisfy the schema that
 // shape is parsed against. Twice now, a value the schema refused turned the

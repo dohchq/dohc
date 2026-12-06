@@ -1,3 +1,4 @@
+import { isRecord } from "@dohc/workspace-core/records";
 import { join } from "node:path";
 import {
   RelayUnauthorizedError,
@@ -112,10 +113,6 @@ export interface ShareMountCommands<WorkspaceSummary> {
     assertCurrent(): void;
   }): Promise<{ workspace: WorkspaceSummary; folderLeft?: true }>;
   filesLifecycle: ShareMountFilesLifecycle;
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 type ShareMountLifecycleTarget =
@@ -422,7 +419,7 @@ export function createShareMountCommands<WorkspaceSummary>(
         let mounts = dependencies.readMounts(workspace.workspaceId);
         if (
           dependencies.recheckRemovedShares &&
-          mounts.some((mount) => record(mount) && mount.ended === true)
+          mounts.some((mount) => isRecord(mount) && mount.ended === true)
         ) {
           await dependencies.recheckRemovedShares(workspace.workspaceId);
           assertCurrent();
@@ -430,7 +427,7 @@ export function createShareMountCommands<WorkspaceSummary>(
         }
         const credentials = mounts.some(
           (mount) =>
-            record(mount) &&
+            isRecord(mount) &&
             !mount.ended &&
             mount.recipientUserId &&
             !receivedReferencePin(mount.receivedIdentity),
@@ -454,7 +451,7 @@ export function createShareMountCommands<WorkspaceSummary>(
             "errorKind" | "collisionRecordQuarantined" | "unjournalablePaths"
           >,
         ): void => {
-          if (!record(mount)) return;
+          if (!isRecord(mount)) return;
           const row = shareMountResultRow({
             shareId: mount.shareId,
             label: mount.label,
@@ -571,7 +568,7 @@ export function createShareMountCommands<WorkspaceSummary>(
             throw new Error("This share is not added to this workspace.");
           }
           const ended = registeredMounts.some(
-            (mount) => record(mount) && mount.shareId === shareId && mount.ended === true,
+            (mount) => isRecord(mount) && mount.shareId === shareId && mount.ended === true,
           );
           if (removal.kind === "registry-only") {
             await dependencies

@@ -1,3 +1,4 @@
+import { isRecord } from "@dohc/workspace-core/records";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import { recordedShareSelector } from "./shareViewRecords";
 
@@ -22,10 +23,6 @@ import { recordedShareSelector } from "./shareViewRecords";
 // A stored `null` is present. It is a share-view field that lost its value,
 // not a workspace that never had one. Do not read it with `?? null`, which
 // reads the two as the same thing.
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /**
  * Whether the entry claims to be a share view at all.

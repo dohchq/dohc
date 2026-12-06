@@ -196,7 +196,7 @@ function escapeMarkdownLabel(value: string): string {
   return sanitizeInboxSingleLine(value, 160).replace(/[\\[\]()`]/gu, "\\$&") || "attachment";
 }
 
-function encodeMarkdownTarget(relativePath: string): string {
+export function encodeMarkdownTarget(relativePath: string): string {
   return relativePath
     .split("/")
     .map((segment) => encodeURIComponent(segment).replace(/\(/gu, "%28").replace(/\)/gu, "%29"))
