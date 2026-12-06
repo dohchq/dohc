@@ -1,4 +1,5 @@
 import {
+  activityAffectsFiles,
   activityPathsAffectWorkspaceListing,
   isWorkspaceVisibilityPolicyPath,
   type WorkspacePathListing,
@@ -201,7 +202,7 @@ export class WorkspaceFileListingCache {
       this.#listings.clear();
       return;
     }
-    if (event.pathSetChanged === false) return;
+    if (event.pathSetChanged === false || !activityAffectsFiles(event)) return;
     if (
       !event.paths?.length ||
       activityPathsAffectWorkspaceListing(

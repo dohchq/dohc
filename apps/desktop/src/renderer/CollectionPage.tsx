@@ -52,7 +52,7 @@ import type {
   OptionColor,
   ViewDefinition,
 } from "@dohc/workspace-contracts";
-import type { WorkspaceActivityEvent } from "../ipc/bridgeContract";
+import { activityAffectsFiles, type WorkspaceActivityEvent } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
 import { createActivityCoalescer } from "./workspaceActivityCoalescer";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
@@ -633,6 +633,7 @@ export function CollectionPage({
       if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) {
         return;
       }
+      if (!activityAffectsFiles(event)) return;
       if (
         event.paths?.length &&
         !event.paths.some((path) => path === collectionPath || path.startsWith(prefix))

@@ -66,6 +66,7 @@ import type {
   GetWorkspaceUiStateResult,
 } from "../ipc/bridgeContract";
 import {
+  activityAffectsFiles,
   activityPathsAffectWorkspaceListing,
   isWorkspaceVisibilityPolicyPath,
   ENGINE_STORE_BACKUP_DIR,
@@ -7268,9 +7269,15 @@ function WorkspaceShell(props: {
     // The collections list rides the same cadence: one cheap index read per
     // quieted burst, latest-wins inside refreshCollections.
     let filesRefreshMode: "skip" | "cached" | "full" = "skip";
+    // A chat-only burst, such as an agent's CLI posts, re-reads only the cloud status.
+    let burstAffectsFiles = false;
     const coalescer = createActivityCoalescer(() => {
       const mode = filesRefreshMode;
+      const affectsFiles = burstAffectsFiles;
       filesRefreshMode = "skip";
+      burstAffectsFiles = false;
+      readCloudStatusAgainIfBusy();
+      if (!affectsFiles) return;
       if (mode !== "skip" || !hasCommittedListing()) {
         void refreshFiles(mode === "full" ? {} : { allowCached: true }).catch((error) => {
           if (!workspaceAdmission.superseded)
@@ -7281,7 +7288,6 @@ function WorkspaceShell(props: {
         if (!workspaceAdmission.superseded)
           reportShellError("dohc could not refresh History.", error);
       });
-      readCloudStatusAgainIfBusy();
       if (!shareView || shareViewReadsCollections) void refreshCollections();
       if (!shareView) {
         void refreshDatasets().catch((error) => {
@@ -7307,6 +7313,11 @@ function WorkspaceShell(props: {
         clearIdentity(`live-stop-waiting:${workspaceId}:${event.liveDocumentStopped}`);
         setLiveStopsFinished((count) => count + 1);
       }
+      if (!activityAffectsFiles(event)) {
+        coalescer.schedule();
+        return;
+      }
+      burstAffectsFiles = true;
       const paths = event.workspaceId === workspaceId ? event.paths : undefined;
       if (
         event.workspaceId === workspaceId &&

@@ -51,6 +51,7 @@ import {
 } from "./workspaces/outageTypingRecovery";
 import { actOnTypingCopy, type TypingCopyResult } from "./workspaces/typingRecoveryActions";
 import {
+  activityAffectsFiles,
   appViewOperations,
   appPreviewOperations,
   engineStoreRefusalRecovery,
@@ -1618,6 +1619,7 @@ function sendRendererActivity(scope?: WorkspaceActivityScope): void {
         scope = {
           workspaceId: workspace.workspaceId,
           ...(scope.summaryChanged ? { summaryChanged: true } : {}),
+          ...(scope.chatChanged ? { chatChanged: true } : {}),
           ...(scope.pathSetChanged !== undefined ? { pathSetChanged: scope.pathSetChanged } : {}),
           ...(scope.paths
             ? { paths: scope.paths.map((path) => `shared-with-me/${mount.label}/${path}`) }
@@ -1629,7 +1631,7 @@ function sendRendererActivity(scope?: WorkspaceActivityScope): void {
   }
   const activityEvent = workspaceActivityPayload(scope);
   workspaceFileListings.invalidate(activityEvent);
-  invalidateDatasetAddresses(activityEvent);
+  if (activityAffectsFiles(activityEvent)) invalidateDatasetAddresses(activityEvent);
   broadcastWorkspaceActivity({
     windows: BrowserWindow.getAllWindows(),
     activeWorkspaceIdOf: (webContentsId) => {

@@ -44,6 +44,7 @@ import type {
   WorkspaceVersionFileChange,
   WorkspaceVersionRecord,
 } from "../../ipc/bridgeContract";
+import { activityAffectsFiles } from "../../ipc/bridgeContract";
 import { exceedsUtf8Bytes } from "../../workspaces/workspaceTextLimits";
 import { bridge } from "../bridge";
 import { Overlay } from "../Overlay";
@@ -2510,7 +2511,7 @@ export function ConflictReviewDialog(props: {
     });
     const unsubscribe = bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
-      if (event.paths?.length) return;
+      if (event.paths?.length || !activityAffectsFiles(event)) return;
       refresh.schedule();
     });
     return () => {

@@ -427,7 +427,7 @@ interface DesktopCliServerDependencies<State> {
   stateDir(): string;
   localUserDisplayName(): string;
   localPersonId(): string;
-  notifyRenderer(input: { workspaceId: string; chatChanged?: true }): void;
+  notifyRenderer(input: { workspaceId: string; chatChanged?: true; paths?: string[] }): void;
   notifyNoticesChanged(): void;
   // The signed-in person's Notices rows that open in one workspace.
   notices(workspaceId: string): Promise<AgentNotice[]>;
@@ -1752,8 +1752,12 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       // here. Some CLI writes, such as provisioning General, skip chatWrites,
       // so this queues cloud sync too. The sync engine debounces a second
       // queue after a chatWrites write into one pass.
-      onWrite: (workspace) => {
-        notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
+      onWrite: (workspace, change) => {
+        notifyRenderer({
+          workspaceId: workspace.workspaceId,
+          chatChanged: true,
+          ...(change === "chat" ? { paths: [] } : {}),
+        });
         activity.queueCloudSync(workspace.workspaceId);
       },
       // No renderer poll runs the sync pass on the CLI's or MCP's behalf:

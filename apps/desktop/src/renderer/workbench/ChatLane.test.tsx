@@ -100,6 +100,17 @@ describe("ChatLane", () => {
     expect(await screen.findByText("New revision")).toBeTruthy();
   });
 
+  it("shows an agent's post made through the CLI, which changes no file", async () => {
+    render(lane());
+    await screen.findByText("Old message");
+    bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 1 });
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [message({ body: "From the CLI" })],
+    });
+    await act(async () => activity({ workspaceId: "workspace-a", chatChanged: true, paths: [] }));
+    expect(await screen.findByText("From the CLI")).toBeTruthy();
+  });
+
   it("retries a failed content read without treating its revision as painted", async () => {
     render(lane());
     await screen.findByText("Old message");

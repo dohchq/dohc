@@ -1,4 +1,4 @@
-import type { ReadOnlyTransitionCause } from "../../ipc/bridgeContract";
+import { activityAffectsFiles, type ReadOnlyTransitionCause } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { rearmDesktopAdmission } from "./rearmDesktopAdmission";
 import type { SharedDocumentOpenState } from "../../ipc/sharedDocumentOpenState";
@@ -168,6 +168,7 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
       bridge().onWorkspaceActivity?.((event) => {
         if (event.workspaceId !== undefined && event.workspaceId !== input.workspaceId) return;
         if (event.paths?.length && !event.paths.includes(input.path)) return;
+        if (!activityAffectsFiles(event)) return;
         activityRevision.current++;
         if (waiting.current) setDeliveryRetry((value) => value + 1);
       }),

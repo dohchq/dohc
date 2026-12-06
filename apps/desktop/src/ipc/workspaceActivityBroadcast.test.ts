@@ -3,6 +3,7 @@ import {
   broadcastWorkspaceActivity,
   coalesceWorkspaceActivity,
   sendToWorkspaceWindows,
+  type WorkspaceActivityScope,
 } from "./workspaceActivityBroadcast";
 import { CHANNELS } from "./channels";
 
@@ -200,5 +201,58 @@ describe("broadcastWorkspaceActivity", () => {
     expect(win.webContents.send).toHaveBeenNthCalledWith(2, CHANNELS.workspaceActivity, {
       workspaceId: "ws",
     });
+  });
+});
+
+describe("chat-only activity", () => {
+  const chat = { workspaceId: "ws-a", chatChanged: true, paths: [] } as const;
+  async function merged(first: WorkspaceActivityScope, second: WorkspaceActivityScope) {
+    vi.useFakeTimers();
+    try {
+      const send = vi.fn();
+      const notify = coalesceWorkspaceActivity(send);
+      notify(first);
+      notify(second);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(send).toHaveBeenCalledOnce();
+      return send.mock.calls[0]![0] as WorkspaceActivityScope;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it("travels as an empty path list, also when merged", async () => {
+    expect(await merged(chat, chat)).toEqual({ workspaceId: "ws-a", paths: [], chatChanged: true });
+    const win = fakeWindow(1);
+    broadcastWorkspaceActivity({ windows: [win], activeWorkspaceIdOf: () => "ws-a", scope: chat });
+    expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith(CHANNELS.workspaceActivity, {
+      workspaceId: "ws-a",
+      paths: [],
+      chatChanged: true,
+    });
+  });
+
+  it.each([true, false])(
+    "keeps a content-only edit's path set unchanged (chat first: %s)",
+    async (chatFirst) => {
+      const edit = { workspaceId: "ws-a", paths: ["note.md"], pathSetChanged: false };
+      expect(await merged(chatFirst ? chat : edit, chatFirst ? edit : chat)).toEqual({
+        ...edit,
+        chatChanged: true,
+      });
+    },
+  );
+
+  it.each([true, false])("keeps a file event's paths (chat first: %s)", async (chatFirst) => {
+    const file = { workspaceId: "ws-a", paths: ["note.md"] };
+    expect(await merged(chatFirst ? chat : file, chatFirst ? file : chat)).toEqual({
+      ...file,
+      chatChanged: true,
+    });
+  });
+
+  it.each([true, false])("stays broad beside a broad event (chat first: %s)", async (chatFirst) => {
+    const broad = { workspaceId: "ws-a", chatChanged: true } as const;
+    expect(await merged(chatFirst ? chat : broad, chatFirst ? broad : chat)).toEqual(broad);
   });
 });

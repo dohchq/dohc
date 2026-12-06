@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 // The label alone, so the document view does not load the table and board code.
 import { recordLabel } from "@dohc/collection-views/record-label";
 import type { CollectionRecord } from "@dohc/workspace-contracts";
+import { activityAffectsFiles } from "../../ipc/bridgeContract";
 import { isWorkspaceUpdatingError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { TOPMATTER_MEASURE, TOPMATTER_ROW } from "../pageTopmatter";
@@ -88,6 +89,7 @@ export function RecordButtonsRow(props: {
     };
     const unsubscribe = bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
+      if (!activityAffectsFiles(event)) return;
       const paths = event.paths ?? [];
       const buttonsChanged = paths.length === 0 || paths.some(decides);
       if (!buttonsChanged && !paths.includes(path)) return;

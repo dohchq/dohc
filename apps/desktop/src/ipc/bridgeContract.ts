@@ -4639,6 +4639,11 @@ export function activityPathsAffectWorkspaceListing(
   );
 }
 
+// `chatChanged` with an empty path list means only chat changed, as for an agent's CLI post.
+export function activityAffectsFiles(event: { chatChanged?: true; paths?: readonly string[] }) {
+  return !(event.chatChanged && event.paths?.length === 0);
+}
+
 export function isWorkspaceVisibilityPolicyPath(path: string, platform: NodeJS.Platform): boolean {
   return (platform === "win32" ? path.toLowerCase() : path) === ".dohc/visibility.toml";
 }

@@ -278,6 +278,7 @@ describe("CLI socket server", () => {
   let server: CliServerHandle | null;
   let token: string;
   let calls: CallCounts;
+  let writeChanges: Array<"chat" | "any">;
   let writeTargets: Array<{ channelId: string } | { threadId: string } | undefined>;
   let readTargets: Array<{ channelId: string } | { threadId: string } | undefined>;
   // Lets an individual test simulate what a real sync pass would have pulled,
@@ -494,6 +495,7 @@ describe("CLI socket server", () => {
       writes: 0,
       reads: 0,
     };
+    writeChanges = [];
     chatRow = { remote: { serverUrl: "https://cloud.test", ownerUserId: "verified-user-id" } };
     writeTargets = [];
     readTargets = [];
@@ -605,8 +607,9 @@ describe("CLI socket server", () => {
             }
           : null;
       },
-      async onWrite() {
+      async onWrite(_workspace, change) {
         calls.writes += 1;
+        writeChanges.push(change);
       },
       async onRead(_workspace, target) {
         calls.reads += 1;
@@ -5891,6 +5894,55 @@ describe("CLI socket server", () => {
         threadId: opened.thread.id,
       }),
     ).toHaveLength(1);
+  });
+
+  it("reports posts, replies, and reactions as chat-only writes, and every other write as any", async () => {
+    const opened = await post({ actor: "agent", body: "Choose a path", needsDecision: true });
+    // Provisioning General reports on its own, before the post.
+    expect(writeChanges).toEqual(["any", "chat"]);
+    writeChanges = [];
+    await post({ actor: "agent", body: "Second post" });
+    const reply = { cwd: workspaceRoot, thread: opened.threadId, attachments: [] };
+    await invoke("reply", { ...reply, actor: "agent", needsDecision: false, body: "Noted" });
+    await invoke("react", {
+      cwd: workspaceRoot,
+      actor: "agent",
+      message: opened.messageId,
+      emoji: "👍",
+    });
+    expect(writeChanges).toEqual(["chat", "chat", "chat"]);
+    writeChanges = [];
+
+    await invoke("reply", {
+      ...reply,
+      actor: "human",
+      needsDecision: false,
+      resolve: opened.messageId,
+      body: "This one",
+    });
+    context.writeFiles = async (files) => ({ ok: true, written: files.map((file) => file.path) });
+    await invoke("fileWrite", {
+      cwd: workspaceRoot,
+      actor: "agent",
+      requestId: "write",
+      files: [{ path: "plan.md", contentBase64: "eA==" }],
+    });
+    context.movePath = async () => ({
+      ok: true,
+      fromPath: "plan.md",
+      toPath: "trip.md",
+      operationId: "dohc-operation:11111111-1111-4111-8111-111111111111",
+      undo: { available: true },
+    });
+    context.deletePath = vi.fn();
+    await invoke("fileMove", {
+      cwd: workspaceRoot,
+      actor: "agent",
+      requestId: "move",
+      fromPath: "plan.md",
+      toPath: "trip.md",
+    });
+    expect(writeChanges).toEqual(["any", "any", "any"]);
   });
 
   it("posts the reply but keeps the decision open when access changes during send", async () => {

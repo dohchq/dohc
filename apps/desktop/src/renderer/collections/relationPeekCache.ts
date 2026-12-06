@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { CollectionRecord, CollectionSchema } from "@dohc/workspace-contracts";
-import type { WorkspaceActivityEvent } from "../../ipc/bridgeContract";
+import { activityAffectsFiles, type WorkspaceActivityEvent } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import type { WorkspaceSession } from "../workspace/workspaceSession";
 import type { RecordPlace } from "./findCollectionRecord";
@@ -89,6 +89,7 @@ function ensureActivitySubscription(): void {
     if (typeof subscribe !== "function") return;
     unsubscribeActivity = subscribe((event: WorkspaceActivityEvent) => {
       if (event.workspaceId === undefined) return invalidateRelationPeekCache();
+      if (!activityAffectsFiles(event)) return;
       const paths = event.paths;
       if (!paths?.length || paths.some((p) => POLICY_PATHS.has(p)))
         return invalidateRelationPeekCache(event.workspaceId);

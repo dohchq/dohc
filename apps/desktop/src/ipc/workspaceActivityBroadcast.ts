@@ -1,4 +1,8 @@
-import { MAX_ACTIVITY_EVENT_PATHS, type WorkspaceActivityEvent } from "./bridgeContract";
+import {
+  activityAffectsFiles,
+  MAX_ACTIVITY_EVENT_PATHS,
+  type WorkspaceActivityEvent,
+} from "./bridgeContract";
 import { CHANNELS } from "./channels";
 
 // What a call site knows about the activity it reports. `workspaceId` scopes
@@ -22,7 +26,10 @@ export function coalesceWorkspaceActivity(
   let global = false;
   const pending = new Map<
     string,
-    Omit<WorkspaceActivityScope, "workspaceId" | "paths"> & { paths: Set<string> | null }
+    Omit<WorkspaceActivityScope, "workspaceId" | "paths"> & {
+      paths: Set<string> | null;
+      chatOnly: boolean;
+    }
   >();
   const flush = () => {
     timer = undefined;
@@ -36,7 +43,7 @@ export function coalesceWorkspaceActivity(
     for (const [workspaceId, entry] of scopes)
       send({
         workspaceId,
-        ...(entry.paths?.size ? { paths: [...entry.paths] } : {}),
+        ...(entry.chatOnly ? { paths: [] } : entry.paths?.size ? { paths: [...entry.paths] } : {}),
         ...(entry.pathSetChanged !== undefined ? { pathSetChanged: entry.pathSetChanged } : {}),
         ...(entry.summaryChanged ? { summaryChanged: true } : {}),
         ...(entry.chatChanged ? { chatChanged: true } : {}),
@@ -45,11 +52,15 @@ export function coalesceWorkspaceActivity(
   return (scope?: WorkspaceActivityScope): void => {
     if (!scope) global = true;
     else {
+      const affectsFiles = activityAffectsFiles(scope);
       let entry = pending.get(scope.workspaceId);
       if (!entry) {
-        entry = { paths: new Set(), pathSetChanged: scope.pathSetChanged };
+        entry = { paths: new Set(), pathSetChanged: scope.pathSetChanged, chatOnly: !affectsFiles };
         pending.set(scope.workspaceId, entry);
-      } else if (entry.pathSetChanged !== undefined) {
+      } else if (affectsFiles && entry.chatOnly) {
+        entry.chatOnly = false;
+        entry.pathSetChanged = scope.pathSetChanged;
+      } else if (affectsFiles && entry.pathSetChanged !== undefined) {
         entry.pathSetChanged =
           scope.pathSetChanged === undefined
             ? undefined
@@ -57,7 +68,7 @@ export function coalesceWorkspaceActivity(
       }
       if (scope.summaryChanged) entry.summaryChanged = true;
       if (scope.chatChanged) entry.chatChanged = true;
-      if (!scope.paths?.length) entry.paths = null;
+      if (affectsFiles && !scope.paths?.length) entry.paths = null;
       if (entry.paths && scope.paths)
         for (const path of scope.paths) {
           entry.paths.add(path);
@@ -103,8 +114,9 @@ export function sendToWorkspaceWindows<
 
 export function workspaceActivityPayload(scope?: WorkspaceActivityScope): WorkspaceActivityEvent {
   if (!scope) return {};
-  const paths =
-    scope.paths && scope.paths.length > 0 && scope.paths.length <= MAX_ACTIVITY_EVENT_PATHS
+  const paths = !activityAffectsFiles(scope)
+    ? []
+    : scope.paths && scope.paths.length > 0 && scope.paths.length <= MAX_ACTIVITY_EVENT_PATHS
       ? [...scope.paths]
       : undefined;
   return {
