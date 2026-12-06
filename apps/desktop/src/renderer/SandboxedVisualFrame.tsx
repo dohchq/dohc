@@ -1,13 +1,15 @@
 import { Play } from "lucide-react";
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { loadsFromWeb } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
 import { ShellErrorReporter, ShellNoticeClear } from "./shell/useShellError";
 import { EmptyState, RetryRow, SecondaryButton } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
 
-export type SandboxedVisualFrameProps = {
-  html: string;
+// The HTML to show, or an .html file in the workspace that main reads.
+export type VisualSource = { html: string; path?: never } | { path: string; html?: never };
+export type SandboxedVisualFrameProps = VisualSource & {
   workspaceId: string;
   // The frame's accessible name.
   title: string;
@@ -21,12 +23,6 @@ export type SandboxedVisualFrameProps = {
   onClose?: () => void;
 };
 
-// An attribute or stylesheet that loads from another site, which the frame's
-// policy blocks.
-const WEB_ASSET =
-  /(?:\b(?:src|href|srcset|poster)\s*=\s*["']?|url\(\s*["']?|@import\s+["'])\s*(?:https?:)?\/\//i;
-export const loadsFromWeb = (html: string) => WEB_ASSET.test(html);
-
 const closeToken = (workspaceId: string, token: string) =>
   void Promise.resolve()
     .then(() => bridge().visualPreview({ action: "close", workspaceId, token }))
@@ -35,12 +31,17 @@ const closeToken = (workspaceId: string, token: string) =>
 // The HTML runs in an opaque origin with scripts only: no dohc bridge, no
 // files, no storage, and no network. Each snapshot gets its own frame.
 export function SandboxedVisualFrame(props: SandboxedVisualFrameProps) {
-  const { html, workspaceId, mode } = props;
+  const { html, path, workspaceId, mode } = props;
+  const source = html ?? path;
   const [running, setRunning] = useState(props.autoRun);
   const [attempt, setAttempt] = useState(0);
   const [expanded, setExpanded] = useState(false);
-  const [shown, setShown] = useState<{ workspaceId: string; url: string } | null>(null);
-  const [failure, setFailure] = useState<{ html: string; message: string } | null>(null);
+  const [shown, setShown] = useState<{
+    workspaceId: string;
+    url: string;
+    offline?: boolean;
+  } | null>(null);
+  const [failure, setFailure] = useState<{ source: string; message: string } | null>(null);
   const noticeId = `visual-preview:${workspaceId}:${useId()}`;
   const reportRef = useRef(useContext(ShellErrorReporter));
   reportRef.current = useContext(ShellErrorReporter);
@@ -53,26 +54,25 @@ export function SandboxedVisualFrame(props: SandboxedVisualFrameProps) {
     let token: string | undefined;
     void Promise.resolve()
       .then(() =>
-        bridge().visualPreview({
-          action: "open",
-          workspaceId,
-          kind: mode === "full" ? "file" : "inline",
-          html,
-        }),
+        bridge().visualPreview(
+          path === undefined
+            ? { action: "open", workspaceId, kind: mode === "full" ? "file" : "inline", html }
+            : { action: "openFile", workspaceId, path },
+        ),
       )
       .then(
         (result) => {
           if (result.kind !== "opened") return;
           token = result.token;
           if (!live) return closeToken(workspaceId, token);
-          setShown({ workspaceId, url: result.url });
+          setShown({ workspaceId, url: result.url, offline: result.offline });
           setFailure(null);
           clearRef.current?.(noticeId);
         },
         (error: unknown) => {
           if (!live) return;
           const message = ipcErrorMessage(error);
-          setFailure({ html, message });
+          setFailure({ source, message });
           reportRef.current?.({
             identity: noticeId,
             message,
@@ -85,11 +85,11 @@ export function SandboxedVisualFrame(props: SandboxedVisualFrameProps) {
       live = false;
       if (token) closeToken(workspaceId, token);
     };
-  }, [running, html, workspaceId, mode, attempt, noticeId]);
+  }, [running, html, path, source, workspaceId, mode, attempt, noticeId]);
 
   const url = shown?.workspaceId === workspaceId ? shown.url : null;
   const inline = mode === "inline";
-  const offline = loadsFromWeb(html);
+  const offline = html === undefined ? url !== null && shown?.offline === true : loadsFromWeb(html);
   let body;
   if (!running) {
     body = (
@@ -97,7 +97,7 @@ export function SandboxedVisualFrame(props: SandboxedVisualFrameProps) {
         <SecondaryButton onClick={() => setRunning(true)}>Run preview</SecondaryButton>
       </EmptyState>
     );
-  } else if (failure?.html === html) {
+  } else if (failure?.source === source) {
     body = (
       <RetryRow testId="visual-frame-failed" onRetry={() => setAttempt((count) => count + 1)}>
         {failure.message}
