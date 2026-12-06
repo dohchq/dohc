@@ -1,4 +1,5 @@
 import { chatWords } from "@dohc/interface-words/notices";
+import { workspaceWords } from "@dohc/interface-words/workspace";
 import { shareSenderLabel, shareAccessLabel } from "@dohc/security-contract/share-labels";
 import { GENERAL_CHANNEL_WIRE_ID, isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { ShareSender } from "../ShareSender";
@@ -78,6 +79,16 @@ import {
 import { EmptyState, RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
 import { PendingState } from "../ui/PendingState";
 import { chatViews, keepChatView, type ChatViewCache, type GroupLane } from "./chatViewCache";
+import { JoinedWorkspaceMark, workspaceName } from "../Titlebar";
+import type { NoticeTarget } from "../../notices/noticeTarget";
+import {
+  clearWorkspaceChatsCache,
+  getWorkspaceChats,
+  isWorkspaceChatsEligible,
+  pruneWorkspaceChatsCache,
+  recordWorkspaceChats,
+  workspaceAccessFingerprint,
+} from "./workspaceChatsCache";
 import { AgentGlyph } from "../ui/KindGlyph";
 import { EMPTY_ART } from "./EmptyArt";
 import { formatChatTime, formatShortTime } from "../time";
@@ -120,6 +131,7 @@ import type {
   ListChatChannelSharesResult,
   SendChatMessageResult,
   WorkspaceFileEntry,
+  WorkspaceSummary,
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -221,6 +233,7 @@ type OverviewState =
       channels: ChatChannelRecord[];
       fileThreads: FileChatThreadRecord[];
       readAt: number;
+      scopeKey?: string | null;
     };
 
 // The independently committed parts of the Chats overview surfaces. Several
@@ -410,6 +423,109 @@ export function runnerProgram(command: string): string {
 
 export type ChatErrorNotice = Pick<ShellError, "action" | "title" | "identity">;
 
+function OtherWorkspaceChats(props: {
+  workspaces: readonly WorkspaceSummary[];
+  accountKey: string | null | undefined;
+  agents: readonly Pick<import("../../settings/userSettings").Agent, "id" | "name" | "hue">[];
+  onSwitchWorkspace?: (workspace: WorkspaceSummary, open?: NoticeTarget) => void;
+}) {
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const toggle = (id: string) =>
+    setOpen((cur) => {
+      const next = new Set(cur);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  return (
+    <section data-testid="chats-other-workspaces" aria-label={workspaceWords.otherWorkspaces}>
+      <SectionLabel as="p" className="mt-4 flex h-6 items-center px-3">
+        {workspaceWords.otherWorkspaces}
+      </SectionLabel>
+      {props.workspaces.map((other) => {
+        const expanded = open.has(other.workspaceId);
+        const chats = getWorkspaceChats(other, props.accountKey);
+        const Chevron = expanded ? ChevronDown : ChevronRight;
+        return (
+          <div key={other.workspaceId}>
+            <button
+              type="button"
+              data-testid="chats-other-workspace-toggle"
+              data-workspace-id={other.workspaceId}
+              aria-expanded={expanded}
+              onClick={() => toggle(other.workspaceId)}
+              className="dohc-focus-row mx-1 flex h-8 w-[calc(100%-0.5rem)] cursor-pointer items-center gap-2 rounded-md px-2 text-left transition-colors hover:bg-hover"
+            >
+              <Chevron size={13} aria-hidden className="shrink-0 text-subtle" />
+              <span className="min-w-0 flex-1 truncate text-[13px] text-muted">
+                {workspaceName(other)}
+              </span>
+              {other.shareView?.membership ? <JoinedWorkspaceMark /> : null}
+            </button>
+            {!expanded ? null : chats === null ? (
+              <button
+                type="button"
+                data-testid="chats-other-workspace-open"
+                data-workspace-id={other.workspaceId}
+                onClick={() => props.onSwitchWorkspace?.(other)}
+                className="dohc-focus-row mx-1 flex h-8 w-[calc(100%-0.5rem)] cursor-pointer items-center gap-2 rounded-md pl-7 pr-2 text-left text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
+              >
+                {workspaceWords.openToLoadChats}
+              </button>
+            ) : chats.length === 0 ? (
+              <p
+                data-testid="chats-other-workspace-empty"
+                className="m-0 py-1.5 pl-8 pr-3 text-[12px] leading-4 text-muted"
+              >
+                {workspaceWords.noChats}
+              </p>
+            ) : (
+              <ul data-testid="chats-other-workspace-list" className="m-0 list-none p-0 pl-3">
+                {chats.map((chat) => {
+                  const agent =
+                    chat.kind === "agent" ? agentChatIdentity(chat, props.agents) : null;
+                  return (
+                    <li key={`${other.workspaceId}:${chat.id}`}>
+                      <NavRow
+                        testId="chats-other-workspace-row"
+                        data={{
+                          "data-workspace-id": other.workspaceId,
+                          "data-channel-id": chat.id,
+                        }}
+                        muted
+                        onClick={() =>
+                          props.onSwitchWorkspace?.(other, { to: "chat-channel", channel: chat.id })
+                        }
+                        icon={
+                          agent ? (
+                            <ChatAvatar
+                              presentation={agent.presentation}
+                              name={agent.label}
+                              kind="agent"
+                              size="strip"
+                            />
+                          ) : (
+                            <Hash
+                              size={15}
+                              strokeWidth={1.9}
+                              aria-hidden
+                              className="shrink-0 text-muted"
+                            />
+                          )
+                        }
+                        label={agent ? agent.label : chat.name}
+                      />
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
 export interface ChatsSidebarSnapshot {
   workspaceId: string;
   channels: ChatChannelRecord[];
@@ -566,6 +682,13 @@ export function ChatsView(props: {
   onOverviewSnapshot?: (snapshot: ChatsSidebarSnapshot) => void;
   // What each conversation last showed, for a page that opens one.
   viewCache?: ChatViewCache;
+  // Active workspace summary and other registered workspaces for cross-workspace sidebar sections.
+  workspace?: WorkspaceSummary;
+  workspaces?: readonly WorkspaceSummary[];
+  // Active cloud account session key (null when signed out, undefined while loading).
+  accountKey?: string | null;
+  // Switches to another workspace, optionally landing on a chat channel.
+  onSwitchWorkspace?: (workspace: WorkspaceSummary, open?: NoticeTarget) => void;
 }) {
   const { workspaceId, onNavChange, onDraftsChange, onThreadRead } = props;
   const inJoinedWorkspace = props.joinedWorkspace !== undefined;
@@ -642,6 +765,14 @@ export function ChatsView(props: {
         }
       : { status: "loading" },
   );
+  const activeWorkspace =
+    props.workspace ?? props.workspaces?.find((ws) => ws.workspaceId === workspaceId) ?? null;
+  const cacheScopeKey =
+    variant !== "page" && activeWorkspace && props.accountKey !== undefined
+      ? `${props.accountKey ?? ""}\0${workspaceAccessFingerprint(activeWorkspace)}`
+      : null;
+  const cacheScopeRef = useRef({ scopeKey: cacheScopeKey, accountKey: props.accountKey });
+  cacheScopeRef.current = { scopeKey: cacheScopeKey, accountKey: props.accountKey };
   const hasReadyOverviewRef = useRef(overview.status === "ready");
   hasReadyOverviewRef.current = overview.status === "ready";
   const readHolds = useChatReadHolds();
@@ -1169,6 +1300,7 @@ export function ChatsView(props: {
       const localTicket = localFirst ? takeCommitTicket() : 0;
       const ticket = takeCommitTicket();
       const session = sessionGeneration.current;
+      const scopeKey = cacheScopeRef.current.scopeKey;
       const readChannels = (localOnly?: boolean) =>
         bridge().listChatChannels(localOnly ? { workspaceId, localOnly: true } : { workspaceId });
       // A refresh nobody asked for never changes what the surface says until
@@ -1189,6 +1321,7 @@ export function ChatsView(props: {
               channels: local.channels,
               fileThreads: local.fileThreads,
               readAt: localTicket,
+              scopeKey,
             });
           }
         }
@@ -1206,6 +1339,7 @@ export function ChatsView(props: {
             channels: result.channels,
             fileThreads: result.fileThreads,
             readAt: ticket,
+            scopeKey,
           });
         }
         // Sharing is OPTIONAL: solo / signed-out workspaces simply render
@@ -1238,6 +1372,7 @@ export function ChatsView(props: {
             channels: result.channels,
             fileThreads: result.fileThreads,
             readAt: ticket,
+            scopeKey,
           });
         }
       } catch (error) {
@@ -1323,6 +1458,7 @@ export function ChatsView(props: {
         const token = mine.token;
         const ticket = takeCommitTicket();
         const session = sessionGeneration.current;
+        const scopeKey = cacheScopeRef.current.scopeKey;
         const isCurrent = () => token === liveToken.current;
         try {
           const result = await bridge().listChatChannels({ workspaceId });
@@ -1337,6 +1473,7 @@ export function ChatsView(props: {
               channels: result.channels,
               fileThreads: result.fileThreads,
               readAt: ticket,
+              scopeKey,
             });
           }
           // The listing above syncs joined shared channels before it reads, and
@@ -2322,7 +2459,10 @@ export function ChatsView(props: {
         if (event.workspaceId === workspaceId) void refreshChannelBadges();
       });
     }
-    const unsubscribe = bridge().onWorkspaceActivity(refreshForActivity);
+    const unsubscribe = bridge().onWorkspaceActivity((event) => {
+      if (event.workspaceId === undefined || event.workspaceId === workspaceId)
+        refreshForActivity();
+    });
     if (pollingWasSuspended.current) {
       pollingWasSuspended.current = false;
       refreshForActivity();
@@ -3438,6 +3578,11 @@ export function ChatsView(props: {
       // reads stay valid, and the refresh below simply reloads.
       const current = latestChannelShares.current;
       const changed = current === null || current.sessionKey !== sessionKey;
+      if (
+        cacheScopeRef.current.accountKey !== undefined &&
+        cacheScopeRef.current.accountKey !== sessionKey
+      )
+        clearWorkspaceChatsCache();
       if (changed) {
         // Everything issued under the previous session is now stale: a read
         // still in flight must not land the old account's rows after the
@@ -3666,6 +3811,38 @@ export function ChatsView(props: {
     [props.userSettings, settingsAgents, personalNames],
   );
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const prevScopeKey = useRef(cacheScopeKey);
+  useEffect(() => {
+    if (props.workspaces) pruneWorkspaceChatsCache(props.workspaces);
+    const prev = prevScopeKey.current;
+    prevScopeKey.current = cacheScopeKey;
+    if (cacheScopeKey && prev !== cacheScopeKey) void refreshOverview({ background: true });
+  }, [cacheScopeKey, props.workspaces, refreshOverview]);
+  useEffect(() => {
+    if (
+      !cacheScopeKey ||
+      overview.status !== "ready" ||
+      overview.scopeKey !== cacheScopeKey ||
+      !activeWorkspace ||
+      props.accountKey === undefined
+    )
+      return;
+    recordWorkspaceChats(
+      activeWorkspace,
+      props.accountKey,
+      overview.channels.filter((c) => c.kind === "channel" && !archivedIds.has(c.id)),
+      inJoinedWorkspace ? [] : agentChats.filter((c) => !archivedIds.has(c.id) && !agentRemoved(c)),
+    );
+  }, [
+    activeWorkspace,
+    agentChats,
+    agentRemoved,
+    archivedIds,
+    cacheScopeKey,
+    inJoinedWorkspace,
+    overview,
+    props.accountKey,
+  ]);
 
   // A notice's Open can name an invitation that arrived after Chats last
   // listed it. Each reveal reads the shares again. That read, and any poll or
@@ -4427,15 +4604,48 @@ export function ChatsView(props: {
     );
   }
 
-  if (overview.status === "loading") {
-    return variant === "panel" ? null : <PendingState layout="panel" label="Loading Chats…" />;
-  }
+  const otherWorkspaces =
+    variant === "panel"
+      ? (props.workspaces ?? []).filter(
+          (ws) => ws.workspaceId !== workspaceId && isWorkspaceChatsEligible(ws, props.accountKey),
+        )
+      : [];
+  const otherWorkspacesSection =
+    otherWorkspaces.length > 0 ? (
+      <OtherWorkspaceChats
+        workspaces={otherWorkspaces}
+        accountKey={props.accountKey}
+        agents={settingsAgents}
+        onSwitchWorkspace={props.onSwitchWorkspace}
+      />
+    ) : null;
 
-  if (overview.status === "unavailable") {
+  if (overview.status === "loading" || overview.status === "unavailable") {
+    const state =
+      overview.status === "loading" ? (
+        variant === "panel" ? null : (
+          <PendingState layout="panel" label="Loading Chats…" />
+        )
+      ) : (
+        <EmptyState icon={TriangleAlert} tone="danger" title={overview.message}>
+          <SecondaryButton onClick={() => void refreshOverview()}>Try again</SecondaryButton>
+        </EmptyState>
+      );
+    if (!otherWorkspacesSection) return state;
     return (
-      <EmptyState icon={TriangleAlert} tone="danger" title={overview.message}>
-        <SecondaryButton onClick={() => void refreshOverview()}>Try again</SecondaryButton>
-      </EmptyState>
+      <div
+        ref={viewRef}
+        data-testid="chats-view"
+        data-variant={variant}
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {state}
+          <nav aria-label="Chat" className="flex flex-col pb-3">
+            {otherWorkspacesSection}
+          </nav>
+        </div>
+      </div>
     );
   }
 
@@ -5935,6 +6145,7 @@ export function ChatsView(props: {
               ) : null}
             </section>
           ) : null}
+          {otherWorkspacesSection}
         </nav>
       </div>
       {rowMenu && rowMenuItems.length > 0 ? (

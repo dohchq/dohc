@@ -129,6 +129,7 @@ import {
   type SidebarPanelCache,
 } from "./shell/sidebarCache";
 import { clearChatViewCache, emptyChatViewCache } from "./workbench/chatViewCache";
+import { clearWorkspaceChatsCache } from "./workbench/workspaceChatsCache";
 import { ShellTitlebar } from "./shell/ShellTitlebar";
 import { useWorkspaceTrust } from "./useWorkspaceTrust";
 import { RestrictedAgentsBand, TRUST_READ_FAILED_MESSAGE } from "./RestrictedMode";
@@ -7308,8 +7309,8 @@ function WorkspaceShell(props: {
       }
     });
     const unsubscribe = bridge().onWorkspaceActivity((event: WorkspaceActivityEvent) => {
-      if (!event.workspaceId || (event.chatChanged && event.workspaceId === workspaceId))
-        chatUnreadTriggerRef.current();
+      if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
+      if (!event.workspaceId || event.chatChanged) chatUnreadTriggerRef.current();
       if (
         event.liveDocumentStopped &&
         event.workspaceId === workspaceId &&
@@ -8743,6 +8744,7 @@ function WorkspaceShell(props: {
           };
           clearAccountScopedSidebarCache(sidebarCacheRef.current.cache);
           clearChatViewCache(chatViewCacheRef.current);
+          clearWorkspaceChatsCache();
         }
         chatViewCacheRef.current.home = null;
         const epoch = cloudSessionRef.current.epoch;
@@ -8842,6 +8844,10 @@ function WorkspaceShell(props: {
     onSaveUserSettings: saveUserSettingsFromChats,
     workspacePath: props.workspace.rootPath,
     onAgentWaitsForTrust: trustForHeldAgent,
+    workspace: props.workspace,
+    workspaces: props.workspaces,
+    accountKey: sidebarAccountKey,
+    onSwitchWorkspace: props.onSwitchWorkspace,
     ...chatsJoinedWorkspace,
   } as const;
   // Chats shows that Restricted Mode holds this workspace's agent back.

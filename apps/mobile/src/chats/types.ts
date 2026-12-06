@@ -23,12 +23,18 @@ export interface ChatRowData {
   /** Account-scoped direct conversation: opens /direct/[id] instead of /chat/[id]. */
   readonly direct?: true;
   readonly blocked?: boolean;
+  /** Other-workspace cached chat row: tapping switches workspace and opens this chat. */
+  readonly workspaceId?: string;
 }
 
 export interface ChatSection {
   readonly key: string;
   readonly title: string;
   readonly rows: readonly ChatRowData[];
+  /** Starts collapsed until expanded (Archived, other workspaces). */
+  readonly defaultCollapsed?: boolean;
+  /** Present for other-workspace sections; tapping switches to this workspace. */
+  readonly workspaceId?: string;
 }
 
 /** A workspace as the phone lists it, from the sample or the server. */

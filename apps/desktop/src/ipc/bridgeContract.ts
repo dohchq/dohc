@@ -406,6 +406,7 @@ export const WorkspaceSummary = z.object({
       // marker that cannot name itself cannot be presented as a live share.
       shareId: OPAQUE_ID.optional(),
       recipientUserId: OPAQUE_ID.optional(),
+      relayUrl: z.string().min(1).max(500).optional(),
       subjectName: z.string().max(320).nullable().optional(),
       sharerName: z.string().max(320).nullable().optional(),
       granterEmail: z.string().min(3).max(320).nullable(),

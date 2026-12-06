@@ -31,7 +31,7 @@ import { useOutboxState } from "../conversation/useOutbox";
 import { createScopedEnds, type ScopedEnds } from "../pages/pageLive";
 import { createAccount, type Account, type AccountState, type SignIn } from "../server/account";
 import { clearBinaryCacheOnSignInChange, clearBinaryFileCache } from "../server/binaryFiles";
-import { createCacheRows } from "../server/cacheRows";
+import { createCacheRows, type CacheRows } from "../server/cacheRows";
 import { createCaptureQueue, type CaptureQueue } from "../server/captureQueue";
 import {
   createDirectStore,
@@ -96,6 +96,7 @@ interface AccountValue {
   /** The sign-in's alerts on an iPhone, or null. */
   readonly alerts: Alerts | null;
   readonly workspaceList: WorkspaceListStore | null;
+  readonly cacheRows: CacheRows;
   /** The composers' drafts, in memory; Sign out clears them. */
   readonly drafts: DraftStore;
   chooseWorkspace(workspaceId: string): void;
@@ -392,6 +393,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       livePages,
       alerts,
       workspaceList: list,
+      cacheRows,
       drafts,
       chooseWorkspace: (workspaceId) => open?.choose(workspaceId),
       preloadWorkspace: (workspaceId) => {
@@ -426,6 +428,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       livePages,
       alerts,
       list,
+      cacheRows,
       drafts,
       open,
       signIn,

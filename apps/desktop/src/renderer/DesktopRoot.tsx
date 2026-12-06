@@ -521,11 +521,7 @@ export function DesktopRoot() {
   }, [workspace?.workspaceId]);
   useEffect(() => {
     return bridge().onWorkspaceActivity((event) => {
-      if (
-        event.workspaceId !== undefined &&
-        (!event.summaryChanged || event.workspaceId !== activeWorkspaceId.current)
-      )
-        return;
+      if (event.workspaceId !== undefined && !event.summaryChanged) return;
       const refreshed = refreshWorkspaceRegistry();
       if (event.workspaceId !== undefined) {
         void refreshed.catch(() => undefined);

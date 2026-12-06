@@ -224,7 +224,9 @@ export function shareListing(
   };
 }
 
-export const workspaceActivityCallbacks = new Set<(event: { workspaceId: string }) => void>();
+export const workspaceActivityCallbacks = new Set<
+  (event: { workspaceId: string; summaryChanged?: boolean }) => void
+>();
 // Main pushes each pause or resume of agent dispatch to every window.
 export const chatDispatchPausedCallbacks = new Set<(event: { paused: boolean }) => void>();
 
@@ -238,8 +240,11 @@ export function emitAgentThreadLines(lines: AgentThreadLine[], workspaceId = "wo
   for (const callback of [...agentThreadLinesCallbacks]) callback(event);
 }
 
-export function emitWorkspaceActivity(workspaceId = "workspace-a") {
-  for (const callback of [...workspaceActivityCallbacks]) callback({ workspaceId });
+export function emitWorkspaceActivity(
+  workspaceId = "workspace-a",
+  extra?: { summaryChanged?: boolean },
+) {
+  for (const callback of [...workspaceActivityCallbacks]) callback({ workspaceId, ...extra });
 }
 
 const cloudSessionCallbacks = new Set<

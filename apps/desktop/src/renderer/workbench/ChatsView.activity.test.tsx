@@ -288,7 +288,7 @@ describe("ChatsView live activity refresh", () => {
     await waitFor(() =>
       expect(screen.getByTestId("chats-channel-name").textContent).toBe("general"),
     );
-    act(() => emitWorkspaceActivity());
+    act(() => emitWorkspaceActivity("workspace-old"));
     expect(oldWorkspaceReads).toBe(2);
 
     view.rerender(
@@ -297,7 +297,7 @@ describe("ChatsView live activity refresh", () => {
     await waitFor(() =>
       expect(screen.getByTestId("chats-channel-name").textContent).toBe("planning"),
     );
-    act(() => emitWorkspaceActivity());
+    act(() => emitWorkspaceActivity("workspace-new"));
     expect(newWorkspaceReads).toBe(2);
 
     await act(async () => {
