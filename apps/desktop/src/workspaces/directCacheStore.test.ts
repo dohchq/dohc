@@ -664,23 +664,29 @@ describe("desktop direct message offline cache", () => {
     const cache = createDirectCacheStore({ directory: () => dir });
     const annScope = directScope(ANN);
     const beaScope = directScope(BEA);
+    const annTemp = `${annScope}.json.tmp-4242-11111111-2222-4333-8444-555555555555`;
+    const beaTemp = `${beaScope}.json.tmp-4242-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee`;
     await cache.writeConversations(annScope, [conv("c1", msg(1, "stale-ann"))], () => true);
+    await writeFile(join(dir, annTemp), '{"version":1,"conversations":[]}', "utf8");
+    await writeFile(join(dir, beaTemp), '{"version":1,"conversations":[]}', "utf8");
     await writeFile(join(dir, "notes.txt"), "unknown-file", "utf8");
     const junctionPath = join(dir, "ext-link");
     await symlink(externalDir, junctionPath, process.platform === "win32" ? "junction" : "dir");
 
     await cache.reconcileScope(beaScope);
 
-    // Stale recognized scope file is removed, while unknown files and junction target stay untouched.
+    // Stale recognized scope and interrupted atomic-write temp files are removed; unknown files and junctions stay untouched.
     expect(await cache.read(annScope)).toBeNull();
     expect(await readFile(preciousFile, "utf8")).toBe("keep-me");
     expect(await readFile(join(dir, "notes.txt"), "utf8")).toBe("unknown-file");
     expect((await readdir(dir)).sort()).toEqual(["ext-link", "notes.txt"]);
 
-    // Full wipe also never follows junctions or removes unknown files.
+    // Full wipe also removes interrupted temp files without following junctions or deleting unknown files.
     await cache.writeConversations(beaScope, [conv("c2", msg(2, "stale-bea"))], () => true);
+    await writeFile(join(dir, beaTemp), '{"version":1,"conversations":[]}', "utf8");
     await cache.wipeAll();
     expect(await cache.read(beaScope)).toBeNull();
+    expect((await readdir(dir)).sort()).toEqual(["ext-link", "notes.txt"]);
     expect(await readFile(preciousFile, "utf8")).toBe("keep-me");
 
     // If the cache directory itself is a junction/symlink, refuse reconciliation and fail closed.
@@ -691,5 +697,67 @@ describe("desktop direct message offline cache", () => {
     const badCache = createDirectCacheStore({ directory: () => symlinkedRoot });
     await expect(badCache.reconcileScope(null)).rejects.toThrow("not a real directory");
     expect(await readFile(preciousFile, "utf8")).toBe("keep-me");
+  });
+
+  it("reloads live unread conversations for Notices after same-account refresh even when relay revision is unchanged", async () => {
+    const dir = await makeTempDir();
+    const cache = createDirectCacheStore({ directory: () => dir });
+    let account: Account | null = ANN;
+    let generation = 1;
+    let listedNotifications = 0;
+    const activityRequests: string[] = [];
+    let conversationReads = 0;
+
+    const service = createDirectMessages<Account>({
+      credentials: async () => account,
+      sessionGeneration: () => generation,
+      cache,
+      relayResponse: async (_creds, path) => {
+        if (path.startsWith("/sync/direct/activity")) {
+          activityRequests.push(path);
+          return Response.json({ revision: 1 });
+        }
+        if (path === "/sync/direct/conversations") {
+          conversationReads += 1;
+          return Response.json({ revision: 1, conversations: [conv("c1", msg(1, "unread"), 2)] });
+        }
+        return Response.json({ error: "not found" }, { status: 404 });
+      },
+      changed: () => undefined,
+      listedChanged: () => {
+        listedNotifications += 1;
+      },
+      retryMs: 5,
+    });
+
+    const stop = service.listen();
+    try {
+      await expect
+        .poll(() => service.listed(ANN)?.conversations[0]?.unread, { timeout: 2000 })
+        .toBe(2);
+      await expect
+        .poll(() => activityRequests.some((path) => path.includes("since=1")), { timeout: 2000 })
+        .toBe(true);
+      const readsBeforeRefresh = conversationReads;
+      const notificationsBeforeRefresh = listedNotifications;
+
+      // Simulate same-account token rotation with no renderer calling service.list().
+      account = null;
+      generation += 1;
+      service.dropInMemory();
+      expect(service.listed(ANN)).toBeNull();
+
+      account = { ...ANN, token: "t-rotated" };
+      generation += 1;
+      await service.accountSettled(account);
+
+      await expect
+        .poll(() => service.listed(account!)?.conversations[0]?.unread, { timeout: 2000 })
+        .toBe(2);
+      expect(conversationReads).toBeGreaterThan(readsBeforeRefresh);
+      expect(listedNotifications).toBeGreaterThan(notificationsBeforeRefresh);
+    } finally {
+      stop();
+    }
   });
 });

@@ -151,7 +151,7 @@ function isOfflineFallbackError(error: unknown): boolean {
 export function createDirectMessages<Credentials extends DirectAccount>(
   dependencies: Dependencies<Credentials>,
 ) {
-  let following: { key: string; stop: AbortController } | null = null;
+  let following: { key: string; gen: string; stop: AbortController } | null = null;
   // A follow waits to start because the account could not be read.
   let retrying = false;
   let listeners = 0;
@@ -193,6 +193,7 @@ export function createDirectMessages<Credentials extends DirectAccount>(
     listed = next;
     if (
       before?.key !== next?.key ||
+      before?.gen !== next?.gen ||
       before?.conversations !== next?.conversations ||
       before?.offline !== next?.offline
     )
@@ -380,7 +381,7 @@ export function createDirectMessages<Credentials extends DirectAccount>(
       setTimeout(resolve, ms).unref?.();
     });
 
-  async function follow(key: string, stop: AbortSignal): Promise<void> {
+  async function follow(key: string, startGen: string, stop: AbortSignal): Promise<void> {
     let since = -1;
     while (!stop.aborted) {
       try {
@@ -398,7 +399,7 @@ export function createDirectMessages<Credentials extends DirectAccount>(
             break;
           }
         }
-        if (!credentials?.relayUrl || accountKey(credentials) !== key) {
+        if (!credentials?.relayUrl || accountKey(credentials) !== key || gen !== startGen) {
           // This loop ends. Its record goes first, or a follow for an account signed in again would think it still runs.
           if (following?.stop.signal === stop) following = null;
           void ensureFollowing();
@@ -440,8 +441,18 @@ export function createDirectMessages<Credentials extends DirectAccount>(
   async function ensureFollowing(): Promise<void> {
     if (listeners === 0) return;
     let credentials: Credentials | null;
+    let gen: string;
     try {
-      credentials = await dependencies.credentials();
+      for (;;) {
+        const before = generation();
+        credentials = await dependencies.credentials();
+        const after = generation();
+        if (listeners === 0) return;
+        if (before === after) {
+          gen = after;
+          break;
+        }
+      }
     } catch {
       // A failed read is not a sign-out. A running follow reads the account again itself; with none, try again later.
       if (following || retrying) return;
@@ -453,14 +464,14 @@ export function createDirectMessages<Credentials extends DirectAccount>(
     // The last listener may have stopped while the account was read.
     if (listeners === 0) return;
     const key = credentials?.relayUrl ? accountKey(credentials) : null;
-    if (listed && listed.key !== key) setListed(null);
-    if (following?.key === key) return;
+    if (listed && (listed.key !== key || listed.gen !== gen)) setListed(null);
+    if (following?.key === key && following.gen === gen) return;
     following?.stop.abort();
     following = null;
     if (!credentials || key === null) return;
     const stop = new AbortController();
-    following = { key, stop };
-    void follow(key, stop.signal);
+    following = { key, gen, stop };
+    void follow(key, gen, stop.signal);
   }
 
   return {
@@ -485,6 +496,7 @@ export function createDirectMessages<Credentials extends DirectAccount>(
     },
     /** Drops in-memory list immediately (e.g. interim clear during token refresh) without wiping disk cache. */
     dropInMemory(): void {
+      localGeneration += 1;
       historyReads.clear();
       historyWritten.clear();
       if (listed) setListed(null);

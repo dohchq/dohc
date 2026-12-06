@@ -13,6 +13,7 @@ export const DIRECT_CACHE_MAX_MESSAGES_PER_CONVERSATION = 50;
 
 const SCOPE_RE = /^[0-9a-f]{64}$/u;
 const CACHE_FILE_RE = /^[0-9a-f]{64}\.json$/u;
+const CACHE_TEMP_RE = /^[0-9a-f]{64}\.json\.tmp-\d+-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 
 export interface DirectCacheSnapshot {
   // `null` means no conversation list has been saved yet (distinct from an empty list `[]`).
@@ -103,7 +104,7 @@ export function createDirectCacheStore(options: { directory(): string }): Direct
     for (const entry of entries) {
       if (
         entry.name === keepFile ||
-        !CACHE_FILE_RE.test(entry.name) ||
+        (!CACHE_FILE_RE.test(entry.name) && !CACHE_TEMP_RE.test(entry.name)) ||
         !entry.isFile() ||
         entry.isSymbolicLink()
       ) {
