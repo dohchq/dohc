@@ -27,7 +27,7 @@ export type RecordShareMove = (
   workspace: LocalStateWorkspace,
   from: string,
   to: string,
-) => Promise<(() => void) | undefined>;
+) => Promise<(() => Promise<void>) | undefined>;
 export const withinShareMove = (path: string, root: string) =>
   path === root || path.startsWith(root + "/");
 
@@ -112,13 +112,22 @@ export function createWorkspaceShareMoves(
   };
   const record: RecordShareMove = async (workspace, from, to) => {
     if (!isShareablePath(from) || !isShareablePath(to)) return;
-    const files = await movedFiles(workspace.rootPath, from, to);
-    if (!files.length) return;
-    const path = await queuePath(workspace);
-    const queue = await readQueue(path);
-    queue.push({ sequence: (queue.at(-1)?.sequence ?? 0) + 1, from, to, files });
-    await atomicWriteFile(path, JSON.stringify(queue));
-    return () => void resume(workspace).catch(failed);
+    await readQueue(await queuePath(workspace));
+    return () =>
+      withExclusiveWorkspaceOperation(
+        workspace.rootPath,
+        async () => {
+          const files = await movedFiles(workspace.rootPath, to);
+          if (!files.length) return;
+          const path = await queuePath(workspace);
+          const queue = await readQueue(path);
+          queue.push({ sequence: (queue.at(-1)?.sequence ?? 0) + 1, from, to, files });
+          await atomicWriteFile(path, JSON.stringify(queue));
+        },
+        { markOnSuccess: false },
+      )
+        .then(() => resume(workspace))
+        .catch(failed);
   };
   return { record, resume };
 }

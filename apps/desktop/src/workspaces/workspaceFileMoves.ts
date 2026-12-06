@@ -683,7 +683,7 @@ export async function moveWorkspacePathByHand(
         );
         markChanged();
         await finishRename(true);
-        followShare?.();
+        void followShare?.();
         return {
           path: prepared.visibleResultPath,
           ...(await finishFolderMoveRecovery(
@@ -725,7 +725,7 @@ async function prepareMoveWorkspacePath(
     assertWritable(operation);
     const change = async (markChanged: () => void) => {
       let gone: string[] = [];
-      let followShare: (() => void) | undefined;
+      let followShare: (() => Promise<void>) | undefined;
       if (!options.byHand)
         await assertMoveParentCase(await realpath(rootPath), {
           fromPath: checkedPath(input.fromPath),
@@ -1062,7 +1062,7 @@ async function prepareMoveWorkspacePath(
           )
         : fallback());
       if ("failed" in changed) return changed;
-      followShare?.();
+      void followShare?.();
       const { recovery, from, to, overwritten, ...done } = changed.done;
       if (!recovery)
         return {
