@@ -301,6 +301,60 @@ const rulesUnavailable = (error: Error, scrub: (raw: string) => string): AppFron
     "Make sure the Collection's folder is visible to you and finished syncing, then verify again. Ask the owner if its rules changed.",
 });
 
+export type DryRunDataset = Awaited<ReturnType<VerifyLocalAppFrontendDeps["approvedArtifacts"]>>;
+
+type DryRunDataDeps = Pick<
+  VerifyLocalAppFrontendDeps,
+  "workspaceId" | "signal" | "assertCurrent" | "withAdapter"
+>;
+
+/** The approved Collections and the Collection schema an app's candidate binds to. */
+export async function resolveDryRunData(
+  candidate: AppPublicationCandidate,
+  deps: DryRunDataDeps & Pick<VerifyLocalAppFrontendDeps, "approvedArtifacts">,
+): Promise<{ resolvedDatasets: Map<string, DryRunDataset>; collectionSchemaText?: string }> {
+  const resolvedDatasets = new Map<string, DryRunDataset>();
+  for (const cap of candidate.capabilities) {
+    if (cap.kind !== "dataset" || resolvedDatasets.has(cap.datasetId)) continue;
+    const approved = await deps.approvedArtifacts(cap.datasetId);
+    deps.signal.throwIfAborted();
+    deps.assertCurrent();
+    if (!approved.active) throw new Error("This Collection is unavailable on this device.");
+    resolvedDatasets.set(cap.datasetId, approved);
+  }
+  return { resolvedDatasets, collectionSchemaText: await readDryRunSchema(candidate, deps) };
+}
+
+/** The schema of the document Collection a candidate creates, as the candidate was built with it. */
+export async function readDryRunSchema(
+  candidate: AppPublicationCandidate,
+  deps: DryRunDataDeps,
+): Promise<string | undefined> {
+  const cap = candidate.capabilities.find((entry) => entry.kind === "collection-create");
+  if (!cap) return undefined;
+  const schemaBytes = await deps.withAdapter(async (adapter) => {
+    const meta = await adapter.captureSourceMetadata({
+      workspaceId: deps.workspaceId,
+      versionId: candidate.versionId,
+      paths: [`${cap.collectionPath}/collection.yaml`],
+      bounds: { maxInputFiles: 1, maxInputBytes: APP_COLLECTION_MAX_SCHEMA_BYTES },
+      signal: deps.signal,
+    });
+    return (await adapter.hydrateCapturedSources(meta, deps.signal))[0]?.bytes ?? null;
+  });
+  deps.signal.throwIfAborted();
+  deps.assertCurrent();
+  if (!schemaBytes || sha256(schemaBytes) !== cap.schemaSha256)
+    throw new Error("The Collection schema changed. Prepare the app again.");
+  return new TextDecoder("utf-8", { fatal: true }).decode(schemaBytes);
+}
+
+class DatasetCompileError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 export async function verifyLocalAppFrontend(
   input: VerifyFrontendRequest,
   deps: VerifyLocalAppFrontendDeps,
@@ -317,10 +371,7 @@ export async function verifyLocalAppFrontend(
   let files: ClosedAppBuild["files"];
   let publicationId: string;
   let authorityRevision: number;
-  type ApprovedDatasetArtifacts = Awaited<
-    ReturnType<VerifyLocalAppFrontendDeps["approvedArtifacts"]>
-  >;
-  const resolvedDatasets = new Map<string, ApprovedDatasetArtifacts>();
+  let resolvedDatasets = new Map<string, DryRunDataset>();
   let collectionSchemaText: string | undefined;
   let member: AppReadiness["members"][number] | undefined;
 
@@ -365,29 +416,7 @@ export async function verifyLocalAppFrontend(
     current();
     ({ publicationId, authorityRevision, candidate, files } = pub);
     target = { kind: "publication", publicationId, appRoot: pub.appRoot, authorityRevision };
-    for (const cap of candidate.capabilities) {
-      if (cap.kind === "dataset" && !resolvedDatasets.has(cap.datasetId)) {
-        const approved = await deps.approvedArtifacts(cap.datasetId);
-        current();
-        if (!approved.active) throw new Error("This Collection is unavailable on this device.");
-        resolvedDatasets.set(cap.datasetId, approved);
-      } else if (cap.kind === "collection-create") {
-        const schemaBytes = await deps.withAdapter(async (adapter) => {
-          const meta = await adapter.captureSourceMetadata({
-            workspaceId: deps.workspaceId,
-            versionId: candidate.versionId,
-            paths: [`${cap.collectionPath}/collection.yaml`],
-            bounds: { maxInputFiles: 1, maxInputBytes: APP_COLLECTION_MAX_SCHEMA_BYTES },
-            signal: deps.signal,
-          });
-          return (await adapter.hydrateCapturedSources(meta, deps.signal))[0]?.bytes ?? null;
-        });
-        current();
-        if (!schemaBytes || sha256(schemaBytes) !== cap.schemaSha256)
-          throw new Error("The Collection schema changed. Prepare the app again.");
-        collectionSchemaText = new TextDecoder("utf-8", { fatal: true }).decode(schemaBytes);
-      }
-    }
+    ({ resolvedDatasets, collectionSchemaText } = await resolveDryRunData(candidate, deps));
   } else {
     const appRoot = input.appRoot!;
     if (!isShareablePath(appRoot) || isSharedWithMePath(appRoot))
@@ -442,10 +471,101 @@ export async function verifyLocalAppFrontend(
       appRoot: candidate.appRoot,
       sourceRevision: candidate.sourceRevision,
     };
+    if (deps.resolveDatasetCapability) {
+      for (const cap of candidate.capabilities) {
+        if (cap.kind !== "dataset" || resolvedDatasets.has(cap.datasetId)) continue;
+        let resolved: DryRunDataset;
+        try {
+          resolved = await deps.approvedArtifacts(cap.datasetId);
+        } catch (error) {
+          current();
+          if (error instanceof CollectionRulesUnavailableError)
+            return failedBeforeLaunch(target, rulesUnavailable(error, scrub));
+          throw error;
+        }
+        current();
+        if (!resolved.active) throw new Error("This Collection is unavailable on this device.");
+        resolvedDatasets.set(cap.datasetId, resolved);
+      }
+    }
   }
 
+  let dryRun: Awaited<ReturnType<typeof createDryRunAppHost>>;
+  try {
+    dryRun = await createDryRunAppHost({
+      ...deps,
+      candidate,
+      files,
+      publicationId,
+      authorityRevision,
+      resolvedDatasets,
+      collectionSchemaText,
+      member,
+      collectHints: true,
+    });
+  } catch (error) {
+    if (!(error instanceof DatasetCompileError)) throw error;
+    current();
+    const detail = scrub(error.message);
+    return failedBeforeLaunch(target, {
+      code: "dataset_binding_error",
+      severity: "error",
+      ...(detail ? { detail } : {}),
+      remedy: "Fix the Collection operations source or approval before verifying this app.",
+    });
+  }
+  try {
+    const report = await deps.runBrowser({
+      startSession: () =>
+        dryRun.host.launchSession(dryRun.publicationId, deps.signal, { observeBroker: true }),
+      expectStartupBackend: input.expectStartupBackend,
+      steps: input.steps,
+      timeoutMs: input.timeoutMs ?? 10_000,
+      signal: deps.signal,
+      consumeBackendHint: dryRun.consumeBackendHint,
+      scrub,
+    });
+    current();
+    const outsideWarnings = outsideAppRootDiagnostics(candidate);
+    const diagnostics = [...report.diagnostics, ...outsideWarnings].slice(0, MAX_DIAGNOSTICS);
+    return OwnerAppPublicationResult.parse({
+      kind: "frontendVerified",
+      target,
+      ...report,
+      diagnostics,
+    }) as VerifyFrontendResult;
+  } finally {
+    await dryRun.close();
+  }
+}
+
+/** The empty backend headless verification and the owner's Preview both run: nothing reaches a live Collection. */
+export async function createDryRunAppHost(
+  input: Pick<
+    VerifyLocalAppFrontendDeps,
+    "datasetRuntime" | "compileDataset" | "signal" | "assertCurrent" | "datasetCaller"
+  > & {
+    candidate: AppPublicationCandidate;
+    files: ClosedAppBuild["files"];
+    publicationId?: string;
+    authorityRevision?: number;
+    resolvedDatasets: ReadonlyMap<string, DryRunDataset>;
+    collectionSchemaText?: string;
+    member?: AppReadiness["members"][number];
+    /** Keep why backend calls failed, for a verification that reads them back. */
+    collectHints?: boolean;
+  },
+) {
+  const { candidate, files, resolvedDatasets, collectionSchemaText, member } = input;
+  const publicationId = input.publicationId ?? sha256(`dohc-verify:${candidate.buildDigest}`);
+  const authorityRevision = input.authorityRevision ?? 1;
+  const current = () => {
+    input.signal.throwIfAborted();
+    input.assertCurrent();
+  };
   const hints = new Map<string, BackendFailureHint[]>();
   const recordHint = (op: string, operation: string | undefined, hint: BackendFailureHint) => {
+    if (!input.collectHints) return;
     const key = `${op}:${operation ?? ""}`;
     hints.set(key, [...(hints.get(key) ?? []), hint]);
   };
@@ -484,7 +604,7 @@ export async function verifyLocalAppFrontend(
     (cap) => cap.kind === "collection-create",
   );
   type DryDatasetState = {
-    resolved: ApprovedDatasetArtifacts;
+    resolved: DryRunDataset;
     compiledSource: string;
     currentDb: Uint8Array;
     dbRevision: number;
@@ -502,44 +622,36 @@ export async function verifyLocalAppFrontend(
 
   for (const cap of datasetCapabilities) {
     if (dryDatasets.has(cap.datasetId)) continue;
-    let resolved = resolvedDatasets.get(cap.datasetId);
-    if (!resolved && deps.resolveDatasetCapability) {
-      try {
-        resolved = await deps.approvedArtifacts(cap.datasetId);
-      } catch (error) {
-        current();
-        if (error instanceof CollectionRulesUnavailableError)
-          return failedBeforeLaunch(target, rulesUnavailable(error, scrub));
-        throw error;
-      }
-      current();
-    }
-    if (!resolved?.active) throw new Error("This Collection is unavailable on this device.");
+    const resolved = resolvedDatasets.get(cap.datasetId);
+    if (!resolved) throw new Error("This Collection is unavailable on this device.");
+    // A candidate under review runs only on the Collection version it was built for. A published
+    // app runs on the approved version, which can be a compatible later one, as it does live.
+    if (
+      input.publicationId === undefined &&
+      (resolved.revision.revision !== cap.revision ||
+        resolved.revision.revisionSha256 !== cap.revisionSha256)
+    )
+      throw new Error(
+        `Collection "${cap.name}" changed since this app was built. Review it again.`,
+      );
     let compiledSource: string;
     try {
-      compiledSource = await deps.compileDataset(
+      compiledSource = await input.compileDataset(
         resolved.operationSource,
         resolved.revision.definition.operationsPath,
-        deps.signal,
+        input.signal,
       );
-      current();
     } catch (error) {
-      current();
-      const detail = scrub(error instanceof Error ? error.message : String(error));
-      return failedBeforeLaunch(target, {
-        code: "dataset_binding_error",
-        severity: "error",
-        ...(detail ? { detail } : {}),
-        remedy: "Fix the Collection operations source or approval before verifying this app.",
-      });
+      throw new DatasetCompileError(error);
     }
+    current();
     const currentDb = await initializeAppDatabase(
       {
         schemaSql: resolved.schemaSql,
         tables: resolved.revision.definition.tables.map((table) => table.sqlName),
-        signal: deps.signal,
+        signal: input.signal,
       },
-      deps.datasetRuntime,
+      input.datasetRuntime,
     );
     current();
     dryDatasets.set(cap.datasetId, {
@@ -741,12 +853,12 @@ export async function verifyLocalAppFrontend(
                         access: held.access,
                         helper: held.operations.length > 0,
                       }
-                    : deps.datasetCaller
+                    : input.datasetCaller
                       ? {
                           kind: "named",
                           userId: "verify-member",
                           grantId: "verify-member-grant",
-                          ...deps.datasetCaller(selectedCapability.datasetId),
+                          ...input.datasetCaller(selectedCapability.datasetId),
                         }
                       : { kind: "owner", userId: "verify-owner" },
                   input: parsed.input,
@@ -760,7 +872,7 @@ export async function verifyLocalAppFrontend(
                   files: [],
                   signal,
                 },
-                deps.datasetRuntime,
+                input.datasetRuntime,
               );
               const definedOperation = datasetState.resolved.revision.definition.operations.find(
                 (item) => item.operationId === operation.operationId,
@@ -912,31 +1024,17 @@ export async function verifyLocalAppFrontend(
   };
 
   const lifetime = new AbortController();
-  const abortLifetime = () => lifetime.abort(deps.signal.reason);
-  deps.signal.addEventListener("abort", abortLifetime, { once: true });
+  const abortLifetime = () => lifetime.abort(input.signal.reason);
+  input.signal.addEventListener("abort", abortLifetime, { once: true });
   const host = await createLocalAppLaunchHost({ backend: dryBackend, lifetime: lifetime.signal });
-  try {
-    const report = await deps.runBrowser({
-      startSession: () => host.launchSession(publicationId, deps.signal, { observeBroker: true }),
-      expectStartupBackend: input.expectStartupBackend,
-      steps: input.steps,
-      timeoutMs: input.timeoutMs ?? 10_000,
-      signal: deps.signal,
-      consumeBackendHint,
-      scrub,
-    });
-    current();
-    const outsideWarnings = outsideAppRootDiagnostics(candidate);
-    const diagnostics = [...report.diagnostics, ...outsideWarnings].slice(0, MAX_DIAGNOSTICS);
-    return OwnerAppPublicationResult.parse({
-      kind: "frontendVerified",
-      target,
-      ...report,
-      diagnostics,
-    }) as VerifyFrontendResult;
-  } finally {
-    deps.signal.removeEventListener("abort", abortLifetime);
-    if (!lifetime.signal.aborted) lifetime.abort();
-    await host.close().catch(() => {});
-  }
+  return {
+    host,
+    publicationId,
+    consumeBackendHint,
+    async close() {
+      input.signal.removeEventListener("abort", abortLifetime);
+      if (!lifetime.signal.aborted) lifetime.abort();
+      await host.close().catch(() => {});
+    },
+  };
 }

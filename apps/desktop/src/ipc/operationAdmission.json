@@ -10,6 +10,7 @@
   "desktop:set-user-settings": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "settings.user.write" },
   "desktop:set-app-pinned": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "app.pin.set" },
   "desktop:app-view": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "app.view" },
+  "desktop:app-preview": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "app.preview" },
   "desktop:order-agents": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "settings.agents.order" },
   "desktop:set-agent-color": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "agent.color.set" },
   "desktop:set-chat-archived": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "chat.archive.set" },

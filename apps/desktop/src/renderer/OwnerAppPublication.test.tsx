@@ -29,6 +29,7 @@ import {
   OwnerAppReviewDialog,
   appLinkUrl,
 } from "./OwnerAppPublication";
+import { AppPreviewRequest } from "../ipc/bridgeContract";
 import { formatDayClock } from "./time";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
@@ -156,7 +157,10 @@ const api = {
   getUserSettings: vi.fn(async () => phoneSettings(true)),
   retryPhoneApp: vi.fn(async () => undefined),
   onLocalAppsChanged: vi.fn((_listener: (event: { workspaceId: string }) => void) => () => {}),
+  appPreview: vi.fn(async (_request: unknown) => ({ kind: "opened" as const })),
 };
+const previewIdOf = (index: number) =>
+  (api.appPreview.mock.calls[index]![0] as { previewId: string }).previewId;
 const actions = (action: OwnerAppPublicationRequest["action"]) =>
   api.publishOwnerApp.mock.calls.map(([input]) => input).filter((input) => input.action === action);
 const audiences = (card: HTMLElement, action: string) => {
@@ -1214,6 +1218,87 @@ describe("owner app publication", () => {
       expect(api.openExternalUrl).not.toHaveBeenCalled();
     });
 
+    it("previews the candidate under review, shows a failed preview in place, and closes the preview on approval", async () => {
+      api.publishOwnerApp.mockImplementation(local());
+      api.appPreview.mockRejectedValueOnce(
+        new Error("The app candidate changed. Review it again."),
+      );
+      renderLocal();
+      await openLocal();
+      await ready();
+      const preview = screen.getByTestId("app-publication-preview") as HTMLButtonElement;
+      await userEvent.setup().click(preview);
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        "The app candidate changed. Review it again.",
+      );
+      await userEvent.setup().click(preview);
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      const opened = {
+        action: "openLocal",
+        workspaceId: "ws-trip",
+        previewId: expect.any(String),
+        approvalId: prepared.approvalId,
+        candidateDigest: prepared.candidateDigest,
+        title: "Trip planner",
+      };
+      expect(api.appPreview.mock.calls).toEqual([[opened], [opened]]);
+      await userEvent.setup().click(approveButton());
+      await waitFor(() => expect(dialog()).toBeNull());
+      expect(api.appPreview.mock.calls.slice(2)).toEqual([
+        [{ action: "close", workspaceId: "ws-trip", previewId: previewIdOf(1) }],
+      ]);
+    });
+
+    it("previews an app whose title is not one short line under a cleaned-up title", async () => {
+      api.publishOwnerApp.mockImplementation(local());
+      renderLocal({ title: `Trip\nplanner\u0007${"x".repeat(300)}` });
+      await openLocal();
+      await ready();
+      await userEvent.setup().click(screen.getByTestId("app-publication-preview"));
+      await waitFor(() => expect(api.appPreview).toHaveBeenCalled());
+      const request = AppPreviewRequest.parse(api.appPreview.mock.calls[0]![0]);
+      expect(request).toMatchObject({ title: `Trip planner ${"x".repeat(187)}` });
+    });
+
+    it("closes its preview when the review closes, and asks nothing when it opened none", async () => {
+      api.publishOwnerApp.mockImplementation(local());
+      renderLocal();
+      await openLocal();
+      await ready();
+      await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(dialog()).toBeNull());
+      expect(api.appPreview).not.toHaveBeenCalled();
+      await openLocal();
+      await ready();
+      await userEvent.setup().click(screen.getByTestId("app-publication-preview"));
+      await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(dialog()).toBeNull());
+      expect(api.appPreview.mock.calls.map(([request]) => request)).toEqual([
+        expect.objectContaining({ action: "openLocal" }),
+        { action: "close", workspaceId: "ws-trip", previewId: previewIdOf(0) },
+      ]);
+    });
+
+    it("reuses the review's previewId when a second Preview attempt fails so Cancel still closes the open preview", async () => {
+      api.publishOwnerApp.mockImplementation(local());
+      api.appPreview
+        .mockResolvedValueOnce({ kind: "opened" })
+        .mockRejectedValueOnce(new Error("This app preparation expired. Try again."));
+      renderLocal();
+      await openLocal();
+      await ready();
+      const preview = screen.getByTestId("app-publication-preview");
+      await userEvent.setup().click(preview);
+      await userEvent.setup().click(preview);
+      expect((await screen.findByRole("alert")).textContent).toContain("expired");
+      await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(dialog()).toBeNull());
+      expect(previewIdOf(1)).toBe(previewIdOf(0));
+      expect(api.appPreview.mock.calls[2]).toEqual([
+        { action: "close", workspaceId: "ws-trip", previewId: previewIdOf(0) },
+      ]);
+    });
+
     it.each([
       [
         "no workspace data",
@@ -1486,6 +1571,8 @@ describe("owner app publication", () => {
       expect(document.activeElement).toBe(
         screen.getByRole("button", { name: "Manage publications" }),
       );
+      await user.tab();
+      expect(document.activeElement).toBe(screen.getByTestId("app-publication-preview"));
       await user.tab();
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
       await user.tab();
@@ -2412,6 +2499,19 @@ it("renders a single plain-English staged review card for new/updated Collection
       "control-tower/index.tsx",
     );
 
+    await user.click(screen.getByTestId("app-publication-preview"));
+    expect(api.appPreview.mock.calls).toEqual([
+      [
+        {
+          action: "openStaged",
+          workspaceId: "ws-trip",
+          previewId: expect.any(String),
+          stageId,
+          reviewDigest,
+          title: "control-tower",
+        },
+      ],
+    ]);
     await user.click(screen.getByTestId("staged-app-approve"));
     await waitFor(() =>
       expect(approvedCalls).toEqual([
@@ -2419,6 +2519,9 @@ it("renders a single plain-English staged review card for new/updated Collection
       ]),
     );
     expect(collectionsChanged).toHaveBeenCalledTimes(1);
+    expect(api.appPreview.mock.calls.slice(1)).toEqual([
+      [{ action: "close", workspaceId: "ws-trip", previewId: previewIdOf(0) }],
+    ]);
 
     stagedVisible = true;
     await user.click(screen.getByRole("button", { name: "Review app" }));

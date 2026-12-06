@@ -4480,6 +4480,34 @@ export const AppViewResult = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("colorScheme") }).strict(),
 ]);
 export type AppViewResult = z.infer<typeof AppViewResult>;
+const AppPreviewTitle = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u);
+const AppPreviewDigest = z.string().regex(/^[0-9a-f]{64}$/);
+export const AppPreviewRequest = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("openLocal"),
+    workspaceId: WORKSPACE_ID,
+    previewId: z.uuid(),
+    approvalId: z.uuid(),
+    candidateDigest: AppPreviewDigest,
+    title: AppPreviewTitle.optional(),
+  }),
+  z.strictObject({
+    action: z.literal("openStaged"),
+    workspaceId: WORKSPACE_ID,
+    previewId: z.uuid(),
+    stageId: z.uuid(),
+    reviewDigest: AppPreviewDigest,
+    title: AppPreviewTitle.optional(),
+  }),
+  z.strictObject({ action: z.literal("close"), workspaceId: WORKSPACE_ID, previewId: z.uuid() }),
+]);
+export type AppPreviewRequest = z.infer<typeof AppPreviewRequest>;
+export const AppPreviewResult = z.strictObject({ kind: z.enum(["opened", "closed"]) });
+export type AppPreviewResult = z.infer<typeof AppPreviewResult>;
 const appNoticeLine = (max: number) =>
   z
     .string()
@@ -4535,6 +4563,17 @@ export const appViewOperations = {
     scope: "workspace",
     inactiveMessage:
       "This app does not belong to this window's workspace. Open it from its workspace.",
+  },
+} as const satisfies OperationTable;
+export const appPreviewOperations = {
+  appPreview: {
+    capabilityId: "app.preview",
+    channel: "desktop:app-preview",
+    payload: AppPreviewRequest,
+    result: AppPreviewResult,
+    guard: "active-workspace",
+    scope: "workspace",
+    inactiveMessage: "Preview this app from its workspace window.",
   },
 } as const satisfies OperationTable;
 
@@ -9785,7 +9824,8 @@ export interface DohcDesktopBridge
     OperationBridge<typeof setAsideDraftOperations>,
     OperationBridge<typeof stopAndRestoreRecoveryOperations>,
     OperationBridge<typeof engineYDocSaveOperations>,
-    OperationBridge<typeof appViewOperations> {
+    OperationBridge<typeof appViewOperations>,
+    OperationBridge<typeof appPreviewOperations> {
   publishOwnerApp(payload: OwnerAppPublicationRequest): Promise<OwnerAppPublicationResult>;
   onAppViewEvent(listener: (event: AppViewEvent) => void): () => void;
   ownerAppResponses(payload: OwnerAppResponsesRequest): Promise<OwnerAppResponsesResult>;

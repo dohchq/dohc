@@ -52,6 +52,7 @@ import {
   workspaceVersionOperations,
   historyOperations,
   appViewOperations,
+  appPreviewOperations,
 } from "./bridgeContract";
 import { settingsOperations } from "./settingsOperations";
 import {
@@ -151,6 +152,7 @@ export const OPERATION_TABLES = [
   sharedViewAccessOperations,
   shareDirectWriteDeliveryOperations,
   appViewOperations,
+  appPreviewOperations,
   memberAppsReadOperations,
   memberAppsWriteOperations,
 ] as const satisfies readonly OperationTable[];

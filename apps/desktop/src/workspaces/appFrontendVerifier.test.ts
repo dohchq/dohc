@@ -17,6 +17,8 @@ import type { AppReadiness } from "@dohc/cli/app-publication";
 import {
   CollectionRulesUnavailableError,
   createDiagnosticScrubber,
+  createDryRunAppHost,
+  resolveDryRunData,
   verifyLocalAppFrontend,
   type VerifyLocalAppFrontendDeps,
 } from "./appFrontendVerifier";
@@ -190,14 +192,14 @@ function makeMemoryAdapter(
   } as unknown as VersionedLiveAdapter;
 }
 
-async function exchangeLaunchProof(url: string) {
+async function exchangeLaunchProof(url: string, observed = true) {
   const parsed = new URL(url);
   const origin = parsed.origin;
   const handoff = parsed.hash.slice(1);
   const boot = await fetch(`${origin}/bootstrap`);
   expect(boot.status).toBe(200);
   const bootHtml = await boot.text();
-  expect(bootHtml).toContain("__dohcVerifyObserve");
+  expect(bootHtml.includes("__dohcVerifyObserve")).toBe(observed);
   const sessionRes = await fetch(`${origin}/session`, {
     method: "POST",
     headers: { "content-type": "application/json", origin },
@@ -1838,5 +1840,197 @@ describe("verifyLocalAppFrontend", () => {
     expect(
       unmatchedExpectations(calls, [{ operation: "load" }, { operation: "load" }]),
     ).toHaveLength(1);
+  });
+});
+
+describe("createDryRunAppHost", () => {
+  const files: Record<string, string> = {
+    "workshop/dataset.json": JSON.stringify(WORKSHOP_DEF),
+    "apps/booking/app.publish.json": JSON.stringify({
+      version: 1,
+      entryPath: "index.html",
+      inputs: ["index.html", "app.js"],
+      packageMap: {},
+      dataset: {
+        kind: "dataset",
+        datasetPath: "workshop/dataset.json",
+        revision: 1,
+        revisionSha256: WORKSHOP_REVISION.revisionSha256,
+        operationIds: [BOOK_OP_ID],
+      },
+    }),
+    "apps/booking/index.html": '<!doctype html><script type="module" src="./app.js"></script>',
+    "apps/booking/app.js": "console.log('ready');",
+  };
+  const approved = {
+    revision: WORKSHOP_REVISION,
+    schemaSql: WORKSHOP_SCHEMA,
+    operationSource: WORKSHOP_BACKEND,
+    active: true,
+  };
+  const prepare = (signal: AbortSignal) =>
+    prepareLocalAppPublication(
+      { workspaceId: "ws-1", appRoot: "apps/booking", versionId: "main" },
+      {
+        deferredWrites: [],
+        adapter: makeMemoryAdapter(files),
+        signal,
+        assertCurrent: () => {},
+        compile: (req) => compileClosedApp(req),
+        resolveDatasetRevision: async () => WORKSHOP_REVISION,
+      },
+    );
+
+  it("gives each preview its own empty Collection that closing throws away", async () => {
+    const controller = new AbortController();
+    const { candidate, files: built } = await prepare(controller.signal);
+    const { resolvedDatasets } = await resolveDryRunData(candidate, {
+      workspaceId: "ws-1",
+      signal: controller.signal,
+      assertCurrent: () => {},
+      approvedArtifacts: async () => approved,
+      withAdapter: async (work) => work(makeMemoryAdapter(files)),
+    });
+    const open = () =>
+      createDryRunAppHost({
+        candidate,
+        files: built,
+        resolvedDatasets,
+        datasetRuntime: {},
+        compileDataset: (src, path) => compileDatasetOperations(src, path),
+        signal: controller.signal,
+        assertCurrent: () => {},
+      });
+    const book = async (dryRun: Awaited<ReturnType<typeof open>>, seats: number) => {
+      const url = await dryRun.host.launch(dryRun.publicationId, controller.signal);
+      const { backend } = await exchangeLaunchProof(url, false);
+      const response = await backend({
+        id: `r${seats}`,
+        op: "backend.invoke",
+        operation: "bookSeat",
+        idempotencyKey: `k${seats}`,
+        input: { name: "Ada", seats },
+      });
+      return {
+        refused: response.headers.get("x-dohc-app-refusal") === "1",
+        ...(await response.json()),
+      };
+    };
+
+    const first = await open();
+    try {
+      expect(await book(first, 5)).toMatchObject({ refused: false, result: { seats: 5 } });
+      expect(await book(first, 4)).toMatchObject({ refused: true, code: "workshop_full" });
+    } finally {
+      await first.close();
+    }
+    await expect(first.host.launch(first.publicationId, controller.signal)).rejects.toThrow();
+
+    const second = await open();
+    try {
+      expect(await book(second, 5)).toMatchObject({ refused: false, result: { seats: 5 } });
+    } finally {
+      await second.close();
+    }
+  });
+
+  it("refuses a Collection that is not active or a Collection schema that changed", async () => {
+    const controller = new AbortController();
+    const { candidate } = await prepare(controller.signal);
+    const deps = {
+      workspaceId: "ws-1",
+      signal: controller.signal,
+      assertCurrent: () => {},
+      withAdapter: async <T>(work: (adapter: VersionedLiveAdapter) => Promise<T>) =>
+        work(makeMemoryAdapter({ ...files, "collections/notes/collection.yaml": "name: Notes\n" })),
+    };
+    await expect(
+      resolveDryRunData(candidate, {
+        ...deps,
+        approvedArtifacts: async () => ({ ...approved, active: false }),
+      }),
+    ).rejects.toThrow("This Collection is unavailable on this device.");
+
+    const creating = {
+      ...candidate,
+      capabilities: [
+        {
+          kind: "collection-create" as const,
+          collectionPath: "collections/notes",
+          schemaSha256: sha("name: Other\n"),
+        },
+      ],
+    } as unknown as typeof candidate;
+    await expect(
+      resolveDryRunData(creating, { ...deps, approvedArtifacts: async () => approved }),
+    ).rejects.toThrow("The Collection schema changed. Prepare the app again.");
+    await expect(
+      resolveDryRunData(
+        {
+          ...creating,
+          capabilities: [{ ...creating.capabilities[0]!, schemaSha256: sha("name: Notes\n") }],
+        } as typeof creating,
+        { ...deps, approvedArtifacts: async () => approved },
+      ),
+    ).resolves.toMatchObject({ collectionSchemaText: "name: Notes\n" });
+  });
+
+  it("keeps why a backend call failed only for a verification that reads it back", async () => {
+    const controller = new AbortController();
+    const { candidate, files: built } = await prepare(controller.signal);
+    const resolvedDatasets = new Map([[WORKSHOP_REVISION.datasetId, approved]]);
+    for (const collectHints of [false, true]) {
+      const dryRun = await createDryRunAppHost({
+        candidate,
+        files: built,
+        resolvedDatasets,
+        datasetRuntime: {},
+        compileDataset: (src, path) => compileDatasetOperations(src, path),
+        signal: controller.signal,
+        assertCurrent: () => {},
+        collectHints,
+      });
+      try {
+        const url = await dryRun.host.launch(dryRun.publicationId, controller.signal);
+        const { backend } = await exchangeLaunchProof(url, false);
+        await backend({
+          id: "r1",
+          op: "backend.invoke",
+          operation: "cancelBooking",
+          idempotencyKey: "k1",
+          input: {},
+        });
+        expect(dryRun.consumeBackendHint("backend.invoke", "cancelBooking") !== undefined).toBe(
+          collectHints,
+        );
+      } finally {
+        await dryRun.close();
+      }
+    }
+  });
+
+  it("refuses a Collection whose approved version is not the one the app was built for", async () => {
+    const controller = new AbortController();
+    const { candidate, files: built } = await prepare(controller.signal);
+    const compileDataset = vi.fn(async (src: string, path: string) =>
+      compileDatasetOperations(src, path),
+    );
+    const open = (revision: typeof WORKSHOP_REVISION) =>
+      createDryRunAppHost({
+        candidate,
+        files: built,
+        resolvedDatasets: new Map([[WORKSHOP_REVISION.datasetId, { ...approved, revision }]]),
+        datasetRuntime: {},
+        compileDataset,
+        signal: controller.signal,
+        assertCurrent: () => {},
+      });
+    await expect(open({ ...WORKSHOP_REVISION, revision: 2 })).rejects.toThrow(
+      /changed since this app was built/,
+    );
+    await expect(open({ ...WORKSHOP_REVISION, revisionSha256: "0".repeat(64) })).rejects.toThrow(
+      /changed since this app was built/,
+    );
+    expect(compileDataset).not.toHaveBeenCalled();
   });
 });

@@ -6,7 +6,7 @@ import { JournalError } from "@dohc/app-backend-runtime/journal";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { compileClosedApp } from "./closedAppCompiler";
 import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
-import { createLocalStagedApps } from "./localStagedApps";
+import { createLocalStagedApps, previewStagedApp } from "./localStagedApps";
 import { createDatasetAuthorityRouter, createRemoteDatasetData } from "./remoteDataset";
 import { createLocalOwnerAppPublicationHandler } from "../ipc/localOwnerAppPublication";
 import { openedLocalState } from "../testing/preparedLocalState";
@@ -600,6 +600,156 @@ describe("localStagedApps", () => {
     expect(host.approvedArtifacts(expensesCol.datasetId).revision.revision).toBe(2);
     expect(host.approvedArtifacts(workoutsCol.datasetId).revision.revision).toBe(2);
     expect(host.apps.list("personal-control-tower", "main").some((p) => p.active)).toBe(true);
+  }, 60_000);
+
+  it("previews a staged review from its checked files without changing Collections or using the review", async () => {
+    const { workspaceRoot, host, staged } = await openFixture();
+    const files = await loadControlTowerFiles();
+    const signal = new AbortController().signal;
+    const approvedArtifacts = async (datasetId: string) => host.approvedArtifacts(datasetId);
+    const preview = (
+      input: Omit<
+        Parameters<typeof previewStagedApp>[0],
+        "workspaceId" | "workspaceRoot" | "assertCurrent" | "withAdapter"
+      >,
+    ) =>
+      previewStagedApp({
+        ...input,
+        workspaceId: "w",
+        workspaceRoot,
+        assertCurrent: () => {},
+        withAdapter: async (work) => work(sourceCaptureAdapter(files)),
+      });
+    const first = await staged.stage({
+      appRoot: "personal-control-tower",
+      deferredWrites: [],
+      adapter: sourceCaptureAdapter(files),
+      signal,
+    });
+
+    await expect(
+      preview({
+        stageId: first.stageId,
+        reviewDigest: "0".repeat(64),
+        approvedArtifacts,
+        signal,
+      }),
+    ).rejects.toThrow(/changed or expired/i);
+    const created = await preview({
+      stageId: first.stageId,
+      reviewDigest: first.reviewDigest,
+      approvedArtifacts,
+      signal,
+    });
+    expect(created.candidate.appRoot).toBe("personal-control-tower");
+    expect(created.files.length).toBe(created.candidate.files.length);
+    expect([...created.resolvedDatasets.keys()].sort()).toEqual(
+      first.collections.map((c) => c.datasetId).sort(),
+    );
+    expect(host.list().datasets).toHaveLength(0);
+    expect((await staged.list()).map((stage) => stage.stageId)).toEqual([first.stageId]);
+
+    const bundleDir = join(workspaceRoot, ".dohc", "local", "staged-apps", first.stageId, "bundle");
+    const [bundleFile] = await readdir(bundleDir);
+    const original = await readFile(join(bundleDir, bundleFile!));
+    await writeFile(join(bundleDir, bundleFile!), "tampered");
+    await expect(
+      preview({
+        stageId: first.stageId,
+        reviewDigest: first.reviewDigest,
+        approvedArtifacts,
+        signal,
+      }),
+    ).rejects.toThrow(/failed integrity check/i);
+    await writeFile(join(bundleDir, bundleFile!), original);
+
+    await staged.approve({ stageId: first.stageId, reviewDigest: first.reviewDigest, signal });
+    const updated = new Map(files);
+    updated.set(
+      "personal-control-tower/expenses/operations.js",
+      `${files.get("personal-control-tower/expenses/operations.js")!}\n// expense v2\n`,
+    );
+    const second = await staged.stage({
+      appRoot: "personal-control-tower",
+      deferredWrites: [],
+      adapter: sourceCaptureAdapter(updated),
+      signal,
+    });
+    const expenses = second.collections.find((c) => c.alias === "expenses")!;
+    const workouts = second.collections.find((c) => c.alias === "workouts")!;
+    expect(workouts.action).toBe("unchanged");
+    const input = { stageId: second.stageId, reviewDigest: second.reviewDigest, signal };
+    const mixed = await preview({ ...input, approvedArtifacts });
+    expect(mixed.resolvedDatasets.get(expenses.datasetId)?.revision.revision).toBe(2);
+    expect(mixed.resolvedDatasets.get(workouts.datasetId)?.revision.revision).toBe(1);
+    expect(host.approvedArtifacts(expenses.datasetId).revision.revision).toBe(1);
+
+    await expect(
+      preview({
+        ...input,
+        approvedArtifacts: async (id) => ({ ...host.approvedArtifacts(id), active: false }),
+      }),
+    ).rejects.toThrow(
+      `Collection "${workouts.name}" changed or is unavailable. Stage the app again.`,
+    );
+    const workoutsV1 = host.approvedArtifacts(workouts.datasetId);
+    await expect(
+      preview({
+        ...input,
+        approvedArtifacts: async () => ({
+          ...workoutsV1,
+          revision: { ...workoutsV1.revision, revisionSha256: "0".repeat(64) },
+        }),
+      }),
+    ).rejects.toThrow(/changed or is unavailable/);
+  }, 60_000);
+
+  it("previews a staged app that creates a document Collection with the schema it was built with", async () => {
+    const { workspaceRoot, staged } = await openFixture();
+    const signal = new AbortController().signal;
+    const schema = "version: 1\nname: Signups\nfields:\n  Name:\n    type: text\n";
+    const files = new Map([
+      ["signups/collection.yaml", schema],
+      [
+        "apps/form/app.publish.json",
+        JSON.stringify({
+          version: 1,
+          entryPath: "index.html",
+          inputs: ["index.html"],
+          packageMap: {},
+          collection: {
+            kind: "collection-create",
+            collectionPath: "../../signups",
+            allowedFields: ["Name"],
+            requiredFields: ["Name"],
+            readFields: ["Name"],
+          },
+        }),
+      ],
+      ["apps/form/index.html", "<!doctype html><h1>Form</h1>"],
+    ]);
+    const stage = await staged.stage({
+      appRoot: "apps/form",
+      deferredWrites: [],
+      adapter: sourceCaptureAdapter(files),
+      signal,
+    });
+    const preview = (yaml: string) =>
+      previewStagedApp({
+        workspaceId: "w",
+        workspaceRoot,
+        stageId: stage.stageId,
+        reviewDigest: stage.reviewDigest,
+        approvedArtifacts: () => Promise.reject(new Error("No dataset is bound.")),
+        withAdapter: async (work) =>
+          work(sourceCaptureAdapter(new Map([...files, ["signups/collection.yaml", yaml]]))),
+        assertCurrent: () => {},
+        signal,
+      });
+    await expect(preview(schema)).resolves.toMatchObject({ collectionSchemaText: schema });
+    await expect(preview(`${schema}  Email:\n    type: text\n`)).rejects.toThrow(
+      "The Collection schema changed. Prepare the app again.",
+    );
   }, 60_000);
 
   it("refuses approval when staged revision.json fields are modified", async () => {

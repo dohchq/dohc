@@ -42,6 +42,11 @@ import {
   LocalStateUnavailableError,
   readOwnedLocalStateFolder,
 } from "./workspaceLocalState";
+import {
+  readDryRunSchema,
+  type DryRunDataset,
+  type VerifyLocalAppFrontendDeps,
+} from "./appFrontendVerifier";
 
 type SourceAdapter = Pick<
   VersionedLiveAdapter,
@@ -336,6 +341,203 @@ function formatChangeRow(row: Parameters<typeof describeCollectionChangeRow>[0])
   return { kind: row.kind, summary: parts.join(" — ") };
 }
 
+const stageDirIn = (root: string, stageId: string) => join(root, normalizeStageId(stageId));
+const proposalPathIn = (root: string, stageId: string) =>
+  join(stageDirIn(root, stageId), "proposal.json");
+
+async function readProposalIn(
+  workspaceId: string,
+  root: string,
+  rawStageId: string,
+): Promise<StoredStageProposal | null> {
+  try {
+    const stageId = normalizeStageId(rawStageId);
+    const raw = await readFile(proposalPathIn(root, stageId), "utf8");
+    const parsed = JSON.parse(raw) as StoredStageProposal;
+    if (
+      !parsed ||
+      parsed.version !== 1 ||
+      typeof parsed.stageId !== "string" ||
+      !UUID_RE.test(parsed.stageId) ||
+      parsed.stageId.toLowerCase() !== stageId ||
+      parsed.workspaceId !== workspaceId ||
+      !SHA256_RE.test(parsed.reviewDigest)
+    )
+      return null;
+    parsed.stageId = stageId;
+    if (parseAppPublicationCandidate(parsed.app.candidate, APP_PUBLICATION_LIMITS).external)
+      return null;
+    if (
+      sha256(JSON.stringify(parsed.app.candidate)) !== parsed.app.candidateDigest ||
+      computeReviewDigest({
+        workspaceId: parsed.workspaceId,
+        appRoot: parsed.appRoot,
+        collections: parsed.collections,
+        candidateDigest: parsed.app.candidateDigest,
+        sourceRevision: parsed.app.sourceRevision,
+        sourcePaths: parsed.app.sourcePaths,
+        likelySecrets: parsed.app.likelySecrets,
+        displayCapabilities: parsed.app.displayCapabilities,
+      }) !== parsed.reviewDigest
+    )
+      return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function readVerifiedStage(
+  workspaceId: string,
+  root: string,
+  stageId: string,
+  reviewDigest: string,
+) {
+  const proposal = await readProposalIn(workspaceId, root, stageId);
+  if (!proposal) throw new Error("This staged review was not found. Stage the app again.");
+  if (proposal.reviewDigest !== reviewDigest)
+    throw new Error("This staged review changed or expired. Stage the app again.");
+
+  const dir = stageDirIn(root, stageId);
+  const bundleDir = join(dir, "bundle");
+  const collectionsDir = join(dir, "collections");
+
+  const readStagedFile = async (path: string, message: string): Promise<Buffer> => {
+    try {
+      return await readFile(path);
+    } catch {
+      throw new Error(message);
+    }
+  };
+
+  const verifiedBundleFiles: ClosedAppBuild["files"] = [];
+  for (const fileMeta of proposal.app.candidate.files) {
+    if (!SHA256_RE.test(fileMeta.sha256))
+      throw new Error("Staged bundle metadata is invalid. Stage the app again.");
+    const bytes = await readStagedFile(
+      join(bundleDir, fileMeta.sha256),
+      "Staged app bundle failed integrity check. Stage the app again.",
+    );
+    if (bytes.byteLength !== fileMeta.byteLength || sha256(bytes) !== fileMeta.sha256)
+      throw new Error("Staged app bundle failed integrity check. Stage the app again.");
+    verifiedBundleFiles.push({ ...fileMeta, bytes: Uint8Array.from(bytes) });
+  }
+
+  const verifiedCollections = new Map<
+    string,
+    {
+      revision: DatasetRevision;
+      definitionBytes: Uint8Array;
+      schemaBytes: Uint8Array;
+      operationsBytes: Uint8Array;
+      schemaSql: string;
+      operationSource: string;
+      migrationSql?: string;
+    }
+  >();
+  for (const step of proposal.collections) {
+    if (step.action === "unchanged") continue;
+    const colDir = join(collectionsDir, step.datasetId);
+    const integrityMessage = `Staged files for Collection "${step.name}" failed integrity check. Stage the app again.`;
+    const [definitionBytes, schemaBytes, operationsBytes, revisionBytes] = await Promise.all([
+      readStagedFile(join(colDir, "definition.json"), integrityMessage),
+      readStagedFile(join(colDir, "schema.sql"), integrityMessage),
+      readStagedFile(join(colDir, "operations.js"), integrityMessage),
+      readStagedFile(join(colDir, "revision.json"), integrityMessage),
+    ]);
+    let storedRevision: DatasetRevision;
+    let schemaSql: string;
+    let operationSource: string;
+    let definition: DatasetDefinition;
+    let checked: DatasetRevision;
+    try {
+      storedRevision = parseDatasetRevision(JSON.parse(decodeUtf8(revisionBytes)));
+      schemaSql = decodeUtf8(schemaBytes);
+      operationSource = decodeUtf8(operationsBytes);
+      definition = parseDatasetDefinition(JSON.parse(decodeUtf8(definitionBytes)), {
+        descriptorPath: step.datasetPath,
+      });
+      checked = parseDatasetRevision(
+        describeDatasetRevision({
+          definition,
+          revision: step.targetRevision,
+          schemaSql,
+          operationSource,
+        }),
+      );
+    } catch {
+      throw new Error(integrityMessage);
+    }
+    if (
+      definition.datasetId !== step.datasetId ||
+      storedRevision.revisionSha256 !== step.targetRevisionSha256 ||
+      checked.revisionSha256 !== step.targetRevisionSha256 ||
+      JSON.stringify(storedRevision) !== JSON.stringify(checked)
+    )
+      throw new Error(integrityMessage);
+    let migrationSql: string | undefined;
+    if (step.action === "migrate") {
+      const migrationMessage = `Staged migration for Collection "${step.name}" failed integrity check. Stage the app again.`;
+      const migrationBytes = await readStagedFile(join(colDir, "migration.sql"), migrationMessage);
+      try {
+        migrationSql = decodeUtf8(migrationBytes);
+      } catch {
+        throw new Error(migrationMessage);
+      }
+      if (sha256(migrationSql) !== step.migrationSha256) throw new Error(migrationMessage);
+    }
+    verifiedCollections.set(step.datasetId, {
+      revision: checked,
+      definitionBytes: Uint8Array.from(definitionBytes),
+      schemaBytes: Uint8Array.from(schemaBytes),
+      operationsBytes: Uint8Array.from(operationsBytes),
+      schemaSql,
+      operationSource,
+      migrationSql,
+    });
+  }
+
+  return { proposal, verifiedBundleFiles, verifiedCollections };
+}
+
+/** What approve would apply, read without opening local state, for a Preview that runs it on
+ * temporary data and changes no Collection. */
+export async function previewStagedApp(input: {
+  workspaceId: string;
+  workspaceRoot: string;
+  stageId: string;
+  reviewDigest: string;
+  approvedArtifacts(datasetId: string): Promise<DryRunDataset>;
+  withAdapter: VerifyLocalAppFrontendDeps["withAdapter"];
+  assertCurrent(): void;
+  signal: AbortSignal;
+}) {
+  const { proposal, verifiedBundleFiles, verifiedCollections } = await readOwnedLocalStateFolder(
+    input.workspaceRoot,
+    "staged-apps",
+    async (root) => {
+      if (root === null || root === "unusable")
+        throw new Error("This staged review was not found. Stage the app again.");
+      return readVerifiedStage(input.workspaceId, root, input.stageId, input.reviewDigest);
+    },
+  );
+  const resolvedDatasets = new Map<string, DryRunDataset>();
+  for (const step of proposal.collections) {
+    const staged = verifiedCollections.get(step.datasetId);
+    const approved = staged
+      ? { ...staged, active: true }
+      : await input.approvedArtifacts(step.datasetId);
+    input.assertCurrent();
+    input.signal.throwIfAborted();
+    if (!approved.active || approved.revision.revisionSha256 !== step.targetRevisionSha256)
+      throw new Error(`Collection "${step.name}" changed or is unavailable. Stage the app again.`);
+    resolvedDatasets.set(step.datasetId, approved);
+  }
+  const candidate = proposal.app.candidate;
+  const collectionSchemaText = await readDryRunSchema(candidate, input);
+  return { candidate, files: verifiedBundleFiles, resolvedDatasets, collectionSchemaText };
+}
+
 export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
   const lockKey = `${deps.workspaceId}\0${deps.workspaceRoot}`;
   const discardKeyFor = (stageId: string) => `${lockKey}\0${stageId}`;
@@ -355,9 +557,6 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
       return await localStateFolder(localState, "staged-apps", guard);
     }
   };
-  const stageDirIn = (root: string, stageId: string) => join(root, normalizeStageId(stageId));
-  const proposalPathIn = (root: string, stageId: string) =>
-    join(stageDirIn(root, stageId), "proposal.json");
   const removeStageDir = async (
     root: string,
     rawStageId: string,
@@ -382,47 +581,6 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
     }
   };
 
-  async function readProposalIn(
-    root: string,
-    rawStageId: string,
-  ): Promise<StoredStageProposal | null> {
-    try {
-      const stageId = normalizeStageId(rawStageId);
-      const raw = await readFile(proposalPathIn(root, stageId), "utf8");
-      const parsed = JSON.parse(raw) as StoredStageProposal;
-      if (
-        !parsed ||
-        parsed.version !== 1 ||
-        typeof parsed.stageId !== "string" ||
-        !UUID_RE.test(parsed.stageId) ||
-        parsed.stageId.toLowerCase() !== stageId ||
-        parsed.workspaceId !== deps.workspaceId ||
-        !SHA256_RE.test(parsed.reviewDigest)
-      )
-        return null;
-      parsed.stageId = stageId;
-      if (parseAppPublicationCandidate(parsed.app.candidate, APP_PUBLICATION_LIMITS).external)
-        return null;
-      if (
-        sha256(JSON.stringify(parsed.app.candidate)) !== parsed.app.candidateDigest ||
-        computeReviewDigest({
-          workspaceId: parsed.workspaceId,
-          appRoot: parsed.appRoot,
-          collections: parsed.collections,
-          candidateDigest: parsed.app.candidateDigest,
-          sourceRevision: parsed.app.sourceRevision,
-          sourcePaths: parsed.app.sourcePaths,
-          likelySecrets: parsed.app.likelySecrets,
-          displayCapabilities: parsed.app.displayCapabilities,
-        }) !== parsed.reviewDigest
-      )
-        return null;
-      return parsed;
-    } catch {
-      return null;
-    }
-  }
-
   async function listProposalsIn(root: string): Promise<StoredStageProposal[]> {
     deps.assertCurrent();
     let entries: string[];
@@ -434,7 +592,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
     const found: StoredStageProposal[] = [];
     for (const name of entries) {
       if (!UUID_RE.test(name)) continue;
-      const proposal = await readProposalIn(root, name);
+      const proposal = await readProposalIn(deps.workspaceId, root, name);
       if (proposal) found.push(proposal);
     }
     found.sort((a, b) => b.createdAtMs - a.createdAtMs || a.stageId.localeCompare(b.stageId));
@@ -961,127 +1119,14 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
         const root = await stagedRootForWrite(input.signal);
         deps.assertCurrent();
         input.signal.throwIfAborted();
-        const proposal = await readProposalIn(root, stageId);
-        if (!proposal) throw new Error("This staged review was not found. Stage the app again.");
+        const { proposal, verifiedBundleFiles, verifiedCollections } = await readVerifiedStage(
+          deps.workspaceId,
+          root,
+          stageId,
+          input.reviewDigest,
+        );
         activeStageApprovals.set(lockKey, { stageId, appRoot: proposal.appRoot });
-        const recomputedDigest = computeReviewDigest({
-          workspaceId: proposal.workspaceId,
-          appRoot: proposal.appRoot,
-          collections: proposal.collections,
-          candidateDigest: proposal.app.candidateDigest,
-          sourceRevision: proposal.app.sourceRevision,
-          sourcePaths: proposal.app.sourcePaths,
-          likelySecrets: proposal.app.likelySecrets,
-          displayCapabilities: proposal.app.displayCapabilities,
-        });
-        if (
-          proposal.reviewDigest !== input.reviewDigest ||
-          recomputedDigest !== input.reviewDigest ||
-          sha256(JSON.stringify(proposal.app.candidate)) !== proposal.app.candidateDigest
-        )
-          throw new Error("This staged review changed or expired. Stage the app again.");
-
         const dir = stageDirIn(root, stageId);
-        const bundleDir = join(dir, "bundle");
-        const collectionsDir = join(dir, "collections");
-
-        const readStagedFile = async (path: string, message: string): Promise<Buffer> => {
-          try {
-            return await readFile(path);
-          } catch {
-            throw new Error(message);
-          }
-        };
-
-        const verifiedBundleFiles: ClosedAppBuild["files"] = [];
-        for (const fileMeta of proposal.app.candidate.files) {
-          if (!SHA256_RE.test(fileMeta.sha256))
-            throw new Error("Staged bundle metadata is invalid. Stage the app again.");
-          const bytes = await readStagedFile(
-            join(bundleDir, fileMeta.sha256),
-            "Staged app bundle failed integrity check. Stage the app again.",
-          );
-          if (bytes.byteLength !== fileMeta.byteLength || sha256(bytes) !== fileMeta.sha256)
-            throw new Error("Staged app bundle failed integrity check. Stage the app again.");
-          verifiedBundleFiles.push({ ...fileMeta, bytes: Uint8Array.from(bytes) });
-        }
-
-        const verifiedCollections = new Map<
-          string,
-          {
-            revision: DatasetRevision;
-            definitionBytes: Uint8Array;
-            schemaBytes: Uint8Array;
-            operationsBytes: Uint8Array;
-            schemaSql: string;
-            operationSource: string;
-            migrationSql?: string;
-          }
-        >();
-        for (const step of proposal.collections) {
-          if (step.action === "unchanged") continue;
-          const colDir = join(collectionsDir, step.datasetId);
-          const integrityMessage = `Staged files for Collection "${step.name}" failed integrity check. Stage the app again.`;
-          const [definitionBytes, schemaBytes, operationsBytes, revisionBytes] = await Promise.all([
-            readStagedFile(join(colDir, "definition.json"), integrityMessage),
-            readStagedFile(join(colDir, "schema.sql"), integrityMessage),
-            readStagedFile(join(colDir, "operations.js"), integrityMessage),
-            readStagedFile(join(colDir, "revision.json"), integrityMessage),
-          ]);
-          let storedRevision: DatasetRevision;
-          let schemaSql: string;
-          let operationSource: string;
-          let definition: DatasetDefinition;
-          let checked: DatasetRevision;
-          try {
-            storedRevision = parseDatasetRevision(JSON.parse(decodeUtf8(revisionBytes)));
-            schemaSql = decodeUtf8(schemaBytes);
-            operationSource = decodeUtf8(operationsBytes);
-            definition = parseDatasetDefinition(JSON.parse(decodeUtf8(definitionBytes)), {
-              descriptorPath: step.datasetPath,
-            });
-            checked = parseDatasetRevision(
-              describeDatasetRevision({
-                definition,
-                revision: step.targetRevision,
-                schemaSql,
-                operationSource,
-              }),
-            );
-          } catch {
-            throw new Error(integrityMessage);
-          }
-          if (
-            definition.datasetId !== step.datasetId ||
-            storedRevision.revisionSha256 !== step.targetRevisionSha256 ||
-            checked.revisionSha256 !== step.targetRevisionSha256 ||
-            JSON.stringify(storedRevision) !== JSON.stringify(checked)
-          )
-            throw new Error(integrityMessage);
-          let migrationSql: string | undefined;
-          if (step.action === "migrate") {
-            const migrationMessage = `Staged migration for Collection "${step.name}" failed integrity check. Stage the app again.`;
-            const migrationBytes = await readStagedFile(
-              join(colDir, "migration.sql"),
-              migrationMessage,
-            );
-            try {
-              migrationSql = decodeUtf8(migrationBytes);
-            } catch {
-              throw new Error(migrationMessage);
-            }
-            if (sha256(migrationSql) !== step.migrationSha256) throw new Error(migrationMessage);
-          }
-          verifiedCollections.set(step.datasetId, {
-            revision: checked,
-            definitionBytes: Uint8Array.from(definitionBytes),
-            schemaBytes: Uint8Array.from(schemaBytes),
-            operationsBytes: Uint8Array.from(operationsBytes),
-            schemaSql,
-            operationSource,
-            migrationSql,
-          });
-        }
 
         const runCommit = async (exclusive?: {
           approveCreate?: LocalStagedAppsDependencies["approveCreate"];

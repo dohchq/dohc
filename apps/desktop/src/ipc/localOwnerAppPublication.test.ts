@@ -212,6 +212,54 @@ describe("local app publication review", () => {
       agent,
     );
   });
+  it("lets the reviewing window preview its candidate and still approve it", async () => {
+    const h = harness();
+    const review = await h.prepare();
+    const peek = (callerKey = "caller", scope = "session-1", digest = review.candidateDigest) =>
+      h.handler.peek(review.approvalId, callerKey, scope, digest, h.controller.signal);
+    expect(peek()).toEqual({ candidate, files: [], likelySecrets: [] });
+    expect(peek().candidate).toBe(candidate);
+    expect(() => peek("other-window")).toThrow("This local app preparation expired.");
+    expect(() => peek("caller", "session-2")).toThrow("This local app preparation expired.");
+    expect(() => peek("caller", "session-1", "b".repeat(64))).toThrow(
+      "The app candidate changed. Review it again.",
+    );
+    expect(() =>
+      h.handler.peek(
+        review.approvalId,
+        "caller",
+        "session-1",
+        review.candidateDigest,
+        new AbortController().signal,
+      ),
+    ).toThrow("This local app preparation expired.");
+    await h.handler(
+      {
+        action: "approve",
+        workspaceId: "w",
+        approvalId: review.approvalId,
+        candidateDigest: review.candidateDigest,
+      },
+      "caller",
+      h.operation,
+    );
+    expect(h.activate).toHaveBeenCalledTimes(1);
+    expect(() => peek()).toThrow("This local app preparation expired.");
+  });
+  it("stops previewing a candidate once its window's session ends", async () => {
+    const h = harness();
+    const review = await h.prepare();
+    h.controller.abort();
+    expect(() =>
+      h.handler.peek(
+        review.approvalId,
+        "caller",
+        "session-1",
+        review.candidateDigest,
+        h.controller.signal,
+      ),
+    ).toThrow("This local app preparation expired.");
+  });
   it("captures before approval and activates the captured bundle without remote credentials", async () => {
     const h = harness();
     const review = await h.prepare();
