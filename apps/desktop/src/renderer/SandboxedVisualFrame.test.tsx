@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DohcDesktopBridge, VisualPreviewRequest } from "../ipc/bridgeContract";
 import { deferred } from "../testing/deferred";
+import { ShellErrorReporter, ShellNoticeClear } from "./shell/useShellError";
 import { loadsFromWeb, SandboxedVisualFrame } from "./SandboxedVisualFrame";
 
 const token = (n: number) => String(n).padStart(64, "0");
@@ -94,22 +95,43 @@ describe("SandboxedVisualFrame", () => {
     );
   });
 
-  it("says why a snapshot could not open and tries again", async () => {
+  it("says why a snapshot could not open, reports to the shell, and clears on retry", async () => {
     let fail = true;
+    const failure = new Error(
+      "Error invoking remote method 'desktop:visual-preview': Error: This preview is 3000 KiB. dohc previews up to 2048 KiB.",
+    );
     stubBridge(async () => {
-      if (fail)
-        throw new Error(
-          "Error invoking remote method 'desktop:visual-preview': Error: This preview is 3000 KiB. dohc previews up to 2048 KiB.",
-        );
+      if (fail) throw failure;
       return { kind: "opened", token: token(1), url: urlOf(1) };
     });
-    render(<SandboxedVisualFrame {...base} mode="full" autoRun />);
+    const report = vi.fn();
+    const clear = vi.fn();
+    render(
+      <ShellErrorReporter.Provider value={report}>
+        <ShellNoticeClear.Provider value={clear}>
+          <SandboxedVisualFrame {...base} mode="full" autoRun />
+        </ShellNoticeClear.Provider>
+      </ShellErrorReporter.Provider>,
+    );
     expect(
       await screen.findByText("This preview is 3000 KiB. dohc previews up to 2048 KiB."),
     ).toBeTruthy();
+    expect(report).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identity: expect.stringMatching(/^visual-preview:ws-1:/),
+        message: "This preview is 3000 KiB. dohc previews up to 2048 KiB.",
+        cause: failure,
+        retry: expect.any(Function),
+      }),
+    );
+    const { identity, retry } = report.mock.calls[0]![0] as {
+      identity: string;
+      retry: () => void;
+    };
     fail = false;
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    act(() => retry());
     await screen.findByTitle("chart.html");
+    expect(clear).toHaveBeenCalledWith(identity);
   });
 
   it("says a preview that loads from the web is offline, with Open externally", async () => {

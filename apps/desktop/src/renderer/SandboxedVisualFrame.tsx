@@ -1,7 +1,8 @@
 import { Play } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
+import { ShellErrorReporter, ShellNoticeClear } from "./shell/useShellError";
 import { EmptyState, RetryRow, SecondaryButton } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
 
@@ -38,6 +39,11 @@ export function SandboxedVisualFrame(props: SandboxedVisualFrameProps) {
   const [expanded, setExpanded] = useState(false);
   const [shown, setShown] = useState<{ workspaceId: string; url: string } | null>(null);
   const [failure, setFailure] = useState<{ html: string; message: string } | null>(null);
+  const noticeId = `visual-preview:${workspaceId}:${useId()}`;
+  const reportRef = useRef(useContext(ShellErrorReporter));
+  reportRef.current = useContext(ShellErrorReporter);
+  const clearRef = useRef(useContext(ShellNoticeClear));
+  clearRef.current = useContext(ShellNoticeClear);
 
   useEffect(() => {
     if (!running) return;
@@ -59,16 +65,25 @@ export function SandboxedVisualFrame(props: SandboxedVisualFrameProps) {
           if (!live) return closeToken(workspaceId, token);
           setShown({ workspaceId, url: result.url });
           setFailure(null);
+          clearRef.current?.(noticeId);
         },
         (error: unknown) => {
-          if (live) setFailure({ html, message: ipcErrorMessage(error) });
+          if (!live) return;
+          const message = ipcErrorMessage(error);
+          setFailure({ html, message });
+          reportRef.current?.({
+            identity: noticeId,
+            message,
+            cause: error,
+            retry: () => setAttempt((count) => count + 1),
+          });
         },
       );
     return () => {
       live = false;
       if (token) closeToken(workspaceId, token);
     };
-  }, [running, html, workspaceId, mode, attempt]);
+  }, [running, html, workspaceId, mode, attempt, noticeId]);
 
   const url = shown?.workspaceId === workspaceId ? shown.url : null;
   const inline = mode === "inline";
