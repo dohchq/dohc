@@ -83,7 +83,8 @@ import { useFileLifecycle } from "./FileNameSheet";
 import { QuickCaptureSheet } from "./QuickCaptureSheet";
 import {
   appGroups,
-  homeRows,
+  buildHomeTree,
+  flattenHomeTree,
   revealedPages,
   unsentOnly,
   type FirstFiles,
@@ -430,15 +431,13 @@ function Files({
         : undefined,
     [data?.joined, docCollectionsState.value],
   );
+  const homeTree = useMemo(
+    () => (state.value ? buildHomeTree(state.value, docCollectionPaths) : null),
+    [state.value, docCollectionPaths],
+  );
   const rows = useMemo(
-    () =>
-      state.value
-        ? homeRows(state.value, expanded, {
-            showAllOthers,
-            documentCollections: docCollectionPaths,
-          })
-        : null,
-    [state.value, expanded, showAllOthers, docCollectionPaths],
+    () => (homeTree ? flattenHomeTree(homeTree, expanded, showAllOthers) : null),
+    [homeTree, expanded, showAllOthers],
   );
   const openRowActions = useCallback(
     (item: EditableRow) =>
@@ -520,8 +519,9 @@ function Files({
   const pressInRow = useCallback(
     (row: HomeRow) => {
       if (row.kind === "page") data?.prefetch(views.page(row.path));
+      else if (row.kind === "sketch" && canOpenSketch) data?.prefetch(views.sketch(row.path));
     },
-    [data],
+    [data, canOpenSketch],
   );
   const prefetchApp = useCallback(
     (publicationId: string) => {
@@ -558,10 +558,10 @@ function Files({
   );
   const focused = useIsFocused();
   useEffect(() => {
-    if (focused) void apps?.check();
+    if (focused) void apps?.check(30_000);
   }, [focused, apps]);
   useEffect(() => {
-    if (focused) void collections?.check();
+    if (focused) void collections?.check(30_000);
   }, [focused, collections]);
   const retryApps = useCallback(() => void apps?.refresh(), [apps]);
   const appsFailed = appWords.appsFailed(workspace);

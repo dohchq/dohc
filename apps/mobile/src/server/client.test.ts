@@ -99,6 +99,97 @@ describe("the server client", () => {
     );
     expect(server.calls).toHaveLength(0);
   });
+
+  it("streams a slow body past the header timeout when chunks keep arriving, and aborts a stalled body", async () => {
+    vi.useFakeTimers();
+    try {
+      const encoder = new TextEncoder();
+      const bodyText = JSON.stringify(WORKSPACES);
+      const third = Math.floor(bodyText.length / 3);
+      const makeStream = (stallAfterFirst: boolean) =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(bodyText.slice(0, third)));
+            if (!stallAfterFirst) {
+              setTimeout(() => {
+                controller.enqueue(encoder.encode(bodyText.slice(third, third * 2)));
+              }, 10_000);
+              setTimeout(() => {
+                controller.enqueue(encoder.encode(bodyText.slice(third * 2)));
+                controller.close();
+              }, 20_000);
+            }
+          },
+        });
+
+      const slowClient = createServerClient({
+        origin: "https://dohc.example.com",
+        token: "tok",
+        fetch: async () => new Response(makeStream(false), { status: 200 }),
+        signal: new AbortController().signal,
+      });
+      const reading = listWorkspaces(slowClient);
+      await vi.advanceTimersByTimeAsync(20_100);
+      await expect(reading).resolves.toHaveLength(1);
+
+      const stalledClient = createServerClient({
+        origin: "https://dohc.example.com",
+        token: "tok",
+        fetch: async () => new Response(makeStream(true), { status: 200 }),
+        signal: new AbortController().signal,
+      });
+      const stalled = problemOf(listWorkspaces(stalledClient));
+      await vi.advanceTimersByTimeAsync(15_100);
+      expect(await stalled).toBe("offline");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tracks slow links from non-held TTFB and ignores held long-polls", async () => {
+    vi.useFakeTimers();
+    try {
+      let delayMs = 20_000;
+      const seen: boolean[] = [];
+      const c = createServerClient({
+        origin: "https://dohc.example.com",
+        token: "tok",
+        fetch: async () => {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          return new Response(JSON.stringify(WORKSPACES), { status: 200 });
+        },
+        signal: new AbortController().signal,
+      });
+      c.onLinkChange?.(() => seen.push(c.slowLink?.() ?? false));
+
+      // A 20 s held long-poll must never flip slowLink to true.
+      const heldRead = c.send("GET", "/sync/w1/feed?hold=25000", (v) => v, undefined, {
+        held: true,
+        timeoutMs: 30_000,
+      });
+      await vi.advanceTimersByTimeAsync(20_100);
+      await heldRead;
+      expect(c.slowLink?.()).toBe(false);
+      expect(seen).toEqual([]);
+
+      // A 2.6 s non-held response flips slowLink on, and a fast response clears it.
+      delayMs = 2600;
+      const slowRead = listWorkspaces(c);
+      await vi.advanceTimersByTimeAsync(2650);
+      await slowRead;
+      expect(c.slowLink?.()).toBe(true);
+      expect(seen).toEqual([true]);
+
+      delayMs = 50;
+      const fastRead = listWorkspaces(c);
+      await vi.advanceTimersByTimeAsync(60);
+      await fastRead;
+      expect(c.slowLink?.()).toBe(false);
+      expect(seen).toEqual([true, false]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("request generations", () => {

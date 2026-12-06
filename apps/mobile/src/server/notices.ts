@@ -169,6 +169,7 @@ export function readNotices(
   return client.send("GET", `/sync/notices?${query}`, noticePage, undefined, {
     signal,
     timeoutMs: request.waitMs + REQUEST_TIMEOUT_MS,
+    held: request.waitMs > 0,
   });
 }
 

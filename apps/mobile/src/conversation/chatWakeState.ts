@@ -170,10 +170,56 @@ interface Workspace {
   since: string;
 }
 
-const byMessage = (wakes: readonly PhoneChatWake[]) => {
-  const map = new Map<string, PhoneChatWake[]>();
-  for (const wake of wakes) map.set(wake.messageId, [...(map.get(wake.messageId) ?? []), wake]);
-  return map;
+const sameWake = (a: PhoneChatWake, b: PhoneChatWake) =>
+  a.wakeId === b.wakeId &&
+  a.messageId === b.messageId &&
+  a.threadId === b.threadId &&
+  a.generation === b.generation &&
+  a.state === b.state &&
+  a.winnerLabel === b.winnerLabel &&
+  a.agentName === b.agentName &&
+  a.canRetry === b.canRetry;
+
+const sameWakeList = (a: readonly PhoneChatWake[], b: readonly PhoneChatWake[]) =>
+  a.length === b.length && a.every((item, index) => sameWake(item, b[index]!));
+
+const sameMention = (a: PhoneMentionCandidate, b: PhoneMentionCandidate) =>
+  a.kind === b.kind &&
+  a.handle === b.handle &&
+  a.label === b.label &&
+  (a.kind !== "agent" ||
+    (b.kind === "agent" &&
+      a.computers.length === b.computers.length &&
+      a.computers.every((c, index) => c === b.computers[index])));
+
+const sameMentions = (a: readonly PhoneMentionCandidate[], b: readonly PhoneMentionCandidate[]) =>
+  a.length === b.length && a.every((item, index) => sameMention(item, b[index]!));
+
+const byMessage = (
+  wakes: readonly PhoneChatWake[],
+  previous?: ReadonlyMap<string, readonly PhoneChatWake[]>,
+) => {
+  const map = new Map<string, readonly PhoneChatWake[]>();
+  const grouped = new Map<string, PhoneChatWake[]>();
+  for (const wake of wakes) {
+    let list = grouped.get(wake.messageId);
+    if (!list) {
+      list = [];
+      grouped.set(wake.messageId, list);
+    }
+    list.push(wake);
+  }
+  let unchanged = previous !== undefined && previous.size === grouped.size;
+  for (const [messageId, list] of grouped) {
+    const prev = previous?.get(messageId);
+    if (prev && sameWakeList(prev, list)) {
+      map.set(messageId, prev);
+    } else {
+      map.set(messageId, list);
+      unchanged = false;
+    }
+  }
+  return unchanged && previous ? previous : map;
 };
 
 const laterWakeCursor = (a: string, b: string) => (earlierWakeCursor(a, b) === a ? b : a);
@@ -262,7 +308,7 @@ export function createChatWakes(options: {
     if (changedAny) publish(entry);
   };
 
-  function read(workspaceId: string, entry: Entry) {
+  function read(workspaceId: string, entry: Entry, fresh = false) {
     entry.read?.abort();
     entry.read = null;
     if (!live() || entry.wanted === 0) return;
@@ -270,7 +316,8 @@ export function createChatWakes(options: {
     entry.read = controller;
     const current = () => entry.read === controller && live();
     const reading = readLane(signIn).screen(
-      () => readConversationWakes(signIn.client, workspaceId, entry.target, controller.signal),
+      () =>
+        readConversationWakes(signIn.client, workspaceId, entry.target, controller.signal, fresh),
       false,
     );
     reading.then(
@@ -284,11 +331,15 @@ export function createChatWakes(options: {
           return;
         }
         entry.cursor = answer.wakeCursor;
-        setView(entry, {
-          byMessage: byMessage(answer.wakes),
-          failed: false,
-          mentions: answer.mentions,
-        });
+        const prev = entry.view;
+        const nextByMessage = byMessage(answer.wakes, prev?.byMessage);
+        const nextMentions =
+          prev && sameMentions(prev.mentions, answer.mentions) ? prev.mentions : answer.mentions;
+        const nextView =
+          prev && !prev.failed && nextByMessage === prev.byMessage && nextMentions === prev.mentions
+            ? prev
+            : { byMessage: nextByMessage, failed: false, mentions: nextMentions };
+        setView(entry, nextView);
         settle(entry);
         hold(workspaceId);
       },
@@ -345,14 +396,14 @@ export function createChatWakes(options: {
       // `replace` may move the cursor back, past a reset head.
       entry.cursor = answer.replace ? answer.cursor : laterWakeCursor(entry.cursor, answer.cursor);
       if (named === null || [...entry.threads].some((thread) => named.has(thread)))
-        read(workspaceId, entry);
+        read(workspaceId, entry, true);
     }
     hold(workspaceId);
   }
 
   const restart = (workspaceId: string) => {
     for (const entry of workspace(workspaceId).entries.values())
-      if (entry.wanted > 0) read(workspaceId, entry);
+      if (entry.wanted > 0) read(workspaceId, entry, true);
   };
 
   /**
@@ -394,7 +445,7 @@ export function createChatWakes(options: {
       intent.phase = phase;
       intent.reading = true;
       publish(entry);
-      read(workspaceId, entry);
+      read(workspaceId, entry, true);
     };
     return retryWake(
       client,

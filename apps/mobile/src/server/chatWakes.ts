@@ -6,7 +6,7 @@ import type {
 import { each, isFields, okAnswer, segment, text } from "./api";
 import { isRefusalReason } from "./chatWrites";
 import { REQUEST_TIMEOUT_MS, ServerError, type ServerClient } from "./client";
-import { isCursor, type MissingChat } from "./workspaceReads";
+import { fetchSharedStreamContext, isCursor, type MissingChat } from "./workspaceReads";
 
 // Who a chat or thread can mention, and the wakes of the messages it shows, from the server's context for the phone,
 // the account's wake changes, and Try again on a wake. Every answer is checked by hand against the relay's contract (packages/workspace-contracts/src/chatWakes.ts)
@@ -173,38 +173,38 @@ export function readChatContext(
   target: WakeTarget,
   signal: AbortSignal,
   before?: number,
+  fresh = false,
 ): Promise<ChatContextPage | MissingChat> {
-  const args =
-    target.kind === "stream"
-      ? { group: target.groupId }
-      : { threadId: target.threadId, ...(before === undefined ? {} : { before }) };
+  const parse = (body: unknown): ChatContextPage | MissingChat | null => {
+    const answer = okAnswer(body);
+    if (!answer || !isCursor(answer.cursor)) return null;
+    const { result } = answer;
+    if (isFields(result) && result.ok === false) {
+      if (result.refusal === "missing") return { kind: "missing" };
+      // The server's copy couldn't do the read: the answer is fine, the read isn't.
+      throw new ServerError("refused", 200);
+    }
+    const parsed = phoneChatContext(result);
+    if (!parsed) return null;
+    const { conversation, mentions, wakes, wakeCursor } = parsed;
+    if (target.kind === "stream")
+      return conversation.kind === "stream" && conversation.groupId === target.groupId
+        ? { kind: "context", mentions, wakes, wakeCursor, nextBefore: null }
+        : null;
+    if (conversation.kind !== "thread" || conversation.threadId !== target.threadId) return null;
+    if (wakes.some((wake) => wake.threadId !== target.threadId)) return null;
+    // An older page starts before the page it follows, so paging always ends.
+    const { nextBefore } = conversation;
+    if (nextBefore !== null && before !== undefined && nextBefore >= before) return null;
+    return { kind: "context", mentions, wakes, wakeCursor, nextBefore };
+  };
+  if (target.kind === "stream")
+    return fetchSharedStreamContext(client, workspaceId, target.groupId, parse, signal, fresh);
   return client.send(
     "POST",
     `/sync/${segment(workspaceId)}/ops/chatContext`,
-    (body): ChatContextPage | MissingChat | null => {
-      const answer = okAnswer(body);
-      if (!answer || !isCursor(answer.cursor)) return null;
-      const { result } = answer;
-      if (isFields(result) && result.ok === false) {
-        if (result.refusal === "missing") return { kind: "missing" };
-        // The server's copy couldn't do the read: the answer is fine, the read isn't.
-        throw new ServerError("refused", 200);
-      }
-      const parsed = phoneChatContext(result);
-      if (!parsed) return null;
-      const { conversation, mentions, wakes, wakeCursor } = parsed;
-      if (target.kind === "stream")
-        return conversation.kind === "stream" && conversation.groupId === target.groupId
-          ? { kind: "context", mentions, wakes, wakeCursor, nextBefore: null }
-          : null;
-      if (conversation.kind !== "thread" || conversation.threadId !== target.threadId) return null;
-      if (wakes.some((wake) => wake.threadId !== target.threadId)) return null;
-      // An older page starts before the page it follows, so paging always ends.
-      const { nextBefore } = conversation;
-      if (nextBefore !== null && before !== undefined && nextBefore >= before) return null;
-      return { kind: "context", mentions, wakes, wakeCursor, nextBefore };
-    },
-    args,
+    parse,
+    { threadId: target.threadId, ...(before === undefined ? {} : { before }) },
     { signal },
   );
 }
@@ -227,13 +227,14 @@ export async function readConversationWakes(
   workspaceId: string,
   target: WakeTarget,
   signal: AbortSignal,
+  fresh = false,
 ): Promise<ConversationContext | MissingChat> {
   const mentions = new Map<string, PhoneMentionCandidate>();
   const wakes: PhoneChatWake[] = [];
   let wakeCursor: string | null = null;
   let before: number | undefined;
   for (;;) {
-    const page = await readChatContext(client, workspaceId, target, signal, before);
+    const page = await readChatContext(client, workspaceId, target, signal, before, fresh);
     if (page.kind === "missing") return page;
     for (const row of page.mentions)
       if (mentions.size < 256) mentions.set(JSON.stringify(row), row);
@@ -269,7 +270,11 @@ export function readWakeChanges(
         : { cursor: answer.cursor, replace: false, threads: answer.threads };
     },
     undefined,
-    { signal: options.signal, timeoutMs: options.holdMs + REQUEST_TIMEOUT_MS },
+    {
+      signal: options.signal,
+      timeoutMs: options.holdMs + REQUEST_TIMEOUT_MS,
+      held: options.holdMs > 0,
+    },
   );
 }
 

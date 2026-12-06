@@ -48,7 +48,7 @@ import { pressOpacity, ripple, TOUCH } from "../touch";
 import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListStates";
 import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
 import { documentActions } from "./documentActions";
-import { editorFolderUri, editorHtmlUri, isOutOfSpace } from "./editorFile";
+import { cachedEditorHtmlUri, editorFolderUri, editorHtmlUri, isOutOfSpace } from "./editorFile";
 import { FileCommentsSheet } from "./FileCommentsSheet";
 import { createPageHost, pageMountKey, type HeldPageMount } from "./pageHost";
 import {
@@ -256,8 +256,8 @@ function PageScreen(props: {
         ? (state.value.last ?? null)
         : null;
 
-  // The web view's page, prepared once; Try again after a lost page prepares it again.
-  const [uri, setUri] = useState<string | null>(null);
+  // The web view's page, prepared synchronously when already on disk; Try again after a lost page prepares it again.
+  const [uri, setUri] = useState<string | null>(() => cachedEditorHtmlUri());
   const [lostPage, setLostPage] = useState<false | "failed" | "noSpace">(false);
   const [needsNewer, setNeedsNewer] = useState(false);
   const [unwritten, setUnwritten] = useState<{ mount: number; text: string } | null>(null);
@@ -297,7 +297,7 @@ function PageScreen(props: {
     let current = true;
     editorHtmlUri().then(
       (found) => {
-        if (current) setUri(found);
+        if (current) setUri((cur) => (cur === found ? cur : found));
       },
       (error: unknown) => {
         if (current) setLostPage(isOutOfSpace(error) ? "noSpace" : "failed");

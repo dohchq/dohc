@@ -1,3 +1,5 @@
+import type { ServerClient } from "./client";
+
 export const PREFETCH_AT_ONCE = 2;
 
 export interface ReadLane {
@@ -20,7 +22,9 @@ function start<T>(read: () => Promise<T>): Promise<T> {
   }
 }
 
-export function readLane(signIn: object): ReadLane {
+export function readLane(
+  signIn: object & { readonly client?: Pick<ServerClient, "slowLink" | "onLinkChange"> },
+): ReadLane {
   const found = lanes.get(signIn);
   if (found) return found;
   let screens = 0;
@@ -29,6 +33,10 @@ export function readLane(signIn: object): ReadLane {
   const settled = () => {
     for (const listener of [...listeners]) listener();
   };
+  const isSlow = () => signIn.client?.slowLink?.() === true;
+  signIn.client?.onLinkChange?.(() => {
+    if (!isSlow()) settled();
+  });
   const lane: ReadLane = {
     screen(read, byPerson) {
       screens += 1;
@@ -62,7 +70,7 @@ export function readLane(signIn: object): ReadLane {
         settled();
       });
     },
-    free: () => screens === 0 && ahead.size < PREFETCH_AT_ONCE,
+    free: () => screens === 0 && !isSlow() && ahead.size < PREFETCH_AT_ONCE,
     onFree(listener) {
       listeners.add(listener);
       return () => void listeners.delete(listener);

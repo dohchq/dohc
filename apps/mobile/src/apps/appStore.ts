@@ -173,8 +173,8 @@ export interface WorkspaceApps {
   subscribe(listener: () => void): () => void;
   /** Reads the catalog again. Only the latest read lands. Resolves once it has landed or been dropped. */
   refresh(): Promise<void>;
-  /** A periodic check: joins a read still running instead of replacing it, so a slow read can finish. */
-  check(): Promise<void>;
+  /** A periodic check: joins a read still running instead of replacing it, or skips if read within `maxAgeMs`. */
+  check(maxAgeMs?: number): Promise<void>;
   /** Reads the catalog quietly in the background when empty, without reporting failures unless `check` joins it. */
   warm(): Promise<void>;
   /** The last review read for `publicationId` in this store, or null. */
@@ -259,6 +259,7 @@ export function createWorkspaceApps(options: {
   });
 
   let reading: { promise: Promise<void>; report: boolean } | null = null;
+  let lastFreshAt: number | null = null;
   let warmed = false;
   let reviewEpoch = 0;
   const reviews = new Map<string, AppReview>();
@@ -285,6 +286,7 @@ export function createWorkspaceApps(options: {
       end() {
         reads.next();
         reading = null;
+        lastFreshAt = null;
         warmed = false;
         clearReviews();
         set({ apps: null, unsent: [], problem: null, failures: 0, serverReads: 0 });
@@ -327,6 +329,7 @@ export function createWorkspaceApps(options: {
           apps.some((app) => app.audience === "owner" && app.appRoot === running.appRoot);
         if (running && mine()(running) && (listed ? !listed.approved : !replaced))
           runner.end((scope) => scope === running);
+        lastFreshAt = Date.now();
         set({
           apps,
           unsent,
@@ -390,11 +393,13 @@ export function createWorkspaceApps(options: {
       return () => void listeners.delete(listener);
     },
     refresh,
-    check() {
+    check(maxAgeMs = 0) {
       if (reading) {
         reading.report = true;
         return reading.promise;
       }
+      if (maxAgeMs > 0 && lastFreshAt !== null && Date.now() - lastFreshAt < maxAgeMs)
+        return Promise.resolve();
       return refresh();
     },
     warm() {
@@ -411,6 +416,7 @@ export function createWorkspaceApps(options: {
     isLive,
     async approve(app) {
       clearReviews();
+      lastFreshAt = null;
       await operations.approve(app);
       clearReviews();
       if (isLive()) await refresh();
@@ -418,6 +424,7 @@ export function createWorkspaceApps(options: {
     copiesToRevoke: (app) => copiesToRevoke(app, state.apps ?? []),
     async revoke(app) {
       clearReviews();
+      lastFreshAt = null;
       runner.end(mine(app.publicationId));
       try {
         await operations.revoke(app.publicationId);

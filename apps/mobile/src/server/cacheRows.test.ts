@@ -36,10 +36,20 @@ import { FEED_HOLD_MS } from "./workspaceReads";
 
 let clock = 0;
 const made: CacheRows[] = [];
-function launch(disk: KeptDisk, options: { totalMaxBytes?: number; now?: () => number } = {}) {
+function launch(
+  disk: KeptDisk,
+  options: { scopeMaxBytes?: number; totalMaxBytes?: number; now?: () => number } = {},
+) {
   const files = createCacheRows(disk.cache.launch(), { now: () => ++clock, ...options });
   made.push(files);
   return { files, cache: createReadCache(files) };
+}
+async function readAll(files: CacheRows, scope: string): Promise<SavedView[]> {
+  const { views: eager, lazy } = await files.readListings(scope);
+  const rest = (await Promise.all(lazy.map((meta) => files.readView(scope, meta.id)))).filter(
+    (view): view is SavedView => view !== null,
+  );
+  return [...eager, ...rest];
 }
 // A test's last write waits on a timer: it lands before the test's files are deleted.
 afterEach(async () => {
@@ -48,9 +58,9 @@ afterEach(async () => {
 
 /** The scopes cache.db holds views for, in order. */
 const stored = (disk: KeptDisk) =>
-  disk.cache.sql("SELECT scope FROM views ORDER BY scope").map((row) => String(row.scope));
+  disk.cache.sql("SELECT scope FROM scopes ORDER BY scope").map((row) => String(row.scope));
 const sizeOf = (disk: KeptDisk, scope: string) =>
-  Number(disk.cache.sql("SELECT bytes FROM views WHERE scope = ?", scope)[0]?.bytes);
+  Number(disk.cache.sql("SELECT bytes FROM scopes WHERE scope = ?", scope)[0]?.bytes);
 
 const SCOPE_A = JSON.stringify(["https://dohc.example.com", "u-1", "ws-a"]);
 const SCOPE_B = JSON.stringify(["https://dohc.example.com", "u-1", "ws-b"]);
@@ -69,22 +79,26 @@ describe("a scope's row", () => {
       saved("files", [{ path: "a.md", objectId: "object-a", page: true }]),
       saved("page:a.md", { kind: "page", markdown: "# A" }, "0.6.1", true),
     ];
-    files.write(SCOPE_A, () => views);
+    files.write(SCOPE_A, () => ({ views }));
     await files.flush();
     expect(stored(disk)).toEqual([SCOPE_A]);
-    await expect(launch(disk).files.read(SCOPE_A)).resolves.toEqual(views);
+    await expect(readAll(launch(disk).files, SCOPE_A)).resolves.toEqual(views);
   });
 
   it("is deleted when it doesn't parse or doesn't hold views", async () => {
     const disk = keptDisk();
     const { files } = launch(disk);
-    for (const text of ['[{"id":', JSON.stringify([{ id: "files", cursor: "0.5.2" }])]) {
+    for (const text of ['{"id":', "null"]) {
       disk.cache.sql(
-        "INSERT OR REPLACE INTO views (scope, value, bytes, used_at) VALUES (?, ?, 1, 0)",
+        "INSERT OR REPLACE INTO scopes (scope, used_at, bytes) VALUES (?, 0, 1)",
+        SCOPE_A,
+      );
+      disk.cache.sql(
+        "INSERT OR REPLACE INTO view_rows (scope, view_id, value, cursor, stale, prefetched, bytes, listing, updated_at) VALUES (?, 'files', ?, '0.5.2', 0, 0, 1, 1, 0)",
         SCOPE_A,
         text,
       );
-      await expect(files.read(SCOPE_A)).resolves.toEqual([]);
+      await expect(readAll(files, SCOPE_A)).resolves.toEqual([]);
       expect(stored(disk), text).toEqual([]);
     }
   });
@@ -95,7 +109,7 @@ describe("a scope's row", () => {
       const disk = keptDisk();
       disk.sql("INSERT INTO notice_lists (origin, account_id, rows) VALUES ('o', 'u', '[]')");
       const first = launch(disk).files;
-      first.write(SCOPE_A, () => [saved("files", [])]);
+      first.write(SCOPE_A, () => ({ views: [saved("files", [])] }));
       await first.flush();
       disk.cache.crash();
       if (how === "damaged") {
@@ -104,10 +118,10 @@ describe("a scope's row", () => {
       } else disk.cache.sql(`PRAGMA user_version = ${CACHE_FORMAT + 1}`);
 
       const { files } = launch(disk);
-      await expect(files.read(SCOPE_A)).resolves.toEqual([]);
-      files.write(SCOPE_B, () => [saved("chats", [])]);
+      await expect(readAll(files, SCOPE_A)).resolves.toEqual([]);
+      files.write(SCOPE_B, () => ({ views: [saved("chats", [])] }));
       await files.flush();
-      await expect(launch(disk).files.read(SCOPE_B)).resolves.toEqual([saved("chats", [])]);
+      await expect(readAll(launch(disk).files, SCOPE_B)).resolves.toEqual([saved("chats", [])]);
       expect(disk.sql("SELECT rows FROM notice_lists")).toEqual([{ rows: "[]" }]);
     },
   );
@@ -119,45 +133,45 @@ describe("cache.db failing after it opened", () => {
   it("answers a failing read with no views and no list", async () => {
     const disk = keptDisk();
     const { files } = launch(disk);
-    files.write(SCOPE_A, () => [saved("files", [])]);
+    files.write(SCOPE_A, () => ({ views: [saved("files", [])] }));
     await files.flush();
     await files.writeList(ACCOUNT, []);
     disk.cache.failReads = /SELECT/;
-    await expect(files.read(SCOPE_A)).resolves.toEqual([]);
+    await expect(readAll(files, SCOPE_A)).resolves.toEqual([]);
     await expect(files.readList(ACCOUNT)).resolves.toBeNull();
     // Nothing was deleted: the next read that works finds both.
     disk.cache.failReads = null;
-    await expect(files.read(SCOPE_A)).resolves.toEqual([saved("files", [])]);
+    await expect(readAll(files, SCOPE_A)).resolves.toEqual([saved("files", [])]);
     await expect(files.readList(ACCOUNT)).resolves.toEqual([]);
   });
 
   it("settles a flush whose write failed, and the next save works", async () => {
     const disk = keptDisk();
     const { files } = launch(disk);
-    disk.cache.failWrites = /INSERT INTO views/;
-    files.write(SCOPE_A, () => [saved("files", [])]);
+    disk.cache.failWrites = /INSERT INTO view_rows/;
+    files.write(SCOPE_A, () => ({ views: [saved("files", [])] }));
     await expect(files.flush()).resolves.toBeUndefined();
     expect(stored(disk)).toEqual([]);
     disk.cache.failWrites = null;
-    files.write(SCOPE_A, () => [saved("chats", [])]);
+    files.write(SCOPE_A, () => ({ views: [saved("chats", [])] }));
     await expect(files.flush()).resolves.toBeUndefined();
-    await expect(files.read(SCOPE_A)).resolves.toEqual([saved("chats", [])]);
+    await expect(readAll(files, SCOPE_A)).resolves.toEqual([saved("chats", [])]);
   });
 
   it("deletes cache.db when a write finds it damaged, and the next call starts it empty", async () => {
     const disk = keptDisk();
     const { files } = launch(disk);
-    files.write(SCOPE_A, () => [saved("files", [])]);
+    files.write(SCOPE_A, () => ({ views: [saved("files", [])] }));
     await files.flush();
     disk.cache.damaged = true;
-    files.write(SCOPE_B, () => [saved("files", [])]);
+    files.write(SCOPE_B, () => ({ views: [saved("files", [])] }));
     await expect(files.flush()).resolves.toBeUndefined();
     expect(existsSync(disk.cache.path)).toBe(false);
     disk.cache.damaged = false;
-    await expect(files.read(SCOPE_A)).resolves.toEqual([]);
-    files.write(SCOPE_B, () => [saved("chats", [])]);
+    await expect(readAll(files, SCOPE_A)).resolves.toEqual([]);
+    files.write(SCOPE_B, () => ({ views: [saved("chats", [])] }));
     await expect(files.flush()).resolves.toBeUndefined();
-    await expect(files.read(SCOPE_B)).resolves.toEqual([saved("chats", [])]);
+    await expect(readAll(files, SCOPE_B)).resolves.toEqual([saved("chats", [])]);
   });
 });
 
@@ -167,19 +181,19 @@ describe("saving views", () => {
     try {
       const disk = keptDisk();
       const { files } = launch(disk, { now: Date.now });
-      files.write(SCOPE_A, () => [saved("files", [])]);
-      files.write(SCOPE_B, () => [saved("files", [])]);
+      files.write(SCOPE_A, () => ({ views: [saved("files", [])] }));
+      files.write(SCOPE_B, () => ({ views: [saved("files", [])] }));
       await vi.advanceTimersByTimeAsync(WRITE_DELAY_MS - 1);
       expect(stored(disk)).toEqual([]);
-      files.write(SCOPE_A, () => [saved("chats", [])]);
+      files.write(SCOPE_A, () => ({ views: [saved("chats", [])] }));
       await vi.advanceTimersByTimeAsync(WRITE_DELAY_MS);
       expect(stored(disk)).toEqual([SCOPE_A, SCOPE_B]);
-      await expect(files.read(SCOPE_A)).resolves.toEqual([saved("chats", [])]);
+      await expect(readAll(files, SCOPE_A)).resolves.toEqual([saved("chats", [])]);
 
       // A change every half of the delay never lets a new scope go quiet: the write lands at the cap anyway.
       const scopeC = JSON.stringify(["https://dohc.example.com", "u-1", "ws-c"]);
       for (let elapsed = 0; elapsed < WRITE_MAX_DELAY_MS; elapsed += WRITE_DELAY_MS / 2) {
-        files.write(scopeC, () => [saved("files", [])]);
+        files.write(scopeC, () => ({ views: [saved("files", [])] }));
         await vi.advanceTimersByTimeAsync(WRITE_DELAY_MS / 2);
       }
       expect(stored(disk)).toContain(scopeC);
@@ -196,25 +210,34 @@ describe("saving views", () => {
       enumerable: true,
       get: () => (walks++, "Packing list"),
     });
-    const rowOf = () => String(disk.cache.sql("SELECT value FROM views")[0]?.value);
+    const rowsOf = () =>
+      disk.cache
+        .sql(
+          "SELECT view_id, value, cursor, stale, prefetched FROM view_rows ORDER BY listing DESC, updated_at DESC",
+        )
+        .map((row) => ({
+          id: String(row.view_id),
+          value: JSON.parse(String(row.value)),
+          cursor: row.cursor === null ? null : String(row.cursor),
+          stale: row.stale === 1,
+          ...(row.prefetched === 1 ? { prefetched: true } : {}),
+        }));
     const saveAs = async (...views: SavedView[]) => {
-      files.write(SCOPE_A, () => views);
+      files.write(SCOPE_A, () => ({ views }));
       await files.flush();
-      return rowOf();
+      return rowsOf();
     };
     const list = { rows: ["a"] };
     const first = await saveAs(saved("files", list), saved("page:p-1", page));
     const once = walks;
     expect(once).toBeGreaterThan(0);
 
-    expect(await saveAs(saved("files", { rows: ["a", "b"] }), saved("page:p-1", page))).toBe(
-      JSON.stringify([
-        saved("files", { rows: ["a", "b"] }),
-        saved("page:p-1", { text: "Packing list" }),
-      ]),
-    );
+    expect(await saveAs(saved("files", { rows: ["a", "b"] }), saved("page:p-1", page))).toEqual([
+      saved("files", { rows: ["a", "b"] }),
+      saved("page:p-1", { text: "Packing list" }),
+    ]);
     expect(walks).toBe(once);
-    expect(await saveAs(saved("files", list), saved("page:p-1", page))).toBe(first);
+    expect(await saveAs(saved("files", list), saved("page:p-1", page))).toEqual(first);
     expect(walks).toBe(once);
 
     await saveAs(saved("files", list), saved("page:p-1", page, "0.5.3"));
@@ -224,7 +247,7 @@ describe("saving views", () => {
       prefetched: true,
     });
     expect(walks).toBe(once * 4);
-    expect(JSON.parse(rowOf())[1]).toEqual({
+    expect(rowsOf()[1]).toEqual({
       ...saved("page:p-1", { text: "Packing list" }, "0.5.3", true),
       prefetched: true,
     });
@@ -244,22 +267,22 @@ describe("saving views", () => {
           body: "x".repeat(length),
         }),
       ];
-      const onDisk = () => launch(disk).files.read(SCOPE_A);
-      files.write(SCOPE_A, () => reply(0));
+      const onDisk = () => readAll(launch(disk).files, SCOPE_A);
+      files.write(SCOPE_A, () => ({ views: reply(0) }));
       await vi.advanceTimersByTimeAsync(WRITE_DELAY_MS);
       await expect(onDisk()).resolves.toEqual(reply(0));
 
       let length = 0;
       for (let elapsed = 0; elapsed < WRITE_INTERVAL_MS - 2 * WRITE_DELAY_MS; elapsed += 250) {
         const now = ++length;
-        files.write(SCOPE_A, () => reply(now));
+        files.write(SCOPE_A, () => ({ views: reply(now) }));
         await vi.advanceTimersByTimeAsync(250);
       }
       await expect(onDisk()).resolves.toEqual(reply(0));
       await vi.advanceTimersByTimeAsync(2 * WRITE_DELAY_MS);
       await expect(onDisk()).resolves.toEqual(reply(length));
 
-      files.write(SCOPE_A, () => reply(length + 1));
+      files.write(SCOPE_A, () => ({ views: reply(length + 1) }));
       await vi.advanceTimersByTimeAsync(WRITE_DELAY_MS);
       await expect(onDisk()).resolves.toEqual(reply(length));
       await files.flush();
@@ -278,22 +301,74 @@ describe("saving views", () => {
       saved("files", [{ path: "0.md", objectId: "object-0", page: true }]),
       saved("chats", []),
     ];
-    files.write(SCOPE_A, () => [...listings, page(1)]);
+    files.write(SCOPE_A, () => ({ views: [...listings, page(1)] }));
     await files.flush();
-    await expect(files.read(SCOPE_A)).resolves.toEqual([...listings, page(1)]);
+    expect(new Set((await readAll(files, SCOPE_A)).map((view) => view.id))).toEqual(
+      new Set(["files", "chats", "page:1.md"]),
+    );
 
-    files.write(SCOPE_A, () => [...listings, ...[1, 2, 3, 4, 5, 6].map(page)]);
+    files.write(SCOPE_A, () => ({ views: [...listings, ...[1, 2, 3, 4, 5, 6].map(page)] }));
     await files.flush();
-    const kept = await files.read(SCOPE_A);
+    const kept = await readAll(files, SCOPE_A);
     expect(sizeOf(disk, SCOPE_A)).toBeLessThanOrEqual(SCOPE_MAX_BYTES);
     expect(kept.map((view) => view.id)).toEqual([
-      "files",
       "chats",
-      "page:1.md",
-      "page:2.md",
-      "page:3.md",
+      "files",
+      "page:6.md",
+      "page:5.md",
       "page:4.md",
+      "page:3.md",
     ]);
+  });
+
+  it("evicts older views from a previous launch before newly written views on relaunch", async () => {
+    const disk = keptDisk();
+    const body = (ch: string) => saved(`page:${ch}.md`, { kind: "page", markdown: ch.repeat(500) });
+    const pageBytes = Buffer.byteLength(JSON.stringify(body("a").value));
+    const scopeMaxBytes = Math.floor(pageBytes * 2.5);
+
+    const first = launch(disk, { scopeMaxBytes }).files;
+    first.write(SCOPE_A, () => ({ views: [body("1"), body("2")] }));
+    await first.flush();
+    disk.cache.crash();
+
+    const second = launch(disk, { scopeMaxBytes }).files;
+    second.write(SCOPE_A, () => ({ views: [body("3")] }));
+    await second.flush();
+    const kept = await readAll(second, SCOPE_A);
+    expect(kept.map((view) => view.id)).toEqual(["page:3.md", "page:2.md"]);
+  });
+
+  it("deletes a previously cached row when its replacement exceeds the scope cap", async () => {
+    const disk = keptDisk();
+    const scopeMaxBytes = 4 * 1024;
+    const first = launch(disk, { scopeMaxBytes }).files;
+    const small = saved(
+      "sketch:map.excalidraw",
+      { kind: "sketch", body: "a".repeat(1000) },
+      "0.1.1",
+    );
+    first.write(SCOPE_A, () => ({ views: [saved("files", []), small] }));
+    await first.flush();
+    const bytesBefore = sizeOf(disk, SCOPE_A);
+    expect(bytesBefore).toBeGreaterThan(1000);
+    await expect(first.readView(SCOPE_A, "sketch:map.excalidraw")).resolves.toEqual(small);
+
+    // Writing an oversized replacement must delete the superseded row instead of leaving it fresh on disk.
+    const oversized = saved(
+      "sketch:map.excalidraw",
+      { kind: "sketch", body: "b".repeat(scopeMaxBytes + 512) },
+      "0.2.1",
+    );
+    first.write(SCOPE_A, () => ({ views: [oversized] }));
+    await first.flush();
+    expect(sizeOf(disk, SCOPE_A)).toBeLessThan(bytesBefore);
+    await expect(
+      launch(disk, { scopeMaxBytes }).files.readView(SCOPE_A, "sketch:map.excalidraw"),
+    ).resolves.toBeNull();
+    expect(
+      (await readAll(launch(disk, { scopeMaxBytes }).files, SCOPE_A)).map((v) => v.id),
+    ).toEqual(["files"]);
   });
 
   it("keeps every scope's views under the total cap by deleting the scopes used least recently, across a relaunch", async () => {
@@ -303,17 +378,17 @@ describe("saving views", () => {
     const totalMaxBytes = 3 * Buffer.byteLength(JSON.stringify(views));
     const first = launch(disk, { totalMaxBytes }).files;
     for (const n of [1, 2, 3]) {
-      first.write(scope(n), () => views);
+      first.write(scope(n), () => ({ views }));
       await first.flush();
     }
-    await first.read(scope(1));
-    first.write(scope(4), () => views);
+    await first.readListings(scope(1));
+    first.write(scope(4), () => ({ views }));
     await first.flush();
     expect(stored(disk)).toEqual([1, 3, 4].map(scope).sort());
 
     // A relaunch keeps when each was last used, a read included: 3 goes first.
     const second = launch(disk, { totalMaxBytes }).files;
-    second.write(scope(5), () => views);
+    second.write(scope(5), () => ({ views }));
     await second.flush();
     expect(stored(disk)).toEqual([1, 4, 5].map(scope).sort());
   });
@@ -323,13 +398,13 @@ describe("deleting views", () => {
   it("wins over a write in flight, and over one waiting on its timer", async () => {
     const disk = keptDisk();
     const { files } = launch(disk);
-    files.write(SCOPE_B, () => [saved("files", [])]);
+    files.write(SCOPE_B, () => ({ views: [saved("files", [])] }));
     await files.flush();
     const release = disk.cache.holdCommits();
-    files.write(SCOPE_A, () => [saved("files", [])]);
+    files.write(SCOPE_A, () => ({ views: [saved("files", [])] }));
     const writing = files.flush();
     await vi.waitFor(() => expect(disk.cache.waiting()).toBe(1));
-    files.write(SCOPE_B, () => [saved("chats", [])]);
+    files.write(SCOPE_B, () => ({ views: [saved("chats", [])] }));
     const removing = files.removeAll();
     release();
     await writing;
@@ -341,10 +416,10 @@ describe("deleting views", () => {
   it("deletes one scope's views over its write in flight, and keeps the others", async () => {
     const disk = keptDisk();
     const { files } = launch(disk);
-    files.write(SCOPE_B, () => [saved("files", [])]);
+    files.write(SCOPE_B, () => ({ views: [saved("files", [])] }));
     await files.flush();
     const release = disk.cache.holdCommits();
-    files.write(SCOPE_A, () => [saved("files", [])]);
+    files.write(SCOPE_A, () => ({ views: [saved("files", [])] }));
     const writing = files.flush();
     await vi.waitFor(() => expect(disk.cache.waiting()).toBe(1));
     const removing = files.remove(SCOPE_A);
@@ -470,6 +545,8 @@ describe("a relaunch", () => {
     server.on("GET", feedPath("ws-a", "1.0.0"), held);
     const data = open(server, launch(disk).cache);
     data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(data.state(views.files).value).toEqual(A_FILES));
+    data.prefetch(views.page("a.md"));
     await vi.waitFor(() =>
       expect(data.state(views.page("a.md"))).toMatchObject({ fromCache: true }),
     );
@@ -602,8 +679,7 @@ describe("a relaunch", () => {
     const scope = cacheScope(signInTo(server), "ws-a");
     const marked = launch(disk);
     await marked.cache.restore(scope);
-    const page = marked.cache.get(scope, "page:a.md")!;
-    marked.cache.set(scope, { ...page, stale: true });
+    marked.cache.markStale!(scope, "page:a.md");
     await marked.files.flush();
 
     let answer!: (value: Answer) => void;
@@ -640,9 +716,9 @@ describe("a relaunch", () => {
     answer({ status: 200, body: { ok: true, cursor: "1.0.0", replace: true } });
     await vi.waitFor(() => expect(data.state(views.files).value).toHaveLength(2));
     await files.flush();
-    expect((await launch(disk).files.read(scope)).find((view) => view.id === "files")?.cursor).toBe(
-      "1.0.0",
-    );
+    expect(
+      (await readAll(launch(disk).files, scope)).find((view) => view.id === "files")?.cursor,
+    ).toBe("1.0.0");
   });
 });
 
@@ -862,7 +938,8 @@ describe("a restore that a delete overtakes", () => {
       answer = done;
     });
     const files: CacheRows = {
-      read: () => read,
+      readListings: () => read.then((views) => ({ views, lazy: [] })),
+      readView: async () => null,
       write: () => {},
       flush: async () => {},
       remove: async () => {},
@@ -900,9 +977,9 @@ describe("a restore that a delete overtakes", () => {
     let reads = 0;
     const counted: CacheRows = {
       ...files,
-      read: (scope) => {
+      readListings: (scope) => {
         reads += 1;
-        return files.read(scope);
+        return files.readListings(scope);
       },
     };
     const cache = createReadCache(counted);
@@ -954,7 +1031,7 @@ describe("a view too large for its scope's cap", () => {
       groupKind: "group",
       items,
     });
-    files.write(SCOPE_A, () => [saved("files", A_FILES), stream]);
+    files.write(SCOPE_A, () => ({ views: [saved("files", A_FILES), stream] }));
     const stringify = vi.spyOn(JSON, "stringify");
     let longest = 0;
     try {
@@ -968,7 +1045,7 @@ describe("a view too large for its scope's cap", () => {
       stringify.mockRestore();
     }
     expect(longest).toBeLessThan(1024);
-    expect((await files.read(SCOPE_A)).map((view) => view.id)).toEqual(["files"]);
+    expect((await readAll(files, SCOPE_A)).map((view) => view.id)).toEqual(["files"]);
   });
 
   it("is measured by a floor that never passes its real size", () => {
@@ -1422,5 +1499,108 @@ describe("a launch", () => {
     third.cache.clear();
     await third.files.flush();
     expect(third.cache.entries(cacheScope(SAVED, "ws-b"))).toEqual([]);
+  });
+
+  it("restores only listing values eagerly, marks unloaded pages and member threads stale on feed changes, and discards overtaken disk hydrations", async () => {
+    const server = serverWithA();
+    const disk = keptDisk();
+    const scope = cacheScope(signInTo(server), "ws-a", "member");
+    const first = launch(disk);
+    first.cache.set(scope, { view: views.files, value: A_FILES, cursor: "0.5.2", stale: false });
+    first.cache.set(scope, {
+      view: views.page("a.md"),
+      value: { kind: "page", markdown: "# Cached A", objectId: "object-a" },
+      cursor: "0.5.2",
+      stale: false,
+    });
+    first.cache.set(scope, {
+      view: views.thread("t-file"),
+      value: {
+        kind: "thread",
+        id: "t-file",
+        title: "Comments",
+        messages: [],
+        access: { kind: "ok" },
+      },
+      cursor: "0.5.2",
+      stale: false,
+    });
+    await first.files.flush();
+    disk.cache.crash();
+
+    // Cold restore loads listings eagerly and leaves non-listing views lazy on disk.
+    const second = launch(disk);
+    await second.cache.restore(scope);
+    expect(second.cache.get(scope, "files")?.value).toEqual(A_FILES);
+    expect(second.cache.get(scope, "page:a.md")).toBeUndefined();
+    expect(
+      second.cache
+        .lazyEntries?.(scope)
+        .map((m) => m.view.id)
+        .sort(),
+    ).toEqual(["page:a.md", "thread:t-file"]);
+
+    // A files change from the feed marks BOTH unloaded page:a.md and unloaded member thread:t-file stale in SQLite.
+    const change = deferred<Answer>();
+    server.on("GET", feedPath("ws-a", "0.5.2"), () => change.promise);
+    server.on("GET", feedPath("ws-a", "0.6.0"), held);
+    server.on(
+      "POST",
+      "/sync/ws-a/ops/documentRead",
+      ops({ ok: true, path: "a.md", markdown: "# Fresh A" }, "0.6.0"),
+    );
+    const data = createWorkspaceData({
+      signIn: signInTo(server),
+      workspaceId: "ws-a",
+      role: "member",
+      cache: second.cache,
+    });
+    data.resume();
+    data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.5.2"))).toBe(1));
+    change.resolve({
+      status: 200,
+      body: { ok: true, cursor: "0.6.0", changed: { files: ["object-a"] } },
+    });
+    await vi.waitFor(() =>
+      expect(second.cache.lazyEntries?.(scope).every((m) => m.stale === true)).toBe(true),
+    );
+    await second.files.flush();
+    data.stop();
+
+    // Stale flags survived to SQLite without rewriting the page body.
+    const staleRows = disk.cache.sql(
+      "SELECT view_id, stale FROM view_rows WHERE scope = ? AND listing = 0 ORDER BY view_id",
+      scope,
+    );
+    expect(staleRows).toEqual([
+      { view_id: "page:a.md", stale: 1 },
+      { view_id: "thread:t-file", stale: 1 },
+    ]);
+
+    // A refresh that starts while a disk hydration is held supersedes the late disk row.
+    const third = launch(disk);
+    await third.cache.restore(scope);
+    const liveData = createWorkspaceData({
+      signIn: signInTo(server),
+      workspaceId: "ws-a",
+      role: "member",
+      cache: third.cache,
+    });
+    const release = disk.cache.holdCommits();
+    liveData.subscribe(views.page("a.md"), () => {});
+    const refreshed = liveData.refresh(views.page("a.md"));
+    await refreshed;
+    expect(liveData.state(views.page("a.md")).value).toEqual({
+      kind: "page",
+      markdown: "# Fresh A",
+    });
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(liveData.state(views.page("a.md")).value).toEqual({
+      kind: "page",
+      markdown: "# Fresh A",
+    });
+    liveData.stop();
   });
 });

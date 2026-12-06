@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServerClient } from "../server/client";
 import type { OutboxState } from "../server/outbox";
 import { deferred, testServer, type Answer } from "../server/testServer";
+import { readStreamLanes } from "../server/workspaceReads";
 import {
   createChatWakes,
   screenWant,
@@ -119,13 +120,23 @@ function setup(...answers: (Answer | (() => Promise<Answer>))[]) {
   });
   const wakes = createChatWakes({ signIn: { client, isCurrent: () => current }, holdMs: 1000 });
   stopping = wakes;
-  server.on("POST", CONTEXT, ...answers);
+  let answered = 0;
+  server.on(
+    "POST",
+    CONTEXT,
+    ...answers.map((answer) => async () => {
+      const resolved = typeof answer === "function" ? await answer() : answer;
+      answered += 1;
+      return resolved;
+    }),
+  );
   for (const cursor of ["7", "8"])
     server.on("GET", `/sync/w1/ops/wakeChanges?since=${cursor}&hold=1000`, never);
   const callsTo = (path: string) => server.calls.filter((call) => call.path === path);
   const view = () => wakes.view("w1", THREAD);
   return {
     server,
+    client,
     wakes,
     callsTo,
     endSignIn() {
@@ -145,11 +156,12 @@ function setup(...answers: (Answer | (() => Promise<Answer>))[]) {
       await vi.waitFor(() => expect(view()).not.toBeNull());
       return held;
     },
-    /** Waits for a read after this call to land, by the view it replaces. */
+    /** Waits for a read after this call to land. */
     async nextRead(start: () => void) {
-      const before = view();
+      const before = answered;
       start();
-      await vi.waitFor(() => expect(view()).not.toBe(before));
+      await vi.waitFor(() => expect(answered).toBeGreaterThan(before));
+      await new Promise((resolve) => setTimeout(resolve, 0));
     },
     lines: () => view()?.byMessage.get("m-1"),
     phase: (wakeId = SOURCE.wakeId) => wakes.retries("w1", THREAD).get(wakeId)?.phase,
@@ -514,5 +526,56 @@ describe("Try again on a wake", () => {
     // A new press after the background is a new request.
     const [first, second] = callsTo(RETRY).map((call) => call.body as Record<string, string>);
     expect(second?.operationId).not.toBe(first?.operationId);
+  });
+
+  it("bypasses an earlier in-flight stream-lanes request when rereading after a retry", async () => {
+    const STREAM = { kind: "stream", groupId: "g-1" } as const;
+    const streamContext = (wakes: PhoneChatWake[], wakeCursor = "7"): Answer => ({
+      status: 200,
+      body: {
+        ok: true,
+        cursor: "0.1.1",
+        result: {
+          ok: true,
+          conversation: {
+            kind: "stream",
+            groupId: "g-1",
+            groupKind: "group",
+            canPost: true,
+            canSend: true,
+          },
+          mentions: [],
+          wakes,
+          wakeCursor,
+        },
+      },
+    });
+    const staleLanes = deferred<Answer>();
+    const postRetry = deferred<Answer>();
+    const { server, client, wakes, callsTo } = setup(
+      streamContext([SOURCE]),
+      () => staleLanes.promise,
+      () => postRetry.promise,
+    );
+    server.on("POST", RETRY, retried());
+    const release = wakes.want("w1", STREAM, SHOWN);
+    await vi.waitFor(() => expect(wakes.view("w1", STREAM)).not.toBeNull());
+
+    // Hold a stream-lanes read started before the retry completes.
+    const lanesAbort = new AbortController();
+    const lanesPromise = readStreamLanes(client, "w1", "g-1", lanesAbort.signal);
+    await vi.waitFor(() => expect(callsTo(CONTEXT)).toHaveLength(2));
+
+    await wakes.retry("w1", STREAM, SOURCE, gate());
+    // Post-retry reread must bypass coalescing and issue a fresh third chatContext call.
+    expect(callsTo(CONTEXT)).toHaveLength(3);
+    postRetry.resolve(streamContext([NEXT], "8"));
+    await vi.waitFor(() => expect(wakes.view("w1", STREAM)?.byMessage.get("m-1")).toEqual([NEXT]));
+    expect(wakes.retries("w1", STREAM).size).toBe(0);
+
+    staleLanes.resolve(streamContext([SOURCE], "7"));
+    await lanesPromise;
+    expect(wakes.view("w1", STREAM)?.byMessage.get("m-1")).toEqual([NEXT]);
+    release();
   });
 });

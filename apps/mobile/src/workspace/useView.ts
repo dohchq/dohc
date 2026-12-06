@@ -4,7 +4,7 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { useShownWorkspaces } from "../chats/Workspaces";
-import { useNotices } from "../notices/NoticesState";
+import { useNoticesActions } from "../notices/NoticesState";
 import { useHideToast, useShowToast } from "../notices/Toast";
 import { serverName } from "../server/origin";
 import type { FeedState, ReadProblem, View, ViewState } from "../server/workspaceData";
@@ -72,7 +72,7 @@ export function useProblemText(): (problem: ReadProblem) => string {
 export function useFailureReport() {
   const showToast = useShowToast();
   const hideToast = useHideToast();
-  const { add, dismiss } = useNotices();
+  const { add, dismiss } = useNoticesActions();
   const report = useCallback(
     (id: string, title: string, body: string | undefined, retry?: () => void) => {
       showToast({

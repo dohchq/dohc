@@ -358,6 +358,58 @@ describe("createChatWakes", () => {
     expect(wakes.view("w1", THREAD)?.byMessage.size).toBe(0);
     expect(wakes.view("w2", THREAD)?.byMessage.get("m-1")).toEqual([wake(1)]);
   });
+
+  it("reuses unchanged view, mentions, and per-message wake arrays across refreshes", async () => {
+    const { server, wakes } = setup();
+    const withMentions = (wakesList: PhoneChatWake[], wakeCursor: string): Answer => ({
+      status: 200,
+      body: {
+        ok: true,
+        cursor: "0.1.1",
+        result: {
+          ok: true,
+          conversation: thread("thread-1"),
+          mentions: [NOVA],
+          wakes: wakesList,
+          wakeCursor,
+        },
+      },
+    });
+    server.on(
+      "POST",
+      CONTEXT,
+      withMentions([wake(1, { messageId: "m-1" }), wake(2, { messageId: "m-2" })], "7"),
+      withMentions([wake(1, { messageId: "m-1" }), wake(2, { messageId: "m-2" })], "8"),
+      withMentions(
+        [wake(1, { messageId: "m-1" }), wake(2, { messageId: "m-2", state: "claimed" })],
+        "9",
+      ),
+    );
+    server.on("GET", waitPath("7"), never);
+    server.on("GET", waitPath("8"), never);
+    server.on("GET", waitPath("9"), never);
+
+    wakes.want("w1", THREAD, SHOWN);
+    await vi.waitFor(() => expect(wakes.view("w1", THREAD)).not.toBeNull());
+    const first = wakes.view("w1", THREAD)!;
+    const versionAfterFirst = wakes.version();
+
+    // Refresh with identical wakes + mentions: view reference and version stay unchanged.
+    wakes.refresh("w1");
+    await vi.waitFor(() => expect(server.calls.filter((c) => c.path === CONTEXT)).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(wakes.view("w1", THREAD)).toBe(first);
+    expect(wakes.version()).toBe(versionAfterFirst);
+
+    // Refresh where only m-2 changes: m-1's array and mentions array preserve object identity.
+    wakes.refresh("w1");
+    await vi.waitFor(() => expect(wakes.version()).toBeGreaterThan(versionAfterFirst));
+    const third = wakes.view("w1", THREAD)!;
+    expect(third).not.toBe(first);
+    expect(third.mentions).toBe(first.mentions);
+    expect(third.byMessage.get("m-1")).toBe(first.byMessage.get("m-1"));
+    expect(third.byMessage.get("m-2")?.[0]?.state).toBe("claimed");
+  });
 });
 
 describe("wakeLine", () => {

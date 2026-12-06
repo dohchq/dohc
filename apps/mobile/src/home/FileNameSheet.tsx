@@ -19,7 +19,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { useBackCloses } from "../backCloses";
 import { askDiscardEdits, choose, confirm } from "../confirm";
-import { useOptionalNotices } from "../notices/NoticesState";
+import { useOptionalNoticesActions } from "../notices/NoticesState";
 import { useHideToast, useShowToast } from "../notices/Toast";
 import { shownProblem } from "../server/client";
 import {
@@ -55,7 +55,7 @@ export function useFileLifecycle(workspaceName: string) {
   const signIn = useSignIn();
   const showToast = useShowToast();
   const hideToast = useHideToast();
-  const notices = useOptionalNotices();
+  const notices = useOptionalNoticesActions();
   const problemText = useProblemText();
   const focused = useIsFocused();
   const [sheetState, setSheetState] = useState<SheetState | null>(null);

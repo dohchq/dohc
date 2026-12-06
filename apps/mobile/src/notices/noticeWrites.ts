@@ -2,6 +2,7 @@ import type { OutboxRecord } from "../conversation/conversationWrites";
 import { decisionOf } from "../conversation/decisionAnswers";
 import type { SignIn } from "../server/account";
 import type { NoticeRecord } from "../server/notices";
+import { createSharedFlights, ServerError } from "../server/client";
 import { readLane } from "../server/readLane";
 import { isJoined, type WorkspaceList } from "../server/workspaceList";
 import type {
@@ -205,6 +206,9 @@ export interface NoticeTargets {
  * What it keeps is whole threads, in memory only, never on disk. A thread no row wants any more is dropped at once, as
  * when its workspace stops showing on the phone, and `stop` drops them all, as at a sign-in change.
  */
+/** At most two Notice targets read concurrently so threads + shared `groupsFull` stay under the relay's 4-visit cap. */
+export const MAX_CONCURRENT_TARGETS = 2;
+
 export function createNoticeTargets(options: {
   readonly signIn: Pick<SignIn, "isCurrent">;
   read(
@@ -212,57 +216,135 @@ export function createNoticeTargets(options: {
     threadId: string,
     signal: AbortSignal,
   ): Promise<Read<ChatThread | MissingChat>>;
-  /** Whether the thread is a post's, from a fresh read of the workspace's chat list (`isPost`). */
-  readPost?(workspaceId: string, threadId: string, signal: AbortSignal): Promise<boolean>;
+  /** Shared workspace chat list read: one per workspace per wave, ref-counted against per-row aborts. */
+  readChats?(workspaceId: string, signal: AbortSignal): Promise<Read<readonly ChatGroup[]>>;
   /** Each current read that shows a thread, for the outbox's handoff. */
   onThread?(workspaceId: string, thread: ChatThread): void;
 }): NoticeTargets {
-  const { signIn, read, readPost, onThread } = options;
+  const { signIn, read, readChats, onThread } = options;
   const lane = readLane(signIn);
   let entries: ReadonlyMap<string, TargetRead> = new Map();
   const targets = new Map<string, MessageTarget>();
-  const running = new Map<string, AbortController>();
+  const running = new Map<
+    string,
+    { readonly controller: AbortController; readonly waveKey: string | null }
+  >();
+  const queued = new Map<
+    string,
+    { readonly target: MessageTarget; readonly waveKey: string | null }
+  >();
+  let activeCount = 0;
   const listeners = new Set<() => void>();
+
+  const workspaceChats = createSharedFlights<readonly ChatGroup[]>({ keepSettled: true });
+  const workspaceWave = new Map<string, number>();
+  const waveUsers = new Map<string, number>();
+  const waveKey = (workspaceId: string, wave: number) => `${workspaceId}\0${wave}`;
+  const currentWave = (workspaceId: string) => workspaceWave.get(workspaceId) ?? 0;
+  const nextWave = (workspaceId: string) => {
+    const next = currentWave(workspaceId) + 1;
+    workspaceWave.set(workspaceId, next);
+    return next;
+  };
+  const useWave = (key: string) => {
+    waveUsers.set(key, (waveUsers.get(key) ?? 0) + 1);
+  };
+  const releaseWave = (key: string) => {
+    const left = (waveUsers.get(key) ?? 0) - 1;
+    if (left > 0) {
+      waveUsers.set(key, left);
+      return;
+    }
+    waveUsers.delete(key);
+    workspaceChats.drop(key);
+  };
+  const fetchSharedChats = (workspaceId: string, key: string, signal: AbortSignal) =>
+    readChats
+      ? workspaceChats.get(key, signal, (sharedSignal) =>
+          lane.screen(() => readChats(workspaceId, sharedSignal), true).then((a) => a.value),
+        )
+      : Promise.reject(new ServerError("cancelled"));
 
   const set = (key: string, entry: TargetRead) => {
     entries = new Map(entries).set(key, entry);
     for (const listener of listeners) listener();
   };
 
-  /** Starts the target's read, unless the sign-in has ended, and says whether it did. */
-  const start = (key: string, target: MessageTarget): boolean => {
-    if (!signIn.isCurrent()) return false;
-    running.get(key)?.abort();
+  const pump = () => {
+    while (activeCount < MAX_CONCURRENT_TARGETS && queued.size > 0 && signIn.isCurrent()) {
+      const nextEntry = queued.entries().next().value;
+      if (!nextEntry) break;
+      const [key, item] = nextEntry;
+      queued.delete(key);
+      launch(key, item.target, item.waveKey);
+    }
+  };
+
+  const launch = (key: string, target: MessageTarget, wKey: string | null) => {
     const controller = new AbortController();
-    running.set(key, controller);
-    targets.set(key, target);
-    if (entries.get(key)?.kind !== "read") set(key, { kind: "reading" });
-    const current = () => signIn.isCurrent() && running.get(key) === controller;
+    running.set(key, { controller, waveKey: wKey });
+    activeCount += 1;
+    const current = () => signIn.isCurrent() && running.get(key)?.controller === controller;
     const { workspaceId, threadId } = target;
-    const post =
-      target.answer === true && readPost
-        ? lane.screen(() => readPost(workspaceId, threadId, controller.signal), true)
+    const threadPromise = lane.screen(() => read(workspaceId, threadId, controller.signal), true);
+    const postPromise =
+      wKey !== null
+        ? fetchSharedChats(workspaceId, wKey, controller.signal).then((groups) =>
+            isPost(groups, threadId),
+          )
         : undefined;
-    Promise.all([
-      lane.screen(() => read(workspaceId, threadId, controller.signal), true),
-      post,
-    ]).then(
-      ([answer, isPostThread]) => {
-        if (!current()) return;
-        running.delete(key);
+    if (postPromise) {
+      // Cancel the sibling request on early failure, and hold the slot until both upstream requests settle.
+      void threadPromise.catch(() => controller.abort());
+      void postPromise.catch(() => controller.abort());
+    }
+    void Promise.allSettled(postPromise ? [threadPromise, postPromise] : [threadPromise]).then(
+      (results) => {
+        const stillCurrent = current();
+        if (running.get(key)?.controller === controller) running.delete(key);
+        activeCount = Math.max(0, activeCount - 1);
+        if (wKey !== null) releaseWave(wKey);
+        pump();
+        if (!stillCurrent) return;
+        const threadResult = results[0]!;
+        const postResult = results[1];
+        if (
+          threadResult.status !== "fulfilled" ||
+          (postResult !== undefined && postResult.status !== "fulfilled")
+        ) {
+          set(key, { kind: "failed" });
+          return;
+        }
+        const answer = threadResult.value as Read<ChatThread | MissingChat>;
         if (answer.value.kind === "thread") onThread?.(workspaceId, answer.value);
         set(key, {
           kind: "read",
           thread: answer.value,
-          ...(isPostThread === undefined ? {} : { post: isPostThread }),
+          ...(postResult === undefined ? {} : { post: postResult.value as boolean }),
         });
       },
-      () => {
-        if (!current()) return;
-        running.delete(key);
-        set(key, { kind: "failed" });
-      },
     );
+  };
+
+  /** Schedules or starts the target's read, unless the sign-in has ended, and says whether it did. */
+  const start = (key: string, target: MessageTarget, wave: number): boolean => {
+    if (!signIn.isCurrent()) return false;
+    const prior = running.get(key);
+    if (prior) {
+      running.delete(key);
+      prior.controller.abort();
+    }
+    const oldQueued = queued.get(key);
+    if (oldQueued) {
+      queued.delete(key);
+      if (oldQueued.waveKey !== null) releaseWave(oldQueued.waveKey);
+    }
+    targets.set(key, target);
+    if (entries.get(key)?.kind !== "read") set(key, { kind: "reading" });
+    const wKey = target.answer === true && readChats ? waveKey(target.workspaceId, wave) : null;
+    if (wKey !== null) useWave(wKey);
+    if (activeCount < MAX_CONCURRENT_TARGETS) launch(key, target, wKey);
+    else queued.set(key, { target, waveKey: wKey });
     return true;
   };
 
@@ -284,8 +366,13 @@ export function createNoticeTargets(options: {
       }
       const gone = [...targets.keys()].filter((key) => !keyed.has(key));
       for (const key of gone) {
-        running.get(key)?.abort();
+        running.get(key)?.controller.abort();
         running.delete(key);
+        const oldQueued = queued.get(key);
+        if (oldQueued) {
+          queued.delete(key);
+          if (oldQueued.waveKey !== null) releaseWave(oldQueued.waveKey);
+        }
         targets.delete(key);
       }
       if (gone.some((key) => entries.has(key))) {
@@ -294,23 +381,40 @@ export function createNoticeTargets(options: {
         entries = next;
         for (const listener of listeners) listener();
       }
+      const toStart: [string, MessageTarget][] = [];
+      const freshWaveWorkspaces = new Set<string>();
       for (const [key, target] of keyed) {
         const known = targets.get(key);
-        if (!entries.has(key)) start(key, target);
-        else if (target.answer === true && known?.answer !== true) start(key, target);
+        if (!entries.has(key) || (target.answer === true && known?.answer !== true)) {
+          toStart.push([key, target]);
+          if (target.answer === true) freshWaveWorkspaces.add(target.workspaceId);
+        }
       }
+      // Every new batch of answer rows uses a fresh catalog wave so newly created posts are never misclassified.
+      for (const workspaceId of freshWaveWorkspaces) nextWave(workspaceId);
+      for (const [key, target] of toStart) start(key, target, currentWave(target.workspaceId));
+      pump();
     },
     retry: (target) => {
       const known = targets.get(targetKey(target));
-      return known ? start(targetKey(target), known) : false;
+      if (!known) return false;
+      const wave =
+        known.answer === true ? nextWave(known.workspaceId) : currentWave(known.workspaceId);
+      return start(targetKey(target), known, wave);
     },
     refresh() {
-      for (const [key, target] of targets) start(key, target);
+      for (const workspaceId of new Set([...targets.values()].map((target) => target.workspaceId)))
+        nextWave(workspaceId);
+      for (const [key, target] of targets) start(key, target, currentWave(target.workspaceId));
     },
     // Ends every read and drops every thread it read. The next `want` reads again, as when an effect runs again.
     stop() {
-      for (const controller of running.values()) controller.abort();
+      for (const item of queued.values()) if (item.waveKey !== null) releaseWave(item.waveKey);
+      queued.clear();
+      for (const item of running.values()) item.controller.abort();
       running.clear();
+      waveUsers.clear();
+      workspaceChats.drop();
       targets.clear();
       if (entries.size === 0) return;
       entries = new Map();

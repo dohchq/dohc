@@ -13,7 +13,7 @@ import { BarBand, nativeBarBand } from "../../modules/bar-band";
 import { choose, confirm } from "../confirm";
 import { copyText } from "../copy";
 import { demoMode } from "../demo";
-import { useNotices } from "../notices/NoticesState";
+import { useNoticesActions } from "../notices/NoticesState";
 import { useShowToast } from "../notices/Toast";
 import { useSyncBandHost } from "../notices/useSyncBandHost";
 import { cutMiddle } from "./cutMiddle";
@@ -50,7 +50,7 @@ export function SampleSharing() {
   const theme = useTheme();
   const band = useSyncBandHost({ ready: true, opened: useIsFocused() });
   const showToast = useShowToast();
-  const { add: addNotice } = useNotices();
+  const { add: addNotice } = useNoticesActions();
   const empty = demoMode === "sharing-empty";
   const [granted, setGranted] = useState<readonly GrantedShare[]>(empty ? [] : sampleGranted);
   const received = empty ? [] : sampleReceived;
