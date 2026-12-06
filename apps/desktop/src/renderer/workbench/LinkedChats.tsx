@@ -178,28 +178,6 @@ export function LinkedChatsPanel(props: {
   const [threadsState, setThreadsState] = useState<ThreadsState>({ status: "loading" });
   const [activeThread, setActiveThread] = useState<ChatThreadRecord | null>(null);
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
-  const focusSection = props.focusSection ?? null;
-  const onFocusSectionHandled = props.onFocusSectionHandled;
-  const pendingFocus = useRef<"access" | "chats" | null>(null);
-  useEffect(() => {
-    if (!focusSection) return;
-    if (focusSection.workspaceId !== workspaceId || focusSection.path !== filePath) return;
-    pendingFocus.current = focusSection.id;
-    setActiveThread(null);
-    setMessages([]);
-    setSectionsOpen((current) =>
-      current[focusSection.id] ? current : { ...current, [focusSection.id]: true },
-    );
-    onFocusSectionHandled?.();
-  }, [filePath, focusSection, onFocusSectionHandled, workspaceId]);
-  useEffect(() => {
-    if (!pendingFocus.current || activeThread !== null) return;
-    const target = toggles[pendingFocus.current].current;
-    if (target) {
-      pendingFocus.current = null;
-      target.focus();
-    }
-  });
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [scrollTarget, setScrollTarget] = useState<{
     token: number;
@@ -220,6 +198,31 @@ export function LinkedChatsPanel(props: {
   const messageReads = useRef({ started: 0, shown: 0 });
   const [failed, setFailed] = useState(false);
   const [gone, setGone] = useState(false);
+  const focusSection = props.focusSection ?? null;
+  const onFocusSectionHandled = props.onFocusSectionHandled;
+  const pendingFocus = useRef<"access" | "chats" | null>(null);
+  useEffect(() => {
+    if (!focusSection) return;
+    if (focusSection.workspaceId !== workspaceId || focusSection.path !== filePath) return;
+    pendingFocus.current = focusSection.id;
+    liveToken.current += 1;
+    setActiveThread(null);
+    setMessages([]);
+    setMessagesLoading(false);
+    setFailed(false);
+    setSectionsOpen((current) =>
+      current[focusSection.id] ? current : { ...current, [focusSection.id]: true },
+    );
+    onFocusSectionHandled?.();
+  }, [filePath, focusSection, onFocusSectionHandled, workspaceId]);
+  useEffect(() => {
+    if (!pendingFocus.current || activeThread !== null) return;
+    const target = toggles[pendingFocus.current].current;
+    if (target) {
+      pendingFocus.current = null;
+      target.focus();
+    }
+  });
   const reported = useRef(false);
   const focusWaits = useRef<{ id: string; read: number } | null>(null);
   const settleFocus = useCallback((shown: ChatMessageRecord[], read: number) => {

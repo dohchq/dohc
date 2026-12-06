@@ -153,13 +153,21 @@ it("refreshes Access after the Share dialog closes so Only you does not stay sta
     ],
   };
   const bridge = stubBridge();
-  const { rerender } = render(<Strip historyEnabled={false} isActiveDocument sharing={false} />);
+  const { rerender } = render(
+    <Strip historyEnabled={false} isActiveDocument sharing={false} refreshKey={1} />,
+  );
   expect((await screen.findByTestId("page-provenance-access")).textContent).toBe("Only you");
   expect(bridge.listFileChats).not.toHaveBeenCalled();
 
-  rerender(<Strip historyEnabled={false} isActiveDocument sharing />);
+  // History/edit ticks do not re-read or blink out the Access pill.
+  rerender(<Strip historyEnabled={false} isActiveDocument sharing={false} refreshKey={2} />);
+  expect(screen.getByTestId("page-provenance-access").textContent).toBe("Only you");
+  expect(bridge.getObjectAccess).toHaveBeenCalledTimes(1);
+
+  rerender(<Strip historyEnabled={false} isActiveDocument sharing refreshKey={2} />);
+  expect(bridge.getObjectAccess).toHaveBeenCalledTimes(1);
   bridge.getObjectAccess.mockResolvedValueOnce(withLink);
-  rerender(<Strip historyEnabled={false} isActiveDocument sharing={false} />);
+  rerender(<Strip historyEnabled={false} isActiveDocument sharing={false} refreshKey={2} />);
   await waitFor(() => expect(bridge.requestAccessRefresh).toHaveBeenCalledTimes(1));
   expect((await screen.findByTestId("page-provenance-access")).textContent).toBe(
     "Anyone with the link can view",

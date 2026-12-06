@@ -1,5 +1,5 @@
 import { Lock, MessageSquare, Users } from "lucide-react";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { bridge } from "../bridge";
 import { cornerTime, relativeTime } from "../relativeTime";
 import { ROW_PRESS } from "../ui/controls";
@@ -76,9 +76,16 @@ export function PageProvenanceStrip(props: {
     load: () => bridge().listEngineMoments({ workspaceId, objectId: objectId!, limit: 1 }),
     manual: true,
   });
+  const [shareCloseEpoch, setShareCloseEpoch] = useState(0);
   const refreshNextAccess = useRef(false);
   const access = useWorkspaceQuery(session, {
-    key: JSON.stringify(["provenance-access", workspaceId, path, props.sharesRevision ?? 0]),
+    key: JSON.stringify([
+      "provenance-access",
+      workspaceId,
+      path,
+      props.sharesRevision ?? 0,
+      shareCloseEpoch,
+    ]),
     load: async () => {
       if (refreshNextAccess.current) {
         refreshNextAccess.current = false;
@@ -108,15 +115,19 @@ export function PageProvenanceStrip(props: {
   useEffect(() => {
     const shareClosed = wasSharing.current && !sharing;
     wasSharing.current = sharing;
-    if (shareClosed) refreshNextAccess.current = true;
+    if (shareClosed) {
+      refreshNextAccess.current = true;
+      setShareCloseEpoch((epoch) => epoch + 1);
+    }
+  }, [sharing]);
+  useEffect(() => {
     if (accessEnabled) void readAccess();
   }, [
     accessEnabled,
     props.online,
     props.signedIn,
-    props.refreshKey,
     props.sharesRevision,
-    sharing,
+    shareCloseEpoch,
     readAccess,
   ]);
 
@@ -124,10 +135,7 @@ export function PageProvenanceStrip(props: {
     historyEnabled && moments.value && !("status" in moments.value)
       ? moments.value.moments[0]
       : undefined;
-  const summary =
-    accessEnabled && !access.pending && access.value
-      ? summarizePageAccess(access.value, props)
-      : null;
+  const summary = accessEnabled && access.value ? summarizePageAccess(access.value, props) : null;
   const name = moment ? (engineMomentAuthorName(moment) ?? engineOriginLabel(moment.origin)) : "";
   const AccessIcon = summary?.label === "Only you" ? Lock : Users;
   if (!moment && !summary && threadCount === 0) return null;
