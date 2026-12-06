@@ -29,10 +29,10 @@ export interface Crate {
   readonly goal: readonly (readonly [piece: number, name: string, area: Area])[];
 }
 
-export type Area = "shore" | "islet" | "hearth" | "";
+export type Area = "shore" | "ledge" | "hearth" | "";
 export const AREAS: Readonly<Record<Area, readonly string[] | null>> = {
   shore: SHORES,
-  islet: ["islet-shore", "beacon"],
+  ledge: ["ledge"],
   hearth: ["hearth"],
   "": null,
 };
@@ -84,17 +84,11 @@ export const CRATES: readonly Crate[] = [
     ],
   },
   {
-    text: "Take the fish and the coin over to the islet. Write nothing.",
-    par: 0,
-    pieces: [
-      ["fish", "barrel", ["tasty"]],
-      ["coin", "barrel", ["shiny"]],
-    ],
+    text: "Pay the gull. Put the coin on Gull Rock.",
+    par: 1,
+    pieces: [["coin", "beacon", ["shiny"]]],
     fed: true,
-    goal: [
-      [0, "fish", "islet"],
-      [1, "coin", "islet"],
-    ],
+    goal: [[0, "coin", "ledge"]],
   },
   {
     text: "Leave embers in the hearth. Keep the map.",
@@ -171,13 +165,22 @@ export function changesSince(things: readonly Thing[], out: Opened | null): numb
   return Math.max(things.reduce((sum, thing) => sum + thing.version, 0) - out.since, 0);
 }
 
-export function blocked(island: Island, crate: Crate): string | null {
+// A piece world.json no longer reads the way the crate was packed, if any.
+function repacked(island: Island, crate: Crate): string | null {
   for (const [word, , flags] of crate.pieces) {
     const kind = kindOf(island.world, word);
     const now = FLAGS.filter((flag) => flag !== "glows" && kind.flags[flag]);
-    if (now.join() !== FLAGS.filter((flag) => flags.includes(flag)).join())
-      return `This crate packed a ${word} the old way. world.json says otherwise now. Put it back, and it opens.`;
+    if (now.join() !== FLAGS.filter((flag) => flags.includes(flag)).join()) return word;
   }
+  return null;
+}
+
+export function blocked(island: Island, crate: Crate, box?: Thing): string | null {
+  if (box && kindOf(island.world, box.word).name !== CRATE)
+    return "That's not a crate any more. Write it back to crate, and it opens.";
+  const word = repacked(island, crate);
+  if (word)
+    return `This crate packed a ${word} the old way. world.json says otherwise now. Put it back, and it opens.`;
   if (crate.pieces.some(([, where]) => where === "nest") && island.at("nest").length)
     return "The crate wants the nest. Something's in it.";
   if (crate.fed && !island.at("ledge").some((thing) => island.is(thing, "tasty")))
@@ -212,7 +215,9 @@ export function crates(
   let stop: string | null = null;
   let next: CrateCall | null = null;
   if (out && crate && open) {
-    if (out.fair && out.world !== world) next = { op: "forfeit", crate: out.crate };
+    // world.json changed since it opened, or it was opened past a piece world.json reads another way.
+    if (out.fair && (out.world !== world || repacked(island, crate)))
+      next = { op: "forfeit", crate: out.crate };
     else if (
       holds(
         island,
@@ -224,7 +229,7 @@ export function crates(
   } else if (out && crate) {
     const box = island.line(out.line);
     if (box && (LAND as readonly string[]).includes(box.where)) {
-      stop = blocked(island, crate);
+      stop = blocked(island, crate, box);
       if (!stop) next = { op: "unpack", crate: out.crate, line: out.line, world };
     }
   } else if (bottlesRead && rows.length < CRATES.length)

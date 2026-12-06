@@ -1,5 +1,6 @@
 import { settle } from "./laws.ts";
 import {
+  CHART_TILE,
   GATE_TILE,
   HEIGHT,
   LANDINGS,
@@ -165,17 +166,17 @@ export class Game {
   // A read from the live query: a change in the table, or the island's own writes landing.
   read(things: Thing[]): void {
     if (this.writer.busy) return;
-    // The island's own writes are already in the scene, so a thing somewhere else was moved from outside. A read
-    // bottle sinking is the island's doing.
-    const target = new Map(this.scene.target.map((thing) => [thing.line, thing.where]));
+    // The island's own writes are already in the scene, so a thing somewhere else was moved from outside. A bottle
+    // sinking as it's read is the island's doing; an empty one moved later isn't.
+    const target = new Map(this.scene.target.map((thing) => [thing.line, thing]));
     const moved = things.some((thing) => {
       const was = target.get(thing.line);
       return (
         was !== undefined &&
-        was !== thing.where &&
-        isSpot(was) &&
+        was.where !== thing.where &&
+        isSpot(was.where) &&
         isSpot(thing.where) &&
-        thing.word !== EMPTY
+        !(thing.word === EMPTY && was.word !== EMPTY)
       );
     });
     if (moved) this.emit({ kind: "say", topic: "moved" });
@@ -244,8 +245,11 @@ export class Game {
     const held = this.heldThing();
     if (!held) {
       if (line !== null && !this.inReach(line)) return this.emit({ kind: "say", topic: "far" });
-      const target = line ?? this.reachableLine();
       const face = this.facingTile();
+      // Wren's chart, by the lighthouse, reads before anything lying near it.
+      if (line === null && face.x === CHART_TILE.x && face.y === CHART_TILE.y)
+        return this.emit({ kind: "say", topic: "chart" });
+      const target = line ?? this.reachableLine();
       // The keeper's board, by the hearth, lists the laws in plain words.
       if (target === null && face.x === SPOT_TILES.board.x && face.y === SPOT_TILES.board.y)
         return this.emit({ kind: "say", topic: "board" });

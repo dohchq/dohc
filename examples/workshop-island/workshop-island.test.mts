@@ -1206,7 +1206,7 @@ function reached(rules: World, crate: Crate, things: readonly Thing[], pieces: r
     return (
       !!thing &&
       kindOf(rules, thing.word).name === name &&
-      (!places || places.includes(thing.where) || (thing.where === "beach" && area !== "hearth"))
+      (!places || places.includes(thing.where) || (thing.where === "beach" && area === "shore"))
     );
   });
 }
@@ -1221,12 +1221,12 @@ describe("Workshop Island crates", () => {
     // Embers light both maps and the nest; with no nest, all of it falls, the embers go out in the bay, and the coin
     // floats home.
     (play, [map]) => play.rewrite(map!, "embers"),
-    // Thrown into the strait by the islet, a coin drifts across; a fish has to be carried over the causeway.
-    (play, [fish, coin]) =>
-      play.move(coin!, "pack").move(coin!, "strait-1").move(fish!, "pack").move(fish!, "beacon"),
+    // With nothing to eat on Gull Rock, the gull takes the coin out of the strait.
+    (play, [coin]) =>
+      play.rewrite(gullsFish(play), "ash").move(coin!, "pack").move(coin!, "strait-3"),
     // With the key off the gate there's no draught, so the embers stay in the hearth and the map on the shelf.
     (play, [plank]) =>
-      play.move(LINES.key, "pack").move(LINES.key, "beach").rewrite(plank!, "embers"),
+      play.move(LINES.key, "pack").move(LINES.key, "north-shore").rewrite(plank!, "embers"),
     // A plank floats the letter and the map down to the beach; the torch at the lamp burns the map.
     (play, [, nest, map]) => play.rewrite(nest!, "plank").move(map!, "pack").move(map!, "lamp"),
   ];
@@ -1241,6 +1241,7 @@ describe("Workshop Island crates", () => {
       CRATES.map((crate) => crate.pieces.map(([word, where]) => [word, where])),
     );
     expect(listed("GOALS")).toEqual(CRATES.map((crate) => crate.goal));
+    expect(listed("FED")).toEqual(CRATES.map((crate) => crate.fed));
     const areas = new Function("SHORES", `return ${source.match(/const AREAS = (\{.*\});/)![1]}`)(
       listed("SHORES"),
     );
@@ -1260,9 +1261,9 @@ describe("Workshop Island crates", () => {
     for (const [name, letters] of Object.entries(kinds)) {
       const kind = kindOf(world, name);
       expect({ name, known: kind.known }).toEqual({ name: kind.name, known: true });
-      const want = (["heavy", "burns", "hot", "brief"] as const)
+      const want = (["heavy", "burns", "hot", "brief", "tasty"] as const)
         .filter((flag) => kind.flags[flag])
-        .map((flag) => ({ heavy: "h", burns: "b", hot: "t", brief: "r" })[flag])
+        .map((flag) => ({ heavy: "h", burns: "b", hot: "t", brief: "r", tasty: "f" })[flag])
         .join("");
       expect({ name, letters }).toEqual({ name, letters: want });
     }
@@ -1310,12 +1311,14 @@ describe("Workshop Island crates", () => {
   });
 
   it("goes over par the obvious way on the later crates", () => {
-    // A fish thrown into the strait goes up to the gull.
-    const fish = afterBottles();
-    const four = unpack(fish, 3);
-    fish.move(four.pieces[0]!, "pack").move(four.pieces[0]!, "strait-2");
-    expect(fish.thing(four.pieces[0]!).where).toBe("ledge");
-    expect(four.holds()).toBe(false);
+    // With the gull fed, a coin thrown into the strait drifts back. Disguised as a fish it goes up, and costs two.
+    const fed = afterBottles();
+    const four = unpack(fed, 3);
+    const [coin] = four.pieces;
+    fed.move(coin!, "pack").move(coin!, "strait-3");
+    expect(fed.thing(coin!).where).toBe("islet-shore");
+    fed.rewrite(coin!, "fish").move(coin!, "pack").move(coin!, "strait-3").rewrite(coin!, "coin");
+    expect({ holds: four.holds(), changes: four.changes() }).toEqual({ holds: true, changes: 2 });
     // With the gate open, the draught blows the embers onto the shelf, and the map burns with them.
     const hearth = afterBottles();
     const five = unpack(hearth, 4);
@@ -1368,6 +1371,11 @@ describe("Workshop Island crates", () => {
   });
 });
 
+// The fish on Gull Rock that keeps the gull fed after the bottles.
+function gullsFish(play: Play): number {
+  return play.things.find((thing) => thing.where === "ledge" && thing.word === "fish")!.line;
+}
+
 // operations.js on a real SQLite ledger, the way the host runs it for the app and for Things. Edit changes the source
 // first, for a test that needs more crates than ship.
 function ledger(edit: (source: string) => string = (source) => source) {
@@ -1389,13 +1397,24 @@ function ledger(edit: (source: string) => string = (source) => source) {
   };
   const call = (op: string, input: unknown) => sandbox.operations![op]!(ctx, input);
   const one = (sql: string) => db.prepare(sql).get() as Record<string, number>;
-  // Every bottle read, and by then the key and the nest are long gone from Gull Rock.
+  // Every bottle read, and by then the key and the nest are long gone from Gull Rock, the embers have left the
+  // hearth, and a fish on the rock feeds the gull.
   const readBottles = () => {
     const read = db.prepare(
       'INSERT INTO "bottles" ("bottle","line","since","stood","lines") VALUES (?,?,?,?,?)',
     );
     for (let bottle = 1; bottle <= 5; bottle++) read.run(bottle, 100 + bottle, 0, "", 2);
     db.exec(`UPDATE "things" SET "place"='shelf' WHERE "place"='nest'`);
+    db.exec(`UPDATE "things" SET "place"='beach' WHERE "line"=9`);
+    db.exec(`UPDATE "things" SET "word"='fish', "place"='ledge' WHERE "line"=3`);
+  };
+  // The crates before `crate`, kept, so the next tide brings it.
+  const skipTo = (crate: number) => {
+    for (let each = 1; each < crate; each++)
+      db.prepare('INSERT INTO "crates" ("crate","line","since","lines") VALUES (?,?,0,0)').run(
+        each,
+        900 + each,
+      );
   };
   const changes = () =>
     one(
@@ -1417,7 +1436,7 @@ function ledger(edit: (source: string) => string = (source) => source) {
     const { pieces } = call("unpack", { crate, line, world: "w" }) as { pieces: string };
     return pieces.split(" ").map(Number);
   };
-  return { db, call, one, readBottles, changes, fair, version, place, move, open };
+  return { db, call, one, readBottles, skipTo, changes, fair, version, place, move, open };
 }
 
 describe("Workshop Island crates in the ledger", () => {
@@ -1485,30 +1504,52 @@ describe("Workshop Island crates in the ledger", () => {
     rewrite(map!, "coin", "fire");
     expect(changes()).toBe(3);
     refused(() => rewrite(map!, "map", 7), "invalid_input");
-    // With fire beside it, the map burning is the law's.
+    // With embers beside them, fire takes the lowest-numbered thing that burns first: the nest, not the map.
     rewrite(map!, "map");
-    db.exec(`UPDATE "things" SET "word"='fire' WHERE "line"=${nest}`);
+    db.exec(`UPDATE "things" SET "place"='nest' WHERE "line"=9`);
     rewrite(map!, "ash", "fire");
-    expect(changes()).toBe(4);
+    expect(changes()).toBe(5);
+    rewrite(nest!, "ash", "fire");
+    expect(changes()).toBe(5);
+    // With no nest left, the nest law drops what's there before fire takes anything more.
+    rewrite(map!, "map");
+    rewrite(map!, "ash", "fire");
+    expect(changes()).toBe(7);
     // Embers go out by themselves only where nothing is left to burn: not in the hearth.
-    move(9, "pack");
-    move(9, "beach");
+    db.exec(`UPDATE "things" SET "place"='beach' WHERE "line"=9`);
     rewrite(9, "ash", "out");
-    expect(changes()).toBe(4);
+    expect(changes()).toBe(7);
     rewrite(9, "embers");
     move(9, "pack");
     move(9, "hearth");
     rewrite(9, "ash", "out");
-    expect(changes()).toBe(6);
+    expect(changes()).toBe(9);
     // Doused only in water, and the nest breaks only under something heavy.
     rewrite(9, "embers");
     move(9, "pack");
     move(9, "bay");
     rewrite(9, "ash", "doused");
-    expect(changes()).toBe(7);
+    expect(changes()).toBe(10);
     db.exec(`UPDATE "things" SET "word"='nest' WHERE "line"=${nest}`);
     rewrite(nest!, "sticks", "high");
-    expect(changes()).toBe(8);
+    expect(changes()).toBe(11);
+  });
+
+  it("frees fire only on the thing it would take next, not the nest under crate 6's letter", () => {
+    const { call, readBottles, skipTo, changes, version, open } = ledger();
+    readBottles();
+    skipTo(6);
+    const rewrite = rewriter(call, version);
+    const [letter, nest, map] = open(6);
+    rewrite(map!, "embers");
+    // Fire would take the letter first: the nest to ash is the person's change.
+    rewrite(nest!, "ash", "fire");
+    expect(changes()).toBe(2);
+    // Written back, the fire takes them in its own order, and neither counts.
+    rewrite(nest!, "nest");
+    rewrite(letter!, "ash", "fire");
+    rewrite(nest!, "ash", "fire");
+    expect(changes()).toBe(3);
   });
 
   it("costs the mark for a move no hand or law could make, and nothing for one they could", () => {
@@ -1563,11 +1604,14 @@ describe("Workshop Island crates in the ledger", () => {
     expect(one('SELECT COUNT(*) AS n FROM "things"').n).toBeLessThanOrEqual(start + most);
     expect(afterBottles().things.length + most).toBeLessThan(50);
     expect(one('SELECT COUNT(*) AS n FROM "crates"').n).toBe(25);
-    expect(one(`SELECT COUNT(*) AS n FROM "things" WHERE "place"='kept'`).n).toBe(most);
+    // The last crate's pieces stay where they were solved until a next tide.
+    expect(one(`SELECT COUNT(*) AS n FROM "things" WHERE "place"='kept'`).n).toBe(
+      most - CRATES[24 % 6]!.pieces.length,
+    );
   });
 
   it("forfeits from the app, and the next crate reuses the last one's lines", () => {
-    const { call, one, readBottles, fair, move, open } = ledger();
+    const { call, one, readBottles, fair, move, open, place } = ledger();
     readBottles();
     const [, map] = open(1);
     call("forfeit", { crate: 1 });
@@ -1577,7 +1621,59 @@ describe("Workshop Island crates in the ledger", () => {
     expect(call("keep", { crate: 1 })).toEqual({ crate: 1, lines: 0 });
     expect(one('SELECT "fair", "lines" FROM "crates"')).toEqual({ fair: 0, lines: 0 });
     refused(() => call("forfeit", { crate: 1 }), "stale_record");
-    // The box and both pieces wait off the map; crate 2's box takes the lowest.
+    // The box goes off the map; the map stays on the beach until the next crate washes up.
+    expect([place(15), place(map!)]).toEqual(["kept", "beach"]);
+    // Then both pieces go, and crate 2's box takes the lowest line.
     expect(call("tide", { crate: 2 })).toEqual({ crate: 2, line: 15 });
+    expect(place(map!)).toBe("kept");
+  });
+
+  it("opens a crate only when blocked in crates.ts would, before it writes a piece", () => {
+    const { db, call, one, readBottles, skipTo, move, version } = ledger();
+    readBottles();
+    skipTo(2);
+    const lines = () => one('SELECT COUNT(*) AS n FROM "things"').n;
+    const { line } = call("tide", { crate: 2 }) as { line: number };
+    move(line, "pack");
+    move(line, "barrel");
+    const unpack = () => call("unpack", { crate: 2, line, world: "w" });
+    const before = lines();
+    // Rewritten to a word the island doesn't read as a crate, it stays shut.
+    rewriter(call, version)(line, "Box");
+    refused(unpack, "not_a_crate");
+    // A hungry gull would take the coin.
+    rewriter(call, version)(line, "Crate");
+    db.exec(`UPDATE "things" SET "place"='shelf' WHERE "line"=3`);
+    refused(unpack, "gull_hungry");
+    // Fed again, and read the game's way, "Crate" is a crate.
+    db.exec(`UPDATE "things" SET "place"='ledge' WHERE "line"=3`);
+    expect(lines()).toBe(before);
+    expect(unpack()).toMatchObject({ crate: 2 });
+  });
+
+  it("won't land crate 5 on a shelf with fire on it, or in a taken nest", () => {
+    const { db, call, one, readBottles, skipTo, move } = ledger();
+    readBottles();
+    skipTo(5);
+    const lines = () => one('SELECT COUNT(*) AS n FROM "things"').n;
+    const { line } = call("tide", { crate: 5 }) as { line: number };
+    move(line, "pack");
+    move(line, "barrel");
+    const unpack = () => call("unpack", { crate: 5, line, world: "w" });
+    db.exec(`UPDATE "things" SET "place"='shelf' WHERE "line"=9`);
+    const before = lines();
+    refused(unpack, "landing_acts");
+    expect(lines()).toBe(before);
+    db.exec(`UPDATE "things" SET "place"='beach' WHERE "line"=9`);
+    expect(unpack()).toMatchObject({ crate: 5 });
+    // Crate 6 wants the nest.
+    const nest = ledger();
+    nest.readBottles();
+    nest.skipTo(6);
+    const six = nest.call("tide", { crate: 6 }) as { line: number };
+    nest.move(six.line, "pack");
+    nest.move(six.line, "barrel");
+    nest.db.exec(`UPDATE "things" SET "place"='nest' WHERE "line"=2`);
+    refused(() => nest.call("unpack", { crate: 6, line: six.line, world: "w" }), "nest_taken");
   });
 });

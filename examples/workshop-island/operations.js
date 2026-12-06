@@ -830,6 +830,8 @@
   ]);
   // The sky's line decides day and night. It never moves, and nothing moves into the sky.
   const SKY = 6;
+  // The gate's key, which opens the gate only on its own line.
+  const KEY = 4;
   // Things reach Gull Rock only from open water or the visitor's hands, and a sea floor only from the water above
   // it, the way the laws move them. Nothing is put in the nest, and hands can't reach Gull Rock or a sea floor.
   // Keep in step with game/laws.ts and Game.reach.
@@ -890,8 +892,8 @@
   };
 
   // What a word is, read the way game/world.ts reads it with the shipped world.json, which this can't read: each name
-  // the island knows, with the flags the laws below look at (h heavy, b burns, t hot, r brief), then the aliases. The
-  // example's test checks both against world.ts.
+  // the island knows, with the flags the laws below look at (h heavy, b burns, t hot, r brief, f tasty), then the
+  // aliases. The example's test checks both against world.ts.
   const KINDS = {
     plank: "b",
     stone: "h",
@@ -905,8 +907,8 @@
     lantern: "",
     feather: "b",
     kite: "b",
-    fish: "",
-    bread: "b",
+    fish: "f",
+    bread: "bf",
     coin: "",
     bell: "h",
     anchor: "h",
@@ -1004,7 +1006,23 @@
       .query('SELECT "word" FROM "things" WHERE "place"=? AND "line"<>?', [at, line])
       .map((other) => flags(other.word));
     const beside = (flag) => others.some((other) => other.includes(flag));
-    if (law === "fire") return is.includes("b") && BURNS_AT.includes(at) && beside("t");
+    // Fire waits while the nest law has something to drop, then takes the lowest-numbered thing that burns beside
+    // something hot, wherever that is.
+    if (law === "fire") {
+      const placed = ctx.db.query('SELECT "line","word","place" FROM "things" ORDER BY "line"', []);
+      const atNest = placed.filter((other) => other.place === "nest");
+      if (atNest.length && !atNest.some((other) => named(other.word) === "nest")) return false;
+      const first = placed.find(
+        (other) =>
+          BURNS_AT.includes(other.place) &&
+          flags(other.word).includes("b") &&
+          placed.some(
+            (hot) =>
+              hot.line !== other.line && hot.place === other.place && flags(hot.word).includes("t"),
+          ),
+      );
+      return first?.line === line;
+    }
     if (law === "out")
       return (
         is.includes("t") &&
@@ -1263,10 +1281,7 @@
       ["coin", "nest"],
       ["nest", "nest"],
     ],
-    [
-      ["fish", "barrel"],
-      ["coin", "barrel"],
-    ],
+    [["coin", "beacon"]],
     [
       ["plank", "hearth"],
       ["map", "shelf"],
@@ -1287,10 +1302,7 @@
       [1, "ash", ""],
       [2, "coin", "shore"],
     ],
-    [
-      [0, "fish", "islet"],
-      [1, "coin", "islet"],
-    ],
+    [[0, "coin", "ledge"]],
     [
       [0, "embers", "hearth"],
       [1, "map", ""],
@@ -1301,7 +1313,9 @@
     ],
   ];
   const SHORES = ["beach", "cove", "north-shore", "islet-shore"];
-  const AREAS = { shore: SHORES, islet: ["islet-shore", "beacon"], hearth: ["hearth"] };
+  const AREAS = { shore: SHORES, ledge: ["ledge"], hearth: ["hearth"] };
+  // The crates that wait for a fed gull, which would take what they bring. Keep in step with CRATES too.
+  const FED = [false, true, true, true, false, false];
   const LAND = ["barrel", "lamp", "bank", "gate", "shelf", "hearth", "board", "beacon"];
   // A kept crate's box and pieces wait here, off the map, for the next crate to reuse their lines, so a season of
   // crates fits in the ledger.
@@ -1341,6 +1355,44 @@
     )
       invalid(ctx);
   }
+  // Why a crate can't open yet, the way blocked in game/crates.ts says it, or null. This reads the words by the shipped
+  // world.json; the app checks the pieces against the live one, and forfeits a crate opened past that.
+  function shut(ctx, crate, box) {
+    if (!box || !LAND.includes(box.place))
+      return ["invalid_input", "Carry the crate up onto land to open it."];
+    if (named(box.word) !== "crate")
+      return ["not_a_crate", "That's not a crate any more. Write it back to crate, and it opens."];
+    const things = ctx.db.query('SELECT "line","word","place" FROM "things"', []);
+    const pieces = PIECES[crate - 1];
+    const at = (where) => [
+      ...things.filter((thing) => thing.place === where).map((thing) => flags(thing.word)),
+      ...pieces.filter(([, spot]) => spot === where).map(([word]) => flags(word)),
+    ];
+    if (pieces.some(([, where]) => where === "nest") && things.some((t) => t.place === "nest"))
+      return ["nest_taken", "The crate wants the nest. Something's in it."];
+    if (FED[crate - 1] && !at("ledge").some((is) => is.includes("f")))
+      return ["gull_hungry", "The gull's hungry. It'd take what's in here. Feed it first."];
+    // Each crate lands settled: fire, the wind off the ledge, a heavy thing in the nest, or the draught would act.
+    const gateOpen = things.some(
+      (thing) => thing.line === KEY && thing.place === "gate" && named(thing.word) === "key",
+    );
+    for (const [word, where] of pieces) {
+      const is = flags(word);
+      const here = at(where);
+      const acts =
+        (BURNS_AT.includes(where) &&
+          ((is.includes("b") && here.some((other) => other.includes("t"))) ||
+            (is.includes("t") && here.some((other) => other.includes("b"))))) ||
+        (is.includes("h") && (where === "ledge" || where === "nest")) ||
+        (is.includes("r") && where === "hearth" && gateOpen);
+      if (acts)
+        return [
+          "landing_acts",
+          `The crate unpacks onto the ${where}, and something there would act on it. Clear it first.`,
+        ];
+    }
+    return null;
+  }
   function openCrate(ctx, crate) {
     const row = ctx.db.query(
       'SELECT "line","since","pieces","lines" FROM "crates" WHERE "crate"=?',
@@ -1366,6 +1418,17 @@
     if (count >= PIECES.length) ctx.refuse("crates_done", "Every crate has come in.");
     if (input.crate !== count + 1)
       ctx.refuse("stale_record", `The next crate is crate ${count + 1}. Refresh the table.`);
+    // The last kept crate's pieces stayed where they were solved until now.
+    const last = ctx.db.query(
+      'SELECT "pieces" FROM "crates" WHERE "lines" IS NOT NULL ORDER BY "crate" DESC LIMIT 1',
+      [],
+    )[0];
+    const solved = last && last.pieces ? last.pieces.split(" ").map(Number) : [];
+    if (solved.length)
+      ctx.db.execute(
+        `UPDATE "things" SET "place"=? WHERE "line" IN (${solved.map(() => "?").join(",")})`,
+        [KEPT, ...solved],
+      );
     const visitor = ctx.db.query('SELECT "place" FROM "things" WHERE "line"=?', [VISITOR])[0];
     const place = (visitor && own(SHORE_OF, visitor.place) && SHORE_OF[visitor.place]) || "beach";
     const [line] = land(ctx, [["crate", place]]);
@@ -1385,15 +1448,9 @@
     if (!row || row.line !== input.line || row.since !== null || row.lines !== null)
       ctx.refuse("stale_record", "This crate changed. Refresh the table.");
     const box = ctx.db.query('SELECT "word","place" FROM "things" WHERE "line"=?', [input.line])[0];
-    if (!box || box.word !== "crate" || !LAND.includes(box.place))
-      ctx.refuse("invalid_input", "Carry the crate up onto land to open it.");
-    const pieces = PIECES[input.crate - 1];
-    if (
-      pieces.some(([, where]) => where === "nest") &&
-      ctx.db.query('SELECT 1 AS taken FROM "things" WHERE "place"=?', ["nest"]).length
-    )
-      ctx.refuse("nest_taken", "The crate wants the nest, and something's in it.");
-    const lines = land(ctx, pieces).join(" ");
+    const why = shut(ctx, input.crate, box);
+    if (why) ctx.refuse(why[0], why[1]);
+    const lines = land(ctx, PIECES[input.crate - 1]).join(" ");
     ctx.db.execute(
       'UPDATE "crates" SET "since"=?,"pieces"=?,"world"=?,"_record_version"="_record_version"+1 WHERE "crate"=?',
       [changeCount(ctx), lines, input.world, input.crate],
@@ -1402,7 +1459,7 @@
   };
 
   // Keep closes the open crate once its whole goal holds on the table, words and places, and Lines keeps the changes
-  // made since it opened. The box and the pieces go to Kept.
+  // made since it opened. The box goes to Kept; the pieces stay where they were solved until the next tide.
   globalThis.operations.keep = (ctx, input) => {
     ownerOnly(ctx);
     crateInput(ctx, input, ["crate"]);
@@ -1420,11 +1477,7 @@
       'UPDATE "crates" SET "lines"=?,"_record_version"="_record_version"+1 WHERE "crate"=?',
       [lines, input.crate],
     );
-    const spent = [row.line, ...pieces];
-    ctx.db.execute(
-      `UPDATE "things" SET "place"=? WHERE "line" IN (${spent.map(() => "?").join(",")})`,
-      [KEPT, ...spent],
-    );
+    ctx.db.execute('UPDATE "things" SET "place"=? WHERE "line"=?', [KEPT, row.line]);
     return { crate: input.crate, lines };
   };
 

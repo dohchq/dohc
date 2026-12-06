@@ -2,7 +2,7 @@ import type { Tile } from "./map.ts";
 import type { Island } from "./progress.ts";
 import type { Motion } from "./scene.ts";
 import type { Thing, Write } from "./types.ts";
-import { LINES, has, isShore, kindOf, type World } from "./world.ts";
+import { LINES, STRAIT, has, isShore, kindOf, type World } from "./world.ts";
 
 // The keeper: where they wait in each beat, what they say, and the hints H climbs through. Dry and warm, under
 // 90 characters a line, and a dohc control is always named the way dohc names it.
@@ -213,6 +213,34 @@ export const CRATE_LAND =
 export const CRATE_FORFEIT =
   "That moved where nothing could carry it, or the laws changed. No par for this one.";
 export const CRATES_DONE = "That's the last crate. For now. West of the rock, Wren says.";
+// H, once every crate is kept: Wren's last words, and the light they point at.
+export const WREN_LAST = [
+  `Wren's letter: "Found another island, west of the rock. Next tide I'll send what I find."`,
+  "There. West of Gull Rock. A light.",
+];
+export const CHART_EMPTY = "A bare board. Wren pinned charts here. Nothing on it now.";
+export const chartRead = (pieces: number) =>
+  pieces >= CRATE_LINES.length
+    ? "Wren's chart, whole. The last piece is west of the rock."
+    : `Wren's chart. ${pieces} of ${CRATE_LINES.length} pieces.`;
+
+// What H says first when a missing stone has cut the visitor off from home: the ledger can bring another.
+export function cutOff(island: Island): string | null {
+  const platforms = island.platforms;
+  // Holding the stone, you only need to put it back; otherwise a new one washes up by you.
+  const fix = island.at("pack").some((thing) => island.is(thing, "heavy"))
+    ? "Put what you're holding back"
+    : "Write a stone: it washes up by you. Put it";
+  if (
+    island.region === "islet" &&
+    !STRAIT.every((spot) => platforms.has(spot)) &&
+    !island.carrierExists
+  )
+    return `The causeway's lost a stone, and you're on the islet. ${fix} in the strait.`;
+  if (island.region !== "south" && !platforms.has("stream"))
+    return `The ford's lost its stone, and you're across the stream. ${fix} in the stream.`;
+  return null;
+}
 
 const named = (island: Island, thing: Thing | undefined) =>
   thing ? kindOf(island.world, thing.word).name : "";
@@ -248,22 +276,22 @@ export const CRATE_LINES: readonly CrateLines[] = [
       `Ash, and the coin on ${where}. The note's other side:`,
       "Maps bring people who take islands apart. So Wren burns them.",
     ],
-    chart: "Why the maps burn: they bring people who take islands apart.",
+    chart: "The workshop end, and in the margin: maps bring people who take islands apart.",
   },
   {
-    read: "A fish and a coin by the barrel. The note says: to the islet, by hand.",
+    read: "A coin, and a note: pay the gull. On Gull Rock, Wren means. Hands don't reach it.",
     hints: [
-      "The strait runs to the islet. Throw a thing in off the north shore and it gets there.",
-      "Not the fish. Water sends food up to the gull. Carry it over the stones.",
+      "Water takes a shiny thing up to the gull, but only while it's hungry.",
+      "It's eating off the rock. Make its fish something else, then throw the coin in.",
     ],
-    stuck: ([fish], island) =>
-      fish?.where === "ledge"
-        ? "The gull's got the fish. It'll take a write now: make it something the ledge sheds."
-        : island.at("ledge").some((thing) => island.is(thing, "tasty"))
-          ? null
-          : "The gull's hungry again. Feed it before the coin goes anywhere near the water.",
-    solved: (where) =>
-      `Fish on ${where}, and the coin over too. The chart piece shows the sea past the islet, and a mark: here.`,
+    stuck: ([coin], island) =>
+      !!coin && isShore(coin.where) && island.at("ledge").some((thing) => island.is(thing, "tasty"))
+        ? "It floated home. The gull's fed, so it let the coin go."
+        : null,
+    solved: (where) => [
+      `Coin's on ${where}. The gull paid in paper: a chart piece, the sea past the islet.`,
+      "It'll be hungry a while now. Mind your shiny things.",
+    ],
     chart: "The sea past the islet, and a mark: here.",
   },
   {
@@ -277,8 +305,8 @@ export const CRATE_LINES: readonly CrateLines[] = [
         ? "The draught took them to the shelf. The gate's key holds it open."
         : null,
     solved: (where) =>
-      `Banked in ${where}, the way Wren did it every night. The map's a chart piece: the workshop.`,
-    chart: "The workshop, the hearth banked for the night.",
+      `Banked in ${where}, the way Wren did it every night. The map's a chart piece: Gull Rock and the bay.`,
+    chart: "Gull Rock and the bay, the way Wren sounded them.",
   },
   {
     read: "A letter, a nest and a map, in that order. The letter's sealed with a W.",
@@ -355,7 +383,7 @@ const REACTIONS: Readonly<Record<string, string>> = {
   "grey-dawn": "Sun's up. Fog isn't.",
   "gull-warn": "The gull's watching that.",
   refused: "The ledger changed under me. Try that again.",
-  "page-turn": "A new law. I felt that.",
+  "page-turn": "Things moved while you were away. The island's caught up.",
 };
 
 // The board in the workshop: the laws, as the keeper chalked them up.
