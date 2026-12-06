@@ -129,6 +129,84 @@ async function openFixture(overrides?: {
 }
 
 describe("localStagedApps", () => {
+  it("stages the highest numbered island migration without changing saved rows or revisions", async () => {
+    const { host, staged } = await openFixture();
+    const appRoot = "workshop-island";
+    const schemaPath = `${appRoot}/schema.sql`;
+    const controlTower = await loadControlTowerFiles();
+    const workoutFile = (name: string) =>
+      controlTower.get(`personal-control-tower/workouts/${name}`)!;
+    const files = new Map([
+      [`${appRoot}/index.tsx`, "export default function App() { return <p>Things</p>; }"],
+      [
+        `${appRoot}/app.publish.json`,
+        JSON.stringify({
+          version: 1,
+          entryPath: "index.tsx",
+          dataset: {
+            kind: "dataset",
+            datasetPath: `${appRoot}/dataset.json`,
+            operations: ["logWorkout", "listWorkouts"],
+          },
+        }),
+      ],
+      [`${appRoot}/dataset.json`, workoutFile("dataset.json").replaceAll('"Workouts"', '"Things"')],
+      [`${appRoot}/operations.js`, workoutFile("operations.js")],
+      [schemaPath, workoutFile("schema.sql")],
+    ]);
+    const signal = new AbortController().signal;
+    const stage = () =>
+      staged.stage({ appRoot, deferredWrites: [], adapter: sourceCaptureAdapter(files), signal });
+    const initial = await stage();
+    const approved = await staged.approve({
+      stageId: initial.stageId,
+      reviewDigest: initial.reviewDigest,
+      signal,
+    });
+    const datasetId = initial.collections[0]!.datasetId;
+    await host.apps.request(approved.publicationId, "invoke", {
+      authorityRevision: approved.authorityRevision,
+      operation: "logWorkout",
+      idempotencyKey: "thing-create",
+      input: {
+        date: "2026-11-23",
+        activity: "Row",
+        minutes: 25,
+        effort: "Moderate",
+        notes: "saved",
+      },
+    });
+    const readRows = (publication: typeof approved, key: string) =>
+      host.apps.request(publication.publicationId, "invoke", {
+        authorityRevision: publication.authorityRevision,
+        operation: "listWorkouts",
+        idempotencyKey: key,
+        input: {},
+      });
+    const savedRows = await readRows(approved, "things-before");
+    expect(savedRows).toMatchObject({ result: [expect.objectContaining({ notes: "saved" })] });
+    const saved = host.approvedArtifacts(datasetId);
+    const publications = host.apps.list(appRoot, "main");
+    const sql = "CREATE INDEX things_activity ON workouts(activity);";
+    files.set(schemaPath, `${files.get(schemaPath)!}\n${sql}`);
+    files.set(`${appRoot}/migrations/9.sql`, "DELETE FROM workouts;");
+    const migration = `${appRoot}/migrations/10-extra.sql`;
+    files.set(migration, sql);
+    const update = await stage();
+    expect(update.collections[0]).toMatchObject({ action: "migrate", migrationPath: migration });
+    expect(host.approvedArtifacts(datasetId)).toEqual(saved);
+    expect(host.apps.list(appRoot, "main")).toEqual(publications);
+    const published = await staged.approve({
+      stageId: update.stageId,
+      reviewDigest: update.reviewDigest,
+      signal,
+    });
+    expect(await readRows(published, "things-after")).toMatchObject({
+      result: [expect.objectContaining({ notes: "saved" })],
+    });
+    expect((await stage()).collections[0]).toMatchObject({ action: "unchanged" });
+  }, 60_000);
+
   it("stages the two-Collection Personal Control Tower under .dohc/local/, approves in one action, and executes live reads and writes", async () => {
     const { workspaceRoot, host, staged } = await openFixture();
     const files = await loadControlTowerFiles();

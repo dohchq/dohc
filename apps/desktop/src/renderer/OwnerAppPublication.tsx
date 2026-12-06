@@ -21,6 +21,7 @@ import { sharingWords } from "@dohc/interface-words/sharing";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
 import { secretPrefixLabel } from "@dohc/security-contract/secret-prefix";
 import type { RelayShareLinkRow, SyncStatusResult } from "../ipc/bridgeContract";
+import { ISLAND_APP_ROOT } from "../ipc/bridgeContract";
 import {
   OwnerAppPublicationResult,
   type OwnerAppPublicationRequest,
@@ -185,16 +186,12 @@ const More = ({ children }: { children: ReactNode }) => (
 // localApproval says how an app approved here opens: in its tab, in the browser, or not at all when it has no app.publish.json.
 // access: the shell's workspace server connection, and that server's address, so a signed-out Publish box can say so.
 // forMembers prepares the app for Workspace members as soon as it can, as after Promote.
-// stageFirst makes a first review stage the app with its Collections, as
-// `dohc app stage` does, for an app whose Collection does not exist yet. Discard then closes the
-// review, since the app cannot open without that Collection.
 type PublicationProps = {
   workspaceId: string;
   appRoot: string;
   title?: string;
   localApproval?: "tab" | "browser" | null;
   forMembers?: boolean;
-  stageFirst?: boolean;
   reportError?: ReportPermissionError;
   onLocalChange?: () => void;
   onCollectionsChange?: () => void;
@@ -955,7 +952,8 @@ function PublicationDialog(
   );
   const changed =
     !!approval && !!review?.source && review.source.sourceRevision !== approval.sourceRevision;
-  const needsCandidate = !!review && !staged && (!approval || changed);
+  const stageIsland = props.appRoot === ISLAND_APP_ROOT && versionId === "main";
+  const needsCandidate = !!review && !staged && (!approval || changed || stageIsland);
 
   // A first review or changed source shows the exact candidate, so approval binds what the person read.
   const prepareLocalCandidate = async () => {
@@ -963,7 +961,7 @@ function PublicationDialog(
     preparing.current = mine;
     setCandidateState("loading");
     try {
-      if (props.stageFirst && !approval && versionId === "main") {
+      if (stageIsland) {
         const staged = await api.publishOwnerApp({
           action: "stage",
           workspaceId: props.workspaceId,
@@ -1195,7 +1193,7 @@ function PublicationDialog(
         throw new Error("dohc could not discard this staged review.");
       closePreview();
       localChanged();
-      if (props.stageFirst) props.onClose();
+      if (stageIsland) props.onClose();
     } catch (cause) {
       if (!alive.current || mine !== request.current) return;
       setError(ipcErrorMessage(cause, "dohc could not discard this staged review."));

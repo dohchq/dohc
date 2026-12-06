@@ -1038,11 +1038,12 @@ const LISTED_CAPABILITIES = {
   "document.draft.list": capability("Read saved live drafts for review."),
   "document.save.retry": capability("Try again to save an open document to its file."),
   "workspace.example.offer.read": capability(
-    "Read whether this computer can run Workshop Island, the example dohc offers on first run.",
+    "Read whether Workshop Island is available on this computer or in the active workspace.",
   ),
   "workspace.example.create": capability(
     "Make a new workspace in a new folder with Workshop Island in it.",
   ),
+  "workspace.example.add": capability("Add Workshop Island to the active workspace."),
   "workspace.name.suggest": capability(
     "Suggest a new workspace's folder name that is free in a location dohc offered.",
   ),
