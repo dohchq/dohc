@@ -952,8 +952,9 @@ function PublicationDialog(
   );
   const changed =
     !!approval && !!review?.source && review.source.sourceRevision !== approval.sourceRevision;
-  const stageIsland =
-    props.appRoot === ISLAND_APP_ROOT && versionId === "main" && (!approval || changed);
+  // Only a first review stages the island, which creates its Collections. A changed source prepares like any app, so an
+  // island that now calls outside services can still be approved here.
+  const stageIsland = props.appRoot === ISLAND_APP_ROOT && versionId === "main" && !approval;
   const needsCandidate = !!review && !staged && (!approval || changed);
 
   // A first review or changed source shows the exact candidate, so approval binds what the person read.

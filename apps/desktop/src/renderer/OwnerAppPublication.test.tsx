@@ -2622,72 +2622,122 @@ it("shows the failed review state instead of falling back when loading staged pr
   }
 });
 
-it.each([false, true])(
-  "stages the island's Collection on Review app, retries, and closes on Discard (approval of older source: %s)",
-  async (saved) => {
-    const user = userEvent.setup();
+it("stages the island's Collection on Review app, retries, and closes on Discard", async () => {
+  const user = userEvent.setup();
+  const requests: OwnerAppPublicationRequest[] = [];
+  let stageFails = true;
+  api.publishOwnerApp.mockImplementation(async (request) => {
+    requests.push(request);
+    if (request.action === "listLocal")
+      return {
+        kind: "localListed",
+        publications: [],
+      };
+    if (request.action === "checkLocal")
+      return {
+        kind: "localChecked",
+        appRoot: "workshop-island",
+        sourceRevision: prepared.sourceRevision,
+        sourcePaths: ["workshop-island/index.tsx"],
+      };
+    if (request.action === "listStaged") return { kind: "stagedListed", stages: [] };
+    if (request.action === "discardStaged")
+      return { kind: "stagedDiscarded", stageId: request.stageId };
+    if (request.action === "stage") {
+      if (stageFails) throw new Error("The app compiler is busy.");
+      return {
+        kind: "staged",
+        stage: {
+          stageId: "00000000-0000-4000-8000-000000000077",
+          appRoot: "workshop-island",
+          reviewDigest: "e".repeat(64),
+          createdAtMs: 1_790_000_000_000,
+          sourceRevision: prepared.sourceRevision,
+          sourcePaths: ["workshop-island/index.tsx"],
+          likelySecrets: [],
+          collections: [
+            {
+              alias: "workshop-island",
+              datasetId: "00000000-0000-4000-8000-000000000078",
+              name: "Workshop Island",
+              datasetPath: "workshop-island/dataset.json",
+              action: "create",
+              targetRevision: 1,
+              targetRevisionSha256: "f".repeat(64),
+              applied: false,
+              tables: [{ name: "Things", fields: ["Word"] }],
+            },
+          ],
+          capabilities: [],
+          externalNetwork: true,
+        },
+      };
+    }
+    return answer(request);
+  });
+  vi.stubGlobal("dohcDesktop", api);
+  try {
+    render(
+      <OwnerAppPublication workspaceId="ws-island" appRoot="workshop-island" localApproval="tab" />,
+    );
+    await user.click(screen.getByRole("button", { name: "Review app" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("The app compiler is busy.");
+    stageFails = false;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    const card = await screen.findByTestId("staged-app-review-card");
+    expect(card.textContent).toContain("Workshop Island");
+    expect(screen.getByTestId("staged-app-approve").textContent).toBe("Approve and open");
+    expect(requests.filter((request) => request.action === "stage")).toEqual([
+      { action: "stage", workspaceId: "ws-island", appRoot: "workshop-island" },
+      { action: "stage", workspaceId: "ws-island", appRoot: "workshop-island" },
+    ]);
+    expect(requests.some((request) => request.action === "prepareLocal")).toBe(false);
+    await user.click(screen.getByTestId("staged-app-discard"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Close" })).toBeNull());
+    expect(requests.filter((request) => request.action === "stage")).toHaveLength(2);
+    expect(requests.some((request) => request.action === "prepareLocal")).toBe(false);
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+    api.publishOwnerApp.mockImplementation(answer);
+  }
+});
+
+// Staging creates the island's Collections, so only a first review stages it. Staging refuses an app that calls
+// outside services, so a changed island prepares like any other app.
+it.each([
+  { source: "unchanged", sourceRevision: prepared.sourceRevision, prepares: [] },
+  { source: "changed", sourceRevision: "e".repeat(64), prepares: ["prepareLocal"] },
+])(
+  "an approved island with $source source isn't staged again",
+  async ({ sourceRevision, prepares }) => {
     const requests: OwnerAppPublicationRequest[] = [];
-    let stageFails = true;
     api.publishOwnerApp.mockImplementation(async (request) => {
       requests.push(request);
       if (request.action === "listLocal")
         return {
           kind: "localListed",
-          publications: saved
-            ? [
-                {
-                  publicationId: published.publicationId,
-                  authorityRevision: 1,
-                  appRoot: "workshop-island",
-                  sourceRevision: "a".repeat(64),
-                  datasetCapabilities: [],
-                  approved: true,
-                  active: true,
-                  versionId: "main",
-                },
-              ]
-            : [],
+          publications: [
+            {
+              publicationId: published.publicationId,
+              authorityRevision: 1,
+              appRoot: "workshop-island",
+              sourceRevision: prepared.sourceRevision,
+              datasetCapabilities: [],
+              approved: true,
+              active: true,
+              versionId: "main",
+            },
+          ],
         };
       if (request.action === "checkLocal")
         return {
           kind: "localChecked",
           appRoot: "workshop-island",
-          sourceRevision: prepared.sourceRevision,
+          sourceRevision,
           sourcePaths: ["workshop-island/index.tsx"],
         };
       if (request.action === "listStaged") return { kind: "stagedListed", stages: [] };
-      if (request.action === "discardStaged")
-        return { kind: "stagedDiscarded", stageId: request.stageId };
-      if (request.action === "stage") {
-        if (stageFails) throw new Error("The app compiler is busy.");
-        return {
-          kind: "staged",
-          stage: {
-            stageId: "00000000-0000-4000-8000-000000000077",
-            appRoot: "workshop-island",
-            reviewDigest: "e".repeat(64),
-            createdAtMs: 1_790_000_000_000,
-            sourceRevision: prepared.sourceRevision,
-            sourcePaths: ["workshop-island/index.tsx"],
-            likelySecrets: [],
-            collections: [
-              {
-                alias: "workshop-island",
-                datasetId: "00000000-0000-4000-8000-000000000078",
-                name: "Workshop Island",
-                datasetPath: "workshop-island/dataset.json",
-                action: saved ? "migrate" : "create",
-                targetRevision: saved ? 2 : 1,
-                targetRevisionSha256: "f".repeat(64),
-                applied: false,
-                tables: [{ name: "Things", fields: ["Word"] }],
-              },
-            ],
-            capabilities: [],
-            externalNetwork: true,
-          },
-        };
-      }
       return answer(request);
     });
     vi.stubGlobal("dohcDesktop", api);
@@ -2699,22 +2749,16 @@ it.each([false, true])(
           localApproval="tab"
         />,
       );
-      await user.click(screen.getByRole("button", { name: "Review app" }));
-      expect((await screen.findByRole("alert")).textContent).toContain("The app compiler is busy.");
-      stageFails = false;
-      await user.click(screen.getByRole("button", { name: "Try again" }));
-      const card = await screen.findByTestId("staged-app-review-card");
-      expect(card.textContent).toContain("Workshop Island");
-      expect(screen.getByTestId("staged-app-approve").textContent).toBe("Approve and open");
-      expect(requests.filter((request) => request.action === "stage")).toEqual([
-        { action: "stage", workspaceId: "ws-island", appRoot: "workshop-island" },
-        { action: "stage", workspaceId: "ws-island", appRoot: "workshop-island" },
-      ]);
-      expect(requests.some((request) => request.action === "prepareLocal")).toBe(false);
-      await user.click(screen.getByTestId("staged-app-discard"));
-      await waitFor(() => expect(screen.queryByRole("button", { name: "Close" })).toBeNull());
-      expect(requests.filter((request) => request.action === "stage")).toHaveLength(2);
-      expect(requests.some((request) => request.action === "prepareLocal")).toBe(false);
+      await userEvent.setup().click(screen.getByRole("button", { name: "Review app" }));
+      expect(await screen.findByRole("button", { name: "Remove approval" })).toBeTruthy();
+      expect(screen.queryByTestId("staged-app-review-card")).toBeNull();
+      await waitFor(() =>
+        expect(
+          requests
+            .filter((request) => request.action === "stage" || request.action === "prepareLocal")
+            .map((request) => request.action),
+        ).toEqual(prepares),
+      );
     } finally {
       cleanup();
       vi.unstubAllGlobals();
@@ -2722,54 +2766,6 @@ it.each([false, true])(
     }
   },
 );
-
-it("shows an approved, unchanged island's approval without staging it again", async () => {
-  const requests: OwnerAppPublicationRequest[] = [];
-  api.publishOwnerApp.mockImplementation(async (request) => {
-    requests.push(request);
-    if (request.action === "listLocal")
-      return {
-        kind: "localListed",
-        publications: [
-          {
-            publicationId: published.publicationId,
-            authorityRevision: 1,
-            appRoot: "workshop-island",
-            sourceRevision: prepared.sourceRevision,
-            datasetCapabilities: [],
-            approved: true,
-            active: true,
-            versionId: "main",
-          },
-        ],
-      };
-    if (request.action === "checkLocal")
-      return {
-        kind: "localChecked",
-        appRoot: "workshop-island",
-        sourceRevision: prepared.sourceRevision,
-        sourcePaths: ["workshop-island/index.tsx"],
-      };
-    if (request.action === "listStaged") return { kind: "stagedListed", stages: [] };
-    return answer(request);
-  });
-  vi.stubGlobal("dohcDesktop", api);
-  try {
-    render(
-      <OwnerAppPublication workspaceId="ws-island" appRoot="workshop-island" localApproval="tab" />,
-    );
-    await userEvent.setup().click(screen.getByRole("button", { name: "Review app" }));
-    expect(await screen.findByRole("button", { name: "Remove approval" })).toBeTruthy();
-    expect(screen.queryByTestId("staged-app-review-card")).toBeNull();
-    expect(
-      requests.filter((request) => request.action === "stage" || request.action === "prepareLocal"),
-    ).toEqual([]);
-  } finally {
-    cleanup();
-    vi.unstubAllGlobals();
-    api.publishOwnerApp.mockImplementation(answer);
-  }
-});
 
 describe("appLinkUrl and Copy app link", () => {
   const pubId = "c".repeat(64);

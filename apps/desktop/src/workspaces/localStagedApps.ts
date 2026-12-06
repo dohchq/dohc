@@ -26,7 +26,6 @@ import type { DatasetCursor } from "@dohc/app-backend-runtime/journal";
 import type { MigrateDatasetInput } from "@dohc/app-backend-runtime/dataset-host";
 import { DatasetMigrationCandidate } from "@dohc/cli/dataset";
 import { StagedAppSummary, type StagedAppCollectionSummary } from "@dohc/cli/app-publication";
-import { ISLAND_APP_ROOT } from "../ipc/bridgeContract";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
 import { collectionChangeRows, describeCollectionChangeRow } from "./collectionChange";
 import { hasGeneratedDatasetSources } from "./datasetFieldMigration";
@@ -852,33 +851,18 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
           schemaSql,
           operationSource,
         });
-        const schemaChanged = targetRevision.schemaSha256 !== existing.revision.schemaSha256;
-        let migrationSql = migrationPath === null ? "SELECT 1;" : readCaptured(migrationPath);
-        if (
-          migrationPath === null &&
-          schemaChanged &&
-          descriptorPath === `${ISLAND_APP_ROOT}/dataset.json` &&
-          input.appRoot === ISLAND_APP_ROOT
-        ) {
-          let highest = -1n;
-          for (const { path } of folderListing) {
-            const number = /^workshop-island\/migrations\/(\d+)[^/]*\.sql$/.exec(path)?.[1];
-            if (number === undefined || BigInt(number) <= highest) continue;
-            highest = BigInt(number);
-            migrationPath = path;
-          }
-          if (migrationPath !== null) {
-            assertSourcePathsNotDeferred(input.deferredWrites, [migrationPath]);
-            const [file] = await captureFiles([migrationPath]);
-            migrationSql = decodeUtf8(file!.bytes);
-          }
+        let migrationSql: string;
+        if (migrationPath === null) {
+          if (targetRevision.schemaSha256 !== existing.revision.schemaSha256)
+            throw new Error(
+              `The schema for "${definition.name}" changed. Provide a migration file in migrations.`,
+            );
+          migrationSql = "SELECT 1;";
+        } else {
+          migrationSql = readCaptured(migrationPath);
+          if (!migrationSql.trim() || migrationSql.includes("\0"))
+            throw new Error(`The migration SQL for "${definition.name}" is empty or invalid.`);
         }
-        if (migrationPath === null && schemaChanged)
-          throw new Error(
-            `The schema for "${definition.name}" changed. Provide a migration file in migrations.`,
-          );
-        if (!migrationSql.trim() || migrationSql.includes("\0"))
-          throw new Error(`The migration SQL for "${definition.name}" is empty or invalid.`);
 
         const candidate = DatasetMigrationCandidate.parse(
           await deps.prepareMigrationCandidate({
