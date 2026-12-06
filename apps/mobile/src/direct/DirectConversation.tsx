@@ -1,4 +1,4 @@
-import { accountWords } from "@dohc/interface-words/account";
+import { accountWords, type ServerProblemKind } from "@dohc/interface-words/account";
 import { chatWords } from "@dohc/interface-words/notices";
 import {
   DIRECT_MESSAGE_BODY_MAX_BYTES,
@@ -125,6 +125,7 @@ export function DirectConversationScreen() {
       : { status: "loading" },
   );
   const [needsReload, setNeedsReload] = useState(false);
+  const [historyProblem, setHistoryProblem] = useState<ServerProblemKind | null>(null);
   const [onScreen, setOnScreen] = useState<ReadonlySet<string>>(() => new Set());
   const promotedIdRef = useRef<string | null>(null);
   const newestReq = useRef(0);
@@ -137,6 +138,7 @@ export function DirectConversationScreen() {
     }
     setOnScreen(new Set());
     setNeedsReload(false);
+    setHistoryProblem(null);
     if (!direct || !activeId) {
       setHistory({ status: "ready", messages: [], more: false, olderLoading: false });
       return;
@@ -161,12 +163,15 @@ export function DirectConversationScreen() {
       if (!direct || !activeId) return;
       const req = before === undefined ? newestReq : olderReq;
       const mine = ++req.current;
-      if (before !== undefined)
-        setHistory((cur) => (cur.status === "ready" ? { ...cur, olderLoading: true } : cur));
+      if (before === undefined) setHistoryProblem(null);
+      else setHistory((cur) => (cur.status === "ready" ? { ...cur, olderLoading: true } : cur));
       try {
         const page = await direct.readMessages(activeId, before === undefined ? {} : { before });
         if (mine !== req.current || !signIn.isCurrent()) return;
-        if (before === undefined) setNeedsReload(false);
+        if (before === undefined) {
+          setNeedsReload(false);
+          setHistoryProblem(null);
+        }
         setHistory((cur) => {
           const prev = cur.status === "ready" ? cur : null;
           const messages = mergeDirectPage(prev?.messages ?? [], page, before === undefined);
@@ -185,6 +190,7 @@ export function DirectConversationScreen() {
       } catch (error) {
         if (mine !== req.current || !signIn.isCurrent()) return;
         const problem = shownProblem(error);
+        if (before === undefined && problem !== null) setHistoryProblem(problem);
         setHistory((cur) =>
           cur.status === "ready"
             ? { ...cur, olderLoading: before === undefined ? cur.olderLoading : false }
@@ -222,6 +228,7 @@ export function DirectConversationScreen() {
         activeId,
         directLive: directState.live,
         needsReload,
+        historyProblem,
         lastSeq,
         shownThrough,
         endSeq,
@@ -230,7 +237,16 @@ export function DirectConversationScreen() {
       setNeedsReload(false);
       void load();
     }
-  }, [activeId, directState.live, needsReload, lastSeq, shownThrough, endSeq, load]);
+  }, [
+    activeId,
+    directState.live,
+    needsReload,
+    historyProblem,
+    lastSeq,
+    shownThrough,
+    endSeq,
+    load,
+  ]);
 
   const readThrough =
     history.status === "ready" ? visibleDirectReadSeq(history.messages, onScreen, visible) : 0;
@@ -379,7 +395,8 @@ export function DirectConversationScreen() {
   const List = phoneWrites ? KeyboardAwareLegendList : LegendList;
   const canSend =
     phoneWrites && draft.trim().length > 0 && !sending && !blocked && retryKey !== null;
-  const showProblemBar = history.status === "ready" && directState.problem !== null && !unreachable;
+  const activeProblem = directState.problem ?? historyProblem;
+  const showProblemBar = history.status === "ready" && activeProblem !== null && !unreachable;
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.bg }]}>
@@ -410,10 +427,7 @@ export function DirectConversationScreen() {
       <OfflineBand onRetry={() => void load()} />
       {showProblemBar ? (
         <View style={[styles.problem, { borderBottomColor: theme.line }]}>
-          <ProblemLine
-            text={accountWords.problem(directState.problem, server)}
-            onRetry={retryAll}
-          />
+          <ProblemLine text={accountWords.problem(activeProblem, server)} onRetry={retryAll} />
         </View>
       ) : null}
       {history.status === "loading" ? (

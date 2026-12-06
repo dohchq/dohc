@@ -182,12 +182,14 @@ export function shouldReloadDirectHistory(input: {
   readonly activeId: string | null;
   readonly directLive: boolean;
   readonly needsReload: boolean;
+  readonly historyProblem?: ServerProblemKind | null;
   readonly lastSeq: number;
   readonly shownThrough: number | null;
   readonly endSeq: number;
 }): boolean {
   if (!input.activeId || !input.directLive) return false;
   if (input.needsReload) return true;
+  if (input.historyProblem) return false;
   return input.shownThrough !== null && Math.max(input.lastSeq, input.endSeq) > input.shownThrough;
 }
 
@@ -218,7 +220,6 @@ export function createDirectStore(options: {
 
   const readSent = new Map<string, number>();
   const historyGen = new Map<string, number>();
-  const historyLoadedGen = new Map<string, number>();
   const cachedTail = new Map<
     string,
     { readonly messages: readonly DirectMessage[]; readonly more: boolean }
@@ -495,7 +496,6 @@ export function createDirectStore(options: {
             : page.messages,
           more: page.more,
         };
-        historyLoadedGen.set(conversationId, (historyLoadedGen.get(conversationId) ?? 0) + 1);
         cachedTail.set(conversationId, merged);
         writeMessages(conversationId, merged);
       }
@@ -519,12 +519,10 @@ export function createDirectStore(options: {
         return;
       }
       if (!cache) return;
-      const loadedAtSend = historyLoadedGen.get(conversationId) ?? 0;
       void cache
         .readView(scope, msgViewId(conversationId))
         .then((row) => {
-          if (!alive() || (historyLoadedGen.get(conversationId) ?? 0) !== loadedAtSend) return;
-          if (cachedTail.has(conversationId)) return;
+          if (!alive() || cachedTail.has(conversationId)) return;
           const parsed = row ? parseDirectMessagePage(row.value) : null;
           const pending = ackedSends.get(conversationId) ?? [message];
           const next = {
