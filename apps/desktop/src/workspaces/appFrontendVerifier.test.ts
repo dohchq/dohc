@@ -2033,4 +2033,47 @@ describe("createDryRunAppHost", () => {
     );
     expect(compileDataset).not.toHaveBeenCalled();
   });
+
+  it("wakes /events subscribers when a dry-run dataset mutation commits", async () => {
+    const controller = new AbortController();
+    const { candidate, files: built } = await prepare(controller.signal);
+    const dryRun = await createDryRunAppHost({
+      candidate,
+      files: built,
+      resolvedDatasets: new Map([[WORKSHOP_REVISION.datasetId, approved]]),
+      datasetRuntime: {},
+      compileDataset: (src, path) => compileDatasetOperations(src, path),
+      signal: controller.signal,
+      assertCurrent: () => {},
+      collectHints: false,
+    });
+    try {
+      const url = await dryRun.host.launch(dryRun.publicationId, controller.signal);
+      const { origin, proof, backend } = await exchangeLaunchProof(url, false);
+      const eventsPromise = fetch(`${origin}/events`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin,
+          "x-dohc-app-proof": proof,
+        },
+        body: JSON.stringify({ since: {}, holdMs: 5_000 }),
+      });
+      const writeRes = await backend({
+        id: "w1",
+        op: "backend.invoke",
+        operation: "bookSeat",
+        idempotencyKey: "k-live-events",
+        input: { name: "Ada", seats: 2 },
+      });
+      expect(writeRes.status).toBe(200);
+      const eventsRes = await eventsPromise;
+      expect(eventsRes.status).toBe(200);
+      await expect(eventsRes.json()).resolves.toEqual({
+        changed: [{ dataset: "", revision: 1 }],
+      });
+    } finally {
+      await dryRun.close();
+    }
+  });
 });

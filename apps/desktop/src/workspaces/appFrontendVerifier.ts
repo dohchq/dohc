@@ -679,14 +679,35 @@ export async function createDryRunAppHost(
     { payloadSha256: string; receipt: AppCollectionReceipt }
   >();
 
+  const datasetChangeListeners = new Set<() => void>();
+  const assertSession = (id: string, rev: number) => {
+    if (id !== publicationId || rev !== authorityRevision)
+      throw new Error("Verification session ended.");
+  };
+
   const dryBackend: LocalAppLaunchBackend = {
     browserPublication(id) {
       if (id !== publicationId) throw new Error("Unknown verification publication.");
       return { authorityRevision, files };
     },
-    assertBrowserPublication(id, rev) {
-      if (id !== publicationId || rev !== authorityRevision)
-        throw new Error("Verification session ended.");
+    assertBrowserPublication: assertSession,
+    datasetRevisions(id, rev) {
+      assertSession(id, rev);
+      if (datasetCapabilities.length === 0) return null;
+      return Object.fromEntries(
+        datasetCapabilities.map((cap) => [
+          cap.alias ?? "",
+          dryDatasets.get(cap.datasetId)?.dbRevision ?? 0,
+        ]),
+      );
+    },
+    subscribeDatasetChanges(id, rev, onWake) {
+      assertSession(id, rev);
+      if (datasetCapabilities.length === 0) return () => {};
+      datasetChangeListeners.add(onWake);
+      return () => {
+        datasetChangeListeners.delete(onWake);
+      };
     },
     async readBrowserFile(_id, raw) {
       failBackend(
@@ -885,6 +906,7 @@ export async function createDryRunAppHost(
               if (!operation.readOnly && evaluated.changed) {
                 datasetState.currentDb = evaluated.database;
                 datasetState.dbRevision++;
+                for (const wake of [...datasetChangeListeners]) wake();
               }
               const response = {
                 result: evaluated.result,
@@ -1032,6 +1054,7 @@ export async function createDryRunAppHost(
     publicationId,
     consumeBackendHint,
     async close() {
+      datasetChangeListeners.clear();
       input.signal.removeEventListener("abort", abortLifetime);
       if (!lifetime.signal.aborted) lifetime.abort();
       await host.close().catch(() => {});
