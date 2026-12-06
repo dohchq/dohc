@@ -91,7 +91,7 @@ export function readsChats(automation: Automation): boolean {
 // How run history and holds name a wake's destination.
 const WAKE_TARGET_NAME = "your agent";
 export const DEFINITION_CHANGED_ERROR =
-  "This automation changed after this run began. Try again to run the new version from the start. It may repeat changes, posts, direct messages, and notices the earlier run already made.";
+  "This automation changed after this run began. Try again to run the new version from the start. It may repeat changes, posts, and notices the earlier run already made.";
 export const UNREADABLE_RUN_ERROR =
   "dohc could not read this run's saved progress in .dohc/local/automations, so it did not run again. Move that folder aside, then try again.";
 export const UNDONE_RUN_ERROR = "You undid this run, so dohc does not run it again.";
@@ -265,7 +265,7 @@ interface RecipientReach {
   reach: StepReach;
 }
 
-/** Where an automation's posts and direct messages go, and how they are written. */
+/** Where an automation's posts go, and how they are written. */
 export interface AutomationChatDependencies {
   /** Whether this effect's message already exists. Only called while resuming. */
   hasMessage(messageId: string): Promise<boolean>;
@@ -285,13 +285,12 @@ export interface AutomationChatDependencies {
   ): Promise<unknown>;
 }
 
-/** Whether any step posts, sends a direct message, or notifies someone. */
+/** Whether any step posts, wakes an agent, or notifies someone. */
 export function sendsMessages(automation: Automation): boolean {
   const walk = (steps: Automation["do"]): boolean =>
     steps.some(
       (step) =>
         step.kind === "post" ||
-        step.kind === "direct-message" ||
         step.kind === "notify" ||
         step.kind === "wake-agent" ||
         (step.kind === "if" && (walk(step.do) || walk(step.otherwise))),
@@ -487,9 +486,7 @@ function hasTriggerRecord(claim: RunClaim): boolean {
  * Checks every message and notice of the steps under this roster, before
  * anything is sent, and answers the directory the step sends with. A person
  * only a formula named has no verdict from the file, so they keep one here:
- * one an editor's leaving allowed waits for Allow. A saved direct message is
- * checked against its conversation as it is now, read for the steps' own
- * people.
+ * one an editor's leaving allowed waits for Allow.
  */
 export async function checkPlannedMessages(
   dependencies: Pick<CollectionAutomationRunDependencies, "chat" | "recipientVerdicts">,
@@ -515,7 +512,6 @@ export async function checkPlannedMessages(
             effect,
             step: {
               kind: "post",
-              target: effect.to.kind === "group" ? "group" : "dm",
               group: { channelWireId: effect.channelWireId, name: effect.name },
             },
           },
@@ -545,15 +541,7 @@ export async function checkPlannedMessages(
   });
   const recipients: RecipientReach[] = [];
   for (const [index, { ordinal, effect }] of messages.entries()) {
-    if (effect.kind === "message" && effect.byFormula && effect.to.kind === "direct-message") {
-      recipients.push({
-        step: ordinal,
-        id: effect.to.userId,
-        name: effect.name,
-        action: "post",
-        reach: verdicts[index]!,
-      });
-    } else if (effect.kind === "notice" && effect.byFormula) {
+    if (effect.kind === "notice" && effect.byFormula) {
       recipients.push({
         step: ordinal,
         id: effect.notice.recipientUserId,
@@ -575,17 +563,7 @@ export async function checkPlannedMessages(
   const stoppedReach = verdicts.find((reach) => !reach.allowed);
   if (stoppedReach && !stoppedReach.allowed) return { outcome: failed(stoppedReach.reason) };
   if (kept.includes("held")) return { outcome: { kind: "wait", reason: "held" } };
-  const planPeople = new Set(
-    effects.flatMap(({ effect }) =>
-      effect.kind === "message" && effect.to.kind === "direct-message" ? [effect.to.userId] : [],
-    ),
-  );
-  if (planPeople.size === 0) return { chat };
-  const sendChat = await dependencies.chat.directory(roster, {
-    groups: new Set(),
-    people: planPeople,
-  });
-  return sendChat === null ? { outcome: { kind: "wait", reason: "engine" } } : { chat: sendChat };
+  return { chat };
 }
 
 /** A document record by its id, or null when it left the Collection. */
@@ -817,7 +795,7 @@ export async function applyDocumentEffect(
 }
 
 /**
- * Sends one post, direct message, wake, or notice as the automation, at
+ * Sends one post, wake, or notice as the automation, at
  * `depth`, and says what it sent. Every attempt sends the same ids, so a
  * retry, or an attempt that stopped after the send landed, sends it once.
  */
@@ -834,25 +812,12 @@ export async function applyChatEffect(
 ): Promise<RunWrite[]> {
   const { run, signal } = context;
   if (effect.kind === "message") {
-    // A saved direct message goes only where the plan meant: the same
-    // conversation, still with exactly that person.
-    if (effect.to.kind === "direct-message") {
-      const now = context.chat?.directMessage(effect.to.userId);
-      if (!now || "problem" in now || now.threadId !== effect.to.threadId) {
-        throw new Error(
-          `The people in ${effect.name} changed since this run began, so dohc did not send its message.`,
-        );
-      }
-    }
     // The engine records the message under its effect id, so a retry, or an
     // attempt that stopped after the write landed, replays it.
     await dependencies.chat.write(
       signal,
       {
-        target:
-          effect.to.kind === "group"
-            ? { kind: "group", channelId: effect.to.channelId, lane: effect.to.lane }
-            : { kind: "direct-message", threadId: effect.to.threadId },
+        target: { kind: "group", channelId: effect.to.channelId, lane: effect.to.lane },
         effectId: effect.effectId,
         messageId: effect.messageId,
         threadId: effect.threadId,

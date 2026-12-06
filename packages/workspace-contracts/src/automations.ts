@@ -52,7 +52,7 @@ import { WORKSPACE_SECRET_NAME_PATTERN, validateSecretHttpUrl } from "./workspac
 //   to. It is compared for equality; it is not a condition.
 // - A condition (`if`, `find`, `starts-matching`) is always an expression, so
 //   it has no "=".
-// - Message text (`notify`, `post`, `direct-message`, `wake-agent`) is a
+// - Message text (`notify`, `post`, `wake-agent`) is a
 //   template. `{expression}` inserts a value, and `{{` and `}}` write one
 //   brace. The text after `{` must parse as one JavaScript expression,
 //   followed by `}`, so a "}" inside the expression's strings, template
@@ -359,7 +359,6 @@ type AutomationStep =
   | { kind: "if"; if: string; do: AutomationStep[]; otherwise: AutomationStep[] }
   | { kind: "notify"; text: string; to: AutomationValue[] }
   | { kind: "post"; text: string; group: string }
-  | { kind: "direct-message"; text: string; to: AutomationValue[] }
   /**
    * A personal step (ADR 0012): it uses the reach of `person`, a verified
    * user id. Whether the step may run is decided at run time.
@@ -451,6 +450,7 @@ export const AUTOMATION_DIAGNOSTIC_CODES = [
   "invalid-id",
   "missing-kind",
   "multiple-kinds",
+  "direct-message-retired",
   "unexpected-formula-marker",
   "number-not-finite",
   "invalid-template",
@@ -493,6 +493,8 @@ export interface AutomationDiagnostic {
   path: string;
   /** The 1-based line of an `invalid-yaml` problem, when js-yaml reports one. */
   line?: number;
+  /** Plain-language explanation when the code alone is not enough, such as a retired step kind. */
+  message?: string;
 }
 
 export type AutomationEntry =
@@ -570,7 +572,6 @@ const STEP_OPTIONS = {
   if: ["do", "otherwise"],
   notify: ["to"],
   post: ["group"],
-  "direct-message": ["to"],
   "wake-agent": ["person"],
   http: ["method", "headers", "secret-headers", "body", "as"],
   run: ["as"],
@@ -1327,6 +1328,14 @@ function readStep(
   ifDepth: number,
 ): AutomationStep | null {
   const { issues } = context;
+  if (value instanceof Map && value.has("direct-message")) {
+    issues.push({
+      code: "direct-message-retired",
+      path: pointer(path, "direct-message"),
+      message: "The direct-message step was retired. Use notify instead.",
+    });
+    return null;
+  }
   const read = readKind(value, path, STEP_OPTIONS, issues);
   if (read === null) return null;
   const { kind, entries } = read;
@@ -1401,8 +1410,7 @@ function readStep(
       if (condition === null || branch === null || otherwise === null) return null;
       return { kind, if: condition, do: branch, otherwise };
     }
-    case "notify":
-    case "direct-message": {
+    case "notify": {
       const text = readTemplate(argument, argumentPath, issues);
       const to = readPeople(required(entries, "to", path, issues), option("to"), issues);
       return text === null || to === null ? null : { kind, text, to };
@@ -1801,7 +1809,6 @@ function stepYaml(step: AutomationStep): Map<string, unknown> {
         ["otherwise", step.otherwise.length === 0 ? null : step.otherwise.map(stepYaml)],
       ]);
     case "notify":
-    case "direct-message":
       return withOptions(step.kind, step.text, [["to", step.to.map(valueYaml)]]);
     case "post":
       return withOptions(step.kind, step.text, [["group", step.group]]);

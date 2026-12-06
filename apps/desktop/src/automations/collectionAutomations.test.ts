@@ -48,7 +48,6 @@ import {
 
 import {
   CollectionAutomations,
-  DIRECT_MESSAGE_TO_YOU,
   UNREADABLE_REACH,
   type AutomationFailureReport,
   type AutomationSwitchedOff,
@@ -2978,35 +2977,17 @@ describe("Collection automations", () => {
   // bound, and the automation's id past that, alone or beside another author.
 });
 
-describe("Collection automations that post", () => {
-  const DM_ANA: ChatDirectoryChannel = {
-    id: "dm-ana",
-    name: "ana@dohc.test",
-    slug: "dm-ana",
-    kind: "dm",
-    type: "chat",
-    wireId: "dm-ana",
-    runningThreadId: "thread-dm-ana",
-  };
-  // Ana holds the direct message's grant and nothing else, so she is not an editor.
-  const ANA_IN_DM: RosterGrant = {
-    grantId: "grant-dm-ana",
+describe("Collection automations people listing", () => {
+  const ANA_GRANT: RosterGrant = {
+    grantId: "grant-ana",
     recipientUserId: "user-ana",
     recipientEmail: "ana@dohc.test",
     files: null,
-    chat: { kind: "channel", wireId: "dm-ana", canPost: true },
+    chat: null,
   };
-  const post = (...steps: string[]) =>
-    [
-      "  - id: tell",
-      "    name: Tell the trip",
-      "    when: {field-changed: Status}",
-      "    do:",
-      ...steps,
-    ].join("\n");
 
   it("lists this computer's person by its own id when signed out in a workspace never shared, and waits for an unknown roster", async () => {
-    const w = await world({ channels: [DM_ANA], automations: {} });
+    const w = await world({ automations: {} });
     w.setRoster({ kind: "owner", ownerUserId: null, localPersonId: "install-here", grants: [] });
     await w.executor.open();
     await expect(w.executor.peopleFor("Tasks")).resolves.toEqual({
@@ -3016,13 +2997,12 @@ describe("Collection automations that post", () => {
           userId: "install-here",
           name: "you",
           you: true,
-          dmStopped: DIRECT_MESSAGE_TO_YOU,
           noticeStopped: null,
         },
       ],
     });
     // Signed out in a shared workspace, nobody names you, and the people who accepted a share still show.
-    w.setRoster({ kind: "owner", ownerUserId: null, grants: [ANA_IN_DM] });
+    w.setRoster({ kind: "owner", ownerUserId: null, grants: [ANA_GRANT] });
     await expect(w.executor.peopleFor("Tasks")).resolves.toEqual({
       status: "listed",
       people: [
@@ -3030,7 +3010,6 @@ describe("Collection automations that post", () => {
           userId: "user-ana",
           name: "ana@dohc.test",
           you: false,
-          dmStopped: null,
           noticeStopped: "ana@dohc.test cannot view Tasks.",
         },
       ],
@@ -3059,104 +3038,6 @@ describe("Collection automations that post", () => {
     await expect(w.executor.peopleFor("Tasks")).resolves.toEqual({ status: "listed", people: [] });
     expect(w.directoryNeeds).toHaveLength(asked);
   });
-
-  it("does not send a saved direct message after its people changed", async () => {
-    const w = await world({
-      channels: [DM_ANA],
-      automations: { Tasks: post("      - direct-message: Done", "        to: [user-ana]") },
-    });
-    w.setRoster({ kind: "owner", ownerUserId: "user-owner", grants: [ANA_IN_DM] });
-    let signedIn = false;
-    w.beforeChatWrite(async () => {
-      if (!signedIn) throw new AutomationChatSessionWait();
-    });
-    const claim = w.claim("collection:Tasks#tell", w.addRecord("Tasks", "one", { Status: "Done" }));
-    await w.executor.open();
-    await w.until(() => w.events.includes(`released ${claim.claimId}`));
-
-    // While the run waited, someone else was invited to the conversation.
-    w.setRoster({
-      kind: "owner",
-      ownerUserId: "user-owner",
-      grants: [
-        ANA_IN_DM,
-        {
-          grantId: "grant-dm-eve",
-          recipientUserId: null,
-          recipientEmail: "eve@dohc.test",
-          files: null,
-          chat: { kind: "channel", wireId: "dm-ana", canPost: true },
-        },
-      ],
-    });
-    signedIn = true;
-    w.executor.sessionChanged();
-    await w.settledClaim(claim);
-    expect(claim).toMatchObject({
-      state: "failed",
-      error:
-        "The people in your direct message with ana@dohc.test changed since this run began, so dohc did not send its message.",
-    });
-    expect(w.messages).toEqual([]);
-  });
-
-  it("keeps each formula-named person's hold apart through a restart, until Allow", async () => {
-    const DM_CARA: ChatDirectoryChannel = {
-      ...DM_ANA,
-      id: "dm-cara",
-      name: "cara@dohc.test",
-      slug: "dm-cara",
-      wireId: "dm-cara",
-      runningThreadId: "thread-dm-cara",
-    };
-    const CARA_IN_DM: RosterGrant = {
-      grantId: "grant-dm-cara",
-      recipientUserId: "user-cara",
-      recipientEmail: "cara@dohc.test",
-      files: null,
-      chat: { kind: "channel", wireId: "dm-cara", canPost: true },
-    };
-    const tellBoth = post(
-      "      - direct-message: Done",
-      '        to: [\'=["user-ana", "user-cara"]\']',
-    );
-    const w = await world({ channels: [DM_ANA, DM_CARA], automations: { Tasks: tellBoth } });
-    w.setRoster({
-      kind: "owner",
-      ownerUserId: "user-owner",
-      grants: [editor("bob@dohc.test", ["Tasks"]), ANA_IN_DM, CARA_IN_DM],
-    });
-    const task = w.addRecord("Tasks", "one", { Status: "Done" });
-    const first = w.claim("collection:Tasks#tell", task);
-    await w.executor.open();
-    await w.settledClaim(first);
-    expect(first.state).toBe("failed");
-
-    w.setRoster({ kind: "owner", ownerUserId: "user-owner", grants: [ANA_IN_DM, CARA_IN_DM] });
-    const second = w.claim("collection:Tasks#tell", task);
-    w.executor.notifyClaimed();
-    await w.until(() => w.events.includes(`released ${second.claimId}`));
-    expect(w.executor.holds().map((hold) => hold.recipient)).toEqual(["user-ana", "user-cara"]);
-
-    // A restart reads the holds back, one per person, and still sends nothing.
-    await w.executor.dispose();
-    const reopened = w.makeExecutor();
-    await reopened.open();
-    await w.until(
-      () => w.events.filter((event) => event === `released ${second.claimId}`).length >= 2,
-    );
-    expect(w.messages).toEqual([]);
-    const holds = reopened.holds();
-    expect(holds.map((hold) => hold.recipient)).toEqual(["user-ana", "user-cara"]);
-    await reopened.confirmReach({ ...holds[0]!, recipient: holds[0]!.recipient! });
-    expect(reopened.holds().map((hold) => hold.recipient)).toEqual(["user-cara"]);
-    await reopened.confirmReach({ ...holds[1]!, recipient: holds[1]!.recipient! });
-    await w.settledClaim(second);
-    expect(w.messages.map((message) => message.target)).toEqual([
-      { kind: "direct-message", threadId: "thread-dm-ana" },
-      { kind: "direct-message", threadId: "thread-dm-cara" },
-    ]);
-  });
 });
 
 describe("Collection automations that notify", () => {
@@ -3174,6 +3055,58 @@ describe("Collection automations that notify", () => {
       "    when: {field-changed: Status}",
       `    do: [{notify: '${text}', to: ${to}}]`,
     ].join("\n");
+
+  it("keeps each formula-named person's hold apart through a restart, until Allow", async () => {
+    const w = await world({
+      collections: ["Tasks", "Budget"],
+      automations: { Tasks: notify('[\'=["user-ana@dohc.test", "user-cara@dohc.test"]\']') },
+    });
+    w.setRoster({
+      kind: "owner",
+      ownerUserId: "user-owner",
+      grants: [viewer("ana@dohc.test", ["Budget"]), viewer("cara@dohc.test", ["Budget"])],
+    });
+    const task = w.addRecord("Tasks", "one", { Status: "Done" });
+    const first = w.claim("collection:Tasks#tell", task);
+    await w.executor.open();
+    await w.settledClaim(first);
+    expect(first.state).toBe("failed");
+
+    w.setRoster({
+      kind: "owner",
+      ownerUserId: "user-owner",
+      grants: [viewer("ana@dohc.test", ["Tasks"]), viewer("cara@dohc.test", ["Tasks"])],
+    });
+    const second = w.claim("collection:Tasks#tell", task);
+    w.executor.notifyClaimed();
+    await w.until(() => w.events.includes(`released ${second.claimId}`));
+    expect(w.executor.holds().map((hold) => hold.recipient)).toEqual([
+      "user-ana@dohc.test",
+      "user-cara@dohc.test",
+    ]);
+
+    // A restart reads the holds back, one per person, and still sends nothing.
+    await w.executor.dispose();
+    const reopened = w.makeExecutor();
+    await reopened.open();
+    await w.until(
+      () => w.events.filter((event) => event === `released ${second.claimId}`).length >= 2,
+    );
+    expect(w.notices).toEqual([]);
+    const holds = reopened.holds();
+    expect(holds.map((hold) => hold.recipient)).toEqual([
+      "user-ana@dohc.test",
+      "user-cara@dohc.test",
+    ]);
+    await reopened.confirmReach({ ...holds[0]!, recipient: holds[0]!.recipient! });
+    expect(reopened.holds().map((hold) => hold.recipient)).toEqual(["user-cara@dohc.test"]);
+    await reopened.confirmReach({ ...holds[1]!, recipient: holds[1]!.recipient! });
+    await w.settledClaim(second);
+    expect(w.notices.map((notice) => notice.recipientUserId)).toEqual([
+      "user-ana@dohc.test",
+      "user-cara@dohc.test",
+    ]);
+  });
 
   it("holds a notice to a person a formula named once they can newly view the Collection, until Allow", async () => {
     const w = await world({
@@ -3351,7 +3284,6 @@ describe("Collection automations that a Group message starts", () => {
     kind: "channel",
     type: "posts",
     wireId: "trip",
-    runningThreadId: null,
   };
   const task = [
     "  - id: task",

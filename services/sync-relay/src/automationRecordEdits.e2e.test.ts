@@ -358,7 +358,7 @@ it.skipIf(engine.missing)(
     });
     const directory = await chat.directory(
       { kind: "owner", ownerUserId: "owner", grants: [] },
-      { groups: new Set(["Planning"]), people: new Set() },
+      { groups: new Set(["Planning"]) },
     );
     const group = directory?.group("Planning");
     if (!group || "problem" in group) throw new Error("The server did not find the Group.");

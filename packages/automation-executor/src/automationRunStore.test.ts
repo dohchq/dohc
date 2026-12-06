@@ -907,6 +907,39 @@ describe("files the run store does not trust", () => {
     }
   });
 
+  it("marks a persisted run with a retired direct-message effect as unreadable instead of crashing", async () => {
+    const root = await createTestScratch("dohc-automation-runs-");
+    const store = createAutomationRunStore(testStoreFolder(root));
+    const saved = run("atc_legacy_dm", null, NOW);
+    await store.save(saved);
+    const runDir = join(root, ".dohc", "local", "automations", "runs", hashOf(AUTOMATION));
+    const [file] = await readdir(runDir);
+    await appendFile(
+      join(runDir, file!),
+      `${JSON.stringify({
+        kind: "step",
+        ordinal: 0,
+        effects: [
+          {
+            kind: "message",
+            effectId: "legacy/0/dm/user-ana",
+            messageId: "message-auto-legacy",
+            threadId: "thread-dm-ana",
+            to: { kind: "direct-message", userId: "user-ana", threadId: "thread-dm-ana" },
+            name: "your direct message with ana@dohc.test",
+            channelWireId: "dm-ana",
+            body: "Done",
+          },
+        ],
+      })}\n`,
+      "utf8",
+    );
+    await expect(store.runsOf(AUTOMATION, "atc_legacy_dm")).resolves.toEqual({
+      runs: [],
+      unreadable: true,
+    });
+  });
+
   it.skipIf(process.platform === "win32")(
     "makes its folders so only this user can change them, and reads nothing in one others can write",
     async () => {

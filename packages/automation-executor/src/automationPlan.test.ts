@@ -289,9 +289,6 @@ describe("what the executor can run", () => {
     expect(unsupportedReason(withStep("{notify: Hi, to: [user-1]}"))).toBeNull();
     expect(unsupportedReason(withStep("{wake-agent: Hi, person: user-1}"))).toBeNull();
     expect(unsupportedReason(withStep("{post: Hi, group: Trip}"))).toBeNull();
-    expect(
-      unsupportedReason(withStep("{direct-message: Hi, to: [user-1, '=trigger.record.Owner']}")),
-    ).toBeNull();
     expect(unsupportedReason(withStep("{run: 'return {}'}"))).toBeNull();
     expect(unsupportedReason(withStep("{run-file: scripts/total.js, as: total}"))).toBeNull();
     const fromGroup = (step: string) =>
@@ -1265,7 +1262,6 @@ describe("messages", () => {
         kind: "channel",
         type: "both",
         wireId: "trip",
-        runningThreadId: null,
       },
     ],
     { kind: "owner", ownerUserId: null, grants: [] },
@@ -1329,7 +1325,6 @@ describe("messages", () => {
           kind: "channel",
           type: "both",
           wireId: "trip",
-          runningThreadId: null,
           readOnly: true,
         },
       ],

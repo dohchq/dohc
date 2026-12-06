@@ -559,16 +559,10 @@ describe("workspace members on the roster", () => {
   it("keeps an owner automation's Group step working once the workspace has an Edit member", async () => {
     const steps: ReachStep[] = [
       { kind: "read-group", group: { channelWireId: "wire-team", name: "Team" } },
-      { kind: "post", target: "group", group: { channelWireId: "wire-team", name: "Team" } },
+      { kind: "post", group: { channelWireId: "wire-team", name: "Team" } },
       {
         kind: "post",
-        target: "group",
         group: { channelWireId: GENERAL_CHANNEL_WIRE_ID, name: "General" },
-      },
-      {
-        kind: "post",
-        target: "dm",
-        group: { channelWireId: "dm-edit", name: "your direct message with Edit" },
       },
     ];
     // An admin's grant is Edit even when the workspace's member level is View.
@@ -587,11 +581,6 @@ describe("workspace members on the roster", () => {
         {
           allowed: false,
           reason: "edit@dohc.test cannot post in General.",
-          person: "edit@dohc.test",
-        },
-        {
-          allowed: false,
-          reason: "edit@dohc.test cannot post in your direct message with Edit.",
           person: "edit@dohc.test",
         },
       ]);
@@ -758,7 +747,7 @@ it("keeps reach verdicts unchanged with View and Comment links in the stored ros
   const steps: ReachStep[] = [
     { kind: "change-records", collection: trip },
     { kind: "find-records", collection: { path: "Budget", name: "Budget" } },
-    { kind: "post", target: "group", group: { channelWireId: "wire-trip", name: "Trip" } },
+    { kind: "post", group: { channelWireId: "wire-trip", name: "Trip" } },
     { kind: "notify", person: { userId: "owner", name: "Owner" } },
     { kind: "personal", person: { userId: "owner", name: "Owner" } },
   ];

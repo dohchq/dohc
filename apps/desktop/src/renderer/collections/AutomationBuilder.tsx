@@ -76,7 +76,7 @@ type SetStep = Extract<AutomationStep, { kind: "set" }>;
 type AddStep = Extract<AutomationStep, { kind: "add-record" }>;
 type FindStep = Extract<AutomationStep, { kind: "find" }>;
 type CodeStep = Extract<AutomationStep, { kind: "run" | "run-file" }>;
-type PeopleStep = Extract<AutomationStep, { kind: "notify" | "direct-message" }>;
+type NotifyStep = Extract<AutomationStep, { kind: "notify" }>;
 type WakeStep = Extract<AutomationStep, { kind: "wake-agent" }>;
 type Group = Extract<ListAutomationGroupsResult, { groups: unknown }>["groups"][number];
 type Person = Extract<ListAutomationPeopleResult, { status: "listed" }>["people"][number];
@@ -229,6 +229,7 @@ const DIAGNOSTIC_SENTENCES: Partial<Record<AutomationDiagnostic["code"], string>
     "This header is managed by dohc or restricted (such as Host, Cookie, Content-Length, or X-Dohc-*).",
   "too-many-http-headers": "A webhook step can send at most 16 headers.",
   "too-many-http-steps": "An automation can have at most 3 webhook steps.",
+  "direct-message-retired": "The direct-message step was retired. Use notify instead.",
 };
 
 /** What a file contract code means for a person building an automation. */
@@ -1208,10 +1209,7 @@ function placeOf(
           ? "condition"
           : kind === "run" || kind === "run-file"
             ? "source"
-            : kind === "post" ||
-                kind === "notify" ||
-                kind === "direct-message" ||
-                kind === "wake-agent"
+            : kind === "post" || kind === "notify" || kind === "wake-agent"
               ? "message"
               : kind === "group" ||
                   kind === "to" ||
@@ -1485,7 +1483,7 @@ export function AutomationBuilder(props: {
     );
     return found?.ref ?? "";
   };
-  // The people a Direct message or a Notify step can name: null until main answers, "failed" when it could
+  // The people a Notify step can name: null until main answers, "failed" when it could
   // not, "unavailable" in a shared view, and why main cannot list them yet while it waits for the roster.
   const [peopleList, setPeopleList] = useState<
     readonly Person[] | null | "failed" | "unavailable" | { waiting: string }
@@ -1818,7 +1816,6 @@ export function AutomationBuilder(props: {
     entry.step.kind === "http" ||
     entry.step.kind === "post" ||
     entry.step.kind === "notify" ||
-    entry.step.kind === "direct-message" ||
     ownWake(entry.step) !== null ||
     actionOf(entry.step) !== null ||
     editableOf(entry) !== null ||
@@ -1950,10 +1947,7 @@ export function AutomationBuilder(props: {
       });
   };
   const choosesPeople = ordered.some(
-    ({ entry }) =>
-      entry.step.kind === "notify" ||
-      entry.step.kind === "direct-message" ||
-      entry.step.kind === "wake-agent",
+    ({ entry }) => entry.step.kind === "notify" || entry.step.kind === "wake-agent",
   );
   useEffect(() => {
     if (!choosesPeople) return;
@@ -2194,7 +2188,7 @@ export function AutomationBuilder(props: {
     }
     if (step.kind === "post" && step.group === "")
       problems.set(`step-${key}/group`, "Choose a Group.");
-    if (step.kind === "notify" || step.kind === "direct-message") {
+    if (step.kind === "notify") {
       if (step.to.length === 0) problems.set(`step-${key}/to`, "Add a person.");
       step.to.forEach((person, index) => {
         if (person.kind === "formula") formulaProblem(`step-${key}/to/${index}`, person.expression);
@@ -2202,10 +2196,7 @@ export function AutomationBuilder(props: {
           problems.set(`step-${key}/to/${index}`, "Choose a person.");
       });
     }
-    const message =
-      step.kind === "post" || step.kind === "notify" || step.kind === "direct-message"
-        ? step
-        : ownWake(step);
+    const message = step.kind === "post" || step.kind === "notify" ? step : ownWake(step);
     if (message?.text.trim() === "") problems.set(`step-${key}/message`, "Write a message.");
     if (step.kind === "http") {
       if (step.url.kind === "literal" && step.url.url.trim() === "") {
@@ -2613,14 +2604,12 @@ export function AutomationBuilder(props: {
     </>
   );
   /**
-   * A Direct message's or a Notify step's people, one row each: a person
-   * main lists, or a formula that gives a person's id. A person the step
-   * cannot reach is offered disabled with why; a saved one stays chosen
-   * with why beside it.
+   * A Notify step's people, one row each: a person main lists, or a formula
+   * that gives a person's id. A person the step cannot reach is offered
+   * disabled with why; a saved one stays chosen with why beside it.
    */
-  const recipients = (number: number, key: number, step: PeopleStep) => {
-    const stopOf = (person: Person) =>
-      step.kind === "notify" ? person.noticeStopped : person.dmStopped;
+  const recipients = (number: number, key: number, step: NotifyStep) => {
+    const stopOf = (person: Person) => person.noticeStopped;
     const setTo = (to: AutomationValue[]) =>
       setStep(key, (current) => ({ ...current, step: { ...step, to } }));
     const focusOf = (index: number) =>
@@ -2724,10 +2713,6 @@ export function AutomationBuilder(props: {
                     dohc cannot find this person among the people this workspace is shared with.
                     Choose someone else.
                   </StatusLine>
-                ) : person.kind === "formula" && step.kind === "direct-message" ? (
-                  <p className="m-0 text-[12px] text-muted">
-                    dohc sends it only to a person you already have a direct message with.
-                  </p>
                 ) : null}
                 <Problem shown={problem(problemKey)} />
               </div>
@@ -2774,12 +2759,6 @@ export function AutomationBuilder(props: {
           <StatusLine tone="muted" icon={Clock} label="Waiting">
             {peopleList.waiting}
           </StatusLine>
-        ) : step.kind === "direct-message" &&
-          people !== null &&
-          people.every((person) => person.you) ? (
-          <p className="m-0 text-[12px] text-muted">
-            No other people are listed for this workspace.
-          </p>
         ) : null}
       </>
     );
@@ -3044,17 +3023,15 @@ export function AutomationBuilder(props: {
                             ? step.to.length === 1 && isYou(userIdOf(step.to[0]!))
                               ? "Notify you"
                               : "Notify"
-                            : step.kind === "direct-message"
-                              ? "Send a direct message"
-                              : step.kind === "wake-agent"
-                                ? wake !== null
-                                  ? "Wake your agent"
-                                  : "Wake an agent"
-                                : step.kind === "http"
-                                  ? step.as === null
-                                    ? "Send a webhook"
-                                    : "Fetch data"
-                                  : `Step ${number}`}
+                            : step.kind === "wake-agent"
+                              ? wake !== null
+                                ? "Wake your agent"
+                                : "Wake an agent"
+                              : step.kind === "http"
+                                ? step.as === null
+                                  ? "Send a webhook"
+                                  : "Fetch data"
+                                : `Step ${number}`}
           </span>
           <IconButton
             aria-label={`Move step ${number} up`}
@@ -3344,7 +3321,7 @@ export function AutomationBuilder(props: {
               null,
             )}
           </div>
-        ) : step.kind === "notify" || step.kind === "direct-message" ? (
+        ) : step.kind === "notify" ? (
           <div className="flex flex-col gap-2">
             {recipients(number, key, step)}
             {messageEditor(
@@ -3727,21 +3704,6 @@ export function AutomationBuilder(props: {
           >
             <Plus size={12} aria-hidden />
             Post in a Group
-          </SecondaryButton>
-          <SecondaryButton
-            size="compact"
-            className="flex items-center gap-1"
-            disabled={full}
-            onClick={() =>
-              addStep(listId, {
-                kind: "direct-message",
-                text: "",
-                to: [{ kind: "literal", value: "" }],
-              })
-            }
-          >
-            <Plus size={12} aria-hidden />
-            Send a direct message
           </SecondaryButton>
           {/* In a workspace never shared, a notice can reach only you. */}
           <SecondaryButton

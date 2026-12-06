@@ -4074,7 +4074,7 @@ describe("CLI socket server", () => {
       "This automation changed since the run failed.",
     );
     expect("reason" in refused && refused.reason).toContain(
-      "Posts, direct messages, and notices it already sent may be sent again.",
+      "Posts and notices it already sent may be sent again.",
     );
     expect("reason" in refused && refused.reason).toContain(
       "Webhook requests it already sent may be sent again.",

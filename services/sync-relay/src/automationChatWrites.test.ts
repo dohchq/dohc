@@ -62,15 +62,10 @@ function chatStore(options: { refuse?: Error; sent?: Sent[] } = {}) {
       },
     ],
     getChannelWireId: async () => "wire-planning",
-    listChannelThreads: async () => [],
     startChannelThread: async (input) => {
       if (options.refuse) throw options.refuse;
       writes.push({ method: "startChannelThread", input });
       return {} as Awaited<ReturnType<ReplicaChatStore["startChannelThread"]>>;
-    },
-    sendMessage: async (input) => {
-      writes.push({ method: "sendMessage", input });
-      return {} as Awaited<ReturnType<ReplicaChatStore["sendMessage"]>>;
     },
     getMessage: async ({ messageId }) => {
       const sent = options.sent?.find((row) => row.id === messageId);
@@ -136,7 +131,6 @@ describe("an automation's messages on this server", () => {
     });
     const directory = await chat.directory(OWNER_ROSTER, {
       groups: new Set(["Planning"]),
-      people: new Set(),
     });
     const group = directory?.group("Planning");
     expect(group).toMatchObject({
@@ -166,39 +160,6 @@ describe("an automation's messages on this server", () => {
           automation: { automationId: "collection:Tasks#tell", chainDepth: 2 },
           body: "Packed.",
         },
-      },
-    ]);
-  });
-
-  it("sends a direct message into its running conversation", async () => {
-    const { store, writes } = chatStore();
-    const chat = replicaAutomationChat({
-      runStore,
-      storage: {
-        postAutomationWake: () => {
-          throw new Error("unexpected wake");
-        },
-      },
-      nowMs: () => 10_000,
-      replica: replica(),
-      store,
-      ownerName: async () => "Ice",
-    });
-    await chat.write(
-      new AbortController().signal,
-      message({ kind: "direct-message", threadId: "thread-dm" }),
-      savedRun(),
-    );
-    expect(writes).toEqual([
-      {
-        method: "sendMessage",
-        input: expect.objectContaining({
-          threadId: "thread-dm",
-          idempotencyKey: "claim/hash/0/wake",
-          authorUserId: "owner",
-          authorActorKey: null,
-          author: { kind: "automation", displayName: "Tell the group" },
-        }),
       },
     ]);
   });
@@ -412,13 +373,11 @@ describe("an automation's messages on this server", () => {
     await expect(
       onClosed.write(
         new AbortController().signal,
-        message({ kind: "direct-message", threadId: "thread-dm" }),
+        message({ kind: "group", channelId: "channel-planning", lane: "posts" }),
         savedRun(),
       ),
     ).rejects.toThrow();
-    await expect(
-      onClosed.directory(OWNER_ROSTER, { groups: new Set(), people: new Set() }),
-    ).resolves.toBeNull();
+    await expect(onClosed.directory(OWNER_ROSTER, { groups: new Set() })).resolves.toBeNull();
     expect(writes).toEqual([]);
   });
 });

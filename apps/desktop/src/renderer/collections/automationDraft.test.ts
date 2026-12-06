@@ -125,7 +125,7 @@ it("keeps chat recipients and nested record steps at their runtime reach indices
         if: "true",
         do: [
           {
-            kind: "direct-message",
+            kind: "notify",
             text: "Hi",
             to: [
               { kind: "literal", value: "ana" },

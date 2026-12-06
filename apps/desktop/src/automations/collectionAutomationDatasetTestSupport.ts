@@ -227,7 +227,6 @@ ${step}`;
     kind: "channel",
     type: "posts",
     wireId: "team",
-    runningThreadId: null,
   };
 
   const AUTHORED_OPERATIONS = `${files[definition.operationsPath]}

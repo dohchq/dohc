@@ -241,16 +241,6 @@ const TEAM: ChatDirectoryChannel = {
   kind: "channel",
   type: "posts",
   wireId: "team-wire",
-  runningThreadId: null,
-};
-const DM_ANA: ChatDirectoryChannel = {
-  id: "dm-ana",
-  name: "ana@dohc.test",
-  slug: "dm-ana",
-  kind: "dm",
-  type: "chat",
-  wireId: "dm-ana",
-  runningThreadId: "thread-dm-ana",
 };
 
 function chatSpy(
@@ -266,7 +256,7 @@ function chatSpy(
     chat: {
       hasMessage: async () => false,
       directory: async (roster: Exclude<ReachRoster, { kind: "unknown" }>) =>
-        chatDirectoryOf([TEAM, DM_ANA], roster),
+        chatDirectoryOf([TEAM], roster),
       write: async (_signal: AbortSignal, message: AutomationChatMessage) => {
         messages.push(message);
         script.write?.(message);
@@ -1128,15 +1118,8 @@ automations:
 
 describe("chat steps in a dataset run", () => {
   const BUDGET = { path: "Budget", name: "Budget" };
-  // Ana is in the direct message and can view Budget, so she can get notices and is no editor.
+  // Ana can view Budget, so she can get notices and is no editor.
   const ANA: RosterGrant[] = [
-    {
-      grantId: "g-dm",
-      recipientUserId: "user-ana",
-      recipientEmail: "ana@dohc.test",
-      files: null,
-      chat: { kind: "channel", wireId: "dm-ana", canPost: true },
-    },
     {
       grantId: "g-view",
       recipientUserId: "user-ana",
@@ -1168,8 +1151,6 @@ describe("chat steps in a dataset run", () => {
         group: Team
       - if: record.Status == "Open"
         do:
-          - direct-message: Yours is closed
-            to: [user-ana]
           - notify: 'Invoice {record.id} is closed'
             to: [user-ana]
 `);
@@ -1237,7 +1218,6 @@ describe("chat steps in a dataset run", () => {
     });
     expect(second.messages.map((message) => [message.effectId, message.messageId])).toEqual([
       [first.messages[0]!.effectId, first.messages[0]!.messageId],
-      [`${key(tell, 3)}/dm/user-ana`, automationMessageId(`${key(tell, 3)}/dm/user-ana`)],
     ]);
     const third = chatSpy();
     expect(await attempt(third, 2, new AbortController().signal)).toEqual({ kind: "done" });

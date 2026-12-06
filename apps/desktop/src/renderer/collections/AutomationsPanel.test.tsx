@@ -1026,23 +1026,18 @@ describe("the builder's people", () => {
     user: ReturnType<typeof userEvent.setup>,
     name = "Stamp the finish date",
   ) => await user.click(await screen.findByRole("button", { name }));
-  const TO_YOU = "A direct message goes to another person. To reach yourself, use Notify.";
-  const NO_DM_BOB =
-    "There is no direct message with bob@dohc.test yet. Start one first: automations never start one.";
   const PEOPLE = [
-    { userId: "user-owner", name: "you", you: true, dmStopped: TO_YOU, noticeStopped: null },
+    { userId: "user-owner", name: "you", you: true, noticeStopped: null },
     {
       userId: "user-ana",
       name: "ana@dohc.test",
       you: false,
-      dmStopped: null,
-      noticeStopped: "ana@dohc.test cannot view Tasks.",
+      noticeStopped: null,
     },
     {
       userId: "user-bob",
       name: "bob@dohc.test",
       you: false,
-      dmStopped: NO_DM_BOB,
       noticeStopped: null,
     },
   ];
@@ -1058,7 +1053,7 @@ describe("the builder's people", () => {
       read([
         summary({
           ...stamp,
-          do: [{ kind: "direct-message", text: "Done", to: [literal("user-ana")] }],
+          do: [{ kind: "notify", text: "Done", to: [literal("user-ana")] }],
         }),
       ]),
     );
@@ -1074,14 +1069,14 @@ describe("the builder's people", () => {
     render(<Panel onError={onError} />);
     await openBuilder(user);
     await waitFor(() => expect(chosen("Step 1, person 1")).toBe("ana@dohc.test"));
-    const stopped = "bob@dohc.test cannot post in your direct message with ana@dohc.test.";
+    const stopped = "ana@dohc.test cannot view Tasks.";
     expect(screen.queryByText(stopped)).toBeNull();
 
-    // Bob gets Edit on Tasks, so a run could no longer post in the direct message.
+    // Ana loses View on Tasks, so a run can no longer notify her.
     bridge.listAutomationPeople.mockResolvedValue({
       status: "listed",
       people: PEOPLE.map((person) =>
-        person.userId === "user-ana" ? { ...person, dmStopped: stopped } : person,
+        person.userId === "user-ana" ? { ...person, noticeStopped: stopped } : person,
       ),
     });
     act(() => holdListeners.forEach((listener) => listener({ workspaceId: "ws-2" })));
@@ -1104,6 +1099,41 @@ describe("the builder's people", () => {
       ),
     ).toHaveLength(1);
     expect(chosen("Step 1, person 1")).toBe(`ana@dohc.test (${stopped})`);
+  }, 30_000);
+
+  it("does not offer Direct message as a step kind in the builder", async () => {
+    makeBridge(read([summary(stamp)]));
+    const user = userEvent.setup();
+    render(<Panel />);
+    await openBuilder(user);
+    expect(screen.queryByRole("button", { name: /direct message/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /notify/i })).toBeTruthy();
+  }, 30_000);
+
+  it("shows the notify guidance for a retired direct-message entry", async () => {
+    makeBridge({
+      status: "read",
+      contentHash: HASH,
+      addsStay: [],
+      automations: [
+        {
+          valid: false,
+          id: "old-dm",
+          name: "Old DM rule",
+          diagnostics: [
+            {
+              code: "direct-message-retired",
+              path: "/automations/0/do/0/direct-message",
+              message: "The direct-message step was retired. Use notify instead.",
+            },
+          ],
+        },
+      ],
+    });
+    render(<Panel />);
+    expect(
+      await screen.findByText("The direct-message step was retired. Use notify instead."),
+    ).toBeTruthy();
   }, 30_000);
 
   it("keeps another person's agent step as theirs with its verdict, and edits your own", async () => {
@@ -1641,7 +1671,6 @@ describe("the builder", () => {
       },
       { kind: "notify", text: "Done: {record.Title}", to: [{ kind: "literal", value: "ana" }] },
       { kind: "post", text: "Done", group: "Trip" },
-      { kind: "direct-message", text: "Done", to: [{ kind: "literal", value: "ana" }] },
       { kind: "wake-agent", text: "Look", person: "owner" },
       { kind: "run", code: "return 1;", as: "one" },
       { kind: "run-file", file: "scripts/two.js", as: null },
@@ -1664,13 +1693,12 @@ describe("the builder", () => {
   };
 
   it("saves every kind of step as the file wrote it, and shows each nested step's own reach", async () => {
-    // Reach places run depth first: 2, 3, 4, and 5 inside the If, then notify to ana, post, message to ana, wake, add, find.
+    // Reach places run depth first: 2, 3, 4, and 5 inside the If, then notify to ana, post, wake, add, find.
     const places = [
       "allowed",
       "allowed",
       "allowed",
       "stopped",
-      "allowed",
       "allowed",
       "allowed",
       "allowed",

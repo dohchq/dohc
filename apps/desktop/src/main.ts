@@ -7563,14 +7563,12 @@ function createCollectionAutomationsFor(
           };
           if (message.target.kind === "agent")
             return wakeAutomationAgent(workspace, signal, message);
-          return message.target.kind === "group"
-            ? await chatWrites.startThread(place, {
-                ...common,
-                channelId: message.target.channelId,
-                lane: message.target.lane,
-                threadId: message.threadId,
-              })
-            : await chatWrites.sendMessage(place, { ...common, threadId: message.target.threadId });
+          return await chatWrites.startThread(place, {
+            ...common,
+            channelId: message.target.channelId,
+            lane: message.target.lane,
+            threadId: message.threadId,
+          });
         }),
     },
     // A notice to this computer's own id for its person stays here, even

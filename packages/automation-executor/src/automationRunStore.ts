@@ -142,18 +142,14 @@ const EffectSchema = z.union([
     effectId: z.string(),
     messageId: z.string(),
     threadId: z.string(),
-    to: z.union([
-      z.object({
-        kind: z.literal("group"),
-        channelId: z.string(),
-        lane: z.enum(["posts", "chat"]),
-      }),
-      z.object({ kind: z.literal("direct-message"), userId: z.string(), threadId: z.string() }),
-    ]),
+    to: z.object({
+      kind: z.literal("group"),
+      channelId: z.string(),
+      lane: z.enum(["posts", "chat"]),
+    }),
     name: z.string(),
     channelWireId: z.string(),
     body: z.string(),
-    byFormula: z.boolean().optional(),
   }),
   z.object({
     kind: z.literal("wake"),
@@ -346,7 +342,7 @@ export const WriteSchema = z.union([
     recordId: DatasetRecordIdSchema,
     reason: z.string(),
   }),
-  // A post or direct message the automation wrote, and where it went.
+  // A post the automation wrote, and where it went.
   z.object({ kind: z.literal("message"), messageId: z.string(), name: z.string() }),
   // A notice the automation sent, and to whom.
   z.object({

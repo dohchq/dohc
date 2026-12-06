@@ -710,10 +710,10 @@ it("refuses a Button claim before writing when its field is no longer a Button",
 });
 
 it.each([true, false])(
-  "replays only recorded messages when the roster and direct-message membership changed, recorded=%s",
+  "replays only recorded messages when the roster changed, recorded=%s",
   async (recorded) => {
     const definition = automation(
-      "id: chain\nname: Chain\nwhen: record-added\ndo: [{direct-message: Hello, to: [friend]}]",
+      "id: chain\nname: Chain\nwhen: record-added\ndo: [{post: Hello, group: Team}]",
     );
     const space = workspace([task("rec_t", {})]),
       store = await scratchStore();
@@ -728,16 +728,15 @@ it.each([true, false])(
             messageId: "message",
             threadId: "thread",
             body: "Hello",
-            name: "Friend",
-            to: { kind: "direct-message", userId: "friend", threadId: "thread" },
-            channelWireId: "dm",
-            byFormula: false,
+            name: "Team",
+            to: { kind: "group", channelId: "team", lane: "posts" },
+            channelWireId: "team",
           },
         ],
       },
     ];
     run.applied = [
-      { ordinal: 0, writes: [{ kind: "message", messageId: "message", name: "Friend" }] },
+      { ordinal: 0, writes: [{ kind: "message", messageId: "message", name: "Team" }] },
     ];
     await store.save(run);
     const roster = {
@@ -797,7 +796,6 @@ it("holds an unsent resumed post that now needs Allow, but never reauthorizes an
             name: "Trip",
             to: { kind: "group", channelId: "trip", lane: "posts" },
             channelWireId: "trip",
-            byFormula: false,
           },
         ],
       },
