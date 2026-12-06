@@ -16,32 +16,28 @@ it("resumes moves in order, keeps the first failure pending, and skips a changed
   const workspace = { rootPath: root, workspaceId: "workspace" };
   await openedLocalState(workspace);
   const fail = new Error("Offline");
-  const follow = vi.fn(async (_workspace: typeof workspace, _move: ShareMove): Promise<void> => {
-    throw fail;
-  });
-  const failed = vi.fn();
-  const first = createWorkspaceShareMoves(follow, failed);
+  const follow = vi.fn(async (_workspace: typeof workspace, _move: ShareMove) => {});
+  follow.mockRejectedValueOnce(fail);
+  const first = createWorkspaceShareMoves(follow, vi.fn());
   for (const name of ["a", "b", "c"]) {
     await mkdir(join(root, name));
     await writeFile(join(root, name, "index.js"), name);
-    const moved = await first.record(workspace, name, `${name}-new`);
+    await first.record(workspace, name, `${name}-new`);
     await rename(join(root, name), join(root, `${name}-new`));
-    await moved?.();
   }
-  expect(follow.mock.calls.map(([, move]) => move.from)).toEqual(["a", "a", "a"]);
-  expect(failed).toHaveBeenCalledWith(fail);
-  follow.mockReset();
-  follow.mockImplementation(async () => {});
+  await expect(first.resume(workspace)).rejects.toThrow(fail);
+  expect(follow.mock.calls.map(([, move]) => move.from)).toEqual(["a"]);
 
   await writeFile(join(root, "b-new", "index.js"), "changed");
   const restarted = createWorkspaceShareMoves(follow, vi.fn());
   await restarted.resume(workspace);
   expect(follow.mock.calls.map(([, move]) => [move.sequence, move.from])).toEqual([
     [1, "a"],
+    [1, "a"],
     [3, "c"],
   ]);
   await restarted.resume(workspace);
-  expect(follow).toHaveBeenCalledTimes(2);
+  expect(follow).toHaveBeenCalledTimes(3);
 });
 
 it("reports a journal write failure before a move can run", async () => {
@@ -54,4 +50,15 @@ it("reports a journal write failure before a move can run", async () => {
   await expect(follower.record(workspace, "app.js", "new.js")).rejects.toThrow(
     "dohc could not read pending link moves",
   );
+});
+
+it("refuses a move it can't follow before the folder moves", async () => {
+  rootPath = await mkdtemp(join(tmpdir(), "share-move-"));
+  const workspace = { rootPath, workspaceId: "workspace" };
+  await openedLocalState(workspace);
+  await mkdir(join(rootPath, "big"));
+  for (let index = 0; index <= 1000; index += 1)
+    await writeFile(join(rootPath, "big", `${index}.txt`), String(index));
+  const follower = createWorkspaceShareMoves(vi.fn(), vi.fn());
+  await expect(follower.record(workspace, "big", "bigger")).rejects.toThrow("more than 1000 files");
 });

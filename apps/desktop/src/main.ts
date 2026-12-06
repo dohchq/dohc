@@ -8421,7 +8421,19 @@ let workspaceShareMoves: ReturnType<typeof createWorkspaceShareMoves> | undefine
 const shareMoveFailed = (error: unknown) => console.warn("[desktop] shared app move:", error);
 const recordShareMove: RecordShareMove = async (workspace, from, to) => {
   const entry = findWorkspace(workspace.workspaceId);
-  if (entry?.remote || entry?.pausedRemote) return workspaceShareMoves?.record(workspace, from, to);
+  if (!(entry?.remote || entry?.pausedRemote) || shareViewIsPresent(entry.shareView)) return;
+  const listing = shareRosters.observation(workspace.workspaceId).listing;
+  const linked =
+    listing?.grants !== null &&
+    listing?.links.some(
+      ({ grant, ended }) =>
+        !ended &&
+        grant.status === "active" &&
+        grant.selector.kind === undefined &&
+        grant.selector.versionId === null &&
+        grant.selector.paths.some((path) => withinShareMove(path, from)),
+    );
+  if (linked) return workspaceShareMoves?.record(workspace, from, to);
 };
 function resumeShareMoves(workspace: EngineWorkspace): void {
   const entry = findWorkspace(workspace.workspaceId);
@@ -12470,7 +12482,7 @@ function registerIpcHandlers(): void {
           workspace.rootPath !== target.rootPath
         )
           throw new Error("The workspace for this shared app move changed.");
-        await cliOwnerPublication.follow(
+        const changed = await cliOwnerPublication.follow(
           `share-move:${workspace.workspaceId}`,
           workspace.workspaceId,
           move,
@@ -12509,7 +12521,7 @@ function registerIpcHandlers(): void {
             },
           },
         );
-        notifyWorkspaceWindows(workspace.workspaceId, CHANNELS.localAppsChanged);
+        if (changed) notifyWorkspaceWindows(workspace.workspaceId, CHANNELS.localAppsChanged);
       }),
     shareMoveFailed,
   );

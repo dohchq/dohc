@@ -10,6 +10,7 @@ import { absentAsNull, diskSpelling } from "./diskSpelling";
 import { withExclusiveWorkspaceOperation } from "./workspaceAssets";
 import { historyPathAdmission, readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
 import { localStateDir, type LocalStateWorkspace } from "./workspaceLocalState";
+import { MAX_ENGINE_CAPTURE_BINARY_BYTES } from "./workspaceEngineCaptureLimits";
 
 const Path = z.string().refine(isShareablePath);
 const MAX_MOVED_FILES = 1000;
@@ -45,10 +46,15 @@ async function movedFiles(root: string, path: string, to = path) {
     const stat = await lstat(join(root, entry));
     if (stat.isDirectory()) {
       for (const name of (await readdir(join(root, entry))).sort()) await walk(entry + "/" + name);
-    } else if (stat.isFile() && admitted(to + entry.slice(path.length))) paths.push(entry);
+    } else if (
+      stat.isFile() &&
+      stat.size <= MAX_ENGINE_CAPTURE_BINARY_BYTES &&
+      admitted(to + entry.slice(path.length))
+    )
+      paths.push(entry);
   };
   await walk(path);
-  if (paths.length > MAX_MOVED_FILES) return [];
+  if (paths.length > MAX_MOVED_FILES) return null;
   const files = [];
   for (const entry of paths) {
     const hash = createHash("sha256");
@@ -112,22 +118,14 @@ export function createWorkspaceShareMoves(
   };
   const record: RecordShareMove = async (workspace, from, to) => {
     if (!isShareablePath(from) || !isShareablePath(to)) return;
-    await readQueue(await queuePath(workspace));
-    return () =>
-      withExclusiveWorkspaceOperation(
-        workspace.rootPath,
-        async () => {
-          const files = await movedFiles(workspace.rootPath, to);
-          if (!files.length) return;
-          const path = await queuePath(workspace);
-          const queue = await readQueue(path);
-          queue.push({ sequence: (queue.at(-1)?.sequence ?? 0) + 1, from, to, files });
-          await atomicWriteFile(path, JSON.stringify(queue));
-        },
-        { markOnSuccess: false },
-      )
-        .then(() => resume(workspace))
-        .catch(failed);
+    const files = await movedFiles(workspace.rootPath, from, to);
+    if (files === null) throw new Error(sharingWords.appLinkMoveTooLarge(MAX_MOVED_FILES));
+    if (!files.length) return;
+    const path = await queuePath(workspace);
+    const queue = await readQueue(path);
+    queue.push({ sequence: (queue.at(-1)?.sequence ?? 0) + 1, from, to, files });
+    await atomicWriteFile(path, JSON.stringify(queue));
+    return () => resume(workspace).catch(failed);
   };
   return { record, resume };
 }

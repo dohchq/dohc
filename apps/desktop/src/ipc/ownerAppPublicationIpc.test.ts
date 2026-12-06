@@ -1524,7 +1524,7 @@ it.each([
   "edited",
   "already moved",
   "conflict",
-  "ambiguous approval",
+  "two approved versions",
   "named grant",
   "same shared input",
   "changed shared input",
@@ -1625,8 +1625,11 @@ it.each([
       };
       return {
         publications:
-          scenario === "ambiguous approval"
-            ? [row, { ...row, publicationId: "b".repeat(64), createdAtMs: 2 }]
+          scenario === "two approved versions"
+            ? [
+                { ...row, publicationId: "b".repeat(64) },
+                { ...row, createdAtMs: 2 },
+              ]
             : [row],
         nextCursor: null,
       };
@@ -1656,6 +1659,7 @@ it.each([
   );
   if (
     scenario === "unchanged" ||
+    scenario === "two approved versions" ||
     scenario === "already moved" ||
     scenario === "same shared input"
   ) {

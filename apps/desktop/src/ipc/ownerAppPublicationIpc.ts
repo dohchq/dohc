@@ -1141,6 +1141,7 @@ export function createOwnerAppPublicationHandler<
           operation.signal,
         ),
       );
+      let changed = moving.size > 0;
       for (const row of rows) {
         const appRoot = row.movedToRoot;
         if (!appRoot || !row.grantId || !withinShareMove(appRoot, move.to)) continue;
@@ -1153,92 +1154,109 @@ export function createOwnerAppPublicationHandler<
               other !== row &&
               other.grantId === row.grantId &&
               other.movedToRoot === appRoot &&
-              other.appRoot === row.appRoot,
+              other.appRoot === row.appRoot &&
+              ((other.createdAtMs ?? 0) > (row.createdAtMs ?? 0) ||
+                ((other.createdAtMs ?? 0) === (row.createdAtMs ?? 0) &&
+                  other.publicationId > row.publicationId)),
           )
         )
           continue;
-        const old = z
-          .object({
-            candidate: z.unknown(),
-            active: z.boolean(),
-            operatorTakedown: z.unknown().optional(),
-            owner: z.object({ shareId: z.string(), grantId: z.string(), generation: z.number() }),
-          })
-          .parse(await request(`${base}/app-publications/${row.publicationId}`));
-        if (
-          old.active ||
-          old.operatorTakedown ||
-          old.owner.shareId !== row.shareId ||
-          old.owner.grantId !== row.grantId
-        )
-          continue;
-        const candidate = parseAppPublicationCandidate(old.candidate, APP_PUBLICATION_LIMITS);
-        if (
-          candidate.inputs.some(
-            (file) =>
-              withinShareMove(file.path, candidate.appRoot) &&
-              moved.get(appRoot + file.path.slice(candidate.appRoot.length)) !== file.sha256,
-          )
-        )
-          continue;
-        if (
-          candidate.capabilities.some((cap) => cap.kind === "collection-create") &&
-          JSON.stringify(candidate.capabilities[0]) !== JSON.stringify(row.collectionCapability)
-        )
-          continue;
-        const successor = rows.find(
-          (other) =>
-            other.publicationId === row.successorPublicationId &&
-            other.active &&
-            !other.operatorTakedown &&
-            other.authorityRevision === 1 &&
-            other.grantId === row.grantId &&
-            other.appRoot === appRoot,
-        );
-        if (row.successorPublicationId) {
-          if (!successor || !candidate.capabilities.length) continue;
-          const current = z
-            .object({ candidate: z.unknown() })
-            .parse(await request(`${base}/app-publications/${successor.publicationId}`));
+        try {
+          const old = z
+            .object({
+              candidate: z.unknown(),
+              active: z.boolean(),
+              operatorTakedown: z.unknown().optional(),
+              owner: z.object({ shareId: z.string(), grantId: z.string(), generation: z.number() }),
+            })
+            .parse(await request(`${base}/app-publications/${row.publicationId}`));
           if (
-            !sameMovedApp(
-              candidate,
-              parseAppPublicationCandidate(current.candidate, APP_PUBLICATION_LIMITS),
+            old.active ||
+            old.operatorTakedown ||
+            old.owner.shareId !== row.shareId ||
+            old.owner.grantId !== row.grantId
+          )
+            continue;
+          const candidate = parseAppPublicationCandidate(old.candidate, APP_PUBLICATION_LIMITS);
+          if (
+            candidate.inputs.some(
+              (file) =>
+                withinShareMove(file.path, candidate.appRoot) &&
+                moved.get(appRoot + file.path.slice(candidate.appRoot.length)) !== file.sha256,
             )
           )
             continue;
+          if (
+            candidate.capabilities.some((cap) => cap.kind === "collection-create") &&
+            JSON.stringify(candidate.capabilities[0]) !== JSON.stringify(row.collectionCapability)
+          )
+            continue;
+          const successor = rows.find(
+            (other) =>
+              other.publicationId === row.successorPublicationId &&
+              other.active &&
+              !other.operatorTakedown &&
+              other.authorityRevision === 1 &&
+              other.grantId === row.grantId &&
+              other.appRoot === appRoot,
+          );
+          if (row.successorPublicationId) {
+            if (!successor || !candidate.capabilities.length) continue;
+            const current = z
+              .object({ candidate: z.unknown() })
+              .parse(await request(`${base}/app-publications/${successor.publicationId}`));
+            if (
+              !sameMovedApp(
+                candidate,
+                parseAppPublicationCandidate(current.candidate, APP_PUBLICATION_LIMITS),
+              )
+            )
+              continue;
+          }
+          const inherited = {
+            candidate,
+            generation: old.owner.generation,
+            credentialGeneration,
+            successor,
+          };
+          session.assertCurrent();
+          const prepared = await handle(
+            caller,
+            { action: "prepare", workspaceId, appRoot, shareId: row.shareId, grantId: row.grantId },
+            null,
+            inherited,
+          );
+          if (prepared.kind === "cancelled") continue;
+          if (prepared.kind !== "prepared") throw new Error("Invalid app preparation");
+          const linkReads = candidate.capabilities.flatMap((cap) =>
+            cap.kind === "dataset" ? (cap.linkReads ?? []) : [],
+          );
+          await handle(
+            caller,
+            {
+              action: "approve",
+              workspaceId,
+              approvalId: prepared.approvalId,
+              candidateDigest: prepared.candidateDigest,
+              ...(linkReads.length ? { linkReads } : {}),
+            },
+            null,
+            inherited,
+          );
+          changed = true;
+        } catch (error) {
+          if (
+            operation.signal.aborted ||
+            error instanceof TypeError ||
+            (error instanceof Error &&
+              "status" in error &&
+              typeof error.status === "number" &&
+              error.status >= 500)
+          )
+            throw error;
         }
-        const inherited = {
-          candidate,
-          generation: old.owner.generation,
-          credentialGeneration,
-          successor,
-        };
-        session.assertCurrent();
-        const prepared = await handle(
-          caller,
-          { action: "prepare", workspaceId, appRoot, shareId: row.shareId, grantId: row.grantId },
-          null,
-          inherited,
-        );
-        if (prepared.kind === "cancelled") continue;
-        if (prepared.kind !== "prepared") throw new Error("Invalid app preparation");
-        const linkReads = candidate.capabilities.flatMap((cap) =>
-          cap.kind === "dataset" ? (cap.linkReads ?? []) : [],
-        );
-        await handle(
-          caller,
-          {
-            action: "approve",
-            workspaceId,
-            approvalId: prepared.approvalId,
-            candidateDigest: prepared.candidateDigest,
-            ...(linkReads.length ? { linkReads } : {}),
-          },
-          null,
-          inherited,
-        );
       }
+      return changed;
     });
   return Object.assign(handle, { follow });
 }
