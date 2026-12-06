@@ -113,6 +113,56 @@ export function createAccountOperationRateLimiter(): TokenBucketLimiter {
   return new TokenBucketLimiter(60, 2, 4096);
 }
 
+const COMPRESSIBLE_READ_OPS: ReadonlySet<string> = new Set([
+  "listFiles",
+  "readText",
+  "groups",
+  "threads",
+  "groupsFull",
+  "fileChats",
+  "chat",
+  "show",
+  "documentRead",
+  "chatContext",
+  "search",
+  "apps",
+  "memberApps",
+  "appReview",
+  "appSource",
+  "collections",
+  "collection",
+  "collectionRecords",
+  "collectionRelationOptions",
+  "documentCollections",
+  "documentCollectionRecords",
+  "readSketch",
+]);
+
+/** Explicit allowlist of Bearer-only read routes safe to gzip-compress (excludes auth/tickets/shares). */
+export function isCompressibleRelayRead(url: URL, request: Request): boolean {
+  if (!request.headers.get("authorization")?.startsWith("Bearer ") || request.headers.has("cookie"))
+    return false;
+  if (request.method === "GET") {
+    if (url.pathname === "/sync/account/workspaces" || url.pathname === "/sync/notices")
+      return true;
+    const parts = url.pathname.split("/").filter(Boolean);
+    return (
+      parts.length === 4 &&
+      parts[0] === "sync" &&
+      parts[2] === "ops" &&
+      (parts[3] === "changes" || parts[3] === "wakeChanges")
+    );
+  }
+  if (request.method !== "POST") return false;
+  const parts = url.pathname.split("/").filter(Boolean);
+  return (
+    parts.length === 4 &&
+    parts[0] === "sync" &&
+    parts[2] === "ops" &&
+    COMPRESSIBLE_READ_OPS.has(parts[3]!)
+  );
+}
+
 /** Parses `/sync/:workspaceId/ops/:operation`, already split into segments. */
 export function parseAccountOperationRoute(parts: readonly string[]): AccountOperationRoute {
   // An ID that cannot be a workspace answers as one this account does not own.

@@ -1,5 +1,6 @@
 import { request as httpRequest, type IncomingMessage, type Server } from "node:http";
 import { connect } from "node:net";
+import { gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DRAIN_TIMEOUT_HEADER } from "./pipeResponseBody";
 import {
@@ -768,5 +769,98 @@ describe("serveFetchHandler", () => {
     const response = await fetch(`http://127.0.0.1:${port}/cookies`);
     expect(response.headers.getSetCookie()).toEqual(["a=1", "b=2"]);
     expect(seen).toBe("127.0.0.1");
+  });
+
+  it("gzips allowlisted compressible 200 responses >= 1024 B and leaves others raw", async () => {
+    const bigJson = JSON.stringify({ items: Array.from({ length: 200 }, (_, i) => `item-${i}`) });
+    const smallJson = JSON.stringify({ ok: true });
+    const { port } = await serve({
+      compress: (url) => url.pathname.startsWith("/ok"),
+      handler: async (request) => {
+        const { pathname } = new URL(request.url);
+        if (pathname === "/ok/big")
+          return new Response(bigJson, { headers: { "content-type": "application/json" } });
+        if (pathname === "/ok/small")
+          return new Response(smallJson, { headers: { "content-type": "application/json" } });
+        if (pathname === "/ok/etag")
+          return new Response(bigJson, {
+            headers: { "content-type": "application/json", etag: '"v1"' },
+          });
+        if (pathname === "/ok/drain")
+          return new Response(bigJson, {
+            headers: { "content-type": "application/json", [DRAIN_TIMEOUT_HEADER]: "1" },
+          });
+        if (pathname === "/ok/bin")
+          return new Response(new Uint8Array(4096), {
+            headers: { "content-type": "application/octet-stream" },
+          });
+        if (pathname === "/ok/huge") {
+          const chunk = Buffer.from("a".repeat(1024 * 1024));
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (let i = 0; i < 5; i++) controller.enqueue(chunk);
+              controller.close();
+            },
+          });
+          return new Response(stream, { headers: { "content-type": "text/plain" } });
+        }
+        return new Response(bigJson, { headers: { "content-type": "application/json" } });
+      },
+    });
+    const rawGet = (path: string, acceptEncoding?: string) =>
+      new Promise<{ status: number; headers: IncomingMessage["headers"]; body: Buffer }>(
+        (resolve, reject) => {
+          const req = httpRequest(
+            `http://127.0.0.1:${port}${path}`,
+            { headers: acceptEncoding ? { "accept-encoding": acceptEncoding } : {} },
+            (res) => {
+              const chunks: Buffer[] = [];
+              res.on("data", (c: Buffer) => chunks.push(c));
+              res.on("end", () =>
+                resolve({
+                  status: res.statusCode ?? 0,
+                  headers: res.headers,
+                  body: Buffer.concat(chunks),
+                }),
+              );
+            },
+          );
+          req.on("error", reject);
+          req.end();
+        },
+      );
+
+    const zipped = await rawGet("/ok/big", "gzip, br");
+    expect(zipped.status).toBe(200);
+    expect(zipped.headers["content-encoding"]).toBe("gzip");
+    expect(zipped.headers.vary).toContain("Accept-Encoding");
+    expect(zipped.body.byteLength).toBeLessThan(Buffer.byteLength(bigJson));
+    expect(gunzipSync(zipped.body).toString("utf8")).toBe(bigJson);
+
+    const refused = await rawGet("/ok/big", "gzip;q=0");
+    expect(refused.headers["content-encoding"]).toBeUndefined();
+    expect(refused.headers.vary).toContain("Accept-Encoding");
+    expect(refused.body.toString("utf8")).toBe(bigJson);
+
+    const small = await rawGet("/ok/small", "gzip");
+    expect(small.headers["content-encoding"]).toBeUndefined();
+    expect(small.body.toString("utf8")).toBe(smallJson);
+
+    const etag = await rawGet("/ok/etag", "gzip");
+    expect(etag.headers["content-encoding"]).toBeUndefined();
+
+    const drain = await rawGet("/ok/drain", "gzip");
+    expect(drain.headers["content-encoding"]).toBeUndefined();
+
+    const bin = await rawGet("/ok/bin", "gzip");
+    expect(bin.headers["content-encoding"]).toBeUndefined();
+
+    const blocked = await rawGet("/secret", "gzip");
+    expect(blocked.headers["content-encoding"]).toBeUndefined();
+
+    const huge = await rawGet("/ok/huge", "gzip");
+    expect(huge.status).toBe(200);
+    expect(huge.headers["content-encoding"]).toBeUndefined();
+    expect(huge.body.byteLength).toBe(5 * 1024 * 1024);
   });
 });

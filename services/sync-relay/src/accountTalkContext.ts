@@ -11,7 +11,7 @@ import type { ChatMessage, ChatReaction } from "@dohc/workspace-contracts/engine
 import { ChatsLiveAdapter } from "@dohc/workspace-engine-client";
 import { cliGroupKind, failure, type ChatsHost } from "@dohc/workspace-operations/chats";
 import { currentAccountFeedCursor, hiddenFile } from "./accountFeed";
-import { serverChats, type MissingResult } from "./accountOperations";
+import { copyIsCurrent, serverChats, type MissingResult } from "./accountOperations";
 import type { ChatWakeWaits } from "./chatWakeRoutes";
 import { badRequest, RelayError } from "./errors";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
@@ -239,7 +239,7 @@ export async function runAccountChatContext(
     };
     for (let attempt = 1; ; attempt += 1) {
       const head = logHead();
-      await copy.sync(signal);
+      if (attempt > 1 || !copyIsCurrent(storage, copy)) await copy.sync(signal);
       await input.authorize();
       let read: Conversation | MissingResult;
       try {
