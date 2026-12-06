@@ -13,7 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
-import type { Root as HastRoot } from "hast";
+import type { Nodes as HastNodes, Root as HastRoot } from "hast";
 import { toJsxRuntime, type Components, type ExtraProps } from "hast-util-to-jsx-runtime";
 import { scanChatLinks, type MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
@@ -533,6 +533,8 @@ const MARKDOWN_SYNTAX = /[\\`*_~[\]<>&|#!:]|\w@|www\.|^\s|\s$|^(?:[-+=]|\d+[.)])
 interface Drawn {
   content: ReactNode;
   chips: readonly Chip[];
+  // The .html files the shown text names, each once, for preview cards.
+  htmlFiles: readonly string[];
   copiesSource: boolean;
   weight: number;
 }
@@ -540,9 +542,25 @@ interface Drawn {
 const textOnly = (body: string, chips: readonly Chip[]): Drawn => ({
   content: <PlainText body={body} chips={chips} strip />,
   chips,
+  htmlFiles: [],
   copiesSource: false,
   weight: 0,
 });
+
+// Only the chips the tree draws count, so a name inside code adds no card.
+function htmlFilesOf(chips: readonly Chip[], tree?: HastRoot): string[] {
+  const drawn: Chip[] = [];
+  const walk = (node: HastNodes) => {
+    const chip = node.type === "element" ? chips[Number(node.properties.dataChatChip)] : undefined;
+    if (chip) drawn.push(chip);
+    if ("children" in node) node.children.forEach(walk);
+  };
+  if (tree) walk(tree);
+  const paths = (tree ? drawn : chips).flatMap((chip) =>
+    chip.kind === "file" && !chip.heading && isHtmlPath(chip.target.path) ? [chip.target.path] : [],
+  );
+  return [...new Set(paths)];
+}
 
 // Drawn bodies of recent messages, so reopening a chat or scrolling back to a
 // message skips the parse, oldest dropped first past the size limit. The key
@@ -648,6 +666,7 @@ function drawNow(
     return {
       content: <PlainText body={body} chips={chips} strip={false} />,
       chips,
+      htmlFiles: htmlFilesOf(chips),
       copiesSource: true,
       weight: 0,
     };
@@ -664,6 +683,7 @@ function drawNow(
       value = {
         content: drawTree(parsed.tree),
         chips,
+        htmlFiles: htmlFilesOf(chips, parsed.tree),
         copiesSource: parsed.copiesSource,
         weight: chatMarkdownWeight(parsed),
       };
@@ -693,7 +713,13 @@ function drawLater(
     if (answer?.parsed) {
       try {
         const { tree, copiesSource, weight } = answer.parsed;
-        value = { content: drawTree(tree), chips: answer.chips, copiesSource, weight };
+        value = {
+          content: drawTree(tree),
+          chips: answer.chips,
+          htmlFiles: htmlFilesOf(answer.chips, tree),
+          copiesSource,
+          weight,
+        };
       } catch {
         value = undefined;
       }
@@ -750,15 +776,7 @@ export const ChatMarkdown = memo(function ChatMarkdown(props: {
     () => ({ chips: shown.chips, testId, onOpenPath, suppressVisuals }),
     [shown.chips, testId, onOpenPath, suppressVisuals],
   );
-  const htmlFiles = useMemo(() => {
-    if (suppressVisuals) return [];
-    const paths = shown.chips.flatMap((chip) =>
-      chip.kind === "file" && !chip.heading && isHtmlPath(chip.target.path)
-        ? [chip.target.path]
-        : [],
-    );
-    return [...new Set(paths)];
-  }, [shown.chips, suppressVisuals]);
+  const htmlFiles = suppressVisuals ? [] : shown.htmlFiles;
   return (
     <div
       data-testid={props.testId}
