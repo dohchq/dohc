@@ -215,7 +215,10 @@ describe("applyLinkMenu / removeLinkMenu (real Editor instance)", () => {
     editor.destroy();
   });
 
-  it("drops a short link's spelling when its destination changes", () => {
+  it.each([
+    ["https://b.example", { href: "https://b.example/", spelling: null }],
+    ["https://a.example/path", { href: "https://a.example/path", spelling: "bareUrl" }],
+  ])("keeps a short link's spelling only while its destination stays: %s", (url, attrs) => {
     const editor = new Editor({
       extensions: [StarterKit.configure({ link: false }), DohcLink],
       content: {
@@ -226,9 +229,9 @@ describe("applyLinkMenu / removeLinkMenu (real Editor instance)", () => {
             content: [
               {
                 type: "text",
-                text: "https://a.example",
+                text: "https://a.example/path",
                 marks: [
-                  { type: "link", attrs: { href: "https://a.example", spelling: "bareUrl" } },
+                  { type: "link", attrs: { href: "https://a.example/path", spelling: "bareUrl" } },
                 ],
               },
             ],
@@ -240,11 +243,8 @@ describe("applyLinkMenu / removeLinkMenu (real Editor instance)", () => {
     const state = computeLinkMenuState(editor.view);
     if (!state.open) throw new Error("expected open state");
 
-    expect(applyLinkMenu(editor, state, "https://b.example")).toBe(true);
-    expect(editor.getJSON().content?.[0]?.content?.[0]?.marks?.[0]?.attrs).toMatchObject({
-      href: "https://b.example/",
-      spelling: null,
-    });
+    expect(applyLinkMenu(editor, state, url)).toBe(true);
+    expect(editor.getJSON().content?.[0]?.content?.[0]?.marks?.[0]?.attrs).toMatchObject(attrs);
     editor.destroy();
   });
 

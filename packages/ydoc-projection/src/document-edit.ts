@@ -116,7 +116,8 @@ export function documentMarkdownOf(doc: Y.Doc): string {
 /** A settled Markdown file as the Markdown an edit to it would match against. */
 export function settledDocumentMarkdown(markdown: string): string {
   try {
-    const doc = markdownToYDoc(markdown);
+    // Read as a note's first open seeds it, so its short links read as an edit finds them.
+    const doc = markdownToYDoc(markdown, { linkSpelling: true });
     try {
       return documentMarkdownOf(doc);
     } finally {

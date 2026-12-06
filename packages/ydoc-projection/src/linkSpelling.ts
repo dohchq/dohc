@@ -106,17 +106,22 @@ export function shortLink(spelling: LinkSpelling, text: string, href: string): s
   }
 }
 
-const opens = (node: JSONContent | undefined) =>
-  node === undefined ||
-  node.type === "hardBreak" ||
-  (node.type === "text" && !node.marks?.length && /[ \t\n]$/u.test(node.text ?? ""));
+// A neighbour's text as the note holds it, without an edit's marker.
+const unprobed = (node: JSONContent) =>
+  probe ? (node.text ?? "").replaceAll(probe, "") : (node.text ?? "");
+function opens(content: JSONContent[], at: number): boolean {
+  const node = content[at];
+  if (node === undefined || node.type === "hardBreak") return true;
+  if (node.type !== "text" || node.marks?.length) return false;
+  const text = unprobed(node);
+  return text ? /[ \t\n]$/u.test(text) : opens(content, at - 1);
+}
 function closes(content: JSONContent[], at: number): boolean {
   const node = content[at];
   if (node === undefined || node.type === "hardBreak") return true;
   if (node.type !== "text" || node.marks?.length) return false;
-  const rest = (node.text ?? "").replace(/^[.,:!?]+/u, "");
+  const rest = unprobed(node).replace(/^[.,:!?]+/u, "");
   // Punctuation alone must end the line, or what follows it could join the URL.
-  if (probe && rest.startsWith(probe)) return true;
   return rest ? /^[ \t\n]/u.test(rest) : [undefined, "hardBreak"].includes(content[at + 1]?.type);
 }
 
@@ -131,7 +136,7 @@ export function shortLinkAt(content: JSONContent[], index: number): string | nul
   const link = node.marks?.length === 1 ? node.marks[0] : undefined;
   if (node.type !== "text" || link?.type !== "link" || link.attrs?.title) return null;
   const spelling = linkSpelling(link.attrs?.spelling);
-  if (!spelling || !opens(content[index - 1]) || !closes(content, index + 1)) return null;
+  if (!spelling || !opens(content, index - 1) || !closes(content, index + 1)) return null;
   const href = link.attrs?.href;
   return typeof href === "string" ? shortLink(spelling, node.text ?? "", href) : null;
 }

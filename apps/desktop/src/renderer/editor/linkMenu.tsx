@@ -171,7 +171,8 @@ export function applyLinkMenu(editor: Editor, state: OpenLinkMenuState, rawUrl: 
       .run();
   } else {
     // A new destination drops the short spelling the file gave the old one.
-    const attributes = { href: normalized, spelling: null };
+    const attributes =
+      normalized === state.url ? { href: normalized } : { href: normalized, spelling: null };
     editor
       .chain()
       .focus()

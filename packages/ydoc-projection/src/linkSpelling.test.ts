@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { reshapedSeedClientId, seedClientId } from "@dohc/live-session-contract/seed-client";
 import { resolveMarkdownSource } from "./artifact-markdown.js";
-import { documentEditUpdate } from "./document-edit.js";
+import { documentEditUpdate, settledDocumentMarkdown } from "./document-edit.js";
 import { markdownToYDoc, yDocToMarkdown } from "./import-export.js";
 import { checkMarkdownWitness } from "./lossy-markdown.js";
 import { BODY_SEQUENCE_FIELD } from "./bodySequenceStore.js";
@@ -259,6 +259,9 @@ describe("a Markdown edit beside a short link", () => {
   it.each([
     ["See https://a.example, then old\n", ", then", "! so", "See https://a.example! so old\n"],
     ["See <https://a.example> then old\n", "See", "Go", "Go <https://a.example> then old\n"],
+    ["See https://a.example then old\n", "See ", "Go ", "Go https://a.example then old\n"],
+    // A link the file wrote in brackets stays in brackets.
+    ["See <https://a.example>—old\n", "—", "–", "See [https://a.example](https://a.example)–old\n"],
     // Text the edit touches reads as Markdown does, without the file's spelling.
     [
       "See https://a.example then old\n",
@@ -274,6 +277,12 @@ describe("a Markdown edit beside a short link", () => {
     );
     expect(yDocToMarkdown(doc)).toBe(edited);
     doc.destroy();
+  });
+
+  it("reads an unopened note's short links as an edit to it finds them", () => {
+    expect(settledDocumentMarkdown("See https://a.example then <b@c.example>\n")).toBe(
+      "See https://a.example then <b@c.example>\n",
+    );
   });
 
   it("still changes a short link whose destination the edit changes", () => {
