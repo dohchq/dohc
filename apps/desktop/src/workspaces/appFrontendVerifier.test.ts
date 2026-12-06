@@ -22,7 +22,9 @@ import {
   verifyLocalAppFrontend,
   type VerifyLocalAppFrontendDeps,
 } from "./appFrontendVerifier";
+import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { prepareLocalAppPublication } from "./ownerAppPublication";
+import { generateDatasetSchema } from "./datasetGenerator";
 import { compileClosedApp } from "./closedAppCompiler";
 
 const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
@@ -2074,6 +2076,684 @@ describe("createDryRunAppHost", () => {
       });
     } finally {
       await dryRun.close();
+    }
+  });
+
+  const readOnly = (candidate: Awaited<ReturnType<typeof prepare>>["candidate"]) => ({
+    ...candidate,
+    capabilities: candidate.capabilities.map((cap) =>
+      cap.kind === "dataset"
+        ? {
+            ...cap,
+            operationIds: [LIST_OP_ID],
+            operations: [
+              {
+                operationId: LIST_OP_ID,
+                name: "listBookings",
+                access: "owner" as const,
+                readOnly: true,
+              },
+            ],
+          }
+        : cap,
+    ),
+  });
+  const list = async (dryRun: Awaited<ReturnType<typeof createDryRunAppHost>>, name: string) => {
+    const url = await dryRun.host.launch(dryRun.publicationId, new AbortController().signal);
+    const { backend } = await exchangeLaunchProof(url, false);
+    const response = await backend({
+      id: "l1",
+      op: "backend.invoke",
+      operation: name,
+      idempotencyKey: "l1",
+      input: {},
+    });
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { result: { rows: unknown[] } }).result.rows;
+  };
+
+  it("seeds a read-only app's temporary Collection through the Collection's own actions", async () => {
+    const controller = new AbortController();
+    const { candidate, files: built } = await prepare(controller.signal);
+    const open = (seed?: Parameters<typeof createDryRunAppHost>[0]["seed"]) =>
+      createDryRunAppHost({
+        candidate: readOnly(candidate),
+        files: built,
+        resolvedDatasets: new Map([[WORKSHOP_REVISION.datasetId, approved]]),
+        datasetRuntime: {},
+        compileDataset: (src, path) => compileDatasetOperations(src, path),
+        signal: controller.signal,
+        assertCurrent: () => {},
+        ...(seed ? { seed } : {}),
+      });
+    const seeded = await open([
+      { kind: "invoke", operation: "bookSeat", input: { name: "Ada", seats: 2 } },
+      { kind: "invoke", operation: "bookSeat", input: { name: "Grace", seats: 3 } },
+    ]);
+    try {
+      expect(await list(seeded, "listBookings")).toEqual([
+        expect.objectContaining({ name: "Ada", seats: 2 }),
+        expect.objectContaining({ name: "Grace", seats: 3 }),
+      ]);
+    } finally {
+      await seeded.close();
+    }
+    const empty = await open();
+    try {
+      expect(await list(empty, "listBookings")).toEqual([]);
+    } finally {
+      await empty.close();
+    }
+
+    // Any JSON input reaches the action as written, including null; only a missing one becomes {}.
+    const echo = {
+      ...approved,
+      operationSource: WORKSHOP_BACKEND.replace(
+        'String(input?.name ?? "")',
+        "JSON.stringify(input)",
+      ),
+    };
+    const inputs = await createDryRunAppHost({
+      candidate: readOnly(candidate),
+      files: built,
+      resolvedDatasets: new Map([[WORKSHOP_REVISION.datasetId, echo]]),
+      datasetRuntime: {},
+      compileDataset: (src, path) => compileDatasetOperations(src, path),
+      signal: controller.signal,
+      assertCurrent: () => {},
+      seed: [
+        { kind: "invoke", operation: "bookSeat", input: "Ada" },
+        { kind: "invoke", operation: "bookSeat", input: null },
+        { kind: "invoke", operation: "bookSeat", input: [1, 2] },
+        { kind: "invoke", operation: "bookSeat" },
+      ],
+    });
+    try {
+      expect(
+        ((await list(inputs, "listBookings")) as Array<{ name: string }>).map((row) => row.name),
+      ).toEqual(['"Ada"', "null", "[1,2]", "{}"]);
+    } finally {
+      await inputs.close();
+    }
+  });
+
+  it("stops before the app starts when a seed step fails, and a member seeds only with actions they hold", async () => {
+    const controller = new AbortController();
+    const { candidate, files: built } = await prepare(controller.signal);
+    const member = {
+      memberId: "m1",
+      collections: [
+        { datasetId: WORKSHOP_REVISION.datasetId, access: "edit", operations: ["listBookings"] },
+      ],
+    } as unknown as AppReadiness["members"][number];
+    const open = (
+      seed: NonNullable<Parameters<typeof createDryRunAppHost>[0]["seed"]>,
+      asMember?: typeof member,
+    ) =>
+      createDryRunAppHost({
+        candidate: readOnly(candidate),
+        files: built,
+        resolvedDatasets: new Map([[WORKSHOP_REVISION.datasetId, approved]]),
+        datasetRuntime: {},
+        compileDataset: (src, path) => compileDatasetOperations(src, path),
+        signal: controller.signal,
+        assertCurrent: () => {},
+        seed,
+        ...(asMember ? { member: asMember } : {}),
+      });
+    await expect(open([{ kind: "invoke", operation: "nope" }])).rejects.toThrow(
+      'Seed step 1: "nope" is not an action that adds or changes rows.',
+    );
+    await expect(open([{ kind: "invoke", operation: "listBookings" }])).rejects.toThrow(
+      'Seed step 1: "listBookings" is not an action',
+    );
+    await expect(
+      open([
+        { kind: "invoke", operation: "bookSeat", input: { name: "Ada", seats: 5 } },
+        { kind: "invoke", operation: "bookSeat", input: { name: "Bo", seats: 5 } },
+      ]),
+    ).rejects.toThrow("Seed step 2: All 8 seats are booked.");
+    await expect(
+      open([{ kind: "invoke", operation: "bookSeat", input: { seats: 1 } }], member),
+    ).rejects.toThrow('Seed step 1: This member cannot run "bookSeat".');
+    await expect(open([{ kind: "record", fields: { Name: "Ada" } }])).rejects.toThrow(
+      "Seed step 1: This app has no document Collection to add records to.",
+    );
+
+    const runBrowser = vi.fn();
+    const result = await verifyLocalAppFrontend(
+      {
+        action: "verifyFrontend",
+        workspaceId: "ws-1",
+        appRoot: "apps/booking",
+        versionId: "main",
+        seed: [{ kind: "invoke", operation: "nope" }],
+      },
+      {
+        workspaceId: "ws-1",
+        workspaceRoot: "C:\\workspace",
+        signal: controller.signal,
+        assertCurrent: () => {},
+        flushCapture: async () => ({ deferredWrites: [] }),
+        withAdapter: async (work) => work(makeMemoryAdapter(files)),
+        compile: (req) => compileClosedApp(req),
+        compileDataset: (src, path) => compileDatasetOperations(src, path),
+        datasetRuntime: {},
+        approvedArtifacts: async () => approved,
+        hasLocalPublication: async () => true,
+        workspacePublication: vi.fn(),
+        verificationPublication: vi.fn(),
+        runBrowser,
+      },
+    );
+    expect(runBrowser).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      ok: false,
+      stage: "runtime",
+      diagnostics: [
+        {
+          code: "seed_error",
+          severity: "error",
+          detail: 'Seed step 1: "nope" is not an action that adds or changes rows.',
+        },
+      ],
+    });
+  });
+
+  it("seeds and makes up document Collection records that the app reads only through its own fields", async () => {
+    const controller = new AbortController();
+    const schema =
+      "version: 1\nname: Signups\nfields:\n  Name:\n    type: text\n  Notes:\n    type: text\n  Size:\n    type: select\n    options: [S, M]\n";
+    const docFiles: Record<string, string> = {
+      "apps/form/signups/collection.yaml": schema,
+      "apps/form/app.publish.json": JSON.stringify({
+        version: 1,
+        entryPath: "index.html",
+        inputs: ["index.html"],
+        packageMap: {},
+        collection: {
+          kind: "collection-create",
+          collectionPath: "signups",
+          allowedFields: ["Name"],
+          requiredFields: ["Name"],
+          readFields: ["Name", "Size"],
+        },
+      }),
+      "apps/form/index.html": "<!doctype html><h1>Form</h1>",
+    };
+    const { candidate, files: built } = await prepareLocalAppPublication(
+      { workspaceId: "ws-1", appRoot: "apps/form", versionId: "feature" },
+      {
+        deferredWrites: [],
+        adapter: makeMemoryAdapter(docFiles),
+        signal: controller.signal,
+        assertCurrent: () => {},
+        compile: (req) => compileClosedApp(req),
+        resolveDatasetRevision: vi.fn(),
+      },
+    );
+    const open = (extra: Partial<Parameters<typeof createDryRunAppHost>[0]>) =>
+      createDryRunAppHost({
+        candidate,
+        files: built,
+        resolvedDatasets: new Map(),
+        collectionSchemaText: schema,
+        datasetRuntime: {},
+        compileDataset: vi.fn(),
+        signal: controller.signal,
+        assertCurrent: () => {},
+        ...extra,
+      });
+    const records = async (dryRun: Awaited<ReturnType<typeof open>>) => {
+      const url = await dryRun.host.launch(dryRun.publicationId, controller.signal);
+      const { backend } = await exchangeLaunchProof(url, false);
+      const created = await backend({
+        id: "c1",
+        op: "collection.create",
+        idempotencyKey: "k1",
+        fields: { Name: "Bo" },
+      });
+      expect(created.status).toBe(404);
+      const listed = await backend({ id: "l1", op: "collection.list", limit: 10 });
+      return ((await listed.json()) as { records: Array<{ fields: unknown }> }).records.map(
+        (record) => record.fields,
+      );
+    };
+
+    const seeded = await open({
+      seed: [{ kind: "record", fields: { Name: "Ada", Notes: "private", Size: "M" } }],
+    });
+    try {
+      expect(await records(seeded)).toEqual([{ Name: "Ada", Size: "M" }]);
+    } finally {
+      await seeded.close();
+    }
+    await expect(open({ seed: [{ kind: "record", fields: { Size: "XL" } }] })).rejects.toThrow(
+      "Seed step 1: Invalid collection response field.",
+    );
+
+    // A seeded record and an app's own record never share a path, whatever key the app sends.
+    const onMain = await open({
+      candidate: { ...candidate, versionId: "main" },
+      seed: [{ kind: "record", fields: { Name: "Ada" } }],
+    });
+    try {
+      const url = await onMain.host.launch(onMain.publicationId, controller.signal);
+      const { backend } = await exchangeLaunchProof(url, false);
+      const created = await backend({
+        id: "c1",
+        op: "collection.create",
+        idempotencyKey: "seed:0",
+        fields: { Name: "Bo" },
+      });
+      expect(created.status).toBe(200);
+      const listed = await backend({ id: "l1", op: "collection.list", limit: 10 });
+      const { records: both } = (await listed.json()) as {
+        records: Array<{ path: string; recordId: string; fields: { Name: string } }>;
+      };
+      expect(both.map((record) => record.fields.Name).sort()).toEqual(["Ada", "Bo"]);
+      expect(new Set(both.map((record) => record.path)).size).toBe(2);
+      expect(new Set(both.map((record) => record.recordId)).size).toBe(2);
+    } finally {
+      await onMain.close();
+    }
+
+    // Records too large for the Collection are not added; the warning says so.
+    const wide = Array.from({ length: 32 }, (_, i) => `F${i}${"x".repeat(118)}`);
+    const tooWide = await open({
+      candidate: {
+        ...candidate,
+        capabilities: [{ ...candidate.capabilities[0]!, readFields: wide }],
+      } as typeof candidate,
+      collectionSchemaText: `${schema}${wide.map((name) => `  ${name}:\n    type: text\n`).join("")}`,
+      exampleData: true,
+    });
+    try {
+      expect(tooWide.seedDiagnostics).toEqual([
+        expect.objectContaining({
+          code: "example_data_skipped",
+          detail: "The made-up records do not fit this Collection.",
+        }),
+      ]);
+      expect(await records(tooWide)).toEqual([]);
+    } finally {
+      await tooWide.close();
+    }
+
+    // An app that reads no fields gets no made-up records, and no warning about their size.
+    const blind = await open({
+      candidate: {
+        ...candidate,
+        capabilities: [{ ...candidate.capabilities[0]!, readFields: [] }],
+      } as typeof candidate,
+      exampleData: true,
+    });
+    try {
+      expect(blind.seedDiagnostics).toEqual([]);
+    } finally {
+      await blind.close();
+    }
+
+    const examples = await open({ exampleData: true });
+    try {
+      expect(examples.seedDiagnostics).toEqual([]);
+      expect(await records(examples)).toEqual(
+        expect.arrayContaining([
+          { Name: "Example Name 1", Size: "S" },
+          { Name: "Example Name 2", Size: "M" },
+          { Name: "Example Name 3", Size: "S" },
+        ]),
+      );
+    } finally {
+      await examples.close();
+    }
+  });
+
+  it("makes up three rows per table through the generated add action, and says which tables it skipped", async () => {
+    const controller = new AbortController();
+    const f = (n: number) => uuid("c1000000", 10 + n);
+    const ITEMS = uuid("c1000000", 1);
+    const LINKED = uuid("c1000000", 2);
+    const NOTES = uuid("c1000000", 3);
+    const definition: DatasetDefinition = {
+      formatVersion: 1,
+      datasetId: uuid("c1000000", 0),
+      name: "Inventory",
+      schemaPath: "inventory/schema.sql",
+      operationsPath: "inventory/backend.ts",
+      tables: [
+        {
+          tableId: ITEMS,
+          name: "Items",
+          sqlName: "items",
+          primaryKey: "num",
+          fields: [
+            {
+              fieldId: f(1),
+              name: "Number",
+              sqlColumn: "num",
+              type: "number",
+              required: true,
+              unique: true,
+            },
+            {
+              fieldId: f(2),
+              name: "Title",
+              sqlColumn: "title",
+              type: "text",
+              required: true,
+              unique: false,
+            },
+            {
+              fieldId: f(3),
+              name: "Done",
+              sqlColumn: "done",
+              type: "checkbox",
+              required: false,
+              unique: false,
+            },
+            {
+              fieldId: f(4),
+              name: "Due",
+              sqlColumn: "due",
+              type: "date",
+              required: false,
+              unique: false,
+            },
+            {
+              fieldId: f(5),
+              name: "Status",
+              sqlColumn: "status",
+              type: "select",
+              required: true,
+              unique: false,
+              options: ["Open", "Closed"],
+            },
+            {
+              fieldId: f(6),
+              name: "Tags",
+              sqlColumn: "tags",
+              type: "multi-select",
+              required: false,
+              unique: false,
+              options: ["a", "b"],
+            },
+            {
+              fieldId: f(7),
+              name: "Link",
+              sqlColumn: "link",
+              type: "url",
+              required: false,
+              unique: false,
+            },
+            {
+              fieldId: f(8),
+              name: "Photo",
+              sqlColumn: "photo",
+              type: "attachment",
+              required: false,
+              unique: false,
+            },
+          ],
+        },
+        {
+          tableId: LINKED,
+          name: "Linked",
+          sqlName: "linked",
+          primaryKey: "id",
+          fields: [
+            {
+              fieldId: f(9),
+              name: "ID",
+              sqlColumn: "id",
+              type: "text",
+              required: true,
+              unique: true,
+              generated: "record-id",
+            },
+            {
+              fieldId: f(10),
+              name: "Item",
+              sqlColumn: "item",
+              type: "relation",
+              required: true,
+              unique: false,
+              relation: {
+                datasetId: uuid("c1000000", 0),
+                tableId: ITEMS,
+                fieldId: f(1),
+                many: false,
+              },
+            },
+          ],
+        },
+        {
+          tableId: NOTES,
+          name: "Notes",
+          sqlName: "notes",
+          primaryKey: "id",
+          fields: [
+            {
+              fieldId: f(31),
+              name: "ID",
+              sqlColumn: "id",
+              type: "text",
+              required: true,
+              unique: true,
+              generated: "record-id",
+            },
+            {
+              fieldId: f(32),
+              name: "Body",
+              sqlColumn: "body",
+              type: "text",
+              required: true,
+              unique: false,
+            },
+          ],
+        },
+      ],
+      operations: [
+        {
+          operationId: uuid("c1000000", 21),
+          name: "addItem",
+          label: "Add item",
+          tableId: ITEMS,
+          kind: "create",
+          access: "owner",
+          readOnly: false,
+          fieldIds: [1, 2, 3, 4, 5, 6, 7, 8].map(f),
+        },
+        {
+          operationId: uuid("c1000000", 22),
+          name: "listItems",
+          label: "Items",
+          tableId: ITEMS,
+          kind: "read",
+          access: "owner",
+          readOnly: true,
+          fieldIds: [1, 2, 3, 4, 5, 6, 7].map(f),
+        },
+        {
+          operationId: uuid("c1000000", 23),
+          name: "addLinked",
+          label: "Add link",
+          tableId: LINKED,
+          kind: "create",
+          access: "owner",
+          readOnly: false,
+          fieldIds: [f(10)],
+        },
+        {
+          operationId: uuid("c1000000", 24),
+          name: "addNote",
+          label: "Add note",
+          tableId: NOTES,
+          kind: "create",
+          access: "owner",
+          readOnly: false,
+          fieldIds: [f(32)],
+        },
+        {
+          operationId: uuid("c1000000", 25),
+          name: "listNotes",
+          label: "Notes",
+          tableId: NOTES,
+          kind: "read",
+          access: "owner",
+          readOnly: true,
+          fieldIds: [f(31), f(32)],
+        },
+      ],
+    };
+    const schemaSql = generateDatasetSchema(definition);
+    const operationSource = generateDatasetOperations(definition);
+    const revision: DatasetRevision = {
+      datasetId: definition.datasetId,
+      revision: 1,
+      revisionSha256: "0".repeat(64),
+      definitionSha256: sha(datasetDefinitionDigestContent(definition)),
+      schemaSha256: sha(schemaSql),
+      operationsSha256: sha(operationSource),
+      definition,
+    };
+    revision.revisionSha256 = sha(datasetRevisionDigestContent(revision));
+    const { candidate, files: built } = await prepare(controller.signal);
+    const inventory = {
+      ...candidate,
+      capabilities: [
+        {
+          kind: "dataset" as const,
+          datasetId: definition.datasetId,
+          revision: 1,
+          revisionSha256: revision.revisionSha256,
+          operationIds: [uuid("c1000000", 22), uuid("c1000000", 25)],
+          name: "Inventory",
+          operations: [
+            {
+              operationId: uuid("c1000000", 22),
+              name: "listItems",
+              access: "owner" as const,
+              readOnly: true,
+            },
+            {
+              operationId: uuid("c1000000", 25),
+              name: "listNotes",
+              access: "owner" as const,
+              readOnly: true,
+            },
+          ],
+        },
+      ],
+    };
+    const open = (
+      target: typeof candidate,
+      dataset: typeof approved,
+      member?: AppReadiness["members"][number],
+      seed?: Parameters<typeof createDryRunAppHost>[0]["seed"],
+    ) =>
+      createDryRunAppHost({
+        candidate: target,
+        files: built,
+        resolvedDatasets: new Map([[dataset.revision.datasetId, dataset]]),
+        datasetRuntime: {},
+        compileDataset: (src, path) => compileDatasetOperations(src, path),
+        signal: controller.signal,
+        assertCurrent: () => {},
+        exampleData: true,
+        ...(member ? { member } : {}),
+        ...(seed ? { seed } : {}),
+      });
+
+    const generated = { revision, schemaSql, operationSource, active: true };
+    const dryRun = await open(inventory, generated);
+    try {
+      expect(dryRun.seedDiagnostics).toEqual([
+        expect.objectContaining({
+          code: "example_data_skipped",
+          severity: "warning",
+          detail: 'Field "Item" in table "Linked" needs a real value.',
+        }),
+      ]);
+      expect(await list(dryRun, "listItems")).toEqual(
+        [1, 2, 3].map((n) => ({
+          id: n,
+          version: 1,
+          values: {
+            [f(1)]: n,
+            [f(2)]: `Example Title ${n}`,
+            [f(3)]: n !== 2,
+            [f(4)]: `2026-01-0${n}`,
+            [f(5)]: n === 2 ? "Closed" : "Open",
+            [f(6)]: [n === 2 ? "b" : "a"],
+            [f(7)]: `https://example.invalid/${n}`,
+          },
+        })),
+      );
+      expect(await list(dryRun, "listNotes")).toEqual(
+        [1, 2, 3].map((n) => ({
+          id: `example-${NOTES}-${n}`,
+          version: 1,
+          values: { [f(31)]: `example-${NOTES}-${n}`, [f(32)]: `Example Body ${n}` },
+        })),
+      );
+    } finally {
+      await dryRun.close();
+    }
+    // The same example rows, keys included, every time.
+    const again = await open(inventory, generated);
+    try {
+      expect(await list(again, "listNotes")).toEqual(
+        [1, 2, 3].map((n) => expect.objectContaining({ id: `example-${NOTES}-${n}` })),
+      );
+    } finally {
+      await again.close();
+    }
+
+    // Seed rows go in first. Example row 1 fits, row 2 collides, so the table gets no example rows.
+    const mine = await open(inventory, generated, undefined, [
+      {
+        kind: "invoke",
+        operation: "addItem",
+        input: { values: { [f(1)]: 2, [f(2)]: "Mine", [f(5)]: "Open" } },
+      },
+    ]);
+    try {
+      expect(mine.seedDiagnostics.map((diagnostic) => diagnostic.detail)).toEqual([
+        "addItem: A record already uses this value. Choose another value.",
+        'Field "Item" in table "Linked" needs a real value.',
+      ]);
+      expect(await list(mine, "listItems")).toEqual([
+        expect.objectContaining({ id: 2, values: expect.objectContaining({ [f(2)]: "Mine" }) }),
+      ]);
+      expect(await list(mine, "listNotes")).toHaveLength(3);
+    } finally {
+      await mine.close();
+    }
+
+    const viewer = {
+      memberId: "m1",
+      collections: [{ datasetId: definition.datasetId, access: "view", operations: ["listItems"] }],
+    } as unknown as AppReadiness["members"][number];
+    const asViewer = await open(inventory, generated, viewer);
+    await asViewer.close();
+    expect(asViewer.seedDiagnostics.map((entry) => entry.detail)).toEqual([
+      'Table "Items" has no add action to run.',
+      'Table "Linked" has no add action to run.',
+      'Table "Notes" has no add action to run.',
+    ]);
+
+    const custom = await open(readOnly(candidate), approved);
+    try {
+      expect(custom.seedDiagnostics).toEqual([
+        expect.objectContaining({
+          code: "example_data_skipped",
+          detail: 'Collection "Workshop" uses custom actions, so it gets no example rows.',
+        }),
+      ]);
+      expect(await list(custom, "listBookings")).toEqual([]);
+    } finally {
+      await custom.close();
     }
   });
 });

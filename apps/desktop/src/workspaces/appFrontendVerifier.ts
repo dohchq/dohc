@@ -14,9 +14,13 @@ import {
   OwnerAppPublicationRequest,
   OwnerAppPublicationResult,
   type AppFrontendDiagnostic,
+  type AppFrontendSeedStep,
   type AppReadiness,
 } from "@dohc/cli/app-publication";
-import { parseAppBackendInvokeRequest } from "@dohc/security-contract/app-backend";
+import {
+  parseAppBackendInvokeRequest,
+  parseAppBackendJson,
+} from "@dohc/security-contract/app-backend";
 import {
   APP_COLLECTION_MAX_SCHEMA_BYTES,
   compareAppCollectionPaths,
@@ -41,6 +45,7 @@ import type {
   runAppFrontendBrowserVerification,
 } from "../window/appFrontendVerifyBrowser";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
+import { datasetExamples, documentExamples, exampleDataSkipped } from "./dryRunExampleData";
 import {
   createLocalAppLaunchHost,
   LocalAppUnavailableError,
@@ -284,11 +289,12 @@ function readinessDiagnostic(
 const failedBeforeLaunch = (
   target: VerifyFrontendResult["target"],
   diagnostic: AppFrontendDiagnostic,
+  stage: "compile" | "runtime" = "compile",
 ) =>
   OwnerAppPublicationResult.parse({
     kind: "frontendVerified",
     ok: false,
-    stage: "compile",
+    stage,
     target,
     startupOk: false,
     stepsOk: false,
@@ -360,6 +366,7 @@ class DatasetCompileError extends Error {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
   }
 }
+class DryRunSeedError extends Error {}
 
 const rulesNotShared: AppFrontendDiagnostic = {
   code: "collection_rules_not_shared",
@@ -521,17 +528,27 @@ export async function verifyLocalAppFrontend(
       collectionSchemaText,
       member,
       collectHints: true,
+      ...(input.seed ? { seed: input.seed } : {}),
+      exampleData: input.exampleData === true,
+      timeoutMs: input.timeoutMs ?? 10_000,
     });
   } catch (error) {
-    if (!(error instanceof DatasetCompileError)) throw error;
+    if (!(error instanceof DatasetCompileError) && !(error instanceof DryRunSeedError)) throw error;
     current();
     const detail = scrub(error.message);
-    return failedBeforeLaunch(target, {
-      code: "dataset_binding_error",
-      severity: "error",
-      ...(detail ? { detail } : {}),
-      remedy: "Fix the Collection operations source or approval before verifying this app.",
-    });
+    const seed = error instanceof DryRunSeedError;
+    return failedBeforeLaunch(
+      target,
+      {
+        code: seed ? "seed_error" : "dataset_binding_error",
+        severity: "error",
+        ...(detail ? { detail } : {}),
+        remedy: seed
+          ? "Fix the seed step named above, or the Collection action it runs, and verify again."
+          : "Fix the Collection operations source or approval before verifying this app.",
+      },
+      seed ? "runtime" : "compile",
+    );
   }
   try {
     const report = await deps.runBrowser({
@@ -560,7 +577,14 @@ export async function verifyLocalAppFrontend(
         remedy:
           "Ask the workspace owner to verify the app if its Collection rules may have changed.",
       });
-    const diagnostics = [...report.diagnostics, ...outsideWarnings].slice(0, MAX_DIAGNOSTICS);
+    const diagnostics = [
+      ...report.diagnostics,
+      ...dryRun.seedDiagnostics.map(({ detail, ...entry }) => {
+        const clean = scrub(detail ?? "");
+        return clean ? { ...entry, detail: clean } : entry;
+      }),
+      ...outsideWarnings,
+    ].slice(0, MAX_DIAGNOSTICS);
     return OwnerAppPublicationResult.parse({
       kind: "frontendVerified",
       target,
@@ -592,6 +616,10 @@ export async function createDryRunAppHost(
     member?: AppReadiness["members"][number];
     /** Keep why backend calls failed, for a verification that reads them back. */
     collectHints?: boolean;
+    /** Rows to add to the temporary data before the app starts. */
+    seed?: readonly AppFrontendSeedStep[];
+    exampleData?: boolean;
+    timeoutMs?: number;
   },
 ) {
   const { candidate, files, resolvedDatasets, collectionSchemaText, member } = input;
@@ -716,8 +744,155 @@ export async function createDryRunAppHost(
     string,
     { payloadSha256: string; receipt: AppCollectionReceipt }
   >();
+  const heldFor = (datasetId: string) =>
+    member?.collections.find((entry) => entry.datasetId === datasetId);
 
   const datasetChangeListeners = new Set<() => void>();
+  async function runOp(
+    state: DryDatasetState,
+    operation: { name: string; operationId: string; readOnly: boolean },
+    held: ReturnType<typeof heldFor>,
+    operationInput: JsonValue,
+    signal: AbortSignal | undefined,
+    requestId = nextRequestId(),
+  ) {
+    const named = held
+      ? { access: held.access, helper: held.operations.length > 0 }
+      : input.datasetCaller?.(state.resolved.revision.datasetId);
+    const evaluated = await evaluateAppOperation(
+      {
+        source: state.compiledSource,
+        operation: operation.name,
+        caller: named
+          ? { kind: "named", userId: "verify-member", grantId: "verify-member-grant", ...named }
+          : { kind: "owner", userId: "verify-owner" },
+        input: operationInput,
+        nowMs: Date.now(),
+        requestId,
+        database: state.currentDb,
+        tables: state.resolved.revision.definition.tables.map((table) => table.sqlName),
+        readOnly: operation.readOnly,
+        files: [],
+        signal,
+      },
+      input.datasetRuntime,
+    );
+    const defined = state.resolved.revision.definition.operations.find(
+      (item) => item.operationId === operation.operationId,
+    );
+    const undoRefusal = defined?.reversedBy !== undefined && missingUndo(defined, evaluated.result);
+    if (undoRefusal) throw new AppBackendRuntimeError(undoRefusal);
+    if (!operation.readOnly && evaluated.changed) {
+      state.currentDb = evaluated.database;
+      state.dbRevision++;
+      for (const wake of [...datasetChangeListeners]) wake();
+    }
+    return evaluated.result;
+  }
+
+  // Seeded records use their own namespace, so an app's idempotencyKey never lands on one.
+  function dryRecord(key: string, fields: Record<string, unknown>, at: number, seeded = false) {
+    const derive = (label: string) =>
+      createHash("sha256")
+        .update(JSON.stringify([`dohc-verify-collection${seeded ? "-seed" : ""}-v1`, label, key]))
+        .digest();
+    const acceptanceId = `accepted_${derive("acceptance").toString("hex").slice(0, 32)}`;
+    const path = `${collectionCapability!.collectionPath}/${acceptanceId}.md`;
+    const bytes = new TextEncoder().encode(
+      `---\n${JSON.stringify({ ...fields, id: `rec_${base32(derive("record")).slice(0, 26)}`, created_at: at, acceptance_id: acceptanceId })}\n---\n`,
+    );
+    return { acceptanceId, path, bytes, derive };
+  }
+
+  // Seed rows go straight into the temporary data: any schema field, whatever the app may submit.
+  const seedCollection = collectionCapability && {
+    ...collectionCapability,
+    allowedFields: checkedCollection!.fields.map((field) => field.name),
+    requiredFields: [],
+  };
+  const seededAt = Date.UTC(2026, 0, 1);
+  const seedSignal =
+    input.seed?.length || input.exampleData
+      ? AbortSignal.any([input.signal, AbortSignal.timeout(input.timeoutMs ?? 10_000)])
+      : input.signal;
+  const seedDiagnostics: AppFrontendDiagnostic[] = [];
+  const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+  const canSeedOp = (datasetId: string, operation: { name: string; access: string }) => {
+    if (member) return Boolean(heldFor(datasetId)?.operations.includes(operation.name));
+    if (input.datasetCaller)
+      return operation.access !== "owner" && input.datasetCaller(datasetId).access === "edit";
+    return true;
+  };
+  for (const [index, step] of (input.seed ?? []).entries()) {
+    try {
+      if (step.kind === "invoke") {
+        const capability = selectDatasetCapability(datasetCapabilities, step.dataset);
+        const state = dryDatasets.get(capability.datasetId)!;
+        const operation = state.resolved.revision.definition.operations.find(
+          (entry) => entry.name === step.operation,
+        );
+        if (!operation || operation.readOnly)
+          throw new Error(`"${step.operation}" is not an action that adds or changes rows.`);
+        if (!canSeedOp(capability.datasetId, operation))
+          throw new Error(`This member cannot run "${operation.name}".`);
+        const json = parseAppBackendJson(step.input === undefined ? {} : step.input);
+        await runOp(state, operation, heldFor(capability.datasetId), json, seedSignal);
+      } else {
+        if (!seedCollection)
+          throw new Error("This app has no document Collection to add records to.");
+        const checked = validateAppCollectionCreateFields(
+          parseAppBackendJson(step.fields),
+          seedCollection,
+          checkedCollection!,
+        );
+        if (!checked.ok) throw new Error(checked.message);
+        dryRecords.push(dryRecord(`seed:${index}`, checked.value, seededAt, true));
+      }
+    } catch (error) {
+      input.signal.throwIfAborted();
+      throw new DryRunSeedError(`Seed step ${index + 1}: ${message(error)}`);
+    }
+  }
+  if (input.exampleData) {
+    for (const [datasetId, state] of dryDatasets) {
+      const held = heldFor(datasetId);
+      for (const example of datasetExamples(state.resolved, (op) => canSeedOp(datasetId, op))) {
+        if (typeof example === "string") {
+          seedDiagnostics.push(exampleDataSkipped(example));
+          continue;
+        }
+        const before = { db: state.currentDb, revision: state.dbRevision };
+        try {
+          for (const row of example.rows)
+            await runOp(state, example.operation, held, row.input, seedSignal, row.id);
+        } catch (error) {
+          input.signal.throwIfAborted();
+          state.currentDb = before.db;
+          state.dbRevision = before.revision;
+          seedDiagnostics.push(exampleDataSkipped(`${example.operation.name}: ${message(error)}`));
+        }
+      }
+    }
+    // An app that reads no fields could not show made-up records.
+    if (seedCollection && collectionCapability!.readFields.length) {
+      const schema = checkedCollection!;
+      const examples = documentExamples(schema, collectionCapability!);
+      const records = (typeof examples === "string" ? [] : examples).flatMap((fields, n) => {
+        const checked = validateAppCollectionCreateFields(fields, seedCollection, schema);
+        const record = checked.ok && dryRecord(`example:${n}`, checked.value, seededAt, true);
+        return record &&
+          projectAppCollectionRecord(record.path, record.bytes, seedCollection, schema)
+          ? [record]
+          : [];
+      });
+      if (typeof examples === "string") seedDiagnostics.push(exampleDataSkipped(examples));
+      else if (records.length < examples.length)
+        seedDiagnostics.push(exampleDataSkipped("The made-up records do not fit this Collection."));
+      else dryRecords.push(...records);
+    }
+  }
+  current();
+
   const assertSession = (id: string, rev: number) => {
     if (id !== publicationId || rev !== authorityRevision)
       throw new Error("Verification session ended.");
@@ -839,9 +1014,7 @@ export async function createDryRunAppHost(
             previewWrite ? PREVIEW_READ_ONLY : "This action is not approved for the app.",
           );
         }
-        const held = member?.collections.find(
-          (entry) => entry.datasetId === selectedCapability.datasetId,
-        );
+        const held = heldFor(selectedCapability.datasetId);
         if (member && !held?.operations.includes(operation.name)) {
           failBackend(
             "backend.invoke",
@@ -900,57 +1073,8 @@ export async function createDryRunAppHost(
               return { ...existing.response, replayed: true };
             }
             try {
-              const evaluated = await evaluateAppOperation(
-                {
-                  source: datasetState.compiledSource,
-                  operation: operation.name,
-                  caller: held
-                    ? {
-                        kind: "named",
-                        userId: "verify-member",
-                        grantId: "verify-member-grant",
-                        access: held.access,
-                        helper: held.operations.length > 0,
-                      }
-                    : input.datasetCaller
-                      ? {
-                          kind: "named",
-                          userId: "verify-member",
-                          grantId: "verify-member-grant",
-                          ...input.datasetCaller(selectedCapability.datasetId),
-                        }
-                      : { kind: "owner", userId: "verify-owner" },
-                  input: parsed.input,
-                  nowMs: Date.now(),
-                  requestId: nextRequestId(),
-                  database: datasetState.currentDb,
-                  tables: datasetState.resolved.revision.definition.tables.map(
-                    (table) => table.sqlName,
-                  ),
-                  readOnly: operation.readOnly,
-                  files: [],
-                  signal,
-                },
-                input.datasetRuntime,
-              );
-              const definedOperation = datasetState.resolved.revision.definition.operations.find(
-                (item) => item.operationId === operation.operationId,
-              );
-              const undoRefusal =
-                definedOperation?.reversedBy !== undefined
-                  ? missingUndo(definedOperation, evaluated.result)
-                  : null;
-              if (undoRefusal) throw new AppBackendRuntimeError(undoRefusal);
-              if (!operation.readOnly && evaluated.changed) {
-                datasetState.currentDb = evaluated.database;
-                datasetState.dbRevision++;
-                for (const wake of [...datasetChangeListeners]) wake();
-              }
-              const response = {
-                result: evaluated.result,
-                revision: datasetState.dbRevision,
-                replayed: false,
-              };
+              const result = await runOp(datasetState, operation, held, parsed.input, signal);
+              const response = { result, revision: datasetState.dbRevision, replayed: false };
               if (!operation.readOnly && datasetState.receipts.size < 256)
                 datasetState.receipts.set(receiptKey, { payloadSha256: payloadHash, response });
               return response;
@@ -1053,19 +1177,10 @@ export async function createDryRunAppHost(
             checked.message,
           );
         }
-        const derive = (label: string) =>
-          createHash("sha256")
-            .update(JSON.stringify(["dohc-verify-collection-v1", label, parsed.idempotencyKey]))
-            .digest();
-        const acceptanceId = `accepted_${derive("acceptance").toString("hex").slice(0, 32)}`;
         const createdAt = Date.now();
-        const path = `${collectionCapability!.collectionPath}/${acceptanceId}.md`;
-        dryRecords.push({
-          path,
-          bytes: new TextEncoder().encode(
-            `---\n${JSON.stringify({ ...checked.value, id: `rec_${base32(derive("record")).slice(0, 26)}`, created_at: createdAt, acceptance_id: acceptanceId })}\n---\n`,
-          ),
-        });
+        const record = dryRecord(parsed.idempotencyKey, checked.value, createdAt);
+        dryRecords.push(record);
+        const { acceptanceId, path, derive } = record;
         const receipt: AppCollectionReceipt = {
           kind: "accepted",
           acceptanceId,
@@ -1097,6 +1212,7 @@ export async function createDryRunAppHost(
     host,
     publicationId,
     consumeBackendHint,
+    seedDiagnostics,
     async close() {
       datasetChangeListeners.clear();
       input.signal.removeEventListener("abort", abortLifetime);

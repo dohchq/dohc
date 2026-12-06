@@ -5087,6 +5087,62 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 128
+                  },
+                  "seed": {
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "invoke"
+                            },
+                            "dataset": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "operation": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+                            },
+                            "input": {}
+                          },
+                          "required": [
+                            "kind",
+                            "operation"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "record"
+                            },
+                            "fields": {
+                              "type": "object",
+                              "propertyNames": {
+                                "type": "string"
+                              },
+                              "additionalProperties": {}
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "fields"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "exampleData": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -9566,6 +9622,62 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 128
+                  },
+                  "seed": {
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "invoke"
+                            },
+                            "dataset": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "operation": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+                            },
+                            "input": {}
+                          },
+                          "required": [
+                            "kind",
+                            "operation"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "record"
+                            },
+                            "fields": {
+                              "type": "object",
+                              "propertyNames": {
+                                "type": "string"
+                              },
+                              "additionalProperties": {}
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "fields"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "exampleData": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -12822,6 +12934,62 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 128
+                  },
+                  "seed": {
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "invoke"
+                            },
+                            "dataset": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "operation": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+                            },
+                            "input": {}
+                          },
+                          "required": [
+                            "kind",
+                            "operation"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "record"
+                            },
+                            "fields": {
+                              "type": "object",
+                              "propertyNames": {
+                                "type": "string"
+                              },
+                              "additionalProperties": {}
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "fields"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "exampleData": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -16544,6 +16712,62 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 128
+                  },
+                  "seed": {
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "invoke"
+                            },
+                            "dataset": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "operation": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+                            },
+                            "input": {}
+                          },
+                          "required": [
+                            "kind",
+                            "operation"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "record"
+                            },
+                            "fields": {
+                              "type": "object",
+                              "propertyNames": {
+                                "type": "string"
+                              },
+                              "additionalProperties": {}
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "fields"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "exampleData": {
+                    "type": "boolean"
                   }
                 },
                 "required": [

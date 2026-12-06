@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseAppBackendJson } from "@dohc/security-contract/app-backend";
 import { parseAppCollectionCapability } from "@dohc/security-contract/app-publication";
 import { SECRET_PREFIXES } from "@dohc/security-contract/secret-prefix";
 import {
@@ -272,6 +273,18 @@ const AppFrontendStep = z.discriminatedUnion("kind", [
     })
     .strict(),
 ]);
+const APP_VERIFY_SEED_BYTES = 256 * 1024;
+const AppFrontendSeedStep = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("invoke"),
+      dataset: z.string().min(1).max(64).optional(),
+      operation: APP_VERIFY_OPERATION_NAME,
+      input: z.unknown().optional(),
+    })
+    .strict(),
+  z.object({ kind: z.literal("record"), fields: z.record(z.string(), z.unknown()) }).strict(),
+]);
 export const AppFrontendBrokerCall = z
   .object({
     op: APP_VERIFY_BROKER_OP,
@@ -333,6 +346,8 @@ export const AppFrontendDiagnostic = z
       "collection_rules_unavailable",
       "collection_rules_not_shared",
       "collection_rules_as_shared",
+      "seed_error",
+      "example_data_skipped",
     ]),
     severity: z.enum(["error", "warning"]),
     detail: z.string().min(1).max(240).optional(),
@@ -358,6 +373,7 @@ export const AppFrontendStepResult = z
   .strict();
 export type AppFrontendBackendExpectation = z.infer<typeof AppFrontendBackendExpectation>;
 export type AppFrontendStep = z.infer<typeof AppFrontendStep>;
+export type AppFrontendSeedStep = z.infer<typeof AppFrontendSeedStep>;
 export type AppFrontendBrokerCall = z.infer<typeof AppFrontendBrokerCall>;
 export type AppFrontendDiagnostic = z.infer<typeof AppFrontendDiagnostic>;
 export type AppFrontendStepResult = z.infer<typeof AppFrontendStepResult>;
@@ -373,6 +389,18 @@ const APP_PUBLICATION_REQUEST_OPTIONS = [
     expectStartupBackend: z.array(AppFrontendBackendExpectation).max(8).optional(),
     steps: z.array(AppFrontendStep).max(20).optional(),
     timeoutMs: z.number().int().min(1000).max(30_000).optional(),
+    seed: z
+      .array(AppFrontendSeedStep)
+      .max(50)
+      .refine((seed) => {
+        try {
+          return !!parseAppBackendJson(seed, APP_VERIFY_SEED_BYTES);
+        } catch {
+          return false;
+        }
+      }, `Keep "seed" under ${APP_VERIFY_SEED_BYTES} bytes of plain JSON.`)
+      .optional(),
+    exampleData: z.boolean().optional(),
   })
     .refine(
       (value) => (value.appRoot !== undefined) !== (value.publicationId !== undefined),

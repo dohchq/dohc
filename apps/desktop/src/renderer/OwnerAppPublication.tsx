@@ -603,12 +603,15 @@ function PublicationDialog(
     localNotice.current = null;
     setLocalFailure(null);
     setPreviewFailed(null);
+    setPreviewNotes([]);
   };
   const [approveFailed, setApproveFailed] = useState<string | null>(null);
   // Opening an approved app in the browser failed. It shows here while the dialog is open, and goes to Notices when it closes.
   const [openFailed, setOpenFailed] = useState<string | null>(null);
   const openFailure = useRef<{ publicationId: string; cause: unknown } | null>(null);
   const [previewFailed, setPreviewFailed] = useState<string | null>(null);
+  const [exampleData, setExampleData] = useState(false);
+  const [previewNotes, setPreviewNotes] = useState<string[]>([]);
   // The preview this dialog opened. It closes with the dialog or its candidate, so it never outlives the review.
   const previewId = useRef<string | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
@@ -655,6 +658,7 @@ function PublicationDialog(
   const title = props.title || folder;
   const closePreview = () => {
     const shown = previewId.current;
+    setPreviewNotes([]);
     if (!shown) return;
     previewId.current = null;
     void api
@@ -1067,18 +1071,21 @@ function PublicationDialog(
     const mine = ++request.current;
     setBusy("preview");
     setPreviewFailed(null);
+    setPreviewNotes([]);
     const id = previewId.current ?? (previewId.current = crypto.randomUUID());
     // A window title is one line of at most 200 characters.
     const line = Array.from(title.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").trim())
       .slice(0, 200)
       .join("");
     try {
-      await api.appPreview({
+      const { notes } = await api.appPreview({
         ...target,
         workspaceId: props.workspaceId,
         previewId: id,
         ...(line ? { title: line } : {}),
+        ...(exampleData ? { exampleData: true } : {}),
       });
+      if (alive.current && mine === request.current) setPreviewNotes(notes ?? []);
     } catch (cause) {
       if (!alive.current || mine !== request.current) return;
       setPreviewFailed(ipcErrorMessage(cause, "dohc could not open a preview of this app."));
@@ -1086,6 +1093,18 @@ function PublicationDialog(
       if (alive.current && mine === request.current) setBusy(null);
     }
   };
+  const exampleDataBox = (
+    <label className="flex items-center gap-2 text-[13px] text-ink">
+      <input
+        type="checkbox"
+        data-testid="app-publication-preview-example-data"
+        checked={exampleData}
+        disabled={!!busy || responsesBusy}
+        onChange={(event) => setExampleData(event.target.checked)}
+      />
+      With example data
+    </label>
+  );
   const previewButton = (target: Parameters<typeof openPreview>[0] | null, disabled: boolean) => (
     <SecondaryButton
       data-testid="app-publication-preview"
@@ -1100,6 +1119,12 @@ function PublicationDialog(
   const previewFailure = previewFailed !== null && (
     <p role="alert" title={previewFailed} className="m-0 text-right text-[13px] text-danger">
       {previewFailed}
+    </p>
+  );
+  // Why the preview's example data left some out.
+  const previewNote = previewNotes.length > 0 && (
+    <p role="status" className="m-0 text-right text-[13px] text-warning">
+      {previewNotes.join(" ")}
     </p>
   );
 
@@ -2000,6 +2025,7 @@ function PublicationDialog(
                   </p>
                 ) : null}
                 {previewFailure}
+                {previewNote}
                 <footer className="flex items-center gap-2">
                   <SecondaryButton
                     data-testid="staged-app-discard"
@@ -2010,6 +2036,7 @@ function PublicationDialog(
                     {busy === "withdraw" ? "Discarding…" : "Discard"}
                   </SecondaryButton>
                   <span className="flex-1" />
+                  {staged.capabilities.length > 0 && exampleDataBox}
                   {previewButton(
                     {
                       action: "openStaged",
@@ -2272,6 +2299,7 @@ function PublicationDialog(
                   </p>
                 ) : null}
                 {previewFailure}
+                {previewNote}
                 <footer className="flex items-center gap-2">
                   {approval ? (
                     <SecondaryButton
@@ -2303,6 +2331,7 @@ function PublicationDialog(
                     </>
                   ) : (
                     <>
+                      {!!localCandidate?.capabilities.length && exampleDataBox}
                       {previewButton(
                         localCandidate && {
                           action: "openLocal",
