@@ -903,7 +903,8 @@ function App() {
     }
     // While carrying, a click on water walks to the edge and throws; a click by a place puts the thing there.
     const held = g.heldThing();
-    mark(g, hit.tile, g.walkTo(hit.tile, held && g.placesAt(hit.tile) ? () => g.interact() : null));
+    const walked = g.walkTo(hit.tile, held && g.placesAt(hit.tile) ? () => g.interact() : null);
+    mark(g, hit.tile, walked || g.throwToward(hit.tile));
   };
 
   // Where a click sends you, or a shake where it can't.

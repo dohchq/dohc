@@ -681,6 +681,18 @@ describe("Workshop Island visitor", () => {
     expect(game.visitor.crossing?.boat).toBe(raft);
   });
 
+  it("throws toward a click far out on the water, from the nearest edge", () => {
+    const things = seeds().map((thing) => (thing.line === 2 ? { ...thing, where: "pack" } : thing));
+    let ledger: Thing[] = things;
+    const game = new Game(things, world, {
+      send: async (write) => void (ledger = applyWrite(ledger, write)),
+      read: async () => ledger,
+    });
+    expect(game.throwToward({ x: 7, y: 30 })).toBe(true);
+    for (let now = 0; now < 8000 && game.heldThing(); now += 16) game.update(now, 16);
+    expect(game.heldThing()).toBeUndefined();
+  });
+
   it("walks onto a stepping stone with a click, rather than dropping what it carries", () => {
     const things = seeds().map((thing) =>
       thing.line === LINES.tree ? { ...thing, word: "stone", where: "stream" } : thing,

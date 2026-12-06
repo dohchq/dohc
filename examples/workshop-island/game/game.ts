@@ -1,9 +1,11 @@
 import { settle } from "./laws.ts";
 import {
   GATE_TILE,
+  HEIGHT,
   LANDINGS,
   SPOT_TILES,
   TILE,
+  WIDTH,
   findPath,
   insideWorkshop,
   platformSpotAt,
@@ -381,6 +383,32 @@ export class Game {
       v.arrival = null;
     }
     return true;
+  }
+
+  // A click on water out of reach while carrying: walk to the nearest edge of that water you can get to, and throw.
+  throwToward(goal: Tile): boolean {
+    const water = waterAt(goal.x, goal.y);
+    if (!water || !this.heldThing()) return false;
+    const ground = this.island.ground;
+    const edges: { stand: Tile; face: Tile; distance: number }[] = [];
+    for (let y = 0; y < HEIGHT; y++)
+      for (let x = 0; x < WIDTH; x++) {
+        if (!walkable(x, y, ground)) continue;
+        for (const face of neighbours({ x, y }))
+          if (waterAt(face.x, face.y) === water && !walkable(face.x, face.y, ground))
+            edges.push({
+              stand: { x, y },
+              face,
+              distance: Math.hypot(face.x - goal.x, face.y - goal.y),
+            });
+      }
+    edges.sort((a, b) => a.distance - b.distance);
+    const edge = edges.find((each) => findPath(this.visitor.tile, each.stand, ground) !== null);
+    if (!edge) return false;
+    return this.walkTo(edge.stand, () => {
+      this.faceToward(edge.face);
+      this.interact();
+    });
   }
 
   // A click while carrying puts the thing down only where it can go: in water, on a place things are kept, or on
