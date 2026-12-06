@@ -1,4 +1,5 @@
 import { syncStatusWords } from "@dohc/interface-words/notices";
+import { useAnimatedHeaderHeight } from "expo-router/native-stack";
 import {
   useCallback,
   useEffect,
@@ -10,6 +11,7 @@ import {
 } from "react";
 import {
   AccessibilityInfo,
+  Animated,
   StyleSheet,
   View,
   useWindowDimensions,
@@ -52,6 +54,9 @@ export function useSyncBandHost({
   opened: boolean;
   record?: BandRecord;
 }): SyncBandHost {
+  // Where the bar ends, on the UI thread, for Android, where the screen places the band itself. On iOS the native
+  // host places it.
+  const barBottom = useAnimatedHeaderHeight();
   // The band's geometry, measured before it shows: its height, by a hidden copy of the band for the problem it shows,
   // and on iOS the capped form's measures, by a second copy. The band and the space the list keeps for it both use that
   // height, so no row is ever under the band. Once the band shows, a change of Text Size, width or problem keeps the last
@@ -152,9 +157,18 @@ export function useSyncBandHost({
 
   const band =
     ready && shownProblem ? (
-      <View testID="sync-band-area" style={[styles.band, { height: bandHeight }]}>
-        <SyncBand problem={shownProblem} lines={nativeBarBand ? capped?.lines : undefined} />
-      </View>
+      nativeBarBand ? (
+        <View testID="sync-band-area" style={[styles.band, { height: bandHeight }]}>
+          <SyncBand problem={shownProblem} lines={capped?.lines} />
+        </View>
+      ) : (
+        <Animated.View
+          testID="sync-band-area"
+          style={[styles.band, { height: bandHeight, transform: [{ translateY: barBottom }] }]}
+        >
+          <SyncBand problem={shownProblem} />
+        </Animated.View>
+      )
     ) : null;
   const measurers = (
     <>

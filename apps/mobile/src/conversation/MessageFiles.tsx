@@ -94,6 +94,7 @@ function FileButton({ file, theme }: { file: LinkedFile; theme: Theme }) {
   return (
     <RipplePressable
       radius={8}
+      clipStyle={styles.buttonClip}
       onPress={open}
       android_ripple={ripple(theme)}
       accessibilityRole="button"
@@ -169,6 +170,7 @@ export function FilePicture({ path, theme }: { path: string; theme: Theme }) {
 const styles = StyleSheet.create({
   chip: { fontWeight: "500" },
   buttons: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginVertical: 4 },
+  buttonClip: { maxWidth: "100%" },
   button: {
     flexDirection: "row",
     alignItems: "center",

@@ -1,6 +1,6 @@
 import { documentWords } from "@dohc/interface-words/documents";
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
-import { AlertTriangle, Check, EllipsisVertical, MessageSquare } from "lucide-react-native";
+import { AlertTriangle, Check, EllipsisVertical } from "lucide-react-native";
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { PixelRatio, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { Directory, File, Paths } from "expo-file-system";
@@ -340,18 +340,11 @@ export function SamplePage() {
                   typing ? (
                     <HeaderButton label="Done" onPress={endEditing} />
                   ) : (
-                    <View style={{ flexDirection: "row", alignItems: "center" }}>
-                      <HeaderButton
-                        icon={MessageSquare}
-                        label={documentWords.openChat(name)}
-                        onPress={() => router.back()}
-                      />
-                      <HeaderButton
-                        icon={copied ? Check : EllipsisVertical}
-                        label={documentWords.documentActions}
-                        onPress={() => void documentActions({ copyMarkdown })}
-                      />
-                    </View>
+                    <HeaderButton
+                      icon={copied ? Check : EllipsisVertical}
+                      label={documentWords.documentActions}
+                      onPress={() => void documentActions({ copyMarkdown })}
+                    />
                   )
               : undefined,
         }}

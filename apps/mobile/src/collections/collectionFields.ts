@@ -171,15 +171,20 @@ export function dayOf(date: Date): string {
 }
 
 /**
- * Android's MaterialDatePicker reads its initial selection timestamp in UTC while returning the
- * chosen date in local time. Converting the local calendar date to UTC midnight keeps the picker
- * aligned with `date` in every timezone (avoiding an off-by-one day east of UTC).
+ * Android's MaterialDatePicker reads its initial selection timestamp in UTC. Pairing `materialPickerDate`
+ * with `timeZoneName: "UTC"` and `utcDayOf` avoids both east-of-UTC off-by-one shifts and DST gap rollovers.
  */
 export function materialPickerDate(date: Date): Date {
   const utc = new Date(0);
   // setUTCFullYear, unlike Date.UTC, keeps years before 100.
   utc.setUTCFullYear(date.getFullYear(), date.getMonth(), date.getDate());
   return utc;
+}
+
+/** The UTC calendar day a UTC-pinned picker returned, as a date field stores it. */
+export function utcDayOf(date: Date): string {
+  const pad = (part: number, width = 2) => String(part).padStart(width, "0");
+  return `${pad(date.getUTCFullYear(), 4)}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
 }
 
 export type Draft = string | boolean | readonly RecordId[];

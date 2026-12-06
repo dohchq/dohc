@@ -18,7 +18,6 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { ProblemLine } from "../account/ProblemLine";
@@ -299,14 +298,12 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
                 ) : (
                   <Pressable
                     onPress={() =>
-                      Platform.OS === "android"
-                        ? removeRecord(item)
-                        : void choose({
-                            title: item.title,
-                            options: [{ label: confirmWords.delete, destructive: true }],
-                          }).then((idx) => {
-                            if (idx === 0) removeRecord(item);
-                          })
+                      void choose({
+                        title: item.title,
+                        options: [{ label: confirmWords.delete, destructive: true }],
+                      }).then((idx) => {
+                        if (idx === 0) removeRecord(item);
+                      })
                     }
                     android_ripple={ripple(theme, true)}
                     style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
@@ -497,48 +494,44 @@ function CreateNameSheet(props: {
       savingLabel={collectionWords.creating}
       actionLabel={collectionWords.create}
       dirty={name !== ""}
+      avoidKeyboard
       onClose={props.onClose}
       onAction={() => void run()}
     >
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === "android" ? "padding" : undefined}
+      <ScrollView
+        contentContainerStyle={styles.form}
+        keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
       >
-        <ScrollView
-          contentContainerStyle={styles.form}
-          keyboardShouldPersistTaps="handled"
-          automaticallyAdjustKeyboardInsets
-        >
-          <TextInput
-            value={name}
-            onChangeText={(next) => {
-              setName(next);
-              setError(null);
-              requestId.current = null;
-            }}
-            placeholder={props.placeholder}
-            placeholderTextColor={theme.subtle}
-            editable={!saving}
-            autoFocus
-            returnKeyType="done"
-            onSubmitEditing={() => void run()}
-            accessibilityLabel={props.title}
-            style={[
-              styles.input,
-              {
-                color: theme.ink,
-                backgroundColor: theme.panel,
-                borderColor: error ? theme.danger : theme.line,
-              },
-            ]}
-          />
-          {error ? (
-            <Text style={[styles.fieldError, { color: theme.danger }]} accessibilityRole="alert">
-              {error}
-            </Text>
-          ) : null}
-        </ScrollView>
-      </KeyboardAvoidingView>
+        <TextInput
+          value={name}
+          onChangeText={(next) => {
+            setName(next);
+            setError(null);
+            requestId.current = null;
+          }}
+          placeholder={props.placeholder}
+          placeholderTextColor={theme.subtle}
+          editable={!saving}
+          autoFocus
+          returnKeyType="done"
+          onSubmitEditing={() => void run()}
+          accessibilityLabel={props.title}
+          style={[
+            styles.input,
+            {
+              color: theme.ink,
+              backgroundColor: theme.panel,
+              borderColor: error ? theme.danger : theme.line,
+            },
+          ]}
+        />
+        {error ? (
+          <Text style={[styles.fieldError, { color: theme.danger }]} accessibilityRole="alert">
+            {error}
+          </Text>
+        ) : null}
+      </ScrollView>
     </SheetModal>
   );
 }
@@ -646,6 +639,7 @@ function PropertyEditorBody(props: {
       savingLabel={collectionWords.saving}
       actionLabel={collectionWords.save}
       dirty={JSON.stringify(draft) !== opened}
+      avoidKeyboard={field.type !== "relation"}
       onClose={onClose}
       onAction={() => commit()}
       onShow={() => setModalShown(true)}
@@ -674,32 +668,27 @@ function PropertyEditorBody(props: {
           />
         </>
       ) : (
-        <KeyboardAvoidingView
-          style={styles.flex}
-          behavior={Platform.OS === "android" ? "padding" : undefined}
+        <ScrollView
+          contentContainerStyle={styles.form}
+          keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets
         >
-          <ScrollView
-            contentContainerStyle={styles.form}
-            keyboardShouldPersistTaps="handled"
-            automaticallyAdjustKeyboardInsets
-          >
-            <FieldInput
-              field={fieldSpec(field)}
-              draft={draft}
-              onChange={(next) => {
-                setDraft(next);
-                setLocalError(null);
-              }}
-              onSubmit={() => commit()}
-              inlineDate
-              deferAutoOpenDate={!modalShown}
-              autoFocus
-              disabled={saving}
-              error={shownError}
-              onClearDate={value === null || value === "" ? null : () => commit("")}
-            />
-          </ScrollView>
-        </KeyboardAvoidingView>
+          <FieldInput
+            field={fieldSpec(field)}
+            draft={draft}
+            onChange={(next) => {
+              setDraft(next);
+              setLocalError(null);
+            }}
+            onSubmit={() => commit()}
+            inlineDate
+            deferAutoOpenDate={!modalShown}
+            autoFocus
+            disabled={saving}
+            error={shownError}
+            onClearDate={value === null || value === "" ? null : () => commit("")}
+          />
+        </ScrollView>
       )}
     </SheetModal>
   );

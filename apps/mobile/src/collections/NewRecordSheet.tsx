@@ -263,6 +263,7 @@ export function NewRecordSheet(props: {
             <KeyboardAvoidingView
               style={styles.sheet}
               behavior={Platform.OS === "android" ? "padding" : undefined}
+              automaticOffset
             >
               <ScrollView
                 contentContainerStyle={styles.form}

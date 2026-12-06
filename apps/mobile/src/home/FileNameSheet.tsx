@@ -15,6 +15,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { useBackCloses } from "../backCloses";
@@ -459,6 +460,7 @@ export function SheetModal(props: {
   readonly onClose: () => void;
   readonly onAction?: () => void;
   readonly onShow?: () => void;
+  readonly avoidKeyboard?: boolean;
   readonly children: ReactNode;
 }) {
   const theme = useTheme();
@@ -534,7 +536,13 @@ export function SheetModal(props: {
               <View style={styles.side} />
             )}
           </View>
-          {props.children}
+          {props.avoidKeyboard && Platform.OS === "android" ? (
+            <KeyboardAvoidingView style={styles.sheet} behavior="padding" automaticOffset>
+              {props.children}
+            </KeyboardAvoidingView>
+          ) : (
+            props.children
+          )}
         </View>
       ) : null}
     </Modal>
@@ -608,6 +616,7 @@ export function FileNameSheet(props: {
       savingLabel={savingLabel}
       actionLabel={mode === "create" ? documentWords.create : documentWords.save}
       dirty={name !== initialName}
+      avoidKeyboard
       onClose={onClose}
       onAction={() => void submit()}
     >

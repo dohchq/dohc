@@ -146,6 +146,7 @@ export function SearchScreen() {
   return (
     <KeyboardAvoidingView
       behavior={Platform.OS === "android" ? "padding" : undefined}
+      automaticOffset
       style={[styles.screen, { backgroundColor: theme.bg }]}
     >
       <Stack.Screen

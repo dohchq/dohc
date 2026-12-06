@@ -13,6 +13,7 @@ import {
   shownValue,
   supportsSearch,
   supportsSort,
+  utcDayOf,
   valueOf,
 } from "./collectionFields";
 
@@ -65,6 +66,11 @@ describe("a field's value", () => {
     expect(utc.getUTCMonth()).toBe(7);
     expect(utc.getUTCDate()).toBe(15);
     expect(utc.getUTCHours()).toBe(0);
+    expect(utcDayOf(utc)).toBe("2026-08-15");
+
+    const dstDay = dateOf("2026-03-28");
+    expect(dstDay).not.toBeNull();
+    expect(utcDayOf(materialPickerDate(dstDay!))).toBe("2026-03-28");
 
     const early = dateOf("0099-01-02");
     expect(early).not.toBeNull();
@@ -72,6 +78,7 @@ describe("a field's value", () => {
     expect(earlyUtc.getUTCFullYear()).toBe(99);
     expect(earlyUtc.getUTCMonth()).toBe(0);
     expect(earlyUtc.getUTCDate()).toBe(2);
+    expect(utcDayOf(earlyUtc)).toBe("0099-01-02");
   });
 
   it("shows a web address as a link, a relation by resolved labels or raw IDs, and an attachment by its file's name", () => {

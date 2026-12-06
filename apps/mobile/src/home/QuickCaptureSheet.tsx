@@ -2,8 +2,7 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import { MAX_INBOX_TITLE_CHARS, validateInboxUrl } from "@dohc/workspace-contracts/inbox";
 import { haptics } from "../haptics";
 import { useEffect, useRef, useState } from "react";
-import { Platform, ScrollView, StyleSheet, Text, TextInput } from "react-native";
-import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import { ScrollView, StyleSheet, Text, TextInput } from "react-native";
 import { TOUCH } from "../touch";
 import { useAccount } from "../account/AccountProvider";
 import {
@@ -109,76 +108,71 @@ export function QuickCaptureSheet(props: {
         title !== (draft?.title ?? "") ||
         link !== (draft?.url ?? "")
       }
+      avoidKeyboard
       onClose={onClose}
       onAction={() => void submit()}
     >
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === "android" ? "padding" : undefined}
+      <ScrollView
+        contentContainerStyle={styles.form}
+        keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
       >
-        <ScrollView
-          contentContainerStyle={styles.form}
-          keyboardShouldPersistTaps="handled"
-          automaticallyAdjustKeyboardInsets
-        >
-          <Text style={[styles.label, { color: theme.muted }]}>
-            {workspaceWords.captureNoteLabel}
+        <Text style={[styles.label, { color: theme.muted }]}>
+          {workspaceWords.captureNoteLabel}
+        </Text>
+        <TextInput
+          value={note}
+          onChangeText={edit(setNote)}
+          placeholder={workspaceWords.captureNotePlaceholder}
+          placeholderTextColor={theme.subtle}
+          editable={!saving}
+          autoFocus
+          multiline
+          textAlignVertical="top"
+          accessibilityLabel={workspaceWords.captureNoteLabel}
+          style={[inputStyle, styles.multiline]}
+        />
+        <Text style={[styles.label, { color: theme.muted }]}>
+          {workspaceWords.captureTitleLabel}
+        </Text>
+        <TextInput
+          value={title}
+          onChangeText={edit(setTitle)}
+          placeholder={workspaceWords.captureTitlePlaceholder}
+          placeholderTextColor={theme.subtle}
+          editable={!saving}
+          returnKeyType="next"
+          accessibilityLabel={workspaceWords.captureTitleLabel}
+          style={inputStyle}
+        />
+        <Text style={[styles.label, { color: theme.muted }]}>
+          {workspaceWords.captureLinkLabel}
+        </Text>
+        <TextInput
+          value={link}
+          onChangeText={edit(setLink)}
+          placeholder={workspaceWords.captureLinkPlaceholder}
+          placeholderTextColor={theme.subtle}
+          editable={!saving}
+          keyboardType="url"
+          autoCapitalize="none"
+          autoCorrect={false}
+          returnKeyType="done"
+          onSubmitEditing={() => void submit()}
+          accessibilityLabel={workspaceWords.captureLinkLabel}
+          style={inputStyle}
+        />
+        {error ? (
+          <Text style={[styles.error, { color: theme.danger }]} accessibilityRole="alert">
+            {error}
           </Text>
-          <TextInput
-            value={note}
-            onChangeText={edit(setNote)}
-            placeholder={workspaceWords.captureNotePlaceholder}
-            placeholderTextColor={theme.subtle}
-            editable={!saving}
-            autoFocus
-            multiline
-            textAlignVertical="top"
-            accessibilityLabel={workspaceWords.captureNoteLabel}
-            style={[inputStyle, styles.multiline]}
-          />
-          <Text style={[styles.label, { color: theme.muted }]}>
-            {workspaceWords.captureTitleLabel}
-          </Text>
-          <TextInput
-            value={title}
-            onChangeText={edit(setTitle)}
-            placeholder={workspaceWords.captureTitlePlaceholder}
-            placeholderTextColor={theme.subtle}
-            editable={!saving}
-            returnKeyType="next"
-            accessibilityLabel={workspaceWords.captureTitleLabel}
-            style={inputStyle}
-          />
-          <Text style={[styles.label, { color: theme.muted }]}>
-            {workspaceWords.captureLinkLabel}
-          </Text>
-          <TextInput
-            value={link}
-            onChangeText={edit(setLink)}
-            placeholder={workspaceWords.captureLinkPlaceholder}
-            placeholderTextColor={theme.subtle}
-            editable={!saving}
-            keyboardType="url"
-            autoCapitalize="none"
-            autoCorrect={false}
-            returnKeyType="done"
-            onSubmitEditing={() => void submit()}
-            accessibilityLabel={workspaceWords.captureLinkLabel}
-            style={inputStyle}
-          />
-          {error ? (
-            <Text style={[styles.error, { color: theme.danger }]} accessibilityRole="alert">
-              {error}
-            </Text>
-          ) : null}
-        </ScrollView>
-      </KeyboardAvoidingView>
+        ) : null}
+      </ScrollView>
     </SheetModal>
   );
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
   form: { padding: 16, gap: 10, paddingBottom: 48 },
   label: { fontSize: 13, fontWeight: "600", marginTop: 4 },
   input: {

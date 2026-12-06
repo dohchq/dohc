@@ -190,6 +190,7 @@ function Editor(props: {
     <KeyboardAvoidingView
       style={{ flex: 1, backgroundColor: theme.bg }}
       behavior={Platform.OS === "android" ? "padding" : undefined}
+      automaticOffset
     >
       <ScrollView
         style={{ backgroundColor: theme.bg }}

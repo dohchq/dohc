@@ -97,6 +97,14 @@ class AppWebView(context: Context, appContext: AppContext) : ExpoView(context, a
         if (request.isForMainFrame) fail()
       }
 
+      override fun onReceivedHttpError(
+        view: WebView,
+        request: WebResourceRequest,
+        errorResponse: WebResourceResponse,
+      ) {
+        if (request.isForMainFrame && errorResponse.statusCode >= 500) fail()
+      }
+
       override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
         handler.cancel()
         if (error.url == bootstrap) fail()

@@ -140,6 +140,7 @@ export function RelationPicker(props: RelationPickerProps) {
       <KeyboardAvoidingView
         style={styles.container}
         behavior={Platform.OS === "android" ? "padding" : undefined}
+        automaticOffset
       >
         <FlatList
           data={options}

@@ -29,6 +29,7 @@ import {
   materialPickerDate,
   rowText,
   shownValue,
+  utcDayOf,
   type Draft,
 } from "./collectionFields";
 import type { WorkspaceCollections } from "./collectionStore";
@@ -442,13 +443,15 @@ function DateInput(props: {
   const autoOpened = useRef(false);
   const value = dateOf(props.day) ?? new Date();
   const pick = (_: unknown, picked: Date) => props.onPick(dayOf(picked));
+  const pickAndroid = (_: unknown, picked: Date) => props.onPick(utcDayOf(picked));
   const openDialog = () => {
     if (props.disabled) return;
     DateTimePickerAndroid.open({
       value: materialPickerDate(value),
       mode: "date",
       design: "material",
-      onValueChange: pick,
+      timeZoneName: "UTC",
+      onValueChange: pickAndroid,
     });
   };
   useEffect(() => {

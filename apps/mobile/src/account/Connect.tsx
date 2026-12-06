@@ -143,6 +143,7 @@ export function Connect() {
       <KeyboardAvoidingView
         style={styles.screen}
         behavior={Platform.OS === "android" ? "padding" : undefined}
+        automaticOffset
       >
         <ScrollView
           keyboardShouldPersistTaps="handled"
