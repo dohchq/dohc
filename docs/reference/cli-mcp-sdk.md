@@ -3191,7 +3191,7 @@ listUnavailable means the server does not publish apps for this workspace. Does 
 - `appRoot`: `string`. Required.
 - `cursor`: `SHA-256 hex`
 
-Returns `{ kind: "listed", publications: ({ operatorTakedown?, approvalProvenance?, publicationId, authorityRevision, createdAtMs?, audience, shareId, grantId, active, linkCurrent, collectionCapability, datasetCapabilities, manifestUnavailable: false, appRoot, sourceRevision } | { operatorTakedown?, approvalProvenance?, publicationId, authorityRevision, createdAtMs?, audience, shareId, grantId, active, linkCurrent, collectionCapability, datasetCapabilities, manifestUnavailable: true })[], nextCursor }` or `{ kind: "listUnavailable" }`.
+Returns `{ kind: "listed", publications: ({ operatorTakedown?, approvalProvenance?, publicationId, authorityRevision, createdAtMs?, audience, shareId, grantId, active, linkCurrent, collectionCapability, datasetCapabilities, manifestUnavailable: false, movedToRoot?, successorPublicationId?, appRoot, sourceRevision } | { operatorTakedown?, approvalProvenance?, publicationId, authorityRevision, createdAtMs?, audience, shareId, grantId, active, linkCurrent, collectionCapability, datasetCapabilities, manifestUnavailable: true })[], nextCursor }` or `{ kind: "listUnavailable" }`.
 
 #### `dohc app prepare`
 

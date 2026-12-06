@@ -20,6 +20,7 @@ export const mainBundledWorkspaceDeps = [
   "@dohc/automation-executor",
   "@dohc/cli",
   "@dohc/excalidraw-scene",
+  "@dohc/interface-words",
   "@dohc/live-session-contract",
   "@dohc/security-contract",
   "@dohc/service-http",
