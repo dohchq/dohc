@@ -538,8 +538,9 @@ describe("shell tab surfaces", () => {
     },
   );
 
-  it("opens capture recovery with History on the left and only the diff in a new right split", async () => {
-    const bridge = makeBridge(Promise.resolve(storedStateWithTabs(["a.md"])));
+  it("opens capture recovery with History on the left and only the diff in a new right split without replacing an earlier diff", async () => {
+    const earlier = momentDiffTabPath("earlier-1");
+    const bridge = makeBridge(Promise.resolve(storedStateWithTabs(["a.md", earlier])));
     bridge.getCaptureRecoveryStatus.mockResolvedValue({
       captureRecoveries: [
         {
@@ -559,8 +560,9 @@ describe("shell tab surfaces", () => {
     fireEvent.click(openHistory);
 
     await waitFor(() => {
-      const historyTabs = screen.getAllByTestId(editorTabTestId(HISTORY_TAB_PATH));
-      expect(historyTabs).toHaveLength(1);
+      expect(screen.getAllByTestId(editorTabTestId(HISTORY_TAB_PATH))).toHaveLength(1);
+      expect(screen.getByTestId(editorTabTestId(earlier))).toBeTruthy();
+      expect(screen.getByTestId(editorTabTestId(momentDiffTabPath("rec-1")))).toBeTruthy();
       expect(screen.getByTestId("history-page")).toBeTruthy();
       expect(screen.getByTestId("engine-moment-diff-page")).toBeTruthy();
     });

@@ -5844,9 +5844,11 @@ function WorkspaceShell(props: {
           }
           rememberMomentDiffPath(momentId, filePath);
           mutateWb((state) => {
-            const opened = openMomentDiff(state, momentId, targetGroupId);
-            if (!splitToGroupId) return opened;
+            if (!splitToGroupId) return openMomentDiff(state, momentId, targetGroupId);
             const diffPath = momentDiffTabPath(momentId);
+            // Stage with openTab rather than openMomentDiff so an earlier diff in
+            // the left group stays open when the recovery diff moves right.
+            const opened = openTab(state, diffPath, targetGroupId);
             const moved = moveTabToNewGroup(
               opened,
               targetGroupId,
@@ -9159,7 +9161,7 @@ function WorkspaceShell(props: {
     chatsAvailable &&
     !workspaceStopped &&
     (!(membershipView && shareViewEnded) || chatEditors.hasHidden);
-  const personalRoster = knownPersonalAgents(personalAgents);
+  const personalRoster = useMemo(() => knownPersonalAgents(personalAgents), [personalAgents]);
   const directUnread = useDirectUnread(
     workspaceIsReady && chatsAvailable && !workspaceStopped && openingSettled,
   );

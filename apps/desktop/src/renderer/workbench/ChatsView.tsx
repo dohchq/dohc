@@ -1292,12 +1292,13 @@ export function ChatsView(props: {
     [claimLanes, noteListing, planJoinedWrite, workspaceId],
   );
   const refreshOverview = useCallback(
-    async (options?: { background?: boolean }): Promise<void> => {
+    async (options?: { background?: boolean; localOnly?: boolean }): Promise<void> => {
       const token = options?.background ? liveToken.current : ++liveToken.current;
       const localFirst =
         sidebarNavigator &&
         hasOverviewSnapshot &&
         !options?.background &&
+        !options?.localOnly &&
         !hasReadyOverviewRef.current;
       const localTicket = localFirst ? takeCommitTicket() : 0;
       const ticket = takeCommitTicket();
@@ -1313,6 +1314,20 @@ export function ChatsView(props: {
         setOverview((current) => (current.status === "ready" ? current : { status: "loading" }));
       }
       try {
+        if (options?.localOnly) {
+          const local = await readChannels(true);
+          if (token !== liveToken.current) return;
+          if (claimLanes(["overview"], ticket)) {
+            hasReadyOverviewRef.current = true;
+            setOverview({
+              status: "ready",
+              channels: local.channels,
+              fileThreads: local.fileThreads,
+              readAt: ticket,
+            });
+          }
+          return;
+        }
         if (localFirst) {
           const local = await readChannels(true);
           if (token !== liveToken.current) return;
@@ -3004,6 +3019,7 @@ export function ChatsView(props: {
   // re-apply a stale seed.
   const seededRef = useRef(false);
   const cachedListReread = useRef(false);
+  const localOnlyHydrated = useRef(false);
   useEffect(() => {
     if (seededRef.current || (overview.status !== "ready" && !directPage)) return;
     // A page opened from the cached list, whose own read the workspace reset left to this seed.
@@ -3015,15 +3031,23 @@ export function ChatsView(props: {
     let seed = props.initialNav;
     const tab = parseTab(props.editorTabPath ?? null);
     const target = tab?.kind === "chat" ? tab.target : null;
-    const seedChannelId = seed?.level === "channel" ? seed.channel.id : null;
+    const partialSeedChannelId =
+      seed?.level === "channel" &&
+      seed.channel.kind === "channel" &&
+      seed.channel.type === undefined
+        ? seed.channel.id
+        : null;
     if (
       fromCachedList &&
-      seedChannelId !== null &&
-      !overview.channels.some((entry) => entry.id === seedChannelId)
+      partialSeedChannelId !== null &&
+      !overview.channels.some((entry) => entry.id === partialSeedChannelId)
     ) {
-      // A newly created or joined Group can be absent from the cached sidebar snapshot;
-      // read the full list before seeding so openChannel does not keep a partial stub.
-      if (!cachedListReread.current) void refreshOverview();
+      // A partial Group stub (missing type/wireId) opened from an unread snapshot
+      // hydrates from local SQLite first so slow relay sync never stalls opening it.
+      if (!cachedListReread.current) {
+        localOnlyHydrated.current = true;
+        void refreshOverview({ localOnly: true });
+      }
       cachedListReread.current = true;
       return;
     }
@@ -3075,7 +3099,7 @@ export function ChatsView(props: {
     }
     if (seed?.level === "thread" && seed.answer) answerPost(seed.thread, seed.answer);
     // After the open has taken the live token, so the open does not drop this read.
-    if (fromCachedList) void refreshOverview({ background: true });
+    if (fromCachedList || localOnlyHydrated.current) void refreshOverview({ background: true });
   }, [
     answerPost,
     openChannel,
@@ -3092,14 +3116,29 @@ export function ChatsView(props: {
     refreshOverview,
     variant,
   ]);
-  // Hydrate an open channel/thread when a fresh overview brings the full channel record
-  // (e.g. type, wireId, folderPath, purpose after opening from a partial unread snapshot).
+  // Hydrate an open channel/thread when a fresh overview brings updated channel metadata
+  // (e.g. type, wireId, folderPath, purpose) without churning nav on unchanged refreshes.
   useEffect(() => {
     if (overview.status !== "ready") return;
     setNav((current) => {
       if (current.level !== "channel" && current.level !== "thread") return current;
       const listed = overview.channels.find((entry) => entry.id === current.channel.id);
       if (!listed || listed === current.channel) return current;
+      const cur = current.channel;
+      if (
+        listed.name === cur.name &&
+        listed.slug === cur.slug &&
+        listed.type === cur.type &&
+        listed.purpose === cur.purpose &&
+        listed.folderPath === cur.folderPath &&
+        listed.wireId === cur.wireId &&
+        listed.agentId === cur.agentId &&
+        listed.unreadCount === cur.unreadCount &&
+        listed.threadCount === cur.threadCount &&
+        listed.updatedAtMs === cur.updatedAtMs
+      ) {
+        return current;
+      }
       return { ...current, channel: listed };
     });
   }, [overview]);
