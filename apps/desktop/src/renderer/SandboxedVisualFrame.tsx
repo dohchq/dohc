@@ -68,7 +68,7 @@ export function SandboxedVisualFrame(props: SandboxedVisualFrameProps) {
       live = false;
       if (token) closeToken(workspaceId, token);
     };
-  }, [running, html, path, source, workspaceId, mode, attempt]);
+  }, [running, html, path, workspaceId, mode, attempt]);
 
   const url = shown?.workspaceId === workspaceId ? shown.url : null;
   const inline = mode === "inline";

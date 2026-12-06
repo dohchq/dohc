@@ -444,13 +444,14 @@ function chatLinkRanges(body: string) {
 
 // The words of the body with its chips, as one paragraph with its line
 // breaks. `strip` drops Markdown syntax; a body without any skips it. Before
-// its chips are known, page references still keep their names as typed.
-function PlainText(props: { body: string; chips: readonly Chip[]; strip: boolean }) {
-  const kept = props.chips.length > 0 || !props.strip ? props.chips : chatLinkRanges(props.body);
-  const { text, atoms } = props.strip
-    ? stripMarkdown(props.body, kept)
+// its chips are known, page references still keep their names as typed. Its
+// .html files are the ones among the chips it keeps.
+function drawPlainText(body: string, chips: readonly Chip[], strip: boolean) {
+  const kept = chips.length > 0 || !strip ? chips : chatLinkRanges(body);
+  const { text, atoms } = strip
+    ? stripMarkdown(body, kept)
     : {
-        text: props.body,
+        text: body,
         atoms: kept.map((chip, index) => ({ start: chip.start, end: chip.end, index })),
       };
   const content: ReactNode[] = [];
@@ -464,7 +465,7 @@ function PlainText(props: { body: string; chips: readonly Chip[]; strip: boolean
     pushText(text.slice(cursor, atom.start), cursor);
     const words = text.slice(atom.start, atom.end);
     content.push(
-      props.chips[atom.index] ? (
+      chips[atom.index] ? (
         <ChipView key={`chip:${atom.start}`} index={atom.index}>
           {words}
         </ChipView>
@@ -475,7 +476,8 @@ function PlainText(props: { body: string; chips: readonly Chip[]; strip: boolean
     cursor = atom.end;
   }
   pushText(text.slice(cursor), cursor);
-  return <p className={BLOCK}>{content}</p>;
+  const shown = atoms.flatMap((atom) => chips[atom.index] ?? []);
+  return { content: <p className={BLOCK}>{content}</p>, htmlFiles: htmlFilesOf(shown) };
 }
 
 // Copying a whole message copies what its author wrote, Markdown and all,
@@ -540,9 +542,8 @@ interface Drawn {
 }
 
 const textOnly = (body: string, chips: readonly Chip[]): Drawn => ({
-  content: <PlainText body={body} chips={chips} strip />,
+  ...drawPlainText(body, chips, true),
   chips,
-  htmlFiles: [],
   copiesSource: false,
   weight: 0,
 });
@@ -664,9 +665,8 @@ function drawNow(
   if (!MARKDOWN_SYNTAX.test(body)) {
     const chips = chatChips(body, candidates, attachments);
     return {
-      content: <PlainText body={body} chips={chips} strip={false} />,
+      ...drawPlainText(body, chips, false),
       chips,
-      htmlFiles: htmlFilesOf(chips),
       copiesSource: true,
       weight: 0,
     };
