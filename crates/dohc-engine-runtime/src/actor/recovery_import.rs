@@ -35,7 +35,6 @@ pub enum RecoveryImportOutcome {
 
 pub struct RecoveryImportResult {
     pub outcome: RecoveryImportOutcome,
-    pub record_facts: Vec<dohc_engine_domain::CollectionRecordApplyFacts>,
     pub automation_claims: Vec<dohc_engine_domain::AutomationClaim>,
 }
 
@@ -61,7 +60,6 @@ impl ActorHandle {
             ]).to_string().as_bytes());
             let moment_id = format!("moment-import-recovery-{digest}");
             let receipt_id = format!("import-recovery-{digest}");
-            let mut record_facts = Vec::new();
             let mut automation_claims = Vec::new();
             let preparations = cache.retirement_preparations();
             let result = store.write_with(faults.as_ref(), |tx| -> Result<_, RuntimeError> {
@@ -183,12 +181,9 @@ impl ActorHandle {
                         let local_append = super::ydoc::journal_recovery_append_in_tx(tx, key, &snapshot.path,
                             marker.content_kind, &update.update, update.actor_origin_id.as_deref(),
                             update.attribution.as_ref(), &preparations, &mut append, now_ms)?;
-                        if !append.deduped && let Some(facts) = append.record_facts.take() {
-                            if local_append {
-                                automation_claims.extend(dohc_engine_domain::claim_automation_triggers_in_tx(tx, &key.workspace_id, &facts, now_ms)
-                                    .map_err(|_| refused("automation-claim-failed"))?);
-                            }
-                            record_facts.push(facts);
+                        if !append.deduped && local_append && let Some(facts) = append.record_facts.take() {
+                            automation_claims.extend(dohc_engine_domain::claim_automation_triggers_in_tx(tx, &key.workspace_id, &facts, now_ms)
+                                .map_err(|_| refused("automation-claim-failed"))?);
                         }
                     }
                     // Retirement requires the entire checkpoint text to be durable.
@@ -212,7 +207,7 @@ impl ActorHandle {
             })?;
             cache.remove(key);
             match result {
-                TxnOutcome::Committed(outcome) => Ok(RecoveryImportResult {outcome, record_facts, automation_claims}),
+                TxnOutcome::Committed(outcome) => Ok(RecoveryImportResult {outcome, automation_claims}),
                 TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
             }
         }).await

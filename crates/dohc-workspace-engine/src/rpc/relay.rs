@@ -742,7 +742,6 @@ fn sync_outcome_json(outcome: SyncPassOutcome) -> Value {
             changed_paths,
             refusals,
             sharing_declined,
-            // Record facts ride the engine event channel, not the wire result.
             record_facts: _,
         } => json!({
             "status": "complete",
