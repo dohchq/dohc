@@ -2,7 +2,21 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const disk = vi.hoisted(() => ({ paths: new Set<string>(), failing: false, noFolder: false }));
+const disk = vi.hoisted(() => ({
+  paths: new Set<string>(),
+  failing: false,
+  noFolder: false,
+  downloads: 0,
+  assets: new Map<
+    number,
+    {
+      uri: string;
+      localUri: string | null;
+      downloaded: boolean;
+      downloadAsync: () => Promise<void>;
+    }
+  >(),
+}));
 
 vi.mock("./sketchAssets.generated", () => ({
   sketchVersion: "testver",
@@ -15,11 +29,26 @@ vi.mock("./sketchAssets.generated", () => ({
 
 vi.mock("expo-asset", () => ({
   Asset: {
-    fromModule: (mod: number) => ({
-      uri: `bundle://asset-${mod}`,
-      localUri: `bundle://asset-${mod}`,
-      downloadAsync: async () => undefined,
-    }),
+    fromModule: (mod: number) => {
+      let asset = disk.assets.get(mod);
+      if (!asset) {
+        asset = {
+          uri: `bundle://asset-${mod}`,
+          localUri: null,
+          downloaded: false,
+          async downloadAsync() {
+            if (this.downloaded) return;
+            disk.downloads += 1;
+            const path = `file:///cache/ExponentAsset-${mod}`;
+            disk.paths.add(path);
+            this.localUri = path;
+            this.downloaded = true;
+          },
+        };
+        disk.assets.set(mod, asset);
+      }
+      return asset;
+    },
   },
 }));
 
@@ -52,6 +81,7 @@ vi.mock("expo-file-system", () => {
       return disk.paths.has(this.uri);
     }
     async copy(destination: File) {
+      if (!disk.paths.has(this.uri)) throw new Error(`Missing source ${this.uri}`);
       if (disk.failing) {
         disk.paths.add(destination.uri);
         throw new Error("No space left on device");
@@ -66,6 +96,8 @@ beforeEach(() => {
   disk.paths.clear();
   disk.failing = false;
   disk.noFolder = false;
+  disk.downloads = 0;
+  disk.assets.clear();
   vi.resetModules();
 });
 
@@ -74,7 +106,7 @@ describe("sketch static native asset loader", () => {
     const { sketchHtmlUri } = await import("./sketchFile");
     disk.failing = true;
     await expect(sketchHtmlUri()).rejects.toThrow("No space left on device");
-    expect([...disk.paths]).toEqual([]);
+    expect([...disk.paths].filter((p) => p.startsWith("cache/sketch-testver"))).toEqual([]);
 
     disk.failing = false;
     await expect(sketchHtmlUri()).resolves.toBe("cache/sketch-testver/sketch.html");
@@ -82,14 +114,18 @@ describe("sketch static native asset loader", () => {
     expect(disk.paths.has("cache/sketch-testver/fonts/Excalifont-Regular.woff2")).toBe(true);
   });
 
-  it("re-populates static assets if the OS clears the cache directory", async () => {
+  it("re-populates static assets even when the OS evicts both the sketch folder and Expo Asset cache files", async () => {
     const { cachedSketchHtmlUri, sketchHtmlUri } = await import("./sketchFile");
     expect(cachedSketchHtmlUri()).toBeNull();
     await expect(sketchHtmlUri()).resolves.toBe("cache/sketch-testver/sketch.html");
     expect(cachedSketchHtmlUri()).toBe("cache/sketch-testver/sketch.html");
+    expect(disk.downloads).toBe(3);
+
+    // Simulating Android purging the entire cache dir while the app process stays alive.
     disk.paths.clear();
     expect(cachedSketchHtmlUri()).toBeNull();
     await expect(sketchHtmlUri()).resolves.toBe("cache/sketch-testver/sketch.html");
+    expect(disk.downloads).toBe(6);
     expect(disk.paths.has("cache/sketch-testver/sketch.js")).toBe(true);
   });
 

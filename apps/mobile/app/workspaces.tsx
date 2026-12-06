@@ -2,9 +2,11 @@ import { accountWords } from "@dohc/interface-words/account";
 import { haptics } from "../src/haptics";
 import { useRouter } from "expo-router";
 import { Check } from "lucide-react-native";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { PhoneWorkspace } from "../src/chats/types";
 import { useShownWorkspaces } from "../src/chats/Workspaces";
+import { RipplePressable } from "../src/RipplePressable";
 import { workspaceGroups } from "../src/server/workspaceList";
 import { useTheme } from "../src/theme";
 import { signedInOnly } from "../src/sampleOnly";
@@ -17,6 +19,7 @@ import { useRowPress } from "../src/useRowPress";
 // up yet is listed, dimmed, with why, and can't be chosen.
 function WorkspacesSheet() {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const { current, workspaces, choose, preload } = useShownWorkspaces();
   const { own, shared } = workspaceGroups(workspaces);
@@ -29,7 +32,12 @@ function WorkspacesSheet() {
   const chosenId = current?.id ?? null;
   return (
     // A scroll view, so the sheet stops at the screen's height and every workspace stays reachable.
-    <ScrollView contentContainerStyle={styles.sheet}>
+    <ScrollView
+      contentContainerStyle={[
+        styles.sheet,
+        Platform.OS === "android" ? { paddingBottom: 24 + insets.bottom } : null,
+      ]}
+    >
       <Text style={[styles.title, { color: theme.ink }]} accessibilityRole="header">
         {accountWords.workspaces}
       </Text>
@@ -107,7 +115,8 @@ function WorkspaceRow({
   });
   const disabled = workspace.canOpen === false;
   return (
-    <Pressable
+    <RipplePressable
+      radius={12}
       accessibilityRole="button"
       accessibilityState={{ selected: chosen, disabled }}
       accessibilityLabel={
@@ -121,7 +130,9 @@ function WorkspaceRow({
       <View
         style={[styles.mark, { backgroundColor: workspace.color }, disabled ? styles.dimmed : null]}
       >
-        <Text style={styles.initial}>{workspace.initial}</Text>
+        <Text style={styles.initial} allowFontScaling={false}>
+          {workspace.initial}
+        </Text>
       </View>
       <View style={styles.text}>
         <Text
@@ -135,7 +146,7 @@ function WorkspaceRow({
         ) : null}
       </View>
       {chosen ? <Check size={18} color={theme.ink} strokeWidth={2} /> : null}
-    </Pressable>
+    </RipplePressable>
   );
 }
 

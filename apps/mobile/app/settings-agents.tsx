@@ -1,5 +1,6 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { ScrollView } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSignIn } from "../src/account/AccountProvider";
 import { AgentMark } from "../src/AgentMark";
 import { confirm } from "../src/confirm";
@@ -37,6 +38,7 @@ const reachOf = (agent: PersonalAgent, roster: PersonalRoster) =>
 
 function AgentsScreen() {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const signIn = useSignIn();
   const server = serverName(signIn.origin);
   const agents = useServerList(signIn, listAgents);
@@ -71,7 +73,7 @@ function AgentsScreen() {
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
       style={{ backgroundColor: theme.bg }}
-      contentContainerStyle={settingsStyles.page}
+      contentContainerStyle={[settingsStyles.page, { paddingBottom: 48 + insets.bottom }]}
     >
       <SettingsLoaded load={agents.load} server={server} onRetry={agents.reload}>
         {(roster) => (

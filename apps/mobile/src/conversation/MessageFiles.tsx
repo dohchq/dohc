@@ -8,6 +8,7 @@ import { useAccount } from "../account/AccountProvider";
 import { createPictureCache, type PictureCache } from "../server/binaryFiles";
 import type { Theme } from "../theme";
 import type { LinkedFile } from "./serverMessages";
+import { RipplePressable } from "../RipplePressable";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 
 const PICTURE_HEIGHT = 192;
@@ -91,7 +92,9 @@ function FileButton({ file, theme }: { file: LinkedFile; theme: Theme }) {
   const open = useOpenFile(file.path);
   const name = nameOf(file.path);
   return (
-    <Pressable
+    <RipplePressable
+      radius={8}
+      clipStyle={styles.buttonClip}
       onPress={open}
       android_ripple={ripple(theme)}
       accessibilityRole="button"
@@ -107,7 +110,7 @@ function FileButton({ file, theme }: { file: LinkedFile; theme: Theme }) {
         {name}
         {file.heading ? <Text style={{ color: theme.muted }}>{` #${file.heading}`}</Text> : null}
       </Text>
-    </Pressable>
+    </RipplePressable>
   );
 }
 
@@ -167,6 +170,7 @@ export function FilePicture({ path, theme }: { path: string; theme: Theme }) {
 const styles = StyleSheet.create({
   chip: { fontWeight: "500" },
   buttons: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginVertical: 4 },
+  buttonClip: { maxWidth: "100%" },
   button: {
     flexDirection: "row",
     alignItems: "center",

@@ -14,6 +14,8 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { KeyboardAvoidingView, KeyboardController } from "react-native-keyboard-controller";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { ProblemLine } from "../account/ProblemLine";
 import { pageTitle } from "../home/homeModel";
@@ -33,6 +35,7 @@ import { RowPressable } from "../useRowPress";
 
 export function SearchScreen() {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const signIn = useSignIn();
   const { data } = useAccount();
@@ -107,13 +110,14 @@ export function SearchScreen() {
         <RowPressable
           key={hit.path}
           onPressIn={() => data?.prefetch(views.page(hit.path))}
-          onPress={() =>
-            workspaceId &&
+          onPress={() => {
+            if (!workspaceId) return;
+            if (Platform.OS === "android") void KeyboardController.dismiss();
             router.push({
               pathname: "/page",
               params: { path: hit.path, workspace: workspaceId, t0: String(Date.now()) },
-            })
-          }
+            });
+          }}
           android_ripple={ripple(theme)}
           style={({ pressed }) => [styles.row, pressFill(theme, pressed)]}
           accessibilityRole="button"
@@ -140,7 +144,11 @@ export function SearchScreen() {
     });
 
   return (
-    <View style={[styles.screen, { backgroundColor: theme.bg }]}>
+    <KeyboardAvoidingView
+      behavior={Platform.OS === "android" ? "padding" : undefined}
+      automaticOffset
+      style={[styles.screen, { backgroundColor: theme.bg }]}
+    >
       <Stack.Screen
         options={{
           title: workspaceWords.search,
@@ -169,7 +177,6 @@ export function SearchScreen() {
               {query.length > 0 ? (
                 <Pressable
                   onPress={() => setQuery("")}
-                  hitSlop={6}
                   android_ripple={ripple(theme, true)}
                   style={({ pressed }) => [styles.clear, pressOpacity(pressed)]}
                   accessibilityRole="button"
@@ -183,7 +190,7 @@ export function SearchScreen() {
           <ScrollView
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-            contentContainerStyle={styles.list}
+            contentContainerStyle={[styles.list, { paddingBottom: 48 + insets.bottom }]}
           >
             {ui.kind === "loading" ? (
               <View style={styles.stateRow}>
@@ -217,7 +224,7 @@ export function SearchScreen() {
           </ScrollView>
         </>
       ) : null}
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -229,12 +236,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
     minHeight: TOUCH,
-    paddingHorizontal: 12,
+    paddingLeft: 12,
+    paddingRight: 4,
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
   input: { flex: 1, fontSize: 17, paddingVertical: 8 },
-  clear: { minWidth: 32, minHeight: 32, alignItems: "center", justifyContent: "center" },
+  clear: { minWidth: TOUCH, minHeight: TOUCH, alignItems: "center", justifyContent: "center" },
   list: { paddingBottom: 48 },
   inset: { paddingHorizontal: 16, paddingTop: 8 },
   stateRow: { padding: 24, alignItems: "center" },

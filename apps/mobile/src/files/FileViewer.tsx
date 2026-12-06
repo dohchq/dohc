@@ -1,7 +1,7 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { File } from "expo-file-system";
 import { Stack, useLocalSearchParams } from "expo-router";
-import { File as FileIcon, Share as ShareIcon } from "lucide-react-native";
+import { ExternalLink, File as FileIcon, Share as ShareIcon } from "lucide-react-native";
 import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
@@ -14,8 +14,10 @@ import {
   Text,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 import { useAccount, useSignIn } from "../account/AccountProvider";
+import { HeaderButton } from "../AndroidHeader";
 import { useShowToast } from "../notices/Toast";
 import {
   classifyFilePreview,
@@ -27,11 +29,12 @@ import {
 } from "../server/binaryFiles";
 import { ServerError, shownProblem } from "../server/client";
 import { useTheme } from "../theme";
+import { RipplePressable } from "../RipplePressable";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { ScreenFailure } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
 
-type Loaded = { uri: string; file: File; size: number; preview: FilePreview };
+type Loaded = { uri: string; file: File; remove(): void; size: number; preview: FilePreview };
 type State =
   | { status: "loading" }
   | { status: "ready"; loaded: Loaded }
@@ -50,6 +53,7 @@ export function FileViewerScreen() {
     name?: string;
   }>();
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const signIn = useSignIn();
   const { data } = useAccount();
   const problemText = useProblemText();
@@ -68,21 +72,17 @@ export function FileViewerScreen() {
   const filePath = !attachment && params.path ? params.path : null;
   const title = params.name || (filePath ? filePath.slice(filePath.lastIndexOf("/") + 1) : "File");
   const [state, setState] = useState<State>({ status: "loading" });
+  const [imageError, setImageError] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    setImageError(false);
     if (!workspaceId || (!filePath && !attachment)) {
       setState({ status: "missing" });
       return;
     }
     const controller = new AbortController();
-    let activeFile: File | null = null;
-    const remove = (file: File | null) => {
-      if (!file) return;
-      try {
-        if (file.exists) file.delete();
-      } catch {}
-    };
+    let cleanup: (() => void) | null = null;
     setState({ status: "loading" });
     void (async () => {
       try {
@@ -98,10 +98,10 @@ export function FileViewerScreen() {
         const preview = classifyFilePreview(title, bytes);
         const cached = await writeCachedBinary(title, bytes);
         if (!cached || controller.signal.aborted || !signIn.isCurrent()) {
-          remove(cached?.file ?? null);
+          cached?.remove();
           return;
         }
-        activeFile = cached.file;
+        cleanup = cached.remove;
         setState({ status: "ready", loaded: { ...cached, size: bytes.byteLength, preview } });
       } catch (error) {
         if (controller.signal.aborted || !signIn.isCurrent()) return;
@@ -115,8 +115,8 @@ export function FileViewerScreen() {
     })();
     return () => {
       controller.abort();
-      remove(activeFile);
-      activeFile = null;
+      cleanup?.();
+      cleanup = null;
     };
   }, [
     workspaceId,
@@ -167,18 +167,25 @@ export function FileViewerScreen() {
           headerShadowVisible: false,
           headerRight:
             state.status === "ready"
-              ? () => (
-                  <Pressable
-                    onPress={() => void openExternal(state.loaded)}
-                    hitSlop={8}
-                    android_ripple={ripple(theme, true)}
-                    style={({ pressed }) => [styles.headerBtn, pressOpacity(pressed)]}
-                    accessibilityRole="button"
-                    accessibilityLabel={actionLabel}
-                  >
-                    <ShareIcon size={20} color={theme.ink} strokeWidth={2} />
-                  </Pressable>
-                )
+              ? () =>
+                  Platform.OS === "android" ? (
+                    <HeaderButton
+                      icon={ExternalLink}
+                      label={actionLabel}
+                      onPress={() => void openExternal(state.loaded)}
+                    />
+                  ) : (
+                    <Pressable
+                      onPress={() => void openExternal(state.loaded)}
+                      hitSlop={8}
+                      android_ripple={ripple(theme, true)}
+                      style={({ pressed }) => [styles.headerBtn, pressOpacity(pressed)]}
+                      accessibilityRole="button"
+                      accessibilityLabel={actionLabel}
+                    >
+                      <ShareIcon size={20} color={theme.ink} strokeWidth={2} />
+                    </Pressable>
+                  )
               : undefined,
         }}
       />
@@ -194,11 +201,12 @@ export function FileViewerScreen() {
           cause={state.cause ? problemText(state.cause) : undefined}
           onRetry={() => setAttempt((n) => n + 1)}
         />
-      ) : state.loaded.preview.kind === "image" ? (
+      ) : state.loaded.preview.kind === "image" && !imageError ? (
         <Image
           source={{ uri: state.loaded.uri }}
           style={styles.image}
           resizeMode="contain"
+          onError={() => setImageError(true)}
           accessibilityLabel={title}
         />
       ) : state.loaded.preview.kind === "pdf" && Platform.OS === "ios" ? (
@@ -215,14 +223,14 @@ export function FileViewerScreen() {
       ) : state.loaded.preview.kind === "text" ? (
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
-          contentContainerStyle={styles.textWrap}
+          contentContainerStyle={[styles.textWrap, { paddingBottom: 16 + insets.bottom }]}
         >
           <Text selectable style={[styles.mono, { color: theme.ink }]}>
             {state.loaded.preview.text}
           </Text>
         </ScrollView>
       ) : (
-        <View style={styles.center}>
+        <View style={[styles.center, { paddingBottom: 24 + insets.bottom }]}>
           <FileIcon size={40} color={theme.subtle} strokeWidth={1.6} />
           <Text style={[styles.name, { color: theme.ink }]} numberOfLines={2}>
             {title}
@@ -235,7 +243,9 @@ export function FileViewerScreen() {
               ? workspaceWords.fileTextTooLarge
               : workspaceWords.filePreviewUnavailable}
           </Text>
-          <Pressable
+          <RipplePressable
+            radius={10}
+            clipStyle={styles.openBtnWrap}
             onPress={() => void openExternal(state.loaded)}
             android_ripple={ripple(theme)}
             style={({ pressed }) => [
@@ -246,7 +256,7 @@ export function FileViewerScreen() {
             accessibilityRole="button"
           >
             <Text style={[styles.openBtnText, { color: theme.accent }]}>{actionLabel}</Text>
-          </Pressable>
+          </RipplePressable>
         </View>
       )}
     </View>
@@ -263,8 +273,8 @@ const styles = StyleSheet.create({
   name: { fontSize: 17, fontWeight: "600", textAlign: "center" },
   meta: { fontSize: 14 },
   note: { fontSize: 14, textAlign: "center" },
+  openBtnWrap: { marginTop: 8 },
   openBtn: {
-    marginTop: 8,
     minHeight: TOUCH,
     paddingHorizontal: 18,
     borderRadius: 10,

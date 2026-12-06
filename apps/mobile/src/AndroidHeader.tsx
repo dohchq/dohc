@@ -4,6 +4,7 @@ import { ArrowLeft, type LucideIcon } from "lucide-react-native";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "./theme";
+import { ripple, TOUCH } from "./touch";
 
 // Android's header for the screens in a tab's stack. There the system header lays a nested stack's screen out under
 // itself, so this one sits above the screen in its column instead. It shows the screen's own options: its title,
@@ -47,13 +48,15 @@ export function HeaderButton({
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
-      style={styles.button}
-      android_ripple={{ color: theme.line, borderless: true }}
+      style={[styles.button, Icon ? null : styles.textButton]}
+      android_ripple={ripple(theme, Icon !== undefined)}
     >
       {Icon ? (
         <Icon size={24} color={theme.ink} strokeWidth={2} />
       ) : (
-        <Text style={[styles.label, { color: theme.accent }]}>{label}</Text>
+        <Text style={[styles.label, { color: theme.accent }]} numberOfLines={1}>
+          {label}
+        </Text>
       )}
     </Pressable>
   );
@@ -68,13 +71,17 @@ const styles = StyleSheet.create({
     paddingRight: 6,
     paddingBottom: 8,
   },
-  title: { flex: 1, fontSize: 22, lineHeight: 48, fontWeight: "700" },
+  title: { flex: 1, fontSize: 22, lineHeight: 28, fontWeight: "700" },
   button: {
-    minWidth: 48,
-    minHeight: 48,
+    minWidth: TOUCH,
+    minHeight: TOUCH,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 10,
+  },
+  textButton: {
+    borderRadius: 8,
+    overflow: "hidden",
   },
   label: { fontSize: 15, fontWeight: "600" },
 });

@@ -44,7 +44,7 @@ import { WakeState } from "./WakeState";
 import { symbolFallback } from "../symbolFallback";
 import { useLineClamp } from "../textScale";
 import { useBackCloses } from "../backCloses";
-import { pressFill, pressOpacity, ripple, slopTo } from "../touch";
+import { pressFill, pressOpacity, ripple, slopTo, TOUCH } from "../touch";
 import { RipplePressable } from "../RipplePressable";
 import { delayedPress, useRowPress } from "../useRowPress";
 
@@ -970,9 +970,9 @@ const styles = StyleSheet.create({
   pickerScroll: { marginTop: 4 },
   picker: { flexDirection: "row", gap: 2 },
   choice: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: TOUCH,
+    height: TOUCH,
+    borderRadius: TOUCH / 2,
     alignItems: "center",
     justifyContent: "center",
   },

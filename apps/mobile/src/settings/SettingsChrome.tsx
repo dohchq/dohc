@@ -135,6 +135,7 @@ export function SettingsSwitch(props: SwitchProps) {
       }}
       accessibilityLabel={props.accessibilityLabel}
       trackColor={{ false: theme.line, true: theme.accent }}
+      thumbColor={Platform.OS === "android" ? (props.value ? theme.bg : theme.muted) : undefined}
       ios_backgroundColor={theme.line}
     />
   );

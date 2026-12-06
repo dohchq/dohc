@@ -118,33 +118,66 @@ export function clearBinaryCacheOnSignInChange(
   });
 }
 
+const SAFE_CACHE_CHAR_RE = /[\u0000-\u001f\u007f<>:"/\\|?*]/gu;
+const MAX_CACHED_FILE_NAME_BYTES = 180;
+
+function truncateUtf8(text: string, maxBytes: number): string {
+  let bytes = 0;
+  let out = "";
+  for (const ch of text) {
+    const cp = ch.codePointAt(0)!;
+    const size = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes + size > maxBytes) break;
+    out += ch;
+    bytes += size;
+  }
+  return out;
+}
+
+/** Safe cache basename so external viewers see the file's real name (e.g. `brochure.pdf`) inside its own UUID folder. */
+export function safeCachedFileName(rawName: string): string {
+  const base = (rawName.split(/[\\/]/u).at(-1)?.trim() ?? "")
+    .replace(SAFE_CACHE_CHAR_RE, "_")
+    .replace(/^\.+/u, "")
+    .trim();
+  const ext = extensionOf(base);
+  const safeExt = /^[a-z0-9]{1,10}$/.test(ext) ? ext : "";
+  const stemBudget = MAX_CACHED_FILE_NAME_BYTES - (safeExt ? safeExt.length + 1 : 0);
+  const stem = truncateUtf8(safeExt ? base.slice(0, -(safeExt.length + 1)) : base, stemBudget)
+    .replace(/\.+$/u, "")
+    .trim();
+  const candidate = stem ? (safeExt ? `${stem}.${safeExt}` : stem) : "";
+  if (candidate && workspaceNameError(candidate, "win32") === null) return candidate;
+  return safeExt ? `file.${safeExt}` : "file";
+}
+
 export async function writeCachedBinary(
   name: string,
   bytes: Uint8Array,
-): Promise<{ readonly uri: string; readonly file: File } | null> {
+): Promise<{ readonly uri: string; readonly file: File; remove(): void } | null> {
   const gen = cacheGeneration;
   const dir = cacheDirectory();
   dir.create({ idempotent: true, intermediates: true });
-  const ext = extensionOf(name);
-  const file = new File(
-    dir,
-    `${newFileRequestId()}${/^[a-z0-9]{1,10}$/.test(ext) ? `.${ext}` : ""}`,
-  );
+  const slot = new Directory(dir, newFileRequestId());
+  slot.create({ idempotent: true, intermediates: true });
+  const file = new File(slot, safeCachedFileName(name));
+  const remove = () => {
+    try {
+      if (slot.exists) slot.delete();
+      else if (file.exists) file.delete();
+    } catch {}
+  };
   try {
     await file.write(bytes);
   } catch (error) {
-    try {
-      if (file.exists) file.delete();
-    } catch {}
+    remove();
     throw error;
   }
   if (cacheGeneration !== gen) {
-    try {
-      if (file.exists) file.delete();
-    } catch {}
+    remove();
     return null;
   }
-  return { uri: file.uri, file };
+  return { uri: file.uri, file, remove };
 }
 
 const PICTURE_DOWNLOADS = 3;
@@ -171,12 +204,7 @@ export interface PictureCache {
 export function createPictureCache(client: ServerClient, workspaceId: string): PictureCache {
   const controller = new AbortController();
   const pictures = new Map<string, Promise<string>>();
-  const files: File[] = [];
-  const remove = (file: File) => {
-    try {
-      if (file.exists) file.delete();
-    } catch {}
-  };
+  const removers: (() => void)[] = [];
   return {
     picture(path) {
       const kept = pictures.get(path);
@@ -192,10 +220,10 @@ export function createPictureCache(client: ServerClient, workspaceId: string): P
         const cached = await writeCachedBinary(path, bytes);
         if (!cached) throw new Error("The file cache was cleared.");
         if (controller.signal.aborted) {
-          remove(cached.file);
+          cached.remove();
           throw controller.signal.reason;
         }
-        files.push(cached.file);
+        removers.push(cached.remove);
         return cached.uri;
       });
       pictures.set(path, loading);
@@ -207,7 +235,7 @@ export function createPictureCache(client: ServerClient, workspaceId: string): P
     close() {
       controller.abort();
       pictures.clear();
-      for (const file of files.splice(0)) remove(file);
+      for (const remove of removers.splice(0)) remove();
     },
   };
 }

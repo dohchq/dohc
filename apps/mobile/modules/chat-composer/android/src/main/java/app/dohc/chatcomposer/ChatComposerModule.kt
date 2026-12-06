@@ -2,24 +2,32 @@ package app.dohc.chatcomposer
 
 import android.content.ClipboardManager
 import android.content.Context
-import android.net.Uri
-import android.webkit.MimeTypeMap
-import java.io.File
-import java.util.UUID
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.InputType
+import android.text.StaticLayout
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
+import android.view.inputmethod.InputMethodManager
+import android.webkit.MimeTypeMap
 import android.widget.EditText
+import androidx.core.view.ContentInfoCompat
+import androidx.core.view.OnReceiveContentListener
+import androidx.core.view.ViewCompat
+import androidx.core.view.inputmethod.EditorInfoCompat
+import androidx.core.view.inputmethod.InputConnectionCompat
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -27,6 +35,8 @@ import expo.modules.kotlin.records.Field
 import expo.modules.kotlin.records.Record
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
+import java.io.File
+import java.util.UUID
 import kotlin.math.ceil
 
 /** A request to clear the field if its text has not changed since `revision`. Each new `token` asks once. */
@@ -65,6 +75,7 @@ class ChatComposerModule : Module() {
       Prop("replaceIf") { view: ChatComposerView, value: ReplaceRequest -> view.replaceIf(value) }
       Prop("initialText") { view: ChatComposerView, value: String -> view.seed(value) }
       Prop("acceptsPictures") { view: ChatComposerView, value: Boolean -> view.field.acceptsPictures = value }
+      OnViewDestroys { view: ChatComposerView -> view.destroy() }
     }
   }
 }
@@ -83,10 +94,55 @@ private fun boundary(text: CharSequence, at: Int): Boolean =
 class ComposerEditText(context: Context) : EditText(context) {
   // TextView's constructor moves the selection before this is set; the call then finds it null.
   var onEditingState: (() -> Unit)? = null
+  var destroyed = false
+  private val imageReceiver = OnReceiveContentListener { _, payload ->
+    if (!acceptsPictures) return@OnReceiveContentListener payload
+    val clipHasImage = payload.clip.description.hasMimeType("image/*")
+    val split = payload.partition { item ->
+      val uri = item.uri ?: return@partition false
+      val mime = context.contentResolver.getType(uri)
+      mime?.startsWith("image/") == true || (mime == null && clipHasImage)
+    }
+    val uriPayload: ContentInfoCompat? = split.first
+    val remaining: ContentInfoCompat? = split.second
+    val pictures = uriPayload?.clip?.let { clip ->
+      (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+    }.orEmpty()
+    if (pictures.isNotEmpty()) {
+      startCopyPictures(pictures, payload)
+      remaining
+    } else {
+      payload
+    }
+  }
   /** Paste takes pictures as files, for a chat that takes them, and hands their copies to `onPastePictures`. */
   var acceptsPictures = false
+    set(value) {
+      if (field == value) return
+      field = value
+      ViewCompat.setOnReceiveContentListener(
+        this,
+        if (value) arrayOf("image/*") else null,
+        if (value) imageReceiver else null,
+      )
+      if (isFocused) {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.restartInput(this)
+      }
+    }
   var onPastePictures: ((List<String>, Int) -> Unit)? = null
   var onPasteStarted: (() -> Unit)? = null
+
+  override fun onTouchEvent(event: MotionEvent): Boolean {
+    // Allow scrolling inside the composer when it sits inside an outer ScrollView/List (such as Notices).
+    if (canScrollVertically(1) || canScrollVertically(-1)) {
+      when (event.actionMasked) {
+        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> parent?.requestDisallowInterceptTouchEvent(true)
+        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> parent?.requestDisallowInterceptTouchEvent(false)
+      }
+    }
+    return super.onTouchEvent(event)
+  }
 
   override fun onSelectionChanged(selStart: Int, selEnd: Int) {
     super.onSelectionChanged(selStart, selEnd)
@@ -100,38 +156,53 @@ class ComposerEditText(context: Context) : EditText(context) {
       val resolver = context.contentResolver
       val pictures = uris.orEmpty().filter { resolver.getType(it)?.startsWith("image/") == true }
       if (pictures.isNotEmpty()) {
-        onPasteStarted?.invoke()
-        Thread { copyPictures(pictures) }.start()
+        startCopyPictures(pictures)
         return true
       }
     }
     return super.onTextContextMenuItem(id)
   }
 
+  private fun startCopyPictures(pictures: List<Uri>, keepAlive: ContentInfoCompat? = null) {
+    onPasteStarted?.invoke()
+    Thread { copyPictures(pictures, keepAlive) }.start()
+  }
+
   /** Copies each picture off the UI thread, since a provider can be slow, then reports the copies and the failures. */
-  private fun copyPictures(pictures: List<Uri>) {
-    val folder = File(context.cacheDir, "dohc-paste").apply { mkdirs() }
-    val resolver = context.contentResolver
-    val copies = pictures.mapNotNull { uri ->
-      val type = resolver.getType(uri) ?: "image/png"
-      val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: "png"
-      val id = UUID.randomUUID().toString().replace("-", "").take(14)
-      val file = File(folder, "image-$id.$extension")
-      try {
-        resolver.openInputStream(uri)?.use { input -> file.outputStream().use { input.copyTo(it) } }
-          ?: return@mapNotNull null
-        Uri.fromFile(file).toString()
-      } catch (_: Exception) {
-        file.delete()
-        null
+  private fun copyPictures(pictures: List<Uri>, keepAlive: ContentInfoCompat? = null) {
+    val copies = try {
+      val folder = File(context.cacheDir, "dohc-paste").apply { mkdirs() }
+      val resolver = context.contentResolver
+      pictures.mapNotNull { uri ->
+        val type = resolver.getType(uri) ?: "image/png"
+        val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: "png"
+        val id = UUID.randomUUID().toString().replace("-", "").take(14)
+        val file = File(folder, "image-$id.$extension")
+        try {
+          resolver.openInputStream(uri)?.use { input -> file.outputStream().use { input.copyTo(it) } }
+            ?: return@mapNotNull null
+          Uri.fromFile(file).toString()
+        } catch (_: Exception) {
+          file.delete()
+          null
+        }
       }
+    } finally {
+      // Keep the ContentInfoCompat (and its InputContentInfo URI permission grant) reachable until copying finishes.
+      System.identityHashCode(keepAlive)
     }
-    post { onPastePictures?.invoke(copies, pictures.size - copies.size) }
+    Handler(Looper.getMainLooper()).post {
+      if (destroyed) {
+        for (copy in copies) Uri.parse(copy).path?.let { File(it).delete() }
+        return@post
+      }
+      onPastePictures?.invoke(copies, pictures.size - copies.size)
+    }
   }
 
   override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
     val connection = super.onCreateInputConnection(outAttrs) ?: return null
-    return object : InputConnectionWrapper(connection, true) {
+    val watched: InputConnection = object : InputConnectionWrapper(connection, true) {
       override fun setComposingText(text: CharSequence?, newCursorPosition: Int) =
         after(super.setComposingText(text, newCursorPosition))
       override fun setComposingRegion(start: Int, end: Int) = after(super.setComposingRegion(start, end))
@@ -145,6 +216,9 @@ class ComposerEditText(context: Context) : EditText(context) {
         return result
       }
     }
+    if (!acceptsPictures) return watched
+    EditorInfoCompat.setContentMimeTypes(outAttrs, arrayOf("image/*"))
+    return InputConnectionCompat.createWrapper(this, watched, outAttrs)
   }
 }
 
@@ -219,6 +293,13 @@ class ChatComposerView(context: Context, appContext: AppContext) : ExpoView(cont
 
   fun setEditable(editable: Boolean) {
     field.isEnabled = editable
+  }
+
+  fun destroy() {
+    field.destroyed = true
+    field.onPastePictures = null
+    field.onPasteStarted = null
+    field.onEditingState = null
   }
 
   /** Clears the field only if its text has not changed since it was sent, at `sent`, so text typed meanwhile stays. A
@@ -346,16 +427,26 @@ class ChatComposerView(context: Context, appContext: AppContext) : ExpoView(cont
   }
 
   private fun reportHeight() {
-    if (width <= 0) return
-    field.measure(
-      MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
-      MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
-    )
-    val height = ceil(field.measuredHeight / density)
+    val contentWidth = width - field.compoundPaddingLeft - field.compoundPaddingRight
+    if (contentWidth <= 0) return
+    val text = field.text
+    // Empty text stays at one line (as iOS's single-line placeholder does) without mutating field's measured state.
+    val textHeight = if (text.isNullOrEmpty()) {
+      field.lineHeight
+    } else {
+      StaticLayout.Builder.obtain(text, 0, text.length, field.paint, contentWidth)
+        .setIncludePad(true)
+        .apply {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            setUseLineSpacingFromFallbacks(field.isFallbackLineSpacing)
+          }
+        }
+        .build()
+        .height
+    }
+    val height = ceil((textHeight + field.compoundPaddingTop + field.compoundPaddingBottom) / density)
     if (kotlin.math.abs(height - reportedHeight) < 0.5f) return
     reportedHeight = height
     onContentHeight(mapOf("height" to height))
-    // The field keeps the height Yoga gives it; measuring it for its text must not leave that measure behind.
-    requestLayout()
   }
 }

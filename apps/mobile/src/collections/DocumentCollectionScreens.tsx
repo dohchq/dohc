@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -17,6 +18,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { ProblemLine } from "../account/ProblemLine";
 import { useShownWorkspaces } from "../chats/Workspaces";
@@ -85,6 +87,7 @@ export function DocumentCollectionScreen() {
 
 function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const problemText = useProblemText();
   const { data } = useAccount();
@@ -245,6 +248,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       ) : null}
       <FlatList
         style={styles.flex}
+        contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
         keyboardShouldPersistTaps="handled"
         data={records}
         keyExtractor={(item) => item.path}
@@ -490,6 +494,7 @@ function CreateNameSheet(props: {
       savingLabel={collectionWords.creating}
       actionLabel={collectionWords.create}
       dirty={name !== ""}
+      avoidKeyboard
       onClose={props.onClose}
       onAction={() => void run()}
     >
@@ -542,26 +547,39 @@ export function PropertyEditorSheet(props: {
   readonly onClose: () => void;
   readonly onSave: (value: RecordValue, labels?: Readonly<Record<string, string>>) => void;
 }) {
+  const { open, field, value } = props;
+  if (!open || !field) return null;
+  return (
+    <PropertyEditorBody key={`${field.name}:${JSON.stringify(value)}`} {...props} field={field} />
+  );
+}
+
+function PropertyEditorBody(props: {
+  readonly open: boolean;
+  readonly field: FieldDefinition;
+  readonly value: RecordValue;
+  readonly saving: boolean;
+  readonly allowDismissWhileSaving?: boolean;
+  readonly error: string | null;
+  readonly relationLabels?: Readonly<Record<string, string>>;
+  readonly onClose: () => void;
+  readonly onSave: (value: RecordValue, labels?: Readonly<Record<string, string>>) => void;
+}) {
   const { open, field, value, saving, allowDismissWhileSaving, error, onClose, onSave } = props;
   const theme = useTheme();
   const { data } = useAccount();
   const signIn = useSignIn();
-  const [draft, setDraft] = useState<Draft>("");
-  const [opened, setOpened] = useState("");
+  const [draft, setDraft] = useState<Draft>(() => openedDraft(field, value));
+  const [opened] = useState(() => JSON.stringify(openedDraft(field, value)));
   const [localError, setLocalError] = useState<string | null>(null);
-  const [labels, setLabels] = useState<Readonly<Record<string, string>>>({});
-  useEffect(() => {
-    if (!open || !field) return;
-    const first = openedDraft(field, value);
-    setDraft(first);
-    setOpened(JSON.stringify(first));
-    setLocalError(null);
-    setLabels(toJsonKeyLabels(props.relationLabels));
-  }, [open, field, value]);
+  const [labels, setLabels] = useState<Readonly<Record<string, string>>>(() =>
+    toJsonKeyLabels(props.relationLabels),
+  );
+  const [modalShown, setModalShown] = useState(Platform.OS !== "android");
 
   const loadRelations = useCallback(
     async (term: string, after: RecordCursor | null, signal: AbortSignal) => {
-      if (!data || !field || field.type !== "relation")
+      if (!data || field.type !== "relation")
         return { options: [], next: null, searchUnsupported: false };
       const { value: page } = await readDocumentCollectionRecords(
         signIn.client,
@@ -586,7 +604,7 @@ export function PropertyEditorSheet(props: {
   );
 
   const commit = (nextDraft: Draft = draft) => {
-    if (!field || saving) return;
+    if (saving) return;
     const coerced = coerceDocumentFieldValue(field, nextDraft);
     if (!coerced.ok) {
       setLocalError(coerced.error);
@@ -614,17 +632,19 @@ export function PropertyEditorSheet(props: {
 
   return (
     <SheetModal
-      open={open && field !== null}
-      title={field?.name ?? ""}
+      open={open}
+      title={field.name}
       saving={saving}
       allowDismissWhileSaving={allowDismissWhileSaving}
       savingLabel={collectionWords.saving}
       actionLabel={collectionWords.save}
       dirty={JSON.stringify(draft) !== opened}
+      avoidKeyboard={field.type !== "relation"}
       onClose={onClose}
       onAction={() => commit()}
+      onShow={() => setModalShown(true)}
     >
-      {field?.type === "relation" ? (
+      {field.type === "relation" ? (
         <>
           {shownError ? (
             <Text
@@ -647,7 +667,7 @@ export function PropertyEditorSheet(props: {
             }}
           />
         </>
-      ) : field ? (
+      ) : (
         <ScrollView
           contentContainerStyle={styles.form}
           keyboardShouldPersistTaps="handled"
@@ -662,13 +682,14 @@ export function PropertyEditorSheet(props: {
             }}
             onSubmit={() => commit()}
             inlineDate
+            deferAutoOpenDate={!modalShown}
             autoFocus
             disabled={saving}
             error={shownError}
             onClearDate={value === null || value === "" ? null : () => commit("")}
           />
         </ScrollView>
-      ) : null}
+      )}
     </SheetModal>
   );
 }

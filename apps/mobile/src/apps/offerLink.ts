@@ -26,6 +26,6 @@ export function offerLink(url: string): void {
         },
       },
     ],
-    { onDismiss: done },
+    { cancelable: true, onDismiss: done },
   );
 }

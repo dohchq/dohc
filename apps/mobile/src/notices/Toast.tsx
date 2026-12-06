@@ -2,6 +2,7 @@ import { noticesWords } from "@dohc/interface-words/notices";
 import { AlertTriangle, CheckCircle2 } from "lucide-react-native";
 import { createContext, useContext, useEffect, useState } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLineClamp } from "../textScale";
@@ -10,6 +11,7 @@ import type { SenderKind } from "./phoneNotice";
 import { ActionPill } from "./ActionPill";
 import { SenderMark } from "./SenderMark";
 import { TitleControls } from "./TitleControls";
+import { toastBottomOffset } from "./toastPosition";
 import { copyText } from "../copy";
 import { demoMode } from "../demo";
 import { QUICK_MS } from "../motion";
@@ -39,6 +41,14 @@ export const useShowToast = () => useContext(ShowToast);
 /** Closes the toast on screen if it's the one with this id. */
 export const HideToast = createContext<(id: string) => void>(() => {});
 export const useHideToast = () => useContext(HideToast);
+/** A focused docked composer reports its height and keyboard lift so toasts sit above it. */
+export interface ToastDock {
+  readonly height: number;
+  readonly openedOffset: number;
+}
+export const NO_TOAST_DOCK: ToastDock = { height: 0, openedOffset: 0 };
+export const ToastDockValue = createContext<ToastDock>(NO_TOAST_DOCK);
+export const SetToastDock = createContext<(dock: ToastDock) => () => void>(() => () => {});
 
 // How long a success stays before it fades; failures, and a toast holding the only Undo, stay until closed. Same as
 // the desktop.
@@ -57,6 +67,8 @@ export function Toast({
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const dock = useContext(ToastDockValue);
+  const keyboardHeight = useKeyboardState((keyboard) => (keyboard.isVisible ? keyboard.height : 0));
   const success = message.tone === "success";
   // A toast's text column is narrower than a row's, so its title gets a fourth line. A tap shows the rest.
   const titleLines = useLineClamp(message.titleLines ?? 4);
@@ -76,7 +88,14 @@ export function Toast({
       style={[
         styles.toast,
         {
-          bottom: insets.bottom + (aboveTabs ? ABOVE_TABS : 12),
+          bottom: toastBottomOffset({
+            bottomInset: insets.bottom,
+            aboveTabs,
+            dockHeight: dock.height,
+            dockOpenedOffset: dock.openedOffset,
+            keyboardHeight,
+            aboveTabsHeight: ABOVE_TABS,
+          }),
           backgroundColor: theme.raised,
           borderColor: theme.raisedLine,
         },

@@ -22,11 +22,12 @@ import {
 } from "react";
 import { Check, EllipsisVertical, MessageSquare } from "lucide-react-native";
 import { Alert, PixelRatio, Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { useKeyboardState } from "react-native-keyboard-controller";
+import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
 import { WebView } from "react-native-webview";
 import { PageScrollTop } from "../../modules/page-scroll-top";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { HeaderButton } from "../AndroidHeader";
+import { useBackCloses } from "../backCloses";
 import { useShownWorkspaces } from "../chats/Workspaces";
 import { PropertyEditorSheet } from "../collections/DocumentCollectionScreens";
 import { copyText, useCopiedMark } from "../copy";
@@ -423,9 +424,12 @@ function PageScreen(props: {
   };
   const guardUnsent = () => {
     if (!holdsUnsent(host.state().live?.state() ?? NO_STATE)) return false;
-    Alert.alert(documentWords.unsentTitle, documentWords.unsentBody, [
-      { text: confirmWords.cancel, style: "cancel" },
-    ]);
+    Alert.alert(
+      documentWords.unsentTitle,
+      documentWords.unsentBody,
+      [{ text: confirmWords.cancel, style: "cancel" }],
+      { cancelable: true },
+    );
     return true;
   };
   const startRename = () => {
@@ -471,6 +475,7 @@ function PageScreen(props: {
         ? "opening"
         : "readOnlyPhone";
   const [explaining, setExplaining] = useState(false);
+  useBackCloses(explaining, () => setExplaining(false));
   const handleMessage = (raw: string, from: number) => {
     let data: unknown;
     try {
@@ -581,23 +586,36 @@ function PageScreen(props: {
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   usePreventRemove(holdsUnsent(liveState) && !leaving, ({ repeat }) => {
     const leave = () => setLeaving(() => repeat);
-    Alert.alert(documentWords.unsentTitle, documentWords.unsentBody, [
-      { text: confirmWords.cancel, style: "cancel" },
-      { text: documentWords.copyAsMarkdown, onPress: () => copyMarkdown(leave) },
-      { text: documentWords.discardEdits, style: "destructive", onPress: leave },
-    ]);
+    Alert.alert(
+      documentWords.unsentTitle,
+      documentWords.unsentBody,
+      [
+        { text: confirmWords.cancel, style: "cancel" },
+        { text: documentWords.copyAsMarkdown, onPress: () => copyMarkdown(leave) },
+        { text: documentWords.discardEdits, style: "destructive", onPress: leave },
+      ],
+      { cancelable: true },
+    );
   });
   useEffect(() => leaving?.(), [leaving]);
 
   // "Done" is the system's word for closing the keyboard (a platform difference): it shows only while typing. The page
-  // hears how much the keyboard covers and keeps the caret above it.
-  const typing = useKeyboardState((keyboard) => keyboard.isVisible);
-  const keyboardHeight = useKeyboardState((keyboard) => (keyboard.isVisible ? keyboard.height : 0));
+  // hears how much the keyboard covers and keeps the caret above it. Child modal sheets keep their own keyboard state.
+  const modalOpen = commentsOpen || editingProp !== null;
+  const rawTyping = useKeyboardState((keyboard) => keyboard.isVisible);
+  const rawKeyboardHeight = useKeyboardState((keyboard) =>
+    keyboard.isVisible ? keyboard.height : 0,
+  );
+  const typing = focused && !modalOpen && rawTyping;
+  const keyboardHeight = focused && !modalOpen ? rawKeyboardHeight : 0;
   useEffect(() => {
     if (!painted) return;
     web.current?.injectJavaScript(`window.__dohcKeyboard?.(${keyboardHeight}); true;`);
   }, [keyboardHeight, painted]);
-  const endEditing = () => web.current?.injectJavaScript("window.__dohcEndEditing?.(); true;");
+  const endEditing = () => {
+    web.current?.injectJavaScript("window.__dohcEndEditing?.(); true;");
+    if (Platform.OS === "android") void KeyboardController.dismiss();
+  };
 
   // No workspace open, as when another device hid the last one: the page says why, as Home and Chats do.
   const gap = useWorkspaceGap();

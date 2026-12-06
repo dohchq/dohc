@@ -1,6 +1,7 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { Globe, Laptop, Smartphone, Tablet, type LucideIcon } from "lucide-react-native";
 import { ScrollView } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSignIn } from "../src/account/AccountProvider";
 import { deviceKind, deviceName, type DeviceKind } from "../src/account/deviceName";
 import { confirm } from "../src/confirm";
@@ -36,6 +37,7 @@ const signedInDate = (ms: number) =>
 
 function SessionsScreen() {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const signIn = useSignIn();
   const server = serverName(signIn.origin);
   const sessions = useServerList(signIn, listSessions);
@@ -65,7 +67,7 @@ function SessionsScreen() {
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
       style={{ backgroundColor: theme.bg }}
-      contentContainerStyle={settingsStyles.page}
+      contentContainerStyle={[settingsStyles.page, { paddingBottom: 48 + insets.bottom }]}
     >
       <SettingsLoaded load={sessions.load} server={server} onRetry={sessions.reload}>
         {(list) => {

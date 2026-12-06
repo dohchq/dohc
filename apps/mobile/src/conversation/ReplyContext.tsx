@@ -3,7 +3,7 @@ import { SymbolView } from "expo-symbols";
 import { X } from "lucide-react-native";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useTheme } from "../theme";
-import { pressOpacity, ripple } from "../touch";
+import { pressOpacity, ripple, TOUCH } from "../touch";
 
 /** The message a reply answers, as the composer names it. */
 export interface ReplyTo {
@@ -80,9 +80,9 @@ const styles = StyleSheet.create({
   name: { fontSize: 15, fontWeight: "600" },
   excerpt: { fontSize: 15, lineHeight: 20 },
   cancel: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: TOUCH,
+    height: TOUCH,
+    borderRadius: TOUCH / 2,
     alignItems: "center",
     justifyContent: "center",
   },

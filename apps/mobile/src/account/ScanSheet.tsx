@@ -18,7 +18,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../theme";
 import { Button } from "./Button";
 import { cameraAccess, scanReader } from "./scan";
-import { pressOpacity, ripple } from "../touch";
+import { pressOpacity, ripple, TOUCH } from "../touch";
 
 type Camera = typeof import("expo-camera");
 
@@ -44,11 +44,15 @@ export function ScanSheet({
   onClose(): void;
   onScanned(origin: string): void;
 }) {
+  const theme = useTheme();
   return (
     <Modal
       visible={open}
       animationType="slide"
       presentationStyle="pageSheet"
+      statusBarTranslucent
+      navigationBarTranslucent
+      backdropColor={theme.bg}
       onRequestClose={onClose}
     >
       <ScanContent key={session} active={open} onClose={onClose} onScanned={onScanned} />
@@ -134,7 +138,7 @@ function ScanContent({
           accessibilityRole="button"
           onPress={onClose}
           hitSlop={8}
-          android_ripple={ripple(theme, true)}
+          android_ripple={ripple(theme)}
           style={({ pressed }) => [styles.cancel, pressOpacity(pressed)]}
         >
           <Text style={[styles.cancelLabel, { color: theme.ink }]}>{confirmWords.cancel}</Text>
@@ -206,7 +210,13 @@ async function openCamera(): Promise<Step> {
 const styles = StyleSheet.create({
   sheet: { flex: 1, paddingHorizontal: 16, gap: 16 },
   header: { flexDirection: "row" },
-  cancel: { minHeight: 44, justifyContent: "center" },
+  cancel: {
+    minHeight: TOUCH,
+    justifyContent: "center",
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    overflow: "hidden",
+  },
   cancelLabel: { fontSize: 17 },
   camera: {
     flex: 1,

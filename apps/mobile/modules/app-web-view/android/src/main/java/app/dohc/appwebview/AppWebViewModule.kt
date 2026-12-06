@@ -3,6 +3,7 @@ package app.dohc.appwebview
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
+import android.net.http.SslError
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
@@ -10,7 +11,9 @@ import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -23,16 +26,32 @@ import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
 import java.io.ByteArrayInputStream
 import java.net.URLEncoder
+import java.util.Collections
+import java.util.WeakHashMap
 
 class AppWebViewModule : Module() {
+  private val activeViews = Collections.newSetFromMap(WeakHashMap<AppWebView, Boolean>())
+
   override fun definition() = ModuleDefinition {
     Name("AppWebView")
+    OnActivityEntersBackground {
+      for (view in activeViews.toList()) view.pause()
+    }
+    OnActivityEntersForeground {
+      for (view in activeViews.toList()) view.resume()
+    }
     View(AppWebView::class) {
       Events("onOpenLink", "onEnd")
       Prop("bootstrap") { view: AppWebView, value: String -> view.bootstrap = value }
       Prop("handoff") { view: AppWebView, value: String -> view.handoff = value }
-      OnViewDidUpdateProps { view: AppWebView -> view.start() }
-      OnViewDestroys { view: AppWebView -> view.end() }
+      OnViewDidUpdateProps { view: AppWebView ->
+        activeViews.add(view)
+        view.start()
+      }
+      OnViewDestroys { view: AppWebView ->
+        activeViews.remove(view)
+        view.end()
+      }
     }
   }
 }
@@ -73,10 +92,27 @@ class AppWebView(context: Context, appContext: AppContext) : ExpoView(context, a
     view.webViewClient = object : WebViewClient() {
       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
 
+      // A failed main-frame bootstrap would paint Chromium's white error page with the internal URL; end cleanly instead.
+      override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+        if (request.isForMainFrame) fail()
+      }
+
+      override fun onReceivedHttpError(
+        view: WebView,
+        request: WebResourceRequest,
+        errorResponse: WebResourceResponse,
+      ) {
+        if (request.isForMainFrame && errorResponse.statusCode >= 500) fail()
+      }
+
+      override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+        handler.cancel()
+        if (error.url == bootstrap) fail()
+      }
+
       // Android ends dohc itself when a renderer dies and this returns false. The app ends instead.
       override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-        end()
-        onEnd(mapOf<String, Any>())
+        fail()
         return true
       }
     }
@@ -104,6 +140,20 @@ class AppWebView(context: Context, appContext: AppContext) : ExpoView(context, a
     if (started || !bootstrap.startsWith("https://") || handoff.isEmpty()) return
     started = true
     view.postUrl(bootstrap, "handoff=${URLEncoder.encode(handoff, "UTF-8")}".toByteArray())
+  }
+
+  fun pause() {
+    web?.onPause()
+  }
+
+  fun resume() {
+    web?.onResume()
+  }
+
+  private fun fail() {
+    if (web == null) return
+    end()
+    onEnd(mapOf<String, Any>())
   }
 
   /** Ends the app once, when React removes the view or its renderer is gone. */

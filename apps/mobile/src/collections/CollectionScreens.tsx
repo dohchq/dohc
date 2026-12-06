@@ -27,6 +27,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { ProblemLine } from "../account/ProblemLine";
 import { outsideLink } from "../apps/appNavigation";
@@ -94,6 +95,7 @@ function Records({
   datasetId: string;
 }) {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const navigation = useNavigation();
   const problemText = useProblemText();
@@ -372,6 +374,7 @@ function Records({
       {header}
       <FlatList
         style={styles.screen}
+        contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
         keyboardShouldPersistTaps="handled"
         data={view.rows}
         keyExtractor={recordRowKey}
@@ -477,6 +480,7 @@ const RecordRow = memo(function RecordRow(props: {
  */
 export function RecordScreen() {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const navigation = useNavigation();
   const problemText = useProblemText();
@@ -544,11 +548,14 @@ export function RecordScreen() {
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
       style={{ backgroundColor: theme.bg }}
-      contentContainerStyle={styles.record}
+      contentContainerStyle={[styles.record, { paddingBottom: 48 + insets.bottom }]}
     >
       <Stack.Screen
         options={{
           title,
+          headerTransparent: false,
+          headerStyle: { backgroundColor: theme.bg },
+          headerShadowVisible: false,
           headerRight:
             undo || canDelete
               ? () => (

@@ -15,8 +15,24 @@ const {
   AndroidConfig,
 } = require("expo/config-plugins");
 
-const LIGHT = { bg: "#faf9f5", raised: "#f3f1ea", accent: "#2d342e" };
-const DARK = { bg: "#131211", raised: "#201f1c", accent: "#d7d0c0" };
+const LIGHT = {
+  bg: "#faf9f5",
+  raised: "#f3f1ea",
+  panel2: "#e8e5dc",
+  ink: "#1c1b18",
+  muted: "#55524a",
+  line: "#e4e1d8",
+  accent: "#2d342e",
+};
+const DARK = {
+  bg: "#131211",
+  raised: "#201f1c",
+  panel2: "#262522",
+  ink: "#f6f4ee",
+  muted: "#a9a599",
+  line: "#2a2925",
+  accent: "#d7d0c0",
+};
 
 function brandMark() {
   const source = fs.readFileSync(
@@ -74,6 +90,10 @@ function setColors(config, night) {
       ["splashscreen_background", colors.bg],
       ["colorPrimary", colors.accent],
       ["dialog_surface", colors.raised],
+      ["dohc_panel2", colors.panel2],
+      ["dohc_ink", colors.ink],
+      ["dohc_muted", colors.muted],
+      ["dohc_line", colors.line],
     ]) {
       mod.modResults = AndroidConfig.Colors.assignColorValue(mod.modResults, { name, value });
     }
@@ -95,6 +115,23 @@ module.exports = function androidLaunchTheme(config) {
       style.item.push({ $: { name }, _: value });
     };
     set(app, "android:windowBackground", "@color/splashscreen_background");
+    set(app, "colorAccent", "@color/colorPrimary");
+    set(app, "colorControlActivated", "@color/colorPrimary");
+    set(app, "colorOnPrimary", "@color/splashscreen_background");
+    set(app, "colorPrimaryContainer", "@color/dohc_panel2");
+    set(app, "colorOnPrimaryContainer", "@color/dohc_ink");
+    set(app, "colorSecondary", "@color/colorPrimary");
+    set(app, "colorOnSecondary", "@color/splashscreen_background");
+    set(app, "colorSecondaryContainer", "@color/dohc_panel2");
+    set(app, "colorOnSecondaryContainer", "@color/dohc_ink");
+    set(app, "colorSurface", "@color/splashscreen_background");
+    set(app, "colorOnSurface", "@color/dohc_ink");
+    set(app, "colorSurfaceVariant", "@color/dialog_surface");
+    set(app, "colorOnSurfaceVariant", "@color/dohc_muted");
+    set(app, "colorSurfaceContainer", "@color/dialog_surface");
+    set(app, "colorSurfaceContainerHigh", "@color/dialog_surface");
+    set(app, "colorSurfaceContainerHighest", "@color/dohc_panel2");
+    set(app, "colorOutline", "@color/dohc_line");
     set(app, "alertDialogTheme", "@style/Theme.App.AlertDialog");
     // A prebuild over an earlier one finds the dialog's style already there.
     mod.modResults.resources.style = [

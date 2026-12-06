@@ -5,6 +5,8 @@ import { ScanQrCode } from "lucide-react-native";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  BackHandler,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -12,6 +14,7 @@ import {
   View,
   type TextInputInstance,
 } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { DohcMark } from "../DohcMark";
 import { ServerError } from "../server/client";
@@ -23,7 +26,7 @@ import { ProblemLine } from "./ProblemLine";
 import { ScanSheet } from "./ScanSheet";
 import { haptics } from "../haptics";
 import { RipplePressable } from "../RipplePressable";
-import { pressOpacity, ripple } from "../touch";
+import { pressOpacity, ripple, TOUCH } from "../touch";
 
 type Phase =
   | { readonly kind: "form" }
@@ -66,6 +69,17 @@ export function Connect() {
 
   // Leaving this screen ends a sign-in still in progress. Once signed in, it has nothing to end.
   useEffect(() => () => account.cancelSignIn(), [account]);
+
+  // Android Back cancels the device-code wait and returns to the server address form instead of exiting.
+  useEffect(() => {
+    if (Platform.OS !== "android" || phase.kind !== "code") return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      account.cancelSignIn();
+      setPhase({ kind: "form" });
+      return true;
+    });
+    return () => sub.remove();
+  }, [account, phase.kind]);
 
   async function connect(value = address) {
     if (blocked) return;
@@ -126,136 +140,157 @@ export function Connect() {
   return (
     <View style={[styles.screen, { backgroundColor: theme.bg }]}>
       <StatusBar style="auto" />
-      <ScrollView
-        keyboardShouldPersistTaps="handled"
-        automaticallyAdjustKeyboardInsets
-        contentContainerStyle={[
-          styles.content,
-          { paddingTop: insets.top + 48, paddingBottom: insets.bottom + 24 },
-        ]}
+      <KeyboardAvoidingView
+        style={styles.screen}
+        behavior={Platform.OS === "android" ? "padding" : undefined}
+        automaticOffset
       >
-        <DohcMark size={40} color={theme.ink} />
-        {deleteFailed ? (
-          <ProblemLine
-            text={accountWords.signOutDeleteFailed}
-            onRetry={() => void account.signOut().catch(() => undefined)}
-          />
-        ) : null}
-        {pendingSignOut === "failed" && last?.origin ? (
-          <ProblemLine
-            text={accountWords.signOutUnfinished(serverName(last.origin))}
-            onRetry={() => void account.signOut().catch(() => undefined)}
-          />
-        ) : null}
-        {pendingSignOut === "running" ? (
-          <View style={styles.waiting} accessibilityRole="text" accessibilityLiveRegion="polite">
-            <ActivityIndicator color={theme.muted} />
-            <Text style={[styles.note, { color: theme.muted }]}>{accountWords.signingOut}</Text>
-          </View>
-        ) : null}
-        {phase.kind === "code" ? (
-          <View style={styles.block}>
-            <Text style={[styles.title, { color: theme.ink }]}>
-              {accountWords.signingInTo(phase.server)}
-            </Text>
-            <Text style={[styles.body, { color: theme.ink }]}>{accountWords.approveInBrowser}</Text>
-            <Text
-              style={[styles.code, { color: theme.ink }]}
-              selectable
-              accessibilityLabel={phase.userCode.split("").join(" ")}
-            >
-              {phase.userCode}
-            </Text>
-            <Button
-              label={accountWords.openBrowser}
-              onPress={() => void openApproval(phase.approvalUrl)}
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets
+          contentContainerStyle={[
+            styles.content,
+            { paddingTop: insets.top + 48, paddingBottom: insets.bottom + 24 },
+          ]}
+        >
+          <DohcMark size={40} color={theme.ink} />
+          {deleteFailed ? (
+            <ProblemLine
+              text={accountWords.signOutDeleteFailed}
+              onRetry={() => void account.signOut().catch(() => undefined)}
             />
+          ) : null}
+          {pendingSignOut === "failed" && last?.origin ? (
+            <ProblemLine
+              text={accountWords.signOutUnfinished(serverName(last.origin))}
+              onRetry={() => void account.signOut().catch(() => undefined)}
+            />
+          ) : null}
+          {pendingSignOut === "running" ? (
             <View style={styles.waiting} accessibilityRole="text" accessibilityLiveRegion="polite">
               <ActivityIndicator color={theme.muted} />
-              <Text style={[styles.note, { color: theme.muted }]}>
-                {accountWords.waitingForApproval}
-              </Text>
+              <Text style={[styles.note, { color: theme.muted }]}>{accountWords.signingOut}</Text>
             </View>
-            <Button label={confirmWords.cancel} quiet onPress={cancel} />
-          </View>
-        ) : (
-          <View style={styles.block}>
-            {last?.forgetFailed ? (
-              <ProblemLine
-                text={accountWords.forgetFailed}
-                onRetry={() => void account.retryForget()}
-              />
-            ) : null}
-            <Text style={[styles.label, { color: theme.muted }]}>{accountWords.serverAddress}</Text>
-            <View style={styles.addressRow}>
-              <TextInput
-                ref={field}
-                value={address}
-                onChangeText={(text) => {
-                  setAddress(text);
-                  setAddressProblem(null);
-                }}
-                onBlur={() => {
-                  if (busy || !address.trim()) return;
-                  const checked = check(address);
-                  setAddressProblem("problem" in checked ? ADDRESS_PROBLEM[checked.problem] : null);
-                }}
-                onSubmitEditing={() => void connect()}
-                editable={!busy}
-                placeholder={accountWords.serverAddressExample}
-                placeholderTextColor={theme.subtle}
-                autoCapitalize="none"
-                autoCorrect={false}
-                spellCheck={false}
-                keyboardType="url"
-                textContentType="URL"
-                returnKeyType="go"
-                accessibilityLabel={accountWords.serverAddress}
-                style={[
-                  styles.input,
-                  {
-                    color: busy ? theme.muted : theme.ink,
-                    backgroundColor: theme.field,
-                    borderColor: addressProblem ? theme.danger : "transparent",
-                  },
-                ]}
-              />
-              <RipplePressable
-                radius={10}
-                accessibilityRole="button"
-                accessibilityLabel={accountWords.scanCode}
-                accessibilityState={{ disabled: busy }}
-                disabled={busy}
-                onPress={() => setScan((current) => ({ open: true, session: current.session + 1 }))}
-                android_ripple={ripple(theme)}
-                style={({ pressed }) => [
-                  styles.scan,
-                  { backgroundColor: theme.field, opacity: busy ? 0.4 : 1 },
-                  pressOpacity(pressed, 0.7),
-                ]}
+          ) : null}
+          {phase.kind === "code" ? (
+            <View style={styles.block}>
+              <Text style={[styles.title, { color: theme.ink }]}>
+                {accountWords.signingInTo(phase.server)}
+              </Text>
+              <Text style={[styles.body, { color: theme.ink }]}>
+                {accountWords.approveInBrowser}
+              </Text>
+              <Text
+                style={[styles.code, { color: theme.ink }]}
+                selectable
+                accessibilityLabel={phase.userCode.split("").join(" ")}
               >
-                <ScanQrCode size={22} color={theme.ink} strokeWidth={1.9} />
-              </RipplePressable>
+                {phase.userCode}
+              </Text>
+              <Button
+                label={accountWords.openBrowser}
+                onPress={() => void openApproval(phase.approvalUrl)}
+              />
+              <View
+                style={styles.waiting}
+                accessibilityRole="text"
+                accessibilityLiveRegion="polite"
+              >
+                <ActivityIndicator color={theme.muted} />
+                <Text style={[styles.note, { color: theme.muted }]}>
+                  {accountWords.waitingForApproval}
+                </Text>
+              </View>
+              <Button label={confirmWords.cancel} quiet onPress={cancel} />
             </View>
-            {addressProblem ? (
-              <Text style={[styles.note, { color: theme.danger }]} accessibilityLiveRegion="polite">
-                {addressProblem}
+          ) : (
+            <View style={styles.block}>
+              {last?.forgetFailed ? (
+                <ProblemLine
+                  text={accountWords.forgetFailed}
+                  onRetry={() => void account.retryForget()}
+                />
+              ) : null}
+              <Text style={[styles.label, { color: theme.muted }]}>
+                {accountWords.serverAddress}
               </Text>
-            ) : null}
-            {outcome ? (
-              <Text style={[styles.body, { color: theme.danger }]} accessibilityRole="alert">
-                {outcome}
-              </Text>
-            ) : null}
-            <Button
-              label={accountWords.connectServer}
-              busy={busy ? accountWords.connecting : undefined}
-              disabled={blocked}
-              onPress={() => void connect()}
-            />
-          </View>
-        )}
-      </ScrollView>
+              <View style={styles.addressRow}>
+                <TextInput
+                  ref={field}
+                  value={address}
+                  onChangeText={(text) => {
+                    setAddress(text);
+                    setAddressProblem(null);
+                  }}
+                  onBlur={() => {
+                    if (busy || !address.trim()) return;
+                    const checked = check(address);
+                    setAddressProblem(
+                      "problem" in checked ? ADDRESS_PROBLEM[checked.problem] : null,
+                    );
+                  }}
+                  onSubmitEditing={() => void connect()}
+                  editable={!busy}
+                  placeholder={accountWords.serverAddressExample}
+                  placeholderTextColor={theme.subtle}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  spellCheck={false}
+                  keyboardType="url"
+                  textContentType="URL"
+                  returnKeyType="go"
+                  accessibilityLabel={accountWords.serverAddress}
+                  style={[
+                    styles.input,
+                    {
+                      color: busy ? theme.muted : theme.ink,
+                      backgroundColor: theme.field,
+                      borderColor: addressProblem ? theme.danger : "transparent",
+                    },
+                  ]}
+                />
+                <RipplePressable
+                  radius={10}
+                  accessibilityRole="button"
+                  accessibilityLabel={accountWords.scanCode}
+                  accessibilityState={{ disabled: busy }}
+                  disabled={busy}
+                  onPress={() =>
+                    setScan((current) => ({ open: true, session: current.session + 1 }))
+                  }
+                  android_ripple={ripple(theme)}
+                  style={({ pressed }) => [
+                    styles.scan,
+                    { backgroundColor: theme.field, opacity: busy ? 0.4 : 1 },
+                    pressOpacity(pressed, 0.7),
+                  ]}
+                >
+                  <ScanQrCode size={22} color={theme.ink} strokeWidth={1.9} />
+                </RipplePressable>
+              </View>
+              {addressProblem ? (
+                <Text
+                  style={[styles.note, { color: theme.danger }]}
+                  accessibilityLiveRegion="polite"
+                >
+                  {addressProblem}
+                </Text>
+              ) : null}
+              {outcome ? (
+                <Text style={[styles.body, { color: theme.danger }]} accessibilityRole="alert">
+                  {outcome}
+                </Text>
+              ) : null}
+              <Button
+                label={accountWords.connectServer}
+                busy={busy ? accountWords.connecting : undefined}
+                disabled={blocked}
+                onPress={() => void connect()}
+              />
+            </View>
+          )}
+        </ScrollView>
+      </KeyboardAvoidingView>
       <ScanSheet
         open={scan.open}
         session={scan.session}
@@ -291,15 +326,15 @@ const styles = StyleSheet.create({
   addressRow: { flexDirection: "row", gap: 8 },
   input: {
     flex: 1,
-    minHeight: 44,
+    minHeight: TOUCH,
     borderRadius: 10,
     borderWidth: 1,
     paddingHorizontal: 12,
     fontSize: 17,
   },
   scan: {
-    width: 44,
-    minHeight: 44,
+    width: TOUCH,
+    minHeight: TOUCH,
     borderRadius: 10,
     overflow: "hidden",
     alignItems: "center",

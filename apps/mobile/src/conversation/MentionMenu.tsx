@@ -1,10 +1,11 @@
 import { chatWords } from "@dohc/interface-words/notices";
-import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useTheme, workspaceMarkFills } from "../theme";
 import type { PhoneMention } from "./mentionDraft";
 import { Avatar } from "./MessageRow";
 import { personAuthor } from "./serverMessages";
-import { pressFill, ripple } from "../touch";
+import { RipplePressable } from "../RipplePressable";
+import { pressFill, ripple, TOUCH } from "../touch";
 
 /** The most of the window's height the menu takes before it scrolls inside itself. */
 const MENU_SHARE = 0.3;
@@ -34,8 +35,9 @@ export function MentionMenu({
         const handleShown =
           candidate.handle.toLocaleLowerCase() !== candidate.label.toLocaleLowerCase();
         return (
-          <Pressable
+          <RipplePressable
             key={candidate.id}
+            radius={10}
             accessibilityRole="button"
             accessibilityLabel={
               person
@@ -70,7 +72,7 @@ export function MentionMenu({
                 </Text>
               ) : null}
             </View>
-          </Pressable>
+          </RipplePressable>
         );
       })}
     </ScrollView>
@@ -83,7 +85,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    minHeight: 44,
+    minHeight: TOUCH,
     paddingHorizontal: 8,
     borderRadius: 10,
   },

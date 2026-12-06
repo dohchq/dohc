@@ -7,7 +7,8 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import { joinComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 import { formatChatFileReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import { ArrowUp, Plus, SquarePen, X } from "lucide-react-native";
-import { useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useIsFocused } from "expo-router";
 import {
   AccessibilityInfo,
   Platform,
@@ -22,6 +23,7 @@ import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ChatComposerField, type ClearRequest } from "../../modules/chat-composer";
 import { ProblemLine } from "../account/ProblemLine";
+import { SetToastDock } from "../notices/Toast";
 import type { OutboxState } from "../server/outbox";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
@@ -65,7 +67,7 @@ import {
  * The field's height: one line at the least, and five lines at the person's text size before it scrolls inside itself,
  * but never more than a quarter of the window.
  */
-const FIELD_MIN = 44;
+const FIELD_MIN = TOUCH;
 /** Five lines at the 17 pt body size. */
 const FIVE_LINES = 110;
 /** The 11 pt the field keeps above and below its text. */
@@ -460,11 +462,23 @@ function Dock({
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const bar = useContext(ComposerBar);
+  const focused = useIsFocused();
+  const registerToastDock = useContext(SetToastDock);
+  const [dockHeight, setDockHeight] = useState(0);
+  const offset = dockOffset(insets.bottom);
+  useEffect(() => {
+    if (!focused || bar === null || dockHeight <= 0) return;
+    return registerToastDock({ height: dockHeight, openedOffset: offset.opened });
+  }, [focused, bar, dockHeight, offset.opened, registerToastDock]);
   return (
-    <KeyboardStickyView offset={dockOffset(insets.bottom)} style={styles.sticky}>
+    <KeyboardStickyView offset={offset} style={styles.sticky}>
       <View
         ref={bar}
-        onLayout={(event) => onLayoutHeight?.(event.nativeEvent.layout.height)}
+        onLayout={(event) => {
+          const next = event.nativeEvent.layout.height;
+          setDockHeight(next);
+          onLayoutHeight?.(next);
+        }}
         style={[
           styles.bar,
           {
@@ -500,7 +514,7 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 17,
     fontWeight: "600",
-    minHeight: 44,
+    minHeight: TOUCH,
     paddingHorizontal: 14,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },

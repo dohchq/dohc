@@ -13,6 +13,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type {
   CollectionTable,
@@ -147,6 +148,9 @@ export function NewRecordSheet(props: {
       visible={open}
       animationType="slide"
       presentationStyle="pageSheet"
+      statusBarTranslucent
+      navigationBarTranslucent
+      backdropColor={theme.bg}
       onRequestClose={close}
     >
       {open ? (
@@ -169,7 +173,7 @@ export function NewRecordSheet(props: {
                 </Text>
                 <Pressable
                   onPress={() => setPickingId(null)}
-                  android_ripple={ripple(theme, true)}
+                  android_ripple={ripple(theme)}
                   style={({ pressed }) => [
                     styles.btn,
                     styles.side,
@@ -187,12 +191,20 @@ export function NewRecordSheet(props: {
               <>
                 <Pressable
                   onPress={close}
-                  disabled={saving}
-                  android_ripple={ripple(theme, true)}
+                  disabled={saving || upload.uploadingField !== null}
+                  android_ripple={ripple(theme)}
                   style={({ pressed }) => [styles.btn, styles.side, pressOpacity(pressed, 0.7)]}
                   accessibilityRole="button"
+                  accessibilityState={{ disabled: saving || upload.uploadingField !== null }}
                 >
-                  <Text style={[styles.btnText, { color: saving ? theme.subtle : theme.ink }]}>
+                  <Text
+                    style={[
+                      styles.btnText,
+                      {
+                        color: saving || upload.uploadingField !== null ? theme.subtle : theme.ink,
+                      },
+                    ]}
+                  >
                     {confirmWords.cancel}
                   </Text>
                 </Pressable>
@@ -206,8 +218,8 @@ export function NewRecordSheet(props: {
                 ) : (
                   <Pressable
                     onPress={() => void submit()}
-                    disabled={failed}
-                    android_ripple={ripple(theme, true)}
+                    disabled={locked}
+                    android_ripple={ripple(theme)}
                     style={({ pressed }) => [
                       styles.btn,
                       styles.side,
@@ -215,12 +227,13 @@ export function NewRecordSheet(props: {
                       pressOpacity(pressed, 0.7),
                     ]}
                     accessibilityRole="button"
+                    accessibilityState={{ disabled: locked }}
                   >
                     <Text
                       style={[
                         styles.btnText,
                         styles.strong,
-                        { color: failed ? theme.subtle : theme.ink },
+                        { color: locked ? theme.subtle : theme.ink },
                       ]}
                     >
                       {collectionWords.create}
@@ -247,85 +260,91 @@ export function NewRecordSheet(props: {
               }}
             />
           ) : (
-            <ScrollView
-              contentContainerStyle={styles.form}
-              keyboardShouldPersistTaps="handled"
-              automaticallyAdjustKeyboardInsets
+            <KeyboardAvoidingView
+              style={styles.sheet}
+              behavior={Platform.OS === "android" ? "padding" : undefined}
+              automaticOffset
             >
-              {action
-                ? props.renderAction({
-                    onRetry: () =>
-                      void collections.retryAction(actionKey).then((opened) => {
-                        if (!collections.actions().has(actionKey)) {
-                          onClose();
-                          onCreated(opened);
-                        }
-                      }),
-                    onReload: () => {
-                      collections.discardAction(actionKey);
-                      void collections.reload();
-                    },
-                    onDiscard: () => collections.discardAction(actionKey),
-                  })
-                : null}
-              {table.createFields.map((field) => (
-                <View key={field.fieldId} style={styles.field}>
-                  {field.type === "checkbox" ? null : (
-                    <Text
-                      style={[styles.label, { color: theme.muted }]}
-                      accessibilityLabel={
-                        field.required ? `${field.name}, ${collectionWords.required}` : field.name
-                      }
-                    >
-                      {field.name}
-                      {field.required ? " *" : ""}
-                    </Text>
-                  )}
-                  <FieldInput
-                    field={field}
-                    draft={
-                      drafts[field.fieldId] ?? draftOf(field, field.default, { emptyDate: true })
-                    }
-                    onChange={(next) => setField(field.fieldId, next)}
-                    disabled={locked}
-                    error={errors[field.fieldId] ?? upload.errors[field.fieldId] ?? null}
-                    onClearDate={
-                      field.type === "date" && !field.required
-                        ? () => setField(field.fieldId, "")
-                        : null
-                    }
-                    relationLabels={labels[field.fieldId]}
-                    onPickRelation={
-                      field.type === "relation" && !locked
-                        ? () => setPickingId(field.fieldId)
-                        : undefined
-                    }
-                    attachmentName={
-                      field.type === "attachment" && typeof drafts[field.fieldId] === "string"
-                        ? (fileNames[drafts[field.fieldId] as string] ?? null)
-                        : null
-                    }
-                    uploadingAttachment={upload.uploadingField === field.fieldId}
-                    onPickAttachment={
-                      field.type === "attachment" && !locked
-                        ? () => void upload.pick(field.fieldId)
-                        : undefined
-                    }
-                    onClearAttachment={
-                      field.type === "attachment" && !field.required
-                        ? () => {
-                            upload.clearField(field.fieldId);
-                            setField(field.fieldId, "");
+              <ScrollView
+                contentContainerStyle={styles.form}
+                keyboardShouldPersistTaps="handled"
+                automaticallyAdjustKeyboardInsets
+              >
+                {action
+                  ? props.renderAction({
+                      onRetry: () =>
+                        void collections.retryAction(actionKey).then((opened) => {
+                          if (!collections.actions().has(actionKey)) {
+                            onClose();
+                            onCreated(opened);
                           }
-                        : null
-                    }
-                    onRetryAttachment={
-                      upload.retryable?.fieldId === field.fieldId ? upload.retry : null
-                    }
-                  />
-                </View>
-              ))}
-            </ScrollView>
+                        }),
+                      onReload: () => {
+                        collections.discardAction(actionKey);
+                        void collections.reload();
+                      },
+                      onDiscard: () => collections.discardAction(actionKey),
+                    })
+                  : null}
+                {table.createFields.map((field) => (
+                  <View key={field.fieldId} style={styles.field}>
+                    {field.type === "checkbox" ? null : (
+                      <Text
+                        style={[styles.label, { color: theme.muted }]}
+                        accessibilityLabel={
+                          field.required ? `${field.name}, ${collectionWords.required}` : field.name
+                        }
+                      >
+                        {field.name}
+                        {field.required ? " *" : ""}
+                      </Text>
+                    )}
+                    <FieldInput
+                      field={field}
+                      draft={
+                        drafts[field.fieldId] ?? draftOf(field, field.default, { emptyDate: true })
+                      }
+                      onChange={(next) => setField(field.fieldId, next)}
+                      disabled={locked}
+                      error={errors[field.fieldId] ?? upload.errors[field.fieldId] ?? null}
+                      onClearDate={
+                        field.type === "date" && !field.required
+                          ? () => setField(field.fieldId, "")
+                          : null
+                      }
+                      relationLabels={labels[field.fieldId]}
+                      onPickRelation={
+                        field.type === "relation" && !locked
+                          ? () => setPickingId(field.fieldId)
+                          : undefined
+                      }
+                      attachmentName={
+                        field.type === "attachment" && typeof drafts[field.fieldId] === "string"
+                          ? (fileNames[drafts[field.fieldId] as string] ?? null)
+                          : null
+                      }
+                      uploadingAttachment={upload.uploadingField === field.fieldId}
+                      onPickAttachment={
+                        field.type === "attachment" && !locked
+                          ? () => void upload.pick(field.fieldId)
+                          : undefined
+                      }
+                      onClearAttachment={
+                        field.type === "attachment" && !field.required
+                          ? () => {
+                              upload.clearField(field.fieldId);
+                              setField(field.fieldId, "");
+                            }
+                          : null
+                      }
+                      onRetryAttachment={
+                        upload.retryable?.fieldId === field.fieldId ? upload.retry : null
+                      }
+                    />
+                  </View>
+                ))}
+              </ScrollView>
+            </KeyboardAvoidingView>
           )}
         </View>
       ) : null}
@@ -344,7 +363,13 @@ const styles = StyleSheet.create({
   },
   side: { minWidth: 80 },
   right: { alignItems: "flex-end" },
-  btn: { minHeight: TOUCH, justifyContent: "center", paddingHorizontal: 4 },
+  btn: {
+    minHeight: TOUCH,
+    justifyContent: "center",
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    overflow: "hidden",
+  },
   btnText: { fontSize: 17 },
   strong: { fontWeight: "600" },
   title: { flex: 1, fontSize: 17, fontWeight: "600", textAlign: "center" },

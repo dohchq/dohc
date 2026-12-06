@@ -3,6 +3,7 @@ import { MAX_INBOX_TITLE_CHARS, validateInboxUrl } from "@dohc/workspace-contrac
 import { haptics } from "../haptics";
 import { useEffect, useRef, useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput } from "react-native";
+import { TOUCH } from "../touch";
 import { useAccount } from "../account/AccountProvider";
 import {
   CAPTURE_MAX_BODY_BYTES,
@@ -107,6 +108,7 @@ export function QuickCaptureSheet(props: {
         title !== (draft?.title ?? "") ||
         link !== (draft?.url ?? "")
       }
+      avoidKeyboard
       onClose={onClose}
       onAction={() => void submit()}
     >
@@ -175,7 +177,7 @@ const styles = StyleSheet.create({
   label: { fontSize: 13, fontWeight: "600", marginTop: 4 },
   input: {
     fontSize: 17,
-    minHeight: 46,
+    minHeight: TOUCH,
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: 10,

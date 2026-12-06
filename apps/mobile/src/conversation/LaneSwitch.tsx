@@ -1,9 +1,10 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import { haptics } from "../haptics";
 import { useContext, useEffect, useRef, type ReactNode } from "react";
-import { Pressable, StyleSheet, Text, useColorScheme, View } from "react-native";
+import { StyleSheet, Text, useColorScheme, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { useTheme } from "../theme";
+import { RipplePressable } from "../RipplePressable";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { ComposerBar } from "./revealAboveComposer";
 
@@ -19,20 +20,26 @@ export function LaneSwitch({ lane, onChoose }: { lane: Lane; onChoose(lane: Lane
       <View style={styles.tabs}>
         <View style={[styles.track, { backgroundColor: theme.field }]} />
         {LANES.map((value) => (
-          <Pressable
-            key={value}
-            accessibilityRole="button"
-            accessibilityState={{ selected: lane === value }}
-            android_ripple={ripple(theme)}
-            onPress={() => {
-              if (lane === value) return;
-              haptics.tick();
-              void KeyboardController.dismiss();
-              onChoose(value);
-            }}
-            style={({ pressed }) => [styles.tab, pressOpacity(pressed)]}
-          >
-            <View style={[styles.segment, lane === value && { backgroundColor: raised }]}>
+          <View key={value} style={styles.tab}>
+            <RipplePressable
+              radius={7}
+              clipStyle={styles.segmentWrap}
+              hitSlop={{ top: 8, bottom: 8 }}
+              accessibilityRole="button"
+              accessibilityState={{ selected: lane === value }}
+              android_ripple={ripple(theme)}
+              onPress={() => {
+                if (lane === value) return;
+                haptics.tick();
+                void KeyboardController.dismiss();
+                onChoose(value);
+              }}
+              style={({ pressed }) => [
+                styles.segment,
+                lane === value && { backgroundColor: raised },
+                pressOpacity(pressed),
+              ]}
+            >
               <Text
                 style={[
                   styles.label,
@@ -41,8 +48,8 @@ export function LaneSwitch({ lane, onChoose }: { lane: Lane; onChoose(lane: Lane
               >
                 {value === "posts" ? chatWords.postsLane : chatWords.chatLane}
               </Text>
-            </View>
-          </Pressable>
+            </RipplePressable>
+          </View>
         ))}
       </View>
     </View>
@@ -91,6 +98,7 @@ const styles = StyleSheet.create({
   tabs: { flexDirection: "row" },
   track: { position: "absolute", left: 0, right: 0, top: 6, bottom: 6, borderRadius: 9 },
   tab: { flex: 1, minHeight: TOUCH, paddingVertical: 8, paddingHorizontal: 2 },
+  segmentWrap: { flexGrow: 1 },
   segment: { flexGrow: 1, borderRadius: 7, alignItems: "center", justifyContent: "center" },
   label: { fontSize: 15, paddingVertical: 4 },
   hidden: { opacity: 0 },

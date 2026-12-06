@@ -1,12 +1,14 @@
 import { Stack } from "expo-router";
 import { useEffect, useState } from "react";
 import { FlatList, StyleSheet, Text, View, useColorScheme } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { runProbes, type ProbeResult } from "../src/probes";
 import { msSinceStartup } from "../src/startup";
 import { sampleOnly } from "../src/sampleOnly";
 
 // Phase 0 only: shows whether each shared package works on this phone.
 function ProbeScreen() {
+  const insets = useSafeAreaInsets();
   const [results, setResults] = useState<ProbeResult[] | null>(null);
   // undefined until measured; null when the platform has no startup time.
   const [startupMs, setStartupMs] = useState<number | null | undefined>(undefined);
@@ -38,6 +40,7 @@ function ProbeScreen() {
         data={results ?? []}
         keyExtractor={(item) => item.name}
         contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={{ paddingBottom: insets.bottom }}
         ListFooterComponent={
           startupMs !== undefined ? (
             <View>

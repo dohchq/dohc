@@ -9,7 +9,9 @@ import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { FileText } from "lucide-react-native";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { Composer } from "./Composer";
+import { KeyboardController } from "react-native-keyboard-controller";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Composer, dockOffset } from "./Composer";
 import {
   blockedBy,
   chatWrite,
@@ -99,6 +101,7 @@ const replyingTo = (message: Message, threadId: string): Chosen => ({
 // opens its thread with the composer answering it.
 export function SampleConversation() {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const { id, name, thread, reply, answer } = useLocalSearchParams<{
     id: string;
@@ -476,7 +479,11 @@ export function SampleConversation() {
               {...(feed
                 ? {}
                 : { alignItemsAtEnd: true, initialScrollAtEnd: true, maintainScrollAtEnd: true })}
-              keyboardDismissMode="interactive"
+              keyboardOffset={Math.max(0, dockOffset(insets.bottom).opened)}
+              keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+              onScrollBeginDrag={
+                Platform.OS === "android" ? () => void KeyboardController.dismiss() : undefined
+              }
               keyboardShouldPersistTaps="handled"
               contentContainerStyle={{ paddingBottom: composerHeight + 16 }}
               renderItem={({ item }) =>
