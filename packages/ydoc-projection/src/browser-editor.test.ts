@@ -579,7 +579,7 @@ describe("mountLiveBodyEditor", () => {
 });
 
 describe("mountLiveBodyEditor on a note in format 2", () => {
-  function sequenceNote(markdown: string, options: { editable?: boolean } = {}) {
+  function sequenceNote(markdown: string, options: { editable?: boolean; doc?: Y.Doc } = {}) {
     const ctx = setup(markdown, options);
     const stored = new Y.Doc();
     Y.applyUpdate(stored, Y.encodeStateAsUpdate(ctx.doc));
@@ -639,6 +639,19 @@ describe("mountLiveBodyEditor on a note in format 2", () => {
       expect(rule.refusals.every((refusal) => refusal === undefined)).toBe(true);
     } finally {
       rule.cleanup();
+    }
+  });
+
+  it("changes a list's kind without touching the punctuation or short links it holds", () => {
+    const markdown = "- https://a.example/a_b and x_y\n";
+    const reading = { linkSpelling: true, literalPunctuation: true };
+    const ctx = sequenceNote(markdown, { doc: markdownToYDoc(markdown, reading) });
+    try {
+      ctx.setCaretAt(ctx.textbox.querySelector("li p")!.lastChild!, 2);
+      expect(ctx.editor.toggleOrderedList()).toBe(true);
+      expect(yDocToMarkdown(ctx.doc)).toBe("1. https://a.example/a_b and x_y\n");
+    } finally {
+      ctx.cleanup();
     }
   });
 

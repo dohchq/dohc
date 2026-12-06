@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
-import { createElement } from "react";
+import { createElement, createRef } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Editor, TiptapEditorHTMLElement } from "@tiptap/core";
 import { markdownToYDoc, serializeRichdocBody, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
-import { MarkdownEditor } from "./MarkdownEditor";
+import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
 
 beforeEach(() => {
   vi.stubGlobal(
@@ -28,7 +28,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function open(mode: "local" | "collaboration", markdown: string) {
+async function open(
+  mode: "local" | "collaboration",
+  markdown: string,
+  ref = createRef<MarkdownEditorHandle>(),
+) {
   let ydoc: Y.Doc | undefined;
   if (mode === "collaboration") {
     ydoc = new Y.Doc();
@@ -37,6 +41,7 @@ async function open(mode: "local" | "collaboration", markdown: string) {
   }
   render(
     createElement(MarkdownEditor, {
+      ref,
       value: markdown,
       onDirty: vi.fn(),
       workspaceId: "workspace-1",
@@ -98,6 +103,20 @@ describe.each(["local", "collaboration"] as const)("punctuation typed in a %s no
     act(() => editor.commands.undoInputRule());
     expect(literal(editor)).toBe("**");
     expect(editor.state.doc.textContent).toBe("Say *so*");
+  });
+
+  it("takes punctuation typed before it loaded as text, and says it took it", async () => {
+    const handle = createRef<MarkdownEditorHandle>();
+    const { editor, ydoc } = await open(mode, "Pack\n", handle);
+    let taken: boolean | undefined;
+    act(() => {
+      taken = handle.current!.insertTypedText("Say *so* C:\\Users", 8, "end");
+    });
+    expect(taken).toBe(true);
+    expect(literal(editor)).toBe("**\\");
+    const markdown = "Pack\n\nSay &#42;so&#42; C:\\Users\n";
+    expect(`${serializeRichdocBody(editor.getJSON())}\n`).toBe(markdown);
+    if (ydoc) expect(yDocToMarkdown(ydoc)).toBe(markdown);
   });
 
   it("undoes typed punctuation with its mark in one step", async () => {

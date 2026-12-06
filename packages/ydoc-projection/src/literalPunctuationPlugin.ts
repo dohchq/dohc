@@ -1,8 +1,8 @@
 // Marks each `*`, `_`, backtick, or backslash a person types or pastes as plain text, so the
 // writers keep it text. Text a note already holds, a file's reload, a peer's change, and an undo
 // or redo stay as they are.
-import type { Mark, MarkType, Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
+import type { Mark, MarkType, Node as ProseMirrorNode, Slice } from "@tiptap/pm/model";
+import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
 import { Mapping } from "@tiptap/pm/transform";
 import { isBodySequenceChange } from "./bodySequenceEditor.js";
 import { LITERAL_PUNCTUATION } from "./dohc-markdown-extensions.js";
@@ -45,11 +45,28 @@ function typed(transaction: Transaction, plainPaste: boolean): boolean {
   return event === "paste" ? plainPaste : event !== "drop";
 }
 
-// The text each change inserted, as positions after `later` too.
+// Whether a step puts in a whole block, as a command does that moves or rebuilds text the note
+// held. Typing puts in text, at most splitting the block it is in.
+function putsBlock(step: unknown): boolean {
+  const slice = (step as { slice?: Slice }).slice;
+  let block = false;
+  slice?.content.forEach((node, _offset, index) => {
+    const open =
+      (index === 0 && slice.openStart > 0) ||
+      (index === slice.content.childCount - 1 && slice.openEnd > 0);
+    block ||= node.isBlock && !open;
+  });
+  return block;
+}
+
+// The text each change inserted, as positions after `later` too. Only a paste puts in whole
+// blocks of new text.
 function inserted(transaction: Transaction, later: Mapping): Range[] {
   const ranges: Range[] = [];
   const { maps } = transaction.mapping;
+  const paste = transaction.getMeta("uiEvent") === "paste";
   maps.forEach((map, index) => {
+    if (!paste && putsBlock(transaction.steps[index])) return;
     const after = new Mapping(maps.slice(index + 1));
     after.appendMapping(later);
     map.forEach((_from, _to, start, end) => {
@@ -60,12 +77,12 @@ function inserted(transaction: Transaction, later: Mapping): Range[] {
   return ranges;
 }
 
-function marking(state: EditorState, type: MarkType, ranges: readonly Range[]) {
-  const transaction = state.tr;
+function marking(transaction: Transaction, type: MarkType, ranges: readonly Range[]) {
+  const { doc } = transaction;
   const skip = (node: ProseMirrorNode, marks: readonly Mark[]) =>
     !!node.type.spec.code || marks.some((mark) => mark.type.spec.code);
   for (const [from, to] of ranges)
-    state.doc.nodesBetween(from, to, (node, pos, parent) => {
+    doc.nodesBetween(from, to, (node, pos, parent) => {
       if (!node.isText) return !skip(node, []);
       if (
         !parent?.type.allowsMarkType(type) ||
@@ -80,6 +97,12 @@ function marking(state: EditorState, type: MarkType, ranges: readonly Range[]) {
       return false;
     });
   return transaction;
+}
+
+/** Marks the punctuation between `from` and `to` as typed text, for text a person typed elsewhere. */
+export function markTypedPunctuation(transaction: Transaction, from: number, to: number) {
+  const type = transaction.doc.type.schema.marks[LITERAL_PUNCTUATION];
+  return type ? marking(transaction, type, [[from, to]]) : transaction;
 }
 
 /** The plugin that marks punctuation a person types as literal punctuation. */
@@ -104,9 +127,10 @@ export function literalPunctuationPlugin(): Plugin<readonly Range[]> {
       },
     },
     props: {
-      handlePaste(_view, event) {
-        plainPaste = !event.clipboardData?.getData("text/html");
-        return false;
+      // `plain` covers a paste with no HTML and Paste as Plain Text.
+      transformPasted(slice, _view, plain) {
+        plainPaste = plain;
+        return slice;
       },
     },
     appendTransaction(transactions, _old, state) {
@@ -122,7 +146,7 @@ export function literalPunctuationPlugin(): Plugin<readonly Range[]> {
             )
           : [],
       );
-      const transaction = marking(state, type, ranges);
+      const transaction = marking(state.tr, type, ranges);
       // The mark is not inclusive, so the next character typed starts without it.
       if (state.storedMarks && type.isInSet(state.storedMarks))
         transaction.setStoredMarks(type.removeFromSet(state.storedMarks));
@@ -136,7 +160,7 @@ export function literalPunctuationPlugin(): Plugin<readonly Range[]> {
         const composing = key.getState(view.state) ?? [];
         const type = view.state.schema.marks[LITERAL_PUNCTUATION];
         if (view.composing || composing.length === 0 || !type) return;
-        view.dispatch(marking(view.state, type, composing).setMeta(key, true));
+        view.dispatch(marking(view.state.tr, type, composing).setMeta(key, true));
       },
     }),
   });

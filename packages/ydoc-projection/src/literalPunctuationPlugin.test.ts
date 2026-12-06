@@ -89,10 +89,20 @@ describe("literal punctuation a person types", () => {
     expect(shown(note.state.doc)).toEqual([":x", "code:*", ":_y"]);
   });
 
-  it("marks composed punctuation once the composition ends", () => {
-    const note = editor(paragraph("a"));
-    note.run((state) => typing(2, "*")(state).setMeta("composition", 1));
-    expect(shown(note.state.doc)).toEqual([":a*"]);
+  it("leaves text a command moves or rebuilds as whole blocks", () => {
+    const note = editor(paragraph("a_b"), paragraph("c"));
+    note.run((state) =>
+      state.tr.replaceWith(0, state.doc.content.size, [paragraph("c"), paragraph("a_b")]),
+    );
+    expect(shown(note.state.doc)).toEqual([":c", ":a_b"]);
+  });
+
+  it("marks punctuation typed over a selection across two paragraphs", () => {
+    const note = editor(paragraph("ab"), paragraph("cd"));
+    note.run((state) =>
+      state.tr.setSelection(TextSelection.create(state.doc, 2, 6)).insertText("*"),
+    );
+    expect(shown(note.state.doc)).toEqual([":a", "literalPunctuation:*", ":d"]);
   });
 });
 
@@ -120,22 +130,32 @@ describe("literal punctuation in a view", () => {
     note.destroy();
   });
 
-  it("marks a plain-text paste, and leaves a rich one as it came", () => {
+  it("marks a paste ProseMirror reads as plain text, and leaves a rich one as it came", () => {
     const { view: note } = view("a");
-    const paste = (html: string) => {
-      const event = {
-        clipboardData: { getData: (kind: string) => (kind === "text/html" ? html : "") },
-      };
-      note.someProp("handlePaste", (handle) =>
-        handle(note, event as unknown as ClipboardEvent, Slice.empty),
-      );
+    // ProseMirror reads a paste as plain text when it has no HTML, or for Paste as Plain Text.
+    const paste = (plain: boolean, ...lines: string[]) => {
+      note.someProp("transformPasted", (transform) => transform(Slice.empty, note, plain));
+      const end = note.state.doc.content.size;
       note.dispatch(
-        typing(note.state.doc.content.size - 1, "*")(note.state).setMeta("uiEvent", "paste"),
+        note.state.tr
+          .replaceWith(
+            end,
+            end,
+            lines.map((line) => paragraph(line)),
+          )
+          .setMeta("uiEvent", "paste"),
       );
     };
-    paste("");
-    paste("<b>*</b>");
-    expect(shown(note.state.doc)).toEqual([":a", "literalPunctuation:*", ":*"]);
+    paste(true, "*", "b_c");
+    paste(false, "*");
+    expect(shown(note.state.doc)).toEqual([
+      ":a",
+      "literalPunctuation:*",
+      ":b",
+      "literalPunctuation:_",
+      ":c",
+      ":*",
+    ]);
     note.destroy();
   });
 });

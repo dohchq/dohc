@@ -175,6 +175,7 @@ import { caretBeforeRemoteChanges } from "@dohc/ydoc-projection/caret-before-rem
 import {
   clearFormatting,
   literalPunctuationPlugin,
+  markTypedPunctuation,
 } from "@dohc/ydoc-projection/literal-punctuation";
 import { ListConversions, parseMarkdownListClipboard } from "./listEditing";
 import { PendingState } from "../ui/PendingState";
@@ -1284,6 +1285,8 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
             doc.firstChild!.content.size === 0;
           const from = at === "end" && !empty ? doc.content.size : 0;
           tr.replaceWith(from, empty ? doc.content.size : from, paragraphs);
+          const size = paragraphs.reduce((sum, paragraph) => sum + paragraph.nodeSize, 0);
+          markTypedPunctuation(tr, from, from + size);
           // Each paragraph before the caret's line is its text plus its two
           // boundaries; 1 enters the first paragraph.
           const lines = text.slice(0, caret).split("\n");
