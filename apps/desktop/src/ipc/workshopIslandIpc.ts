@@ -15,6 +15,8 @@ export function registerWorkshopIslandIpc<
     // Why this computer can't run local apps, or undefined when it can.
     appCompilerRefusal(): Promise<string | undefined>;
     readMembers(operation: Operation): Promise<MembersResult>;
+    // Staging approves a Collection on Main only, so an island added to another version can't be reviewed.
+    activeVersion(operation: Operation): Promise<string>;
     add(operation: Operation): Promise<void>;
     play(event: Event): Promise<CreatedWorkspace>;
     refreshNativeWorkspaceSurfaces(): void;
@@ -51,6 +53,8 @@ export function registerWorkshopIslandIpc<
         throw new Error(
           "Workshop Island can only be added to your own workspace without other members.",
         );
+      if ((await deps.activeVersion(operation)) !== "main")
+        throw new Error("Switch to Main to add Workshop Island.");
       await deps.add(operation);
     },
   });

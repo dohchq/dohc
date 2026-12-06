@@ -11082,6 +11082,12 @@ function registerIpcHandlers(): void {
   registerWorkshopIslandIpc(operationBoundary, {
     appCompilerRefusal: thisComputerAppCompilerRefusal,
     readMembers: (operation) => workspaceMembers(operation, { action: "list" }),
+    activeVersion: async ({ workspace }) =>
+      (
+        await withEngineAdapter(workspace, (adapter) =>
+          adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
+        )
+      )?.id ?? "main",
     add: async (operation) => {
       const { rootPath, workspaceId } = operation.workspace;
       assertWritableWorkspace(operation.workspace);

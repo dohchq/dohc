@@ -4,7 +4,7 @@ import { workshopIslandOperations } from "./bridgeContract";
 import { operationBridge } from "./operationTable";
 import { registerWorkshopIslandIpc } from "./workshopIslandIpc";
 
-it("offers and adds only in the sending window's own workspace without other members", async () => {
+it("offers and adds only on Main in the sending window's own workspace without other members", async () => {
   const workspace: { shareView?: unknown; remote?: unknown; pausedRemote?: unknown } = {};
   const view: Extract<MembersResult, { status: "ready" }>["view"] = {
     workspaceId: "current",
@@ -19,6 +19,7 @@ it("offers and adds only in the sending window's own workspace without other mem
   const handlers = new Map<string, (event: boolean, input: unknown) => Promise<unknown>>();
   const readMembers = vi.fn(async (): Promise<MembersResult> => ({ status: "ready", view }));
   const add = vi.fn(async () => {});
+  let version = "main";
   const appCompilerRefusal = vi.fn<() => Promise<string | undefined>>(async () => undefined);
   registerWorkshopIslandIpc(
     {
@@ -34,6 +35,7 @@ it("offers and adds only in the sending window's own workspace without other mem
     {
       appCompilerRefusal,
       readMembers,
+      activeVersion: async () => version,
       add,
       play: async () => {
         throw new Error("Unexpected Play");
@@ -75,7 +77,10 @@ it("offers and adds only in the sending window's own workspace without other mem
   delete workspace.shareView;
   appCompilerRefusal.mockResolvedValueOnce("Local apps are unavailable");
   await expect(api.workshopIslandOffered(current)).resolves.toBe(false);
+  version = "draft";
+  await expect(api.addWorkshopIsland(current)).rejects.toThrow(/Switch to Main/);
   expect(add).not.toHaveBeenCalled();
+  version = "main";
   await expect(api.addWorkshopIsland(current)).resolves.toBeUndefined();
   expect(add).toHaveBeenCalledOnce();
 });
