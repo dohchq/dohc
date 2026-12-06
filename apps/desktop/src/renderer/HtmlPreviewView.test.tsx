@@ -225,11 +225,14 @@ describe("an HTML file's Preview and Source", () => {
     expect(mode("Preview").getAttribute("aria-checked")).toBe("true");
   });
 
-  it("toggles on Ctrl+/ in the active group, even from inside the source, without editing it", async () => {
+  it("toggles on Ctrl+/ while focus is in the view, even in the source, without editing it", async () => {
     const user = userEvent.setup();
-    render(<FileInspector workspaceId="ws-1" path="orbit.html" autoFocus />);
+    render(<FileInspector workspaceId="ws-1" path="orbit.html" />);
     await screen.findByTitle("orbit.html");
     await waitFor(() => expect(editorHost().querySelector(".cm-content")).not.toBeNull());
+    await user.keyboard("{Control>}/{/Control}");
+    expect(mode("Preview").getAttribute("aria-checked")).toBe("true");
+    act(() => mode("Preview").focus());
     await user.keyboard("{Control>}/{/Control}");
     expect(mode("Source").getAttribute("aria-checked")).toBe("true");
     codeEditorView(editorHost()).focus();
@@ -238,12 +241,49 @@ describe("an HTML file's Preview and Source", () => {
     expect(codeEditorText(editorHost())).toBe(PAGE);
   });
 
-  it("leaves Ctrl+/ to the active group", async () => {
+  it("leaves Ctrl+/ alone behind a modal", async () => {
     const user = userEvent.setup();
-    render(<FileInspector workspaceId="ws-1" path="orbit.html" autoFocus={false} />);
+    render(<FileInspector workspaceId="ws-1" path="orbit.html" />);
     await screen.findByTitle("orbit.html");
+    const modal = document.body.appendChild(document.createElement("div"));
+    modal.setAttribute("aria-modal", "true");
+    act(() => mode("Preview").focus());
     await user.keyboard("{Control>}/{/Control}");
     expect(mode("Preview").getAttribute("aria-checked")).toBe("true");
+    modal.remove();
+  });
+
+  it("runs no preview while the app list is pending, and opens an app's file on Source when it arrives", async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <FileInspector workspaceId="ws-1" path="demo/pages/detail.html" inAppPending />,
+    );
+    await screen.findByText("Loading…");
+    expect(mode("Preview").getAttribute("aria-checked")).toBe("true");
+    expect(bridgeMock.visualPreview).not.toHaveBeenCalled();
+    view.rerender(<FileInspector workspaceId="ws-1" path="demo/pages/detail.html" inAppFolder />);
+    expect(mode("Source").getAttribute("aria-checked")).toBe("true");
+    expect(editorHidden()).toBe(false);
+    await user.click(mode("Preview"));
+    await screen.findByTitle("detail.html");
+    expect(openedHtml()).toEqual([PAGE]);
+  });
+
+  it("lets a person pick Source while the app list is pending, and runs a standalone file when it arrives", async () => {
+    const user = userEvent.setup();
+    const view = render(<FileInspector workspaceId="ws-1" path="chart.html" inAppPending />);
+    await screen.findByText("Loading…");
+    await user.click(mode("Source"));
+    expect(editorHidden()).toBe(false);
+    await user.click(mode("Preview"));
+    await screen.findByTitle("chart.html");
+    view.rerender(<FileInspector workspaceId="ws-1" path="chart.html" />);
+    expect(openedHtml()).toEqual([PAGE]);
+
+    const fresh = render(<FileInspector workspaceId="ws-1" path="other.html" inAppPending />);
+    await within(fresh.container).findByText("Loading…");
+    fresh.rerender(<FileInspector workspaceId="ws-1" path="other.html" />);
+    await within(fresh.container).findByTitle("other.html");
   });
 
   it("leaves other code files alone", async () => {

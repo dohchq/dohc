@@ -8,7 +8,11 @@ vi.mock("electron", () => ({
 }));
 
 import { createVisualPreviewHost } from "../security/visualPreviewHost";
-import { allowLoopbackFrameOrigin, frameNavigationAllowed } from "./createMainWindow";
+import {
+  allowLoopbackFrameOrigin,
+  frameNavigationAllowed,
+  visualFrameTogglesSource,
+} from "./createMainWindow";
 
 const host = createVisualPreviewHost();
 afterEach(() => host.stop());
@@ -66,5 +70,36 @@ describe("main window frame navigation", () => {
         host,
       ),
     ).toBe(false);
+  });
+});
+
+describe("a key pressed in a visual frame", () => {
+  const slash = {
+    type: "keyDown",
+    key: "/",
+    code: "Slash",
+    control: true,
+    shift: false,
+    alt: false,
+    meta: false,
+    isAutoRepeat: false,
+    isComposing: false,
+  };
+  it("toggles the source on the platform's Ctrl+/ or Cmd+/ only", async () => {
+    const { url } = await host.open({ senderId: 3, workspaceId: "ws", kind: "file", html: "<p>" });
+    const toggles = (input: Partial<typeof slash>, platform = "win32", at = url) =>
+      visualFrameTogglesSource({ ...slash, ...input }, at, platform, host);
+    expect(toggles({})).toBe(true);
+    expect(toggles({ control: false, meta: true }, "darwin")).toBe(true);
+    expect(toggles({}, "darwin")).toBe(false);
+    expect(toggles({ control: false, meta: true })).toBe(false);
+    expect(toggles({ shift: true })).toBe(false);
+    expect(toggles({ alt: true })).toBe(false);
+    expect(toggles({ isAutoRepeat: true })).toBe(false);
+    expect(toggles({ isComposing: true })).toBe(false);
+    expect(toggles({ type: "keyUp" })).toBe(false);
+    expect(toggles({ key: "?", code: "KeyQ" })).toBe(false);
+    expect(toggles({}, "win32", "file:///renderer/index.html")).toBe(false);
+    expect(visualFrameTogglesSource(slash, undefined, "win32", host)).toBe(false);
   });
 });

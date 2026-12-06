@@ -1,4 +1,4 @@
-import { app, BrowserWindow, nativeTheme, screen, type WebContents } from "electron";
+import { app, BrowserWindow, nativeTheme, screen, type Input, type WebContents } from "electron";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -11,6 +11,7 @@ import {
   type NavigationPolicy,
 } from "../security/electronSecurity";
 import { isLoopbackHostname } from "../security/loopback";
+import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { visualPreviewHost, type VisualPreviewHost } from "../security/visualPreviewHost";
 import { resolveDesktopIconDirectory } from "../systemThemeIcon";
 import { stateDir } from "../workspaces/WorkspaceRegistry";
@@ -175,6 +176,38 @@ export function frameNavigationAllowed(
   return (
     isAllowedLoopbackFrameUrl(event.url) ||
     decideNavigation(event.url, navigationPolicy()).action !== "deny"
+  );
+}
+
+// A visual frame runs in its own process, so the window's page never hears a
+// key pressed in it. Show or hide source pressed there reaches the shell as a
+// menu command, past the shell's own guards.
+export function visualFrameTogglesSource(
+  input: Pick<
+    Input,
+    "type" | "key" | "code" | "control" | "shift" | "alt" | "meta" | "isAutoRepeat" | "isComposing"
+  >,
+  focusedFrameUrl: string | undefined,
+  platform: string = process.platform,
+  host: Pick<VisualPreviewHost, "isVisualUrl"> = visualPreviewHost,
+): boolean {
+  return (
+    input.type === "keyDown" &&
+    !input.isAutoRepeat &&
+    !input.isComposing &&
+    host.isVisualUrl(focusedFrameUrl) &&
+    matchesShortcut(
+      {
+        key: input.key,
+        code: input.code,
+        ctrlKey: input.control,
+        metaKey: input.meta,
+        shiftKey: input.shift,
+        altKey: input.alt,
+      },
+      "toggle-markdown-source",
+      platform,
+    )
   );
 }
 
@@ -361,6 +394,11 @@ export function createMainWindow(options?: {
   window.webContents.on("will-redirect", denyDisallowed);
   window.webContents.on("will-frame-navigate", (event) => {
     if (!frameNavigationAllowed(window.webContents, event)) event.preventDefault();
+  });
+  window.webContents.on("before-input-event", (event, input) => {
+    if (!visualFrameTogglesSource(input, window.webContents.focusedFrame?.url)) return;
+    event.preventDefault();
+    window.webContents.send(CHANNELS.menuCommand, "toggle-markdown-source");
   });
 
   const retireInitialShow = () => {

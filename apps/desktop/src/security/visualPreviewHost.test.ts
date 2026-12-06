@@ -1,10 +1,12 @@
 import { request } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BLOCK_WEBRTC_SCRIPT } from "./blockWebRtc";
 import {
   createVisualPreviewHost,
   denyVisualPermissions,
   VISUAL_PREVIEW_HEADERS,
   VISUAL_PREVIEW_TOKEN_CAP,
+  withWebRtcBlocked,
 } from "./visualPreviewHost";
 
 function get(
@@ -48,14 +50,14 @@ const page = "<!doctype html><svg><circle r='4'/></svg><script>1</script>";
 const opener = { senderId: 7, workspaceId: "ws-a", kind: "file" as const, html: page };
 
 describe("visual preview host", () => {
-  it("serves the snapshot unchanged on loopback with the sandbox policy", async () => {
+  it("serves the snapshot on loopback with WebRTC blocked and the sandbox policy", async () => {
     const host = newHost();
     const { url, token } = await host.open(opener);
     expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/v\/[0-9a-f]{64}$/);
     expect(url.endsWith(token)).toBe(true);
     const response = await get(url);
     expect(response.status).toBe(200);
-    expect(response.body).toBe(page);
+    expect(response.body).toBe(withWebRtcBlocked(page));
     for (const [name, value] of Object.entries(VISUAL_PREVIEW_HEADERS))
       expect(response.headers[name]).toBe(value);
     expect(response.headers["content-security-policy"]).toMatch(/^sandbox allow-scripts; /);
@@ -119,6 +121,22 @@ describe("visual preview host", () => {
     expect(host.isVisualUrl(url)).toBe(false);
   });
 
+  describe("WebRTC block", () => {
+    const block = `<script>${BLOCK_WEBRTC_SCRIPT}</script>`;
+    it.each([
+      ["a doctype", "<!DOCTYPE html>", "<html lang='en'><script>go()</script>"],
+      [
+        "a byte order mark, space and comments",
+        "\uFEFF \n<!-- a --><!doctype html>",
+        "\n<!-- b --><svg onload='go()'/>",
+      ],
+      ["no doctype", "", "<script>go()</script>"],
+      ["only space", "  \n", "<p>hi</p>"],
+    ])("goes after %s and before the page's first tag", (_name, preamble, rest) => {
+      expect(withWebRtcBlocked(preamble + rest)).toBe(preamble + block + rest);
+    });
+  });
+
   describe("frame navigation", () => {
     it("admits only a registered entry URL into a direct child frame of its own window", async () => {
       const host = newHost();
@@ -166,7 +184,7 @@ describe("visual preview host", () => {
     });
   });
 
-  it("denies permissions to visual frames only", async () => {
+  it("grants permissions to the window's top frame only", async () => {
     const host = newHost();
     const { url } = await host.open(opener);
     const session = { setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn() };
@@ -174,12 +192,18 @@ describe("visual preview host", () => {
     const [requestHandler] = session.setPermissionRequestHandler.mock.calls[0]!;
     const [checkHandler] = session.setPermissionCheckHandler.mock.calls[0]!;
     const answered = vi.fn();
-    requestHandler(null, "media", answered, { requestingUrl: url });
-    requestHandler(null, "media", answered, { requestingUrl: "file:///app/index.html" });
-    expect(answered.mock.calls).toEqual([[false], [true]]);
-    expect(checkHandler(null, "clipboard-read", "null", { requestingUrl: url })).toBe(false);
-    expect(checkHandler(null, "clipboard-read", "file://", { requestingUrl: "file:///x" })).toBe(
-      true,
-    );
+    requestHandler(null, "media", answered, { isMainFrame: true, requestingUrl: url });
+    requestHandler(null, "media", answered, {
+      isMainFrame: true,
+      requestingUrl: "file:///app/index.html",
+    });
+    requestHandler(null, "media", answered, { isMainFrame: false, requestingUrl: "" });
+    expect(answered.mock.calls).toEqual([[false], [true], [false]]);
+    const check = (details: { isMainFrame: boolean; requestingUrl: string }) =>
+      checkHandler(null, "clipboard-read", "", details);
+    expect(check({ isMainFrame: true, requestingUrl: url })).toBe(false);
+    expect(check({ isMainFrame: false, requestingUrl: "" })).toBe(false);
+    expect(check({ isMainFrame: false, requestingUrl: "http://127.0.0.1:4173/" })).toBe(false);
+    expect(check({ isMainFrame: true, requestingUrl: "file:///x" })).toBe(true);
   });
 });

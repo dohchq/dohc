@@ -1,7 +1,7 @@
 import { BrowserWindow, session } from "electron";
+import { BLOCK_WEBRTC_SCRIPT } from "../security/blockWebRtc";
 import {
   allowRequestUrl,
-  BLOCK_WEBRTC_SCRIPT,
   deadProxy,
   gateGuestNavigation,
   releaseChildFrame,

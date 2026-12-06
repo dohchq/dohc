@@ -307,6 +307,8 @@ type FileInspectorProps = {
   appFolder?: string | null;
   // This file is inside an app's folder, so an HTML file opens on its source.
   inAppFolder?: boolean;
+  // The app list has not arrived, so an HTML file waits to run its preview.
+  inAppPending?: boolean;
   onRunApp?: (folder: string) => void;
   pendingUndo?: PendingFileUndo;
   onPendingUndoConsumed?: (token: number) => void;
@@ -1186,9 +1188,9 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             onShare={onShareCurrentPath}
             onRun={runApp}
             inApp={!!props.inAppFolder || !!appFolder}
+            inAppPending={props.inAppPending}
             receivedShare={props.receivedShare}
             registerSourceToggle={props.registerSourceToggle}
-            autoFocus={props.autoFocus}
             onOpenExternally={() =>
               openExternally({
                 workspaceId: props.workspaceId,

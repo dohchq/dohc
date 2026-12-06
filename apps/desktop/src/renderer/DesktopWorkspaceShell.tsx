@@ -20,6 +20,7 @@ import { admitCollectionChanges, openCollectionChangeShell } from "./collectionC
 import { tableViewsPath } from "./collectionTableViews";
 import {
   SHORTCUTS,
+  matchesShortcut,
   matchShellShortcut,
   matchShellShortcutChord,
   shortcutText,
@@ -3050,6 +3051,15 @@ function WorkspaceShell(props: {
       for (const app of listed.apps) folders.add(app.root);
     return folders;
   }, [folderApps, workspaceApps.state, workspaceId]);
+  // A file under an app's folder, or anywhere under an app at the workspace root.
+  const inAppFolder = useCallback(
+    (path: string) =>
+      [...appFolders].some((root) => root === "." || root === "" || path.startsWith(`${root}/`)),
+    [appFolders],
+  );
+  // Until the app list arrives, no file is known to be outside an app.
+  const appListPending =
+    workspaceIsReady && !shareViewEnded && workspaceApps.state.status === "loading";
   const folderIcons = useMemo(() => {
     const icons = new Map<string, string>();
     const listed = workspaceApps.state;
@@ -7630,6 +7640,20 @@ function WorkspaceShell(props: {
       // A stopped workspace answers no workspace shortcut.
       if (workspaceStoppedRef.current) return;
       const platform = bridge().platform;
+      // A page's view takes its own Ctrl+/. An HTML file's takes it while
+      // focus is in that view; from anywhere else it arrives here.
+      if (
+        commandContext.activeDocumentKind === "html" &&
+        !event.repeat &&
+        !event.isComposing &&
+        !event.defaultPrevented &&
+        matchesShortcut(event, "toggle-markdown-source", platform)
+      ) {
+        if (hasBlockingModal()) return;
+        event.preventDefault();
+        runCommand("toggle-markdown-source");
+        return;
+      }
       // Typing matches no chord, so a keystroke never pays for the page-wide
       // modal query, which grows with a long note's elements.
       const chord = matchShellShortcutChord(event, platform);
@@ -10334,9 +10358,8 @@ function WorkspaceShell(props: {
                                       }
                                       knownMarkdownFiles={markdownWikilinkFiles}
                                       appFolder={appEntries.get(path) ?? null}
-                                      inAppFolder={[...appFolders].some((root) =>
-                                        path.startsWith(`${root}/`),
-                                      )}
+                                      inAppFolder={inAppFolder(path)}
+                                      inAppPending={appListPending}
                                       onRunApp={openAppTab}
                                       onButtonError={documentReports.onError}
                                       onButtonNotice={documentReports.onNotice}

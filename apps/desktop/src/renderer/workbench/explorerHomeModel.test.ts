@@ -50,4 +50,23 @@ describe("HTML files", () => {
     ]);
     expect(result.others.count).toBe(0);
   });
+
+  it.each([".", ""])("stay out of Visuals under an app at the workspace root (%j)", (root) => {
+    const result = classifyFiles(
+      [
+        { path: "index.html", kind: "file" },
+        { path: "pages/detail.html", kind: "file" },
+        { path: "notes.md", kind: "file" },
+      ],
+      new Set(),
+      new Set([root]),
+      new Set(),
+    );
+    expect(result.visuals.count).toBe(0);
+    expect(result.others.shown.map((entry) => entry.path)).toEqual([
+      "pages/detail.html",
+      "index.html",
+    ]);
+    expect(result.pages.map((entry) => entry.path)).toEqual(["notes.md"]);
+  });
 });

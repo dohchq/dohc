@@ -15,6 +15,12 @@ export const EDITOR_MENU_COMMANDS = [
 ] as const satisfies readonly ShortcutId[];
 export type EditorMenuCommand = (typeof EDITOR_MENU_COMMANDS)[number];
 
+// Sent by main, not a menu item: Show or hide source pressed in a visual
+// frame, whose keys the window's page never hears.
+export const FRAME_KEY_COMMANDS = [
+  "toggle-markdown-source",
+] as const satisfies readonly CommandId[];
+
 export const MENU_COMMANDS = [
   "new-file",
   "new-folder",
@@ -38,6 +44,7 @@ export const MENU_COMMANDS = [
   "next-tab",
   "previous-tab",
   ...EDITOR_MENU_COMMANDS,
+  ...FRAME_KEY_COMMANDS,
 ] as const satisfies readonly (CommandId | "command-palette" | EditorMenuCommand)[];
 
 export function isEditorMenuCommand(command: unknown): command is EditorMenuCommand {

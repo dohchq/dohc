@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Session } from "electron";
+import { BLOCK_WEBRTC_SCRIPT } from "./blockWebRtc";
 
 export const VISUAL_PREVIEW_LIMITS = { file: 2 * 1024 * 1024, inline: 512 * 1024 } as const;
 export const VISUAL_PREVIEW_TOKEN_CAP = 64;
@@ -17,6 +18,15 @@ export const VISUAL_PREVIEW_HEADERS = {
 } as const;
 
 const TOKEN_PATH = /^\/v\/([0-9a-f]{64})$/;
+// What may come before a page's first tag without changing its mode: a byte
+// order mark, space, comments, and the doctype.
+const PREAMBLE = /^﻿?(?:\s|<!--[\s\S]*?-->)*(?:<!doctype[^>]*>)?/i;
+
+// The page as served: WebRTC goes before anything of the page's own can run.
+export function withWebRtcBlocked(html: string): string {
+  const preamble = PREAMBLE.exec(html)![0];
+  return `${preamble}<script>${BLOCK_WEBRTC_SCRIPT}</script>${html.slice(preamble.length)}`;
+}
 type Entry = { senderId: number; workspaceId: string; html: string };
 export type VisualFrameNavigation = "admit" | "deny" | "not-visual";
 
@@ -37,7 +47,7 @@ export function createVisualPreviewHost() {
     } else if (request.method !== "GET" || !entry) {
       response.writeHead(404, { "content-type": "text/plain; charset=utf-8" }).end("Not found");
     } else {
-      response.writeHead(200, VISUAL_PREVIEW_HEADERS).end(entry.html);
+      response.writeHead(200, VISUAL_PREVIEW_HEADERS).end(withWebRtcBlocked(entry.html));
     }
   };
 
@@ -122,15 +132,17 @@ export function createVisualPreviewHost() {
 export type VisualPreviewHost = ReturnType<typeof createVisualPreviewHost>;
 export const visualPreviewHost = createVisualPreviewHost();
 
-// The window's session grants by default. A visual frame is granted nothing.
+// The window's session grants its top frame by default. A frame inside it, a
+// visual frame or an app preview, is granted nothing: a check from a
+// cross-origin frame carries no URL to tell them apart.
 export function denyVisualPermissions(
   session: Pick<Session, "setPermissionRequestHandler" | "setPermissionCheckHandler">,
   host: Pick<VisualPreviewHost, "isVisualUrl">,
 ): void {
+  const grants = (details: { isMainFrame: boolean; requestingUrl?: string }) =>
+    details.isMainFrame && !host.isVisualUrl(details.requestingUrl);
   session.setPermissionRequestHandler((_contents, _permission, callback, details) =>
-    callback(!host.isVisualUrl(details.requestingUrl)),
+    callback(grants(details)),
   );
-  session.setPermissionCheckHandler(
-    (_contents, _permission, _origin, details) => !host.isVisualUrl(details.requestingUrl),
-  );
+  session.setPermissionCheckHandler((_contents, _permission, _origin, details) => grants(details));
 }

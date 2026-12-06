@@ -130,6 +130,8 @@ export function classifyFiles(
   unclaimed: ReadonlySet<string>,
 ): HomeKinds {
   const owners = new Set([...collectionFolders, ...appFolders]);
+  // An app at the workspace root owns its HTML, not the workspace's pages.
+  const rootApp = appFolders.has(".") || appFolders.has("");
   for (const file of files) {
     if (basenameOf(file.path) === "dataset.json" && !unclaimed.has(dirnameOf(file.path)))
       owners.add(dirnameOf(file.path));
@@ -145,7 +147,7 @@ export function classifyFiles(
     if (kind === "markdown") pages.push(file);
     else if (kind === "drawing") keepFirst(sketches, file);
     else if (file.kind === "file" && fileKindForPath(file.path) === HTML_FILE_KIND)
-      keepFirst(visuals, file);
+      keepFirst(rootApp ? others : visuals, file);
     else keepFirst(others, file);
   }
   return { pages, sketches, visuals, others };

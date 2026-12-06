@@ -1,10 +1,11 @@
 import { Code, Eye } from "lucide-react";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
-import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
+import { fileDisplayName, fileKindForPath, HTML_FILE_KIND } from "@dohc/workspace-contracts/kinds";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
-import { extensionOf } from "./path";
+import { hasBlockingModal } from "./modalFocus";
 import { SandboxedVisualFrame } from "./SandboxedVisualFrame";
 import { TextEditorView } from "./TextEditorView";
+import { PendingState } from "./ui/PendingState";
 import { SegmentedControl, type SegmentedOption } from "./ui/SegmentedControl";
 
 type HtmlMode = "preview" | "source";
@@ -13,7 +14,7 @@ const HTML_MODES: ReadonlyArray<SegmentedOption<HtmlMode>> = [
   { value: "source", label: "Source", icon: Code },
 ];
 
-export const isHtmlPath = (path: string) => ["html", "htm"].includes(extensionOf(path));
+export const isHtmlPath = (path: string) => fileKindForPath(path) === HTML_FILE_KIND;
 
 // An .html file shows as its page or its source. A file in an app's folder
 // opens on its source; its entry sits beside Run app. A file someone shared
@@ -21,14 +22,15 @@ export const isHtmlPath = (path: string) => ["html", "htm"].includes(extensionOf
 export function HtmlPreviewView(
   props: ComponentProps<typeof TextEditorView> & {
     inApp?: boolean;
+    // The app list has not arrived: the preview waits to learn whether this
+    // file is an app's before it runs.
+    inAppPending?: boolean;
     receivedShare?: boolean;
     registerSourceToggle?: (toggle: (() => void) | null) => void;
     onOpenExternally?: () => void;
-    // false in an editor group that is not active.
-    autoFocus?: boolean;
   },
 ) {
-  const { inApp, receivedShare, registerSourceToggle, onOpenExternally, autoFocus, ...text } =
+  const { inApp, inAppPending, receivedShare, registerSourceToggle, onOpenExternally, ...text } =
     props;
   // An app's file opens on its source until a person picks; the app list can
   // arrive after the file opens.
@@ -46,46 +48,50 @@ export function HtmlPreviewView(
     registerSourceToggle(() => toggle.current());
     return () => registerSourceToggle(null);
   }, [registerSourceToggle]);
-  // The active group's view takes Ctrl+/ before the source editor, whose own
-  // Ctrl+/ would comment out a line.
-  useEffect(() => {
-    if (autoFocus === false) return;
-    function onKeyDown(event: KeyboardEvent) {
-      if (
-        event.repeat ||
-        !matchesShortcut(event, "toggle-markdown-source", window.dohcDesktop?.platform)
-      )
-        return;
-      event.preventDefault();
-      toggle.current();
-    }
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [autoFocus]);
+  const waiting = mode === "preview" && chosen === null && !!inAppPending;
+  // Focus in this view: Ctrl+/ toggles here, before the source editor's own
+  // Ctrl+/ comments out a line. The shell takes it from anywhere else.
   return (
-    <TextEditorView
-      {...text}
-      controls={
-        <SegmentedControl
-          testId="html-mode-toggle"
-          label="Show as"
-          value={mode}
-          options={HTML_MODES}
-          onChange={setChosen}
-        />
-      }
-      renderPreview={(draft) =>
-        mode === "preview" ? (
-          <SandboxedVisualFrame
-            html={draft}
-            workspaceId={text.workspaceId}
-            title={fileDisplayName(text.path)}
-            mode="full"
-            autoRun={!receivedShare}
-            onOpenExternally={onOpenExternally}
+    <div
+      className="contents"
+      onKeyDownCapture={(event) => {
+        if (
+          event.repeat ||
+          event.nativeEvent.isComposing ||
+          !matchesShortcut(event, "toggle-markdown-source", window.dohcDesktop?.platform) ||
+          hasBlockingModal()
+        )
+          return;
+        event.preventDefault();
+        toggle.current();
+      }}
+    >
+      <TextEditorView
+        {...text}
+        controls={
+          <SegmentedControl
+            testId="html-mode-toggle"
+            label="Show as"
+            value={mode}
+            options={HTML_MODES}
+            onChange={setChosen}
           />
-        ) : null
-      }
-    />
+        }
+        renderPreview={(draft) =>
+          waiting ? (
+            <PendingState layout="panel" label="Loading…" />
+          ) : mode === "preview" ? (
+            <SandboxedVisualFrame
+              html={draft}
+              workspaceId={text.workspaceId}
+              title={fileDisplayName(text.path)}
+              mode="full"
+              autoRun={!receivedShare}
+              onOpenExternally={onOpenExternally}
+            />
+          ) : null
+        }
+      />
+    </div>
   );
 }
