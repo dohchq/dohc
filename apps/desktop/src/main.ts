@@ -13892,7 +13892,11 @@ function registerIpcHandlers(): void {
     },
     agentWaitsForTrust: (workspaceId, messageId) =>
       chatDispatchService.waitsForTrust(workspaceId, messageId),
-    liveThreadIdForWorkspace: chatDispatchService.liveThreadIdForWorkspace,
+    liveThreadIdForWorkspace: (workspaceId) =>
+      withWorkspaceAttachment({ workspaceId }, (lease) => {
+        const run = workspaceActivity.agentRun(lease.state.activity);
+        return run && run.dispatch !== "self-test" ? (run.threadId ?? null) : null;
+      }) ?? null,
     createJoinedWorkspaceGroup,
     createOwnedWorkspaceGroup,
     subscribeChatWrites,

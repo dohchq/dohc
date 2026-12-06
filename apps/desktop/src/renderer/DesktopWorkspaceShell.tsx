@@ -450,6 +450,7 @@ import {
   createEditorGroupRight,
   focusEditorGroup,
   versionCompareTabPath,
+  momentDiffTabPath,
   openMomentDiff,
   collectionTabPath,
   transactionalCollectionTabPath,
@@ -5828,7 +5829,7 @@ function WorkspaceShell(props: {
   );
   // Engine history diff: one diff tab per group, pointed at each moment.
   const openMomentDiffTab = useCallback(
-    (momentId: string, filePath: string, explicitGroupId?: string) => {
+    (momentId: string, filePath: string, explicitGroupId?: string, splitToGroupId?: string) => {
       const targetGroupId = explicitGroupId ?? wbRef.current.activeEditorGroup;
       const requestSequence = invalidateDeferredFileOpen(targetGroupId);
       const isCurrentRequest = () =>
@@ -5842,7 +5843,32 @@ function WorkspaceShell(props: {
             return;
           }
           rememberMomentDiffPath(momentId, filePath);
-          mutateWb((state) => openMomentDiff(state, momentId, targetGroupId));
+          mutateWb((state) => {
+            const opened = openMomentDiff(state, momentId, targetGroupId);
+            if (!splitToGroupId) return opened;
+            const diffPath = momentDiffTabPath(momentId);
+            const moved = moveTabToNewGroup(
+              opened,
+              targetGroupId,
+              diffPath,
+              splitToGroupId,
+              "target",
+            );
+            const left = moved.editorGroups.find((group) => group.id === targetGroupId);
+            if (
+              left &&
+              left.activeTab !== HISTORY_TAB_PATH &&
+              left.tabs.some((tab) => tab.path === HISTORY_TAB_PATH)
+            ) {
+              return {
+                ...moved,
+                editorGroups: moved.editorGroups.map((group) =>
+                  group.id === targetGroupId ? { ...group, activeTab: HISTORY_TAB_PATH } : group,
+                ),
+              };
+            }
+            return moved;
+          });
         })
         .catch((error) => {
           if (!isCurrentRequest()) return;
@@ -5888,17 +5914,14 @@ function WorkspaceShell(props: {
       openHistoryView();
       const current = wbRef.current;
       const historyGroupId = current.activeEditorGroup;
-      let diffGroupId = current.editorGroups.find((g) => g.id !== historyGroupId)?.id;
-      if (!diffGroupId) {
-        const nextGroupId = crypto.randomUUID();
-        mutateWb((state) => createEditorGroupRight(state, historyGroupId, nextGroupId, "target"));
-        if (wbRef.current.editorGroups.some((g) => g.id === nextGroupId)) {
-          diffGroupId = nextGroupId;
-        }
+      const diffGroupId = current.editorGroups.find((g) => g.id !== historyGroupId)?.id;
+      if (diffGroupId) {
+        openMomentDiffTab(momentId, path, diffGroupId);
+        return;
       }
-      openMomentDiffTab(momentId, path, diffGroupId);
+      openMomentDiffTab(momentId, path, historyGroupId, crypto.randomUUID());
     },
-    [mutateWb, openHistoryView, openMomentDiffTab],
+    [openHistoryView, openMomentDiffTab],
   );
   const captureRecoveries = useCaptureRecoveryNotices({
     workspaceId,
@@ -9152,25 +9175,54 @@ function WorkspaceShell(props: {
           settingsAgents,
           personalRosterHolds: (id) => personalRoster?.some((a) => a.agentId === id) ?? null,
         });
-  const explorerChatsSection = (
-    <ExplorerChatsSection
-      workspaceId={workspaceId}
-      chatsEnabled={workspaceIsReady && chatsAvailable && !workspaceStopped}
-      chats={workspaceChatUnread}
-      userSettings={props.userSettings?.settings}
-      agentFilter={{
-        inJoinedWorkspace: membershipView,
-        joinedEnded: shareViewEnded,
-        hasSettings: props.userSettings != null,
-        settingsAgents,
-        personalRosterHolds: (id) => personalRoster?.some((a) => a.agentId === id) ?? null,
-      }}
-      activeChatPath={focusedTabPath}
-      onOpenChat={openChatsNavInTab}
-      onOpenAllChats={openChatsTab}
-    />
+  const explorerChatsEnabled =
+    openingSettled &&
+    workspaceIsReady &&
+    chatsAvailable &&
+    !workspaceStopped &&
+    !(shareView && !membershipView);
+  const explorerChatsSection = useMemo(
+    () =>
+      explorerChatsEnabled ? (
+        <ExplorerChatsSection
+          workspaceId={workspaceId}
+          chatsEnabled
+          chats={workspaceChatUnread}
+          userSettings={props.userSettings?.settings}
+          agentFilter={{
+            inJoinedWorkspace: membershipView,
+            joinedEnded: shareViewEnded,
+            hasSettings: props.userSettings != null,
+            settingsAgents,
+            personalRosterHolds: (id) => personalRoster?.some((a) => a.agentId === id) ?? null,
+          }}
+          activeChatPath={focusedTabPath}
+          onOpenChat={openChatsNavInTab}
+          onOpenAllChats={openChatsTab}
+        />
+      ) : undefined,
+    [
+      explorerChatsEnabled,
+      workspaceId,
+      workspaceChatUnread,
+      props.userSettings,
+      membershipView,
+      shareViewEnded,
+      settingsAgents,
+      personalRoster,
+      focusedTabPath,
+      openChatsNavInTab,
+      openChatsTab,
+    ],
   );
-  const sharingTabOpen = allTabs(wb).some((tab) => tab.path === SHARING_TAB_PATH);
+  const sharingFocusGroupId =
+    wb.editorGroups.find(
+      (group) => group.id === wb.activeEditorGroup && group.activeTab === SHARING_TAB_PATH,
+    )?.id ??
+    wb.editorGroups.find((group) => group.activeTab === SHARING_TAB_PATH)?.id ??
+    null;
+  const sharingTabOpen =
+    sharingFocusGroupId !== null || allTabs(wb).some((tab) => tab.path === SHARING_TAB_PATH);
   const sharingViewProps = {
     workspaceId,
     cloudSession,
@@ -10473,9 +10525,7 @@ function WorkspaceShell(props: {
                                   showAppsInExplorer={
                                     hasApps(workspaceApps) ? showAppsInExplorer : null
                                   }
-                                  explorerView={renderExplorerView(
-                                    shareView && !membershipView ? undefined : explorerChatsSection,
-                                  )}
+                                  explorerView={renderExplorerView(explorerChatsSection)}
                                   search={search}
                                   openSearchResult={openSearchResult}
                                   workspaceId={workspaceId}
@@ -10759,7 +10809,14 @@ function WorkspaceShell(props: {
                                                         />
                                                       }
                                                     >
-                                                      <LazySharingView {...sharingViewProps} />
+                                                      <LazySharingView
+                                                        {...sharingViewProps}
+                                                        focus={
+                                                          editorGroup.id === sharingFocusGroupId
+                                                            ? sharingFocus
+                                                            : null
+                                                        }
+                                                      />
                                                     </PreloadableFallback>
                                                   );
                                                 case "graph":

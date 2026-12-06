@@ -1,5 +1,6 @@
 import { holdSystemClipboard } from "./helpers/systemClipboard";
-import { activityPin, settingsNavPin } from "../src/testPins";
+import { activityPin, editorTabTestId, settingsNavPin } from "../src/testPins";
+import { SHARING_TAB_PATH } from "../src/renderer/workbench/workbenchState";
 import { test, expect } from "@playwright/test";
 import { join } from "node:path";
 import { claimRelayWorkspace, relayJson } from "./helpers/relayPeer";
@@ -82,7 +83,8 @@ test("sharing view: lists a share this workspace granted and ends it", async () 
     await page.getByTestId("settings-sharing-result").filter({ hasText: "plan.md" }).click();
     const view = page.getByTestId("sharing-view");
     await expect(view).toBeVisible();
-    await expect(page.getByTestId(activityPin("sharing"))).toHaveAttribute("aria-current", "page");
+    const sharingTab = page.getByTestId(editorTabTestId(SHARING_TAB_PATH));
+    await expect(sharingTab).toHaveAttribute("aria-selected", "true");
 
     const row = view.getByTestId("sharing-granted-row").filter({ hasText: "plan.md" });
     await expect(row).toBeVisible();
@@ -114,7 +116,7 @@ test("sharing view: lists a share this workspace granted and ends it", async () 
     await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(personMenu).toBeFocused();
 
-    await page.getByTestId(activityPin("sharing")).click();
+    await sharingTab.getByRole("button", { name: "Close Sharing" }).click();
     await expect(view).toBeHidden();
     await page.getByTestId(activityPin("sharing")).click();
     await expect(row).toBeVisible();

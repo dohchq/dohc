@@ -3255,7 +3255,7 @@ export const ListChatUnreadResult = z.object({
       kind: z.enum(["channel", "agent"]),
       agentId: z.string().min(1).optional(),
       unreadCount: z.number().int().min(0),
-      title: z.string().min(1).max(200).optional(),
+      title: z.string().min(1).max(CHAT_CHANNEL_NAME_MAX).optional(),
       activeRun: z.boolean().optional(),
     }),
   ),

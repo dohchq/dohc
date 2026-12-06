@@ -3015,6 +3015,18 @@ export function ChatsView(props: {
     let seed = props.initialNav;
     const tab = parseTab(props.editorTabPath ?? null);
     const target = tab?.kind === "chat" ? tab.target : null;
+    const seedChannelId = seed?.level === "channel" ? seed.channel.id : null;
+    if (
+      fromCachedList &&
+      seedChannelId !== null &&
+      !overview.channels.some((entry) => entry.id === seedChannelId)
+    ) {
+      // A newly created or joined Group can be absent from the cached sidebar snapshot;
+      // read the full list before seeding so openChannel does not keep a partial stub.
+      if (!cachedListReread.current) void refreshOverview();
+      cachedListReread.current = true;
+      return;
+    }
     if (!seed && target?.kind === "channel" && overview.status === "ready") {
       const channel = overview.channels.find((entry) => entry.id === target.id);
       // The cached list can be older than the Group, so only a read list closes its tab.
@@ -3080,6 +3092,17 @@ export function ChatsView(props: {
     refreshOverview,
     variant,
   ]);
+  // Hydrate an open channel/thread when a fresh overview brings the full channel record
+  // (e.g. type, wireId, folderPath, purpose after opening from a partial unread snapshot).
+  useEffect(() => {
+    if (overview.status !== "ready") return;
+    setNav((current) => {
+      if (current.level !== "channel" && current.level !== "thread") return current;
+      const listed = overview.channels.find((entry) => entry.id === current.channel.id);
+      if (!listed || listed === current.channel) return current;
+      return { ...current, channel: listed };
+    });
+  }, [overview]);
 
   const grantedByWire = useMemo(() => {
     const map = new Map<string, ChatChannelShareGrantRow[]>();
@@ -4687,25 +4710,18 @@ export function ChatsView(props: {
   const activeAgentChats = agentChats.filter(
     (channel) => !archivedIds.has(channel.id) && !agentRemoved(channel),
   );
-  const archivedRows: Array<{ key: string; unread: number; row: React.ReactNode }> = [
-    ...groupChannels
-      .filter((channel) => archivedIds.has(channel.id))
-      .map((channel) => ({
-        key: channel.id,
-        unread: channelUnread(channel),
-        row: groupRow(channel, true),
-      })),
-    ...agentChats
-      .filter((channel) =>
-        agentRemoved(channel) ? !hiddenIds.has(channel.id) : archivedIds.has(channel.id),
-      )
-      .map((channel) => ({
-        key: channel.id,
-        unread: channelUnread(channel),
-        row: <li key={channel.id}>{agentRow(channel, true)}</li>,
-      })),
+  const archivedGroups = groupChannels.filter((channel) => archivedIds.has(channel.id));
+  const archivedAgents = agentChats.filter((channel) =>
+    agentRemoved(channel) ? !hiddenIds.has(channel.id) : archivedIds.has(channel.id),
+  );
+  const archivedCount = archivedGroups.length + archivedAgents.length;
+  const archivedUnread =
+    archivedGroups.reduce((sum, channel) => sum + channelUnread(channel), 0) +
+    archivedAgents.reduce((sum, channel) => sum + channelUnread(channel), 0);
+  const renderArchivedRows = () => [
+    ...archivedGroups.map((channel) => groupRow(channel, true)),
+    ...archivedAgents.map((channel) => <li key={channel.id}>{agentRow(channel, true)}</li>),
   ];
-  const archivedUnread = archivedRows.reduce((sum, entry) => sum + entry.unread, 0);
 
   // The row menu and the dialogs it opens, for the Chats list and for Posts.
   const chatOverlays = (
@@ -4810,7 +4826,7 @@ export function ChatsView(props: {
         {props.joinedWorkspace?.ended ? null : (
           <FeedNewMessage onNew={() => openConversation({ level: "direct-new" })} />
         )}
-        {archivedRows.length > 0 ? (
+        {archivedCount > 0 ? (
           <GhostButton
             size="toolbar"
             data-testid="chats-feed-archived"
@@ -4823,7 +4839,7 @@ export function ChatsView(props: {
             {archivedUnread > 0 ? (
               <UnreadPill count={archivedUnread} tone="quiet" testId="chats-feed-archived-unread" />
             ) : (
-              <span className="tabular-nums text-subtle">{archivedRows.length}</span>
+              <span className="tabular-nums text-subtle">{archivedCount}</span>
             )}
             {archiveOpen ? (
               <ChevronDown size={13} aria-hidden className="text-subtle" />
@@ -4848,15 +4864,17 @@ export function ChatsView(props: {
           icon={<Newspaper size={14} aria-hidden className="shrink-0 text-subtle" />}
           trailing={variant === "page" ? feedActions : undefined}
         />
-        {variant === "page" && archiveOpen && archivedRows.length > 0 ? (
-          <nav aria-label="Archived" className={`shrink-0 border-b border-line ${pageColumn}`}>
-            <ul
-              data-testid="chats-archived-list"
-              className="m-0 max-h-64 list-none overflow-y-auto p-0 py-1"
-            >
-              {archivedRows.map((entry) => entry.row)}
-            </ul>
-          </nav>
+        {variant === "page" && archiveOpen && archivedCount > 0 ? (
+          <div className="shrink-0 border-b border-line">
+            <nav aria-label="Archived" className={pageColumn}>
+              <ul
+                data-testid="chats-archived-list"
+                className="m-0 max-h-64 list-none overflow-y-auto p-0 py-1"
+              >
+                {renderArchivedRows()}
+              </ul>
+            </nav>
+          </div>
         ) : null}
         <PostFeedList
           key={`${workspaceId}:home`}
@@ -6243,7 +6261,7 @@ export function ChatsView(props: {
               ) : null}
             </section>
           ) : null}
-          {archivedRows.length > 0 ? (
+          {archivedCount > 0 ? (
             <section data-testid="chats-archived-section" aria-label="Archived">
               <button
                 type="button"
@@ -6265,7 +6283,7 @@ export function ChatsView(props: {
                     data-testid="chats-archived-count"
                     className="shrink-0 text-[12px] tabular-nums text-subtle"
                   >
-                    {archivedRows.length}
+                    {archivedCount}
                   </span>
                 )}
                 {archiveOpen ? (
@@ -6276,7 +6294,7 @@ export function ChatsView(props: {
               </button>
               {archiveOpen ? (
                 <ul data-testid="chats-archived-list" className="m-0 list-none p-0">
-                  {archivedRows.map((entry) => entry.row)}
+                  {renderArchivedRows()}
                 </ul>
               ) : null}
             </section>

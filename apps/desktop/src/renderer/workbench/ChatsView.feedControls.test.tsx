@@ -73,4 +73,48 @@ describe("Posts in a tab", () => {
     expect(within(feed).queryByTestId("chats-feed-new-message")).toBeNull();
     expect(within(feed).queryByTestId("chats-feed-archived")).toBeNull();
   });
+
+  it("rereads and hydrates a newly created Group opened from a stale cached overview", async () => {
+    signedIn();
+    const general = channel();
+    const bothGroup = channel({
+      id: "channel-both",
+      name: "Launch",
+      slug: "launch",
+      type: "both",
+      wireId: "wire-launch",
+    });
+    bridgeMock.listChatChannels.mockResolvedValue({
+      channels: [general, bothGroup],
+      fileThreads: [],
+    });
+    bridgeMock.listChannelThreads.mockResolvedValue({ threads: [] });
+    renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      cachedOverview: {
+        workspaceId: "workspace-a",
+        channels: [general],
+        fileThreads: [],
+        readAt: 1,
+        shares: null,
+        shareReadFailure: null,
+      },
+      initialNav: {
+        level: "channel",
+        channel: {
+          id: "channel-both",
+          kind: "channel",
+          name: "Launch",
+          slug: "Launch",
+          unreadCount: 0,
+          createdAtMs: 0,
+          updatedAtMs: 0,
+          threadCount: 0,
+        },
+      },
+    });
+
+    expect(await screen.findByTestId("chats-group-lane-chat")).toBeTruthy();
+    expect(screen.getByTestId("chats-group-lane-posts")).toBeTruthy();
+  });
 });

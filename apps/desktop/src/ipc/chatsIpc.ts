@@ -270,7 +270,7 @@ export function registerChatsIpcHandlers<
   pullJoinedWorkspace(workspaceId: string): Promise<unknown>;
   // Whether the person's message asks an agent that Restricted Mode holds.
   agentWaitsForTrust(workspaceId: string, messageId: string): Promise<boolean>;
-  liveThreadIdForWorkspace?(workspaceId: string): string | null;
+  liveThreadIdForWorkspace(workspaceId: string): string | null;
 }) {
   const {
     registerHandler,
@@ -295,7 +295,7 @@ export function registerChatsIpcHandlers<
     ensureGroupFolder,
     automationCollectionOf,
     agentWaitsForTrust,
-    liveThreadIdForWorkspace = () => null,
+    liveThreadIdForWorkspace,
     createJoinedWorkspaceGroup,
     createOwnedWorkspaceGroup,
     subscribeChatWrites,

@@ -21,14 +21,15 @@ function directMessages(
 ) {
   let conversations = initial;
   let onChanged: (() => void) | undefined;
+  const readConversations = vi.fn(async () => ({
+    available: true,
+    viewerId: "viewer",
+    scope: "server",
+    conversations,
+  }));
   vi.stubGlobal("dohcDesktop", {
     listChatUnread,
-    directConversations: async () => ({
-      available: true,
-      viewerId: "viewer",
-      scope: "server",
-      conversations,
-    }),
+    directConversations: readConversations,
     onCloudSessionChanged: () => () => {},
     onDirectChanged: (listener: () => void) => {
       onChanged = listener;
@@ -37,10 +38,11 @@ function directMessages(
       };
     },
   });
-  return async (next: DirectConversation[]) => {
+  const change = async (next: DirectConversation[]) => {
     conversations = next;
     await act(async () => onChanged?.());
   };
+  return Object.assign(change, { readConversations });
 }
 
 function dm(
@@ -77,7 +79,7 @@ function input(overrides: Partial<ExplorerChatsSectionProps> = {}): ExplorerChat
       inJoinedWorkspace: false,
       joinedEnded: false,
       hasSettings: true,
-      settingsAgents: [{ id: "agent" }],
+      settingsAgents: [{ id: "agent", name: "Configured Agent", hue: "amber" }],
       personalRosterHolds: () => null,
     },
     onOpenChat: vi.fn(),
@@ -100,9 +102,16 @@ it("shows every eligible unread, running, and selected chat in the collapsed scr
       {
         kind: "agent",
         channelId: "running",
-        title: "Running agent",
+        title: "My agent",
         unreadCount: 0,
         agentId: "agent",
+        activeRun: true,
+      },
+      {
+        kind: "channel",
+        channelId: "running-group",
+        title: "Running Group",
+        unreadCount: 0,
         activeRun: true,
       },
       {
@@ -131,13 +140,15 @@ it("shows every eligible unread, running, and selected chat in the collapsed scr
   expect(list?.className.split(" ")).toEqual(
     expect.arrayContaining(["max-h-[168px]", "overflow-y-auto"]),
   );
-  expect(rows()).toHaveLength(11);
+  expect(rows()).toHaveLength(12);
   const groupRow = screen.getByRole("button", { name: /^Group 8/ });
   expect(within(groupRow).getByRole("img", { name: "Unread" })).toBeTruthy();
   expect(within(groupRow).queryByRole("img", { name: "1 unread" })).toBeNull();
-  const agent = screen.getByRole("button", { name: /^Running agent/ });
+  const agent = screen.getByRole("button", { name: /^Configured Agent/ });
   expect(within(agent).getByRole("img", { name: "Agent is running" })).toBeTruthy();
   expect(within(agent).queryByRole("img", { name: /unread/ })).toBeNull();
+  const runningGroup = screen.getByRole("button", { name: /^Running Group/ });
+  expect(within(runningGroup).getByRole("img", { name: "Agent is running" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Selected Group" }).getAttribute("aria-current")).toBe(
     "page",
   );
@@ -147,7 +158,7 @@ it("shows every eligible unread, running, and selected chat in the collapsed scr
 
   fireEvent.click(disclosure);
   expect(disclosure.getAttribute("aria-expanded")).toBe("true");
-  expect(rows()).toHaveLength(13);
+  expect(rows()).toHaveLength(14);
   expect(screen.getByRole("button", { name: "Blocked person" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Read Group" })).toBeTruthy();
   for (const name of ["Archived Group", "Hidden Group", "Removed agent"]) {
@@ -192,29 +203,19 @@ it("keeps rows in place until both the pointer and keyboard focus leave the sect
   expect(rows().map((row) => row.textContent)).toEqual(["New", "Second"]);
 });
 
-it("reveals an incoming account DM with workspace Chats disabled", async () => {
-  const change = directMessages();
+it("stays unmounted and skips DM reads while workspace Chats are disabled", async () => {
+  const change = directMessages([dm("incoming", "Sam", 1)]);
   const props = input({ chatsEnabled: false, chats: [group("old", "Stale Group")] });
   await renderSection(props);
   expect(screen.queryByRole("region", { name: "Chats" })).toBeNull();
-  await change([dm("incoming", "Sam", 1)]);
-  fireEvent.click(screen.getByRole("button", { name: /^Sam/ }));
-  expect(props.onOpenChat).toHaveBeenCalledExactlyOnceWith({
-    level: "direct",
-    conversationId: "incoming",
-    title: "Sam",
-  });
-  expect(screen.queryByText("Stale Group")).toBeNull();
-  await change([dm("incoming", "Sam", 0)]);
-  expect(screen.queryByRole("region", { name: "Chats" })).toBeNull();
+  expect(change.readConversations).not.toHaveBeenCalled();
 });
 
 it("uses the watcher snapshot to add, rename, and clear a running chat", async () => {
   let chat: ChatUnreadRow = {
     channelId: "chat",
-    kind: "agent",
-    agentId: "agent",
-    title: "Agent one",
+    kind: "channel",
+    title: "Project one",
     unreadCount: 0,
   };
   const listChatUnread = vi.fn(async () => ({ chats: [chat] }));
@@ -237,17 +238,17 @@ it("uses the watcher snapshot to add, rename, and clear a running chat", async (
     );
   }
   const view = await act(async () => render(<Sidebar revision={0} />));
-  expect(screen.queryByText("Agent one")).toBeNull();
+  expect(screen.queryByText("Project one")).toBeNull();
   chat = { ...chat, activeRun: true };
   await act(async () => view.rerender(<Sidebar revision={1} />));
   expect(screen.getByRole("img", { name: "Agent is running" })).toBeTruthy();
-  expect(screen.getByText("Agent one")).toBeTruthy();
-  chat = { ...chat, title: "Agent two" };
+  expect(screen.getByText("Project one")).toBeTruthy();
+  chat = { ...chat, title: "Project two" };
   await act(async () => view.rerender(<Sidebar revision={2} />));
-  expect(screen.getByText("Agent two")).toBeTruthy();
+  expect(screen.getByText("Project two")).toBeTruthy();
   chat = { ...chat, activeRun: false };
   await act(async () => view.rerender(<Sidebar revision={3} />));
-  expect(screen.queryByText("Agent two")).toBeNull();
+  expect(screen.queryByText("Project two")).toBeNull();
   expect(listChatUnread).toHaveBeenCalledTimes(4);
 });
 

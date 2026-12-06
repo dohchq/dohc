@@ -477,7 +477,7 @@ function fixture(
     automationCollectionOf: () => () => null,
     ensureGroupFolder,
     agentWaitsForTrust,
-    ...(liveThreadIdForWorkspace ? { liveThreadIdForWorkspace } : {}),
+    liveThreadIdForWorkspace: liveThreadIdForWorkspace ?? (() => null),
     createJoinedWorkspaceGroup,
     createOwnedWorkspaceGroup,
     subscribeChatWrites,

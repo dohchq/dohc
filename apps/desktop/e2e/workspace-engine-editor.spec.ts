@@ -5,7 +5,6 @@ import { readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
-import { activityPin } from "../src/testPins";
 import {
   momentTextsForPath,
   replicationOpKindCount,
@@ -106,7 +105,7 @@ async function restoreRestartTyping(
       { timeout: 30_000 },
     );
     await toast.getByTestId("workspace-shell-error-action").click();
-    await expect(page.getByTestId(activityPin("history"))).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("history-page")).toBeVisible();
     await expect(page.getByTestId("engine-moment-diff-page")).toHaveAttribute(
       "data-moment-id",
       recoveryId,

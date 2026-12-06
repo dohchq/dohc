@@ -7,7 +7,12 @@ import { chatEditorPath } from "../shell/chatsNav";
 import { ROW_PRESS } from "../ui/controls";
 import { AgentGlyph } from "../ui/KindGlyph";
 import { middleClick } from "../ui/middleClick";
-import { isAgentRemoved, type ActiveChatFilter } from "./agentChat";
+import {
+  agentChatIdentity,
+  isAgentRemoved,
+  type ActiveChatFilter,
+  type SettingsAgent,
+} from "./agentChat";
 import { NavRow } from "./ChatNavRow";
 import { UnreadPill } from "./ChatsControls";
 import type { ChatsNav } from "./ChatsView";
@@ -19,7 +24,11 @@ export interface ExplorerChatsSectionProps {
   chatsEnabled: boolean;
   chats: ChatUnreadSnapshot["chats"];
   userSettings?: DesktopUserSettings | null;
-  agentFilter: ActiveChatFilter & { inJoinedWorkspace: boolean; joinedEnded: boolean };
+  agentFilter: Omit<ActiveChatFilter, "settingsAgents"> & {
+    settingsAgents: readonly SettingsAgent[];
+    inJoinedWorkspace: boolean;
+    joinedEnded: boolean;
+  };
   activeChatPath?: string | null;
   onOpenChat: (nav: ChatsNav) => void;
   onOpenAllChats: () => void;
@@ -29,7 +38,12 @@ type ChatDestination = Extract<ChatsNav, { level: "channel" | "direct" }>;
 type Row = { nav: ChatDestination; title: string; unread: number; running?: boolean };
 
 export function ExplorerChatsSection(props: ExplorerChatsSectionProps) {
-  const { workspaceId, chatsEnabled, agentFilter, activeChatPath, onOpenAllChats } = props;
+  if (!props.chatsEnabled) return null;
+  return <ExplorerChatsSectionBody {...props} />;
+}
+
+function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
+  const { workspaceId, agentFilter, activeChatPath, onOpenAllChats } = props;
   const { state } = useDirectConversations();
   const listId = useId();
   const [expanded, setExpanded] = useState(false);
@@ -41,16 +55,21 @@ export function ExplorerChatsSection(props: ExplorerChatsSectionProps) {
     ...hiddenChatsFor(props.userSettings, workspaceId),
   ]);
   const rows: Row[] = [];
-  for (const chat of chatsEnabled ? props.chats : []) {
+  for (const chat of props.chats) {
     const agent = chat.kind === "agent";
     if (excluded.has(chat.channelId)) continue;
     if (agent && (agentFilter.inJoinedWorkspace || isAgentRemoved(chat, agentFilter))) continue;
-    const title = chat.title ?? (agent ? "Agent chat" : "Group");
+    const title = agent
+      ? agentChatIdentity(
+          { agentId: chat.agentId, name: chat.title ?? "Agent chat" },
+          agentFilter.settingsAgents,
+        ).label
+      : (chat.title ?? "Group");
     const unread = !agent && agentFilter.joinedEnded ? 0 : chat.unreadCount;
     rows.push({
       title,
       unread,
-      running: agent && chat.activeRun === true,
+      running: chat.activeRun === true,
       nav: {
         level: "channel",
         channel: {
@@ -88,11 +107,9 @@ export function ExplorerChatsSection(props: ExplorerChatsSectionProps) {
     if (expanded || row.unread > 0 || row.running || path === activeChatPath)
       visible.set(path, row);
   }
-  const shown = chatsEnabled || rows.some((row) => row.unread > 0);
   useLayoutEffect(() => {
-    order.current = { workspaceId, expanded, paths: shown ? [...visible.keys()] : [] };
+    order.current = { workspaceId, expanded, paths: [...visible.keys()] };
   });
-  if (!shown) return null;
   const Chevron = expanded ? ChevronDown : ChevronRight;
   const buttonClass = `dohc-focus-row flex h-6 items-center gap-1.5 rounded px-1.5 text-left transition-colors ${ROW_PRESS} hover:bg-hover`;
   const openAll = (event: MouseEvent) => {
