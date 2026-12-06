@@ -21,6 +21,9 @@ const PAIRING_WORK_PER_CELL: usize = 256;
 const PAIRING_MINIMUM_CELLS: usize = 256;
 const PAIRING_WORK_LIMIT: usize = 1 << 21;
 const PAIRING_CELL_LIMIT: usize = 1 << 16;
+// Where a Markdown edit looks for a punctuation character's place, it puts this in its stead,
+// so a typed slash before it is doubled the same way.
+const PUNCTUATION_PROBE: char = '\u{E0FF}';
 
 pub(super) fn is_marker(character: char) -> bool {
     (OPAQUE_OPEN..=TYPED_LITERAL).contains(&character)
@@ -357,6 +360,8 @@ fn decide(cells: &[Cell], holds: bool) -> Option<(Vec<Option<String>>, bool)> {
 
 // Spelling one typed `*`, `_` or backtick as a reference changes how the bare ones beside it
 // pair, so where the block shows the same character bare, every typed copy is a reference.
+// One touching a formatting delimiter is left to the pairing, as a reference there can end the
+// formatting.
 fn escape_literal_beside_bare(cells: &[Cell], escaped: &mut [bool]) {
     let mut bare = HashSet::new();
     for cell in cells {
@@ -378,6 +383,12 @@ fn escape_literal_beside_bare(cells: &[Cell], escaped: &mut [bool]) {
             _ => {}
         }
     }
+    let delimits = |index: Option<usize>| {
+        matches!(
+            index.and_then(|index| cells.get(index)),
+            Some(Cell::Delimiter(..))
+        )
+    };
     for (index, cell) in cells.iter().enumerate() {
         if let Cell::Held {
             character,
@@ -385,7 +396,11 @@ fn escape_literal_beside_bare(cells: &[Cell], escaped: &mut [bool]) {
             ..
         } = *cell
         {
-            if character != '\\' && bare.contains(&character) {
+            if character != '\\'
+                && bare.contains(&character)
+                && !delimits(index.checked_sub(1))
+                && !delimits(Some(index + 1))
+            {
                 escaped[index] = true;
             }
         }
@@ -598,7 +613,9 @@ fn escapes_next(cells: &[Cell], escaped: &[bool], index: usize) -> bool {
     match char_after(cells, escaped, index + 1, cells.len()) {
         Some(Shown::Reference) => true,
         // Before a newline, a backslash would make a hard break.
-        Some(Shown::Character(next)) => next.is_ascii_punctuation() || next == '\n',
+        Some(Shown::Character(next)) => {
+            next.is_ascii_punctuation() || next == '\n' || next == PUNCTUATION_PROBE
+        }
         None => false,
     }
 }

@@ -83,6 +83,7 @@ describe("literal punctuation", () => {
       "h",
       "[*]a b[*] [`]c`",
       "x ` [`]y [`]",
+      "a !*_ [*] _",
       "stray: ab*[*]xx",
     ]);
     expect(first.markdown).toBe(typedNote);
@@ -133,6 +134,40 @@ describe("literal punctuation", () => {
       expect(yDocToMarkdown(doc)).toBe(written);
       expect(reread(written).markdown).toBe(written);
       doc.destroy();
+    }
+  });
+
+  it("keeps bold and italic beside the typed punctuation that touches them", () => {
+    for (const [mark, pieces, written] of [
+      ["bold", ["a ", "!", "*"], "a **!***\n"],
+      ["bold", ["a ", "!", "*_", " *"], "a **!***_ *\n"],
+      ["italic", ["a ", "!", "_", " _"], "a *!*_ _\n"],
+    ] as const) {
+      const content = pieces.map((text, index) => ({
+        type: "text",
+        text,
+        marks:
+          index === 1
+            ? [{ type: mark }]
+            : /^[*_]+$/u.test(text)
+              ? [{ type: "literalPunctuation" }]
+              : [],
+      }));
+      const body = schema.nodeFromJSON({ type: "doc", content: [{ type: "paragraph", content }] });
+      const doc = new Y.Doc();
+      doc.getMap("meta").set("schemaVersion", 2);
+      writeNewBody(schema, doc, body, (_node, index) => index.toString(36));
+      expect(yDocToMarkdown(doc)).toBe(written);
+      const read = markdownToYDoc(written, { literalPunctuation: true });
+      const formatted: string[] = [];
+      readBodySequence(schema, read).descendants((node) => {
+        if (node.isText && node.marks.some((each) => each.type.name === mark))
+          formatted.push(node.text!);
+      });
+      expect(formatted).toEqual(["!"]);
+      expect(yDocToMarkdown(read)).toBe(written);
+      doc.destroy();
+      read.destroy();
     }
   });
 
@@ -230,6 +265,9 @@ describe("a Markdown edit beside literal punctuation", () => {
       ["a\\\\! old\n", "old", "new"],
       ["a\\\\b old\n", "old", "new"],
       ["a\\\\! old\n", "a\\\\! old", "a\\\\b new"],
+      // An edit that starts right after the slash.
+      ["a\\\\! old\n", "!", "?"],
+      ["a\\\\! old\n", "! old", "? new"],
     ])
       for (const literalPunctuation of [false, true]) {
         const doc = markdownToYDoc(markdown!, { literalPunctuation });

@@ -887,6 +887,10 @@ function built(): Record<string, Y.Doc> {
   // A bare backtick beside typed ones: each typed one is a reference, or two would pair.
   literal.line({ type: "paragraph", path: [] }, "x ` ");
   typed("`y `");
+  // Typed `*` and `_` right after bold, beside bare copies: a reference there would end the bold.
+  literal.line({ type: "paragraph", path: [] }, "a ");
+  literal.text("!", { bold: {} });
+  typed("*_ * _");
   typedLine("stray: ");
   literal.text("ab", { literalPunctuation: {} });
   literal.text("*", { code: {}, literalPunctuation: {} });

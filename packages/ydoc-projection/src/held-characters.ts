@@ -31,6 +31,8 @@ const PAIRING_WORK_PER_CELL = 256;
 const PAIRING_MINIMUM_CELLS = 256;
 const PAIRING_WORK_LIMIT = 2 ** 21;
 const PAIRING_CELL_LIMIT = 2 ** 16;
+/** Stands in for punctuation where an edit looks for a character's place: a typed slash before it is doubled. */
+export const PUNCTUATION_PROBE = "\u{E0FF}";
 const REFERENCE = "";
 const TOKEN = /DOHC[A-Z]+\d+/gu;
 
@@ -76,6 +78,8 @@ export function writeHeldCharacters(
 
 // Spelling one typed `*`, `_` or backtick as a reference changes how the bare ones beside it
 // pair, so where the block shows the same character bare, every typed copy is a reference.
+// One touching a formatting delimiter is left to the pairing, as a reference there can end the
+// formatting.
 function escapeLiteralBesideBare(cells: Cell[], escaped: Set<number>): void {
   const bare = new Set<string>();
   for (const cell of cells) {
@@ -83,8 +87,16 @@ function escapeLiteralBesideBare(cells: Cell[], escaped: Set<number>): void {
       bare.add(cell.character);
     else if (cell.kind === "text" && cell.first === "`") bare.add("`");
   }
+  const delimits = (index: number) => cells[index]?.kind === "delimiter";
   cells.forEach((cell, index) => {
-    if (cell.kind === "held" && cell.literal && cell.character !== "\\" && bare.has(cell.character))
+    if (
+      cell.kind === "held" &&
+      cell.literal &&
+      cell.character !== "\\" &&
+      bare.has(cell.character) &&
+      !delimits(index - 1) &&
+      !delimits(index + 1)
+    )
       escaped.add(index);
   });
 }
@@ -270,7 +282,10 @@ function escapesNext(cells: Cell[], escaped: Set<number>, index: number): boolea
   const next = charAfter(cells, escaped, index + 1, cells.length, "first");
   // Before a newline, a backslash would make a hard break.
   return (
-    next === REFERENCE || next === "\n" || (next !== undefined && ASCII_PUNCTUATION.test(next))
+    next === REFERENCE ||
+    next === PUNCTUATION_PROBE ||
+    next === "\n" ||
+    (next !== undefined && ASCII_PUNCTUATION.test(next))
   );
 }
 
