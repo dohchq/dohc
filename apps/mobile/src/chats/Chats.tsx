@@ -87,6 +87,11 @@ export function ServerChats() {
   const signIn = useSignIn();
   const router = useRouter();
   const [otherChats, setOtherChats] = useState(EMPTY_OTHER_CHATS);
+  const [cacheVersion, setCacheVersion] = useState(0);
+  useEffect(
+    () => cacheRows.onViewWritten?.(views.chats.id, () => setCacheVersion((v) => v + 1)),
+    [cacheRows],
+  );
   const currentId = current?.id ?? null;
   useEffect(() => {
     if (!currentId || choosingWorkspace || workspaces.status !== "ready") return;
@@ -102,7 +107,7 @@ export function ServerChats() {
     return () => {
       cancelled = true;
     };
-  }, [signIn, currentId, choosingWorkspace, workspaces, cacheRows]);
+  }, [signIn, currentId, choosingWorkspace, workspaces, cacheRows, cacheVersion]);
   const { state, retry } = useView(current ? views.chats : null);
   const failed = current ? workspaceWords.chatsFailed(current.name) : "";
   useFailureNotice(
@@ -145,7 +150,7 @@ export function ServerChats() {
           .sort()
           .join("\n")
       : "";
-  const sections = useMemo(() => {
+  const { sections, activeState } = useMemo(() => {
     const directSection: ChatSection | null =
       directState.conversations.length > 0
         ? {
@@ -154,7 +159,7 @@ export function ServerChats() {
             rows: directState.conversations.map((c) => directRow(c, directState.live)),
           }
         : null;
-    if (!current) return directSection ? [directSection] : [];
+    if (!current) return { sections: directSection ? [directSection] : [], activeState: undefined };
     const marked = new Set(unsent ? unsent.split("\n") : []);
     const row = (group: ChatGroup) => ({
       ...chatRow(group),
@@ -167,8 +172,15 @@ export function ServerChats() {
           rows: groups.filter((group) => sectionOf(group) === section.key).map(row),
         })).filter((section) => section.rows.length > 0)
       : null;
-    if (!workspaceSections) return directSection ? [directSection] : null;
-    return directSection ? [directSection, ...workspaceSections] : workspaceSections;
+    if (!workspaceSections)
+      return {
+        sections: directSection ? [directSection] : null,
+        activeState: "loading" as const,
+      };
+    return {
+      sections: directSection ? [directSection, ...workspaceSections] : workspaceSections,
+      activeState: workspaceSections.length === 0 ? ("empty" as const) : undefined,
+    };
   }, [current, groups, unsent, directState.conversations, directState.live]);
   const otherSections = useMemo(
     () =>
@@ -214,6 +226,7 @@ export function ServerChats() {
       current={current}
       sections={sections}
       otherSections={otherSections}
+      activeState={activeState}
       onPressIn={current ? prefetch : undefined}
       onNewMessage={phoneWrites ? openNewMessage : undefined}
       onSwitchWorkspace={chooseWorkspace}
@@ -282,6 +295,7 @@ export function ChatsScreen({
   current,
   sections,
   otherSections,
+  activeState,
   failure,
   notice,
   list,
@@ -295,6 +309,8 @@ export function ChatsScreen({
   sections: readonly ChatSection[] | null;
   /** Collapsible sections for other eligible workspaces. */
   otherSections?: readonly OtherWorkspaceSection[];
+  /** Active workspace's own loading/empty state when DMs are also shown. */
+  activeState?: "loading" | "empty";
   /** Why the chats could not be read, with Try again. */
   failure?: { readonly label: string; onRetry(): void } | null;
   /** Between the header and the list: why no workspace is open, or the sample's band. */
@@ -327,8 +343,14 @@ export function ChatsScreen({
   }, []);
   const [toggled, setToggled] = useState<ReadonlySet<string>>(() => new Set());
   const items = useMemo(
-    () => buildChatsListItems({ sections, otherSections, toggled }),
-    [sections, otherSections, toggled],
+    () =>
+      buildChatsListItems({
+        sections,
+        otherSections,
+        showActiveState: activeState !== undefined,
+        toggled,
+      }),
+    [sections, otherSections, activeState, toggled],
   );
   const toggle = useCallback((key: string) => {
     haptics.tick();
@@ -366,12 +388,12 @@ export function ChatsScreen({
     () =>
       failure ? (
         <RetryRow label={failure.label} onRetry={failure.onRetry} />
-      ) : sections ? (
+      ) : (activeState ?? (sections ? "empty" : "loading")) === "empty" ? (
         <EmptyLine text={workspaceWords.noChats} />
       ) : (
         <HoldRow />
       ),
-    [failure, sections],
+    [failure, activeState, sections],
   );
   const renderItem = useCallback(
     ({ item }: { item: ChatsListItem }) =>

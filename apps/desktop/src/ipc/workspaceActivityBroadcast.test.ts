@@ -196,6 +196,43 @@ describe("broadcastWorkspaceActivity", () => {
     );
   });
 
+  it("strips foreign paths, chatChanged, and liveDocumentStopped from summaryChanged sent to non-matching windows", () => {
+    const onA = fakeWindow(1);
+    const onB = fakeWindow(2);
+    const onNone = fakeWindow(3);
+    const active = new Map([
+      [1, "ws-a"],
+      [2, "ws-b"],
+    ]);
+    const coalesced: WorkspaceActivityScope = {
+      workspaceId: "ws-a",
+      summaryChanged: true,
+      paths: ["private/notes.md"],
+      chatChanged: true,
+      liveDocumentStopped: "doc-secret",
+    };
+
+    broadcastWorkspaceActivity({
+      windows: [onA, onB, onNone],
+      activeWorkspaceIdOf: (id) => active.get(id),
+      scope: coalesced,
+    });
+
+    expect(onA.webContents.send).toHaveBeenCalledExactlyOnceWith(
+      CHANNELS.workspaceActivity,
+      coalesced,
+    );
+    const stripped = { workspaceId: "ws-a", summaryChanged: true };
+    expect(onB.webContents.send).toHaveBeenCalledExactlyOnceWith(
+      CHANNELS.workspaceActivity,
+      stripped,
+    );
+    expect(onNone.webContents.send).toHaveBeenCalledExactlyOnceWith(
+      CHANNELS.workspaceActivity,
+      stripped,
+    );
+  });
+
   it("delivers a global event to every window, workspace or not", () => {
     const onA = fakeWindow(1);
     const onNone = fakeWindow(2);

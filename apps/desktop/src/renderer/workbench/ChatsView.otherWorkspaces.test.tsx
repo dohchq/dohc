@@ -3,12 +3,22 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceSummary } from "../../ipc/bridgeContract";
-import { bridgeMock, channel, ChatsView, emitCloudSessionChanged } from "./ChatsView.testHarness";
+import {
+  bridgeMock,
+  channel,
+  ChatsView,
+  emitCloudSessionChanged,
+  emitWorkspaceActivity,
+} from "./ChatsView.testHarness";
 import {
   clearWorkspaceChatsCache,
   getWorkspaceChats,
   isWorkspaceChatsEligible,
 } from "./workspaceChatsCache";
+
+const ACCOUNT_U1 = "https://server.example#https://relay.example#u-1";
+const ACCOUNT_U2 = "https://server.example#https://relay.example#u-2";
+const ACCOUNT_OTHER_RELAY = "https://server.example#https://other-relay.example#u-1";
 
 function workspace(
   id: string,
@@ -33,6 +43,8 @@ function joinedWorkspace(
     shareView: {
       shareId: `share-${id}`,
       subjectName: name,
+      recipientUserId: "u-1",
+      relayUrl: "https://relay.example",
       granterEmail: "owner@example.com",
       membership: true,
       role: "member",
@@ -89,7 +101,7 @@ describe("ChatsView other registered workspaces", () => {
         workspaceId="ws-a"
         workspace={wsA}
         workspaces={workspaces}
-        accountKey="https://relay.example|u-1"
+        accountKey={ACCOUNT_U1}
         onSwitchWorkspace={onSwitchWorkspace}
         onOpenFileChat={vi.fn()}
         onError={vi.fn()}
@@ -103,7 +115,7 @@ describe("ChatsView other registered workspaces", () => {
         workspaceId="ws-b"
         workspace={wsB}
         workspaces={workspaces}
-        accountKey="https://relay.example|u-1"
+        accountKey={ACCOUNT_U1}
         onSwitchWorkspace={onSwitchWorkspace}
         onOpenFileChat={vi.fn()}
         onError={vi.fn()}
@@ -157,7 +169,7 @@ describe("ChatsView other registered workspaces", () => {
     // B1: joined workspace is NOT eligible while accountKey is undefined (cold start).
     expect(isWorkspaceChatsEligible(wsJoined, undefined)).toBe(false);
     expect(isWorkspaceChatsEligible(wsJoined, null)).toBe(false);
-    expect(isWorkspaceChatsEligible(wsJoined, "https://relay.example|u-1")).toBe(true);
+    expect(isWorkspaceChatsEligible(wsJoined, ACCOUNT_U1)).toBe(true);
 
     bridgeMock.listChatChannels.mockResolvedValue({
       channels: [channel({ id: "ch-secret", name: "roadmap", slug: "roadmap" })],
@@ -170,7 +182,7 @@ describe("ChatsView other registered workspaces", () => {
           workspaceId={ws.workspaceId}
           workspace={ws}
           workspaces={workspaces}
-          accountKey="https://relay.example|u-1"
+          accountKey={ACCOUNT_U1}
           onSwitchWorkspace={vi.fn()}
           onOpenFileChat={vi.fn()}
           onError={vi.fn()}
@@ -185,7 +197,7 @@ describe("ChatsView other registered workspaces", () => {
         workspaceId="ws-b"
         workspace={wsB}
         workspaces={workspaces}
-        accountKey="https://relay.example|u-1"
+        accountKey={ACCOUNT_U1}
         onSwitchWorkspace={vi.fn()}
         onOpenFileChat={vi.fn()}
         onError={vi.fn()}
@@ -203,7 +215,7 @@ describe("ChatsView other registered workspaces", () => {
 
     // Same-account token rotation keeps cached chats intact.
     act(() => {
-      emitCloudSessionChanged("https://relay.example|u-1", "ready");
+      emitCloudSessionChanged(ACCOUNT_U1, "ready");
     });
     expect(
       within(screen.getByTestId("chats-other-workspace-list")).getByText("roadmap"),
@@ -241,7 +253,7 @@ describe("ChatsView other registered workspaces", () => {
         workspaceId="ws-a"
         workspace={wsA}
         workspaces={[wsA, wsB]}
-        accountKey="https://relay.example|u-1"
+        accountKey={ACCOUNT_U1}
         onSwitchWorkspace={vi.fn()}
         onOpenFileChat={vi.fn()}
         onError={vi.fn()}
@@ -251,15 +263,15 @@ describe("ChatsView other registered workspaces", () => {
     seed.unmount();
 
     act(() => {
-      emitCloudSessionChanged("https://relay.example|u-2", "changing");
-      emitCloudSessionChanged("https://relay.example|u-2", "ready");
+      emitCloudSessionChanged(ACCOUNT_U2, "changing");
+      emitCloudSessionChanged(ACCOUNT_U2, "ready");
     });
     rerender(
       <ChatsView
         workspaceId="ws-b"
         workspace={wsB}
         workspaces={[wsA, wsB]}
-        accountKey="https://relay.example|u-2"
+        accountKey={ACCOUNT_U2}
         onSwitchWorkspace={vi.fn()}
         onOpenFileChat={vi.fn()}
         onError={vi.fn()}
@@ -296,16 +308,14 @@ describe("ChatsView other registered workspaces", () => {
         workspaceId="ws-team"
         workspace={wsTeam}
         workspaces={[wsTeam, wsOther]}
-        accountKey="https://relay.example|u-1"
+        accountKey={ACCOUNT_U1}
         onSwitchWorkspace={vi.fn()}
         onOpenFileChat={vi.fn()}
         onError={vi.fn()}
       />,
     );
     await screen.findByText("acct1-group");
-    expect(getWorkspaceChats(wsTeam, "https://relay.example|u-1")?.map((c) => c.id)).toEqual([
-      "ch-acct1",
-    ]);
+    expect(getWorkspaceChats(wsTeam, ACCOUNT_U1)?.map((c) => c.id)).toEqual(["ch-acct1"]);
 
     // 1. Access fingerprint narrows while Chats stays open and refresh hasn't resolved yet.
     rerender(
@@ -313,14 +323,14 @@ describe("ChatsView other registered workspaces", () => {
         workspaceId="ws-team"
         workspace={wsTeamNarrowed}
         workspaces={[wsTeamNarrowed, wsOther]}
-        accountKey="https://relay.example|u-1"
+        accountKey={ACCOUNT_U1}
         onSwitchWorkspace={vi.fn()}
         onOpenFileChat={vi.fn()}
         onError={vi.fn()}
       />,
     );
     // Must NOT relabel the old overview under the narrowed fingerprint.
-    expect(getWorkspaceChats(wsTeamNarrowed, "https://relay.example|u-1")).toBeNull();
+    expect(getWorkspaceChats(wsTeamNarrowed, ACCOUNT_U1)).toBeNull();
 
     // 2. Account switches to u-2 while Chats stays open and refresh hasn't resolved yet.
     rerender(
@@ -328,14 +338,14 @@ describe("ChatsView other registered workspaces", () => {
         workspaceId="ws-team"
         workspace={wsTeam}
         workspaces={[wsTeam, wsOther]}
-        accountKey="https://relay.example|u-2"
+        accountKey={ACCOUNT_U2}
         onSwitchWorkspace={vi.fn()}
         onOpenFileChat={vi.fn()}
         onError={vi.fn()}
       />,
     );
     // Must NOT relabel u-1's overview under u-2.
-    expect(getWorkspaceChats(wsTeam, "https://relay.example|u-2")).toBeNull();
+    expect(getWorkspaceChats(wsTeam, ACCOUNT_U2)).toBeNull();
   });
 
   it("invalidates on workspace removal, access narrowing, revocation, and excludes non-membership share views", async () => {
@@ -364,7 +374,7 @@ describe("ChatsView other registered workspaces", () => {
           workspaceId={ws.workspaceId}
           workspace={ws}
           workspaces={initialList}
-          accountKey="https://relay.example|u-1"
+          accountKey={ACCOUNT_U1}
           onSwitchWorkspace={vi.fn()}
           onOpenFileChat={vi.fn()}
           onError={vi.fn()}
@@ -379,7 +389,7 @@ describe("ChatsView other registered workspaces", () => {
         workspaceId="ws-active"
         workspace={wsActive}
         workspaces={initialList}
-        accountKey="https://relay.example|u-1"
+        accountKey={ACCOUNT_U1}
         onSwitchWorkspace={vi.fn()}
         onOpenFileChat={vi.fn()}
         onError={vi.fn()}
@@ -406,7 +416,7 @@ describe("ChatsView other registered workspaces", () => {
         workspaceId="ws-active"
         workspace={wsActive}
         workspaces={[wsActive, wsRemovable, wsTeamNarrowed]}
-        accountKey="https://relay.example|u-1"
+        accountKey={ACCOUNT_U1}
         onSwitchWorkspace={vi.fn()}
         onOpenFileChat={vi.fn()}
         onError={vi.fn()}
@@ -423,7 +433,7 @@ describe("ChatsView other registered workspaces", () => {
         workspaceId="ws-active"
         workspace={wsActive}
         workspaces={[wsActive, wsTeamEnded]}
-        accountKey="https://relay.example|u-1"
+        accountKey={ACCOUNT_U1}
         onSwitchWorkspace={vi.fn()}
         onOpenFileChat={vi.fn()}
         onError={vi.fn()}
@@ -437,7 +447,7 @@ describe("ChatsView other registered workspaces", () => {
         workspaceId="ws-active"
         workspace={wsActive}
         workspaces={[wsActive, wsRemovable]}
-        accountKey="https://relay.example|u-1"
+        accountKey={ACCOUNT_U1}
         onSwitchWorkspace={vi.fn()}
         onOpenFileChat={vi.fn()}
         onError={vi.fn()}
@@ -463,7 +473,7 @@ describe("ChatsView other registered workspaces", () => {
         workspaceId="ws-a"
         workspace={wsA}
         workspaces={[wsA, wsB]}
-        accountKey="https://relay.example|u-1"
+        accountKey={ACCOUNT_U1}
         onSwitchWorkspace={onSwitchWorkspace}
         onOpenFileChat={vi.fn()}
         onError={vi.fn()}
@@ -485,7 +495,7 @@ describe("ChatsView other registered workspaces", () => {
         workspaceId="ws-b"
         workspace={wsB}
         workspaces={[wsA, wsB]}
-        accountKey="https://relay.example|u-1"
+        accountKey={ACCOUNT_U1}
         onSwitchWorkspace={onSwitchWorkspace}
         onOpenFileChat={vi.fn()}
         onError={vi.fn()}
@@ -534,7 +544,7 @@ describe("ChatsView other registered workspaces", () => {
         workspaceId="ws-a"
         workspace={wsA}
         workspaces={workspaces}
-        accountKey="https://relay.example|u-1"
+        accountKey={ACCOUNT_U1}
         onSwitchWorkspace={vi.fn()}
         onOpenFileChat={vi.fn()}
         onError={vi.fn()}
@@ -546,7 +556,7 @@ describe("ChatsView other registered workspaces", () => {
         workspaceId="ws-b"
         workspace={wsB}
         workspaces={workspaces}
-        accountKey="https://relay.example|u-1"
+        accountKey={ACCOUNT_U1}
         onSwitchWorkspace={vi.fn()}
         onOpenFileChat={vi.fn()}
         onError={vi.fn()}
@@ -566,7 +576,7 @@ describe("ChatsView other registered workspaces", () => {
         workspaceId="ws-c"
         workspace={wsC}
         workspaces={workspaces}
-        accountKey="https://relay.example|u-1"
+        accountKey={ACCOUNT_U1}
         onSwitchWorkspace={vi.fn()}
         onOpenFileChat={vi.fn()}
         onError={vi.fn()}
@@ -581,5 +591,117 @@ describe("ChatsView other registered workspaces", () => {
     expect(screen.getByTestId("chats-other-workspace-open").getAttribute("data-workspace-id")).toBe(
       "ws-a",
     );
+  });
+
+  it("B1: ignores foreign-workspace summaryChanged events without refreshing active listChatChannels", async () => {
+    const wsA = workspace("ws-a", "Alpha");
+    const wsOther = workspace("other-ws", "Other");
+    bridgeMock.listChatChannels.mockResolvedValue({
+      channels: [channel({ id: "ch-a", name: "general", slug: "general" })],
+      fileThreads: [],
+    });
+
+    render(
+      <ChatsView
+        workspaceId="ws-a"
+        workspace={wsA}
+        workspaces={[wsA, wsOther]}
+        accountKey={ACCOUNT_U1}
+        onSwitchWorkspace={vi.fn()}
+        onOpenFileChat={vi.fn()}
+        onError={vi.fn()}
+      />,
+    );
+    await screen.findByText("general");
+    const callsAfterMount = bridgeMock.listChatChannels.mock.calls.length;
+
+    act(() => {
+      emitWorkspaceActivity("other-ws", { summaryChanged: true });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(bridgeMock.listChatChannels.mock.calls.length).toBe(callsAfterMount);
+
+    // Matching workspace activity still triggers a refresh.
+    act(() => {
+      emitWorkspaceActivity("ws-a");
+    });
+    await waitFor(() => {
+      expect(bridgeMock.listChatChannels.mock.calls.length).toBeGreaterThan(callsAfterMount);
+    });
+  });
+
+  it("B2: never records or shows a joined workspace belonging to a different user or relay under the current account", async () => {
+    const wsActive = workspace("ws-active", "Active");
+    const wsOtherUser = joinedWorkspace("ws-other-user", "UserOneTeam", {
+      recipientUserId: "u-1",
+      relayUrl: "https://relay.example",
+    });
+    const wsOtherRelay = joinedWorkspace("ws-other-relay", "OtherRelayTeam", {
+      recipientUserId: "u-1",
+      relayUrl: "https://other-relay.example",
+    });
+    const wsNoRelay = joinedWorkspace("ws-no-relay", "NoRelayTeam", {
+      recipientUserId: "u-1",
+      relayUrl: undefined,
+    });
+
+    expect(isWorkspaceChatsEligible(wsOtherUser, ACCOUNT_U2)).toBe(false);
+    expect(isWorkspaceChatsEligible(wsOtherRelay, ACCOUNT_U1)).toBe(false);
+    expect(isWorkspaceChatsEligible(wsOtherRelay, ACCOUNT_OTHER_RELAY)).toBe(true);
+    expect(isWorkspaceChatsEligible(wsNoRelay, ACCOUNT_U1)).toBe(false);
+
+    bridgeMock.listChatChannels.mockResolvedValue({
+      channels: [channel({ id: "ch-priv", name: "retained-group", slug: "retained-group" })],
+      fileThreads: [],
+    });
+
+    // Opening a retained joined copy belonging to u-1 while signed in as u-2 must NOT record it.
+    const foreignUserView = render(
+      <ChatsView
+        workspaceId="ws-other-user"
+        workspace={wsOtherUser}
+        workspaces={[wsActive, wsOtherUser, wsOtherRelay]}
+        accountKey={ACCOUNT_U2}
+        onSwitchWorkspace={vi.fn()}
+        onOpenFileChat={vi.fn()}
+        onError={vi.fn()}
+      />,
+    );
+    await screen.findByText("retained-group");
+    expect(getWorkspaceChats(wsOtherUser, ACCOUNT_U2)).toBeNull();
+    foreignUserView.unmount();
+
+    // Opening a joined copy from another relay while signed into relay.example must NOT record it.
+    const foreignRelayView = render(
+      <ChatsView
+        workspaceId="ws-other-relay"
+        workspace={wsOtherRelay}
+        workspaces={[wsActive, wsOtherUser, wsOtherRelay]}
+        accountKey={ACCOUNT_U1}
+        onSwitchWorkspace={vi.fn()}
+        onOpenFileChat={vi.fn()}
+        onError={vi.fn()}
+      />,
+    );
+    await screen.findByText("retained-group");
+    expect(getWorkspaceChats(wsOtherRelay, ACCOUNT_U1)).toBeNull();
+    foreignRelayView.unmount();
+
+    // Switching to wsActive as u-2 hides both foreign-user and foreign-relay joined workspaces.
+    render(
+      <ChatsView
+        workspaceId="ws-active"
+        workspace={wsActive}
+        workspaces={[wsActive, wsOtherUser, wsOtherRelay]}
+        accountKey={ACCOUNT_U2}
+        onSwitchWorkspace={vi.fn()}
+        onOpenFileChat={vi.fn()}
+        onError={vi.fn()}
+      />,
+    );
+    await screen.findByText("retained-group");
+    expect(screen.queryByTestId("chats-other-workspaces")).toBeNull();
   });
 });

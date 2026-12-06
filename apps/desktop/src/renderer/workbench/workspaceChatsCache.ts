@@ -1,4 +1,5 @@
 import type { ChatChannelRecord, WorkspaceSummary } from "../../ipc/bridgeContract";
+import { joinedByAccount } from "../../workspaces/shareWriteGate";
 
 type CachedChat = {
   readonly id: string;
@@ -12,6 +13,17 @@ const entries = new Map<
   { readonly accountKey: string | null; readonly fp: string; readonly chats: readonly CachedChat[] }
 >();
 
+/** Parses `chatShareSessionKey` (`${serverUrl}#${relayUrl}#${userId}`). */
+function parseSessionAccount(
+  accountKey: string | null | undefined,
+): { relayUrl: string; userId: string } | null {
+  if (typeof accountKey !== "string") return null;
+  const parts = accountKey.split("#");
+  return parts.length === 3 && parts[1] && parts[2]
+    ? { relayUrl: parts[1], userId: parts[2] }
+    : null;
+}
+
 /** Fingerprint of a workspace's identity, access, and membership state. */
 export function workspaceAccessFingerprint(ws: WorkspaceSummary): string {
   const sv = ws.shareView;
@@ -20,6 +32,7 @@ export function workspaceAccessFingerprint(ws: WorkspaceSummary): string {
     ws.workspaceId,
     sv.shareId,
     sv.recipientUserId,
+    sv.relayUrl,
     sv.membership,
     sv.role,
     sv.access,
@@ -31,16 +44,22 @@ export function workspaceAccessFingerprint(ws: WorkspaceSummary): string {
   ]);
 }
 
-export const isWorkspaceChatsEligible = (
+export function isWorkspaceChatsEligible(
   ws: WorkspaceSummary,
   accountKey: string | null | undefined,
-): boolean =>
-  !ws.shareView ||
-  (ws.shareView.membership === true &&
-    !ws.shareView.ended &&
-    !ws.shareView.updatingAccess &&
-    !ws.shareView.damaged &&
-    typeof accountKey === "string");
+): boolean {
+  const sv = ws.shareView;
+  if (!sv) return true;
+  const account = parseSessionAccount(accountKey);
+  return (
+    sv.membership === true &&
+    !sv.ended &&
+    !sv.updatingAccess &&
+    !sv.damaged &&
+    account !== null &&
+    joinedByAccount(sv, account)
+  );
+}
 
 export function recordWorkspaceChats(
   ws: WorkspaceSummary,

@@ -64,6 +64,7 @@ export function workspaceSummaryFor(entry: RegistryEntry): WorkspaceSummary {
     // Identity and the pinned grant must be readable before this copy can sync.
     const shareId = boundedString(raw.shareId, 1, 200);
     const recipientUserId = boundedString(raw.recipientUserId, 1, 200);
+    const relayUrl = boundedString(raw.relayUrl, 1, 500);
     const pinned = readableShareLevel(raw.grantedSelector);
     // A membership that waits to send takes View where its pin says Edit, as
     // every write gate does (shareViewReach.ts).
@@ -86,6 +87,7 @@ export function workspaceSummaryFor(entry: RegistryEntry): WorkspaceSummary {
     shareView = {
       ...(shareId !== null ? { shareId } : {}),
       ...(recipientUserId !== null ? { recipientUserId } : {}),
+      ...(relayUrl !== null ? { relayUrl } : {}),
       granterEmail: shareViewGranterEmail(raw),
       ...(normalizeShareLabel(raw.subjectName)
         ? { subjectName: normalizeShareLabel(raw.subjectName) }

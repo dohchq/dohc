@@ -242,4 +242,29 @@ describe("an agent posting through the CLI", () => {
       "b",
     ]);
   });
+
+  it("ignores foreign-workspace summaryChanged events without refreshing files, history, collections, datasets, or unread", async () => {
+    const { bridge, notify, counts } = await readyShell();
+    const listings = counts.listings;
+    const collections = bridge.listCollections.mock.calls.length;
+    const datasets = bridge.dataset.mock.calls.length;
+    const history = bridge.listHistory.mock.calls.length;
+    const unread = bridge.listChatUnread.mock.calls.length;
+    vi.useFakeTimers();
+
+    notify({
+      workspaceId: "other-ws",
+      summaryChanged: true,
+      paths: ["secret.md"],
+      chatChanged: true,
+    });
+    await advance();
+
+    expect(counts.listings - listings).toBe(0);
+    expect(counts.walks).toBe(1);
+    expect(bridge.listCollections.mock.calls.length - collections).toBe(0);
+    expect(bridge.dataset.mock.calls.length - datasets).toBe(0);
+    expect(bridge.listHistory.mock.calls.length - history).toBe(0);
+    expect(bridge.listChatUnread.mock.calls.length - unread).toBe(0);
+  });
 });

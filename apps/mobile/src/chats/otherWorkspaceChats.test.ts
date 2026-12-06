@@ -326,5 +326,83 @@ describe("mobile cross-workspace chats strictly from cache.db", () => {
     // 3. Zero-workspace state (current === null, no eligible workspaces).
     expect(otherChatWorkspaces([], null)).toEqual([]);
     expect(buildOtherWorkspaceSections(signIn, [], null, new Map(), toRow)).toEqual([]);
+
+    // 4. Sol polish: active workspace loading/empty alongside non-empty directSection preserves { type: "state" }.
+    const directSection = {
+      key: "direct-people",
+      title: workspaceWords.people,
+      rows: [
+        { id: "dm-1", kind: "person" as const, name: "Alex", unread: false, direct: true as const },
+      ],
+    };
+    const loadingWithDms = buildChatsListItems({
+      sections: [directSection],
+      otherSections,
+      showActiveState: true,
+      toggled: new Set(),
+    });
+    expect(loadingWithDms.map((item) => item.type)).toEqual([
+      "header",
+      "row",
+      "state",
+      "groupLabel",
+      "header",
+      "header",
+    ]);
+  });
+
+  it("B3: onViewWritten notifies after a deferred cacheRows write commits so B re-reads A's persisted cache.db rows", async () => {
+    const disk = keptDisk();
+    const files = createCacheRows(disk.cache.launch(), { now: () => 100 });
+    made.push(files);
+    const memoryCache = createReadCache(files);
+
+    const signIn = { origin: "https://relay.example", userId: "user-1", isCurrent: () => true };
+    const wsA = workspace("ws-a", "Alpha");
+    const wsB = workspace("ws-b", "Beta");
+
+    // Simulate leaving workspace A while its cacheRows write is still deferred (not yet in cache.db).
+    memoryCache.set(cacheScope(signIn, "ws-a"), {
+      view: views.chats,
+      value: [group("g-alpha", "alpha-group", "group", { unreadCount: 2 })],
+      cursor: "0.2.0",
+      stale: false,
+    });
+
+    let notifications = 0;
+    const unsubscribe = files.onViewWritten!(views.chats.id, () => {
+      notifications += 1;
+    });
+    try {
+      // Initial read from B while A's write is still deferred: strictly reads cache.db -> rows: null ("Open to load chats").
+      const initial = await readOtherWorkspaceChats({
+        signIn,
+        workspaces: [wsA, wsB],
+        currentWorkspaceId: "ws-b",
+        cacheRows: files,
+      });
+      expect(notifications).toBe(0);
+      expect(
+        buildOtherWorkspaceSections(signIn, [wsA, wsB], "ws-b", initial!, toRow)[0]?.rows,
+      ).toBeNull();
+
+      // Once A's deferred cacheRows write commits, onViewWritten fires after the SQLite transaction commits.
+      await files.flush();
+      expect(notifications).toBe(1);
+
+      const refreshed = await readOtherWorkspaceChats({
+        signIn,
+        workspaces: [wsA, wsB],
+        currentWorkspaceId: "ws-b",
+        cacheRows: files,
+      });
+      expect(
+        buildOtherWorkspaceSections(signIn, [wsA, wsB], "ws-b", refreshed!, toRow)[0]?.rows,
+      ).toEqual([
+        { id: "g-alpha", kind: "group", name: "alpha-group", unread: false, workspaceId: "ws-a" },
+      ]);
+    } finally {
+      unsubscribe();
+    }
   });
 });

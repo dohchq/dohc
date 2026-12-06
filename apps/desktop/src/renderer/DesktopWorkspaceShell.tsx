@@ -7309,8 +7309,8 @@ function WorkspaceShell(props: {
       }
     });
     const unsubscribe = bridge().onWorkspaceActivity((event: WorkspaceActivityEvent) => {
-      if (!event.workspaceId || (event.chatChanged && event.workspaceId === workspaceId))
-        chatUnreadTriggerRef.current();
+      if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
+      if (!event.workspaceId || event.chatChanged) chatUnreadTriggerRef.current();
       if (
         event.liveDocumentStopped &&
         event.workspaceId === workspaceId &&

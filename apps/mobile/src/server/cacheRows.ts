@@ -43,6 +43,8 @@ export interface CacheRows {
   readView(scope: string, viewId: string): Promise<SavedView | null>;
   /** Saves only changed views (and stale flags for unloaded views) soon. */
   write(scope: string, dirty: () => DirtyWrite): void;
+  /** Fires after a committed write transaction updates `viewId` in cache.db. */
+  onViewWritten?(viewId: string, listener: () => void): () => void;
   /** Saves now every scope that waits to be saved. */
   flush(): Promise<void>;
   /** Deletes the scope's views, and drops a write of them that hasn't landed. */
@@ -94,6 +96,7 @@ export function createCacheRows(
   /** Scopes read since the last write transaction, flushed lazily to keep cold reads lock-free. */
   const touched = new Map<string, number>();
   const pending = new Map<string, PendingJob>();
+  const writeListeners = new Map<string, Set<() => void>>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   const known = new WeakMap<object, Part>();
 
@@ -207,6 +210,7 @@ export function createCacheRows(
     arm();
     // A batch of none waits behind the changes before it, without opening cache.db.
     if (batch.length === 0) return last;
+    const committed = new Set<string>();
     return change(async (sql) => {
       await flushTouched(sql);
       // Allocate each new order strictly above the persisted maximum so relaunches keep newer views over older ones.
@@ -215,11 +219,13 @@ export function createCacheRows(
         [],
       );
       let seq = Number(topRow?.top ?? 0);
+      const batchViews = new Set<string>();
       for (const { scope, job } of batch) {
         const usedAt = now();
         const { views, staleIds = [] } = job.dirty();
         let touchedScope = false;
         for (const view of views) {
+          batchViews.add(view.id);
           const part = jsonOf(view, scopeMaxBytes, known);
           if (!part || part.bytes > scopeMaxBytes) {
             await sql.run("DELETE FROM view_rows WHERE scope = ? AND view_id = ?", [
@@ -241,6 +247,12 @@ export function createCacheRows(
         if (touchedScope) await trimScope(sql, scope, usedAt);
       }
       await trimTotal(sql);
+      for (const id of batchViews) committed.add(id);
+    }).then(() => {
+      for (const viewId of committed) {
+        const set = writeListeners.get(viewId);
+        if (set) for (const listener of [...set]) listener();
+      }
     });
   }
 
@@ -312,6 +324,19 @@ export function createCacheRows(
 
     write(scope, dirty) {
       schedule(scope, (first, due) => ({ dirty, first, due }));
+    },
+
+    onViewWritten(viewId, listener) {
+      let set = writeListeners.get(viewId);
+      if (!set) {
+        set = new Set();
+        writeListeners.set(viewId, set);
+      }
+      set.add(listener);
+      return () => {
+        set.delete(listener);
+        if (set.size === 0) writeListeners.delete(viewId);
+      };
     },
 
     flush: () => save(true),

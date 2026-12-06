@@ -126,11 +126,15 @@ function expandSection(
 export function buildChatsListItems(input: {
   readonly sections: readonly ChatSection[] | null;
   readonly otherSections?: readonly OtherWorkspaceSection[];
+  readonly showActiveState?: boolean;
   readonly toggled: ReadonlySet<string>;
 }): ChatsListItem[] {
-  const { sections, otherSections = [], toggled } = input;
+  const { sections, otherSections = [], showActiveState, toggled } = input;
   const primary: ChatsListItem[] = sections?.length
-    ? sections.flatMap((s, i) => expandSection(s, i === 0, toggled))
+    ? [
+        ...sections.flatMap((s, i) => expandSection(s, i === 0, toggled)),
+        ...(showActiveState ? [{ type: "state" as const, key: "state" }] : []),
+      ]
     : [{ type: "state", key: "state" }];
   return otherSections.length === 0
     ? primary

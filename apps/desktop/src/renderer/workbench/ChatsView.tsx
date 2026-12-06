@@ -2459,7 +2459,10 @@ export function ChatsView(props: {
         if (event.workspaceId === workspaceId) void refreshChannelBadges();
       });
     }
-    const unsubscribe = bridge().onWorkspaceActivity(refreshForActivity);
+    const unsubscribe = bridge().onWorkspaceActivity((event) => {
+      if (event.workspaceId === undefined || event.workspaceId === workspaceId)
+        refreshForActivity();
+    });
     if (pollingWasSuspended.current) {
       pollingWasSuspended.current = false;
       refreshForActivity();

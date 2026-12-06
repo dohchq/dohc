@@ -130,22 +130,25 @@ export function workspaceActivityPayload(scope?: WorkspaceActivityScope): Worksp
 }
 
 // One send decision for the workspace-activity channel: a scoped event
-// reaches only windows whose active workspace matches; a global event or
-// summaryChanged event reaches every window so inactive workspace summaries
-// stay current. A window on workspace B never refetches its own world for
-// workspace A's regular activity.
+// reaches only windows whose active workspace matches; a global event reaches
+// every window; a summaryChanged event reaches non-matching windows with only
+// `{ workspaceId, summaryChanged: true }` so foreign file/chat fields never
+// leak into or trigger refreshes on unrelated workspaces.
 export function broadcastWorkspaceActivity(options: {
   windows: Iterable<ActivityWindow>;
   activeWorkspaceIdOf: (webContentsId: number) => string | undefined;
   scope?: WorkspaceActivityScope;
 }): void {
   const payload = workspaceActivityPayload(options.scope);
+  const foreignSummary = options.scope?.summaryChanged
+    ? { workspaceId: options.scope.workspaceId, summaryChanged: true as const }
+    : null;
   for (const win of options.windows) {
     if (
       options.scope &&
-      !options.scope.summaryChanged &&
       options.activeWorkspaceIdOf(win.webContents.id) !== options.scope.workspaceId
     ) {
+      if (foreignSummary) win.webContents.send(CHANNELS.workspaceActivity, foreignSummary);
       continue;
     }
     win.webContents.send(CHANNELS.workspaceActivity, payload);
