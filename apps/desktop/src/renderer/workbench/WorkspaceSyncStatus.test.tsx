@@ -170,6 +170,7 @@ describe("sync status surface", () => {
       />,
     );
     expect(dotOf()).toBe("synced");
+    expect(status.querySelector(".bg-success")).not.toBeNull();
     expect(status.getAttribute("data-state")).toBe("synced");
     expect(status.getAttribute("title")).toBe(`Synced as of ${formatChatTime(syncedAtMs).label}.`);
     expect(status.textContent).toBe("Synced");
@@ -615,7 +616,7 @@ describe("the first status read", () => {
 
     pass(REVEAL_MS);
     screen.getByRole("status", { name: "Checking sync status…" });
-    expect(dotOf()).toBe("ring");
+    expect(dotOf()).toBe("waiting");
     expect(worded()).toBe(false);
 
     pass(STALL_MS - REVEAL_MS);
