@@ -284,6 +284,17 @@ describe("Home's Apps section", () => {
     view.rerender(<Harness filesSettledRevision={2} onLookup={onLookup} />);
     await screen.findByTestId("sites-failed");
     expect(onLookup).toHaveBeenLastCalledWith("unknown");
+
+    // A retry after failure reports pending until the new lookup settles.
+    const retryDeferred = deferred<{ sites: SitePackageInfo[] }>();
+    bridgeMock.listSites.mockReturnValueOnce(retryDeferred.promise);
+    view.rerender(<Harness filesSettledRevision={3} onLookup={onLookup} />);
+    expect(onLookup).toHaveBeenLastCalledWith("pending");
+    await act(async () => {
+      retryDeferred.resolve({ sites: [app] });
+      await retryDeferred.promise;
+    });
+    expect(onLookup).toHaveBeenLastCalledWith("known");
   });
 
   it("does not reload detected apps for an unchanged settled files revision", async () => {

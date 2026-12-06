@@ -7498,12 +7498,16 @@ function WorkspaceShell(props: {
       "previous-tab": () => showAdjacentTab(-1),
       "new-editor-group-right": () => openEditorGroupRight(),
       // A click in a visual frame never reaches its group, so focus inside
-      // one names the group it toggles.
-      "toggle-markdown-source": () =>
-        toggleSource(
+      // one names the group it toggles and activates it for subsequent keys.
+      "toggle-markdown-source": () => {
+        const focusedGroup =
           document.activeElement?.closest<HTMLElement>("[data-editor-group-id]")?.dataset
-            .editorGroupId ?? wbRef.current.activeEditorGroup,
-        ),
+            .editorGroupId;
+        const targetGroup = focusedGroup ?? wbRef.current.activeEditorGroup;
+        if (focusedGroup && focusedGroup !== wbRef.current.activeEditorGroup)
+          focusWorkbenchEditorGroup(focusedGroup);
+        toggleSource(targetGroup);
+      },
       "share-file": () => {
         if (activeSharePath) onSharePath(activeSharePath);
       },
@@ -7557,6 +7561,7 @@ function WorkspaceShell(props: {
       openVersionsTab,
       exportWorkspace,
       stepZoom,
+      focusWorkbenchEditorGroup,
       toggleSource,
     ],
   );

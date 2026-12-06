@@ -24,7 +24,10 @@ const TOKEN_PATH = /^\/v\/([0-9a-f]{64})$/;
 // the snapshot once parsed. The window and its blocked constructors carry
 // over; the snapshot parses untouched, keeping its mode and attributes.
 export function visualFramePage(html: string): string {
-  const snapshot = JSON.stringify(html).replaceAll("<", "\\u003c");
+  // document.write bypasses the UTF-8 byte decoder, so an unstripped leading
+  // BOM would be tokenized as text before <!doctype> and force quirks mode.
+  const body = html.startsWith("\uFEFF") ? html.slice(1) : html;
+  const snapshot = JSON.stringify(body).replaceAll("<", "\\u003c");
   return `<!doctype html><script>${BLOCK_WEBRTC_SCRIPT}
 addEventListener("DOMContentLoaded", () => { document.open(); document.write(${snapshot}); document.close(); }, { once: true });</script>`;
 }

@@ -41,9 +41,10 @@ export function useApps(
   enabled: boolean,
 ): WorkspaceApps & { lookup: AppLookup } {
   const [state, setState] = useState<AppsLoadState>({ status: "loading" });
-  // The settled files revision the last answer read.
-  const [answered, setAnswered] = useState<number | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // The request key (`workspaceId:revision:attempt`) that the latest settled answer covers.
+  const requestKey = `${workspaceId}:${filesSettledRevision}:${attempt}`;
+  const [settledKey, setSettledKey] = useState<string | null>(null);
   const retry = useCallback(() => setAttempt((current) => current + 1), []);
 
   useAsyncResponseEffect(
@@ -52,10 +53,11 @@ export function useApps(
       onSuccess: (result) => {
         notices.clear(appsIdentity(workspaceId));
         setState({ status: "ready", workspaceId, apps: result.sites });
-        setAnswered(filesSettledRevision);
+        setSettledKey(requestKey);
       },
       onError: (error) => {
         setState({ status: "failed", workspaceId });
+        setSettledKey(requestKey);
         notices.report({
           identity: appsIdentity(workspaceId),
           message: ipcErrorMessage(error, "dohc could not load apps."),
@@ -76,14 +78,15 @@ export function useApps(
       state.status !== "loading" && state.workspaceId !== workspaceId
         ? { status: "loading" }
         : state;
-    const lookup: AppLookup =
-      !enabled || shown.status === "failed"
-        ? "unknown"
-        : shown.status === "ready" && answered === filesSettledRevision
+    const lookup: AppLookup = !enabled
+      ? "unknown"
+      : settledKey !== requestKey
+        ? "pending"
+        : shown.status === "ready"
           ? "known"
-          : "pending";
+          : "unknown";
     return { state: shown, lookup, retry };
-  }, [answered, enabled, filesSettledRevision, retry, state, workspaceId]);
+  }, [enabled, requestKey, retry, settledKey, state, workspaceId]);
 }
 
 function appsIdentity(workspaceId: string): string {

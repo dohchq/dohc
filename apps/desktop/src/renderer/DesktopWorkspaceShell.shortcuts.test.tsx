@@ -225,6 +225,7 @@ describe("Show or hide source from a visual frame", () => {
     renderShell(bridge);
     await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
     const group = screen.getByTestId("editor-group-second");
+    await waitFor(() => expect(group.closest("[inert]")).toBeNull());
     const frame = await within(group).findByTitle("page.html");
     // Focus inside an out-of-process frame never reaches its group's handlers.
     vi.spyOn(document, "activeElement", "get").mockReturnValue(frame);
@@ -233,13 +234,17 @@ describe("Show or hide source from a visual frame", () => {
     return { bridge, mode };
   }
 
-  it("toggles the group whose frame has focus, not the active group", async () => {
+  it("toggles the group whose frame has focus and activates it so a second toggle stays on that split", async () => {
     const { bridge, mode } = await splitWithPage();
     expect(screen.getByTestId("editor-group-primary").dataset.active).toBe("true");
     act(() => bridge.emitMenuCommand("toggle-markdown-source"));
     expect(mode("Source")).toBe("true");
-    expect(screen.getByTestId("editor-group-primary").dataset.active).toBe("true");
+    expect(screen.getByTestId("editor-group-second").dataset.active).toBe("true");
+    // Unmounting the iframe drops DOM focus back to body; a second Ctrl+/ still toggles second.
     vi.restoreAllMocks();
+    act(() => bridge.emitMenuCommand("toggle-markdown-source"));
+    expect(mode("Preview")).toBe("true");
+    expect(screen.getByTestId("editor-group-second").dataset.active).toBe("true");
   });
 
   it("leaves it alone behind a modal", async () => {

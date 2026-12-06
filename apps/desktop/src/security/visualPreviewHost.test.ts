@@ -126,7 +126,7 @@ describe("visual preview host", () => {
       ["an abrupt comment", "<!--><script>go()</script><!-- -->"],
       ["head attributes", `<!DOCTYPE html><html lang="en"><head data-theme="dark"></head></html>`],
       ["a script end inside a string", `<script>"</script><script>go()</script>"</script>`],
-      ["a byte order mark and line separators", "\uFEFF<p>\u2028\u2029</p>\n<!-- x -->"],
+      ["line separators", "<p>\u2028\u2029</p>\n<!-- x -->"],
     ])("blocks WebRTC first, then writes %s back untouched", (_name, html) => {
       const served = visualFramePage(html);
       expect(served.startsWith(`<!doctype html><script>${BLOCK_WEBRTC_SCRIPT}\n`)).toBe(true);
@@ -135,6 +135,13 @@ describe("visual preview host", () => {
       expect(served.endsWith("</script>")).toBe(true);
       const written = /document\.write\((".*")\); document\.close/s.exec(served)![1]!;
       expect(JSON.parse(written)).toBe(html);
+    });
+
+    it("strips one leading UTF-8 BOM so document.write preserves the doctype and head attributes", () => {
+      const doc = `<!DOCTYPE html><html lang="en"><head data-theme="dark"></head></html>`;
+      const served = visualFramePage(`\uFEFF${doc}`);
+      const written = /document\.write\((".*")\); document\.close/s.exec(served)![1]!;
+      expect(JSON.parse(written)).toBe(doc);
     });
   });
 
