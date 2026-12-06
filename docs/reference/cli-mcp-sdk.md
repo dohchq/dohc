@@ -3723,7 +3723,7 @@ dohc direct list [options]
 
 List the signed-in account's direct conversations.
 
-With `--json`, prints `{ schemaVersion, ok: true, viewerId, conversations: { conversationId, person, last, unread }[], offline? }` or `{ schemaVersion, ok: false, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, viewerId, conversations, offline? }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc direct read`
 
@@ -3736,7 +3736,7 @@ Read messages in one direct conversation.
 - `--before <seq>`: Read messages older than this sequence number.
 - `--limit <n>`: Maximum messages to return (1-200).
 
-With `--json`, prints `{ schemaVersion, ok: true, conversationId, messages: { seq, messageId, authorId, authorName, body, createdAtMs }[], more, offline? }` or `{ schemaVersion, ok: false, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, conversationId, messages, more, offline? }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc direct send`
 

@@ -1490,7 +1490,7 @@ describe("ChatsView direct messages", () => {
     bridgeMock.directHistory.mockResolvedValue({
       conversationId: "conversation-sam",
       messages: [sent(2, "sam", "Saved offline message")],
-      more: false,
+      more: true,
       offline: true,
     });
     renderView(vi.fn(), vi.fn(), { variant: "panel" });
@@ -1498,6 +1498,7 @@ describe("ChatsView direct messages", () => {
     await openSam();
     expect(await screen.findByTestId("chats-dm-offline")).toBeTruthy();
     expect(await screen.findByText("Saved offline message")).toBeTruthy();
+    expect(screen.queryByTestId("chats-dm-older")).toBeNull();
     expect(bridgeMock.directMarkRead).not.toHaveBeenCalled();
 
     // Reconnect with NO new messages (same seq 2): history reloads automatically, banner clears, and mark-read fires.
@@ -1510,10 +1511,11 @@ describe("ChatsView direct messages", () => {
     bridgeMock.directHistory.mockResolvedValue({
       conversationId: "conversation-sam",
       messages: [sent(2, "sam", "Saved offline message")],
-      more: false,
+      more: true,
     });
     act(() => directChanged());
     await waitFor(() => expect(screen.queryByTestId("chats-dm-offline")).toBeNull());
+    expect(await screen.findByTestId("chats-dm-older")).toBeTruthy();
     await waitFor(() =>
       expect(bridgeMock.directMarkRead).toHaveBeenCalledWith({
         viewerId: VIEWER,

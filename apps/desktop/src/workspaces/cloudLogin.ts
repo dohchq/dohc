@@ -66,7 +66,7 @@ export interface CloudLogin {
     serverUrl: string;
     userId: string;
     token: string;
-  }): Promise<void>;
+  }): Promise<boolean>;
   // The same, matched by account instead of token: every session of a deleted
   // account is dead, including one saved after the deletion began. The
   // account is recorded as deleted, so a sign-in that finishes later is
@@ -295,14 +295,15 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
   }
   // Callers run it inside the store's mutation queue, so a login save cannot
   // land between the compare and the clear.
-  async function clearSavedIf(matches: (saved: CloudCredentials) => boolean): Promise<void> {
+  async function clearSavedIf(matches: (saved: CloudCredentials) => boolean): Promise<boolean> {
     const saved = await options.store.load();
-    if (saved === null || !matches(saved)) return;
+    if (saved === null || !matches(saved)) return false;
     const dead = { serverUrl: saved.serverUrl, userId: saved.userId, token: saved.token };
     try {
       await options.store.clear();
       invalidatedSession = null;
       await options.store.clearInvalidMarker().catch(() => undefined);
+      return true;
     } catch (error) {
       // Deletion failed, but the session is still dead: hold the
       // in-memory tombstone and persist the marker (best-effort), so
@@ -548,7 +549,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
     },
 
     async invalidateSessionIf(expected) {
-      await mutateStore(() =>
+      return mutateStore(() =>
         clearSavedIf(
           (saved) =>
             saved.token === expected.token &&

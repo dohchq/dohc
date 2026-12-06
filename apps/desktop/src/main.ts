@@ -2120,17 +2120,18 @@ const credentialSessionCache = new CredentialSessionCache<CloudSessionCredential
   },
 );
 async function refreshCredentialCache(): Promise<void> {
+  let refreshed = false;
   try {
     await credentialSessionCache.refresh(() => cloudLogin().credentials());
+    refreshed = true;
   } finally {
     if (!cachedCredentials) await namedDatasetPages.credentialsChanged(null);
-    await directMessages.accountSettled(cachedCredentials);
   }
+  if (refreshed) await directMessages.accountSettled(cachedCredentials);
 }
 async function warmCredentialCache(): Promise<void> {
   await credentialSessionCache.warm(() => cloudLogin().credentials());
   if (!cachedCredentials) await namedDatasetPages.credentialsChanged(null);
-  await directMessages.accountSettled(cachedCredentials);
 }
 async function invalidateSessionAndDirectCache(expected: {
   serverUrl: string;
@@ -2138,9 +2139,18 @@ async function invalidateSessionAndDirectCache(expected: {
   token: string;
 }): Promise<void> {
   try {
-    await cloudLogin().invalidateSessionIf(expected);
-  } finally {
-    await directMessages.wipeCache().catch(() => undefined);
+    if (await cloudLogin().invalidateSessionIf(expected)) {
+      await directMessages.wipeCache();
+    }
+  } catch (error) {
+    if (
+      (await cloudLogin()
+        .credentials()
+        .catch(() => undefined)) === null
+    ) {
+      await directMessages.wipeCache();
+    }
+    throw error;
   }
 }
 function clearCachedCredentials(): void {
@@ -10211,9 +10221,15 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
         void automationWakeConsumer.resume();
         // Reads the account without waiting for a window, so wakes start at login on an idle computer.
         chatWakes.start();
-        void warmCredentialCache().catch((error: unknown) =>
-          console.error("[desktop] chat wake sign-in:", error),
-        );
+        void credentialSessionCache
+          .warm(() => cloudLogin().credentials())
+          .then(async (unreadable) => {
+            if (!cachedCredentials) await namedDatasetPages.credentialsChanged(null);
+            if (!unreadable && !ownerDatasetCopies.sessionChanging()) {
+              await directMessages.reconcileStartup(cachedCredentials);
+            }
+          })
+          .catch((error: unknown) => console.error("[desktop] chat wake sign-in:", error));
         app.on("browser-window-focus", () => {
           telemetry.markActive();
           resumeRunNow();

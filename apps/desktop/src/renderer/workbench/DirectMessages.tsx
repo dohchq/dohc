@@ -741,7 +741,7 @@ function ConversationForAccount(props: ConversationProps) {
         testIdPrefix="chats-dm"
         // At the top of the history, so it scrolls away with the messages and covers none of them.
         header={
-          shown.more ? (
+          shown.more && !offline ? (
             <div className="flex justify-center pb-2 pt-1">
               <SecondaryButton
                 size="compact"

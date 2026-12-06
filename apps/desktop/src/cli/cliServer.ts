@@ -725,7 +725,6 @@ export interface CliToolInvocationEvent {
 
 export interface CliDirectPort {
   allowed(): Promise<boolean> | boolean;
-  anyAgentRun?(): boolean;
   activeViewer(): Promise<{ viewerId: string; scope: string }>;
   list(): Promise<{
     viewerId: string;
@@ -2709,12 +2708,11 @@ const HAND_WRITTEN_SHARE_RULES: {
   linksResolve: "anywhere",
   accountDeletePreview: "anywhere",
   accountDelete: "anywhere",
-  // Direct verbs enforce their own share check across both caller cwd and --workspace.
-  directList: "anywhere",
-  directRead: "anywhere",
-  directSend: "anywhere",
-  directMarkRead: "anywhere",
-  directBlock: "anywhere",
+  directList: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
+  directRead: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
+  directSend: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
+  directMarkRead: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
+  directBlock: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
   accessRefresh: "anywhere",
   accessObject: "anywhere",
   accessSharing: "anywhere",
@@ -2818,11 +2816,26 @@ const RECEIVED_SHARE_RULES: {
     | ((request: Extract<CliRequest, { verb: Verb }>) => ReceivedShareRule);
 } = { ...HAND_WRITTEN_SHARE_RULES, ...DECLARED_WRITE_SHARE_RULES };
 
+async function isInReceivedShare(
+  cwd: string,
+  options: CliServerOptions,
+  includeReadOnly = false,
+): Promise<boolean> {
+  const workspace = await resolveCliWorkspace(cwd, options.listWorkspaces());
+  if (!workspace) return false;
+  if (includeReadOnly && workspace.readOnly) return true;
+  // Needs the native realpath: the folder's real name, as the system reports it.
+  const root = await realpath(workspace.rootPath);
+  const folder = await pathUnderRoot(root, await realpath(cwd));
+  return folder !== null && isSharedWithMePath(relative(root, folder).split(sep).join("/"));
+}
+
 // The answer a command gives instead of running from a received share's
 // folder, or undefined when it runs.
 async function receivedShareRefusal(
   request: CliRequest,
   options: CliServerOptions,
+  callerCwd = request.args.cwd,
 ): Promise<{ answer: unknown } | undefined> {
   const rule = RECEIVED_SHARE_RULES[request.verb];
   const resolved =
@@ -2830,13 +2843,13 @@ async function receivedShareRefusal(
       ? (rule as (request: CliRequest) => ReceivedShareRule)(request)
       : rule;
   if (resolved === "anywhere") return undefined;
-  const workspace = await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
-  if (!workspace) return undefined;
-  // Needs the native realpath: the folder's real name, as the system reports it.
-  const root = await realpath(workspace.rootPath);
-  const folder = await pathUnderRoot(root, await realpath(request.args.cwd));
-  if (folder === null || !isSharedWithMePath(relative(root, folder).split(sep).join("/")))
-    return undefined;
+  const direct = isDirectRequest(request);
+  const inShare =
+    (await isInReceivedShare(request.args.cwd, options, direct)) ||
+    (direct &&
+      callerCwd !== request.args.cwd &&
+      (await isInReceivedShare(callerCwd, options, true)));
+  if (!inShare) return undefined;
   if (resolved === "owner") throw new CliCommandError(OWNER_COMMAND_IN_RECEIVED_SHARE);
   if (resolved === "chat") throw new CliCommandError(CHAT_IN_RECEIVED_SHARE);
   return resolved;
@@ -3367,31 +3380,16 @@ function isDirectRequest(request: CliRequest): request is DirectRequest {
   return (DIRECT_VERBS as readonly string[]).includes(request.verb);
 }
 
-async function isDirectShareContext(cwd: string, options: CliServerOptions): Promise<boolean> {
-  const workspace = await resolveCliWorkspace(cwd, options.listWorkspaces());
-  if (!workspace) return false;
-  if (workspace.readOnly) return true;
-  const root = await realpath(workspace.rootPath);
-  const folder = await pathUnderRoot(root, await realpath(cwd));
-  return folder !== null && isSharedWithMePath(relative(root, folder).split(sep).join("/"));
-}
-
 async function dispatchDirect(
   request: DirectRequest,
   options: CliServerOptions,
   runSecret: string | undefined,
-  callerCwd: string,
 ): Promise<unknown> {
   const direct = options.direct;
   if (!direct) return { ok: false as const, reason: "Direct messages are unavailable here." };
-  const agentRunning = () => Boolean(direct.anyAgentRun?.() || options.updates?.anyAgentRun());
+  const agentRunning = () => Boolean(options.updates?.anyAgentRun());
   if (runSecret !== undefined || request.args.runId !== undefined || agentRunning())
     return { ok: false as const, reason: DIRECT_RUN_REFUSED };
-  if (
-    (await isDirectShareContext(callerCwd, options)) ||
-    (request.args.cwd !== callerCwd && (await isDirectShareContext(request.args.cwd, options)))
-  )
-    return { ok: false as const, reason: DIRECT_SHARE_REFUSED };
   if ((await direct.allowed()) !== true) return { ok: false as const, reason: DIRECT_TOOLS_OFF };
   if (agentRunning()) return { ok: false as const, reason: DIRECT_RUN_REFUSED };
   try {
@@ -3400,7 +3398,6 @@ async function dispatchDirect(
       return { ok: true as const, viewerId, conversations, ...(offline ? { offline: true } : {}) };
     }
     const viewer = await direct.activeViewer();
-    if (agentRunning()) return { ok: false as const, reason: DIRECT_RUN_REFUSED };
     if (request.verb === "directRead") {
       const { conversationId, messages, more, offline } = await direct.history(
         viewer,
@@ -6265,7 +6262,7 @@ export async function handleCliRequestLine(
       request.args.cwd = named.rootPath;
     }
     const completion = { replayed: false };
-    const refusal = await receivedShareRefusal(request, options);
+    const refusal = await receivedShareRefusal(request, options, callerCwd);
     const unvalidated = refusal
       ? refusal.answer
       : request.verb === "watch"
@@ -6273,7 +6270,7 @@ export async function handleCliRequestLine(
         : request.verb === "accountDeletePreview" || request.verb === "accountDelete"
           ? await dispatchAccount(request, options)
           : isDirectRequest(request)
-            ? await dispatchDirect(request, options, runSecret, callerCwd)
+            ? await dispatchDirect(request, options, runSecret)
             : request.verb === "workspaceStatus"
               ? await dispatchWorkspaceStatus(request, options)
               : isUpdateRequest(request)

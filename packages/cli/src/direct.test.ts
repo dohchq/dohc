@@ -191,4 +191,32 @@ describe("dohc direct", () => {
       body: rawBody,
     });
   });
+
+  it("hides the --before pagination hint when reading direct messages offline", async () => {
+    const request = vi.fn(async () => ({
+      ok: true,
+      conversationId: "conv_1",
+      messages: [
+        {
+          seq: 10,
+          messageId: "m10",
+          authorId: "bob",
+          authorName: "Bob",
+          body: "Saved offline",
+          createdAtMs: 1000,
+        },
+      ],
+      more: true,
+      offline: true,
+    }));
+    const res = await executeCli({
+      argv: ["direct", "read", "conv_1"],
+      cwd: "/outside",
+      env: {},
+      request,
+    });
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout).toContain("Offline (showing saved messages)");
+    expect(res.stdout).not.toContain("--before");
+  });
 });

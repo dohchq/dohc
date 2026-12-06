@@ -14,7 +14,8 @@ export const DIRECT_CACHE_MAX_MESSAGES_PER_CONVERSATION = 50;
 const SCOPE_RE = /^[0-9a-f]{64}$/u;
 
 export interface DirectCacheSnapshot {
-  conversations: DirectConversation[];
+  // `null` means no conversation list has been saved yet (distinct from an empty list `[]`).
+  conversations: DirectConversation[] | null;
   pages: Record<string, DirectMessagePage>;
 }
 
@@ -26,6 +27,7 @@ export interface DirectCacheStore {
     isCurrent: () => boolean,
   ): Promise<void>;
   writePage(scope: string, page: DirectMessagePage, isCurrent: () => boolean): Promise<void>;
+  reconcileScope(keepScope: string | null): Promise<void>;
   wipeAll(): Promise<void>;
 }
 
@@ -49,12 +51,15 @@ function parseSnapshot(raw: string): DirectCacheSnapshot | null {
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
   const { version, conversations: rawConvs, pages: rawPages } = parsed as Record<string, unknown>;
-  if (version !== 1 || !Array.isArray(rawConvs)) return null;
-  const conversations: DirectConversation[] = [];
-  for (const entry of rawConvs.slice(0, DIRECT_CACHE_MAX_CONVERSATIONS)) {
-    const conv = parseDirectConversation(entry);
-    if (!conv) return null;
-    conversations.push(conv);
+  if (version !== 1 || (rawConvs !== null && !Array.isArray(rawConvs))) return null;
+  let conversations: DirectConversation[] | null = null;
+  if (Array.isArray(rawConvs)) {
+    conversations = [];
+    for (const entry of rawConvs.slice(0, DIRECT_CACHE_MAX_CONVERSATIONS)) {
+      const conv = parseDirectConversation(entry);
+      if (!conv) return null;
+      conversations.push(conv);
+    }
   }
   const pages: Record<string, DirectMessagePage> = {};
   if (rawPages && typeof rawPages === "object" && !Array.isArray(rawPages)) {
@@ -118,10 +123,13 @@ export function createDirectCacheStore(options: { directory(): string }): Direct
     writePage: (scope, page, isCurrent) =>
       enqueue(async () => {
         if (!isCurrent()) return;
-        const existing = (await readUnsafe(scope)) ?? { conversations: [], pages: {} };
-        const allowed = new Set(existing.conversations.map((entry) => entry.conversationId));
+        const existing = (await readUnsafe(scope)) ?? { conversations: null, pages: {} };
+        const allowed =
+          existing.conversations !== null
+            ? new Set(existing.conversations.map((entry) => entry.conversationId))
+            : null;
         const entries = Object.entries(existing.pages).filter(
-          ([id]) => id !== page.conversationId && (allowed.size === 0 || allowed.has(id)),
+          ([id]) => id !== page.conversationId && (allowed === null || allowed.has(id)),
         );
         // Enforce the 200-page ceiling before inserting the new page so nothing exceeds the cap.
         const retained = entries.slice(-(DIRECT_CACHE_MAX_CONVERSATIONS - 1));
@@ -130,6 +138,28 @@ export function createDirectCacheStore(options: { directory(): string }): Direct
           [page.conversationId]: boundPage(page),
         };
         await writeUnsafe(scope, { conversations: existing.conversations, pages }, isCurrent);
+      }),
+    reconcileScope: (keepScope) =>
+      enqueue(async () => {
+        const dir = resolve(options.directory());
+        if (keepScope === null) {
+          await rm(dir, { recursive: true, force: true });
+          return;
+        }
+        if (!SCOPE_RE.test(keepScope)) throw new Error("invalid direct cache scope");
+        const keepFile = `${keepScope}.json`;
+        let entries;
+        try {
+          entries = await readdir(dir, { withFileTypes: true });
+        } catch (error) {
+          if ((error as { code?: string } | null)?.code === "ENOENT") return;
+          throw error;
+        }
+        for (const entry of entries) {
+          if (entry.name !== keepFile) {
+            await rm(join(dir, entry.name), { recursive: true, force: true });
+          }
+        }
       }),
     wipeAll: () =>
       enqueue(async () => {

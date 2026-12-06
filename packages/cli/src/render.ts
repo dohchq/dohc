@@ -624,7 +624,7 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
         (m) => `#${m.seq} ${terminalSafe(m.authorName ?? m.authorId)}: ${terminalSafe(m.body)}`,
       );
       const tail =
-        page.more && page.messages.length > 0
+        page.more && !page.offline && page.messages.length > 0
           ? [`More messages; use --before ${page.messages[0]!.seq}`]
           : [];
       return [...header, ...(lines.length > 0 ? lines : ["No messages."]), ...tail].join("\n");

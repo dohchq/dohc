@@ -37,7 +37,13 @@ import { GROUP_RULE_LEVELS } from "@dohc/security-contract/workspace-members";
 import {
   DIRECT_MESSAGE_BODY_MAX_BYTES,
   DIRECT_PAGE_MAX,
+  isDirectId,
   isDirectMessageBody,
+  isDirectPersonId,
+  parseDirectConversation,
+  parseDirectMessage,
+  type DirectConversation,
+  type DirectMessage,
 } from "@dohc/security-contract/direct-messages";
 import type {
   AutomationDefinitionList,
@@ -975,8 +981,8 @@ const accountDeleteArgsSchema = ServerAccountDeleteRequest.extend(argsBase).stri
 
 // Account-scoped direct message verbs. Each requires Settings › Agents opt-in,
 // no active agent run, no run/share context, and a signed-in server account.
-export const directIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
-const directPersonIdSchema = z.string().regex(/^[!-~]{1,256}$/u);
+export const directIdSchema = z.string().refine(isDirectId, "Invalid direct message id.");
+const directPersonIdSchema = z.string().refine(isDirectPersonId, "Invalid direct account id.");
 export const directBodySchema = z
   .string()
   .refine(
@@ -986,27 +992,13 @@ export const directBodySchema = z
 const directSeqSchema = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const directCountSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const directLimitSchema = z.number().int().min(1).max(DIRECT_PAGE_MAX);
-const directNameSchema = z.string().min(1).max(200).nullable();
-const directMessageSchema = z
-  .object({
-    seq: directSeqSchema,
-    messageId: directIdSchema,
-    authorId: directPersonIdSchema,
-    authorName: directNameSchema,
-    body: z.string(),
-    createdAtMs: directCountSchema,
-  })
-  .strict();
-const directConversationSchema = z
-  .object({
-    conversationId: directIdSchema,
-    person: z
-      .object({ personId: directPersonIdSchema, name: directNameSchema, blocked: z.boolean() })
-      .strict(),
-    last: directMessageSchema,
-    unread: directCountSchema,
-  })
-  .strict();
+const directContract = <T>(parse: (value: unknown) => T | null, what: string) =>
+  z.custom<T>((value) => parse(value) !== null, what);
+const directMessageSchema = directContract<DirectMessage>(parseDirectMessage, "invalid message");
+const directConversationSchema = directContract<DirectConversation>(
+  parseDirectConversation,
+  "invalid conversation",
+);
 const directArgsBase = { ...argsBase, runId: z.string().min(1).optional() };
 const directFailureSchema = z.object({ ok: z.literal(false), reason: z.string().min(1) }).strict();
 const directResult = <Shape extends z.ZodRawShape>(shape: Shape) =>

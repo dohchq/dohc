@@ -139,6 +139,18 @@ function refusal(status: number, code: string | null, message: string | null): D
   );
 }
 
+function isOfflineFallbackError(error: unknown): boolean {
+  if (!(error instanceof DirectMessageError)) return false;
+  if (error.failure === "unreachable") return true;
+  return (
+    error.failure === "refused" &&
+    (error.status === 502 ||
+      error.status === 503 ||
+      error.status === 504 ||
+      error.code === "server_busy")
+  );
+}
+
 export function createDirectMessages<Credentials extends DirectAccount>(
   dependencies: Dependencies<Credentials>,
 ) {
@@ -160,7 +172,11 @@ export function createDirectMessages<Credentials extends DirectAccount>(
   let reads = 0;
   let localGeneration = 0;
   let lastSettledKey: string | null = null;
+  let startupReconcilePromise: Promise<void> | null = null;
   let cacheDisabled = false;
+  // Per-(generation, conversationId) sequence guards so an older overlapping history read cannot overwrite a newer cached page.
+  const historyReads = new Map<string, number>();
+  const historyWritten = new Map<string, number>();
 
   const generation = () => `${dependencies.sessionGeneration?.() ?? 0}:${localGeneration}`;
   const isCurrent = async (gen: string, key: string): Promise<boolean> => {
@@ -186,13 +202,33 @@ export function createDirectMessages<Credentials extends DirectAccount>(
       dependencies.listedChanged();
   };
 
+  async function reconcileStartup(account: DirectAccount | null): Promise<void> {
+    if (startupReconcilePromise) return startupReconcilePromise;
+    const nextKey = account?.relayUrl ? accountKey(account) : null;
+    if (lastSettledKey === null) lastSettledKey = nextKey;
+    const keepScope = account?.relayUrl ? directScope(account) : null;
+    startupReconcilePromise = (async () => {
+      if (!dependencies.cache) return;
+      try {
+        await dependencies.cache.reconcileScope(keepScope);
+      } catch (error) {
+        cacheDisabled = true;
+        console.error("[desktop] direct cache startup reconciliation failed:", error);
+      }
+    })();
+    return startupReconcilePromise;
+  }
+
   const signedIn = async (): Promise<{ credentials: Credentials; gen: string }> => {
     for (;;) {
       const before = generation();
       const credentials = await dependencies.credentials();
       const after = generation();
       if (!credentials?.relayUrl) throw new DirectMessageError("signed-out", SIGNED_OUT);
-      if (before === after) return { credentials, gen: after };
+      if (before === after) {
+        if (!startupReconcilePromise) await reconcileStartup(credentials);
+        return { credentials, gen: after };
+      }
     }
   };
   /**
@@ -311,7 +347,7 @@ export function createDirectMessages<Credentials extends DirectAccount>(
     const scope = directScope(credentials);
     const snapshot = await dependencies.cache.read(scope);
     if (!(await isCurrent(gen, key))) throw new DirectMessageError("refused", OTHER_ACCOUNT);
-    if (!snapshot || cacheDisabled) return null;
+    if (!snapshot || snapshot.conversations === null || cacheDisabled) return null;
     const next = {
       key,
       gen,
@@ -328,6 +364,9 @@ export function createDirectMessages<Credentials extends DirectAccount>(
 
   async function wipeCache(): Promise<void> {
     localGeneration += 1;
+    lastSettledKey = null;
+    historyReads.clear();
+    historyWritten.clear();
     if (listed) setListed(null);
     if (!dependencies.cache) return;
     try {
@@ -335,7 +374,7 @@ export function createDirectMessages<Credentials extends DirectAccount>(
       cacheDisabled = false;
     } catch (error) {
       cacheDisabled = true;
-      throw error;
+      console.error("[desktop] direct cache cleanup failed:", error);
     }
   }
 
@@ -350,9 +389,18 @@ export function createDirectMessages<Credentials extends DirectAccount>(
       try {
         // Each request reads the session again, so a new token for the same account is used at once.
         // A read that fails is retried below like a failed request.
-        const credentials = await dependencies.credentials();
-        const gen = generation();
-        if (stop.aborted) return;
+        let credentials: Credentials | null;
+        let gen: string;
+        for (;;) {
+          const before = generation();
+          credentials = await dependencies.credentials();
+          const after = generation();
+          if (stop.aborted) return;
+          if (before === after) {
+            gen = after;
+            break;
+          }
+        }
         if (!credentials?.relayUrl || accountKey(credentials) !== key) {
           // This loop ends. Its record goes first, or a follow for an account signed in again would think it still runs.
           if (following?.stop.signal === stop) following = null;
@@ -440,17 +488,30 @@ export function createDirectMessages<Credentials extends DirectAccount>(
     },
     /** Drops in-memory list immediately (e.g. interim clear during token refresh) without wiping disk cache. */
     dropInMemory(): void {
+      historyReads.clear();
+      historyWritten.clear();
       if (listed) setListed(null);
     },
+    /** Reconciles leftover cache files once after startup without touching the current account's file. */
+    reconcileStartup,
     /** Wipes disk cache and bumps generation; disables future cache reads fail-closed if cleanup fails. */
     wipeCache,
-    /** Called once credentials settle. Preserves disk cache on same-account rotation; wipes on sign-out or switch. */
+    /** Called once a login/account transition settles. Preserves disk cache on same-account rotation; wipes on sign-out or switch. */
     async accountSettled(account: DirectAccount | null): Promise<void> {
       const nextKey = account?.relayUrl ? accountKey(account) : null;
       const shouldWipe =
-        nextKey === null || (lastSettledKey !== null && nextKey !== lastSettledKey);
-      lastSettledKey = nextKey;
-      if (shouldWipe) await wipeCache();
+        cacheDisabled ||
+        nextKey === null ||
+        (lastSettledKey !== null && nextKey !== lastSettledKey);
+      if (shouldWipe) {
+        startupReconcilePromise ??= Promise.resolve();
+        await wipeCache();
+        lastSettledKey = nextKey;
+      } else if (!startupReconcilePromise) {
+        await reconcileStartup(account);
+      } else {
+        lastSettledKey = nextKey;
+      }
       void ensureFollowing();
     },
     /** The active signed-in account's viewer scope, for account-scoped CLI/MCP callers. */
@@ -483,7 +544,7 @@ export function createDirectMessages<Credentials extends DirectAccount>(
       try {
         return await readList(credentials, gen, false);
       } catch (error) {
-        if (!(error instanceof DirectMessageError) || error.failure !== "unreachable") throw error;
+        if (!isOfflineFallbackError(error)) throw error;
         const cached = await cachedList(credentials, gen);
         if (cached) return cached;
         throw error;
@@ -499,6 +560,12 @@ export function createDirectMessages<Credentials extends DirectAccount>(
     ): Promise<DirectHistoryPage> {
       const { credentials, gen } = await as(viewer);
       const key = accountKey(credentials);
+      const cacheEligible =
+        before === undefined &&
+        (limit === undefined || limit >= DIRECT_CACHE_MAX_MESSAGES_PER_CONVERSATION);
+      const historySlot = `${gen}\n${conversationId}`;
+      const historySeq = cacheEligible ? (historyReads.get(historySlot) ?? 0) + 1 : 0;
+      if (cacheEligible) historyReads.set(historySlot, historySeq);
       const params = new URLSearchParams();
       if (before !== undefined) params.set("before", String(before));
       if (limit !== undefined) params.set("limit", String(limit));
@@ -522,11 +589,19 @@ export function createDirectMessages<Credentials extends DirectAccount>(
         if (
           dependencies.cache &&
           !cacheDisabled &&
-          before === undefined &&
-          (limit === undefined || limit >= DIRECT_CACHE_MAX_MESSAGES_PER_CONVERSATION)
+          cacheEligible &&
+          (historyWritten.get(historySlot) ?? 0) < historySeq
         ) {
+          historyWritten.set(historySlot, historySeq);
           void dependencies.cache
-            .writePage(directScope(credentials), page, () => generation() === gen && !cacheDisabled)
+            .writePage(
+              directScope(credentials),
+              page,
+              () =>
+                generation() === gen &&
+                !cacheDisabled &&
+                historyWritten.get(historySlot) === historySeq,
+            )
             .catch(() => undefined);
         }
         return page;
@@ -535,8 +610,7 @@ export function createDirectMessages<Credentials extends DirectAccount>(
           !dependencies.cache ||
           cacheDisabled ||
           before !== undefined ||
-          !(error instanceof DirectMessageError) ||
-          error.failure !== "unreachable"
+          !isOfflineFallbackError(error)
         )
           throw error;
         const snapshot = await dependencies.cache.read(directScope(credentials));

@@ -3249,15 +3249,6 @@ export async function requestDirectTool<Verb extends DirectMcpVerb>(
   verb: Verb,
   args: DirectMcpArgs<Verb>,
 ) {
-  if (!ctx.accountDms)
-    return {
-      ok: false as const,
-      reason: "Direct message tools require launching dohc-mcp with --account-dms.",
-    };
-  if (ctx.shareAccess !== undefined)
-    return { ok: false as const, reason: "--account-dms cannot be combined with --share-access." };
-  if (ctx.runId)
-    return { ok: false as const, reason: "--account-dms cannot be used inside a dohc agent run." };
   return requestCli(ctx, verb, args as never);
 }
 

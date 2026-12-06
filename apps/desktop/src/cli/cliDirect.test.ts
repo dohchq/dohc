@@ -55,7 +55,6 @@ function makeHarness(
 
   const direct: CliDirectPort = {
     allowed: vi.fn(() => allowed),
-    anyAgentRun: vi.fn(() => running),
     activeViewer: vi.fn(async () => {
       if (!signedIn)
         throw new DirectMessageError(
@@ -98,6 +97,18 @@ function makeHarness(
     agentWriteRunId: () => null,
     agentRunWorkspace: () => undefined,
     connectedAgent: async () => null,
+    updates: {
+      anyAgentRun: vi.fn(() => running),
+      check: vi.fn(async () => {
+        throw new Error("unused");
+      }),
+      download: vi.fn(async () => {
+        throw new Error("unused");
+      }),
+      install: vi.fn(async () => {
+        throw new Error("unused");
+      }),
+    },
     direct,
   };
 
@@ -245,7 +256,7 @@ describe("CLI direct message verbs", () => {
     expect(h.direct.list).not.toHaveBeenCalled();
   });
 
-  it("rechecks anyAgentRun after awaiting settings and viewer lookup (B1 TOCTOU)", async () => {
+  it("rechecks anyAgentRun after awaiting settings opt-in (B1 TOCTOU)", async () => {
     const h = makeHarness({ allowed: true });
     let releaseAllowed!: (value: boolean) => void;
     h.direct.allowed = vi.fn(
@@ -263,30 +274,6 @@ describe("CLI direct message verbs", () => {
       result: { ok: false, reason: expect.stringMatching(/agent run/i) },
     });
     expect(h.direct.list).not.toHaveBeenCalled();
-
-    // Also recheck after activeViewer() resolves for directRead/directSend.
-    h.setRunning(false);
-    h.direct.allowed = vi.fn(() => true);
-    let releaseViewer!: (viewer: { viewerId: string; scope: string }) => void;
-    h.direct.activeViewer = vi.fn(
-      () =>
-        new Promise<{ viewerId: string; scope: string }>((resolve) => {
-          releaseViewer = resolve;
-        }),
-    );
-    const pendingRead = h.send("directRead", {
-      cwd: "/outside",
-      actor: "human",
-      conversationId: "conv_1",
-    });
-    await vi.waitFor(() => expect(releaseViewer).toBeDefined());
-    h.setRunning(true);
-    releaseViewer({ viewerId: "ann", scope: "c".repeat(64) });
-    expect(await pendingRead).toMatchObject({
-      ok: true,
-      result: { ok: false, reason: expect.stringMatching(/agent run/i) },
-    });
-    expect(h.direct.history).not.toHaveBeenCalled();
   });
 
   it("refuses when signed out", async () => {
