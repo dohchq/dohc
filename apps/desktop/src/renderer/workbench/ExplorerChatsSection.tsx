@@ -1,4 +1,13 @@
-import { ChevronDown, ChevronRight, Dot, Hash, Square, UserRound } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Dot,
+  Hash,
+  PanelRight,
+  PanelsTopLeft,
+  Square,
+  UserRound,
+} from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { archivedChatsFor, hiddenChatsFor } from "../../settings/archivedChats";
 import type { DesktopUserSettings } from "../../settings/userSettings";
@@ -6,6 +15,7 @@ import type { ChatUnreadSnapshot } from "../shell/chatUnread";
 import { chatEditorPath } from "../shell/chatsNav";
 import { ROW_PRESS } from "../ui/controls";
 import { AgentGlyph } from "../ui/KindGlyph";
+import { Menu, type MenuEntry } from "../ui/Menu";
 import { middleClick } from "../ui/middleClick";
 import {
   agentChatIdentity,
@@ -30,7 +40,10 @@ export interface ExplorerChatsSectionProps {
     joinedEnded: boolean;
   };
   activeChatPath?: string | null;
+  activeSidePanePath?: string | null;
   onOpenChat: (nav: ChatsNav) => void;
+  onOpenInTab?: (nav: ChatsNav) => void;
+  onOpenBeside?: (nav: ChatsNav) => void;
   onOpenAllChats: () => void;
 }
 
@@ -43,12 +56,18 @@ export function ExplorerChatsSection(props: ExplorerChatsSectionProps) {
 }
 
 function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
-  const { workspaceId, agentFilter, activeChatPath, onOpenAllChats } = props;
+  const { workspaceId, agentFilter, activeChatPath, activeSidePanePath, onOpenAllChats } = props;
+  const openInTab = props.onOpenInTab ?? props.onOpenChat;
   const { state } = useDirectConversations();
   const listId = useId();
   const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [menu, setMenu] = useState<{
+    path: string;
+    at: { x: number; y: number };
+    fromKeyboard: boolean;
+  } | null>(null);
   const order = useRef<{ workspaceId: string; expanded: boolean; paths: string[] }>(null);
   const excluded = new Set([
     ...archivedChatsFor(props.userSettings, workspaceId),
@@ -104,7 +123,13 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
     }
   }
   for (const [path, row] of byPath) {
-    if (expanded || row.unread > 0 || row.running || path === activeChatPath)
+    if (
+      expanded ||
+      row.unread > 0 ||
+      row.running ||
+      path === activeChatPath ||
+      path === activeSidePanePath
+    )
       visible.set(path, row);
   }
   useLayoutEffect(() => {
@@ -117,6 +142,25 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
     onOpenAllChats();
   };
   const allActions = { onClick: openAll, ...middleClick(onOpenAllChats) };
+  const menuRow = menu ? visible.get(menu.path) : undefined;
+  const menuItems: MenuEntry[] = [];
+  if (menuRow) {
+    menuItems.push({
+      id: "open-in-tab",
+      label: "Open in tab",
+      icon: <PanelsTopLeft size={14} aria-hidden />,
+      onSelect: () => openInTab(menuRow.nav),
+    });
+    const openBeside = props.onOpenBeside;
+    if (openBeside) {
+      menuItems.push({
+        id: "open-beside",
+        label: "Open beside",
+        icon: <PanelRight size={14} aria-hidden />,
+        onSelect: () => openBeside(menuRow.nav),
+      });
+    }
+  }
   return (
     <section
       aria-label="Chats"
@@ -151,12 +195,15 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
             <NavRow
               key={path}
               testId="explorer-chat-row"
-              active={path === activeChatPath}
+              active={path === activeChatPath || path === activeSidePanePath}
               className={`rounded-md ${ROW_PRESS}`}
               unread={unread}
               label={row.title}
               title={row.title}
               onClick={() => props.onOpenChat(row.nav)}
+              onMiddleClick={() => openInTab(row.nav)}
+              onMenu={(at, fromKeyboard) => setMenu({ path, at, fromKeyboard })}
+              menuOpen={menu?.path === path}
               icon={<Icon size={13} aria-hidden className="shrink-0 text-muted" />}
               mark={row.running && <Square size={8} role="img" aria-label="Agent is running" />}
               trailing={
@@ -175,6 +222,19 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
           </a>
         )}
       </div>
+      {menu && menuRow ? (
+        <Menu
+          key={`${menu.path}:${menu.at.x}:${menu.at.y}`}
+          label={menuRow.title}
+          items={menuItems}
+          at={menu.at}
+          fromKeyboard={menu.fromKeyboard}
+          open
+          onOpenChange={(open) => {
+            if (!open) setMenu(null);
+          }}
+        />
+      ) : null}
     </section>
   );
 }

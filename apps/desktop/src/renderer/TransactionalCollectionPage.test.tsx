@@ -2449,6 +2449,99 @@ describe("a Data Collection's record panel and forms", () => {
     expect(sides()).toEqual(["New record"]);
   });
 
+  describe("beside About", () => {
+    type PageProps = Partial<React.ComponentProps<typeof TransactionalCollectionPage>>;
+    // About has the right of the page, as the shell gives it. A person's open of a side panel gives it back.
+    function besideAbout(overrides: PageProps = {}, shownAtFirst = false) {
+      const tookBack = vi.fn();
+      const result = setup(overrides);
+      function Page({ more }: { more?: PageProps }) {
+        const [about, setAbout] = useState(shownAtFirst);
+        return (
+          <>
+            <button type="button" onClick={() => setAbout((shown) => !shown)}>
+              About
+            </button>
+            <TransactionalCollectionPage
+              {...result.props}
+              {...more}
+              suppressRightPanel={about}
+              onOpenRightPanel={() => {
+                tookBack();
+                setAbout(false);
+              }}
+            />
+          </>
+        );
+      }
+      // The page setup drew goes, and this one, beside About, takes its place.
+      result.unmount();
+      const view = render(<Page />);
+      return { tookBack, again: (more: PageProps) => view.rerender(<Page more={more} />) };
+    }
+    const about = () => fireEvent.click(screen.getByRole("button", { name: "About" }));
+    // A hidden element has no accessible name, so the panel is found by its label.
+    const kept = (name: string) =>
+      document.querySelector<HTMLElement>(`aside[aria-label="${name}"]`)?.hidden;
+
+    it("keeps a new record's draft and an open record out of sight, leaves them to Escape, and shows each again from New record or its row", async () => {
+      const { tookBack } = besideAbout({ dataset: needingPanel(dataset()) });
+      await screen.findByText("Alice");
+      await loaded();
+      const add = screen.getByTestId<HTMLButtonElement>("collection-new-record");
+      fireEvent.click(add);
+      expect(tookBack).toHaveBeenCalledTimes(1);
+      typeDraft("Name", "Bob");
+      about();
+      expect(noDraftPanel()).toBe(true);
+      expect(kept("New record")).toBe(true);
+      fireEvent.keyDown(grid(), { key: "Escape" });
+      expect(kept("New record")).toBe(true);
+      expect(add.disabled).toBe(false);
+      fireEvent.click(add);
+      expect(tookBack).toHaveBeenCalledTimes(2);
+      expect(draftValue("Name")).toBe("Bob");
+      expect(add.disabled).toBe(true);
+      fireEvent.click(within(draftPanel()).getByRole("button", { name: "Cancel" }));
+
+      const record = openPanel();
+      expect(tookBack).toHaveBeenCalledTimes(3);
+      about();
+      expect(screen.queryByRole("complementary")).toBeNull();
+      fireEvent.keyDown(grid(), { key: "Escape" });
+      expect(kept("Alice")).toBe(true);
+      expect(openPanel()).toBe(record);
+      expect(tookBack).toHaveBeenCalledTimes(4);
+      expect(document.activeElement).toBe(record);
+    });
+
+    it("leaves About as it is for the record the tab kept, and for a record or a new record the ⚡ panel holds back", async () => {
+      const { tookBack } = besideAbout({ initialOpenRecord: "1" }, true);
+      await waitFor(() => expect(kept("Alice")).toBe(true));
+      expect(tookBack).not.toHaveBeenCalled();
+      cleanup();
+
+      const close = vi.fn<(then: () => void) => void>();
+      const automations = (open: boolean) => ({ open, count: 1, onToggle: vi.fn(), close });
+      const drawer = <aside aria-label="Automations" />;
+      const next = besideAbout({
+        dataset: needingPanel(dataset()),
+        automations: automations(true),
+        panel: drawer,
+      });
+      await screen.findByText("Alice");
+      await loaded();
+      fireEvent.click(screen.getByRole("button", { name: "Open Alice" }));
+      fireEvent.click(screen.getByTestId("collection-new-record"));
+      expect(close).toHaveBeenCalledTimes(2);
+      expect(next.tookBack).not.toHaveBeenCalled();
+      next.again({ automations: automations(false), panel: null });
+      act(() => close.mock.calls[1]![0]());
+      expect(next.tookBack).toHaveBeenCalledTimes(1);
+      expect(draftPanel()).toBeTruthy();
+    });
+  });
+
   it("keeps text typed in a panel field and not saved when its page closes, and shows it on its cell", async () => {
     const first = setup();
     await screen.findByText("Alice");

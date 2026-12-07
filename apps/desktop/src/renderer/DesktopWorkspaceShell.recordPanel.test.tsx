@@ -17,9 +17,11 @@ vi.mock("./TransactionalCollectionPage", () => ({
     <>
       <output aria-label="Open record">{props.initialOpenRecord ?? "none"}</output>
       <output aria-label="Panel width">{props.initialRecordPanelWidth}</output>
+      <output aria-label="Panel suppressed">{props.suppressRightPanel ? "yes" : "no"}</output>
       <button onClick={() => props.onOpenRecordChange?.("9")}>Open record 9</button>
       <button onClick={() => props.onOpenRecordChange?.(null)}>Close the record</button>
       <button onClick={() => props.onRecordPanelWidthChange?.(640)}>Widen the panel</button>
+      <button onClick={() => props.onOpenRightPanel?.()}>Reveal right panel</button>
     </>
   ),
 }));
@@ -99,4 +101,31 @@ it("saves the record a tab shows open, the panel's width, and that the panel clo
   expect(saved()?.openRecords).toEqual({ [budgetTab]: "9" });
   fireEvent.click(screen.getByRole("button", { name: "Close the record" }));
   await waitFor(() => expect(saved()?.openRecords).toEqual({}));
+});
+
+it("suppresses the rightmost Collection right panel while About is open, and closes About when the panel opens", async () => {
+  const { saved } = collectionShell({ ...withTab, aboutVisible: true });
+  expect((await screen.findByRole("status", { name: "Panel suppressed" })).textContent).toBe("yes");
+  fireEvent.click(screen.getByRole("button", { name: "Reveal right panel" }));
+  await waitFor(() => {
+    expect(screen.getByRole("status", { name: "Panel suppressed" }).textContent).toBe("no");
+    expect(saved()?.aboutVisible).toBe(false);
+  });
+});
+
+it("keeps a left split group's Collection unsuppressed beside About until closing the right group makes it rightmost", async () => {
+  collectionShell({
+    ...STORED_STATE,
+    aboutVisible: true,
+    activeEditorGroup: "right",
+    editorGroups: [
+      { id: "left", tabs: [budgetTab], activeTab: budgetTab, size: 0.5 },
+      { id: "right", tabs: ["b.md"], activeTab: "b.md", size: 0.5 },
+    ],
+  });
+  expect((await screen.findByRole("status", { name: "Panel suppressed" })).textContent).toBe("no");
+  fireEvent.click(screen.getByRole("button", { name: "Close b" }));
+  await waitFor(() =>
+    expect(screen.getByRole("status", { name: "Panel suppressed" }).textContent).toBe("yes"),
+  );
 });

@@ -1266,6 +1266,28 @@ export function SettingsDialog(props: {
             </SettingsSection>
             <SettingsSection title="App">
               <SettingRow
+                title="Open chats in"
+                testId="settings-row-chats-open-in"
+                searchMatch={rowSearchMatch("Open chats in", "Tab", "Side pane", "Conversation")}
+                modified={userSettings.chats.openIn !== DEFAULT_USER_SETTINGS.chats.openIn}
+                onReset={() => {
+                  void saveUserSettings({ ...userSettings, chats: DEFAULT_USER_SETTINGS.chats });
+                }}
+              >
+                <SegmentedControl
+                  label="Open chats in"
+                  value={userSettings.chats.openIn}
+                  options={[
+                    { value: "tab", label: "Tab" },
+                    { value: "side-pane", label: "Side pane" },
+                  ]}
+                  onChange={(openIn) => {
+                    if (openIn !== userSettings.chats.openIn)
+                      void saveUserSettings({ ...userSettings, chats: { openIn } });
+                  }}
+                />
+              </SettingRow>
+              <SettingRow
                 title="dohc"
                 searchMatch={rowSearchMatch("dohc", "update", "version")}
                 lead={

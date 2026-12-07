@@ -1294,6 +1294,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       : undefined,
     initialRecordPanelWidth: props.initialRecordPanelWidth,
     onRecordPanelWidthChange: props.onRecordPanelWidthChange,
+    suppressRightPanel: props.suppressRightPanel,
+    onOpenRightPanel: props.onOpenRightPanel,
     otherPanel,
     onClose: () => {
       openRecordRead.current?.abort();
@@ -2327,6 +2329,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       setInvalid({});
       setFormRefusal(null);
       setEditor({ operation: create });
+      recordPanel.showRightPanel();
     };
     if (openKeyRef.current !== null) closePanel("none");
     // One side panel shows at a time. The other panel closes first, and Automations keeps its place if the person keeps a draft there.
@@ -2860,12 +2863,14 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       // A new record in the panel holds the side panel until it is created or cancelled, so the ⚡ panel waits.
       automations={props.automations && { ...props.automations, disabled: editor !== null }}
       // In a table that takes a new row, the button starts it. Elsewhere the new record opens in the panel.
+      // A new record out of sight shows again, with what it holds.
       newRecord={
         canCreate
           ? {
-              disabled: writeDisabled || editor !== null,
+              disabled: writeDisabled || (editor !== null && !props.suppressRightPanel),
               onClick: (opener) => {
-                if (rowHosted) tableSide.current?.start();
+                if (editor !== null) recordPanel.showRightPanel();
+                else if (rowHosted) tableSide.current?.start();
                 else openCreate(opener);
               },
             }
@@ -2989,6 +2994,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         },
       ]}
       panel={draftPanelNode ?? shownPanel ?? props.panel}
+      panelHidden={props.suppressRightPanel}
       // The table starts at the tabs' line, as a document Collection's does. What stands above or in place of it keeps 12px under the tabs.
     >
       <div ref={pageAnchorRef} className="flex min-h-0 flex-1 flex-col gap-3">

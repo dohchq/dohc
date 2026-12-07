@@ -11,7 +11,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { deferred } from "../testing/deferred";
-import type { ReactElement, ReactNode } from "react";
+import { useState, type ReactElement, type ReactNode } from "react";
 import type {
   AutomationRunSettledEvent,
   FindDatasetCollectionResult,
@@ -2366,7 +2366,7 @@ describe("a dataset table's ⚡ panel", () => {
     expect(handoff.opened).toBe(2);
   });
 
-  it("takes turns with History: each closes for the other and for a record, and a draft keeps the ⚡ panel", async () => {
+  it("takes turns with History: each closes for the other and for a record, a draft keeps the ⚡ panel, and each open a person makes takes the right of the page back from About", async () => {
     const withButton: DatasetDescription = {
       ...dataset,
       tables: [
@@ -2411,25 +2411,68 @@ describe("a dataset table's ⚡ panel", () => {
         },
       ],
     });
-    renderPage();
+    // About beside the page has the right of it, as the shell gives it.
+    const tookBack = vi.fn();
+    function BesideAbout() {
+      const [about, setAbout] = useState(false);
+      return (
+        <>
+          <button onClick={() => setAbout((shown) => !shown)}>About</button>
+          <output aria-label="About">{about ? "shown" : "hidden"}</output>
+          <ConnectedTransactionalCollection
+            workspaceId="workspace-a"
+            datasetPath="data/dataset.json"
+            tableId={id(2)}
+            onError={vi.fn()}
+            onFormCreated={vi.fn()}
+            onOpenFile={vi.fn()}
+            onOpenScheduleSettings={vi.fn()}
+            suppressRightPanel={about}
+            onOpenRightPanel={() => {
+              tookBack();
+              setAbout(false);
+            }}
+          />
+        </>
+      );
+    }
+    const about = () => fireEvent.click(screen.getByRole("button", { name: "About" }));
+    const aboutShown = () => screen.getByRole("status", { name: "About" }).textContent;
+    render(<BesideAbout />);
     fireEvent.click(await screen.findByRole("button", { name: "History" }));
     await screen.findByTestId("collection-history-panel");
+    expect(tookBack).toHaveBeenCalledTimes(1);
+    // History out of sight shows again from its menu row.
+    about();
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    expect(tookBack).toHaveBeenCalledTimes(2);
+    expect(aboutShown()).toBe("hidden");
     fireEvent.click(screen.getByTestId("collection-automations-button"));
     await screen.findByTestId("collection-automations-panel");
     expect(screen.queryByTestId("collection-history-panel")).toBeNull();
+    expect(tookBack).toHaveBeenCalledTimes(3);
+    // The ⚡ button shows its panel out of sight again rather than closing it.
+    about();
+    fireEvent.click(screen.getByTestId("collection-automations-button"));
+    expect(tookBack).toHaveBeenCalledTimes(4);
+    expect(screen.getByTestId("collection-automations-panel")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "History" }));
     await screen.findByTestId("collection-history-panel");
     expect(screen.queryByTestId("collection-automations-panel")).toBeNull();
+    expect(tookBack).toHaveBeenCalledTimes(5);
     fireEvent.click(screen.getByRole("button", { name: "Open a record" }));
     expect(handoff.opened).toBe(1);
     expect(screen.queryByTestId("collection-history-panel")).toBeNull();
 
     fireEvent.click(await screen.findByRole("button", { name: "Fields and names" }));
+    about();
     fireEvent.click(await screen.findByRole("button", { name: "Choose action: Confirm" }));
     const panel = await screen.findByTestId("collection-automations-panel");
+    expect(tookBack).toHaveBeenCalledTimes(6);
     fireEvent.change(within(panel).getByRole("textbox", { name: "Name" }), {
       target: { value: "Confirm twice" },
     });
+    about();
     fireEvent.click(screen.getByRole("button", { name: "History" }));
     fireEvent.click(
       within(await screen.findByTestId("automation-unsaved")).getByRole("button", {
@@ -2438,6 +2481,8 @@ describe("a dataset table's ⚡ panel", () => {
     );
     expect(screen.queryByTestId("collection-history-panel")).toBeNull();
     expect(screen.getByTestId("collection-automations-panel")).toBeTruthy();
+    expect(tookBack).toHaveBeenCalledTimes(6);
+    expect(aboutShown()).toBe("shown");
     fireEvent.click(screen.getByRole("button", { name: "History" }));
     fireEvent.click(
       within(await screen.findByTestId("automation-unsaved")).getByRole("button", {
@@ -2446,6 +2491,7 @@ describe("a dataset table's ⚡ panel", () => {
     );
     await screen.findByTestId("collection-history-panel");
     expect(screen.queryByTestId("collection-automations-panel")).toBeNull();
+    expect(tookBack).toHaveBeenCalledTimes(7);
   });
 
   it("adds an action as a button, closes Fields after approval, and opens the builder on it, saving nothing before Save", async () => {

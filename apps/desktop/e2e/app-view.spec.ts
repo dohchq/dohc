@@ -823,7 +823,7 @@ test("@app-view a Collection app's one review control says whether its approval 
     ]);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(trigger).toHaveAttribute("data-status", "changed");
-    await expect(trigger).toHaveAccessibleName("Changes ready");
+    await expect(trigger).toHaveAccessibleName("Source changed · Review");
     await page.screenshot({ animations: "disabled", path: testInfo.outputPath("app-changed.png") });
     await trigger.click();
     await shown(review);
@@ -943,6 +943,9 @@ test("@app-view an app keeps its page when its tab moves to another editor group
       page.getByTestId("app-view-reload"),
       page.getByTestId("app-view-open-browser"),
       page.getByTestId("app-view-review"),
+      page.getByTestId("app-view-data"),
+      page.getByTestId("app-view-share"),
+      page.getByTestId("site-preview-open-source-beside"),
       page.getByTestId("site-preview-show-source"),
       page.getByTestId("app-view-inspector-toggle"),
     ]) {

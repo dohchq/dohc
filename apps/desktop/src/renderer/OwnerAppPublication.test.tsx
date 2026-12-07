@@ -1768,7 +1768,7 @@ describe("owner app publication", () => {
       revision = "e".repeat(64);
       act(() => void window.dispatchEvent(new Event("focus")));
       await waitFor(() => expect(trigger().getAttribute("data-status")).toBe("changed"));
-      expect(screen.getByRole("button", { name: "Changes ready" })).toBe(trigger());
+      expect(screen.getByRole("button", { name: "Source changed · Review" })).toBe(trigger());
 
       revision = checked.sourceRevision;
       await appsChanged("ws-other");
@@ -2967,11 +2967,23 @@ describe("appLinkUrl and Copy app link", () => {
     });
     vi.stubGlobal("dohcDesktop", api);
     api.publishOwnerApp.mockClear();
+    const onActiveShareUrl = vi.fn();
     try {
-      render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />);
+      render(
+        <OwnerAppPublication
+          workspaceId="ws-trip"
+          appRoot="trip"
+          onActiveShareUrl={onActiveShareUrl}
+        />,
+      );
       await user.click(screen.getByRole("button", { name: "Review app" }));
       const copyButtons = await screen.findAllByRole("button", { name: "Copy app link" });
       expect(copyButtons).toHaveLength(1);
+      await waitFor(() =>
+        expect(onActiveShareUrl).toHaveBeenCalledWith(
+          `https://share.example/s/secret?app=${pubId}#frag`,
+        ),
+      );
       await user.click(copyButtons[0]!);
       expect(writeText).toHaveBeenCalledWith(`https://share.example/s/secret?app=${pubId}#frag`);
     } finally {

@@ -195,6 +195,7 @@ type PublicationProps = {
   reportError?: ReportPermissionError;
   onLocalChange?: () => void;
   onCollectionsChange?: () => void;
+  onActiveShareUrl?: (url: string | null) => void;
   access?: { context: AccessContext; server: string | null };
   version?: { id: string; name: string } | null;
 };
@@ -340,19 +341,23 @@ function PublicationControl(props: ControlProps) {
           data-testid={props.testId}
           data-status={status ?? "review"}
           title={status ? "Review app" : undefined}
-          className="inline-flex items-center gap-1"
+          className={
+            status === "changed"
+              ? "inline-flex items-center gap-1 border-warning/40! bg-warning/10! font-medium text-warning! enabled:hover:bg-warning/20! enabled:hover:text-warning!"
+              : "inline-flex items-center gap-1"
+          }
           disabled={props.disabled}
           onClick={() => props.onOpenChange(true)}
         >
           {status === "approved" ? (
             <>
-              <CircleCheck size={12} aria-hidden />
+              <CircleCheck size={12} aria-hidden className="shrink-0 text-success" />
               Approved
             </>
           ) : status === "changed" ? (
             <>
               <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
-              Changes ready
+              Source changed · Review
             </>
           ) : (
             (props.triggerLabel ?? "Review app")
@@ -1721,6 +1726,21 @@ function PublicationDialog(
         !publication.operatorTakedown &&
         (publication.audience === "workspace") === members,
     );
+  const onActiveShareUrl = props.onActiveShareUrl;
+  const resolvedShareUrl =
+    !loading &&
+    !publicationsLoading &&
+    !loadError &&
+    !publicationsError &&
+    !linksFailed &&
+    !linksHidden
+      ? (live(false)
+          .map((publication) => publicationAppUrl(publication))
+          .find((url): url is string => url !== null) ?? null)
+      : undefined;
+  useEffect(() => {
+    if (resolvedShareUrl !== undefined) onActiveShareUrl?.(resolvedShareUrl);
+  }, [onActiveShareUrl, resolvedShareUrl]);
   const sourceRevision = review?.source?.sourceRevision ?? null;
   // Unknown source counts as current, so a failed check never claims changes.
   const current = (rows: OwnPublication[]) =>

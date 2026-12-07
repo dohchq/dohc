@@ -114,7 +114,15 @@ import {
   UserPlus,
   Users,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type {
   ChannelThreadRecord,
   ChatAttachmentRecord,
@@ -150,8 +158,10 @@ import {
 } from "./chatMessages";
 import { personalRosterHolds } from "./chosenColors";
 import {
+  CurrentTabReferenceContext,
   MentionComposer,
   type AddMessageFiles,
+  type CurrentTabReference,
   type MentionComposerHandle,
 } from "./MentionComposer";
 import { channelFileCandidates, channelFileFolder } from "./chatFileMentionScope";
@@ -296,6 +306,7 @@ export interface ChatsDrafts {
   // conversation it belongs to.
   poll: ThreadPollDraft | null;
   newThreadPoll: PostPollDraft | null;
+  groupLane?: { channelId: string; composer: string; poll: ComposerPollDraft | null };
   pollOptionsSelected?: ReadonlyArray<readonly [string, string]>;
   pollOtherDrafts?: ReadonlyArray<readonly [string, string]>;
 }
@@ -609,6 +620,8 @@ export function ChatsView(props: {
   // The page variant centers the narrow surfaces in a reading column — the
   // thread/channel views already read as pages.
   variant?: "panel" | "page";
+  sidePane?: boolean;
+  currentTabReference?: CurrentTabReference | null;
   // Expand-to-tab: the conversation to open once the overview is ready —
   // the shell hands the live surface's position to whichever instance mounts
   // next, so panel and tab feel like one chats surface. Applied once per
@@ -732,7 +745,9 @@ export function ChatsView(props: {
     [workspaceId],
   );
   const variant = props.variant ?? "panel";
-  const sidebarNavigator = variant === "panel" && props.onOpenInTab !== undefined;
+  const conversationSurface = variant === "page" || Boolean(props.sidePane);
+  const sidebarNavigator =
+    variant === "panel" && !props.sidePane && props.onOpenInTab !== undefined;
   const hasOverviewSnapshot = props.onOverviewSnapshot !== undefined;
   const cachedOverviewRef = useRef(props.cachedOverview ?? null);
   cachedOverviewRef.current = props.cachedOverview ?? null;
@@ -748,7 +763,7 @@ export function ChatsView(props: {
   // workspace's own chats, which main refuses where nothing records.
   const pageTarget = parseTab(props.editorTabPath ?? null);
   const directPage =
-    variant === "page" &&
+    conversationSurface &&
     (props.initialNav?.level === "direct" ||
       props.initialNav?.level === "direct-new" ||
       (pageTarget?.kind === "chat" &&
@@ -764,7 +779,7 @@ export function ChatsView(props: {
   const cachedListReread = useRef(false);
   const localOnlyHydrated = useRef(false);
   const completePageSeed =
-    variant === "page" && !initialCachedOverview
+    conversationSurface && !initialCachedOverview
       ? props.initialNav?.level === "thread"
         ? props.initialNav.channel
         : props.initialNav?.level === "channel" &&
@@ -805,7 +820,7 @@ export function ChatsView(props: {
   const readHolds = useChatReadHolds();
   const { value: newest, retry: readNewest } = useWorkspaceQuery(useWorkspaceSession(), {
     key: `chats-newest-unread:${workspaceId}`,
-    manual: variant === "page" && !showDirectory,
+    manual: conversationSurface && !showDirectory,
     load: async () => {
       const at = nextChatRead();
       const { chats } = await bridge().listChatUnread({ workspaceId });
@@ -897,6 +912,27 @@ export function ChatsView(props: {
   const [flashMessageId, setFlashMessageId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [newThreadBody, setNewThreadBody] = useState("");
+  const [groupLaneDraft, setGroupLaneDraft] = useState<ChatsDrafts["groupLane"]>();
+  const groupLaneChannelId = nav.level === "channel" ? nav.channel.id : null;
+  const updateGroupLaneDraft = useCallback(
+    (patch: Partial<Pick<NonNullable<ChatsDrafts["groupLane"]>, "composer" | "poll">>) => {
+      if (groupLaneChannelId === null) return;
+      setGroupLaneDraft((current) => ({
+        ...(current?.channelId === groupLaneChannelId ? current : { composer: "", poll: null }),
+        ...patch,
+        channelId: groupLaneChannelId,
+      }));
+    },
+    [groupLaneChannelId],
+  );
+  const setGroupLaneComposer = useCallback(
+    (composer: string) => updateGroupLaneDraft({ composer }),
+    [updateGroupLaneDraft],
+  );
+  const setGroupLanePoll = useCallback(
+    (poll: ComposerPollDraft | null) => updateGroupLaneDraft({ poll }),
+    [updateGroupLaneDraft],
+  );
   const [newThreadPoll, setNewThreadPoll] = useState<PostPollDraft | null>(null);
   // Opening another thread or group drops a poll drafted in a different one,
   // before the next paint.
@@ -1664,6 +1700,7 @@ export function ChatsView(props: {
     setFlashMessageId(null);
     messageNodes.current.clear();
     setNewThreadBody("");
+    setGroupLaneDraft(undefined);
     setNewThreadPoll(null);
     resetGroupForm();
     const cached =
@@ -1690,13 +1727,13 @@ export function ChatsView(props: {
     setBookmarkBusy(new Set());
     const unseededInitial = seededRef.current ? undefined : initialNavRef.current;
     const uncachedPartialGroup =
-      variant === "page" &&
+      conversationSurface &&
       !cached &&
       unseededInitial?.level === "channel" &&
       unseededInitial.channel.kind === "channel" &&
       unseededInitial.channel.type === undefined;
     const uncachedCompleteChannel =
-      variant === "page" && !cached
+      conversationSurface && !cached
         ? unseededInitial?.level === "thread"
           ? unseededInitial.channel
           : unseededInitial?.level === "channel" && !uncachedPartialGroup
@@ -1729,7 +1766,7 @@ export function ChatsView(props: {
       } else if (uncachedPartialGroup) {
         localOnlyHydrated.current = true;
         void refreshOverview({ localOnly: true });
-      } else if (!(variant === "page" && cached)) {
+      } else if (!(conversationSurface && cached)) {
         void refreshOverview();
       }
       void refreshBookmarks();
@@ -1743,12 +1780,12 @@ export function ChatsView(props: {
       bookmarkMutationByKey.current.clear();
     };
   }, [
+    conversationSurface,
     directPage,
     refreshBookmarks,
     refreshOverview,
     resetForWorkspace,
     resetGroupForm,
-    variant,
     workspaceId,
   ]);
 
@@ -1872,9 +1909,9 @@ export function ChatsView(props: {
   }, [props.readRevision, props.threadRevision, refreshOverview]);
 
   useEffect(() => {
-    if (variant === "page" && !showDirectory) return;
+    if (conversationSurface && !showDirectory) return;
     return chatReadHolds().onSettled(workspaceId, () => void readNewest());
-  }, [readNewest, showDirectory, variant, workspaceId]);
+  }, [conversationSurface, readNewest, showDirectory, workspaceId]);
 
   useEffect(() => {
     if (settled) void readNewest();
@@ -2973,7 +3010,7 @@ export function ChatsView(props: {
 
   const openFeed = useCallback(() => {
     const target: ChatsNav = { level: "feed" };
-    if (variant === "panel" && props.onOpenInTab) {
+    if (sidebarNavigator && props.onOpenInTab) {
       props.onOpenInTab(target);
       return;
     }
@@ -2981,7 +3018,7 @@ export function ChatsView(props: {
     prepareOpen();
     setNav(target);
     void refreshPersonalFeed();
-  }, [prepareOpen, props.onOpenInTab, refreshPersonalFeed, variant]);
+  }, [prepareOpen, props.onOpenInTab, refreshPersonalFeed, sidebarNavigator]);
 
   const answerPost = useCallback((thread: ChannelThreadRecord, option: string) => {
     const opening = thread.openingMessage;
@@ -3000,7 +3037,7 @@ export function ChatsView(props: {
       );
       if (
         props.onOpenInTab &&
-        (variant === "panel" ||
+        (sidebarNavigator ||
           (props.editorTabPath && chatEditorPath(target) !== props.editorTabPath))
       ) {
         props.onOpenInTab(target);
@@ -3027,7 +3064,7 @@ export function ChatsView(props: {
       props.onNavCommand,
       props.onOpenInTab,
       props.editorTabPath,
-      variant,
+      sidebarNavigator,
     ],
   );
 
@@ -3038,7 +3075,7 @@ export function ChatsView(props: {
   // reporting those would overwrite the very state the seed is about to
   // restore (closing the tab while the overview is still loading would then
   // hand "channels" and empty drafts back to the panel).
-  const handoffReportBlocked = useRef(props.initialNav !== undefined || variant === "page");
+  const handoffReportBlocked = useRef(props.initialNav !== undefined || conversationSurface);
   useEffect(() => {
     if (handoffReportBlocked.current) return;
     onNavChange?.(nav);
@@ -3052,11 +3089,13 @@ export function ChatsView(props: {
       resolveTargetMessageId,
       poll,
       newThreadPoll,
+      ...(groupLaneDraft ? { groupLane: groupLaneDraft } : {}),
       ...(pollOptionsSelected.size > 0 ? { pollOptionsSelected: [...pollOptionsSelected] } : {}),
       ...(pollOtherDrafts.size > 0 ? { pollOtherDrafts: [...pollOtherDrafts] } : {}),
     });
   }, [
     composer,
+    groupLaneDraft,
     newThreadBody,
     newThreadPoll,
     onDraftsChange,
@@ -3078,7 +3117,7 @@ export function ChatsView(props: {
     if (seededRef.current || (overview.status !== "ready" && !directPage)) return;
     // A page opened from the cached list, whose own read the workspace reset left to this seed.
     const fromCachedList =
-      variant === "page" &&
+      conversationSurface &&
       !directPage &&
       overview.status === "ready" &&
       overview.channels === cachedChannelsAtMount.current;
@@ -3141,6 +3180,7 @@ export function ChatsView(props: {
     if (drafts) {
       setComposer(drafts.composer);
       setNewThreadBody(drafts.newThreadBody);
+      setGroupLaneDraft(drafts.groupLane);
       // After the open* call above: navigation resets these, and restoring
       // the composer text without its mode would post a drafted reply (or
       // decision resolution) as a plain top-level comment.
@@ -3156,6 +3196,7 @@ export function ChatsView(props: {
     if (fromCachedList || localOnlyHydrated.current) void refreshOverview({ background: true });
   }, [
     answerPost,
+    conversationSurface,
     openChannel,
     directPage,
     openDirect,
@@ -3525,8 +3566,15 @@ export function ChatsView(props: {
   // joined is unknown, so it offers every file.
   const shareMounts = props.shareMounts ?? EMPTY_SHARE_MOUNTS;
   const listedChannels = overview.status === "ready" ? overview.channels : null;
-  const { channelFiles, channelFolder } = useMemo(() => {
-    if (!scopeResolved) return { channelFiles: fileMentionCandidates, channelFolder: null };
+  const tabReference = props.sidePane ? (props.currentTabReference ?? null) : null;
+  const { channelFiles, channelFolder, currentTabReference } = useMemo(() => {
+    if (!scopeResolved) {
+      return {
+        channelFiles: fileMentionCandidates,
+        channelFolder: null,
+        currentTabReference: null,
+      };
+    }
     const listed = activeChannel
       ? (listedChannels?.find((entry) => entry.id === activeChannel.id) ?? activeChannel)
       : null;
@@ -3537,6 +3585,9 @@ export function ChatsView(props: {
     return {
       channelFiles: channelFileCandidates(fileMentionCandidates, listed, joined),
       channelFolder: channelFileFolder(listed, joined !== null),
+      currentTabReference: tabReference
+        ? (channelFileCandidates([tabReference], listed, joined)[0] ?? null)
+        : null,
     };
   }, [
     activeChannel,
@@ -3545,7 +3596,11 @@ export function ChatsView(props: {
     listedChannels,
     scopeResolved,
     shareMounts,
+    tabReference,
   ]);
+  const withCurrentTabReference = (content: ReactNode) => (
+    <CurrentTabReferenceContext value={currentTabReference}>{content}</CurrentTabReferenceContext>
+  );
   const reportError = useRef(props.onError);
   reportError.current = props.onError;
   const addMessageFiles = useMemo<AddMessageFiles | undefined>(() => {
@@ -3611,7 +3666,7 @@ export function ChatsView(props: {
   // About for this tab: the conversation it shows, who is here, and whether
   // it came through someone else's share. Only a tab's own page publishes.
   const aboutConversation = useMemo<AboutConversationEntry | null>(() => {
-    if (!props.editorTabPath) return null;
+    if (props.sidePane || !props.editorTabPath) return null;
     // A direct conversation has no workspace history or presence to show.
     if (nav.level === "direct" || nav.level === "direct-new") return "none";
     // A channel always has a wire id here, the same one presence keys on.
@@ -3656,6 +3711,7 @@ export function ChatsView(props: {
     peoplePresence,
     presence.others,
     props.editorTabPath,
+    props.sidePane,
   ]);
   useEffect(() => {
     if (!props.editorTabPath || aboutConversation === null) return;
@@ -4654,11 +4710,11 @@ export function ChatsView(props: {
       ) {
         return;
       }
-      if (nav.level === "channels" || (variant === "page" && nav.level !== "thread")) return;
+      if (nav.level === "channels" || (conversationSurface && nav.level !== "thread")) return;
       event.stopPropagation();
       goBack();
     },
-    [goBack, nav.level, replyTarget, resolveTargetMessageId, variant],
+    [conversationSurface, goBack, nav.level, replyTarget, resolveTargetMessageId],
   );
 
   // A post's view shows its thread, so an agent's notice about a run there
@@ -4701,7 +4757,7 @@ export function ChatsView(props: {
         workspaceId={workspaceId}
         memberId={nav.memberId}
         variant={variant}
-        onBack={variant === "panel" ? goBack : undefined}
+        onBack={conversationSurface ? undefined : goBack}
         onError={props.onError}
         onClearError={props.onClearError}
         serverNamed={props.serverNamed}
@@ -4722,7 +4778,7 @@ export function ChatsView(props: {
         key={nav.conversationId}
         conversationId={nav.conversationId}
         variant={variant}
-        onBack={variant === "panel" ? goBack : undefined}
+        onBack={conversationSurface ? undefined : goBack}
         onTitle={setDirectTitle}
         savedName={props.savedDirectName?.(nav.conversationId)}
         onOpenSettings={props.onOpenSettings}
@@ -4734,7 +4790,7 @@ export function ChatsView(props: {
   }
 
   const otherWorkspaces =
-    variant === "panel"
+    variant === "panel" && !conversationSurface
       ? (props.workspaces ?? []).filter(
           (ws) => ws.workspaceId !== workspaceId && isWorkspaceChatsEligible(ws, props.accountKey),
         )
@@ -4752,9 +4808,9 @@ export function ChatsView(props: {
   if (overview.status === "loading" || overview.status === "unavailable") {
     const state =
       overview.status === "loading" ? (
-        variant === "panel" ? null : (
+        conversationSurface ? (
           <PendingState layout="panel" label="Loading Chats…" />
-        )
+        ) : null
       ) : (
         <EmptyState icon={TriangleAlert} tone="danger" title={overview.message}>
           <SecondaryButton onClick={() => void refreshOverview()}>Try again</SecondaryButton>
@@ -5174,7 +5230,7 @@ export function ChatsView(props: {
         <ChatHeader
           label="Posts"
           testId="chats-feed"
-          onBack={variant === "panel" ? goBack : undefined}
+          onBack={conversationSurface ? undefined : goBack}
           icon={<Newspaper size={14} aria-hidden className="shrink-0 text-subtle" />}
           trailing={variant === "page" ? feedActions : undefined}
         />
@@ -5525,7 +5581,7 @@ export function ChatsView(props: {
             ...(liveStartedAtMs === undefined ? {} : { startedAtMs: liveStartedAtMs }),
             ...(threadLocked ? {} : { onStop: () => void stopThreadRun() }),
           };
-    return (
+    return withCurrentTabReference(
       <div
         ref={showPost}
         data-testid="chats-thread-view"
@@ -5780,7 +5836,7 @@ export function ChatsView(props: {
             </div>
           )}
         </div>
-      </div>
+      </div>,
     );
   }
 
@@ -5889,7 +5945,7 @@ export function ChatsView(props: {
           label={channelAgent ? channelAgent.label : nav.channel.name}
           testId="chats-channel"
           titleMark={groupAccessMark(nav.channel, 14)}
-          onBack={variant === "panel" ? goBack : undefined}
+          onBack={conversationSurface ? undefined : goBack}
           icon={
             channelAgent ? (
               <AgentMark presentation={channelAgent.presentation} name={channelAgent.label} />
@@ -6040,7 +6096,7 @@ export function ChatsView(props: {
         {groupSettingsDialog}
       </>
     );
-    return (
+    return withCurrentTabReference(
       <div
         data-testid="chats-channel-view"
         data-variant={variant}
@@ -6113,7 +6169,18 @@ export function ChatsView(props: {
                       setNewThreadPoll(next && { ...next, channelId: nav.channel.id }),
                   },
                 }
-              : {})}
+              : conversationSurface
+                ? {
+                    draft: {
+                      value:
+                        groupLaneDraft?.channelId === nav.channel.id ? groupLaneDraft.composer : "",
+                      onChange: setGroupLaneComposer,
+                      poll:
+                        groupLaneDraft?.channelId === nav.channel.id ? groupLaneDraft.poll : null,
+                      onPollChange: setGroupLanePoll,
+                    },
+                  }
+                : {})}
           />
         ) : (
           <>
@@ -6248,11 +6315,11 @@ export function ChatsView(props: {
             )}
           </>
         )}
-      </div>
+      </div>,
     );
   }
 
-  if (variant === "page") {
+  if (conversationSurface) {
     return (
       <EmptyState data-testid="chats-page-empty" title="Choose a conversation in Chats.">
         {props.onOpenNavigator ? (

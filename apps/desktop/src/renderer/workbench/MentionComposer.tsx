@@ -10,7 +10,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -190,6 +192,9 @@ const COMPOSER_INSET = {
   narrow: "mx-3 mb-3 mt-1",
 } as const;
 
+export type CurrentTabReference = { path: string; label: string };
+export const CurrentTabReferenceContext = createContext<CurrentTabReference | null>(null);
+
 export function MentionComposer(props: {
   testIdPrefix: string;
   composerId: string;
@@ -233,6 +238,8 @@ export function MentionComposer(props: {
   onPollChange?: (poll: ComposerPollDraft | null) => void;
   handle?: Ref<MentionComposerHandle>;
 }) {
+  const currentTab = useContext(CurrentTabReferenceContext);
+  const currentTabReference = props.fileCandidates !== undefined ? currentTab : null;
   const pollDraft = props.onPollChange ? (props.poll ?? null) : null;
   const poll = openPollChoices(pollDraft);
   const draft = useMemo(() => splitComposerDraft(props.value), [props.value]);
@@ -534,6 +541,15 @@ export function MentionComposer(props: {
     },
     [caret, changeText, text],
   );
+
+  const insertCurrentTab = (reference: CurrentTabReference) => {
+    const separator = text && !/\s$/.test(text) ? " " : "";
+    const next = `${text}${separator}${formatChatFileReferenceToken(reference)} `;
+    pendingCaret.current = next.length;
+    setFileStage(null);
+    setMenuOpen(false);
+    changeText(next);
+  };
 
   const chooseFile = useCallback(
     (candidate: FileMentionCandidate) => {
@@ -867,7 +883,26 @@ export function MentionComposer(props: {
         addFiles(files);
       }}
     >
-      {props.above ? <div ref={aboveRef}>{props.above}</div> : null}
+      {props.above || currentTabReference ? (
+        <div ref={aboveRef}>
+          {props.above}
+          {currentTabReference ? (
+            <div className="px-2 pt-2">
+              <button
+                type="button"
+                aria-label={`Reference ${currentTabReference.label}`}
+                title={currentTabReference.label}
+                disabled={locked}
+                className="inline-flex h-6 max-w-full items-center gap-1 rounded-full bg-panel-2 px-2 text-xs text-muted hover:bg-hover hover:text-ink disabled:opacity-40"
+                onClick={() => insertCurrentTab(currentTabReference)}
+              >
+                <span aria-hidden>+</span>
+                <span className="truncate">{currentTabReference.label}</span>
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       {showMenu ? (
         <ul
           ref={menuRef}

@@ -101,6 +101,10 @@ export interface ConnectedTransactionalCollectionProps {
   initialRecordPanelWidth?: number;
   /** A resize of the record panel ended. */
   onRecordPanelWidthChange?(width: number): void;
+  /** The host shows something else at the right of the page, as About. The side panels keep what they hold, out of sight. */
+  suppressRightPanel?: boolean;
+  /** A person opened a side panel, or showed one again: the host gives the right of the page back. */
+  onOpenRightPanel?(): void;
 }
 // How often an open page that shows this computer's copy of a Collection on a
 // server reads it again.
@@ -133,6 +137,8 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     onOpenRecordChange,
     initialRecordPanelWidth,
     onRecordPanelWidthChange,
+    suppressRightPanel,
+    onOpenRightPanel,
     role = "owner",
   } = props;
   const hasListingIcon = Object.hasOwn(props, "icon");
@@ -610,6 +616,8 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     onNotice: (message, undo) => onNotice?.(message, undo),
     onOpenFile,
     onOpenScheduleSettings,
+    suppressRightPanel,
+    onOpenRightPanel,
     onOpenFields: governs
       ? () => {
           setHistory(null);
@@ -617,10 +625,15 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
         }
       : undefined,
   });
+  const openRightPanel = useRef(onOpenRightPanel);
+  openRightPanel.current = onOpenRightPanel;
   // History and the ⚡ panel share the side panel. Automations closes before History opens, and keeps its place
   // if the person keeps a draft there. History closes when Automations opens.
   const openHistory = (focus: boolean) =>
-    automations.toggle.close(() => setHistory({ focus, opened: ++historyOpens.current }));
+    automations.toggle.close(() => {
+      setHistory({ focus, opened: ++historyOpens.current });
+      openRightPanel.current?.();
+    });
   useLayoutEffect(() => {
     if (automations.toggle.open) setHistory(null);
   }, [automations.toggle.open]);
@@ -929,6 +942,8 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           onOpenRecordChange={onOpenRecordChange}
           initialRecordPanelWidth={initialRecordPanelWidth}
           onRecordPanelWidthChange={onRecordPanelWidthChange}
+          suppressRightPanel={suppressRightPanel}
+          onOpenRightPanel={onOpenRightPanel}
           fieldMarks={automations.fieldMarks}
           onNotice={(message) => onNotice?.(message)}
           activeView={views?.active ?? null}

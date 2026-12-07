@@ -178,6 +178,39 @@ it("shows every eligible unread, running, and selected chat in the collapsed scr
   );
 });
 
+it("routes primary click, middle-click and menu actions to the selected destination", async () => {
+  directMessages();
+  const props = input({
+    chats: [group("launch", "Launch", 0)],
+    activeSidePanePath: chatTabPath({ kind: "channel", id: "launch" }),
+    onOpenInTab: vi.fn(),
+    onOpenBeside: vi.fn(),
+  });
+  await renderSection(props);
+  const row = screen.getByRole("button", { name: "Launch" });
+  expect(row.getAttribute("aria-current")).toBe("page");
+  const nav = expect.objectContaining({
+    level: "channel",
+    channel: expect.objectContaining({ id: "launch" }),
+  });
+
+  fireEvent.click(row);
+  fireEvent(row, new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
+  expect(props.onOpenChat).toHaveBeenCalledExactlyOnceWith(nav);
+  expect(props.onOpenInTab).toHaveBeenCalledExactlyOnceWith(nav);
+
+  fireEvent.contextMenu(row, { clientX: 20, clientY: 50 });
+  let menu = screen.getByRole("menu", { name: "Launch" });
+  fireEvent.click(within(menu).getByRole("menuitem", { name: "Open beside" }));
+  expect(props.onOpenBeside).toHaveBeenCalledExactlyOnceWith(nav);
+
+  fireEvent.click(screen.getByRole("button", { name: "More actions for Launch" }));
+  menu = screen.getByRole("menu", { name: "Launch" });
+  fireEvent.click(within(menu).getByRole("menuitem", { name: "Open in tab" }));
+  expect(props.onOpenInTab).toHaveBeenCalledTimes(2);
+  expect(props.onOpenChat).toHaveBeenCalledTimes(1);
+});
+
 it("keeps rows in place until both the pointer and keyboard focus leave the section", async () => {
   directMessages();
   const props = input({ chats: [group("a", "First"), group("b", "Second")] });

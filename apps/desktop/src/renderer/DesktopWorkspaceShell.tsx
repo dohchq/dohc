@@ -117,7 +117,7 @@ import {
 } from "./shell/lazyViews";
 import type { AppOpenCollection, AppViewNotices } from "./AppView";
 import { IslandArrival } from "./IslandArrival";
-import { ShellAboutRail, type AboutSearchHit } from "./shell/ShellAboutRail";
+import { ShellAboutRail, type AboutSearchHit, type SidePaneChat } from "./shell/ShellAboutRail";
 import { FileCommentsReader } from "./workbench/FileCommentsReader";
 import { onFileCommentRequest } from "./workbench/fileComments";
 import { ShellSidePanel } from "./shell/ShellSidePanel";
@@ -255,7 +255,7 @@ import {
 } from "./commands/commandRows";
 import { QuickOpenPalette } from "./QuickOpenPalette";
 import { FileInspector } from "./FileInspector";
-import { fileKindForPath, HTML_FILE_KIND } from "@dohc/workspace-contracts/kinds";
+import { fileDisplayName, fileKindForPath, HTML_FILE_KIND } from "@dohc/workspace-contracts/kinds";
 import type { HeadingTarget, ScrollTarget } from "./MarkdownView";
 import { preloadMarkdownEditor } from "./editor/LazyMarkdownEditor";
 import {
@@ -428,7 +428,12 @@ import { WhatsNewPage } from "./workbench/WhatsNewPage";
 import { openUnseenWhatsNewOnce } from "./whatsNew";
 import { ProposalReviewDialog, proposerName } from "./workbench/ProposalReviewDialog";
 // Type-only: erased at compile time, so the ChatsView chunk stays lazy.
-import type { ChatErrorNotice, ChatsInvitation, JoinedGroupLevels } from "./workbench/ChatsView";
+import type {
+  ChatErrorNotice,
+  ChatsInvitation,
+  ChatsNav,
+  JoinedGroupLevels,
+} from "./workbench/ChatsView";
 import {
   INVITATION_WAIT_MS,
   invitationOutcome,
@@ -1441,6 +1446,11 @@ function WorkspaceShell(props: {
     nonce: number;
     path: string;
     workspaceId: string;
+  } | null>(null);
+  const [sidePaneChatState, setSidePaneChatState] = useState<{
+    workspaceId: string;
+    path: string;
+    openNonce: number;
   } | null>(null);
   const clearSharingFocus = useCallback(() => setSharingFocus(null), []);
   // Keeps the row to scroll to, and drops the open the view has taken.
@@ -4809,6 +4819,11 @@ function WorkspaceShell(props: {
         showTabLimitError(allTabs(current).length, "open another tab");
         return false;
       }
+      if (parseTab(path).kind === "chat") {
+        setSidePaneChatState((currentSidePane) =>
+          currentSidePane?.path === path ? null : currentSidePane,
+        );
+      }
       clearTabLimitError();
       preloadViewForTab(path);
       const recorded = recent ? recordRecentFile(next, path) : next;
@@ -5515,6 +5530,19 @@ function WorkspaceShell(props: {
     [mutateWb, workspaceId],
   );
   const clearAboutFocusSection = useCallback(() => setAboutFocusSection(null), []);
+  const closeAboutRail = useCallback(() => {
+    mutateWb((state) => (state.aboutVisible ? { ...state, aboutVisible: false } : state));
+  }, [mutateWb]);
+  const activeSidePaneChat =
+    sidePaneChatState !== null &&
+    sidePaneChatState.workspaceId === workspaceId &&
+    !(shareView && !membershipView)
+      ? sidePaneChatState
+      : null;
+  const sidePaneChatPath = activeSidePaneChat?.path ?? null;
+  const closeSidePaneChat = useCallback(() => {
+    setSidePaneChatState(null);
+  }, []);
   // Opening it again goes to the open tab, in any group.
   const openVersionsTab = useCallback(() => {
     openVirtualTab(VERSIONS_TAB_PATH, false, openTabOnce);
@@ -5560,7 +5588,15 @@ function WorkspaceShell(props: {
         ),
       ),
     paths: chatPaths,
-    activePaths: wb.editorGroups.flatMap((group) => (group.activeTab ? [group.activeTab] : [])),
+    sidePanePath: sidePaneChatPath,
+    onSidePaneGone: (path) =>
+      setSidePaneChatState((current) =>
+        current?.workspaceId === workspaceId && current.path === path ? null : current,
+      ),
+    activePaths: [
+      ...wb.editorGroups.flatMap((group) => (group.activeTab ? [group.activeTab] : [])),
+      ...(wb.aboutVisible && sidePaneChatPath ? [sidePaneChatPath] : []),
+    ],
     enabled: chatsAvailable,
     agents: settingsAgents,
     channelUnread: workspaceChatUnread,
@@ -5659,6 +5695,44 @@ function WorkspaceShell(props: {
     setChatsThreadRevision((current) => current + 1);
   }, []);
   const openChatsNavInTab = chatEditors.open;
+  const openChatsNavInSidePane = useCallback(
+    (nav: ChatsNav) => {
+      const path = chatEditors.prepare(nav);
+      if (path === CHATS_TAB_PATH) {
+        openChatsNavInTab(nav);
+        return;
+      }
+      setSearchChatTarget(null);
+      setAboutFocusSection(null);
+      setSidePaneChatState((current) => ({
+        workspaceId,
+        path,
+        openNonce: (current?.openNonce ?? 0) + 1,
+      }));
+      mutateWb((state) => {
+        let next = state.aboutVisible ? state : { ...state, aboutVisible: true };
+        for (const group of next.editorGroups) {
+          if (group.tabs.some((tab) => tab.path === path)) {
+            next = closeTab(next, group.id, path);
+          }
+        }
+        return next;
+      });
+    },
+    [chatEditors, mutateWb, openChatsNavInTab, workspaceId],
+  );
+  const chatsOpenIn = props.userSettings?.settings.chats.openIn ?? "tab";
+  const openChatsNavFromSidebar =
+    chatsOpenIn === "side-pane" ? openChatsNavInSidePane : openChatsNavInTab;
+  const openSidePaneChatInTab = useCallback(() => {
+    if (!activeSidePaneChat) return;
+    const entryNav = chatEditors.get(activeSidePaneChat.path).nav;
+    if (entryNav) {
+      openChatsNavInTab(entryNav);
+    } else {
+      openVirtualTab(activeSidePaneChat.path);
+    }
+  }, [activeSidePaneChat, chatEditors, openChatsNavInTab, openVirtualTab]);
   useChatDispatchNotices(
     workspaceId,
     workspaceIsReady,
@@ -6690,10 +6764,10 @@ function WorkspaceShell(props: {
     [appFolders, mutateWb, pinnedRoots, setAppPinned, unpinFromSidebar],
   );
   const openPathBeside = useCallback(
-    (tabPath: string) => {
+    (tabPath: string, explicitSourceGroupId?: string) => {
       const current = wbRef.current;
       const openWorkspaceId = workspaceId;
-      const sourceGroupId = current.activeEditorGroup;
+      const sourceGroupId = explicitSourceGroupId ?? current.activeEditorGroup;
       const sourceIndex = current.editorGroups.findIndex((group) => group.id === sourceGroupId);
       if (sourceIndex === -1) return;
       const focus = editorFocus(current);
@@ -6725,6 +6799,11 @@ function WorkspaceShell(props: {
             showTabLimitError(openTabCount, "open another tab");
           }
           return;
+        }
+        if (parsed.kind === "chat") {
+          setSidePaneChatState((currentSidePane) =>
+            currentSidePane?.path === tabPath ? null : currentSidePane,
+          );
         }
         invalidateDeferredFileOpensForTabTransition(live, next, requestSequencesAtIssue);
         clearTabLimitError();
@@ -9136,7 +9215,10 @@ function WorkspaceShell(props: {
             personalRosterHolds: (id) => personalRoster?.some((a) => a.agentId === id) ?? null,
           }}
           activeChatPath={focusedTabPath}
-          onOpenChat={openChatsNavInTab}
+          activeSidePanePath={wb.aboutVisible ? sidePaneChatPath : null}
+          onOpenChat={openChatsNavFromSidebar}
+          onOpenInTab={openChatsNavInTab}
+          onOpenBeside={openChatsNavInSidePane}
           onOpenAllChats={openChatsTab}
         />
       ) : undefined,
@@ -9150,10 +9232,70 @@ function WorkspaceShell(props: {
       settingsAgents,
       personalRoster,
       focusedTabPath,
+      wb.aboutVisible,
+      sidePaneChatPath,
+      openChatsNavFromSidebar,
       openChatsNavInTab,
+      openChatsNavInSidePane,
       openChatsTab,
     ],
   );
+  const currentTabReference = useMemo(() => {
+    if (!activeDocumentPath) return null;
+    const label = tabLabels.get(activeDocumentPath) ?? fileDisplayName(activeDocumentPath);
+    return { path: activeDocumentPath, label };
+  }, [activeDocumentPath, tabLabels]);
+  const sidePaneChatTab = activeSidePaneChat ? parseTab(activeSidePaneChat.path) : null;
+  const sidePaneChatCanMount =
+    activeSidePaneChat !== null &&
+    sidePaneChatTab?.kind === "chat" &&
+    !chatPaths.includes(activeSidePaneChat.path) &&
+    (chatsAvailable ||
+      sidePaneChatTab.target.kind === "dm" ||
+      sidePaneChatTab.target.kind === "new");
+  const sidePaneChatEntry =
+    activeSidePaneChat && sidePaneChatCanMount ? chatEditors.get(activeSidePaneChat.path) : null;
+  const sidePaneChat: SidePaneChat | null =
+    activeSidePaneChat && sidePaneChatCanMount && sidePaneChatEntry
+      ? {
+          path: activeSidePaneChat.path,
+          title: chatEditors.titles.get(activeSidePaneChat.path) ?? "Conversation",
+          openNonce: activeSidePaneChat.openNonce,
+          onOpenInTab: openSidePaneChatInTab,
+          onClose: closeSidePaneChat,
+          renderContent: () => (
+            <div className="flex min-h-0 flex-1 flex-col">
+              {agentsRestricted ? (
+                <RestrictedAgentsBand
+                  asking={workspaceTrust.asking}
+                  onTrust={() => void trustWorkspace()}
+                />
+              ) : null}
+              <PreloadableFallback
+                fallback={<PendingState layout="panel" label="Loading Chats…" />}
+              >
+                <LazyChatsView
+                  key={`${workspaceId}:${activeSidePaneChat.path}:${sidePaneChatEntry.generation}:${sidePaneChatEntry.revision}`}
+                  {...chatsViewProps}
+                  cachedOverview={sidebarCache.chats}
+                  onOverviewSnapshot={saveChatsSidebarSnapshot}
+                  viewCache={chatViewCacheRef.current}
+                  onNavChange={sidePaneChatEntry.onNavChange}
+                  onNavCommand={sidePaneChatEntry.onNavCommand}
+                  onDraftsChange={sidePaneChatEntry.onDraftsChange}
+                  initialNav={sidePaneChatEntry.nav}
+                  initialDrafts={sidePaneChatEntry.drafts}
+                  editorTabPath={activeSidePaneChat.path}
+                  onCloseTab={closeSidePaneChat}
+                  currentTabReference={currentTabReference}
+                  variant="panel"
+                  sidePane
+                />
+              </PreloadableFallback>
+            </div>
+          ),
+        }
+      : null;
   const sharingFocusGroupId =
     wb.editorGroups.find(
       (group) => group.id === wb.activeEditorGroup && group.activeTab === SHARING_TAB_PATH,
@@ -9264,6 +9406,7 @@ function WorkspaceShell(props: {
   const [storeDetailsOpen, setStoreDetailsOpen] = useState(false);
   useEffect(() => {
     setStoreDetailsOpen(false);
+    setSidePaneChatState(null);
     cancelPendingShare();
     openAppReviewRef.current = null;
     pausedAppReviewRef.current = null;
@@ -10434,6 +10577,8 @@ function WorkspaceShell(props: {
                             <main className="relative flex min-w-0 flex-1 flex-col bg-bg">
                               <EditorGroupLayout
                                 groups={wb.editorGroups.map((editorGroup, groupIndex) => {
+                                  const isRightmostGroup =
+                                    groupIndex === wb.editorGroups.length - 1;
                                   const tabPath = editorGroup.activeTab;
                                   const tab = editorGroup.tabs.find(
                                     (candidate) => candidate.path === tabPath,
@@ -11121,6 +11266,14 @@ function WorkspaceShell(props: {
                                                               setRecordPanelWidth(state, width),
                                                             )
                                                           }
+                                                          suppressRightPanel={
+                                                            wb.aboutVisible && isRightmostGroup
+                                                          }
+                                                          onOpenRightPanel={
+                                                            isRightmostGroup
+                                                              ? closeAboutRail
+                                                              : undefined
+                                                          }
                                                           onFormCreated={(appRoot) => {
                                                             void refreshFiles().catch((error) =>
                                                               reportShellError(
@@ -11198,6 +11351,14 @@ function WorkspaceShell(props: {
                                                           mutateWb((state) =>
                                                             setRecordPanelWidth(state, width),
                                                           )
+                                                        }
+                                                        suppressRightPanel={
+                                                          wb.aboutVisible && isRightmostGroup
+                                                        }
+                                                        onOpenRightPanel={
+                                                          isRightmostGroup
+                                                            ? closeAboutRail
+                                                            : undefined
                                                         }
                                                         renderRecordBody={
                                                           tab && editorCallbacks
@@ -11464,6 +11625,9 @@ function WorkspaceShell(props: {
                                         onOpenApp={openAppTab}
                                         siteRoot={siteRoot}
                                         onShowSource={() => showPathInExplorer(siteRoot, true)}
+                                        onOpenSourceBeside={(sourcePath) =>
+                                          openPathBeside(sourcePath, groupId)
+                                        }
                                         sharedView={!!shareView}
                                         onShareSite={(target) =>
                                           openShareDialog({
@@ -11546,6 +11710,7 @@ function WorkspaceShell(props: {
                                 accessContext={aboutAccessContext}
                                 focusSection={aboutFocusSection}
                                 onFocusSectionHandled={clearAboutFocusSection}
+                                sidePaneChat={sidePaneChat}
                               />
                             ) : activeDocumentPath &&
                               fileKindForPath(activeDocumentPath).displayKind === "markdown" ? (

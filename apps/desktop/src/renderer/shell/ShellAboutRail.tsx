@@ -1,4 +1,5 @@
-import { memo, useState, type ComponentProps } from "react";
+import { PanelsTopLeft, X } from "lucide-react";
+import { memo, useState, type ComponentProps, type ReactNode } from "react";
 import type {
   ChatThreadRecord,
   SyncStatusResult,
@@ -9,6 +10,8 @@ import { PreloadableFallback } from "../preloadableLazy";
 import { AboutRail } from "../workbench/AboutRail";
 import { isHistoryPaused } from "../workbench/EngineHistory";
 import { PendingState } from "../ui/PendingState";
+import { IconButton } from "../ui/controls";
+import { SegmentedControl } from "../ui/SegmentedControl";
 import { parseTab, setAboutWidth, type WorkbenchState } from "../workbench/workbenchState";
 import { useAboutConversation } from "../workbench/aboutConversation";
 import { chatsOffCopy } from "./capabilityOffCopy";
@@ -34,6 +37,19 @@ export type AboutSearchHit = {
   // stops showing its thread, so it never hides the tab's own About after.
   read: boolean;
 };
+
+export type SidePaneChat = {
+  path: string;
+  title: string;
+  openNonce: number;
+  onOpenInTab: () => void;
+  onClose: () => void;
+  renderContent: () => ReactNode;
+};
+
+function SidePaneConversation({ renderContent }: Pick<SidePaneChat, "renderContent">) {
+  return renderContent();
+}
 
 // The right side panel: About the active file or conversation. Every input is
 // state or a stable callback, so a shell render that changes none of them
@@ -71,6 +87,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
   // A page's strip asks About to open its Access or Comments.
   focusSection?: LinkedChatsPanelProps["focusSection"];
   onFocusSectionHandled?: LinkedChatsPanelProps["onFocusSectionHandled"];
+  sidePaneChat?: SidePaneChat | null;
 }) {
   const {
     wb,
@@ -101,6 +118,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
     accessContext,
     focusSection,
     onFocusSectionHandled,
+    sidePaneChat,
   } = props;
   // A conversation tab's page says what About shows for it. A shared view
   // has no conversations, so its About stays on files. A chat search hit
@@ -109,13 +127,46 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
   // and the file panel reads it once.
   const showsSearchHit = searchChatTarget !== null && searchChatTarget.tab === focusedTabPath;
   const pendingHit = showsSearchHit && !searchChatTarget.read ? searchChatTarget : null;
+  const sectionRequest =
+    focusSection?.workspaceId === workspaceId && focusSection.path === activeDocumentPath
+      ? `${focusSection.path}:${focusSection.id}:${focusSection.nonce}`
+      : null;
+  const openRequest = sidePaneChat
+    ? `${workspaceId}:${sidePaneChat.path}:${sidePaneChat.openNonce}`
+    : null;
+  const [rail, setRail] = useState<{
+    mode: "conversation" | "about";
+    openRequest: string | null;
+    sectionRequest: string | null;
+    pendingHit: AboutSearchHit | null;
+  }>({ mode: "about", openRequest: null, sectionRequest: null, pendingHit: null });
+  if (
+    rail.openRequest !== openRequest ||
+    rail.sectionRequest !== sectionRequest ||
+    rail.pendingHit !== pendingHit
+  ) {
+    const aboutRequested =
+      (sectionRequest !== null && rail.sectionRequest !== sectionRequest) ||
+      (pendingHit !== null && rail.pendingHit !== pendingHit);
+    const mode =
+      openRequest === null || aboutRequested
+        ? "about"
+        : openRequest !== rail.openRequest
+          ? "conversation"
+          : rail.mode;
+    setRail({ mode, openRequest, sectionRequest, pendingHit });
+  }
+  const showingConversation = sidePaneChat != null && rail.mode === "conversation";
   const tab = parseTab(focusedTabPath);
   const conversationTab =
     !shareView &&
     !showsSearchHit &&
     tab?.kind === "chat" &&
     (tab.target.kind === "channel" || tab.target.kind === "dm");
-  const published = useAboutConversation(workspaceId, conversationTab ? focusedTabPath : null);
+  const published = useAboutConversation(
+    workspaceId,
+    conversationTab && !showingConversation ? focusedTabPath : null,
+  );
   const conversation = conversationTab ? published : null;
   const [conversationSections, setConversationSections] = useState(CONVERSATION_SECTIONS_OPEN);
   const loading = <PendingState layout="panel" label="Loading About…" />;
@@ -123,11 +174,48 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
     <AboutRail
       width={wb.aboutWidth}
       onWidthChange={(width) => mutateWb((state) => setAboutWidth(state, width))}
+      {...(sidePaneChat ? { label: "Side pane" } : {})}
     >
-      {/* About island: a crash here stays contained; switching workspace
-          tab clears the failure. */}
-      <ErrorBoundary scope="rail" resetKeys={[focusedTabPath]}>
-        {!captureAvailable && !shareView ? (
+      {sidePaneChat ? (
+        <div className="flex shrink-0 items-center gap-1 border-b border-line px-2 py-1.5">
+          <SegmentedControl
+            label="Side pane"
+            value={rail.mode}
+            options={[
+              { value: "conversation", label: "Conversation" },
+              { value: "about", label: "About" },
+            ]}
+            onChange={(mode) => setRail((current) => ({ ...current, mode }))}
+          />
+          <div className="ml-auto flex items-center gap-1">
+            <IconButton
+              aria-label="Open in tab"
+              title="Open in tab"
+              onClick={sidePaneChat.onOpenInTab}
+            >
+              <PanelsTopLeft size={14} aria-hidden />
+            </IconButton>
+            <IconButton
+              aria-label="Close conversation"
+              title={`Close ${sidePaneChat.title}`}
+              onClick={sidePaneChat.onClose}
+            >
+              <X size={14} aria-hidden />
+            </IconButton>
+          </div>
+        </div>
+      ) : null}
+      <ErrorBoundary
+        key={rail.mode}
+        scope="rail"
+        resetKeys={[focusedTabPath, sidePaneChat?.path ?? null]}
+      >
+        {showingConversation ? (
+          <SidePaneConversation
+            key={`${workspaceId}:${sidePaneChat.path}`}
+            renderContent={sidePaneChat.renderContent}
+          />
+        ) : !captureAvailable && !shareView ? (
           !captureDecided ? (
             loading
           ) : activeDocumentPath ? (
