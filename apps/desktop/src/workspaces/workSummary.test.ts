@@ -141,6 +141,23 @@ describe("finalizeWorkSummary", () => {
     expect(h.store.read("island", 0)).toEqual([{ id: 1, kind: "page", by: "agent", first: true }]);
   });
 
+  it("leaves out each app's own pages, matched on whole folder names", async () => {
+    const h = harness();
+    h.db.exec("INSERT INTO local_app_roots VALUES('tools',1,'unconnected','p2')");
+    h.turnOn();
+    h.store.setSwitch("tools", true, 1, nextDay(dayKey(DAY0)));
+    h.days.set(dayKey(at(1)), [
+      h.page("island/README.md", 0, 900, [ana]),
+      h.page("islands.md", 0, 900, [anasAgent]),
+    ]);
+    await h.finalize(at(2));
+    expect(h.store.read("island", 0)).toEqual([{ id: 1, kind: "page", by: "agent", first: true }]);
+    expect(h.store.read("tools", 0)).toEqual([
+      { id: 1, kind: "page", by: "person", first: true },
+      { id: 2, kind: "page", by: "agent", first: true },
+    ]);
+  });
+
   it("keeps three waiting, firsts before the newest, and numbers only those it keeps", async () => {
     const h = harness();
     h.turnOn();

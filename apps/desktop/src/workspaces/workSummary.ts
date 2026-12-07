@@ -64,14 +64,14 @@ export async function finalizeWorkSummary(deps: {
   signal: AbortSignal;
 }): Promise<void> {
   const today = dayKey(deps.now);
-  const pages = new Map<string, Promise<string[]>>();
+  const pages = new Map<string, Promise<[path: string, by: WorkBy][]>>();
   let folders: Promise<readonly string[]> | undefined;
   const pagesOn = (day: string) => {
     const known = pages.get(day);
     if (known) return known;
     const read = (async () => {
       const outside = await (folders ??= deps.collectionFolders());
-      const found = new Set<string>();
+      const found: [string, WorkBy][] = [];
       for (const page of await deps.readDay(dayStart(day), dayStart(day, 1))) {
         if (
           page.authors === null ||
@@ -83,16 +83,21 @@ export async function finalizeWorkSummary(deps: {
           continue;
         const bys = new Set(page.authors.map((authors) => workBy(authors, deps.me)));
         const [by] = bys;
-        if (bys.size === 1 && by) found.add(`page/${by}`);
+        if (bys.size === 1 && by) found.push([page.path, by]);
       }
-      return [...found];
+      return found;
     })();
     pages.set(day, read);
     return read;
   };
   for (const root of deps.store.pending()) {
     for (let day = root.day; day < today; day = nextDay(day)) {
-      const present = new Set(await pagesOn(day));
+      // An app's own pages are not work it can see.
+      const present = new Set(
+        (await pagesOn(day))
+          .filter(([path]) => !path.startsWith(`${root.appRoot}/`))
+          .map(([, by]) => `page/${by}`),
+      );
       deps.signal.throwIfAborted();
       for (const by of deps.store.marks(day)) present.add(`app/${by}`);
       const picks = pickDay(present, deps.store.seenPairs(root.appRoot));
