@@ -864,6 +864,8 @@ describe("dirty tab close boundaries", () => {
     });
 
     await waitFor(() => expect(within(right).getByTestId("tab-a.md")).toBeTruthy());
+    expect(within(right).getByTestId("tab-b.md").dataset.active).toBe("true");
+    expect(within(right).getByTestId("tab-a.md").dataset.active).toBeUndefined();
     expect(screen.getAllByRole("region", { name: /^Editor group / })).toHaveLength(2);
   });
 

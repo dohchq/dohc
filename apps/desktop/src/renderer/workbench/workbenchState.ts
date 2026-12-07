@@ -806,10 +806,14 @@ export function openTabBeside(
       tabs: [...group.tabs, { path: openedPath }],
     }));
   }
+  if (focus === "preserve") {
+    return replaceGroup(next, targetId, (group) =>
+      group.activeTab !== null ? group : { ...group, activeTab: openedPath },
+    );
+  }
   next = replaceGroup(next, targetId, (group) =>
     group.activeTab === openedPath ? group : { ...group, activeTab: openedPath },
   );
-  if (focus === "preserve") return next;
   return next.activeEditorGroup === targetId ? next : { ...next, activeEditorGroup: targetId };
 }
 
