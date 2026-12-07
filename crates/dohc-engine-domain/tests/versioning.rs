@@ -769,7 +769,7 @@ fn day_pages_follow_renames_and_drop_pages_that_sync_touched() {
     bootstrap(&mut store);
     let body = "a".repeat(400);
     let credited = r#"[{"humanId":"owner","humanName":"Owner","kind":"human"}]"#;
-    let (grown_1, grown_501, grown_502) = ("g".repeat(1), "g".repeat(501), "g".repeat(502));
+    let (grown_1, grown_501, grown_502) = ("g".to_string(), "g".repeat(501), "g".repeat(502));
     let (collab_10, collab_510, collab_511) = ("c".repeat(10), "c".repeat(510), "c".repeat(511));
     {
         let mut vt = VersionedTextStore::new(&mut store);
