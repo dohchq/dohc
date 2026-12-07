@@ -295,7 +295,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
       `Coin's on ${where}. The gull paid in paper: a chart piece, the sea past the islet.`,
       "It'll be hungry a while now. Mind your shiny things.",
     ],
-    chart: "The sea past the islet, and a mark: here.",
+    chart: "The sea past the islet, and Wren's mark out east of it: here.",
   },
   {
     read: "A plank in the hearth and a map on the shelf. Wren's note: bank the hearth.",
