@@ -27,6 +27,7 @@ describe("AppAccessSummary work summary", () => {
     expect(row.textContent).toContain("Work summary");
     expect(row.textContent).toContain("New");
     expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.queryByText("No workspace data")).toBeNull();
     expect(screen.getByTestId("app-access-boundary").textContent).toBe(
       "No workspace files. Sees a daily work summary.",
     );
@@ -45,10 +46,27 @@ describe("AppAccessSummary work summary", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     await userEvent.click(toggle);
     expect(onChange).toHaveBeenCalledExactlyOnceWith(true);
+    // Changed source that drops it: the approved version keeps it, and its switch.
+    rerender(
+      <AppAccessSummary
+        capabilities={[]}
+        approved={[]}
+        approvedWorkSummary
+        workSummarySwitch={{ on: true, busy: false, onChange }}
+        failed={false}
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("app-access-work-summary").textContent).toContain(
+      "The approved version sees it until you approve the changes.",
+    );
+    await userEvent.click(screen.getByRole("switch", { name: "Work summary" }));
+    expect(onChange).toHaveBeenLastCalledWith(false);
     rerender(
       <AppAccessSummary capabilities={[]} approved={null} failed={false} onRetry={vi.fn()} />,
     );
     expect(screen.queryByTestId("app-access-work-summary")).toBeNull();
+    expect(screen.getByText("No workspace data")).toBeTruthy();
   });
 });
 

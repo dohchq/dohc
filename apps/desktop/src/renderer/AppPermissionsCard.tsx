@@ -249,7 +249,16 @@ function NewMark() {
 
 export type WorkSummarySwitch = { on: boolean; busy: boolean; onChange(on: boolean): void };
 
-function WorkSummaryRow({ added, control }: { added: boolean; control: WorkSummarySwitch | null }) {
+function WorkSummaryRow({
+  added,
+  ending,
+  control,
+}: {
+  added: boolean;
+  /** Only the approved version asks for it. */
+  ending: boolean;
+  control: WorkSummarySwitch | null;
+}) {
   const id = useId();
   return (
     <div
@@ -263,8 +272,9 @@ function WorkSummaryRow({ added, control }: { added: boolean; control: WorkSumma
         </span>
         {added ? <NewMark /> : null}
         <span className="block text-muted">
-          Each day, whether you or your agent worked on a page or an app. Never which one or what
-          changed.
+          {ending
+            ? "The approved version sees it until you approve the changes."
+            : "Each day, whether you or your agent worked on a page or an app. Never which one or what changed."}
         </span>
       </span>
       {control ? (
@@ -531,7 +541,7 @@ export function AppAccessSummary({
                   const access = accessOf(capability, approved);
                   return <AccessRows key={access.key} access={access} />;
                 })
-              ) : (
+              ) : workSummary ? null : (
                 <div className="grid grid-cols-[14px_minmax(0,1fr)] items-center gap-x-2 px-3">
                   <Table2 size={14} aria-hidden className="text-muted" />
                   <span className="text-[13px] text-muted">No workspace data</span>
@@ -545,8 +555,12 @@ export function AppAccessSummary({
                   shared={onServer}
                 />
               ))}
-              {workSummary ? (
-                <WorkSummaryRow added={approvedWorkSummary === false} control={workSummarySwitch} />
+              {workSummary || workSummarySwitch ? (
+                <WorkSummaryRow
+                  added={approvedWorkSummary === false}
+                  ending={!workSummary}
+                  control={workSummarySwitch}
+                />
               ) : null}
             </div>
             <p

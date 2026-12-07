@@ -1661,7 +1661,8 @@ function PublicationDialog(
     : !needsCandidate && approval
       ? !!approval.workSummary
       : !!localCandidate?.workSummary;
-  const shownSummary = !needsCandidate && versionId === "main" ? approval?.workSummary : undefined;
+  // The approved build keeps its access while changed source waits, so its switch stays too.
+  const shownSummary = versionId === "main" ? approval?.workSummary : undefined;
   // Turning it on grants access, so the switch moves only once main confirms.
   const workSummarySwitch = shownSummary
     ? {

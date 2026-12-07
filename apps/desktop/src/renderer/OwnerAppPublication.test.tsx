@@ -158,6 +158,7 @@ const api = {
   retryPhoneApp: vi.fn(async () => undefined),
   onLocalAppsChanged: vi.fn((_listener: (event: { workspaceId: string }) => void) => () => {}),
   appPreview: vi.fn(async (_request: unknown): Promise<AppPreviewResult> => ({ kind: "opened" })),
+  setAppWorkSummary: vi.fn(async (_request: unknown) => undefined),
 };
 const previewIdOf = (index: number) =>
   (api.appPreview.mock.calls[index]![0] as { previewId: string }).previewId;
@@ -1452,6 +1453,34 @@ describe("owner app publication", () => {
       await userEvent.setup().click(approveButton());
       await waitFor(() => expect(dialog()).toBeNull());
       expect(actions("approve")).toHaveLength(1);
+    });
+
+    it("keeps the work summary's Off switch while changed source waits, even when it drops the key", async () => {
+      for (const asks of [true, false]) {
+        const answers = local([{ ...localRow, workSummary: { on: true } }], {
+          revision: "e".repeat(64),
+        });
+        api.publishOwnerApp.mockImplementation(async (request) => {
+          const result = await answers(request);
+          return request.action === "prepareLocal" && asks
+            ? { ...result, workSummary: true }
+            : result;
+        });
+        const view = renderLocal();
+        await openLocal();
+        await ready();
+        const toggle = screen.getByRole("switch", { name: "Work summary" });
+        expect(toggle.getAttribute("aria-checked")).toBe("true");
+        await userEvent.setup().click(toggle);
+        await waitFor(() =>
+          expect(api.setAppWorkSummary).toHaveBeenLastCalledWith({
+            workspaceId: "ws-trip",
+            appRoot: "trip",
+            on: false,
+          }),
+        );
+        view.unmount();
+      }
     });
 
     it("keeps an unconfirmed removal distinct from success and retries at its ending revision", async () => {
