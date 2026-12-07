@@ -320,6 +320,8 @@ function App() {
     crateKey: "",
     crateLog: null as Opened[] | null,
     blocked: null as string | null,
+    // The open crate's wrong move the keeper last named.
+    wrong: null as string | null,
     seen: new Map<number, string>(),
     // The last bottle's card is put away; the first crate waits for that.
     shelved: false,
@@ -519,10 +521,17 @@ function App() {
           const kind = kindOf(WORLD, write.word);
           audio.current?.voice(voiceOf(kind.name, kind.flags));
         }
-        // A change off screen pulls the camera toward it for a moment, unless it's looking right at something.
+        // A change off screen pulls the camera toward it for a moment, unless it's looking right at something. An open
+        // crate's piece is the puzzle, so the view looks right at each change to it that isn't in your hands.
         const far = Math.hypot(step.to.x - state.camera.x, step.to.y - state.camera.y) > 150;
         const held = state.focus?.full && g.now < state.focus.until;
-        if (far && !held) state.focus = { x: step.to.x, y: step.to.y, until: g.now + 1400 };
+        const piece =
+          step.motion !== "hop" &&
+          step.motion !== "toss" &&
+          !!state.crates?.open &&
+          !!state.crates.out?.pieces.includes(write.line);
+        if (piece || (far && !held))
+          state.focus = { x: step.to.x, y: step.to.y, until: g.now + 1400, full: piece };
         // Something you did makes a reaction still waiting about the moment before old news. A note that this
         // very change came from outside the island isn't old.
         if (write.law === "visitor")
@@ -1036,6 +1045,21 @@ function App() {
       }
     if (now.blocked && now.blocked !== state.blocked) say(now.blocked, true);
     state.blocked = now.blocked;
+    const opened = now.open ? now.out : null;
+    const wrong = opened
+      ? (CRATE_LINES[opened.crate - 1]!.wrong?.(
+          opened.pieces.map((line) => settled.line(line)),
+          settled,
+        ) ?? null)
+      : null;
+    if (wrong && wrong !== state.wrong) {
+      say(wrong, true);
+      // The view stays on the piece that went wrong while the keeper says why.
+      const g = game.current;
+      const at = g?.shown.find((shown) => shown.line === opened!.pieces[goalOf(opened!).index]);
+      if (g && at) state.focus = { x: at.x, y: at.y, until: g.now + readMs(wrong), full: true };
+    }
+    state.wrong = wrong;
     // The pieces stay out for a keep's beat, the last one's turn west included; the first crate waits for the bottles'
     // list to be put away.
     const beat = performance.now() >= state.tideAfter && !state.lookWest && !state.listAfter;
@@ -1112,10 +1136,8 @@ function App() {
     if (out && state.crates?.open) {
       const lines = CRATE_LINES[out.crate - 1]!;
       const island = g.island;
-      const stuck = lines.stuck?.(
-        out.pieces.map((line) => island.line(line)),
-        island,
-      );
+      const pieces = out.pieces.map((line) => island.line(line));
+      const stuck = lines.stuck?.(pieces, island) ?? lines.wrong?.(pieces, island);
       if (stuck) return say(stuck, true);
       const hints = lines.hints;
       say(hints[Math.min(state.hint, hints.length - 1)]!, true);

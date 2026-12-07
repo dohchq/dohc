@@ -198,6 +198,8 @@ export interface CrateLines {
   readonly chart: string;
   // A hint that reads the island, said ahead of the others while it applies.
   readonly stuck?: (pieces: readonly (Thing | undefined)[], island: Island) => string | null;
+  // Why a tempting move went wrong, said as soon as the island shows it, and by H after any stuck line.
+  readonly wrong?: (pieces: readonly (Thing | undefined)[], island: Island) => string | null;
 }
 
 const PLACE_NAMES: Readonly<Record<string, string>> = {
@@ -244,15 +246,22 @@ export function cutOff(island: Island): string | null {
 
 const named = (island: Island, thing: Thing | undefined) =>
   thing ? kindOf(island.world, thing.word).name : "";
+// Crate 1's map, out of the nest but written into something else, the way the key got out.
+const mapChanged = (island: Island, map: Thing | undefined) =>
+  !!map && map.where !== "nest" && named(island, map) !== "map";
 
 export const CRATE_LINES: readonly CrateLines[] = [
   {
-    read: "A nest and a map. In the nest. Who packs a nest?",
+    read: "A map in a nest, right where my key was. Who packs a nest?",
     hints: [
       "Look at what the map's sitting in.",
       "Nothing leaves the nest while there's a nest.",
       "No nest, no perch. Make the nest something else.",
     ],
+    stuck: ([, map], island) =>
+      mapChanged(island, map) ? "Write it back to a map. Maps float home." : null,
+    wrong: ([, map], island) =>
+      mapChanged(island, map) ? "Out, but it's no map now. The nest was all that held it." : null,
     solved: (where) => `Map's on ${where}. Not a map: a corner of a chart. Signed W.`,
     chart: "A corner of a chart: this island, signed W.",
   },
@@ -263,12 +272,12 @@ export const CRATE_LINES: readonly CrateLines[] = [
       "Wind on the ledge: what's heavy goes in the bay.",
       "Heavy now, a coin later.",
     ],
-    stuck: ([coin], island) =>
-      coin?.where === "bay-floor"
-        ? "It's on the bay floor. What isn't heavy comes up."
-        : named(island, coin) === "ash"
-          ? "It burned. On the ledge, the fire gets there before the wind."
-          : null,
+    stuck: ([coin]) =>
+      coin?.where === "bay-floor" ? "It's on the bay floor. What isn't heavy comes up." : null,
+    wrong: ([coin], island) =>
+      named(island, coin) === "ash"
+        ? "It burned. On the ledge, the fire gets there before the wind."
+        : null,
     solved: (where) => [
       `Coin's on ${where}. A chart piece under it, in Wren's hand.`,
       "Wren kept this light before me.",

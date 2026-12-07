@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { ANSWERED, EMPTY, MESSAGES, bottles, type Logged } from "./game/bottles.ts";
 import { AREAS, CRATES, blocked, crates, holds, type Crate, type Opened } from "./game/crates.ts";
 import { Game } from "./game/game.ts";
-import { enqueue, noticeChange, stepReaction } from "./game/keeper.ts";
+import { CRATE_LINES, enqueue, noticeChange, stepReaction } from "./game/keeper.ts";
 import { nextReaction, settle } from "./game/laws.ts";
 import { LANDINGS, SPOT_TILES, findPath, regionAt, type Ground, type Tile } from "./game/map.ts";
 import { Island } from "./game/progress.ts";
@@ -1325,6 +1325,39 @@ describe("Workshop Island crates", () => {
         strokes: crate.par,
       });
     }
+  });
+
+  it("names the tempting wrong move on the first two crates, and recovers from it", () => {
+    const wrong = (play: Play, index: number, pieces: readonly number[]) =>
+      CRATE_LINES[index]!.wrong?.(
+        pieces.map((line) => play.island.line(line)),
+        play.island,
+      ) ?? null;
+    // The key's way out of the nest: a stone cracks it, but stones float now, so it sits in the bay as no map.
+    const nest = afterBottles();
+    const one = unpack(nest, 0);
+    const [sticks, map] = one.pieces;
+    expect(wrong(nest, 0, one.pieces)).toBeNull();
+    nest.rewrite(map!, "stone");
+    expect([nest.thing(sticks!), nest.thing(map!)]).toMatchObject([
+      { word: "sticks", where: "beach" },
+      { word: "stone", where: "bay" },
+    ]);
+    expect(wrong(nest, 0, one.pieces)).toMatch(/no map now/);
+    nest.rewrite(map!, "map");
+    expect({ holds: one.holds(), changes: one.changes() }).toEqual({ holds: true, changes: 2 });
+    // Light enough for the wind is light enough to burn: the fire on the ledge gets there first.
+    const ledge = afterBottles();
+    const two = unpack(ledge, 1);
+    const [coin] = two.pieces;
+    ledge.rewrite(coin!, "kite");
+    expect(ledge.thing(coin!)).toMatchObject({ word: "ash", where: "ledge" });
+    expect(wrong(ledge, 1, two.pieces)).toMatch(/burned/);
+    ledge.rewrite(coin!, "anchor");
+    // The par route's first step is no wrong move.
+    expect(wrong(ledge, 1, two.pieces)).toBeNull();
+    ledge.rewrite(coin!, "coin");
+    expect({ holds: two.holds(), changes: two.changes() }).toEqual({ holds: true, changes: 3 });
   });
 
   it("goes over par the obvious way on the later crates", () => {
