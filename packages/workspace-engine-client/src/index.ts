@@ -82,6 +82,7 @@ export {
   type WriteAuthor,
   type MomentRecord,
   type HistoryCursor,
+  type HistoryDayPage,
   type HistoryMomentMetadata,
   type SecretMomentRecord,
   type VersionedComparisonRecord,

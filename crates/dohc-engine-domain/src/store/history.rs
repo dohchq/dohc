@@ -64,7 +64,101 @@ pub struct HistoryPageRead {
     pub version_markers: Vec<VersionRecord>,
 }
 
+/// One Main page's change over a window of History.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryDayPage {
+    pub object_id: String,
+    pub path: String,
+    /// Zero for a page made in the window; `None` when the earlier body is unknown.
+    pub before_byte_length: Option<i64>,
+    /// `None` when the page was deleted or is not text at the end of the window.
+    pub after_byte_length: Option<i64>,
+    /// Each distinct credited author, or `None` past `DAY_PAGE_AUTHORS`.
+    pub author_jsons: Option<Vec<Option<String>>>,
+}
+
+const DAY_PAGE_AUTHORS: usize = 8;
+const DAY_PAGE_WINDOW_MS: i64 = 26 * 3_600_000;
+
 impl VersionedTextStore<'_> {
+    /// Main's Markdown pages changed in `[start_ms, end_ms)`, with a relay's copy of a local
+    /// change credited once, as in History.
+    pub fn history_day_pages(
+        &self,
+        workspace_id: &str,
+        start_ms: i64,
+        end_ms: i64,
+    ) -> Result<Vec<HistoryDayPage>, DomainError> {
+        if start_ms < 0 || end_ms <= start_ms || end_ms - start_ms > DAY_PAGE_WINDOW_MS {
+            return Err(DomainError::InvalidInput {
+                reason: "history day window must be under 26 hours",
+            });
+        }
+        let author = credited_author("m", None);
+        let sql = format!(
+            "SELECT m.object_id,m.path,m.operation,COALESCE(m.after_content_kind,'text'), \
+             b.byte_length,COALESCE(m.before_present,0),pb.byte_length,{author} \
+             FROM moments m INDEXED BY idx_moments_history_time \
+             LEFT JOIN blobs b ON b.sha256=m.after_blob_sha256 \
+             LEFT JOIN blobs pb ON pb.sha256=m.payload_before_blob_sha256 \
+             WHERE m.workspace_id=?1 AND m.version_id='main' \
+             AND m.recorded_at_ms>=?2 AND m.recorded_at_ms<?3 AND m.path LIKE '%.md' \
+             AND NOT (COALESCE(m.sync_record_only,0)=1 AND EXISTS (SELECT 1 FROM moments l \
+                 WHERE l.workspace_id=m.workspace_id AND l.moment_order=(SELECT MAX(p.moment_order) \
+                     FROM moments p WHERE p.workspace_id=m.workspace_id AND p.object_id=m.object_id \
+                     AND p.moment_order<m.moment_order) \
+                 AND {})) \
+             ORDER BY m.recorded_at_ms,m.moment_order",
+            relay_copy("l", "m")
+        );
+        self.store.read_with(|conn| {
+            let mut stmt = conn.prepare(&sql).map_err(DomainError::sql_corrupt)?;
+            let mut rows = stmt
+                .query(params![workspace_id, start_ms, end_ms])
+                .map_err(DomainError::sql_corrupt)?;
+            let mut pages: Vec<HistoryDayPage> = Vec::new();
+            let mut index = std::collections::HashMap::<String, usize>::new();
+            while let Some(r) = rows.next().map_err(DomainError::sql_corrupt)? {
+                let object_id: String = r.get(0).map_err(DomainError::sql_corrupt)?;
+                let operation: String = r.get(2).map_err(DomainError::sql_corrupt)?;
+                let kind: String = r.get(3).map_err(DomainError::sql_corrupt)?;
+                let after: Option<i64> = r.get(4).map_err(DomainError::sql_corrupt)?;
+                let author: Option<String> = r.get(7).map_err(DomainError::sql_corrupt)?;
+                let slot = match index.get(&object_id) {
+                    Some(slot) => *slot,
+                    None => {
+                        let before_present: i64 = r.get(5).map_err(DomainError::sql_corrupt)?;
+                        let before: Option<i64> = r.get(6).map_err(DomainError::sql_corrupt)?;
+                        index.insert(object_id.clone(), pages.len());
+                        pages.push(HistoryDayPage {
+                            object_id,
+                            path: String::new(),
+                            // 2 records a file that existed before the moment.
+                            before_byte_length: if before_present == 2 { before } else { Some(0) },
+                            after_byte_length: None,
+                            author_jsons: Some(Vec::new()),
+                        });
+                        pages.len() - 1
+                    }
+                };
+                let page = &mut pages[slot];
+                page.path = r.get(1).map_err(DomainError::sql_corrupt)?;
+                page.after_byte_length = (operation != "delete" && kind == "text")
+                    .then_some(after)
+                    .flatten();
+                if let Some(authors) = &mut page.author_jsons
+                    && !authors.contains(&author)
+                {
+                    authors.push(author);
+                    if authors.len() > DAY_PAGE_AUTHORS {
+                        page.author_jsons = None;
+                    }
+                }
+            }
+            Ok(pages)
+        })
+    }
+
     pub fn history_page(
         &self,
         workspace_id: &str,

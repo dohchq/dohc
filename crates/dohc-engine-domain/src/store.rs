@@ -29,8 +29,8 @@ pub use operations::{
 };
 mod history;
 pub use history::{
-    HistoryCursor, HistoryMarkerPosition, HistoryMomentMetadata, HistoryMomentPosition,
-    HistoryPageRead,
+    HistoryCursor, HistoryDayPage, HistoryMarkerPosition, HistoryMomentMetadata,
+    HistoryMomentPosition, HistoryPageRead,
 };
 mod request_ledger;
 mod rollback;

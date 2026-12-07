@@ -62,6 +62,7 @@ fn method_requires_initial_capture_ready(method: &str) -> bool {
                 | "moments.list"
                 | "moments.get"
                 | "history.page"
+                | "history.dayPages"
                 | "history.operations"
                 | "history.undo"
                 | "history.rewriteLinks"
@@ -846,6 +847,10 @@ impl EngineService {
             "history.rewriteLinks" => Box::pin(self.history_rewrite_links(&ctx, request)).await?,
             "history.page" => {
                 self.history_page(&ctx, request.workspace, request.params)
+                    .await?
+            }
+            "history.dayPages" => {
+                self.history_day_pages(&ctx, request.workspace, request.params)
                     .await?
             }
             "moments.get" => {
@@ -1866,6 +1871,7 @@ mod tests {
             "engine.ping",
             "files.materializeHeads",
             "files.replace",
+            "history.dayPages",
             "history.page",
             "keptCopies.list",
             "keptCopies.save",

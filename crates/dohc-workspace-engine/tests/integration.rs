@@ -10,6 +10,8 @@ mod capture_driver;
 mod capture_file_holds;
 #[path = "configured_live_host.rs"]
 mod configured_live_host;
+#[path = "history_day_pages.rs"]
+mod history_day_pages;
 #[path = "history_metadata_page.rs"]
 mod history_metadata_page;
 #[path = "history_object_page.rs"]

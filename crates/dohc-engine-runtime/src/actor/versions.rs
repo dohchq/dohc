@@ -173,6 +173,20 @@ impl ActorHandle {
         .await
     }
 
+    pub async fn history_day_pages(
+        &self,
+        workspace_id: String,
+        start_ms: i64,
+        end_ms: i64,
+    ) -> Result<Vec<dohc_engine_domain::HistoryDayPage>, RuntimeError> {
+        self.run(move |store, _| {
+            VersionedTextStore::new(store)
+                .history_day_pages(&workspace_id, start_ms, end_ms)
+                .map_err(RuntimeError::from)
+        })
+        .await
+    }
+
     pub async fn get_moment(
         &self,
         workspace_id: String,

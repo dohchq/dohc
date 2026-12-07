@@ -45,6 +45,7 @@ export const VERSIONED_METHOD = {
   momentsGet: "moments.get",
   publicationApplied: "versionedText.publicationApplied",
   historyPage: "history.page",
+  historyDayPages: "history.dayPages",
   historyOperations: "history.operations",
   historyUndo: "history.undo",
   historyRewriteLinks: "history.rewriteLinks",
@@ -518,6 +519,7 @@ export type VersionedMethodParamsMap = {
   [VERSIONED_METHOD.momentsGet]: MomentsGetParams;
   [VERSIONED_METHOD.publicationApplied]: PublicationAppliedParams;
   [VERSIONED_METHOD.historyPage]: HistoryPageParams;
+  [VERSIONED_METHOD.historyDayPages]: JsonObject & { startMs: number; endMs: number };
   [VERSIONED_METHOD.historyOperations]: JsonObject & { operationId: string };
   [VERSIONED_METHOD.historyUndo]: JsonObject & { operationId: string; author?: WriteAuthor };
   [VERSIONED_METHOD.historyRewriteLinks]: JsonObject & {
@@ -568,6 +570,7 @@ export type VersionedMethodResultMap = {
   [VERSIONED_METHOD.momentsGet]: MomentsGetResult;
   [VERSIONED_METHOD.publicationApplied]: boolean;
   [VERSIONED_METHOD.historyPage]: HistoryPageResult;
+  [VERSIONED_METHOD.historyDayPages]: typeof HistoryDayPagesSchema.Type;
   [VERSIONED_METHOD.historyOperations]: typeof HistoryOperationSchema.Type;
   [VERSIONED_METHOD.historyUndo]: typeof HistoryUndoSchema.Type;
   [VERSIONED_METHOD.historyRewriteLinks]: typeof HistoryLinkRewriteSchema.Type;
@@ -1098,6 +1101,21 @@ const HistoryPageResultSchema = mutableStruct({
   nextCursor: Schema.NullOr(HistoryCursorSchema),
   latestMomentOrder: Schema.Int,
 });
+const HistoryDayPagesSchema = mutableStruct({
+  pages: Schema.mutable(
+    Schema.Array(
+      mutableStruct({
+        objectId: Schema.String,
+        path: Schema.String,
+        beforeByteLength: NullableInt,
+        afterByteLength: NullableInt,
+        // Each distinct author list; null past eight.
+        authors: Schema.NullOr(Schema.mutable(Schema.Array(MomentAuthorsSchema))),
+      }),
+    ),
+  ),
+});
+export type HistoryDayPage = (typeof HistoryDayPagesSchema.Type)["pages"][number];
 const TextListResultSchema = mutableStruct({
   files: Schema.mutable(
     Schema.Array(
@@ -1181,6 +1199,7 @@ const VersionedResultSchemas = {
   [VERSIONED_METHOD.momentsGet]: Schema.NullOr(MomentRecordSchema),
   [VERSIONED_METHOD.publicationApplied]: Schema.Boolean,
   [VERSIONED_METHOD.historyPage]: HistoryPageResultSchema,
+  [VERSIONED_METHOD.historyDayPages]: HistoryDayPagesSchema,
   [VERSIONED_METHOD.historyOperations]: HistoryOperationSchema,
   [VERSIONED_METHOD.historyUndo]: HistoryUndoSchema,
   [VERSIONED_METHOD.historyRewriteLinks]: HistoryLinkRewriteSchema,
