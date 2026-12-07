@@ -333,6 +333,23 @@ Where the calls run:
 
 The server allows each workspace 120 calls in a row, then 1 each second, and each share link 30 in a row, then 1 every 2 seconds. A workspace runs at most 8 calls at once, and 2 of those are kept for the owner. A busy or rate-limit refusal names the limit, for visitors too. For any other refusal, visitors see only that the service isn't available, and the owner sees what to fix.
 
+## A daily work summary (`workSummary`)
+
+An app can show that its owner worked, without seeing the work. Add `"workSummary": true` to `app.publish.json`, then ask:
+
+```tsx
+const summary = await useApp().workSummary?.({ after: lastSeenId });
+if (summary?.on) for (const arrival of summary.arrivals) show(arrival.kind, arrival.by, arrival.first);
+```
+
+- Each arrival is `{ id, kind, by, first }`. `kind` is `"page"` or `"app"`. `by` is `"person"` or `"agent"`. `first` is true the first time that pair arrives since the switch went on.
+- Asking with `after` marks every arrival up to that id seen, and returns only later ones. Store the highest id you showed, and pass it next time.
+- A finished local day brings at most two arrivals plus one first. At most three wait.
+- The answer is `{ on: false }` until the owner turns on **Work summary** in the app's review card, and after the approval ends. It is always off outside a Main editor tab.
+- `useApp().openAccess?.()` opens the app's review card so the owner can turn it on. Call it from a click. It returns false without one.
+
+Only the owner approves such an app, in the dohc window. The CLI, MCP, and `dohc app stage` approval refuse it, and it can't be shared, sent to the phone, or used as a Personal app.
+
 ## Sandbox limits, clipboard, printing, and fullscreen
 
 Published and local apps run inside an opaque-origin `srcdoc` iframe (`window.origin === "null"`) without `allow-same-origin` or `allow-modals`. That isolation keeps app code separate from session credentials and stops modal spam, and it affects app code in these ways:

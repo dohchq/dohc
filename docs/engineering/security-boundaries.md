@@ -782,6 +782,38 @@ See the [declaration tests](../../packages/security-contract/src/appExternal.tes
 [desktop executor tests](../../apps/desktop/src/workspaces/localAppExternal.test.ts), and
 [relay executor tests](../../services/sync-relay/src/appExternalCalls.test.ts).
 
+## An app sees a daily work summary only when the owner turns it on
+
+An app whose `app.publish.json` says `"workSummary": true` can ask the desktop how much its
+owner worked each day. The answer names only the kind of work (`page` or `app`) and who did
+it (`person` or `agent`). It never names a page, an app, or what changed. Adding the key
+changes the candidate, so it needs a new approval.
+
+Only the owner approves such an app, and only in the desktop window. The CLI and MCP doors
+refuse `prepareLocal`, `approve`, `reviewReactivation`, and `approveStaged` for it, the last
+before any Collection step runs. The switch starts off at every
+approval. Only the window turns it on, through its own IPC operation that no CLI or MCP
+route reaches. Remove approval, a new approval without the key, or any other change of the
+app root's active approval ends it and deletes the waiting arrivals. A new approval of a
+changed source that keeps the key keeps the switch.
+
+The summary stays on the owner's computer. Personal apps, member apps, remote publishing,
+the relay's owner publish and reactivate routes, and sending to the phone refuse or skip
+the app. Only an app open in a Main editor tab can read it. A version preview, a side
+panel, the external browser, and share-web answer that it's off.
+
+The desktop counts a finished local day when a window gains focus or the workspace opens,
+never while answering the app. A page counts when it grew by at least 280 bytes on Main,
+outside Collection folders, and every moment's authors are this person or this person's
+agent alone. This person is the computer's local person id plus the accounts this
+person reaches the workspace with. An unattributed edit counts only outside a share view.
+Automation, link, public, and corrupt authors never count. An app counts when the owner
+approved one on Main that day. A day gives at most two arrivals plus one pair seen for the
+first time, and at most three wait. Ids keep rising across revocations.
+
+See the [counting tests](../../apps/desktop/src/workspaces/workSummary.test.ts) and the
+[day pages engine test](../../crates/dohc-workspace-engine/tests/history_day_pages.rs).
+
 ## Incoming webhooks
 
 Incoming webhooks accept unauthenticated HTTPS `POST` deliveries at `/sync/hooks/:token`
