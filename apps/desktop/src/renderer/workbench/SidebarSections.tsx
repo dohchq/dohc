@@ -230,7 +230,7 @@ export function PinnedSection(props: {
           );
         })}
       </div>
-      {menu && menuRow ? (
+      {menu && menuRow && items.length > 0 ? (
         <Menu
           key={`${menu.key}:${menu.at.x}:${menu.at.y}`}
           label={menuRow.label}

@@ -99,6 +99,32 @@ export function canonicalPinKey(
   return root === null ? pin : siteTabPath(root);
 }
 
+function appPinnedRow(
+  base: Omit<HomeRowModel, "label" | "glyph" | "open" | "menu">,
+  root: string,
+  app: Pick<SitePackageInfo, "title" | "icon"> & { missing?: boolean },
+  openPath: string,
+): HomeRowModel {
+  if (app.missing) {
+    return {
+      ...base,
+      label: app.title,
+      glyph: { glyph: "app", icon: app.icon },
+      open: null,
+      menu: null,
+      detail: "Missing",
+      unavailable: "This app's folder is no longer in the workspace.",
+    };
+  }
+  return {
+    ...base,
+    label: app.title,
+    glyph: { glyph: "app", icon: app.icon },
+    open: openPath,
+    menu: { path: root, kind: "folder", object: true },
+  };
+}
+
 // The row a workspace path or tab path stands for in Pinned, or null when the
 // workspace no longer has it.
 function pinnedRow(path: string, pin: string, lookup: HomeLookup): HomeRowModel | null {
@@ -116,24 +142,7 @@ function pinnedRow(path: string, pin: string, lookup: HomeLookup): HomeRowModel 
     const root = tab.siteRoot;
     const app = root === null ? undefined : lookup.apps.get(root);
     if (root === null || !app) return null;
-    if (app.missing) {
-      return {
-        ...base,
-        label: app.title,
-        glyph: { glyph: "app", icon: app.icon },
-        open: null,
-        menu: null,
-        detail: "Missing",
-        unavailable: "This app's folder is no longer in the workspace.",
-      };
-    }
-    return {
-      ...base,
-      label: app.title,
-      glyph: { glyph: "app", icon: app.icon },
-      open: path,
-      menu: { path: root, kind: "folder", object: true },
-    };
+    return appPinnedRow(base, root, app, path);
   }
   if (tab.kind === "collection") {
     const folder = tab.collectionPath;
@@ -164,15 +173,7 @@ function pinnedRow(path: string, pin: string, lookup: HomeLookup): HomeRowModel 
   if (tab.kind !== "file") return null;
   // A pin names an app or a Collection by its folder.
   const app = lookup.apps.get(path);
-  if (app) {
-    return {
-      ...base,
-      label: app.title,
-      glyph: { glyph: "app", icon: app.icon },
-      open: siteTabPath(path),
-      menu: { path, kind: "folder", object: true },
-    };
-  }
+  if (app) return appPinnedRow(base, path, app, siteTabPath(path));
   if (lookup.collectionFolders.has(path))
     return collectionRow(
       base,

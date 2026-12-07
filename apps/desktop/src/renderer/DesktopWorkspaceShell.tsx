@@ -6692,13 +6692,29 @@ function WorkspaceShell(props: {
   const openPathBeside = useCallback(
     (tabPath: string) => {
       const current = wbRef.current;
+      const openWorkspaceId = workspaceId;
+      const sourceGroupId = current.activeEditorGroup;
+      const sourceIndex = current.editorGroups.findIndex((group) => group.id === sourceGroupId);
+      if (sourceIndex === -1) return;
+      const focus = editorFocus(current);
       const newGroupId = crypto.randomUUID();
+      const targetGroup = current.editorGroups[sourceIndex + 1];
+      const targetGroupId = targetGroup?.id ?? newGroupId;
       const requestSequencesAtIssue = new Map(fileOpenRequests.current.sequenceByGroup);
       const parsed = parseTab(tabPath);
+      const isCurrent = () =>
+        workspaceIdRef.current === openWorkspaceId && !workspaceStoppedRef.current;
       const commitOpenBeside = () => {
+        if (!isCurrent()) return;
         const live = wbRef.current;
         const planBeside = (state: WorkbenchState) => {
-          const opened = openTabBeside(state, tabPath, newGroupId);
+          const opened = openTabBeside(
+            state,
+            tabPath,
+            newGroupId,
+            sourceGroupId,
+            hasEditorFocus(state, focus) ? "target" : "preserve",
+          );
           if (opened === state) return state;
           return TAB_KINDS[parsed.kind].virtual ? opened : recordRecentFile(opened, tabPath);
         };
@@ -6715,39 +6731,36 @@ function WorkspaceShell(props: {
         preloadViewForTab(tabPath);
         mutateWb(planBeside);
       };
-      // If this item is already open in an editor group, flush any pending
-      // draft first (same gate as openEditorGroupRight / moveTabIntoNewGroup)
-      // so a second editor never opens over an unsaved or failing save.
-      const activeGroup = current.editorGroups.find(
-        (group) => group.id === current.activeEditorGroup,
-      );
-      const activeMatch = activeGroup?.tabs.find((candidate) => candidate.path === tabPath);
-      const existing = activeMatch
-        ? { groupId: activeGroup!.id, tab: activeMatch }
-        : (() => {
-            for (const group of current.editorGroups) {
-              const found = group.tabs.find((candidate) => candidate.path === tabPath);
-              if (found) return { groupId: group.id, tab: found };
-            }
-            return null;
-          })();
-      if (existing) {
-        commitAfterTabFlush(
-          existing.groupId,
-          existing.tab,
-          "dohc could not save this file, so dohc did not open it beside.",
-          commitOpenBeside,
-        );
+      // Reuse the normal file-open flush predicate so dirty editors in any
+      // other group (including Collection record bodies registered under a
+      // Collection tab) flush before a second editor opens beside.
+      const targetAlreadyOwnsPath = targetGroup?.tabs.some((tab) => tab.path === tabPath) ?? false;
+      const editsElsewhere = (groupId: string, tab: WorkbenchTab) => {
+        if (groupId === targetGroupId) return false;
+        const body = recordBodies.current.get(groupId);
+        return tab.path === tabPath || (body?.tab === tab && body.path === tabPath);
+      };
+      const needsFlush = !targetAlreadyOwnsPath && hasDrafts(editsElsewhere);
+      if (!needsFlush) {
+        commitOpenBeside();
         return;
       }
-      commitOpenBeside();
+      void flushStableDrafts(editsElsewhere)
+        .then(commitOpenBeside)
+        .catch((error) => {
+          if (!isCurrent()) return;
+          reportShellError("dohc could not save this file, so dohc did not open it beside.", error);
+        });
     },
     [
       clearTabLimitError,
-      commitAfterTabFlush,
+      flushStableDrafts,
+      hasDrafts,
       invalidateDeferredFileOpensForTabTransition,
       mutateWb,
+      reportShellError,
       showTabLimitError,
+      workspaceId,
     ],
   );
   const setCollectionsGroupByInWb = useCallback(

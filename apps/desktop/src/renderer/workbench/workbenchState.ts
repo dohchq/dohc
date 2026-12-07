@@ -747,6 +747,7 @@ export function openTabBeside(
   path: string,
   newGroupId: string,
   sourceGroupId: string = state.activeEditorGroup,
+  focus: "target" | "preserve" = "target",
 ): WorkbenchState {
   const parsed = parseTab(path);
   const singletonPath = singletonTabIdentity(parsed);
@@ -808,6 +809,7 @@ export function openTabBeside(
   next = replaceGroup(next, targetId, (group) =>
     group.activeTab === openedPath ? group : { ...group, activeTab: openedPath },
   );
+  if (focus === "preserve") return next;
   return next.activeEditorGroup === targetId ? next : { ...next, activeEditorGroup: targetId };
 }
 

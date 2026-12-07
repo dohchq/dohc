@@ -826,6 +826,47 @@ describe("dirty tab close boundaries", () => {
     );
   });
 
+  it("targets the original group and keeps newer focus when Open beside waits for a slow save", async () => {
+    const save = deferred<{ status: "written"; contentHash: string }>();
+    const bridge = makeBridge(
+      Promise.resolve({
+        ...STORED_STATE,
+        pinned: ["a.md"],
+        editorGroups: [
+          { id: "left", tabs: ["a.md"], activeTab: "a.md", size: 0.5 },
+          { id: "right", tabs: ["b.md"], activeTab: "b.md", size: 0.5 },
+        ],
+        activeEditorGroup: "left",
+      }),
+    );
+    bridge.writeWorkspaceText = vi.fn(() => save.promise);
+    const user = userEvent.setup();
+    renderShell(bridge);
+
+    await screen.findByTestId("tab-a.md");
+    const left = screen.getByRole("region", { name: "Editor group 1" });
+    const right = screen.getByRole("region", { name: "Editor group 2" });
+    await user.type(await enterMarkdownSource(user, left), "Left draft");
+
+    const pinnedRow = within(screen.getByTestId("sidebar-pinned")).getByTestId(
+      "sidebar-pinned-row",
+    );
+    fireEvent.contextMenu(pinnedRow);
+    await user.click(await screen.findByTestId("sidebar-pinned-open-beside"));
+    await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalled());
+
+    // Focus moves to the right group while the left draft's save is still in flight.
+    await user.click(within(right).getByTestId("tab-b.md"));
+
+    await act(async () => {
+      save.resolve({ status: "written", contentHash: "b".repeat(64) });
+      await save.promise;
+    });
+
+    await waitFor(() => expect(within(right).getByTestId("tab-a.md")).toBeTruthy());
+    expect(screen.getAllByRole("region", { name: /^Editor group / })).toHaveLength(2);
+  });
+
   it("does not close a tab reopened while close-all waits", async () => {
     const save = deferred<{ status: "written"; contentHash: string }>();
     const bridge = makeBridge(Promise.resolve(storedStateWithTabs(["a.md", "b.md"], "a.md")));
