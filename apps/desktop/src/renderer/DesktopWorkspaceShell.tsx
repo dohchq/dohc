@@ -1078,6 +1078,10 @@ function WorkspaceShell(props: {
   const appReviewReturnButtonRef = useRef<HTMLButtonElement | null>(null);
   const [localAppApprovals, setLocalAppApprovals] = useState<Readonly<Record<string, number>>>({});
   const [appShareUrls, setAppShareUrls] = useState<Readonly<Record<string, string | null>>>({});
+  const [failedAppShareKeys, setFailedAppShareKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [appShareRetryNonce, setAppShareRetryNonce] = useState(0);
   const [openShare, setOpenShare] = useState<NoticeShare | "blank" | null>(null);
   const openSharePath =
     openShare && openShare !== "blank" ? (openShare.path ?? undefined) : undefined;
@@ -9489,9 +9493,11 @@ function WorkspaceShell(props: {
     setPausedAppReview(null);
     setLocalAppApprovals({});
     setAppShareUrls({});
+    setFailedAppShareKeys(new Set());
   }, [cancelPendingShare, workspaceId]);
   useEffect(() => {
     setAppShareUrls({});
+    setFailedAppShareKeys(new Set());
   }, [sharesRevision, appsRevision, cloudSession.epoch]);
   // A stopped workspace or a failed open shows in place of the opening cover.
   const openingCover =
@@ -10128,17 +10134,16 @@ function WorkspaceShell(props: {
   const currentVersionId = versionPreview?.id ?? "main";
   // Resolve the share link URL for every visible workspace-owned app (including unfocused split panes).
   const nextUncachedAppRoot = canResumeShare
-    ? (keptApps.find(
-        (entry) =>
-          entry.shown &&
-          !isMountedSharePath(entry.siteRoot) &&
-          !(`${workspaceId}\0${currentVersionId}\0${entry.siteRoot}` in appShareUrls),
-      )?.siteRoot ?? null)
+    ? (keptApps.find((entry) => {
+        if (!entry.shown || isMountedSharePath(entry.siteRoot)) return false;
+        const key = `${workspaceId}\0${currentVersionId}\0${entry.siteRoot}`;
+        return !(key in appShareUrls) && !failedAppShareKeys.has(key);
+      })?.siteRoot ?? null)
     : null;
   const nextUncachedAppShareKey = nextUncachedAppRoot
     ? `${workspaceId}\0${currentVersionId}\0${nextUncachedAppRoot}`
     : null;
-  const appShareEpoch = `${sharesRevision}:${appsRevision}:${cloudSession.epoch}`;
+  const appShareEpoch = `${sharesRevision}:${appsRevision}:${cloudSession.epoch}:${appShareRetryNonce}`;
   const activeAppShareUrlQuery = useWorkspaceQuery<string | null | undefined>(workspaceSession, {
     key:
       nextUncachedAppShareKey !== null
@@ -10216,14 +10221,37 @@ function WorkspaceShell(props: {
     },
   });
   useEffect(() => {
-    if (
-      !nextUncachedAppShareKey ||
-      activeAppShareUrlQuery.pending ||
-      activeAppShareUrlQuery.error !== null ||
-      activeAppShareUrlQuery.value === undefined
-    )
+    if (!nextUncachedAppShareKey || activeAppShareUrlQuery.pending) return;
+    const identity = `app-share-url:${nextUncachedAppShareKey}`;
+    if (activeAppShareUrlQuery.error !== null) {
+      const failedKey = nextUncachedAppShareKey;
+      const failedWorkspaceId = workspaceId;
+      setFailedAppShareKeys((current) => {
+        if (current.has(failedKey)) return current;
+        const next = new Set(current);
+        next.add(failedKey);
+        return next;
+      });
+      reportShellFailure({
+        message: "dohc could not check this app's share link.",
+        cause: activeAppShareUrlQuery.error,
+        identity,
+        retry: () => {
+          if (workspaceIdRef.current !== failedWorkspaceId) return;
+          setFailedAppShareKeys((current) => {
+            if (!current.has(failedKey)) return current;
+            const next = new Set(current);
+            next.delete(failedKey);
+            return next;
+          });
+          setAppShareRetryNonce((count) => count + 1);
+        },
+      });
       return;
+    }
+    if (activeAppShareUrlQuery.value === undefined) return;
     const resolved = activeAppShareUrlQuery.value;
+    clearIdentity(identity);
     setAppShareUrls((current) =>
       nextUncachedAppShareKey in current
         ? current
@@ -10233,7 +10261,10 @@ function WorkspaceShell(props: {
     activeAppShareUrlQuery.error,
     activeAppShareUrlQuery.pending,
     activeAppShareUrlQuery.value,
+    clearIdentity,
     nextUncachedAppShareKey,
+    reportShellFailure,
+    workspaceId,
   ]);
   const openAppCollection = (groupId: string, appPath: string, target: AppOpenCollection) => {
     const { datasetPath, datasetId, tableId, history, recordKey } = target;
@@ -12707,6 +12738,13 @@ function WorkspaceShell(props: {
                               visible
                                 ? (url) => {
                                     const shareKey = `${workspaceId}\0${review.versionId}\0${review.appRoot}`;
+                                    clearIdentity(`app-share-url:${shareKey}`);
+                                    setFailedAppShareKeys((current) => {
+                                      if (!current.has(shareKey)) return current;
+                                      const next = new Set(current);
+                                      next.delete(shareKey);
+                                      return next;
+                                    });
                                     setAppShareUrls((current) =>
                                       current[shareKey] === url
                                         ? current

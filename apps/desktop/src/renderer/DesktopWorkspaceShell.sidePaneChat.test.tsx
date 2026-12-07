@@ -419,7 +419,7 @@ it("surfaces Copy share link in the desktop shell for a published capability app
     appView: vi.fn(async (req: { action: string; viewId?: string }) =>
       req.action === "open"
         ? {
-            kind: "open",
+            kind: "opened",
             viewId: req.viewId ?? "view-1",
             url: "http://127.0.0.1:41235/",
             partition: "persist:app-test",
@@ -453,4 +453,191 @@ it("surfaces Copy share link in the desktop shell for a published capability app
     expect(screen.queryByTestId("site-preview-copy-share-link")).toBeNull();
     expect(screen.getByTestId("app-view-share")).toBeTruthy();
   });
+});
+
+it("reports share-URL lookup failures with Try again without blocking another visible split app", async () => {
+  const tripTab = siteTabPath("apps/trip");
+  const budgetTab = siteTabPath("apps/budget");
+  const bridge = makeBridge(
+    Promise.resolve({
+      ...STORED_STATE,
+      aboutVisible: false,
+      activeEditorGroup: "left",
+      editorGroups: [
+        { id: "left", tabs: [tripTab], activeTab: tripTab, size: 0.5 },
+        { id: "right", tabs: [budgetTab], activeTab: budgetTab, size: 0.5 },
+      ],
+    }),
+  );
+  bridge.cloudStatus = vi.fn(async () => ({
+    connected: true,
+    settled: true,
+    email: "ice@example.com",
+    sessionKey: "session-ice",
+    workspaceServerUrl: "https://relay.example.com",
+    workspaceSynced: true,
+    workspaceSyncConnected: true,
+  })) as never;
+  const makeCapSite = (root: string, title: string): SitePackageInfo => ({
+    root,
+    title,
+    kind: "static",
+    confidence: "high",
+    entryPath: `${root}/index.html`,
+    configPath: `${root}/dohc-app.json`,
+    packagePath: null,
+    packageManager: null,
+    scripts: {},
+    configuredScripts: {},
+    configuredPreviewMode: null,
+    configuredBuildOutput: null,
+    buildOutputs: [],
+    sourceFiles: [`${root}/index.html`, `${root}/app.publish.json`],
+    shareManifest: {
+      ok: true,
+      manifest: { entryPath: `${root}/index.html`, assets: [] },
+    },
+    diagnostics: [],
+    authority: { kind: "workspace" },
+    declaredCollections: { datasetPaths: [], collectionPaths: ["expenses"] },
+  });
+  const tripSite = makeCapSite("apps/trip", "Trip App");
+  const budgetSite = makeCapSite("apps/budget", "Budget App");
+  let tripAttempts = 0;
+  bridge.listSites = vi.fn(async () => ({ sites: [tripSite, budgetSite] }));
+  Object.assign(bridge, {
+    getSitePackage: vi.fn(async ({ path }: { path: string }) =>
+      path === "apps/budget" ? budgetSite : tripSite,
+    ),
+    onLocalAppsChanged: vi.fn(() => () => undefined),
+    onSitePreviewReplaced: vi.fn(() => () => undefined),
+    stopSitePreview: vi.fn(async () => undefined),
+    getSitePreviewLogs: vi.fn(async () => ({ logs: [] })),
+    publishOwnerApp: vi.fn(async (req: { action: string; appRoot?: string }) => {
+      if (req.action === "listLocal") {
+        return {
+          kind: "localListed",
+          publications: [
+            {
+              publicationId: `local-${req.appRoot}`,
+              appRoot: req.appRoot ?? "apps/trip",
+              approved: true,
+              sourceRevision: "rev-1",
+              approvedAtMs: 1,
+            },
+          ],
+          history: [],
+        };
+      }
+      if (req.action === "checkLocal") {
+        return {
+          kind: "localChecked",
+          appRoot: req.appRoot ?? "apps/trip",
+          sourceRevision: "rev-1",
+        };
+      }
+      if (req.action === "listStaged") {
+        return { kind: "stagedListed", stages: [] };
+      }
+      if (req.action === "list") {
+        if (req.appRoot === "apps/trip") {
+          tripAttempts += 1;
+          if (tripAttempts === 1) throw new Error("Temporary relay outage");
+          return {
+            kind: "listed",
+            publications: [
+              {
+                publicationId: "a".repeat(64),
+                appRoot: "apps/trip",
+                movedToRoot: null,
+                successorPublicationId: null,
+                manifestUnavailable: false,
+                active: true,
+                linkCurrent: true,
+                operatorTakedown: false,
+                audience: "link",
+                shareId: "share-trip",
+                grantId: "grant-trip",
+                sourceRevision: "rev-1",
+              },
+            ],
+            nextCursor: null,
+          };
+        }
+        return {
+          kind: "listed",
+          publications: [
+            {
+              publicationId: "b".repeat(64),
+              appRoot: "apps/budget",
+              movedToRoot: null,
+              successorPublicationId: null,
+              manifestUnavailable: false,
+              active: true,
+              linkCurrent: true,
+              operatorTakedown: false,
+              audience: "link",
+              shareId: "share-budget",
+              grantId: "grant-budget",
+              sourceRevision: "rev-1",
+            },
+          ],
+          nextCursor: null,
+        };
+      }
+      return { kind: "listUnavailable" };
+    }),
+    listRelayShareLinks: vi.fn(async () => ({
+      links: [
+        {
+          shareId: "share-trip",
+          grantId: "grant-trip",
+          status: "active",
+          revokedAtMs: null,
+          access: "view",
+          url: "https://share.dohc.app/s/trip",
+          selector: { paths: ["apps/trip"], versionId: null },
+        },
+        {
+          shareId: "share-budget",
+          grantId: "grant-budget",
+          status: "active",
+          revokedAtMs: null,
+          access: "view",
+          url: "https://share.dohc.app/s/budget",
+          selector: { paths: ["apps/budget"], versionId: null },
+        },
+      ],
+      nextCursor: null,
+    })),
+    appView: vi.fn(async (req: { action: string; viewId?: string }) =>
+      req.action === "open"
+        ? {
+            kind: "opened",
+            viewId: req.viewId ?? "view-1",
+            url: "http://127.0.0.1:41235/",
+            partition: "persist:app-test",
+            publicationId: "local-1",
+          }
+        : { kind: "closed" },
+    ),
+    onAppViewEvent: vi.fn(() => () => undefined),
+  });
+  renderWithSettings(bridge, DEFAULT_USER_SETTINGS);
+
+  // Budget still resolves its Copy share link even while Trip's lookup failed and surfaced a notice.
+  await waitFor(() =>
+    expect(screen.getAllByTestId("site-preview-copy-share-link")).toHaveLength(1),
+  );
+  const errorToast = await screen.findByTestId("workspace-shell-error");
+  expect(errorToast.textContent).toContain("dohc could not check this app's share link.");
+  expect(tripAttempts).toBe(1);
+
+  const user = userEvent.setup();
+  await user.click(within(errorToast).getByTestId("workspace-shell-error-retry"));
+  await waitFor(() =>
+    expect(screen.getAllByTestId("site-preview-copy-share-link")).toHaveLength(2),
+  );
+  expect(tripAttempts).toBe(2);
+  expect(screen.queryByTestId("workspace-shell-error")).toBeNull();
 });
