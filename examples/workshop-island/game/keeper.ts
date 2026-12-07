@@ -452,7 +452,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
     stuck: ([coin], island) => {
       if (!coin || named(island, coin) !== "coin") return null;
       const fed = island.at("ledge").some((thing) => island.is(thing, "tasty"));
-      if (isShore(coin.where))
+      if (isShore(coin.where) || coin.where === "pack")
         return fed
           ? "It wants a hungry gull. Write over every fish on the ledge, then throw the coin in."
           : "It's hungry now. Throw the coin in.";
@@ -613,7 +613,9 @@ export function stepReaction(
 ) {
   const kind = thing && kindOf(world, thing.word);
   const moved = kindOf(world, took);
-  if (motion === "carried") return has(moved, "shiny") ? "gull-took" : "gull-fed";
+  // Food feeds the gull only if it's still food once it's up: bread burns beside Gull Rock's fire.
+  if (motion === "carried")
+    return has(moved, "shiny") ? "gull-took" : kind && has(kind, "tasty") ? "gull-fed" : null;
   if (write.kind === "move" && motion === "drift" && write.from === "stream") return "drift";
   const home = write.kind === "move" && motion === "drift" && isShore(write.to) && !!thing;
   if (home && has(moved, "glows")) return "light-home";

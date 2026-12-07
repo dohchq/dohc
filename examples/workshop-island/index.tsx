@@ -1401,7 +1401,12 @@ function App() {
       if (!g.walkTo(where, () => g.interact(line), afloat)) mark(g, hit.tile, false);
       return;
     }
-    // While carrying, a click on water walks to the edge and throws; a click by a place puts the thing there.
+    // While carrying, a click on water walks to the edge and throws; a click by a place puts the thing there. A
+    // stone afloat in the bay leads nowhere, so a click on it throws too.
+    if (held && platformSpotAt(hit.tile.x, hit.tile.y) === "bay") {
+      mark(g, hit.tile, g.throwToward(hit.tile));
+      return;
+    }
     const walked = g.walkTo(
       hit.tile,
       held && g.placesAt(hit.tile) ? () => g.putDown(hit.tile) : null,

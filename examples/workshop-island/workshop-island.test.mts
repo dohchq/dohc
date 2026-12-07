@@ -873,11 +873,13 @@ describe("Workshop Island keeper", () => {
         { line: 20, word, where: "ledge", version: 1 },
         world,
       );
-    expect([carried("key"), carried("fish"), carried("coin", "lantern")]).toEqual([
-      "gull-took",
-      "gull-fed",
-      "gull-took",
-    ]);
+    // Bread carried up beside Gull Rock's fire lands as ash, and the gull's still hungry.
+    expect([
+      carried("key"),
+      carried("fish"),
+      carried("coin", "lantern"),
+      carried("bread", "ash"),
+    ]).toEqual(["gull-took", "gull-fed", "gull-took", null]);
     // So is what washes home: ash rewritten to a coin as it drifts didn't come home past a fed gull.
     const washed = (took: string, from: string, to: string, word = took) =>
       stepReaction(
@@ -1625,6 +1627,30 @@ describe("Workshop Island crates", () => {
             /\b(sank|sunk|burned|burnt|doused|drowned)\b/i,
           );
       }
+  });
+
+  it("has crate 10's H read the gull while the coin's out of the nest, on the shore or in hand", () => {
+    for (const raft of [false, true]) {
+      const play = afterBottles(raft);
+      const crate = unpack(play, 9);
+      const [coin, fish, nest, fed] = crate.pieces;
+      const h = () =>
+        CRATE_LINES[9]!.stuck!(
+          crate.pieces.map((line) => play.island.line(line)),
+          play.island,
+        );
+      // The first idea: the coin washes home past the fed gull, and the second fish goes up.
+      play.rewrite(nest!, "plank");
+      expect(h()).toBe(
+        "It wants a hungry gull. Write over every fish on the ledge, then throw the coin in.",
+      );
+      play.move(coin!, "pack");
+      expect(h()).toBe(
+        "It wants a hungry gull. Write over every fish on the ledge, then throw the coin in.",
+      );
+      play.rewrite(fed!, "ash").rewrite(fish!, "ash");
+      expect(h()).toBe("It's hungry now. Throw the coin in.");
+    }
   });
 
   it("has crate 11's keeper read the island as it is, at every step of every route", () => {
