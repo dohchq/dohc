@@ -6613,4 +6613,51 @@ describe("what a change that did not save leaves for the person", () => {
       expect.anything(),
     );
   });
+
+  it("does not close About when History is requested over a hidden new-record draft, and focuses the draft when revealed", async () => {
+    const onOpenRightPanel = vi.fn();
+    const onNewRecordDraftOpenChange = vi.fn();
+    const closeHistory = vi.fn((then: () => void) => then());
+    const result = setup({
+      dataset: needingPanel(dataset()),
+      suppressRightPanel: false,
+      onOpenRightPanel,
+      onNewRecordDraftOpenChange,
+      history: { open: false, onOpen: vi.fn(), close: closeHistory },
+    });
+    await screen.findByText("Alice");
+    fireEvent.click(screen.getByTestId("collection-new-record"));
+    expect(screen.getByTestId("collection-record-panel").getAttribute("aria-label")).toBe(
+      "New record",
+    );
+    expect(onNewRecordDraftOpenChange).toHaveBeenLastCalledWith(true);
+    onOpenRightPanel.mockClear();
+
+    // Hide the draft under About, then simulate a History open request arriving over the draft.
+    result.rerender(
+      <TransactionalCollectionPage
+        {...result.props}
+        suppressRightPanel={true}
+        onOpenRightPanel={onOpenRightPanel}
+        onNewRecordDraftOpenChange={onNewRecordDraftOpenChange}
+        history={{ open: true, onOpen: vi.fn(), close: closeHistory }}
+      />,
+    );
+    expect(closeHistory).toHaveBeenCalledTimes(1);
+    expect(onOpenRightPanel).not.toHaveBeenCalled();
+
+    // Clicking New record asks the shell to reveal the hidden draft, then focuses it once unsuppressed.
+    fireEvent.click(screen.getByTestId("collection-new-record"));
+    expect(onOpenRightPanel).toHaveBeenCalledTimes(1);
+    result.rerender(
+      <TransactionalCollectionPage
+        {...result.props}
+        suppressRightPanel={false}
+        onOpenRightPanel={onOpenRightPanel}
+        onNewRecordDraftOpenChange={onNewRecordDraftOpenChange}
+        history={{ open: false, onOpen: vi.fn(), close: closeHistory }}
+      />,
+    );
+    expect(document.activeElement).toBe(screen.getByTestId("collection-record-panel"));
+  });
 });

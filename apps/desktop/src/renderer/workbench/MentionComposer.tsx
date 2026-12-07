@@ -542,7 +542,10 @@ export function MentionComposer(props: {
     [caret, changeText, text],
   );
 
+  const currentTabLimitReached =
+    extractChatFileReferences(props.value).length >= CHAT_FILE_REFERENCES_MAX;
   const insertCurrentTab = (reference: CurrentTabReference) => {
+    if (currentTabLimitReached) return;
     const separator = text && !/\s$/.test(text) ? " " : "";
     const next = `${text}${separator}${formatChatFileReferenceToken(reference)} `;
     pendingCaret.current = next.length;
@@ -892,7 +895,7 @@ export function MentionComposer(props: {
                 type="button"
                 aria-label={`Reference ${currentTabReference.label}`}
                 title={currentTabReference.label}
-                disabled={locked}
+                disabled={locked || currentTabLimitReached}
                 className="inline-flex h-6 max-w-full items-center gap-1 rounded-full bg-panel-2 px-2 text-xs text-muted hover:bg-hover hover:text-ink disabled:opacity-40"
                 onClick={() => insertCurrentTab(currentTabReference)}
               >

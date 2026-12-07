@@ -3585,9 +3585,10 @@ export function ChatsView(props: {
     return {
       channelFiles: channelFileCandidates(fileMentionCandidates, listed, joined),
       channelFolder: channelFileFolder(listed, joined !== null),
-      currentTabReference: tabReference
-        ? (channelFileCandidates([tabReference], listed, joined)[0] ?? null)
-        : null,
+      currentTabReference:
+        tabReference && /\.md$/i.test(tabReference.path)
+          ? (channelFileCandidates([tabReference], listed, joined)[0] ?? null)
+          : null,
     };
   }, [
     activeChannel,
@@ -4766,7 +4767,7 @@ export function ChatsView(props: {
           // The conversation takes a tab of its own, so New message's has done its job. It closes after,
           // so a group holding only New message keeps the conversation. The composer's focus makes its group active.
           openConversation({ level: "direct", conversationId, title });
-          if (variant === "page" && props.editorTabPath && props.onOpenInTab) props.onCloseTab?.();
+          if (conversationSurface && props.editorTabPath && props.onOpenInTab) props.onCloseTab?.();
         }}
       />
     );

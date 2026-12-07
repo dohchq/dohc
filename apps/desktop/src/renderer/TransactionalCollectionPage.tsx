@@ -168,6 +168,7 @@ export interface TransactionalCollectionPageProps extends CollectionResources, R
    * closes it, then runs `then`. A new record keeps the place: History waits while one is open.
    */
   history?: { open: boolean; onOpen(): void; close(then: () => void): void };
+  onNewRecordDraftOpenChange?(open: boolean): void;
   /** The ⚡ panel or History, docked at the right of the view. An open record takes its place: one side panel shows at a time. */
   panel?: ReactNode;
   /** The fields switched-on automations set, by name, with those automations' names. */
@@ -2336,11 +2337,23 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     if (otherPanel?.open) otherPanel.close(show);
     else show();
   };
+  const onNewRecordDraftOpenChange = useRef(props.onNewRecordDraftOpenChange);
+  onNewRecordDraftOpenChange.current = props.onNewRecordDraftOpenChange;
+  useLayoutEffect(() => {
+    onNewRecordDraftOpenChange.current?.(editor !== null);
+  }, [editor !== null]);
+  useLayoutEffect(() => () => onNewRecordDraftOpenChange.current?.(false), []);
   // A new record keeps the side panel's place, so History asked for while one is open, as by a timeline row, closes unseen.
   const historyOpen = props.history?.open ?? false;
   useLayoutEffect(() => {
     if (editor !== null && historyOpen) props.history?.close(() => {});
   }, [editor !== null, historyOpen]);
+  const focusDraftWhenShown = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusDraftWhenShown.current || editor === null || props.suppressRightPanel) return;
+    focusDraftWhenShown.current = false;
+    draftPanel.current?.focus();
+  }, [editor, props.suppressRightPanel]);
   // A record open from a board, a calendar or another page of records is not among the table's, and its fields change the same way.
   // The new record in the panel is no row either: its values are what the person gave it, and a new record's defaults.
   const liveRows = new Map(rows);
@@ -2869,8 +2882,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           ? {
               disabled: writeDisabled || (editor !== null && !props.suppressRightPanel),
               onClick: (opener) => {
-                if (editor !== null) recordPanel.showRightPanel();
-                else if (rowHosted) tableSide.current?.start();
+                if (editor !== null) {
+                  focusDraftWhenShown.current = true;
+                  recordPanel.showRightPanel();
+                } else if (rowHosted) tableSide.current?.start();
                 else openCreate(opener);
               },
             }

@@ -627,13 +627,18 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   });
   const openRightPanel = useRef(onOpenRightPanel);
   openRightPanel.current = onOpenRightPanel;
+  const newRecordDraftOpen = useRef(false);
   // History and the ⚡ panel share the side panel. Automations closes before History opens, and keeps its place
-  // if the person keeps a draft there. History closes when Automations opens.
-  const openHistory = (focus: boolean) =>
+  // if the person keeps a draft there. A new-record draft holds the panel ahead of History, so History does not
+  // open or take the right side from About while a new-record draft is active.
+  const openHistory = (focus: boolean) => {
+    if (newRecordDraftOpen.current) return;
     automations.toggle.close(() => {
+      if (newRecordDraftOpen.current) return;
       setHistory({ focus, opened: ++historyOpens.current });
       openRightPanel.current?.();
     });
+  };
   useLayoutEffect(() => {
     if (automations.toggle.open) setHistory(null);
   }, [automations.toggle.open]);
@@ -944,6 +949,9 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           onRecordPanelWidthChange={onRecordPanelWidthChange}
           suppressRightPanel={suppressRightPanel}
           onOpenRightPanel={onOpenRightPanel}
+          onNewRecordDraftOpenChange={(open) => {
+            newRecordDraftOpen.current = open;
+          }}
           fieldMarks={automations.fieldMarks}
           onNotice={(message) => onNotice?.(message)}
           activeView={views?.active ?? null}

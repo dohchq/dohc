@@ -38,6 +38,7 @@ import {
 } from "./AppPermissionsCard";
 import {
   AppReviewCollectionContext,
+  appLinkUrl,
   type AppReviewCollectionTarget,
 } from "./appReviewCollectionContext";
 import { bridge } from "./bridge";
@@ -72,7 +73,6 @@ const unconfirmedResponses = (count: number) => `${responses(count)} not yet con
 const unconfirmedRemoval = (count: number) =>
   `dohc removed this app's approval but has not confirmed whether ${responses(count)} ${count === 1 ? "was" : "were"} saved.`;
 
-const PUBLICATION_ID = /^[a-f0-9]{64}$/;
 const MEMBERS = "workspace";
 const MEMBERS_LABEL = "Workspace members";
 const APP_LINK_SECRET = {
@@ -80,21 +80,7 @@ const APP_LINK_SECRET = {
   again: "Open Review app to copy it again.",
 } as const;
 
-export function appLinkUrl(
-  shareUrl: string | null | undefined,
-  publicationId: string,
-): string | null {
-  if (!shareUrl || !PUBLICATION_ID.test(publicationId)) return null;
-  let url: URL;
-  try {
-    url = new URL(shareUrl);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-  url.searchParams.set("app", publicationId);
-  return url.toString();
-}
+export { appLinkUrl };
 
 /** The local launcher answers with a loopback address only. Anything else never reaches the browser. */
 export function localLaunchUrl(raw: string): string | null {

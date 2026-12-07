@@ -13,6 +13,7 @@ import { setChosenColors } from "../workbench/chosenColors";
 import { settingsWithAgent } from "../../testing/agentSettings";
 import { ReactionStoreProvider } from "../workbench/reactionStore";
 import { PendingSendsProvider } from "../workbench/pendingSends";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import {
   CHATS_TAB_PATH,
   GRAPH_TAB_PATH,
@@ -152,40 +153,43 @@ function publish(workspaceId: string, tabPath: string, entry: AboutConversation 
   return withdraw;
 }
 
-// The workspace shell provides the reaction store in production.
+// The workspace shell provides the session and reaction stores in production.
 function Rail(props: Partial<ComponentProps<typeof ShellAboutRail>>) {
+  const workspaceId = props.workspaceId ?? "workspace-a";
   return (
-    <ReactionStoreProvider workspaceId={props.workspaceId ?? "workspace-a"}>
-      <PendingSendsProvider workspaceId={props.workspaceId ?? "workspace-a"}>
-        <ShellAboutRail
-          wb={defaultWorkbenchState()}
-          mutateWb={() => undefined}
-          captureAvailable
-          captureDecided
-          focusedTabPath={GENERAL}
-          syncStatus={null}
-          workspaceId="workspace-a"
-          activeDocumentPath={null}
-          aboutTabOpen={false}
-          shareView={null}
-          searchChatTarget={null}
-          onSearchHitRead={() => undefined}
-          onSearchHitClosed={() => undefined}
-          openPathWithHeading={() => undefined}
-          onChatsThreadRead={() => undefined}
-          reportFailureMessage={() => undefined}
-          historyRevision={0}
-          openMoment={() => undefined}
-          openHistory={() => undefined}
-          linksRevision={0}
-          openPathAtLine={() => undefined}
-          openChatMention={() => undefined}
-          aboutNotices={notices}
-          accessContext={accessContext}
-          {...props}
-        />
-      </PendingSendsProvider>
-    </ReactionStoreProvider>
+    <WorkspaceSessionProvider workspaceId={workspaceId}>
+      <ReactionStoreProvider workspaceId={workspaceId}>
+        <PendingSendsProvider workspaceId={workspaceId}>
+          <ShellAboutRail
+            wb={defaultWorkbenchState()}
+            mutateWb={() => undefined}
+            captureAvailable
+            captureDecided
+            focusedTabPath={GENERAL}
+            syncStatus={null}
+            workspaceId="workspace-a"
+            activeDocumentPath={null}
+            aboutTabOpen={false}
+            shareView={null}
+            searchChatTarget={null}
+            onSearchHitRead={() => undefined}
+            onSearchHitClosed={() => undefined}
+            openPathWithHeading={() => undefined}
+            onChatsThreadRead={() => undefined}
+            reportFailureMessage={() => undefined}
+            historyRevision={0}
+            openMoment={() => undefined}
+            openHistory={() => undefined}
+            linksRevision={0}
+            openPathAtLine={() => undefined}
+            openChatMention={() => undefined}
+            aboutNotices={notices}
+            accessContext={accessContext}
+            {...props}
+          />
+        </PendingSendsProvider>
+      </ReactionStoreProvider>
+    </WorkspaceSessionProvider>
   );
 }
 
@@ -278,6 +282,42 @@ describe("About for an open conversation", () => {
         sidePaneChat={chat}
         searchChatTarget={{ ...hit, read: true }}
         focusSection={{ id: "access", nonce: 1, path: "plan.md", workspaceId: "workspace-a" }}
+      />,
+    );
+    expect(screen.getByRole("radio", { name: "About", checked: true })).toBeTruthy();
+    expect(screen.queryByText("Live conversation")).toBeNull();
+  });
+
+  it("keeps reading Markdown inline comments while Conversation is shown and switches to About on a comment request", async () => {
+    const chat: SidePaneChat = {
+      path: LAUNCH,
+      title: "Launch",
+      openNonce: 1,
+      onOpenInTab: vi.fn(),
+      onClose: vi.fn(),
+      renderContent: () => <div>Live conversation</div>,
+    };
+    const { rerender } = render(
+      <Rail focusedTabPath="plan.md" activeDocumentPath="plan.md" sidePaneChat={chat} />,
+    );
+    expect(screen.getByRole("radio", { name: "Conversation", checked: true })).toBeTruthy();
+    await waitFor(() =>
+      expect(bridgeMock.listFileChats).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: "workspace-a", path: "plan.md" }),
+      ),
+    );
+    rerender(<Rail focusedTabPath="notes.md" activeDocumentPath="notes.md" sidePaneChat={chat} />);
+    await waitFor(() =>
+      expect(bridgeMock.listFileChats).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: "workspace-a", path: "notes.md" }),
+      ),
+    );
+    rerender(
+      <Rail
+        focusedTabPath="notes.md"
+        activeDocumentPath="notes.md"
+        sidePaneChat={chat}
+        fileCommentRequestNonce={1}
       />,
     );
     expect(screen.getByRole("radio", { name: "About", checked: true })).toBeTruthy();

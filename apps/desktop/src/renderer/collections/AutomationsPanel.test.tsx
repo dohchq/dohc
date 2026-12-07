@@ -1855,4 +1855,37 @@ describe("the builder", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onStayed).toHaveBeenCalledTimes(1);
   });
+
+  it("portals the unsaved-changes dialog outside a hidden panel so the user can still keep or discard it", async () => {
+    makeBridge(read([summary(stamp)]));
+    const onClose = vi.fn(),
+      onStayed = vi.fn();
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <SidePanelHidden value={false}>
+        <Panel onClose={onClose} onStayed={onStayed} />
+      </SidePanelHidden>,
+    );
+    await openBuilder(user);
+    await user.type(screen.getByRole("textbox", { name: "Name" }), "!");
+    rerender(
+      <SidePanelHidden value={true}>
+        <Panel onClose={onClose} onStayed={onStayed} closeAsk={1} />
+      </SidePanelHidden>,
+    );
+    const dialog = await screen.findByTestId("automation-unsaved");
+    expect(dialog.closest("[hidden]")).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Keep editing" }));
+    expect(onStayed).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    rerender(
+      <SidePanelHidden value={true}>
+        <Panel onClose={onClose} onStayed={onStayed} closeAsk={2} />
+      </SidePanelHidden>,
+    );
+    const secondDialog = await screen.findByTestId("automation-unsaved");
+    expect(secondDialog.closest("[hidden]")).toBeNull();
+    await user.click(within(secondDialog).getByRole("button", { name: "Discard" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

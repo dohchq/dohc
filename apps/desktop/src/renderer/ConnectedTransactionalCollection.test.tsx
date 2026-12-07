@@ -158,6 +158,7 @@ vi.mock("./TransactionalCollectionPage", () => ({
     onRefresh?(): void;
     onCreateForm?(): void;
     history?: { open: boolean; onOpen(): void; close(then: () => void): void };
+    onNewRecordDraftOpenChange?(open: boolean): void;
     onReviewSchema?(): void;
     onTransferCsv?(): void;
     onPendingResponses?(): void;
@@ -191,6 +192,16 @@ vi.mock("./TransactionalCollectionPage", () => ({
           >
             Open a record
           </button>
+        )}
+        {props.onNewRecordDraftOpenChange && (
+          <>
+            <button onClick={() => props.onNewRecordDraftOpenChange?.(true)}>
+              Start draft record
+            </button>
+            <button onClick={() => props.onNewRecordDraftOpenChange?.(false)}>
+              End draft record
+            </button>
+          </>
         )}
         {props.panel}
         {props.rulesStatus}
@@ -2463,6 +2474,14 @@ describe("a dataset table's ⚡ panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open a record" }));
     expect(handoff.opened).toBe(1);
     expect(screen.queryByTestId("collection-history-panel")).toBeNull();
+    // A new-record draft holds the panel ahead of History, so History does not close About.
+    about();
+    fireEvent.click(screen.getByRole("button", { name: "Start draft record" }));
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    expect(screen.queryByTestId("collection-history-panel")).toBeNull();
+    expect(aboutShown()).toBe("shown");
+    expect(tookBack).toHaveBeenCalledTimes(5);
+    fireEvent.click(screen.getByRole("button", { name: "End draft record" }));
 
     fireEvent.click(await screen.findByRole("button", { name: "Fields and names" }));
     about();

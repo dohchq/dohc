@@ -1,3 +1,4 @@
+import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { PanelsTopLeft, X } from "lucide-react";
 import { memo, useState, type ComponentProps, type ReactNode } from "react";
 import type {
@@ -8,6 +9,7 @@ import type {
 import { ErrorBoundary } from "../ErrorBoundary";
 import { PreloadableFallback } from "../preloadableLazy";
 import { AboutRail } from "../workbench/AboutRail";
+import { FileCommentsReader } from "../workbench/FileCommentsReader";
 import { isHistoryPaused } from "../workbench/EngineHistory";
 import { PendingState } from "../ui/PendingState";
 import { IconButton } from "../ui/controls";
@@ -87,6 +89,8 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
   // A page's strip asks About to open its Access or Comments.
   focusSection?: LinkedChatsPanelProps["focusSection"];
   onFocusSectionHandled?: LinkedChatsPanelProps["onFocusSectionHandled"];
+  // Incremented when an inline Markdown comment action asks About to open.
+  fileCommentRequestNonce?: number;
   sidePaneChat?: SidePaneChat | null;
 }) {
   const {
@@ -118,6 +122,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
     accessContext,
     focusSection,
     onFocusSectionHandled,
+    fileCommentRequestNonce = 0,
     sidePaneChat,
   } = props;
   // A conversation tab's page says what About shows for it. A shared view
@@ -139,22 +144,37 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
     openRequest: string | null;
     sectionRequest: string | null;
     pendingHit: AboutSearchHit | null;
-  }>({ mode: "about", openRequest: null, sectionRequest: null, pendingHit: null });
+    commentRequest: number;
+  }>({
+    mode: "about",
+    openRequest: null,
+    sectionRequest: null,
+    pendingHit: null,
+    commentRequest: 0,
+  });
   if (
     rail.openRequest !== openRequest ||
     rail.sectionRequest !== sectionRequest ||
-    rail.pendingHit !== pendingHit
+    rail.pendingHit !== pendingHit ||
+    rail.commentRequest !== fileCommentRequestNonce
   ) {
     const aboutRequested =
       (sectionRequest !== null && rail.sectionRequest !== sectionRequest) ||
-      (pendingHit !== null && rail.pendingHit !== pendingHit);
+      (pendingHit !== null && rail.pendingHit !== pendingHit) ||
+      (fileCommentRequestNonce > 0 && rail.commentRequest !== fileCommentRequestNonce);
     const mode =
       openRequest === null || aboutRequested
         ? "about"
         : openRequest !== rail.openRequest
           ? "conversation"
           : rail.mode;
-    setRail({ mode, openRequest, sectionRequest, pendingHit });
+    setRail({
+      mode,
+      openRequest,
+      sectionRequest,
+      pendingHit,
+      commentRequest: fileCommentRequestNonce,
+    });
   }
   const showingConversation = sidePaneChat != null && rail.mode === "conversation";
   const tab = parseTab(focusedTabPath);
@@ -211,10 +231,21 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
         resetKeys={[focusedTabPath, sidePaneChat?.path ?? null]}
       >
         {showingConversation ? (
-          <SidePaneConversation
-            key={`${workspaceId}:${sidePaneChat.path}`}
-            renderContent={sidePaneChat.renderContent}
-          />
+          <>
+            <SidePaneConversation
+              key={`${workspaceId}:${sidePaneChat.path}`}
+              renderContent={sidePaneChat.renderContent}
+            />
+            {activeDocumentPath &&
+            fileKindForPath(activeDocumentPath).displayKind === "markdown" ? (
+              <FileCommentsReader
+                workspaceId={workspaceId}
+                path={activeDocumentPath}
+                closed={fileCommentsClosed !== undefined}
+                notices={aboutNotices}
+              />
+            ) : null}
+          </>
         ) : !captureAvailable && !shareView ? (
           !captureDecided ? (
             loading

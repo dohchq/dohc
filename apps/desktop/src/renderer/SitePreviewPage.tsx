@@ -802,7 +802,9 @@ export function SitePreviewPage(props: {
   const livePublishedShareUrl =
     publishedShareUrl?.context === siteContext ? publishedShareUrl.url : null;
   const activeShareUrl = isWorkspaceOwner
-    ? (validShareUrl(props.shareUrl) ?? livePublishedShareUrl)
+    ? props.shareUrl !== undefined
+      ? validShareUrl(props.shareUrl)
+      : livePublishedShareUrl
     : null;
   const handleActiveShareUrl = useCallback((url: string | null) => {
     const valid = validShareUrl(url);
