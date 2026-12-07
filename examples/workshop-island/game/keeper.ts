@@ -282,7 +282,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
       coin?.where === "ledge" &&
       named(island, coin) === "ash" &&
       island.at("ledge").some((thing) => island.is(thing, "hot"))
-        ? "It burned. On the ledge, the fire gets there before the wind."
+        ? "Ash, by the fire. On the ledge, the fire gets there before the wind."
         : null,
     solved: (where) => [
       `Coin's on ${where}. A chart piece under it, in Wren's hand.`,

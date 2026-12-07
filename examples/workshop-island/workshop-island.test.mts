@@ -1357,7 +1357,7 @@ describe("Workshop Island crates", () => {
     const [coin] = two.pieces;
     ledge.rewrite(coin!, "kite");
     expect(ledge.thing(coin!)).toMatchObject({ word: "ash", where: "ledge" });
-    expect(wrong(ledge, 1, two.pieces)).toMatch(/burned/);
+    expect(wrong(ledge, 1, two.pieces)).toMatch(/fire gets there before the wind/);
     // H, after the keeper has said why, leads back.
     expect(said(ledge, 1, two.pieces).h).toMatch(/Write over the ash/);
     ledge.rewrite(coin!, "anchor");
@@ -1375,6 +1375,11 @@ describe("Workshop Island crates", () => {
       wrong: null,
       h: expect.stringMatching(/Write over the ash/),
     });
+    // Ash written by hand beside the fire didn't burn either: the keeper says what's there, not that it burned.
+    const hot = afterBottles();
+    const lit = unpack(hot, 1);
+    hot.rewrite(lit.pieces[0]!, "ash");
+    expect(wrong(hot, 1, lit.pieces)).not.toMatch(/burned/);
   });
 
   it("goes over par the obvious way on the later crates", () => {
