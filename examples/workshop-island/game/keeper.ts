@@ -445,7 +445,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
     chart: "A reef, half under, and Wren's way past it.",
   },
   {
-    read: "A coin and a fish in a nest, the coin lowest. Wren's note: pay the gull.",
+    read: "A coin and a fish in a nest, the coin lowest, and a fish for the gull. Wren's note: pay the gull.",
     hints: [
       "Look at the gull. It's eating.",
       "A fed gull leaves shiny things. Make it hungry before the coin comes down.",

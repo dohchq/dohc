@@ -193,8 +193,9 @@ export const CRATES: readonly Crate[] = [
       ["coin", "nest", ["shiny"]],
       ["fish", "nest", ["tasty"]],
       ["nest", "nest", ["burns"]],
+      ["fish", "ledge", ["tasty"]],
     ],
-    gull: "fed",
+    gull: "hungry",
     goal: [[0, "coin", "ledge"]],
   },
   {

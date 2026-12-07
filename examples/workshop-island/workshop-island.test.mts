@@ -1289,8 +1289,9 @@ describe("Workshop Island crates", () => {
     // Embers, the coin lights the bread and the nest. It goes out in the bay and its ash floats home while the other
     // coin goes up to the gull.
     (play, [coin]) => play.rewrite(coin!, "embers").rewrite(coin!, "coin"),
-    // A hungry gull before the coin falls: it goes up first, and the fish after it feeds the gull again.
-    (play, [, , nest]) => play.rewrite(gullsFish(play), "ash").rewrite(nest!, "plank"),
+    // The crate's own fish has fed the gull: written over, the gull is hungry when the coin falls first, and the fish after it
+    // feeds the gull again.
+    (play, [, , nest, fish]) => play.rewrite(fish!, "ash").rewrite(nest!, "plank"),
     // Gull Rock's fire out, the bread falls from the nest and goes up to the gull without burning.
     (play, [, nest]) => play.rewrite(rockFire(play), "ash").rewrite(nest!, "plank"),
     // The gull is fed, so it's food the sea sends up to the ledge.
@@ -1556,13 +1557,9 @@ describe("Workshop Island crates", () => {
     first(
       9,
       (play, [, , nest]) => play.rewrite(nest!, "plank"),
-      () => ["coin@beach", "fish@ledge", "plank@beach"],
-      (play, [coin, fish]) =>
-        play
-          .rewrite(gullsFish(play), "ash")
-          .rewrite(fish!, "ash")
-          .move(coin!, "pack")
-          .move(coin!, "strait-3"),
+      () => ["coin@beach", "fish@ledge", "plank@beach", "fish@ledge"],
+      (play, [coin, fish, , fed]) =>
+        play.rewrite(fed!, "ash").rewrite(fish!, "ash").move(coin!, "pack").move(coin!, "strait-3"),
     );
     // Out of the nest, the bread goes up to the gull and burns beside Gull Rock's fire.
     first(

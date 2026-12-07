@@ -1325,6 +1325,7 @@
       ["coin", "nest"],
       ["fish", "nest"],
       ["nest", "nest"],
+      ["fish", "ledge"],
     ],
     [
       ["bread", "nest"],
@@ -1374,7 +1375,7 @@
   const AREAS = { shore: SHORES, ledge: ["ledge"], hearth: ["hearth"] };
   // The crates that wait for a fed gull, which would take what they bring, or a hungry one, which takes what they give
   // it. Keep in step with CRATES too.
-  const GULL = ["", "fed", "fed", "fed", "", "", "", "hungry", "hungry", "fed", "", ""];
+  const GULL = ["", "fed", "fed", "fed", "", "", "", "hungry", "hungry", "hungry", "", ""];
   const LAND = ["barrel", "lamp", "bank", "gate", "shelf", "hearth", "board", "beacon"];
   // A kept crate's box and pieces wait here, off the map, for the next crate to reuse their lines, so a season of
   // crates fits in the ledger.
