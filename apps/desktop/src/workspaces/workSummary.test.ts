@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import type { HistoryDayPage } from "@dohc/workspace-engine-client";
+import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
 import { describe, expect, it } from "vitest";
 import {
   dayKey,
@@ -57,7 +58,6 @@ function harness() {
       store,
       me,
       now,
-      signal: new AbortController().signal,
       collectionFolders: async () => ["Inbox"],
       readDay:
         readDay ??
@@ -181,13 +181,36 @@ describe("finalizeWorkSummary", () => {
     ]);
   });
 
-  it("brings an app approved on Main as app work", async () => {
+  it("brings an app approved on Main as app work, except to that app", async () => {
     const h = harness();
     h.turnOn();
-    h.store.markApp(dayKey(DAY0), "person");
-    h.store.markApp(dayKey(at(1)), "agent");
+    h.store.markApp(dayKey(DAY0), "person", "tools");
+    h.store.markApp(dayKey(at(1)), "agent", "tools");
+    // Approving the island's own update is not work the island can see.
+    h.store.markApp(dayKey(at(1)), "person", "island");
     await h.finalize(at(2));
     expect(h.store.read("island", 0)).toEqual([{ id: 1, kind: "app", by: "agent", first: true }]);
+  });
+
+  it("skips a day too large for one engine reply, and stops on any other failure", async () => {
+    const h = harness();
+    h.turnOn();
+    h.days.set(dayKey(at(2)), [h.page("p.md", 0, 900, [ana])]);
+    const tooLarge = new EngineRequestError(1, {
+      code: "INTERNAL",
+      message: "response-wire-limit-exceeded",
+      retry: "afterBackoff",
+    });
+    await h.finalize(at(3), async (start) => {
+      if (dayKey(start) === dayKey(at(1))) throw tooLarge;
+      return h.days.get(dayKey(start)) ?? [];
+    });
+    expect(h.store.read("island", 0)).toEqual([{ id: 1, kind: "page", by: "person", first: true }]);
+    await expect(
+      h.finalize(at(4), async () => {
+        throw new Error("The workspace engine is not running.");
+      }),
+    ).rejects.toThrow("not running");
   });
 
   it("stores nothing when the switch changes while History is read", async () => {

@@ -8250,8 +8250,7 @@ function finalizeWorkSummariesFor(workspaceId: string): void {
   if (!workspace || workspace.shareView || workSummaryRuns.has(workspaceId)) return;
   const run = (async () => {
     if (!(await localDatasetStoreExists(workspace.rootPath))) return;
-    const signal = new AbortController().signal;
-    const store = (await localDatasetHostFor(workspace, signal)).workSummary;
+    const store = (await localDatasetHostFor(workspace, new AbortController().signal)).workSummary;
     if (store.pending().length === 0) return;
     const engine = async <T>(work: (adapter: VersionedLiveAdapter) => Promise<T>) => {
       const result = await withEngineAdapter(workspace, work);
@@ -8269,7 +8268,6 @@ function finalizeWorkSummariesFor(workspaceId: string): void {
         ),
       me: { ids: new Set([localUserId(), ...requesters]), unattributedCounts },
       now: Date.now(),
-      signal,
     });
   })()
     .catch((error) => console.warn("[desktop] work summary:", error))

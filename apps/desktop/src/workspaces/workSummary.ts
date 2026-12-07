@@ -1,4 +1,5 @@
 import type { HistoryDayPage } from "@dohc/workspace-engine-client";
+import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
 import {
   WORK_PAIRS,
   pairBit,
@@ -23,12 +24,22 @@ type MomentAuthors = NonNullable<HistoryDayPage["authors"]>[number];
 export function workBy(authors: MomentAuthors, me: ThisPerson): WorkBy | null {
   const each = (authors ?? [{ kind: "unattributed" as const }]).map((author) => {
     if (!("kind" in author)) return null;
-    if (author.kind === "unattributed") return me.unattributedCounts ? "person" : null;
-    if (author.kind === "human") return me.ids.has(author.humanId) ? "person" : null;
-    if (author.kind === "named") return me.ids.has(author.userId) ? "person" : null;
-    if (author.kind === "agent")
-      return author.onBehalfOf !== undefined && me.ids.has(author.onBehalfOf) ? "agent" : null;
-    return null;
+    switch (author.kind) {
+      case "unattributed":
+        return me.unattributedCounts ? "person" : null;
+      case "human":
+        return me.ids.has(author.humanId) ? "person" : null;
+      case "named":
+        return me.ids.has(author.userId) ? "person" : null;
+      case "agent":
+        return author.onBehalfOf !== undefined && me.ids.has(author.onBehalfOf) ? "agent" : null;
+      case "public":
+      case "link":
+      case "automation":
+        return null;
+      default:
+        return author satisfies never;
+    }
   });
   const [by] = each;
   return by && each.every((value) => value === by) ? by : null;
@@ -61,7 +72,6 @@ export async function finalizeWorkSummary(deps: {
   collectionFolders(): Promise<readonly string[]>;
   me: ThisPerson;
   now: number;
-  signal: AbortSignal;
 }): Promise<void> {
   const today = dayKey(deps.now);
   const pages = new Map<string, Promise<[path: string, by: WorkBy][]>>();
@@ -72,7 +82,18 @@ export async function finalizeWorkSummary(deps: {
     const read = (async () => {
       const outside = await (folders ??= deps.collectionFolders());
       const found: [string, WorkBy][] = [];
-      for (const page of await deps.readDay(dayStart(day), dayStart(day, 1))) {
+      // A day too large for one engine reply counts nothing, so it can't stall the days after it.
+      const dayPages = await deps
+        .readDay(dayStart(day), dayStart(day, 1))
+        .catch((error: unknown) => {
+          if (
+            error instanceof EngineRequestError &&
+            error.message === "response-wire-limit-exceeded"
+          )
+            return [];
+          throw error;
+        });
+      for (const page of dayPages) {
         if (
           page.authors === null ||
           page.beforeByteLength === null ||
@@ -98,8 +119,7 @@ export async function finalizeWorkSummary(deps: {
           .filter(([path]) => !path.startsWith(`${root.appRoot}/`))
           .map(([, by]) => `page/${by}`),
       );
-      deps.signal.throwIfAborted();
-      for (const by of deps.store.marks(day)) present.add(`app/${by}`);
+      for (const by of deps.store.marks(day, root.appRoot)) present.add(`app/${by}`);
       const picks = pickDay(present, deps.store.seenPairs(root.appRoot));
       // The switch may have changed while History was read; then this root stops here.
       if (!deps.store.record(root.appRoot, root.rootRevision, day, nextDay(day), picks)) break;

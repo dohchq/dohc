@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { compareAppCollectionPaths } from "@dohc/security-contract/app-collection-checks";
 import { OwnerAppPublicationResult } from "@dohc/cli/app-publication";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
@@ -830,7 +830,14 @@ body`,
 
   it("keeps the work summary off until it is switched on, through a source change, and ends it with the approval", async () => {
     const f = await fixture();
+    // A committed approval stays approved when its work mark can't be stored.
+    const markApp = vi.spyOn(f.host.workSummary, "markApp").mockImplementationOnce(() => {
+      throw new Error("disk I/O error");
+    });
+    vi.spyOn(console, "warn").mockImplementationOnce(() => {});
     await f.host.apps.activate(await f.unconnectedApp(), signal());
+    expect(markApp).toHaveBeenCalledWith(expect.any(String), "person", "trip");
+    expect(f.host.apps.list("trip", "main").find((value) => value.active)).toBeDefined();
     expect(() => f.host.apps.setWorkSummary("trip", true)).toThrow(/doesn't ask/);
     const prepared = await f.unconnectedApp(true);
     expect(prepared.candidate.workSummary).toBe(true);

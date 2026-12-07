@@ -28,7 +28,7 @@ export function ensureWorkSummarySchema(db: JournalDb) {
       // Ids keep rising across a revocation, so an app never mistakes a new arrival for one it saw.
       "CREATE TABLE IF NOT EXISTS local_app_tide_ids(app_root TEXT PRIMARY KEY,next_id INTEGER NOT NULL) STRICT;" +
       "CREATE TABLE IF NOT EXISTS local_app_tide(app_root TEXT NOT NULL,id INTEGER NOT NULL,kind TEXT NOT NULL,by TEXT NOT NULL,first INTEGER NOT NULL,PRIMARY KEY(app_root,id)) STRICT;" +
-      "CREATE TABLE IF NOT EXISTS local_work_marks(day TEXT NOT NULL,by TEXT NOT NULL,PRIMARY KEY(day,by)) STRICT",
+      "CREATE TABLE IF NOT EXISTS local_work_marks(day TEXT NOT NULL,by TEXT NOT NULL,app_root TEXT NOT NULL,PRIMARY KEY(day,by,app_root)) STRICT",
   );
 }
 
@@ -169,20 +169,23 @@ export function createWorkSummaryStore(db: JournalDb, transaction: <T>(work: () 
       });
     },
     /** Notes an app approved on Main today, while any switch could still count the day. */
-    markApp(day: string, by: WorkBy) {
+    markApp(day: string, by: WorkBy, appRoot: string) {
       transaction(() => {
         const since = db
           .prepare("SELECT MIN(next_day) AS day FROM local_app_work_summary")
           .get() as { day: string | null };
         db.prepare("DELETE FROM local_work_marks WHERE day<?").run(since.day ?? "~");
         if (since.day !== null && day >= since.day)
-          db.prepare("INSERT OR IGNORE INTO local_work_marks VALUES(?,?)").run(day, by);
+          db.prepare("INSERT OR IGNORE INTO local_work_marks VALUES(?,?,?)").run(day, by, appRoot);
       });
     },
-    marks: (day: string) =>
-      (db.prepare("SELECT by FROM local_work_marks WHERE day=?").all(day) as { by: WorkBy }[]).map(
-        (value) => value.by,
-      ),
+    /** The day's approvals of apps other than `appRoot`: an app's own update isn't work it sees. */
+    marks: (day: string, appRoot: string) =>
+      (
+        db
+          .prepare("SELECT DISTINCT by FROM local_work_marks WHERE day=? AND app_root<>?")
+          .all(day, appRoot) as { by: WorkBy }[]
+      ).map((value) => value.by),
   };
 }
 export type WorkSummaryStore = ReturnType<typeof createWorkSummaryStore>;

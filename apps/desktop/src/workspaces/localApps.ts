@@ -162,7 +162,12 @@ export function createLocalApps(
         : declared.kind !== "collection-create"
           ? await dataset.activate(prepared, signal, agent, expectedAuthorityRevision)
           : await collection.activate(prepared, signal, agent, displace, expectedAuthorityRevision);
-      workSummary?.markApp(dayKey(Date.now()), agent ? "agent" : "person");
+      // The approval has committed; a lost mark only costs a day's app arrival.
+      try {
+        workSummary?.markApp(dayKey(Date.now()), agent ? "agent" : "person", candidate.appRoot);
+      } catch (error) {
+        console.warn("[desktop] work summary mark:", error);
+      }
       onPublicationChanged?.();
       return result;
     },
