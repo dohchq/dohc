@@ -153,12 +153,15 @@ export function PinnedSection(props: {
   const items: MenuEntry[] = [];
   if (menuRow) {
     const { onOpenBeside, onUnpin } = props;
-    items.push({
-      id: "open",
-      label: "Open",
-      testId: "sidebar-pinned-open",
-      onSelect: () => props.onOpen(menuRow),
-    });
+    const canOpen = menuRow.open !== null || menuRow.menu !== null;
+    if (canOpen) {
+      items.push({
+        id: "open",
+        label: "Open",
+        testId: "sidebar-pinned-open",
+        onSelect: () => props.onOpen(menuRow),
+      });
+    }
     if (menuRow.open !== null && onOpenBeside) {
       const open = menuRow.open;
       items.push({
@@ -170,7 +173,8 @@ export function PinnedSection(props: {
     }
     if (menuRow.pin !== undefined && onUnpin) {
       const pin = menuRow.pin;
-      items.push(MENU_SEPARATOR, {
+      if (items.length > 0) items.push(MENU_SEPARATOR);
+      items.push({
         id: "unpin",
         label: "Unpin",
         testId: "sidebar-pinned-unpin",
@@ -184,7 +188,11 @@ export function PinnedSection(props: {
       <h3 className={`m-0 ${HEADING}`}>Pinned</h3>
       <div className="max-h-[168px] overflow-y-auto">
         {props.rows.map((row) => {
-          const app = row.glyph?.glyph === "app" ? row.menu?.path : undefined;
+          const app =
+            row.glyph?.glyph === "app"
+              ? (row.menu?.path ?? (row.pin ? row.pin : row.label))
+              : undefined;
+          const missing = Boolean(row.unavailable);
           return (
             <NavRow
               key={row.key}
@@ -192,9 +200,12 @@ export function PinnedSection(props: {
               data={{
                 "data-pin": row.pin ?? "",
                 ...(row.menu ? { "data-path": row.menu.path } : {}),
+                ...(missing ? { "data-missing": "true" } : {}),
               }}
               label={row.label}
-              title={row.menu?.path ?? row.label}
+              detail={row.detail}
+              muted={missing}
+              title={missing ? `${row.label}\n${row.unavailable}` : (row.menu?.path ?? row.label)}
               active={row.open !== null && row.open === props.activeTab}
               className={`rounded-md ${ROW_PRESS}`}
               icon={
@@ -202,7 +213,7 @@ export function PinnedSection(props: {
                   <span
                     aria-hidden
                     data-testid="sidebar-pinned-app-tile"
-                    className={`grid size-4 shrink-0 place-items-center rounded-[4px] text-[10px] font-semibold leading-none ${appTileHue(app)}`}
+                    className={`grid size-4 shrink-0 place-items-center rounded-[4px] text-[10px] font-semibold leading-none ${missing ? "bg-hover text-subtle" : appTileHue(app)}`}
                   >
                     {pinnedAppInitial(row.label)}
                   </span>
@@ -210,7 +221,9 @@ export function PinnedSection(props: {
                   <RowGlyph glyph={row.glyph} tone="text-subtle" />
                 ) : null
               }
-              onClick={() => props.onOpen(row)}
+              onClick={() => {
+                if (row.open !== null || row.menu !== null) props.onOpen(row);
+              }}
               menuOpen={menu?.key === row.key}
               onMenu={(at, keyboard) => setMenu({ key: row.key, at, keyboard })}
             />
@@ -646,7 +659,7 @@ const BandRow = memo(function BandRow(props: {
     if (row.open) props.onPoint?.(row.open, false);
   };
   return (
-    <li role="none" className="px-1">
+    <li className="px-1">
       <div
         ref={rowBox}
         className={`group relative flex items-center rounded-md transition-colors ${cause ? "" : "h-7"} ${fill}`}

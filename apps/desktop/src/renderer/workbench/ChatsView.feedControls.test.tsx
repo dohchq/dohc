@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import { CHATS_TAB_PATH } from "./workbenchState";
-import { bridgeMock, channel, renderView } from "./ChatsView.testHarness";
+import { bridgeMock, channel, renderView, shareListing } from "./ChatsView.testHarness";
 
 function signedIn() {
   bridgeMock.directConversations.mockResolvedValue({
@@ -222,5 +222,87 @@ describe("Posts in a tab", () => {
     await user.click(await within(feed).findByTestId("chats-feed-archived"));
     expect(screen.getAllByTestId("chats-archived-list")).toHaveLength(1);
     expect(within(directory).getByTestId("chats-archived-list").textContent).toContain("trip");
+  });
+
+  it("stays on Full Chats and loads collaborator Chat-lane agents in tab://chats", async () => {
+    const user = userEvent.setup();
+    signedIn();
+    const shared = channel({
+      id: "channel-shared",
+      name: "team",
+      slug: "team",
+      type: "chat",
+      wireId: "wire-team",
+    });
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [shared], fileThreads: [] });
+    bridgeMock.listChatChannelShares.mockResolvedValue(
+      shareListing({
+        joined: [
+          {
+            shareId: "share-team",
+            channelWireId: "wire-team",
+            access: "edit",
+            granterEmail: "owner@example.com",
+            sharerName: "Owner",
+            ended: false,
+          },
+        ],
+      }),
+    );
+    bridgeMock.listChannelThreads.mockResolvedValue({
+      threads: [
+        {
+          id: "lane-1",
+          channelId: "channel-shared",
+          title: "Chat",
+          createdAtMs: 1,
+          updatedAtMs: 10,
+          messageCount: 1,
+          lastReadSequence: 1,
+          unreadCount: 0,
+        },
+      ],
+    });
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [
+        {
+          id: "m-agent",
+          threadId: "lane-1",
+          authorKind: "agent",
+          authorUserId: "agent-rover",
+          authorDisplayName: "Rover",
+          body: "Ready",
+          createdAtMs: 10,
+          presentation: { group: "fixture", hue: null, self: false },
+        },
+      ],
+    });
+    bridgeMock.leaveSharedChannel.mockResolvedValue({ left: true });
+
+    renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      editorTabPath: CHATS_TAB_PATH,
+    });
+
+    const directory = await screen.findByTestId("chats-view");
+    expect((await within(directory).findByTestId("chats-other-agent-name")).textContent).toBe(
+      "Rover",
+    );
+
+    // Leaving a joined shared Group from tab://chats stays on Full Chats instead of chats-page-empty.
+    fireEvent.contextMenu(within(directory).getByTestId("chats-channel"), {
+      clientX: 40,
+      clientY: 100,
+    });
+    await user.click(await screen.findByTestId("chat-row-menu-leave"));
+    await waitFor(() =>
+      expect(bridgeMock.leaveSharedChannel).toHaveBeenCalledWith({
+        workspaceId: "workspace-a",
+        shareId: "share-team",
+      }),
+    );
+    expect(screen.queryByTestId("chats-page-empty")).toBeNull();
+    expect(screen.getByTestId("chats-view")).toBeTruthy();
+    expect(screen.getByTestId("chats-personal-feed")).toBeTruthy();
   });
 });

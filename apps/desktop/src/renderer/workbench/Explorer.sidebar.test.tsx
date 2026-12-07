@@ -300,6 +300,10 @@ describe("the sidebar's own pages", () => {
 
     view.rerender(<Explorer {...props} shareView={{ granterEmail: "owner@example.com" }} />);
     expect(screen.queryByTestId("sidebar-nav-sharing")).toBeNull();
+    view.rerender(
+      <Explorer {...props} shareView={{ granterEmail: "owner@example.com", membership: true }} />,
+    );
+    expect(screen.getByTestId("sidebar-nav-sharing")).toBeTruthy();
     view.rerender(<Explorer {...props} hideSharing />);
     expect(screen.queryByTestId("sidebar-nav-sharing")).toBeNull();
   });
@@ -363,6 +367,50 @@ describe("Pinned", () => {
     expect(props.onSetFolderExpanded).toHaveBeenCalledWith("Plans", true);
     await waitFor(() => expect(treeRow("Plans").getAttribute("aria-selected")).toBe("true"));
     expect(props.onOpenFile).not.toHaveBeenCalled();
+  });
+
+  it("shows a missing pinned app as removable with Unpin in its menu", async () => {
+    const user = userEvent.setup();
+    const onUnpin = vi.fn();
+    render(
+      <Explorer
+        {...explorerProps({
+          onUnpin,
+          apps: apps({
+            pinnedApps: ["apps/gone"],
+            pinnedAppDetails: [{ root: "apps/gone", label: "gone", missing: true }],
+          }),
+        })}
+      />,
+    );
+
+    const row = within(section("Pinned")).getByTestId("sidebar-pinned-row");
+    expect(row.dataset.missing).toBe("true");
+    fireEvent.contextMenu(row);
+    const menu = await screen.findByTestId("sidebar-pinned-menu");
+    expect(within(menu).queryByTestId("sidebar-pinned-open")).toBeNull();
+    expect(within(menu).queryByTestId("sidebar-pinned-open-beside")).toBeNull();
+    await user.click(within(menu).getByTestId("sidebar-pinned-unpin"));
+    expect(onUnpin).toHaveBeenCalledWith(siteTabPath("apps/gone"));
+  });
+
+  it("leaves Search before revealing a clicked pinned folder", async () => {
+    const onToggleSearch = vi.fn();
+    const props = explorerProps({
+      pinned: ["Plans"],
+      folders: ["Plans"],
+      onToggleSearch,
+    });
+    const view = render(
+      <Explorer {...props} searchView={<p data-testid="search-stub">Search</p>} />,
+    );
+
+    fireEvent.click(within(section("Pinned")).getByRole("button", { name: "Plans" }));
+    expect(onToggleSearch).toHaveBeenCalledOnce();
+    expect(props.onSetFolderExpanded).toHaveBeenCalledWith("Plans", true);
+
+    view.rerender(<Explorer {...props} searchView={null} />);
+    await waitFor(() => expect(treeRow("Plans").getAttribute("aria-selected")).toBe("true"));
   });
 });
 

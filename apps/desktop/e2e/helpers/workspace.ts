@@ -421,7 +421,7 @@ export async function revealExplorerPath(page: Page, path: string): Promise<void
     const row = explorerRow(page, folder);
     await expect(row).toBeVisible();
     if ((await row.getAttribute("aria-expanded")) !== "true") {
-      await row.click();
+      await row.getByTestId("tree-row-chevron").click();
     }
   }
   await expect(explorerRow(page, path)).toBeVisible();

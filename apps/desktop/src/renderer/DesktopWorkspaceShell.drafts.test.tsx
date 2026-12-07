@@ -803,6 +803,29 @@ describe("dirty tab close boundaries", () => {
     expect((await screen.findByTestId("workspace-shell-error")).textContent).toContain("disk full");
   });
 
+  it("does not open a second editor beside when flushing a dirty file fails", async () => {
+    const bridge = makeBridge(
+      Promise.resolve({ ...storedStateWithTabs(["a.md"]), pinned: ["a.md"] }),
+    );
+    bridge.writeWorkspaceText = vi.fn(async () => {
+      throw new Error("disk full");
+    });
+    const { user, editor } = await openDirtyMarkdown(bridge);
+
+    const pinnedRow = within(screen.getByTestId("sidebar-pinned")).getByTestId(
+      "sidebar-pinned-row",
+    );
+    fireEvent.contextMenu(pinnedRow);
+    await user.click(await screen.findByTestId("sidebar-pinned-open-beside"));
+
+    await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalled());
+    expect(screen.getAllByRole("region", { name: /^Editor group / })).toHaveLength(1);
+    expect(editor.isConnected).toBe(true);
+    expect((await screen.findByTestId("workspace-shell-error")).textContent).toContain(
+      "dohc could not save this file, so dohc did not open it beside.",
+    );
+  });
+
   it("does not close a tab reopened while close-all waits", async () => {
     const save = deferred<{ status: "written"; contentHash: string }>();
     const bridge = makeBridge(Promise.resolve(storedStateWithTabs(["a.md", "b.md"], "a.md")));

@@ -3329,7 +3329,7 @@ export function ChatsView(props: {
   }, [joinedByWire, overview]);
   const joinedChatGroupsKey = joinedChatGroups.map((channel) => channel.id).join("\u0000");
   useEffect(() => {
-    if (nav.level !== "channels") return;
+    if (nav.level !== "channels" && !showDirectory) return;
     const token = liveToken.current;
     const seq = ++laneAgentSeq.current;
     const isCurrent = () => token === liveToken.current && seq === laneAgentSeq.current;
@@ -3387,7 +3387,14 @@ export function ChatsView(props: {
       });
     // The group list itself is read through its key, so a new overview
     // object with the same groups does not start another read.
-  }, [joinedChatGroupsKey, joinedByWire, nav.level, props.threadRevision, workspaceId]);
+  }, [
+    joinedChatGroupsKey,
+    joinedByWire,
+    nav.level,
+    props.threadRevision,
+    showDirectory,
+    workspaceId,
+  ]);
 
   const otherAgents = useMemo(() => {
     const seen = new Map<
@@ -3891,16 +3898,20 @@ export function ChatsView(props: {
       try {
         await bridge().leaveSharedChannel({ workspaceId, shareId });
         if (token !== liveToken.current) return;
-        // The completion is the user's command landing (see openConversation).
-        props.onNavCommand?.({ level: "channels" });
-        setNav({ level: "channels" });
+        // Full Chats (tab://chats) stays on its directory + Posts view when
+        // leaving a Group from the directory; a standalone conversation tab
+        // drops back to the cleared state.
+        if (!showDirectory) {
+          props.onNavCommand?.({ level: "channels" });
+          setNav({ level: "channels" });
+        }
         await refreshOverview();
       } catch (error) {
         if (token !== liveToken.current) return;
         props.onError(ipcErrorMessage(error, "dohc could not leave that Group."), error);
       }
     },
-    [props.onError, props.onNavCommand, refreshOverview, workspaceId],
+    [props.onError, props.onNavCommand, refreshOverview, showDirectory, workspaceId],
   );
 
   // Chats this person archived here. They leave the sidebar's lists for

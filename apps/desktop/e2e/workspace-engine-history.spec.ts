@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { editorTabPrefixPattern, editorTabTestId } from "../src/testPins";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
   activeWorkspace,
@@ -50,6 +51,7 @@ test("a workspace shows engine moments and restores a file end-to-end", async ()
 
     const diffPage = page.getByTestId("engine-moment-diff-page");
     await expect(async () => {
+      await openHistoryView(page);
       await momentRow.first().click();
       await expect(page.getByTestId("engine-diff-lines")).toContainText("second draft", {
         timeout: 1_000,
@@ -73,6 +75,7 @@ test("a workspace shows engine moments and restores a file end-to-end", async ()
       .poll(() => readFile(join(temp.rootPath, "notes/plan.md"), "utf8"))
       .toBe("first draft\n");
 
+    await openHistoryView(page);
     await expect(
       page
         .locator('[data-testid="engine-moment-open"]')
@@ -80,6 +83,7 @@ test("a workspace shows engine moments and restores a file end-to-end", async ()
         .first(),
     ).toBeVisible();
 
+    await page.getByTestId(editorTabPrefixPattern("tab://moment-diff/", true)).click();
     await page.getByTestId("engine-diff-undo-restore").click();
     await expect(page.getByTestId("engine-diff-restore-status")).toContainText("Undid the restore");
     await expect
@@ -148,6 +152,7 @@ test("History lists the first document of a new workspace while it is open", asy
     await expect(
       page.locator('[data-testid="engine-moment-open"][data-moment-path="Plan.md"]').first(),
     ).toContainText("Plan");
+    await page.getByTestId(editorTabTestId("Plan.md")).click();
     await expect(editor).toBeVisible();
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);

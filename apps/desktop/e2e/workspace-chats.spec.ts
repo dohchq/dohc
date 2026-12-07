@@ -234,7 +234,7 @@ test("a sidebar Chats click opens the conversation in its own tab and the sideba
 
     await openChatsView(page);
     const homeTab = page.getByTestId(editorTabTestId("tab://chats"));
-    await expect(homeTab).toContainText("Posts");
+    await expect(homeTab).toContainText("Chats");
     await expect(chatsTab).toContainText("Expand me into a tab.");
     await expect(page.getByTestId("chats-personal-feed")).toBeVisible();
     await expect(page.getByTestId("chats-feed-back")).toHaveCount(0);
@@ -276,7 +276,7 @@ test("a sidebar Chats click opens the conversation in its own tab and the sideba
     await expect(
       page.getByTestId(editorTabPrefixPattern("tab://chats/channel/", true)),
     ).toContainText("general");
-    await expect(page.getByTestId(editorTabTestId("tab://chats"))).toContainText("Posts");
+    await expect(page.getByTestId(editorTabTestId("tab://chats"))).toContainText("Chats");
     await page.getByTestId(editorTabTestId("tab://chats")).click();
     await expect(page.getByTestId("chats-personal-feed")).toBeVisible();
   } finally {

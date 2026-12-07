@@ -6651,15 +6651,6 @@ function WorkspaceShell(props: {
     (path: string) => mutateWb((state) => toggleFolderExpanded(state, path)),
     [mutateWb],
   );
-  // An app folder's pin is its sidebar pin, kept in the settings file.
-  // Anything else is pinned in the workspace's ui-state.
-  const toggleExplorerPin = useCallback(
-    (path: string) => {
-      if (appFolders.has(path)) void setAppPinned(path, !pinnedRoots.includes(path));
-      else mutateWb((state) => togglePinned(state, path));
-    },
-    [appFolders, mutateWb, pinnedRoots, setAppPinned],
-  );
   // Unpinning from Pinned clears both the settings app-pin list and workspace ui-state.
   const unpinFromSidebar = useCallback(
     (pin: string) => {
@@ -6679,18 +6670,85 @@ function WorkspaceShell(props: {
     },
     [appFolders, mutateWb, pinnedRoots, setAppPinned],
   );
+  // An app folder's pin is its sidebar pin, kept in the settings file.
+  // If a previously pinned folder became an app (still in wb.pinned under its
+  // root or siteTabPath), unpinning clears both stores cleanly.
+  const toggleExplorerPin = useCallback(
+    (path: string) => {
+      if (appFolders.has(path)) {
+        const sitePath = siteTabPath(path);
+        const alreadyPinned =
+          pinnedRoots.includes(path) ||
+          wbRef.current.pinned.includes(path) ||
+          wbRef.current.pinned.includes(sitePath);
+        if (alreadyPinned) unpinFromSidebar(path);
+        else void setAppPinned(path, true);
+        return;
+      }
+      mutateWb((state) => togglePinned(state, path));
+    },
+    [appFolders, mutateWb, pinnedRoots, setAppPinned, unpinFromSidebar],
+  );
   const openPathBeside = useCallback(
     (tabPath: string) => {
       const current = wbRef.current;
-      const sourceIndex = current.editorGroups.findIndex(
+      const newGroupId = crypto.randomUUID();
+      const requestSequencesAtIssue = new Map(fileOpenRequests.current.sequenceByGroup);
+      const parsed = parseTab(tabPath);
+      const commitOpenBeside = () => {
+        const live = wbRef.current;
+        const planBeside = (state: WorkbenchState) => {
+          const opened = openTabBeside(state, tabPath, newGroupId);
+          if (opened === state) return state;
+          return TAB_KINDS[parsed.kind].virtual ? opened : recordRecentFile(opened, tabPath);
+        };
+        const next = planBeside(live);
+        if (next === live) {
+          const openTabCount = allTabs(live).length;
+          if (openTabCount >= MAX_OPEN_TABS) {
+            showTabLimitError(openTabCount, "open another tab");
+          }
+          return;
+        }
+        invalidateDeferredFileOpensForTabTransition(live, next, requestSequencesAtIssue);
+        clearTabLimitError();
+        preloadViewForTab(tabPath);
+        mutateWb(planBeside);
+      };
+      // If this item is already open in an editor group, flush any pending
+      // draft first (same gate as openEditorGroupRight / moveTabIntoNewGroup)
+      // so a second editor never opens over an unsaved or failing save.
+      const activeGroup = current.editorGroups.find(
         (group) => group.id === current.activeEditorGroup,
       );
-      const right = sourceIndex >= 0 ? current.editorGroups[sourceIndex + 1] : undefined;
-      if (right) invalidateDeferredFileOpen(right.id);
-      preloadViewForTab(tabPath);
-      mutateWb((state) => openTabBeside(state, tabPath, crypto.randomUUID()));
+      const activeMatch = activeGroup?.tabs.find((candidate) => candidate.path === tabPath);
+      const existing = activeMatch
+        ? { groupId: activeGroup!.id, tab: activeMatch }
+        : (() => {
+            for (const group of current.editorGroups) {
+              const found = group.tabs.find((candidate) => candidate.path === tabPath);
+              if (found) return { groupId: group.id, tab: found };
+            }
+            return null;
+          })();
+      if (existing) {
+        commitAfterTabFlush(
+          existing.groupId,
+          existing.tab,
+          "dohc could not save this file, so dohc did not open it beside.",
+          commitOpenBeside,
+        );
+        return;
+      }
+      commitOpenBeside();
     },
-    [invalidateDeferredFileOpen, mutateWb],
+    [
+      clearTabLimitError,
+      commitAfterTabFlush,
+      invalidateDeferredFileOpensForTabTransition,
+      mutateWb,
+      showTabLimitError,
+    ],
   );
   const setCollectionsGroupByInWb = useCallback(
     (groupBy: CollectionsGroupBy) => mutateWb((state) => setCollectionsGroupBy(state, groupBy)),
@@ -7567,7 +7625,15 @@ function WorkspaceShell(props: {
       "toggle-about": () => mutateWb(toggleAbout),
       "show-explorer": () => mutateWb((state) => showView(state, "explorer")),
       "show-chats": openChatsTab,
-      "show-search": () => mutateWb((state) => showView(state, "search")),
+      "show-search": () => {
+        if (wbRef.current.sidebarVisible && wbRef.current.activeView === "search") {
+          const input = document.querySelector<HTMLInputElement>('[data-testid="search-input"]');
+          input?.focus();
+          input?.select();
+          return;
+        }
+        mutateWb((state) => showView(state, "search"));
+      },
       "show-graph": openGraphTab,
       "show-history": openHistoryTab,
       "show-sharing": openSharingTab,

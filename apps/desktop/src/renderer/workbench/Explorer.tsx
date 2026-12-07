@@ -246,7 +246,7 @@ export interface ExplorerProps {
   // workspace owns, so the confirmation must not promise a trash it has no
   // path to. The granter's copy is what the change can still be taken back
   // from, which is why the granter is named here rather than described.
-  shareView: { granterEmail: string | null } | null;
+  shareView: { granterEmail: string | null; membership?: boolean } | null;
   // What a joined workspace lets this person create, from their level and
   // role. Absent elsewhere. A folder there starts with its first page,
   // because a shared folder exists only while it holds a file.
@@ -1944,9 +1944,24 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   const selectionIsOpenFile =
     activeRow !== null && selection.size === 1 && selection.has(activeRow);
 
+  const searching = props.searchView !== undefined && props.searchView !== null;
+  const wasSearchingRef = useRef(searching);
+  useEffect(() => {
+    const wasSearching = wasSearchingRef.current;
+    wasSearchingRef.current = searching;
+    // When inline Search closes (Escape or Back to files), return keyboard focus
+    // to the tree instead of dropping it to <body>.
+    if (wasSearching && !searching && document.activeElement === document.body) {
+      const target =
+        fileTreeRef.current?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]') ??
+        fileTreeRef.current;
+      target?.focus();
+    }
+  }, [searching]);
+
   const reveal = revealPaths ?? ownReveal;
   useEffect(() => {
-    if (!reveal) return;
+    if (!reveal || searching) return;
     // A landing move neither selects nor takes focus from outside the tree.
     const quiet = reveal === quietReveal.current;
     const done = () => {
@@ -1971,7 +1986,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     }
     focusRow(first, !quiet || focus === document.body || !!fileTreeRef.current?.contains(focus));
     done();
-  }, [fileByPath, focusRow, isFolderPath, onRevealed, renderIndexByPath, reveal]);
+  }, [fileByPath, focusRow, isFolderPath, onRevealed, renderIndexByPath, reveal, searching]);
 
   // A request to show the workspace's Apps focuses the first App's row once
   // the Apps read settles, then ends.
@@ -2012,14 +2027,17 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   const appsState = props.apps?.state;
   const pinnedAppDetails = props.apps?.pinnedAppDetails;
   const pinnedLookup = useMemo<HomeLookup>(() => {
-    const apps = new Map<string, { title: string; icon?: string }>(
+    const apps = new Map<string, { title: string; icon?: string; missing?: boolean }>(
       appsState?.status === "ready"
         ? appsState.apps.map((app) => [app.root, { title: app.title, icon: app.icon }])
         : [],
     );
     for (const detail of pinnedAppDetails ?? []) {
-      if (!detail.missing && !apps.has(detail.root)) {
-        apps.set(detail.root, { title: detail.label });
+      if (!apps.has(detail.root)) {
+        apps.set(detail.root, {
+          title: detail.label,
+          ...(detail.missing ? { missing: true } : {}),
+        });
       }
     }
     return {
@@ -2041,16 +2059,19 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     () => pinnedRows(props.apps?.pinnedApps ?? [], props.pinned, pinnedLookup),
     [pinnedLookup, props.apps?.pinnedApps, props.pinned],
   );
-  // A pinned folder opens nothing, so it shows its row in the tree, open.
+  // A pinned folder opens nothing, so it returns from Search if needed and
+  // shows its row in the tree, open.
+  const onToggleSearch = props.onToggleSearch;
   const openPinned = useCallback(
     (row: HomeRowModel) => {
       if (row.open !== null) openTabPath(row.open);
       else if (row.menu) {
+        if (searching) onToggleSearch?.();
         onSetFolderExpanded(row.menu.path, true);
         showInTree([row.menu.path]);
       }
     },
-    [onSetFolderExpanded, openTabPath, showInTree],
+    [onSetFolderExpanded, onToggleSearch, openTabPath, searching, showInTree],
   );
   const workspaceHeadingId = useId();
 
@@ -2103,10 +2124,15 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
 
   // ---- context menu (main decides the entries, the Menu part draws them) ----
 
-  // An App folder's pin is its pinned App; anything else is the workspace's pin.
+  // An App folder's pin can live in settings (pinnedApps) or legacy workspace
+  // pins (root or siteTabPath); treat any of those spellings as pinned.
   const pinnedApps = props.apps?.pinnedApps;
   const isPinned = useCallback(
-    (path: string) => props.pinned.includes(path) || (pinnedApps?.includes(path) ?? false),
+    (path: string) =>
+      props.pinned.includes(path) ||
+      (appFoldersRef.current?.has(path)
+        ? (pinnedApps?.includes(path) ?? false) || props.pinned.includes(siteTabPath(path))
+        : false),
     [pinnedApps, props.pinned],
   );
 
@@ -3115,8 +3141,10 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   }
 
   const empty = renderItems.length === 0;
-  const searching = props.searchView !== undefined && props.searchView !== null;
-  const onOpenSharing = props.hideSharing || props.shareView ? undefined : props.onOpenSharing;
+  const onOpenSharing =
+    props.hideSharing || (props.shareView && !props.shareView.membership)
+      ? undefined
+      : props.onOpenSharing;
 
   return (
     <>

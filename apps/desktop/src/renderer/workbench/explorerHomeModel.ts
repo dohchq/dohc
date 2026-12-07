@@ -72,7 +72,7 @@ export type HomeLookup = {
   folders: ReadonlySet<string>;
   collectionFolders: ReadonlySet<string>;
   collectionIcons?: ReadonlyMap<string, string>;
-  apps: ReadonlyMap<string, Pick<SitePackageInfo, "title" | "icon">>;
+  apps: ReadonlyMap<string, Pick<SitePackageInfo, "title" | "icon"> & { missing?: boolean }>;
   dataCollections: readonly DataCollection[];
 };
 
@@ -116,6 +116,17 @@ function pinnedRow(path: string, pin: string, lookup: HomeLookup): HomeRowModel 
     const root = tab.siteRoot;
     const app = root === null ? undefined : lookup.apps.get(root);
     if (root === null || !app) return null;
+    if (app.missing) {
+      return {
+        ...base,
+        label: app.title,
+        glyph: { glyph: "app", icon: app.icon },
+        open: null,
+        menu: null,
+        detail: "Missing",
+        unavailable: "This app's folder is no longer in the workspace.",
+      };
+    }
     return {
       ...base,
       label: app.title,
