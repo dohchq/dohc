@@ -200,10 +200,10 @@ function around(box: Box): Box {
   };
 }
 
-// The baselines are in CSS pixels, whatever the display's scale. No field
-// has focus during a capture, so no caret draws, and Playwright is not asked
-// to hide one: hiding it restyles every field on the page before and after
-// each capture, a tenth of a second per part among the others.
+// The baselines are in CSS pixels, whatever the display's scale. The page's
+// own stylesheet hides the caret, so Playwright is not asked to: it would
+// restyle every field on the page before and after each capture, a tenth of
+// a second per part among the others.
 const CAPTURE = { scale: "css", caret: "initial" } as const;
 const STILL_CAPTURES = 20;
 
@@ -390,7 +390,8 @@ test("@states-page @states-baselines every shared part matches its baseline in b
     // animation: reduced motion only shortens one, and a finished animation
     // that holds its last keyframe keeps its element on a compositor layer
     // whose edges blend differently from run to run. No backdrop filter: a
-    // blur reads what the compositor last drew beneath it. The title bar and
+    // blur reads what the compositor last drew beneath it. No caret: it
+    // blinks on the browser's own timer. The title bar and
     // rail are drawn as in a focused window: they dim whenever another
     // window comes to the front. Appended
     // directly: addStyleTag waits for the sheet to load, and that wait
@@ -398,7 +399,7 @@ test("@states-page @states-baselines every shared part matches its baseline in b
     await page.evaluate(() => {
       const style = document.createElement("style");
       style.textContent =
-        "html { scrollbar-width: none; } *, ::before, ::after { animation: none !important; backdrop-filter: none !important; } :root[data-window-inactive] .dohc-window-chrome { --dohc-ink: inherit; }";
+        "html { scrollbar-width: none; } *, ::before, ::after { animation: none !important; backdrop-filter: none !important; } input, textarea, [contenteditable] { caret-color: transparent !important; } :root[data-window-inactive] .dohc-window-chrome { --dohc-ink: inherit; }";
       document.head.append(style);
     });
     await expect(page.getByTestId("first-run-open-share")).toBeVisible();
@@ -605,8 +606,9 @@ test("@states-page @states-baselines every shared part matches its baseline in b
             ).length;
           const lines = over('[data-testid="history-collection-line"]');
           // Each part's words are measured unwrapped in a hidden probe. The
-          // probes go into the page together: the page lays out again after
-          // each change, over half a second per probe on a page this tall.
+          // probes go into the page together: appending each one before
+          // reading its width forced a layout of this tall page per probe,
+          // over half a second each.
           const parts = Array.from(
             el.querySelectorAll(
               '[data-testid="history-collection-name"], [data-testid="history-collection-title"], [data-testid="history-collection-agent"]',
