@@ -142,6 +142,7 @@ import {
   validateUserReadPath,
   validateUserWritePath,
 } from "@dohc/workspace-core";
+import { realRelativeInRoot, resolvedAreaRefusal } from "@dohc/workspace-core/realPath";
 import type {
   CollectionGetRecordParams,
   CollectionGetRecordResult,
@@ -3468,10 +3469,65 @@ function isDirectRequest(request: CliRequest): request is DirectRequest {
   return (DIRECT_VERBS as readonly string[]).includes(request.verb);
 }
 
+async function resolveMcpDirectAttachmentPath(
+  rawPath: string,
+  cwd: string,
+  access: "read" | "write",
+  options: CliServerOptions,
+): Promise<{ ok: true; absolute: string } | { ok: false; reason: string }> {
+  const workspace = await resolveCliWorkspace(cwd, options.listWorkspaces());
+  if (!workspace) {
+    return {
+      ok: false,
+      reason: "Direct attachment paths through MCP must be inside a registered dohc workspace.",
+    };
+  }
+  if (access === "write" && workspace.readOnly) {
+    return {
+      ok: false,
+      reason: "Direct attachment downloads through MCP cannot write into a read-only workspace.",
+    };
+  }
+  const validated =
+    access === "read"
+      ? validateUserReadPath(rawPath, { platform: process.platform })
+      : validateUserMaterializePath(rawPath, { platform: process.platform });
+  if (!validated.ok) {
+    return { ok: false, reason: `path rejected (${validated.reason}): ${rawPath}` };
+  }
+  const absolute = join(workspace.rootPath, validated.normalized);
+  const target = await realRelativeInRoot(workspace.rootPath, absolute, false);
+  if (!target.ok) {
+    return { ok: false, reason: `path rejected (${target.reason}): ${rawPath}` };
+  }
+  const areaRefusal = resolvedAreaRefusal(target.relative, access);
+  if (areaRefusal) {
+    return {
+      ok: false,
+      reason: `path rejected (symlink resolves into ${areaRefusal.article} ${areaRefusal.kind} area): ${rawPath}`,
+    };
+  }
+  if (isSecretPath(validated.normalized) || isSecretPath(target.relative)) {
+    return { ok: false, reason: SECRET_READ_DENIED_REASON };
+  }
+  if (
+    access === "write" &&
+    (liveDocumentKindForPath(validated.normalized) !== null ||
+      liveDocumentKindForPath(target.relative) !== null)
+  ) {
+    return {
+      ok: false,
+      reason: `path rejected (live document cannot be overwritten by an attachment download): ${rawPath}`,
+    };
+  }
+  return { ok: true, absolute };
+}
+
 async function dispatchDirect(
   request: DirectRequest,
   options: CliServerOptions,
   runSecret: string | undefined,
+  door: "cli" | "mcp",
 ): Promise<unknown> {
   const direct = options.direct;
   if (!direct) return { ok: false as const, reason: "Direct messages are unavailable here." };
@@ -3515,7 +3571,18 @@ async function dispatchDirect(
         if (!direct.uploadAttachment)
           return { ok: false as const, reason: "Direct message attachments are unavailable here." };
         for (const rawPath of files) {
-          const read = await readBoundedLocalAttachment(rawPath, request.args.cwd);
+          let readPath = rawPath;
+          if (door === "mcp") {
+            const confined = await resolveMcpDirectAttachmentPath(
+              rawPath,
+              request.args.cwd,
+              "read",
+              options,
+            );
+            if (!confined.ok) return { ok: false as const, reason: confined.reason };
+            readPath = confined.absolute;
+          }
+          const read = await readBoundedLocalAttachment(readPath, request.args.cwd);
           if (!read.ok) return { ok: false as const, reason: read.reason };
           prepared.push(read);
         }
@@ -3548,9 +3615,21 @@ async function dispatchDirect(
     if (request.verb === "directAttachment") {
       if (!direct.downloadAttachment)
         return { ok: false as const, reason: "Direct message attachments are unavailable here." };
-      const outPath = isAbsolute(request.args.outPath)
-        ? request.args.outPath
-        : resolve(request.args.cwd, request.args.outPath);
+      let outPath: string;
+      if (door === "mcp") {
+        const confined = await resolveMcpDirectAttachmentPath(
+          request.args.outPath,
+          request.args.cwd,
+          "write",
+          options,
+        );
+        if (!confined.ok) return { ok: false as const, reason: confined.reason };
+        outPath = confined.absolute;
+      } else {
+        outPath = isAbsolute(request.args.outPath)
+          ? request.args.outPath
+          : resolve(request.args.cwd, request.args.outPath);
+      }
       const { bytes, mimeType } = await direct.downloadAttachment(
         viewer,
         request.args.conversationId,
@@ -6415,7 +6494,7 @@ export async function handleCliRequestLine(
         : request.verb === "accountDeletePreview" || request.verb === "accountDelete"
           ? await dispatchAccount(request, options)
           : isDirectRequest(request)
-            ? await dispatchDirect(request, options, runSecret)
+            ? await dispatchDirect(request, options, runSecret, door)
             : request.verb === "workspaceStatus"
               ? await dispatchWorkspaceStatus(request, options)
               : isUpdateRequest(request)

@@ -548,4 +548,106 @@ describe("CLI direct message verbs", () => {
       reason: expect.stringMatching(/exceeding the 64 byte limit/i),
     });
   });
+
+  it("confines MCP direct attachment reads and downloads to the registered workspace and refuses secrets", async () => {
+    const wsRoot = await makeTempDir();
+    const outsideDir = await makeTempDir();
+    const outsideFile = join(outsideDir, "outside.txt");
+    await writeFile(outsideFile, "outside secret");
+    await writeFile(join(wsRoot, "report.txt"), "workspace report");
+    await writeFile(join(wsRoot, ".env"), "API_KEY=secret\n");
+    await mkdir(join(wsRoot, "downloads"), { recursive: true });
+
+    const h = makeHarness({
+      allowed: true,
+      workspaces: [{ workspaceId: "ws-1", rootPath: wsRoot, readOnly: false }],
+    });
+
+    // MCP allows valid workspace-relative reads and downloads inside the registered workspace.
+    expect(
+      await h.send(
+        "directSend",
+        {
+          cwd: wsRoot,
+          actor: "agent",
+          conversationId: "conv_1",
+          body: "",
+          files: ["report.txt"],
+        },
+        { door: "mcp" },
+      ),
+    ).toMatchObject({ ok: true, result: { ok: true, conversationId: "conv_1", seq: 3 } });
+
+    expect(
+      await h.send(
+        "directAttachment",
+        {
+          cwd: wsRoot,
+          actor: "agent",
+          conversationId: "conv_1",
+          attachmentId: "att_1",
+          outPath: "downloads/saved.pdf",
+        },
+        { door: "mcp" },
+      ),
+    ).toMatchObject({ ok: true, result: { ok: true, byteLength: 4 } });
+
+    expect(h.direct.uploadAttachment).toHaveBeenCalledTimes(1);
+    expect(h.direct.downloadAttachment).toHaveBeenCalledTimes(1);
+
+    // MCP refuses absolute paths, parent traversal, secret files, internal .dohc paths, and live docs.
+    for (const badFile of [outsideFile, "../outside.txt", ".env", ".dohc/config.json"]) {
+      expect(
+        await h.send(
+          "directSend",
+          {
+            cwd: wsRoot,
+            actor: "agent",
+            conversationId: "conv_1",
+            body: "",
+            files: [badFile],
+          },
+          { door: "mcp" },
+        ),
+      ).toMatchObject({ ok: true, result: { ok: false } });
+    }
+    expect(h.direct.uploadAttachment).toHaveBeenCalledTimes(1);
+
+    const outsideOut = join(outsideDir, "pwn.pdf");
+    for (const badOut of [outsideOut, "../pwn.pdf", ".env", ".dohc/state.json", "doc.md"]) {
+      expect(
+        await h.send(
+          "directAttachment",
+          {
+            cwd: wsRoot,
+            actor: "agent",
+            conversationId: "conv_1",
+            attachmentId: "att_1",
+            outPath: badOut,
+          },
+          { door: "mcp" },
+        ),
+      ).toMatchObject({ ok: true, result: { ok: false } });
+    }
+    expect(h.direct.downloadAttachment).toHaveBeenCalledTimes(1);
+
+    // MCP refuses unregistered workspace cwd.
+    expect(
+      await h.send(
+        "directAttachment",
+        {
+          cwd: outsideDir,
+          actor: "agent",
+          conversationId: "conv_1",
+          attachmentId: "att_1",
+          outPath: "saved.pdf",
+        },
+        { door: "mcp" },
+      ),
+    ).toMatchObject({
+      ok: true,
+      result: { ok: false, reason: expect.stringMatching(/registered dohc workspace/i) },
+    });
+    expect(h.direct.downloadAttachment).toHaveBeenCalledTimes(1);
+  });
 });

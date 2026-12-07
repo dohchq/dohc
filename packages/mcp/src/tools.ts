@@ -3250,6 +3250,23 @@ type DirectMcpArgs<Verb extends DirectMcpVerb> = Omit<
   "cwd" | "actor" | "agentId" | "runId"
 >;
 
+export async function resolveDirectAttachmentPath(
+  ctx: ToolContext,
+  rawPath: string,
+  access: "read" | "write",
+): Promise<{ ok: true; normalized: string } | { ok: false; reason: string }> {
+  const resolved = await safeResolve(ctx, rawPath, access);
+  if (!resolved.ok) return resolved;
+  if (isSecretResolvedPath(resolved)) {
+    return { ok: false, reason: SECRET_READ_DENIED_REASON };
+  }
+  if (access === "write") {
+    const liveRefusal = liveDocumentWriteRefusal(resolved);
+    if (liveRefusal) return { ok: false, reason: liveRefusal };
+  }
+  return { ok: true, normalized: resolved.normalized };
+}
+
 export async function requestDirectTool<Verb extends DirectMcpVerb>(
   ctx: ToolContext,
   verb: Verb,

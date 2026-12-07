@@ -1,5 +1,8 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDohcMcpServer, parseArgs } from "./server";
 import type { CliRequestWithoutToken } from "@dohc/cli/protocol";
@@ -12,8 +15,14 @@ const DIRECT_TOOLS = [
   "dohc_mark_direct_read",
 ] as const;
 
-afterEach(() => {
+const tempDirs: string[] = [];
+
+afterEach(async () => {
   delete process.env.DOHC_RUN_ID;
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 describe("MCP opt-in account direct message tools", () => {
@@ -30,7 +39,13 @@ describe("MCP opt-in account direct message tools", () => {
     expect(parseArgs(["--account-dms"]).accountDms).toBe(true);
   });
 
-  it("routes all four opt-in direct message tools to the desktop CLI socket", async () => {
+  it("routes all opt-in direct message tools and confines attachment paths to the served workspace", async () => {
+    const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-mcp-dm-"));
+    tempDirs.push(workspaceRoot);
+    await mkdir(join(workspaceRoot, "photos"), { recursive: true });
+    await writeFile(join(workspaceRoot, "photos", "photo.png"), new Uint8Array([1, 2, 3]));
+    await writeFile(join(workspaceRoot, ".env"), "SECRET=1\n");
+
     const calls: CliRequestWithoutToken[] = [];
     const request = vi.fn(async (req: CliRequestWithoutToken) => {
       calls.push(req);
@@ -43,7 +58,7 @@ describe("MCP opt-in account direct message tools", () => {
           ok: true,
           conversationId: "conv_1",
           attachmentId: "att_1",
-          outPath: "/tmp/file.pdf",
+          outPath: join(workspaceRoot, "downloads", "file.pdf"),
           byteLength: 100,
           mimeType: "application/pdf",
         };
@@ -52,7 +67,7 @@ describe("MCP opt-in account direct message tools", () => {
     });
 
     const server = createDohcMcpServer({
-      root: "/workspace",
+      root: workspaceRoot,
       home: "/home",
       accountDms: true,
       request,
@@ -84,15 +99,41 @@ describe("MCP opt-in account direct message tools", () => {
 
       const sendFilesRes = await client.callTool({
         name: "dohc_send_direct_message",
-        arguments: { conversationId: "conv_1", files: ["/tmp/photo.png"] },
+        arguments: { conversationId: "conv_1", files: ["photos/photo.png"] },
       });
       expect(sendFilesRes.isError).toBeFalsy();
 
       const dlRes = await client.callTool({
         name: "dohc_download_direct_attachment",
-        arguments: { conversationId: "conv_1", attachmentId: "att_1", outPath: "/tmp/file.pdf" },
+        arguments: {
+          conversationId: "conv_1",
+          attachmentId: "att_1",
+          outPath: "downloads/file.pdf",
+        },
       });
       expect(dlRes.isError).toBeFalsy();
+
+      // Security: absolute paths, traversal, secret files, and live documents are refused before transport.
+      for (const badFile of ["/etc/passwd", "../outside.txt", ".env", ".dohc/state.json"]) {
+        const refused = await client.callTool({
+          name: "dohc_send_direct_message",
+          arguments: { conversationId: "conv_1", files: [badFile] },
+        });
+        expect(refused.isError).toBe(true);
+      }
+      for (const badOut of [
+        "/tmp/escape.pdf",
+        "../outside.pdf",
+        ".env",
+        ".dohc/config.json",
+        "notes.md",
+      ]) {
+        const refused = await client.callTool({
+          name: "dohc_download_direct_attachment",
+          arguments: { conversationId: "conv_1", attachmentId: "att_1", outPath: badOut },
+        });
+        expect(refused.isError).toBe(true);
+      }
 
       const emptyRes = await client.callTool({
         name: "dohc_send_direct_message",
@@ -102,7 +143,11 @@ describe("MCP opt-in account direct message tools", () => {
 
       const conflictRes = await client.callTool({
         name: "dohc_send_direct_message",
-        arguments: { conversationId: "conv_1", files: ["/tmp/photo.png"], messageId: "m_conflict" },
+        arguments: {
+          conversationId: "conv_1",
+          files: ["photos/photo.png"],
+          messageId: "m_conflict",
+        },
       });
       expect(conflictRes.isError).toBe(true);
 
