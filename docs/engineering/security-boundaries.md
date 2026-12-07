@@ -789,13 +789,15 @@ owner worked each day. The answer names only the kind of work (`page` or `app`) 
 it (`person` or `agent`). It never names a page, an app, or what changed. Adding the key
 changes the candidate, so it needs a new approval.
 
-Only the owner approves such an app, and only in the desktop window. The CLI and MCP doors
-refuse `prepareLocal`, `approve`, `reviewReactivation`, and `approveStaged` for it, the last
-before any Collection step runs. The switch starts off at every
+Only the owner approves such an app, and only in the desktop window. Only the window's own
+IPC registration marks a request as coming from the window. Every other caller, the CLI and
+MCP included, is refused `prepareLocal`, `approve`, `reviewReactivation`, and `approveStaged`
+for it, the last before any Collection step runs. The switch starts off at every
 approval. Only the window turns it on, through its own IPC operation that no CLI or MCP
 route reaches. Remove approval, a new approval without the key, or any other change of the
-app root's active approval ends it and deletes the waiting arrivals. A new approval of a
-changed source that keeps the key keeps the switch.
+app root's active approval ends it. From then on its waiting arrivals can't be read, and the
+desktop deletes them the next time it checks the switch. A new approval of a changed source
+that keeps the key keeps the switch.
 
 The summary stays on the owner's computer. Personal apps, member apps, remote publishing,
 the relay's owner publish and reactivate routes, and sending to the phone refuse or skip
@@ -806,11 +808,12 @@ The desktop counts a finished local day when a window gains focus or the workspa
 never while answering the app. A page counts when it is Markdown at the day's end, grew by
 at least 280 bytes on Main through moments made on this computer, sits outside Collection
 folders and the asking app's own folder, and every moment's authors are this person or this
-person's agent alone. Work synced in from another device never counts. This person is the
+person's agent alone. A page that another device or a collaborator changed that day through
+sync doesn't count for that day. The relay's copy of this computer's own save doesn't stop it. This person is the
 computer's local person id plus the accounts this person reaches the workspace with. An
 unattributed edit counts only outside a share view.
 Automation, link, public, and corrupt authors never count. An app counts when the owner
-approved one on Main that day. A day gives at most two arrivals plus one pair seen for the
+approved another app on Main that day. An app's own approvals don't count toward its summary. A day gives at most two arrivals plus one pair seen for the
 first time, and at most three wait. Ids keep rising across revocations.
 
 See the [counting tests](../../apps/desktop/src/workspaces/workSummary.test.ts), the

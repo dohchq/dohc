@@ -65,6 +65,9 @@ function parseAppRoot(appRoot: unknown): string {
   return appRoot;
 }
 
+const WORK_SUMMARY_OWNER_ONLY =
+  "Apps that read the daily work summary run only on the owner's computer.";
+
 export function createOwnerAppPublicationRoutes(options: {
   storage: SyncRelayStorage;
   limits?: AppPublicationLimits;
@@ -272,8 +275,11 @@ export function createOwnerAppPublicationRoutes(options: {
       } catch {
         throw badRequest("Invalid publication agent.");
       }
-      if (route.action === "reactivate" && storage.readAppPublication(lookup!).candidate.external)
-        await desktopOnly(fromDesktop);
+      if (route.action === "reactivate") {
+        const { candidate } = storage.readAppPublication(lookup!);
+        if (candidate.workSummary) throw badRequest(WORK_SUMMARY_OWNER_ONLY);
+        if (candidate.external) await desktopOnly(fromDesktop);
+      }
       if (route.action === "withdraw") {
         const created = input.expectedCreatedAtMs;
         if (created !== undefined && (!Number.isSafeInteger(created) || Number(created) < 0))
@@ -361,8 +367,7 @@ export function createOwnerAppPublicationRoutes(options: {
     } catch {
       throw badRequest("Invalid publication candidate.");
     }
-    if (candidate.workSummary)
-      throw badRequest("Apps that read the daily work summary run only on the owner's computer.");
+    if (candidate.workSummary) throw badRequest(WORK_SUMMARY_OWNER_ONLY);
     const creates = candidate.capabilities.some(
       (capability) => capability.kind === "collection-create",
     );
