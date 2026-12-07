@@ -163,6 +163,8 @@ export function createLocalOwnerAppPublicationHandler<
     callerKey: string,
     operation: Operation,
     attribution?: ApprovalAgent | null,
+    /** True only from the window's own registration. */
+    fromWindow = false,
   ): Promise<OwnerAppPublicationResult | null> => {
     const agent = parseApprovalAgent(attribution);
     if (
@@ -349,7 +351,7 @@ export function createLocalOwnerAppPublicationHandler<
           reviewDigest: input.reviewDigest,
           agent,
           signal: operation.signal,
-          fromWindow: callerKey !== localOwnerCliCaller(input.workspaceId),
+          fromWindow,
         });
         current();
         return OwnerAppPublicationResult.parse({ kind: "stagedApproved", ...result });
@@ -640,8 +642,7 @@ export function createLocalOwnerAppPublicationHandler<
         throw new Error(
           "This app calls outside services with a workspace secret. Approve it in the dohc window: open the app and choose Review.",
         );
-      if (candidate.workSummary && callerKey === localOwnerCliCaller(input.workspaceId))
-        throw new Error(WORK_SUMMARY_WINDOW_ONLY);
+      if (candidate.workSummary && !fromWindow) throw new Error(WORK_SUMMARY_WINDOW_ONLY);
       const approvalId = randomUUID(),
         digest = createHash("sha256").update(JSON.stringify(candidate)).digest("hex");
       const clear = () => {

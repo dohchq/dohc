@@ -126,6 +126,8 @@ function harness(active: string | null = null) {
       { action: "prepareLocal", workspaceId: "w", appRoot: "app" },
       "caller",
       operation,
+      null,
+      true,
     );
     if (result?.kind !== "prepared") throw new Error("Expected preparation.");
     return result;
@@ -393,13 +395,15 @@ describe("local app publication review", () => {
       likelySecrets: [],
     });
     await expect(h.prepare()).resolves.toMatchObject({ workSummary: true });
-    await expect(
-      h.handler(
-        { action: "prepareLocal", workspaceId: "w", appRoot: "app" },
-        localOwnerCliCaller("w"),
-        h.operation,
-      ),
-    ).rejects.toThrow("reads your daily work summary. Approve it in the dohc window");
+    // Only the window's registration says it is the window; the CLI and any other caller are refused.
+    for (const caller of [localOwnerCliCaller("w"), "another-caller"])
+      await expect(
+        h.handler(
+          { action: "prepareLocal", workspaceId: "w", appRoot: "app" },
+          caller,
+          h.operation,
+        ),
+      ).rejects.toThrow("reads your daily work summary. Approve it in the dohc window");
   });
 
   it("lists local apps without share identities and allows cancellation", async () => {

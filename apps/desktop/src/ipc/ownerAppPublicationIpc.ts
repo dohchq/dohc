@@ -73,6 +73,8 @@ export function createOwnerAppPublicationHandler<
   },
 >(dependencies: {
   callerKey(caller: Caller): string;
+  /** Set only by the window's registration: only the window approves an app that reads the work summary. */
+  fromWindow?: true;
   withWorkspaceOperation<Result>(
     caller: Caller,
     workspaceId: string,
@@ -109,6 +111,7 @@ export function createOwnerAppPublicationHandler<
     callerKey: string,
     operation: Operation,
     attribution: ApprovalAgent | null,
+    fromWindow: boolean,
   ): Promise<OwnerAppPublicationResult | null>;
   /** A joined workspace's Personal apps, which run on this computer as the member. */
   personalPublication?(
@@ -209,7 +212,13 @@ export function createOwnerAppPublicationHandler<
         throw new Error(
           "Personal apps are for workspaces you joined. Build apps in this workspace.",
         );
-      const local = await dependencies.localPublication?.(input, callerKey, operation, agent);
+      const local = await dependencies.localPublication?.(
+        input,
+        callerKey,
+        operation,
+        agent,
+        dependencies.fromWindow === true,
+      );
       operation.assertCurrent();
       operation.signal.throwIfAborted();
       if (local) return local;
@@ -1327,7 +1336,7 @@ export function registerOwnerAppPublicationIpc<
 >(
   dependencies: Omit<
     Parameters<typeof createOwnerAppPublicationHandler<Sender, Workspace, Operation>>[0],
-    "callerKey" | "withWorkspaceOperation"
+    "callerKey" | "withWorkspaceOperation" | "fromWindow"
   > & {
     registerHandler(
       channel: string,
@@ -1348,6 +1357,7 @@ export function registerOwnerAppPublicationIpc<
     Operation & { scope: string }
   >({
     callerKey: (sender: Sender) => String(sender.id),
+    fromWindow: true,
     withWorkspaceOperation: (sender, workspaceId, work) =>
       dependencies.withRendererWorkspaceOperation(
         sender,
