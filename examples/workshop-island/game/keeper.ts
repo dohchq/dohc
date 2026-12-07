@@ -263,8 +263,12 @@ export const CRATE_LINES: readonly CrateLines[] = [
       "Wind on the ledge: what's heavy goes in the bay.",
       "Heavy now, a coin later.",
     ],
-    stuck: ([coin]) =>
-      coin?.where === "bay-floor" ? "It's on the bay floor. What isn't heavy comes up." : null,
+    stuck: ([coin], island) =>
+      coin?.where === "bay-floor"
+        ? "It's on the bay floor. What isn't heavy comes up."
+        : named(island, coin) === "ash"
+          ? "It burned. On the ledge, the fire gets there before the wind."
+          : null,
     solved: (where) => [
       `Coin's on ${where}. A chart piece under it, in Wren's hand.`,
       "Wren kept this light before me.",

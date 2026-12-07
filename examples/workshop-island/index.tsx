@@ -300,6 +300,8 @@ function App() {
     later: [] as { at: number; sound: Sfx; pan: number; gain: number; trauma: number }[],
     // Where the view leans for a moment; full looks right at it.
     focus: null as { x: number; y: number; until: number; full?: boolean } | null,
+    // The chart's card while it's up, so the view can show the board beside it.
+    chartCard: null as HTMLElement | null,
     scale: 2,
     reducedMotion: false,
     // Where each line was last seen, so a line that comes back from a kept crate washes up like a new one.
@@ -371,7 +373,7 @@ function App() {
           return keep;
         }
         state.showing = next.text;
-        return { ...next, start: now, until: now + Math.max(2600, next.text.length * 62) };
+        return { ...next, start: now, until: now + readMs(next.text) };
       });
     }, 120);
     return () => window.clearInterval(timer);
@@ -648,13 +650,20 @@ function App() {
       state.lead.y += (facing.y * ahead - state.lead.y) * lean;
       // The ending draws the view slowly out toward the beacon and the sea it lights.
       const ending = state.endingAt !== null;
+      // Reading the chart looks at its board.
+      const card = !walk && state.chartCard?.getBoundingClientRect();
       const target = ending
         ? { x: (you.x + 620) / 2, y: (you.y + 40) / 2 }
         : focus
           ? focus.full
             ? { x: focus.x, y: focus.y }
             : { x: (you.x + focus.x * 2) / 3, y: (you.y + focus.y * 2) / 3 }
-          : { x: you.x + state.lead.x, y: you.y + state.lead.y };
+          : card
+            ? {
+                x: CHART_AT.x,
+                y: CHART_AT.y - boardDrop(card, element.getBoundingClientRect(), state.scale / dpr),
+              }
+            : { x: you.x + state.lead.x, y: you.y + state.lead.y };
       const ease = state.reducedMotion ? 1 : 1 - Math.exp(-dt / (ending ? 900 : 220));
       state.camera.x += (target.x - state.camera.x) * ease;
       state.camera.y += (target.y - state.camera.y) * ease;
@@ -986,18 +995,23 @@ function App() {
         // Where the goal's piece really ended up, as it was the moment before it was kept.
         const index = goalOf(done).index;
         const piece = last.out?.pieces[index] ?? done.pieces[index];
-        say(solvedLines(done, (piece !== undefined && state.seen.get(piece)) || undefined), true);
+        const lines = solvedLines(
+          done,
+          (piece !== undefined && state.seen.get(piece)) || undefined,
+        );
+        say(lines, true);
         audio.current?.sfx("bell");
         audio.current?.resolve();
         // A chart read at the board gives way to the kept card.
         setChartOpen(false);
-        keepBeat(now.kept.length);
+        keepBeat(now.kept.length, lines);
       }
     } else if (now.next?.op === "stow") {
       // A kept crate's pieces are put away once its beat has played, so a load that finds them out missed the beat:
       // it plays now.
-      say(solvedLines(now.kept.at(-1)!));
-      keepBeat(now.kept.length);
+      const lines = solvedLines(now.kept.at(-1)!);
+      say(lines);
+      keepBeat(now.kept.length, lines);
     } else if (now.kept.length === CRATES.length) {
       // A load after the last beat finds the chart on its board, not the list of every crate kept, and the island a
       // moment before the light west of the rock.
@@ -1031,8 +1045,9 @@ function App() {
     if (!wait) askLedger(now.next);
   }
 
-  // A keep's beat: the view goes to the chart, the newest piece drops onto it, and the next crate waits.
-  function keepBeat(kept: number) {
+  // A keep's beat: the view goes to the chart, the newest piece drops onto it, and the next crate, or the last one's
+  // turn west, waits until the keeper has read what the piece shows.
+  function keepBeat(kept: number, lines: readonly string[]) {
     const state = ui.current;
     const g = game.current;
     if (g) {
@@ -1047,7 +1062,10 @@ function App() {
         end: g.now + KEEP_LANDS + 900,
       });
     }
-    state.tideAfter = performance.now() + KEEP_BEAT;
+    const read = lines
+      .filter((line) => line !== CRATES_DONE)
+      .reduce((ms, line) => ms + readMs(line), 0);
+    state.tideAfter = performance.now() + Math.max(KEEP_BEAT, read);
     if (kept === CRATES.length) {
       state.lookWest = state.tideAfter;
       setWestAhead(true);
@@ -1108,12 +1126,15 @@ function App() {
       const carried = !where || where === "pack";
       return say(state.crates?.blocked ?? (carried ? CRATE_LAND : crateArrives(where)), true);
     }
-    if (state.crates?.kept.length === CRATES.length) {
+    const kept = state.crates?.kept.length ?? 0;
+    if (kept === CRATES.length) {
       // The last keep's beat turns the view west itself, once the light is lit.
       if (performance.now() < state.tideAfter) return;
       lookWest();
       return say(WREN_LAST, true);
     }
+    // Between crates, the keeper is reading the kept one's piece and the next is on its way.
+    if (kept) return;
     if (shelf?.active && shelf.read < MESSAGES.length) {
       const hints = shelf.open ? BOTTLES[shelf.read]!.hints : [BOTTLE_WAITING];
       say(hints[Math.min(state.hint, hints.length - 1)]!, true);
@@ -1131,10 +1152,21 @@ function App() {
     say(text ?? null, true, g.island.current);
   }, [say]);
 
+  // Put the chart's card away. A read at the board comes back at the board; the list of every crate kept, once put
+  // away, doesn't come back by itself.
+  const closeChart = useCallback(() => {
+    setChartOpen(false);
+    const state = ui.current;
+    if (state.chartCard && state.crates?.kept.length === CRATES.length) setCratesShelved(true);
+  }, []);
+  const chartCard = useCallback((element: HTMLElement | null) => {
+    ui.current.chartCard = element;
+  }, []);
+
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
       // Escape puts the chart away, even from its own buttons.
-      if (event.code === "Escape") setChartOpen(false);
+      if (event.code === "Escape") closeChart();
       if (
         event.target instanceof HTMLElement &&
         event.target.closest("input, textarea, button, summary")
@@ -1153,9 +1185,11 @@ function App() {
       const direction = KEYS[event.code];
       if (direction) {
         event.preventDefault();
-        if (!event.repeat) g.press(direction);
+        if (!event.repeat) {
+          g.press(direction);
+          closeChart();
+        }
         setMoved(true);
-        setChartOpen(false);
         fold();
         return;
       }
@@ -1201,7 +1235,7 @@ function App() {
       window.removeEventListener("blur", blur);
       document.removeEventListener("visibilitychange", hidden);
     };
-  }, [begin, rewrite, hint, started]);
+  }, [begin, rewrite, hint, closeChart, started]);
 
   useEffect(() => () => audio.current?.dispose(), []);
 
@@ -1250,7 +1284,7 @@ function App() {
     const hit = pointAt(event);
     if (!g || !hit) return;
     setMoved(true);
-    setChartOpen(false);
+    closeChart();
     const held = g.heldThing();
     // Wren's chart: walk up to the board and read it.
     if (hit.line === null && !held && onBoard(hit.tile)) {
@@ -1453,11 +1487,8 @@ function App() {
             crates={crateShown}
             chart={chartShown}
             changes={crateChanges}
-            onClose={() => {
-              setChartOpen(false);
-              // A read at the board puts only the chart away; the list of every crate kept still comes at the end.
-              if (crateShown.kept.length === CRATES.length) setCratesShelved(true);
-            }}
+            cardRef={chartCard}
+            onClose={closeChart}
             onRules={(open) => {
               rulesOpen.current = open;
             }}
@@ -1524,6 +1555,16 @@ const KEEP_LANDS = 900;
 const KEEP_BEAT = 4200;
 // After the sixth beat, how long the view rests on the light west of the rock.
 const WEST_LOOK = 3500;
+
+// How long a caption stays up: long enough to read.
+const readMs = (text: string) => Math.max(2600, text.length * 62);
+
+// How far below the middle of the view the chart's board sits, in world pixels. A card that covers the middle of a
+// narrow view puts the board between the card and the caption.
+function boardDrop(card: DOMRect, view: DOMRect, css: number): number {
+  if (card.right - view.left < view.width / 2 - 40 * css) return 0;
+  return ((card.bottom - view.top + view.height - 96) / 2 - view.height / 2) / css;
+}
 
 const changeCount = (count: number) => `${count} ${count === 1 ? "change" : "changes"}`;
 const verdict = (took: number, par: number) =>
@@ -1600,6 +1641,7 @@ function CrateCard(props: {
   crates: Crates;
   chart: boolean;
   changes: number;
+  cardRef: (element: HTMLElement | null) => void;
   onClose: () => void;
   onRules: (open: boolean) => void;
   onFocus: () => void;
@@ -1612,7 +1654,12 @@ function CrateCard(props: {
   };
   if (props.chart)
     return (
-      <div className="island-card island-bottle" role="dialog" aria-label="Wren's chart">
+      <div
+        ref={props.cardRef}
+        className="island-card island-bottle"
+        role="dialog"
+        aria-label="Wren's chart"
+      >
         <h2>{kept.length === CRATES.length ? "Every crate kept" : "Wren's chart"}</h2>
         <ol>
           {kept.map((row) => (
