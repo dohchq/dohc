@@ -1,0 +1,246 @@
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, relative, resolve } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { compileClosedApp } from "./closedAppCompiler";
+import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
+import { createLocalStagedApps } from "./localStagedApps";
+import { readLocalStateFrom } from "./workspaceLocalState";
+import { openedLocalState } from "../testing/preparedLocalState";
+import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
+import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
+import { unguardedCollections } from "../testing/collectionsHolder";
+
+const EXAMPLE_ROOT = resolve(import.meta.dirname, "../../../../examples/workshop-island");
+const WORD = "2257a409-09a6-54f4-88a0-74069dae9a13";
+const WHERE = "02aada63-86da-54f3-ada1-6934a4b25c2b";
+const LINES = "c495d56a-a573-5333-9f47-95923ab0c268";
+const STOOD = "a8f3620e-b8d5-5800-b46f-8de80fac645e";
+const SINCE = "01e9ac04-bc5e-5b76-9118-b0bd8c9774cd";
+const roots: string[] = [];
+const hosts: LocalDatasetHost[] = [];
+
+afterEach(async () => {
+  const failures: unknown[] = [];
+  readLocalStateFrom(null);
+  for (const host of hosts.splice(0)) {
+    try {
+      await host.close();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  for (const root of roots.splice(0)) {
+    try {
+      await rm(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 25 });
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 0) throw failures[0];
+});
+
+async function exampleFiles(
+  directory = EXAMPLE_ROOT,
+  files = new Map<string, string>(),
+): Promise<Map<string, string>> {
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) await exampleFiles(path, files);
+    else if (!entry.name.endsWith(".test.mts") && entry.name !== "README.md")
+      files.set(
+        `workshop-island/${relative(EXAMPLE_ROOT, path).replaceAll("\\", "/")}`,
+        await readFile(path, "utf8"),
+      );
+  }
+  return files;
+}
+
+interface Row {
+  id: number;
+  version: number;
+  values: Record<string, unknown>;
+}
+
+it("stages Workshop Island, and its grant lets the app move, rewrite, and read bottles but not write things", async () => {
+  const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-workshop-island-"));
+  roots.push(workspaceRoot);
+  await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
+  const host = await createLocalDatasetHost({
+    localPersonId: () => "owner-1",
+    workspaceId: "w",
+    workspaceRoot,
+    capacityBytes: 8 * 1024 * 1024,
+    compile: createDatasetFixtureCompiler(),
+    holder: unguardedCollections,
+  });
+  hosts.push(host);
+  const staged = createLocalStagedApps({
+    workspaceId: "w",
+    workspaceRoot,
+    assertCurrent() {},
+    compile: compileClosedApp,
+    preflightCreate: (input) => host.preflightCreate(input),
+    tryApprovedArtifacts: async () => null,
+    prepareCreate: (input) => host.prepare(input),
+    approveCreate: (input) => host.approve(input),
+    discardCreate: (id) => host.discard(id),
+    prepareMigrationCandidate: (input) => host.prepareMigrationCandidate(input),
+    approveMigrationCandidate: (input) => host.approveMigrationCandidate(input),
+    discardMigrationCandidate: (input) => host.discardMigrationCandidate(input),
+    activateApp: (prepared, signal, agent) => host.apps.activate(prepared, signal, agent),
+    withExclusiveDatasets: (datasetIds, signal, work) =>
+      host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
+        work({
+          approveCreate: (input) => exclusive.approve(input),
+          approveMigrationCandidate: (input) => exclusive.approveMigrationCandidate(input),
+        }),
+      ),
+  });
+
+  const signal = new AbortController().signal;
+  const summary = await staged.stage({
+    appRoot: "workshop-island",
+    deferredWrites: [],
+    adapter: sourceCaptureAdapter(await exampleFiles()),
+    signal,
+  });
+  const approved = await staged.approve({
+    stageId: summary.stageId,
+    reviewDigest: summary.reviewDigest,
+    signal,
+  });
+
+  let callSeq = 0;
+  const invoke = async <T>(operation: string, input: unknown = {}): Promise<T> =>
+    (
+      (await host.apps.request(approved.publicationId, "invoke", {
+        authorityRevision: approved.authorityRevision,
+        operation,
+        idempotencyKey: `island-${++callSeq}`,
+        input,
+      })) as { result: T }
+    ).result;
+  const things = async () => (await invoke<{ rows: Row[] }>("things", { limit: 100 })).rows;
+  const line = async (id: number) => (await things()).find((row) => row.id === id)!;
+
+  const seeds = await things();
+  expect(seeds.map((row) => `${row.id} ${row.values[WORD]} ${row.values[WHERE]}`)).toContain(
+    "13 tree bank",
+  );
+  expect(seeds).toHaveLength(14);
+
+  // A move changes Where and leaves the version alone, so a Word edit or an Undo never goes stale over it.
+  const plank = await line(2);
+  await invoke("move", { line: 2, version: plank.version, from: "beach", to: "bay" });
+  expect(await line(2)).toMatchObject({ version: plank.version, values: { [WHERE]: "bay" } });
+  await expect(
+    invoke("move", { line: 2, version: plank.version, from: "beach", to: "cove" }),
+  ).rejects.toMatchObject({
+    refusal: { code: "stale_record" },
+  });
+  await expect(
+    invoke("move", { line: 6, version: 1, from: "sky", to: "beach" }),
+  ).rejects.toMatchObject({
+    refusal: { code: "invalid_input" },
+  });
+  // Gull Rock and the sea floors take only what the water or the visitor's hands bring, as the laws move things.
+  const refused = (from: string, to: string) =>
+    expect(invoke("move", { line: 2, version: plank.version, from, to })).rejects.toMatchObject({
+      refusal: { code: "invalid_input" },
+    });
+  await refused("bay", "nest");
+  await refused("bay", "strait-floor-1");
+  await invoke("move", { line: 2, version: plank.version, from: "bay", to: "ledge" });
+  await refused("ledge", "bay-floor");
+  await expect(
+    invoke("move", { line: 2, version: plank.version, from: "ledge", to: "pack" }),
+  ).rejects.toMatchObject({ refusal: { message: "Hands can't reach that from here." } });
+  await invoke("move", { line: 2, version: plank.version, from: "ledge", to: "bay" });
+  await invoke("move", { line: 2, version: plank.version, from: "bay", to: "bay-floor" });
+  await refused("bay-floor", "pack");
+  await invoke("move", { line: 2, version: plank.version, from: "bay-floor", to: "bay" });
+
+  const tree = await line(13);
+  await invoke("rewrite", {
+    id: 13,
+    expectedVersion: tree.version,
+    values: { [WORD]: "  big   stone " },
+  });
+  expect(await line(13)).toMatchObject({
+    version: tree.version + 1,
+    values: { [WORD]: "big stone" },
+  });
+
+  // Only a bottle opens. It's opened once, then read: its Word empties, it sinks off its shore, and its count is
+  // kept.
+  await expect(invoke("open", { line: 3 })).rejects.toMatchObject({
+    refusal: { code: "invalid_input" },
+  });
+  await invoke("rewrite", {
+    id: 3,
+    expectedVersion: (await line(3)).version,
+    values: { [WORD]: "Half empty Bottle!" },
+  });
+  await expect(invoke("open", { line: 3 })).resolves.toEqual({ bottle: 1, line: 3 });
+  await expect(invoke("open", { line: 2 })).rejects.toMatchObject({
+    refusal: { code: "bottle_open" },
+  });
+  // It notes what already sat on Gull Rock and the sea floors, and forgets each one as it moves.
+  const stood = async () => (await invoke<{ rows: Row[] }>("bottles", { limit: 100 })).rows[0]!;
+  expect((await stood()).values[STOOD]).toBe("4 5 10 11 12 14");
+  const lens = await line(14);
+  await invoke("move", { line: 14, version: lens.version, from: "strait-floor-2", to: "strait-2" });
+  expect((await stood()).values[STOOD]).toBe("4 5 10 11 12");
+  // The person's rewrite counts. A law's rewrite is the island's, so it moves Since past itself, and moves are free.
+  const since = (await stood()).values[SINCE] as number;
+  await invoke("rewrite", {
+    id: 13,
+    expectedVersion: (await line(13)).version,
+    values: { [WORD]: "bell" },
+  });
+  await invoke("rewrite", {
+    id: 2,
+    expectedVersion: plank.version,
+    values: { [WORD]: "ash" },
+    law: "fire",
+  });
+  expect(await line(2)).toMatchObject({ version: plank.version + 1, values: { [WORD]: "ash" } });
+  expect((await stood()).values[SINCE]).toBe(since + 1);
+  const shell = await line(3);
+  await expect(
+    invoke("empty", { bottle: 1, line: 3, version: shell.version + 1 }),
+  ).rejects.toMatchObject({ refusal: { code: "stale_record" } });
+  await expect(invoke("empty", { bottle: 1, line: 3, version: shell.version })).resolves.toEqual({
+    bottle: 1,
+    lines: 1,
+  });
+  expect(await line(3)).toMatchObject({
+    version: shell.version + 1,
+    values: { [WORD]: "empty bottle", [WHERE]: "bay-floor" },
+  });
+  const [read] = (await invoke<{ rows: Row[] }>("bottles", { limit: 100 })).rows;
+  expect(read).toMatchObject({ id: 1, values: { [LINES]: 1 } });
+  await expect(invoke("open", { line: 3 })).rejects.toMatchObject({
+    refusal: { message: "Only a bottle opens." },
+  });
+  await invoke("rewrite", {
+    id: 3,
+    expectedVersion: shell.version + 1,
+    values: { [WORD]: "An empty bottle" },
+  });
+  await expect(invoke("open", { line: 3 })).rejects.toMatchObject({
+    refusal: { message: "Only a bottle opens." },
+  });
+  await invoke("rewrite", {
+    id: 3,
+    expectedVersion: shell.version + 2,
+    values: { [WORD]: "bottle" },
+  });
+  await expect(invoke("open", { line: 3 })).rejects.toMatchObject({
+    refusal: { code: "not_unique" },
+  });
+
+  // Writing a new thing is the person's job: the app's grant leaves it out.
+  await expect(invoke("write", { values: { [WORD]: "lantern" } })).rejects.toBeTruthy();
+});

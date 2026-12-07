@@ -1,0 +1,90 @@
+{
+  "formatVersion": 2,
+  "datasetId": "07c62c17-fa62-436d-bb17-77ef8a2f8324",
+  "name": "Island ledger",
+  "tables": [
+    {
+      "name": "Things",
+      "sqlName": "things",
+      "primaryKey": "line",
+      "fields": [
+        { "name": "Line", "sqlColumn": "line", "type": "number", "required": true, "unique": true },
+        { "name": "Word", "sqlColumn": "word", "type": "text", "required": true },
+        { "name": "Where", "sqlColumn": "place", "type": "text", "required": true }
+      ]
+    },
+    {
+      "name": "Bottles",
+      "sqlName": "bottles",
+      "primaryKey": "bottle",
+      "fields": [
+        { "name": "Bottle", "sqlColumn": "bottle", "type": "number", "required": true, "unique": true },
+        { "name": "Line", "sqlColumn": "line", "type": "number", "required": true, "unique": true },
+        { "name": "Since change", "sqlColumn": "since", "type": "number", "required": true },
+        { "name": "Already there", "sqlColumn": "stood", "type": "text", "required": true },
+        { "name": "Changes", "sqlColumn": "lines", "type": "number" }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "things",
+      "label": "Read things",
+      "table": "things",
+      "kind": "read",
+      "fields": ["line", "word", "place"]
+    },
+    {
+      "name": "write",
+      "label": "Write a thing",
+      "table": "things",
+      "kind": "create",
+      "fields": ["word"]
+    },
+    {
+      "name": "rewrite",
+      "label": "Rewrite a thing's word",
+      "table": "things",
+      "kind": "edit",
+      "fields": ["word"],
+      "reversible": true
+    },
+    {
+      "name": "move",
+      "label": "Move a thing",
+      "table": "things",
+      "kind": "action",
+      "contract": {
+        "input": { "object": { "line": "number", "version": "number", "from": "string", "to": "string" } },
+        "output": { "object": { "line": "number", "to": "string" } }
+      }
+    },
+    {
+      "name": "bottles",
+      "label": "Read bottles",
+      "table": "bottles",
+      "kind": "read",
+      "fields": ["bottle", "line", "since", "stood", "lines"]
+    },
+    {
+      "name": "open",
+      "label": "Open a bottle",
+      "table": "bottles",
+      "kind": "action",
+      "contract": {
+        "input": { "object": { "line": "number" } },
+        "output": { "object": { "bottle": "number", "line": "number" } }
+      }
+    },
+    {
+      "name": "empty",
+      "label": "Empty a bottle",
+      "table": "bottles",
+      "kind": "action",
+      "contract": {
+        "input": { "object": { "bottle": "number", "line": "number", "version": "number" } },
+        "output": { "object": { "bottle": "number", "lines": "number" } }
+      }
+    }
+  ]
+}
