@@ -985,38 +985,15 @@ function App() {
       } else if (out && !out.fair && last.out?.fair) say(CRATE_FORFEIT, true);
       if (now.kept.length > last.kept.length) {
         const done = now.kept.at(-1)!;
-        const crate = CRATES[done.crate - 1]!;
         // Where the goal's piece really ended up, as it was the moment before it was kept.
-        const [index, , area] = crate.goal.find(([, , each]) => AREAS[each]) ?? crate.goal[0]!;
+        const index = goalOf(done).index;
         const piece = last.out?.pieces[index] ?? done.pieces[index];
-        const where = (piece !== undefined && state.seen.get(piece)) || area;
-        const solved = [CRATE_LINES[done.crate - 1]!.solved(placeName(where))].flat();
-        say(done.crate === CRATES.length ? [...solved, CRATES_DONE] : solved, true);
+        say(solvedLines(done, (piece !== undefined && state.seen.get(piece)) || undefined), true);
         audio.current?.sfx("bell");
         audio.current?.resolve();
-        // The beat: the view goes to the chart, the piece drops onto it, and the next crate waits. A chart read at the
-        // board gives way to the kept card.
+        // A chart read at the board gives way to the kept card.
         setChartOpen(false);
-        const g = game.current;
-        if (g) {
-          const cell = chartCell(now.kept.length - 1);
-          state.landing = g.now;
-          state.focus = { ...CHART_AT, until: g.now + KEEP_BEAT, full: true };
-          state.later.push({
-            at: g.now + KEEP_LANDS,
-            sound: "putdown",
-            pan: 0,
-            gain: 1,
-            trauma: 0,
-          });
-          state.effects.push({
-            kind: "sparkle",
-            ...cell,
-            start: g.now + KEEP_LANDS,
-            end: g.now + KEEP_LANDS + 900,
-          });
-        }
-        state.tideAfter = performance.now() + KEEP_BEAT;
+        keepBeat(now.kept.length);
         if (now.kept.length === CRATES.length) {
           state.lookWest = state.tideAfter;
           setWestAhead(true);
@@ -1033,8 +1010,14 @@ function App() {
       state.listAfter = 0;
       setWestAhead(false);
     }
-    // A load with no crate in waits a moment before the tide, so the island is seen first.
-    if (!last && !now.out && now.kept.length) state.tideAfter = performance.now() + 1500;
+    // The next crate comes only after a keep's beat, so a load with none in missed the beat: it plays now. With every
+    // crate kept, the island is seen a moment before the light west of the rock.
+    if (!last && !now.out && now.kept.length) {
+      if (now.kept.length < CRATES.length) {
+        say(solvedLines(now.kept.at(-1)!));
+        keepBeat(now.kept.length);
+      } else state.tideAfter = performance.now() + 1500;
+    }
     // Where each open crate's piece last stood on the map, for the line that names it once it's kept.
     if (now.open)
       for (const line of now.out!.pieces) {
@@ -1045,6 +1028,25 @@ function App() {
     state.blocked = now.blocked;
     const tide = (state.shelved || now.kept.length > 0) && performance.now() >= state.tideAfter;
     if (now.next?.op !== "tide" || tide) askLedger(now.next);
+  }
+
+  // A keep's beat: the view goes to the chart, the newest piece drops onto it, and the next crate waits.
+  function keepBeat(kept: number) {
+    const state = ui.current;
+    const g = game.current;
+    if (g) {
+      const cell = chartCell(kept - 1);
+      state.landing = g.now;
+      state.focus = { ...CHART_AT, until: g.now + KEEP_BEAT, full: true };
+      state.later.push({ at: g.now + KEEP_LANDS, sound: "putdown", pan: 0, gain: 1, trauma: 0 });
+      state.effects.push({
+        kind: "sparkle",
+        ...cell,
+        start: g.now + KEEP_LANDS,
+        end: g.now + KEEP_LANDS + 900,
+      });
+    }
+    state.tideAfter = performance.now() + KEEP_BEAT;
   }
 
   function lookWest() {
@@ -1487,6 +1489,21 @@ function App() {
       </button>
     </main>
   );
+}
+
+// The piece a crate's goal is about, and the area it asks for.
+function goalOf(done: Opened): { index: number; area: string } {
+  const goal = CRATES[done.crate - 1]!.goal;
+  const [index, , area] = goal.find(([, , each]) => AREAS[each]) ?? goal[0]!;
+  return { index, area };
+}
+
+// What the keeper says of a kept crate, naming where its piece ended up, or the area it was asked into.
+function solvedLines(done: Opened, where?: string): readonly string[] {
+  const solved = [
+    CRATE_LINES[done.crate - 1]!.solved(placeName(where ?? goalOf(done).area)),
+  ].flat();
+  return done.crate === CRATES.length ? [...solved, CRATES_DONE] : solved;
 }
 
 // The tiles Wren's board covers, where a click reads the chart.
