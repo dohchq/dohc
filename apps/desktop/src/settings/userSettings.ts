@@ -12,7 +12,6 @@ import {
   type AgentHue,
   type IdentityHue,
 } from "@dohc/workspace-contracts/agent-hues";
-import { VIEW_IDS } from "../renderer/workbench/workbenchState";
 import { IgnoredSettings } from "./settingsFile";
 import {
   chatMentionTokens,
@@ -485,10 +484,6 @@ export const MAX_ARCHIVED_CHATS = 500;
 
 export const SidebarSettings = z
   .object({
-    // dohc's own views in the order the sidebar shows them. A view the list
-    // leaves out follows in dohc's order, so a new view still appears.
-    order: z.array(z.enum(VIEW_IDS)).max(VIEW_IDS.length),
-    hidden: z.array(z.enum(VIEW_IDS)).max(VIEW_IDS.length),
     // Each workspace's pinned apps, by the app's folder in that workspace.
     pinnedApps: z
       .record(SettingsWorkspaceId, z.array(z.string().min(1).max(4096)).max(MAX_PINNED_APPS))
@@ -515,8 +510,6 @@ export const SidebarSettings = z
 export type SidebarSettings = z.infer<typeof SidebarSettings>;
 
 export const DEFAULT_SIDEBAR_SETTINGS: SidebarSettings = {
-  order: [],
-  hidden: ["graph"],
   pinnedApps: {},
   archivedChats: {},
   hiddenChats: {},

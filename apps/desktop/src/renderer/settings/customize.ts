@@ -2,7 +2,7 @@ import { createContext } from "react";
 import type { SettingsSectionId } from "./settingsRegistry";
 
 /** A part of dohc whose ••• menu offers Customize… into Settings. */
-export type CustomizePart = "sidebar" | "chats" | "editor";
+export type CustomizePart = "chats" | "editor";
 
 export interface CustomizeTarget {
   // The Settings section that opens, and the row it brings into view.
@@ -11,7 +11,6 @@ export interface CustomizeTarget {
 }
 
 export const CUSTOMIZE_TARGETS: Record<CustomizePart, CustomizeTarget> = {
-  sidebar: { section: "appearance", row: "settings-row-sidebar" },
   chats: { section: "general", row: "settings-row-preferred-name" },
   editor: { section: "appearance", row: "settings-row-editor-font" },
 };

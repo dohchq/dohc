@@ -134,15 +134,22 @@
   max-width: calc(100cqw - 32px);
 }
 
-/* The desktop places its toasts and Notices against the app window, which is
-   the page here. The demo places them against the demo window instead. On a
-   phone that window is narrower than the page, so their widths also stop at
-   the window, clear of the activity bar. A toast then never covers the
-   Notices button. */
+/* The titlebar has positioned ancestors. Anchor the notices to the demo
+   window so shared menus can still use viewport coordinates. */
+.demo-window {
+  anchor-name: --demo-window;
+}
+
 .demo-window [data-testid="notice-toasts"],
 .demo-window [data-testid="notice-center"] {
-  position: absolute;
-  max-width: calc(100% - 68px);
+  position: fixed;
+  right: calc(anchor(--demo-window right) + 12px);
+  left: auto;
+  max-width: calc(anchor-size(--demo-window width) - 24px);
+}
+
+.demo-window [data-testid="notice-toasts"] {
+  bottom: calc(anchor(--demo-window bottom) + var(--dohc-composer-room, 0px) + 12px);
 }
 
 .demo-window [data-testid="notice-toasts"] > * {
@@ -150,7 +157,8 @@
 }
 
 .demo-window [data-testid="notice-center"] {
-  max-height: calc(100% - 100px);
+  top: calc(anchor(--demo-window top) + 44px);
+  max-height: calc(anchor-size(--demo-window height) - 56px);
 }
 
 .demo-workbench {
@@ -307,14 +315,13 @@
 
   /* Toasts and Notices sit above the bottom bar. */
   .demo-window [data-testid="notice-toasts"] {
-    bottom: 60px;
-    max-width: calc(100% - 24px);
+    bottom: calc(anchor(--demo-window bottom) + 60px);
   }
 
   .demo-window [data-testid="notice-center"] {
-    bottom: 56px;
-    left: 8px;
-    max-width: calc(100% - 16px);
+    top: auto;
+    bottom: calc(anchor(--demo-window bottom) + 56px);
+    max-height: calc(anchor-size(--demo-window height) - 68px);
   }
 
   .dohc-page-identity,

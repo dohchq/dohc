@@ -14,12 +14,14 @@ import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  openExplorerHome,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
   writeWorkspaceFiles,
+  openExplorerView,
+  explorerAppRow,
+  revealExplorerPath,
 } from "./helpers/workspace";
 
 test("@apps opens a static workspace app in the sandboxed preview", async () => {
@@ -39,9 +41,8 @@ test("@apps opens a static workspace app in the sandboxed preview", async () => 
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
 
-    await openExplorerHome(page);
-    await expect(page.getByTestId("explorer-apps-section")).toBeVisible({ timeout: 20_000 });
-    const app = page.locator('[data-testid="sites-row"][data-root="demo"]');
+    await openExplorerView(page);
+    const app = explorerAppRow(page, "demo");
     await expect(app).toBeVisible({ timeout: 20_000 });
     await app.click();
 
@@ -124,8 +125,8 @@ test("@apps keeps preview frames from loading workspace files", async () => {
     const secretUrl = `dohc-file://${workspace.workspaceId}/secret.png`;
     const scriptUrl = `dohc-file://${workspace.workspaceId}/secret.js`;
 
-    await openExplorerHome(page);
-    await page.locator('[data-testid="sites-row"][data-root="demo"]').click();
+    await openExplorerView(page);
+    await explorerAppRow(page, "demo").click();
     await expect(
       page.frameLocator('[data-testid="site-preview-frame"]').locator("main"),
     ).toHaveText("Preview ready", { timeout: 20_000 });
@@ -178,7 +179,7 @@ test("@apps keeps preview frames from loading workspace files", async () => {
   }
 });
 
-test("@apps pins an app from its Home row and opens it from the keyboard", async () => {
+test("@apps pins an app from its sidebar row and opens it from the keyboard", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
 
@@ -193,22 +194,21 @@ test("@apps pins an app from its Home row and opens it from the keyboard", async
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
 
-    await openExplorerHome(page);
-    await expect(page.getByTestId("sites-count")).toHaveAttribute("aria-label", "1 app", {
-      timeout: 20_000,
-    });
-    const row = page.locator('[data-testid="sites-row"][data-root="demo"]');
-    await row.hover();
-    await page.getByRole("button", { name: "Pin to sidebar" }).click();
-    await expect(page.getByTestId("activity-pinned-app")).toHaveCount(1);
-    await expect(page.getByRole("button", { name: "Unpin" })).toHaveCount(1);
+    await openExplorerView(page);
+    const row = explorerAppRow(page, "demo");
+    await expect(row).toBeVisible({ timeout: 20_000 });
+    await row.click({ button: "right" });
+    await page.getByTestId("explorer-menu-item-pin").click();
+    const pinned = page.getByTestId("sidebar-pinned").getByTestId("sidebar-pinned-row");
+    await expect(pinned).toHaveCount(1);
+    await expect(pinned).toHaveAttribute("data-path", "demo");
 
     await row.focus();
     await page.keyboard.press("Enter");
     await expect(
       page.frameLocator('[data-testid="site-preview-frame"]').locator("main"),
     ).toHaveText("From the Explorer", { timeout: 20_000 });
-    await expect(row).toHaveAttribute("aria-current", "page");
+    await expect(pinned).toHaveAttribute("aria-current", "page");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
@@ -232,8 +232,8 @@ test("@apps closes Preview options when a click lands in the preview", async () 
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
 
-    await openExplorerHome(page);
-    await page.locator('[data-testid="sites-row"][data-root="demo"]').click();
+    await openExplorerView(page);
+    await explorerAppRow(page, "demo").click();
     const frame = page.frameLocator('[data-testid="site-preview-frame"]');
     await expect(frame.getByRole("button", { name: "Inside the app" })).toBeVisible({
       timeout: 20_000,
@@ -317,10 +317,11 @@ test("@apps finds an app declared only by app.publish.json and publishes it agai
     desktop = await launchDesktopApp({ workspace });
     const { page, app: electronApp } = desktop;
     await openWorkspaceFromFirstRun(page, workspace);
-    await openExplorerHome(page);
+    await openExplorerView(page);
 
     const publishAndOpen = async (root: string) => {
-      await page.locator(`[data-testid="sites-row"][data-root="${root}"]`).click();
+      await revealExplorerPath(page, root);
+      await explorerAppRow(page, root).click();
       await page
         .getByTestId("site-preview-page")
         .getByRole("button", { name: "Review and open app", exact: true })
@@ -385,7 +386,7 @@ test("@apps finds an app declared only by app.publish.json and publishes it agai
       path.join(workspace.rootPath, "poll"),
       path.join(workspace.rootPath, "trip", "poll"),
     );
-    await expect(page.locator('[data-testid="sites-row"][data-root="poll"]')).toHaveCount(0);
+    await expect(explorerAppRow(page, "poll")).toHaveCount(0);
     await publishAndOpen("trip/poll");
     expect(shared.failures).toEqual([]);
   } finally {
@@ -515,8 +516,8 @@ test("@apps publishes a static app that a guest opens by link", async ({}, info)
     const { page } = desktop;
     await openWorkspaceFromFirstRun(page, workspace);
 
-    await openExplorerHome(page);
-    await page.locator('[data-testid="sites-row"][data-root="reading-list"]').click();
+    await openExplorerView(page);
+    await explorerAppRow(page, "reading-list").click();
     await expect(page.getByTestId("site-preview-page")).toBeVisible();
     await page.getByTestId("site-preview-review").click();
     const publication = page.getByTestId("app-publication-dialog");

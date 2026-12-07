@@ -430,6 +430,7 @@ function noticeElement(props: Partial<Parameters<typeof NoticeCenter>[0]> = {}) 
     <NoticeCenter
       workspaceId={props.workspaceId ?? "ws-status-test"}
       {...(props.host ? { host: props.host } : {})}
+      portal={props.portal}
       {...(props.agentRunning ? { agentRunning: props.agentRunning } : {})}
       {...(props.hasConflict ? { hasConflict: props.hasConflict } : {})}
       syncStatus={props.syncStatus ?? null}
@@ -604,6 +605,41 @@ describe("a title bar host", () => {
     expect(screen.queryByTestId("notice-center")).toBeNull();
     expect(document.activeElement).toBe(bell);
     titlebar.remove();
+  });
+
+  it("keeps the title bar panel and toasts inside a shadow root when the portal is disabled", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const shadow = host.attachShadow({ mode: "open" });
+    const titlebar = document.createElement("div");
+    titlebar.className = "titlebar-drag";
+    shadow.append(titlebar);
+    const errors: WorkspaceErrorNotice[] = Array.from({ length: 10 }, (_, index) => ({
+      id: String(index),
+      message: "dohc could not save a.md.",
+      atMs: index,
+      canRetry: false,
+      seen: false,
+    }));
+    const { unmount } = render(
+      noticeElement({ host: "titlebar", portal: false, workspaceErrors: errors }),
+      { container: titlebar },
+    );
+    try {
+      const inside = within(titlebar);
+      expect(inside.getByTestId("notice-toasts").getRootNode()).toBe(shadow);
+      const bell = inside.getByRole("button", { name: "Notices, 10 unread" });
+      expect(bell.textContent).toBe("9+");
+
+      fireEvent.click(bell);
+      const panel = inside.getByRole("dialog", { name: "Notices" });
+      expect(panel.getRootNode()).toBe(shadow);
+      fireEvent.keyDown(panel, { key: "Escape" });
+      expect(inside.queryByRole("dialog", { name: "Notices" })).toBeNull();
+    } finally {
+      unmount();
+      host.remove();
+    }
   });
 });
 

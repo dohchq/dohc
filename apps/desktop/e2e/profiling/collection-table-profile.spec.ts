@@ -11,9 +11,9 @@ import { launchDesktopApp } from "../helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  openExplorerHome,
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
+  openExplorerView,
 } from "../helpers/workspace";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -342,7 +342,7 @@ globalThis.operations.count=(ctx)=>{if(ctx.caller.kind!=='owner')ctx.refuse('for
     desktop = await launchDesktopApp({ workspace });
     page = desktop.page;
     await openWorkspaceFromFirstRun(page, workspace);
-    await openExplorerHome(page);
+    await openExplorerView(page);
     await expect(
       page
         .getByRole("region", { name: "Collections", exact: true })

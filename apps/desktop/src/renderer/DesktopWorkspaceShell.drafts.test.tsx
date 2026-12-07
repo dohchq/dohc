@@ -137,13 +137,7 @@ describe("workspace switch admission", () => {
   describe("saved tabs after a failed read", () => {
     const refused = () => new Error("dohc has not finished opening this workspace.");
     const notices = () => screen.getByTestId("notice-center-toggle").getAttribute("aria-label");
-    // With no saved layout read, the Explorer opens on Home, as a new workspace does.
-    const showFiles = async (user: ReturnType<typeof userEvent.setup>) => {
-      const files = await screen.findByTestId("explorer-mode-files");
-      if (files.getAttribute("aria-selected") !== "true") await user.click(files);
-    };
     const openFile = async (user: ReturnType<typeof userEvent.setup>, path: string) => {
-      await showFiles(user);
       await user.click(
         (await screen.findAllByTestId("tree-row")).find((row) => row.dataset.path === path)!,
       );
@@ -283,14 +277,14 @@ describe("workspace switch admission", () => {
 
     act(() => bridge.emitMenuCommand("show-chats"));
     act(() => bridge.emitMenuCommand("close-tab"));
-    expect(screen.getByTestId("activity-chats").getAttribute("aria-current")).toBeNull();
+    expect(screen.queryByTestId("tab-dohc://chats")).toBeNull();
 
     await act(async () => {
       stored.resolve(STORED_STATE);
       await stored.promise;
     });
     expect(await screen.findByTestId("tab-b.md")).toBeTruthy();
-    expect(screen.getByTestId("activity-chats").getAttribute("aria-current")).toBe("page");
+    expect(await screen.findByTestId("tab-dohc://chats")).toBeTruthy();
   });
 
   it("forgets a command chosen under the cover when that open fails", async () => {
@@ -311,7 +305,7 @@ describe("workspace switch admission", () => {
       await stored.promise;
     });
     expect(await screen.findByTestId("tab-b.md")).toBeTruthy();
-    expect(screen.getByTestId("activity-chats").getAttribute("aria-current")).toBeNull();
+    expect(screen.queryByTestId("tab-dohc://chats")).toBeNull();
   });
 
   it("forgets a command chosen under the cover when the saved layout read fails", async () => {
@@ -326,7 +320,7 @@ describe("workspace switch admission", () => {
       await stored.promise.catch(() => undefined);
     });
     await waitFor(() => expect(screen.queryByTestId("workspace-preparing")).toBeNull());
-    expect(screen.getByTestId("activity-chats").getAttribute("aria-current")).toBeNull();
+    expect(screen.queryByTestId("tab-dohc://chats")).toBeNull();
   });
 
   describe("after the selection moves on", () => {
@@ -815,7 +809,8 @@ describe("dirty tab close boundaries", () => {
     bridge.writeWorkspaceText = vi.fn(() => save.promise);
     const { user } = await openDirtyMarkdown(bridge);
 
-    await user.click(screen.getByRole("button", { name: "Close all editors" }));
+    await user.keyboard("{Control>}k{/Control}");
+    await user.click(await screen.findByText("Close all tabs"));
     await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalled());
 
     fireEvent.click(
@@ -883,7 +878,8 @@ describe("dirty tab close boundaries", () => {
     await user.type(await enterMarkdownSource(user, left), "Left draft");
     await user.type(await enterMarkdownSource(user, right), "Right draft");
 
-    await user.click(screen.getByRole("button", { name: "Close all editors" }));
+    await user.keyboard("{Control>}k{/Control}");
+    await user.click(await screen.findByText("Close all tabs"));
     await waitFor(() => expect(heldPath).not.toBeNull());
     await waitFor(() => expect(savingEditors()).toHaveLength(1));
 
@@ -1390,7 +1386,7 @@ describe("agent run undo review", () => {
     await user.type(await enterMarkdownSource(user), "Draft!");
     await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalled(), { timeout: 5_000 });
 
-    await user.click(screen.getByTestId("activity-history"));
+    await user.click(screen.getByTestId("sidebar-nav-history"));
     await user.click(await screen.findByTestId("engine-moment-group-toggle"));
     await user.click(await screen.findByTestId("engine-moment-undo-run"));
     expect((await screen.findByTestId("agent-run-undo-skipped")).textContent).toContain("a.md");

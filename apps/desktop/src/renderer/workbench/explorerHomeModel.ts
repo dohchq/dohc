@@ -1,4 +1,4 @@
-import { fileDisplayName, fileKindForPath, HTML_FILE_KIND } from "@dohc/workspace-contracts/kinds";
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import type { SitePackageInfo, WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { basenameOf, dirnameOf } from "../path";
 import { tabMark, type TabMark } from "./tabGlyph";
@@ -10,24 +10,15 @@ import {
   type CollectionsGroupBy,
 } from "./workbenchState";
 
-// The Explorer's Home: the workspace grouped by what each thing is, over the
-// same listing the Files tree shows. Nothing here reads a file's contents;
-// a page's name is its file name, which dohc takes from the title a person
-// gave it when the page was made.
+// The sidebar's Pinned and Collections rows, over the same listing the
+// workspace tree shows. Nothing here reads a file's contents.
 
-export type HomeSectionId =
-  | "pinned"
-  | "pages"
-  | "sketches"
-  | "visuals"
-  | "collections"
-  | "apps"
-  | "other";
+export type HomeSectionId = "pinned" | "collections";
 
 export type HomeGlyph = TabMark | { glyph: "folder"; open: boolean };
 
 export type HomeRowModel = {
-  // Unique across Home. The same page can be pinned and in Pages.
+  // Unique across the sidebar. The same Collection can be pinned and listed.
   key: string;
   section: HomeSectionId;
   parentKey: string;
@@ -35,23 +26,25 @@ export type HomeRowModel = {
   depth: number;
   label: string;
   glyph?: HomeGlyph;
-  // What a click opens: a workspace path or a tab path. A Pages folder or
-  // Collection group opens nothing; it folds.
+  // What a click opens: a workspace path or a tab path. A Collection group or
+  // a pinned folder opens nothing.
   open: string | null;
+  // A pinned row's pin, as canonicalPinKey spells it. Unpinning removes it
+  // from both places a pin can be kept.
+  pin?: string;
   // The workspace path whose Explorer menu this row shows, its kind, and
-  // whether the row is a folder-backed Home object (App, Collection, or
-  // pinned folder) rather than an expandable Pages folder.
+  // whether the row is a folder-backed object (App, Collection, or folder).
   menu: {
     path: string;
     kind: "file" | "folder";
     object?: true;
     dataCollection?: { datasetId: string; datasetPath: string; tableId: string };
   } | null;
-  // Pages folders and Collection groups fold; everything else is a leaf.
+  // Collection groups fold; everything else is a leaf.
   folder: boolean;
   expanded: boolean;
   groupId?: string;
-  // Muted text at the end of the row, such as a sketch's or an Other file's folder.
+  // Muted text at the end of the row, such as "Archived".
   detail?: string;
   // Why the row cannot open, as the sentence that says what to fix. It is the
   // row's tooltip and description.
@@ -74,176 +67,6 @@ export type DataCollection = {
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-// Folders whose contents belong to something else: a Collection's documents
-// are its records, and an app's files are its source.
-function ownedBy(path: string, owners: ReadonlySet<string>): boolean {
-  if (owners.size === 0) return false;
-  for (let end = path.indexOf("/"); end !== -1; end = path.indexOf("/", end + 1)) {
-    if (owners.has(path.slice(0, end))) return true;
-  }
-  return owners.has(path);
-}
-
-export const FILES_SHOWN = 20;
-
-export type FirstFiles = { shown: WorkspaceFileEntry[]; count: number };
-
-export type HomeKinds = {
-  pages: WorkspaceFileEntry[];
-  sketches: FirstFiles;
-  visuals: FirstFiles;
-  others: FirstFiles;
-};
-
-const compareByName = (a: WorkspaceFileEntry, b: WorkspaceFileEntry) =>
-  collator.compare(basenameOf(a.path), basenameOf(b.path)) || collator.compare(a.path, b.path);
-
-function keepFirst(list: FirstFiles, file: WorkspaceFileEntry): void {
-  list.count += 1;
-  const { shown } = list;
-  if (shown.length === FILES_SHOWN && compareByName(file, shown[FILES_SHOWN - 1]!) >= 0) return;
-  let at = shown.length;
-  while (at > 0 && compareByName(file, shown[at - 1]!) < 0) at -= 1;
-  shown.splice(at, 0, file);
-  if (shown.length > FILES_SHOWN) shown.pop();
-}
-
-function inHiddenFolder(path: string): boolean {
-  const slash = path.lastIndexOf("/");
-  if (slash === -1) return false;
-  return path
-    .slice(0, slash)
-    .split("/")
-    .some((segment) => segment.startsWith("."));
-}
-
-const TABLE_VIEWS_PATH =
-  /^collection-views\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/i;
-
-// One pass over the listing. A dataset's folder holds its dataset.json, except
-// one in `unclaimed`, whose dataset.json names no Collection on this computer.
-// Drawings and other files are never sorted whole: Home shows only the first few.
-export function classifyFiles(
-  files: readonly WorkspaceFileEntry[],
-  collectionFolders: ReadonlySet<string>,
-  appFolders: ReadonlySet<string>,
-  unclaimed: ReadonlySet<string>,
-): HomeKinds {
-  const owners = new Set([...collectionFolders, ...appFolders]);
-  // An app at the workspace root owns its HTML, not the workspace's pages.
-  const rootApp = appFolders.has(".") || appFolders.has("");
-  for (const file of files) {
-    if (basenameOf(file.path) === "dataset.json" && !unclaimed.has(dirnameOf(file.path)))
-      owners.add(dirnameOf(file.path));
-  }
-  const pages: WorkspaceFileEntry[] = [];
-  const sketches: FirstFiles = { shown: [], count: 0 };
-  const visuals: FirstFiles = { shown: [], count: 0 };
-  const others: FirstFiles = { shown: [], count: 0 };
-  for (const file of files) {
-    if (ownedBy(file.path, owners) || inHiddenFolder(file.path)) continue;
-    if (file.kind === "file" && TABLE_VIEWS_PATH.test(file.path)) continue;
-    const kind = file.kind === "file" ? fileKindForPath(file.path).displayKind : null;
-    if (kind === "markdown") pages.push(file);
-    else if (kind === "drawing") keepFirst(sketches, file);
-    else if (file.kind === "file" && fileKindForPath(file.path) === HTML_FILE_KIND)
-      keepFirst(rootApp ? others : visuals, file);
-    else keepFirst(others, file);
-  }
-  return { pages, sketches, visuals, others };
-}
-
-type PageFolder = { path: string; folders: Map<string, PageFolder>; pages: WorkspaceFileEntry[] };
-
-// The folders that hold pages, nested as the person made them. A folder
-// with no page anywhere under it does not appear.
-export function pageTree(pages: readonly WorkspaceFileEntry[]): PageFolder {
-  const root: PageFolder = { path: "", folders: new Map(), pages: [] };
-  for (const page of pages) {
-    let cursor = root;
-    const segments = page.path.split("/");
-    for (let index = 0; index < segments.length - 1; index += 1) {
-      const name = segments[index]!;
-      let next = cursor.folders.get(name);
-      if (!next) {
-        next = { path: segments.slice(0, index + 1).join("/"), folders: new Map(), pages: [] };
-        cursor.folders.set(name, next);
-      }
-      cursor = next;
-    }
-    cursor.pages.push(page);
-  }
-  return root;
-}
-
-// The Pages rows a person can see: folders first, then pages, each sorted
-// by the name the row shows.
-export function pageRows(tree: PageFolder, expanded: ReadonlySet<string>): HomeRowModel[] {
-  const out: HomeRowModel[] = [];
-  const walk = (folder: PageFolder, depth: number, parentKey: string) => {
-    const folders = [...folder.folders.entries()].sort(([a], [b]) => collator.compare(a, b));
-    for (const [name, child] of folders) {
-      const open = expanded.has(child.path);
-      const key = `pages:${child.path}/`;
-      out.push({
-        key,
-        section: "pages",
-        parentKey,
-        depth,
-        label: name,
-        glyph: { glyph: "folder", open },
-        open: null,
-        menu: { path: child.path, kind: "folder" },
-        folder: true,
-        expanded: open,
-      });
-      if (open) walk(child, depth + 1, key);
-    }
-    const pages = folder.pages
-      .map((page) => ({ page, title: fileDisplayName(page.path) }))
-      .sort(
-        (a, b) => collator.compare(a.title, b.title) || collator.compare(a.page.path, b.page.path),
-      );
-    for (const { page, title } of pages) {
-      out.push({
-        key: `pages:${page.path}`,
-        section: "pages",
-        parentKey,
-        depth,
-        label: title,
-        glyph: { glyph: "markdown", icon: page.icon },
-        open: page.path,
-        menu: { path: page.path, kind: "file" },
-        folder: false,
-        expanded: false,
-      });
-    }
-  };
-  walk(tree, 1, "pages");
-  return out;
-}
-
-// A Sketches, Visuals or Other files row: the file's name, then its folder.
-export function fileRows(
-  section: "sketches" | "visuals" | "other",
-  files: readonly WorkspaceFileEntry[],
-  lookup: ReadonlyMap<string, WorkspaceFileEntry>,
-): HomeRowModel[] {
-  return files.map((file) => ({
-    key: `${section}:${file.path}`,
-    section,
-    parentKey: section,
-    depth: 1,
-    label: fileDisplayName(file.path),
-    glyph: tabMark(file.path, lookup),
-    open: file.path,
-    menu: { path: file.path, kind: "file" },
-    folder: false,
-    expanded: false,
-    ...(dirnameOf(file.path) ? { detail: dirnameOf(file.path) } : {}),
-  }));
-}
-
 export type HomeLookup = {
   files: ReadonlyMap<string, WorkspaceFileEntry>;
   folders: ReadonlySet<string>;
@@ -253,11 +76,35 @@ export type HomeLookup = {
   dataCollections: readonly DataCollection[];
 };
 
+/**
+ * The App a pin names: an App tab's root, or a folder `isAppRoot` says holds
+ * an App. Apps are pinned in the settings file by root and in the workspace's
+ * pins by tab, so this is what tells the two apart from other pins.
+ */
+export function appRootFromPin(
+  pin: string,
+  isAppRoot: (path: string) => boolean = () => false,
+): string | null {
+  const tab = parseTab(pin);
+  if (tab.kind === "site") return tab.siteRoot;
+  return tab.kind === "file" && isAppRoot(pin) ? pin : null;
+}
+
+/** One spelling per pinned thing: an App's tab, or the pin itself. */
+export function canonicalPinKey(
+  pin: string,
+  isAppRoot: (path: string) => boolean = () => false,
+): string {
+  const root = appRootFromPin(pin, isAppRoot);
+  return root === null ? pin : siteTabPath(root);
+}
+
 // The row a workspace path or tab path stands for in Pinned, or null when the
 // workspace no longer has it.
-function pinnedRow(path: string, lookup: HomeLookup): HomeRowModel | null {
+function pinnedRow(path: string, pin: string, lookup: HomeLookup): HomeRowModel | null {
   const base = {
-    key: `pinned:${path}`,
+    key: `pinned:${pin}`,
+    pin,
     section: "pinned" as const,
     parentKey: "pinned",
     depth: 1,
@@ -367,8 +214,9 @@ function collectionRow(
   };
 }
 
-// Pinned apps first, in pin order, then everything else pinned. An app
-// pinned both ways shows once.
+// Pinned apps first, in pin order, then everything else pinned. An App pinned
+// both by its root and by its tab shows once. A pinned App shows only once
+// the Apps read knows it, never as a plain folder.
 export function pinnedRows(
   pinnedApps: readonly string[],
   pinned: readonly string[],
@@ -376,18 +224,22 @@ export function pinnedRows(
 ): HomeRowModel[] {
   const seen = new Set<string>();
   const out: HomeRowModel[] = [];
-  for (const path of [...pinnedApps, ...pinned]) {
-    if (seen.has(path)) continue;
-    seen.add(path);
-    const row = pinnedRow(path, lookup);
+  const isAppRoot = (path: string) => lookup.apps.has(path);
+  for (const [path, pin] of [
+    ...pinnedApps.map((root) => [siteTabPath(root), siteTabPath(root)] as const),
+    ...pinned.map((path) => [path, canonicalPinKey(path, isAppRoot)] as const),
+  ]) {
+    if (seen.has(pin)) continue;
+    seen.add(pin);
+    const row = pinnedRow(path, pin, lookup);
     if (row) out.push(row);
   }
   return out;
 }
 
 // A Collection that can't open shows its cause in place of its detail. One
-// whose dataset.json files are in this workspace shows them in Files.
-function unavailableWords(
+// whose dataset.json files are in this workspace shows them in the tree.
+export function unavailableWords(
   entry: DataCollection,
 ): Pick<HomeRowModel, "detail" | "unavailable" | "fix"> {
   const fix = entry.datasetPaths ?? [];

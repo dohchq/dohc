@@ -198,29 +198,11 @@ test("a standalone received share's Graph shows its Collections and Relations at
     expect(await mcpConnections(mcp.args)).toEqual(desktopAnswer);
 
     await page.emulateMedia({ reducedMotion: "reduce" });
-    await openGraphView(page);
-    const row = (path: string) =>
-      page.locator(`[data-testid="graph-file-row"][data-path="${path}"]`);
-    await expect(row("collection:trip/Tasks")).toBeVisible({ timeout: 60_000 });
-    await expect(row("collection:trip/People")).toBeVisible();
-    await expect(row("trip/Tasks/first.md")).toBeVisible();
-    await expect(row("trip/People/ana.md")).toBeVisible();
-    await expect(page.getByTestId("graph-rows")).not.toContainText(/vault|secret|stamp/i);
-    await page.screenshot({ path: test.info().outputPath("graph-panel.png") });
-
-    await row("collection:trip/Tasks").click();
-    await expect(page.getByTestId("collection-page")).toContainText("Book flights", {
+    const graph = await openGraphView(page);
+    await expect(graph.getByTestId("graph-doc-count").filter({ hasText: "2 items" })).toBeVisible({
       timeout: 60_000,
     });
-    await expect(row("collection:trip/Tasks")).toHaveAttribute("data-active", "true");
-    await expect(page.getByTestId("graph-local-badge")).toBeVisible();
-    await page.screenshot({ path: test.info().outputPath("graph-local-collection.png") });
-
-    await page.getByTestId("graph-open-tab").click();
-    await expect(page.getByTestId("graph-doc-count").filter({ hasText: "2 items" })).toBeVisible({
-      timeout: 60_000,
-    });
-    await expect(page.getByTestId("graph-link-count").filter({ hasText: "1 link" })).toBeVisible();
+    await expect(graph.getByTestId("graph-link-count").filter({ hasText: "1 link" })).toBeVisible();
     for (const theme of ["light", "dark"]) {
       await page.evaluate((theme) => {
         document.documentElement.dataset.theme = theme;
@@ -228,15 +210,37 @@ test("a standalone received share's Graph shows its Collections and Relations at
       await page.screenshot({ path: test.info().outputPath(`graph-page-${theme}.png`) });
     }
 
+    // The Graph tab draws its items on a canvas and names them through its search box.
+    const search = graph.getByTestId("graph-search");
+    const option = (path: string) =>
+      graph.locator(`[data-testid="graph-search-option"][data-path="${path}"]`);
+    await search.fill("trip");
+    await expect(option("collection:trip/Tasks")).toBeVisible();
+    await expect(option("collection:trip/People")).toBeVisible();
+    for (const hidden of ["private", "vault", "secret", "stamp"]) {
+      await search.fill(hidden);
+      await expect(graph.getByText(`No items match "${hidden}".`)).toBeVisible();
+    }
+    await search.fill("Tasks");
+    await option("collection:trip/Tasks").click();
+    await expect(page.getByTestId("collection-page")).toContainText("Book flights", {
+      timeout: 60_000,
+    });
+    await page.screenshot({ path: test.info().outputPath("graph-open-collection.png") });
+
     await peer.writeTextFiles([
       {
         path: "trip/People/collection.yaml",
         text: "name: Travellers\nfields:\n  Title:\n    type: text\n",
       },
     ]);
+    await openGraphView(page);
     await expect(async () => {
       await page.getByTestId("shared-view-refresh").click();
-      await expect(row("collection:trip/People")).toContainText("Travellers", { timeout: 5_000 });
+      await search.fill("Travellers");
+      await expect(option("collection:trip/People")).toContainText("Travellers", {
+        timeout: 5_000,
+      });
     }).toPass({ timeout: 60_000 });
 
     const revoke = await relayJson(relay.baseUrl, OWNER, `/sync/shares/${shareId}/revoke`, {
@@ -256,8 +260,9 @@ test("a standalone received share's Graph shows its Collections and Relations at
       edges: [],
       records: [],
     });
-    await expect(row("collection:trip/Tasks")).toHaveCount(0, { timeout: 60_000 });
-    await expect(row("collection:trip/People")).toHaveCount(0);
+    await openGraphView(page);
+    await search.fill("trip");
+    await expect(graph.getByText(`No items match "trip".`)).toBeVisible({ timeout: 60_000 });
   } finally {
     await desktop?.close();
     await relay?.stop();

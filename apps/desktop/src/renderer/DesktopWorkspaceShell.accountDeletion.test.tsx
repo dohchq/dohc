@@ -88,7 +88,7 @@ function deletionBridge(deleteAccount: () => Promise<DeleteResult>) {
 }
 
 async function openSyncSettings() {
-  fireEvent.click(await screen.findByTestId("activity-settings"));
+  fireEvent.click(await screen.findByTestId("titlebar-settings"));
   fireEvent.click(await screen.findByTestId("settings-nav-cloud"));
   return screen.findByTestId("settings-row-account");
 }

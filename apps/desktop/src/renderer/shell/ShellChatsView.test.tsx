@@ -56,15 +56,16 @@ function bridgeWithChannels(state: WorkspaceUiState | null) {
   return bridge;
 }
 
-describe("Chats in the left side panel", () => {
-  it("opens a clicked channel in the Chats tab and keeps the list as the navigator", async () => {
+describe("Chats in the unified sidebar and Full Chats tab", () => {
+  it("opens a clicked channel in a Chats tab and keeps per-channel drafts across switches", async () => {
     const bridge = bridgeWithChannels(null);
     const user = userEvent.setup();
     renderShell(bridge);
 
-    await user.click(await screen.findByTestId("activity-chats"));
-    const panel = await screen.findByTestId("side-panel");
-    const channelButtons = await within(panel).findAllByTestId("chats-channel");
+    const sidePanel = await screen.findByTestId("side-panel");
+    await user.click(await within(sidePanel).findByRole("button", { name: "All" }));
+    const directory = await screen.findByTestId("chats-view");
+    const channelButtons = await within(directory).findAllByTestId("chats-channel");
     expect(channelButtons).toHaveLength(2);
     await user.click(channelButtons[0]!);
 
@@ -78,16 +79,15 @@ describe("Chats in the left side panel", () => {
     expect(within(channelView).queryByRole("button", { name: "Back" })).toBeNull();
     fireEvent.keyDown(channelView, { key: "Escape" });
     expect(screen.getByTestId("chats-channel-view")).toBe(channelView);
-    expect(document.querySelector('main [data-testid="chats-view"]')).toBeNull();
-    expect(within(panel).queryByTestId("chats-channel-view")).toBeNull();
-    expect(within(panel).getAllByTestId("chats-channel")).toHaveLength(2);
     expect(bridge.listChannelThreads).toHaveBeenCalledWith({
       workspaceId: WORKSPACE.workspaceId,
       channelId: "channel-1",
     });
 
     await user.type(screen.getByTestId("chats-new-thread-composer"), "General draft");
-    await user.click(within(panel).getAllByTestId("chats-channel")[1]!);
+    await user.click(screen.getByTestId("tab-dohc://chats"));
+    const directoryAgain = await screen.findByTestId("chats-view");
+    await user.click(within(directoryAgain).getAllByTestId("chats-channel")[1]!);
     await waitFor(() => {
       expect(screen.getByTestId("chats-channel-title").textContent).toBe("random");
     });
@@ -95,18 +95,19 @@ describe("Chats in the left side panel", () => {
     expect(
       screen.getByTestId(`tab-dohc://chats/channel/${encodeURIComponent("channel-2")}`).textContent,
     ).toContain("random");
-    expect(within(panel).queryByTestId("chats-channel-view")).toBeNull();
     await user.type(screen.getByTestId("chats-new-thread-composer"), "Random draft");
-    await user.click(within(panel).getByTestId("chats-feed-link"));
+    await user.click(screen.getByTestId("tab-dohc://chats"));
     await screen.findByTestId("chats-personal-feed");
-    expect(screen.getByTestId("tab-dohc://chats").textContent).toContain("Posts");
-    await user.click(within(panel).getAllByTestId("chats-channel")[0]!);
+    expect(screen.getByTestId("tab-dohc://chats").textContent).toContain("Chats");
+    await user.click(within(screen.getByTestId("chats-view")).getAllByTestId("chats-channel")[0]!);
     await waitFor(() =>
       expect((screen.getByTestId("chats-new-thread-composer") as HTMLTextAreaElement).value).toBe(
         "General draft",
       ),
     );
-    await user.click(within(panel).getAllByTestId("chats-channel")[1]!);
+    await user.click(
+      screen.getByTestId(`tab-dohc://chats/channel/${encodeURIComponent("channel-2")}`),
+    );
     await waitFor(() =>
       expect((screen.getByTestId("chats-new-thread-composer") as HTMLTextAreaElement).value).toBe(
         "Random draft",
@@ -134,9 +135,10 @@ describe("Chats in the left side panel", () => {
     const user = userEvent.setup();
     renderShell(bridge);
 
-    await user.click(await screen.findByTestId("activity-chats"));
-    const panel = await screen.findByTestId("side-panel");
-    const channels = await within(panel).findAllByTestId("chats-channel");
+    const sidePanel = await screen.findByTestId("side-panel");
+    await user.click(await within(sidePanel).findByRole("button", { name: "All" }));
+    const directory = await screen.findByTestId("chats-view");
+    const channels = await within(directory).findAllByTestId("chats-channel");
     await user.click(channels[0]!);
     expect(
       (await screen.findByTestId("chats-group-lane-posts")).getAttribute("aria-selected"),
@@ -146,7 +148,10 @@ describe("Chats in the left side panel", () => {
     expect(screen.getByTestId("chats-group-lane-chat").getAttribute("aria-selected")).toBe("true");
     expect(await screen.findByTestId("chats-lane")).toBeTruthy();
 
-    await user.click(within(panel).getAllByTestId("chats-channel")[1]!);
+    await user.click(screen.getByTestId("tab-dohc://chats"));
+    await user.click(
+      (await within(await screen.findByTestId("chats-view")).findAllByTestId("chats-channel"))[1]!,
+    );
     await waitFor(() =>
       expect(screen.getByTestId("chats-channel-title").textContent).toBe("random"),
     );

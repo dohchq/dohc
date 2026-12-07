@@ -3,7 +3,6 @@ import { sendCliRequest } from "@dohc/cli/client";
 import { CLI_PROTOCOL_VERSION } from "@dohc/cli/protocol";
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { activityPin } from "../src/testPins";
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
 import { installFakeAgentTools, seedNova } from "./helpers/agentTools";
 import { waitForVisibleAnimations } from "./helpers/animations";
@@ -15,6 +14,7 @@ import {
   seedWorkspaceManifest,
   trustOpenWorkspace,
   type TempWorkspace,
+  openChatsView,
 } from "./helpers/workspace";
 
 // Screenshot harness (@ui-audit) for a Group's chat surfaces: an empty Group,
@@ -100,7 +100,7 @@ async function threadId(temp: TempWorkspace, title: string): Promise<string> {
 }
 
 async function newGroup(page: Page, name: string): Promise<void> {
-  await page.getByTestId("chats-new-channel").click();
+  await (await openChatsView(page)).getByTestId("chats-new-channel").click();
   await page.getByTestId("chats-new-channel-name").fill(name);
   await page.getByTestId("chats-new-channel-name").press("Enter");
   await expect(page.locator("main").getByTestId("chats-channel-title")).toHaveText(name);
@@ -153,8 +153,7 @@ test("@ui-audit chat surfaces: empty group, feed, threads, and a long name", asy
     const main = page.locator("main");
     await openWorkspaceFromFirstRun(page, temp);
     await trustOpenWorkspace(desktop);
-    await page.getByTestId(activityPin("chats")).click();
-    await expect(page.getByTestId("chats-view")).toBeVisible();
+    await openChatsView(page);
 
     await newGroup(page, GROUP);
     await expect(main.getByTestId("chats-channel-empty")).toBeVisible();

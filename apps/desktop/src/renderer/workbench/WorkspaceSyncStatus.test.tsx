@@ -194,7 +194,12 @@ describe("sync status surface", () => {
     );
     expect(dotOf()).toBe("attention");
     expect(worded()).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Sync not running" }));
+    const button = screen.getByRole("button", { name: "Sync not running" });
+    expect(button.classList.contains("px-1.5")).toBe(true);
+    expect(screen.getByText("Sync not running").classList.contains("max-[1100px]:sr-only")).toBe(
+      true,
+    );
+    fireEvent.click(button);
     expect(onOpenNotices).toHaveBeenCalledOnce();
   });
 
@@ -287,6 +292,10 @@ describe("sync status surface", () => {
     const { rerender } = renderStatus({ syncStatus: syncState("synced"), failedSaves: 1 });
     const status = screen.getByTestId("sync-status");
     expect(status.textContent).toBe("Could not save 1 file");
+    expect(status.classList.contains("max-[1100px]:px-1.5")).toBe(true);
+    expect(
+      screen.getByText("Could not save 1 file").classList.contains("max-[1100px]:sr-only"),
+    ).toBe(true);
     expect(status.getAttribute("aria-label")).toBe("Could not save 1 file");
     expect(status.getAttribute("data-state")).toBe("save-failed");
     expect(dotOf()).toBe("attention");
@@ -424,6 +433,10 @@ describe("sync status surface", () => {
     renderStatus({ syncStatus: liveDeliveryStatus(delivery, reason) });
     const live = screen.getByTestId("owner-live-delivery-status");
     expect(live.textContent).toBe(label);
+    expect(live.title).toBe(label);
+    expect(screen.getByRole("status", { name: label })).toBe(live);
+    expect(live.classList.contains("max-[1100px]:px-1.5")).toBe(true);
+    expect(screen.getByText(label).classList.contains("max-[1100px]:sr-only")).toBe(true);
     expect(live.getAttribute("data-state")).toBe(delivery);
     if (reason === "conflict-parent-withheld") {
       expect(live.querySelector(".bg-warning")).not.toBeNull();

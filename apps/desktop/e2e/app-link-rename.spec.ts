@@ -14,7 +14,6 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   explorerRow,
-  openExplorerHome,
   openWorkspaceFromFirstRun,
   revealExplorerPath,
   seedCloudCredentials,
@@ -22,6 +21,8 @@ import {
   seedWorkspaceRegistry,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
+  openExplorerView,
+  explorerAppRow,
 } from "./helpers/workspace";
 
 const OWNER = "app-link-rename-owner";
@@ -105,8 +106,8 @@ test("@app-link-rename a published app keeps its view link across folder renames
     const publish = publication.getByRole("button", { name: "Publish", exact: true });
     const close = publication.getByRole("button", { name: "Close", exact: true });
     const openSharing = async (folder: string) => {
-      await openExplorerHome(page);
-      await page.locator(`[data-testid="sites-row"][data-root="${folder}"]`).click();
+      await openExplorerView(page);
+      await explorerAppRow(page, folder).click();
       await page
         .getByTestId("site-preview-page")
         .getByRole("button", { name: "Review and open app", exact: true })

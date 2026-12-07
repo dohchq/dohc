@@ -59,6 +59,7 @@ describe("shortcut menu contract", () => {
         const findItem = platform === "darwin" && isEditorMenuCommand(id);
         if (row.owner !== "shell" && row.owner !== "main" && row.owner !== "native" && !findItem)
           continue;
+        if (id === "show-search") continue;
         if ("platforms" in row && !(row.platforms as readonly string[]).includes(platform))
           continue;
         for (const [index, accelerator] of shortcutAccelerators(
@@ -168,7 +169,7 @@ describe("shortcut menu contract", () => {
         "new-editor-group-right": "Split right",
         "toggle-sidebar": "Show or hide sidebar",
         "toggle-about": "Show or hide About",
-        "show-chats": "Show Chats",
+        "show-chats": "Open Chats",
         "toggle-theme": "Switch between light and dark",
         "zoom-reset": "Reset zoom",
         "zoom-in": "Zoom in",
@@ -258,6 +259,7 @@ describe("shortcut display", () => {
   it.each(["win32", "darwin", "linux"])("keeps the exact %s text", (platform) => {
     const mac = platform === "darwin";
     expect(shortcutText("quick-open", platform)).toBe(mac ? "⌘P" : "Ctrl+P");
+    expect(shortcutText("show-search", platform)).toBe(mac ? "⇧⌘F" : "Ctrl+Shift+F");
     for (const [id, key] of [
       ["zoom-in", "="],
       ["zoom-out", "-"],
@@ -362,6 +364,11 @@ describe("shell shortcut matching", () => {
     expect(hasPrimaryModifier({ metaKey: false, ctrlKey: false, ...primary }, platform)).toBe(true);
     expect(hasPrimaryModifier({ metaKey: false, ctrlKey: false, ...other }, platform)).toBe(false);
     expect(hasPrimaryModifier({ metaKey: true, ctrlKey: true }, platform)).toBe(false);
+    expect(matchShellShortcut(press("F", { ...primary, shiftKey: true }), platform)).toBe(
+      "show-search",
+    );
+    expect(matchShellShortcut(press("F", { ...other, shiftKey: true }), platform)).toBeNull();
+    expect(matchShellShortcut(press("f", primary), platform)).toBeNull();
     for (const [key, id] of [
       ["n", "new-file"],
       ["p", "quick-open"],

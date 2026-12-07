@@ -67,6 +67,7 @@ import type {
   GetWorkspaceUiStateResult,
 } from "../ipc/bridgeContract";
 import {
+  APP_VIEWS_PER_WINDOW,
   activityAffectsFiles,
   activityPathsAffectWorkspaceListing,
   isWorkspaceVisibilityPolicyPath,
@@ -101,9 +102,7 @@ import {
 } from "../ipc/errorWords";
 import { SyncedDeletionRevivalError } from "../workspaces/syncedDeletionRefusal";
 import { hasUnacknowledgedShareSkips, shareSkipNoticeLines } from "./shareSkipNotice";
-import { archivedChatsFor } from "../settings/archivedChats";
-import { countActiveChatUnreads } from "./workbench/agentChat";
-import { useDirectListRecovery, useDirectUnread } from "./workbench/directConversations";
+import { useDirectListRecovery } from "./workbench/directConversations";
 import { ChatUnreadWatcher, NO_CHAT_UNREAD } from "./shell/chatUnread";
 import { useChatEditorTabs } from "./shell/useChatEditorTabs";
 import {
@@ -121,14 +120,11 @@ import { IslandArrival } from "./IslandArrival";
 import { ShellAboutRail, type AboutSearchHit } from "./shell/ShellAboutRail";
 import { FileCommentsReader } from "./workbench/FileCommentsReader";
 import { onFileCommentRequest } from "./workbench/fileComments";
-import { SIDE_PANEL_VIEWS } from "./shell/sidePanelViews";
 import { ShellSidePanel } from "./shell/ShellSidePanel";
-import { nextKeptPinnedApps, type KeptPinnedApps } from "./shell/keptPinnedApps";
 import {
   clearAccountScopedSidebarCache,
   emptySidebarPanelCache,
   type ChatsSidebarSnapshot,
-  type GraphSidebarSnapshot,
   type SidebarPanelCache,
 } from "./shell/sidebarCache";
 import { clearChatViewCache, emptyChatViewCache } from "./workbench/chatViewCache";
@@ -146,7 +142,6 @@ import {
 import { useAgentSetup } from "./shell/useAgentSetup";
 import { useAgentRunState } from "./shell/agentRunState";
 import {
-  DEFAULT_SIDEBAR_SETTINGS,
   agentMentionCandidates,
   listAgents,
   personalAgentMentionCandidates,
@@ -267,7 +262,6 @@ import {
   preloadAboutPanels,
   preloadRowView,
   preloadShareDialog,
-  preloadSidebarView,
   preloadViewForPath,
   preloadViewForTab,
   scheduleIdleViewPreloads,
@@ -278,7 +272,11 @@ import { PersonalAppsDialog } from "./PersonalAppsDialog";
 import { WorkspaceAppsDialog } from "./WorkspaceAppsDialog";
 import { NewPage, type NewPageFile } from "./NewPage";
 import { displayFrontmatterValue, parseFrontmatter } from "./markdown/frontmatter";
-import { registerPendingEditorDraft } from "./pendingEditorDrafts";
+import {
+  onPendingEditorDraftSettled,
+  pendingEditorDraftPaths,
+  registerPendingEditorDraft,
+} from "./pendingEditorDrafts";
 import { nextPagePath, pageFileStem } from "./workbench/new-file-name";
 import type {
   CollectionRecordFocus,
@@ -347,7 +345,6 @@ import { PathLine } from "./ui/PathLine";
 import { displayPath, openExistingFolder } from "./NewWorkspaceCard";
 import { toggleTheme } from "./theme";
 import { IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
-import { ActivityBar } from "./workbench/ActivityBar";
 import { EditorTabs } from "./workbench/EditorTabs";
 import { EditorGroupFrame, OwnActionsRow } from "./workbench/tabRowActions";
 import { EditorGroupLayout } from "./workbench/EditorGroupLayout";
@@ -361,7 +358,7 @@ import { Explorer, type LivePageRefused } from "./workbench/Explorer";
 import { ExplorerChatsSection } from "./workbench/ExplorerChatsSection";
 import { createPathMarks, PendingShareMarks } from "./workbench/pendingShareMarks";
 import { createNotVersionedMarks, NotVersionedMarks } from "./workbench/notVersionedMarks";
-import { hasApps, useApps, type ExplorerApps } from "./workbench/AppsSection";
+import { useApps, type ExplorerApps } from "./workbench/AppsSection";
 import {
   deleteRefusalIdentity,
   listedMoveEnds,
@@ -455,18 +452,19 @@ import {
   collectionTabPath,
   transactionalCollectionTabPath,
   defaultWorkbenchState,
+  CHATS_TAB_PATH,
   GRAPH_TAB_PATH,
   HISTORY_TAB_PATH,
   HOME_TAB_PATH,
   SHARING_TAB_PATH,
   VERSIONS_TAB_PATH,
   WHATS_NEW_TAB_PATH,
-  isViewId,
   MAX_OPEN_TABS,
   mergeSavedTabs,
   moveTab,
   moveTabToGroup,
   openTab,
+  openTabBeside,
   openTabInBackground,
   openTabOnce,
   openTabToRight,
@@ -474,11 +472,6 @@ import {
   moveTabToNewGroup,
   newPageTabPath,
   replaceTab,
-  appViewId,
-  keepActiveViewAfterRailChange,
-  keepActiveViewShown,
-  parseAppViewId,
-  sidebarViews,
   parseUiState,
   recordClosedTabs,
   recordRecentFile,
@@ -493,26 +486,21 @@ import {
   setDirectTabName,
   setFolderExpanded,
   setCollectionsGroupBy,
-  setExplorerMode,
-  setOpenEditorsHeight,
   ABOUT_MIN_WIDTH,
   SIDEBAR_MIN_WIDTH,
   effectivePanelWidth,
-  setView,
   showView,
   fitWorkbenchSidebars,
   toggleAbout,
   toggleFolderExpanded,
   togglePinned,
-  toggleSidebarOnRail,
-  SHARING_VIEW_ID,
-  type ActivityViewId,
+  toggleSidebar,
   type ClosedTabs,
   type CollectionsGroupBy,
-  type ExplorerMode,
   type WorkbenchState,
   type WorkbenchTab,
 } from "./workbench/workbenchState";
+import { appRootFromPin } from "./workbench/explorerHomeModel";
 import type { AboutNotices } from "./workbench/About";
 import {
   AppReviewCollectionContext,
@@ -911,7 +899,6 @@ export function DesktopWorkspaceShell(props: Parameters<typeof WorkspaceShell>[0
 }
 
 function preloadActiveFileViews(state: WorkbenchState): void {
-  if (state.sidebarVisible) preloadSidebarView(state.activeView);
   if (state.aboutVisible) preloadAboutPanels();
   for (const group of state.editorGroups) {
     if (group.activeTab !== null) preloadViewForTab(group.activeTab);
@@ -2183,18 +2170,28 @@ function WorkspaceShell(props: {
   // the group that holds the tab. Switching or moving tabs changes only its
   // placement, because Electron reloads a <webview> whose element moves.
   const keptAppTabs = useRef<string[]>([]);
-  keptAppTabs.current = keptAppTabs.current.filter((path) =>
-    wb.editorGroups.some((group) => group.tabs.some((tab) => tab.path === path)),
+  const keptAppOrder = useRef<string[]>([]);
+  const openTabPaths = new Set(
+    wb.editorGroups.flatMap((group) => group.tabs.map((tab) => tab.path)),
   );
+  keptAppTabs.current = keptAppTabs.current.filter((path) => openTabPaths.has(path));
+  keptAppOrder.current = keptAppOrder.current.filter((path) => openTabPaths.has(path));
+  const visibleAppPaths = new Set<string>();
   for (const group of wb.editorGroups) {
     const shown = parseTab(group.activeTab);
-    if (
-      shown?.kind === "site" &&
-      shown.siteRoot !== null &&
-      !keptAppTabs.current.includes(shown.path)
-    ) {
-      keptAppTabs.current.push(shown.path);
+    if (shown?.kind === "site" && shown.siteRoot !== null) {
+      visibleAppPaths.add(shown.path);
+      if (!keptAppTabs.current.includes(shown.path)) {
+        keptAppTabs.current.push(shown.path);
+      }
+      keptAppOrder.current = [...keptAppOrder.current.filter((p) => p !== shown.path), shown.path];
     }
+  }
+  while (keptAppTabs.current.length > APP_VIEWS_PER_WINDOW) {
+    const victim = keptAppOrder.current.find((path) => !visibleAppPaths.has(path));
+    if (!victim) break;
+    keptAppOrder.current = keptAppOrder.current.filter((path) => path !== victim);
+    keptAppTabs.current = keptAppTabs.current.filter((path) => path !== victim);
   }
   const keptApps = keptAppTabs.current.flatMap((path) => {
     const app = parseTab(path);
@@ -2400,80 +2397,24 @@ function WorkspaceShell(props: {
     return () => observer.disconnect();
   }, [writeWb]);
 
-  const sidebarSettings = props.userSettings?.settings.sidebar ?? DEFAULT_SIDEBAR_SETTINGS;
-  // A path share has chat per file, in About, and no workspace-wide listing,
-  // so its rail offers no Chats. A joined workspace has its Groups, as an
-  // owned one does.
-  const chatsHidden = isShareView && props.workspace.shareView?.membership !== true;
-  const railViews = useMemo(
-    () => sidebarViews(sidebarSettings).filter((view) => !(chatsHidden && view === "chats")),
-    [chatsHidden, sidebarSettings],
-  );
-  // A shared view restored with Chats selected shows the Explorer from its
-  // first frame. The rail, the panel and its title read the shown view; the
-  // write below then corrects the saved one, so the rail's own buttons act
-  // on what the person sees.
-  const restoredSharedChats = chatsHidden && wb.activeView === "chats";
-  const shownView: ActivityViewId = restoredSharedChats ? "explorer" : wb.activeView;
   const shownSidebarWidth = effectivePanelWidth(wb.sidebarWidth, workbenchWidth, SIDEBAR_MIN_WIDTH);
   const shownAboutWidth = effectivePanelWidth(wb.aboutWidth, workbenchWidth, ABOUT_MIN_WIDTH);
   const shownWb = useMemo(
     () =>
-      restoredSharedChats ||
-      shownSidebarWidth !== wb.sidebarWidth ||
-      shownAboutWidth !== wb.aboutWidth
+      shownSidebarWidth !== wb.sidebarWidth || shownAboutWidth !== wb.aboutWidth
         ? {
             ...wb,
-            activeView: shownView,
             sidebarWidth: shownSidebarWidth,
             aboutWidth: shownAboutWidth,
           }
         : wb,
-    [restoredSharedChats, shownAboutWidth, shownSidebarWidth, shownView, wb],
+    [shownAboutWidth, shownSidebarWidth, wb],
   );
-  useEffect(() => {
-    if (!restoredSharedChats) return;
-    mutateWb((state) =>
-      state.activeView === "chats" ? { ...state, activeView: "explorer" } : state,
-    );
-  }, [mutateWb, restoredSharedChats]);
   const pinnedRoots = useMemo(
     () => pinnedAppsFor(props.userSettings?.settings, workspaceId),
     [props.userSettings, workspaceId],
   );
-  const selectedAppRoot = parseAppViewId(wb.activeView);
-
-  const railOrder = useMemo<readonly ActivityViewId[]>(
-    () => [...railViews, ...pinnedRoots.map(appViewId), SHARING_VIEW_ID],
-    [pinnedRoots, railViews],
-  );
-  const railOrderRef = useRef(railOrder);
-  railOrderRef.current = railOrder;
-  // When the person hides the selected view or unpins the selected app, the
-  // selection moves to a view on the rail. Any other change to the rail,
-  // such as hiding another view, reordering, or pinning, leaves it alone, and
-  // so does a link or command that opens a hidden view. Once the settings
-  // and the saved layout are in, a selection the rail does not show moves
-  // once; before that it stands, so a restart keeps the view that was open.
-  const railKey = railOrder.join("\0");
-  const settingsLoaded = props.userSettings !== null;
-  const previousRailRef = useRef<readonly ActivityViewId[] | null>(null);
-  useEffect(() => {
-    if (!settingsLoaded || !workbenchRestored) return;
-    const previous = previousRailRef.current;
-    const rail = railOrderRef.current;
-    previousRailRef.current = rail;
-    mutateWb((state) =>
-      previous === null
-        ? keepActiveViewShown(state, rail)
-        : keepActiveViewAfterRailChange(state, previous, rail),
-    );
-  }, [mutateWb, railKey, settingsLoaded, workbenchRestored]);
-  // Toggling the side panel open shows a view on the rail, never a hidden one.
-  const toggleSidePanel = useCallback(
-    () => mutateWb((state) => toggleSidebarOnRail(state, railOrderRef.current)),
-    [mutateWb],
-  );
+  const toggleSidePanel = useCallback(() => mutateWb(toggleSidebar), [mutateWb]);
 
   // A pin is a personal setting. Main applies each pin to the file as it is
   // now, so two quick pins both land; the root hears the save through the
@@ -2495,21 +2436,6 @@ function WorkspaceShell(props: {
   const setAgentColor = useMemo(
     () => saveAgentColor(bridge(), workspaceId, reportShellError),
     [reportShellError, workspaceId],
-  );
-  const showPinnedAppMenu = useCallback(
-    async (appRoot: string) => {
-      try {
-        const command = await bridge().showWorkbenchMenu({
-          workspaceId,
-          context: "pinned-app",
-          path: appRoot,
-        });
-        if (command === "unpin-app") await setAppPinned(appRoot, false);
-      } catch (error) {
-        reportShellError("dohc could not open the menu.", error);
-      }
-    },
-    [reportShellError, setAppPinned, workspaceId],
   );
 
   // After the saved tabs return, What's new opens over them once per release,
@@ -3036,7 +2962,6 @@ function WorkspaceShell(props: {
   const liveDocumentsAvailable = !shareView && workspaceSynced;
   const {
     collectionFolders,
-    unclaimedDatasetFolders,
     refreshCollections,
     adoptCollectionFolder,
     datasets,
@@ -3108,12 +3033,7 @@ function WorkspaceShell(props: {
     return titles;
   }, [workspaceApps.state, workspaceId]);
   const pinnedApps = usePinnedApps(workspaceId, pinnedRoots, appTitles);
-  const selectedApp = pinnedApps.find((app) => app.root === selectedAppRoot) ?? null;
-  const sidePanelTitle = isViewId(shownView)
-    ? SIDE_PANEL_VIEWS[shownView].label
-    : shownView === SHARING_VIEW_ID
-      ? "Sharing"
-      : (selectedApp?.label ?? "App");
+  const sidePanelTitle = wb.activeView === "search" ? "Search" : "Workspace";
   // The app folder of each entry file, so a file view shows Run.
   const appEntries = useMemo(() => {
     const entries = new Map<string, string>();
@@ -4995,10 +4915,6 @@ function WorkspaceShell(props: {
     [localAppApprovals, openAppReview, workspaceId],
   );
   const appReviewCollectionHost = useMemo(() => makeAppReviewHost("tab"), [makeAppReviewHost]);
-  const pinnedAppReviewCollectionHost = useMemo(
-    () => makeAppReviewHost("panel"),
-    [makeAppReviewHost],
-  );
   const pauseAppReviewForCollection = useCallback(
     (review: AppReviewSession, target: AppReviewCollectionTarget) => {
       if (
@@ -5123,10 +5039,10 @@ function WorkspaceShell(props: {
     },
     [!!shareView, openAutomation, openCollectionTab, openFile, shareViewWritable, workspaceId],
   );
-  // The chat list lives in the left side panel's Chats view.
+  // Full Chats opens in tab://chats.
   const openChatsNavigator = useCallback(() => {
-    mutateWb((state) => showView(state, "chats"));
-  }, [mutateWb]);
+    openVirtualTab(CHATS_TAB_PATH, false, openTabOnce);
+  }, [openVirtualTab]);
   // A notice's Open shows Chats at the invitation it names.
   const [revealedInvitation, setRevealedInvitation] = useState<ChatsInvitation | null>(null);
   const openChatsInvitation = useCallback(
@@ -6722,9 +6638,7 @@ function WorkspaceShell(props: {
   // tree, so make it visible first (never setView — re-selecting the active
   // view toggles the panel).
   const requestExplorerFolder = useCallback(() => {
-    mutateWb((state) =>
-      setExplorerMode({ ...state, activeView: "explorer", sidebarVisible: true }, "files"),
-    );
+    mutateWb((state) => ({ ...state, activeView: "explorer", sidebarVisible: true }));
     setNewFolderRequest((current) => (current ?? 0) + 1);
   }, [mutateWb]);
 
@@ -6738,7 +6652,7 @@ function WorkspaceShell(props: {
     [mutateWb],
   );
   // An app folder's pin is its sidebar pin, kept in the settings file.
-  // Anything else is pinned in Home, in the workspace's ui-state.
+  // Anything else is pinned in the workspace's ui-state.
   const toggleExplorerPin = useCallback(
     (path: string) => {
       if (appFolders.has(path)) void setAppPinned(path, !pinnedRoots.includes(path));
@@ -6746,9 +6660,37 @@ function WorkspaceShell(props: {
     },
     [appFolders, mutateWb, pinnedRoots, setAppPinned],
   );
-  const setExplorerModeInWb = useCallback(
-    (mode: ExplorerMode) => mutateWb((state) => setExplorerMode(state, mode)),
-    [mutateWb],
+  // Unpinning from Pinned clears both the settings app-pin list and workspace ui-state.
+  const unpinFromSidebar = useCallback(
+    (pin: string) => {
+      const root = appRootFromPin(pin, (path) => appFolders.has(path));
+      if (root !== null) {
+        if (pinnedRoots.includes(root)) void setAppPinned(root, false);
+        mutateWb((state) => {
+          let next = state;
+          for (const candidate of [pin, root, siteTabPath(root)]) {
+            if (next.pinned.includes(candidate)) next = togglePinned(next, candidate);
+          }
+          return next;
+        });
+        return;
+      }
+      mutateWb((state) => (state.pinned.includes(pin) ? togglePinned(state, pin) : state));
+    },
+    [appFolders, mutateWb, pinnedRoots, setAppPinned],
+  );
+  const openPathBeside = useCallback(
+    (tabPath: string) => {
+      const current = wbRef.current;
+      const sourceIndex = current.editorGroups.findIndex(
+        (group) => group.id === current.activeEditorGroup,
+      );
+      const right = sourceIndex >= 0 ? current.editorGroups[sourceIndex + 1] : undefined;
+      if (right) invalidateDeferredFileOpen(right.id);
+      preloadViewForTab(tabPath);
+      mutateWb((state) => openTabBeside(state, tabPath, crypto.randomUUID()));
+    },
+    [invalidateDeferredFileOpen, mutateWb],
   );
   const setCollectionsGroupByInWb = useCallback(
     (groupBy: CollectionsGroupBy) => mutateWb((state) => setCollectionsGroupBy(state, groupBy)),
@@ -6985,22 +6927,10 @@ function WorkspaceShell(props: {
       creatingApp.current = false;
     }
   }, [files, folders, openAppTab, refreshFiles, reportShellError, workspaceId]);
-  // Add an app here… opens the Explorer with its Apps section open and its
-  // first row focused. The request belongs to one workspace, like a reveal.
-  const [appsReveal, setAppsReveal] = useState<string | null>(null);
-  const clearAppsReveal = useCallback(() => setAppsReveal(null), []);
-  const showAppsInExplorer = useCallback(() => {
-    mutateWb((state) => setExplorerMode(showView(state, "explorer"), "home"));
-    setAppsReveal(workspaceId);
-  }, [mutateWb, workspaceId]);
   // Stable identities for the memoized explorer and inspector. Inline
   // arrows here would hand every shell render a fresh prop set, which
   // re-renders every TreeRow and re-runs FileInspector for renders that
   // change nothing they show.
-  const onOpenEditorsHeightChange = useCallback(
-    (height: number) => mutateWb((state) => setOpenEditorsHeight(state, height)),
-    [mutateWb],
-  );
   const onExplorerRefreshShareMounts = useCallback(() => {
     void refreshShareMounts(true);
   }, [refreshShareMounts]);
@@ -7615,6 +7545,7 @@ function WorkspaceShell(props: {
       "export-workspace": () => void exportWorkspace(),
       "toggle-sidebar": toggleSidePanel,
       "close-tab": closeActiveTab,
+      "close-all-tabs": closeAllTabs,
       "reopen-closed-tab": reopenClosedTab,
       "next-tab": () => showAdjacentTab(1),
       "previous-tab": () => showAdjacentTab(-1),
@@ -7635,10 +7566,11 @@ function WorkspaceShell(props: {
       },
       "toggle-about": () => mutateWb(toggleAbout),
       "show-explorer": () => mutateWb((state) => showView(state, "explorer")),
-      "show-chats": () => mutateWb((state) => showView(state, "chats")),
+      "show-chats": openChatsTab,
       "show-search": () => mutateWb((state) => showView(state, "search")),
-      "show-graph": () => mutateWb((state) => showView(state, "graph")),
-      "show-history": () => mutateWb((state) => showView(state, "history")),
+      "show-graph": openGraphTab,
+      "show-history": openHistoryTab,
+      "show-sharing": openSharingTab,
       "open-home": openHomeTab,
       "open-versions": openVersionsTab,
       "connect-cloud": openCloud,
@@ -7655,11 +7587,7 @@ function WorkspaceShell(props: {
       "zoom-reset": () => void stepZoom("reset"),
       ...Object.fromEntries(
         pinnedApps.map(
-          (app) =>
-            [
-              pinnedAppCommandId(app.root),
-              () => mutateWb((state) => showView(state, appViewId(app.root))),
-            ] as const,
+          (app) => [pinnedAppCommandId(app.root), () => openAppTab(app.root)] as const,
         ),
       ),
     }),
@@ -7671,6 +7599,7 @@ function WorkspaceShell(props: {
       createUntitledDrawing,
       openWorkspaceFolder,
       closeActiveTab,
+      closeAllTabs,
       reopenClosedTab,
       showAdjacentTab,
       importFiles,
@@ -7681,8 +7610,13 @@ function WorkspaceShell(props: {
       openCloud,
       openEditorGroupRight,
       openSettings,
+      openChatsTab,
+      openGraphTab,
+      openHistoryTab,
+      openSharingTab,
       openHomeTab,
       openVersionsTab,
+      openAppTab,
       exportWorkspace,
       stepZoom,
       focusWorkbenchEditorGroup,
@@ -7757,23 +7691,20 @@ function WorkspaceShell(props: {
     () => ({
       ...workspaceApps,
       pinnedApps: pinnedRoots,
+      pinnedAppDetails: pinnedApps,
       onSetPinned: setAppPinned,
-      reveal: appsReveal === workspaceId,
-      onRevealed: clearAppsReveal,
       onNewApp: createsApps ? () => void createNewApp() : undefined,
       onAddWorkshopIsland: islandOffered ? addIsland : undefined,
     }),
     [
       addIsland,
-      appsReveal,
-      clearAppsReveal,
       createNewApp,
       createsApps,
       islandOffered,
+      pinnedApps,
       pinnedRoots,
       setAppPinned,
       workspaceApps,
-      workspaceId,
     ],
   );
   const resolveDroppedPaths = useCallback(
@@ -8566,7 +8497,13 @@ function WorkspaceShell(props: {
   const [agentRunUndoSettles, setAgentRunUndoSettles] = useState(0);
   useEffect(() => {
     if (!agentRunUndoTarget) return;
-    return onTabSettled(() => setAgentRunUndoSettles((settles) => settles + 1));
+    const onSettled = () => setAgentRunUndoSettles((settles) => settles + 1);
+    const stopTab = onTabSettled(onSettled);
+    const stopPending = onPendingEditorDraftSettled(onSettled);
+    return () => {
+      stopTab();
+      stopPending();
+    };
   }, [agentRunUndoTarget, onTabSettled]);
   const agentRunUndoReviewPaths = useMemo(() => {
     if (!agentRunUndoTarget || agentRunUndoTarget.workspaceId !== workspaceId) return [];
@@ -8576,6 +8513,7 @@ function WorkspaceShell(props: {
     return [
       ...new Set([
         ...dirtyFilePaths,
+        ...pendingEditorDraftPaths(workspaceId),
         ...retainedCollectionFieldWritePaths(workspaceId),
         ...retainedOrphanedDraftPaths(workspaceId),
       ]),
@@ -8790,30 +8728,30 @@ function WorkspaceShell(props: {
       />
     );
   };
-  const renderExplorerView = (chatsSection: ReactNode) => (
+  const renderExplorerView = (searchView: ReactNode | null, onToggleSearch: () => void) => (
     <PendingShareMarks.Provider value={pendingShareMarks}>
       <NotVersionedMarks.Provider value={notVersionedMarks}>
         <Explorer
           workspaceId={workspaceId}
           onRowPointed={preloadRowView}
           onShareIntent={preloadShareDialog}
-          mode={wb.explorerMode}
-          onModeChange={setExplorerModeInWb}
+          onOpenHome={openHomeTab}
+          onOpenHistory={openHistoryTab}
+          onOpenSharing={openSharingTab}
+          hasConflict={syncStatus?.state === "conflict"}
+          onOpenBeside={openPathBeside}
+          onUnpin={unpinFromSidebar}
+          searchView={searchView}
+          onToggleSearch={onToggleSearch}
           listed={fileListingCommit !== null}
           files={files}
           folders={folders}
           listingRequest={fileListingCommit?.request ?? 0}
           editorGroups={wb.editorGroups}
           activeEditorGroup={wb.activeEditorGroup}
-          dirtyPaths={dirtyPaths}
-          recoveryPaths={recoveryPaths}
           tabLabels={tabLabels}
-          tabGlyphs={chatEditors.glyphs}
-          tabIcons={tabIcons}
           expandedFolders={wb.expandedFolders}
           pinned={wb.pinned}
-          openEditorsHeight={wb.openEditorsHeight}
-          onOpenEditorsHeightChange={onOpenEditorsHeightChange}
           newFolderRequest={newFolderRequest}
           onNewPage={openNewPage}
           bornPages={bornPages}
@@ -8822,14 +8760,11 @@ function WorkspaceShell(props: {
           onOpenFile={openFile}
           onSetPageIcon={openFileToSetIcon}
           onActivateTab={activateEditorTab}
-          onCloseTab={closeFileTab}
-          onCloseAllTabs={closeAllTabs}
           onCollapseFolders={collapseExplorerFolders}
           onSetFolderExpanded={setExplorerFolderExpanded}
           onToggleFolder={toggleExplorerFolder}
           onTogglePin={toggleExplorerPin}
           collectionFolders={collectionFolders}
-          unclaimedDatasetFolders={unclaimedDatasetFolders}
           appFolders={appFolders}
           folderIcons={folderIcons}
           onOpenCollection={openCollectionTab}
@@ -8876,7 +8811,7 @@ function WorkspaceShell(props: {
           onError={explorerReports.onError}
           onNotice={explorerReports.onNotice}
           onNewCollection={setNewCollectionFolder}
-          chatsSection={chatsSection}
+          chatsSection={explorerChatsSection}
         />
       </NotVersionedMarks.Provider>
     </PendingShareMarks.Provider>
@@ -8910,7 +8845,7 @@ function WorkspaceShell(props: {
     onShowFolder: showFolderInExplorer,
     onError: reportChatsError,
     onClearError: clearIdentity,
-    onNotice: showSuccessNotice,
+    onNotice: chatsNavigatorNotice,
     onBookmarkArchived: onChatBookmarkArchived,
     shareRemovals,
     mentionCandidates,
@@ -8927,16 +8862,6 @@ function WorkspaceShell(props: {
     onAgentWaitsForTrust: trustForHeldAgent,
     ...chatsJoinedWorkspace,
   } as const;
-  // The Chats view intentionally stays on the overview and only selects editor
-  // destinations. Active chat pages own the live conversations: disable the
-  // navigator's collaboration transport so it cannot
-  // create a duplicate presence lease, and suspend its polls so one open
-  // conversation does not double every chat read. The page's landed
-  // reads still reach the navigator through their local-thread revision, and
-  // it still reloads the Group list on activity.
-  const chatsTabIsLive = wb.editorGroups.some(
-    (group) => parseTab(group.activeTab)?.kind === "chat",
-  );
   const sidebarCacheRef = useRef<{ workspaceId: string; cache: SidebarPanelCache }>({
     workspaceId,
     cache: emptySidebarPanelCache(),
@@ -8989,11 +8914,6 @@ function WorkspaceShell(props: {
       sidebarCacheRef.current.cache.chats = snapshot;
     }
   }, []);
-  const saveGraphSidebarSnapshot = useCallback((snapshot: GraphSidebarSnapshot) => {
-    if (snapshot.workspaceId === sidebarCacheRef.current.workspaceId) {
-      sidebarCacheRef.current.cache.graph = snapshot;
-    }
-  }, []);
   const saveSharingSidebarSnapshot = useCallback(
     (
       snapshotWorkspaceId: string,
@@ -9030,54 +8950,6 @@ function WorkspaceShell(props: {
     [],
   );
 
-  // The Chats view is a navigator, like the Explorer: it lists Home, the groups,
-  // people and agents, and every click opens that conversation's editor tab.
-  // It never shows a conversation itself, so it holds no presence lease
-  // and never seeds or reports a destination.
-  const chatsNavigatorProps = {
-    workspaceId,
-    cachedOverview: sidebarCache.chats,
-    onOverviewSnapshot: saveChatsSidebarSnapshot,
-    serverNamed: chatsServerNamed,
-    selectedNav: selectedChatsNav ?? undefined,
-    readRevision: chatsReadRevision,
-    threadRevision: chatsThreadRevision,
-    onGroupAccessChanged: onChatsGroupAccessChanged,
-    groupAccessRevision: chatsGroupAccessRevision,
-    onOpenInTab: openChatsNavInTab,
-    onOpenFileChat: openFileChatInPanel,
-    onOpenPath: openPathWithHeading,
-    onShowFolder: showFolderInExplorer,
-    onError: reportChatsError,
-    onNotice: chatsNavigatorNotice,
-    onClearError: clearIdentity,
-    onThreadRead: onChatsThreadRead,
-    onBookmarkArchived: onChatBookmarkArchived,
-    shareRemovals,
-    mentionCandidates,
-    workspaceFiles: files,
-    shareMounts: workspaceShareMounts,
-    collaboration: null,
-    suspendPolling: chatsTabIsLive,
-    ...(revealedInvitation === null
-      ? {}
-      : { revealInvitation: revealedInvitation, onInvitationRevealed: clearRevealedInvitation }),
-    onInvitationProgress: handleInvitationProgress,
-    onShareRowMounted: handleShareRowMounted,
-    agentSetup,
-    onSetupAgent: openAgentSettings,
-    onAddAgent: openAddAgent,
-    onOpenSettings: openSettings,
-    userSettings: props.userSettings?.settings ?? null,
-    onSaveUserSettings: saveUserSettingsFromChats,
-    workspacePath: props.workspace.rootPath,
-    onAgentWaitsForTrust: trustForHeldAgent,
-    workspace: props.workspace,
-    workspaces: props.workspaces,
-    accountKey: sidebarAccountKey,
-    onSwitchWorkspace: props.onSwitchWorkspace,
-    ...chatsJoinedWorkspace,
-  } as const;
   // Chats shows that Restricted Mode holds this workspace's agent back.
   const agentsRestricted =
     workspaceTrust.trusted === false &&
@@ -9162,21 +9034,7 @@ function WorkspaceShell(props: {
     !workspaceStopped &&
     (!(membershipView && shareViewEnded) || chatEditors.hasHidden);
   const personalRoster = useMemo(() => knownPersonalAgents(personalAgents), [personalAgents]);
-  const directUnread = useDirectUnread(
-    workspaceIsReady && chatsAvailable && !workspaceStopped && openingSettled,
-  );
   useDirectListRecovery(shellErrors, clearIdentity);
-  const chatsUnread =
-    !watchChatUnread || workspaceChatUnread.length === 0
-      ? { addressed: 0, activity: false }
-      : countActiveChatUnreads(workspaceChatUnread, {
-          archivedIds: new Set(archivedChatsFor(props.userSettings?.settings, workspaceId)),
-          inJoinedWorkspace: membershipView,
-          joinedEnded: shareViewEnded,
-          hasSettings: props.userSettings != null,
-          settingsAgents,
-          personalRosterHolds: (id) => personalRoster?.some((a) => a.agentId === id) ?? null,
-        });
   const explorerChatsEnabled =
     openingSettled &&
     workspaceIsReady &&
@@ -9223,8 +9081,6 @@ function WorkspaceShell(props: {
     )?.id ??
     wb.editorGroups.find((group) => group.activeTab === SHARING_TAB_PATH)?.id ??
     null;
-  const sharingTabOpen =
-    sharingFocusGroupId !== null || allTabs(wb).some((tab) => tab.path === SHARING_TAB_PATH);
   const sharingViewProps = {
     workspaceId,
     cloudSession,
@@ -9968,14 +9824,6 @@ function WorkspaceShell(props: {
         : null,
     [activeVersionId, activeVersionName],
   );
-  const [pinnedAppRuns, setPinnedAppRuns] = useState<ReadonlyMap<string, boolean>>(new Map());
-  const onPinnedAppRuns = useCallback(
-    (appRoot: string, runsAppView: boolean) =>
-      setPinnedAppRuns((runs) =>
-        runs.get(appRoot) === runsAppView ? runs : new Map(runs).set(appRoot, runsAppView),
-      ),
-    [],
-  );
   const currentVersionId = versionPreview?.id ?? "main";
   const openAppCollection = (groupId: string, appPath: string, target: AppOpenCollection) => {
     const { datasetPath, datasetId, tableId, history, recordKey } = target;
@@ -10023,12 +9871,10 @@ function WorkspaceShell(props: {
       !versionPending &&
       !shareView &&
       !workspaceStopped &&
-      (review.surface === "panel"
-        ? pinnedRoots.includes(review.appRoot) &&
-          (isPaused || (wb.sidebarVisible && selectedAppRoot === review.appRoot))
-        : allTabs(wb).some((entry) => entry.path === siteTabPath(review.appRoot)) &&
-          (isPaused ||
-            wb.editorGroups.some((group) => group.activeTab === siteTabPath(review.appRoot)))),
+      review.surface === "tab" &&
+      allTabs(wb).some((entry) => entry.path === siteTabPath(review.appRoot)) &&
+      (isPaused ||
+        wb.editorGroups.some((group) => group.activeTab === siteTabPath(review.appRoot))),
     );
   const validOpenAppReview = isAppReviewValid(openAppReview, false) ? openAppReview : null;
   const validPausedAppReview = isAppReviewValid(pausedAppReview, true) ? pausedAppReview : null;
@@ -10060,14 +9906,9 @@ function WorkspaceShell(props: {
       ) {
         return;
       }
-      if (review.surface === "panel") {
-        if (!pinnedRoots.includes(review.appRoot)) return;
-        mutateWb((state) => showView(state, appViewId(review.appRoot)));
-      } else {
-        const path = siteTabPath(review.appRoot);
-        if (!allTabs(wbRef.current).some((entry) => entry.path === path)) return;
-        openVirtualTab(path, false, openTabOnce);
-      }
+      const path = siteTabPath(review.appRoot);
+      if (!allTabs(wbRef.current).some((entry) => entry.path === path)) return;
+      openVirtualTab(path, false, openTabOnce);
       const session: AppReviewSession = {
         workspaceId: review.workspaceId,
         appRoot: review.appRoot,
@@ -10104,7 +9945,7 @@ function WorkspaceShell(props: {
       openAppReviewRef.current = reopened;
       setOpenAppReview(reopened);
     },
-    [isShareView, mutateWb, openVirtualTab, pinnedRoots],
+    [isShareView, openVirtualTab],
   );
   const mountedAppReviews = [
     ...(validOpenAppReview ? [{ review: validOpenAppReview, visible: true }] : []),
@@ -10112,15 +9953,6 @@ function WorkspaceShell(props: {
       ? [{ review: validPausedAppReview, visible: false }]
       : []),
   ].sort((a, b) => a.review.instance - b.review.instance);
-  const keptPinned = useRef<KeptPinnedApps>({ versionId: "main", order: [], leastRecentFirst: [] });
-  keptPinned.current = nextKeptPinnedApps(keptPinned.current, {
-    versionId: currentVersionId,
-    shown: wb.sidebarVisible ? selectedAppRoot : null,
-    pinned: pinnedRoots,
-    keptTabs: keptApps.length,
-    notApps: new Set([...pinnedAppRuns].filter(([, runs]) => !runs).map(([root]) => root)),
-  });
-  const keptPinnedApps = keptPinned.current.order;
   useEffect(() => {
     notVersionedMarks.set([]);
   }, [activeVersionId, captureAvailable, notVersionedMarks, workspaceId]);
@@ -10181,6 +10013,64 @@ function WorkspaceShell(props: {
                         <PendingSendNotices onAgentWaitsForTrust={trustForHeldAgent} />
                         <ShellTitlebar
                           update={<TitlebarUpdateButton update={desktopUpdate} />}
+                          notices={
+                            <NoticeCenter
+                              host="titlebar"
+                              agentRunning={agentRunState.active}
+                              hasConflict={syncStatus?.state === "conflict"}
+                              workspaceId={workspaceId}
+                              openRequest={noticeOpenRequest}
+                              syncStatus={syncStatus}
+                              failedSaves={failedSaves}
+                              activeAgentRun={activeAgentRun}
+                              conflictSummaries={conflictSummaries}
+                              onOpenHistory={openHistoryView}
+                              onOpenConflicts={() => setConflictReviewOpen(true)}
+                              onRefreshShareView={() => void refreshShareView()}
+                              keptTyping={keptTyping.keptTyping}
+                              onDismissKeptTyping={keptTyping.dismiss}
+                              shareChangeNotices={shareChangeNotices}
+                              onReviewShareChanges={setReviewProposalId}
+                              onOpenSettings={() => openSettings()}
+                              onConnectServer={cloudSettings.onConnect}
+                              onSignInAgain={signInAgain}
+                              onConfirmSyncAccount={confirmSyncAccount}
+                              onOpenSyncSettings={openSyncSettings}
+                              onRebuildEngineStore={(returnFocus) => {
+                                const refusal = syncStatus?.engineStoreRefused;
+                                if (!refusal || engineStoreRefusalRecovery(refusal) !== "rebuild")
+                                  return;
+                                engineRebuildReturnFocusRef.current = returnFocus;
+                                setEngineRebuild({ phase: "confirm", refusal });
+                              }}
+                              workspaceErrors={workspaceErrors}
+                              onRetryWorkspaceError={retryShellError}
+                              onWorkspaceErrorAction={runShellErrorAction}
+                              onHideWorkspaceError={hideShellError}
+                              onReadWorkspaceError={readWorkspaceError}
+                              onDismissWorkspaceError={dismissWorkspaceError}
+                              onWorkspaceErrorShown={reportsNoticeShown}
+                              onRetryLiveDelivery={retryLiveDelivery}
+                              onOpenSharingDeclined={openSharingDeclined}
+                              onOpenTarget={openNoticeRowTarget}
+                              {...(shareView
+                                ? {}
+                                : {
+                                    onOpenLiveDocuments: () => openLiveDocuments(workspaceId),
+                                  })}
+                              {...crashReportNotice}
+                              automationHolds={automationHolds}
+                              onAllowAutomationHold={allowAutomationHold}
+                              automationHoldsUnreadable={automationHoldsUnreadable}
+                              onResetAutomationHolds={resetAutomationHolds}
+                              onRevealAutomationHolds={revealAutomationHolds}
+                              {...sentNoticeProps}
+                              automationStops={automationStops}
+                              onDismissAutomationStops={dismissAutomationStops}
+                            />
+                          }
+                          onOpenSettings={() => openSettings()}
+                          settingsShortcut={shortcutText("settings", bridge().platform)}
                           workspace={props.workspace}
                           workspaces={props.workspaces}
                           onSwitchWorkspace={props.onSwitchWorkspace}
@@ -10439,137 +10329,24 @@ function WorkspaceShell(props: {
                             onUnread={setChatUnread}
                             runRevision={chatRunRevision}
                           />
-                          <ActivityBar
-                            views={railViews}
-                            activeView={shownView}
-                            pinnedApps={pinnedApps}
-                            onPinnedAppMenu={(appRoot) => void showPinnedAppMenu(appRoot)}
-                            sidebarVisible={wb.sidebarVisible}
-                            hasConflict={syncStatus?.state === "conflict"}
-                            chatsUnreadCount={chatsUnread.addressed + directUnread}
-                            chatsActivity={chatsUnread.activity}
-                            onSelectView={(view) => mutateWb((state) => setView(state, view))}
-                            onViewPointed={preloadSidebarView}
-                            onOpenSettings={() => openSettings()}
-                            viewsDisabled={!workbenchRestored || workspaceStopped}
-                            notices={
-                              <NoticeCenter
-                                workspaceId={workspaceId}
-                                openRequest={noticeOpenRequest}
-                                syncStatus={syncStatus}
-                                failedSaves={failedSaves}
-                                activeAgentRun={activeAgentRun}
-                                conflictSummaries={conflictSummaries}
-                                onOpenHistory={openHistoryView}
-                                onOpenConflicts={() => setConflictReviewOpen(true)}
-                                onRefreshShareView={() => void refreshShareView()}
-                                keptTyping={keptTyping.keptTyping}
-                                onDismissKeptTyping={keptTyping.dismiss}
-                                shareChangeNotices={shareChangeNotices}
-                                onReviewShareChanges={setReviewProposalId}
-                                onOpenSettings={() => openSettings()}
-                                onConnectServer={cloudSettings.onConnect}
-                                onSignInAgain={signInAgain}
-                                onConfirmSyncAccount={confirmSyncAccount}
-                                onOpenSyncSettings={openSyncSettings}
-                                onRebuildEngineStore={(returnFocus) => {
-                                  const refusal = syncStatus?.engineStoreRefused;
-                                  if (!refusal || engineStoreRefusalRecovery(refusal) !== "rebuild")
-                                    return;
-                                  engineRebuildReturnFocusRef.current = returnFocus;
-                                  setEngineRebuild({ phase: "confirm", refusal });
-                                }}
-                                workspaceErrors={workspaceErrors}
-                                onRetryWorkspaceError={retryShellError}
-                                onWorkspaceErrorAction={runShellErrorAction}
-                                onHideWorkspaceError={hideShellError}
-                                onReadWorkspaceError={readWorkspaceError}
-                                onDismissWorkspaceError={dismissWorkspaceError}
-                                onWorkspaceErrorShown={reportsNoticeShown}
-                                onRetryLiveDelivery={retryLiveDelivery}
-                                onOpenSharingDeclined={openSharingDeclined}
-                                onOpenTarget={openNoticeRowTarget}
-                                {...(shareView
-                                  ? {}
-                                  : {
-                                      onOpenLiveDocuments: () => openLiveDocuments(workspaceId),
-                                    })}
-                                {...crashReportNotice}
-                                automationHolds={automationHolds}
-                                onAllowAutomationHold={allowAutomationHold}
-                                automationHoldsUnreadable={automationHoldsUnreadable}
-                                onResetAutomationHolds={resetAutomationHolds}
-                                onRevealAutomationHolds={revealAutomationHolds}
-                                {...sentNoticeProps}
-                                automationStops={automationStops}
-                                onDismissAutomationStops={dismissAutomationStops}
-                              />
-                            }
-                          />
                           <div
                             ref={workbenchRef}
                             data-testid="workspace-workbench"
                             inert={!workbenchRestored || workspaceStopped ? true : undefined}
                             className="flex min-w-0 flex-1"
                           >
-                            {wb.sidebarVisible || keptPinnedApps.length > 0 ? (
-                              <AppReviewCollectionContext.Provider
-                                value={pinnedAppReviewCollectionHost}
-                              >
-                                <ShellSidePanel
-                                  customize={customize}
-                                  wb={shownWb}
-                                  mutateWb={mutateWb}
-                                  sidePanelTitle={sidePanelTitle}
-                                  openHistoryTab={openHistoryTab}
-                                  openGraphTab={openGraphTab}
-                                  openChatsTab={openChatsTab}
-                                  showAppsInExplorer={
-                                    hasApps(workspaceApps) ? showAppsInExplorer : null
-                                  }
-                                  explorerView={renderExplorerView(explorerChatsSection)}
-                                  search={search}
-                                  openSearchResult={openSearchResult}
-                                  workspaceId={workspaceId}
-                                  activeDocumentPath={activeDocumentPath}
-                                  focusedTabPath={focusedTabPath}
-                                  graphKey={graphKey}
-                                  cachedGraph={sidebarCache.graph}
-                                  onGraphSnapshot={saveGraphSidebarSnapshot}
-                                  openPathWithHeading={openPathWithHeading}
-                                  files={files}
-                                  listingVisibility={listingVisibility}
-                                  openGraphChatThread={openGraphChatThread}
-                                  captureAvailable={captureAvailable}
-                                  chatsAvailable={chatsAvailable}
-                                  captureDecided={captureDecided}
-                                  syncStatus={syncStatus}
-                                  chatsNavigatorProps={chatsNavigatorProps}
-                                  setAppPinned={setAppPinned}
-                                  appAccess={appAccess}
-                                  appVersion={versionPreview}
-                                  appVersionPending={versionPending}
-                                  shareView={shareView}
-                                  historyTimeline={historyTimeline}
-                                  sharing={{
-                                    ...sharingViewProps,
-                                    focus: sharingTabOpen ? null : sharingFocus,
-                                  }}
-                                  selectedAppRoot={selectedAppRoot}
-                                  keptPinnedApps={keptPinnedApps}
-                                  appTitles={appTitles}
-                                  onPinnedAppRuns={onPinnedAppRuns}
-                                  versionEpoch={versionEpoch}
-                                  openAppTab={openAppTab}
-                                  reportShellError={reportShellError}
-                                  appNotices={appNotices}
-                                  onCollectionsChange={() => {
-                                    void refreshCollections();
-                                    retryCollectionsList();
-                                  }}
-                                  setShareTarget={openShareDialog}
-                                />
-                              </AppReviewCollectionContext.Provider>
+                            {wb.sidebarVisible ? (
+                              <ShellSidePanel
+                                wb={shownWb}
+                                mutateWb={mutateWb}
+                                sidePanelTitle={sidePanelTitle}
+                                explorerView={renderExplorerView}
+                                search={search}
+                                openSearchResult={openSearchResult}
+                                files={files}
+                                listingVisibility={listingVisibility}
+                                openPathWithHeading={openPathWithHeading}
+                              />
                             ) : null}
 
                             {/* Editor area: independently active editor groups. Each group can
@@ -11048,6 +10825,30 @@ function WorkspaceShell(props: {
                                                               key={`${workspaceId}:${tabPath}:${chatEditors.get(groupTab.path).generation}:${chatEditors.get(groupTab.path).revision}`}
                                                               {...chatsViewProps}
                                                               cachedOverview={sidebarCache.chats}
+                                                              onOverviewSnapshot={
+                                                                saveChatsSidebarSnapshot
+                                                              }
+                                                              {...(tabPath === CHATS_TAB_PATH
+                                                                ? {
+                                                                    selectedNav:
+                                                                      selectedChatsNav ?? undefined,
+                                                                    readRevision: chatsReadRevision,
+                                                                    threadRevision:
+                                                                      chatsThreadRevision,
+                                                                    onInvitationProgress:
+                                                                      handleInvitationProgress,
+                                                                    onShareRowMounted:
+                                                                      handleShareRowMounted,
+                                                                    ...(revealedInvitation !== null
+                                                                      ? {
+                                                                          revealInvitation:
+                                                                            revealedInvitation,
+                                                                          onInvitationRevealed:
+                                                                            clearRevealedInvitation,
+                                                                        }
+                                                                      : {}),
+                                                                  }
+                                                                : {})}
                                                               viewCache={chatViewCacheRef.current}
                                                               onNavChange={
                                                                 chatEditors.get(groupTab.path)
@@ -11682,7 +11483,7 @@ function WorkspaceShell(props: {
                           <div
                             data-testid="workspace-update-required"
                             role="alert"
-                            className="absolute left-12 right-0 bottom-0 top-10 z-10 grid grid-rows-[1fr_auto_1fr] justify-items-center overflow-y-auto bg-bg px-6 text-center"
+                            className="absolute left-0 right-0 bottom-0 top-10 z-10 grid grid-rows-[1fr_auto_1fr] justify-items-center overflow-y-auto bg-bg px-6 text-center"
                           >
                             {/* The middle row holds what everyone reads. It is centered by the
               two equal rows around it, so opening the technical details in
@@ -11788,7 +11589,7 @@ function WorkspaceShell(props: {
                           <div
                             data-testid="workspace-old-window"
                             role="alert"
-                            className="absolute left-12 right-0 bottom-0 top-10 z-10 grid grid-rows-[1fr_auto_1fr] justify-items-center overflow-y-auto bg-bg px-6 text-center"
+                            className="absolute left-0 right-0 bottom-0 top-10 z-10 grid grid-rows-[1fr_auto_1fr] justify-items-center overflow-y-auto bg-bg px-6 text-center"
                           >
                             <div className="row-start-2 flex flex-col items-center gap-5">
                               <h2 className="m-0 max-w-md select-text cursor-text text-xl font-semibold leading-tight tracking-tight text-ink">
@@ -11812,7 +11613,7 @@ function WorkspaceShell(props: {
                             <div
                               data-testid="workspace-open-failed"
                               role="alert"
-                              className="absolute left-12 right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-3 bg-bg px-6 text-center"
+                              className="absolute left-0 right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-3 bg-bg px-6 text-center"
                             >
                               <div className="max-w-md select-text cursor-text space-y-1.5">
                                 <p className="text-sm font-medium text-ink">
@@ -11885,7 +11686,7 @@ function WorkspaceShell(props: {
                             data-testid="workspace-preparing"
                             role="status"
                             aria-live="polite"
-                            className={`absolute left-12 right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-2 px-6 text-center ${arrival ? "" : "bg-bg"}`}
+                            className={`absolute left-0 right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-2 px-6 text-center ${arrival ? "" : "bg-bg"}`}
                           >
                             {arrival ? (
                               <IslandArrival

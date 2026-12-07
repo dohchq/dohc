@@ -11,7 +11,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
-import { activityPin, settingsNavPin } from "../src/testPins";
+import { settingsNavPin } from "../src/testPins";
 import { RelayFilePeer } from "../src/testing/relayFilePeer";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { withEngineDb } from "./helpers/engineDb";
@@ -35,6 +35,7 @@ import {
   waitForWorkspaceFile,
   writeWorkspaceFiles,
   type TempWorkspace,
+  openSettings,
 } from "./helpers/workspace";
 
 // Open externally on files someone shared with the person, through a real
@@ -470,7 +471,7 @@ test("a file from another person opens as a marked, read-only copy during a live
     await recordSystemOpens(owner.app);
     const ownerPage = owner.page;
     const ownerWorkspaceId = (await openWorkspaceFromFirstRun(ownerPage, ownerTemp)).workspaceId;
-    await ownerPage.getByTestId(activityPin("settings")).click();
+    await openSettings(ownerPage);
     await ownerPage.getByTestId(settingsNavPin("cloud")).click();
     await ownerPage.getByTestId("settings-cloud-connect").click();
     await expect(ownerPage.getByTestId("cloud-sync-panel")).toBeVisible();

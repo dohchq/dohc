@@ -5,7 +5,7 @@
 export const workspaceWords = {
   /** Phone only: the back arrow in an Android header. */
   back: "Back",
-  // ExplorerHome.tsx
+  // SidebarSections.tsx
   pages: "Pages",
   sketches: "Sketches",
   newSketch: "New sketch",

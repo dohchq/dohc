@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
-import { activityPin, settingsNavPin } from "../src/testPins";
+import { settingsNavPin } from "../src/testPins";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { noticedRefusals } from "./helpers/engineDb";
 import {
@@ -25,6 +25,7 @@ import {
   revealExplorerPath,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
+  openSettings,
 } from "./helpers/workspace";
 
 test.skip(
@@ -142,7 +143,7 @@ test("@proposal-on-live-note changes accepted on a live note wait for Stop, then
     desktops.push(owner);
     const page = owner.page;
     const { workspaceId } = await openWorkspaceFromFirstRun(page, ownerTemp);
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("cloud")).click();
     await page.getByTestId("settings-cloud-connect").click();
     await expect(page.getByTestId("cloud-sync-panel")).toBeVisible();

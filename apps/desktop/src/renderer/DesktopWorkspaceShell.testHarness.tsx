@@ -195,20 +195,14 @@ export const STORED_STATE: WorkspaceUiState = {
   activeEditorGroup: "primary",
   aboutVisible: true,
   aboutWidth: 360,
-  explorerMode: "files",
 };
 
-// These tests drive the folder tree, so a workspace with no saved state
-// opens the Explorer in Files rather than Home.
-const FRESH_FILES_STATE: WorkspaceUiState = serializeUiState({
-  ...defaultWorkbenchState(),
-  explorerMode: "files",
-});
+// A workspace with no saved state opens the unified Explorer sidebar.
+const FRESH_FILES_STATE: WorkspaceUiState = serializeUiState(defaultWorkbenchState());
 
-// A workspace with no saved state but its Explorer on Home, as a new one opens.
-export const HOME_STATE: WorkspaceUiState = serializeUiState(defaultWorkbenchState());
+export const HOME_STATE: WorkspaceUiState = FRESH_FILES_STATE;
 
-export const STORED_CHATS_STATE: WorkspaceUiState = { ...STORED_STATE, activeView: "chats" };
+export const STORED_CHATS_STATE: WorkspaceUiState = storedStateWithTabs(["tab://chats"]);
 
 export function storedStateWithTabs(
   tabs: string[],

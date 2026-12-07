@@ -4,6 +4,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
+import { CHATS_TAB_PATH } from "./workbenchState";
 import { bridgeMock, channel, renderView } from "./ChatsView.testHarness";
 
 function signedIn() {
@@ -191,5 +192,35 @@ describe("Posts in a tab", () => {
       localOnly: true,
     });
     expect(bridgeMock.listChatChannels).toHaveBeenCalledWith({ workspaceId: "workspace-a" });
+  });
+
+  it("mounts the Full Chats directory beside Posts for tab://chats and opens conversations in tabs", async () => {
+    const user = userEvent.setup();
+    signedIn();
+    const general = channel();
+    const archivedTrip = channel({ id: "channel-trip", name: "trip", slug: "trip" });
+    bridgeMock.listChatChannels.mockResolvedValue({
+      channels: [general, archivedTrip],
+      fileThreads: [],
+    });
+    const onOpenInTab = vi.fn();
+    renderView(vi.fn(), vi.fn(), {
+      variant: "page",
+      editorTabPath: CHATS_TAB_PATH,
+      userSettings: withArchived,
+      onOpenInTab,
+    });
+
+    const directory = await screen.findByTestId("chats-view");
+    const feed = await screen.findByTestId("chats-personal-feed");
+    expect(within(directory).getByTestId("chats-channel")).toBeTruthy();
+
+    await user.click(within(directory).getByTestId("chats-channel"));
+    expect(onOpenInTab).toHaveBeenCalledWith({ level: "channel", channel: general });
+
+    // Toggling Archived from the Posts header opens one Archived list inside the directory.
+    await user.click(await within(feed).findByTestId("chats-feed-archived"));
+    expect(screen.getAllByTestId("chats-archived-list")).toHaveLength(1);
+    expect(within(directory).getByTestId("chats-archived-list").textContent).toContain("trip");
   });
 });

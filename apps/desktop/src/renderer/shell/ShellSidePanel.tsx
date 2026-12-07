@@ -1,170 +1,60 @@
 import type { ComponentProps, ReactNode } from "react";
-import type { SyncStatusResult, WorkspaceSummary } from "../../ipc/bridgeContract";
 import { ErrorBoundary } from "../ErrorBoundary";
-import type { CustomizePart } from "../settings/customize";
-import { MoreMenu } from "../ui/MoreMenu";
-import type { RelayShareTarget } from "../RelayShareDialog";
-// Type-only: erased at compile time, so this chunk stays lazy.
-import type { SearchNames, SearchView } from "../workbench/SearchView";
+import { SearchView, type SearchNames } from "../workbench/SearchView";
 import { SidePanel } from "../workbench/SidePanel";
-import {
-  isViewId,
-  setSidebarWidth,
-  SHARING_VIEW_ID,
-  type WorkbenchState,
-} from "../workbench/workbenchState";
-import { LazyChatsView, LazyGraphView, LazySharingView, LazySitePreviewPage } from "./lazyViews";
-import { SIDE_PANEL_VIEWS } from "./sidePanelViews";
-
-type GraphViewProps = ComponentProps<typeof LazyGraphView>;
-type SitePreviewPageProps = ComponentProps<typeof LazySitePreviewPage>;
+import { setSidebarWidth, showView, type WorkbenchState } from "../workbench/workbenchState";
 
 export interface ShellSidePanelProps {
-  customize: (part: CustomizePart) => void;
   wb: WorkbenchState;
   mutateWb: (updater: (state: WorkbenchState) => WorkbenchState) => void;
   sidePanelTitle: string;
-  openHistoryTab: () => void;
-  openGraphTab: () => void;
-  openChatsTab: () => void;
-  // Add an app here… opens the Explorer's Apps section. Null while the
-  // workspace has no app to pin.
-  showAppsInExplorer: (() => void) | null;
-  explorerView: ReactNode;
+  // The sidebar, given Search's view while Search shows in place of the
+  // workspace tree, and the toggle for its Search button.
+  explorerView: (searchView: ReactNode | null, onToggleSearch: () => void) => ReactNode;
   search: ComponentProps<typeof SearchView>["search"];
   openSearchResult: ComponentProps<typeof SearchView>["onOpenResult"];
   files: SearchNames["files"];
   listingVisibility: SearchNames["visibility"];
-  workspaceId: string;
-  activeDocumentPath: string | null;
-  focusedTabPath: string | null;
-  graphKey: GraphViewProps["refreshKey"];
-  cachedGraph?: GraphViewProps["cachedGraph"];
-  onGraphSnapshot?: GraphViewProps["onGraphSnapshot"];
-  openPathWithHeading: GraphViewProps["onOpenPath"];
-  openGraphChatThread: GraphViewProps["onOpenChatThread"];
-  captureAvailable: boolean;
-  // Chats can list: an owned workspace's capture, or a joined workspace.
-  chatsAvailable: boolean;
-  captureDecided: boolean;
-  syncStatus: SyncStatusResult | null;
-  chatsNavigatorProps: ComponentProps<typeof LazyChatsView>;
-  setAppPinned: (appRoot: string, pinned: boolean) => Promise<void>;
-  shareView: NonNullable<WorkspaceSummary["shareView"]> | null;
-  historyTimeline: ReactNode;
-  sharing: ComponentProps<typeof LazySharingView>;
-  selectedAppRoot: string | null;
-  keptPinnedApps: readonly string[];
-  appTitles: ReadonlyMap<string, string>;
-  onPinnedAppRuns: (appRoot: string, runsAppView: boolean) => void;
-  versionEpoch: number;
-  openAppTab: SitePreviewPageProps["onOpenApp"];
-  reportShellError: SitePreviewPageProps["reportError"];
-  appNotices: SitePreviewPageProps["notices"];
-  appAccess: SitePreviewPageProps["access"];
-  appVersion: SitePreviewPageProps["version"];
-  appVersionPending?: SitePreviewPageProps["versionPending"];
-  onCollectionsChange?: SitePreviewPageProps["onCollectionsChange"];
-  setShareTarget: (target: RelayShareTarget) => void;
+  openPathWithHeading: SearchNames["onOpen"];
 }
 
-// The left side panel: the view the activity bar selected, or a pinned app.
+// The left side panel: the unified sidebar, with Search in place of the
+// workspace tree while it shows.
 export function ShellSidePanel(props: ShellSidePanelProps) {
-  const {
-    customize,
-    wb,
-    mutateWb,
-    sidePanelTitle,
-    workspaceId,
-    shareView,
-    sharing,
-    selectedAppRoot,
-    keptPinnedApps,
-    appTitles,
-    onPinnedAppRuns,
-    versionEpoch,
-    openAppTab,
-    reportShellError,
-    appNotices,
-    appAccess,
-    appVersion,
-    appVersionPending,
-    onCollectionsChange,
-    setAppPinned,
-    setShareTarget,
-    showAppsInExplorer,
-  } = props;
-  const view = isViewId(wb.activeView) ? SIDE_PANEL_VIEWS[wb.activeView] : null;
+  const { wb, mutateWb } = props;
+  const searching = wb.activeView === "search";
+  const showFiles = () => mutateWb((state) => showView(state, "explorer"));
+  const toggleSearch = () =>
+    mutateWb((state) => showView(state, state.activeView === "search" ? "explorer" : "search"));
   return (
     <SidePanel
-      title={sidePanelTitle}
-      heading={view?.heading?.(props)}
+      title={props.sidePanelTitle}
       width={wb.sidebarWidth}
       hidden={!wb.sidebarVisible}
       onWidthChange={(width) => mutateWb((state) => setSidebarWidth(state, width))}
-      actions={
-        <>
-          {view?.actions?.(props)}
-          <MoreMenu
-            label="Sidebar actions"
-            testId="side-panel-menu"
-            items={[
-              { label: "Customize…", onSelect: () => customize(view?.customize ?? "sidebar") },
-              // Pinned apps open here. The Explorer's Apps section pins one.
-              ...(showAppsInExplorer
-                ? [{ label: "Add an app here…", onSelect: showAppsInExplorer }]
-                : []),
-            ]}
-          />
-        </>
-      }
     >
-      {/* One island: a crash inside any panel view (or a failed lazy
-          chunk) shows an inline error card here —
-          the editor, tabs, and rail keep working. Switching views
-          clears it. */}
+      {/* One island: a crash inside the sidebar shows an inline error card
+          here, and the editor, tabs and title bar keep working. Switching
+          between the tree and Search clears it. */}
       {wb.sidebarVisible ? (
         <ErrorBoundary scope="side-panel" resetKeys={[wb.activeView]}>
-          {view ? (
-            view.render(props)
-          ) : wb.activeView === SHARING_VIEW_ID ? (
-            <LazySharingView {...sharing} />
-          ) : null}
+          {props.explorerView(
+            searching ? (
+              <SearchView
+                search={props.search}
+                onOpenResult={props.openSearchResult}
+                onBack={showFiles}
+                names={{
+                  files: props.files,
+                  visibility: props.listingVisibility,
+                  onOpen: props.openPathWithHeading,
+                }}
+              />
+            ) : null,
+            toggleSearch,
+          )}
         </ErrorBoundary>
       ) : null}
-      {keptPinnedApps.map((appRoot) => {
-        const shown = wb.sidebarVisible && appRoot === selectedAppRoot;
-        return (
-          <div
-            key={`${appVersion?.id ?? "main"}\0${appRoot}`}
-            hidden={!shown}
-            className="flex min-h-0 flex-1 flex-col"
-          >
-            <ErrorBoundary scope="side-panel" resetKeys={[workspaceId, versionEpoch]}>
-              <LazySitePreviewPage
-                variant="panel"
-                visible={shown}
-                onOpenApp={openAppTab}
-                onUnpin={() => void setAppPinned(appRoot, false)}
-                onRunsAppView={(runsAppView) => onPinnedAppRuns(appRoot, runsAppView)}
-                workspaceId={workspaceId}
-                reportError={reportShellError}
-                notices={appNotices}
-                siteRoot={appRoot}
-                title={appTitles.get(appRoot)}
-                sharedView={!!shareView}
-                onShareSite={(target) =>
-                  setShareTarget({ kind: "paths", paths: target.paths, label: target.label })
-                }
-                onCollectionsChange={onCollectionsChange}
-                access={appAccess}
-                version={appVersion}
-                versionPending={appVersionPending}
-              />
-            </ErrorBoundary>
-          </div>
-        );
-      })}
     </SidePanel>
   );
 }

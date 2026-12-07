@@ -2386,12 +2386,15 @@ describe("workspace UI state IPC contract", () => {
     aboutVisible: true,
   };
 
-  it("drops invalid open editor heights without rejecting the saved state", () => {
-    for (const openEditorsHeight of [7, "tall"]) {
-      const parsed = WorkspaceUiState.parse({ ...validState, openEditorsHeight });
-      const height: number | undefined = parsed.openEditorsHeight;
-      expect(height).toBeUndefined();
-    }
+  it("ignores the retired Explorer mode and Open editors height in an older file", () => {
+    const parsed = WorkspaceUiState.parse({
+      ...validState,
+      explorerMode: "home",
+      openEditorsHeight: 7,
+    });
+    expect(parsed).not.toHaveProperty("explorerMode");
+    expect(parsed).not.toHaveProperty("openEditorsHeight");
+    expect(parsed.editorGroups).toEqual(validState.editorGroups);
   });
 
   it("accepts each direct tab's saved name, and refuses a malformed or unbounded map", () => {
@@ -2421,6 +2424,11 @@ describe("workspace UI state IPC contract", () => {
   it.each([
     ["a removed plugin view", "plugin-view:dohc-sites/sites"],
     ["the removed plugins view", "plugins"],
+    ["the retired Chats view", "chats"],
+    ["the retired History view", "history"],
+    ["the retired Graph view", "graph"],
+    ["the retired Sharing view", "sharing"],
+    ["a retired pinned app view", "app-view:apps%2Ftrip"],
   ])("falls back to Explorer for %s", (_case, activeView) => {
     expect(WorkspaceUiState.parse({ ...validState, activeView }).activeView).toBe("explorer");
   });

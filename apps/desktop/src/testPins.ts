@@ -3,17 +3,19 @@ import { parseTab, TAB_KINDS } from "./renderer/workbench/workbenchState";
 // Shared selector values for renderer producers and desktop e2e readers.
 export const desktopPins = {
   aboutRail: "about-rail",
-  activityBar: "activity-bar",
   settingsDialog: "settings-dialog",
   settingsEmptySearch: "settings-empty-search",
   settingsSearch: "settings-search",
   settingsWarning: "settings-warning",
   sidePanel: "side-panel",
+  sidebarSearchToggle: "sidebar-search-toggle",
   titlebar: "titlebar",
   titlebarAboutSidebar: "titlebar-about-sidebar",
+  titlebarSettings: "titlebar-settings",
 } as const;
 
-export const activityPin = (view: string): string => `activity-${view}`;
+export const sidebarNavPin = (item: "home" | "history" | "sharing"): string =>
+  `sidebar-nav-${item}`;
 export const settingsNavPin = (section: string): string => `settings-nav-${section}`;
 export const settingsSectionPin = (section: string): string => `settings-section-${section}`;
 

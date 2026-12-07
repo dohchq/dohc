@@ -72,7 +72,9 @@ describe("a joined workspace", () => {
     );
     expect(screen.queryByTestId("shared-view-banner")).toBeNull();
     expect(screen.queryByTestId("shared-view-refresh")).toBeNull();
-    expect(screen.getByTestId("activity-chats")).toBeTruthy();
+    expect(
+      within(screen.getByTestId("side-panel")).getByRole("region", { name: "Chats" }),
+    ).toBeTruthy();
     fireEvent.click(screen.getByTestId("workspace-switcher"));
     const joinedRow = screen
       .getAllByTestId("workspace-switcher-option")
@@ -358,7 +360,9 @@ describe("a joined workspace", () => {
     await waitFor(() =>
       expect(screen.getByTestId("sync-status").textContent).toBe("Another account signed in"),
     );
-    fireEvent.click(await screen.findByTestId("activity-chats"));
+    fireEvent.click(
+      await within(await screen.findByTestId("side-panel")).findByRole("button", { name: "All" }),
+    );
     fireEvent.click(await screen.findByTestId("chats-channel"));
     expect((await screen.findByTestId("chats-readonly-note")).textContent).toBe(
       "Only the account that joined posts here.",
@@ -406,7 +410,9 @@ describe("a joined workspace", () => {
     "posts in a Group at %s, with no New group for a member",
     async (access) => {
       const bridge = withGroup(access, { status: "current", access, role: "member" });
-      fireEvent.click(await screen.findByTestId("activity-chats"));
+      fireEvent.click(
+        await within(await screen.findByTestId("side-panel")).findByRole("button", { name: "All" }),
+      );
       expect((await screen.findByTestId("chats-channel")).textContent).toContain("Launch team");
       expect(screen.queryByTestId("chats-off")).toBeNull();
       await waitFor(() => expect(bridge.checkSharedViewAccess).toHaveBeenCalled());
@@ -432,7 +438,9 @@ describe("a joined workspace", () => {
 
   it("shows no composer at View, only the line that says who posts", async () => {
     withGroup("view", { status: "current", access: "view", role: "member" });
-    fireEvent.click(await screen.findByTestId("activity-chats"));
+    fireEvent.click(
+      await within(await screen.findByTestId("side-panel")).findByRole("button", { name: "All" }),
+    );
     fireEvent.click(await screen.findByTestId("chats-channel"));
     const note = await screen.findByTestId("chats-readonly-note");
     expect(note.textContent).toBe("Only admins and the owner post in Launch team.");
@@ -445,7 +453,9 @@ describe("a joined workspace", () => {
 
   it("offers New group to an admin once the relay names the role", async () => {
     withGroup("view", { status: "current", access: "view", role: "admin" });
-    fireEvent.click(await screen.findByTestId("activity-chats"));
+    fireEvent.click(
+      await within(await screen.findByTestId("side-panel")).findByRole("button", { name: "All" }),
+    );
     expect(await screen.findByTestId("chats-new-channel")).toBeTruthy();
   });
 
@@ -457,7 +467,9 @@ describe("a joined workspace", () => {
     bridge.checkSharedViewAccess.mockReturnValue(new Promise(() => undefined));
     vi.stubGlobal("dohcDesktop", bridge);
     render(shell(bridge, { ...JOINED, shareView: { ...JOINED.shareView!, role: "admin" } }));
-    fireEvent.click(await screen.findByTestId("activity-chats"));
+    fireEvent.click(
+      await within(await screen.findByTestId("side-panel")).findByRole("button", { name: "All" }),
+    );
     expect(await screen.findByTestId("chats-new-channel")).toBeTruthy();
   });
 
@@ -561,7 +573,7 @@ describe("a joined workspace", () => {
     expect(
       await within(screen.getByTestId("notice-center")).findByText("Members can now view only."),
     ).toBeTruthy();
-    fireEvent.click(screen.getByTestId("activity-chats"));
+    fireEvent.click(within(screen.getByTestId("side-panel")).getByRole("button", { name: "All" }));
     fireEvent.click(await screen.findByTestId("chats-channel"));
     expect((await screen.findByTestId("chats-readonly-note")).textContent).toBe(
       "Only admins and the owner post in Launch team.",
@@ -810,8 +822,8 @@ describe("a joined workspace", () => {
     vi.stubGlobal("dohcDesktop", bridge);
     render(shell(bridge, ENDED));
 
-    await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("2"));
-    expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe("Chats, 2 unread");
+    await waitFor(() => expect(screen.getByTestId("explorer-chat-unread").textContent).toBe("2"));
+    expect(screen.getByTestId("explorer-chat-row").textContent).toContain("Sam");
     expect(bridge.listChatUnread).not.toHaveBeenCalled();
   });
 

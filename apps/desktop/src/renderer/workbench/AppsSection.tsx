@@ -5,6 +5,7 @@ import type { SitePackageInfo } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { useAsyncResponseEffect } from "../useAsyncResponseEffect";
 import type { AboutNotices } from "./About";
+import type { PinnedApp } from "./pinnedApps";
 import { ipcErrorMessage } from "../ipcError";
 
 export type AppsLoadState =
@@ -27,8 +28,7 @@ export function hasApps(apps: WorkspaceApps): boolean {
   return apps.state.status === "ready" && apps.state.apps.length > 0;
 }
 
-// The workspace's apps, for Home's Apps section and the side panel's
-// Add an app here…. Every settled file listing refetches them, so an app an
+// The workspace's apps, for the sidebar's App rows and Pinned. Every settled file listing refetches them, so an app an
 // agent writes appears by itself. The list stays while that runs; only a
 // first load, or another workspace, shows loading. Try again keeps the
 // failure on screen until the new answer replaces it. A failed read goes to
@@ -132,15 +132,17 @@ export function AppMarks({ app }: { app: SitePackageInfo }) {
   );
 }
 
-/** What the shell hands the Explorer for Home's Apps section. */
+/** What the shell hands the sidebar about the workspace's Apps. */
 export interface ExplorerApps extends WorkspaceApps {
   // Apps pinned to the sidebar in this workspace, by folder.
   pinnedApps: readonly string[];
+  // Resolved titles for pinned apps so Pinned shows immediately before listSites settles.
+  pinnedAppDetails?: readonly PinnedApp[];
   onSetPinned: (appRoot: string, pinned: boolean) => void;
-  // Add an app here… asks for the section: it opens and its first row takes
+  // A request to show the Apps: the first App folder in the tree takes
   // focus, then onRevealed clears the request.
-  reveal: boolean;
-  onRevealed: () => void;
+  reveal?: boolean;
+  onRevealed?: () => void;
   onNewApp?: (() => void) | undefined;
   onAddWorkshopIsland?: (() => void) | undefined;
 }

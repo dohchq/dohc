@@ -10,6 +10,9 @@ import { toggleAbout, type WorkbenchState } from "../workbench/workbenchState";
 // dot, Restricted Mode, the update button, and the two side panel toggles.
 export function ShellTitlebar(props: {
   update: ReactNode;
+  notices?: ReactNode;
+  onOpenSettings?: () => void;
+  settingsShortcut?: string;
   // The version picker, when this workspace records versions.
   version?: ReactNode;
   workspace: WorkspaceSummary;
@@ -77,6 +80,9 @@ export function ShellTitlebar(props: {
       }
       onWorkspaceContextMenu={() => void showWorkbenchMenu("status")}
       update={props.update}
+      notices={props.notices}
+      onOpenSettings={props.onOpenSettings}
+      settingsShortcut={props.settingsShortcut}
       primarySidebar={{
         visible: wb.sidebarVisible,
         onToggle: toggleSidePanel,

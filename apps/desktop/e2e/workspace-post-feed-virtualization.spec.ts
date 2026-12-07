@@ -1,4 +1,3 @@
-import { desktopPins, activityPin } from "../src/testPins";
 import { expect, test } from "@playwright/test";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp } from "./helpers/desktopApp";
@@ -7,6 +6,7 @@ import {
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   seedWorkspaceManifest,
+  openChatsView,
 } from "./helpers/workspace";
 
 test("posts and Home keep a bounded list while preserving focus and older pages", async () => {
@@ -42,10 +42,12 @@ test("posts and Home keep a bounded list while preserving focus and older pages"
         (thread) => thread.id,
       );
     }, workspaceId);
-    // Chats toggles the side panel, so the second press hides the navigator.
-    await page.getByTestId(activityPin("chats")).click();
-    await page.getByTestId("chats-channel").filter({ hasText: "List regression" }).click();
-    await page.getByTestId(activityPin("chats")).click();
+    await (
+      await openChatsView(page)
+    )
+      .getByTestId("chats-channel")
+      .filter({ hasText: "List regression" })
+      .click();
     const view = page.locator("main");
     const list = view.getByTestId("chats-feed-column");
     const cards = view.getByTestId("chats-post-card");
@@ -71,9 +73,7 @@ test("posts and Home keep a bounded list while preserving focus and older pages"
     await expect(
       view.locator(`[data-testid="chats-post-card"][data-thread-id="${order.at(-1)}"]`),
     ).toBeVisible();
-    await page.getByTestId(activityPin("chats")).click();
-    await page.getByTestId(desktopPins.sidePanel).getByTestId("chats-feed-link").click();
-    await page.getByTestId(activityPin("chats")).click();
+    await (await openChatsView(page)).getByTestId("chats-feed-link").click();
     const home = view.getByTestId("chats-personal-feed");
     await expect(home.getByTestId("chats-feed-item").first()).toBeVisible();
     await expect(home.locator('[role="listitem"]').first()).toHaveAttribute("aria-setsize", "30");

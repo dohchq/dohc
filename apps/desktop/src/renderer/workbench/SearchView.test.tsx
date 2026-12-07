@@ -331,6 +331,34 @@ describe("SearchView", () => {
     expect(marks[1]?.className).toContain("bg-match/22 text-ink");
   });
 
+  it("goes back to the tree from its back button, and from Escape with no result selected", async () => {
+    const onBack = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <SearchView
+        search={searchOver(found("s1", "kyoto", ["a.md"]))}
+        onOpenResult={vi.fn()}
+        onBack={onBack}
+      />,
+    );
+    const back = screen.getByTestId("search-back-to-files");
+    expect(back.textContent).toBe("Back to files");
+    await user.click(back);
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    // Escape first lets go of a selected result, then leaves.
+    await user.type(screen.getByTestId("search-input"), "{ArrowDown}{Escape}");
+    expect(onBack).toHaveBeenCalledTimes(1);
+    await user.type(screen.getByTestId("search-input"), "{Escape}");
+    expect(onBack).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows no back button where nothing hosts the tree", async () => {
+    render(<SearchView search={searchOver(found("s1", "kyoto", []))} onOpenResult={vi.fn()} />);
+    expect(screen.queryByTestId("search-back-to-files")).toBeNull();
+    await userEvent.setup().type(screen.getByTestId("search-input"), "{Escape}");
+  });
+
   const files = [
     "trips/kyoto.md",
     "archive/kyoto.md",

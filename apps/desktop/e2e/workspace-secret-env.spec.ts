@@ -1,4 +1,3 @@
-import { activityPin } from "../src/testPins";
 import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -11,6 +10,7 @@ import {
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
+  openSearchView,
 } from "./helpers/workspace";
 
 const SECRET_VALUE = "E2E_SUPER_SECRET_a1b2c3d4";
@@ -168,7 +168,7 @@ test("a .env is versioned protected: locked history, versions carry it, search f
     );
     expect((await compareRow.textContent()) ?? "").not.toContain(SECRET_VALUE);
 
-    await page.getByTestId(activityPin("search")).click();
+    await openSearchView(page);
     await expect(page.getByTestId("search-view")).toBeVisible();
     await page.getByTestId("search-input").fill(SECRET_VALUE);
     await expect(page.getByTestId("search-empty-state")).toBeVisible({

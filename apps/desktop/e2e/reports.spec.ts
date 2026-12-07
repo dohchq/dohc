@@ -3,7 +3,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { activityPin, desktopPins, settingsNavPin, settingsSectionPin } from "../src/testPins";
+import { desktopPins, settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { reportsNoticeText } from "../src/renderer/shell/useReportsNotice";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
@@ -11,12 +11,13 @@ import {
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   type TempWorkspace,
+  openSettings,
 } from "./helpers/workspace";
 
 async function openPrivacy(temp: TempWorkspace): Promise<LaunchedDesktopApp> {
   const desktop = await launchDesktopApp({ workspace: temp });
   await openWorkspaceFromFirstRun(desktop.page, temp);
-  await desktop.page.getByTestId(activityPin("settings")).click();
+  await openSettings(desktop.page);
   await expect(desktop.page.getByTestId(desktopPins.settingsDialog)).toBeVisible();
   await desktop.page.getByTestId(settingsNavPin("privacy")).click();
   await expect(desktop.page.getByTestId(settingsSectionPin("privacy"))).toBeVisible();

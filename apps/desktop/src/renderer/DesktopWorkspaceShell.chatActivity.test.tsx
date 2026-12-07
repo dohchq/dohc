@@ -224,7 +224,7 @@ describe("an agent posting through the CLI", () => {
   it("keeps Search's file-name matches through a post", async () => {
     const { bridge, notify } = await readyShell();
     const user = userEvent.setup();
-    await user.click(screen.getByTestId("activity-search"));
+    await user.click(screen.getByTestId("sidebar-search-toggle"));
     await user.type(screen.getByTestId("search-input"), "b.md");
     await waitFor(() => expect(bridge.searchWorkspace).toHaveBeenCalled());
     const { searchId } = bridge.searchWorkspace.mock.calls.at(-1)![0];

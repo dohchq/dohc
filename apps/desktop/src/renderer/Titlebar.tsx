@@ -10,6 +10,7 @@ import {
   PanelLeft,
   PanelRight,
   Search,
+  Settings,
   Users,
 } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -123,8 +124,10 @@ export function Titlebar(props: {
   version?: ReactNode;
   workspaceStatus?: ReactNode;
   onWorkspaceContextMenu?: () => void;
-  // The update button, just left of the layout toggles.
   update?: ReactNode;
+  notices?: ReactNode;
+  onOpenSettings?: () => void;
+  settingsShortcut?: string;
 }) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const switcherRef = useRef<HTMLDivElement | null>(null);
@@ -197,6 +200,8 @@ export function Titlebar(props: {
     : "calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 140px)))";
   const hasRightGroup =
     props.update !== undefined ||
+    props.notices != null ||
+    props.onOpenSettings != null ||
     props.primarySidebar !== undefined ||
     props.aboutSidebar !== undefined;
 
@@ -420,6 +425,23 @@ export function Titlebar(props: {
           {/* The button's own box: its width decides whether the label fits. */}
           {props.update ? (
             <div className="@container flex min-w-7 flex-1 justify-end">{props.update}</div>
+          ) : null}
+          {props.notices}
+          {props.onOpenSettings ? (
+            <button
+              type="button"
+              data-testid={desktopPins.titlebarSettings}
+              aria-label={COMMAND_ROWS.settings.label}
+              title={
+                props.settingsShortcut
+                  ? `${COMMAND_ROWS.settings.label} (${props.settingsShortcut})`
+                  : COMMAND_ROWS.settings.label
+              }
+              onClick={props.onOpenSettings}
+              className="titlebar-no-drag grid size-7 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink"
+            >
+              <Settings size={15} strokeWidth={1.8} aria-hidden />
+            </button>
           ) : null}
           {props.primarySidebar || props.aboutSidebar ? (
             <div

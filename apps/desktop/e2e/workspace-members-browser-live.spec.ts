@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
-import { activityPin, editorTabTestId, settingsNavPin } from "../src/testPins";
+import { editorTabTestId, settingsNavPin } from "../src/testPins";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
   approveDesktop,
@@ -18,6 +18,7 @@ import {
   revealExplorerPath,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
+  openSettings,
 } from "./helpers/workspace";
 
 // A workspace member at Edit who has no dohc app types in a page in a browser,
@@ -41,9 +42,6 @@ const MEMBER_TEXT = " I will bring the tables.";
 const editor = (page: Page) => page.getByTestId("markdown-editor");
 
 async function clickDocument(page: Page, path: string) {
-  if ((await page.getByTestId(activityPin("explorer")).getAttribute("aria-current")) !== "page") {
-    await page.getByTestId(activityPin("explorer")).click();
-  }
   await revealExplorerPath(page, path);
   await explorerRow(page, path).click();
 }
@@ -102,7 +100,7 @@ test("@members-browser-live a member at Edit types in a page in the browser and 
     contexts.push(approvalContext);
     await trust.route(approvalContext, origin);
     const ownerApproval = await approvalContext.newPage();
-    await owner.page.getByTestId(activityPin("settings")).click();
+    await openSettings(owner.page);
     await owner.page.getByTestId(settingsNavPin("cloud")).click();
     await owner.page.getByTestId("settings-cloud-connect").click();
     await expect(owner.page.getByTestId("cloud-sync-panel")).toBeVisible();

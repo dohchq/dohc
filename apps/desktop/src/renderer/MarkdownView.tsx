@@ -2435,6 +2435,9 @@ export function MarkdownView(props: {
     // per-mount-stable props, so the first closure stays correct for the mount.
   }, [registerDraftFlush]);
 
+  const pendingDraftTargetRef = useRef({ workspaceId, path });
+  pendingDraftTargetRef.current = { workspaceId, path };
+
   useEffect(
     () =>
       registerPendingEditorDraft(
@@ -2445,6 +2448,7 @@ export function MarkdownView(props: {
             exitCapturedDraft.current.text !== latestDraft.current),
         (options) => exitFlush.current(options),
         () => captureStalledExit.current(),
+        () => pendingDraftTargetRef.current,
       ),
     [],
   );

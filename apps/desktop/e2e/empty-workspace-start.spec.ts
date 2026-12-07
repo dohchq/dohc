@@ -8,14 +8,13 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   explorerRow,
-  openExplorerHome,
   openWorkspaceFromFirstRun,
   showExplorerFiles,
   writeWorkspaceFiles,
+  openExplorerView,
+  openWorkspaceHome,
+  explorerAppRow,
 } from "./helpers/workspace";
-
-const appRow = (page: Page, root: string) =>
-  page.locator(`[data-testid="sites-row"][data-root="${root}"]`);
 
 const appHeading = (app: ElectronApplication) =>
   app.evaluate(async ({ webContents }) => {
@@ -50,8 +49,8 @@ async function approveAndOpen(page: Page, app: ElectronApplication, heading: str
 }
 
 // An empty workspace offers an app and an agent first: Connect an agent opens
-// agent settings, and New app from the start surface or the Explorer writes
-// the same starter app an agent's dohc_create_app writes.
+// agent settings, and Home's App writes the same starter app an agent's
+// dohc_create_app writes.
 test("an empty workspace makes apps that open, and points to agent settings", async () => {
   test.setTimeout(240_000);
   const temp = await createTempWorkspace();
@@ -61,11 +60,10 @@ test("an empty workspace makes apps that open, and points to agent settings", as
     desktop = await launchDesktopApp({ workspace: temp });
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
-    await openExplorerHome(page);
 
-    const start = page.getByTestId("start-surface");
+    const start = await openWorkspaceHome(page);
     await expect(start.getByRole("button", { name: "Connect an agent" })).toBeVisible();
-    await expect(page.getByTestId("explorer-apps-new")).toBeVisible({ timeout: 20_000 });
+    await expect(start.getByRole("button", { name: "App", exact: true })).toBeVisible();
     await page.screenshot({ path: shot("empty-workspace") });
 
     await start.getByRole("button", { name: "Connect an agent" }).click();
@@ -77,8 +75,8 @@ test("an empty workspace makes apps that open, and points to agent settings", as
 
     await start.getByRole("button", { name: "App", exact: true }).click();
     const first = newApp([]);
-    const row = appRow(page, first.root);
-    await expect(row).toContainText("New app", { timeout: 20_000 });
+    const row = explorerAppRow(page, first.root);
+    await expect(row).toBeVisible({ timeout: 20_000 });
     const plan = planNewApp({ appRoot: first.root, title: first.title, folder: "missing" });
     if (!plan.ok) throw new Error(plan.reason);
     for (const file of plan.files) {
@@ -87,39 +85,21 @@ test("an empty workspace makes apps that open, and points to agent settings", as
     await approveAndOpen(page, desktop.app, first.title);
     await page.screenshot({ path: shot("first-app-open") });
 
-    await row.hover();
-    await page.getByRole("button", { name: "Pin to sidebar" }).click();
-    const pinned = page.getByTestId("activity-pinned-app");
-    await expect(pinned).toHaveAccessibleName("New app");
+    await row.click({ button: "right" });
+    await page.getByTestId("explorer-menu-item-pin").click();
+    const pinned = page.getByTestId("sidebar-pinned").getByTestId("sidebar-pinned-row");
+    await expect(pinned).toHaveCount(1);
+    await expect(pinned).toContainText("New app");
 
-    // Rename in Home changes the name the Apps list shows, to any text, and
-    // leaves the app's folder where it is.
-    const name = "Trip Planner: Q3/Q4 ✈️";
-    await row.focus();
-    await page.keyboard.press("F2");
-    const rename = page.getByRole("textbox", { name: "New name" });
-    await expect(rename).toHaveValue("New app");
-    await rename.fill(name);
-    await rename.press("Enter");
-    await expect(row).toContainText(name, { timeout: 20_000 });
-    await expect(row).toBeFocused();
-    await expect(page.getByTestId("editor-tabs").getByRole("tab", { name })).toBeVisible();
-    await expect(
-      page
-        .getByTestId("site-preview-page")
-        .filter({ visible: true })
-        .getByTitle(name, { exact: true }),
-    ).toBeVisible();
-    await expect(pinned).toHaveAccessibleName(name);
-    expect(
-      JSON.parse(await readFile(join(temp.rootPath, first.root, "dohc.json"), "utf8")),
-    ).toEqual({ title: name });
-    await page.screenshot({ path: shot("first-app-renamed") });
-
-    await page.getByTestId("explorer-apps-add").dblclick();
+    // Home's App, pressed twice while the first press runs, makes one app.
+    await (
+      await openWorkspaceHome(page)
+    )
+      .getByRole("button", { name: "App", exact: true })
+      .dblclick();
     const second = newApp([first.root]);
-    await expect(appRow(page, second.root)).toContainText("New app 2", { timeout: 20_000 });
-    await expect(page.getByTestId("sites-row")).toHaveCount(2);
+    await expect(explorerAppRow(page, second.root)).toBeVisible({ timeout: 20_000 });
+    await expect(page.locator('[data-testid="tree-row"][data-app="true"]')).toHaveCount(2);
     await approveAndOpen(page, desktop.app, second.title);
     await expect(page.getByText("dohc could not create an app.")).toHaveCount(0);
     await page.screenshot({ path: shot("second-app-open") });
@@ -143,9 +123,9 @@ test("an app folder an earlier build named New app opens once renamed", async ()
     desktop = await launchDesktopApp({ workspace: temp });
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
-    await openExplorerHome(page);
+    await openExplorerView(page);
 
-    await appRow(page, "New app").click();
+    await explorerAppRow(page, "New app").click();
     await page.getByTestId("app-view-review").filter({ visible: true }).click();
     const review = page.getByTestId("app-publication-dialog");
     await expect(review.getByRole("alert")).toContainText(
@@ -164,8 +144,8 @@ test("an app folder an earlier build named New app opens once renamed", async ()
     await rename.fill("new-app");
     await rename.press("Enter");
     await expect(explorerRow(page, "new-app")).toBeVisible({ timeout: 20_000 });
-    await openExplorerHome(page);
-    await appRow(page, "new-app").click({ timeout: 20_000 });
+    await openExplorerView(page);
+    await explorerAppRow(page, "new-app").click({ timeout: 20_000 });
     await approveAndOpen(page, desktop.app, "New app");
     await page.screenshot({ path: shot("earlier-app-open") });
   } finally {

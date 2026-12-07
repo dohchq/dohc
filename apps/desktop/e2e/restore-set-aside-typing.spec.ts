@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
-import { activityPin, settingsNavPin } from "../src/testPins";
+import { settingsNavPin } from "../src/testPins";
 import {
   assertDesktopEngineHealthy,
   launchDesktopApp,
@@ -27,6 +27,7 @@ import {
   waitForWorkspaceFile,
   writeWorkspaceFiles,
   type TempWorkspace,
+  openSettings,
 } from "./helpers/workspace";
 
 test.skip(
@@ -112,7 +113,7 @@ test("@restore-set-aside-typing History refuses to restore a live shared note, a
     const workspace =
       await test.step("the owner connects the workspace to the server", async () => {
         const opened = await openWorkspaceFromFirstRun(page, ownerTemp);
-        await page.getByTestId(activityPin("settings")).click();
+        await openSettings(page);
         await page.getByTestId(settingsNavPin("cloud")).click();
         await page.getByTestId("settings-cloud-connect").click();
         const approval = await openDesktopApproval(owner, ownerApproval, stack!.relayUrl);

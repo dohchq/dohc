@@ -1610,7 +1610,7 @@ try {
       focused: '[data-testid="search-input"]',
     });
     const started = performance.now();
-    await page.getByTestId("activity-search").click();
+    await page.getByTestId("sidebar-search-toggle").click();
     const observed = await settle();
     return {
       observedMs: performance.now() - started,
@@ -1739,10 +1739,14 @@ try {
     };
   }
   async function chatChannel(page, slug) {
-    const rail = page.getByTestId("activity-chats");
-    if ((await rail.getAttribute("aria-current")) !== "page") await rail.click();
-    await page.getByTestId("side-panel").getByTestId("chats-view").waitFor({ timeout: 30000 });
-    const channel = page.locator(`[data-testid="chats-channel"][data-channel-slug="${slug}"]`);
+    const chats = page.getByRole("region", { name: "Chats", exact: true });
+    const disclosure = chats.getByRole("button", { name: "Chats", exact: true });
+    if ((await disclosure.getAttribute("aria-expanded", { timeout: 30000 })) !== "true") {
+      await disclosure.click();
+    }
+    const channel = chats
+      .getByTestId("explorer-chat-row")
+      .and(chats.getByTitle(new RegExp("^" + RegExp.escape(slug) + "$", "i")));
     await channel.waitFor({ timeout: 60000 });
     return channel;
   }
@@ -2353,7 +2357,7 @@ try {
           cycle.searchSettledMs = (
             await searchQuery(page, SOAK_SEARCH_QUERY, null)
           ).submitToSettledMs;
-          await page.getByTestId("activity-explorer").click();
+          await page.getByTestId("search-back-to-files").click();
           await page.getByTestId("file-tree").waitFor({ timeout: 30000 });
           cycle.switchEditableObservedMs = [
             (await switchTo(page, 1)).editablePaintObservedMs,

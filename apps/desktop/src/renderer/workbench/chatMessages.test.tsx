@@ -148,7 +148,7 @@ describe("chat authorship display", () => {
     rerender(
       save({
         ...DEFAULT_USER_SETTINGS,
-        sidebar: { ...DEFAULT_USER_SETTINGS.sidebar, hidden: ["graph"] },
+        sidebar: { ...DEFAULT_USER_SETTINGS.sidebar, pinnedApps: { w: ["apps/demo"] } },
       }),
     );
     expect(vi.mocked(scanChatLinks).mock.calls.length).toBe(scans);

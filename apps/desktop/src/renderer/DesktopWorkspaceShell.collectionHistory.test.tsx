@@ -135,7 +135,7 @@ function collectionShell(state: WorkspaceUiState | null = null) {
 
 async function collectionRow(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByTestId("titlebar-about-sidebar");
-  await user.click(screen.getByTestId("activity-history"));
+  await user.click(screen.getByTestId("sidebar-nav-history"));
   return screen.findByTestId("history-collection-open");
 }
 
@@ -153,7 +153,8 @@ describe("a Collection change in the History timeline", () => {
 
     await user.click(within(history).getByRole("button", { name: "Close history" }));
     expect(screen.queryByRole("complementary", { name: "History of Budget" })).toBeNull();
-    await user.click(screen.getByTestId("history-collection-open"));
+    await user.click(screen.getByTestId("sidebar-nav-history"));
+    await user.click(await screen.findByTestId("history-collection-open"));
     expect(await screen.findByRole("complementary", { name: "History of Budget" })).toBeTruthy();
   });
 
@@ -210,7 +211,6 @@ describe("a Collection change in the History timeline", () => {
       page.loading = null;
       loading.resolve();
 
-      await user.click(screen.getByTestId("activity-explorer"));
       await user.click(
         within(screen.getByRole("region", { name: "Collections" })).getByRole("button", {
           name: "Expenses",

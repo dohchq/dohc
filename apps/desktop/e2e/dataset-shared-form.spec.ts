@@ -4,7 +4,7 @@ import {
   fieldCells,
   openCreatedForm,
 } from "./helpers/dataCollection";
-import { activityPin, editorTabTestId, settingsNavPin } from "../src/testPins";
+import { editorTabTestId, settingsNavPin } from "../src/testPins";
 import { test, expect } from "@playwright/test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -25,6 +25,7 @@ import {
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
+  openSettings,
 } from "./helpers/workspace";
 
 test("@dataset-shared-form desktop publishes its Collection, a guest submits, and the owner reads the saved copy offline", async ({}, info) => {
@@ -75,7 +76,7 @@ test("@dataset-shared-form desktop publishes its Collection, a guest submits, an
     });
     const { page } = desktop;
     await openWorkspaceFromFirstRun(page, workspace);
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("members")).click();
     const members = page.getByTestId("settings-members-page");
     await members.getByTestId("settings-members-invite-email").fill("shared-form-member@dohc.test");

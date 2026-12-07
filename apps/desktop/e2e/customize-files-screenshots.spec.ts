@@ -9,15 +9,17 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   explorerRow,
-  openExplorerHome,
   openWorkspaceFromFirstRun,
   seedWorkspaceManifest,
   writeWorkspaceFiles,
+  openExplorerView,
+  openSettings,
+  explorerAppRow,
 } from "./helpers/workspace";
 
 // Screenshot harness (@ui-audit) for the places a Collection's or dohc's
-// setup files show: Customize… on each kind of Collection, the Explorer's Apps section, and
-// Settings opened from Customize…. Light and dark. Not a regression test; it
+// setup files show: Customize… on each kind of Collection, App folders in the
+// sidebar, and the settings file row in Settings. Light and dark. Not a regression test; it
 // runs only when a shot directory is set.
 const SHOT_DIR = process.env.UI_AUDIT_SHOT_DIR ?? "";
 test.skip(SHOT_DIR === "", "set UI_AUDIT_SHOT_DIR to capture Customize screenshots");
@@ -53,7 +55,7 @@ async function openCustomize(page: Page, folder: string, name: string): Promise<
   return dialog;
 }
 
-test("@ui-audit Customize files, the Explorer's Apps section, and Settings from Customize…", async () => {
+test("@ui-audit Customize files, App folders in the sidebar, and the settings file", async () => {
   test.setTimeout(240_000);
   await mkdir(SHOT_DIR, { recursive: true });
   const temp = await createTempWorkspace();
@@ -70,11 +72,10 @@ test("@ui-audit Customize files, the Explorer's Apps section, and Settings from 
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
     // The seeded manifest names no computer for the Collections, so keep them here.
-    await openExplorerHome(page);
+    await openExplorerView(page);
     const collections = page.getByRole("region", { name: "Collections", exact: true });
     await collections.getByRole("button", { name: "Use this computer", exact: true }).click();
     await expect(collections.getByTestId("collections-refusal")).toBeHidden();
-    await page.getByTestId("explorer-mode-files").click();
 
     let dialog = await openCustomize(page, "trips", "Trips");
     await expect(dialog.getByText("trips/automations.yaml")).toBeVisible();
@@ -107,24 +108,18 @@ test("@ui-audit Customize files, the Explorer's Apps section, and Settings from 
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
 
-    await openExplorerHome(page);
-    await expect(page.getByTestId("explorer-pages")).toBeVisible();
-    await expect(page.getByTestId("explorer-apps-empty")).toBeVisible();
+    await openExplorerView(page);
+    const appRows = page.locator('[data-testid="tree-row"][data-app="true"]');
+    await expect(appRows).toHaveCount(0);
     await shoot(page, "apps-empty");
     await writeWorkspaceFiles(temp, [
       { path: "demo/index.html", contents: "<!doctype html><title>Demo</title><h1>Demo</h1>\n" },
     ]);
-    await expect(page.locator('[data-testid="sites-row"][data-root="demo"]')).toBeVisible();
-    await expect(page.getByTestId("explorer-apps-empty")).toHaveCount(0);
+    await expect(explorerAppRow(page, "demo")).toBeVisible();
+    await expect(appRows).toHaveCount(1);
     await shoot(page, "apps-with-apps");
 
-    await page.getByRole("button", { name: "Sidebar actions" }).click();
-    await page.getByRole("menuitem", { name: "Customize…" }).click();
-    await expect(page.getByTestId("settings-row-sidebar")).toHaveAttribute(
-      "data-highlighted",
-      "true",
-    );
-    await shoot(page, "settings-customize-row");
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("advanced")).click();
     await expect(page.getByTestId("settings-row-settings-file")).toBeVisible();
     await expect(page.getByTestId("settings-row-settings-file").locator("code")).toBeVisible();

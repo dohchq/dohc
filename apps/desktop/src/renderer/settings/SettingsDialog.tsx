@@ -10,7 +10,6 @@ import { StateMark } from "../ui/StateMark";
 import { AlertTriangle, RotateCcw, Search, X } from "lucide-react";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
-  DEFAULT_SIDEBAR_SETTINGS,
   DEFAULT_USER_SETTINGS,
   EDITOR_FONTS,
   type DesktopUserSettingsResult,
@@ -72,7 +71,6 @@ import { useWorkspaceTrust } from "../useWorkspaceTrust";
 import type { SharingFocus } from "../workbench/SharingView";
 import type { AgentsOpen } from "./AgentList";
 import { SharingSearchResults, useSharingSearch } from "./SharingSearchResults";
-import { SidebarViewsControl } from "./SidebarViewsControl";
 import {
   DEFAULT_SETTINGS_SECTION,
   SETTINGS_SECTIONS,
@@ -783,32 +781,6 @@ export function SettingsDialog(props: {
                           : accentColor,
                     })
                   }
-                />
-              </SettingRow>
-              <SettingRow
-                title="Sidebar"
-                searchMatch={rowSearchMatch("Sidebar", "views", "order", "rail")}
-                top
-                modified={
-                  isModified(userSettings.sidebar.order, DEFAULT_SIDEBAR_SETTINGS.order) ||
-                  isModified(userSettings.sidebar.hidden, DEFAULT_SIDEBAR_SETTINGS.hidden)
-                }
-                onReset={() =>
-                  void saveUserSettings({
-                    ...userSettings,
-                    sidebar: {
-                      ...userSettings.sidebar,
-                      order: DEFAULT_SIDEBAR_SETTINGS.order,
-                      hidden: DEFAULT_SIDEBAR_SETTINGS.hidden,
-                    },
-                  })
-                }
-                testId="settings-row-sidebar"
-                {...customizeRow("settings-row-sidebar")}
-              >
-                <SidebarViewsControl
-                  sidebar={userSettings.sidebar}
-                  onChange={(sidebar) => void saveUserSettings({ ...userSettings, sidebar })}
                 />
               </SettingRow>
             </SettingsSection>

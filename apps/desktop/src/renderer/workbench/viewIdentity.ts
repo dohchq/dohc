@@ -1,8 +1,7 @@
-import { Files, History, MessageCircle, Search, Waypoints, type LucideIcon } from "lucide-react";
+import { Files, Search, type LucideIcon } from "lucide-react";
 import type { ViewId } from "./workbenchState";
 
-// What the rail, the panel header, Settings and the palette call each of
-// dohc's own views. The side-panel registry's records carry these too.
+// What the rail, Settings and the palette call each of the sidebar's views.
 export interface ViewIdentity {
   label: string;
   Icon: LucideIcon;
@@ -10,8 +9,5 @@ export interface ViewIdentity {
 
 export const VIEW_IDENTITY: Readonly<Record<ViewId, ViewIdentity>> = {
   explorer: { label: "Files", Icon: Files },
-  chats: { label: "Chats", Icon: MessageCircle },
   search: { label: "Search", Icon: Search },
-  graph: { label: "Graph", Icon: Waypoints },
-  history: { label: "History", Icon: History },
 };

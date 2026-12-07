@@ -1,4 +1,4 @@
-import { activityPin, settingsNavPin, settingsSectionPin } from "../src/testPins";
+import { settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { DOCUMENT_END } from "./helpers/keys";
 import { BUDGET, ITINERARY_MONTH, uiAuditSeed } from "./fixtures/uiAuditSeed";
 import { expect, test } from "@playwright/test";
@@ -18,11 +18,17 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   explorerRow,
-  openExplorerHome,
   openGraphView,
   openWorkspaceFromFirstRun,
   revealExplorerPath,
   writeWorkspaceFiles,
+  openSettings,
+  openExplorerView,
+  explorerAppRow,
+  openSearchView,
+  openHistoryView,
+  openWorkspaceHome,
+  openChatsView,
 } from "./helpers/workspace";
 
 // UI-audit harness (@ui-audit): captures every surface in uiAuditSurfaces in
@@ -277,25 +283,26 @@ test("@ui-audit capture baseline screenshots", async () => {
     await page.keyboard.press("Escape");
     await page.keyboard.press("Backspace");
 
-    await page.getByTestId(activityPin("search")).click();
+    await openSearchView(page);
     await page.getByTestId("search-input").fill("agent");
     await expect(page.getByTestId("search-result-row").first()).toBeVisible({ timeout: 10_000 });
     await shoot(page, "07-search");
 
-    await page.getByTestId(activityPin("chats")).click();
-    await expect(page.getByTestId("chats-view")).toBeVisible();
+    await openChatsView(page);
     await shoot(page, "08-chats");
     // Back to Search so later shots keep their earlier composition.
-    await page.getByTestId(activityPin("search")).click();
+    await openSearchView(page);
 
-    await openGraphView(page);
-    await expect(page.getByTestId("graph-file-row").first()).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByTestId("graph-canvas")).toHaveAttribute("data-settled", "true", {
+    const graph = await openGraphView(page);
+    await expect(graph.getByTestId("graph-canvas")).toHaveAttribute("data-node-count", /^[1-9]/, {
+      timeout: 10_000,
+    });
+    await expect(graph.getByTestId("graph-canvas")).toHaveAttribute("data-settled", "true", {
       timeout: 10_000,
     });
     await shoot(page, "09-graph");
 
-    await page.getByTestId(activityPin("history")).click();
+    await openHistoryView(page);
     await expect(page.getByTestId("engine-moment-open").first()).toBeVisible({ timeout: 10_000 });
     await shoot(page, "10-history");
 
@@ -312,13 +319,13 @@ test("@ui-audit capture baseline screenshots", async () => {
     await page.keyboard.press("Escape");
 
     const settings = page.getByTestId("settings-dialog");
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await expect(page.locator('[data-testid^="settings-section-"]').first()).toBeVisible();
     await shoot(page, "15-settings");
     await page.keyboard.press("Escape");
     await expect(settings).toHaveCount(0);
 
-    await page.getByTestId(activityPin("explorer")).click();
+    await openExplorerView(page);
     await explorerRow(page, "data").click();
     await explorerRow(page, "data/funnel.csv").click();
     await expect(page.getByTestId("csv-cell").first()).toBeVisible({ timeout: 10_000 });
@@ -329,7 +336,7 @@ test("@ui-audit capture baseline screenshots", async () => {
     await shoot(page, "18-new-page");
     await page.keyboard.press("ControlOrMeta+w");
 
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("appearance")).click();
     await expect(page.getByTestId(settingsSectionPin("appearance"))).toBeVisible();
     await shoot(page, "19-settings-appearance");
@@ -410,7 +417,7 @@ test("@ui-audit capture baseline screenshots", async () => {
     await writeWorkspaceFiles(temp, [
       { path: "Budget.md", contents: BUDGET.replace("¥25,000 | ¥100,000", "¥30,000 | ¥120,000") },
     ]);
-    await page.getByTestId(activityPin("history")).click();
+    await openHistoryView(page);
     const budgetMoment = page
       .locator('[data-testid="engine-moment-open"][data-moment-path="Budget.md"]')
       .first();
@@ -435,7 +442,7 @@ test("@ui-audit capture baseline screenshots", async () => {
     ).toBeVisible();
     await shoot(page, "30-versions");
 
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     for (const [section, surface] of [
       ["agents", "32-settings-agents"],
       ["cloud", "33-settings-sync"],
@@ -447,9 +454,8 @@ test("@ui-audit capture baseline screenshots", async () => {
     await page.keyboard.press("Escape");
     await expect(settings).toHaveCount(0);
 
-    await openExplorerHome(page);
-    await page.getByTestId("explorer-apps-add").click();
-    await expect(page.locator('[data-testid="sites-row"][data-root="new-app"]')).toBeVisible({
+    await (await openWorkspaceHome(page)).getByRole("button", { name: "App", exact: true }).click();
+    await expect(explorerAppRow(page, "new-app")).toBeVisible({
       timeout: 20_000,
     });
     await page.getByTestId("app-view-review").click({ timeout: 20_000 });
@@ -466,7 +472,7 @@ test("@ui-audit capture baseline screenshots", async () => {
       },
       { path: "Broken app/src/App.tsx", contents: "export {};\n" },
     ]);
-    const brokenApp = page.locator('[data-testid="sites-row"][data-root="Broken app"]');
+    const brokenApp = explorerAppRow(page, "Broken app");
     await expect(brokenApp).toBeVisible({ timeout: 20_000 });
     await brokenApp.click();
     await page.locator('[data-testid="app-view-review"]:visible').click({ timeout: 20_000 });
@@ -475,18 +481,15 @@ test("@ui-audit capture baseline screenshots", async () => {
     await page.keyboard.press("Escape");
     await expect(review).toHaveCount(0);
 
-    await revealExplorerPath(page, "README.md");
-    await explorerRow(page, "README.md").click();
-    await openGraphView(page);
-    await expect(page.getByTestId("graph-file-row")).toHaveCount(1, { timeout: 10_000 });
-    await expect(page.getByTestId("graph-canvas")).toHaveAttribute("data-settled", "true", {
+    // Graph opens only as a tab now, so slot 35 shows the whole workspace's Graph
+    // before the long-named pages arrive, not one note's neighbours.
+    const graphPage = await openGraphView(page);
+    await expect(graphPage.getByTestId("graph-canvas")).toHaveAttribute("data-settled", "true", {
       timeout: 10_000,
     });
     await shoot(page, "35-graph-one");
 
     await writeWorkspaceFiles(temp, LONG_NAMED_PAGES);
-    await page.getByTestId("graph-open-tab").click();
-    const graphPage = page.locator('[data-testid="graph-view"][data-variant="page"]');
     await expect(graphPage.getByTestId("graph-doc-count")).toContainText(/^[4-9]\d items/, {
       timeout: 20_000,
     });

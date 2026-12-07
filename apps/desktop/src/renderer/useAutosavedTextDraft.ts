@@ -738,6 +738,9 @@ export function useAutosavedTextDraft(props: {
     // writeDraftNow uses refs for the draft; workspace/path are stable per keyed inspector.
   }, [registerDraftFlush]);
 
+  const pendingDraftTargetRef = useRef({ workspaceId, path });
+  pendingDraftTargetRef.current = { workspaceId, path };
+
   useEffect(
     () =>
       registerPendingEditorDraft(
@@ -747,6 +750,7 @@ export function useAutosavedTextDraft(props: {
             exitCapturedDraft.current.text !== latestDraft.current),
         (options) => exitFlush.current(options),
         () => captureStalledExit.current(),
+        () => pendingDraftTargetRef.current,
       ),
     [],
   );

@@ -1,11 +1,10 @@
 {
   "version": 3,
-  "activeView": "app-view:apps%2Ftrip",
+  "activeView": "explorer",
   "sidebarVisible": false,
   "sidebarWidth": 333,
   "aboutVisible": true,
   "aboutWidth": 444,
-  "openEditorsHeight": 210,
   "editorGroups": [
     {
       "id": "left",
@@ -46,7 +45,6 @@
   "recentFiles": [
     "notes/旅.md"
   ],
-  "explorerMode": "home",
   "collectionsGroupBy": "app",
   "collectionViews": {
     "notes/旅": "board"

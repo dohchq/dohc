@@ -2,7 +2,6 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   desktopPins,
-  activityPin,
   settingsNavPin,
   editorTabTestId,
   editorTabPrefixPattern,
@@ -23,6 +22,10 @@ import {
   seedWorkspaceManifest,
   waitForFileObjectId,
   writeWorkspaceFiles,
+  openSettings,
+  openSearchView,
+  openExplorerView,
+  sidebarChat,
 } from "./helpers/workspace";
 
 test("general channel, composer-first chats, relaunch persistence, unread, search", async () => {
@@ -36,8 +39,7 @@ test("general channel, composer-first chats, relaunch persistence, unread, searc
     await openWorkspaceFromFirstRun(desktop.page, temp);
     let page = desktop.page;
 
-    await page.getByTestId(activityPin("chats")).click();
-    await expect(page.getByTestId("chats-view")).toBeVisible();
+    await openChatsView(page);
     await expect(page.getByTestId("chats-channel-name")).toHaveText("general");
 
     await page.getByTestId("chats-channel").click();
@@ -66,20 +68,14 @@ test("general channel, composer-first chats, relaunch persistence, unread, searc
       "Let's plan the launch this week.",
     );
     await expect(page.getByTestId("chats-thread-unread")).toHaveCount(0);
-    await expect(
-      page.getByTestId(desktopPins.sidePanel).getByTestId("chats-channel"),
-    ).toHaveAttribute("data-thread-count", "1");
-
-    // Close the Chats tab and park the side panel on Files so the
-    // post-relaunch Chats click is a reveal (the selected view persists in
-    // ui-state, and switching views fully unmounts the list).
+    await expect((await openChatsView(page)).getByTestId("chats-channel")).toHaveAttribute(
+      "data-thread-count",
+      "1",
+    );
     await page
       .getByTestId(editorTabPrefixPattern("tab://chats/channel/", true))
       .getByRole("button", { name: "Close general" })
       .click();
-    await page.getByTestId(activityPin("explorer")).click();
-    await expect(page.getByTestId("file-tree")).toBeVisible();
-    await expect(page.getByTestId("chats-view")).toHaveCount(0);
 
     // Relaunch: channel chats are durable engine state. Between sessions an
     // agent starts a second chat through the engine daemon over RPC, the
@@ -110,12 +106,9 @@ test("general channel, composer-first chats, relaunch persistence, unread, searc
     desktop = await launchDesktopApp({ workspace: temp });
     await openWorkspaceFromFirstRun(desktop.page, temp);
     page = desktop.page;
-    // The selected view is persisted asynchronously, so a slow close can
-    // still restore Chats open; blind-clicking would then TOGGLE it closed.
-    // openChatsView reveals it only when it is not already showing — what
-    // this test pins is chat-data durability, not view persistence.
-    // The list is the navigator: every conversation below opens in the
-    // Chats tab, inside the editor.
+    // Tabs restore on relaunch, so Chats may come back open. openChatsView
+    // shows it either way: what this test pins is chat-data durability.
+    // Each conversation below opens in its own tab, which hides Chats.
     const panel = await openChatsView(page);
     const view = page.locator("main");
     await expect(panel.getByTestId("chats-channel-name")).toHaveText("general");
@@ -132,6 +125,7 @@ test("general channel, composer-first chats, relaunch persistence, unread, searc
     await expect(agentThreadRow).toBeVisible();
     await expect(agentThreadRow.getByTestId("chats-thread-unread")).toHaveText("1");
 
+    await openChatsView(page);
     await expect(panel.getByTestId("chats-channel-unread")).toHaveText("1 unread");
     await expect(panel.getByTestId("chats-channel-name")).toHaveClass(/font-semibold/);
 
@@ -140,9 +134,11 @@ test("general channel, composer-first chats, relaunch persistence, unread, searc
     await expect(view.getByTestId("chats-message-author")).toHaveText("Nova");
     await view.getByTestId("chats-thread-back").click();
     await expect(view.getByTestId("chats-thread-unread")).toHaveCount(0);
+    await openChatsView(page);
+    await expect(panel.getByTestId("chats-channel-name")).toBeVisible();
     await expect(panel.getByTestId("chats-channel-unread")).toHaveCount(0);
 
-    await page.getByTestId(activityPin("search")).click();
+    await openSearchView(page);
     await page.getByTestId("search-input").fill("zeppelin-cadence");
     const chatGroup = page
       .locator('[data-testid="search-result-group"]')
@@ -163,7 +159,7 @@ test("general channel, composer-first chats, relaunch persistence, unread, searc
   }
 });
 
-test("a panel click opens the conversation in the Chats tab and the panel keeps its list", async ({}, testInfo) => {
+test("a sidebar Chats click opens the conversation in its own tab and the sidebar keeps its list", async ({}, testInfo) => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
 
@@ -178,8 +174,9 @@ test("a panel click opens the conversation in the Chats tab and the panel keeps 
     await explorerRow(page, "notes.md").click();
     await expect(page.getByTestId(editorTabTestId("notes.md"))).toBeVisible();
 
-    const panel = await openChatsView(page);
-    await panel.getByTestId("chats-channel").click();
+    // The sidebar's Chats lists conversations; each opens in its own tab.
+    const general = await sidebarChat(page, "general");
+    await general.click();
     const chatsTab = page.getByTestId(editorTabPrefixPattern("tab://chats/channel/", true));
     await expect(chatsTab).toBeVisible();
     await expect(chatsTab).toHaveAttribute("data-active", "true");
@@ -191,8 +188,8 @@ test("a panel click opens the conversation in the Chats tab and the panel keeps 
     await page.keyboard.press("Escape");
     await expect(pageChannelView).toBeVisible();
     await expect(page.locator('main [data-testid="chats-view"]')).toHaveCount(0);
-    await expect(panel.getByTestId("chats-channel-view")).toHaveCount(0);
-    await expect(panel.getByTestId("chats-channel")).toBeVisible();
+    await expect(general).toBeVisible();
+    await expect(general).toHaveAttribute("aria-current", "page");
 
     const newThreadComposer = pageChannelView.getByTestId("chats-new-thread-composer");
     await newThreadComposer.fill("Expand me into a tab.");
@@ -202,7 +199,6 @@ test("a panel click opens the conversation in the Chats tab and the panel keeps 
     await expect(pageThreadView.getByTestId("chats-thread-post-title")).toHaveText(
       "Expand me into a tab.",
     );
-    await expect(panel.getByTestId("chats-thread-view")).toHaveCount(0);
     const back = pageThreadView.getByRole("button", { name: "Back to #general", exact: true });
     const column = pageThreadView.getByTestId("chats-thread-column");
     const composerBox = await pageThreadView.getByTestId("chats-composer").boundingBox();
@@ -230,40 +226,42 @@ test("a panel click opens the conversation in the Chats tab and the panel keeps 
     await page.getByTestId("chats-composer").fill("draft in flight");
 
     await page.getByTestId(editorTabTestId("notes.md")).click();
-    await expect(panel.getByTestId("chats-thread-view")).toHaveCount(0);
-    await expect(panel.getByTestId("chats-channel")).toBeVisible();
+    await expect(general).toBeVisible();
+    await expect(general).not.toHaveAttribute("aria-current", "page");
     await chatsTab.click();
     await expect(pageThreadView).toBeVisible();
     await expect(pageThreadView.getByTestId("chats-composer")).toHaveValue("draft in flight");
 
-    await panel.getByTestId("chats-feed-link").click();
+    await openChatsView(page);
     const homeTab = page.getByTestId(editorTabTestId("tab://chats"));
     await expect(homeTab).toContainText("Posts");
     await expect(chatsTab).toContainText("Expand me into a tab.");
     await expect(page.getByTestId("chats-personal-feed")).toBeVisible();
     await expect(page.getByTestId("chats-feed-back")).toHaveCount(0);
-    await expect(page.locator('main [data-testid="chats-view"]')).toHaveCount(0);
-    await panel.getByTestId("chats-channel").click();
+    await general.click();
     await expect(pageThreadView).toBeVisible();
     await expect(pageThreadView.getByTestId("chats-composer")).toHaveValue("draft in flight");
     await expect(chatsTab).toHaveCount(1);
     await pageThreadView.getByTestId("chats-thread-back").click();
     await expect(pageChannelView).toBeVisible();
     await page.emulateMedia({ reducedMotion: "reduce" });
+    const allChats = page
+      .getByRole("region", { name: "Chats", exact: true })
+      .getByRole("button", { name: "All", exact: true });
     for (const theme of ["Light", "Dark"] as const) {
-      await page.getByTestId(activityPin("settings")).click();
+      await openSettings(page);
       await page.getByTestId(settingsNavPin("appearance")).click();
       await page.getByRole("radio", { name: theme, exact: true }).click();
       await page.getByRole("button", { name: "Close settings" }).click();
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme.toLowerCase());
-      await panel.getByTestId("chats-feed-link").focus();
+      await allChats.focus();
       await page.keyboard.press("Enter");
       await expect(page.getByTestId("chats-personal-feed")).toBeVisible();
       await waitForVisibleAnimations(page);
       await page.screenshot({
         path: test.info().outputPath(`chat-home-${theme.toLowerCase()}.png`),
       });
-      await panel.getByTestId("chats-channel").focus();
+      await general.focus();
       await page.keyboard.press("Enter");
       await expect(pageChannelView).toBeVisible();
       await waitForVisibleAnimations(page);
@@ -320,7 +318,12 @@ test("switching back to a chat tab shows what it showed, without loading lines",
       .getByTestId(editorTabPrefixPattern("tab://chats/channel/", true))
       .filter({ hasText: "Trip plan" });
 
-    await panel.getByTestId("chats-channel").filter({ hasText: "general" }).click();
+    await (
+      await openChatsView(page)
+    )
+      .getByTestId("chats-channel")
+      .filter({ hasText: "general" })
+      .click();
     await expect(channelView.getByTestId("chats-channel-title")).toHaveText("general");
     await channelView.getByTestId("chats-new-thread-composer").fill("Launch post");
     await channelView.getByTestId("chats-new-thread-composer").press("Enter");
@@ -552,7 +555,12 @@ test("Group Posts | Chat sits beside the Group title, Post Back names the Group,
       "true",
     );
 
-    await panel.getByTestId("chats-my-agent").filter({ hasText: "Nova" }).click();
+    await (
+      await openChatsView(page)
+    )
+      .getByTestId("chats-my-agent")
+      .filter({ hasText: "Nova" })
+      .click();
     await expect(channelView.getByTestId("chats-channel-title")).toHaveText("Nova");
     const laneComposer = channelView.getByTestId("chats-lane-composer");
     await laneComposer.fill("Check @[plan.md] before Friday.");
@@ -562,7 +570,7 @@ test("Group Posts | Chat sits beside the Group title, Post Back names the Group,
     );
     await page.getByRole("tab", { name: /Nova/ }).getByRole("button", { name: /Close/ }).click();
 
-    await page.getByTestId(activityPin("explorer")).click();
+    await openExplorerView(page);
     await explorerRow(page, "plan.md").click();
     await openAboutPanel(page);
     const about = page.getByTestId(desktopPins.aboutRail);
@@ -642,24 +650,25 @@ test("performance: channel-list first paint and composer send latency", async ()
     // Channel-list first paint: click-to-50-painted-rows measured inside the
     // page (rAF-polled), so harness polling/CDP overhead does not count
     // against the budget. Includes the lazy view chunk + the IPC round trip.
-    const firstPaintMs = await page.evaluate(
-      async (railSelector) => {
-        const chatsRailItem = document.querySelector<HTMLButtonElement>(railSelector);
-        if (!chatsRailItem) throw new Error("Chats rail item missing");
-        const start = performance.now();
-        chatsRailItem.click();
-        await new Promise<void>((resolve) => {
-          const check = () => {
-            const rows = document.querySelectorAll('[data-testid="chats-channel"]');
-            if (rows.length >= 50) return resolve();
-            requestAnimationFrame(check);
-          };
-          check();
-        });
-        return performance.now() - start;
-      },
-      `[data-testid="${activityPin("chats")}"]`,
-    );
+    // The sidebar's Chats All opens the Chats tab and its directory.
+    await expect(page.getByRole("region", { name: "Chats", exact: true })).toBeVisible();
+    const firstPaintMs = await page.evaluate(async () => {
+      const all = [
+        ...document.querySelectorAll<HTMLButtonElement>('section[aria-label="Chats"] button'),
+      ].find((button) => button.textContent?.trim() === "All");
+      if (!all) throw new Error("the sidebar's Chats All is missing");
+      const start = performance.now();
+      all.click();
+      await new Promise<void>((resolve) => {
+        const check = () => {
+          const rows = document.querySelectorAll('[data-testid="chats-channel"]');
+          if (rows.length >= 50) return resolve();
+          requestAnimationFrame(check);
+        };
+        check();
+      });
+      return performance.now() - start;
+    });
     await expect(page.getByTestId("chats-channel")).toHaveCount(50);
     console.log(
       `[perf] chats channel list first paint: ${firstPaintMs.toFixed(1)}ms (50 channels / 500 threads)`,

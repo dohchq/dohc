@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
-import { activityPin, editorTabTestId, settingsNavPin } from "../src/testPins";
+import { editorTabTestId, settingsNavPin } from "../src/testPins";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { ownerEnrollment } from "./helpers/engineDb";
@@ -21,6 +21,8 @@ import {
   revealExplorerPath,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
+  openSettings,
+  openSharingView,
 } from "./helpers/workspace";
 
 // A workspace member at Edit and the owner write in one document at the same
@@ -74,7 +76,7 @@ const HOST_MAX_DOCUMENTS = 64;
 const editor = (page: Page) => page.getByTestId("markdown-editor");
 
 async function setTheme(page: Page, theme: "Light" | "Dark") {
-  await page.getByTestId(activityPin("settings")).click();
+  await openSettings(page);
   await page.getByTestId(settingsNavPin("appearance")).click();
   await page.getByRole("radio", { name: theme, exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme.toLowerCase());
@@ -84,7 +86,7 @@ async function setTheme(page: Page, theme: "Light" | "Dark") {
 /** Starts connecting this desktop to the server from Settings, and opens the approval page. */
 async function connectAccount(desktop: LaunchedDesktopApp, approvalPage: Page, origin: string) {
   const page = desktop.page;
-  await page.getByTestId(activityPin("settings")).click();
+  await openSettings(page);
   await page.getByTestId(settingsNavPin("cloud")).click();
   await page.getByTestId("settings-cloud-connect").click();
   await expect(page.getByTestId("cloud-sync-panel")).toBeVisible();
@@ -92,9 +94,6 @@ async function connectAccount(desktop: LaunchedDesktopApp, approvalPage: Page, o
 }
 
 async function clickDocument(page: Page, path: string) {
-  if ((await page.getByTestId(activityPin("explorer")).getAttribute("aria-current")) !== "page") {
-    await page.getByTestId(activityPin("explorer")).click();
-  }
   await revealExplorerPath(page, path);
   await explorerRow(page, path).click();
 }
@@ -271,8 +270,7 @@ test("@members-live a member at Edit and the owner write in one document and eac
     await approveDesktop(memberPage, memberAccount);
     await expect(mine.getByTestId("settings-row-account")).toContainText(memberAccount.email);
     await mine.getByRole("button", { name: "Close settings", exact: true }).click();
-    if (!(await mine.getByTestId("sharing-view").isVisible()))
-      await mine.getByTestId(activityPin("sharing")).click();
+    await openSharingView(mine);
     await mine.getByTestId("sharing-lane-received").click();
     const received = mine.getByTestId("sharing-received-row").filter({ hasText: workspaceName });
     await expect(received.getByTestId("sharing-row-who")).toContainText("·", { timeout: 60_000 });

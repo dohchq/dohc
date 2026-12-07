@@ -1,4 +1,3 @@
-import { activityPin } from "../src/testPins";
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -30,7 +29,7 @@ test("a workspace shows engine moments and restores a file end-to-end", async ()
     // Wait for this fixture's startup capture before editing. The next moment
     // must arrive through capture.momentRecorded and the History refresh,
     // rather than through startup reconciliation.
-    await page.getByTestId(activityPin("history")).click();
+    await openHistoryView(page);
     await expect(
       page
         .locator('[data-testid="engine-moment-group"], [data-testid="engine-moment-open"]')

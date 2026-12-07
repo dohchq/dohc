@@ -19,8 +19,6 @@ afterEach(() => {
 function explorerProps(overrides: Partial<ExplorerProps> = {}): ExplorerProps {
   return {
     workspaceId: "workspace-1",
-    mode: "files",
-    onModeChange: vi.fn(),
     listed: true,
     files: [
       { path: "apps/reading-list/index.html", kind: "file" },
@@ -29,19 +27,13 @@ function explorerProps(overrides: Partial<ExplorerProps> = {}): ExplorerProps {
     folders: ["apps", "apps/reading-list"],
     editorGroups: [{ id: "group-1", tabs: [], activeTab: null, size: 1 }],
     activeEditorGroup: "group-1",
-    dirtyPaths: new Set(),
     shareView: null,
-    recoveryPaths: new Set(),
     expandedFolders: [],
     pinned: [],
-    openEditorsHeight: 180,
-    onOpenEditorsHeightChange: vi.fn(),
     newFolderRequest: null,
     onNewPage: vi.fn(),
     onOpenFile: vi.fn(),
     onActivateTab: vi.fn(),
-    onCloseTab: vi.fn(),
-    onCloseAllTabs: vi.fn(),
     onCollapseFolders: vi.fn(),
     onSetFolderExpanded: vi.fn(),
     onToggleFolder: vi.fn(),

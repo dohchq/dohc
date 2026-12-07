@@ -18,12 +18,7 @@ import {
   LazySitePreviewPage,
   LazyTransactionalCollection,
 } from "./shell/lazyViews";
-import {
-  parseAppViewId,
-  parseTab,
-  SHARING_VIEW_ID,
-  type ActivityViewId,
-} from "./workbench/workbenchState";
+import { parseTab } from "./workbench/workbenchState";
 
 export function preloadViewForPath(path: string): void {
   switch (fileKindForPath(path).displayKind) {
@@ -84,13 +79,6 @@ export function preloadViewForTab(tabPath: string): void {
 export function preloadRowView(path: string, collection: boolean): void {
   if (collection) void LazyCollectionPage.preload();
   else preloadViewForTab(path);
-}
-
-export function preloadSidebarView(view: ActivityViewId): void {
-  if (view === "chats") void LazyChatsView.preload();
-  else if (view === "graph") void LazyGraphView.preload();
-  else if (view === SHARING_VIEW_ID) void LazySharingView.preload();
-  else if (parseAppViewId(view) !== null) void LazySitePreviewPage.preload();
 }
 
 export function preloadAboutPanels(): void {

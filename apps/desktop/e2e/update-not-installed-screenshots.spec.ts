@@ -5,13 +5,13 @@ import { createServer, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { activityPin } from "../src/testPins";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
+  openSettings,
 } from "./helpers/workspace";
 
 // Screenshot harness (@ui-audit) for an update a person chose that dohc
@@ -119,7 +119,7 @@ test("@ui-audit an update a person chose that dohc opened without", async () => 
     await expect(retry).toBeFocused();
     await shoot(page, "02-toast-try-again-focused");
 
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     const line = page.getByTestId("desktop-updates-status");
     await expect(line).toHaveText(
       `dohc could not install version ${CHOSEN} and is still on version ${currentVersion}.`,

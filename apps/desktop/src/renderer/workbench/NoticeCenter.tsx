@@ -80,7 +80,6 @@ import {
   SYNC_UNCONFIRMED_ACCOUNT,
 } from "../cloudSyncWords";
 import { unjournalablePathMessages } from "../../workspaces/shareViewRecords";
-import { RailCountBadge } from "./ActivityBar";
 
 export type NoticeAction = {
   label: string;
@@ -1107,8 +1106,8 @@ const sharingDeclinedKey = (workspaceId: string, declined: SharingDeclined): str
 // A title bar host opens Notices downward, outside the title bar's drag region.
 export type NoticeHostPlacement = "rail" | "corner" | "titlebar";
 
-function inToastLayer(host: NoticeHostPlacement, stack: ReactElement): ReactNode {
-  return host === "rail" ? stack : createPortal(stack, document.body);
+function inToastLayer(portal: boolean, stack: ReactElement): ReactNode {
+  return portal ? createPortal(stack, document.body) : stack;
 }
 
 // Toasts sit above every dialog and its scrim (z-30, warning z-50), so a
@@ -1547,6 +1546,7 @@ export function NoticeCenter(props: {
   // Where the surface above mounts this center. Defaults to the workbench's
   // activity bar.
   host?: NoticeHostPlacement;
+  portal?: boolean;
   // Marks on the title bar's bell: an agent run in progress, and a conflict
   // waiting for review.
   agentRunning?: boolean;
@@ -1659,6 +1659,7 @@ export function NoticeCenter(props: {
   openRequest?: number;
 }) {
   const host: NoticeHostPlacement = props.host ?? "rail";
+  const portal = host !== "rail" && (props.portal ?? true);
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (props.openRequest) setOpen(true);
@@ -2735,7 +2736,7 @@ export function NoticeCenter(props: {
       {open
         ? null
         : inToastLayer(
-            host,
+            portal,
             <div
               ref={toastsRef}
               data-testid="notice-toasts"
@@ -3044,7 +3045,7 @@ export function NoticeCenter(props: {
 
       {open
         ? inToastLayer(
-            host,
+            portal,
             <div
               ref={centerRef}
               data-focus-surface="notices"
@@ -3461,7 +3462,14 @@ export function NoticeCenter(props: {
           strokeWidth={host === "titlebar" ? 1.8 : 1.9}
           aria-hidden
         />
-        <RailCountBadge count={count} />
+        {count > 0 ? (
+          <span
+            aria-hidden
+            className="pointer-events-none absolute right-px top-px inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-ink px-1 text-[10px] font-semibold leading-none tabular-nums text-bg"
+          >
+            {count > 9 ? "9+" : count}
+          </span>
+        ) : null}
         {props.hasConflict ? (
           <span
             data-testid="notice-conflict-dot"

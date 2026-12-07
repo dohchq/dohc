@@ -7,10 +7,10 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   explorerRow,
-  openExplorerHome,
   openWorkspaceFromFirstRun,
   seedWorkspaceManifest,
   writeWorkspaceFiles,
+  openExplorerView,
 } from "./helpers/workspace";
 
 // Screenshot harness (@ui-audit) for a Collection at each size: empty, one
@@ -127,11 +127,10 @@ test("@ui-audit a Collection empty, with one record, with many, and with long na
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
     // The seeded manifest names no computer for the Collections, so keep them here.
-    await openExplorerHome(page);
+    await openExplorerView(page);
     const collections = page.getByRole("region", { name: "Collections", exact: true });
     await collections.getByRole("button", { name: "Use this computer", exact: true }).click();
     await expect(collections.getByTestId("collections-refusal")).toBeHidden();
-    await page.getByTestId("explorer-mode-files").click();
 
     const view = (name: string) =>
       page.getByTestId("collection-view-switcher").getByRole("button", { name, exact: true });

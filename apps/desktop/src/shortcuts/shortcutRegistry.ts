@@ -93,6 +93,7 @@ export const SHORTCUTS = {
     accelerators: ["CommandOrControl+Shift+P", "CommandOrControl+K"],
   },
   "quick-open": { owner: "shell", accelerators: ["CommandOrControl+P"] },
+  "show-search": { owner: "shell", accelerators: ["CommandOrControl+Shift+F"] },
   "new-file": { owner: "shell", accelerators: ["CommandOrControl+N"] },
   "quick-capture": { owner: "shell", accelerators: ["CommandOrControl+Shift+N"] },
   settings: { owner: "shell", accelerators: ["CommandOrControl+,"] },

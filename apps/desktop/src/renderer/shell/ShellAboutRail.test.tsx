@@ -145,7 +145,7 @@ describe("About rail (right side)", () => {
     await screen.findByTestId("tab-b.md");
     expect(screen.queryByTestId("about-rail")).toBeNull();
 
-    await user.click(screen.getByTestId("activity-search"));
+    await user.click(screen.getByTestId("sidebar-search-toggle"));
     await user.type(screen.getByTestId("search-input"), "pricing");
     await waitFor(() => expect(bridge.searchWorkspace).toHaveBeenCalled());
     const { searchId } = bridge.searchWorkspace.mock.calls.at(-1)![0];

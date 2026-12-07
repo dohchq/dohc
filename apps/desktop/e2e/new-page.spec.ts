@@ -87,7 +87,6 @@ test("text, Enter, Backspace and a paste typed right after the title's Enter lan
       "data-active",
       "true",
     );
-    await expect(page.getByTestId("open-editor-row")).toHaveText("Lisbon");
     await expectSettledFile(
       page,
       temp,
@@ -97,20 +96,16 @@ test("text, Enter, Backspace and a paste typed right after the title's Enter lan
   });
 });
 
-test("the tab and Open editors follow the title as it is typed", async () => {
+test("the tab follows the title as it is typed", async () => {
   await withDesktop([], async (page) => {
     const tab = page.getByTestId("editor-tabs").getByRole("tab");
-    const openEditor = page.getByTestId("open-editor-row");
     await openNewPage(page);
     await expect(tab).toHaveText("Untitled");
-    await expect(openEditor).toHaveText("Untitled");
     await page.keyboard.type("Lisbon");
     await expect(tab).toHaveText("Lisbon");
-    await expect(openEditor).toHaveText("Lisbon");
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.press("Backspace");
     await expect(tab).toHaveText("Untitled");
-    await expect(openEditor).toHaveText("Untitled");
   });
 });
 

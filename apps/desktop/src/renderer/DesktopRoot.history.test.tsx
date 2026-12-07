@@ -64,7 +64,7 @@ it("remounts the shell when main activates B and keeps A's late history answer o
 
   // A's answers paint in A: the control that makes the absence below mean
   // something.
-  await user.click(await screen.findByTestId("activity-history"));
+  await user.click(await screen.findByTestId("sidebar-nav-history"));
   expect(await screen.findByText(A_CONTROL)).toBeTruthy();
   const shellA = screen.getByTestId("workspace-shell");
 
@@ -90,7 +90,7 @@ it("remounts the shell when main activates B and keeps A's late history answer o
     expect(shell.dataset.ready).toBe("true");
   });
   expect(shellA.isConnected).toBe(false);
-  await user.click(screen.getByTestId("activity-history"));
+  await user.click(screen.getByTestId("sidebar-nav-history"));
   expect(await screen.findByText(B_ONLY)).toBeTruthy();
   expect(screen.queryByText(A_CONTROL)).toBeNull();
 

@@ -3,7 +3,6 @@ import { sendCliRequest } from "@dohc/cli/client";
 import { CLI_PROTOCOL_VERSION } from "@dohc/cli/protocol";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { activityPin } from "../src/testPins";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import { waitForCliEndpoint } from "./helpers/dohcCli";
@@ -14,6 +13,7 @@ import {
   seedWorkspaceManifest,
   trustOpenWorkspace,
   type TempWorkspace,
+  openChatsView,
 } from "./helpers/workspace";
 
 const SHOT_DIR = process.env.UI_AUDIT_SHOT_DIR ?? "";
@@ -94,8 +94,7 @@ test("an agent's work report shows as the thread's Work card, which is its newes
     const main = page.locator("main");
     await openWorkspaceFromFirstRun(page, temp);
     await trustOpenWorkspace(desktop);
-    await page.getByTestId(activityPin("chats")).click();
-    await expect(page.getByTestId("chats-view")).toBeVisible();
+    await openChatsView(page);
     await page.getByTestId("chats-new-channel").click();
     await page.getByTestId("chats-new-channel-name").fill(GROUP);
     await page.getByTestId("chats-new-channel-name").press("Enter");

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "./DesktopWorkspaceShell.testSupport";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { deferred } from "../testing/deferred";
@@ -58,18 +58,22 @@ describe("Home across a sign-in", () => {
       .mockImplementationOnce(() => reopened.promise as never);
     renderShell(bridge);
     const user = userEvent.setup();
-    await user.click(await screen.findByTestId("activity-chats"));
+    const openChats = async () => {
+      const panel = await screen.findByTestId("side-panel");
+      await user.click(await within(panel).findByRole("button", { name: "All" }));
+    };
+    await screen.findByTestId("side-panel");
     announce("session-a", "changing");
     announce("session-a", "ready");
 
     announce("session-a", "changing");
-    await user.click(await screen.findByTestId("chats-feed-link"));
+    await openChats();
     expect(await screen.findByText("This computer's post")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Close Posts" }));
+    await user.click(screen.getByRole("button", { name: "Close Chats" }));
     await waitFor(() => expect(screen.queryByTestId("chats-personal-feed")).toBeNull());
     announce("session-a", "ready");
 
-    await user.click(screen.getByTestId("chats-feed-link"));
+    await openChats();
     await screen.findByTestId("chats-personal-feed");
     expect(screen.queryByText("This computer's post")).toBeNull();
     await act(async () => {

@@ -1,0 +1,863 @@
+import { Tooltip, useTooltip } from "@dohc/collection-views/tooltip";
+import {
+  ChevronRight,
+  Folder,
+  History,
+  House,
+  Laptop,
+  MoreHorizontal,
+  PinOff,
+  Plus,
+  Share2,
+  TriangleAlert,
+} from "lucide-react";
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
+import type { SitePackageInfo, WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import {
+  HELD_COLLECTIONS_REFUSALS,
+  KEEPABLE_COLLECTIONS_REFUSALS,
+  LASTING_COLLECTIONS_REFUSALS,
+  USE_THIS_COMPUTER,
+  type CollectionsRefusalRead,
+} from "../../ipc/errorWords";
+import { RetryRow, ROW_PRESS, SecondaryButton } from "../ui/controls";
+import { isContextMenuKey } from "../ui/keys";
+import { MENU_SEPARATOR, Menu, type MenuEntry } from "../ui/Menu";
+import { middleClick } from "../ui/middleClick";
+import { NavRow } from "./ChatNavRow";
+import type { ExplorerProps } from "./Explorer";
+import { collectionRows, type HomeGlyph, type HomeRowModel } from "./explorerHomeModel";
+import { navigateTree, type FlatRow } from "./file-tree-nav";
+import { pinnedAppInitial } from "./pinnedApps";
+import { TabGlyph } from "./tabGlyph";
+import { HISTORY_TAB_PATH, HOME_TAB_PATH, SHARING_TAB_PATH } from "./workbenchState";
+
+// The parts of the sidebar above and beside the workspace tree: the rows
+// that open dohc's own pages, Pinned, and the Collections band.
+
+const GLYPH_SIZE = 14;
+// A sidebar section's name, as Chats draws its own.
+const HEADING = "flex h-6 min-w-0 items-center px-1.5 text-[12px] font-medium text-ink";
+const HEADER_BUTTON =
+  "grid size-6 shrink-0 place-items-center rounded text-subtle group-hover:text-muted hover:bg-hover hover:text-ink";
+
+export function SidebarNav(props: {
+  activeTab: string | null;
+  onOpenHome?: () => void;
+  onOpenHistory?: () => void;
+  // Absent where this person cannot see sharing, such as a share view.
+  onOpenSharing?: () => void;
+  hasConflict: boolean;
+}) {
+  const icon = (Icon: typeof House) => (
+    <Icon size={14} aria-hidden className="shrink-0 text-muted" />
+  );
+  const rows: ReactNode[] = [];
+  if (props.onOpenHome)
+    rows.push(
+      <NavRow
+        key="home"
+        testId="sidebar-nav-home"
+        label="Home"
+        icon={icon(House)}
+        active={props.activeTab === HOME_TAB_PATH}
+        onClick={props.onOpenHome}
+        className={`rounded-md ${ROW_PRESS}`}
+      />,
+    );
+  if (props.onOpenHistory)
+    rows.push(
+      <NavRow
+        key="history"
+        testId="sidebar-nav-history"
+        label="History"
+        icon={icon(History)}
+        active={props.activeTab === HISTORY_TAB_PATH}
+        onClick={props.onOpenHistory}
+        className={`rounded-md ${ROW_PRESS}`}
+      />,
+    );
+  if (props.onOpenSharing)
+    rows.push(
+      <NavRow
+        key="sharing"
+        testId="sidebar-nav-sharing"
+        label="Sharing"
+        title={props.hasConflict ? "Sharing\nSync conflict" : undefined}
+        icon={icon(Share2)}
+        active={props.activeTab === SHARING_TAB_PATH}
+        onClick={props.onOpenSharing}
+        className={`rounded-md ${ROW_PRESS}`}
+        trailing={
+          props.hasConflict ? (
+            <span
+              data-testid="sidebar-sharing-conflict"
+              className="relative ml-auto size-1.5 shrink-0 rounded-full bg-danger"
+            >
+              <span className="sr-only">Sync conflict</span>
+            </span>
+          ) : null
+        }
+      />,
+    );
+  if (rows.length === 0) return null;
+  return <div className="flex shrink-0 flex-col px-1 pt-1">{rows}</div>;
+}
+
+// A pinned App's tile takes one of the identity hues, from its folder, so
+// the same App keeps its color across workspaces and restarts.
+const APP_TILE_HUES = [
+  "bg-hue-rust/15 text-hue-rust",
+  "bg-hue-amber/15 text-hue-amber",
+  "bg-hue-teal/15 text-hue-teal",
+  "bg-hue-blue/15 text-hue-blue",
+  "bg-hue-indigo/15 text-hue-indigo",
+  "bg-hue-plum/15 text-hue-plum",
+  "bg-hue-rose/15 text-hue-rose",
+] as const;
+
+export function appTileHue(root: string): string {
+  let hash = 0;
+  for (const char of root) hash = (hash * 31 + char.codePointAt(0)!) >>> 0;
+  return APP_TILE_HUES[hash % APP_TILE_HUES.length]!;
+}
+
+function RowGlyph({ glyph, tone }: { glyph: HomeGlyph; tone: string }) {
+  if (glyph.glyph === "folder")
+    return <Folder size={GLYPH_SIZE} aria-hidden className={`shrink-0 ${tone}`} />;
+  return <TabGlyph glyph={glyph.glyph} icon={glyph.icon} size={GLYPH_SIZE} className={tone} />;
+}
+
+type PinnedMenu = { key: string; at: { x: number; y: number }; keyboard: boolean };
+
+export function PinnedSection(props: {
+  rows: readonly HomeRowModel[];
+  activeTab: string | null;
+  onOpen: (row: HomeRowModel) => void;
+  onOpenBeside?: (path: string) => void;
+  onUnpin?: (pin: string) => void;
+}) {
+  const [menu, setMenu] = useState<PinnedMenu | null>(null);
+  const menuRow = menu ? props.rows.find((row) => row.key === menu.key) : undefined;
+  if (props.rows.length === 0) return null;
+  const items: MenuEntry[] = [];
+  if (menuRow) {
+    const { onOpenBeside, onUnpin } = props;
+    items.push({
+      id: "open",
+      label: "Open",
+      testId: "sidebar-pinned-open",
+      onSelect: () => props.onOpen(menuRow),
+    });
+    if (menuRow.open !== null && onOpenBeside) {
+      const open = menuRow.open;
+      items.push({
+        id: "open-beside",
+        label: "Open beside",
+        testId: "sidebar-pinned-open-beside",
+        onSelect: () => onOpenBeside(open),
+      });
+    }
+    if (menuRow.pin !== undefined && onUnpin) {
+      const pin = menuRow.pin;
+      items.push(MENU_SEPARATOR, {
+        id: "unpin",
+        label: "Unpin",
+        testId: "sidebar-pinned-unpin",
+        icon: <PinOff size={14} aria-hidden />,
+        onSelect: () => onUnpin(pin),
+      });
+    }
+  }
+  return (
+    <section aria-label="Pinned" data-testid="sidebar-pinned" className="shrink-0 px-1 pt-1">
+      <h3 className={`m-0 ${HEADING}`}>Pinned</h3>
+      <div className="max-h-[168px] overflow-y-auto">
+        {props.rows.map((row) => {
+          const app = row.glyph?.glyph === "app" ? row.menu?.path : undefined;
+          return (
+            <NavRow
+              key={row.key}
+              testId="sidebar-pinned-row"
+              data={{
+                "data-pin": row.pin ?? "",
+                ...(row.menu ? { "data-path": row.menu.path } : {}),
+              }}
+              label={row.label}
+              title={row.menu?.path ?? row.label}
+              active={row.open !== null && row.open === props.activeTab}
+              className={`rounded-md ${ROW_PRESS}`}
+              icon={
+                app !== undefined ? (
+                  <span
+                    aria-hidden
+                    data-testid="sidebar-pinned-app-tile"
+                    className={`grid size-4 shrink-0 place-items-center rounded-[4px] text-[10px] font-semibold leading-none ${appTileHue(app)}`}
+                  >
+                    {pinnedAppInitial(row.label)}
+                  </span>
+                ) : row.glyph ? (
+                  <RowGlyph glyph={row.glyph} tone="text-subtle" />
+                ) : null
+              }
+              onClick={() => props.onOpen(row)}
+              menuOpen={menu?.key === row.key}
+              onMenu={(at, keyboard) => setMenu({ key: row.key, at, keyboard })}
+            />
+          );
+        })}
+      </div>
+      {menu && menuRow ? (
+        <Menu
+          key={`${menu.key}:${menu.at.x}:${menu.at.y}`}
+          label={menuRow.label}
+          items={items}
+          at={menu.at}
+          fromKeyboard={menu.keyboard}
+          open
+          onOpenChange={(open) => {
+            if (!open) setMenu(null);
+          }}
+          menuTestId="sidebar-pinned-menu"
+        />
+      ) : null}
+    </section>
+  );
+}
+
+function SectionActions(props: { label: string; testId: string; items: readonly MenuEntry[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Menu
+      label={props.label}
+      items={props.items}
+      open={open}
+      onOpenChange={setOpen}
+      width={248}
+      trigger={(trigger) => (
+        <button
+          {...trigger}
+          type="button"
+          data-testid={props.testId}
+          aria-label={props.label}
+          title={props.label}
+          className={HEADER_BUTTON}
+        >
+          <MoreHorizontal size={13} aria-hidden />
+        </button>
+      )}
+    />
+  );
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+const EMPTY_GROUPS: ReadonlySet<string> = new Set();
+const NO_FOLDERS: ReadonlySet<string> = new Set();
+const MORE_KEY = "collections:more";
+
+// The workspace's Collections, above the tree: those kept in a dataset, which
+// the tree shows only as a folder or a file, and those kept in a folder.
+// Grouped by the App that uses them, with the section's own controls.
+export function CollectionsBand(props: {
+  explorer: ExplorerProps;
+  fileByPath: ReadonlyMap<string, WorkspaceFileEntry>;
+  activeTab: string | null;
+  onOpenTab: (path: string) => void;
+  // Main's menu for the row's folder.
+  onRowMenu: (row: HomeRowModel, event: MouseEvent) => void;
+  // Selects these paths in the tree, opening the folders that hold them.
+  onShowInTree: (paths: readonly string[]) => void;
+}) {
+  const { explorer, fileByPath } = props;
+  const apps = explorer.apps;
+  const appList = useMemo<readonly SitePackageInfo[]>(
+    () => (apps?.state.status === "ready" ? apps.state.apps : []),
+    [apps?.state],
+  );
+  const [open, setOpen] = useState(true);
+  const [collapsedGroups, setCollapsedGroups] = useState<{
+    workspaceId: string;
+    ids: ReadonlySet<string>;
+  }>(() => ({ workspaceId: explorer.workspaceId, ids: EMPTY_GROUPS }));
+  const collapsed =
+    collapsedGroups.workspaceId === explorer.workspaceId ? collapsedGroups.ids : EMPTY_GROUPS;
+  const collectionFolders = explorer.collectionFolders ?? NO_FOLDERS;
+  const collectionIcons = useMemo(() => {
+    const icons = new Map<string, string>();
+    for (const folder of collectionFolders) {
+      const icon =
+        fileByPath.get(`${folder}/collection.yaml`)?.icon ?? explorer.folderIcons?.get(folder);
+      if (icon) icons.set(folder, icon);
+    }
+    return icons;
+  }, [collectionFolders, explorer.folderIcons, fileByPath]);
+
+  const dataCollections = explorer.dataCollections;
+  const refusal = explorer.collectionsRefusal ?? null;
+  const unknown = refusal ? undefined : explorer.collectionsUnknown;
+  const groupBy = explorer.shareView ? "none" : (explorer.collectionsGroupBy ?? "app");
+  const count = (dataCollections?.length ?? 0) + collectionFolders.size;
+  const waitingForApps =
+    groupBy === "app" && apps?.state.status === "loading" && !refusal && !unknown && count > 0;
+  const rows = useMemo(
+    () =>
+      waitingForApps
+        ? []
+        : collectionRows(
+            dataCollections ?? [],
+            collectionFolders,
+            { groupBy, apps: appList, collapsedGroups: collapsed },
+            collectionIcons,
+          ),
+    [
+      waitingForApps,
+      dataCollections,
+      collectionFolders,
+      groupBy,
+      appList,
+      collapsed,
+      collectionIcons,
+    ],
+  );
+  const grouped = rows.some((row) => row.groupId !== undefined);
+  const more = refusal ? undefined : explorer.onMoreDataCollections;
+
+  const navRows = useMemo(() => {
+    const out: FlatRow[] = rows.map((row) => ({
+      fullPath: row.key,
+      isFolder: row.folder,
+      isExpanded: row.expanded,
+      depth: row.depth - 1,
+      parentPath: row.parentKey === "collections" ? null : row.parentKey,
+    }));
+    if (more)
+      out.push({
+        fullPath: MORE_KEY,
+        isFolder: false,
+        isExpanded: false,
+        depth: 0,
+        parentPath: null,
+      });
+    return out;
+  }, [rows, more]);
+  const rowByKey = useMemo(() => new Map(rows.map((row) => [row.key, row])), [rows]);
+
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const tabbableKey =
+    focusedKey !== null && (rowByKey.has(focusedKey) || focusedKey === MORE_KEY)
+      ? focusedKey
+      : (navRows[0]?.fullPath ?? null);
+  const rowRefs = useRef(new Map<string, HTMLElement>());
+  const registerRef = useCallback((key: string, element: HTMLElement | null) => {
+    if (element) rowRefs.current.set(key, element);
+    else rowRefs.current.delete(key);
+  }, []);
+  const pendingFocus = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const key = pendingFocus.current;
+    const element = key ? rowRefs.current.get(key) : undefined;
+    if (!element) return;
+    pendingFocus.current = null;
+    element.focus();
+  });
+  const focusKey = (key: string) => {
+    setFocusedKey(key);
+    const element = rowRefs.current.get(key);
+    if (element) element.focus();
+    else pendingFocus.current = key;
+  };
+
+  const workspaceId = explorer.workspaceId;
+  const toggleGroup = useCallback(
+    (groupId: string, expand?: boolean) =>
+      setCollapsedGroups((current) => {
+        const ids = current.workspaceId === workspaceId ? current.ids : EMPTY_GROUPS;
+        const isOpen = !ids.has(groupId);
+        if (expand === isOpen) return current;
+        const next = new Set(ids);
+        if (isOpen) next.add(groupId);
+        else next.delete(groupId);
+        return { workspaceId, ids: next };
+      }),
+    [workspaceId],
+  );
+
+  // Rows keep one callback each across renders and read these through it.
+  const live = useRef({ props, toggleGroup });
+  live.current = { props, toggleGroup };
+  const openRow = useCallback((row: HomeRowModel) => {
+    const { props: current, toggleGroup: toggle } = live.current;
+    if (row.groupId) {
+      toggle(row.groupId);
+      return;
+    }
+    if (row.open !== null) current.onOpenTab(row.open);
+    else if (row.fix) current.onShowInTree(row.fix);
+  }, []);
+  const onRowClick = useCallback(
+    (row: HomeRowModel) => {
+      setFocusedKey(row.key);
+      openRow(row);
+    },
+    [openRow],
+  );
+  const onRowMenu = useCallback((row: HomeRowModel, event: MouseEvent) => {
+    setFocusedKey(row.key);
+    if (row.menu) live.current.props.onRowMenu(row, event);
+    else {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, []);
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    const action = navigateTree(navRows, focusedKey, event.key);
+    if (!action) return;
+    event.preventDefault();
+    const row = rowByKey.get(action.path);
+    switch (action.kind) {
+      case "focus":
+        focusKey(action.path);
+        break;
+      case "expand":
+      case "collapse":
+        if (row?.groupId) toggleGroup(row.groupId, action.kind === "expand");
+        break;
+      case "toggle":
+      case "open":
+        if (action.path === MORE_KEY) more?.();
+        else if (row) openRow(row);
+        break;
+    }
+  };
+
+  const showBand =
+    count > 0 ||
+    !!explorer.onIncludeArchivedCollections ||
+    !!explorer.onRestoreCollection ||
+    !!refusal;
+  if (!showBand) return null;
+
+  const actions: MenuEntry[] = [];
+  if (
+    !refusal &&
+    !explorer.shareView &&
+    explorer.onCollectionsGroupByChange &&
+    (count > 0 || groupBy === "app")
+  ) {
+    actions.push({
+      id: "group-by-app",
+      label: "Group by app",
+      checked: groupBy === "app",
+      testId: "collections-group-by-app",
+      onSelect: () => explorer.onCollectionsGroupByChange?.(groupBy === "app" ? "none" : "app"),
+    });
+  }
+  if (!refusal && explorer.onIncludeArchivedCollections) {
+    const archived = explorer.includeArchivedCollections ?? false;
+    actions.push({
+      id: "archived",
+      label: "Show archived Collections",
+      checked: archived,
+      testId: "collections-show-archived",
+      onSelect: () => explorer.onIncludeArchivedCollections?.(!archived),
+    });
+  }
+  const commands =
+    !refusal &&
+    (!!explorer.onShowConnections || (!!explorer.onRestoreCollection && !explorer.shareView));
+  if (actions.length > 0 && commands) actions.push(MENU_SEPARATOR);
+  if (!refusal && explorer.onShowConnections) {
+    actions.push({
+      id: "connections",
+      label: "Show connections",
+      testId: "collections-connections",
+      onSelect: explorer.onShowConnections,
+    });
+  }
+  if (!refusal && explorer.onRestoreCollection && !explorer.shareView) {
+    actions.push({
+      id: "restore",
+      label: "Restore from recovery file…",
+      testId: "collections-restore",
+      onSelect: explorer.onRestoreCollection,
+    });
+  }
+
+  // A read on its way holds one row's height and says nothing, so the tree
+  // under it stays put and the band does not claim to be empty too soon.
+  const body = refusal ? (
+    <CollectionsRefusalRow
+      refusal={refusal}
+      onKeep={explorer.onKeepCollections}
+      onRetry={explorer.onRetryCollections}
+    />
+  ) : unknown === "failed" && explorer.onRetryCollections ? (
+    <RetryRow testId="collections-failed" onRetry={explorer.onRetryCollections} />
+  ) : unknown || waitingForApps ? (
+    <div aria-hidden className="h-7" />
+  ) : null;
+  const empty = !refusal && !unknown && !waitingForApps && !more && count === 0;
+  const countLabel = more
+    ? `${count} or more Collections`
+    : plural(count, "Collection", "Collections");
+
+  return (
+    <section data-testid="explorer-collections" aria-label="Collections" className="pb-2">
+      <header
+        data-testid="explorer-collections-header"
+        data-explorer-section-header="true"
+        className="group mx-1 flex h-6 items-center gap-1 rounded-md hover:bg-hover"
+      >
+        <button
+          type="button"
+          data-testid="explorer-collections-toggle"
+          aria-expanded={open}
+          onClick={() => setOpen((shown) => !shown)}
+          className="dohc-focus-row flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left dohc-section-label group-hover:text-muted"
+        >
+          <ChevronRight
+            size={12}
+            aria-hidden
+            className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
+          />
+          <span className="min-w-0 truncate">Collections</span>
+          {!refusal && count > 0 ? (
+            <span
+              aria-label={countLabel}
+              className="rounded bg-line/70 px-1.5 py-0.5 text-[10px] leading-none text-subtle"
+            >
+              {count}
+              {more ? "+" : null}
+            </span>
+          ) : null}
+        </button>
+        {actions.length > 0 ? (
+          <SectionActions
+            label="Collections actions"
+            testId="explorer-collections-actions"
+            items={actions}
+          />
+        ) : null}
+        {explorer.shareView ? null : (
+          <button
+            type="button"
+            data-testid="explorer-collections-add"
+            aria-label="New Collection"
+            title="New Collection"
+            onClick={() => explorer.onNewCollection("")}
+            className={HEADER_BUTTON}
+          >
+            <Plus size={13} aria-hidden />
+          </button>
+        )}
+      </header>
+      {open ? (
+        <>
+          {body ? <div className="px-1">{body}</div> : null}
+          {empty ? (
+            <p
+              data-testid="explorer-collections-empty"
+              className="m-0 px-3 py-1.5 text-[12px] leading-4 text-muted"
+            >
+              No Collections yet.
+            </p>
+          ) : null}
+          {navRows.length > 0 ? (
+            <ul aria-label="Collections" onKeyDown={onKeyDown} className="m-0 list-none p-0">
+              {rows.map((row) => (
+                <BandRow
+                  key={row.key}
+                  row={row}
+                  active={row.open !== null && row.open === props.activeTab}
+                  tabbable={tabbableKey === row.key}
+                  chevronSlot={grouped}
+                  registerRef={registerRef}
+                  onFocus={setFocusedKey}
+                  onPoint={explorer.onRowPointed}
+                  onClick={onRowClick}
+                  onOpen={openRow}
+                  onContextMenu={onRowMenu}
+                />
+              ))}
+              {more ? (
+                <li className="px-1">
+                  <button
+                    type="button"
+                    ref={(element) => registerRef(MORE_KEY, element)}
+                    data-band-key={MORE_KEY}
+                    data-testid="collections-more"
+                    tabIndex={tabbableKey === MORE_KEY ? 0 : -1}
+                    onFocus={() => setFocusedKey(MORE_KEY)}
+                    onClick={more}
+                    className="dohc-focus-row flex h-7 w-full items-center rounded-md px-2 text-left text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
+                  >
+                    Show more Collections
+                  </button>
+                </li>
+              ) : null}
+            </ul>
+          ) : null}
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+// One Collections row. Primitives and stable callbacks, so a focus change
+// re-renders only the rows it touches.
+const BandRow = memo(function BandRow(props: {
+  row: HomeRowModel;
+  active: boolean;
+  tabbable: boolean;
+  chevronSlot: boolean;
+  registerRef: (key: string, element: HTMLElement | null) => void;
+  onFocus: (key: string) => void;
+  onPoint?: (path: string, collection: boolean) => void;
+  onClick: (row: HomeRowModel) => void;
+  onOpen: (row: HomeRowModel) => void;
+  onContextMenu: (row: HomeRowModel, event: MouseEvent) => void;
+}) {
+  const { row, active } = props;
+  const [fixMenu, setFixMenu] = useState<"pointer" | "keyboard" | null>(null);
+  const rowButton = useRef<HTMLButtonElement | null>(null);
+  const rowBox = useRef<HTMLDivElement | null>(null);
+  // A cause takes its own line under the name, so the name never gives way
+  // to it. The first line keeps the row's 28px, so the mark stays on it.
+  const cause = row.unavailable ? row.detail : undefined;
+  const fill = active
+    ? "bg-selected font-medium text-ink"
+    : "text-muted hover:bg-hover hover:text-ink";
+  const tone = active ? "text-ink" : "text-subtle";
+  const point = () => {
+    if (row.open) props.onPoint?.(row.open, false);
+  };
+  return (
+    <li role="none" className="px-1">
+      <div
+        ref={rowBox}
+        className={`group relative flex items-center rounded-md transition-colors ${cause ? "" : "h-7"} ${fill}`}
+      >
+        <button
+          type="button"
+          ref={(element) => {
+            rowButton.current = element;
+            props.registerRef(row.key, element);
+          }}
+          data-band-key={row.key}
+          data-testid="collection-row"
+          data-path={row.menu?.path}
+          data-menu-kind={row.menu?.kind}
+          data-menu-object={row.menu?.object ? "true" : undefined}
+          data-dataset-id={row.menu?.dataCollection?.datasetId}
+          data-dataset-path={row.menu?.dataCollection?.datasetPath}
+          data-table-id={row.menu?.dataCollection?.tableId}
+          // The Explorer leaves the Menu key and Shift+F10 to a row with its own menu.
+          data-own-menu={row.fix ? "" : undefined}
+          aria-current={active ? "page" : undefined}
+          {...(row.folder ? { "aria-expanded": row.expanded } : {})}
+          title={
+            row.unavailable ??
+            (row.groupId?.startsWith("app:") ? row.groupId.slice(4) : row.menu?.path)
+          }
+          aria-disabled={row.unavailable && !row.fix ? true : undefined}
+          tabIndex={props.tabbable ? 0 : -1}
+          onPointerEnter={point}
+          onFocus={() => {
+            point();
+            props.onFocus(row.key);
+          }}
+          onClick={() => props.onClick(row)}
+          {...middleClick(row.open !== null ? () => props.onOpen(row) : undefined)}
+          onKeyDown={
+            row.fix
+              ? (event) => {
+                  if (!isContextMenuKey(event)) return;
+                  event.preventDefault();
+                  setFixMenu("keyboard");
+                }
+              : undefined
+          }
+          onContextMenu={(event) => {
+            props.onContextMenu(row, event);
+            // The browser's own event after the Menu key keeps the keyboard's open.
+            if (row.fix) setFixMenu((current) => current ?? "pointer");
+          }}
+          style={{ paddingLeft: 8 + (row.depth - 1) * 20, paddingRight: row.fix ? 32 : 8 }}
+          className={`dohc-focus-row min-w-0 flex-1 items-center rounded-md text-left text-[13px] ${
+            cause
+              ? `grid grid-rows-[28px_auto] gap-x-2 pb-1 ${props.chevronSlot ? "grid-cols-[auto_auto_minmax(0,1fr)]" : "grid-cols-[auto_minmax(0,1fr)]"}`
+              : "flex h-full gap-2"
+          }`}
+        >
+          {props.chevronSlot ? (
+            row.folder ? (
+              <ChevronRight
+                size={12}
+                aria-hidden
+                className={`-ml-0.5 w-4 shrink-0 text-subtle transition-transform ${row.expanded ? "rotate-90" : ""}`}
+              />
+            ) : (
+              <span aria-hidden className="-ml-0.5 w-4 shrink-0" />
+            )
+          ) : null}
+          {row.glyph ? <RowGlyph glyph={row.glyph} tone={tone} /> : null}
+          {/* A row with a cause keeps its sentence as the row's title, so its name has its own. */}
+          <span title={cause ? row.label : undefined} className="min-w-0 flex-auto truncate">
+            {row.label}
+          </span>
+          {row.detail ? (
+            <span
+              className={`min-w-0 truncate text-[12px] ${cause ? "col-[-2/-1] row-start-2 -mt-1 leading-4 text-warning" : "shrink-[999] text-subtle"}`}
+            >
+              {row.detail}
+            </span>
+          ) : null}
+        </button>
+        {row.fix ? (
+          <span className="absolute right-1 top-0.5 flex items-center">
+            <Menu
+              label={`More actions for ${row.label}`}
+              items={[
+                {
+                  id: "show-in-workspace",
+                  label: "Show in workspace",
+                  testId: "collection-row-show-in-workspace",
+                  onSelect: () => props.onClick(row),
+                },
+              ]}
+              open={fixMenu !== null}
+              fromKeyboard={fixMenu === "keyboard"}
+              // Under the cause line, so the list never covers what it acts on.
+              anchor={cause ? rowBox : undefined}
+              // Focus goes back to the row, where the arrows and Enter work.
+              onOpenChange={(shown) => {
+                setFixMenu(shown ? "pointer" : null);
+                if (!shown) rowButton.current?.focus();
+              }}
+              trigger={(trigger) => (
+                <button
+                  {...trigger}
+                  type="button"
+                  data-testid="collection-row-menu"
+                  aria-label={`More actions for ${row.label}`}
+                  title="More actions"
+                  tabIndex={-1}
+                  className="grid size-6 place-items-center rounded text-subtle opacity-0 hover:bg-hover hover:text-ink aria-expanded:opacity-100 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100"
+                >
+                  <MoreHorizontal size={13} aria-hidden />
+                </button>
+              )}
+            />
+          </span>
+        ) : null}
+      </div>
+    </li>
+  );
+});
+
+// A Collections row's mark and words. Given a `detail`, the words take focus
+// and show it as a tooltip on hover or keyboard focus. The row that holds
+// this is the `@container` the tooltip's width keeps within, so the sidebar
+// never scrolls sideways to show it.
+function CollectionsNote({
+  icon: Icon,
+  iconClassName,
+  words,
+  detail,
+}: {
+  icon: typeof Laptop;
+  iconClassName: string;
+  words: string;
+  detail: string | null;
+}) {
+  const tooltip = useTooltip();
+  return (
+    <p {...tooltip.hoverProps} className="relative m-0 flex gap-1.5 text-[12px] text-muted">
+      <Icon
+        size={12}
+        strokeWidth={1.9}
+        aria-hidden
+        className={`mt-0.5 shrink-0 ${iconClassName}`}
+      />
+      {detail === null ? (
+        <span className="wrap-anywhere">{words}</span>
+      ) : (
+        <>
+          <span {...tooltip.focusProps} tabIndex={0} className="wrap-anywhere rounded">
+            {words}
+          </span>
+          {/* 18px: the tooltip's padding and border, around these words. */}
+          <Tooltip {...tooltip.tooltipProps}>
+            <span className="block max-w-[calc(100cqw-18px)]">{detail}</span>
+          </Tooltip>
+        </>
+      )}
+    </p>
+  );
+}
+
+// The Collections band when this computer cannot use them: where they are,
+// or what went wrong, and the one step that helps. Where another computer
+// keeps them, the whole sentence is the row's tooltip, or the row itself
+// when main named no computer.
+export function CollectionsRefusalRow({
+  refusal,
+  onKeep,
+  onRetry,
+}: {
+  refusal: CollectionsRefusalRead;
+  onKeep?: () => void;
+  onRetry?: () => void;
+}) {
+  const held = HELD_COLLECTIONS_REFUSALS.includes(refusal.kind);
+  const named =
+    refusal.kind === "elsewhere" && refusal.computer !== null
+      ? refusal.computer
+      : refusal.kind === "joined"
+        ? "another computer"
+        : null;
+  const words =
+    refusal.kind === "unclaimed"
+      ? "Choose which computer keeps these Collections"
+      : named !== null
+        ? `On ${named}`
+        : refusal.words;
+  return (
+    <div
+      role="status"
+      data-testid="collections-refusal"
+      className="@container flex flex-col items-start gap-1.5 px-2 py-1"
+    >
+      <CollectionsNote
+        icon={held ? Laptop : TriangleAlert}
+        iconClassName={held ? "text-warning" : "text-danger"}
+        words={words}
+        detail={named === null ? null : refusal.words}
+      />
+      <div className="flex flex-wrap gap-1.5">
+        {KEEPABLE_COLLECTIONS_REFUSALS.includes(refusal.kind) && onKeep && (
+          <SecondaryButton data-testid="collections-keep-here" onClick={() => onKeep()}>
+            {USE_THIS_COMPUTER}
+          </SecondaryButton>
+        )}
+        {!LASTING_COLLECTIONS_REFUSALS.includes(refusal.kind) && onRetry && (
+          <SecondaryButton onClick={() => onRetry()}>Try again</SecondaryButton>
+        )}
+      </div>
+    </div>
+  );
+}

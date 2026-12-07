@@ -11,7 +11,7 @@ import {
   chatEditorTitle,
   threadHeading,
 } from "../shell/chatsNav";
-import { parseTab } from "./workbenchState";
+import { CHATS_TAB_PATH, parseTab } from "./workbenchState";
 import { PostFeedList } from "./PostFeedList";
 import { BookmarkAction, PollOptions, ThreadMessages } from "./ChatPosts";
 import { useMessageDelete } from "./messageDelete";
@@ -755,6 +755,10 @@ export function ChatsView(props: {
         (pageTarget.target.kind === "dm" || pageTarget.target.kind === "new")));
   // Page variant: cap the list-like surfaces at the thread column's width.
   const pageColumn = variant === "page" ? "mx-auto w-full max-w-[640px]" : "";
+  // Full Chats (tab://chats) mounts the directory rail beside Posts so Groups,
+  // invitations, direct messages, Agents, and Archived stay reachable without a
+  // separate left-rail Chats panel.
+  const showDirectory = variant === "page" && props.editorTabPath === CHATS_TAB_PATH;
   const initialNavRef = useRef(props.initialNav);
   const seededRef = useRef(false);
   const cachedListReread = useRef(false);
@@ -801,7 +805,7 @@ export function ChatsView(props: {
   const readHolds = useChatReadHolds();
   const { value: newest, retry: readNewest } = useWorkspaceQuery(useWorkspaceSession(), {
     key: `chats-newest-unread:${workspaceId}`,
-    manual: variant === "page",
+    manual: variant === "page" && !showDirectory,
     load: async () => {
       const at = nextChatRead();
       const { chats } = await bridge().listChatUnread({ workspaceId });
@@ -1868,9 +1872,9 @@ export function ChatsView(props: {
   }, [props.readRevision, props.threadRevision, refreshOverview]);
 
   useEffect(() => {
-    if (variant === "page") return;
+    if (variant === "page" && !showDirectory) return;
     return chatReadHolds().onSettled(workspaceId, () => void readNewest());
-  }, [readNewest, variant, workspaceId]);
+  }, [readNewest, showDirectory, variant, workspaceId]);
 
   useEffect(() => {
     if (settled) void readNewest();
@@ -2293,6 +2297,7 @@ export function ChatsView(props: {
       return;
     }
     if (nav.level === "feed") {
+      if (showDirectory) void refreshChannelBadges();
       void refreshPersonalFeed();
       return;
     }
@@ -2351,6 +2356,7 @@ export function ChatsView(props: {
     readWorked,
     refreshChannelBadges,
     refreshPersonalFeed,
+    showDirectory,
   ]);
   // The open post keeps the thread it opened with. When its first message is
   // deleted, the engine titles an untitled post "New chat", so the thread is
@@ -4890,6 +4896,216 @@ export function ChatsView(props: {
     </>
   );
 
+  // The Agents list's rule: a name to post as, and a runner that starts it.
+  // The row keeps one name while any agent exists, whether or not it's on.
+  const hasAgent = (props.agentSetup?.agents.length ?? 0) > 0;
+  const renderDirectoryNav = () => (
+    <nav aria-label="Chat" className="flex flex-col pb-3">
+      <NavRow
+        testId="chats-feed-link"
+        active={showDirectory ? nav.level === "feed" : props.selectedNav?.level === "feed"}
+        onClick={() => openConversation({ level: "feed" })}
+        icon={<Newspaper size={15} strokeWidth={1.9} aria-hidden className="shrink-0 text-muted" />}
+        label="Posts"
+        className="mt-2"
+      />
+      <div className="group mt-4 flex h-6 items-center pl-3 pr-2">
+        <SectionLabel as="p" data-testid="chats-channels-heading" className="min-w-0 flex-1">
+          Groups
+        </SectionLabel>
+        {createsGroups ? (
+          <SectionActionButton
+            testId="chats-new-channel"
+            label="New Group"
+            onClick={() => setCreatingGroup(true)}
+          >
+            <Plus size={12} aria-hidden />
+          </SectionActionButton>
+        ) : null}
+      </div>
+      {activeGroups.length > 0 ? (
+        <ul className="m-0 list-none p-0">
+          {activeGroups.map((channel) => groupRow(channel, false))}
+        </ul>
+      ) : (
+        <p
+          data-testid="chats-channels-empty"
+          className="m-0 px-3 py-1.5 text-[12px] leading-4 text-muted"
+        >
+          No Groups yet.
+        </p>
+      )}
+      {receivedNotJoined.length > 0 || shareReadFailure !== null ? (
+        <div data-testid="chats-shared-with-you">
+          <SectionLabel as="p" className="mt-4 flex h-6 items-center px-3">
+            Shared with you
+          </SectionLabel>
+          {/* The section stays even with nothing to list. Hiding it on an
+              unreadable listing was the whole of #618: the invitations
+              vanished with no copy anywhere saying dohc could not read
+              them. */}
+          {shareReadFailure ? (
+            <ShareReadFailureNotice
+              testId="chats-shares-unreadable"
+              failure={shareReadFailure}
+              stale={receivedNotJoined.length > 0}
+              onRetry={() => void refreshShares()}
+            />
+          ) : null}
+          <ul className="m-0 list-none p-0">
+            {receivedNotJoined.map((row) => (
+              <li
+                key={row.shareId}
+                aria-current={markedInvitation?.shareId === row.shareId ? "true" : undefined}
+                className={`mx-1 flex min-h-8 items-center gap-2 rounded-md px-2 py-1${markedInvitation?.shareId === row.shareId ? " bg-selected" : ""}`}
+              >
+                <ShareRowMark shareId={row.shareId} report={reportRow} />
+                <Users size={15} strokeWidth={1.9} aria-hidden className="shrink-0 text-muted" />
+                <div
+                  className="min-w-0 flex-1"
+                  title={`${row.subjectName ?? "Untitled Group"} · ${shareSenderLabel(row.sharerName, row.granterEmail)}`}
+                >
+                  <div className="truncate text-[13px] text-ink">
+                    {row.subjectName ?? "Untitled Group"}
+                    <span className="sr-only"> · </span>
+                  </div>
+                  <ShareSender name={row.sharerName} email={row.granterEmail} />
+                </div>
+                <span className="shrink-0 text-[12px] text-muted">
+                  {shareAccessLabel(row.access)}
+                </span>
+                <button
+                  type="button"
+                  data-testid="chats-join-shared"
+                  data-invitation={row.shareId}
+                  disabled={joiningShareId !== null}
+                  onClick={() => void joinShared(row.shareId)}
+                  className="h-6 shrink-0 cursor-pointer rounded border border-line px-2 text-[12px] text-muted hover:bg-hover hover:text-ink disabled:cursor-default disabled:opacity-50"
+                >
+                  {joiningShareId === row.shareId ? "Joining…" : "Join"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {/* Direct messages belong to the account, so every workspace lists them. */}
+      <DirectPeopleSection
+        selectedConversationId={selectedConversationId}
+        onOpen={(conversationId, title) =>
+          openConversation({ level: "direct", conversationId, title })
+        }
+        // New message picks from this workspace's members. Once the membership ended,
+        // the server lists none to this account, so only the existing conversations stay.
+        {...(props.joinedWorkspace?.ended
+          ? {}
+          : { onNew: () => openConversation({ level: "direct-new" }) })}
+        onError={props.onError}
+        onClearError={props.onClearError}
+        serverNamed={props.serverNamed}
+      />
+      {/* Agents cannot run in a joined workspace yet, so it lists none. */}
+      {!inJoinedWorkspace &&
+      (agentChats.length > 0 || props.userSettings || otherAgents.length > 0) ? (
+        <section data-testid="chats-my-agent-section" aria-label="Agents">
+          <SectionLabel as="p" className="mt-4 flex h-6 items-center px-3">
+            Agents
+          </SectionLabel>
+          {activeAgentChats.map((channel) => agentRow(channel, false))}
+          {otherAgents.length > 0 ? (
+            <ul data-testid="chats-other-agents" className="m-0 list-none p-0">
+              {otherAgents.map((agent) => (
+                <li key={agent.key}>
+                  <NavRow
+                    testId="chats-other-agent"
+                    data={{ "data-owner": agent.owner }}
+                    active={false}
+                    onClick={agent.open}
+                    icon={
+                      <ChatAvatar
+                        presentation={neutralPresentation}
+                        name={agent.label}
+                        kind="agent"
+                        size="strip"
+                      />
+                    }
+                    label={agent.label}
+                    labelTestId="chats-other-agent-name"
+                    muted
+                    trailing={
+                      <span className="max-w-[50%] shrink-0 truncate text-[12px] tabular-nums text-muted">
+                        via {agent.owner}
+                      </span>
+                    }
+                  />
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {props.userSettings && (hasAgent ? props.onSetupAgent : props.onAddAgent) ? (
+            <button
+              type="button"
+              data-testid={hasAgent ? "chats-manage-agent" : "chats-add-agent-open"}
+              onClick={() => (hasAgent ? props.onSetupAgent?.() : props.onAddAgent?.())}
+              className="dohc-focus-row mx-1 flex h-7 w-[calc(100%-0.5rem)] cursor-pointer items-center gap-2 rounded-md px-2 text-[12px] text-muted transition-colors duration-75 hover:bg-hover hover:text-ink"
+            >
+              {hasAgent ? (
+                <>
+                  <AgentGlyph size={13} aria-hidden className="shrink-0 text-subtle" />
+                  Manage agents
+                </>
+              ) : (
+                <>
+                  <Plus size={13} aria-hidden className="shrink-0 text-subtle" />
+                  Add an agent
+                </>
+              )}
+            </button>
+          ) : null}
+        </section>
+      ) : null}
+      {archivedCount > 0 ? (
+        <section data-testid="chats-archived-section" aria-label="Archived">
+          <button
+            type="button"
+            data-testid="chats-archived-toggle"
+            aria-expanded={archiveOpen}
+            onClick={() => setArchiveOpen((open) => !open)}
+            className="dohc-focus-row mx-1 mt-4 flex h-8 w-[calc(100%-0.5rem)] cursor-pointer items-center gap-2 rounded-md px-2 text-left transition-colors duration-75 hover:bg-hover"
+          >
+            <Archive size={15} strokeWidth={1.9} aria-hidden className="shrink-0 text-muted" />
+            <span
+              className={`min-w-0 flex-1 truncate text-[13px] ${archivedUnread > 0 ? "font-medium text-ink" : "text-muted"}`}
+            >
+              Archived
+            </span>
+            {archivedUnread > 0 ? (
+              <UnreadPill count={archivedUnread} tone="quiet" testId="chats-archived-unread" />
+            ) : (
+              <span
+                data-testid="chats-archived-count"
+                className="shrink-0 text-[12px] tabular-nums text-subtle"
+              >
+                {archivedCount}
+              </span>
+            )}
+            {archiveOpen ? (
+              <ChevronDown size={13} aria-hidden className="shrink-0 text-subtle" />
+            ) : (
+              <ChevronRight size={13} aria-hidden className="shrink-0 text-subtle" />
+            )}
+          </button>
+          {archiveOpen ? (
+            <ul data-testid="chats-archived-list" className="m-0 list-none p-0">
+              {renderArchivedRows()}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
+      {otherWorkspacesSection}
+    </nav>
+  );
+
   if (nav.level === "feed") {
     const feedRetry = personalFeedFailed ? (
       <RetryRow testId="chats-feed-retry" onRetry={personalFeedFailed.retry}>
@@ -4937,12 +5153,12 @@ export function ChatsView(props: {
         ) : null}
       </>
     );
-    return (
+    const feedPane = (
       <div
         data-testid="chats-personal-feed"
         data-variant={variant}
-        className="flex min-h-0 flex-1 flex-col"
-        onKeyDownCapture={onKeyDownCapture}
+        className="flex min-h-0 min-w-0 flex-1 flex-col"
+        onKeyDownCapture={showDirectory ? undefined : onKeyDownCapture}
       >
         <ChatHeader
           label="Posts"
@@ -4951,7 +5167,7 @@ export function ChatsView(props: {
           icon={<Newspaper size={14} aria-hidden className="shrink-0 text-subtle" />}
           trailing={variant === "page" ? feedActions : undefined}
         />
-        {variant === "page" && archiveOpen && archivedCount > 0 ? (
+        {variant === "page" && !showDirectory && archiveOpen && archivedCount > 0 ? (
           <div className="shrink-0 border-b border-line">
             <nav aria-label="Archived" className={pageColumn}>
               <ul
@@ -4974,13 +5190,15 @@ export function ChatsView(props: {
             ) : (
               <div className="flex flex-1 py-12">
                 <EmptyState picture={EMPTY_ART.posts} title="No posts in your Groups yet.">
-                  <SecondaryButton
-                    data-testid="chats-feed-empty-groups"
-                    size="compact"
-                    onClick={variant === "page" ? props.onOpenNavigator : goBack}
-                  >
-                    Open Groups
-                  </SecondaryButton>
+                  {showDirectory ? null : (
+                    <SecondaryButton
+                      data-testid="chats-feed-empty-groups"
+                      size="compact"
+                      onClick={variant === "page" ? props.onOpenNavigator : goBack}
+                    >
+                      Open Groups
+                    </SecondaryButton>
+                  )}
                 </EmptyState>
               </div>
             )
@@ -5248,6 +5466,21 @@ export function ChatsView(props: {
             );
           }}
         />
+        {showDirectory ? null : chatOverlays}
+      </div>
+    );
+    if (!showDirectory) return feedPane;
+    return (
+      <div className="flex min-h-0 flex-1" onKeyDownCapture={onKeyDownCapture}>
+        <div
+          ref={viewRef}
+          data-testid="chats-view"
+          data-variant={variant}
+          className="flex w-56 max-w-[42%] shrink-0 flex-col overflow-y-auto border-r border-line"
+        >
+          {renderDirectoryNav()}
+        </div>
+        {feedPane}
         {chatOverlays}
       </div>
     );
@@ -5539,10 +5772,6 @@ export function ChatsView(props: {
       </div>
     );
   }
-
-  // The Agents list's rule: a name to post as, and a runner that starts it.
-  // The row keeps one name while any agent exists, whether or not it's on.
-  const hasAgent = (props.agentSetup?.agents.length ?? 0) > 0;
 
   if (nav.level === "channel") {
     const channelJoined = joinedFor(nav.channel);
@@ -6176,219 +6405,7 @@ export function ChatsView(props: {
       className="flex min-h-0 flex-1 flex-col"
       onKeyDownCapture={onKeyDownCapture}
     >
-      <div className={`min-h-0 flex-1 overflow-y-auto ${pageColumn}`}>
-        <nav aria-label="Chat" className="flex flex-col pb-3">
-          <NavRow
-            testId="chats-feed-link"
-            active={props.selectedNav?.level === "feed"}
-            onClick={() => openConversation({ level: "feed" })}
-            icon={
-              <Newspaper size={15} strokeWidth={1.9} aria-hidden className="shrink-0 text-muted" />
-            }
-            label="Posts"
-            className="mt-2"
-          />
-          <div className="group mt-4 flex h-6 items-center pl-3 pr-2">
-            <SectionLabel as="p" data-testid="chats-channels-heading" className="min-w-0 flex-1">
-              Groups
-            </SectionLabel>
-            {createsGroups ? (
-              <SectionActionButton
-                testId="chats-new-channel"
-                label="New Group"
-                onClick={() => setCreatingGroup(true)}
-              >
-                <Plus size={12} aria-hidden />
-              </SectionActionButton>
-            ) : null}
-          </div>
-          {activeGroups.length > 0 ? (
-            <ul className="m-0 list-none p-0">
-              {activeGroups.map((channel) => groupRow(channel, false))}
-            </ul>
-          ) : (
-            <p
-              data-testid="chats-channels-empty"
-              className="m-0 px-3 py-1.5 text-[12px] leading-4 text-muted"
-            >
-              No Groups yet.
-            </p>
-          )}
-          {receivedNotJoined.length > 0 || shareReadFailure !== null ? (
-            <div data-testid="chats-shared-with-you">
-              <SectionLabel as="p" className="mt-4 flex h-6 items-center px-3">
-                Shared with you
-              </SectionLabel>
-              {/* The section stays even with nothing to list. Hiding it on an
-                  unreadable listing was the whole of #618: the invitations
-                  vanished with no copy anywhere saying dohc could not read
-                  them. */}
-              {shareReadFailure ? (
-                <ShareReadFailureNotice
-                  testId="chats-shares-unreadable"
-                  failure={shareReadFailure}
-                  stale={receivedNotJoined.length > 0}
-                  onRetry={() => void refreshShares()}
-                />
-              ) : null}
-              <ul className="m-0 list-none p-0">
-                {receivedNotJoined.map((row) => (
-                  <li
-                    key={row.shareId}
-                    aria-current={markedInvitation?.shareId === row.shareId ? "true" : undefined}
-                    className={`mx-1 flex min-h-8 items-center gap-2 rounded-md px-2 py-1${markedInvitation?.shareId === row.shareId ? " bg-selected" : ""}`}
-                  >
-                    <ShareRowMark shareId={row.shareId} report={reportRow} />
-                    <Users
-                      size={15}
-                      strokeWidth={1.9}
-                      aria-hidden
-                      className="shrink-0 text-muted"
-                    />
-                    <div
-                      className="min-w-0 flex-1"
-                      title={`${row.subjectName ?? "Untitled Group"} · ${shareSenderLabel(row.sharerName, row.granterEmail)}`}
-                    >
-                      <div className="truncate text-[13px] text-ink">
-                        {row.subjectName ?? "Untitled Group"}
-                        <span className="sr-only"> · </span>
-                      </div>
-                      <ShareSender name={row.sharerName} email={row.granterEmail} />
-                    </div>
-                    <span className="shrink-0 text-[12px] text-muted">
-                      {shareAccessLabel(row.access)}
-                    </span>
-                    <button
-                      type="button"
-                      data-testid="chats-join-shared"
-                      data-invitation={row.shareId}
-                      disabled={joiningShareId !== null}
-                      onClick={() => void joinShared(row.shareId)}
-                      className="h-6 shrink-0 cursor-pointer rounded border border-line px-2 text-[12px] text-muted hover:bg-hover hover:text-ink disabled:cursor-default disabled:opacity-50"
-                    >
-                      {joiningShareId === row.shareId ? "Joining…" : "Join"}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-          {/* Direct messages belong to the account, so every workspace lists them. */}
-          <DirectPeopleSection
-            selectedConversationId={selectedConversationId}
-            onOpen={(conversationId, title) =>
-              openConversation({ level: "direct", conversationId, title })
-            }
-            // New message picks from this workspace's members. Once the membership ended,
-            // the server lists none to this account, so only the existing conversations stay.
-            {...(props.joinedWorkspace?.ended
-              ? {}
-              : { onNew: () => openConversation({ level: "direct-new" }) })}
-            onError={props.onError}
-            onClearError={props.onClearError}
-            serverNamed={props.serverNamed}
-          />
-          {/* Agents cannot run in a joined workspace yet, so it lists none. */}
-          {!inJoinedWorkspace &&
-          (agentChats.length > 0 || props.userSettings || otherAgents.length > 0) ? (
-            <section data-testid="chats-my-agent-section" aria-label="Agents">
-              <SectionLabel as="p" className="mt-4 flex h-6 items-center px-3">
-                Agents
-              </SectionLabel>
-              {activeAgentChats.map((channel) => agentRow(channel, false))}
-              {otherAgents.length > 0 ? (
-                <ul data-testid="chats-other-agents" className="m-0 list-none p-0">
-                  {otherAgents.map((agent) => (
-                    <li key={agent.key}>
-                      <NavRow
-                        testId="chats-other-agent"
-                        data={{ "data-owner": agent.owner }}
-                        active={false}
-                        onClick={agent.open}
-                        icon={
-                          <ChatAvatar
-                            presentation={neutralPresentation}
-                            name={agent.label}
-                            kind="agent"
-                            size="strip"
-                          />
-                        }
-                        label={agent.label}
-                        labelTestId="chats-other-agent-name"
-                        muted
-                        trailing={
-                          <span className="max-w-[50%] shrink-0 truncate text-[12px] tabular-nums text-muted">
-                            via {agent.owner}
-                          </span>
-                        }
-                      />
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-              {props.userSettings && (hasAgent ? props.onSetupAgent : props.onAddAgent) ? (
-                <button
-                  type="button"
-                  data-testid={hasAgent ? "chats-manage-agent" : "chats-add-agent-open"}
-                  onClick={() => (hasAgent ? props.onSetupAgent?.() : props.onAddAgent?.())}
-                  className="dohc-focus-row mx-1 flex h-7 w-[calc(100%-0.5rem)] cursor-pointer items-center gap-2 rounded-md px-2 text-[12px] text-muted transition-colors duration-75 hover:bg-hover hover:text-ink"
-                >
-                  {hasAgent ? (
-                    <>
-                      <AgentGlyph size={13} aria-hidden className="shrink-0 text-subtle" />
-                      Manage agents
-                    </>
-                  ) : (
-                    <>
-                      <Plus size={13} aria-hidden className="shrink-0 text-subtle" />
-                      Add an agent
-                    </>
-                  )}
-                </button>
-              ) : null}
-            </section>
-          ) : null}
-          {archivedCount > 0 ? (
-            <section data-testid="chats-archived-section" aria-label="Archived">
-              <button
-                type="button"
-                data-testid="chats-archived-toggle"
-                aria-expanded={archiveOpen}
-                onClick={() => setArchiveOpen((open) => !open)}
-                className="dohc-focus-row mx-1 mt-4 flex h-8 w-[calc(100%-0.5rem)] cursor-pointer items-center gap-2 rounded-md px-2 text-left transition-colors duration-75 hover:bg-hover"
-              >
-                <Archive size={15} strokeWidth={1.9} aria-hidden className="shrink-0 text-muted" />
-                <span
-                  className={`min-w-0 flex-1 truncate text-[13px] ${archivedUnread > 0 ? "font-medium text-ink" : "text-muted"}`}
-                >
-                  Archived
-                </span>
-                {archivedUnread > 0 ? (
-                  <UnreadPill count={archivedUnread} tone="quiet" testId="chats-archived-unread" />
-                ) : (
-                  <span
-                    data-testid="chats-archived-count"
-                    className="shrink-0 text-[12px] tabular-nums text-subtle"
-                  >
-                    {archivedCount}
-                  </span>
-                )}
-                {archiveOpen ? (
-                  <ChevronDown size={13} aria-hidden className="shrink-0 text-subtle" />
-                ) : (
-                  <ChevronRight size={13} aria-hidden className="shrink-0 text-subtle" />
-                )}
-              </button>
-              {archiveOpen ? (
-                <ul data-testid="chats-archived-list" className="m-0 list-none p-0">
-                  {renderArchivedRows()}
-                </ul>
-              ) : null}
-            </section>
-          ) : null}
-          {otherWorkspacesSection}
-        </nav>
-      </div>
+      <div className={`min-h-0 flex-1 overflow-y-auto ${pageColumn}`}>{renderDirectoryNav()}</div>
       {chatOverlays}
     </div>
   );

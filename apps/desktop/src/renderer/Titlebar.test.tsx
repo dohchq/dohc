@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { desktopPins } from "../testPins";
 import { RestrictedModeIndicator } from "./RestrictedMode";
 import { Titlebar, workspaceName } from "./Titlebar";
 import type { Workspace } from "./DesktopWorkspaceShell";
@@ -428,6 +429,46 @@ describe("Titlebar", () => {
 
     expect(screen.getByTestId("titlebar-primary-sidebar")).toBeTruthy();
     expect(screen.queryByTestId("titlebar-about-sidebar")).toBeNull();
+  });
+
+  it("orders the update, Notices, Settings, and layout controls in the right group", () => {
+    const onOpenSettings = vi.fn();
+    render(
+      <Titlebar
+        update={<button type="button">Update dohc</button>}
+        notices={<button type="button">Notices</button>}
+        onOpenSettings={onOpenSettings}
+        settingsShortcut="Ctrl+,"
+        primarySidebar={{ visible: true, onToggle: vi.fn() }}
+        aboutSidebar={{ visible: false, onToggle: vi.fn() }}
+      />,
+    );
+
+    const group = screen.getByTestId("titlebar-right-group");
+    const buttons = within(group).getAllByRole("button");
+    expect(
+      buttons.map((button) => button.getAttribute("aria-label") ?? button.textContent),
+    ).toEqual(["Update dohc", "Notices", "Settings", "Show or hide sidebar", "Show or hide About"]);
+    const settings = screen.getByTestId(desktopPins.titlebarSettings);
+    expect(settings).toBe(buttons[2]);
+    expect(settings.closest("[inert]")).toBeNull();
+    expect(settings.classList.contains("titlebar-no-drag")).toBe(true);
+    expect(settings.classList.contains("size-7")).toBe(true);
+    expect(settings.title).toBe("Settings (Ctrl+,)");
+    fireEvent.click(settings);
+    expect(onOpenSettings).toHaveBeenCalledOnce();
+  });
+
+  it("shows a Settings-only right group with a tooltip without a shortcut", () => {
+    render(<Titlebar onOpenSettings={vi.fn()} />);
+    const group = screen.getByTestId("titlebar-right-group");
+    expect(within(group).getByRole("button", { name: "Settings" }).title).toBe("Settings");
+  });
+
+  it("shows a Notices-only right group", () => {
+    render(<Titlebar notices={<button type="button">Notices</button>} />);
+    const group = screen.getByTestId("titlebar-right-group");
+    expect(within(group).getByRole("button", { name: "Notices" })).toBeTruthy();
   });
 
   it("triggers onIntent on pointer enter and focus for layout toggles", () => {

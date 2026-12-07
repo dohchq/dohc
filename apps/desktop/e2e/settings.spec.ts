@@ -1,11 +1,5 @@
 import { holdSystemClipboard } from "./helpers/systemClipboard";
-import {
-  desktopPins,
-  activityPin,
-  editorTabTestId,
-  settingsNavPin,
-  settingsSectionPin,
-} from "../src/testPins";
+import { desktopPins, editorTabTestId, settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { test, expect, type Page } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -16,10 +10,10 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   explorerRow,
-  openGraphView,
   openWorkspaceFromFirstRun,
   writeWorkspaceFiles,
   type TempWorkspace,
+  openSettings,
 } from "./helpers/workspace";
 
 const FATAL_LOG_PATTERNS = [
@@ -45,11 +39,6 @@ async function openWorkspace(
   const desktop = await launchDesktopApp({ workspace: temp, env });
   await openWorkspaceFromFirstRun(desktop.page, temp);
   return desktop;
-}
-
-async function openSettings(page: Page) {
-  await page.getByTestId(activityPin("settings")).click();
-  await expect(page.getByTestId(desktopPins.settingsDialog)).toBeVisible();
 }
 
 async function closeSettings(page: Page) {
@@ -454,72 +443,6 @@ test("a press outside closes the dialog on top, then Settings", async () => {
 
     await pressOutside();
     await expect(page.getByTestId(desktopPins.settingsDialog)).toHaveCount(0);
-  } finally {
-    await cleanupDesktopWorkspace(desktop, temp);
-  }
-});
-
-test("Graph is hidden from the default left rail, reachable via Command Palette, and restored via Customize sidebar", async () => {
-  const temp = await createTempWorkspace();
-  let desktop: LaunchedDesktopApp | null = null;
-
-  try {
-    await writeWorkspaceFiles(temp, [
-      { path: "Notes.md", contents: "# Notes\n\nLink to [[Other]].\n" },
-      { path: "Other.md", contents: "# Other\n\nTarget.\n" },
-    ]);
-    desktop = await openWorkspace(temp);
-    const page = desktop.page;
-
-    await expect(page.getByTestId(activityPin("graph"))).toHaveCount(0);
-    for (const view of ["explorer", "chats", "search", "history", "sharing"]) {
-      await expect(page.getByTestId(activityPin(view))).toBeVisible();
-    }
-
-    await openGraphView(page);
-    const panel = page.getByTestId(desktopPins.sidePanel);
-    await expect(panel.getByTestId("graph-view")).toBeVisible();
-    await expect(page.getByTestId(activityPin("graph"))).toHaveCount(0);
-    await panel.getByTestId("graph-open-tab").click();
-    await expect(page.getByTestId("editor-group-primary").getByTestId("graph-view")).toBeVisible();
-
-    await page.getByRole("button", { name: "Sidebar actions" }).click();
-    await page.getByRole("menuitem", { name: "Customize…" }).click();
-    const sidebarRow = page.getByTestId("settings-row-sidebar");
-    await expect(sidebarRow).toHaveAttribute("data-highlighted", "true");
-    const graphSwitch = sidebarRow.getByRole("switch", { name: "Show Graph" });
-    await expect(graphSwitch).toHaveAttribute("aria-checked", "false");
-    await expect(sidebarRow.getByRole("button", { name: "Reset" })).toHaveCount(0);
-
-    await graphSwitch.click();
-    await expect(graphSwitch).toHaveAttribute("aria-checked", "true");
-    await expect(sidebarRow.getByRole("button", { name: "Reset" })).toBeVisible();
-    await closeSettings(page);
-    await expect(page.getByTestId(activityPin("graph"))).toBeVisible();
-
-    await desktop.close();
-    desktop = await openWorkspace(temp);
-    const restarted = desktop.page;
-    await expect(restarted.getByTestId(activityPin("graph"))).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-
-    await openSettings(restarted);
-    await restarted.getByTestId(settingsNavPin("appearance")).click();
-    const restartedSidebarRow = restarted.getByTestId("settings-row-sidebar");
-    await restartedSidebarRow.getByRole("button", { name: "Reset" }).click();
-    await expect(restartedSidebarRow.getByRole("switch", { name: "Show Graph" })).toHaveAttribute(
-      "aria-checked",
-      "false",
-    );
-    await closeSettings(restarted);
-    await expect(restarted.getByTestId(activityPin("graph"))).toHaveCount(0);
-    await expect(restarted.getByTestId(activityPin("explorer"))).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-    expect(fatalLogs(desktop)).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
