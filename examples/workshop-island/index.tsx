@@ -14,7 +14,9 @@ import {
 } from "./game/bottles.ts";
 import {
   AREAS,
+  CHAPTER,
   CRATES,
+  chapterEnd,
   changesSince,
   crates,
   digest,
@@ -35,7 +37,7 @@ import {
   CRATE_FORFEIT,
   CRATE_LAND,
   CRATE_LINES,
-  CRATES_DONE,
+  CHAPTER_DONE,
   CHART_EMPTY,
   WREN_LAST,
   chartRead,
@@ -260,7 +262,8 @@ function App() {
   const [shelved, setShelved] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [crate, setCrate] = useState<Crates | null>(null);
-  const [cratesShelved, setCratesShelved] = useState(false);
+  // How many crates were kept when a chapter's list was put away.
+  const [cratesShelved, setCratesShelved] = useState(0);
   // From the sixth keep until the view has been west and back: the kept card stays, and the list waits.
   const [westAhead, setWestAhead] = useState(false);
   // Wren's chart, read at its board.
@@ -325,6 +328,8 @@ function App() {
     seen: new Map<number, string>(),
     // The last bottle's card is put away; the first crate waits for that.
     shelved: false,
+    // How many crates were kept when a chapter's list was put away; the next chapter's first crate waits for that.
+    cratesShelved: 0,
     // A kept crate's beat: its piece lands on the chart, and the next crate waits until it's over.
     tideAfter: 0,
     landing: 0,
@@ -722,8 +727,15 @@ function App() {
         shelf: state.bottles,
         chart: state.crates?.kept.length ?? 0,
         landing: state.landing ? Math.min(1, (now - state.landing) / KEEP_LANDS) : 1,
+        // Lit once chapter one is kept; once chapter two is, it answers the beacon.
         westLight:
-          state.crates?.kept.length === CRATES.length && performance.now() >= state.tideAfter,
+          (state.crates?.kept.length ?? 0) < CHAPTER
+            ? 0
+            : state.crates!.kept.length > CHAPTER || performance.now() >= state.tideAfter
+              ? state.crates!.kept.length === CRATES.length && performance.now() >= state.tideAfter
+                ? 2
+                : 1
+              : 0,
         opened: state.crates?.open ? state.crates.out!.line : null,
         carryingCrate:
           !!state.crates?.out &&
@@ -1021,10 +1033,11 @@ function App() {
       const lines = solvedLines(now.kept.at(-1)!);
       say(lines);
       keepBeat(now.kept.length, lines);
-    } else if (now.kept.length === CRATES.length) {
-      // A load after the last beat finds the chart on its board, not the list of every crate kept, and the island a
-      // moment before the light west of the rock.
-      setCratesShelved(true);
+    } else if (chapterEnd(now.kept.length) && !now.out) {
+      // A load after a chapter's last beat finds the chart on its board, not the list of every crate kept, and the
+      // island a moment before the light west of the rock.
+      setCratesShelved(now.kept.length);
+      state.cratesShelved = now.kept.length;
       state.tideAfter = performance.now() + 1500;
     }
     // After the last beat, the view turns west, to the light Wren wrote about.
@@ -1065,7 +1078,13 @@ function App() {
     const beat = performance.now() >= state.tideAfter && !state.lookWest && !state.listAfter;
     const wait =
       (now.next?.op === "stow" && !beat) ||
-      (now.next?.op === "tide" && !(beat && (state.shelved || now.kept.length > 0)));
+      (now.next?.op === "tide" &&
+        !(
+          beat &&
+          (now.kept.length === CHAPTER
+            ? state.cratesShelved === CHAPTER
+            : state.shelved || now.kept.length > 0)
+        ));
     if (!wait) askLedger(now.next);
   }
 
@@ -1075,7 +1094,7 @@ function App() {
     const state = ui.current;
     const g = game.current;
     const read = lines
-      .filter((line) => line !== CRATES_DONE)
+      .filter((line) => !CHAPTER_DONE.includes(line))
       .reduce((ms, line) => ms + readMs(line), 0);
     const beat = Math.max(KEEP_BEAT, read);
     if (g) {
@@ -1091,7 +1110,7 @@ function App() {
       });
     }
     state.tideAfter = performance.now() + beat;
-    if (kept === CRATES.length) {
+    if (chapterEnd(kept)) {
       state.lookWest = state.tideAfter;
       setWestAhead(true);
     }
@@ -1150,11 +1169,11 @@ function App() {
       return say(state.crates?.blocked ?? (carried ? CRATE_LAND : crateArrives(where)), true);
     }
     const kept = state.crates?.kept.length ?? 0;
-    if (kept === CRATES.length) {
+    if (chapterEnd(kept)) {
       // The last keep's beat turns the view west itself, once the light is lit.
       if (performance.now() < state.tideAfter) return;
       lookWest();
-      return say(WREN_LAST, true);
+      return say(WREN_LAST[kept === CHAPTER ? 0 : 1]!, true);
     }
     // Between crates, the keeper is reading the kept one's piece and the next is on its way.
     if (kept) return;
@@ -1181,8 +1200,11 @@ function App() {
     setChartOpen(false);
     const state = ui.current;
     const finale = state.lookWest || state.listAfter;
-    if (state.chartCard && state.crates?.kept.length === CRATES.length && !finale)
-      setCratesShelved(true);
+    const kept = state.crates?.kept.length ?? 0;
+    if (state.chartCard && chapterEnd(kept) && !finale) {
+      setCratesShelved(kept);
+      state.cratesShelved = kept;
+    }
   }, []);
   const chartCard = useCallback((element: HTMLElement | null) => {
     ui.current.chartCard = element;
@@ -1367,9 +1389,9 @@ function App() {
     !!crateShown &&
     crateShown.kept.length > 0 &&
     (chartOpen ||
-      (crateShown.kept.length === CRATES.length &&
+      (chapterEnd(crateShown.kept.length) &&
         !crateShown.out &&
-        !cratesShelved &&
+        cratesShelved !== crateShown.kept.length &&
         !westAhead));
   const showStart = !started || !burst;
 
@@ -1506,7 +1528,7 @@ function App() {
         burst &&
         !held &&
         !ending &&
-        (chartShown || crateShown.out || crateShown.kept.length < CRATES.length || westAhead) && (
+        (chartShown || crateShown.out || !chapterEnd(crateShown.kept.length) || westAhead) && (
           <CrateCard
             key={folds}
             crates={crateShown}
@@ -1565,7 +1587,9 @@ function solvedLines(done: Opened, where?: string): readonly string[] {
   const solved = [
     CRATE_LINES[done.crate - 1]!.solved(placeName(where ?? goalOf(done).area)),
   ].flat();
-  return done.crate === CRATES.length ? [...solved, CRATES_DONE] : solved;
+  return chapterEnd(done.crate)
+    ? [...solved, CHAPTER_DONE[done.crate === CHAPTER ? 0 : 1]!]
+    : solved;
 }
 
 // The tiles Wren's board covers, where a click reads the chart.
@@ -1686,14 +1710,24 @@ function CrateCard(props: {
         aria-label="Wren's chart"
       >
         <h2>{kept.length === CRATES.length ? "Every crate kept" : "Wren's chart"}</h2>
-        <ol>
-          {kept.map((row) => (
-            <li key={row.crate}>
-              {CRATE_LINES[row.crate - 1]!.chart}{" "}
-              <span className="island-bottle-count">{mark(row)}</span>
-            </li>
+        {/* Two sheets: the second is pinned over the first, and the card lists both. */}
+        {[0, CHAPTER]
+          .filter((from) => kept.some((row) => row.crate > from))
+          .map((from) => (
+            <section key={from}>
+              {kept.length > CHAPTER && <h3>{from ? "Sheet two" : "Sheet one"}</h3>}
+              <ol start={from + 1}>
+                {kept
+                  .filter((row) => row.crate > from && row.crate <= from + CHAPTER)
+                  .map((row) => (
+                    <li key={row.crate}>
+                      {CRATE_LINES[row.crate - 1]!.chart}{" "}
+                      <span className="island-bottle-count">{mark(row)}</span>
+                    </li>
+                  ))}
+              </ol>
+            </section>
           ))}
-        </ol>
         <div className="island-card-actions">
           <button type="button" className="quiet" onClick={props.onClose}>
             Close

@@ -75,7 +75,8 @@ export interface Frame {
   readonly chart: number;
   readonly landing: number;
   // Every crate kept: a light shows west of Gull Rock.
-  readonly westLight: boolean;
+  // 0 dark, 1 lit, 2 answering the beacon.
+  readonly westLight: 0 | 1 | 2;
   // The open crate's box, drawn with its lid off, and whether a shut one is in hand, so the places it opens show.
   readonly opened: number | null;
   readonly carryingCrate: boolean;
@@ -198,7 +199,13 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     const lean = !clock ? 0 : gust > 0.55 ? 1 : gust < -0.9 ? -1 : 0;
     ctx.drawImage(tuft(lean, light), spot.x - 5, spot.y - 7);
   }
-  if (frame.westLight) drawWestLight(ctx, now, frame.reducedMotion, { left, top, width, height });
+  if (frame.westLight)
+    drawWestLight(ctx, now, frame.reducedMotion, frame.westLight === 2, {
+      left,
+      top,
+      width,
+      height,
+    });
   if (frame.carryingCrate)
     for (const spot of LAND) {
       const tile = SPOT_TILES[spot];
@@ -419,6 +426,32 @@ const CHART_PICTURE: readonly string[] = [
   "  ~     ~    ###############     ",
   "                                 ",
 ];
+// The second sheet, pinned over the first: the passage west. Gull Rock, a reef half under, the island west of the
+// rock with its light, and Wren's line from the beacon to it.   - Wren's line
+const CHART_TWO: readonly string[] = [
+  "~       ~       ~       ~       ~",
+  "                                 ",
+  "   .~. . . .~       ~    #+++#   ",
+  "                        #+++++#  ",
+  "~       ~       ~      #+++B+++#~",
+  "                        #+++++#  ",
+  "    ~       ~       ~    #+++#   ",
+  "                       - -       ",
+  "~       ~       ~    -  ~       ~",
+  "              oo - -             ",
+  "    ~       ~ - oo  ~       ~    ",
+  "      #     -                    ",
+  "~  ###+###-     ~ . . . .       ~",
+  " ##+++++++##                     ",
+  " #+++++++++#~       ~       ~    ",
+  "##+++L+++++##                    ",
+  "#+++++++++++#   ~       ~       ~",
+  "##+++++++++##                    ",
+  " #+++++++*+#~       ~       ~    ",
+  " ##+++++++##                     ",
+  "~  ###+###      ~       ~       ~",
+  "      #                          ",
+];
 const CHART_INK: Readonly<Record<string, string>> = {
   " ": "#e9dcb4",
   "#": "#3a5a78",
@@ -430,6 +463,7 @@ const CHART_INK: Readonly<Record<string, string>> = {
   L: "#b4432f",
   B: "#b4432f",
   w: "#5b3d22",
+  "-": "#b4432f",
 };
 // Which piece each crate leaves, as a column and row of the picture: this island, the strait, the workshop end, the
 // sea past the islet, Gull Rock, and last the island west of the rock.
@@ -451,20 +485,20 @@ const CHART_TOP = CHART_TILE.y * TILE + 14 - BOARD.legs - BOARD.h;
 // Where the view looks to see the chart, and where a piece lands.
 export const CHART_AT = { x: CHART_TILE.x * TILE + 8, y: CHART_TOP + BOARD.h / 2 };
 export function chartCell(piece: number): { x: number; y: number } {
-  const cell = CHART_CELLS[piece] ?? CHART_CELLS[0]!;
+  const cell = CHART_CELLS[piece % CHART_CELLS.length]!;
   return {
     x: CHART_LEFT + 2 + (cell.x + 0.5) * CELL * INK,
     y: CHART_TOP + 2 + (cell.y + 0.5) * CELL * INK,
   };
 }
-let chartImage: HTMLCanvasElement | null = null;
-function chartPicture(): HTMLCanvasElement {
-  if (chartImage) return chartImage;
-  chartImage = document.createElement("canvas");
+const chartImages: HTMLCanvasElement[] = [];
+function chartPicture(sheet: number): HTMLCanvasElement {
+  if (chartImages[sheet]) return chartImages[sheet];
+  const chartImage = (chartImages[sheet] = document.createElement("canvas"));
   chartImage.width = CELL * 3;
   chartImage.height = CELL * 2;
   const paint = chartImage.getContext("2d")!;
-  CHART_PICTURE.forEach((row, y) =>
+  (sheet ? CHART_TWO : CHART_PICTURE).forEach((row, y) =>
     [...row].forEach((cell, x) => {
       paint.fillStyle = CHART_INK[cell] ?? CHART_INK[" "]!;
       paint.fillRect(x, y, 1, 1);
@@ -486,9 +520,10 @@ function drawChart(
   ctx.fillRect(left, top, BOARD.w, BOARD.h);
   ctx.fillStyle = "#3e2915";
   ctx.fillRect(left + 2, top + 2, CELL * INK * 3, CELL * INK * 2);
-  const picture = chartPicture();
-  for (let piece = 0; piece < Math.min(pieces, CHART_CELLS.length); piece++) {
-    const cell = CHART_CELLS[piece]!;
+  // Pieces of the second sheet cover the first, cell by cell.
+  for (let piece = 0; piece < Math.min(pieces, CHART_CELLS.length * 2); piece++) {
+    const picture = chartPicture(piece < CHART_CELLS.length ? 0 : 1);
+    const cell = CHART_CELLS[piece % CHART_CELLS.length]!;
     // The newest piece drops onto the board and settles. With reduced motion it fades in where it sits.
     const last = piece === pieces - 1 && landing < 1;
     const t = last ? Math.max(0, landing) : 1;
@@ -512,10 +547,16 @@ function drawChart(
 
 // West of Gull Rock, past the edge of the bay: a low island, and a light on it that comes and goes.
 export const WEST_LIGHT = { x: 1 * TILE + 4, y: 24 * TILE + 6 };
+const REPLY = [
+  [0, 300],
+  [600, 1500],
+  [1800, 2700],
+] as const;
 function drawWestLight(
   ctx: CanvasRenderingContext2D,
   now: number,
   still: boolean,
+  reply: boolean,
   view: { left: number; top: number; width: number; height: number },
 ): void {
   // Out of view to the west, it still shows as a glint on the horizon, at the edge of the view.
@@ -527,7 +568,15 @@ function drawWestLight(
     ctx.ellipse(x, y + 4, 14, 4, 0, Math.PI, 0);
     ctx.fill();
   }
-  const on = still ? 1 : 0.55 + 0.45 * Math.sin(now / 520);
+  // Wren's reply is a W, short, long, long, then dark. With reduced motion it holds steady.
+  const t = now % 3600;
+  const on = still
+    ? 1
+    : reply
+      ? REPLY.some(([from, to]) => t >= from && t < to)
+        ? 1
+        : 0.08
+      : 0.55 + 0.45 * Math.sin(now / 520);
   const glow = ctx.createRadialGradient(x, y, 0, x, y, 10);
   glow.addColorStop(0, `rgba(255,226,150,${(0.7 * on).toFixed(2)})`);
   glow.addColorStop(1, "rgba(255,226,150,0)");

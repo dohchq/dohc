@@ -1,3 +1,4 @@
+import { CHAPTER } from "./crates.ts";
 import type { Tile } from "./map.ts";
 import type { Island } from "./progress.ts";
 import type { Motion } from "./scene.ts";
@@ -214,17 +215,31 @@ export const CRATE_LAND =
   "Set it down by the barrel, the lamp, the beacon or the workshop. The rings show where.";
 export const CRATE_FORFEIT =
   "That moved where nothing could carry it, or the laws changed. No par for this one.";
-export const CRATES_DONE = "That's the last crate. For now. West of the rock, Wren says.";
-// H, once every crate is kept: Wren's last words, and the light they point at.
+// Said after each chapter's last keep, before the view turns west.
+export const CHAPTER_DONE = [
+  "That's the last crate. For now. West of the rock, Wren says.",
+  "That's the second sheet. Look west. The light's doing something.",
+];
+// H, once a chapter's crates are kept: Wren's last words, and the light they point at. Then Wren's reply.
 export const WREN_LAST = [
-  `Wren's letter: "Found another island, west of the rock. Next tide I'll send what I find."`,
-  "There. West of Gull Rock. A light.",
+  [
+    `Wren's letter: "Found another island, west of the rock. Next tide I'll send what I find."`,
+    "There. West of Gull Rock. A light.",
+  ],
+  [
+    "The west light, answering the beacon. Short, long, long, then dark.",
+    "That's a W. Wren's reply, on the beam.",
+  ],
 ];
 export const CHART_EMPTY = "A bare board. Wren pinned charts here. Nothing on it now.";
 export const chartRead = (pieces: number) =>
-  pieces >= CRATE_LINES.length
-    ? "Wren's chart, whole. The last piece is west of the rock."
-    : `Wren's chart. ${pieces} of ${CRATE_LINES.length} pieces.`;
+  pieces > CHAPTER
+    ? pieces >= CRATE_LINES.length
+      ? "Wren's second sheet, whole. A line runs from the beacon to the west light."
+      : `Wren's second sheet, pinned over the first. ${pieces - CHAPTER} of ${CHAPTER} pieces.`
+    : pieces >= CHAPTER
+      ? "Wren's chart, whole. The last piece is west of the rock."
+      : `Wren's chart. ${pieces} of ${CHAPTER} pieces.`;
 
 // What H says first when a missing stone has cut the visitor off from home: the ledger can bring another.
 export function cutOff(island: Island): string | null {
@@ -345,6 +360,122 @@ export const CRATE_LINES: readonly CrateLines[] = [
       `Next tide I'll send what I find. W."`,
     ],
     chart: "West of the rock, a second island.",
+  },
+  // Chapter two: the second sheet, the passage west. Each first idea is a law that worked in chapter one.
+  {
+    read: "A torch on Gull Rock, still burning. Wren's note: bring the light home.",
+    hints: [
+      "Look at the bay: what water does to fire, and what floats in it now.",
+      "Heavy things leave the ledge for the bay. A stone floats there, and hands reach the bay.",
+    ],
+    stuck: ([torch], island) =>
+      named(island, torch) === "ash"
+        ? isShore(torch!.where)
+          ? "It's home, just out. Write it back to a torch."
+          : "Write over the ash. The wind drops heavy things in the bay."
+        : torch?.where === "bay-floor"
+          ? "Lit down there, it drowns. Bring it up as something that floats."
+          : null,
+    wrong: ([torch], island) =>
+      named(island, torch) !== "ash"
+        ? null
+        : torch!.where === "ledge"
+          ? "It burned. On the ledge, the beacon gets there before the wind."
+          : "It sank lit. Fire goes out under water, so only its ash came home.",
+    solved: (where) => [
+      `Torch is on ${where}, lit. Its handle's wrapped in a chart piece.`,
+      "A second sheet. Wren's charting further out.",
+    ],
+    chart: "Gull Rock from the west, the beacon drawn lit.",
+  },
+  {
+    read: "Two coins and a fish in a nest. Wren's note: one coin for the gull, one for me.",
+    hints: [
+      "Look at the line numbers. The lowest falls first.",
+      "A hungry gull takes every shiny thing. Keep one coin down till the fish is up.",
+    ],
+    stuck: ([coin, , fish]) =>
+      coin?.where === "bay-floor" && fish?.where === "ledge"
+        ? "The gull's eaten. Let the coin come up now."
+        : null,
+    wrong: ([coin, other]) =>
+      coin?.where === "ledge" && other?.where === "ledge"
+        ? "Both coins went up. The lowest fell first, and the gull was still hungry."
+        : null,
+    solved: (where) => `One coin on ${where}, one with the gull. It paid in paper: a chart piece.`,
+    chart: "Deep water west of the rock, where Wren's soundings run out.",
+  },
+  {
+    read: "Wren's lens, on the bay floor. Heavy and shiny, and the gull's hungry.",
+    hints: [
+      "Look at the gull. What does it take out of the water?",
+      "What isn't heavy comes up. Bring it up as something the gull doesn't want.",
+    ],
+    stuck: ([lens], island) =>
+      lens?.where === "ledge"
+        ? "The wind drops heavy things in the bay. A stone stays afloat there."
+        : lens && isShore(lens.where) && named(island, lens) !== "lens"
+          ? "It's home. Write it back to a lens."
+          : null,
+    wrong: ([lens], island) =>
+      lens?.where === "ledge" && island.is(lens, "shiny")
+        ? "It came up shiny, and the gull took it."
+        : null,
+    solved: (where) => `Lens is on ${where}. Scratched on the rim: for the beam.`,
+    chart: "A reef, half under, and Wren's way past it.",
+  },
+  {
+    read: "A fish on a coin, in a nest. Wren's note: pay the gull, then feed it.",
+    hints: [
+      "Look at the line numbers. The fish is lowest.",
+      "A fed gull won't take the coin. Keep the fish down until the coin's up.",
+    ],
+    stuck: ([fish, coin]) =>
+      fish?.where === "bay-floor" && coin?.where === "ledge"
+        ? "The gull's paid. Let the fish come up."
+        : null,
+    wrong: ([fish, coin]) =>
+      fish?.where === "ledge" && coin && isShore(coin.where)
+        ? "The fish went first. A fed gull lets a coin drift home."
+        : null,
+    solved: (where) => `Both on ${where}. The gull's paid and fed, and it brought a chart piece.`,
+    chart: "The west island's near shore, and a landing Wren marked.",
+  },
+  {
+    read: "Bread in a nest. Wren's note: for the gull. The beacon's burning up there.",
+    hints: [
+      "Look at what's beside the bread when it reaches the ledge.",
+      "Fire burns what burns beside it. Put the beacon out first. It can be lit again.",
+    ],
+    stuck: ([bread], island) =>
+      bread?.where === "ledge" && named(island, bread) === "ash"
+        ? island.at("ledge").some((thing) => island.is(thing, "hot"))
+          ? "The beacon's still lit. It'll burn the bread again."
+          : "Nothing's burning now. Write over the ash."
+        : null,
+    wrong: ([bread], island) =>
+      bread?.where === "ledge" &&
+      named(island, bread) === "ash" &&
+      island.at("ledge").some((thing) => island.is(thing, "hot"))
+        ? "It burned beside the beacon. Bread burns."
+        : null,
+    solved: (where) => `Bread's on ${where}. Under it, a chart piece, and Gull Rock's dark.`,
+    chart: "The sea between, and a dotted line out from Gull Rock.",
+  },
+  {
+    read: "A torch, and a fish for the gull. Wren's note: light Gull Rock. I'm watching.",
+    hints: [
+      "Look at the gull. It's fed.",
+      "A fed gull won't take shiny things. The water still sends food up.",
+    ],
+    stuck: ([torch], island) =>
+      torch?.where === "ledge" && named(island, torch) !== "fire" ? "It's up. Light it." : null,
+    wrong: ([torch], island) =>
+      torch && isShore(torch.where) && island.is(torch, "shiny")
+        ? "The gull's fed, so it let that drift home."
+        : null,
+    solved: (where) => `Light on ${where} again. The last piece was under the fish.`,
+    chart: "The west island's light, and Wren's line from it to the beacon.",
   },
 ];
 

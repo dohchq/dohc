@@ -1305,6 +1305,27 @@
       ["nest", "nest"],
       ["map", "nest"],
     ],
+    [["torch", "ledge"]],
+    [
+      ["coin", "nest"],
+      ["coin", "nest"],
+      ["fish", "nest"],
+      ["nest", "nest"],
+    ],
+    [["lens", "bay-floor"]],
+    [
+      ["fish", "nest"],
+      ["coin", "nest"],
+      ["nest", "nest"],
+    ],
+    [
+      ["bread", "nest"],
+      ["nest", "nest"],
+    ],
+    [
+      ["torch", "barrel"],
+      ["fish", "ledge"],
+    ],
   ];
   // What each crate's goal asks of its pieces: which piece, what it must be called, and the area it must be in, if
   // any. Keep in step with CRATES and AREAS in game/crates.ts; the example's test checks both.
@@ -1325,11 +1346,24 @@
       [0, "map", "shore"],
       [2, "ash", ""],
     ],
+    [[0, "fire", "shore"]],
+    [
+      [0, "coin", "shore"],
+      [1, "coin", "ledge"],
+    ],
+    [[0, "lens", "shore"]],
+    [
+      [0, "fish", "ledge"],
+      [1, "coin", "ledge"],
+    ],
+    [[0, "bread", "ledge"]],
+    [[0, "fire", "ledge"]],
   ];
   const SHORES = ["beach", "cove", "north-shore", "islet-shore"];
   const AREAS = { shore: SHORES, ledge: ["ledge"], hearth: ["hearth"] };
-  // The crates that wait for a fed gull, which would take what they bring. Keep in step with CRATES too.
-  const FED = [false, true, true, true, false, false];
+  // The crates that wait for a fed gull, which would take what they bring, or a hungry one, which takes what they give
+  // it. Keep in step with CRATES too.
+  const GULL = ["", "fed", "fed", "fed", "", "", "", "hungry", "hungry", "hungry", "", ""];
   const LAND = ["barrel", "lamp", "bank", "gate", "shelf", "hearth", "board", "beacon"];
   // A kept crate's box and pieces wait here, off the map, for the next crate to reuse their lines, so a season of
   // crates fits in the ledger.
@@ -1384,8 +1418,14 @@
     ];
     if (pieces.some(([, where]) => where === "nest") && things.some((t) => t.place === "nest"))
       return ["nest_taken", "The crate wants the nest. Something's in it."];
-    if (FED[crate - 1] && !at("ledge").some((is) => is.includes("f")))
+    const fed = at("ledge").some((is) => is.includes("f"));
+    if (GULL[crate - 1] === "fed" && !fed)
       return ["gull_hungry", "The gull's hungry. It'd take what's in here. Feed it first."];
+    if (GULL[crate - 1] === "hungry" && fed)
+      return [
+        "gull_fed",
+        "The gull's fed. It wouldn't take what's in here. Clear its food off the ledge first.",
+      ];
     // Each crate lands settled: fire, the wind off the ledge, a heavy thing in the nest, or the draught would act.
     const gateOpen = things.some(
       (thing) => thing.line === KEY && thing.place === "gate" && named(thing.word) === "key",
