@@ -994,7 +994,9 @@ function App() {
         say(done.crate === CRATES.length ? [...solved, CRATES_DONE] : solved, true);
         audio.current?.sfx("bell");
         audio.current?.resolve();
-        // The beat: the view goes to the chart, the piece drops onto it, and the next crate waits.
+        // The beat: the view goes to the chart, the piece drops onto it, and the next crate waits. A chart read at the
+        // board gives way to the kept card.
+        setChartOpen(false);
         const g = game.current;
         if (g) {
           const cell = chartCell(now.kept.length - 1);
@@ -1169,6 +1171,7 @@ function App() {
           break;
         case "Escape":
           setParcel(null);
+          setChartOpen(false);
           break;
       }
     };

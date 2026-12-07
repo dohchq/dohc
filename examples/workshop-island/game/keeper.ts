@@ -249,6 +249,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
   {
     read: "A nest and a map. In the nest. Who packs a nest?",
     hints: [
+      "Look at what the map's sitting in.",
       "Nothing leaves the nest while there's a nest.",
       "No nest, no perch. Make the nest something else.",
     ],
@@ -257,7 +258,11 @@ export const CRATE_LINES: readonly CrateLines[] = [
   },
   {
     read: "A coin on the ledge, a W on the lid. Wind won't shift a coin, and the gull's full.",
-    hints: ["Wind on the ledge: what's heavy goes in the bay.", "Heavy now, a coin later."],
+    hints: [
+      "Look at what the wind does to things on the ledge.",
+      "Wind on the ledge: what's heavy goes in the bay.",
+      "Heavy now, a coin later.",
+    ],
     stuck: ([coin]) =>
       coin?.where === "bay-floor" ? "It's on the bay floor. What isn't heavy comes up." : null,
     solved: (where) => [
@@ -269,6 +274,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
   {
     read: "Two maps and a coin in a nest, and a note: burn the maps.",
     hints: [
+      "Look at what the maps are lying in.",
       "Fire burns what burns beside it. Nests burn too.",
       "One line can light the lot. Embers, say.",
     ],
@@ -281,6 +287,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
   {
     read: "A coin, and a note: pay the gull. On Gull Rock, Wren means. Hands don't reach it.",
     hints: [
+      "Look at what the gull is eating.",
       "Water takes a shiny thing up to the gull, but only while it's hungry.",
       "It's eating off the rock. Make its fish something else, then throw the coin in.",
     ],
@@ -297,6 +304,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
   {
     read: "A plank in the hearth and a map on the shelf. Wren's note: bank the hearth.",
     hints: [
+      "Look at what a fire in the hearth could reach.",
       "Embers in the hearth. Then think about the gate.",
       "An open gate makes a draught. Take its key off before you light anything.",
     ],
@@ -311,6 +319,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
   {
     read: "A letter, a nest and a map, in that order. The letter's sealed with a W.",
     hints: [
+      "Look at their line numbers in the table.",
       "Fire takes the lowest line first. Which is lowest here?",
       "Get the letter out of the nest before anything's lit. The lamp's still burning.",
     ],
