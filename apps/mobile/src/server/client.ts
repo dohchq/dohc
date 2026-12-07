@@ -496,7 +496,9 @@ export function createServerClient(options: {
       return withScopedSignals([options.signal, request?.signal], async (signal) => {
         const started = Date.now();
         const headerTimeout = effectiveTimeout(request?.timeoutMs ?? 60_000);
-        const { response, clearTimer, timedOut, done } = await fetchTimed(
+        const strictShort =
+          request?.timeoutMs !== undefined && request.timeoutMs < REQUEST_TIMEOUT_MS;
+        const { response, abort, resetTimer, clearTimer, timedOut, done } = await fetchTimed(
           options.fetch,
           `${options.origin}${path}`,
           {
@@ -517,8 +519,40 @@ export function createServerClient(options: {
         });
         observe(Date.now() - started, false, request?.held);
         try {
-          clearTimer();
-          const body = await response.json().catch(() => undefined);
+          let body: unknown;
+          if (response.body && typeof response.body.getReader === "function") {
+            clearTimer();
+            const stallMs = strictShort ? headerTimeout : BODY_STALL_TIMEOUT_MS;
+            const totalMs = strictShort ? headerTimeout : BODY_TOTAL_TIMEOUT_MS;
+            try {
+              const streamRead = await readStreamBody(response.body, {
+                signal,
+                abortRequest: abort,
+                stallMs,
+                totalMs,
+              });
+              if (streamRead.timedOut || timedOut()) throw new ServerError("offline");
+              if (streamRead.bytes.byteLength > 0) {
+                try {
+                  body = JSON.parse(new TextDecoder().decode(streamRead.bytes));
+                } catch {
+                  body = undefined;
+                }
+              }
+            } catch (error) {
+              if (error instanceof ServerError) throw error;
+              if (timedOut()) throw new ServerError("offline");
+              body = undefined;
+            }
+          } else {
+            if (!strictShort) resetTimer(Math.max(headerTimeout, BODY_FALLBACK_TIMEOUT_MS));
+            try {
+              body = await response.json();
+            } catch {
+              body = undefined;
+              if (timedOut()) throw new ServerError("offline");
+            }
+          }
           if (timedOut()) throw new ServerError("offline");
           if (signal.aborted) throw new ServerError("cancelled");
           if (response.status < 200 || response.status > 299) {

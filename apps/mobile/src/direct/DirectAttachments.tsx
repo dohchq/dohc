@@ -51,15 +51,17 @@ export function DirectStagedStrip({
           <Text style={[styles.chipSize, { color: theme.muted }]}>
             {formatByteSize(attachment.byteLength)}
           </Text>
-          <Pressable
+          <RipplePressable
+            radius={TOUCH / 2}
             disabled={disabled}
             onPress={() => onRemove(attachment.attachmentId)}
+            android_ripple={ripple(theme)}
             accessibilityRole="button"
             accessibilityLabel={`Remove ${attachment.filename}`}
-            style={({ pressed }) => [styles.removeBtn, pressOpacity(pressed)]}
+            style={({ pressed }) => [styles.removeBtn, pressFill(theme, pressed)]}
           >
             <X size={14} color={theme.muted} />
-          </Pressable>
+          </RipplePressable>
         </View>
       ))}
     </ScrollView>
@@ -208,6 +210,7 @@ export function DirectMessageAttachments({
   const confirmDelete = async (attachment: DirectAttachment) => {
     const picked = await choose({
       title: `Delete "${attachment.filename}"?`,
+      message: `Remove "${attachment.filename}" from this conversation for both people. This cannot be undone.`,
       options: [{ label: "Delete attachment", destructive: true }],
     });
     if (picked === 0) await onDelete(attachment);
@@ -286,20 +289,20 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    minHeight: 36,
+    minHeight: TOUCH,
     paddingLeft: 10,
-    paddingRight: 4,
+    paddingRight: 2,
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
   chipName: { maxWidth: 160, fontSize: 13, fontWeight: "500" },
   chipSize: { fontSize: 12 },
   removeBtn: {
-    width: 32,
-    height: 32,
+    width: TOUCH,
+    height: TOUCH,
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: 16,
+    borderRadius: TOUCH / 2,
   },
   list: { gap: 8, marginTop: 6 },
   item: { gap: 4 },

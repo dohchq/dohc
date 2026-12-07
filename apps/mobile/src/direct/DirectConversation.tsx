@@ -175,6 +175,7 @@ export function DirectConversationScreen() {
   const newestReq = useRef(0);
   const olderReq = useRef(0);
   const loadedRevisionRef = useRef<number | null>(null);
+  const pendingRefreshOlderRef = useRef(false);
   const listRevisionRef = useRef<number | null>(null);
   listRevisionRef.current = directState.live ? directState.revision : null;
   const loadRef = useRef<(before?: number) => Promise<void>>(async () => {});
@@ -195,6 +196,7 @@ export function DirectConversationScreen() {
     setHistoryProblem(null);
     setOlderError(null);
     loadedRevisionRef.current = null;
+    pendingRefreshOlderRef.current = false;
     if (!direct || !activeId) {
       setHistory({ status: "ready", messages: [], more: false, olderLoading: false });
       return;
@@ -220,8 +222,16 @@ export function DirectConversationScreen() {
       const req = before === undefined ? newestReq : olderReq;
       const mine = ++req.current;
       const loadRev = before === undefined ? listRevisionRef.current : null;
+      const revBehind =
+        before === undefined &&
+        loadRev !== null &&
+        loadedRevisionRef.current !== null &&
+        loadRev !== loadedRevisionRef.current;
+      const effectiveRefreshOlder =
+        before === undefined && (refreshOlder || pendingRefreshOlderRef.current || revBehind);
+      if (effectiveRefreshOlder) pendingRefreshOlderRef.current = true;
       const targetOldestSeq =
-        before === undefined && refreshOlder && historyRef.current.status === "ready"
+        effectiveRefreshOlder && historyRef.current.status === "ready"
           ? (historyRef.current.messages[0]?.seq ?? null)
           : null;
       if (before !== undefined) {
@@ -241,6 +251,7 @@ export function DirectConversationScreen() {
             : await direct.readMessages(activeId, { before });
         if (!page || mine !== req.current || !signIn.isCurrent()) return;
         if (before === undefined) {
+          pendingRefreshOlderRef.current = false;
           if (loadRev !== null) loadedRevisionRef.current = loadRev;
           setNeedsReload(false);
           setHistoryProblem(null);
