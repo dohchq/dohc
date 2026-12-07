@@ -111,7 +111,8 @@ impl VersionedTextStore<'_> {
                  AND l.moment_order=(SELECT MAX(p.moment_order) FROM moments p \
                      WHERE p.workspace_id=m.workspace_id AND p.object_id=m.object_id \
                      AND p.moment_order<m.moment_order) \
-                 AND {relay}) END \
+                 AND {relay}) END, \
+             m.moment_order,m.before_blob_sha256,m.after_blob_sha256 \
              FROM moments m INDEXED BY idx_moments_history_time \
              LEFT JOIN blobs b ON b.sha256=m.after_blob_sha256 \
              LEFT JOIN blobs pb ON pb.sha256=m.payload_before_blob_sha256 \
@@ -128,6 +129,9 @@ impl VersionedTextStore<'_> {
             let mut pages: Vec<HistoryDayPage> = Vec::new();
             let mut index = std::collections::HashMap::<String, usize>::new();
             let mut synced = std::collections::HashSet::<String>::new();
+            // Beside each page, its local moments today: order, and its text before and after.
+            type Link = (i64, Option<String>, Option<String>);
+            let mut chains: Vec<Vec<Link>> = Vec::new();
             while let Some(r) = rows.next().map_err(DomainError::sql_corrupt)? {
                 let object_id: String = r.get(0).map_err(DomainError::sql_corrupt)?;
                 match r
@@ -159,9 +163,15 @@ impl VersionedTextStore<'_> {
                             after_byte_length: None,
                             author_jsons: Some(Vec::new()),
                         });
+                        chains.push(Vec::new());
                         pages.len() - 1
                     }
                 };
+                chains[slot].push((
+                    r.get(9).map_err(DomainError::sql_corrupt)?,
+                    r.get(10).map_err(DomainError::sql_corrupt)?,
+                    r.get(11).map_err(DomainError::sql_corrupt)?,
+                ));
                 let page = &mut pages[slot];
                 page.path = r.get(1).map_err(DomainError::sql_corrupt)?;
                 page.after_byte_length = (operation != "delete" && kind == "text")
@@ -174,6 +184,15 @@ impl VersionedTextStore<'_> {
                     if authors.len() > DAY_PAGE_AUTHORS {
                         page.author_jsons = None;
                     }
+                }
+            }
+            // Each local moment starts from the text the one before it left. A moment between them
+            // stamped outside the day, such as a synced edit from a clock that runs behind, breaks
+            // that chain, and its bytes would count as this computer's, so the page drops.
+            for (page, mut chain) in pages.iter().zip(chains) {
+                chain.sort_unstable_by_key(|link| link.0);
+                if chain.windows(2).any(|pair| pair[1].1 != pair[0].2) {
+                    synced.insert(page.object_id.clone());
                 }
             }
             pages.retain(|page| {

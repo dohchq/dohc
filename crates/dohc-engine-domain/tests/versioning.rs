@@ -771,6 +771,7 @@ fn day_pages_follow_renames_and_drop_pages_that_sync_touched() {
     let credited = r#"[{"humanId":"owner","humanName":"Owner","kind":"human"}]"#;
     let (grown_1, grown_501, grown_502) = ("g".to_string(), "g".repeat(501), "g".repeat(502));
     let (collab_10, collab_510, collab_511) = ("c".repeat(10), "c".repeat(510), "c".repeat(511));
+    let (skew_10, skew_410, skew_420) = ("s".repeat(10), "s".repeat(410), "s".repeat(420));
     {
         let mut vt = VersionedTextStore::new(&mut store);
         for (path, text, moment, object, at) in [
@@ -784,6 +785,10 @@ fn day_pages_follow_renames_and_drop_pages_that_sync_touched() {
             ("collab.md", collab_10.as_str(), "collab-1", "collab", 170),
             ("collab.md", collab_510.as_str(), "collab-bo", "collab", 180),
             ("collab.md", collab_511.as_str(), "collab-2", "collab", 190),
+            // Ten bytes here, 400 synced in from a clock behind this day, ten more here.
+            ("skew.md", skew_10.as_str(), "skew-1", "skew", 260),
+            ("skew.md", skew_410.as_str(), "skew-peer", "skew", 10),
+            ("skew.md", skew_420.as_str(), "skew-2", "skew", 270),
             ("gone.md", body.as_str(), "gone-made", "gone", 220),
             ("moved.md", body.as_str(), "moved-made", "moved", 240),
         ] {
@@ -849,6 +854,7 @@ fn day_pages_follow_renames_and_drop_pages_that_sync_touched() {
                 "collab-bo",
                 "gone-deleted",
                 "moved-away",
+                "skew-peer",
             ]
             .into_iter()
             .enumerate()
@@ -864,7 +870,7 @@ fn day_pages_follow_renames_and_drop_pages_that_sync_touched() {
         })
         .expect("sync records");
     let pages = VersionedTextStore::new(&mut store)
-        .history_day_pages(WS, 0, 1_000)
+        .history_day_pages(WS, 50, 1_000)
         .expect("day");
     let summary = pages
         .iter()
