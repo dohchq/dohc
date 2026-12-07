@@ -101,29 +101,90 @@ function uploadMimeType(fileType: string, filename: string): string {
 
 export interface DirectSendFinish {
   committed: boolean;
-  definitiveFailure?: boolean;
+  retryable?: boolean;
   viewer: DirectViewer | null;
+}
+
+interface DirectRetryClaim {
+  readonly token: symbol;
+  readonly session: number;
+  readonly viewer: DirectViewer;
+  readonly ids: readonly string[];
+  readonly isStaged: (attachmentId: string) => boolean;
+}
+
+const sendingCountsByStore = new WeakMap<DirectStore, Map<string, number>>();
+const retryClaimsByStore = new WeakMap<DirectStore, Map<string, DirectRetryClaim>>();
+
+function sendingCountsFor(store: DirectStore): Map<string, number> {
+  let map = sendingCountsByStore.get(store);
+  if (!map) {
+    map = new Map();
+    sendingCountsByStore.set(store, map);
+  }
+  return map;
+}
+
+function retryClaimsFor(store: DirectStore): Map<string, DirectRetryClaim> {
+  let map = retryClaimsByStore.get(store);
+  if (!map) {
+    map = new Map();
+    retryClaimsByStore.set(store, map);
+  }
+  return map;
+}
+
+function isAttachmentProtected(store: DirectStore, attachmentId: string): boolean {
+  if ((sendingCountsFor(store).get(attachmentId) ?? 0) > 0) return true;
+  const session = store.session();
+  for (const claim of retryClaimsFor(store).values()) {
+    if (claim.session === session && claim.ids.includes(attachmentId)) return true;
+  }
+  return false;
+}
+
+function deleteUnreferencedStaged(
+  store: DirectStore,
+  forSession: number,
+  viewer: DirectViewer | null,
+  ids: readonly string[],
+  isStaged: (attachmentId: string) => boolean,
+): void {
+  if (!viewer || forSession !== store.session()) return;
+  for (const attachmentId of new Set(ids)) {
+    if (isStaged(attachmentId) || isAttachmentProtected(store, attachmentId)) continue;
+    void bridge()
+      .directDeleteStagedAttachment({
+        viewerId: viewer.viewerId,
+        scope: viewer.scope,
+        attachmentId,
+      })
+      .catch(() => undefined);
+  }
 }
 
 /** Shared serialized staging state for DM conversation and New message composers. */
 export function useDirectStaging(input: {
   key: string;
+  sendIdentity: string;
   viewer: DirectViewer | null;
   store: DirectStore;
   onError: (message: string, cause?: unknown) => void;
   onStartUpload?: () => void;
+  onStaleRetry?: () => void;
 }) {
   const [staged, setStaged] = useState<readonly DirectAttachment[]>([]);
   const [uploadingCount, setUploadingCount] = useState(0);
   const [forKey, setForKey] = useState(input.key);
   const keyRef = useRef(input.key);
+  const sendIdentityRef = useRef(input.sendIdentity);
+  sendIdentityRef.current = input.sendIdentity;
   const generationRef = useRef(0);
   const mountedRef = useRef(true);
   const viewerRef = useRef(input.viewer);
   viewerRef.current = input.viewer;
   const stagedRef = useRef<readonly DirectAttachment[]>([]);
   const inFlightRef = useRef(0);
-  const sendingIdsRef = useRef(new Set<string>());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -135,6 +196,7 @@ export function useDirectStaging(input: {
   useEffect(() => {
     keyRef.current = input.key;
     setForKey(input.key);
+    const mineSession = input.store.session();
     return () => {
       generationRef.current += 1;
       const abandoned = stagedRef.current;
@@ -142,20 +204,15 @@ export function useDirectStaging(input: {
       inFlightRef.current = 0;
       setStaged([]);
       setUploadingCount(0);
-      const targetViewer = viewerRef.current;
-      if (!targetViewer) return;
-      for (const entry of abandoned) {
-        if (sendingIdsRef.current.has(entry.attachmentId)) continue;
-        void bridge()
-          .directDeleteStagedAttachment({
-            viewerId: targetViewer.viewerId,
-            scope: targetViewer.scope,
-            attachmentId: entry.attachmentId,
-          })
-          .catch(() => undefined);
-      }
+      deleteUnreferencedStaged(
+        input.store,
+        mineSession,
+        viewerRef.current,
+        abandoned.map((entry) => entry.attachmentId),
+        () => false,
+      );
     };
-  }, [input.key]);
+  }, [input.key, input.store]);
 
   const queueRef = useRef<Promise<void>>(Promise.resolve());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -269,50 +326,109 @@ export function useDirectStaging(input: {
     (attachmentId: string) => {
       stagedRef.current = stagedRef.current.filter((entry) => entry.attachmentId !== attachmentId);
       setStaged(stagedRef.current);
+      const identity = sendIdentityRef.current;
+      const claims = retryClaimsFor(input.store);
+      const claim = claims.get(identity);
+      if (claim && claim.ids.includes(attachmentId)) {
+        claims.delete(identity);
+        callbacks.current.onStaleRetry?.();
+        deleteUnreferencedStaged(
+          input.store,
+          claim.session,
+          claim.viewer,
+          claim.ids.filter((id) => id !== attachmentId),
+          claim.isStaged,
+        );
+      }
       if (viewerId === null || scope === null) return;
       void bridge()
         .directDeleteStagedAttachment({ viewerId, scope, attachmentId })
         .catch(() => undefined);
     },
-    [viewerId, scope],
+    [viewerId, scope, input.store],
   );
 
   /**
-   * Claims staged attachment IDs for an in-flight send so conversation switches or unmount
-   * will not delete them while pending. Returns a finisher that clears committed IDs or
-   * cleans up definitively failed IDs if the composer already switched/unmounted.
+   * Claims staged attachment IDs for an in-flight send (and, on retryable failure, while
+   * the Try again notice remains active) so composer switches or unmount do not delete them.
+   * Supersedes any prior retry claim for `sendIdentity`, deleting unreferenced old IDs.
    */
-  const beginSend = useCallback((ids: readonly string[]) => {
-    const mineGen = generationRef.current;
-    for (const id of ids) sendingIdsRef.current.add(id);
-    return (outcome: DirectSendFinish) => {
-      for (const id of ids) sendingIdsRef.current.delete(id);
-      if (ids.length === 0) return;
-      if (outcome.committed) {
-        if (mountedRef.current && mineGen === generationRef.current) {
-          const sent = new Set(ids);
-          stagedRef.current = stagedRef.current.filter((entry) => !sent.has(entry.attachmentId));
-          setStaged(stagedRef.current);
-        }
-        return;
+  const beginSend = useCallback(
+    (sendIdentity: string, ids: readonly string[]) => {
+      const mineGen = generationRef.current;
+      const mineSession = input.store.session();
+      const uniqueIds = [...new Set(ids)];
+      const counts = sendingCountsFor(input.store);
+      for (const id of uniqueIds) counts.set(id, (counts.get(id) ?? 0) + 1);
+
+      const claims = retryClaimsFor(input.store);
+      const superseded = claims.get(sendIdentity);
+      if (superseded) {
+        claims.delete(sendIdentity);
+        deleteUnreferencedStaged(
+          input.store,
+          superseded.session,
+          superseded.viewer,
+          superseded.ids,
+          superseded.isStaged,
+        );
       }
-      if (
-        outcome.definitiveFailure &&
-        outcome.viewer &&
-        (!mountedRef.current || mineGen !== generationRef.current)
-      ) {
-        for (const attachmentId of ids) {
-          void bridge()
-            .directDeleteStagedAttachment({
-              viewerId: outcome.viewer.viewerId,
-              scope: outcome.viewer.scope,
-              attachmentId,
-            })
-            .catch(() => undefined);
+
+      const isStagedHere = (attachmentId: string) =>
+        mountedRef.current &&
+        mineGen === generationRef.current &&
+        stagedRef.current.some((entry) => entry.attachmentId === attachmentId);
+
+      const releaseSending = () => {
+        for (const id of uniqueIds) {
+          const next = (counts.get(id) ?? 0) - 1;
+          if (next > 0) counts.set(id, next);
+          else counts.delete(id);
         }
-      }
-    };
-  }, []);
+      };
+
+      return (outcome: DirectSendFinish): { onDismiss?: () => void } => {
+        if (uniqueIds.length === 0) return {};
+        if (outcome.committed) {
+          releaseSending();
+          if (mountedRef.current && mineGen === generationRef.current) {
+            const sent = new Set(uniqueIds);
+            stagedRef.current = stagedRef.current.filter((entry) => !sent.has(entry.attachmentId));
+            setStaged(stagedRef.current);
+          }
+          return {};
+        }
+        if (outcome.retryable && outcome.viewer && mineSession === input.store.session()) {
+          const claim: DirectRetryClaim = {
+            token: Symbol("direct-retry"),
+            session: mineSession,
+            viewer: outcome.viewer,
+            ids: uniqueIds,
+            isStaged: isStagedHere,
+          };
+          claims.set(sendIdentity, claim);
+          releaseSending();
+          return {
+            onDismiss: () => {
+              if (claims.get(sendIdentity)?.token !== claim.token) return;
+              claims.delete(sendIdentity);
+              deleteUnreferencedStaged(
+                input.store,
+                claim.session,
+                claim.viewer,
+                claim.ids,
+                claim.isStaged,
+              );
+            },
+          };
+        }
+        releaseSending();
+        deleteUnreferencedStaged(input.store, mineSession, outcome.viewer, uniqueIds, isStagedHere);
+        return {};
+      };
+    },
+    [input.store],
+  );
 
   const currentKey = forKey === input.key;
   return {

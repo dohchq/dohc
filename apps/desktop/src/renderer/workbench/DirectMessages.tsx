@@ -459,6 +459,7 @@ function ConversationForAccount(props: ConversationProps) {
   const olderRequest = useRef(0);
   const loadedRevision = useRef<number | null>(null);
   const loadingRevision = useRef<number | null>(null);
+  const loadingRefreshOlder = useRef(false);
   const latestRevision = useRef<number | null>(null);
   latestRevision.current = ready && !ready.offline ? ready.revision : null;
   const historyIdentity = `direct-history:${conversationId}`;
@@ -469,9 +470,14 @@ function ConversationForAccount(props: ConversationProps) {
       const request = before === undefined ? newestRequest : olderRequest;
       const mine = ++request.current;
       const loadRev = before === undefined ? latestRevision.current : null;
-      if (before === undefined && loadRev !== null) loadingRevision.current = loadRev;
+      const effectiveRefreshOlder =
+        before === undefined ? refreshOlder || loadingRefreshOlder.current : false;
+      if (before === undefined) {
+        if (loadRev !== null) loadingRevision.current = loadRev;
+        loadingRefreshOlder.current = effectiveRefreshOlder;
+      }
       const targetOldestSeq =
-        before === undefined && refreshOlder && shownRef.current.status === "ready"
+        before === undefined && effectiveRefreshOlder && shownRef.current.status === "ready"
           ? (shownRef.current.messages[0]?.seq ?? null)
           : null;
       if (before !== undefined) {
@@ -520,9 +526,12 @@ function ConversationForAccount(props: ConversationProps) {
             cursor = nextCursor;
           }
         }
-        if (before === undefined && !page.offline && loadRev !== null) {
-          loadedRevision.current = loadRev;
-          if (loadingRevision.current === loadRev) loadingRevision.current = null;
+        if (before === undefined) {
+          loadingRefreshOlder.current = false;
+          if (!page.offline && loadRev !== null) {
+            loadedRevision.current = loadRev;
+            if (loadingRevision.current === loadRev) loadingRevision.current = null;
+          }
         }
         reporting.current.onClearError?.(historyIdentity);
         setHistory((current) => {
@@ -572,14 +581,22 @@ function ConversationForAccount(props: ConversationProps) {
         });
       } catch (cause) {
         if (mine !== request.current) return;
-        if (before === undefined) loadingRevision.current = null;
+        if (before === undefined) {
+          loadingRevision.current = null;
+          loadingRefreshOlder.current = false;
+        }
         const message = ipcErrorMessage(cause, "dohc could not read this conversation.");
         // Signed out, the view says to sign in once the list learns it, so a notice would only repeat that.
         if (refusalCode(cause) === DIRECT_SIGNED_OUT) void store.refresh();
         else
-          reportDirect(reporting.current, message, cause, () => void load(before), undefined, {
-            identity: historyIdentity,
-          });
+          reportDirect(
+            reporting.current,
+            message,
+            cause,
+            () => void load(before, effectiveRefreshOlder),
+            undefined,
+            { identity: historyIdentity },
+          );
         setHistory((current) =>
           current.conversationId === conversationId && current.status === "ready"
             ? { ...current, olderLoading: before === undefined ? current.olderLoading : false }
@@ -595,6 +612,7 @@ function ConversationForAccount(props: ConversationProps) {
     const restoredRev = kept?.revision ?? null;
     loadedRevision.current = restoredRev;
     loadingRevision.current = null;
+    loadingRefreshOlder.current = false;
     const currentRev = latestRevision.current;
     const needsOlderRefresh =
       kept !== undefined &&
@@ -604,6 +622,8 @@ function ConversationForAccount(props: ConversationProps) {
     return () => {
       newestRequest.current += 1;
       olderRequest.current += 1;
+      loadingRevision.current = null;
+      loadingRefreshOlder.current = false;
     };
   }, [conversationId, load, store]);
   // The server says something new arrived, an attachment changed (revision bumped), a send skipped past a message, or we reconnected from offline.
@@ -691,11 +711,14 @@ function ConversationForAccount(props: ConversationProps) {
     setDraftState(value);
     store.setDraft(conversationId, value);
   };
+  const sendIdentity = `direct-send:${conversationId}`;
   const staging = useDirectStaging({
     key: conversationId,
+    sendIdentity,
     viewer,
     store,
     onError: (message, cause) => reporting.current.onError(message, cause),
+    onStaleRetry: () => reporting.current.onClearError?.(sendIdentity),
   });
   const downloadAttachment = useCallback(
     (attachment: DirectAttachment) => {
@@ -764,7 +787,6 @@ function ConversationForAccount(props: ConversationProps) {
   );
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
-  const sendIdentity = `direct-send:${conversationId}`;
   const name = conversation
     ? directPersonName(conversation.person)
     : (!ready && state.status !== "signed-out" && props.savedName) || "Direct message";
@@ -782,7 +804,7 @@ function ConversationForAccount(props: ConversationProps) {
       setSending(true);
       const session = store.session();
       const attachmentIds = attachments.map((entry) => entry.attachmentId);
-      const finishSend = staging.beginSend(attachmentIds);
+      const finishSend = staging.beginSend(sendIdentity, attachmentIds);
       try {
         const result = await bridge().directSend({
           ...sender,
@@ -823,13 +845,13 @@ function ConversationForAccount(props: ConversationProps) {
       } catch (cause) {
         // The words stay in the composer. A failure that lands after the account changed only takes its notice back.
         if (session !== store.session()) {
-          finishSend({ committed: false, definitiveFailure: false, viewer: null });
+          finishSend({ committed: false, retryable: false, viewer: null });
           reporting.current.onClearError?.(sendIdentity);
           return;
         }
-        finishSend({
+        const { onDismiss } = finishSend({
           committed: false,
-          definitiveFailure: readError(cause).canRetry === false,
+          retryable: readError(cause).canRetry !== false,
           viewer: sender,
         });
         const message = ipcErrorMessage(cause, "dohc could not send your message.");
@@ -839,7 +861,11 @@ function ConversationForAccount(props: ConversationProps) {
           cause,
           () => void send(sender, body, attachments, messageId, to),
           undefined,
-          { identity: sendIdentity, title: `Your message to ${to} wasn't sent` },
+          {
+            identity: sendIdentity,
+            title: `Your message to ${to} wasn't sent`,
+            ...(onDismiss ? { onDismiss } : {}),
+          },
         );
         // One outage, one notice: this one takes the place of a failed list read's that says the same.
         store.sendFailed(message);
@@ -1410,14 +1436,17 @@ function NewMessageForAccount(props: NewMessageProps) {
     setDraftState(value);
     store.setDraft("new", value);
   };
+  const sendIdentity = `direct-start:${workspaceId}`;
   const staging = useDirectStaging({
     key: `new:${workspaceId}:${pick ?? ""}`,
+    sendIdentity,
     viewer,
     store,
     onError: (message, cause) => reporting.current.onError(message, cause),
     onStartUpload: () => {
       goStraight.current = false;
     },
+    onStaleRetry: () => reporting.current.onClearError?.(sendIdentity),
   });
   // Words written here go along to the conversation, unless it already holds words of its own.
   const openExisting = (conversationId: string) => {
@@ -1426,7 +1455,6 @@ function NewMessageForAccount(props: NewMessageProps) {
   };
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
-  const sendIdentity = `direct-start:${workspaceId}`;
   // A start and its Try again name the account that wrote them, so main refuses them once another account signs in.
   const start = useCallback(
     async (
@@ -1441,7 +1469,7 @@ function NewMessageForAccount(props: NewMessageProps) {
       sendingRef.current = true;
       setSending(true);
       const session = store.session();
-      const finishSend = staging.beginSend(attachmentIds);
+      const finishSend = staging.beginSend(sendIdentity, attachmentIds);
       try {
         const result = await bridge().directStart({
           viewerId: sender.viewerId,
@@ -1468,13 +1496,13 @@ function NewMessageForAccount(props: NewMessageProps) {
       } catch (cause) {
         // The words stay in the composer. A failure that lands after the account changed only takes its notice back.
         if (session !== store.session()) {
-          finishSend({ committed: false, definitiveFailure: false, viewer: null });
+          finishSend({ committed: false, retryable: false, viewer: null });
           reporting.current.onClearError?.(sendIdentity);
           return;
         }
-        finishSend({
+        const { onDismiss } = finishSend({
           committed: false,
-          definitiveFailure: readError(cause).canRetry === false,
+          retryable: readError(cause).canRetry !== false,
           viewer: sender,
         });
         const message = ipcErrorMessage(cause, "dohc could not send your message.");
@@ -1490,6 +1518,7 @@ function NewMessageForAccount(props: NewMessageProps) {
               message === DIRECT_START_INACTIVE_MESSAGE
                 ? `Your message to ${to} may not have been sent`
                 : `Your message to ${to} wasn't sent`,
+            ...(onDismiss ? { onDismiss } : {}),
           },
         );
       } finally {

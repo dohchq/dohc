@@ -408,7 +408,7 @@ export function runnerProgram(command: string): string {
   return script && /\.(m?js|cjs|ts|py|sh|ps1)$/u.test(script) ? `${program} ${script}` : program;
 }
 
-export type ChatErrorNotice = Pick<ShellError, "action" | "title" | "identity">;
+export type ChatErrorNotice = Pick<ShellError, "action" | "title" | "identity" | "onDismiss">;
 
 export interface ChatsSidebarSnapshot {
   workspaceId: string;

@@ -2166,4 +2166,314 @@ describe("ChatsView direct messages", () => {
       }),
     );
   });
+
+  it("preserves refreshOlder when reopening after both new messages and older-page attachment deletes, and across Try again", async () => {
+    const user = userEvent.setup();
+    const oldDoc = {
+      attachmentId: "att_old_both",
+      filename: "both-old.pdf",
+      mimeType: "application/pdf",
+      byteLength: 500,
+      sha256: "a".repeat(64),
+      previewable: false,
+    };
+    let directChanged!: () => void;
+    bridgeMock.onDirectChanged.mockImplementation((listener: () => void) => {
+      directChanged = listener;
+      return () => undefined;
+    });
+    let rev = 1;
+    let lastSeq = 2;
+    let deleted = false;
+    let failNextHistory = false;
+    bridgeMock.directConversations.mockImplementation(async () => ({
+      available: true,
+      viewerId: VIEWER,
+      scope: SCOPE,
+      revision: rev,
+      conversations: [conversation({ last: sent(lastSeq, "sam", `Msg ${lastSeq}`) })],
+    }));
+    bridgeMock.directHistory.mockImplementation(async ({ before }: { before?: number }) => {
+      if (failNextHistory) {
+        failNextHistory = false;
+        throw UNREACHABLE("direct-history");
+      }
+      if (before !== undefined && before >= 2) {
+        return {
+          conversationId: "conversation-sam",
+          messages: [
+            deleted
+              ? sent(1, "sam", "Attachment removed")
+              : { ...sent(1, "sam", "Attachment: both-old.pdf"), attachments: [oldDoc] },
+          ],
+          more: false,
+        };
+      }
+      return {
+        conversationId: "conversation-sam",
+        messages: [sent(lastSeq, "sam", `Msg ${lastSeq}`)],
+        more: true,
+      };
+    });
+
+    // Open Sam at rev 1, load older page (seq 1 with both-old.pdf), then unmount.
+    const first = render(
+      <DirectConversationView conversationId="conversation-sam" variant="page" onError={vi.fn()} />,
+    );
+    await user.click(await screen.findByTestId("chats-dm-older"));
+    expect(await screen.findByText("both-old.pdf")).toBeTruthy();
+    first.unmount();
+
+    // While away, BOTH a new message (seq 3) arrives AND seq 1's attachment is deleted (rev 2).
+    rev = 2;
+    lastSeq = 3;
+    deleted = true;
+    await act(async () => {
+      directChanged();
+      await directStore().refresh();
+    });
+
+    // Reopen Sam: new-message refresh must NOT cancel/drop refreshOlder, so seq 1 is re-fetched and both-old.pdf disappears.
+    const reopened = render(
+      <DirectConversationView conversationId="conversation-sam" variant="page" onError={vi.fn()} />,
+    );
+    expect(await screen.findByText("Msg 3")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("both-old.pdf")).toBeNull());
+    expect(await screen.findByText("Attachment removed")).toBeTruthy();
+    reopened.unmount();
+
+    // Now test transient failure during an older-page refresh + clicking Try again.
+    deleted = false;
+    rev = 3;
+    await act(async () => {
+      directChanged();
+      await directStore().refresh();
+    });
+    const onError = vi.fn();
+    render(
+      <DirectConversationView conversationId="conversation-sam" variant="page" onError={onError} />,
+    );
+    expect(await screen.findByText("both-old.pdf")).toBeTruthy();
+
+    // Bump revision with a transient failure on the refresh; Try again must preserve refreshOlder=true.
+    rev = 4;
+    deleted = true;
+    failNextHistory = true;
+    act(() => directChanged());
+    await waitFor(() =>
+      expect(onError).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.anything(),
+        expect.any(Function),
+        undefined,
+        expect.objectContaining({ identity: "direct-history:conversation-sam" }),
+      ),
+    );
+    // Deleted attachment is still shown because the refresh failed.
+    expect(screen.getByText("both-old.pdf")).toBeTruthy();
+
+    const retryHistory = onError.mock.calls.at(-1)![2] as () => void;
+    act(() => retryHistory());
+    await waitFor(() => expect(screen.queryByText("both-old.pdf")).toBeNull());
+    expect(await screen.findByText("Attachment removed")).toBeTruthy();
+  });
+
+  it("keeps staged attachment IDs alive across composer switches while a retryable send notice is active, and deletes them on notice dismiss or definitive failure", async () => {
+    const user = userEvent.setup();
+    const convSam = conversation({
+      conversationId: "conversation-sam",
+      person: sam,
+      last: sent(1, "sam", "Hi"),
+    });
+    const convAna = conversation({
+      conversationId: "conversation-ana",
+      person: ana,
+      last: sent(1, "ana", "Hey"),
+    });
+    signedIn([convSam, convAna]);
+    bridgeMock.directHistory.mockImplementation(
+      async ({ conversationId }: { conversationId: string }) => ({
+        conversationId,
+        messages: [sent(1, conversationId === "conversation-sam" ? "sam" : "ana", "Hi")],
+        more: false,
+      }),
+    );
+    bridgeMock.directDeleteStagedAttachment.mockResolvedValue(undefined);
+    let uploadNum = 0;
+    bridgeMock.directUploadAttachment.mockImplementation(async (input: { filename: string }) => ({
+      attachmentId: `att_retry_${++uploadNum}`,
+      filename: input.filename,
+      mimeType: "text/plain",
+      byteLength: 4,
+      sha256: "e".repeat(64),
+      previewable: false,
+    }));
+
+    const makeFile = (name: string) => {
+      const file = new File([new Uint8Array([1, 2, 3, 4])], name, { type: "text/plain" });
+      Object.defineProperty(file, "arrayBuffer", {
+        value: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      return file;
+    };
+
+    const onError = vi.fn();
+    const view = render(
+      <DirectConversationView conversationId="conversation-sam" variant="page" onError={onError} />,
+    );
+    await screen.findByTestId("chats-dm-composer");
+
+    // (1) Send with attachment hits retryable error -> switch to Ana -> ID must NOT be deleted -> Try again succeeds!
+    bridgeMock.directSend
+      .mockRejectedValueOnce(UNREACHABLE("direct-send"))
+      .mockResolvedValueOnce({ seq: 2 });
+
+    fireEvent.change(screen.getByTestId("chats-dm-file-input"), {
+      target: { files: [makeFile("retry-ok.txt")] },
+    });
+    expect(await screen.findByText("retry-ok.txt")).toBeTruthy();
+    await user.click(screen.getByTestId("chats-dm-send"));
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    const retryOk = onError.mock.calls[0]![2] as () => void;
+
+    view.rerender(
+      <DirectConversationView conversationId="conversation-ana" variant="page" onError={onError} />,
+    );
+    await waitFor(() => expect(screen.getByTestId("chats-dm-title").textContent).toBe("Ana Diaz"));
+    expect(bridgeMock.directDeleteStagedAttachment).not.toHaveBeenCalled();
+
+    await act(async () => {
+      retryOk();
+    });
+    await waitFor(() => expect(bridgeMock.directSend).toHaveBeenCalledTimes(2));
+    expect(bridgeMock.directSend).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        conversationId: "conversation-sam",
+        attachmentIds: ["att_retry_1"],
+      }),
+    );
+    expect(bridgeMock.directDeleteStagedAttachment).not.toHaveBeenCalled();
+
+    // (2) Retryable error -> navigate away -> dismissing the notice deletes the abandoned staged ID.
+    bridgeMock.directSend.mockRejectedValueOnce(UNREACHABLE("direct-send"));
+    fireEvent.change(screen.getByTestId("chats-dm-file-input"), {
+      target: { files: [makeFile("retry-dismiss.txt")] },
+    });
+    expect(await screen.findByText("retry-dismiss.txt")).toBeTruthy();
+    await user.click(screen.getByTestId("chats-dm-send"));
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
+    const dismissNotice = (onError.mock.calls[1]![4] as { onDismiss?: () => void } | undefined)
+      ?.onDismiss;
+    expect(dismissNotice).toBeTypeOf("function");
+
+    view.rerender(
+      <DirectConversationView conversationId="conversation-sam" variant="page" onError={onError} />,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("chats-dm-title").textContent).toBe("Sam Rivera"),
+    );
+    expect(bridgeMock.directDeleteStagedAttachment).not.toHaveBeenCalled();
+
+    act(() => dismissNotice!());
+    await waitFor(() =>
+      expect(bridgeMock.directDeleteStagedAttachment).toHaveBeenCalledWith({
+        viewerId: VIEWER,
+        scope: SCOPE,
+        attachmentId: "att_retry_2",
+      }),
+    );
+
+    // (3) Retryable error -> navigate away -> Try again hits definitive refusal -> staged ID is deleted.
+    bridgeMock.directDeleteStagedAttachment.mockClear();
+    bridgeMock.directSend
+      .mockRejectedValueOnce(UNREACHABLE("direct-send"))
+      .mockRejectedValueOnce(
+        new Error(
+          "Error invoking remote method 'desktop:direct-send': DirectMessageError [direct-final]: You can't message this person.",
+        ),
+      );
+    fireEvent.change(screen.getByTestId("chats-dm-file-input"), {
+      target: { files: [makeFile("retry-final.txt")] },
+    });
+    expect(await screen.findByText("retry-final.txt")).toBeTruthy();
+    await user.click(screen.getByTestId("chats-dm-send"));
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(3));
+    const retryFinal = onError.mock.calls[2]![2] as () => void;
+
+    view.unmount();
+    expect(bridgeMock.directDeleteStagedAttachment).not.toHaveBeenCalled();
+
+    await act(async () => {
+      retryFinal();
+    });
+    await waitFor(() =>
+      expect(bridgeMock.directDeleteStagedAttachment).toHaveBeenCalledWith({
+        viewerId: VIEWER,
+        scope: SCOPE,
+        attachmentId: "att_retry_3",
+      }),
+    );
+  });
+
+  it("protects New message retryable staged IDs across recipient switches and cleans them up when superseded by a new send", async () => {
+    const user = userEvent.setup();
+    signedIn([]);
+    members([
+      { memberId: "sam", name: "Sam Rivera" },
+      { memberId: "ana", name: "Ana Diaz" },
+    ]);
+    bridgeMock.directResolve.mockImplementation(async ({ memberId }: { memberId: string }) => ({
+      conversationId: null,
+      person: memberId === "sam" ? sam : ana,
+    }));
+    bridgeMock.directDeleteStagedAttachment.mockResolvedValue(undefined);
+    bridgeMock.directUploadAttachment.mockResolvedValue({
+      attachmentId: "att_new_retry_1",
+      filename: "sam-retry.txt",
+      mimeType: "text/plain",
+      byteLength: 4,
+      sha256: "f".repeat(64),
+      previewable: false,
+    });
+    bridgeMock.directStart
+      .mockRejectedValueOnce(UNREACHABLE("direct-start"))
+      .mockResolvedValueOnce({ conversationId: "conversation-ana", seq: 1 });
+
+    const makeFile = (name: string) => {
+      const file = new File([new Uint8Array([1, 2, 3, 4])], name, { type: "text/plain" });
+      Object.defineProperty(file, "arrayBuffer", {
+        value: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      });
+      return file;
+    };
+
+    const onError = vi.fn();
+    renderView(vi.fn(), onError, {
+      variant: "page",
+      initialNav: { level: "direct-new", memberId: "sam" },
+    });
+    const fileInput = (await screen.findByTestId("chats-dm-new-file-input")) as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [makeFile("sam-retry.txt")] } });
+    expect(await screen.findByText("sam-retry.txt")).toBeTruthy();
+
+    await user.click(screen.getByTestId("chats-dm-new-send"));
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+
+    // Switch recipient from Sam to Ana while the retryable notice is active: staged ID stays protected.
+    await user.click(screen.getByRole("button", { name: "Remove Sam Rivera" }));
+    await user.click(await screen.findByText("Ana Diaz"));
+    expect(screen.queryByTestId("chats-dm-new-staged-attachment")).toBeNull();
+    expect(bridgeMock.directDeleteStagedAttachment).not.toHaveBeenCalled();
+
+    // Sending a new message to Ana supersedes `direct-start:workspace-a` and deletes Sam's abandoned staged ID.
+    await user.type(screen.getByTestId("chats-dm-new-composer"), "Hello Ana");
+    await user.click(screen.getByTestId("chats-dm-new-send"));
+    await waitFor(() =>
+      expect(bridgeMock.directDeleteStagedAttachment).toHaveBeenCalledWith({
+        viewerId: VIEWER,
+        scope: SCOPE,
+        attachmentId: "att_new_retry_1",
+      }),
+    );
+  });
 });
