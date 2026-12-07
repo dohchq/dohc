@@ -291,10 +291,6 @@ export const CRATE_LINES: readonly CrateLines[] = [
       "Water takes a shiny thing up to the gull, but only while it's hungry.",
       "It's eating off the rock. Make its fish something else, then throw the coin in.",
     ],
-    stuck: ([coin], island) =>
-      !!coin && isShore(coin.where) && island.at("ledge").some((thing) => island.is(thing, "tasty"))
-        ? "It floated home. The gull's fed, so it let the coin go."
-        : null,
     solved: (where) => [
       `Coin's on ${where}. The gull paid in paper: a chart piece, the sea past the islet.`,
       "It'll be hungry a while now. Mind your shiny things.",

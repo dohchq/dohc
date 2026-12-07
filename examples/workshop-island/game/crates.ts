@@ -137,7 +137,8 @@ export type CrateCall =
   | { readonly op: "tide"; readonly crate: number }
   | { readonly op: "unpack"; readonly crate: number; readonly line: number; readonly world: string }
   | { readonly op: "keep"; readonly crate: number }
-  | { readonly op: "forfeit"; readonly crate: number };
+  | { readonly op: "forfeit"; readonly crate: number }
+  | { readonly op: "stow"; readonly crate: number };
 
 export interface Crates {
   readonly kept: readonly Opened[];
@@ -214,6 +215,12 @@ export function crates(
   const open = !!out && out.since !== null;
   let stop: string | null = null;
   let next: CrateCall | null = null;
+  // The last kept crate's pieces still on the map: its keep's beat hasn't finished. A deleted line doesn't wait.
+  const done = kept.at(-1);
+  const unstowed = done?.pieces.some((line) => {
+    const where = island.line(line)?.where;
+    return where !== undefined && where !== "kept";
+  });
   if (out && crate && open) {
     // world.json changed since it opened, or it was opened past a piece world.json reads another way.
     if (out.fair && (out.world !== world || repacked(island, crate)))
@@ -232,7 +239,8 @@ export function crates(
       stop = blocked(island, crate, box);
       if (!stop) next = { op: "unpack", crate: out.crate, line: out.line, world };
     }
-  } else if (bottlesRead && rows.length < CRATES.length)
+  } else if (!out && done && unstowed) next = { op: "stow", crate: done.crate };
+  else if (bottlesRead && rows.length < CRATES.length)
     next = { op: "tide", crate: rows.length + 1 };
   return { kept, out, crate, open, blocked: stop, next };
 }

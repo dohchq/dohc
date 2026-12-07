@@ -15,7 +15,8 @@
       "tide",
       "unpack",
       "keep",
-      "forfeit"
+      "forfeit",
+      "stow"
     ]
   }
 }

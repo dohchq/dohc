@@ -970,8 +970,6 @@ function App() {
       state.crateKey = key;
       setCrate(now);
     }
-    // A load with every crate kept doesn't bring the list back; the chart on the island stays.
-    if (!last && now.kept.length === CRATES.length) setCratesShelved(true);
     if (last) {
       const out = now.out;
       const box = out && settled.line(out.line);
@@ -994,11 +992,17 @@ function App() {
         // A chart read at the board gives way to the kept card.
         setChartOpen(false);
         keepBeat(now.kept.length);
-        if (now.kept.length === CRATES.length) {
-          state.lookWest = state.tideAfter;
-          setWestAhead(true);
-        }
       }
+    } else if (now.next?.op === "stow") {
+      // A kept crate's pieces are put away once its beat has played, so a load that finds them out missed the beat:
+      // it plays now.
+      say(solvedLines(now.kept.at(-1)!));
+      keepBeat(now.kept.length);
+    } else if (now.kept.length === CRATES.length) {
+      // A load after the last beat finds the chart on its board, not the list of every crate kept, and the island a
+      // moment before the light west of the rock.
+      setCratesShelved(true);
+      state.tideAfter = performance.now() + 1500;
     }
     // After the last beat, the view turns west, to the light Wren wrote about.
     if (state.lookWest && performance.now() >= state.lookWest) {
@@ -1010,14 +1014,6 @@ function App() {
       state.listAfter = 0;
       setWestAhead(false);
     }
-    // The next crate comes only after a keep's beat, so a load with none in missed the beat: it plays now. With every
-    // crate kept, the island is seen a moment before the light west of the rock.
-    if (!last && !now.out && now.kept.length) {
-      if (now.kept.length < CRATES.length) {
-        say(solvedLines(now.kept.at(-1)!));
-        keepBeat(now.kept.length);
-      } else state.tideAfter = performance.now() + 1500;
-    }
     // Where each open crate's piece last stood on the map, for the line that names it once it's kept.
     if (now.open)
       for (const line of now.out!.pieces) {
@@ -1026,8 +1022,13 @@ function App() {
       }
     if (now.blocked && now.blocked !== state.blocked) say(now.blocked, true);
     state.blocked = now.blocked;
-    const tide = (state.shelved || now.kept.length > 0) && performance.now() >= state.tideAfter;
-    if (now.next?.op !== "tide" || tide) askLedger(now.next);
+    // The pieces stay out for a keep's beat, the last one's turn west included; the first crate waits for the bottles'
+    // list to be put away.
+    const beat = performance.now() >= state.tideAfter && !state.lookWest && !state.listAfter;
+    const wait =
+      (now.next?.op === "stow" && !beat) ||
+      (now.next?.op === "tide" && !(beat && (state.shelved || now.kept.length > 0)));
+    if (!wait) askLedger(now.next);
   }
 
   // A keep's beat: the view goes to the chart, the newest piece drops onto it, and the next crate waits.
@@ -1047,6 +1048,10 @@ function App() {
       });
     }
     state.tideAfter = performance.now() + KEEP_BEAT;
+    if (kept === CRATES.length) {
+      state.lookWest = state.tideAfter;
+      setWestAhead(true);
+    }
   }
 
   function lookWest() {
@@ -1128,6 +1133,8 @@ function App() {
 
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
+      // Escape puts the chart away, even from its own buttons.
+      if (event.code === "Escape") setChartOpen(false);
       if (
         event.target instanceof HTMLElement &&
         event.target.closest("input, textarea, button, summary")
@@ -1175,7 +1182,6 @@ function App() {
           break;
         case "Escape":
           setParcel(null);
-          setChartOpen(false);
           break;
       }
     };

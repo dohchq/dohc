@@ -321,6 +321,20 @@
           output: { object: { crate: "number" } },
         },
       },
+      {
+        operationId: "060e8d8c-6c5c-58ab-8c77-e87ce0cc6df6",
+        name: "stow",
+        label: "Put a crate's pieces away",
+        tableId: "495d3070-4604-50f9-9db6-d9359e3708d8",
+        kind: "action",
+        access: "owner",
+        readOnly: false,
+        fieldIds: [],
+        contract: {
+          input: { object: { crate: "number" } },
+          output: { object: { crate: "number" } },
+        },
+      },
     ],
   };
 
@@ -1418,17 +1432,7 @@
     if (count >= PIECES.length) ctx.refuse("crates_done", "Every crate has come in.");
     if (input.crate !== count + 1)
       ctx.refuse("stale_record", `The next crate is crate ${count + 1}. Refresh the table.`);
-    // The last kept crate's pieces stayed where they were solved until now.
-    const last = ctx.db.query(
-      'SELECT "pieces" FROM "crates" WHERE "lines" IS NOT NULL ORDER BY "crate" DESC LIMIT 1',
-      [],
-    )[0];
-    const solved = last && last.pieces ? last.pieces.split(" ").map(Number) : [];
-    if (solved.length)
-      ctx.db.execute(
-        `UPDATE "things" SET "place"=? WHERE "line" IN (${solved.map(() => "?").join(",")})`,
-        [KEPT, ...solved],
-      );
+    stowLast(ctx);
     const visitor = ctx.db.query('SELECT "place" FROM "things" WHERE "line"=?', [VISITOR])[0];
     const place = (visitor && own(SHORE_OF, visitor.place) && SHORE_OF[visitor.place]) || "beach";
     const [line] = land(ctx, [["crate", place]]);
@@ -1488,6 +1492,36 @@
     crateInput(ctx, input, ["crate"]);
     openCrate(ctx, input.crate);
     forfeitOpen(ctx);
+    return { crate: input.crate };
+  };
+
+  // The last kept crate's pieces stay where they were solved until its keep's beat has played; then the app stows
+  // them, or the next tide does. A load that finds them out plays the beat it missed.
+  function stowLast(ctx) {
+    const last = ctx.db.query(
+      'SELECT "pieces" FROM "crates" WHERE "lines" IS NOT NULL ORDER BY "crate" DESC LIMIT 1',
+      [],
+    )[0];
+    const solved = last && last.pieces ? last.pieces.split(" ").map(Number) : [];
+    if (solved.length)
+      ctx.db.execute(
+        `UPDATE "things" SET "place"=? WHERE "line" IN (${solved.map(() => "?").join(",")})`,
+        [KEPT, ...solved],
+      );
+  }
+
+  globalThis.operations.stow = (ctx, input) => {
+    ownerOnly(ctx);
+    crateInput(ctx, input, ["crate"]);
+    const { out, kept } = ctx.db.query(
+      'SELECT COUNT(*) - COUNT("lines") AS out, MAX(CASE WHEN "lines" IS NOT NULL THEN "crate" END) AS kept FROM "crates"',
+      [],
+    )[0];
+    // The next crate reuses these lines, so they wait while one is in.
+    if (out) ctx.refuse("crate_out", "A crate is in. Keep it first.");
+    if (kept !== input.crate)
+      ctx.refuse("stale_record", "That's not the last crate kept. Refresh the table.");
+    stowLast(ctx);
     return { crate: input.crate };
   };
 })();

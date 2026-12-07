@@ -146,6 +146,16 @@
         "input": { "object": { "crate": "number" } },
         "output": { "object": { "crate": "number" } }
       }
+    },
+    {
+      "name": "stow",
+      "label": "Put a crate's pieces away",
+      "table": "crates",
+      "kind": "action",
+      "contract": {
+        "input": { "object": { "crate": "number" } },
+        "output": { "object": { "crate": "number" } }
+      }
     }
   ]
 }

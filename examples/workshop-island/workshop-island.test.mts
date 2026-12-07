@@ -1385,6 +1385,15 @@ describe("Workshop Island crates", () => {
       op: "forfeit",
       crate: 2,
     });
+    // Kept, its pieces wait on the map for the keep's beat, then go, and only then does the next crate come. A line
+    // deleted from the table doesn't hold it up.
+    const kept = { ...open, lines: 1 };
+    const piece = { line: 100, word: "map", where: "beach", version: 2 };
+    const after = (things: (typeof piece)[]) =>
+      crates(new Island(things, play.rules), [kept], true, "w").next;
+    expect(after([piece])).toEqual({ op: "stow", crate: 2 });
+    expect(after([{ ...piece, where: "kept" }])).toEqual({ op: "tide", crate: 2 });
+    expect(after([])).toEqual({ op: "tide", crate: 2 });
   });
 });
 
@@ -1621,7 +1630,7 @@ describe("Workshop Island crates in the ledger", () => {
     expect(one('SELECT COUNT(*) AS n FROM "things"').n).toBeLessThanOrEqual(start + most);
     expect(afterBottles().things.length + most).toBeLessThan(50);
     expect(one('SELECT COUNT(*) AS n FROM "crates"').n).toBe(25);
-    // The last crate's pieces stay where they were solved until a next tide.
+    // A tide stows the crate before it, and the last crate's pieces stay where they were solved.
     expect(one(`SELECT COUNT(*) AS n FROM "things" WHERE "place"='kept'`).n).toBe(
       most - CRATES[24 % 6]!.pieces.length,
     );
@@ -1638,11 +1647,14 @@ describe("Workshop Island crates in the ledger", () => {
     expect(call("keep", { crate: 1 })).toEqual({ crate: 1, lines: 0 });
     expect(one('SELECT "fair", "lines" FROM "crates"')).toEqual({ fair: 0, lines: 0 });
     refused(() => call("forfeit", { crate: 1 }), "stale_record");
-    // The box goes off the map; the map stays on the beach until the next crate washes up.
+    // The box goes off the map; the map stays on the beach for the keep's beat, until the app stows the last crate kept.
     expect([place(15), place(map!)]).toEqual(["kept", "beach"]);
-    // Then both pieces go, and crate 2's box takes the lowest line.
-    expect(call("tide", { crate: 2 })).toEqual({ crate: 2, line: 15 });
+    refused(() => call("stow", { crate: 2 }), "stale_record");
+    expect(call("stow", { crate: 1 })).toEqual({ crate: 1 });
     expect(place(map!)).toBe("kept");
+    // Crate 2's box takes the lowest line, and nothing is stowed while it's in.
+    expect(call("tide", { crate: 2 })).toEqual({ crate: 2, line: 15 });
+    refused(() => call("stow", { crate: 1 }), "crate_out");
   });
 
   it("opens a crate only when blocked in crates.ts would, before it writes a piece", () => {
