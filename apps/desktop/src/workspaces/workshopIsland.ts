@@ -1,17 +1,16 @@
 import { constants } from "node:fs";
-import { copyFile, mkdir, readdir, rmdir, stat } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { DEFAULT_WORKSPACE_FOLDER_NAME, ISLAND_APP_ROOT } from "../ipc/bridgeContract";
 import { cloudSyncFolderCancelledError } from "./cloudSyncFolder";
 import {
   FOLDER_CHANGED,
   type CreatedWorkspace,
   type FreshWorkspaceFolder,
 } from "./createWorkspaceFolder";
+import { resolveWorkspaceMetadataDir } from "./workspaceMetadata";
 
-// The example's folder in a new workspace. Its app.publish.json names its
-// Collection by this path, so the app must sit at the workspace's top.
-export const ISLAND_APP_ROOT = "workshop-island";
-const ISLAND_FOLDER = "Workshop Island";
+const ALREADY_ADDED = "This workspace already has a folder or file named workshop-island.";
 
 // A folder this call made. mkdir without `recursive` refuses any folder
 // already there, empty or not, so no other folder is ever taken.
@@ -44,6 +43,27 @@ export async function seedExample(source: string, target: string): Promise<void>
   }
 }
 
+export async function addWorkshopIsland(source: string, root: string, assertCurrent: () => void) {
+  await stat(join(source, "app.publish.json"));
+  const metadata = await resolveWorkspaceMetadataDir(root);
+  const temporary = await mkdtemp(join(metadata, "workshop-island-"));
+  try {
+    const target = join(temporary, ISLAND_APP_ROOT);
+    await seedExample(source, target);
+    if ((await readdir(root)).some((name) => name.toLowerCase() === ISLAND_APP_ROOT))
+      throw new Error(ALREADY_ADDED);
+    assertCurrent();
+    // See the destination check above rename in workspaceFiles.ts.
+    await rename(target, join(root, ISLAND_APP_ROOT)).catch((error: NodeJS.ErrnoException) => {
+      if (["EEXIST", "ENOTEMPTY", "ENOTDIR", "EPERM"].includes(error.code ?? ""))
+        throw new Error(ALREADY_ADDED);
+      throw error;
+    });
+  } finally {
+    await rm(temporary, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
 /**
  * Play Workshop Island: a new workspace in a new folder, made as New workspace
  * makes one, then the example copied into it. A Play that runs while another
@@ -65,7 +85,7 @@ export function createWorkshopIslandPlay<Event>(deps: {
   const play = async (event: Event) => {
     // Checked first, so a missing example never leaves an empty workspace.
     await stat(join(deps.exampleRoot, "app.publish.json"));
-    const rootPath = await reserveNewFolder(deps.baseFolder(), ISLAND_FOLDER);
+    const rootPath = await reserveNewFolder(deps.baseFolder(), DEFAULT_WORKSPACE_FOLDER_NAME);
     if (!(await deps.confirmNewWorkspaceFolder(rootPath, event))) {
       // Only the empty folder this call made; rmdir refuses one that holds anything.
       await rmdir(rootPath).catch(() => undefined);

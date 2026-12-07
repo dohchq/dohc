@@ -141,7 +141,7 @@ import {
 import { registerSystemMotionIpc } from "./ipc/systemMotionIpc";
 import { registerWorkspaceFolderNameIpc } from "./ipc/workspaceFolderNameIpc";
 import { registerWorkshopIslandIpc } from "./ipc/workshopIslandIpc";
-import { createWorkshopIslandPlay, ISLAND_APP_ROOT } from "./workspaces/workshopIsland";
+import { addWorkshopIsland, createWorkshopIslandPlay } from "./workspaces/workshopIsland";
 import { registerSystemPrivacySettingsIpc } from "./ipc/systemPrivacySettingsIpc";
 import { createWindowIpc } from "./ipc/windowIpc";
 import {
@@ -449,6 +449,7 @@ import {
   type AgentThreadLinesEvent,
   DesktopUserSettingsResult,
   SyncStatusResult,
+  ISLAND_APP_ROOT,
   RebuildEngineStoreResult,
   WorkspaceSummary,
   UpdateStateEvent,
@@ -11184,12 +11185,26 @@ function registerIpcHandlers(): void {
     if (confirmed) await cloudSyncConfirmations.confirm(rootPath);
     return confirmed;
   };
+  const islandExampleRoot = app.isPackaged
+    ? join(process.resourcesPath, "examples", ISLAND_APP_ROOT)
+    : join(desktopPackageRootInDev(), "..", "..", "examples", ISLAND_APP_ROOT);
   registerWorkshopIslandIpc(operationBoundary, {
     appCompilerRefusal: thisComputerAppCompilerRefusal,
+    readMembers: (operation) => workspaceMembers(operation, { action: "list" }),
+    activeVersion: async ({ workspace }) =>
+      (
+        await withEngineAdapter(workspace, (adapter) =>
+          adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
+        )
+      )?.id ?? "main",
+    add: async (operation) => {
+      const { rootPath, workspaceId } = operation.workspace;
+      assertWritableWorkspace(operation.workspace);
+      await addWorkshopIsland(islandExampleRoot, rootPath, () => operation.assertCurrent());
+      notifyRenderer({ workspaceId, paths: [ISLAND_APP_ROOT], pathSetChanged: true });
+    },
     play: createWorkshopIslandPlay<IpcMainInvokeEvent>({
-      exampleRoot: app.isPackaged
-        ? join(process.resourcesPath, "examples", "workshop-island")
-        : join(desktopPackageRootInDev(), "..", "..", "examples", "workshop-island"),
+      exampleRoot: islandExampleRoot,
       baseFolder: () => defaultWorkspaceRoot(effectiveHome()),
       confirmNewWorkspaceFolder,
       create: (rootPath) =>

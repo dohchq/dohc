@@ -3,6 +3,7 @@
     "desktop:accept-share-handoff",
     "desktop:acknowledge-reports-notice",
     "desktop:add-relay-share-link",
+    "desktop:add-workshop-island",
     "desktop:agent-color-changed",
     "desktop:agent-run-state",
     "desktop:agent-thread-lines",

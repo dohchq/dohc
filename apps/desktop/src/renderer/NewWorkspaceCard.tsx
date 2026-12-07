@@ -6,12 +6,11 @@ import { bridge } from "./bridge";
 import type { Workspace } from "./DesktopWorkspaceShell";
 import { FolderSheets } from "./FolderSheets";
 import { isCloudSyncFolderCancelled } from "../ipc/errorWords";
+import { DEFAULT_WORKSPACE_FOLDER_NAME as DEFAULT_FOLDER_NAME } from "../ipc/bridgeContract";
 import { ipcErrorMessage } from "./ipcError";
 import { FieldError, GhostButton, PrimaryButton } from "./ui/controls";
 import { PathLine } from "./ui/PathLine";
 import { useRequestSequence } from "./useRequestSequence";
-
-const DEFAULT_FOLDER_NAME = "Personal";
 
 function isWindows(): boolean {
   return bridge().platform === "win32";
