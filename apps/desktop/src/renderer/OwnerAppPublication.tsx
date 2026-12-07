@@ -2061,6 +2061,8 @@ function PublicationDialog(
                 capabilities={staged.capabilities}
                 approved={approval ? approvedCapabilities(approval) : null}
                 workSummary={!!staged.workSummary}
+                approvedWorkSummary={approval ? !!approval.workSummary : null}
+                workSummarySwitch={workSummarySwitch}
                 failed={false}
                 onRetry={() => setLocalReload((value) => value + 1)}
               />

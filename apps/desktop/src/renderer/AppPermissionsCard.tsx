@@ -273,7 +273,7 @@ function WorkSummaryRow({
         {added ? <NewMark /> : null}
         <span className="block text-muted">
           {ending
-            ? "The approved version sees it until you approve the changes."
+            ? "Only the approved version asks for it. Approving the changes ends it."
             : "Each day, whether you or your agent worked on a page or an app. Never which one or what changed."}
         </span>
       </span>
@@ -541,7 +541,7 @@ export function AppAccessSummary({
                   const access = accessOf(capability, approved);
                   return <AccessRows key={access.key} access={access} />;
                 })
-              ) : workSummary ? null : (
+              ) : workSummary || workSummarySwitch ? null : (
                 <div className="grid grid-cols-[14px_minmax(0,1fr)] items-center gap-x-2 px-3">
                   <Table2 size={14} aria-hidden className="text-muted" />
                   <span className="text-[13px] text-muted">No workspace data</span>
@@ -587,11 +587,18 @@ export function AppAccessSummary({
             ) : null}
           </>
         ) : failed ? (
-          <div role={failure ? "alert" : undefined}>
-            <RetryRow testId="app-access-retry" onRetry={onRetry}>
-              {failure}
-            </RetryRow>
-          </div>
+          <>
+            {workSummarySwitch ? (
+              <div className="border-b border-line py-3">
+                <WorkSummaryRow added={false} ending={false} control={workSummarySwitch} />
+              </div>
+            ) : null}
+            <div role={failure ? "alert" : undefined}>
+              <RetryRow testId="app-access-retry" onRetry={onRetry}>
+                {failure}
+              </RetryRow>
+            </div>
+          </>
         ) : (
           <PendingState label="Loading what this app can reach…" className="p-3" />
         )}

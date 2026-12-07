@@ -58,10 +58,26 @@ describe("AppAccessSummary work summary", () => {
       />,
     );
     expect(screen.getByTestId("app-access-work-summary").textContent).toContain(
-      "The approved version sees it until you approve the changes.",
+      "Only the approved version asks for it. Approving the changes ends it.",
     );
+    expect(screen.queryByText("No workspace data")).toBeNull();
     await userEvent.click(screen.getByRole("switch", { name: "Work summary" }));
     expect(onChange).toHaveBeenLastCalledWith(false);
+    // A failed preparation still shows the approved app's switch beside the failure.
+    rerender(
+      <AppAccessSummary
+        capabilities={null}
+        approved={null}
+        workSummarySwitch={{ on: true, busy: false, onChange }}
+        failed
+        failure="Syntax error in main.tsx"
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("switch", { name: "Work summary" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(screen.getByTestId("app-access-retry").textContent).toContain("Syntax error");
     rerender(
       <AppAccessSummary capabilities={[]} approved={null} failed={false} onRetry={vi.fn()} />,
     );

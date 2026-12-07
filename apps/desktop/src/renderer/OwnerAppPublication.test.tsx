@@ -1483,6 +1483,66 @@ describe("owner app publication", () => {
       }
     });
 
+    it("keeps the work summary's Off switch when preparation fails and while a staged update waits", async () => {
+      const stage = (workSummary: boolean) => ({
+        stageId: "stage-trip",
+        appRoot: "trip",
+        reviewDigest: "f".repeat(64),
+        createdAtMs: 1_790_000_000_000,
+        sourceRevision: "e".repeat(64),
+        sourcePaths: ["trip/main.tsx"],
+        likelySecrets: [],
+        collections: [],
+        capabilities: [approvedAccess],
+        externalNetwork: false,
+        ...(workSummary ? { workSummary: true } : {}),
+      });
+      const offAt = async () => {
+        const toggle = await screen.findByRole("switch", { name: "Work summary" });
+        expect(toggle.getAttribute("aria-checked")).toBe("true");
+        api.setAppWorkSummary.mockClear();
+        await userEvent.setup().click(toggle);
+        await waitFor(() =>
+          expect(api.setAppWorkSummary).toHaveBeenCalledExactlyOnceWith({
+            workspaceId: "ws-trip",
+            appRoot: "trip",
+            on: false,
+          }),
+        );
+      };
+      const on = { ...localRow, workSummary: { on: true } };
+      for (const review of ["failed", "staged keeps it", "staged drops it"] as const) {
+        const answers = local([on], { revision: "e".repeat(64) });
+        api.publishOwnerApp.mockImplementation(async (request) => {
+          if (request.action === "prepareLocal" && review === "failed")
+            throw new Error("Syntax error in main.tsx");
+          if (request.action === "listStaged")
+            return {
+              kind: "stagedListed",
+              stages: review === "failed" ? [] : [stage(review === "staged keeps it")],
+            } as unknown as OwnerAppPublicationResult;
+          return answers(request);
+        });
+        const view = renderLocal();
+        await openLocal();
+        await offAt();
+        view.unmount();
+      }
+      // A staged update that adds it shows it as new.
+      const answers = local([localRow]);
+      api.publishOwnerApp.mockImplementation(async (request) =>
+        request.action === "listStaged"
+          ? ({
+              kind: "stagedListed",
+              stages: [stage(true)],
+            } as unknown as OwnerAppPublicationResult)
+          : answers(request),
+      );
+      renderLocal();
+      await openLocal();
+      expect((await screen.findByTestId("app-access-work-summary")).textContent).toContain("New");
+    });
+
     it("keeps an unconfirmed removal distinct from success and retries at its ending revision", async () => {
       const reportError =
         vi.fn<(fallback: string, error: unknown, retry: (() => void) | null) => void>();
