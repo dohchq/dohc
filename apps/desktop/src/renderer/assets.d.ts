@@ -1,5 +1,11 @@
 declare module "*.css" {}
 
+// Vite's asset import: the built file's URL.
+declare module "*.png" {
+  const url: string;
+  export default url;
+}
+
 // Vite's `?raw` import: the file's exact bytes as a string.
 declare module "*?raw" {
   const text: string;

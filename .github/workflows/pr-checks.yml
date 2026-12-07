@@ -267,7 +267,7 @@ jobs:
               - '.github/workflows/pr-checks.yml'
             # The Windows package job. It builds the desktop and the engine, packs
             # the app, and runs the release's packaged smoke against it. The build
-            # reads no end-to-end test and no example app, so neither is here.
+            # reads no end-to-end test, and packs one example app.
             windows:
               # What the desktop build compiles and stages: its source and scripts,
               # the workspace packages, and the two services it bundles.
@@ -295,6 +295,8 @@ jobs:
               # The packaging settings, and the icons electron-builder reads.
               - 'apps/desktop/electron-builder.yml'
               - 'apps/desktop/build/**'
+              # The example app it packs, which the smoke checks.
+              - 'examples/workshop-island/**'
               # The smoke and the modules it imports.
               - 'tools/perf-profiling/**'
               # What installs and compiles all of it.

@@ -140,6 +140,8 @@ import {
 } from "./ipc/updatesIpc";
 import { registerSystemMotionIpc } from "./ipc/systemMotionIpc";
 import { registerWorkspaceFolderNameIpc } from "./ipc/workspaceFolderNameIpc";
+import { registerWorkshopIslandIpc } from "./ipc/workshopIslandIpc";
+import { createWorkshopIslandPlay, ISLAND_APP_ROOT } from "./workspaces/workshopIsland";
 import { registerSystemPrivacySettingsIpc } from "./ipc/systemPrivacySettingsIpc";
 import { createWindowIpc } from "./ipc/windowIpc";
 import {
@@ -277,7 +279,10 @@ import type {
   OwnerAppPublicationRequest,
   OwnerAppPublicationResult,
 } from "@dohc/cli/app-publication";
-import { createInstalledAppCompiler } from "./workspaces/installedAppCompiler";
+import {
+  createInstalledAppCompiler,
+  thisComputerAppCompilerRefusal,
+} from "./workspaces/installedAppCompiler";
 import { createPresenceIpc } from "./ipc/presenceIpc";
 import { readWorkspaceEnginePolicy } from "./workspaces/workspaceEnginePolicyFile";
 import { createWorkspaceEngineIpc } from "./ipc/workspaceEngineIpc";
@@ -486,6 +491,7 @@ import { holdsRoom } from "./workspaces/ownerLivePause";
 import { createDocumentProjectionWorker } from "./workspaces/documentProjection";
 import {
   createLocalChangeAuthor,
+  defaultWorkspaceRoot,
   isReservedPath,
   stripWindowsAliasSuffix,
 } from "@dohc/workspace-core";
@@ -10414,6 +10420,10 @@ const workspaceFileOpens = createWorkspaceFileOpens<WebContents, WorkspaceSummar
   },
 });
 
+// Workspaces Play Workshop Island made: the first window to show one opens
+// the island's tab there.
+const islandTabs = new Set<string>();
+
 // A work link's message goes to its window the same way, once the renderer
 // there shows the message's workspace.
 const workLinkOpens = createWorkspaceFileOpens<
@@ -11174,6 +11184,32 @@ function registerIpcHandlers(): void {
     if (confirmed) await cloudSyncConfirmations.confirm(rootPath);
     return confirmed;
   };
+  registerWorkshopIslandIpc(operationBoundary, {
+    appCompilerRefusal: thisComputerAppCompilerRefusal,
+    play: createWorkshopIslandPlay<IpcMainInvokeEvent>({
+      exampleRoot: app.isPackaged
+        ? join(process.resourcesPath, "examples", "workshop-island")
+        : join(desktopPackageRootInDev(), "..", "..", "examples", "workshop-island"),
+      baseFolder: () => defaultWorkspaceRoot(effectiveHome()),
+      confirmNewWorkspaceFolder,
+      create: (rootPath) =>
+        createWorkspaceFolderWithFreshness({
+          rootPath,
+          homeDir: effectiveHome(),
+          stateDir: stateDir(),
+          computer: thisComputer(),
+          kind: "personal",
+        }),
+      trustNewWorkspace: (workspace, fresh) => workspaceTrust.trust(workspace, fresh),
+      register: (workspace) => {
+        // Parsed first, as New workspace does, so a bad row never reaches the registry.
+        WorkspaceSummary.parse(workspace);
+        islandTabs.add(workspace.workspaceId);
+        registerPhysicalWorkspace(workspace);
+      },
+    }),
+    refreshNativeWorkspaceSurfaces,
+  });
   registerWorkspaceRegistryIpcHandlers<IpcMainInvokeEvent>({
     registerHandler: handleIpc,
     assertTrustedSender,
@@ -13661,6 +13697,12 @@ function registerIpcHandlers(): void {
     },
     markWorkspaceOpened,
     workspaceShown: (workspaceId, sender) => {
+      const island = islandTabs.delete(workspaceId) ? findWorkspace(workspaceId) : undefined;
+      if (island && !sender.isDestroyed())
+        sender.send(CHANNELS.workspaceActivated, {
+          ...workspaceSummaryFor(island),
+          seededApp: ISLAND_APP_ROOT,
+        });
       workspaceFileOpens.shown(sender, workspaceId);
       workLinkOpens.shown(sender, workspaceId);
       oldWindows.notify();

@@ -185,12 +185,16 @@ const More = ({ children }: { children: ReactNode }) => (
 // localApproval says how an app approved here opens: in its tab, in the browser, or not at all when it has no app.publish.json.
 // access: the shell's workspace server connection, and that server's address, so a signed-out Publish box can say so.
 // forMembers prepares the app for Workspace members as soon as it can, as after Promote.
+// stageFirst makes a first review stage the app with its Collections, as
+// `dohc app stage` does, for an app whose Collection does not exist yet. Discard then closes the
+// review, since the app cannot open without that Collection.
 type PublicationProps = {
   workspaceId: string;
   appRoot: string;
   title?: string;
   localApproval?: "tab" | "browser" | null;
   forMembers?: boolean;
+  stageFirst?: boolean;
   reportError?: ReportPermissionError;
   onLocalChange?: () => void;
   onCollectionsChange?: () => void;
@@ -959,6 +963,21 @@ function PublicationDialog(
     preparing.current = mine;
     setCandidateState("loading");
     try {
+      if (props.stageFirst && !approval && versionId === "main") {
+        const staged = await api.publishOwnerApp({
+          action: "stage",
+          workspaceId: props.workspaceId,
+          appRoot: props.appRoot,
+        });
+        if (!alive.current || mine !== request.current) return;
+        if (staged.kind !== "staged") throw new Error("dohc could not prepare this app.");
+        // One render shows the staged review, so this effect never stages twice.
+        setLocalReview((value) =>
+          value.status === "ready" ? { ...value, staged: staged.stage } : value,
+        );
+        setCandidateState("idle");
+        return;
+      }
       const result = await api.publishOwnerApp({
         action: "prepareLocal",
         workspaceId: props.workspaceId,
@@ -1176,6 +1195,7 @@ function PublicationDialog(
         throw new Error("dohc could not discard this staged review.");
       closePreview();
       localChanged();
+      if (props.stageFirst) props.onClose();
     } catch (cause) {
       if (!alive.current || mine !== request.current) return;
       setError(ipcErrorMessage(cause, "dohc could not discard this staged review."));

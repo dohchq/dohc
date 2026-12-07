@@ -361,6 +361,7 @@ function makeBaseBridge(
       }),
     ),
     openWorkspace: vi.fn(async () => SYNC_STATUS),
+    workshopIslandOffered: vi.fn(async () => false),
     listLiveDraftRecovery: vi.fn(
       async (): Promise<import("../ipc/bridgeContract").LiveDraftRecoveryRecord[]> => [],
     ),

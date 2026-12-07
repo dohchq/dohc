@@ -425,6 +425,7 @@ describe("styles.css mirrors tokens.ts", () => {
       "animation: dohc-target-flash 900ms ease-out",
       "animation-duration: 0.001ms !important",
       "animation-duration: 0.001ms !important",
+      "animation: dohc-island-drift 8s ease-in-out forwards",
       "animation: dohc-reveal-if-slow var(--dohc-duration-enter) var(--dohc-ease-settle) 150ms backwards",
       "animation: dohc-progress-slide 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite",
       "animation-duration: 60ms !important",
