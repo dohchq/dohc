@@ -1050,10 +1050,14 @@ function App() {
   function keepBeat(kept: number, lines: readonly string[]) {
     const state = ui.current;
     const g = game.current;
+    const read = lines
+      .filter((line) => line !== CRATES_DONE)
+      .reduce((ms, line) => ms + readMs(line), 0);
+    const beat = Math.max(KEEP_BEAT, read);
     if (g) {
       const cell = chartCell(kept - 1);
       state.landing = g.now;
-      state.focus = { ...CHART_AT, until: g.now + KEEP_BEAT, full: true };
+      state.focus = { ...CHART_AT, until: g.now + beat, full: true };
       state.later.push({ at: g.now + KEEP_LANDS, sound: "putdown", pan: 0, gain: 1, trauma: 0 });
       state.effects.push({
         kind: "sparkle",
@@ -1062,10 +1066,7 @@ function App() {
         end: g.now + KEEP_LANDS + 900,
       });
     }
-    const read = lines
-      .filter((line) => line !== CRATES_DONE)
-      .reduce((ms, line) => ms + readMs(line), 0);
-    state.tideAfter = performance.now() + Math.max(KEEP_BEAT, read);
+    state.tideAfter = performance.now() + beat;
     if (kept === CRATES.length) {
       state.lookWest = state.tideAfter;
       setWestAhead(true);
@@ -1153,11 +1154,13 @@ function App() {
   }, [say]);
 
   // Put the chart's card away. A read at the board comes back at the board; the list of every crate kept, once put
-  // away, doesn't come back by itself.
+  // away, doesn't come back by itself. A read during the last beat is a read at the board: the list still comes.
   const closeChart = useCallback(() => {
     setChartOpen(false);
     const state = ui.current;
-    if (state.chartCard && state.crates?.kept.length === CRATES.length) setCratesShelved(true);
+    const finale = state.lookWest || state.listAfter;
+    if (state.chartCard && state.crates?.kept.length === CRATES.length && !finale)
+      setCratesShelved(true);
   }, []);
   const chartCard = useCallback((element: HTMLElement | null) => {
     ui.current.chartCard = element;
@@ -1656,7 +1659,7 @@ function CrateCard(props: {
     return (
       <div
         ref={props.cardRef}
-        className="island-card island-bottle"
+        className="island-card island-bottle island-chart"
         role="dialog"
         aria-label="Wren's chart"
       >

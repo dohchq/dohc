@@ -210,6 +210,11 @@ body {
     top: auto;
     bottom: 140px;
   }
+  /* The view puts the chart's board below this card; a short pane keeps room for it above the caption. */
+  .island-chart {
+    max-height: calc(100% - 240px);
+    overflow-y: auto;
+  }
 }
 
 .island-bottle .island-bottle-message {
