@@ -762,6 +762,101 @@ fn history_lists_a_relay_record_of_the_change_a_local_save_just_made_once_under_
 }
 
 #[test]
+fn day_pages_follow_renames_and_leave_out_moments_imported_by_sync() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    let mut store = EngineStore::open(&db, 1).expect("open");
+    bootstrap(&mut store);
+    let body = "a".repeat(400);
+    let credited = r#"[{"humanId":"owner","humanName":"Owner","kind":"human"}]"#;
+    {
+        let mut vt = VersionedTextStore::new(&mut store);
+        for (path, text, moment, object, at) in [
+            ("away.md", body.as_str(), "away-made", "away", 100),
+            ("in.txt", "b", "in-made", "in", 110),
+            ("synced.md", body.as_str(), "synced-made", "synced", 120),
+        ] {
+            vt.write_text(&write("main", path, text, moment, object, at), &NO_FAULTS)
+                .expect("write");
+        }
+        vt.rename_text_file(
+            &rename("main", "away.md", "away.txt", "away-moved", 200),
+            &NO_FAULTS,
+        )
+        .expect("rename away");
+        vt.rename_text_file(
+            &rename("main", "in.txt", "in.md", "in-moved", 210),
+            &NO_FAULTS,
+        )
+        .expect("rename in");
+        vt.write_text(
+            &write("main", "in.md", &body, "in-grown", "in", 300),
+            &NO_FAULTS,
+        )
+        .expect("grow");
+        let mut settled = write("main", "settled.md", &body, "settled-stop", "settled", 130);
+        settled.metadata_origin = "ydoc".into();
+        settled.author_json = Some(r#"[{"kind":"unattributed"}]"#.into());
+        vt.write_text(&settled, &NO_FAULTS).expect("settle");
+    }
+    store
+        .write_with(&NO_FAULTS, |tx| {
+            tx.execute_batch(&format!(
+                "CREATE TEMP TABLE copied AS SELECT * FROM moments WHERE moment_id='settled-stop';
+                 UPDATE copied SET moment_id='settled-relay', recorded_at_ms=140, metadata_origin='local-file',
+                   sync_record_only=1, author_json='{credited}',
+                   moment_order=(SELECT MAX(moment_order)+1 FROM moments);
+                 INSERT INTO moments SELECT * FROM copied;
+                 DROP TABLE copied;"
+            ))
+            .expect("relay copy");
+            tx.execute(
+                "INSERT INTO live_settlement_publication_admissions(workspace_id,origin_id,origin_seq,moment_id,admission_json) \
+                 VALUES (?1,'host',0,'settled-relay','{\"status\":\"accepted\",\"settlementId\":\"s\"}')",
+                [WS],
+            )
+            .expect("admission");
+            // Another device's write and the relay's copy of this one both arrive by sync.
+            for (seq, moment) in [(0, "synced-made"), (1, "settled-relay")] {
+                tx.execute(
+                    "INSERT INTO replication_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported) \
+                     VALUES (?1,'peer',?2,'moment.append',?3,1,1)",
+                    rusqlite::params![WS, seq, format!(r#"{{"momentId":"{moment}"}}"#)],
+                )
+                .expect("imported");
+            }
+            Ok::<_, StorageError>(())
+        })
+        .expect("sync records");
+    let pages = VersionedTextStore::new(&mut store)
+        .history_day_pages(WS, 0, 1_000)
+        .expect("day");
+    let summary = pages
+        .iter()
+        .map(|page| {
+            (
+                page.path.as_str(),
+                page.before_byte_length,
+                page.after_byte_length,
+                page.author_jsons.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        summary,
+        [
+            ("in.md", Some(0), Some(400), Some(vec![None])),
+            (
+                "settled.md",
+                Some(0),
+                Some(400),
+                Some(vec![Some(credited.to_owned())])
+            ),
+        ]
+    );
+}
+
+#[test]
 fn delete_text_file_does_not_affect_sibling_fork() {
     let scratch = ScratchDir::new().expect("scratch");
     let db = engine_db_path(&scratch).expect("db");

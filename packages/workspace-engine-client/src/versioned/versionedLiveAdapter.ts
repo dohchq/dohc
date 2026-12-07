@@ -1381,7 +1381,7 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     return this.request(VERSIONED_METHOD.historyPage, input);
   }
 
-  /** Main's Markdown pages changed in `[startMs, endMs)`, one row per page. */
+  /** Main's pages changed on this computer in `[startMs, endMs)`, one row per page Markdown at the end. */
   async readHistoryDayPages(
     input: VersionedMethodParamsMap["history.dayPages"],
   ): Promise<VersionedMethodResultMap["history.dayPages"]> {

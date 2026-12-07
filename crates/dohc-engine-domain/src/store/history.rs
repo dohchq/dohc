@@ -81,8 +81,9 @@ const DAY_PAGE_AUTHORS: usize = 8;
 const DAY_PAGE_WINDOW_MS: i64 = 26 * 3_600_000;
 
 impl VersionedTextStore<'_> {
-    /// Main's Markdown pages changed in `[start_ms, end_ms)`, with a relay's copy of a local
-    /// change credited once, as in History.
+    /// Main's objects changed on this computer in `[start_ms, end_ms)` whose last path there is
+    /// Markdown. Moments imported by replication are left out; a local settlement keeps the
+    /// author its relay copy credits, as in History.
     pub fn history_day_pages(
         &self,
         workspace_id: &str,
@@ -95,6 +96,8 @@ impl VersionedTextStore<'_> {
             });
         }
         let author = credited_author("m", None);
+        // `+m.moment_id` drops the column's text affinity, so `replication_log_moment` serves
+        // the imported check. Without it SQLite scans the log once per moment.
         let sql = format!(
             "SELECT m.object_id,m.path,m.operation,COALESCE(m.after_content_kind,'text'), \
              b.byte_length,COALESCE(m.before_present,0),pb.byte_length,{author} \
@@ -102,14 +105,11 @@ impl VersionedTextStore<'_> {
              LEFT JOIN blobs b ON b.sha256=m.after_blob_sha256 \
              LEFT JOIN blobs pb ON pb.sha256=m.payload_before_blob_sha256 \
              WHERE m.workspace_id=?1 AND m.version_id='main' \
-             AND m.recorded_at_ms>=?2 AND m.recorded_at_ms<?3 AND m.path LIKE '%.md' \
-             AND NOT (COALESCE(m.sync_record_only,0)=1 AND EXISTS (SELECT 1 FROM moments l \
-                 WHERE l.workspace_id=m.workspace_id AND l.moment_order=(SELECT MAX(p.moment_order) \
-                     FROM moments p WHERE p.workspace_id=m.workspace_id AND p.object_id=m.object_id \
-                     AND p.moment_order<m.moment_order) \
-                 AND {})) \
-             ORDER BY m.recorded_at_ms,m.moment_order",
-            relay_copy("l", "m")
+             AND m.recorded_at_ms>=?2 AND m.recorded_at_ms<?3 \
+             AND NOT EXISTS (SELECT 1 FROM replication_log r WHERE r.workspace_id=m.workspace_id \
+                 AND r.imported=1 AND r.op_kind='moment.append' \
+                 AND json_extract(r.payload_json,'$.momentId')=+m.moment_id) \
+             ORDER BY m.recorded_at_ms,m.moment_order"
         );
         self.store.read_with(|conn| {
             let mut stmt = conn.prepare(&sql).map_err(DomainError::sql_corrupt)?;
@@ -155,6 +155,11 @@ impl VersionedTextStore<'_> {
                     }
                 }
             }
+            pages.retain(|page| {
+                std::path::Path::new(&page.path)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            });
             Ok(pages)
         })
     }

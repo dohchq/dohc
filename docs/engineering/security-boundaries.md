@@ -803,16 +803,20 @@ the app. Only an app open in a Main editor tab can read it. A version preview, a
 panel, the external browser, and share-web answer that it's off.
 
 The desktop counts a finished local day when a window gains focus or the workspace opens,
-never while answering the app. A page counts when it grew by at least 280 bytes on Main,
-outside Collection folders, and every moment's authors are this person or this person's
-agent alone. This person is the computer's local person id plus the accounts this
-person reaches the workspace with. An unattributed edit counts only outside a share view.
+never while answering the app. A page counts when it is Markdown at the day's end, grew by
+at least 280 bytes on Main through moments made on this computer, sits outside Collection
+folders and the asking app's own folder, and every moment's authors are this person or this
+person's agent alone. Work synced in from another device never counts. This person is the
+computer's local person id plus the accounts this person reaches the workspace with. An
+unattributed edit counts only outside a share view.
 Automation, link, public, and corrupt authors never count. An app counts when the owner
 approved one on Main that day. A day gives at most two arrivals plus one pair seen for the
 first time, and at most three wait. Ids keep rising across revocations.
 
-See the [counting tests](../../apps/desktop/src/workspaces/workSummary.test.ts) and the
-[day pages engine test](../../crates/dohc-workspace-engine/tests/history_day_pages.rs).
+See the [counting tests](../../apps/desktop/src/workspaces/workSummary.test.ts), the
+[day pages engine test](../../crates/dohc-workspace-engine/tests/history_day_pages.rs), and
+the [day pages store test](../../crates/dohc-engine-domain/tests/versioning.rs) for renames
+and synced work.
 
 ## Incoming webhooks
 
