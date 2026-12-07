@@ -1032,7 +1032,7 @@ function harness(
         steps: [
           { name: "tests", seconds: 1260.4 },
           { name: "rust", seconds: 990.2 },
-          { name: "desktop" },
+          { name: "desktop", seconds: 650.1 },
         ],
         timings: [{ name: "prepare", seconds: 234.8 }],
         slowest: [{ step: "desktop", test: "restarts", seconds: 66 }],
@@ -1362,7 +1362,12 @@ test("a pass with tests that needed a retry records them in its attempt and the 
   const expected = [{ step: "repository", test: "times out under load" }];
   assert.equal(passed.status.verdict, "PASS");
   assert.deepEqual(passed.status.attempts[0].flaky, expected);
-  assert.deepEqual(passed.status.attempts[0].steps, { tests: 1260, rust: 990, prepare: 235 });
+  assert.deepEqual(passed.status.attempts[0].steps, {
+    tests: 1260,
+    rust: 990,
+    desktop: 650,
+    prepare: 235,
+  });
   assert.deepEqual(passed.status.attempts[0].slowest, [
     { step: "desktop", test: "restarts", seconds: 66 },
   ]);
@@ -1373,8 +1378,8 @@ test("a pass with tests that needed a retry records them in its attempt and the 
     .find((event) => event.event === "finished" && event.id === passed.id);
   assert.deepEqual(finished.flaky, expected);
   // The history keeps the gate's step times, the run's own timings, and the
-  // slowest tests for the weekly review. A step that never ran has no time.
-  assert.deepEqual(finished.steps, { tests: 1260, rust: 990, prepare: 235 });
+  // slowest tests for the weekly review.
+  assert.deepEqual(finished.steps, { tests: 1260, rust: 990, desktop: 650, prepare: 235 });
   assert.deepEqual(finished.slowest, [{ step: "desktop", test: "restarts", seconds: 66 }]);
 });
 
