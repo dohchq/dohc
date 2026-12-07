@@ -3984,16 +3984,20 @@ function WorkspaceShell(props: {
     }),
     [storedGroupLevels, shareAccess],
   );
-  const chatsJoinedWorkspace = membershipView
-    ? {
-        joinedWorkspace: {
-          ...(groupsPostingClosed ? { postingClosed: groupsPostingClosed } : {}),
-          groupLevels: joinedGroupLevels,
-          createsGroups: !shareViewEnded && membershipRole === "admin",
-          ...(shareViewEnded ? { ended: true } : {}),
-        },
-      }
-    : {};
+  const chatsJoinedWorkspace = useMemo(
+    () =>
+      membershipView
+        ? {
+            joinedWorkspace: {
+              ...(groupsPostingClosed ? { postingClosed: groupsPostingClosed } : {}),
+              groupLevels: joinedGroupLevels,
+              createsGroups: !shareViewEnded && membershipRole === "admin",
+              ...(shareViewEnded ? { ended: true } : {}),
+            },
+          }
+        : {},
+    [membershipView, groupsPostingClosed, joinedGroupLevels, shareViewEnded, membershipRole],
+  );
   // A path share reads its files' comments and adds none. A damaged
   // membership has no level to read, so it adds none either. After a
   // membership ends, the band above says so, and Comments says only what
@@ -10122,27 +10126,27 @@ function WorkspaceShell(props: {
     [activeVersionId, activeVersionName],
   );
   const currentVersionId = versionPreview?.id ?? "main";
-  const focusedAppRoot =
-    focusedTab?.kind === "site" && !isMountedSharePath(focusedTab.siteRoot)
-      ? focusedTab.siteRoot
-      : null;
-  const focusedAppShareKey = focusedAppRoot
-    ? `${workspaceId}\0${currentVersionId}\0${focusedAppRoot}`
+  // Resolve the share link URL for every visible workspace-owned app (including unfocused split panes).
+  const nextUncachedAppRoot = canResumeShare
+    ? (keptApps.find(
+        (entry) =>
+          entry.shown &&
+          !isMountedSharePath(entry.siteRoot) &&
+          !(`${workspaceId}\0${currentVersionId}\0${entry.siteRoot}` in appShareUrls),
+      )?.siteRoot ?? null)
     : null;
-  const needsAppShareUrlLookup =
-    canResumeShare &&
-    focusedAppRoot !== null &&
-    focusedAppShareKey !== null &&
-    !(focusedAppShareKey in appShareUrls);
+  const nextUncachedAppShareKey = nextUncachedAppRoot
+    ? `${workspaceId}\0${currentVersionId}\0${nextUncachedAppRoot}`
+    : null;
   const appShareEpoch = `${sharesRevision}:${appsRevision}:${cloudSession.epoch}`;
   const activeAppShareUrlQuery = useWorkspaceQuery<string | null | undefined>(workspaceSession, {
     key:
-      needsAppShareUrlLookup && focusedAppShareKey
-        ? `app-share-url:${focusedAppShareKey}:${appShareEpoch}`
+      nextUncachedAppShareKey !== null
+        ? `app-share-url:${nextUncachedAppShareKey}:${appShareEpoch}`
         : `${workspaceId}:app-share-url:idle`,
-    manual: !needsAppShareUrlLookup,
+    manual: nextUncachedAppShareKey === null,
     load: async (signal) => {
-      if (!focusedAppRoot) return undefined;
+      if (!nextUncachedAppRoot) return undefined;
       const api = bridge();
       if (
         typeof api.publishOwnerApp !== "function" ||
@@ -10158,14 +10162,14 @@ function WorkspaceShell(props: {
         const page = await api.publishOwnerApp({
           action: "list",
           workspaceId,
-          appRoot: focusedAppRoot,
+          appRoot: nextUncachedAppRoot,
           ...(cursor ? { cursor } : {}),
         });
         if (page.kind !== "listed") return undefined;
         for (const row of page.publications) {
           if (
             !row.manifestUnavailable &&
-            row.appRoot === focusedAppRoot &&
+            row.appRoot === nextUncachedAppRoot &&
             !row.successorPublicationId &&
             row.active &&
             row.linkCurrent &&
@@ -10213,7 +10217,7 @@ function WorkspaceShell(props: {
   });
   useEffect(() => {
     if (
-      !focusedAppShareKey ||
+      !nextUncachedAppShareKey ||
       activeAppShareUrlQuery.pending ||
       activeAppShareUrlQuery.error !== null ||
       activeAppShareUrlQuery.value === undefined
@@ -10221,13 +10225,15 @@ function WorkspaceShell(props: {
       return;
     const resolved = activeAppShareUrlQuery.value;
     setAppShareUrls((current) =>
-      focusedAppShareKey in current ? current : { ...current, [focusedAppShareKey]: resolved },
+      nextUncachedAppShareKey in current
+        ? current
+        : { ...current, [nextUncachedAppShareKey]: resolved },
     );
   }, [
     activeAppShareUrlQuery.error,
     activeAppShareUrlQuery.pending,
     activeAppShareUrlQuery.value,
-    focusedAppShareKey,
+    nextUncachedAppShareKey,
   ]);
   const openAppCollection = (groupId: string, appPath: string, target: AppOpenCollection) => {
     const { datasetPath, datasetId, tableId, history, recordKey } = target;
@@ -12697,14 +12703,18 @@ function WorkspaceShell(props: {
                             onOpenCollection={(target) =>
                               pauseAppReviewForCollection(review, target)
                             }
-                            onActiveShareUrl={(url) => {
-                              const shareKey = `${workspaceId}\0${review.versionId}\0${review.appRoot}`;
-                              setAppShareUrls((current) =>
-                                current[shareKey] === url
-                                  ? current
-                                  : { ...current, [shareKey]: url },
-                              );
-                            }}
+                            onActiveShareUrl={
+                              visible
+                                ? (url) => {
+                                    const shareKey = `${workspaceId}\0${review.versionId}\0${review.appRoot}`;
+                                    setAppShareUrls((current) =>
+                                      current[shareKey] === url
+                                        ? current
+                                        : { ...current, [shareKey]: url },
+                                    );
+                                  }
+                                : undefined
+                            }
                             onClose={() => closeAppReviewSession(review.instance)}
                             onReopen={() => reopenAppReview(review)}
                           />

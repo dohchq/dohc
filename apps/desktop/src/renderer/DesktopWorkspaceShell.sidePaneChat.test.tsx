@@ -33,7 +33,6 @@ vi.mock("./workbench/ChatsView", async (importOriginal) => {
           data-variant={props.variant ?? "panel"}
           data-has-open-in-tab={props.onOpenInTab ? "yes" : "no"}
           data-current-ref={props.currentTabReference?.path ?? ""}
-          data-file-count={String(props.workspaceFiles?.length ?? 0)}
           data-open-in-setting={props.userSettings?.chats.openIn ?? ""}
         >
           <input
@@ -337,6 +336,14 @@ it("surfaces Copy share link in the desktop shell for a published capability app
   };
   let linkActive = true;
   const appListeners = new Set<(event: { workspaceId: string }) => void>();
+  const originalListFiles = bridge.listWorkspaceFiles.getMockImplementation()!;
+  bridge.listWorkspaceFiles.mockImplementation(async (input) => {
+    const res = await originalListFiles(input);
+    return {
+      ...res,
+      files: [...res.files, { path: "apps/trip/index.html", kind: "file" as const }],
+    };
+  });
   bridge.listSites = vi.fn(async () => ({ sites: [site] }));
   Object.assign(bridge, {
     getSitePackage: vi.fn(async () => site),
@@ -427,6 +434,15 @@ it("surfaces Copy share link in the desktop shell for a published capability app
   const copyLink = await screen.findByTestId("site-preview-copy-share-link");
   expect(copyLink).toBeTruthy();
   expect(screen.queryByTestId("app-view-share")).toBeNull();
+
+  // An unfocused split-pane app reloads Copy share link after an app-change invalidation.
+  const user = userEvent.setup();
+  await user.click(screen.getByTestId("site-preview-open-source-beside"));
+  await waitFor(() => expect(screen.getByRole("region", { name: "Editor group 2" })).toBeTruthy());
+  act(() => {
+    for (const listener of appListeners) listener({ workspaceId: WORKSPACE.workspaceId });
+  });
+  await waitFor(() => expect(screen.getByTestId("site-preview-copy-share-link")).toBeTruthy());
 
   // Invalidating cached share URLs when link state changes removes Copy share link and restores Share.
   linkActive = false;

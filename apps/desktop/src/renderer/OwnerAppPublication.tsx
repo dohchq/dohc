@@ -1712,7 +1712,8 @@ function PublicationDialog(
         !publication.operatorTakedown &&
         (publication.audience === "workspace") === members,
     );
-  const onActiveShareUrl = props.onActiveShareUrl;
+  const onActiveShareUrlRef = useRef(props.onActiveShareUrl);
+  onActiveShareUrlRef.current = props.onActiveShareUrl;
   const resolvedShareUrl =
     !loading &&
     !publicationsLoading &&
@@ -1725,8 +1726,10 @@ function PublicationDialog(
           .find((url): url is string => url !== null) ?? null)
       : undefined;
   useEffect(() => {
-    if (resolvedShareUrl !== undefined) onActiveShareUrl?.(resolvedShareUrl);
-  }, [onActiveShareUrl, resolvedShareUrl]);
+    if (props.visible && resolvedShareUrl !== undefined) {
+      onActiveShareUrlRef.current?.(resolvedShareUrl);
+    }
+  }, [props.visible, resolvedShareUrl]);
   const sourceRevision = review?.source?.sourceRevision ?? null;
   // Unknown source counts as current, so a failed check never claims changes.
   const current = (rows: OwnPublication[]) =>
