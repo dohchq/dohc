@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { APP_BACKEND_CATCH_UP_HEADER } from "@dohc/security-contract/app-backend";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { collectionsServer, createServerHomeData } from "./collectionsHome";
-import { id, startTestRelay, unanswered } from "./serverCollectionsTestRelay";
+import { id, startTestRelay, unanswered, type Around } from "./serverCollectionsTestRelay";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -152,6 +152,27 @@ function within<T>(ms: number, work: Promise<T>): Promise<T> {
       timer = setTimeout(() => reject(new Error(`It waited more than ${ms} ms.`)), ms);
     }),
   ]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Times a first open from the computer's first request for the Collection's
+ * history, when its wait starts. Opening the kept copy on disk comes first,
+ * and takes longer on a busy computer.
+ */
+function firstAsked() {
+  let at: number | undefined;
+  return {
+    around:
+      (hook: Around): Around =>
+      (path, go, signal) => {
+        if (path.includes("/replica/")) at ??= performance.now();
+        return hook(path, go, signal);
+      },
+    since() {
+      if (at === undefined) throw new Error("The computer never asked for the history.");
+      return performance.now() - at;
+    },
+  };
 }
 
 it.each([
@@ -452,12 +473,17 @@ it("waits for the server at most once for a first open whose history stops comin
   await (await relay.computer()).write(id(5), { values: { [id(4)]: "First" } });
   const computer = await relay.computer({ firstOpenMs: 1000 });
   await computer.data.list({});
-  computer.around((path, go, signal) =>
-    path.endsWith("/replica/page") ? unanswered(15_000, signal) : go(),
+  const asked = firstAsked();
+  computer.around(
+    asked.around((path, go, signal) =>
+      path.endsWith("/replica/page") ? unanswered(15_000, signal) : go(),
+    ),
   );
-  await expect(within(1500, computer.read())).rejects.toThrow(
+  await expect(computer.read()).rejects.toThrow(
     `dohc could not reach ${relay.host} for this Collection. Check your connection, then try again.`,
   );
+  // Each request for history waits 15 s, so only the one wait for the open ends it sooner.
+  expect(asked.since()).toBeLessThan(1500);
 }, 60_000);
 
 it("reads the kept copy at once after a change whose records it does not hold yet", async () => {
@@ -495,18 +521,21 @@ it("waits for the server at most once for the whole first open, however many req
   const computer = await relay.computer({ firstOpenMs: 1000 });
   await computer.data.list({});
   // The server answers where its history ends late, then never sends the Collection.
-  computer.around(async (path, go, signal) => {
-    if (path.endsWith("/replica/capture")) {
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      return go();
-    }
-    return path.endsWith("/replica/blob") ? unanswered(800, signal) : go();
-  });
-  const started = performance.now();
+  const asked = firstAsked();
+  computer.around(
+    asked.around(async (path, go, signal) => {
+      if (path.endsWith("/replica/capture")) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        return go();
+      }
+      return path.endsWith("/replica/blob") ? unanswered(800, signal) : go();
+    }),
+  );
   await expect(computer.open()).rejects.toThrow(
     `dohc could not reach ${relay.host} for this Collection. Check your connection, then try again.`,
   );
-  expect(performance.now() - started).toBeLessThan(1250);
+  // A wait per request would take at least 600 + 800 ms from the first one.
+  expect(asked.since()).toBeLessThan(1250);
 }, 60_000);
 
 it("says the copy may not be current while the server answers with an error instead of its records", async () => {
