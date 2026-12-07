@@ -482,7 +482,7 @@ it("waits for the server at most once for a first open whose history stops comin
   await expect(computer.read()).rejects.toThrow(
     `dohc could not reach ${relay.host} for this Collection. Check your connection, then try again.`,
   );
-  // Each request for history waits 15 s, so only the one wait for the open ends it sooner.
+  // Without the first-open limit, the read would wait out the page request's 15 s.
   expect(asked.since()).toBeLessThan(1500);
 }, 60_000);
 
