@@ -200,8 +200,11 @@ function around(box: Box): Box {
   };
 }
 
-// The baselines are in CSS pixels, whatever the display's scale.
-const CSS_PIXELS = { scale: "css" } as const;
+// The baselines are in CSS pixels, whatever the display's scale. The page's
+// own stylesheet hides the caret, so Playwright is not asked to: it would
+// restyle every field on the page before and after each capture, a tenth of
+// a second per part among the others.
+const CAPTURE = { scale: "css", caret: "initial" } as const;
 const STILL_CAPTURES = 20;
 
 // Captures `clip` until two captures in a row are equal, so no part is
@@ -211,10 +214,10 @@ async function captureStill(
   page: Page,
   clip: Box,
 ): Promise<{ pixels: Buffer; unsettled: string | null }> {
-  let pixels = await page.screenshot({ ...CSS_PIXELS, clip });
+  let pixels = await page.screenshot({ ...CAPTURE, clip });
   let unsettled: string | null = null;
   for (let captures = 1; captures < STILL_CAPTURES; captures += 1) {
-    const next = await page.screenshot({ ...CSS_PIXELS, clip });
+    const next = await page.screenshot({ ...CAPTURE, clip });
     unsettled = pngMismatch(pixels, next);
     pixels = next;
     if (unsettled === null) break;
@@ -387,7 +390,8 @@ test("@states-page @states-baselines every shared part matches its baseline in b
     // animation: reduced motion only shortens one, and a finished animation
     // that holds its last keyframe keeps its element on a compositor layer
     // whose edges blend differently from run to run. No backdrop filter: a
-    // blur reads what the compositor last drew beneath it. The title bar and
+    // blur reads what the compositor last drew beneath it. No caret: it
+    // blinks on the browser's own timer. The title bar and
     // rail are drawn as in a focused window: they dim whenever another
     // window comes to the front. Appended
     // directly: addStyleTag waits for the sheet to load, and that wait
@@ -395,7 +399,7 @@ test("@states-page @states-baselines every shared part matches its baseline in b
     await page.evaluate(() => {
       const style = document.createElement("style");
       style.textContent =
-        "html { scrollbar-width: none; } *, ::before, ::after { animation: none !important; backdrop-filter: none !important; } :root[data-window-inactive] .dohc-window-chrome { --dohc-ink: inherit; }";
+        "html { scrollbar-width: none; } *, ::before, ::after { animation: none !important; backdrop-filter: none !important; } input, textarea, [contenteditable] { caret-color: transparent !important; } :root[data-window-inactive] .dohc-window-chrome { --dohc-ink: inherit; }";
       document.head.append(style);
     });
     await expect(page.getByTestId("first-run-open-share")).toBeVisible();
@@ -596,7 +600,22 @@ test("@states-page @states-baselines every shared part matches its baseline in b
       const shown = await page
         .getByTestId(`states-history-collections-narrow-${theme}`)
         .evaluate((el) => {
-          const natural = (node: Element) => {
+          const over = (selector: string) =>
+            Array.from(el.querySelectorAll(selector)).filter(
+              (node) => node.scrollWidth > node.clientWidth,
+            ).length;
+          const lines = over('[data-testid="history-collection-line"]');
+          // Each part's words are measured unwrapped in a hidden probe. The
+          // probes go into the page together: appending each one before
+          // reading its width forced a layout of this tall page per probe,
+          // over half a second each.
+          const parts = Array.from(
+            el.querySelectorAll(
+              '[data-testid="history-collection-name"], [data-testid="history-collection-title"], [data-testid="history-collection-agent"]',
+            ),
+          );
+          const widths = parts.map((node) => node.getBoundingClientRect().width);
+          const probes = parts.map((node) => {
             const probe = document.createElement("span");
             const style = getComputedStyle(node);
             probe.textContent = node.textContent;
@@ -613,19 +632,14 @@ test("@states-page @states-baselines every shared part matches its baseline in b
             ] as const) {
               probe.style[key] = style[key];
             }
-            document.body.append(probe);
-            const width = probe.getBoundingClientRect().width;
-            probe.remove();
-            return width;
-          };
-          const cut = (selector: string) =>
-            Array.from(el.querySelectorAll(selector)).filter(
-              (node) => natural(node) > node.getBoundingClientRect().width + 0.01,
-            ).length;
-          const over = (selector: string) =>
-            Array.from(el.querySelectorAll(selector)).filter(
-              (node) => node.scrollWidth > node.clientWidth,
-            ).length;
+            return probe;
+          });
+          document.body.append(...probes);
+          const natural = probes.map((probe) => probe.getBoundingClientRect().width);
+          for (const probe of probes) probe.remove();
+          const cut = new Set(parts.filter((_, index) => natural[index]! > widths[index]! + 0.01));
+          const cutIn = (selector: string) =>
+            Array.from(el.querySelectorAll(selector)).filter((node) => cut.has(node)).length;
           const long = Array.from(
             el.querySelectorAll('[data-testid="history-collection-line"]'),
           ).find(
@@ -635,12 +649,10 @@ test("@states-page @states-baselines every shared part matches its baseline in b
           );
           const longTitle = long?.querySelector('[data-testid="history-collection-title"]');
           return {
-            longTitleCut: longTitle
-              ? natural(longTitle) > longTitle.getBoundingClientRect().width + 0.01
-              : false,
-            names: cut('[data-testid="history-collection-name"]'),
-            lines: over('[data-testid="history-collection-line"]'),
-            parts: cut(
+            longTitleCut: !!longTitle && cut.has(longTitle),
+            names: cutIn('[data-testid="history-collection-name"]'),
+            lines,
+            parts: cutIn(
               '[data-testid="history-collection-title"], [data-testid="history-collection-agent"]',
             ),
           };
@@ -722,6 +734,19 @@ test("@states-page @states-baselines every shared part matches its baseline in b
 
     const partIn = (theme: string, name: string) =>
       page.getByTestId(`states-${theme}`).locator(`[data-part="${name}"]`);
+    // A part's box, read in one evaluation. A locator's boundingBox makes
+    // several round trips, each waiting on the page, a tenth of a second per
+    // part among the others.
+    const boxOf = async (theme: string, name: string): Promise<Box> => {
+      const box = await page.evaluate((selector) => {
+        const part = document.querySelector(selector);
+        if (!part || part.getClientRects().length === 0) return null;
+        const { x, y, width, height } = part.getBoundingClientRect();
+        return { x, y, width, height };
+      }, `[data-testid="states-${theme}"] [data-part="${name}"]`);
+      if (!box) throw new Error(`${name} (${theme}) has no box on the page`);
+      return box;
+    };
     // Runs `check` on every part in both themes, alone or among the others.
     // A menu's rows exist only while it is open, so a part with a menu is
     // marked after it opens its menu. A part marked data-menus="rest" holds
@@ -758,8 +783,7 @@ test("@states-page @states-baselines every shared part matches its baseline in b
     // it settles, or the capture would be cut to the box it had before.
     await parkPointer(page);
     await checkEvery(true, async (name, theme) => {
-      const box = await partIn(theme, name).boundingBox();
-      if (!box) throw new Error(`${name} (${theme}) has no box on the page`);
+      const box = await boxOf(theme, name);
       const { pixels, unsettled } = await captureStill(page, around(box));
       if (unsettled !== null) {
         failures.push(
@@ -767,7 +791,7 @@ test("@states-page @states-baselines every shared part matches its baseline in b
         );
         return;
       }
-      const settled = await partIn(theme, name).boundingBox();
+      const settled = await boxOf(theme, name);
       if (JSON.stringify(settled) !== JSON.stringify(box)) {
         failures.push(
           `${name}-${theme} moved from ${JSON.stringify(box)} to ${JSON.stringify(settled)} while it settled`,
@@ -798,11 +822,10 @@ test("@states-page @states-baselines every shared part matches its baseline in b
       const path = test.info().snapshotPath(`${name}-${theme}.png`);
       if (!existsSync(path)) return;
       const expected = decode(readFileSync(path));
-      const box = await partIn(theme, name).boundingBox();
-      if (!box) throw new Error(`${name} (${theme}) has no box on the page`);
+      const box = await boxOf(theme, name);
       // One capture is enough when it is near. One that is not is retaken
       // until it holds still, so a page still settling cannot fail it.
-      let actual = await page.screenshot({ ...CSS_PIXELS, clip: around(box) });
+      let actual = await page.screenshot({ ...CAPTURE, clip: around(box) });
       let far = farFrom(expected, decode(actual));
       if (far !== null) {
         const { pixels, unsettled } = await captureStill(page, around(box));
