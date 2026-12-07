@@ -572,6 +572,8 @@ function App() {
         // The board reads until you do something; it never holds up what the island says next.
         if (event.topic === "board") say(BOARD, true);
         else if (event.topic === "chart") {
+          // Wren's reply holds the view until the list is up, so the board waits for it, as H does.
+          if (state.lookWest || state.listAfter) break;
           const pieces = state.crates?.kept.length ?? 0;
           say(pieces ? chartRead(pieces) : CHART_EMPTY, true);
           if (pieces) setChartOpen(true);

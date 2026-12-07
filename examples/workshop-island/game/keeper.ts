@@ -472,12 +472,16 @@ export const CRATE_LINES: readonly CrateLines[] = [
       "Look at what's beside the bread when it reaches the ledge.",
       "Fire burns what burns beside it. Put Gull Rock's fire out first. It can be lit again.",
     ],
-    stuck: ([bread], island) =>
-      bread?.where === "ledge" && named(island, bread) === "ash"
-        ? island.at("ledge").some((thing) => island.is(thing, "hot"))
+    stuck: ([bread], island) => {
+      const lit = island.at("ledge").some((thing) => island.is(thing, "hot"));
+      if (bread?.where === "ledge" && named(island, bread) === "ash")
+        return lit
           ? "Gull Rock's fire is still lit. Put it out, then write over the ash."
-          : "Nothing's lit up there now. Write over the ash."
-        : null,
+          : "Nothing's lit up there now. Write over the ash.";
+      return !lit && bread?.where === "nest" && named(island, bread) === "bread"
+        ? "Nothing's lit up there now. Get the bread out of the nest."
+        : null;
+    },
     wrong: ([bread], island) =>
       bread?.where === "ledge" &&
       named(island, bread) === "ash" &&
@@ -593,7 +597,7 @@ function skyLine(name: string): string {
 }
 
 // What the keeper says about one step of a chain, when it's worth a word. The thing is as the step leaves it.
-// The gull is judged by the word it took, not one written over it while it flies.
+// What moved is judged by the word it had as it moved, not one written over it since.
 export function stepReaction(
   write: Write,
   motion: Motion,
@@ -602,25 +606,13 @@ export function stepReaction(
   world: World,
 ) {
   const kind = thing && kindOf(world, thing.word);
-  if (motion === "carried") return has(kindOf(world, took), "shiny") ? "gull-took" : "gull-fed";
+  const moved = kindOf(world, took);
+  if (motion === "carried") return has(moved, "shiny") ? "gull-took" : "gull-fed";
   if (write.kind === "move" && motion === "drift" && write.from === "stream") return "drift";
-  if (
-    write.kind === "move" &&
-    motion === "drift" &&
-    isShore(write.to) &&
-    kind &&
-    has(kind, "glows")
-  )
-    return "light-home";
+  const home = write.kind === "move" && motion === "drift" && isShore(write.to) && !!thing;
+  if (home && has(moved, "glows")) return "light-home";
   // Shiny things drift home only past a fed gull (laws.ts, water).
-  if (
-    write.kind === "move" &&
-    motion === "drift" &&
-    isShore(write.to) &&
-    kind &&
-    has(kind, "shiny")
-  )
-    return "gull-fed";
+  if (home && has(moved, "shiny")) return "gull-fed";
   if (write.kind === "move" && write.to === "bay" && kind && has(kind, "carries"))
     return "boat-bay";
   const shore = thing && isShore(thing.where);

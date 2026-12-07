@@ -878,11 +878,12 @@ describe("Workshop Island keeper", () => {
       "gull-fed",
       "gull-took",
     ]);
-    const washed = (word: string, from: string, to: string) =>
+    // So is what washes home: ash rewritten to a coin as it drifts didn't come home past a fed gull.
+    const washed = (took: string, from: string, to: string, word = took) =>
       stepReaction(
         { kind: "move", line: 20, version: 1, from, to, law: "water" },
         "drift",
-        word,
+        took,
         { line: 20, word, where: to, version: 1 },
         world,
       );
@@ -890,7 +891,9 @@ describe("Workshop Island keeper", () => {
       washed("lantern", "bay", "beach"),
       washed("plank", "bay", "beach"),
       washed("lantern", "strait-3", "islet-shore"),
-    ]).toEqual(["light-home", null, "light-home"]);
+      washed("coin", "bay", "beach"),
+      washed("ash", "bay", "beach", "coin"),
+    ]).toEqual(["light-home", null, "light-home", "gull-fed", null]);
     const ash = (law: "out" | "doused", where: string) =>
       stepReaction(
         { kind: "rewrite", line: 20, version: 2, word: "ash", law },
