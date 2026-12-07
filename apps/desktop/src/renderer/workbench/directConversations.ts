@@ -1,10 +1,13 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { actorHueSlot } from "@dohc/workspace-contracts/actor-presentation";
-import type {
-  DirectConversation,
-  DirectMessage,
-  DirectPerson,
+import {
+  directDisplayBody,
+  removeDirectAttachment,
+  type DirectConversation,
+  type DirectMessage,
+  type DirectPerson,
 } from "@dohc/security-contract/direct-messages";
+export { directDisplayBody, removeDirectAttachment };
 import type { ChatMessageRecord, DohcDesktopBridge } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
@@ -30,6 +33,7 @@ export type DirectListState =
       viewerId: string;
       scope: string;
       conversations: readonly DirectConversation[];
+      revision: number;
       offline: boolean;
       failure: string | null;
     }
@@ -40,6 +44,8 @@ export interface DirectShown {
   messages: readonly DirectMessage[];
   more: boolean;
   offline?: boolean;
+  /** The list revision at which these cached pages were last synced online. */
+  revision?: number | null;
 }
 
 type Api = Pick<
@@ -71,7 +77,10 @@ export function createDirectStore(api: Api) {
   const handedOff = new Set<(key: string) => void>();
   // Conversations New message handed over to whose composer hasn't taken focus yet.
   const focusOn = new Set<string>();
-  const unsent = new Map<string, { messageId: string; body: string }>();
+  const unsent = new Map<
+    string,
+    { messageId: string; body: string; attachmentIds: readonly string[] }
+  >();
   // What each conversation last showed, so it shows again at once while it reads.
   const shown = new Map<string, DirectShown>();
   // Why the last send failed, until a send works. A list read that fails the same way files no notice of its own.
@@ -121,6 +130,7 @@ export function createDirectStore(api: Api) {
               viewerId: result.viewerId,
               scope: result.scope,
               conversations,
+              revision: result.revision ?? (state.status === "ready" ? state.revision : 0),
               offline: result.offline === true,
               failure: null,
             });
@@ -251,12 +261,18 @@ export function createDirectStore(api: Api) {
       handedOff.add(listener);
       return () => handedOff.delete(listener);
     },
-    /** The id to send `body` with: the failed send's id when the words are the same. */
-    messageIdFor(key: string, body: string): string {
+    /** The id to send `body` + ordered `attachmentIds` with: reuses a failed send's id only when both match. */
+    messageIdFor(key: string, body: string, attachmentIds: readonly string[] = []): string {
       const failed = unsent.get(key);
-      if (failed && failed.body === body) return failed.messageId;
+      if (
+        failed &&
+        failed.body === body &&
+        failed.attachmentIds.length === attachmentIds.length &&
+        failed.attachmentIds.every((id, index) => id === attachmentIds[index])
+      )
+        return failed.messageId;
       const messageId = crypto.randomUUID().replaceAll("-", "");
-      unsent.set(key, { messageId, body });
+      unsent.set(key, { messageId, body, attachmentIds: [...attachmentIds] });
       return messageId;
     },
     sent(key: string, messageId: string): void {
@@ -345,7 +361,7 @@ export function directMessageRecord(
     // server named them or this window just sent them.
     authorDisplayName: self ? "You" : (message.authorName ?? "Someone"),
     authorUserId: message.authorId,
-    body: message.body,
+    body: directDisplayBody(message),
     createdAtMs: message.createdAtMs,
   };
 }

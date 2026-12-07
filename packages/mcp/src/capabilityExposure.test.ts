@@ -45,6 +45,7 @@ it("omits opt-in direct message tools by default and exposes them only with --ac
     "dohc_list_direct_conversations",
     "dohc_read_direct_messages",
     "dohc_send_direct_message",
+    "dohc_download_direct_attachment",
     "dohc_mark_direct_read",
   ];
   for (const level of [undefined, "view", "comment", "edit"] as const) {

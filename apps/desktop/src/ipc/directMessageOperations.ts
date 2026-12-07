@@ -1,12 +1,19 @@
 import { z } from "zod";
 import {
+  DIRECT_ATTACHMENT_MAX_BYTES,
+  DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
+  DIRECT_MESSAGE_BODY_MAX_BYTES,
+  isDirectAttachmentFilename,
+  isDirectAttachmentMimeType,
   isDirectId,
   isDirectMessageBody,
   isDirectPersonId,
+  parseDirectAttachment,
   parseDirectConversation,
   parseDirectMessage,
   parseDirectResolution,
   parseDirectSendResult,
+  type DirectAttachment,
   type DirectConversation,
   type DirectMessage,
   type DirectResolution,
@@ -30,7 +37,28 @@ const id = z.string().refine(isDirectId, "invalid id");
 const viewerId = z.string().refine(isDirectPersonId, "invalid account");
 // Opaque to the window: main derives it from the account and server it read the list as.
 const scope = z.string().regex(/^[0-9a-f]{64}$/u, "invalid account");
-const body = z.string().refine(isDirectMessageBody, "message is empty or too long");
+const bodyWithOptionalAttachments = z
+  .string()
+  .refine(
+    (value) => new TextEncoder().encode(value).length <= DIRECT_MESSAGE_BODY_MAX_BYTES,
+    "message is too long",
+  );
+const attachmentIds = z
+  .array(id)
+  .min(1)
+  .max(DIRECT_ATTACHMENTS_MAX_PER_MESSAGE)
+  .refine((ids) => new Set(ids).size === ids.length, "duplicate attachment id");
+const filename = z.string().refine(isDirectAttachmentFilename, "invalid filename");
+const mimeType = z.string().refine(isDirectAttachmentMimeType, "invalid mime type");
+const attachmentBytes = z.custom<Uint8Array>(
+  (value) =>
+    value instanceof Uint8Array &&
+    value.byteLength >= 1 &&
+    value.byteLength <= DIRECT_ATTACHMENT_MAX_BYTES,
+  "invalid attachment bytes",
+);
+const validSendContent = (value: { body: string; attachmentIds?: readonly string[] }) =>
+  value.attachmentIds && value.attachmentIds.length > 0 ? true : isDirectMessageBody(value.body);
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const memberId = z.string().min(1).max(256);
 const contract = <T>(parse: (value: unknown) => T | null, what: string) =>
@@ -47,6 +75,7 @@ const DirectListResult = z.discriminatedUnion("available", [
       conversations: z.array(
         contract<DirectConversation>(parseDirectConversation, "invalid conversation"),
       ),
+      revision: count.optional(),
       offline: z.boolean().optional(),
     })
     .strict(),
@@ -60,6 +89,11 @@ const DirectHistoryResult = z
     offline: z.boolean().optional(),
   })
   .strict();
+
+const DirectDownloadResult = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("save"), saved: z.boolean() }).strict(),
+  z.object({ mode: z.literal("preview"), dataUrl: z.string().min(1) }).strict(),
+]);
 
 export const directMessageOperations = {
   directConversations: {
@@ -93,8 +127,16 @@ export const directMessageOperations = {
     capabilityId: "direct.send",
     channel: "desktop:direct-start",
     payload: z
-      .object({ viewerId, workspaceId: z.string().min(1).max(256), memberId, messageId: id, body })
-      .strict(),
+      .object({
+        viewerId,
+        workspaceId: z.string().min(1).max(256),
+        memberId,
+        messageId: id,
+        body: bodyWithOptionalAttachments,
+        attachmentIds: attachmentIds.optional(),
+      })
+      .strict()
+      .refine(validSendContent, "message is empty or too long"),
     result: contract<DirectSendResult>(parseDirectSendResult, "invalid send result"),
     guard: "active-workspace",
     scope: "workspace",
@@ -103,8 +145,65 @@ export const directMessageOperations = {
   directSend: {
     capabilityId: "direct.send",
     channel: "desktop:direct-send",
-    payload: z.object({ viewerId, scope, conversationId: id, messageId: id, body }).strict(),
+    payload: z
+      .object({
+        viewerId,
+        scope,
+        conversationId: id,
+        messageId: id,
+        body: bodyWithOptionalAttachments,
+        attachmentIds: attachmentIds.optional(),
+      })
+      .strict()
+      .refine(validSendContent, "message is empty or too long"),
     result: contract<DirectSendResult>(parseDirectSendResult, "invalid send result"),
+    guard: "trusted-sender",
+    scope: "device",
+  },
+  directUploadAttachment: {
+    capabilityId: "direct.send",
+    channel: "desktop:direct-upload-attachment",
+    payload: z
+      .object({
+        viewerId,
+        scope,
+        filename,
+        mimeType: mimeType.optional(),
+        bytes: attachmentBytes,
+      })
+      .strict(),
+    result: contract<DirectAttachment>(parseDirectAttachment, "invalid attachment"),
+    guard: "trusted-sender",
+    scope: "device",
+  },
+  directDeleteStagedAttachment: {
+    capabilityId: "direct.send",
+    channel: "desktop:direct-delete-staged-attachment",
+    payload: z.object({ viewerId, scope, attachmentId: id }).strict(),
+    guard: "trusted-sender",
+    scope: "device",
+  },
+  directDownloadAttachment: {
+    capabilityId: "direct.read",
+    channel: "desktop:direct-download-attachment",
+    payload: z
+      .object({
+        viewerId,
+        scope,
+        conversationId: id,
+        attachmentId: id,
+        mode: z.enum(["save", "preview"]),
+        filename: filename.optional(),
+      })
+      .strict(),
+    result: DirectDownloadResult,
+    guard: "trusted-sender",
+    scope: "device",
+  },
+  directDeleteAttachment: {
+    capabilityId: "direct.send",
+    channel: "desktop:direct-delete-attachment",
+    payload: z.object({ viewerId, scope, conversationId: id, attachmentId: id }).strict(),
     guard: "trusted-sender",
     scope: "device",
   },

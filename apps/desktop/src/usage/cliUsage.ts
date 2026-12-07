@@ -147,6 +147,7 @@ const STATIC_LEGACY_WRITES: Readonly<Record<StaticLegacyVerb, boolean>> = {
   directList: false,
   directRead: false,
   directSend: true,
+  directAttachment: false,
   directMarkRead: true,
   directBlock: true,
   accessRefresh: true,

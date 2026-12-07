@@ -1,3 +1,7 @@
+import {
+  DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
+  DIRECT_MESSAGE_BODY_MAX_BYTES,
+} from "@dohc/security-contract/direct-messages";
 import { ChatFileMentionsInput } from "@dohc/workspace-contracts/chat-file-mentions";
 import {
   InboxAddInput,
@@ -44,6 +48,7 @@ import {
   CHAT_WATCH_MAX_TIMEOUT_MS,
   cliAgentIdSchema,
   cliWorkspaceIdSchema,
+  directBodyOptionalSchema,
   directBodySchema,
   directIdSchema,
   directLimitSchema,
@@ -123,7 +128,20 @@ type CliCommandBody =
   | { verb: "accountDelete"; server: string; previewToken: string }
   | { verb: "directList" }
   | { verb: "directRead"; conversationId: string; before?: number; limit?: number }
-  | { verb: "directSend"; conversationId: string; body: string; stdin: boolean; messageId?: string }
+  | {
+      verb: "directSend";
+      conversationId: string;
+      body: string;
+      stdin: boolean;
+      messageId?: string;
+      files?: string[];
+    }
+  | {
+      verb: "directAttachment";
+      conversationId: string;
+      attachmentId: string;
+      outPath: string;
+    }
   | { verb: "directMarkRead"; conversationId: string; seq: number }
   | { verb: "directBlock"; conversationId: string; blocked: boolean }
   | { verb: "accessObject"; ref: AccessObjectRef; cursor?: string }
@@ -1974,9 +1992,14 @@ const DIRECT_VERBS = {
     flags: [
       { name: "--stdin", text: "Read the message body from stdin instead of arguments." },
       {
+        name: "--file",
+        value: "path",
+        text: `Attach a local file. Repeat up to ${DIRECT_ATTACHMENTS_MAX_PER_MESSAGE} times.`,
+      },
+      {
         name: "--message-id",
         value: "id",
-        text: "Stable message id for safe retries (1-128 letters, digits, _ or -).",
+        text: "Stable message id for safe retries of text-only messages (cannot be combined with --file).",
       },
     ],
     freeText: true,
@@ -1984,20 +2007,56 @@ const DIRECT_VERBS = {
       const [id, ...words] = input.operands;
       const conversationId = directIdOperand(id, "direct send");
       const stdin = input.flags.has("--stdin");
+      const files = allValues(input, "--file");
+      if (files.length > DIRECT_ATTACHMENTS_MAX_PER_MESSAGE)
+        fail(`direct send accepts at most ${DIRECT_ATTACHMENTS_MAX_PER_MESSAGE} --file paths`);
+      if (files.some((entry) => entry.trim() === "")) fail("--file requires a non-empty file path");
       const messageId = lastValue(input, "--message-id");
       if (messageId !== undefined && !directIdSchema.safeParse(messageId).success)
         fail("--message-id must be 1-128 letters, digits, _ or -");
+      if (files.length > 0 && messageId !== undefined)
+        fail(
+          "--message-id cannot be combined with --file; omit --message-id when sending attachments.",
+        );
       if (stdin && words.length > 0)
         fail("direct send takes either message text or --stdin, not both");
       const body = stdin ? "" : words.join(" ");
-      if (!stdin && !directBodySchema.safeParse(body).success)
-        fail("direct send requires non-empty message text or --stdin");
+      if (files.length > 0) {
+        if (!stdin && !directBodyOptionalSchema.safeParse(body).success)
+          fail(`direct send body must be at most ${DIRECT_MESSAGE_BODY_MAX_BYTES} bytes`);
+      } else if (!stdin && !directBodySchema.safeParse(body).success) {
+        fail("direct send requires non-empty message text, --stdin, or --file");
+      }
       return {
         verb: "directSend",
         conversationId,
         body,
         stdin,
         ...(messageId ? { messageId } : {}),
+        ...(files.length > 0 ? { files } : {}),
+      };
+    },
+  },
+  attachment: {
+    capabilityId: "direct.read",
+    summary: "Download a direct message attachment to a local file.",
+    operands: "<conversationId> <attachmentId>",
+    flags: [
+      { name: "--out", value: "path", text: "Local file path to write the downloaded attachment." },
+    ],
+    parse: (input) => {
+      const [conversationRaw, attachmentRaw, ...extra] = input.operands;
+      noExtraArgs(extra, "direct attachment");
+      const conversationId = directIdOperand(conversationRaw, "direct attachment");
+      if (!attachmentRaw || !directIdSchema.safeParse(attachmentRaw).success)
+        fail("direct attachment requires a valid <attachmentId>");
+      const outPath = lastValue(input, "--out");
+      if (!outPath || outPath.trim() === "") fail("direct attachment requires --out <path>");
+      return {
+        verb: "directAttachment",
+        conversationId,
+        attachmentId: attachmentRaw,
+        outPath,
       };
     },
   },

@@ -1,10 +1,20 @@
 import {
   DIRECT_ACTIVITY_MAX_WAIT_MS,
+  DIRECT_ATTACHMENT_FILENAME_HEADER,
+  DIRECT_ATTACHMENT_MAX_BYTES,
+  DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
+  DIRECT_MESSAGE_BODY_MAX_BYTES,
   DIRECT_ROUTES,
+  isDirectAttachmentFilename,
+  isDirectAttachmentMimeType,
+  isDirectId,
+  isSafeRasterImage,
+  parseDirectAttachment,
   parseDirectConversationList,
   parseDirectMessagePage,
   parseDirectResolution,
   parseDirectSendResult,
+  type DirectAttachment,
   type DirectConversation,
   type DirectMemberPick,
   type DirectMessagePage,
@@ -12,7 +22,10 @@ import {
   type DirectSendResult,
 } from "@dohc/security-contract/direct-messages";
 import { createHash } from "node:crypto";
+import { lstat, stat, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { extractChatFileReferences } from "@dohc/workspace-contracts/chat-mentions";
+import { atomicReplaceFile } from "../atomicReplaceFile";
 import { DIRECT_FINAL, DIRECT_RETRY, DIRECT_SIGNED_OUT } from "../ipc/errorWords";
 import {
   DIRECT_CACHE_MAX_MESSAGES_PER_CONVERSATION,
@@ -70,6 +83,7 @@ export interface DirectViewer {
 /** The list as the server last gave it, for one account. */
 export interface DirectListed extends DirectViewer {
   conversations: DirectConversation[];
+  revision?: number;
   offline?: boolean;
 }
 
@@ -104,6 +118,13 @@ export const directScope = (account: DirectAccount) =>
   createHash("sha256").update(accountKey(account)).digest("hex");
 const conversationPath = (route: string, conversationId: string) =>
   route.replace(":conversationId", encodeURIComponent(conversationId));
+const attachmentPath = (route: string, conversationId: string, attachmentId: string) =>
+  conversationPath(route, conversationId).replace(
+    ":attachmentId",
+    encodeURIComponent(attachmentId),
+  );
+const stagedAttachmentPath = (attachmentId: string) =>
+  DIRECT_ROUTES.deleteStagedAttachment.replace(":attachmentId", encodeURIComponent(attachmentId));
 
 function refusal(status: number, code: string | null, message: string | null): DirectMessageError {
   if (code === "direct_blocked")
@@ -112,6 +133,20 @@ function refusal(status: number, code: string | null, message: string | null): D
     return new DirectMessageError(
       "refused",
       "Your account has stored as many direct messages as your server keeps. Ask whoever runs it for more room.",
+      status,
+      code,
+    );
+  if (code === "direct_staged_limit_reached" || code === "direct_attachment_limit_reached")
+    return new DirectMessageError(
+      "refused",
+      message ?? "Direct message attachment limit reached.",
+      status,
+      code,
+    );
+  if (status === 413 || code === "payload_too_large")
+    return new DirectMessageError(
+      "refused",
+      message ?? `Attachment exceeds the ${DIRECT_ATTACHMENT_MAX_BYTES} byte limit.`,
       status,
       code,
     );
@@ -137,6 +172,46 @@ function refusal(status: number, code: string | null, message: string | null): D
     code,
     true,
   );
+}
+
+async function readBoundedBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
+  const rawLength = response.headers.get("content-length")?.trim();
+  if (rawLength && /^\d{1,15}$/u.test(rawLength) && Number(rawLength) > maxBytes)
+    throw refusal(413, "payload_too_large", null);
+  if (!response.body)
+    throw new DirectMessageError(
+      "refused",
+      "Your server sent an empty attachment response.",
+      null,
+      null,
+      true,
+    );
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      if (next.value.byteLength === 0) continue;
+      total += next.value.byteLength;
+      if (total > maxBytes) {
+        void reader.cancel().catch(() => undefined);
+        throw refusal(413, "payload_too_large", null);
+      }
+      chunks.push(next.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (chunks.length === 1) return chunks[0]!;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 function isOfflineFallbackError(error: unknown): boolean {
@@ -182,10 +257,17 @@ export function createDirectMessages<Credentials extends DirectAccount>(
     return Boolean(current?.relayUrl && accountKey(current) === key && generation() === gen);
   };
 
-  const toListed = ({ viewerId, scope, conversations, offline }: DirectListed): DirectListed => ({
+  const toListed = ({
     viewerId,
     scope,
     conversations,
+    revision,
+    offline,
+  }: DirectListed): DirectListed => ({
+    viewerId,
+    scope,
+    conversations,
+    ...(revision !== undefined ? { revision } : {}),
     ...(offline ? { offline: true } : {}),
   });
   const setListed = (next: typeof listed) => {
@@ -259,11 +341,11 @@ export function createDirectMessages<Credentials extends DirectAccount>(
     return post(credentials, path, body);
   };
 
-  async function call(
+  async function rawCall(
     credentials: Credentials,
     path: string,
     init: RequestInit = {},
-  ): Promise<unknown> {
+  ): Promise<Response> {
     let response: Response;
     try {
       response = await dependencies.relayResponse(credentials, path, init);
@@ -271,14 +353,24 @@ export function createDirectMessages<Credentials extends DirectAccount>(
       if ((error as { name?: string } | null)?.name === "AbortError") throw error;
       throw new DirectMessageError("unreachable", UNREACHABLE);
     }
-    const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!response.ok)
+    if (!response.ok) {
+      const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
       throw refusal(
         response.status,
         typeof body?.code === "string" ? body.code : null,
         typeof body?.error === "string" ? body.error : null,
       );
-    return body;
+    }
+    return response;
+  }
+
+  async function call(
+    credentials: Credentials,
+    path: string,
+    init: RequestInit = {},
+  ): Promise<unknown> {
+    const response = await rawCall(credentials, path, init);
+    return (await response.json().catch(() => null)) as Record<string, unknown> | null;
   }
 
   /** A write changes the list, so the next read goes to the server. */
@@ -317,6 +409,7 @@ export function createDirectMessages<Credentials extends DirectAccount>(
       viewerId: credentials.userId,
       scope: directScope(credentials),
       conversations: answer.conversations,
+      revision: answer.revision,
       read,
       fresh,
       offline: false,
@@ -656,7 +749,7 @@ export function createDirectMessages<Credentials extends DirectAccount>(
 
     /** Sends one message. The caller keeps `messageId` for Try again, so a retry never sends twice. */
     async send(
-      input: { messageId: string; body: string } & (
+      input: { messageId: string; body: string; attachmentIds?: readonly string[] } & (
         | { viewer: DirectViewer; conversationId: string }
         | { viewerId: string; pick: DirectPick }
       ),
@@ -664,18 +757,34 @@ export function createDirectMessages<Credentials extends DirectAccount>(
       // A direct message belongs to no workspace, so it links no file.
       if (extractChatFileReferences(input.body).length > 0)
         throw new DirectMessageError("refused", "Files can't be linked in a direct message.");
-      const { messageId, body } = input;
+      const { messageId, body, attachmentIds } = input;
+      const attached = Boolean(attachmentIds && attachmentIds.length > 0);
+      if (attached) {
+        if (
+          attachmentIds!.length > DIRECT_ATTACHMENTS_MAX_PER_MESSAGE ||
+          !attachmentIds!.every(isDirectId) ||
+          new Set(attachmentIds).size !== attachmentIds!.length
+        )
+          throw new DirectMessageError("refused", "Invalid direct message attachments.");
+        if (Buffer.byteLength(body) > DIRECT_MESSAGE_BODY_MAX_BYTES)
+          throw new DirectMessageError("refused", "Message is too long.");
+      }
+      const route = attached ? DIRECT_ROUTES.sendAttached : DIRECT_ROUTES.send;
+      const payload = {
+        messageId,
+        body,
+        ...(attached ? { attachmentIds } : {}),
+      };
       const result = parseDirectSendResult(
         "pick" in input
           ? await postPicked(
               (await asPicked(input.viewerId, input.pick)).credentials,
               input.pick,
-              DIRECT_ROUTES.send,
-              { messageId, body, person: input.pick.person },
+              route,
+              { ...payload, person: input.pick.person },
             )
-          : await post((await as(input.viewer)).credentials, DIRECT_ROUTES.send, {
-              messageId,
-              body,
+          : await post((await as(input.viewer)).credentials, route, {
+              ...payload,
               conversationId: input.conversationId,
             }),
       );
@@ -685,6 +794,102 @@ export function createDirectMessages<Credentials extends DirectAccount>(
           "Your server answered in a way dohc could not read. Check the conversation before sending again.",
         );
       return result;
+    },
+
+    async uploadAttachment(
+      viewer: DirectViewer,
+      input: { filename: string; mimeType?: string; bytes: Uint8Array },
+    ): Promise<DirectAttachment> {
+      const { credentials, gen } = await as(viewer);
+      if (!isDirectAttachmentFilename(input.filename))
+        throw new DirectMessageError("refused", "Attachment filename is invalid.");
+      if (input.bytes.byteLength < 1 || input.bytes.byteLength > DIRECT_ATTACHMENT_MAX_BYTES)
+        throw new DirectMessageError(
+          "refused",
+          input.bytes.byteLength < 1
+            ? "Attachment cannot be empty."
+            : `Attachment exceeds the ${DIRECT_ATTACHMENT_MAX_BYTES} byte limit.`,
+        );
+      const rawMime = input.mimeType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+      const mimeType = isDirectAttachmentMimeType(rawMime) ? rawMime : "application/octet-stream";
+      const answer = parseDirectAttachment(
+        await call(credentials, DIRECT_ROUTES.uploadAttachment, {
+          method: "POST",
+          headers: {
+            [DIRECT_ATTACHMENT_FILENAME_HEADER]: encodeURIComponent(input.filename),
+            "content-type": mimeType,
+          },
+          body: new Uint8Array(input.bytes),
+        }),
+      );
+      if (!answer)
+        throw new DirectMessageError(
+          "refused",
+          "Your server answered in a way dohc could not read.",
+          null,
+          null,
+          true,
+        );
+      if (!(await isCurrent(gen, accountKey(credentials))))
+        throw new DirectMessageError("refused", OTHER_ACCOUNT);
+      return answer;
+    },
+
+    async deleteStagedAttachment(viewer: DirectViewer, attachmentId: string): Promise<void> {
+      const { credentials } = await as(viewer);
+      await call(credentials, stagedAttachmentPath(attachmentId), { method: "DELETE" });
+    },
+
+    async downloadAttachment(
+      viewer: DirectViewer,
+      conversationId: string,
+      attachmentId: string,
+    ): Promise<{ bytes: Uint8Array; mimeType: string }> {
+      const { credentials, gen } = await as(viewer);
+      const response = await rawCall(
+        credentials,
+        attachmentPath(DIRECT_ROUTES.downloadAttachment, conversationId, attachmentId),
+        { method: "GET" },
+      );
+      const bytes = await readBoundedBytes(response, DIRECT_ATTACHMENT_MAX_BYTES);
+      if (!(await isCurrent(gen, accountKey(credentials))))
+        throw new DirectMessageError("refused", OTHER_ACCOUNT);
+      const rawMime =
+        response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+      const mimeType = isDirectAttachmentMimeType(rawMime) ? rawMime : "application/octet-stream";
+      return { bytes, mimeType };
+    },
+
+    async previewAttachment(
+      viewer: DirectViewer,
+      conversationId: string,
+      attachmentId: string,
+    ): Promise<{ dataUrl: string }> {
+      const { bytes, mimeType } = await this.downloadAttachment(
+        viewer,
+        conversationId,
+        attachmentId,
+      );
+      if (!isSafeRasterImage(mimeType, bytes))
+        throw new DirectMessageError("refused", "Attachment cannot be previewed.");
+      return { dataUrl: `data:${mimeType};base64,${Buffer.from(bytes).toString("base64")}` };
+    },
+
+    async deleteAttachment(
+      viewer: DirectViewer,
+      conversationId: string,
+      attachmentId: string,
+    ): Promise<void> {
+      const { credentials } = await as(viewer);
+      try {
+        await call(
+          credentials,
+          attachmentPath(DIRECT_ROUTES.deleteAttachment, conversationId, attachmentId),
+          { method: "DELETE" },
+        );
+      } finally {
+        if (listed?.key === accountKey(credentials)) listed = { ...listed, fresh: false };
+      }
     },
 
     async read(viewer: DirectViewer, conversationId: string, seq: number): Promise<void> {
@@ -706,3 +911,77 @@ export function createDirectMessages<Credentials extends DirectAccount>(
 }
 
 export type DirectMessages = ReturnType<typeof createDirectMessages>;
+
+const DARWIN_SYSTEM_LINKS = new Set(["/var", "/tmp", "/etc"]);
+
+interface RealParentOptions {
+  platform?: NodeJS.Platform;
+  systemLinks?: ReadonlySet<string>;
+}
+
+async function assertRealParentChain(
+  parentDir: string,
+  options?: RealParentOptions,
+): Promise<void> {
+  const platform = options?.platform ?? process.platform;
+  const systemLinks = options?.systemLinks ?? DARWIN_SYSTEM_LINKS;
+  const isExemptDarwinLink = (dir: string) => platform === "darwin" && systemLinks.has(dir);
+  const parentStats = await lstat(parentDir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT")
+      throw new DirectMessageError("refused", "Destination directory does not exist.");
+    throw error;
+  });
+  if (parentStats.isSymbolicLink()) {
+    if (!isExemptDarwinLink(parentDir)) {
+      throw new DirectMessageError(
+        "refused",
+        "Refusing to write attachment inside a symlinked directory.",
+      );
+    }
+    const targetStats = await stat(parentDir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT")
+        throw new DirectMessageError("refused", "Destination directory does not exist.");
+      throw error;
+    });
+    if (!targetStats.isDirectory())
+      throw new DirectMessageError("refused", "Destination parent must be a directory.");
+  } else if (!parentStats.isDirectory()) {
+    throw new DirectMessageError("refused", "Destination parent must be a directory.");
+  }
+  let current = dirname(parentDir);
+  let previous = parentDir;
+  while (current !== previous) {
+    const stats = await lstat(current).catch(() => null);
+    if (stats?.isSymbolicLink() && !isExemptDarwinLink(current)) {
+      throw new DirectMessageError(
+        "refused",
+        "Refusing to write attachment inside a symlinked directory.",
+      );
+    }
+    previous = current;
+    current = dirname(current);
+  }
+}
+
+/** Writes downloaded attachment bytes atomically, refusing symlink or junction destinations and parents. */
+export async function writeDirectAttachmentFile(
+  destination: string,
+  bytes: Uint8Array,
+  options?: RealParentOptions,
+): Promise<void> {
+  const resolved = resolve(destination);
+  await assertRealParentChain(dirname(resolved), options);
+  const existing = await lstat(resolved).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (existing) {
+    if (existing.isSymbolicLink())
+      throw new DirectMessageError("refused", "Refusing to write attachment to a symlink.");
+    if (!existing.isFile())
+      throw new DirectMessageError("refused", "Destination must be a file path.");
+  }
+  await atomicReplaceFile(resolved, async (temporary) => {
+    await writeFile(temporary, bytes, { mode: 0o600 });
+  });
+}

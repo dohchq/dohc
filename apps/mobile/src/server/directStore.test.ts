@@ -1,12 +1,20 @@
 import type { DirectConversation, DirectMessage } from "@dohc/security-contract/direct-messages";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createMobileDirectStagingController,
+  handoffDirectAttachment,
+  stageMobileDirectAttachment,
+} from "../direct/directAttachmentActions";
 import { presentDirectNotices } from "../notices/directNotices";
 import { createCacheRows } from "./cacheRows";
 import { createServerClient, ServerError, shownProblem, type Fetch } from "./client";
 import {
   createDirectStore,
+  directDisplayBody,
   directShownThrough,
   mergeDirectPage,
+  readRefreshedDirectWindow,
+  sanitizeDirectAttachmentFilename,
   shouldReloadDirectHistory,
   visibleDirectReadSeq,
 } from "./directStore";
@@ -838,5 +846,370 @@ describe("DirectStore", () => {
     expect(store.state().problem).toBe("server-busy");
     expect(store.state().failures).toBe(3);
     store.stop();
+  });
+
+  it("uploads, deletes staged, sends via send-attached with attachment-keyed messageIdFor, downloads, deletes, and caches attachments", async () => {
+    const disk = keptDisk();
+    const cacheRows = createCacheRows(disk.cache.launch());
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+    const attachment = {
+      attachmentId: "att_1",
+      filename: "photo.png",
+      mimeType: "image/png",
+      byteLength: pngBytes.byteLength,
+      sha256: "a".repeat(64),
+      previewable: true,
+    };
+    const seen: Array<{ method: string; url: string; body?: unknown }> = [];
+    const fetch: Fetch = (url, init) => {
+      seen.push({
+        method: init.method,
+        url,
+        body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
+      });
+      if (url.endsWith("/sync/direct/attachments") && init.method === "POST")
+        return okJson(attachment);
+      if (url.endsWith("/sync/direct/attachments/att_1") && init.method === "DELETE")
+        return okJson({ ok: true });
+      if (url.endsWith("/sync/direct/send-attached") && init.method === "POST")
+        return okJson({ conversationId: "c-1", seq: 2 });
+      if (url.endsWith("/sync/direct/conversations/c-1/attachments/att_1") && init.method === "GET")
+        return Promise.resolve({
+          status: 200,
+          json: async () => ({}),
+          arrayBuffer: async () => pngBytes.buffer,
+        });
+      if (
+        url.endsWith("/sync/direct/conversations/c-1/attachments/att_1") &&
+        init.method === "DELETE"
+      )
+        return okJson({ ok: true });
+      if (url.endsWith("/sync/direct/conversations"))
+        return okJson({ revision: 2, conversations: [] });
+      if (url.includes("/sync/direct/conversations/c-1/messages"))
+        return okJson({
+          conversationId: "c-1",
+          messages: [
+            {
+              seq: 2,
+              messageId: "m-2",
+              authorId: USER,
+              authorName: null,
+              body: "Photo: photo.png",
+              createdAtMs: 2000,
+              attachments: [attachment],
+            },
+          ],
+          more: false,
+        });
+      return okJson({ ok: true });
+    };
+
+    const store = createDirectStore({
+      signIn: makeSignIn(fetch),
+      cache: cacheRows,
+      writes: true,
+    });
+
+    // DM-safe filename sanitizer allows .md/.pdf/.txt/images and strips paths/control chars.
+    expect(sanitizeDirectAttachmentFilename("folder/notes.md")).toBe("notes.md");
+    expect(sanitizeDirectAttachmentFilename("report.pdf")).toBe("report.pdf");
+    expect(sanitizeDirectAttachmentFilename("a\u202eb.txt")).toBe("ab.txt");
+    expect(sanitizeDirectAttachmentFilename("..")).toBeNull();
+    expect(sanitizeDirectAttachmentFilename("   ")).toBeNull();
+
+    // Suppress duplicate fallback summary body.
+    expect(directDisplayBody({ body: "Photo: photo.png", attachments: [attachment] })).toBe("");
+    expect(directDisplayBody({ body: "Caption", attachments: [attachment] })).toBe("Caption");
+
+    // messageIdFor keys on ordered attachmentIds alongside body.
+    const idA = store.messageIdFor("c-1", "", ["att_1", "att_2"]);
+    expect(store.messageIdFor("c-1", "", ["att_1", "att_2"])).toBe(idA);
+    expect(store.messageIdFor("c-1", "", ["att_2", "att_1"])).not.toBe(idA);
+
+    // Upload + staged delete + send-attached + download + cache + delete.
+    const uploaded = await store.uploadAttachment({
+      filename: "photo.png",
+      mimeType: "image/png",
+      bytes: pngBytes,
+    });
+    expect(uploaded).toEqual(attachment);
+    await store.deleteStagedAttachment("att_1");
+    const sent = await store.sendMessage({
+      conversationId: "c-1",
+      messageId: idA,
+      body: "",
+      attachmentIds: ["att_1"],
+    });
+    expect(sent).toEqual({ conversationId: "c-1", seq: 2 });
+    expect(seen.find((r) => r.url.endsWith("/sync/direct/send-attached"))?.body).toEqual({
+      conversationId: "c-1",
+      messageId: idA,
+      body: "",
+      attachmentIds: ["att_1"],
+    });
+
+    const bytes = await store.downloadAttachment("c-1", "att_1");
+    expect(bytes).toEqual(pngBytes);
+
+    await store.readMessages("c-1");
+    await cacheRows.flush();
+    expect((await store.cachedMessages("c-1"))?.messages[0]?.attachments).toEqual([attachment]);
+
+    await store.deleteAttachment("c-1", "att_1");
+    expect((await store.cachedMessages("c-1"))?.messages[0]?.attachments).toBeUndefined();
+    expect((await store.cachedMessages("c-1"))?.messages[0]?.body).toBe("Attachment removed");
+
+    // Revision bump triggers reload even when seq did not advance.
+    expect(
+      shouldReloadDirectHistory({
+        activeId: "c-1",
+        directLive: true,
+        needsReload: false,
+        lastSeq: 2,
+        shownThrough: 2,
+        endSeq: 2,
+        listRevision: 3,
+        loadedRevision: 2,
+      }),
+    ).toBe(true);
+    store.stop();
+  });
+
+  it("refreshes already-loaded older pages on revision bump so deleted attachments in earlier pages update", async () => {
+    const pagesRead: Array<number | undefined> = [];
+    const refreshed = await readRefreshedDirectWindow(
+      async (before) => {
+        pagesRead.push(before);
+        if (before === undefined) {
+          return {
+            conversationId: "c-1",
+            messages: [
+              {
+                seq: 2,
+                messageId: "m-2",
+                authorId: USER,
+                authorName: null,
+                body: "Newest",
+                createdAtMs: 2000,
+              },
+            ],
+            more: true,
+          };
+        }
+        return {
+          conversationId: "c-1",
+          messages: [
+            {
+              seq: 1,
+              messageId: "m-1",
+              authorId: "user-2",
+              authorName: "Sam",
+              body: "Attachment removed",
+              createdAtMs: 1000,
+            },
+          ],
+          more: false,
+        };
+      },
+      1,
+      () => true,
+    );
+    expect(pagesRead).toEqual([undefined, 2]);
+    expect(refreshed?.messages.map((m) => [m.seq, m.body])).toEqual([
+      [1, "Attachment removed"],
+      [2, "Newest"],
+    ]);
+  });
+
+  it("isolates in-flight mobile uploads across conversation switches and deletes orphaned staged uploads", async () => {
+    let activeConversation = "alice";
+    let releaseUpload!: () => void;
+    const stagedInActive: string[] = [];
+    const deleted: string[] = [];
+    const errors: unknown[] = [];
+
+    const pending = stageMobileDirectAttachment({
+      upload: () =>
+        new Promise((resolve) => {
+          releaseUpload = () =>
+            resolve({
+              attachmentId: "att_alice",
+              filename: "secret.pdf",
+              mimeType: "application/pdf",
+              byteLength: 10,
+              sha256: "a".repeat(64),
+              previewable: false,
+            });
+        }),
+      deleteStaged: async (id) => {
+        deleted.push(id);
+      },
+      isCurrent: () => activeConversation === "alice",
+      onStaged: (att) => stagedInActive.push(att.attachmentId),
+      onError: (err) => errors.push(err),
+    });
+
+    // Switch to Bob before Alice's upload resolves.
+    activeConversation = "bob";
+    releaseUpload();
+    expect(await pending).toBe(false);
+    expect(stagedInActive).toEqual([]);
+    expect(deleted).toEqual(["att_alice"]);
+    expect(errors).toEqual([]);
+
+    // Stale upload error after switching is also ignored.
+    const failedStale = await stageMobileDirectAttachment({
+      upload: async () => {
+        activeConversation = "charlie";
+        throw new Error("network dropped");
+      },
+      deleteStaged: async () => undefined,
+      isCurrent: () => activeConversation === "bob",
+      onStaged: () => stagedInActive.push("never"),
+      onError: (err) => errors.push(err),
+    });
+    expect(failedStale).toBe(false);
+    expect(errors).toEqual([]);
+  });
+
+  it("cleans up cached attachment immediately on iOS and on throw, while retaining Android cleanup until unmount", async () => {
+    const bytes = new Uint8Array([1, 2, 3]);
+
+    // iOS: deletes immediately after Share.share resolves.
+    const iosRemoved = vi.fn();
+    const iosShare = vi.fn(async () => ({ action: "sharedAction" }));
+    await handoffDirectAttachment({
+      platform: "ios",
+      filename: "doc.pdf",
+      bytes,
+      writeCached: async () => ({
+        uri: "file:///tmp/doc.pdf",
+        file: { preview: vi.fn() },
+        remove: iosRemoved,
+      }),
+      shareIos: iosShare,
+      retainAndroidCleanup: vi.fn(),
+    });
+    expect(iosShare).toHaveBeenCalledWith({ url: "file:///tmp/doc.pdf", title: "doc.pdf" });
+    expect(iosRemoved).toHaveBeenCalledTimes(1);
+
+    // Android: keeps cached file alive after preview() returns, and hands cleanup to unmount list.
+    const androidRemoved = vi.fn();
+    const androidPreview = vi.fn(async () => undefined);
+    const retained: Array<() => void> = [];
+    await handoffDirectAttachment({
+      platform: "android",
+      filename: "doc.pdf",
+      bytes,
+      writeCached: async () => ({
+        uri: "file:///tmp/doc.pdf",
+        file: { preview: androidPreview },
+        remove: androidRemoved,
+      }),
+      shareIos: vi.fn(),
+      retainAndroidCleanup: (remove) => retained.push(remove),
+    });
+    expect(androidPreview).toHaveBeenCalledTimes(1);
+    expect(androidRemoved).not.toHaveBeenCalled();
+    expect(retained).toHaveLength(1);
+    retained[0]!();
+    expect(androidRemoved).toHaveBeenCalledTimes(1);
+
+    // Android throw: deletes immediately before rethrowing and does not retain cleanup.
+    const failRemoved = vi.fn();
+    const retainOnFail = vi.fn();
+    await expect(
+      handoffDirectAttachment({
+        platform: "android",
+        filename: "doc.pdf",
+        bytes,
+        writeCached: async () => ({
+          uri: "file:///tmp/doc.pdf",
+          file: {
+            preview: vi.fn(async () => {
+              throw new Error("no viewer");
+            }),
+          },
+          remove: failRemoved,
+        }),
+        shareIos: vi.fn(),
+        retainAndroidCleanup: retainOnFail,
+      }),
+    ).rejects.toThrow("no viewer");
+    expect(failRemoved).toHaveBeenCalledTimes(1);
+    expect(retainOnFail).not.toHaveBeenCalled();
+  });
+
+  it("uses directMessagePreview in mobile direct notices when last message body is empty with attachments", () => {
+    const conv = conversation("c-att", 3, "", 1);
+    conv.last.attachments = [
+      {
+        attachmentId: "att_p",
+        filename: "sunset.png",
+        mimeType: "image/png",
+        byteLength: 42,
+        sha256: "a".repeat(64),
+        previewable: true,
+      },
+    ];
+    const rows = presentDirectNotices(USER, [conv], true, () => undefined);
+    expect(rows[0]?.body).toBe("Photo: sunset.png");
+  });
+
+  it("releases abandoned completed staged uploads on switch/unmount without deleting IDs owned by an in-flight send", async () => {
+    const deleted: string[] = [];
+    const deleteStaged = async (id: string) => {
+      deleted.push(id);
+    };
+    const makeAtt = (id: string) => ({
+      attachmentId: id,
+      filename: `${id}.txt`,
+      mimeType: "text/plain",
+      byteLength: 4,
+      sha256: "c".repeat(64),
+      previewable: false,
+    });
+
+    // (a) Switching away or unmounting with completed unsent uploads deletes them on the relay.
+    const staging = createMobileDirectStagingController();
+    staging.add(makeAtt("att_unsent_1"));
+    staging.add(makeAtt("att_unsent_2"));
+    expect(staging.list()).toHaveLength(2);
+    const genBefore = staging.generation();
+    expect(staging.discardAbandoned(deleteStaged)).toEqual([]);
+    expect(staging.generation()).toBeGreaterThan(genBefore);
+    expect(deleted).toEqual(["att_unsent_1", "att_unsent_2"]);
+
+    // (b) Switching/unmounting while a send is in flight protects in-flight IDs; commit never deletes them.
+    deleted.length = 0;
+    staging.add(makeAtt("att_sending"));
+    const finishCommit = staging.beginSend(["att_sending"]);
+    expect(staging.discardAbandoned(deleteStaged)).toEqual([]);
+    expect(deleted).toEqual([]);
+    finishCommit({ committed: true, deleteStaged });
+    expect(deleted).toEqual([]);
+
+    // (c) Definitive failure AFTER switching/unmounting cleans up the abandoned send's IDs.
+    staging.add(makeAtt("att_failed_after_leave"));
+    const finishDefinitive = staging.beginSend(["att_failed_after_leave"]);
+    staging.discardAbandoned(deleteStaged);
+    expect(deleted).toEqual([]);
+    finishDefinitive({ committed: false, definitiveFailure: true, deleteStaged });
+    expect(deleted).toEqual(["att_failed_after_leave"]);
+
+    // (d) Failure while still on the same composer keeps the staged attachment for retry.
+    deleted.length = 0;
+    staging.add(makeAtt("att_retry"));
+    const finishRetry = staging.beginSend(["att_retry"]);
+    expect(
+      finishRetry({ committed: false, definitiveFailure: false, deleteStaged }).map(
+        (a) => a.attachmentId,
+      ),
+    ).toEqual(["att_retry"]);
+    expect(deleted).toEqual([]);
+    // Leaving afterwards without retrying cleans it up.
+    staging.discardAbandoned(deleteStaged);
+    expect(deleted).toEqual(["att_retry"]);
   });
 });

@@ -232,6 +232,7 @@ export type ReportShellFailure = (failure: {
   // Files the row with no toast, for a failure its own surface already shows.
   quiet?: boolean;
   retry?: (() => void) | null;
+  onDismiss?: () => void;
   action?: ShellError["action"];
   target?: NoticeTarget;
   identity?: string;

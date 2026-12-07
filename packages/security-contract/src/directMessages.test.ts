@@ -6,13 +6,17 @@ import {
   DIRECT_FILENAME_MAX_CHARS,
   DIRECT_ROUTES,
   directAttachmentSummary,
+  directDisplayBody,
   directMessagePreview,
+  directMimeForFilename,
   isDirectAttachmentFilename,
   isDirectAttachmentMimeType,
   isDirectMessageBody,
   isSafeRasterImage,
   parseDirectAttachment,
   parseDirectMessage,
+  removeDirectAttachment,
+  sanitizeDirectAttachmentFilename,
   type DirectAttachment,
 } from "./directMessages";
 
@@ -156,5 +160,35 @@ describe("direct message attachment contract", () => {
     expect(isSafeRasterImage("text/html", html)).toBe(false);
     expect(isSafeRasterImage("image/png", svg)).toBe(false);
     expect(isSafeRasterImage("image/webp", new TextEncoder().encode("RIFF1234WAVE"))).toBe(false);
+  });
+
+  it("deduplicates filename sanitization, MIME inference, fallback body suppression, and local attachment removal", () => {
+    expect(sanitizeDirectAttachmentFilename("dir/notes.md")).toBe("notes.md");
+    expect(sanitizeDirectAttachmentFilename("a\u202eb.pdf")).toBe("ab.pdf");
+    expect(sanitizeDirectAttachmentFilename("..")).toBeNull();
+    expect(directMimeForFilename("pic.PNG")).toBe("image/png");
+    expect(directMimeForFilename("doc.md")).toBe("text/markdown");
+    expect(directMimeForFilename("archive.bin")).toBe("application/octet-stream");
+
+    expect(directDisplayBody({ body: "Photo: photo.png", attachments: [sampleAttachment] })).toBe(
+      "",
+    );
+    expect(directDisplayBody({ body: "Caption", attachments: [sampleAttachment] })).toBe("Caption");
+    const removed = removeDirectAttachment(
+      [
+        {
+          seq: 1,
+          messageId: "m1",
+          authorId: "u1",
+          authorName: null,
+          body: "Photo: photo.png",
+          createdAtMs: 1,
+          attachments: [sampleAttachment],
+        },
+      ],
+      "att-1",
+    );
+    expect(removed[0]?.attachments).toBeUndefined();
+    expect(removed[0]?.body).toBe(DIRECT_ATTACHMENT_REMOVED_BODY);
   });
 });

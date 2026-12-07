@@ -22,11 +22,13 @@ import { MCP_TOOL_LEVELS } from "./mcpAdvertisement";
 import { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
 import { AgentMembersRequest } from "@dohc/cli/members";
 import { DatasetAdminRequest, DatasetRequest } from "@dohc/cli/dataset";
+import { isDirectMessageBody } from "@dohc/security-contract/direct-messages";
 import {
   chatWorkReportSchema,
   chatWatchInputSchema,
   cliAgentIdSchema,
-  directBodySchema,
+  directBodyOptionalSchema,
+  directFilesSchema,
   directIdSchema,
   directLimitSchema,
   LIVE_DOCUMENT_REASON_STEPS,
@@ -47,6 +49,7 @@ import {
   MCP_TOOL_CAPABILITIES,
   type AnyMcpToolName,
   requestDirectTool,
+  resolveDirectAttachmentPath,
   heldNoteChange,
   DECLARED_TOOLS,
   DECLARED_WRITE_TOOLS,
@@ -1599,15 +1602,71 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_send_direct_message",
     {
       description:
-        "Send a direct message in an existing account conversation as the signed-in desktop account. Pass a stable messageId to retry safely without sending twice. Opt-in only: requires --account-dms and Settings › Agents opt-in.",
+        "Send a direct message in an existing account conversation as the signed-in desktop account. Pass files (up to 10 workspace-relative paths inside the served workspace) to attach files, optionally with an empty body. Pass a stable messageId to retry text-only messages safely (messageId cannot be combined with files). Opt-in only: requires --account-dms and Settings › Agents opt-in.",
       inputSchema: {
         conversationId: directIdSchema,
-        body: directBodySchema,
+        body: directBodyOptionalSchema.optional(),
+        files: directFilesSchema.optional(),
         messageId: directIdSchema.optional(),
       },
       annotations: ADD_SERVER,
     },
-    async (args) => text(await requestDirectTool(ctx, "directSend", args)),
+    async (args) => {
+      const body = args.body ?? "";
+      if (args.files?.length && args.messageId !== undefined) {
+        return text({
+          ok: false,
+          reason:
+            "messageId cannot be combined with files; omit messageId when sending attachments.",
+        });
+      }
+      if (!args.files?.length && !isDirectMessageBody(body)) {
+        return text({
+          ok: false,
+          reason: "Direct message requires non-empty body or at least one file.",
+        });
+      }
+      let safeFiles: string[] | undefined;
+      if (args.files?.length) {
+        safeFiles = [];
+        for (const file of args.files) {
+          const resolved = await resolveDirectAttachmentPath(ctx, file, "read");
+          if (!resolved.ok) return text({ ok: false, reason: resolved.reason });
+          safeFiles.push(resolved.normalized);
+        }
+      }
+      return text(
+        await requestDirectTool(ctx, "directSend", {
+          conversationId: args.conversationId,
+          body,
+          ...(safeFiles ? { files: safeFiles } : {}),
+          ...(args.messageId ? { messageId: args.messageId } : {}),
+        }),
+      );
+    },
+  );
+  register(
+    "dohc_download_direct_attachment",
+    {
+      description:
+        "Download one direct message attachment to a workspace-relative file path inside the served workspace (refusing symlink destinations, symlinked parent directories, secret files, and live documents). Opt-in only: requires --account-dms and Settings › Agents opt-in.",
+      inputSchema: {
+        conversationId: directIdSchema,
+        attachmentId: directIdSchema,
+        outPath: z.string().min(1).max(4096),
+      },
+      annotations: CHANGE,
+    },
+    async (args) => {
+      const resolved = await resolveDirectAttachmentPath(ctx, args.outPath, "write");
+      if (!resolved.ok) return text({ ok: false, reason: resolved.reason });
+      return text(
+        await requestDirectTool(ctx, "directAttachment", {
+          ...args,
+          outPath: resolved.normalized,
+        }),
+      );
+    },
   );
   register(
     "dohc_mark_direct_read",

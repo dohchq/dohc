@@ -1,12 +1,23 @@
 import type { ServerProblemKind } from "@dohc/interface-words/account";
 import {
   DIRECT_ACTIVITY_MAX_WAIT_MS,
+  DIRECT_ATTACHMENT_FILENAME_HEADER,
+  DIRECT_ATTACHMENT_MAX_BYTES,
+  DIRECT_ATTACHMENTS_MAX_PER_MESSAGE,
   DIRECT_ROUTES,
+  directDisplayBody,
+  isDirectAttachmentFilename,
+  isDirectAttachmentMimeType,
+  isDirectId,
+  parseDirectAttachment,
   parseDirectConversation,
   parseDirectConversationList,
   parseDirectMessagePage,
   parseDirectResolution,
   parseDirectSendResult,
+  removeDirectAttachment,
+  sanitizeDirectAttachmentFilename,
+  type DirectAttachment,
   type DirectConversation,
   type DirectMemberPick,
   type DirectMessage,
@@ -15,6 +26,7 @@ import {
   type DirectResolution,
   type DirectSendResult,
 } from "@dohc/security-contract/direct-messages";
+export { directDisplayBody, removeDirectAttachment, sanitizeDirectAttachmentFilename };
 import { isPaletteSlot } from "@dohc/security-contract/workspace-members";
 import type { SignIn } from "./account";
 import { isFields } from "./api";
@@ -32,9 +44,14 @@ const LIST_VIEW_ID = "directConversations";
 const msgViewId = (id: string) => `directMessages:${id}`;
 const routeFor = (template: string, id: string) =>
   template.replace(":conversationId", encodeURIComponent(id));
+const attachmentRoute = (template: string, conversationId: string, attachmentId: string) =>
+  routeFor(template, conversationId).replace(":attachmentId", encodeURIComponent(attachmentId));
+const stagedAttachmentRoute = (attachmentId: string) =>
+  DIRECT_ROUTES.deleteStagedAttachment.replace(":attachmentId", encodeURIComponent(attachmentId));
 
 export interface DirectListState {
   readonly conversations: readonly DirectConversation[];
+  readonly revision: number | null;
   readonly live: boolean;
   readonly fromCache: boolean;
   readonly problem: ServerProblemKind | null;
@@ -43,6 +60,7 @@ export interface DirectListState {
 
 export const EMPTY_DIRECT: DirectListState = {
   conversations: [],
+  revision: null,
   live: false,
   fromCache: false,
   problem: null,
@@ -70,14 +88,30 @@ export interface DirectStore {
     options?: { readonly before?: number; readonly limit?: number; readonly signal?: AbortSignal },
   ): Promise<DirectMessagePage>;
   recordSentMessage(conversationId: string, message: DirectMessage): void;
-  messageIdFor(key: string, body: string): string;
+  messageIdFor(key: string, body: string, attachmentIds?: readonly string[]): string;
   sent(key: string, messageId: string): void;
   sendMessage(
     input: ({ readonly conversationId: string } | { readonly person: DirectMemberPick }) & {
       readonly messageId: string;
       readonly body: string;
+      readonly attachmentIds?: readonly string[];
     },
   ): Promise<DirectSendResult>;
+  uploadAttachment(
+    input: { readonly filename: string; readonly mimeType?: string; readonly bytes: Uint8Array },
+    signal?: AbortSignal,
+  ): Promise<DirectAttachment>;
+  deleteStagedAttachment(attachmentId: string, signal?: AbortSignal): Promise<void>;
+  downloadAttachment(
+    conversationId: string,
+    attachmentId: string,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array>;
+  deleteAttachment(
+    conversationId: string,
+    attachmentId: string,
+    signal?: AbortSignal,
+  ): Promise<void>;
   markRead(conversationId: string, seq: number): void;
   setBlocked(conversationId: string, blocked: boolean): Promise<void>;
   resolvePerson(pick: DirectMemberPick, signal?: AbortSignal): Promise<DirectResolution>;
@@ -188,11 +222,52 @@ export function shouldReloadDirectHistory(input: {
   readonly lastSeq: number;
   readonly shownThrough: number | null;
   readonly endSeq: number;
+  readonly listRevision?: number | null;
+  readonly loadedRevision?: number | null;
 }): boolean {
   if (!input.activeId || !input.directLive) return false;
   if (input.needsReload) return true;
   if (input.historyProblem) return false;
+  if (
+    input.listRevision != null &&
+    input.loadedRevision != null &&
+    input.listRevision !== input.loadedRevision
+  )
+    return true;
   return input.shownThrough !== null && Math.max(input.lastSeq, input.endSeq) > input.shownThrough;
+}
+
+/**
+ * Fetches the newest page and, when `targetOldestSeq` is given (e.g., on a revision bump),
+ * walks backward across already-loaded older pages so attachment deletions in earlier pages update too.
+ */
+export async function readRefreshedDirectWindow(
+  readPage: (before?: number) => Promise<DirectMessagePage>,
+  targetOldestSeq: number | null,
+  isCurrent: () => boolean,
+  maxOlderPages = 20,
+): Promise<DirectMessagePage | null> {
+  const newest = await readPage(undefined);
+  if (!isCurrent()) return null;
+  let messages = newest.messages;
+  let more = newest.more;
+  if (targetOldestSeq !== null && more && messages.length > 0) {
+    let cursor = messages[0]!.seq;
+    for (let step = 0; step < maxOlderPages && cursor > targetOldestSeq && more; step += 1) {
+      const older = await readPage(cursor);
+      if (!isCurrent()) return null;
+      if (older.messages.length === 0) {
+        more = false;
+        break;
+      }
+      messages = [...older.messages, ...messages];
+      more = older.more;
+      const nextCursor = older.messages[0]!.seq;
+      if (nextCursor >= cursor) break;
+      cursor = nextCursor;
+    }
+  }
+  return { conversationId: newest.conversationId, messages, more };
 }
 
 export function createDirectStore(options: {
@@ -229,7 +304,14 @@ export function createDirectStore(options: {
     { readonly messages: readonly DirectMessage[]; readonly more: boolean }
   >();
   const ackedSends = new Map<string, DirectMessage[]>();
-  const unsent = new Map<string, { readonly messageId: string; readonly body: string }>();
+  const unsent = new Map<
+    string,
+    {
+      readonly messageId: string;
+      readonly body: string;
+      readonly attachmentIds: readonly string[];
+    }
+  >();
   const dirty = new Map<string, SavedView>();
 
   const alive = () => !stopped && signIn.isCurrent();
@@ -312,6 +394,7 @@ export function createDirectStore(options: {
           if (reconnected) readRetry.clear();
           set({
             conversations: withReadMarks(result.conversations),
+            revision: result.revision,
             live: true,
             fromCache: false,
             problem: null,
@@ -402,7 +485,7 @@ export function createDirectStore(options: {
   };
 
   async function call<T>(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "DELETE",
     path: string,
     parse: (body: unknown) => T | null,
     body?: unknown,
@@ -567,11 +650,17 @@ export function createDirectStore(options: {
         })
         .catch(() => undefined);
     },
-    messageIdFor(key, body) {
+    messageIdFor(key, body, attachmentIds = []) {
       const existing = unsent.get(key);
-      if (existing && existing.body === body) return existing.messageId;
+      if (
+        existing &&
+        existing.body === body &&
+        existing.attachmentIds.length === attachmentIds.length &&
+        existing.attachmentIds.every((id, index) => id === attachmentIds[index])
+      )
+        return existing.messageId;
       const messageId = crypto.randomUUID().replaceAll("-", "");
-      unsent.set(key, { messageId, body });
+      unsent.set(key, { messageId, body, attachmentIds: [...attachmentIds] });
       return messageId;
     },
     sent(key, messageId) {
@@ -579,16 +668,90 @@ export function createDirectStore(options: {
     },
     async sendMessage(input) {
       if (!canWrite) throw new ServerError("refused");
-      const result = await call(
-        "POST",
-        DIRECT_ROUTES.send,
-        parseDirectSendResult,
-        "conversationId" in input
-          ? { conversationId: input.conversationId, messageId: input.messageId, body: input.body }
-          : { person: input.person, messageId: input.messageId, body: input.body },
-      );
+      const attached = Boolean(input.attachmentIds && input.attachmentIds.length > 0);
+      if (attached) {
+        if (
+          input.attachmentIds!.length > DIRECT_ATTACHMENTS_MAX_PER_MESSAGE ||
+          !input.attachmentIds!.every(isDirectId) ||
+          new Set(input.attachmentIds).size !== input.attachmentIds!.length
+        )
+          throw new ServerError("refused");
+      }
+      const route = attached ? DIRECT_ROUTES.sendAttached : DIRECT_ROUTES.send;
+      const payload = {
+        ...("conversationId" in input
+          ? { conversationId: input.conversationId }
+          : { person: input.person }),
+        messageId: input.messageId,
+        body: input.body,
+        ...(attached ? { attachmentIds: input.attachmentIds } : {}),
+      };
+      const result = await call("POST", route, parseDirectSendResult, payload);
       void fetchList();
       return result;
+    },
+    async uploadAttachment(input, signal) {
+      if (!canWrite) throw new ServerError("refused");
+      if (!alive()) throw new ServerError("cancelled");
+      if (
+        !isDirectAttachmentFilename(input.filename) ||
+        input.bytes.byteLength < 1 ||
+        input.bytes.byteLength > DIRECT_ATTACHMENT_MAX_BYTES
+      )
+        throw new ServerError("refused");
+      const rawMime = input.mimeType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+      const mimeType = isDirectAttachmentMimeType(rawMime) ? rawMime : "application/octet-stream";
+      const uploaded = await signIn.client.upload(
+        DIRECT_ROUTES.uploadAttachment,
+        parseDirectAttachment,
+        input.bytes,
+        {
+          [DIRECT_ATTACHMENT_FILENAME_HEADER]: encodeURIComponent(input.filename),
+          "content-type": mimeType,
+        },
+        { signal: signal ?? everything.signal, timeoutMs: 60_000 },
+      );
+      if (!alive()) throw new ServerError("cancelled");
+      return uploaded;
+    },
+    async deleteStagedAttachment(attachmentId, signal) {
+      if (!canWrite) throw new ServerError("refused");
+      await call("DELETE", stagedAttachmentRoute(attachmentId), parseOk, undefined, signal);
+    },
+    async downloadAttachment(conversationId, attachmentId, signal) {
+      if (!alive()) throw new ServerError("cancelled");
+      const bytes = await signIn.client.bytes(
+        "GET",
+        attachmentRoute(DIRECT_ROUTES.downloadAttachment, conversationId, attachmentId),
+        undefined,
+        {
+          signal: signal ?? everything.signal,
+          timeoutMs: 60_000,
+          maxBytes: DIRECT_ATTACHMENT_MAX_BYTES,
+        },
+      );
+      if (!alive()) throw new ServerError("cancelled");
+      return bytes;
+    },
+    async deleteAttachment(conversationId, attachmentId, signal) {
+      if (!canWrite) throw new ServerError("refused");
+      await call(
+        "DELETE",
+        attachmentRoute(DIRECT_ROUTES.deleteAttachment, conversationId, attachmentId),
+        parseOk,
+        undefined,
+        signal,
+      );
+      const existing = cachedTail.get(conversationId);
+      if (existing) {
+        const next = {
+          messages: removeDirectAttachment(existing.messages, attachmentId),
+          more: existing.more,
+        };
+        cachedTail.set(conversationId, next);
+        writeMessages(conversationId, next);
+      }
+      void fetchList();
     },
     markRead(conversationId, seq) {
       if (!alive() || !state.live || (readSent.get(conversationId) ?? -1) >= seq) return;

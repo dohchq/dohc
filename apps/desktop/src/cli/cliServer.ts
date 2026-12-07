@@ -142,6 +142,7 @@ import {
   validateUserReadPath,
   validateUserWritePath,
 } from "@dohc/workspace-core";
+import { realRelativeInRoot, resolvedAreaRefusal } from "@dohc/workspace-core/realPath";
 import type {
   CollectionGetRecordParams,
   CollectionGetRecordResult,
@@ -183,11 +184,18 @@ import {
 } from "@dohc/security-contract/chat-wire-ids";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type Server, type Socket } from "node:net";
-import { chmod, mkdir, realpath, rm, writeFile } from "node:fs/promises";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmod, mkdir, open, realpath, rm, writeFile } from "node:fs/promises";
+import { constants as fsConstants, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { Worker } from "node:worker_threads";
 import { z } from "zod";
+import {
+  DIRECT_ATTACHMENT_MAX_BYTES,
+  directMimeForFilename,
+  isDirectAttachmentFilename,
+  type DirectAttachment,
+} from "@dohc/security-contract/direct-messages";
+import { writeDirectAttachmentFile } from "../workspaces/directMessages";
 import { DatasetSchemaChangeError } from "../workspaces/datasetSchemaChanges";
 import { isInside } from "../security/pathContainment";
 import { deepestRoot, pathUnderRoot } from "../workspaces/workspaceRootIdentity";
@@ -744,7 +752,21 @@ export interface CliDirectPort {
     conversationId: string;
     messageId: string;
     body: string;
+    attachmentIds?: readonly string[];
   }): Promise<import("@dohc/security-contract/direct-messages").DirectSendResult>;
+  uploadAttachment?(
+    viewer: { viewerId: string; scope: string },
+    input: { filename: string; mimeType?: string; bytes: Uint8Array },
+  ): Promise<DirectAttachment>;
+  deleteStagedAttachment?(
+    viewer: { viewerId: string; scope: string },
+    attachmentId: string,
+  ): Promise<void>;
+  downloadAttachment?(
+    viewer: { viewerId: string; scope: string },
+    conversationId: string,
+    attachmentId: string,
+  ): Promise<{ bytes: Uint8Array; mimeType: string }>;
   read(
     viewer: { viewerId: string; scope: string },
     conversationId: string,
@@ -2711,6 +2733,7 @@ const HAND_WRITTEN_SHARE_RULES: {
   directList: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
   directRead: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
   directSend: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
+  directAttachment: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
   directMarkRead: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
   directBlock: { answer: { ok: false, reason: DIRECT_SHARE_REFUSED } },
   accessRefresh: "anywhere",
@@ -3371,19 +3394,140 @@ const DIRECT_VERBS = [
   "directList",
   "directRead",
   "directSend",
+  "directAttachment",
   "directMarkRead",
   "directBlock",
 ] as const;
 type DirectRequest = Extract<CliRequest, { verb: (typeof DIRECT_VERBS)[number] }>;
 
+const DIRECT_READ_CHUNK_BYTES = 64 * 1024;
+
+type PreparedDirectAttachment =
+  | { ok: true; filename: string; mimeType: string; bytes: Uint8Array }
+  | { ok: false; reason: string };
+
+/** Reads one local attachment through a single file handle with fstat + bounded chunked reads. */
+export async function readBoundedLocalAttachment(
+  rawPath: string,
+  cwd: string,
+  maxBytes = DIRECT_ATTACHMENT_MAX_BYTES,
+): Promise<PreparedDirectAttachment> {
+  const resolved = isAbsolute(rawPath) ? rawPath : resolve(cwd, rawPath);
+  const filename = basename(resolved);
+  if (!isDirectAttachmentFilename(filename))
+    return { ok: false, reason: `Attachment filename is invalid: ${filename}` };
+  let handle;
+  try {
+    // O_NONBLOCK prevents hanging a libuv threadpool worker on a POSIX FIFO/named pipe before fstat.
+    handle = await open(resolved, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT")
+      return { ok: false, reason: `Attachment file does not exist: ${rawPath}` };
+    if (code === "EISDIR" || code === "ENXIO")
+      return { ok: false, reason: `Attachment path must be a regular file: ${rawPath}` };
+    throw error;
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile())
+      return { ok: false, reason: `Attachment path must be a regular file: ${rawPath}` };
+    if (info.size < 1) return { ok: false, reason: `Attachment file is empty: ${rawPath}` };
+    if (info.size > maxBytes)
+      return {
+        ok: false,
+        reason: `Attachment "${filename}" is ${info.size} bytes, exceeding the ${maxBytes} byte limit.`,
+      };
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const cap = maxBytes + 1;
+    for (;;) {
+      const toRead = Math.min(DIRECT_READ_CHUNK_BYTES, cap - total);
+      const buf = Buffer.allocUnsafe(toRead);
+      const { bytesRead } = await handle.read(buf, 0, toRead, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes)
+        return {
+          ok: false,
+          reason: `Attachment "${filename}" exceeds the ${maxBytes} byte limit.`,
+        };
+      chunks.push(bytesRead === toRead ? buf : buf.subarray(0, bytesRead));
+    }
+    if (total < 1) return { ok: false, reason: `Attachment file is empty: ${rawPath}` };
+    const bytes =
+      chunks.length === 1
+        ? new Uint8Array(chunks[0]!.buffer, chunks[0]!.byteOffset, chunks[0]!.byteLength)
+        : new Uint8Array(Buffer.concat(chunks, total));
+    return { ok: true, filename, mimeType: directMimeForFilename(filename), bytes };
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
 function isDirectRequest(request: CliRequest): request is DirectRequest {
   return (DIRECT_VERBS as readonly string[]).includes(request.verb);
+}
+
+async function resolveMcpDirectAttachmentPath(
+  rawPath: string,
+  cwd: string,
+  access: "read" | "write",
+  options: CliServerOptions,
+): Promise<{ ok: true; absolute: string } | { ok: false; reason: string }> {
+  const workspace = await resolveCliWorkspace(cwd, options.listWorkspaces());
+  if (!workspace) {
+    return {
+      ok: false,
+      reason: "Direct attachment paths through MCP must be inside a registered dohc workspace.",
+    };
+  }
+  if (access === "write" && workspace.readOnly) {
+    return {
+      ok: false,
+      reason: "Direct attachment downloads through MCP cannot write into a read-only workspace.",
+    };
+  }
+  const validated =
+    access === "read"
+      ? validateUserReadPath(rawPath, { platform: process.platform })
+      : validateUserMaterializePath(rawPath, { platform: process.platform });
+  if (!validated.ok) {
+    return { ok: false, reason: `path rejected (${validated.reason}): ${rawPath}` };
+  }
+  const absolute = join(workspace.rootPath, validated.normalized);
+  const target = await realRelativeInRoot(workspace.rootPath, absolute, false);
+  if (!target.ok) {
+    return { ok: false, reason: `path rejected (${target.reason}): ${rawPath}` };
+  }
+  const areaRefusal = resolvedAreaRefusal(target.relative, access);
+  if (areaRefusal) {
+    return {
+      ok: false,
+      reason: `path rejected (symlink resolves into ${areaRefusal.article} ${areaRefusal.kind} area): ${rawPath}`,
+    };
+  }
+  if (isSecretPath(validated.normalized) || isSecretPath(target.relative)) {
+    return { ok: false, reason: SECRET_READ_DENIED_REASON };
+  }
+  if (
+    access === "write" &&
+    (liveDocumentKindForPath(validated.normalized) !== null ||
+      liveDocumentKindForPath(target.relative) !== null)
+  ) {
+    return {
+      ok: false,
+      reason: `path rejected (live document cannot be overwritten by an attachment download): ${rawPath}`,
+    };
+  }
+  return { ok: true, absolute };
 }
 
 async function dispatchDirect(
   request: DirectRequest,
   options: CliServerOptions,
   runSecret: string | undefined,
+  door: "cli" | "mcp",
 ): Promise<unknown> {
   const direct = options.direct;
   if (!direct) return { ok: false as const, reason: "Direct messages are unavailable here." };
@@ -3415,13 +3559,92 @@ async function dispatchDirect(
       };
     }
     if (request.verb === "directSend") {
-      const sent = await direct.send({
+      const files = request.args.files ?? [];
+      if (files.length > 0 && request.args.messageId !== undefined)
+        return {
+          ok: false as const,
+          reason:
+            "messageId cannot be combined with files; omit --message-id when sending attachments.",
+        };
+      const prepared: Array<{ filename: string; mimeType: string; bytes: Uint8Array }> = [];
+      if (files.length > 0) {
+        if (!direct.uploadAttachment)
+          return { ok: false as const, reason: "Direct message attachments are unavailable here." };
+        for (const rawPath of files) {
+          let readPath = rawPath;
+          if (door === "mcp") {
+            const confined = await resolveMcpDirectAttachmentPath(
+              rawPath,
+              request.args.cwd,
+              "read",
+              options,
+            );
+            if (!confined.ok) return { ok: false as const, reason: confined.reason };
+            readPath = confined.absolute;
+          }
+          const read = await readBoundedLocalAttachment(readPath, request.args.cwd);
+          if (!read.ok) return { ok: false as const, reason: read.reason };
+          prepared.push(read);
+        }
+      }
+      const stagedIds: string[] = [];
+      let committed = false;
+      try {
+        for (const file of prepared) {
+          if (agentRunning()) throw new Error(DIRECT_RUN_REFUSED);
+          const uploaded = await direct.uploadAttachment!(viewer, file);
+          stagedIds.push(uploaded.attachmentId);
+        }
+        if (agentRunning()) throw new Error(DIRECT_RUN_REFUSED);
+        const sent = await direct.send({
+          viewer,
+          conversationId: request.args.conversationId,
+          messageId: request.args.messageId ?? randomUUID().replaceAll("-", ""),
+          body: request.args.body,
+          ...(stagedIds.length > 0 ? { attachmentIds: stagedIds } : {}),
+        });
+        committed = true;
+        return { ok: true as const, ...sent };
+      } finally {
+        if (!committed) {
+          for (const id of stagedIds)
+            await direct.deleteStagedAttachment?.(viewer, id).catch(() => undefined);
+        }
+      }
+    }
+    if (request.verb === "directAttachment") {
+      if (!direct.downloadAttachment)
+        return { ok: false as const, reason: "Direct message attachments are unavailable here." };
+      let outPath: string;
+      if (door === "mcp") {
+        const confined = await resolveMcpDirectAttachmentPath(
+          request.args.outPath,
+          request.args.cwd,
+          "write",
+          options,
+        );
+        if (!confined.ok) return { ok: false as const, reason: confined.reason };
+        outPath = confined.absolute;
+      } else {
+        outPath = isAbsolute(request.args.outPath)
+          ? request.args.outPath
+          : resolve(request.args.cwd, request.args.outPath);
+      }
+      const { bytes, mimeType } = await direct.downloadAttachment(
         viewer,
+        request.args.conversationId,
+        request.args.attachmentId,
+      );
+      if (agentRunning()) return { ok: false as const, reason: DIRECT_RUN_REFUSED };
+      await writeDirectAttachmentFile(outPath, bytes);
+      return {
+        ok: true as const,
         conversationId: request.args.conversationId,
-        messageId: request.args.messageId ?? randomUUID().replaceAll("-", ""),
-        body: request.args.body,
-      });
-      return { ok: true as const, ...sent };
+        attachmentId: request.args.attachmentId,
+        outPath,
+        byteLength: bytes.byteLength,
+        mimeType,
+      };
     }
     if (request.verb === "directMarkRead") {
       await direct.read(viewer, request.args.conversationId, request.args.seq);
@@ -6271,7 +6494,7 @@ export async function handleCliRequestLine(
         : request.verb === "accountDeletePreview" || request.verb === "accountDelete"
           ? await dispatchAccount(request, options)
           : isDirectRequest(request)
-            ? await dispatchDirect(request, options, runSecret)
+            ? await dispatchDirect(request, options, runSecret, door)
             : request.verb === "workspaceStatus"
               ? await dispatchWorkspaceStatus(request, options)
               : isUpdateRequest(request)

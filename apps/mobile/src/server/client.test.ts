@@ -146,6 +146,63 @@ describe("the server client", () => {
     }
   });
 
+  it("aborts an upload whose JSON response body stalls after headers arrive", async () => {
+    vi.useFakeTimers();
+    try {
+      const stalledStreamClient = createServerClient({
+        origin: "https://dohc.example.com",
+        token: "tok",
+        fetch: async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('{"attachment":'));
+              },
+            }),
+            { status: 200 },
+          ),
+        signal: new AbortController().signal,
+      });
+      const stalledStream = problemOf(
+        stalledStreamClient.upload(
+          "/account/direct-messages/attachments",
+          (value) => value,
+          new Uint8Array([1, 2, 3]),
+          { "content-type": "application/octet-stream" },
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(15_100);
+      expect(await stalledStream).toBe("offline");
+
+      const stalledJsonClient = createServerClient({
+        origin: "https://dohc.example.com",
+        token: "tok",
+        fetch: async (_url, init) => ({
+          status: 200,
+          json: () =>
+            new Promise((_resolve, reject) => {
+              init.signal.addEventListener("abort", () => reject(new Error("aborted")), {
+                once: true,
+              });
+            }),
+        }),
+        signal: new AbortController().signal,
+      });
+      const stalledJson = problemOf(
+        stalledJsonClient.upload(
+          "/account/direct-messages/attachments",
+          (value) => value,
+          new Uint8Array([1, 2, 3]),
+          { "content-type": "application/octet-stream" },
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(60_100);
+      expect(await stalledJson).toBe("offline");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("tracks slow links from non-held TTFB and ignores held long-polls", async () => {
     vi.useFakeTimers();
     try {

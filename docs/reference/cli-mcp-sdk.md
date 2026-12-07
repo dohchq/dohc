@@ -3713,7 +3713,7 @@ List, read, send, mark read, and block account-scoped direct messages.
 
 Works outside a workspace folder. Requires turning on "Allow CLI and MCP direct messages" in Settings › Agents, no active workspace agent run, and a signed-in server account.
 
-Account-scoped direct messages are off by default for CLI and MCP callers. Turn on **Allow CLI and MCP direct messages** in Settings › Agents to enable them. The desktop socket still refuses requests while any workspace agent run is active or when the caller passes a run secret, run id, or shared folder context. Because the local CLI socket trusts the OS user account, turning this setting on lets any program running under your computer account read and send direct messages through the running desktop app when no workspace agent run is active. For MCP, launch `dohc-mcp` with `--account-dms` (refused with `--share-access` or `DOHC_RUN_ID`) to expose `dohc_list_direct_conversations`, `dohc_read_direct_messages`, `dohc_send_direct_message`, and `dohc_mark_direct_read`.
+Account-scoped direct messages are off by default for CLI and MCP callers. Turn on **Allow CLI and MCP direct messages** in Settings › Agents to enable them. The desktop socket still refuses requests while any workspace agent run is active or when the caller passes a run secret, run id, or shared folder context. Because the local CLI socket trusts the OS user account, turning this setting on lets any program running under your computer account read and send direct messages through the running desktop app when no workspace agent run is active. For MCP, launch `dohc-mcp` with `--account-dms` (refused with `--share-access` or `DOHC_RUN_ID`) to expose `dohc_list_direct_conversations`, `dohc_read_direct_messages`, `dohc_send_direct_message`, `dohc_download_direct_attachment`, and `dohc_mark_direct_read`.
 
 #### `dohc direct list`
 
@@ -3749,9 +3749,22 @@ Send a direct message in an existing conversation.
 Put options first, then --, then text that starts with a dash.
 
 - `--stdin`: Read the message body from stdin instead of arguments.
-- `--message-id <id>`: Stable message id for safe retries (1-128 letters, digits, _ or -).
+- `--file <path>`: Attach a local file. Repeat up to 10 times.
+- `--message-id <id>`: Stable message id for safe retries of text-only messages (cannot be combined with --file).
 
 With `--json`, prints `{ schemaVersion, ok: true, conversationId, seq }` or `{ schemaVersion, ok: false, reason }`.
+
+#### `dohc direct attachment`
+
+```sh
+dohc direct attachment <conversationId> <attachmentId> [options]
+```
+
+Download a direct message attachment to a local file.
+
+- `--out <path>`: Local file path to write the downloaded attachment.
+
+With `--json`, prints `{ schemaVersion, ok: true, conversationId, attachmentId, outPath, byteLength, mimeType }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc direct mark-read`
 

@@ -225,6 +225,7 @@ export const DIRECT_MCP_TOOL_CAPABILITIES = {
   dohc_list_direct_conversations: ["direct.list"],
   dohc_read_direct_messages: ["direct.read"],
   dohc_send_direct_message: ["direct.send"],
+  dohc_download_direct_attachment: ["direct.read"],
   dohc_mark_direct_read: ["direct.read"],
 } as const satisfies Record<string, readonly CapabilityId[]>;
 
@@ -3238,11 +3239,33 @@ export async function startFileChat(
   });
 }
 
-type DirectMcpVerb = "directList" | "directRead" | "directSend" | "directMarkRead";
+type DirectMcpVerb =
+  | "directList"
+  | "directRead"
+  | "directSend"
+  | "directAttachment"
+  | "directMarkRead";
 type DirectMcpArgs<Verb extends DirectMcpVerb> = Omit<
   Extract<CliRequestWithoutToken, { verb: Verb }>["args"],
   "cwd" | "actor" | "agentId" | "runId"
 >;
+
+export async function resolveDirectAttachmentPath(
+  ctx: ToolContext,
+  rawPath: string,
+  access: "read" | "write",
+): Promise<{ ok: true; normalized: string } | { ok: false; reason: string }> {
+  const resolved = await safeResolve(ctx, rawPath, access);
+  if (!resolved.ok) return resolved;
+  if (isSecretResolvedPath(resolved)) {
+    return { ok: false, reason: SECRET_READ_DENIED_REASON };
+  }
+  if (access === "write") {
+    const liveRefusal = liveDocumentWriteRefusal(resolved);
+    if (liveRefusal) return { ok: false, reason: liveRefusal };
+  }
+  return { ok: true, normalized: resolved.normalized };
+}
 
 export async function requestDirectTool<Verb extends DirectMcpVerb>(
   ctx: ToolContext,

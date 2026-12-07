@@ -1,3 +1,4 @@
+import { directDisplayBody, directMessagePreview } from "@dohc/security-contract/direct-messages";
 import { AGENT_RUN_SCAN_MAX_PAGES } from "@dohc/workspace-contracts/agent-run-undo";
 import type { CliGrepContextMessage, CliGrepMatch, CliResultByVerb } from "./protocol";
 import { renderAuthorDisplayName } from "./chatIdentity";
@@ -612,7 +613,7 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
             ...(unread > 0 && !person.blocked ? [`${unread} unread`] : []),
           ];
           const suffix = tags.length > 0 ? ` (${tags.join(", ")})` : "";
-          return `${conversationId}  ${terminalSafe(person.name ?? person.personId)}${suffix}  ${terminalSafe(last.body)}`;
+          return `${conversationId}  ${terminalSafe(person.name ?? person.personId)}${suffix}  ${terminalSafe(directMessagePreview(last))}`;
         }),
       ].join("\n");
     }
@@ -620,9 +621,15 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
       const page = result as CliResultByVerb["directRead"];
       if (!page.ok) throw new DohcCliError(page.reason);
       const header = page.offline ? ["Offline (showing saved messages)"] : [];
-      const lines = page.messages.map(
-        (m) => `#${m.seq} ${terminalSafe(m.authorName ?? m.authorId)}: ${terminalSafe(m.body)}`,
-      );
+      const lines = page.messages.map((m) => {
+        const attachments = m.attachments ?? [];
+        const body = directDisplayBody(m);
+        const suffix =
+          attachments.length > 0
+            ? ` [${attachments.map((a) => `${a.attachmentId}: ${terminalSafe(a.filename)}`).join(", ")}]`
+            : "";
+        return `#${m.seq} ${terminalSafe(m.authorName ?? m.authorId)}:${body ? ` ${terminalSafe(body)}` : ""}${suffix}`;
+      });
       const tail =
         page.more && !page.offline && page.messages.length > 0
           ? [`More messages; use --before ${page.messages[0]!.seq}`]
@@ -633,6 +640,11 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
       const sent = result as CliResultByVerb["directSend"];
       if (!sent.ok) throw new DohcCliError(sent.reason);
       return `Sent #${sent.seq} in ${sent.conversationId}.`;
+    }
+    case "directAttachment": {
+      const saved = result as CliResultByVerb["directAttachment"];
+      if (!saved.ok) throw new DohcCliError(saved.reason);
+      return `Saved ${saved.attachmentId} (${saved.byteLength} bytes) to ${terminalSafe(saved.outPath)}.`;
     }
     case "directMarkRead": {
       const marked = result as CliResultByVerb["directMarkRead"];

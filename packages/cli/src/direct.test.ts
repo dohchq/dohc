@@ -219,4 +219,68 @@ describe("dohc direct", () => {
     expect(res.stdout).toContain("Offline (showing saved messages)");
     expect(res.stdout).not.toContain("--before");
   });
+
+  it("supports repeatable --file on direct send (including empty body) and direct attachment --out", async () => {
+    const sentRequests: CliRequestWithoutToken[] = [];
+    const request = vi.fn(async (req: CliRequestWithoutToken) => {
+      sentRequests.push(req);
+      if (req.verb === "directSend") return { ok: true, conversationId: "conv_1", seq: 4 };
+      if (req.verb === "directAttachment")
+        return {
+          ok: true,
+          conversationId: "conv_1",
+          attachmentId: "att_9",
+          outPath: "/tmp/out.png",
+          byteLength: 512,
+          mimeType: "image/png",
+        };
+      throw new Error(`unexpected ${req.verb}`);
+    });
+
+    const sendFilesOnly = await executeCli({
+      argv: ["direct", "send", "conv_1", "--file", "a.png", "--file", "b.pdf"],
+      cwd: "/outside",
+      env: {},
+      request,
+    });
+    expect(sendFilesOnly.exitCode).toBe(0);
+    expect(sentRequests[0]?.args).toMatchObject({
+      conversationId: "conv_1",
+      body: "",
+      files: ["a.png", "b.pdf"],
+    });
+
+    const dl = await executeCli({
+      argv: ["direct", "attachment", "conv_1", "att_9", "--out", "/tmp/out.png"],
+      cwd: "/outside",
+      env: {},
+      request,
+    });
+    expect(dl.exitCode).toBe(0);
+    expect(dl.stdout).toContain("Saved att_9 (512 bytes) to /tmp/out.png.");
+
+    const tooMany = await executeCli({
+      argv: [
+        "direct",
+        "send",
+        "conv_1",
+        ...Array.from({ length: 11 }, (_, i) => ["--file", `f${i}.txt`]).flat(),
+      ],
+      cwd: "/outside",
+      env: {},
+      request,
+    });
+    expect(tooMany.exitCode).toBe(1);
+    expect(tooMany.stderr).toContain("at most 10");
+
+    const combined = await executeCli({
+      argv: ["direct", "send", "conv_1", "--file", "a.png", "--message-id", "retry_1"],
+      cwd: "/outside",
+      env: {},
+      request,
+    });
+    expect(combined.exitCode).toBe(1);
+    expect(combined.stderr).toMatch(/--message-id.*--file/i);
+    expect(sentRequests).toHaveLength(2);
+  });
 });

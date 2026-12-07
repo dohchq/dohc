@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import { CLI_PROTOCOL_VERSION, cliTransportResponseSchema } from "@dohc/cli/prot
 import { DirectMessageError } from "../workspaces/directMessages";
 import {
   handleCliRequestLine,
+  readBoundedLocalAttachment,
   type CliDirectPort,
   type CliRegistryWorkspace,
   type CliServerOptions,
@@ -77,6 +78,19 @@ function makeHarness(
       more: false,
     })),
     send: vi.fn(async ({ conversationId }) => ({ conversationId, seq: 3 })),
+    uploadAttachment: vi.fn(async (_viewer, input) => ({
+      attachmentId: `att_${input.filename.replace(/[^A-Za-z0-9]/g, "_")}`,
+      filename: input.filename,
+      mimeType: input.mimeType ?? "application/octet-stream",
+      byteLength: input.bytes.byteLength,
+      sha256: "a".repeat(64),
+      previewable: input.mimeType === "image/png",
+    })),
+    deleteStagedAttachment: vi.fn(async () => undefined),
+    downloadAttachment: vi.fn(async () => ({
+      bytes: new Uint8Array([1, 2, 3, 4]),
+      mimeType: "application/pdf",
+    })),
     read: vi.fn(async () => undefined),
     block: vi.fn(async () => undefined),
   };
@@ -306,5 +320,334 @@ describe("CLI direct message verbs", () => {
       ok: true,
       result: { ok: false, reason: expect.stringMatching(/Sign in/) },
     });
+  });
+
+  it("stages and sends local files via directSend and downloads attachments safely via directAttachment", async () => {
+    const dir = await makeTempDir();
+    const notePath = join(dir, "notes.txt");
+    await writeFile(notePath, "hello attachment");
+    const h = makeHarness({ allowed: true });
+
+    const sent = await h.send("directSend", {
+      cwd: dir,
+      actor: "human",
+      conversationId: "conv_1",
+      body: "",
+      files: ["notes.txt"],
+    });
+    expect(sent).toMatchObject({
+      ok: true,
+      result: { ok: true, conversationId: "conv_1", seq: 3 },
+    });
+    expect(h.direct.uploadAttachment).toHaveBeenCalledWith(
+      { viewerId: "ann", scope: "c".repeat(64) },
+      expect.objectContaining({ filename: "notes.txt", mimeType: "text/plain" }),
+    );
+    expect(h.direct.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: "conv_1",
+        body: "",
+        attachmentIds: ["att_notes_txt"],
+      }),
+    );
+
+    const outPath = join(dir, "saved.pdf");
+    const dl = await h.send("directAttachment", {
+      cwd: dir,
+      actor: "human",
+      conversationId: "conv_1",
+      attachmentId: "att_1",
+      outPath: "saved.pdf",
+    });
+    expect(dl).toMatchObject({
+      ok: true,
+      result: {
+        ok: true,
+        conversationId: "conv_1",
+        attachmentId: "att_1",
+        outPath,
+        byteLength: 4,
+        mimeType: "application/pdf",
+      },
+    });
+    expect(await readFile(outPath)).toEqual(Buffer.from([1, 2, 3, 4]));
+  });
+
+  it("refuses directAttachment symlink targets and enforces opt-in, active-run, and share gates", async () => {
+    const dir = await makeTempDir();
+    const realFile = join(dir, "real.txt");
+    const linkFile = join(dir, "link.txt");
+    await writeFile(realFile, "keep");
+    let symlinkCreated = true;
+    try {
+      await symlink(realFile, linkFile);
+    } catch {
+      symlinkCreated = false;
+    }
+
+    const h = makeHarness({ allowed: true });
+    if (symlinkCreated) {
+      const symRes = await h.send("directAttachment", {
+        cwd: dir,
+        actor: "human",
+        conversationId: "conv_1",
+        attachmentId: "att_1",
+        outPath: linkFile,
+      });
+      expect(symRes).toMatchObject({
+        ok: true,
+        result: { ok: false, reason: expect.stringMatching(/symlink/i) },
+      });
+      expect(await readFile(realFile, "utf8")).toBe("keep");
+    }
+
+    // Opt-in off
+    h.setAllowed(false);
+    expect(
+      await h.send("directAttachment", {
+        cwd: dir,
+        actor: "human",
+        conversationId: "conv_1",
+        attachmentId: "att_1",
+        outPath: join(dir, "blocked.bin"),
+      }),
+    ).toMatchObject({ ok: true, result: { ok: false } });
+
+    // Active agent run
+    h.setAllowed(true);
+    h.setRunning(true);
+    expect(
+      await h.send("directAttachment", {
+        cwd: dir,
+        actor: "human",
+        conversationId: "conv_1",
+        attachmentId: "att_1",
+        outPath: join(dir, "blocked2.bin"),
+      }),
+    ).toMatchObject({
+      ok: true,
+      result: { ok: false, reason: expect.stringMatching(/agent run/i) },
+    });
+
+    // Share context refused
+    h.setRunning(false);
+    const shareDir = join(dir, "received-share");
+    await mkdir(shareDir, { recursive: true });
+    const hShare = makeHarness({
+      allowed: true,
+      workspaces: [{ workspaceId: "ws-share", rootPath: shareDir, readOnly: true }],
+    });
+    expect(
+      await hShare.send("directAttachment", {
+        cwd: shareDir,
+        actor: "human",
+        conversationId: "conv_1",
+        attachmentId: "att_1",
+        outPath: join(dir, "blocked3.bin"),
+      }),
+    ).toMatchObject({
+      ok: true,
+      result: { ok: false, reason: expect.stringMatching(/shared|received share/i) },
+    });
+  });
+
+  it("rejects --message-id with files, validates all files before uploading, cleans up staged uploads on upload/send failure, and bounds file reads", async () => {
+    const dir = await makeTempDir();
+    const file1 = join(dir, "one.txt");
+    const file2 = join(dir, "two.txt");
+    await writeFile(file1, "first");
+    await writeFile(file2, "second");
+
+    // 1. Combining messageId with files is refused before uploading anything.
+    const h0 = makeHarness({ allowed: true });
+    expect(
+      await h0.send("directSend", {
+        cwd: dir,
+        actor: "human",
+        conversationId: "conv_1",
+        body: "",
+        files: [file1],
+        messageId: "retry_1",
+      }),
+    ).toMatchObject({ ok: false });
+    expect(h0.direct.uploadAttachment).not.toHaveBeenCalled();
+
+    // 2. Valid file #1 + missing file #2 uploads ZERO files.
+    const h1 = makeHarness({ allowed: true });
+    expect(
+      await h1.send("directSend", {
+        cwd: dir,
+        actor: "human",
+        conversationId: "conv_1",
+        body: "",
+        files: [file1, join(dir, "missing.txt")],
+      }),
+    ).toMatchObject({
+      ok: true,
+      result: { ok: false, reason: expect.stringMatching(/does not exist/i) },
+    });
+    expect(h1.direct.uploadAttachment).not.toHaveBeenCalled();
+
+    // 3. Failure on upload #2 deletes staged ID #1.
+    const h2 = makeHarness({ allowed: true });
+    let count = 0;
+    h2.direct.uploadAttachment = vi.fn(async (_viewer, input) => {
+      count += 1;
+      if (count === 2) throw new Error("relay busy");
+      return {
+        attachmentId: "att_first",
+        filename: input.filename,
+        mimeType: input.mimeType ?? "text/plain",
+        byteLength: input.bytes.byteLength,
+        sha256: "a".repeat(64),
+        previewable: false,
+      };
+    });
+    expect(
+      await h2.send("directSend", {
+        cwd: dir,
+        actor: "human",
+        conversationId: "conv_1",
+        body: "",
+        files: [file1, file2],
+      }),
+    ).toMatchObject({ ok: true, result: { ok: false } });
+    expect(h2.direct.deleteStagedAttachment).toHaveBeenCalledWith(
+      { viewerId: "ann", scope: "c".repeat(64) },
+      "att_first",
+    );
+
+    // 4. Failure in direct.send deletes ALL staged IDs.
+    const h3 = makeHarness({ allowed: true });
+    h3.direct.send = vi.fn(async () => {
+      throw new Error("send rejected");
+    });
+    expect(
+      await h3.send("directSend", {
+        cwd: dir,
+        actor: "human",
+        conversationId: "conv_1",
+        body: "",
+        files: [file1, file2],
+      }),
+    ).toMatchObject({ ok: true, result: { ok: false } });
+    expect(h3.direct.deleteStagedAttachment).toHaveBeenCalledWith(
+      { viewerId: "ann", scope: "c".repeat(64) },
+      "att_one_txt",
+    );
+    expect(h3.direct.deleteStagedAttachment).toHaveBeenCalledWith(
+      { viewerId: "ann", scope: "c".repeat(64) },
+      "att_two_txt",
+    );
+
+    // 5. Single-handle bounded reader rejects oversized files cleanly without unbounded reads.
+    const overPath = join(dir, "over.bin");
+    await writeFile(overPath, Buffer.alloc(128, 7));
+    expect(await readBoundedLocalAttachment(overPath, dir, 64)).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/exceeding the 64 byte limit/i),
+    });
+  });
+
+  it("confines MCP direct attachment reads and downloads to the registered workspace and refuses secrets", async () => {
+    const wsRoot = await makeTempDir();
+    const outsideDir = await makeTempDir();
+    const outsideFile = join(outsideDir, "outside.txt");
+    await writeFile(outsideFile, "outside secret");
+    await writeFile(join(wsRoot, "report.txt"), "workspace report");
+    await writeFile(join(wsRoot, ".env"), "API_KEY=secret\n");
+    await mkdir(join(wsRoot, "downloads"), { recursive: true });
+
+    const h = makeHarness({
+      allowed: true,
+      workspaces: [{ workspaceId: "ws-1", rootPath: wsRoot, readOnly: false }],
+    });
+
+    // MCP allows valid workspace-relative reads and downloads inside the registered workspace.
+    expect(
+      await h.send(
+        "directSend",
+        {
+          cwd: wsRoot,
+          actor: "agent",
+          conversationId: "conv_1",
+          body: "",
+          files: ["report.txt"],
+        },
+        { door: "mcp" },
+      ),
+    ).toMatchObject({ ok: true, result: { ok: true, conversationId: "conv_1", seq: 3 } });
+
+    expect(
+      await h.send(
+        "directAttachment",
+        {
+          cwd: wsRoot,
+          actor: "agent",
+          conversationId: "conv_1",
+          attachmentId: "att_1",
+          outPath: "downloads/saved.pdf",
+        },
+        { door: "mcp" },
+      ),
+    ).toMatchObject({ ok: true, result: { ok: true, byteLength: 4 } });
+
+    expect(h.direct.uploadAttachment).toHaveBeenCalledTimes(1);
+    expect(h.direct.downloadAttachment).toHaveBeenCalledTimes(1);
+
+    // MCP refuses absolute paths, parent traversal, secret files, internal .dohc paths, and live docs.
+    for (const badFile of [outsideFile, "../outside.txt", ".env", ".dohc/config.json"]) {
+      expect(
+        await h.send(
+          "directSend",
+          {
+            cwd: wsRoot,
+            actor: "agent",
+            conversationId: "conv_1",
+            body: "",
+            files: [badFile],
+          },
+          { door: "mcp" },
+        ),
+      ).toMatchObject({ ok: true, result: { ok: false } });
+    }
+    expect(h.direct.uploadAttachment).toHaveBeenCalledTimes(1);
+
+    const outsideOut = join(outsideDir, "pwn.pdf");
+    for (const badOut of [outsideOut, "../pwn.pdf", ".env", ".dohc/state.json", "doc.md"]) {
+      expect(
+        await h.send(
+          "directAttachment",
+          {
+            cwd: wsRoot,
+            actor: "agent",
+            conversationId: "conv_1",
+            attachmentId: "att_1",
+            outPath: badOut,
+          },
+          { door: "mcp" },
+        ),
+      ).toMatchObject({ ok: true, result: { ok: false } });
+    }
+    expect(h.direct.downloadAttachment).toHaveBeenCalledTimes(1);
+
+    // MCP refuses unregistered workspace cwd.
+    expect(
+      await h.send(
+        "directAttachment",
+        {
+          cwd: outsideDir,
+          actor: "agent",
+          conversationId: "conv_1",
+          attachmentId: "att_1",
+          outPath: "saved.pdf",
+        },
+        { door: "mcp" },
+      ),
+    ).toMatchObject({
+      ok: true,
+      result: { ok: false, reason: expect.stringMatching(/registered dohc workspace/i) },
+    });
+    expect(h.direct.downloadAttachment).toHaveBeenCalledTimes(1);
   });
 });
