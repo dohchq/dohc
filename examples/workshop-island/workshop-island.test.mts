@@ -672,6 +672,23 @@ describe("Workshop Island scene", () => {
     expect(scene.settled).toBe(true);
     expect(scene.things.find((thing) => thing.line === LINES.sky)?.word).toBe("sun");
   });
+
+  it("follows record versions that one read moved on further than its words show", () => {
+    const scene = new Scene(seeds());
+    const read = seeds().map((thing) =>
+      // A rewrite and its Undo in one read; three rewrites in one read.
+      thing.line === LINES.sky
+        ? { ...thing, version: thing.version + 2 }
+        : thing.line === LINES.visitor
+          ? { ...thing, word: "cat", version: thing.version + 3 }
+          : thing,
+    );
+    scene.reconcile(read);
+    for (let now = 0; !scene.settled && now < 60_000; now += 16) scene.update(now, 16);
+    expect(scene.things.map((thing) => [thing.line, thing.word, thing.version])).toEqual(
+      read.map((thing) => [thing.line, thing.word, thing.version]),
+    );
+  });
 });
 
 function withFlags(extra: Record<string, Record<string, unknown>>): World {

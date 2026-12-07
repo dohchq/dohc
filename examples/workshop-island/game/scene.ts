@@ -118,9 +118,14 @@ export class Scene {
     const target = this.target;
     const known = new Map(target.map((thing) => [thing.line, thing]));
     const writes: Write[] = [];
+    // One read can hold a rewrite and its Undo, or several rewrites. The words show at most one, so the versions,
+    // which par counts and Empty checks, follow the read.
+    const drift = new Map<number, number>();
     for (const thing of things) {
       const was = known.get(thing.line);
       if (!was) continue;
+      const off = thing.version - was.version - (was.word === thing.word ? 0 : 1);
+      if (off) drift.set(thing.line, off);
       if (was.word !== thing.word)
         writes.push({
           kind: "rewrite",
@@ -143,7 +148,15 @@ export class Scene {
     // New lines appear at once (the wash-up effect is the renderer's); lines that vanished leave.
     const lines = new Set(things.map((thing) => thing.line));
     const added = things.filter((thing) => !known.has(thing.line));
-    this.shownLedger = [...this.shownLedger.filter((thing) => lines.has(thing.line)), ...added];
+    this.shownLedger = [
+      ...this.shownLedger
+        .filter((thing) => lines.has(thing.line))
+        .map((thing) => {
+          const off = drift.get(thing.line);
+          return off ? { ...thing, version: thing.version + off } : thing;
+        }),
+      ...added,
+    ];
     for (const thing of added)
       this.positions.set(thing.line, spotPoint(thing.where, 0, 1, this.hand));
   }
