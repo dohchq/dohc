@@ -88,6 +88,70 @@
           },
         ],
       },
+      {
+        tableId: "495d3070-4604-50f9-9db6-d9359e3708d8",
+        name: "495d3070-4604-50f9-9db6-d9359e3708d8",
+        sqlName: "crates",
+        primaryKey: "crate",
+        fields: [
+          {
+            fieldId: "c63b07af-5095-5dd3-ba7d-5aea3dbd85b6",
+            name: "c63b07af-5095-5dd3-ba7d-5aea3dbd85b6",
+            sqlColumn: "crate",
+            type: "number",
+            required: true,
+            unique: true,
+          },
+          {
+            fieldId: "48650626-3699-5f17-9c5a-07e2fc6dfc3a",
+            name: "48650626-3699-5f17-9c5a-07e2fc6dfc3a",
+            sqlColumn: "line",
+            type: "number",
+            required: true,
+            unique: false,
+          },
+          {
+            fieldId: "1d855f9c-1fe2-5a97-88f7-647ceaf0de0d",
+            name: "1d855f9c-1fe2-5a97-88f7-647ceaf0de0d",
+            sqlColumn: "since",
+            type: "number",
+            required: false,
+            unique: false,
+          },
+          {
+            fieldId: "3c86cb45-5fe8-5271-a14c-a25550d287fc",
+            name: "3c86cb45-5fe8-5271-a14c-a25550d287fc",
+            sqlColumn: "pieces",
+            type: "text",
+            required: true,
+            unique: false,
+          },
+          {
+            fieldId: "23272e2e-b031-5eb6-8dc7-1ac88faa2951",
+            name: "23272e2e-b031-5eb6-8dc7-1ac88faa2951",
+            sqlColumn: "lines",
+            type: "number",
+            required: false,
+            unique: false,
+          },
+          {
+            fieldId: "e9471087-12d7-5cca-bfb2-b2056fe804a1",
+            name: "e9471087-12d7-5cca-bfb2-b2056fe804a1",
+            sqlColumn: "fair",
+            type: "checkbox",
+            required: true,
+            unique: false,
+          },
+          {
+            fieldId: "d5fd2a11-c48b-55c3-bf2c-2c308c223670",
+            name: "d5fd2a11-c48b-55c3-bf2c-2c308c223670",
+            sqlColumn: "world",
+            type: "text",
+            required: true,
+            unique: false,
+          },
+        ],
+      },
     ],
     operations: [
       {
@@ -181,6 +245,94 @@
         contract: {
           input: { object: { bottle: "number", line: "number", version: "number" } },
           output: { object: { bottle: "number", lines: "number" } },
+        },
+      },
+      {
+        operationId: "241f549f-0a93-595a-aba2-85447217f892",
+        name: "crates",
+        label: "Read crates",
+        tableId: "495d3070-4604-50f9-9db6-d9359e3708d8",
+        kind: "read",
+        access: "owner",
+        readOnly: true,
+        fieldIds: [
+          "c63b07af-5095-5dd3-ba7d-5aea3dbd85b6",
+          "48650626-3699-5f17-9c5a-07e2fc6dfc3a",
+          "1d855f9c-1fe2-5a97-88f7-647ceaf0de0d",
+          "3c86cb45-5fe8-5271-a14c-a25550d287fc",
+          "23272e2e-b031-5eb6-8dc7-1ac88faa2951",
+          "e9471087-12d7-5cca-bfb2-b2056fe804a1",
+          "d5fd2a11-c48b-55c3-bf2c-2c308c223670",
+        ],
+      },
+      {
+        operationId: "c249e890-400c-5109-aa2b-8051082c234d",
+        name: "tide",
+        label: "Bring in a crate",
+        tableId: "495d3070-4604-50f9-9db6-d9359e3708d8",
+        kind: "action",
+        access: "owner",
+        readOnly: false,
+        fieldIds: [],
+        contract: {
+          input: { object: { crate: "number" } },
+          output: { object: { crate: "number", line: "number" } },
+        },
+      },
+      {
+        operationId: "d2328336-3b84-5c28-ade9-83a11fd14ee1",
+        name: "unpack",
+        label: "Open a crate",
+        tableId: "495d3070-4604-50f9-9db6-d9359e3708d8",
+        kind: "action",
+        access: "owner",
+        readOnly: false,
+        fieldIds: [],
+        contract: {
+          input: { object: { crate: "number", line: "number", world: "string" } },
+          output: { object: { crate: "number", pieces: "string" } },
+        },
+      },
+      {
+        operationId: "98a42c88-7b33-57b3-b46a-c5ecdd6ad010",
+        name: "keep",
+        label: "Keep a crate",
+        tableId: "495d3070-4604-50f9-9db6-d9359e3708d8",
+        kind: "action",
+        access: "owner",
+        readOnly: false,
+        fieldIds: [],
+        contract: {
+          input: { object: { crate: "number" } },
+          output: { object: { crate: "number", lines: "number" } },
+        },
+      },
+      {
+        operationId: "55de5b84-78ed-586b-ad5e-6beac780b9a3",
+        name: "forfeit",
+        label: "Forfeit a crate's mark",
+        tableId: "495d3070-4604-50f9-9db6-d9359e3708d8",
+        kind: "action",
+        access: "owner",
+        readOnly: false,
+        fieldIds: [],
+        contract: {
+          input: { object: { crate: "number" } },
+          output: { object: { crate: "number" } },
+        },
+      },
+      {
+        operationId: "060e8d8c-6c5c-58ab-8c77-e87ce0cc6df6",
+        name: "stow",
+        label: "Put a crate's pieces away",
+        tableId: "495d3070-4604-50f9-9db6-d9359e3708d8",
+        kind: "action",
+        access: "owner",
+        readOnly: false,
+        fieldIds: [],
+        contract: {
+          input: { object: { crate: "number" } },
+          output: { object: { crate: "number" } },
         },
       },
     ],
@@ -692,6 +844,8 @@
   ]);
   // The sky's line decides day and night. It never moves, and nothing moves into the sky.
   const SKY = 6;
+  // The gate's key, which opens the gate only on its own line.
+  const KEY = 4;
   // Things reach Gull Rock only from open water or the visitor's hands, and a sea floor only from the water above
   // it, the way the laws move them. Nothing is put in the nest, and hands can't reach Gull Rock or a sea floor.
   // Keep in step with game/laws.ts and Game.reach.
@@ -751,26 +905,210 @@
     return { id, version: 1 };
   };
 
+  // What a word is, read the way game/world.ts reads it with the shipped world.json, which this can't read: each name
+  // the island knows, with the flags the laws below look at (h heavy, b burns, t hot, r brief, f tasty), then the
+  // aliases. The example's test checks both against world.ts.
+  const KINDS = {
+    plank: "b",
+    stone: "h",
+    shell: "h",
+    key: "",
+    nest: "b",
+    compass: "b",
+    map: "b",
+    embers: "tr",
+    fire: "t",
+    lantern: "",
+    feather: "b",
+    kite: "b",
+    fish: "f",
+    bread: "bf",
+    coin: "",
+    bell: "h",
+    anchor: "h",
+    lens: "h",
+    cat: "",
+    crab: "h",
+    bottle: "",
+    moon: "",
+    sun: "",
+    visitor: "",
+    ash: "",
+    sticks: "b",
+    tree: "",
+    crate: "",
+    "empty bottle": "h",
+  };
+  const ALIASES = Object.fromEntries(
+    [
+      "fire torch flame candle campfire bonfire blaze match inferno fireball",
+      "embers ember coal coals cinder",
+      "lantern lamp light lightbulb flashlight bulb firefly glowworm star",
+      "stone rock brick boulder pebble rocks block weight statue",
+      "anchor anvil",
+      "plank log driftwood wood board stick branch door box barrel",
+      "coin gem ring spoon jewel diamond gold treasure crown necklace mirror fork knife",
+      "bread apple cake cheese sandwich pie food biscuit cookie",
+      "fish worm sardine shrimp squid minnow",
+      "feather bird leaf",
+      "map paper letter book note scroll chart",
+      "kite balloon umbrella",
+      "lens glass magnifier spyglass telescope",
+      "crab lobster",
+      "cat kitten kitty",
+      "shell clam oyster conch seashell",
+      "sun sunshine sunlight daylight day morning dawn sunrise",
+      "moon night moonlight",
+      "boat canoe ship raft kayak dinghy bridge",
+      "bell gong chime",
+      "sticks twig twigs kindling",
+      "ash dust soot ashes",
+    ].flatMap((line) => {
+      const [name, ...aliases] = line.split(" ");
+      return aliases.map((alias) => [alias, name]);
+    }),
+  );
+  function singular(name) {
+    if (name.endsWith("ies") && name.length > 4) return `${name.slice(0, -3)}y`;
+    if (/(ches|shes|xes|sses)$/.test(name)) return name.slice(0, -2);
+    if (name.endsWith("s") && !name.endsWith("ss") && name.length > 3) return name.slice(0, -1);
+    return name;
+  }
+  function lookup(name) {
+    for (const candidate of [name, singular(name)]) {
+      if (own(KINDS, candidate)) return candidate;
+      if (own(ALIASES, candidate) && own(KINDS, ALIASES[candidate])) return ALIASES[candidate];
+    }
+    return null;
+  }
+  function named(word) {
+    const words = word
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s-]/gu, " ")
+      .split(/\s+/)
+      .filter(Boolean);
+    while (words.length > 1 && ARTICLES.includes(words[0])) words.shift();
+    const name = words.join(" ");
+    return lookup(name) ?? lookup(words.at(-1) ?? "") ?? name;
+  }
+  const flags = (word) => (own(KINDS, named(word)) ? KINDS[named(word)] : "");
+
+  // What each law writes, and where it acts. Keep in step with game/laws.ts.
+  const LAW_WORD = { fire: "ash", out: "ash", doused: "ash", high: "sticks" };
+  const BURNS_AT = [
+    "barrel",
+    "lamp",
+    "bank",
+    "gate",
+    "shelf",
+    "hearth",
+    "board",
+    "beacon",
+    "nest",
+    "ledge",
+  ];
+  const WET = ["stream", ...Object.keys(FLOOR_UNDER), ...FLOORS];
+  // Whether the law would make this rewrite on the table as it is now. Fire needs something hot beside what burns, out
+  // needs nothing left to burn, doused needs water, and high needs something heavy in the nest.
+  function lawMakes(ctx, law, line, word) {
+    if (!own(LAW_WORD, law) || LAW_WORD[law] !== word) return false;
+    const thing = ctx.db.query('SELECT "word","place" FROM "things" WHERE "line"=?', [line])[0];
+    if (!thing) return false;
+    const is = flags(thing.word);
+    const at = thing.place;
+    const others = ctx.db
+      .query('SELECT "word" FROM "things" WHERE "place"=? AND "line"<>?', [at, line])
+      .map((other) => flags(other.word));
+    const beside = (flag) => others.some((other) => other.includes(flag));
+    // Fire waits while the nest law has something to drop, then takes the lowest-numbered thing that burns beside
+    // something hot, wherever that is.
+    if (law === "fire") {
+      const placed = ctx.db.query('SELECT "line","word","place" FROM "things" ORDER BY "line"', []);
+      const atNest = placed.filter((other) => other.place === "nest");
+      if (atNest.length && !atNest.some((other) => named(other.word) === "nest")) return false;
+      const first = placed.find(
+        (other) =>
+          BURNS_AT.includes(other.place) &&
+          flags(other.word).includes("b") &&
+          placed.some(
+            (hot) =>
+              hot.line !== other.line && hot.place === other.place && flags(hot.word).includes("t"),
+          ),
+      );
+      return first?.line === line;
+    }
+    if (law === "out")
+      return (
+        is.includes("t") &&
+        is.includes("r") &&
+        at !== "hearth" &&
+        !(BURNS_AT.includes(at) && beside("b"))
+      );
+    if (law === "doused") return is.includes("t") && WET.includes(at);
+    return named(thing.word) === "nest" && at === "nest" && beside("h");
+  }
+
   // The island's laws rewrite through here too, and name their law. A law's rewrite isn't the person's change, so the
-  // open bottle doesn't count it.
+  // open bottle or crate doesn't count it. This operation decides that from the table, whatever the caller names: a
+  // rewrite the named law wouldn't make here counts like any other, and so does "ash" typed in Things.
   globalThis.operations.rewrite = (ctx, input) => {
     ownerOnly(ctx);
-    const law = object(input) && own(input, "law");
-    if (law) {
-      if (typeof input.law !== "string") invalid(ctx);
+    let law = object(input) && own(input, "law") ? input.law : null;
+    if (law !== null) {
       const { law: _law, ...rest } = input;
       input = rest;
     }
     if (object(input) && object(input.values) && own(input.values, WORD))
       input = { ...input, values: { ...input.values, [WORD]: cleanWord(ctx, input.values[WORD]) } };
+    if (law !== null) {
+      if (typeof law !== "string" || !object(input.values)) invalid(ctx);
+      if (!lawMakes(ctx, law, input.id, input.values[WORD])) law = null;
+    }
     const result = generatedRewrite(ctx, input);
-    if (law)
+    if (law !== null) {
       ctx.db.execute(
         'UPDATE "bottles" SET "since"="since"+1,"_record_version"="_record_version"+1 WHERE "lines" IS NULL',
         [],
       );
+      ctx.db.execute(
+        `UPDATE "crates" SET "since"="since"+1,"_record_version"="_record_version"+1
+          WHERE "since" IS NOT NULL AND "lines" IS NULL`,
+        [],
+      );
+    }
     return result;
   };
+
+  // The moves the laws and the boat make: anything else goes through the visitor's hands. Keep in step with
+  // game/laws.ts and Game.board.
+  const CURRENT_TO = {
+    stream: "cove",
+    bay: "beach",
+    "strait-1": "islet-shore",
+    "strait-2": "islet-shore",
+    "strait-3": "islet-shore",
+  };
+  const LAW_MOVES = [
+    "nest bay",
+    "hearth shelf",
+    "ledge beach",
+    "ledge bay",
+    "north-shore islet-shore",
+    "islet-shore north-shore",
+  ];
+  function natural(from, to) {
+    if (from === "pack" || to === "pack" || LAW_MOVES.includes(`${from} ${to}`)) return true;
+    if (own(CURRENT_TO, from) && CURRENT_TO[from] === to) return true;
+    if (own(FLOOR_UNDER, from) && (FLOOR_UNDER[from] === to || to === "ledge")) return true;
+    return own(FLOOR_UNDER, to) && FLOOR_UNDER[to] === from;
+  }
+  function forfeitOpen(ctx) {
+    ctx.db.execute(
+      `UPDATE "crates" SET "fair"=0,"_record_version"="_record_version"+1
+        WHERE "since" IS NOT NULL AND "lines" IS NULL AND "fair"=1`,
+      [],
+    );
+  }
 
   // Move changes only Where, so it leaves the record version alone: a move never makes a Word edit or an
   // Undo stale. It refuses when the thing has moved or been rewritten since the caller looked.
@@ -808,6 +1146,9 @@
     )
       ctx.refuse("hands_full", "The visitor is already carrying something.");
     ctx.db.execute('UPDATE "things" SET "place"=? WHERE "line"=?', [input.to, input.line]);
+    // This can't tell the app from a table edit or an agent, so it judges the move: one that neither hands nor a law
+    // could make, while a crate is open, costs its mark.
+    if (input.line !== VISITOR && !natural(input.from, input.to)) forfeitOpen(ctx);
     // Moved, it's been brought: the open bottle stops counting it as already there.
     const mark = ` ${input.line} `;
     ctx.db.execute(
@@ -938,5 +1279,249 @@
       [lines, input.bottle],
     );
     return { bottle: input.bottle, lines };
+  };
+
+  // After the bottles, crates. What each brings, in line order, and where. Keep in step with CRATES in game/crates.ts;
+  // the example's test checks both.
+  const PIECES = [
+    [
+      ["nest", "nest"],
+      ["map", "nest"],
+    ],
+    [["coin", "ledge"]],
+    [
+      ["map", "nest"],
+      ["map", "nest"],
+      ["coin", "nest"],
+      ["nest", "nest"],
+    ],
+    [["coin", "beacon"]],
+    [
+      ["plank", "hearth"],
+      ["map", "shelf"],
+    ],
+    [
+      ["letter", "nest"],
+      ["nest", "nest"],
+      ["map", "nest"],
+    ],
+  ];
+  // What each crate's goal asks of its pieces: which piece, what it must be called, and the area it must be in, if
+  // any. Keep in step with CRATES and AREAS in game/crates.ts; the example's test checks both.
+  const GOALS = [
+    [[1, "map", "shore"]],
+    [[0, "coin", "shore"]],
+    [
+      [0, "ash", ""],
+      [1, "ash", ""],
+      [2, "coin", "shore"],
+    ],
+    [[0, "coin", "ledge"]],
+    [
+      [0, "embers", "hearth"],
+      [1, "map", ""],
+    ],
+    [
+      [0, "map", "shore"],
+      [2, "ash", ""],
+    ],
+  ];
+  const SHORES = ["beach", "cove", "north-shore", "islet-shore"];
+  const AREAS = { shore: SHORES, ledge: ["ledge"], hearth: ["hearth"] };
+  // The crates that wait for a fed gull, which would take what they bring. Keep in step with CRATES too.
+  const FED = [false, true, true, true, false, false];
+  const LAND = ["barrel", "lamp", "bank", "gate", "shelf", "hearth", "board", "beacon"];
+  // A kept crate's box and pieces wait here, off the map, for the next crate to reuse their lines, so a season of
+  // crates fits in the ledger.
+  const KEPT = "kept";
+  const changeCount = (ctx) =>
+    ctx.db.query('SELECT SUM("_record_version") AS changes FROM "things"', [])[0].changes;
+  // Writes each thing on a kept line, lowest first, then on new lines, so they stay in the order given.
+  function land(ctx, things) {
+    const spare = ctx.db
+      .query('SELECT "line" FROM "things" WHERE "place"=? ORDER BY "line" LIMIT ?', [
+        KEPT,
+        things.length,
+      ])
+      .map((row) => row.line);
+    let next = (ctx.db.query('SELECT MAX("line") AS last FROM "things"', [])[0].last ?? 0) + 1;
+    return things.map(([word, where], index) => {
+      if (index < spare.length) {
+        ctx.db.execute(
+          'UPDATE "things" SET "word"=?,"place"=?,"_record_version"="_record_version"+1 WHERE "line"=?',
+          [word, where, spare[index]],
+        );
+        return spare[index];
+      }
+      write(ctx, 'INSERT INTO "things" ("line","word","place") VALUES (?,?,?)', [
+        next,
+        word,
+        where,
+      ]);
+      return next++;
+    });
+  }
+  function crateInput(ctx, input, keys) {
+    if (
+      !object(input) ||
+      Object.keys(input).some((key) => !keys.includes(key)) ||
+      !Number.isSafeInteger(input.crate)
+    )
+      invalid(ctx);
+  }
+  // Why a crate can't open yet, the way blocked in game/crates.ts says it, or null. This reads the words by the shipped
+  // world.json; the app checks the pieces against the live one, and forfeits a crate opened past that.
+  function shut(ctx, crate, box) {
+    if (!box || !LAND.includes(box.place))
+      return ["invalid_input", "Carry the crate up onto land to open it."];
+    if (named(box.word) !== "crate")
+      return ["not_a_crate", "That's not a crate any more. Write it back to crate, and it opens."];
+    const things = ctx.db.query('SELECT "line","word","place" FROM "things"', []);
+    const pieces = PIECES[crate - 1];
+    const at = (where) => [
+      ...things.filter((thing) => thing.place === where).map((thing) => flags(thing.word)),
+      ...pieces.filter(([, spot]) => spot === where).map(([word]) => flags(word)),
+    ];
+    if (pieces.some(([, where]) => where === "nest") && things.some((t) => t.place === "nest"))
+      return ["nest_taken", "The crate wants the nest. Something's in it."];
+    if (FED[crate - 1] && !at("ledge").some((is) => is.includes("f")))
+      return ["gull_hungry", "The gull's hungry. It'd take what's in here. Feed it first."];
+    // Each crate lands settled: fire, the wind off the ledge, a heavy thing in the nest, or the draught would act.
+    const gateOpen = things.some(
+      (thing) => thing.line === KEY && thing.place === "gate" && named(thing.word) === "key",
+    );
+    for (const [word, where] of pieces) {
+      const is = flags(word);
+      const here = at(where);
+      const acts =
+        (BURNS_AT.includes(where) &&
+          ((is.includes("b") && here.some((other) => other.includes("t"))) ||
+            (is.includes("t") && here.some((other) => other.includes("b"))))) ||
+        (is.includes("h") && (where === "ledge" || where === "nest")) ||
+        (is.includes("r") && where === "hearth" && gateOpen);
+      if (acts)
+        return [
+          "landing_acts",
+          `The crate unpacks onto the ${where}, and something there would act on it. Clear it first.`,
+        ];
+    }
+    return null;
+  }
+  function openCrate(ctx, crate) {
+    const row = ctx.db.query(
+      'SELECT "line","since","pieces","lines" FROM "crates" WHERE "crate"=?',
+      [crate],
+    )[0];
+    if (!row || row.since === null || row.lines !== null)
+      ctx.refuse("stale_record", "This crate isn't open. Refresh the table.");
+    return row;
+  }
+
+  // Tide brings the next crate in on the visitor's shore, once every bottle is read and no other crate is in. Crate
+  // names the one it brings, so asking twice brings one.
+  globalThis.operations.tide = (ctx, input) => {
+    ownerOnly(ctx);
+    crateInput(ctx, input, ["crate"]);
+    const { read } = ctx.db.query('SELECT COUNT("lines") AS read FROM "bottles"', [])[0];
+    if (read < BOTTLES) ctx.refuse("bottles_unread", "Crates come in after the last bottle.");
+    const { count, out } = ctx.db.query(
+      'SELECT COUNT(*) AS count, COUNT(*) - COUNT("lines") AS out FROM "crates"',
+      [],
+    )[0];
+    if (out) ctx.refuse("crate_out", "A crate is already in. Keep it first.");
+    if (count >= PIECES.length) ctx.refuse("crates_done", "Every crate has come in.");
+    if (input.crate !== count + 1)
+      ctx.refuse("stale_record", `The next crate is crate ${count + 1}. Refresh the table.`);
+    stowLast(ctx);
+    const visitor = ctx.db.query('SELECT "place" FROM "things" WHERE "line"=?', [VISITOR])[0];
+    const place = (visitor && own(SHORE_OF, visitor.place) && SHORE_OF[visitor.place]) || "beach";
+    const [line] = land(ctx, [["crate", place]]);
+    write(ctx, 'INSERT INTO "crates" ("crate","line") VALUES (?,?)', [input.crate, line]);
+    return { crate: input.crate, line };
+  };
+
+  // Unpack opens a crate carried up onto land: its pieces land, and its count starts once they have, the way a
+  // bottle's starts when it opens. World is the app's fingerprint of world.json, so a later edit shows.
+  globalThis.operations.unpack = (ctx, input) => {
+    ownerOnly(ctx);
+    crateInput(ctx, input, ["crate", "line", "world"]);
+    if (typeof input.world !== "string" || input.world.length > 64) invalid(ctx);
+    const row = ctx.db.query('SELECT "line","since","lines" FROM "crates" WHERE "crate"=?', [
+      input.crate,
+    ])[0];
+    if (!row || row.line !== input.line || row.since !== null || row.lines !== null)
+      ctx.refuse("stale_record", "This crate changed. Refresh the table.");
+    const box = ctx.db.query('SELECT "word","place" FROM "things" WHERE "line"=?', [input.line])[0];
+    const why = shut(ctx, input.crate, box);
+    if (why) ctx.refuse(why[0], why[1]);
+    const lines = land(ctx, PIECES[input.crate - 1]).join(" ");
+    ctx.db.execute(
+      'UPDATE "crates" SET "since"=?,"pieces"=?,"world"=?,"_record_version"="_record_version"+1 WHERE "crate"=?',
+      [changeCount(ctx), lines, input.world, input.crate],
+    );
+    return { crate: input.crate, pieces: lines };
+  };
+
+  // Keep closes the open crate once its whole goal holds on the table, words and places, and Lines keeps the changes
+  // made since it opened. The box goes to Kept; the pieces stay where they were solved until the next tide.
+  globalThis.operations.keep = (ctx, input) => {
+    ownerOnly(ctx);
+    crateInput(ctx, input, ["crate"]);
+    const row = openCrate(ctx, input.crate);
+    const pieces = row.pieces.split(" ").map(Number);
+    for (const [index, name, area] of GOALS[input.crate - 1]) {
+      const thing = ctx.db.query('SELECT "word","place" FROM "things" WHERE "line"=?', [
+        pieces[index],
+      ])[0];
+      if (!thing || named(thing.word) !== name || (area && !AREAS[area].includes(thing.place)))
+        ctx.refuse("invalid_input", "This crate's goal doesn't hold yet.");
+    }
+    const lines = Math.max(changeCount(ctx) - row.since, 0);
+    ctx.db.execute(
+      'UPDATE "crates" SET "lines"=?,"_record_version"="_record_version"+1 WHERE "crate"=?',
+      [lines, input.crate],
+    );
+    ctx.db.execute('UPDATE "things" SET "place"=? WHERE "line"=?', [KEPT, row.line]);
+    return { crate: input.crate, lines };
+  };
+
+  // Forfeit takes the best mark off the open crate: the app calls it when a thing moves from the table, or world.json
+  // changed, while the crate is open. The count goes on.
+  globalThis.operations.forfeit = (ctx, input) => {
+    ownerOnly(ctx);
+    crateInput(ctx, input, ["crate"]);
+    openCrate(ctx, input.crate);
+    forfeitOpen(ctx);
+    return { crate: input.crate };
+  };
+
+  // The last kept crate's pieces stay where they were solved until its keep's beat has played; then the app stows
+  // them, or the next tide does. A load that finds them out plays the beat it missed.
+  function stowLast(ctx) {
+    const last = ctx.db.query(
+      'SELECT "pieces" FROM "crates" WHERE "lines" IS NOT NULL ORDER BY "crate" DESC LIMIT 1',
+      [],
+    )[0];
+    const solved = last && last.pieces ? last.pieces.split(" ").map(Number) : [];
+    if (solved.length)
+      ctx.db.execute(
+        `UPDATE "things" SET "place"=? WHERE "line" IN (${solved.map(() => "?").join(",")})`,
+        [KEPT, ...solved],
+      );
+  }
+
+  globalThis.operations.stow = (ctx, input) => {
+    ownerOnly(ctx);
+    crateInput(ctx, input, ["crate"]);
+    const { out, kept } = ctx.db.query(
+      'SELECT COUNT(*) - COUNT("lines") AS out, MAX(CASE WHEN "lines" IS NOT NULL THEN "crate" END) AS kept FROM "crates"',
+      [],
+    )[0];
+    // The next crate reuses these lines, so they wait while one is in.
+    if (out) ctx.refuse("crate_out", "A crate is in. Keep it first.");
+    if (kept !== input.crate)
+      ctx.refuse("stale_record", "That's not the last crate kept. Refresh the table.");
+    stowLast(ctx);
+    return { crate: input.crate };
   };
 })();

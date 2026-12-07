@@ -2,7 +2,7 @@ import type { Tile } from "./map.ts";
 import type { Island } from "./progress.ts";
 import type { Motion } from "./scene.ts";
 import type { Thing, Write } from "./types.ts";
-import { LINES, has, isShore, kindOf, type World } from "./world.ts";
+import { LINES, STRAIT, has, isShore, kindOf, type World } from "./world.ts";
 
 // The keeper: where they wait in each beat, what they say, and the hints H climbs through. Dry and warm, under
 // 90 characters a line, and a dohc control is always named the way dohc names it.
@@ -186,6 +186,168 @@ export const BOTTLE_STALE = "That one was there before the bottle. It wants one 
 export const BOTTLE_SELF = "The bottle was its own answer. Just glass now.";
 export const BOTTLE_WAITING = "There's a bottle out there. Write bottle in Things.";
 
+// After the bottles, crates, packed by Wren, who kept the light before the keeper. Each one kept leaves a piece of
+// Wren's chart on the lighthouse, and the pieces tell why the maps burn and where Wren went. Lines follow CRATES in
+// crates.ts, one entry per crate.
+export interface CrateLines {
+  readonly read: string;
+  readonly hints: readonly string[];
+  // Said once it's kept, with where its piece ended up, like "the beach".
+  readonly solved: (where: string) => string | readonly string[];
+  // What its piece of the chart shows.
+  readonly chart: string;
+  // A hint that reads the island, said ahead of the others while it applies.
+  readonly stuck?: (pieces: readonly (Thing | undefined)[], island: Island) => string | null;
+  // Why a tempting move went wrong, said as soon as the island shows it, and by H after any stuck line.
+  readonly wrong?: (pieces: readonly (Thing | undefined)[], island: Island) => string | null;
+}
+
+const PLACE_NAMES: Readonly<Record<string, string>> = {
+  "north-shore": "the north shore",
+  "islet-shore": "the islet shore",
+};
+export const placeName = (where: string) => PLACE_NAMES[where] ?? `the ${where}`;
+
+export const crateArrives = (where: string) =>
+  `A crate, on ${placeName(where)}. Somebody packed that. Carry it onto land and it'll open.`;
+export const CRATE_LAND =
+  "Set it down by the barrel, the lamp, the beacon or the workshop. The rings show where.";
+export const CRATE_FORFEIT =
+  "That moved where nothing could carry it, or the laws changed. No par for this one.";
+export const CRATES_DONE = "That's the last crate. For now. West of the rock, Wren says.";
+// H, once every crate is kept: Wren's last words, and the light they point at.
+export const WREN_LAST = [
+  `Wren's letter: "Found another island, west of the rock. Next tide I'll send what I find."`,
+  "There. West of Gull Rock. A light.",
+];
+export const CHART_EMPTY = "A bare board. Wren pinned charts here. Nothing on it now.";
+export const chartRead = (pieces: number) =>
+  pieces >= CRATE_LINES.length
+    ? "Wren's chart, whole. The last piece is west of the rock."
+    : `Wren's chart. ${pieces} of ${CRATE_LINES.length} pieces.`;
+
+// What H says first when a missing stone has cut the visitor off from home: the ledger can bring another.
+export function cutOff(island: Island): string | null {
+  const platforms = island.platforms;
+  // Holding the stone, you only need to put it back; otherwise a new one washes up by you.
+  const fix = island.at("pack").some((thing) => island.is(thing, "heavy"))
+    ? "Put what you're holding back"
+    : "Write a stone: it washes up by you. Put it";
+  if (
+    island.region === "islet" &&
+    !STRAIT.every((spot) => platforms.has(spot)) &&
+    !island.carrierExists
+  )
+    return `The causeway's lost a stone, and you're on the islet. ${fix} in the strait.`;
+  if (island.region !== "south" && !platforms.has("stream"))
+    return `The ford's lost its stone, and you're across the stream. ${fix} in the stream.`;
+  return null;
+}
+
+const named = (island: Island, thing: Thing | undefined) =>
+  thing ? kindOf(island.world, thing.word).name : "";
+// Crate 1's map, out of the nest but written into something else, the way the key got out.
+const mapChanged = (island: Island, map: Thing | undefined) =>
+  !!map && map.where !== "nest" && named(island, map) !== "map";
+
+export const CRATE_LINES: readonly CrateLines[] = [
+  {
+    read: "A map in a nest, right where my key was. Who packs a nest?",
+    hints: [
+      "Look at what the map's sitting in.",
+      "Nothing leaves the nest while there's a nest.",
+      "No nest, no perch. Make the nest something else.",
+    ],
+    stuck: ([, map], island) =>
+      mapChanged(island, map) ? "Write it back to a map. Maps float home." : null,
+    wrong: ([, map], island) =>
+      mapChanged(island, map) ? "Out, but it's no map now. The nest was all that held it." : null,
+    solved: (where) => `Map's on ${where}. Not a map: a corner of a chart. Signed W.`,
+    chart: "A corner of a chart: this island, signed W.",
+  },
+  {
+    read: "A coin on the ledge, a W on the lid. Wind won't shift a coin, and the gull's full.",
+    hints: [
+      "Look at what the wind does to things on the ledge.",
+      "Wind on the ledge: what's heavy goes in the bay.",
+      "Heavy now, a coin later.",
+    ],
+    stuck: ([coin], island) =>
+      coin?.where === "bay-floor"
+        ? "It's on the bay floor. What isn't heavy comes up."
+        : coin?.where === "ledge" && named(island, coin) === "ash"
+          ? "Write over the ash. The ledge drops heavy things in the bay."
+          : null,
+    wrong: ([coin], island) =>
+      coin?.where === "ledge" &&
+      named(island, coin) === "ash" &&
+      island.at("ledge").some((thing) => island.is(thing, "hot"))
+        ? "Ash, by the fire. On the ledge, the fire gets there before the wind."
+        : null,
+    solved: (where) => [
+      `Coin's on ${where}. A chart piece under it, in Wren's hand.`,
+      "Wren kept this light before me.",
+    ],
+    chart: "The strait, sounded. Wren took the depths.",
+  },
+  {
+    read: "Two maps and a coin in a nest, and a note: burn the maps.",
+    hints: [
+      "Look at what the maps are lying in.",
+      "Fire burns what burns beside it. Nests burn too.",
+      "One line can light the lot. Embers, say.",
+    ],
+    solved: (where) => [
+      `Ash, and the coin on ${where}. The note's other side:`,
+      "Maps bring people who take islands apart. So Wren burns them.",
+    ],
+    chart: "The workshop end, and in the margin: maps bring people who take islands apart.",
+  },
+  {
+    read: "A coin, and a note: pay the gull. On Gull Rock, Wren means. Hands don't reach it.",
+    hints: [
+      "Look at what the gull is eating.",
+      "Water takes a shiny thing up to the gull, but only while it's hungry.",
+      "It's eating off the rock. Make its fish something else, then throw the coin in.",
+    ],
+    solved: (where) => [
+      `Coin's on ${where}. The gull paid in paper: a chart piece, the sea past the islet.`,
+      "It'll be hungry a while now. Mind your shiny things.",
+    ],
+    chart: "The sea past the islet, and Wren's mark out east of it: here.",
+  },
+  {
+    read: "A plank in the hearth and a map on the shelf. Wren's note: bank the hearth.",
+    hints: [
+      "Look at what a fire in the hearth could reach.",
+      "Embers in the hearth. Then think about the gate.",
+      "An open gate makes a draught. Take its key off before you light anything.",
+    ],
+    stuck: ([plank, map], island) =>
+      named(island, map) === "ash" || plank?.where === "shelf"
+        ? "The draught took them to the shelf. The gate's key holds it open."
+        : null,
+    solved: (where) =>
+      `Banked in ${where}, the way Wren did it every night. The map's a chart piece: Gull Rock and the bay.`,
+    chart: "Gull Rock and the bay, the way Wren sounded them.",
+  },
+  {
+    read: "A letter, a nest and a map, in that order. The letter's sealed with a W.",
+    hints: [
+      "Look at their line numbers in the table.",
+      "Fire takes the lowest line first. Which is lowest here?",
+      "Get the letter out of the nest before anything's lit. The lamp's still burning.",
+    ],
+    stuck: ([letter], island) =>
+      named(island, letter) === "ash" ? "The letter went first. Fire takes the lowest line." : null,
+    solved: (where) => [
+      `Letter's on ${where}. "Found another island, west of the rock.`,
+      `Next tide I'll send what I find. W."`,
+    ],
+    chart: "West of the rock, a second island.",
+  },
+];
+
 export interface Caption {
   readonly text: string;
   // The beat a line belongs to, or null for a reaction to something that just happened.
@@ -245,7 +407,7 @@ const REACTIONS: Readonly<Record<string, string>> = {
   "grey-dawn": "Sun's up. Fog isn't.",
   "gull-warn": "The gull's watching that.",
   refused: "The ledger changed under me. Try that again.",
-  "page-turn": "A new law. I felt that.",
+  "page-turn": "Things moved while you were away. The island's caught up.",
 };
 
 // The board in the workshop: the laws, as the keeper chalked them up.

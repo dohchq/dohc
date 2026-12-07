@@ -204,6 +204,19 @@ body {
   left: 12px;
 }
 
+/* On a narrow window, open rules would cover the middle of the view; they sit low instead, above the caption. */
+@media (max-width: 520px) {
+  .island-bottle:has(details[open]) {
+    top: auto;
+    bottom: 140px;
+  }
+  /* The view puts the chart's board below this card; a short pane keeps room for it above the caption. */
+  .island-chart {
+    max-height: calc(100% - 270px);
+    overflow-y: auto;
+  }
+}
+
 .island-bottle .island-bottle-message {
   font: italic 500 15px/1.4 var(--wi-font);
 }

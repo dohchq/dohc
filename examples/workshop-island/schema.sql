@@ -17,6 +17,21 @@ CREATE TABLE bottles (
   "_record_version" INTEGER NOT NULL DEFAULT 1 CHECK ("_record_version" > 0)
 );
 
+-- The crates that have come in, after the bottles. Since is the ledger's change count once a crate's pieces landed,
+-- plus each rewrite the island's laws have made since; it stays empty while the crate is shut. Pieces lists the lines
+-- it brought. Lines stays empty until the crate is kept. Fair goes to 0 when a table move or a world.json edit
+-- forfeits the mark. World is the fingerprint of world.json when the crate opened.
+CREATE TABLE crates (
+  crate INTEGER PRIMARY KEY NOT NULL CHECK (crate >= 1),
+  line INTEGER NOT NULL,
+  since INTEGER,
+  pieces TEXT NOT NULL DEFAULT '',
+  lines INTEGER CHECK (lines >= 0),
+  fair INTEGER NOT NULL DEFAULT 1 CHECK (fair IN (0, 1)),
+  world TEXT NOT NULL DEFAULT '',
+  "_record_version" INTEGER NOT NULL DEFAULT 1 CHECK ("_record_version" > 0)
+);
+
 -- Everything the sea ever brought. Line 1 is the visitor, and its Where is a region, not a spot.
 -- game/world.ts names the keeper's lines: key 4, sky 6, compass 7, embers 9, lens 14.
 INSERT INTO things (line, word, place) VALUES

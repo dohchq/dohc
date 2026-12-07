@@ -16,10 +16,10 @@ import {
 } from "./art.ts";
 import type { Bottles } from "./bottles.ts";
 import type { Game } from "./game.ts";
-import { HEIGHT, SPOT_TILES, TILE, WIDTH, type Tile } from "./map.ts";
+import { CHART_TILE, HEIGHT, SPOT_TILES, TILE, WIDTH, type Tile } from "./map.ts";
 import type { Island, Light } from "./progress.ts";
 import type { Shown, Step } from "./scene.ts";
-import { LINES, kindOf, type Region, type World } from "./world.ts";
+import { LAND, LINES, kindOf, type Region, type World } from "./world.ts";
 
 // Where an unwritten bottle bobs, in sight of each region's shore.
 const OFFSHORE: Readonly<Record<Region, Tile>> = {
@@ -70,6 +70,15 @@ export interface Frame {
   readonly scale: number;
   // The bottles as the app last read them; a waiting message bobs offshore until a bottle is written.
   readonly shelf: Bottles | null;
+  // How many crates are kept: each leaves a piece of Wren's chart on the board by the lighthouse. The newest is
+  // still landing until landing reaches 1.
+  readonly chart: number;
+  readonly landing: number;
+  // Every crate kept: a light shows west of Gull Rock.
+  readonly westLight: boolean;
+  // The open crate's box, drawn with its lid off, and whether a shut one is in hand, so the places it opens show.
+  readonly opened: number | null;
+  readonly carryingCrate: boolean;
 }
 
 export function effectsFor(step: Step, now: number): Effect[] {
@@ -160,8 +169,10 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     h: Math.ceil(height / TILE) + 1,
   };
   const clock = frame.reducedMotion ? 0 : now;
-  const thing = (shown: Shown) =>
+  const thing = (shown: Shown) => {
     drawThing(ctx, game.world, shown, light, now, frame.reducedMotion);
+    if (shown.line === frame.opened && !shown.step) lidOff(ctx, shown, light);
+  };
   const state = {
     gateOpen: island.gateOpen,
     barrelBurst: frame.barrelBurst,
@@ -187,6 +198,17 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     const lean = !clock ? 0 : gust > 0.55 ? 1 : gust < -0.9 ? -1 : 0;
     ctx.drawImage(tuft(lean, light), spot.x - 5, spot.y - 7);
   }
+  if (frame.westLight) drawWestLight(ctx, now, frame.reducedMotion, { left, top, width, height });
+  if (frame.carryingCrate)
+    for (const spot of LAND) {
+      const tile = SPOT_TILES[spot];
+      const pulse = frame.reducedMotion ? 0.85 : 0.7 + Math.sin(now / 260) * 0.25;
+      ctx.strokeStyle = `rgba(255,233,168,${pulse.toFixed(2)})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(tile.x * TILE + 8, tile.y * TILE + 13, 10, 4.5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
   const flag = pennant((Math.floor(now / 260) % 3) as 0 | 1 | 2, light);
   ctx.drawImage(flag, 4 * TILE, 22 * TILE - 6);
   ctx.drawImage(flag, 16 * TILE, 23 * TILE - 8);
@@ -203,7 +225,13 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     : held
       ? (game.boatInReach()?.line ?? null)
       : (game.hover ?? game.reachableLine());
-  const bodies: { y: number; paint: () => void }[] = [];
+  // The board stands on its tile, so a visitor behind it is behind it.
+  const bodies: { y: number; paint: () => void }[] = [
+    {
+      y: CHART_TILE.y * TILE + 8,
+      paint: () => drawChart(ctx, frame.chart, frame.landing, frame.reducedMotion),
+    },
+  ];
   for (const shown of game.shown) {
     if (shown.under || shown.where === "pack") continue;
     const focused = shown.line === focus && !shown.step;
@@ -353,6 +381,160 @@ function drawThing(
   ctx.globalAlpha = shown.under ? 0.42 * shown.alpha : shown.alpha;
   blit(ctx, image, shown.x, shown.y - z + bob, squash, 2 - squash);
   ctx.globalAlpha = 1;
+}
+
+// An open crate: dark inside, its lid leaning on its side.
+function lidOff(ctx: CanvasRenderingContext2D, shown: Shown, light: Light): void {
+  const x = Math.round(shown.x - 8);
+  const y = Math.round(shown.y - shown.z - 10);
+  ctx.fillStyle = "#2a1c10";
+  ctx.fillRect(x + 3, y + 4, 10, 2);
+  ctx.drawImage(sprite("crate", light), 2, 4, 12, 2, x + 7, y + 1, 12, 2);
+}
+
+// Wren's chart, pinned to a board by the lighthouse: one picture in six pieces, three across and two down, the way
+// the sea lies. Each kept crate fills one in, and the last shows the island west of Gull Rock.
+//   # coast   + land   ~ sea   . soundings   o stepping stones   * Wren's marks   L lighthouse   B beacon   w workshop
+const CHART_PICTURE: readonly string[] = [
+  "                                 ",
+  "  #####              #######     ",
+  " #+++++#            #+++++++#    ",
+  " #++*++#            #+++B+++#  * ",
+  "  #++++#             #+++++#     ",
+  "   ####               ##o##      ",
+  "                        o        ",
+  "  ~   ~   ~   .   .   . o .   ~  ",
+  "    ~   ~   .   .   .   o   .    ",
+  "  ~   ~   ~   .   .   . o .   ~  ",
+  "            ############o######  ",
+  "           #+++++++++++++++++++# ",
+  "   ~      #++++++++++++++++++++# ",
+  "      #   #+++++++++++++++###++# ",
+  "  ~  ###  #++L++++++++++++#w#++# ",
+  "     ###  #+++++++++++++++###++# ",
+  "  ~   #   #++++++++++++++++++++# ",
+  "    ~     #+++++++++++++++++++#  ",
+  "  ~    ~   #+++++++++++++++++#   ",
+  "     ~      #+++++++++++++++#    ",
+  "  ~     ~    ###############     ",
+  "                                 ",
+];
+const CHART_INK: Readonly<Record<string, string>> = {
+  " ": "#e9dcb4",
+  "#": "#3a5a78",
+  "+": "#d3c08a",
+  "~": "#8fb0c4",
+  ".": "#3a5a78",
+  o: "#5b4a3a",
+  "*": "#b4432f",
+  L: "#b4432f",
+  B: "#b4432f",
+  w: "#5b3d22",
+};
+// Which piece each crate leaves, as a column and row of the picture: this island, the strait, the workshop end, the
+// sea past the islet, Gull Rock, and last the island west of the rock.
+const CHART_CELLS: readonly Tile[] = [
+  { x: 1, y: 1 },
+  { x: 1, y: 0 },
+  { x: 2, y: 1 },
+  { x: 2, y: 0 },
+  { x: 0, y: 1 },
+  { x: 0, y: 0 },
+];
+// Each piece is 11 by 11 of the picture, drawn two world pixels to one so the chart reads at any zoom.
+const CELL = 11;
+const INK = 2;
+const BOARD = { w: CELL * INK * 3 + 4, h: CELL * INK * 2 + 4, legs: 7 };
+// The board's top-left corner: centred on its tile, its legs standing on it.
+const CHART_LEFT = CHART_TILE.x * TILE + 8 - Math.floor(BOARD.w / 2);
+const CHART_TOP = CHART_TILE.y * TILE + 14 - BOARD.legs - BOARD.h;
+// Where the view looks to see the chart, and where a piece lands.
+export const CHART_AT = { x: CHART_TILE.x * TILE + 8, y: CHART_TOP + BOARD.h / 2 };
+export function chartCell(piece: number): { x: number; y: number } {
+  const cell = CHART_CELLS[piece] ?? CHART_CELLS[0]!;
+  return {
+    x: CHART_LEFT + 2 + (cell.x + 0.5) * CELL * INK,
+    y: CHART_TOP + 2 + (cell.y + 0.5) * CELL * INK,
+  };
+}
+let chartImage: HTMLCanvasElement | null = null;
+function chartPicture(): HTMLCanvasElement {
+  if (chartImage) return chartImage;
+  chartImage = document.createElement("canvas");
+  chartImage.width = CELL * 3;
+  chartImage.height = CELL * 2;
+  const paint = chartImage.getContext("2d")!;
+  CHART_PICTURE.forEach((row, y) =>
+    [...row].forEach((cell, x) => {
+      paint.fillStyle = CHART_INK[cell] ?? CHART_INK[" "]!;
+      paint.fillRect(x, y, 1, 1);
+    }),
+  );
+  return chartImage;
+}
+function drawChart(
+  ctx: CanvasRenderingContext2D,
+  pieces: number,
+  landing: number,
+  still: boolean,
+): void {
+  const left = CHART_LEFT;
+  const top = CHART_TOP;
+  ctx.fillStyle = "#5b3d22";
+  ctx.fillRect(left + 4, top + BOARD.h, 2, BOARD.legs);
+  ctx.fillRect(left + BOARD.w - 6, top + BOARD.h, 2, BOARD.legs);
+  ctx.fillRect(left, top, BOARD.w, BOARD.h);
+  ctx.fillStyle = "#3e2915";
+  ctx.fillRect(left + 2, top + 2, CELL * INK * 3, CELL * INK * 2);
+  const picture = chartPicture();
+  for (let piece = 0; piece < Math.min(pieces, CHART_CELLS.length); piece++) {
+    const cell = CHART_CELLS[piece]!;
+    // The newest piece drops onto the board and settles. With reduced motion it fades in where it sits.
+    const last = piece === pieces - 1 && landing < 1;
+    const t = last ? Math.max(0, landing) : 1;
+    const sx = cell.x * CELL;
+    const sy = cell.y * CELL;
+    ctx.globalAlpha = t;
+    ctx.drawImage(
+      picture,
+      sx,
+      sy,
+      CELL,
+      CELL,
+      left + 2 + sx * INK,
+      top + 2 + sy * INK - (still ? 0 : Math.round((1 - t) * 10)),
+      CELL * INK,
+      CELL * INK,
+    );
+    ctx.globalAlpha = 1;
+  }
+}
+
+// West of Gull Rock, past the edge of the bay: a low island, and a light on it that comes and goes.
+export const WEST_LIGHT = { x: 1 * TILE + 4, y: 24 * TILE + 6 };
+function drawWestLight(
+  ctx: CanvasRenderingContext2D,
+  now: number,
+  still: boolean,
+  view: { left: number; top: number; width: number; height: number },
+): void {
+  // Out of view to the west, it still shows as a glint on the horizon, at the edge of the view.
+  const x = Math.max(WEST_LIGHT.x, view.left + 3);
+  const y = Math.max(view.top + 3, Math.min(view.top + view.height - 3, WEST_LIGHT.y));
+  if (x === WEST_LIGHT.x) {
+    ctx.fillStyle = "rgba(18,28,40,0.7)";
+    ctx.beginPath();
+    ctx.ellipse(x, y + 4, 14, 4, 0, Math.PI, 0);
+    ctx.fill();
+  }
+  const on = still ? 1 : 0.55 + 0.45 * Math.sin(now / 520);
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, 10);
+  glow.addColorStop(0, `rgba(255,226,150,${(0.7 * on).toFixed(2)})`);
+  glow.addColorStop(1, "rgba(255,226,150,0)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(x - 10, y - 10, 20, 20);
+  ctx.fillStyle = `rgba(255,240,200,${on.toFixed(2)})`;
+  ctx.fillRect(x - 1, y - 1, 2, 2);
 }
 
 function drawGull(

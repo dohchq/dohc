@@ -24,6 +24,20 @@
         { "name": "Already there", "sqlColumn": "stood", "type": "text", "required": true },
         { "name": "Changes", "sqlColumn": "lines", "type": "number" }
       ]
+    },
+    {
+      "name": "Crates",
+      "sqlName": "crates",
+      "primaryKey": "crate",
+      "fields": [
+        { "name": "Crate", "sqlColumn": "crate", "type": "number", "required": true, "unique": true },
+        { "name": "Line", "sqlColumn": "line", "type": "number", "required": true },
+        { "name": "Since change", "sqlColumn": "since", "type": "number" },
+        { "name": "Pieces", "sqlColumn": "pieces", "type": "text", "required": true },
+        { "name": "Changes", "sqlColumn": "lines", "type": "number" },
+        { "name": "Counts for par", "sqlColumn": "fair", "type": "checkbox", "required": true },
+        { "name": "World", "sqlColumn": "world", "type": "text", "required": true }
+      ]
     }
   ],
   "operations": [
@@ -84,6 +98,63 @@
       "contract": {
         "input": { "object": { "bottle": "number", "line": "number", "version": "number" } },
         "output": { "object": { "bottle": "number", "lines": "number" } }
+      }
+    },
+    {
+      "name": "crates",
+      "label": "Read crates",
+      "table": "crates",
+      "kind": "read",
+      "fields": ["crate", "line", "since", "pieces", "lines", "fair", "world"]
+    },
+    {
+      "name": "tide",
+      "label": "Bring in a crate",
+      "table": "crates",
+      "kind": "action",
+      "contract": {
+        "input": { "object": { "crate": "number" } },
+        "output": { "object": { "crate": "number", "line": "number" } }
+      }
+    },
+    {
+      "name": "unpack",
+      "label": "Open a crate",
+      "table": "crates",
+      "kind": "action",
+      "contract": {
+        "input": { "object": { "crate": "number", "line": "number", "world": "string" } },
+        "output": { "object": { "crate": "number", "pieces": "string" } }
+      }
+    },
+    {
+      "name": "keep",
+      "label": "Keep a crate",
+      "table": "crates",
+      "kind": "action",
+      "contract": {
+        "input": { "object": { "crate": "number" } },
+        "output": { "object": { "crate": "number", "lines": "number" } }
+      }
+    },
+    {
+      "name": "forfeit",
+      "label": "Forfeit a crate's mark",
+      "table": "crates",
+      "kind": "action",
+      "contract": {
+        "input": { "object": { "crate": "number" } },
+        "output": { "object": { "crate": "number" } }
+      }
+    },
+    {
+      "name": "stow",
+      "label": "Put a crate's pieces away",
+      "table": "crates",
+      "kind": "action",
+      "contract": {
+        "input": { "object": { "crate": "number" } },
+        "output": { "object": { "crate": "number" } }
       }
     }
   ]

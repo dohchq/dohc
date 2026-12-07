@@ -135,6 +135,7 @@ export const ART_NAMES = [
   "parcel",
   "bottle",
   "empty-bottle",
+  "crate",
 ] as const;
 export type ArtName = (typeof ART_NAMES)[number];
 export type Art = ArtName | readonly string[];
@@ -154,6 +155,8 @@ const PRODUCTS: ReadonlyMap<string, Kind> = new Map([
   ["ash", { name: "ash", flags: {}, art: "ash", known: true, rooted: false }],
   ["sticks", { name: "sticks", flags: { burns: true }, art: "sticks", known: true, rooted: false }],
   ["tree", { name: "tree", flags: {}, art: "tree", known: true, rooted: true }],
+  // What the sea brings after the bottles. See crates.ts.
+  ["crate", { name: "crate", flags: { floats: true }, art: "crate", known: true, rooted: false }],
   // What a bottle becomes when its message comes true: it fills and sinks off its shore. See bottles.ts.
   [
     "empty bottle",
@@ -168,7 +171,7 @@ const PRODUCTS: ReadonlyMap<string, Kind> = new Map([
 ]);
 
 // Most nouns a player tries should do something.
-const ALIASES: Readonly<Record<string, string>> = {
+export const ALIASES: Readonly<Record<string, string>> = {
   torch: "fire",
   flame: "fire",
   candle: "fire",
@@ -201,7 +204,6 @@ const ALIASES: Readonly<Record<string, string>> = {
   anvil: "anchor",
   log: "plank",
   driftwood: "plank",
-  crate: "plank",
   wood: "plank",
   board: "plank",
   stick: "plank",

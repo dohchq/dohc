@@ -1,0 +1,246 @@
+import { nextReaction } from "./laws.ts";
+import type { Island } from "./progress.ts";
+import { ON_LAND, type Thing } from "./types.ts";
+import { FLAGS, LAND, SHORES, kindOf, type Flag } from "./world.ts";
+
+// After the bottles, crates: one puzzle each, made by hand. A crate washes up on the visitor's shore. Carried up onto
+// land, it opens: its pieces land where it says, and its count starts. Once its goal holds on a settled island, the
+// island keeps it, and its box and pieces go off the map for the next crate to reuse. The Crates table keeps a row for
+// each crate that's come in.
+//   - Changes count the way a bottle's do, from the moment it opens: the ledger's versions, less Since. Its own
+//     pieces are written before Since is taken, so they aren't the person's. Moves are free, and so are the laws'
+//     own rewrites, which operations.js checks against the table and adds to Since.
+//   - The best mark is par or under, and only for a fair crate: a move no hand or law could make, or a world.json
+//     edit, while it's open forfeits it.
+
+export const CRATE = "crate";
+
+export interface Crate {
+  // The goal, as the lid says it.
+  readonly text: string;
+  readonly par: number;
+  // What it brings, in line order, and the flags each piece must have for the crate to work as made. Keep in step
+  // with PIECES in operations.js; the example's test checks both.
+  readonly pieces: readonly (readonly [word: string, where: string, flags: readonly Flag[]])[];
+  // The gull has to be fed, or it takes what the crate needs.
+  readonly fed: boolean;
+  // What the goal asks of its pieces: which piece, what it must be called, and where it must be, if anywhere. Keep in
+  // step with GOALS in operations.js, which checks it again when the crate is kept.
+  readonly goal: readonly (readonly [piece: number, name: string, area: Area])[];
+}
+
+export type Area = "shore" | "ledge" | "hearth" | "";
+export const AREAS: Readonly<Record<Area, readonly string[] | null>> = {
+  shore: SHORES,
+  ledge: ["ledge"],
+  hearth: ["hearth"],
+  "": null,
+};
+
+export function holds(island: Island, crate: Crate, pieces: readonly (Thing | undefined)[]) {
+  return crate.goal.every(([index, name, area]) => {
+    const thing = pieces[index];
+    const places = AREAS[area];
+    return (
+      !!thing &&
+      kindOf(island.world, thing.word).name === name &&
+      (!places || places.includes(thing.where))
+    );
+  });
+}
+
+export const CRATES: readonly Crate[] = [
+  {
+    text: "Get the map out of the nest.",
+    par: 1,
+    pieces: [
+      ["nest", "nest", ["burns"]],
+      ["map", "nest", ["burns"]],
+    ],
+    fed: false,
+    goal: [[1, "map", "shore"]],
+  },
+  {
+    text: "Bring the coin home from the ledge.",
+    par: 2,
+    pieces: [["coin", "ledge", ["shiny"]]],
+    fed: true,
+    goal: [[0, "coin", "shore"]],
+  },
+  {
+    text: "Burn both maps. Bring the coin home.",
+    par: 1,
+    pieces: [
+      ["map", "nest", ["burns"]],
+      ["map", "nest", ["burns"]],
+      ["coin", "nest", ["shiny"]],
+      ["nest", "nest", ["burns"]],
+    ],
+    fed: true,
+    goal: [
+      [0, "ash", ""],
+      [1, "ash", ""],
+      [2, "coin", "shore"],
+    ],
+  },
+  {
+    text: "Pay the gull. Put the coin on Gull Rock.",
+    par: 1,
+    pieces: [["coin", "beacon", ["shiny"]]],
+    fed: true,
+    goal: [[0, "coin", "ledge"]],
+  },
+  {
+    text: "Leave embers in the hearth. Keep the map.",
+    par: 1,
+    pieces: [
+      ["plank", "hearth", ["floats", "burns"]],
+      ["map", "shelf", ["burns"]],
+    ],
+    fed: false,
+    goal: [
+      [0, "embers", "hearth"],
+      [1, "map", ""],
+    ],
+  },
+  {
+    text: "Burn the map. Save the letter.",
+    par: 1,
+    pieces: [
+      ["letter", "nest", ["burns"]],
+      ["nest", "nest", ["burns"]],
+      ["map", "nest", ["burns"]],
+    ],
+    fed: false,
+    goal: [
+      [0, "map", "shore"],
+      [2, "ash", ""],
+    ],
+  },
+];
+
+// One row of the Crates table.
+export interface Opened {
+  readonly crate: number;
+  readonly line: number;
+  // The ledger's change count once its pieces landed, plus the laws' rewrites since; null while it's shut.
+  readonly since: number | null;
+  readonly pieces: readonly number[];
+  // The changes it took, once kept.
+  readonly lines: number | null;
+  readonly fair: boolean;
+  // world.json as it was when the crate opened.
+  readonly world: string;
+}
+
+export type CrateCall =
+  | { readonly op: "tide"; readonly crate: number }
+  | { readonly op: "unpack"; readonly crate: number; readonly line: number; readonly world: string }
+  | { readonly op: "keep"; readonly crate: number }
+  | { readonly op: "forfeit"; readonly crate: number }
+  | { readonly op: "stow"; readonly crate: number };
+
+export interface Crates {
+  readonly kept: readonly Opened[];
+  // The crate that's in, shut or open, and what it asks.
+  readonly out: Opened | null;
+  readonly crate: Crate | null;
+  readonly open: boolean;
+  // What keeps a crate on land shut, in the keeper's words.
+  readonly blocked: string | null;
+  readonly next: CrateCall | null;
+}
+
+// A short fingerprint of world.json, so an edit while a crate is open shows.
+export function digest(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index++)
+    hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193);
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+// The changes an open crate has taken: the ledger's versions less Since. Read both from the same ledger, not from a
+// scene mid-chain, and a law's rewrite never shows as one.
+export function changesSince(things: readonly Thing[], out: Opened | null): number {
+  if (out?.since == null) return 0;
+  return Math.max(things.reduce((sum, thing) => sum + thing.version, 0) - out.since, 0);
+}
+
+// A piece world.json no longer reads the way the crate was packed, if any.
+function repacked(island: Island, crate: Crate): string | null {
+  for (const [word, , flags] of crate.pieces) {
+    const kind = kindOf(island.world, word);
+    const now = FLAGS.filter((flag) => flag !== "glows" && kind.flags[flag]);
+    if (now.join() !== FLAGS.filter((flag) => flags.includes(flag)).join()) return word;
+  }
+  return null;
+}
+
+export function blocked(island: Island, crate: Crate, box?: Thing): string | null {
+  if (box && kindOf(island.world, box.word).name !== CRATE)
+    return "That's not a crate any more. Write it back to crate, and it opens.";
+  const word = repacked(island, crate);
+  if (word)
+    return `This crate packed a ${word} the old way. world.json says otherwise now. Put it back, and it opens.`;
+  if (crate.pieces.some(([, where]) => where === "nest") && island.at("nest").length)
+    return "The crate wants the nest. Something's in it.";
+  if (crate.fed && !island.at("ledge").some((thing) => island.is(thing, "tasty")))
+    return "The gull's hungry. It'd take what's in here. Feed it first.";
+  // Each crate lands settled: nothing where it unpacks may act on what it brings.
+  const landed = crate.pieces.map(([word, where], index) => ({
+    line: 100_000 + index,
+    word,
+    where,
+    version: 1,
+  }));
+  const write = nextReaction([...island.things, ...landed], island.world, ON_LAND);
+  if (write) {
+    const where = landed.find((thing) => thing.line === write.line)?.where;
+    const spot = where ?? island.line(write.line)?.where ?? "there";
+    return `The crate unpacks onto the ${spot}, and something there would act on it. Clear it first.`;
+  }
+  return null;
+}
+
+export function crates(
+  island: Island,
+  log: readonly Opened[],
+  bottlesRead: boolean,
+  world: string,
+): Crates {
+  const rows = [...log].sort((a, b) => a.crate - b.crate);
+  const kept = rows.filter((row) => row.lines !== null);
+  const out = rows.find((row) => row.lines === null) ?? null;
+  const crate = out ? (CRATES[out.crate - 1] ?? null) : null;
+  const open = !!out && out.since !== null;
+  let stop: string | null = null;
+  let next: CrateCall | null = null;
+  // The last kept crate's pieces still on the map: its keep's beat hasn't finished. A deleted line doesn't wait.
+  const done = kept.at(-1);
+  const unstowed = done?.pieces.some((line) => {
+    const where = island.line(line)?.where;
+    return where !== undefined && where !== "kept";
+  });
+  if (out && crate && open) {
+    // world.json changed since it opened, or it was opened past a piece world.json reads another way.
+    if (out.fair && (out.world !== world || repacked(island, crate)))
+      next = { op: "forfeit", crate: out.crate };
+    else if (
+      holds(
+        island,
+        crate,
+        out.pieces.map((line) => island.line(line)),
+      )
+    )
+      next = { op: "keep", crate: out.crate };
+  } else if (out && crate) {
+    const box = island.line(out.line);
+    if (box && (LAND as readonly string[]).includes(box.where)) {
+      stop = blocked(island, crate, box);
+      if (!stop) next = { op: "unpack", crate: out.crate, line: out.line, world };
+    }
+  } else if (!out && done && unstowed) next = { op: "stow", crate: done.crate };
+  else if (bottlesRead && rows.length < CRATES.length)
+    next = { op: "tide", crate: rows.length + 1 };
+  return { kept, out, crate, open, blocked: stop, next };
+}
