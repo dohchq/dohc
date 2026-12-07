@@ -1295,8 +1295,14 @@ describe("Workshop Island crates", () => {
     // The crate's own fish has fed the gull: written over, the gull is hungry when the coin falls first, and the fish after it
     // feeds the gull again.
     (play, [, , nest, fish]) => play.rewrite(fish!, "ash").rewrite(nest!, "plank"),
-    // Gull Rock's fire out, the bread falls from the nest and goes up to the gull without burning.
-    (play, [, nest]) => play.rewrite(rockFire(play), "ash").rewrite(nest!, "plank"),
+    // Gull Rock's fire out, the fish written as bread is carried from the cove and thrown in the bay, and the water
+    // sends it up to the gull without burning.
+    (play, [fish]) =>
+      play
+        .rewrite(rockFire(play), "ash")
+        .rewrite(fish!, "bread")
+        .move(fish!, "pack")
+        .move(fish!, "bay"),
     // The gull is fed, so it's food the sea sends up to the ledge.
     (play, [torch]) =>
       play
@@ -1353,6 +1359,16 @@ describe("Workshop Island crates", () => {
     // Either coin can be the one held down or lit: the other goes to the gull.
     [8, (play, [, coin]) => play.rewrite(coin!, "anchor").rewrite(coin!, "coin")],
     [9, (play, [, coin]) => play.rewrite(coin!, "embers").rewrite(coin!, "coin")],
+    // The fish can go up first, and be written as bread on the ledge once the fire's out.
+    [
+      11,
+      (play, [fish]) =>
+        play
+          .move(fish!, "pack")
+          .move(fish!, "bay")
+          .rewrite(rockFire(play), "ash")
+          .rewrite(fish!, "bread"),
+    ],
   ];
   // Every island a crate can land on: either way across the strait, and for a crate that takes the gull either way,
   // fed or hungry.
@@ -1565,12 +1581,21 @@ describe("Workshop Island crates", () => {
       (play, [coin, fish, , fed]) =>
         play.rewrite(fed!, "ash").rewrite(fish!, "ash").move(coin!, "pack").move(coin!, "strait-3"),
     );
-    // Out of the nest, the bread goes up to the gull and burns beside Gull Rock's fire.
+    // Bread thrown in the bay goes up to the gull and burns beside Gull Rock's fire. So does the fish, thrown and
+    // then written as bread on the ledge.
+    const lightAgain = (play: Play, [food]: readonly number[]) =>
+      play.rewrite(rockFire(play), "ash").rewrite(food!, "bread");
     first(
       10,
-      (play, [, nest]) => play.rewrite(nest!, "plank"),
-      () => ["ash@ledge", "plank@beach"],
-      (play, [bread]) => play.rewrite(rockFire(play), "ash").rewrite(bread!, "bread"),
+      (play, [fish]) => play.rewrite(fish!, "bread").move(fish!, "pack").move(fish!, "bay"),
+      () => ["ash@ledge"],
+      lightAgain,
+    );
+    first(
+      10,
+      (play, [fish]) => play.move(fish!, "pack").move(fish!, "bay").rewrite(fish!, "bread"),
+      () => ["ash@ledge"],
+      lightAgain,
     );
     // Shiny like crate 4's coin, the key drifts home: the crate's fish has fed the gull.
     first(
@@ -1600,6 +1625,86 @@ describe("Workshop Island crates", () => {
             /\b(sank|sunk|burned|burnt|doused|drowned)\b/i,
           );
       }
+  });
+
+  it("has crate 11's keeper read the island as it is, at every step of every route", () => {
+    // [the keeper's line, H's line ahead of the hints] after each step but the last. Null H means the hints are
+    // heard: where to look, then that bread burns beside fire and the water sends food up. Each holds there.
+    const now = (todo: string) => [null, `Nothing's lit up there now. ${todo}`];
+    const [lit, ash] = [
+      [null, null],
+      [
+        "Ash on the ledge, beside Gull Rock's fire. Bread burns.",
+        "Gull Rock's fire is still lit. Put it out, then write the ash as bread.",
+      ],
+    ];
+    type Step = (play: Play, fish: number) => unknown;
+    const out: Step = (play) => play.rewrite(rockFire(play), "ash");
+    const bread: Step = (play, fish) => play.rewrite(fish, "bread");
+    const toss: Step = (play, fish) => play.move(fish, "pack").move(fish, "bay");
+    const routes: readonly (readonly [readonly Step[], readonly (readonly (string | null)[])[]])[] =
+      [
+        [
+          [out, bread, toss],
+          [
+            lit,
+            now("Write the fish as bread, and throw it in the bay."),
+            now("Throw it in the bay."),
+          ],
+        ],
+        [
+          [toss, out, bread],
+          [lit, lit, now("Write the fish as bread.")],
+        ],
+        [
+          [bread, out, toss],
+          [lit, lit, now("Throw it in the bay.")],
+        ],
+        // The two first ideas, and their way back.
+        [
+          [bread, toss, out, bread],
+          [lit, lit, ash, now("Write the ash as bread.")],
+        ],
+        [
+          [toss, bread, out, bread],
+          [lit, lit, ash, now("Write the ash as bread.")],
+        ],
+      ];
+    for (const raft of [false, true])
+      for (const hungry of [false, true])
+        for (const [steps, heard] of routes) {
+          const play = afterBottles(raft);
+          const crate = unpack(play, 10, hungry);
+          const said = steps.map((step) => {
+            const things = crate.pieces.map((line) => play.island.line(line));
+            const lines = CRATE_LINES[10]!;
+            const line = [lines.wrong!(things, play.island), lines.stuck!(things, play.island)];
+            step(play, crate.pieces[0]!);
+            return line;
+          });
+          expect({ raft, hungry, said, holds: crate.holds(), changes: crate.changes() }).toEqual({
+            raft,
+            hungry,
+            said: heard,
+            holds: true,
+            // One throw; every other step is a change.
+            changes: steps.length - 1,
+          });
+        }
+    // Gull Rock's fire already out, the note says so, H says what's left, and it takes one change.
+    const cold = afterBottles();
+    out(cold, 0);
+    const crate = unpack(cold, 10);
+    const things = crate.pieces.map((line) => cold.island.line(line));
+    expect((CRATE_LINES[10]!.read as (island: Island) => string)(cold.island)).toMatch(
+      /fire is out/,
+    );
+    expect(CRATE_LINES[10]!.stuck!(things, cold.island)).toBe(
+      "Nothing's lit up there now. Write the fish as bread, and throw it in the bay.",
+    );
+    bread(cold, crate.pieces[0]!);
+    toss(cold, crate.pieces[0]!);
+    expect({ holds: crate.holds(), changes: crate.changes() }).toEqual({ holds: true, changes: 1 });
   });
 
   it("stays shut while the gull is hungry, world.json changed a piece, or the landing would act", () => {
@@ -1633,7 +1738,14 @@ describe("Workshop Island crates", () => {
     };
     const box = { line: 99, word: "crate", where: "beacon", version: 1 };
     const shut = crates(new Island([...hungry.things, box], play.rules), [row], true, "w");
-    expect(shut).toMatchObject({ next: null, blocked: expect.stringMatching(/hungry/) });
+    expect(shut).toMatchObject({
+      next: null,
+      carried: false,
+      blocked: expect.stringMatching(/hungry/),
+    });
+    // In hand, the card says where it opens, as the keeper does.
+    const held = crates(new Island([{ ...box, where: "pack" }], play.rules), [row], true, "w");
+    expect(held).toMatchObject({ next: null, carried: true });
     // Opened, a changed world.json forfeits its mark before anything else.
     const open = { ...row, since: 0, pieces: [100] };
     expect(crates(new Island([box], play.rules), [open], true, "x").next).toEqual({

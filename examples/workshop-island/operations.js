@@ -1327,10 +1327,7 @@
       ["nest", "nest"],
       ["fish", "ledge"],
     ],
-    [
-      ["bread", "nest"],
-      ["nest", "nest"],
-    ],
+    [["fish", "cove"]],
     [
       ["torch", "barrel"],
       ["fish", "ledge"],

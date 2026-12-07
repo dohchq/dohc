@@ -265,6 +265,8 @@ const named = (island: Island, thing: Thing | undefined) =>
 // Crate 1's map, out of the nest but written into something else, the way the key got out.
 const mapChanged = (island: Island, map: Thing | undefined) =>
   !!map && map.where !== "nest" && named(island, map) !== "map";
+// Anything hot on the ledge is Gull Rock's fire.
+const rockLit = (island: Island) => island.at("ledge").some((thing) => island.is(thing, "hot"));
 
 export const CRATE_LINES: readonly CrateLines[] = [
   {
@@ -295,9 +297,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
           ? "Write over the ash. The ledge drops heavy things in the bay."
           : null,
     wrong: ([coin], island) =>
-      coin?.where === "ledge" &&
-      named(island, coin) === "ash" &&
-      island.at("ledge").some((thing) => island.is(thing, "hot"))
+      coin?.where === "ledge" && named(island, coin) === "ash" && rockLit(island)
         ? "Ash, by the fire. On the ledge, the fire gets there before the wind."
         : null,
     solved: (where) => [
@@ -436,9 +436,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
         : `Both coins are up, and the gull's still hungry. ${food}. Then drop a coin in the bay as something heavy, and write it back.`;
     },
     wrong: ([, , bread], island) =>
-      bread?.where === "ledge" &&
-      named(island, bread) === "ash" &&
-      island.at("ledge").some((thing) => island.is(thing, "hot"))
+      bread?.where === "ledge" && named(island, bread) === "ash" && rockLit(island)
         ? "Ash on the ledge, beside Gull Rock's fire. Bread burns, and the gull's still hungry."
         : null,
     solved: (where) =>
@@ -474,25 +472,26 @@ export const CRATE_LINES: readonly CrateLines[] = [
   },
   {
     read: (island) =>
-      `Bread in a nest. Wren's note: for the gull. Gull Rock's fire is ${island.at("ledge").some((thing) => island.is(thing, "hot")) ? "lit" : "out"} up there.`,
+      `A fish on the cove. Wren's note: the gull wants bread. Gull Rock's fire is ${rockLit(island) ? "lit" : "out"} up there.`,
     hints: [
-      "Look at what's beside the bread when it reaches the ledge.",
-      "Fire burns what burns beside it. Put Gull Rock's fire out first. It can be lit again.",
+      "Look at what's on Gull Rock, where the bread would land.",
+      "Bread burns beside fire. Put Gull Rock's fire out first. The water sends food up.",
     ],
-    stuck: ([bread], island) => {
-      const lit = island.at("ledge").some((thing) => island.is(thing, "hot"));
-      if (bread?.where === "ledge" && named(island, bread) === "ash")
-        return lit
-          ? "Gull Rock's fire is still lit. Put it out, then write over the ash."
-          : "Nothing's lit up there now. Write over the ash.";
-      return !lit && bread?.where === "nest" && named(island, bread) === "bread"
-        ? "Nothing's lit up there now. Get the bread out of the nest."
-        : null;
+    stuck: ([food], island) => {
+      if (!food) return null;
+      const [word, up] = [named(island, food), food.where === "ledge"];
+      if (rockLit(island))
+        return up && word === "ash"
+          ? "Gull Rock's fire is still lit. Put it out, then write the ash as bread."
+          : null;
+      if (word === "bread" && up) return null;
+      const write = `Write the ${word} as bread`;
+      const todo =
+        word === "bread" ? "Throw it in the bay" : up ? write : `${write}, and throw it in the bay`;
+      return `Nothing's lit up there now. ${todo}.`;
     },
-    wrong: ([bread], island) =>
-      bread?.where === "ledge" &&
-      named(island, bread) === "ash" &&
-      island.at("ledge").some((thing) => island.is(thing, "hot"))
+    wrong: ([food], island) =>
+      food?.where === "ledge" && named(island, food) === "ash" && rockLit(island)
         ? "Ash on the ledge, beside Gull Rock's fire. Bread burns."
         : null,
     solved: (where) => `Bread's on ${where}. Under it, a chart piece, and Gull Rock's dark.`,

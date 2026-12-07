@@ -202,12 +202,10 @@ export const CRATES: readonly Crate[] = [
     goal: [[0, "coin", "ledge"]],
   },
   {
-    text: "Put the bread on Gull Rock.",
+    text: "Put bread on Gull Rock.",
     par: 2,
-    pieces: [
-      ["bread", "nest", ["burns", "tasty"]],
-      ["nest", "nest", ["burns"]],
-    ],
+    // On the cove, the far end of the island from the bay.
+    pieces: [["fish", "cove", ["tasty"]]],
     gull: "",
     goal: [[0, "bread", "ledge"]],
   },
@@ -252,6 +250,8 @@ export interface Crates {
   readonly out: Opened | null;
   readonly crate: Crate | null;
   readonly open: boolean;
+  // The shut crate is in the visitor's hands.
+  readonly carried: boolean;
   // What keeps a crate on land shut, in the keeper's words.
   readonly blocked: string | null;
   readonly next: CrateCall | null;
@@ -352,5 +352,6 @@ export function crates(
   } else if (!out && done && unstowed) next = { op: "stow", crate: done.crate };
   else if (bottlesRead && rows.length < CRATES.length)
     next = { op: "tide", crate: rows.length + 1 };
-  return { kept, out, crate, open, blocked: stop, next };
+  const carried = !!out && !open && island.line(out.line)?.where === "pack";
+  return { kept, out, crate, open, carried, blocked: stop, next };
 }

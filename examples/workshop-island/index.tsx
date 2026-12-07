@@ -325,8 +325,6 @@ function App() {
     crateKey: "",
     crateLog: null as Opened[] | null,
     blocked: null as string | null,
-    // The shut crate is in hand.
-    crateHeld: false,
     // The open crate's wrong move the keeper last named.
     wrong: null as string | null,
     seen: new Map<number, string>(),
@@ -1003,7 +1001,7 @@ function App() {
     const last = state.crates;
     const now = crates(settled, state.crateLog, bottlesRead, LAWS_DIGEST);
     state.crates = now;
-    const key = `${now.out?.crate} ${now.open} ${now.out?.fair} ${now.kept.length} ${now.blocked}`;
+    const key = `${now.out?.crate} ${now.open} ${now.carried} ${now.out?.fair} ${now.kept.length} ${now.blocked}`;
     if (key !== state.crateKey) {
       state.crateKey = key;
       setCrate(now);
@@ -1013,7 +1011,7 @@ function App() {
       const box = out && settled.line(out.line);
       if (out && box && out.crate !== last.out?.crate) say(crateArrives(box.where));
       // Picked up, the keeper names where it opens.
-      else if (out && !now.open && box?.where === "pack" && !state.crateHeld) say(CRATE_LAND, true);
+      else if (now.carried && !last.carried) say(CRATE_LAND, true);
       else if (out && now.open && !last.open) {
         // The lid comes off with a pop, and the pieces wash out where they land.
         audio.current?.sfx("burst");
@@ -1092,7 +1090,6 @@ function App() {
       }
     if (now.blocked && now.blocked !== state.blocked) say(now.blocked, true);
     state.blocked = now.blocked;
-    state.crateHeld = !!now.out && settled.line(now.out.line)?.where === "pack";
     const opened = now.open ? now.out : null;
     const wrong = opened
       ? (CRATE_LINES[opened.crate - 1]!.wrong?.(
@@ -1810,7 +1807,10 @@ function CrateCard(props: {
     return (
       <div className="island-card island-bottle" role="status">
         <p>
-          {blocked ?? "A crate's washed up. Carry it onto land to open it. The rings show where."}
+          {blocked ??
+            (props.crates.carried
+              ? CRATE_LAND
+              : "A crate's washed up. Carry it onto land to open it. The rings show where.")}
         </p>
       </div>
     );
