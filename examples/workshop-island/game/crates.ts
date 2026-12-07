@@ -190,7 +190,7 @@ export const CRATES: readonly Crate[] = [
     ],
   },
   {
-    text: "Pay the gull the coin. It's eating.",
+    text: "Pay the gull the coin.",
     par: 2,
     pieces: [
       ["coin", "nest", ["shiny"]],

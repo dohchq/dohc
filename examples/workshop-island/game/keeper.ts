@@ -446,15 +446,22 @@ export const CRATE_LINES: readonly CrateLines[] = [
     chart: "A reef, half under, and Wren's way past it.",
   },
   {
-    read: "A coin and a fish in a nest, the coin lowest, and a fish for the gull. Wren's note: pay the gull.",
+    read: "A coin and a fish in a nest, and a fish for the gull. Wren's note: pay the gull.",
     hints: [
       "Look at the gull. It's eating.",
       "A fed gull leaves shiny things. Make it hungry before the coin comes down.",
     ],
-    stuck: ([coin], island) =>
-      coin && isShore(coin.where) && named(island, coin) === "coin"
-        ? "It wants a hungry gull. Write over every fish on the ledge, then throw the coin in."
-        : null,
+    stuck: ([coin], island) => {
+      if (!coin || named(island, coin) !== "coin") return null;
+      const fed = island.at("ledge").some((thing) => island.is(thing, "tasty"));
+      if (isShore(coin.where))
+        return fed
+          ? "It wants a hungry gull. Write over every fish on the ledge, then throw the coin in."
+          : "It's hungry now. Throw the coin in.";
+      return !fed && coin.where === "nest"
+        ? "It's hungry now. Get the coin out of the nest."
+        : null;
+    },
     wrong: ([coin], island) =>
       coin &&
       isShore(coin.where) &&
