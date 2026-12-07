@@ -1454,7 +1454,9 @@ function WorkspaceShell(props: {
     path: string;
     openNonce: number;
   } | null>(null);
+  const fileCommentNonce = useRef(0);
   const [fileCommentRequestNonce, setFileCommentRequestNonce] = useState(0);
+  const clearFileCommentRequest = useCallback(() => setFileCommentRequestNonce(0), []);
   const clearSharingFocus = useCallback(() => setSharingFocus(null), []);
   // Keeps the row to scroll to, and drops the open the view has taken.
   const takeSharingOpen = useCallback(
@@ -5712,6 +5714,7 @@ function WorkspaceShell(props: {
       }
       setSearchChatTarget(null);
       setAboutFocusSection(null);
+      setFileCommentRequestNonce(0);
       setSidePaneChatState((current) => ({
         workspaceId,
         path,
@@ -5760,7 +5763,7 @@ function WorkspaceShell(props: {
     () =>
       onFileCommentRequest((requestWorkspaceId) => {
         if (requestWorkspaceId !== workspaceId) return;
-        setFileCommentRequestNonce((current) => current + 1);
+        setFileCommentRequestNonce(++fileCommentNonce.current);
         mutateWb((state) => (state.aboutVisible ? state : { ...state, aboutVisible: true }));
       }),
     [mutateWb, workspaceId],
@@ -8998,37 +9001,70 @@ function WorkspaceShell(props: {
   // One outage, one notice: while the title bar says the server is unreachable,
   // direct messages file none of their own.
   const chatsServerNamed = titleBarNamesServer(syncStatus, failedSaves);
-  const chatsViewProps = {
-    workspaceId,
-    savedDirectName: chatEditors.savedDirectName,
-    serverNamed: chatsServerNamed,
-    onOpenNavigator: openChatsNavigator,
-    onThreadRead: onChatsThreadRead,
-    onThreadStarted: onChatsThreadStarted,
-    onGroupAccessChanged: onChatsGroupAccessChanged,
-    groupAccessRevision: chatsGroupAccessRevision,
-    onOpenFileChat: openFileChatInPanel,
-    onOpenPath: openPathWithHeading,
-    onShowFolder: showFolderInExplorer,
-    onError: reportChatsError,
-    onClearError: clearIdentity,
-    onNotice: chatsNavigatorNotice,
-    onBookmarkArchived: onChatBookmarkArchived,
-    shareRemovals,
-    mentionCandidates,
-    workspaceFiles: files,
-    shareMounts: workspaceShareMounts,
-    collaboration: chatCollaboration,
-    agentSetup,
-    onSetupAgent: openAgentSettings,
-    onAddAgent: openAddAgent,
-    onOpenSettings: openSettings,
-    userSettings: props.userSettings?.settings ?? null,
-    onSaveUserSettings: saveUserSettingsFromChats,
-    workspacePath: props.workspace.rootPath,
-    onAgentWaitsForTrust: trustForHeldAgent,
-    ...chatsJoinedWorkspace,
-  } as const;
+  const chatsViewProps = useMemo(
+    () => ({
+      workspaceId,
+      savedDirectName: chatEditors.savedDirectName,
+      serverNamed: chatsServerNamed,
+      onOpenNavigator: openChatsNavigator,
+      onThreadRead: onChatsThreadRead,
+      onThreadStarted: onChatsThreadStarted,
+      onGroupAccessChanged: onChatsGroupAccessChanged,
+      groupAccessRevision: chatsGroupAccessRevision,
+      onOpenFileChat: openFileChatInPanel,
+      onOpenPath: openPathWithHeading,
+      onShowFolder: showFolderInExplorer,
+      onError: reportChatsError,
+      onClearError: clearIdentity,
+      onNotice: chatsNavigatorNotice,
+      onBookmarkArchived: onChatBookmarkArchived,
+      shareRemovals,
+      mentionCandidates,
+      workspaceFiles: files,
+      shareMounts: workspaceShareMounts,
+      collaboration: chatCollaboration,
+      agentSetup,
+      onSetupAgent: openAgentSettings,
+      onAddAgent: openAddAgent,
+      onOpenSettings: openSettings,
+      userSettings: props.userSettings?.settings ?? null,
+      onSaveUserSettings: saveUserSettingsFromChats,
+      workspacePath: props.workspace.rootPath,
+      onAgentWaitsForTrust: trustForHeldAgent,
+      ...chatsJoinedWorkspace,
+    }),
+    [
+      workspaceId,
+      chatEditors.savedDirectName,
+      chatsServerNamed,
+      openChatsNavigator,
+      onChatsThreadRead,
+      onChatsThreadStarted,
+      onChatsGroupAccessChanged,
+      chatsGroupAccessRevision,
+      openFileChatInPanel,
+      openPathWithHeading,
+      showFolderInExplorer,
+      reportChatsError,
+      clearIdentity,
+      chatsNavigatorNotice,
+      onChatBookmarkArchived,
+      shareRemovals,
+      mentionCandidates,
+      files,
+      workspaceShareMounts,
+      chatCollaboration,
+      agentSetup,
+      openAgentSettings,
+      openAddAgent,
+      openSettings,
+      props.userSettings?.settings,
+      saveUserSettingsFromChats,
+      props.workspace.rootPath,
+      trustForHeldAgent,
+      chatsJoinedWorkspace,
+    ],
+  );
   const sidebarCacheRef = useRef<{ workspaceId: string; cache: SidebarPanelCache }>({
     workspaceId,
     cache: emptySidebarPanelCache(),
@@ -9267,37 +9303,6 @@ function WorkspaceShell(props: {
   const sidePaneChatTitle = activeSidePaneChat
     ? (chatEditors.titles.get(activeSidePaneChat.path) ?? "Conversation")
     : "Conversation";
-  const sidePaneChatRenderRef = useRef<() => ReactNode>(() => null);
-  sidePaneChatRenderRef.current = () =>
-    activeSidePaneChat && sidePaneChatEntry ? (
-      <div className="flex min-h-0 flex-1 flex-col">
-        {agentsRestricted ? (
-          <RestrictedAgentsBand
-            asking={workspaceTrust.asking}
-            onTrust={() => void trustWorkspace()}
-          />
-        ) : null}
-        <PreloadableFallback fallback={<PendingState layout="panel" label="Loading Chats…" />}>
-          <LazyChatsView
-            key={`${workspaceId}:${activeSidePaneChat.path}:${sidePaneChatEntry.generation}:${sidePaneChatEntry.revision}`}
-            {...chatsViewProps}
-            cachedOverview={sidebarCache.chats}
-            onOverviewSnapshot={saveChatsSidebarSnapshot}
-            viewCache={chatViewCacheRef.current}
-            onNavChange={sidePaneChatEntry.onNavChange}
-            onNavCommand={sidePaneChatEntry.onNavCommand}
-            onDraftsChange={sidePaneChatEntry.onDraftsChange}
-            initialNav={sidePaneChatEntry.nav}
-            initialDrafts={sidePaneChatEntry.drafts}
-            editorTabPath={activeSidePaneChat.path}
-            onCloseTab={closeSidePaneChat}
-            currentTabReference={currentTabReference}
-            variant="panel"
-            sidePane
-          />
-        </PreloadableFallback>
-      </div>
-    ) : null;
   const sidePaneChat: SidePaneChat | null = useMemo(
     () =>
       activeSidePaneChat && sidePaneChatCanMount && sidePaneChatEntry
@@ -9307,7 +9312,37 @@ function WorkspaceShell(props: {
             openNonce: activeSidePaneChat.openNonce,
             onOpenInTab: openSidePaneChatInTab,
             onClose: closeSidePaneChat,
-            renderContent: () => sidePaneChatRenderRef.current(),
+            renderContent: () => (
+              <div className="flex min-h-0 flex-1 flex-col">
+                {agentsRestricted ? (
+                  <RestrictedAgentsBand
+                    asking={workspaceTrust.asking}
+                    onTrust={() => void trustWorkspace()}
+                  />
+                ) : null}
+                <PreloadableFallback
+                  fallback={<PendingState layout="panel" label="Loading Chats…" />}
+                >
+                  <LazyChatsView
+                    key={`${workspaceId}:${activeSidePaneChat.path}:${sidePaneChatEntry.generation}:${sidePaneChatEntry.revision}`}
+                    {...chatsViewProps}
+                    cachedOverview={sidebarCache.chats}
+                    onOverviewSnapshot={saveChatsSidebarSnapshot}
+                    viewCache={chatViewCacheRef.current}
+                    onNavChange={sidePaneChatEntry.onNavChange}
+                    onNavCommand={sidePaneChatEntry.onNavCommand}
+                    onDraftsChange={sidePaneChatEntry.onDraftsChange}
+                    initialNav={sidePaneChatEntry.nav}
+                    initialDrafts={sidePaneChatEntry.drafts}
+                    editorTabPath={activeSidePaneChat.path}
+                    onCloseTab={closeSidePaneChat}
+                    currentTabReference={currentTabReference}
+                    variant="panel"
+                    sidePane
+                  />
+                </PreloadableFallback>
+              </div>
+            ),
           }
         : null,
     [
@@ -9324,7 +9359,11 @@ function WorkspaceShell(props: {
       currentTabReference,
       agentsRestricted,
       workspaceTrust.asking,
+      trustWorkspace,
       workspaceId,
+      chatsViewProps,
+      sidebarCache.chats,
+      saveChatsSidebarSnapshot,
     ],
   );
   const sharingFocusGroupId =
@@ -9438,6 +9477,7 @@ function WorkspaceShell(props: {
   useEffect(() => {
     setStoreDetailsOpen(false);
     setSidePaneChatState(null);
+    setFileCommentRequestNonce(0);
     cancelPendingShare();
     openAppReviewRef.current = null;
     pausedAppReviewRef.current = null;
@@ -9446,6 +9486,9 @@ function WorkspaceShell(props: {
     setLocalAppApprovals({});
     setAppShareUrls({});
   }, [cancelPendingShare, workspaceId]);
+  useEffect(() => {
+    setAppShareUrls({});
+  }, [sharesRevision, appsRevision, cloudSession.epoch]);
   // A stopped workspace or a failed open shows in place of the opening cover.
   const openingCover =
     !workbenchRestored && !workspaceStopped && (workspaceIsReady || !workspaceOpenFailure);
@@ -10091,37 +10134,38 @@ function WorkspaceShell(props: {
     focusedAppRoot !== null &&
     focusedAppShareKey !== null &&
     !(focusedAppShareKey in appShareUrls);
-  const activeAppShareUrlQuery = useWorkspaceQuery(workspaceSession, {
+  const appShareEpoch = `${sharesRevision}:${appsRevision}:${cloudSession.epoch}`;
+  const activeAppShareUrlQuery = useWorkspaceQuery<string | null | undefined>(workspaceSession, {
     key:
       needsAppShareUrlLookup && focusedAppShareKey
-        ? `app-share-url:${focusedAppShareKey}`
+        ? `app-share-url:${focusedAppShareKey}:${appShareEpoch}`
         : `${workspaceId}:app-share-url:idle`,
     manual: !needsAppShareUrlLookup,
     load: async (signal) => {
-      if (!focusedAppRoot) return null;
+      if (!focusedAppRoot) return undefined;
       const api = bridge();
       if (
         typeof api.publishOwnerApp !== "function" ||
         typeof api.listRelayShareLinks !== "function"
       ) {
-        return null;
+        return undefined;
       }
       const publications: { shareId: string; grantId: string; publicationId: string }[] = [];
       const seenPub = new Set<string>();
       let cursor: string | undefined;
       do {
-        if (signal.aborted) return null;
+        if (signal.aborted) return undefined;
         const page = await api.publishOwnerApp({
           action: "list",
           workspaceId,
           appRoot: focusedAppRoot,
           ...(cursor ? { cursor } : {}),
         });
-        if (page.kind !== "listed") return null;
+        if (page.kind !== "listed") return undefined;
         for (const row of page.publications) {
           if (
             !row.manifestUnavailable &&
-            (row.movedToRoot ?? row.appRoot) === focusedAppRoot &&
+            row.appRoot === focusedAppRoot &&
             !row.successorPublicationId &&
             row.active &&
             row.linkCurrent &&
@@ -10144,7 +10188,7 @@ function WorkspaceShell(props: {
       const seenLinks = new Set<string>();
       let linkCursor: string | undefined;
       do {
-        if (signal.aborted) return null;
+        if (signal.aborted) return undefined;
         const page = await api.listRelayShareLinks({
           workspaceId,
           ...(linkCursor ? { cursor: linkCursor } : {}),
@@ -11854,6 +11898,7 @@ function WorkspaceShell(props: {
                                 focusSection={aboutFocusSection}
                                 onFocusSectionHandled={clearAboutFocusSection}
                                 fileCommentRequestNonce={fileCommentRequestNonce}
+                                onFileCommentRequestHandled={clearFileCommentRequest}
                                 sidePaneChat={sidePaneChat}
                               />
                             ) : activeDocumentPath &&

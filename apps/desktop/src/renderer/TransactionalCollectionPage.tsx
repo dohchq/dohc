@@ -2350,7 +2350,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   }, [editor !== null, historyOpen]);
   const focusDraftWhenShown = useRef(false);
   useLayoutEffect(() => {
-    if (!focusDraftWhenShown.current || editor === null || props.suppressRightPanel) return;
+    if (editor === null) {
+      focusDraftWhenShown.current = false;
+      return;
+    }
+    if (!focusDraftWhenShown.current || props.suppressRightPanel) return;
     focusDraftWhenShown.current = false;
     draftPanel.current?.focus();
   }, [editor, props.suppressRightPanel]);

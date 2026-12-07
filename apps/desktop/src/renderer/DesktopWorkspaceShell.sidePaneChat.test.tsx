@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "./DesktopWorkspaceShell.testSupport";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { expect, it, vi } from "vitest";
@@ -33,6 +33,8 @@ vi.mock("./workbench/ChatsView", async (importOriginal) => {
           data-variant={props.variant ?? "panel"}
           data-has-open-in-tab={props.onOpenInTab ? "yes" : "no"}
           data-current-ref={props.currentTabReference?.path ?? ""}
+          data-file-count={String(props.workspaceFiles?.length ?? 0)}
+          data-open-in-setting={props.userSettings?.chats.openIn ?? ""}
         >
           <input
             aria-label={props.sidePane ? "Side pane chat draft" : "Tab chat draft"}
@@ -242,6 +244,54 @@ it("switches a side-pane conversation to About when an inline Markdown comment i
     expect(screen.getByRole("radio", { name: "About", checked: true })).toBeTruthy();
     expect(screen.queryByTestId("mock-side-pane-chat")).toBeNull();
   });
+
+  // Closing About and opening a side-pane conversation afterward must show Conversation, not replay the old comment request.
+  await user.click(screen.getByTestId("titlebar-about-sidebar"));
+  await waitFor(() => expect(screen.queryByRole("radio", { name: "About" })).toBeNull());
+  await user.click(within(sidePanel).getByTestId("explorer-chat-row"));
+  expect(await screen.findByTestId("mock-side-pane-chat")).toBeTruthy();
+  expect(screen.getByRole("radio", { name: "Conversation", checked: true })).toBeTruthy();
+});
+
+it("updates a mounted side-pane conversation when userSettings change", async () => {
+  const bridge = makeChatBridge({
+    ...STORED_STATE,
+    aboutVisible: false,
+    editorGroups: [{ id: "primary", tabs: ["a.md"], activeTab: "a.md", size: 1 }],
+  });
+  const initialSettings: DesktopUserSettings = {
+    ...DEFAULT_USER_SETTINGS,
+    chats: { openIn: "side-pane" },
+  };
+  const view = renderWithSettings(bridge, initialSettings);
+  const user = userEvent.setup();
+  const sidePanel = await screen.findByTestId("side-panel");
+  await user.click(await within(sidePanel).findByTestId("explorer-chat-row"));
+  const mounted = await screen.findByTestId("mock-side-pane-chat");
+  expect(mounted.getAttribute("data-open-in-setting")).toBe("side-pane");
+
+  const updatedSettings: DesktopUserSettings = {
+    ...DEFAULT_USER_SETTINGS,
+    chats: { openIn: "tab" },
+  };
+  view.rerender(
+    <>
+      <CollectionFieldWriteHost />
+      <DesktopWorkspaceShell
+        workspace={WORKSPACE}
+        workspaces={[WORKSPACE]}
+        {...shellBootstrapProps(bridge)}
+        userSettings={{ source: "stored", settings: updatedSettings }}
+        onSwitchWorkspace={() => {}}
+      />
+    </>,
+  );
+
+  await waitFor(() =>
+    expect(screen.getByTestId("mock-side-pane-chat").getAttribute("data-open-in-setting")).toBe(
+      "tab",
+    ),
+  );
 });
 
 it("surfaces Copy share link in the desktop shell for a published capability app", async () => {
@@ -276,7 +326,7 @@ it("surfaces Copy share link in the desktop shell for a published capability app
     configuredPreviewMode: null,
     configuredBuildOutput: null,
     buildOutputs: [],
-    sourceFiles: ["apps/trip/index.html"],
+    sourceFiles: ["apps/trip/index.html", "apps/trip/app.publish.json"],
     shareManifest: {
       ok: true,
       manifest: { entryPath: "apps/trip/index.html", assets: [] },
@@ -285,10 +335,17 @@ it("surfaces Copy share link in the desktop shell for a published capability app
     authority: { kind: "workspace" },
     declaredCollections: { datasetPaths: [], collectionPaths: ["expenses"] },
   };
+  let linkActive = true;
+  const appListeners = new Set<(event: { workspaceId: string }) => void>();
   bridge.listSites = vi.fn(async () => ({ sites: [site] }));
   Object.assign(bridge, {
     getSitePackage: vi.fn(async () => site),
-    onLocalAppsChanged: vi.fn(() => () => undefined),
+    onLocalAppsChanged: vi.fn((listener: (event: { workspaceId: string }) => void) => {
+      appListeners.add(listener);
+      return () => {
+        appListeners.delete(listener);
+      };
+    }),
     onSitePreviewReplaced: vi.fn(() => () => undefined),
     stopSitePreview: vi.fn(async () => undefined),
     getSitePreviewLogs: vi.fn(async () => ({ logs: [] })),
@@ -324,8 +381,8 @@ it("surfaces Copy share link in the desktop shell for a published capability app
               movedToRoot: null,
               successorPublicationId: null,
               manifestUnavailable: false,
-              active: true,
-              linkCurrent: true,
+              active: linkActive,
+              linkCurrent: linkActive,
               operatorTakedown: false,
               audience: "link",
               shareId: "share-1",
@@ -343,8 +400,8 @@ it("surfaces Copy share link in the desktop shell for a published capability app
         {
           shareId: "share-1",
           grantId: "grant-1",
-          status: "active",
-          revokedAtMs: null,
+          status: linkActive ? "active" : "revoked",
+          revokedAtMs: linkActive ? null : 123,
           access: "view",
           url: "https://share.dohc.app/s/trip",
           selector: { paths: ["apps/trip"], versionId: null },
@@ -352,15 +409,32 @@ it("surfaces Copy share link in the desktop shell for a published capability app
       ],
       nextCursor: null,
     })),
-    openAppView: vi.fn(async () => ({
-      status: "approved",
-      publicationId: "local-1",
-      url: "http://127.0.0.1:41235/",
-    })),
+    appView: vi.fn(async (req: { action: string; viewId?: string }) =>
+      req.action === "open"
+        ? {
+            kind: "open",
+            viewId: req.viewId ?? "view-1",
+            url: "http://127.0.0.1:41235/",
+            partition: "persist:app-test",
+            publicationId: "local-1",
+          }
+        : { kind: "closed" },
+    ),
+    onAppViewEvent: vi.fn(() => () => undefined),
   });
   renderWithSettings(bridge, DEFAULT_USER_SETTINGS);
 
   const copyLink = await screen.findByTestId("site-preview-copy-share-link");
   expect(copyLink).toBeTruthy();
   expect(screen.queryByTestId("app-view-share")).toBeNull();
+
+  // Invalidating cached share URLs when link state changes removes Copy share link and restores Share.
+  linkActive = false;
+  act(() => {
+    for (const listener of appListeners) listener({ workspaceId: WORKSPACE.workspaceId });
+  });
+  await waitFor(() => {
+    expect(screen.queryByTestId("site-preview-copy-share-link")).toBeNull();
+    expect(screen.getByTestId("app-view-share")).toBeTruthy();
+  });
 });

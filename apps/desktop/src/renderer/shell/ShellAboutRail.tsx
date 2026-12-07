@@ -1,6 +1,6 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { PanelsTopLeft, X } from "lucide-react";
-import { memo, useState, type ComponentProps, type ReactNode } from "react";
+import { memo, useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import type {
   ChatThreadRecord,
   SyncStatusResult,
@@ -91,6 +91,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
   onFocusSectionHandled?: LinkedChatsPanelProps["onFocusSectionHandled"];
   // Incremented when an inline Markdown comment action asks About to open.
   fileCommentRequestNonce?: number;
+  onFileCommentRequestHandled?: () => void;
   sidePaneChat?: SidePaneChat | null;
 }) {
   const {
@@ -123,6 +124,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
     focusSection,
     onFocusSectionHandled,
     fileCommentRequestNonce = 0,
+    onFileCommentRequestHandled,
     sidePaneChat,
   } = props;
   // A conversation tab's page says what About shows for it. A shared view
@@ -176,6 +178,11 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
       commentRequest: fileCommentRequestNonce,
     });
   }
+  useEffect(() => {
+    if (fileCommentRequestNonce > 0 && rail.commentRequest === fileCommentRequestNonce) {
+      onFileCommentRequestHandled?.();
+    }
+  }, [fileCommentRequestNonce, onFileCommentRequestHandled, rail.commentRequest]);
   const showingConversation = sidePaneChat != null && rail.mode === "conversation";
   const tab = parseTab(focusedTabPath);
   const conversationTab =
