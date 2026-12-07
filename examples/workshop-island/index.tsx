@@ -1102,6 +1102,8 @@ function App() {
       return say(state.crates?.blocked ?? (carried ? CRATE_LAND : crateArrives(where)), true);
     }
     if (state.crates?.kept.length === CRATES.length) {
+      // The last keep's beat turns the view west itself, once the light is lit.
+      if (performance.now() < state.tideAfter) return;
       lookWest();
       return say(WREN_LAST, true);
     }
@@ -1225,7 +1227,8 @@ function App() {
     const hit = pointAt(event);
     if (!g || !hit) return;
     g.hover = hit.line;
-    event.currentTarget.style.cursor = hit.line !== null ? "pointer" : "default";
+    const reads = hit.line === null && !g.heldThing() && onBoard(hit.tile);
+    event.currentTarget.style.cursor = hit.line !== null || reads ? "pointer" : "default";
   };
 
   const onClick = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1242,11 +1245,7 @@ function App() {
     setChartOpen(false);
     const held = g.heldThing();
     // Wren's chart: walk up to the board and read it.
-    const board =
-      Math.abs(hit.tile.x - CHART_TILE.x) <= 2 &&
-      hit.tile.y <= CHART_TILE.y &&
-      hit.tile.y >= CHART_TILE.y - 3;
-    if (hit.line === null && !held && board) {
+    if (hit.line === null && !held && onBoard(hit.tile)) {
       // Read from in front of it, whichever way you came.
       const front = { x: CHART_TILE.x, y: CHART_TILE.y + 1 };
       const read = () => {
@@ -1487,6 +1486,13 @@ function App() {
         {muted ? "Sound off" : "Sound on"}
       </button>
     </main>
+  );
+}
+
+// The tiles Wren's board covers, where a click reads the chart.
+function onBoard(tile: { x: number; y: number }): boolean {
+  return (
+    Math.abs(tile.x - CHART_TILE.x) <= 2 && tile.y <= CHART_TILE.y && tile.y >= CHART_TILE.y - 3
   );
 }
 

@@ -227,7 +227,10 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
       : (game.hover ?? game.reachableLine());
   // The board stands on its tile, so a visitor behind it is behind it.
   const bodies: { y: number; paint: () => void }[] = [
-    { y: CHART_TILE.y * TILE + 8, paint: () => drawChart(ctx, frame.chart, frame.landing) },
+    {
+      y: CHART_TILE.y * TILE + 8,
+      paint: () => drawChart(ctx, frame.chart, frame.landing, frame.reducedMotion),
+    },
   ];
   for (const shown of game.shown) {
     if (shown.under || shown.where === "pack") continue;
@@ -469,7 +472,12 @@ function chartPicture(): HTMLCanvasElement {
   );
   return chartImage;
 }
-function drawChart(ctx: CanvasRenderingContext2D, pieces: number, landing: number): void {
+function drawChart(
+  ctx: CanvasRenderingContext2D,
+  pieces: number,
+  landing: number,
+  still: boolean,
+): void {
   const left = CHART_LEFT;
   const top = CHART_TOP;
   ctx.fillStyle = "#5b3d22";
@@ -481,7 +489,7 @@ function drawChart(ctx: CanvasRenderingContext2D, pieces: number, landing: numbe
   const picture = chartPicture();
   for (let piece = 0; piece < Math.min(pieces, CHART_CELLS.length); piece++) {
     const cell = CHART_CELLS[piece]!;
-    // The newest piece drops onto the board and settles.
+    // The newest piece drops onto the board and settles. With reduced motion it fades in where it sits.
     const last = piece === pieces - 1 && landing < 1;
     const t = last ? Math.max(0, landing) : 1;
     const sx = cell.x * CELL;
@@ -494,7 +502,7 @@ function drawChart(ctx: CanvasRenderingContext2D, pieces: number, landing: numbe
       CELL,
       CELL,
       left + 2 + sx * INK,
-      top + 2 + sy * INK - Math.round((1 - t) * 10),
+      top + 2 + sy * INK - (still ? 0 : Math.round((1 - t) * 10)),
       CELL * INK,
       CELL * INK,
     );
