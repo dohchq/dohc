@@ -75,8 +75,10 @@ export interface Frame {
   readonly chart: number;
   readonly landing: number;
   // Every crate kept: a light shows west of Gull Rock.
-  // 0 dark, 1 lit, 2 answering the beacon.
+  // 0 dark, 1 lit, 2 answering Gull Rock.
   readonly westLight: 0 | 1 | 2;
+  // When the view turned west, so Wren's reply starts a whole cycle as it arrives.
+  readonly westFrom: number;
   // The open crate's box, drawn with its lid off, and whether a shut one is in hand, so the places it opens show.
   readonly opened: number | null;
   readonly carryingCrate: boolean;
@@ -200,7 +202,7 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     ctx.drawImage(tuft(lean, light), spot.x - 5, spot.y - 7);
   }
   if (frame.westLight)
-    drawWestLight(ctx, now, frame.reducedMotion, frame.westLight === 2, {
+    drawWestLight(ctx, now - frame.westFrom, frame.reducedMotion, frame.westLight === 2, {
       left,
       top,
       width,
@@ -427,7 +429,7 @@ const CHART_PICTURE: readonly string[] = [
   "                                 ",
 ];
 // The second sheet, pinned over the first: the passage west. Gull Rock, a reef half under, the island west of the
-// rock with its light, and Wren's line from the beacon to it.   - Wren's line
+// rock with its light, and Wren's line from Gull Rock to it.   - Wren's line
 const CHART_TWO: readonly string[] = [
   "~       ~       ~       ~       ~",
   "                                 ",
@@ -547,6 +549,7 @@ function drawChart(
 
 // West of Gull Rock, past the edge of the bay: a low island, and a light on it that comes and goes.
 export const WEST_LIGHT = { x: 1 * TILE + 4, y: 24 * TILE + 6 };
+export const REPLY_CYCLE = 3600;
 const REPLY = [
   [0, 300],
   [600, 1500],
@@ -569,7 +572,7 @@ function drawWestLight(
     ctx.fill();
   }
   // Wren's reply is a W, short, long, long, then dark. With reduced motion it holds steady.
-  const t = now % 3600;
+  const t = ((now % REPLY_CYCLE) + REPLY_CYCLE) % REPLY_CYCLE;
   const on = still
     ? 1
     : reply

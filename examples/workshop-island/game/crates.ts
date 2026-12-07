@@ -43,9 +43,28 @@ export const AREAS: Readonly<Record<Area, readonly string[] | null>> = {
   "": null,
 };
 
+// Pieces packed alike are alike: the goal holds if each of its entries fits a different piece packed as that entry's
+// piece was, in any order. Keep in step with keep in operations.js.
+export function matches(
+  crate: Crate,
+  fits: (piece: number, name: string, area: Area) => boolean,
+  used: readonly number[] = [],
+): boolean {
+  const entry = crate.goal[used.length];
+  if (!entry) return true;
+  const [index, name, area] = entry;
+  return crate.pieces.some(
+    ([word], piece) =>
+      word === crate.pieces[index]![0] &&
+      !used.includes(piece) &&
+      fits(piece, name, area) &&
+      matches(crate, fits, [...used, piece]),
+  );
+}
+
 export function holds(island: Island, crate: Crate, pieces: readonly (Thing | undefined)[]) {
-  return crate.goal.every(([index, name, area]) => {
-    const thing = pieces[index];
+  return matches(crate, (piece, name, area) => {
+    const thing = pieces[piece];
     const places = AREAS[area];
     return (
       !!thing &&
@@ -125,11 +144,17 @@ export const CRATES: readonly Crate[] = [
   },
   // Chapter two: each crate's first idea is a law learned in chapter one, and here it costs one change over par.
   {
-    text: "Bring the torch home from Gull Rock.",
+    text: "Get the letter out. Keep the nest.",
     par: 2,
-    pieces: [["torch", "ledge", ["hot"]]],
+    pieces: [
+      ["letter", "nest", ["burns"]],
+      ["nest", "nest", ["burns"]],
+    ],
     gull: "",
-    goal: [[0, "fire", "shore"]],
+    goal: [
+      [0, "map", "shore"],
+      [1, "nest", ""],
+    ],
   },
   {
     text: "Pay the gull one coin. Bring the other home.",
@@ -147,25 +172,30 @@ export const CRATES: readonly Crate[] = [
     ],
   },
   {
-    text: "Bring the lens home from the bay floor.",
-    par: 2,
-    pieces: [["lens", "bay-floor", ["heavy", "shiny"]]],
-    gull: "hungry",
-    goal: [[0, "lens", "shore"]],
-  },
-  {
-    text: "Pay the gull the coin, then feed it the fish.",
+    text: "Again: pay the gull one coin, and bring the other home.",
     par: 2,
     pieces: [
-      ["fish", "nest", ["tasty"]],
       ["coin", "nest", ["shiny"]],
+      ["coin", "nest", ["shiny"]],
+      ["bread", "nest", ["burns", "tasty"]],
       ["nest", "nest", ["burns"]],
     ],
     gull: "hungry",
     goal: [
-      [0, "fish", "ledge"],
+      [0, "coin", "shore"],
       [1, "coin", "ledge"],
     ],
+  },
+  {
+    text: "Pay the gull the coin. It's eating.",
+    par: 2,
+    pieces: [
+      ["coin", "nest", ["shiny"]],
+      ["fish", "nest", ["tasty"]],
+      ["nest", "nest", ["burns"]],
+    ],
+    gull: "fed",
+    goal: [[0, "coin", "ledge"]],
   },
   {
     text: "Put the bread on Gull Rock.",
@@ -254,15 +284,11 @@ export function blocked(island: Island, crate: Crate, box?: Thing): string | nul
     return `This crate packed a ${word} the old way. world.json says otherwise now. Put it back, and it opens.`;
   if (crate.pieces.some(([, where]) => where === "nest") && island.at("nest").length)
     return "The crate wants the nest. Something's in it.";
-  // The crate's own pieces count: a fish it lands on the ledge feeds the gull.
-  const fed = [
-    ...island.at("ledge").map((thing) => thing.word),
-    ...crate.pieces.filter(([, where]) => where === "ledge").map(([word]) => word),
-  ].some((word) => kindOf(island.world, word).flags.tasty);
+  const fed = island.at("ledge").some((thing) => kindOf(island.world, thing.word).flags.tasty);
   if (crate.gull === "fed" && !fed)
     return "The gull's hungry. It'd take what's in here. Feed it first.";
   if (crate.gull === "hungry" && fed)
-    return "The gull's fed. It wouldn't take what's in here. Clear its food off the ledge first.";
+    return "The gull's fed. It wouldn't take what's in here. Write over its food on the ledge first.";
   // Each crate lands settled: nothing where it unpacks may act on what it brings.
   const landed = crate.pieces.map(([word, where], index) => ({
     line: 100_000 + index,

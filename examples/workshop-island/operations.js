@@ -1305,17 +1305,25 @@
       ["nest", "nest"],
       ["map", "nest"],
     ],
-    [["torch", "ledge"]],
+    [
+      ["letter", "nest"],
+      ["nest", "nest"],
+    ],
     [
       ["coin", "nest"],
       ["coin", "nest"],
       ["fish", "nest"],
       ["nest", "nest"],
     ],
-    [["lens", "bay-floor"]],
     [
-      ["fish", "nest"],
       ["coin", "nest"],
+      ["coin", "nest"],
+      ["bread", "nest"],
+      ["nest", "nest"],
+    ],
+    [
+      ["coin", "nest"],
+      ["fish", "nest"],
       ["nest", "nest"],
     ],
     [
@@ -1346,16 +1354,19 @@
       [0, "map", "shore"],
       [2, "ash", ""],
     ],
-    [[0, "fire", "shore"]],
+    [
+      [0, "map", "shore"],
+      [1, "nest", ""],
+    ],
     [
       [0, "coin", "shore"],
       [1, "coin", "ledge"],
     ],
-    [[0, "lens", "shore"]],
     [
-      [0, "fish", "ledge"],
+      [0, "coin", "shore"],
       [1, "coin", "ledge"],
     ],
+    [[0, "coin", "ledge"]],
     [[0, "bread", "ledge"]],
     [[0, "fire", "ledge"]],
   ];
@@ -1363,7 +1374,7 @@
   const AREAS = { shore: SHORES, ledge: ["ledge"], hearth: ["hearth"] };
   // The crates that wait for a fed gull, which would take what they bring, or a hungry one, which takes what they give
   // it. Keep in step with CRATES too.
-  const GULL = ["", "fed", "fed", "fed", "", "", "", "hungry", "hungry", "hungry", "", ""];
+  const GULL = ["", "fed", "fed", "fed", "", "", "", "hungry", "hungry", "fed", "", ""];
   const LAND = ["barrel", "lamp", "bank", "gate", "shelf", "hearth", "board", "beacon"];
   // A kept crate's box and pieces wait here, off the map, for the next crate to reuse their lines, so a season of
   // crates fits in the ledger.
@@ -1418,13 +1429,13 @@
     ];
     if (pieces.some(([, where]) => where === "nest") && things.some((t) => t.place === "nest"))
       return ["nest_taken", "The crate wants the nest. Something's in it."];
-    const fed = at("ledge").some((is) => is.includes("f"));
+    const fed = things.some((thing) => thing.place === "ledge" && flags(thing.word).includes("f"));
     if (GULL[crate - 1] === "fed" && !fed)
       return ["gull_hungry", "The gull's hungry. It'd take what's in here. Feed it first."];
     if (GULL[crate - 1] === "hungry" && fed)
       return [
         "gull_fed",
-        "The gull's fed. It wouldn't take what's in here. Clear its food off the ledge first.",
+        "The gull's fed. It wouldn't take what's in here. Write over its food on the ledge first.",
       ];
     // Each crate lands settled: fire, the wind off the ledge, a heavy thing in the nest, or the draught would act.
     const gateOpen = things.some(
@@ -1509,13 +1520,27 @@
     crateInput(ctx, input, ["crate"]);
     const row = openCrate(ctx, input.crate);
     const pieces = row.pieces.split(" ").map(Number);
-    for (const [index, name, area] of GOALS[input.crate - 1]) {
-      const thing = ctx.db.query('SELECT "word","place" FROM "things" WHERE "line"=?', [
-        pieces[index],
-      ])[0];
-      if (!thing || named(thing.word) !== name || (area && !AREAS[area].includes(thing.place)))
-        ctx.refuse("invalid_input", "This crate's goal doesn't hold yet.");
-    }
+    const packed = PIECES[input.crate - 1];
+    const things = pieces.map(
+      (line) => ctx.db.query('SELECT "word","place" FROM "things" WHERE "line"=?', [line])[0],
+    );
+    // Pieces packed alike are alike: each goal entry takes a different piece packed as its own was, in any order.
+    const holds = (goal, used) =>
+      !goal.length ||
+      packed.some(([word], piece) => {
+        const [index, name, area] = goal[0];
+        const thing = things[piece];
+        return (
+          word === packed[index][0] &&
+          !used.includes(piece) &&
+          !!thing &&
+          named(thing.word) === name &&
+          (!area || AREAS[area].includes(thing.place)) &&
+          holds(goal.slice(1), [...used, piece])
+        );
+      });
+    if (!holds(GOALS[input.crate - 1], []))
+      ctx.refuse("invalid_input", "This crate's goal doesn't hold yet.");
     const lines = Math.max(changeCount(ctx) - row.since, 0);
     ctx.db.execute(
       'UPDATE "crates" SET "lines"=?,"_record_version"="_record_version"+1 WHERE "crate"=?',

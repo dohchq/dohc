@@ -20,6 +20,7 @@ import {
   changesSince,
   crates,
   digest,
+  type Area,
   type CrateCall,
   type Crates,
   type Opened,
@@ -65,6 +66,7 @@ import {
 import type { Island } from "./game/progress.ts";
 import {
   CHART_AT,
+  REPLY_CYCLE,
   WEST_LIGHT,
   chartCell,
   draw,
@@ -334,6 +336,7 @@ function App() {
     tideAfter: 0,
     landing: 0,
     lookWest: 0,
+    westFrom: 0,
     listAfter: 0,
     // The bottle write in flight, and the last one sent, so a frame never sends the same one twice.
     asking: false,
@@ -727,7 +730,7 @@ function App() {
         shelf: state.bottles,
         chart: state.crates?.kept.length ?? 0,
         landing: state.landing ? Math.min(1, (now - state.landing) / KEEP_LANDS) : 1,
-        // Lit once chapter one is kept; once chapter two is, it answers the beacon.
+        // Lit once chapter one is kept; once chapter two is, it answers Gull Rock.
         westLight:
           (state.crates?.kept.length ?? 0) < CHAPTER
             ? 0
@@ -736,6 +739,7 @@ function App() {
                 ? 2
                 : 1
               : 0,
+        westFrom: state.westFrom,
         opened: state.crates?.open ? state.crates.out!.line : null,
         carryingCrate:
           !!state.crates?.out &&
@@ -1008,14 +1012,34 @@ function App() {
         // The lid comes off with a pop, and the pieces wash out where they land.
         audio.current?.sfx("burst");
         shake(0.2);
-        say(CRATE_LINES[out.crate - 1]!.read);
+        const read = CRATE_LINES[out.crate - 1]!.read;
+        say(read, true);
         state.hint = 0;
+        // The view goes to what the crate is about while the keeper reads it, out from under the card.
+        const g = game.current;
+        const spot = now.crate!.pieces[now.crate!.goal[0]![0]]![1];
+        const at = isSpot(spot) && spot !== "pack" ? SPOT_TILES[spot] : null;
+        if (g && at)
+          state.focus = {
+            x: at.x * TILE + 8,
+            y: at.y * TILE + 8,
+            until: g.now + readMs(read),
+            full: true,
+          };
       } else if (out && !out.fair && last.out?.fair) say(CRATE_FORFEIT, true);
       if (now.kept.length > last.kept.length) {
         const done = now.kept.at(-1)!;
-        // Where the goal's piece really ended up, as it was the moment before it was kept.
-        const index = goalOf(done).index;
-        const piece = last.out?.pieces[index] ?? done.pieces[index];
+        // Where the goal's piece really ended up, as it was the moment before it was kept: of the pieces packed alike,
+        // the one that stood where the goal asks.
+        const { index, area } = goalOf(done);
+        const packed = CRATES[done.crate - 1]!.pieces;
+        const opened = last.out?.pieces ?? done.pieces;
+        const piece =
+          opened.find(
+            (line, each) =>
+              packed[each]![0] === packed[index]![0] &&
+              !!AREAS[area]?.includes(state.seen.get(line) ?? ""),
+          ) ?? opened[index];
         const lines = solvedLines(
           done,
           (piece !== undefined && state.seen.get(piece)) || undefined,
@@ -1043,8 +1067,11 @@ function App() {
     // After the last beat, the view turns west, to the light Wren wrote about.
     if (state.lookWest && performance.now() >= state.lookWest) {
       state.lookWest = 0;
-      state.listAfter = performance.now() + WEST_LOOK;
+      const kept = now.kept.length;
+      state.listAfter = performance.now() + westLook(kept);
       lookWest();
+      // Said as well as shown, so the reply reaches a player with reduced motion, or looking away.
+      say(WREN_LAST[kept === CHAPTER ? 0 : 1]!, true);
     }
     if (state.listAfter && performance.now() >= state.listAfter) {
       state.listAfter = 0;
@@ -1118,7 +1145,13 @@ function App() {
 
   function lookWest() {
     const g = game.current;
-    if (g) ui.current.focus = { ...WEST_LIGHT, until: g.now + WEST_LOOK, full: true };
+    if (!g) return;
+    ui.current.westFrom = g.now;
+    ui.current.focus = {
+      ...WEST_LIGHT,
+      until: g.now + westLook(ui.current.crates?.kept.length ?? 0),
+      full: true,
+    };
   }
 
   // The island opens and empties its bottles, and brings, opens and keeps its crates, through the ledger, one write
@@ -1156,7 +1189,7 @@ function App() {
       const lines = CRATE_LINES[out.crate - 1]!;
       const island = g.island;
       const pieces = out.pieces.map((line) => island.line(line));
-      const stuck = lines.stuck?.(pieces, island) ?? lines.wrong?.(pieces, island);
+      const stuck = lines.stuck?.(pieces, island);
       if (stuck) return say(stuck, true);
       const hints = lines.hints;
       say(hints[Math.min(state.hint, hints.length - 1)]!, true);
@@ -1576,7 +1609,7 @@ function App() {
 }
 
 // The piece a crate's goal is about, and the area it asks for.
-function goalOf(done: Opened): { index: number; area: string } {
+function goalOf(done: Opened): { index: number; area: Area } {
   const goal = CRATES[done.crate - 1]!.goal;
   const [index, , area] = goal.find(([, , each]) => AREAS[each]) ?? goal[0]!;
   return { index, area };
@@ -1602,8 +1635,9 @@ function onBoard(tile: { x: number; y: number }): boolean {
 // A kept crate's beat: its piece lands on the chart, then the next crate may wash up.
 const KEEP_LANDS = 900;
 const KEEP_BEAT = 4200;
-// After the sixth beat, how long the view rests on the light west of the rock.
-const WEST_LOOK = 3500;
+// After a chapter's last beat, how long the view rests on the light west of the rock: for Wren's reply, two whole
+// cycles of it, before the list of every crate kept opens over that corner.
+const westLook = (kept: number) => (kept === CHAPTER ? 3500 : 2 * REPLY_CYCLE + 400);
 
 // How long a caption stays up: long enough to read.
 const readMs = (text: string) => Math.max(2600, text.length * 62);
@@ -1697,6 +1731,8 @@ function CrateCard(props: {
 }) {
   const { out, crate, open, kept, blocked } = props.crates;
   const last = kept.at(-1);
+  const [picked, setSheet] = useState<number | null>(null);
+  const sheet = picked ?? (kept.length > CHAPTER ? CHAPTER : 0);
   const mark = (row: Opened) => {
     const par = CRATES[row.crate - 1]!.par;
     return `${changeCount(row.lines ?? 0)}, par ${par}. ${row.fair ? verdict(row.lines ?? 0, par) : "No mark: a shortcut was used."}`;
@@ -1716,25 +1752,24 @@ function CrateCard(props: {
               ? "Chapter one kept"
               : "Wren's chart"}
         </h2>
-        {/* Two sheets: the second is pinned over the first, and the card lists both. */}
-        {[0, CHAPTER]
-          .filter((from) => kept.some((row) => row.crate > from))
-          .map((from) => (
-            <section key={from}>
-              {kept.length > CHAPTER && <h3>{from ? "Sheet two" : "Sheet one"}</h3>}
-              <ol start={from + 1}>
-                {kept
-                  .filter((row) => row.crate > from && row.crate <= from + CHAPTER)
-                  .map((row) => (
-                    <li key={row.crate}>
-                      {CRATE_LINES[row.crate - 1]!.chart}{" "}
-                      <span className="island-bottle-count">{mark(row)}</span>
-                    </li>
-                  ))}
-              </ol>
-            </section>
-          ))}
+        {/* One sheet at a time, so Close stays in view: the second once chapter two has begun. */}
+        {kept.length > CHAPTER && <h3>{sheet ? "Sheet two" : "Sheet one"}</h3>}
+        <ol start={sheet + 1}>
+          {kept
+            .filter((row) => row.crate > sheet && row.crate <= sheet + CHAPTER)
+            .map((row) => (
+              <li key={row.crate}>
+                {CRATE_LINES[row.crate - 1]!.chart}{" "}
+                <span className="island-bottle-count">{mark(row)}</span>
+              </li>
+            ))}
+        </ol>
         <div className="island-card-actions">
+          {kept.length > CHAPTER && (
+            <button type="button" className="quiet" onClick={() => setSheet(sheet ? 0 : CHAPTER)}>
+              {sheet ? "See sheet one" : "See sheet two"}
+            </button>
+          )}
           <button type="button" className="quiet" onClick={props.onClose}>
             Close
           </button>
