@@ -81,9 +81,11 @@ const names = (path) => {
   }
 };
 // A receipt's step times in seconds, and its ten slowest tests, for the history.
+// `steps` holds the gate's steps, such as rust, tests, and desktop; `timings`
+// holds the run's own phases, such as prepare.
 const timesOf = (receipt) => ({
   steps: Object.fromEntries(
-    (receipt?.timings ?? [])
+    [...(receipt?.steps ?? []), ...(receipt?.timings ?? [])]
       .filter((row) => Number.isFinite(row.seconds))
       .map((row) => [row.name, Math.round(row.seconds)]),
   ),
