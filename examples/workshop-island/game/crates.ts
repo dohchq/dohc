@@ -316,7 +316,9 @@ export function crates(
       stop = blocked(island, crate, box);
       if (!stop) next = { op: "unpack", crate: out.crate, line: out.line, world };
     }
-  } else if (!out && done && unstowed) next = { op: "stow", crate: done.crate };
+    // The last crate's pieces stay: its torch is the light Wren's reply answers.
+  } else if (!out && done && unstowed && done.crate < CRATES.length)
+    next = { op: "stow", crate: done.crate };
   else if (bottlesRead && rows.length < CRATES.length)
     next = { op: "tide", crate: rows.length + 1 };
   return { kept, out, crate, open, blocked: stop, next };

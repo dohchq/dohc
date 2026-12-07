@@ -1709,7 +1709,13 @@ function CrateCard(props: {
         role="dialog"
         aria-label="Wren's chart"
       >
-        <h2>{kept.length === CRATES.length ? "Every crate kept" : "Wren's chart"}</h2>
+        <h2>
+          {kept.length === CRATES.length
+            ? "Every crate kept"
+            : kept.length === CHAPTER
+              ? "Chapter one kept"
+              : "Wren's chart"}
+        </h2>
         {/* Two sheets: the second is pinned over the first, and the card lists both. */}
         {[0, CHAPTER]
           .filter((from) => kept.some((row) => row.crate > from))

@@ -1575,6 +1575,13 @@ describe("Workshop Island crates", () => {
     expect(after([piece])).toEqual({ op: "stow", crate: 2 });
     expect(after([{ ...piece, where: "kept" }])).toEqual({ op: "tide", crate: 2 });
     expect(after([])).toEqual({ op: "tide", crate: 2 });
+    // The last crate's torch stays lit on Gull Rock, for the west light to answer.
+    const season = CRATES.map((_, index) => ({
+      ...kept,
+      crate: index + 1,
+      pieces: index === CRATES.length - 1 ? [100] : [],
+    }));
+    expect(crates(new Island([piece], play.rules), season, true, "w").next).toBeNull();
   });
 });
 
