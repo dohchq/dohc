@@ -1,8 +1,9 @@
 use dohc_engine_domain::store::SourceCaptureBounds;
 use dohc_engine_domain::{
-    CreateNamedVersion, DeleteTextFile, HistoryMomentPosition, ListMomentsQuery,
-    MergeTextFileFromVersion, MergeTextFileResult, NoFaults, RenameTextFile,
+    CaptureIngest, CaptureRetire, CreateNamedVersion, DeleteTextFile, HistoryMomentPosition,
+    ListMomentsQuery, MergeTextFileFromVersion, MergeTextFileResult, NoFaults, RenameTextFile,
     RollbackTextFileMutation, VersionKind, VersionedTextStore, WriteText,
+    record_capture_recovery_in_tx, write_history_text_in_tx, write_text_in_tx,
 };
 use dohc_engine_storage::{EngineStore, StorageError, hex_sha256};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -894,6 +895,184 @@ fn day_pages_follow_renames_and_drop_pages_that_sync_touched() {
                 Some(vec![Some(credited.to_owned())])
             ),
         ]
+    );
+}
+
+type DayPage = (
+    String,
+    Option<i64>,
+    Option<i64>,
+    Option<Vec<Option<String>>>,
+);
+
+fn day_pages(store: &mut EngineStore, start_ms: i64) -> Vec<DayPage> {
+    VersionedTextStore::new(store)
+        .history_day_pages(WS, start_ms, 1_000)
+        .expect("day")
+        .into_iter()
+        .map(|page| {
+            (
+                page.path,
+                page.before_byte_length,
+                page.after_byte_length,
+                page.author_jsons,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn day_pages_keep_a_page_deleted_and_brought_back_under_its_object() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    let mut store = EngineStore::open(&db, 1).expect("open");
+    bootstrap(&mut store);
+    let (back_100, back_510) = ("b".repeat(100), "b".repeat(510));
+    let ingest = |text: &str, now_ms| CaptureIngest {
+        workspace_id: WS.to_owned(),
+        version_id: "main".to_owned(),
+        path: "again.md".to_owned(),
+        text: text.to_owned(),
+        metadata_origin: "local-file".to_owned(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms,
+        request_id: None,
+        claim_foreign_head: true,
+    };
+    {
+        let mut vt = VersionedTextStore::new(&mut store);
+        vt.write_text(
+            &write("main", "back.md", &back_100, "back-made", "back", 10),
+            &NO_FAULTS,
+        )
+        .expect("write");
+        vt.delete_text_file(&delete("main", "back.md", "back-deleted", 100), &NO_FAULTS)
+            .expect("delete");
+        // A file saved, removed, and saved again on disk keeps its object.
+        vt.capture_ingest(&ingest("aaaaaaaaaa", 110), &NO_FAULTS)
+            .expect("capture");
+        vt.capture_retire(
+            &CaptureRetire {
+                workspace_id: WS.to_owned(),
+                version_id: "main".to_owned(),
+                path: "again.md".to_owned(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                now_ms: 120,
+                request_id: None,
+                only_if_text_head: false,
+                only_if_capture_origin: false,
+                allow_ydoc_origin: true,
+            },
+            &NO_FAULTS,
+        )
+        .expect("retire");
+        vt.capture_ingest(&ingest(&"a".repeat(410), 130), &NO_FAULTS)
+            .expect("recapture");
+    }
+    let mut restore = write("main", "back.md", &back_100, "back-restored", "back", 140);
+    restore.metadata_origin = "restore".into();
+    store
+        .write_with(&NO_FAULTS, |tx| {
+            write_history_text_in_tx(tx, &restore, "back-deleted")
+        })
+        .expect("restore");
+    VersionedTextStore::new(&mut store)
+        .write_text(
+            &write("main", "back.md", &back_510, "back-grown", "back", 150),
+            &NO_FAULTS,
+        )
+        .expect("grow");
+    assert_eq!(
+        day_pages(&mut store, 50),
+        [
+            ("back.md".into(), Some(100), Some(510), Some(vec![None])),
+            ("again.md".into(), Some(0), Some(410), Some(vec![None])),
+        ]
+    );
+}
+
+#[test]
+fn day_pages_leave_out_kept_typing_from_a_disk_save() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    let mut store = EngineStore::open(&db, 1).expect("open");
+    bootstrap(&mut store);
+    VersionedTextStore::new(&mut store)
+        .write_text(
+            &write("main", "kept.md", &"k".repeat(10), "kept-made", "kept", 10),
+            &NO_FAULTS,
+        )
+        .expect("write");
+    // After a restart, a disk save keeps typing the file never held, credited to whoever typed it.
+    let typist = r#"[{"kind":"human","humanId":"bo"}]"#;
+    store
+        .write_with(&NO_FAULTS, |tx| {
+            let saved = write_text_in_tx(
+                tx,
+                &write(
+                    "main",
+                    "kept.md",
+                    &"k".repeat(420),
+                    "kept-saved",
+                    "kept",
+                    100,
+                ),
+            )?;
+            record_capture_recovery_in_tx(
+                tx,
+                WS,
+                &saved.snapshot,
+                "typing",
+                "state",
+                Some(typist),
+                100,
+            )?;
+            Ok::<_, dohc_engine_domain::DomainError>(())
+        })
+        .expect("save with recovery");
+    VersionedTextStore::new(&mut store)
+        .write_text(
+            &write(
+                "main",
+                "kept.md",
+                &"k".repeat(430),
+                "kept-more",
+                "kept",
+                110,
+            ),
+            &NO_FAULTS,
+        )
+        .expect("save again");
+    assert_eq!(
+        day_pages(&mut store, 50),
+        [("kept.md".into(), Some(10), Some(430), Some(vec![None]))]
+    );
+}
+
+#[test]
+fn day_pages_keep_a_page_whose_delete_was_rolled_back() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    let mut store = EngineStore::open(&db, 1).expect("open");
+    bootstrap(&mut store);
+    let mut vt = VersionedTextStore::new(&mut store);
+    for (text, moment, at) in [
+        ("r".repeat(10), "rb-made", 10),
+        ("r".repeat(420), "rb-grown", 100),
+    ] {
+        vt.write_text(&write("main", "rb.md", &text, moment, "rb", at), &NO_FAULTS)
+            .expect("write");
+    }
+    vt.delete_text_file(&delete("main", "rb.md", "rb-deleted", 110), &NO_FAULTS)
+        .expect("delete");
+    vt.rollback_text_file_mutation(&rollback("main", "rb.md", "rb-deleted"), &NO_FAULTS)
+        .expect("roll back");
+    assert_eq!(
+        day_pages(&mut store, 50),
+        [("rb.md".into(), Some(10), Some(420), Some(vec![None]))]
     );
 }
 

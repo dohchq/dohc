@@ -96,30 +96,32 @@ impl VersionedTextStore<'_> {
             });
         }
         let author = credited_author("m", None);
-        // `+m.moment_id` drops the column's text affinity, so `replication_log_moment` serves
-        // the imported check. Without it SQLite scans the log once per moment.
-        // The last column is NULL for a local moment, 0 for the relay's copy of the local
+        // The ninth column is NULL for a local moment, 0 for the relay's copy of the local
         // moment before it, and 1 for any other imported moment.
         let sql = format!(
             "SELECT m.object_id,m.path,m.operation,COALESCE(m.after_content_kind,'text'), \
              b.byte_length,COALESCE(m.before_present,0),pb.byte_length,{author}, \
-             CASE WHEN EXISTS (SELECT 1 FROM replication_log r \
-                 WHERE r.workspace_id=m.workspace_id AND r.imported=1 \
-                 AND r.op_kind='moment.append' \
-                 AND json_extract(r.payload_json,'$.momentId')=+m.moment_id) \
-             THEN NOT EXISTS (SELECT 1 FROM moments l WHERE l.workspace_id=m.workspace_id \
-                 AND l.moment_order=(SELECT MAX(p.moment_order) FROM moments p \
-                     WHERE p.workspace_id=m.workspace_id AND p.object_id=m.object_id \
-                     AND p.moment_order<m.moment_order) \
-                 AND {relay}) END, \
-             m.moment_order,m.before_blob_sha256,m.after_blob_sha256 \
+             CASE WHEN {imported} THEN NOT {relayed} END, \
+             m.moment_order,m.before_blob_sha256,m.after_blob_sha256,m.metadata_origin \
              FROM moments m INDEXED BY idx_moments_history_time \
              LEFT JOIN blobs b ON b.sha256=m.after_blob_sha256 \
              LEFT JOIN blobs pb ON pb.sha256=m.payload_before_blob_sha256 \
              WHERE m.workspace_id=?1 AND m.version_id='main' \
              AND m.recorded_at_ms>=?2 AND m.recorded_at_ms<?3 \
              ORDER BY m.recorded_at_ms,m.moment_order",
-            relay = relay_copy("l", "m")
+            imported = imported("m"),
+            relayed = relay_of_previous("m"),
+        );
+        // ?2 lists [object, order, later order] gaps in a page's chain of local moments.
+        let synced_between = format!(
+            "SELECT DISTINCT json_extract(g.value,'$[0]') FROM json_each(?2) g \
+             WHERE EXISTS (SELECT 1 FROM moments m \
+             WHERE m.workspace_id=?1 AND m.object_id=json_extract(g.value,'$[0]') \
+             AND m.moment_order>json_extract(g.value,'$[1]') \
+             AND m.moment_order<json_extract(g.value,'$[2]') \
+             AND m.version_id='main' AND {} AND NOT {})",
+            imported("m"),
+            relay_of_previous("m"),
         );
         self.store.read_with(|conn| {
             let mut stmt = conn.prepare(&sql).map_err(DomainError::sql_corrupt)?;
@@ -133,6 +135,15 @@ impl VersionedTextStore<'_> {
             type Link = (i64, Option<String>, Option<String>);
             let mut chains: Vec<Vec<Link>> = Vec::new();
             while let Some(r) = rows.next().map_err(DomainError::sql_corrupt)? {
+                // Kept text is no file change. Over a 10,000-moment day, SQL's `NOT IN` for this
+                // measured about a millisecond slower.
+                let origin = r
+                    .get_ref(12)
+                    .and_then(|origin| Ok(origin.as_str()?))
+                    .map_err(DomainError::sql_corrupt)?;
+                if super::is_capture_recovery_origin(origin) {
+                    continue;
+                }
                 let object_id: String = r.get(0).map_err(DomainError::sql_corrupt)?;
                 match r
                     .get::<_, Option<bool>>(8)
@@ -167,10 +178,12 @@ impl VersionedTextStore<'_> {
                         pages.len() - 1
                     }
                 };
+                let left: Option<String> = r.get(11).map_err(DomainError::sql_corrupt)?;
                 chains[slot].push((
                     r.get(9).map_err(DomainError::sql_corrupt)?,
                     r.get(10).map_err(DomainError::sql_corrupt)?,
-                    r.get(11).map_err(DomainError::sql_corrupt)?,
+                    // A delete records the removed text as its after side but leaves no file.
+                    (operation != "delete").then_some(left).flatten(),
                 ));
                 let page = &mut pages[slot];
                 page.path = r.get(1).map_err(DomainError::sql_corrupt)?;
@@ -186,13 +199,36 @@ impl VersionedTextStore<'_> {
                     }
                 }
             }
-            // Each local moment starts from the text the one before it left. A moment between them
-            // stamped outside the day, such as a synced edit from a clock that runs behind, breaks
-            // that chain, and its bytes would count as this computer's, so the page drops.
+            // Each local moment usually starts from the text the one before it left. Where it
+            // doesn't, a synced moment stamped outside the day, such as an edit from a clock that
+            // runs behind, may sit between them, and its bytes would count as this computer's.
+            // A rolled-back delete breaks the chain too, with nothing synced between, so the page
+            // drops only when a synced moment is there.
+            let mut gaps = Vec::new();
             for (page, mut chain) in pages.iter().zip(chains) {
+                if synced.contains(&page.object_id) {
+                    continue;
+                }
                 chain.sort_unstable_by_key(|link| link.0);
-                if chain.windows(2).any(|pair| pair[1].1 != pair[0].2) {
-                    synced.insert(page.object_id.clone());
+                gaps.extend(
+                    chain
+                        .windows(2)
+                        .filter(|pair| pair[1].1 != pair[0].2)
+                        .map(|pair| serde_json::json!([page.object_id, pair[0].0, pair[1].0])),
+                );
+            }
+            if !gaps.is_empty() {
+                let mut stmt = conn
+                    .prepare(&synced_between)
+                    .map_err(DomainError::sql_corrupt)?;
+                let mut rows = stmt
+                    .query(params![
+                        workspace_id,
+                        serde_json::Value::from(gaps).to_string()
+                    ])
+                    .map_err(DomainError::sql_corrupt)?;
+                while let Some(r) = rows.next().map_err(DomainError::sql_corrupt)? {
+                    synced.insert(r.get(0).map_err(DomainError::sql_corrupt)?);
                 }
             }
             pages.retain(|page| {
@@ -424,6 +460,29 @@ fn text_query(cursor: &HistoryCursor, limit: usize) -> (String, Vec<Box<dyn rusq
     ));
     binds.push(Box::new(limit as i64));
     (sql, binds)
+}
+
+/// `moment` arrived by sync.
+fn imported(moment: &str) -> String {
+    // `+moment_id` drops the column's text affinity, so `replication_log_moment` serves this.
+    // Without it SQLite scans the log once per moment.
+    format!(
+        "EXISTS (SELECT 1 FROM replication_log r WHERE r.workspace_id={moment}.workspace_id \
+         AND r.imported=1 AND r.op_kind='moment.append' \
+         AND json_extract(r.payload_json,'$.momentId')=+{moment}.moment_id)"
+    )
+}
+
+/// `moment` is the relay's copy of the object's moment before it.
+fn relay_of_previous(moment: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM moments l WHERE l.workspace_id={moment}.workspace_id \
+         AND l.moment_order=(SELECT MAX(p.moment_order) FROM moments p \
+             WHERE p.workspace_id={moment}.workspace_id AND p.object_id={moment}.object_id \
+             AND p.moment_order<{moment}.moment_order) \
+         AND {})",
+        relay_copy("l", moment)
+    )
 }
 
 fn relay_copy(local: &str, relay: &str) -> String {
