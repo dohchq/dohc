@@ -81,9 +81,9 @@ const DAY_PAGE_AUTHORS: usize = 8;
 const DAY_PAGE_WINDOW_MS: i64 = 26 * 3_600_000;
 
 impl VersionedTextStore<'_> {
-    /// Main's objects changed on this computer in `[start_ms, end_ms)` whose last path there is
-    /// Markdown. Moments imported by replication are left out; a local settlement keeps the
-    /// author its relay copy credits, as in History.
+    /// Main's objects changed only on this computer in `[start_ms, end_ms)` whose last path is
+    /// Markdown. An object any other imported moment touched in the window is left out; a local
+    /// settlement keeps the author its relay copy credits, as in History.
     pub fn history_day_pages(
         &self,
         workspace_id: &str,
@@ -98,18 +98,27 @@ impl VersionedTextStore<'_> {
         let author = credited_author("m", None);
         // `+m.moment_id` drops the column's text affinity, so `replication_log_moment` serves
         // the imported check. Without it SQLite scans the log once per moment.
+        // The last column is NULL for a local moment, 0 for the relay's copy of the local
+        // moment before it, and 1 for any other imported moment.
         let sql = format!(
             "SELECT m.object_id,m.path,m.operation,COALESCE(m.after_content_kind,'text'), \
-             b.byte_length,COALESCE(m.before_present,0),pb.byte_length,{author} \
+             b.byte_length,COALESCE(m.before_present,0),pb.byte_length,{author}, \
+             CASE WHEN EXISTS (SELECT 1 FROM replication_log r \
+                 WHERE r.workspace_id=m.workspace_id AND r.imported=1 \
+                 AND r.op_kind='moment.append' \
+                 AND json_extract(r.payload_json,'$.momentId')=+m.moment_id) \
+             THEN NOT EXISTS (SELECT 1 FROM moments l WHERE l.workspace_id=m.workspace_id \
+                 AND l.moment_order=(SELECT MAX(p.moment_order) FROM moments p \
+                     WHERE p.workspace_id=m.workspace_id AND p.object_id=m.object_id \
+                     AND p.moment_order<m.moment_order) \
+                 AND {relay}) END \
              FROM moments m INDEXED BY idx_moments_history_time \
              LEFT JOIN blobs b ON b.sha256=m.after_blob_sha256 \
              LEFT JOIN blobs pb ON pb.sha256=m.payload_before_blob_sha256 \
              WHERE m.workspace_id=?1 AND m.version_id='main' \
              AND m.recorded_at_ms>=?2 AND m.recorded_at_ms<?3 \
-             AND NOT EXISTS (SELECT 1 FROM replication_log r WHERE r.workspace_id=m.workspace_id \
-                 AND r.imported=1 AND r.op_kind='moment.append' \
-                 AND json_extract(r.payload_json,'$.momentId')=+m.moment_id) \
-             ORDER BY m.recorded_at_ms,m.moment_order"
+             ORDER BY m.recorded_at_ms,m.moment_order",
+            relay = relay_copy("l", "m")
         );
         self.store.read_with(|conn| {
             let mut stmt = conn.prepare(&sql).map_err(DomainError::sql_corrupt)?;
@@ -118,8 +127,20 @@ impl VersionedTextStore<'_> {
                 .map_err(DomainError::sql_corrupt)?;
             let mut pages: Vec<HistoryDayPage> = Vec::new();
             let mut index = std::collections::HashMap::<String, usize>::new();
+            let mut synced = std::collections::HashSet::<String>::new();
             while let Some(r) = rows.next().map_err(DomainError::sql_corrupt)? {
                 let object_id: String = r.get(0).map_err(DomainError::sql_corrupt)?;
+                match r
+                    .get::<_, Option<bool>>(8)
+                    .map_err(DomainError::sql_corrupt)?
+                {
+                    Some(true) => {
+                        synced.insert(object_id);
+                        continue;
+                    }
+                    Some(false) => continue,
+                    None => {}
+                }
                 let operation: String = r.get(2).map_err(DomainError::sql_corrupt)?;
                 let kind: String = r.get(3).map_err(DomainError::sql_corrupt)?;
                 let after: Option<i64> = r.get(4).map_err(DomainError::sql_corrupt)?;
@@ -156,9 +177,10 @@ impl VersionedTextStore<'_> {
                 }
             }
             pages.retain(|page| {
-                std::path::Path::new(&page.path)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+                !synced.contains(&page.object_id)
+                    && std::path::Path::new(&page.path)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
             });
             Ok(pages)
         })

@@ -762,23 +762,41 @@ fn history_lists_a_relay_record_of_the_change_a_local_save_just_made_once_under_
 }
 
 #[test]
-fn day_pages_follow_renames_and_leave_out_moments_imported_by_sync() {
+fn day_pages_follow_renames_and_drop_pages_that_sync_touched() {
     let scratch = ScratchDir::new().expect("scratch");
     let db = engine_db_path(&scratch).expect("db");
     let mut store = EngineStore::open(&db, 1).expect("open");
     bootstrap(&mut store);
     let body = "a".repeat(400);
     let credited = r#"[{"humanId":"owner","humanName":"Owner","kind":"human"}]"#;
+    let (grown_1, grown_501, grown_502) = ("g".repeat(1), "g".repeat(501), "g".repeat(502));
+    let (collab_10, collab_510, collab_511) = ("c".repeat(10), "c".repeat(510), "c".repeat(511));
     {
         let mut vt = VersionedTextStore::new(&mut store);
         for (path, text, moment, object, at) in [
             ("away.md", body.as_str(), "away-made", "away", 100),
             ("in.txt", "b", "in-made", "in", 110),
             ("synced.md", body.as_str(), "synced-made", "synced", 120),
+            // One byte here, 500 synced in, one more here.
+            ("grown.md", grown_1.as_str(), "grown-1", "grown", 140),
+            ("grown.md", grown_501.as_str(), "grown-500", "grown", 150),
+            ("grown.md", grown_502.as_str(), "grown-2", "grown", 160),
+            ("collab.md", collab_10.as_str(), "collab-1", "collab", 170),
+            ("collab.md", collab_510.as_str(), "collab-bo", "collab", 180),
+            ("collab.md", collab_511.as_str(), "collab-2", "collab", 190),
+            ("gone.md", body.as_str(), "gone-made", "gone", 220),
+            ("moved.md", body.as_str(), "moved-made", "moved", 240),
         ] {
             vt.write_text(&write("main", path, text, moment, object, at), &NO_FAULTS)
                 .expect("write");
         }
+        vt.delete_text_file(&delete("main", "gone.md", "gone-deleted", 230), &NO_FAULTS)
+            .expect("delete gone");
+        vt.rename_text_file(
+            &rename("main", "moved.md", "moved.txt", "moved-away", 250),
+            &NO_FAULTS,
+        )
+        .expect("rename moved");
         vt.rename_text_file(
             &rename("main", "away.md", "away.txt", "away-moved", 200),
             &NO_FAULTS,
@@ -816,12 +834,29 @@ fn day_pages_follow_renames_and_leave_out_moments_imported_by_sync() {
                 [WS],
             )
             .expect("admission");
-            // Another device's write and the relay's copy of this one both arrive by sync.
-            for (seq, moment) in [(0, "synced-made"), (1, "settled-relay")] {
+            tx.execute(
+                "UPDATE moments SET author_json='[{\"kind\":\"human\",\"humanId\":\"bo\"}]' \
+                 WHERE moment_id='collab-bo'",
+                [],
+            )
+            .expect("collaborator");
+            // Another device's or a collaborator's moments, and the relay's copy of this
+            // computer's settlement, all arrive by sync.
+            for (seq, moment) in [
+                "synced-made",
+                "settled-relay",
+                "grown-500",
+                "collab-bo",
+                "gone-deleted",
+                "moved-away",
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 tx.execute(
                     "INSERT INTO replication_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported) \
                      VALUES (?1,'peer',?2,'moment.append',?3,1,1)",
-                    rusqlite::params![WS, seq, format!(r#"{{"momentId":"{moment}"}}"#)],
+                    rusqlite::params![WS, seq as i64, format!(r#"{{"momentId":"{moment}"}}"#)],
                 )
                 .expect("imported");
             }
