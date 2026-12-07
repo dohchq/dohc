@@ -1376,6 +1376,9 @@
   // The crates that wait for a fed gull, which would take what they bring, or a hungry one, which takes what they give
   // it. Keep in step with CRATES too.
   const GULL = ["", "fed", "fed", "fed", "", "", "", "hungry", "hungry", "hungry", "", ""];
+  // The piece of each crate that stays on the map when the rest are stowed, until the next tide: crate 12's torch, lit
+  // on Gull Rock for the west light to answer. Keep in step with CRATES too.
+  const STAYS = [null, null, null, null, null, null, null, null, null, null, null, 0];
   const LAND = ["barrel", "lamp", "bank", "gate", "shelf", "hearth", "board", "beacon"];
   // A kept crate's box and pieces wait here, off the map, for the next crate to reuse their lines, so a season of
   // crates fits in the ledger.
@@ -1484,7 +1487,7 @@
     if (count >= PIECES.length) ctx.refuse("crates_done", "Every crate has come in.");
     if (input.crate !== count + 1)
       ctx.refuse("stale_record", `The next crate is crate ${count + 1}. Refresh the table.`);
-    stowLast(ctx);
+    stowLast(ctx, true);
     const visitor = ctx.db.query('SELECT "place" FROM "things" WHERE "line"=?', [VISITOR])[0];
     const place = (visitor && own(SHORE_OF, visitor.place) && SHORE_OF[visitor.place]) || "beach";
     const [line] = land(ctx, [["crate", place]]);
@@ -1562,13 +1565,15 @@
   };
 
   // The last kept crate's pieces stay where they were solved until its keep's beat has played; then the app stows
-  // them, or the next tide does. A load that finds them out plays the beat it missed.
-  function stowLast(ctx) {
+  // them, but for one that stays, or the next tide stows them all. A load that finds them out plays the beat it missed.
+  function stowLast(ctx, all) {
     const last = ctx.db.query(
-      'SELECT "pieces" FROM "crates" WHERE "lines" IS NOT NULL ORDER BY "crate" DESC LIMIT 1',
+      'SELECT "crate","pieces" FROM "crates" WHERE "lines" IS NOT NULL ORDER BY "crate" DESC LIMIT 1',
       [],
     )[0];
+    const stays = all || !last ? null : STAYS[last.crate - 1];
     const solved = last && last.pieces ? last.pieces.split(" ").map(Number) : [];
+    solved.splice(stays ?? solved.length, 1);
     if (solved.length)
       ctx.db.execute(
         `UPDATE "things" SET "place"=? WHERE "line" IN (${solved.map(() => "?").join(",")})`,

@@ -1314,6 +1314,7 @@ describe("Workshop Island crates", () => {
     );
     expect(listed("GOALS")).toEqual(CRATES.map((crate) => crate.goal));
     expect(listed("GULL")).toEqual(CRATES.map((crate) => crate.gull));
+    expect(listed("STAYS")).toEqual(CRATES.map((crate) => crate.stays ?? null));
     const areas = new Function("SHORES", `return ${source.match(/const AREAS = (\{.*\});/)![1]}`)(
       listed("SHORES"),
     );
@@ -1645,13 +1646,23 @@ describe("Workshop Island crates", () => {
     expect(after([piece])).toEqual({ op: "stow", crate: 2 });
     expect(after([{ ...piece, where: "kept" }])).toEqual({ op: "tide", crate: 2 });
     expect(after([])).toEqual({ op: "tide", crate: 2 });
-    // The last crate's torch stays lit on Gull Rock, for the west light to answer.
+    // The last crate's fish goes like any piece, so a load that finds it out plays the ending it missed. Its torch
+    // stays lit on Gull Rock, for the west light to answer.
     const season = CRATES.map((_, index) => ({
       ...kept,
       crate: index + 1,
-      pieces: index === CRATES.length - 1 ? [100] : [],
+      pieces: index === CRATES.length - 1 ? [100, 101] : [],
     }));
-    expect(crates(new Island([piece], play.rules), season, true, "w").next).toBeNull();
+    const torch = { ...piece, word: "fire", where: "ledge" };
+    const fish = { ...piece, line: 101, word: "fish", where: "ledge" };
+    const ending = (things: (typeof piece)[]) =>
+      crates(new Island(things, play.rules), season, true, "w").next;
+    expect(ending([torch, fish])).toEqual({ op: "stow", crate: CRATES.length });
+    expect(ending([torch, { ...fish, where: "kept" }])).toBeNull();
+    // Crate 11's note says what's on Gull Rock as it opens.
+    const note = CRATE_LINES[10]!.read as (island: Island) => string;
+    expect(note(play.island)).toMatch(/fire is lit/);
+    expect(note(hungry)).toMatch(/fire is out/);
   });
 });
 
@@ -1914,6 +1925,24 @@ describe("Workshop Island crates in the ledger", () => {
     expect(one(`SELECT COUNT(*) AS n FROM "things" WHERE "place"='kept'`).n).toBe(
       most - CRATES[24 % 6]!.pieces.length,
     );
+  });
+
+  it("stows crate 12 but its torch, which the next tide takes", () => {
+    const { db, call, readBottles, skipTo, open, place } = ledger((source) =>
+      source.replace(
+        'const KEPT = "kept";',
+        'const KEPT = "kept"; PIECES.push(PIECES[0]); GOALS.push(GOALS[0]); GULL.push(GULL[0]);',
+      ),
+    );
+    readBottles();
+    skipTo(12);
+    const [torch, fish] = open(12);
+    db.exec(`UPDATE "things" SET "word"='fire', "place"='ledge' WHERE "line"=${torch}`);
+    call("keep", { crate: 12 });
+    expect(call("stow", { crate: 12 })).toEqual({ crate: 12 });
+    expect([place(torch!), place(fish!)]).toEqual(["ledge", "kept"]);
+    call("tide", { crate: 13 });
+    expect(place(torch!)).toBe("kept");
   });
 
   it("forfeits from the app, and the next crate reuses the last one's lines", () => {

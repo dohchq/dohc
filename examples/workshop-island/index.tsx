@@ -325,6 +325,8 @@ function App() {
     crateKey: "",
     crateLog: null as Opened[] | null,
     blocked: null as string | null,
+    // The shut crate is in hand.
+    crateHeld: false,
     // The open crate's wrong move the keeper last named.
     wrong: null as string | null,
     seen: new Map<number, string>(),
@@ -1008,11 +1010,14 @@ function App() {
       const out = now.out;
       const box = out && settled.line(out.line);
       if (out && box && out.crate !== last.out?.crate) say(crateArrives(box.where));
+      // Picked up, the keeper names where it opens.
+      else if (out && !now.open && box?.where === "pack" && !state.crateHeld) say(CRATE_LAND, true);
       else if (out && now.open && !last.open) {
         // The lid comes off with a pop, and the pieces wash out where they land.
         audio.current?.sfx("burst");
         shake(0.2);
-        const read = CRATE_LINES[out.crate - 1]!.read;
+        const note = CRATE_LINES[out.crate - 1]!.read;
+        const read = typeof note === "string" ? note : note(settled);
         say(read, true);
         state.hint = 0;
         // The view goes to what the crate is about while the keeper reads it, out from under the card.
@@ -1085,6 +1090,7 @@ function App() {
       }
     if (now.blocked && now.blocked !== state.blocked) say(now.blocked, true);
     state.blocked = now.blocked;
+    state.crateHeld = !!now.out && settled.line(now.out.line)?.where === "pack";
     const opened = now.open ? now.out : null;
     const wrong = opened
       ? (CRATE_LINES[opened.crate - 1]!.wrong?.(
@@ -1203,8 +1209,8 @@ function App() {
     }
     const kept = state.crates?.kept.length ?? 0;
     if (chapterEnd(kept)) {
-      // The last keep's beat turns the view west itself, once the light is lit.
-      if (performance.now() < state.tideAfter) return;
+      // The last keep's beat turns the view west itself, once the light is lit, and holds it there for the reply.
+      if (performance.now() < state.tideAfter || state.lookWest || state.listAfter) return;
       lookWest();
       return say(WREN_LAST[kept === CHAPTER ? 0 : 1]!, true);
     }

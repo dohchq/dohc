@@ -191,7 +191,8 @@ export const BOTTLE_WAITING = "There's a bottle out there. Write bottle in Thing
 // Wren's chart on the lighthouse, and the pieces tell why the maps burn and where Wren went. Lines follow CRATES in
 // crates.ts, one entry per crate.
 export interface CrateLines {
-  readonly read: string;
+  // Said as it opens, of the island as it opens.
+  readonly read: string | ((island: Island) => string);
   readonly hints: readonly string[];
   // Said once it's kept, with where its piece ended up, like "the beach".
   readonly solved: (where: string) => string | readonly string[];
@@ -363,7 +364,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
   },
   // Chapter two: the second sheet, the passage west. Each first idea is a law that worked in chapter one.
   {
-    read: "A letter in a nest, sealed W. Wren's note: the nest is the gull's. Give it back whole.",
+    read: "A letter in a nest, sealed W. Wren's note: the gull built that nest. Keep it whole.",
     hints: [
       "Look at what holds the letter in.",
       "A word you wrote over, you can write back. A nest too.",
@@ -465,7 +466,8 @@ export const CRATE_LINES: readonly CrateLines[] = [
     chart: "The west island's near shore, and a landing Wren marked.",
   },
   {
-    read: "Bread in a nest. Wren's note: for the gull. Gull Rock's fire is lit up there.",
+    read: (island) =>
+      `Bread in a nest. Wren's note: for the gull. Gull Rock's fire is ${island.at("ledge").some((thing) => island.is(thing, "hot")) ? "lit" : "out"} up there.`,
     hints: [
       "Look at what's beside the bread when it reaches the ledge.",
       "Fire burns what burns beside it. Put Gull Rock's fire out first. It can be lit again.",
