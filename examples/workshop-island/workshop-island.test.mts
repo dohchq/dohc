@@ -1328,11 +1328,16 @@ describe("Workshop Island crates", () => {
   });
 
   it("names the tempting wrong move on the first two crates, and recovers from it", () => {
+    const said = (play: Play, index: number, pieces: readonly number[]) => {
+      const things = pieces.map((line) => play.island.line(line));
+      const lines = CRATE_LINES[index]!;
+      return {
+        wrong: lines.wrong?.(things, play.island) ?? null,
+        h: lines.stuck?.(things, play.island) ?? lines.wrong?.(things, play.island) ?? null,
+      };
+    };
     const wrong = (play: Play, index: number, pieces: readonly number[]) =>
-      CRATE_LINES[index]!.wrong?.(
-        pieces.map((line) => play.island.line(line)),
-        play.island,
-      ) ?? null;
+      said(play, index, pieces).wrong;
     // The key's way out of the nest: a stone cracks it, but stones float now, so it sits in the bay as no map.
     const nest = afterBottles();
     const one = unpack(nest, 0);
@@ -1353,11 +1358,23 @@ describe("Workshop Island crates", () => {
     ledge.rewrite(coin!, "kite");
     expect(ledge.thing(coin!)).toMatchObject({ word: "ash", where: "ledge" });
     expect(wrong(ledge, 1, two.pieces)).toMatch(/burned/);
+    // H, after the keeper has said why, leads back.
+    expect(said(ledge, 1, two.pieces).h).toMatch(/Write over the ash/);
     ledge.rewrite(coin!, "anchor");
     // The par route's first step is no wrong move.
     expect(wrong(ledge, 1, two.pieces)).toBeNull();
     ledge.rewrite(coin!, "coin");
     expect({ holds: two.holds(), changes: two.changes() }).toEqual({ holds: true, changes: 3 });
+    // Ash written by hand with the fire gone from the ledge didn't burn, so the keeper doesn't say it did.
+    const cold = afterBottles();
+    const unlit = unpack(cold, 1);
+    const fire = cold.things.find((thing) => thing.where === "ledge" && thing.word === "fire")!;
+    cold.rewrite(fire.line, "stone").rewrite(unlit.pieces[0]!, "ash");
+    expect(cold.thing(unlit.pieces[0]!)).toMatchObject({ word: "ash", where: "ledge" });
+    expect(said(cold, 1, unlit.pieces)).toEqual({
+      wrong: null,
+      h: expect.stringMatching(/Write over the ash/),
+    });
   });
 
   it("goes over par the obvious way on the later crates", () => {

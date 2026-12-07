@@ -1585,10 +1585,10 @@ const WEST_LOOK = 3500;
 const readMs = (text: string) => Math.max(2600, text.length * 62);
 
 // How far below the middle of the view the chart's board sits, in world pixels. A card that covers the middle of a
-// narrow view puts the board between the card and the caption.
+// narrow view puts the board between the card and the caption, which takes two lines there.
 function boardDrop(card: DOMRect, view: DOMRect, css: number): number {
   if (card.right - view.left < view.width / 2 - 40 * css) return 0;
-  return ((card.bottom - view.top + view.height - 96) / 2 - view.height / 2) / css;
+  return ((card.bottom - view.top + view.height - 120) / 2 - view.height / 2) / css;
 }
 
 const changeCount = (count: number) => `${count} ${count === 1 ? "change" : "changes"}`;

@@ -212,7 +212,7 @@ body {
   }
   /* The view puts the chart's board below this card; a short pane keeps room for it above the caption. */
   .island-chart {
-    max-height: calc(100% - 240px);
+    max-height: calc(100% - 270px);
     overflow-y: auto;
   }
 }
