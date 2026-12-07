@@ -142,10 +142,28 @@ export interface AppClient {
   print?(options?: PrintOptions): Promise<void>;
   notice?(notice: AppNotice): Promise<boolean>;
   openCollection(options: OpenCollectionOptions): Promise<boolean>;
+  /**
+   * The owner's finished work after `after`, once they turn on Work summary in the app's review
+   * card. Passing an arrival's id marks it and everything before it seen.
+   */
+  workSummary?(options: { after: number }): Promise<WorkSummary>;
+  /** Opens the app's review card at its Work summary switch. Needs a click in the app. */
+  openAccess?(): Promise<boolean>;
   dataset(alias: string): AppClient;
   subscribe?(listener: (event: DatasetChangeEvent) => void): () => void;
   close(): void;
 }
+
+export interface WorkArrival {
+  readonly id: number;
+  readonly kind: "page" | "app";
+  readonly by: "person" | "agent";
+  /** The first arrival of this kind by this worker since the switch went on. */
+  readonly first: boolean;
+}
+export type WorkSummary =
+  | { readonly on: false }
+  | { readonly on: true; readonly arrivals: readonly WorkArrival[] };
 
 export interface AppClientOptions {
   readonly invokeTimeoutMs?: number;
@@ -736,6 +754,30 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
           invokeTimeoutMs,
           (value) => typeof value === "boolean",
           { immediate: true },
+        ).then(
+          (value) => value === true,
+          () => false,
+        );
+      },
+      async workSummary({ after }: { after: number }): Promise<WorkSummary> {
+        if (!Number.isSafeInteger(after) || after < 0) throw new AppBackendError(400);
+        return send(
+          { op: "host.workSummary", after },
+          invokeTimeoutMs,
+          (value) =>
+            isRecord(value) &&
+            (value.on === false || (value.on === true && Array.isArray(value.arrivals))),
+          { immediate: true },
+        ) as Promise<WorkSummary>;
+      },
+      openAccess(): Promise<boolean> {
+        return send(
+          { op: "host.openAccess" },
+          invokeTimeoutMs,
+          (value) => typeof value === "boolean",
+          {
+            immediate: true,
+          },
         ).then(
           (value) => value === true,
           () => false,

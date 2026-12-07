@@ -784,6 +784,7 @@ export function SitePreviewPage(props: {
     holdFocus: reviewOpen,
     notices: props.notices,
     onOpenCollection: props.onOpenCollection,
+    onOpenAccess: () => setReviewOpen(true),
     reportError: props.reportError,
   });
   const showPublication = !props.sharedView && site?.authority.kind === "workspace";

@@ -387,6 +387,8 @@ export function createOwnerAppPublicationHandler<
           throw new Error(
             "This app calls outside services with a workspace secret. Share it in the dohc window: open the app and choose Share.",
           );
+        if (candidate.workSummary)
+          throw new Error("This app reads your daily work summary, so it can't be shared.");
         const capabilities = await Promise.all(
           candidate.capabilities.map(async (capability) => {
             if (capability.kind !== "dataset") return capability;

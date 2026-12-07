@@ -361,6 +361,8 @@ export function createOwnerAppPublicationRoutes(options: {
     } catch {
       throw badRequest("Invalid publication candidate.");
     }
+    if (candidate.workSummary)
+      throw badRequest("Apps that read the daily work summary run only on the owner's computer.");
     const creates = candidate.capabilities.some(
       (capability) => capability.kind === "collection-create",
     );

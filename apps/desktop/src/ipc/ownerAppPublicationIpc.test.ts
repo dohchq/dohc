@@ -612,6 +612,23 @@ describe("owner app publication", () => {
     await expect(h.cli("w", prepareInput)).rejects.toThrow("Share it in the dohc window");
   });
 
+  it("refuses to share an app that reads the daily work summary, from any caller", async () => {
+    const h = harness();
+    h.source.set(
+      "app/app.publish.json",
+      Buffer.from(
+        JSON.stringify({
+          entryPath: "index.js",
+          inputs: ["index.js"],
+          packageMap: {},
+          workSummary: true,
+        }),
+      ),
+    );
+    await expect(h.prepare()).rejects.toThrow("can't be shared");
+    await expect(h.cli("w", prepareInput)).rejects.toThrow("can't be shared");
+  });
+
   it("revokes collection access with the current authority revision", async () => {
     const h = withCollection(harness());
     const result = await h.invoke({

@@ -385,6 +385,23 @@ describe("local app publication review", () => {
     ).rejects.toThrow("Approve it in the dohc window");
   });
 
+  it("shows the work summary for review here, and refuses it to the CLI", async () => {
+    const h = harness();
+    vi.mocked(prepareLocalAppPublication).mockResolvedValue({
+      candidate: { ...candidate, workSummary: true },
+      files: [],
+      likelySecrets: [],
+    });
+    await expect(h.prepare()).resolves.toMatchObject({ workSummary: true });
+    await expect(
+      h.handler(
+        { action: "prepareLocal", workspaceId: "w", appRoot: "app" },
+        localOwnerCliCaller("w"),
+        h.operation,
+      ),
+    ).rejects.toThrow("reads your daily work summary. Approve it in the dohc window");
+  });
+
   it("lists local apps without share identities and allows cancellation", async () => {
     const h = harness();
     expect(

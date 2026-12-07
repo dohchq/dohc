@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import {
+  CalendarDays,
   Check,
   Eye,
   Globe,
@@ -27,6 +28,7 @@ import { collectionsRefusalError } from "../ipc/errorWords";
 import { bridge } from "./bridge";
 import { Pill, RetryRow, SectionLabel } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
+import { SwitchControl } from "./settings/SettingRow";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "./workspace/workspaceSession";
 
@@ -216,7 +218,15 @@ function accessOf(capability: AppCapability, approved: readonly AppCapability[] 
   };
 }
 
-function boundaryLineFor(capabilities: readonly AppCapability[]): string {
+function boundaryLineFor(capabilities: readonly AppCapability[], workSummary: boolean): string {
+  const line = boundaryFor(capabilities);
+  if (!workSummary) return line;
+  return capabilities.length
+    ? `${line} It sees a daily work summary.`
+    : "No workspace files. Sees a daily work summary.";
+}
+
+function boundaryFor(capabilities: readonly AppCapability[]): string {
   const capability = capabilities[0];
   if (!capability) {
     return "Cannot read or change workspace files or Collections.";
@@ -234,6 +244,41 @@ function NewMark() {
     <span className="ml-1 inline-block">
       <Pill tone="warning">New</Pill>
     </span>
+  );
+}
+
+export type WorkSummarySwitch = { on: boolean; busy: boolean; onChange(on: boolean): void };
+
+function WorkSummaryRow({ added, control }: { added: boolean; control: WorkSummarySwitch | null }) {
+  const id = useId();
+  return (
+    <div
+      data-testid="app-access-work-summary"
+      className="grid grid-cols-[14px_minmax(0,1fr)_auto] items-start gap-x-2 px-3"
+    >
+      <CalendarDays size={14} aria-hidden className="mt-0.5 text-muted" />
+      <span className="min-w-0 text-[13px]">
+        <span id={id} className="font-medium text-ink">
+          Work summary
+        </span>
+        {added ? <NewMark /> : null}
+        <span className="block text-muted">
+          Each day, whether you or your agent worked on a page or an app. Never which one or what
+          changed.
+        </span>
+      </span>
+      {control ? (
+        <span className="flex items-center gap-2">
+          <SwitchControl
+            label="Work summary"
+            labelledBy={id}
+            checked={control.on}
+            busy={control.busy}
+            onChange={control.onChange}
+          />
+        </span>
+      ) : null}
+    </div>
   );
 }
 
@@ -449,6 +494,9 @@ export function AppAccessSummary({
   external = null,
   approvedExternal = null,
   onServer = false,
+  workSummary = false,
+  approvedWorkSummary = null,
+  workSummarySwitch = null,
   failed,
   failure = null,
   onRetry,
@@ -458,6 +506,12 @@ export function AppAccessSummary({
   external?: readonly AppExternalOperation[] | null;
   approvedExternal?: readonly AppExternalOperation[] | null;
   onServer?: boolean;
+  /** The app asks for the daily work summary. */
+  workSummary?: boolean;
+  /** Whether the approval it is compared with asked for it, or null with nothing to compare. */
+  approvedWorkSummary?: boolean | null;
+  /** The approved app's switch. Only the window shows it. */
+  workSummarySwitch?: WorkSummarySwitch | null;
   failed: boolean;
   failure?: string | null;
   onRetry(): void;
@@ -491,13 +545,16 @@ export function AppAccessSummary({
                   shared={onServer}
                 />
               ))}
+              {workSummary ? (
+                <WorkSummaryRow added={approvedWorkSummary === false} control={workSummarySwitch} />
+              ) : null}
             </div>
             <p
               data-testid="app-access-boundary"
               className="m-0 flex items-start gap-2 border-t border-line px-3 py-2 text-[12px] text-muted"
             >
               <ShieldCheck size={12} aria-hidden className="mt-0.5 shrink-0 text-subtle" />
-              <span className="min-w-0">{boundaryLineFor(capabilities)}</span>
+              <span className="min-w-0">{boundaryLineFor(capabilities, workSummary)}</span>
             </p>
             <p className="m-0 flex items-start gap-2 border-t border-line px-3 py-2 text-[12px] text-muted">
               <Globe size={12} aria-hidden className="mt-0.5 shrink-0 text-subtle" />

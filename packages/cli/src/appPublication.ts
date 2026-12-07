@@ -80,6 +80,8 @@ const localPublication = {
   active: z.boolean(),
   versionId: id,
   external: externalOperations,
+  // Present when the app asks for the daily work summary. on: its owner turned it on in this computer's window.
+  workSummary: z.object({ on: z.boolean() }).strict().optional(),
 };
 const LocalPublicationHistory = z
   .object({
@@ -202,6 +204,7 @@ export const StagedAppSummary = z
     likelySecrets: LikelySecrets,
     collections: z.array(StagedAppCollectionSummary).max(APP_DATASET_MAX_BINDINGS),
     capabilities: z.array(OwnerAppCapability).max(APP_DATASET_MAX_BINDINGS),
+    workSummary: z.literal(true).optional(),
     externalNetwork: z.literal(true),
   })
   .strict();
@@ -230,6 +233,8 @@ const APP_VERIFY_BROKER_OP = z.enum([
   "host.print",
   "host.notice",
   "host.openCollection",
+  "host.workSummary",
+  "host.openAccess",
   "unknown",
 ]);
 const APP_VERIFY_OPERATION_NAME = z.string().regex(/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/);
@@ -733,6 +738,7 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
       likelySecrets: LikelySecrets,
       capabilities: z.array(OwnerAppCapability).max(APP_DATASET_MAX_BINDINGS),
       external: externalOperations,
+      workSummary: z.literal(true).optional(),
       externalNetwork: z.literal(true),
       local: z.literal(true).optional(),
     })

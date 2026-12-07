@@ -62,6 +62,7 @@ import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
 import { createLocalAppStore, type LocalAppStore } from "./localAppStore";
 import type { LocalAppExternal } from "./localAppExternal";
 import { createLocalApps, routeLocalApps } from "./localApps";
+import { createWorkSummaryStore } from "./workSummaryStore";
 import { createLocalPreviewStore } from "./localPreviewStore";
 import {
   createServerDatasetApps,
@@ -1877,6 +1878,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         charge(kind === "dataset" && resourceId ? resourceId : null, bytes),
       maxHistoryBytes: Math.min(64 * 1024 * 1024, Math.floor(maxStoredBytes / 8)),
     });
+    const workSummary = createWorkSummaryStore(db, transaction);
     const appsOver = (store: LocalAppStore, preview: boolean) => {
       const collections = createLocalCollectionApps({
         db,
@@ -2015,6 +2017,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           preview ? undefined : options.external,
           () => (options.collectionsServer?.() ? onServer : null),
           options.datasetPath,
+          preview ? undefined : workSummary,
         ),
       };
     };
@@ -2024,7 +2027,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     apps = main.datasets;
     onServer = main.onServer;
     localApps = routeLocalApps(main.apps, preview.apps);
-    return { ...local, apps: localApps };
+    return { ...local, apps: localApps, workSummary };
   } catch (error) {
     closed = true;
     lifetime.abort();

@@ -9,6 +9,49 @@ import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
+describe("AppAccessSummary work summary", () => {
+  afterEach(cleanup);
+  it("marks the work summary New against an approval without it, and switches it only where offered", async () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <AppAccessSummary
+        capabilities={[]}
+        approved={[]}
+        workSummary
+        approvedWorkSummary={false}
+        failed={false}
+        onRetry={vi.fn()}
+      />,
+    );
+    const row = screen.getByTestId("app-access-work-summary");
+    expect(row.textContent).toContain("Work summary");
+    expect(row.textContent).toContain("New");
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.getByTestId("app-access-boundary").textContent).toBe(
+      "No workspace files. Sees a daily work summary.",
+    );
+    rerender(
+      <AppAccessSummary
+        capabilities={[]}
+        approved={null}
+        workSummary
+        workSummarySwitch={{ on: false, busy: false, onChange }}
+        failed={false}
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("app-access-work-summary").textContent).not.toContain("New");
+    const toggle = screen.getByRole("switch", { name: "Work summary" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await userEvent.click(toggle);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(true);
+    rerender(
+      <AppAccessSummary capabilities={[]} approved={null} failed={false} onRetry={vi.fn()} />,
+    );
+    expect(screen.queryByTestId("app-access-work-summary")).toBeNull();
+  });
+});
+
 describe("AppAccessSummary multi-table wording", () => {
   afterEach(() => {
     cleanup();

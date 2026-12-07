@@ -69,6 +69,8 @@ export function parseMemberAppUpload(bytes: Uint8Array, limits: AppPublicationLi
   }
   if (candidate.external)
     throw badRequest("Apps that call outside services run only on the owner's computer for now.");
+  if (candidate.workSummary)
+    throw badRequest("Apps that read the daily work summary run only on the owner's computer.");
   const sizes = new Map<string, number>();
   for (const file of [...candidate.files, ...candidate.inputs]) {
     if (

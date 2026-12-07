@@ -76,6 +76,7 @@ export function useAppView(options: {
   holdFocus: boolean;
   notices?: AppViewNotices | undefined;
   onOpenCollection?: ((request: AppOpenCollection) => void) | undefined;
+  onOpenAccess?: (() => void) | undefined;
   reportError?: ReportError | undefined;
 }) {
   const { workspaceId, appRoot, versionId, enabled } = options;
@@ -310,6 +311,8 @@ export function useAppView(options: {
       } else if (event.kind === "app-open-collection") {
         // Main sends it only for a press in this app while it has focus, which leaves `focused` as it was.
         if (latest.current.visible && !hasBlockingModal()) latest.current.onOpenCollection?.(event);
+      } else if (event.kind === "app-open-access") {
+        if (latest.current.visible && !hasBlockingModal()) latest.current.onOpenAccess?.();
       } else if (event.kind === "external-link") {
         void openLinkExternally(event.url);
       } else if (event.kind === "shortcut") {

@@ -65,6 +65,8 @@ export interface AppPublicationCandidate {
   files: Array<AppPublicationFile & { contentType: string }>;
   capabilities: Array<AppCollectionCapability | AppDatasetCapability>;
   external?: AppExternalOperation[];
+  /** The app may read its owner's daily work summary once the owner turns it on. */
+  workSummary?: true;
 }
 
 export interface AppCapabilityDiff {
@@ -82,8 +84,8 @@ const exactCapabilityJson = (value: unknown) =>
   );
 
 export function diffAppCapabilities(
-  previous: Pick<AppPublicationCandidate, "capabilities" | "external">,
-  next: Pick<AppPublicationCandidate, "capabilities" | "external">,
+  previous: Pick<AppPublicationCandidate, "capabilities" | "external" | "workSummary">,
+  next: Pick<AppPublicationCandidate, "capabilities" | "external" | "workSummary">,
 ): AppCapabilityDiff {
   const previousDatasets = new Map(
     previous.capabilities.flatMap((capability) =>
@@ -112,7 +114,8 @@ export function diffAppCapabilities(
       !changedDatasetIds.length &&
       exactCapabilityJson(previous.capabilities.filter((cap) => cap.kind !== "dataset")) ===
         exactCapabilityJson(next.capabilities.filter((cap) => cap.kind !== "dataset")) &&
-      exactCapabilityJson(previous.external ?? []) === exactCapabilityJson(next.external ?? []),
+      exactCapabilityJson(previous.external ?? []) === exactCapabilityJson(next.external ?? []) &&
+      previous.workSummary === next.workSummary,
     addedDatasetIds,
     changedDatasetIds,
     addedOperationNames: Object.fromEntries(addedOperations),
@@ -192,8 +195,10 @@ export function parseAppPublicationCandidate(
       "files",
       "capabilities",
     ],
-    ["external"],
+    ["external", "workSummary"],
   );
+  if (row.workSummary !== undefined && row.workSummary !== true)
+    throw new Error("Invalid publication work summary.");
   if (
     !Array.isArray(row.inputs) ||
     row.inputs.length < 1 ||
@@ -324,6 +329,7 @@ export function parseAppPublicationCandidate(
     files,
     capabilities,
     ...(row.external === undefined ? {} : { external: parseAppExternalOperations(row.external) }),
+    ...(row.workSummary ? { workSummary: true as const } : {}),
   };
   if (bytes(JSON.stringify(candidate)) > limits.maxMetadataBytes)
     throw new Error("Publication metadata bound exceeded.");

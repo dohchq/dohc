@@ -182,6 +182,9 @@ interface StoredInProgressStep {
   checkpointSha256?: string;
 }
 
+export const WORK_SUMMARY_WINDOW_ONLY =
+  "This app reads your daily work summary. Approve it in the dohc window: open the app and choose Review.";
+
 interface StoredStageProposal {
   version: 1;
   stageId: string;
@@ -280,6 +283,7 @@ function summarizeStage(proposal: StoredStageProposal): StagedAppSummary {
     likelySecrets: proposal.app.likelySecrets,
     collections,
     capabilities: proposal.app.displayCapabilities,
+    ...(proposal.app.candidate.workSummary ? { workSummary: true } : {}),
     externalNetwork: true,
   });
 }
@@ -1090,6 +1094,8 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
       reviewDigest: string;
       agent?: ApprovalAgent | null;
       signal: AbortSignal;
+      /** False for the CLI and MCP: only the window approves an app that reads the work summary. */
+      fromWindow?: boolean;
     }): Promise<{
       stageId: string;
       publicationId: string;
@@ -1125,6 +1131,8 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
           stageId,
           input.reviewDigest,
         );
+        if (proposal.app.candidate.workSummary && !input.fromWindow)
+          throw new Error(WORK_SUMMARY_WINDOW_ONLY);
         activeStageApprovals.set(lockKey, { stageId, appRoot: proposal.appRoot });
         const dir = stageDirIn(root, stageId);
 

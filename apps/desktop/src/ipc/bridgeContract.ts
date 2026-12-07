@@ -4538,6 +4538,7 @@ export const AppViewEvent = z.discriminatedUnion("kind", [
       detail: appNoticeLine(500).optional(),
     })
     .strict(),
+  z.strictObject({ viewId: AppViewId, kind: z.literal("app-open-access") }),
   z.strictObject({
     viewId: AppViewId,
     kind: z.literal("app-open-collection"),
@@ -4568,6 +4569,20 @@ export const appViewOperations = {
     channel: "desktop:app-view",
     payload: AppViewRequest,
     result: AppViewResult,
+    guard: "active-workspace",
+    scope: "workspace",
+    inactiveMessage:
+      "This app does not belong to this window's workspace. Open it from its workspace.",
+  },
+  // Only the window turns it on: no CLI or MCP route reaches this channel.
+  setAppWorkSummary: {
+    capabilityId: "app.work.summary.set",
+    channel: "desktop:set-app-work-summary",
+    payload: z.strictObject({
+      workspaceId: WORKSPACE_ID,
+      appRoot: z.string().min(1).max(1024),
+      on: z.boolean(),
+    }),
     guard: "active-workspace",
     scope: "workspace",
     inactiveMessage:

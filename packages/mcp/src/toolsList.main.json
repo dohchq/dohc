@@ -4947,6 +4947,8 @@
                             "host.print",
                             "host.notice",
                             "host.openCollection",
+                            "host.workSummary",
+                            "host.openAccess",
                             "unknown"
                           ]
                         },
@@ -5049,6 +5051,8 @@
                                     "host.print",
                                     "host.notice",
                                     "host.openCollection",
+                                    "host.workSummary",
+                                    "host.openAccess",
                                     "unknown"
                                   ]
                                 },
@@ -9482,6 +9486,8 @@
                             "host.print",
                             "host.notice",
                             "host.openCollection",
+                            "host.workSummary",
+                            "host.openAccess",
                             "unknown"
                           ]
                         },
@@ -9584,6 +9590,8 @@
                                     "host.print",
                                     "host.notice",
                                     "host.openCollection",
+                                    "host.workSummary",
+                                    "host.openAccess",
                                     "unknown"
                                   ]
                                 },
@@ -12794,6 +12802,8 @@
                             "host.print",
                             "host.notice",
                             "host.openCollection",
+                            "host.workSummary",
+                            "host.openAccess",
                             "unknown"
                           ]
                         },
@@ -12896,6 +12906,8 @@
                                     "host.print",
                                     "host.notice",
                                     "host.openCollection",
+                                    "host.workSummary",
+                                    "host.openAccess",
                                     "unknown"
                                   ]
                                 },
@@ -16572,6 +16584,8 @@
                             "host.print",
                             "host.notice",
                             "host.openCollection",
+                            "host.workSummary",
+                            "host.openAccess",
                             "unknown"
                           ]
                         },
@@ -16674,6 +16688,8 @@
                                     "host.print",
                                     "host.notice",
                                     "host.openCollection",
+                                    "host.workSummary",
+                                    "host.openAccess",
                                     "unknown"
                                   ]
                                 },

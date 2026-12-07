@@ -10,6 +10,8 @@ export type AppBrokerOp =
   | "host.print"
   | "host.notice"
   | "host.openCollection"
+  | "host.workSummary"
+  | "host.openAccess"
   | "unknown";
 
 export type AppBrokerLocalRejectionReason =
@@ -60,7 +62,17 @@ export interface AppBrokerHostActions {
     request: AppOpenCollectionRequest,
     activation: { activated: boolean },
   ): Promise<boolean>;
+  workSummary?(after: number): Promise<AppWorkSummary>;
+  openAccess?(activation: { activated: boolean }): Promise<boolean>;
 }
+
+/** The owner's finished work since `after`, as the owner allowed in the app's review card. */
+export type AppWorkSummary =
+  | { on: false }
+  | {
+      on: true;
+      arrivals: Array<{ id: number; kind: "page" | "app"; by: "person" | "agent"; first: boolean }>;
+    };
 
 export interface AppOpenCollectionRequest {
   table: string;
@@ -145,7 +157,9 @@ export function attachAppCollectionBroker(
     v === "host.copy" ||
     v === "host.print" ||
     v === "host.notice" ||
-    v === "host.openCollection"
+    v === "host.openCollection" ||
+    v === "host.workSummary" ||
+    v === "host.openAccess"
       ? v
       : "unknown";
   const knownOperation = (v: unknown): string | undefined =>
@@ -435,6 +449,49 @@ export function attachAppCollectionBroker(
         if (owns) noticing = false;
         ids.delete(id);
       }
+      return;
+    }
+    if (body.op === "host.workSummary") {
+      if (keys !== "after,id,op" || !Number.isSafeInteger(body.after) || (body.after as number) < 0)
+        return rejectLocal("invalid_keys", 400);
+      ids.add(id);
+      emit({ kind: "started", id, op });
+      try {
+        const off = { on: false as const };
+        const value = hostActions?.workSummary
+          ? await hostActions.workSummary(body.after as number).catch(() => off)
+          : off;
+        if (closed) return emit({ kind: "aborted", id, op });
+        channel.port1.postMessage({ id, ok: true, value });
+        emit({ kind: "completed", id, op, status: 200, ok: true });
+      } finally {
+        ids.delete(id);
+      }
+      return;
+    }
+    if (body.op === "host.openAccess") {
+      if (keys !== "id,op") return rejectLocal("invalid_keys", 400);
+      const now = Date.now();
+      let accepted = false;
+      emit({ kind: "started", id, op });
+      if (
+        hostActions?.openAccess &&
+        activated &&
+        !openingCollection &&
+        now >= nextCollectionOpenAt
+      ) {
+        openingCollection = true;
+        nextCollectionOpenAt = now + 1000;
+        try {
+          accepted = await hostActions.openAccess({ activated });
+        } catch {
+        } finally {
+          openingCollection = false;
+        }
+      }
+      if (closed) return emit({ kind: "aborted", id, op });
+      channel.port1.postMessage({ id, ok: true, value: accepted === true });
+      emit({ kind: "completed", id, op, status: 200, ok: true });
       return;
     }
     if (body.op === "host.openCollection") {

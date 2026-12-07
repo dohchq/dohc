@@ -1174,3 +1174,42 @@ describe("outside calls in app.publish.json", () => {
     expect((await local(h)).candidate.external?.[0]?.access).toBe("viewers");
   });
 });
+
+describe("the work summary in app.publish.json", () => {
+  const declaration = { entryPath: "main.ts", inputs: ["main.ts"], packageMap: {} };
+  const local = (h: ReturnType<typeof harness>, personal = false) =>
+    prepareLocalAppPublication(
+      { workspaceId: "w", appRoot: "app", versionId: "main" },
+      {
+        adapter: h.adapter,
+        signal: h.controller.signal,
+        assertCurrent() {},
+        deferredWrites: [],
+        compile: h.compile,
+        ...(personal
+          ? { resolveDatasetCapability: () => Promise.reject(new Error("unused")) }
+          : {}),
+      },
+    );
+
+  it("binds the request into what the owner approves", async () => {
+    const h = harness();
+    h.setDeclaration({ ...declaration, workSummary: true });
+    expect((await local(h)).candidate.workSummary).toBe(true);
+  });
+
+  it.each([false, "yes", 1])("refuses %j", async (value) => {
+    const h = harness();
+    h.setDeclaration({ ...declaration, workSummary: value });
+    await expect(local(h)).rejects.toThrow("app/app.publish.json workSummary must be true.");
+  });
+
+  it("refuses a Personal app before compiling it", async () => {
+    const h = harness();
+    h.setDeclaration({ ...declaration, workSummary: true });
+    await expect(local(h, true)).rejects.toThrow(
+      "Personal apps can't read the daily work summary. Only the workspace's owner can approve that.",
+    );
+    expect(h.compile).not.toHaveBeenCalled();
+  });
+});
