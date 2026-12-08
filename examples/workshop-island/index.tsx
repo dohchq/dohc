@@ -1223,7 +1223,7 @@ function App() {
     if (chapterEnd(kept)) {
       // The last keep's beat turns the view west itself, once the light is lit, and holds it there for the reply.
       // A look already under way plays out, so its light and sound stay in step.
-      const looking = g.now < state.westFrom + westLook(kept);
+      const looking = state.westFrom > 0 && g.now < state.westFrom + westLook(kept);
       if (performance.now() < state.tideAfter || state.lookWest || state.listAfter || looking)
         return;
       lookWest();
