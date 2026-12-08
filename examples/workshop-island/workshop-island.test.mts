@@ -12,11 +12,22 @@ import {
   crates,
   holds,
   matches,
+  workTide,
   type Crate,
+  type Heard,
   type Opened,
 } from "./game/crates.ts";
 import { Game } from "./game/game.ts";
-import { CRATE_LINES, enqueue, noticeChange, stepReaction } from "./game/keeper.ts";
+import {
+  CRATE_LINES,
+  WORK_ELSEWHERE,
+  WORK_HANDOVER,
+  broughtBy,
+  enqueue,
+  noticeChange,
+  stepReaction,
+  workWaits,
+} from "./game/keeper.ts";
 import { nextReaction, settle } from "./game/laws.ts";
 import { LANDINGS, SPOT_TILES, findPath, regionAt, type Ground, type Tile } from "./game/map.ts";
 import { Island } from "./game/progress.ts";
@@ -1761,6 +1772,111 @@ describe("Workshop Island crates", () => {
     expect(ending([torch, { ...fish, where: "kept" }])).toBeNull();
     expect(blocked(play.island, CRATES[10]!)).toBeNull();
     expect(blocked(hungry, CRATES[10]!)).toBeNull();
+  });
+});
+
+describe("Workshop Island crates from work", () => {
+  const page = (id: number, first = false) => ({ id, kind: "page", by: "person", first }) as const;
+  const on = (...ids: number[]): Heard => ({ on: true, arrivals: ids.map((id) => page(id)) });
+
+  // The host's work summary as app-kit describes it: a read marks seen every id up to after, but never past the
+  // highest it has handed out, and returns the rest.
+  function summary(ids: number[]) {
+    let waiting = [...ids];
+    let handed = 0;
+    return {
+      read(after: number): Heard {
+        const seen = Math.min(after, handed);
+        waiting = waiting.filter((id) => id > seen);
+        const arrivals = waiting.filter((id) => id > after);
+        handed = Math.max(handed, ...arrivals);
+        return on(...arrivals);
+      },
+      get waiting() {
+        return waiting;
+      },
+    };
+  }
+
+  // The island's loop between keeps: look, then bring a crate for the oldest arrival and mark it seen, unless it
+  // stops between the tide and the mark.
+  function morning(brought: number, host: ReturnType<typeof summary>, crash = false) {
+    const tide = workTide(brought, false, host.read(0));
+    if (tide.do !== "bring") return { brought, tide };
+    if (!crash) host.read(tide.arrival.id);
+    return { brought: brought + 1, tide };
+  }
+
+  it("brings chapter one back to back, and asks nothing of work", () => {
+    for (let brought = 0; brought < CHAPTER; brought++)
+      expect(workTide(brought, false, null)).toEqual({ do: "tide" });
+  });
+
+  it("waits for a second off before it offers the switch", () => {
+    expect(workTide(6, false, null)).toEqual({ do: "look", crate: 7 });
+    expect(workTide(6, false, { on: false, looks: 1 })).toEqual({ do: "look", crate: 7 });
+    expect(workTide(6, false, { on: false, looks: 2 })).toEqual({ do: "switch", crate: 7 });
+    // Off once, then on: no switch, and the crate waits for work.
+    expect(workTide(6, false, on())).toEqual({ do: "wait", crate: 7 });
+  });
+
+  it("brings one crate for each arrival, in season order, oldest arrival first", () => {
+    expect(workTide(6, false, on(4))).toEqual({ do: "bring", crate: 7, arrival: page(4) });
+    const host = summary([1, 2, 3]);
+    let brought = 6;
+    for (const crate of [7, 8, 9]) {
+      const next = morning(brought, host);
+      expect(next.tide).toMatchObject({ do: "bring", crate, arrival: { id: crate - 6 } });
+      brought = next.brought;
+      // While the crate is in, the rest wait offshore and nothing more comes.
+      expect(workTide(brought, true, host.read(0))).toEqual({ do: "in" });
+    }
+    expect(host.waiting).toEqual([]);
+    expect(morning(brought, host).tide).toEqual({ do: "wait", crate: 10 });
+  });
+
+  it("leaves arrivals alone for a crate the table brought", () => {
+    const host = summary([1]);
+    // The table's tide brings crate 7 with no arrival: the island sees a crate in, and marks nothing seen.
+    expect(workTide(7, true, host.read(0))).toEqual({ do: "in" });
+    expect(host.waiting).toEqual([1]);
+    expect(morning(7, host).tide).toMatchObject({ do: "bring", crate: 8, arrival: { id: 1 } });
+  });
+
+  it("loses nothing when it stops between the tide and marking the arrival seen", () => {
+    const host = summary([1, 2]);
+    const crashed = morning(6, host, true);
+    expect(crashed.brought).toBe(7);
+    expect(host.waiting).toEqual([1, 2]);
+    // The arrival that brought crate 7 brings crate 8 too: one crate more, and the second arrival still waits.
+    expect(morning(7, host).tide).toMatchObject({ do: "bring", crate: 8, arrival: { id: 1 } });
+    expect(host.waiting).toEqual([2]);
+  });
+
+  it("brings the last crate, marks its arrival seen, and stops", () => {
+    const host = summary([7, 8]);
+    const last = morning(CRATES.length - 1, host);
+    expect(last.tide).toMatchObject({ do: "bring", crate: CRATES.length, arrival: { id: 7 } });
+    expect(host.waiting).toEqual([8]);
+    expect(workTide(CRATES.length, false, host.read(0))).toEqual({ do: "done" });
+  });
+
+  it("says what brought a crate, and why one hasn't come, in the keeper's short lines", () => {
+    expect(broughtBy(page(1))).toBe("A page you wrote brought this one in.");
+    expect(broughtBy({ id: 2, kind: "app", by: "agent", first: true })).toBe(
+      "An app your agent approved brought this one in. That's a first.",
+    );
+    const lines = [
+      ...workWaits(7, true),
+      ...workWaits(12, false),
+      ...WORK_HANDOVER,
+      ...WORK_ELSEWHERE,
+      ...(["page", "app"] as const).flatMap((kind) =>
+        (["person", "agent"] as const).map((by) => broughtBy({ id: 1, kind, by, first: true })),
+      ),
+    ];
+    for (const line of lines) expect(line.length).toBeLessThan(90);
+    expect(workWaits(7, true).join(" ")).toContain("this workspace");
   });
 });
 

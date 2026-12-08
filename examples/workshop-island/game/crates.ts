@@ -1,3 +1,4 @@
+import type { WorkArrival } from "dohc/app";
 import { nextReaction } from "./laws.ts";
 import type { Island } from "./progress.ts";
 import { ON_LAND, type Thing } from "./types.ts";
@@ -354,4 +355,29 @@ export function crates(
     next = { op: "tide", crate: rows.length + 1 };
   const carried = !!out && !open && island.line(out.line)?.where === "pack";
   return { kept, out, crate, open, carried, blocked: stop, next };
+}
+
+// What the work summary last said: nothing yet, off (and how many looks in a row), or on, with what's waiting.
+export type Heard =
+  | null
+  | { readonly on: false; readonly looks: number }
+  | { readonly on: true; readonly arrivals: readonly WorkArrival[] };
+
+// Chapter one comes back to back. From crate 7, the next crate comes in only for an arrival, the oldest first: work
+// decides when, never which. One off answer may be a tab in the middle of loading, so the switch waits for a second.
+export type WorkTide =
+  | { readonly do: "tide" }
+  | { readonly do: "bring"; readonly crate: number; readonly arrival: WorkArrival }
+  | { readonly do: "look" | "wait" | "switch"; readonly crate: number }
+  | { readonly do: "in" | "done" };
+
+export function workTide(brought: number, crateIn: boolean, heard: Heard): WorkTide {
+  if (brought < CHAPTER) return { do: "tide" };
+  if (brought >= CRATES.length) return { do: "done" };
+  if (crateIn) return { do: "in" };
+  const crate = brought + 1;
+  if (!heard || (!heard.on && heard.looks < 2)) return { do: "look", crate };
+  if (!heard.on) return { do: "switch", crate };
+  const arrival = heard.arrivals[0];
+  return arrival ? { do: "bring", crate, arrival } : { do: "wait", crate };
 }

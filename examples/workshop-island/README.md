@@ -11,6 +11,14 @@ A small night island where what's written is true. Everything the sea brought is
 
 The keeper points at the dohc controls you need: **Things** in the sidebar, then its **History** panel, then this folder's `world.json`.
 
+## Crates from your work
+
+The first six crates come one after another. From crate 7, a crate washes up the morning after you finish work in this workspace: a page that grows, or an app you approve. A day brings at most two crates, or three with a first. At most three wait offshore, and a day without finished work brings none. **Bring in a crate** on the Crates table still brings the next crate at once.
+
+For that, turn on **Work summary** in the island's review card. The island's **Turn on Work summary** button opens it. The island then learns that you worked, whether it was a page or an app, and whether you or an agent did it. It never sees the work itself. Work counts in this workspace only.
+
+An app that reads the work summary runs only in its own tab in the dohc window, on your computer. It can't be shared, sent to the phone, or approved from the CLI or MCP. In any other view, the island waits as if the switch were off.
+
 ## Files
 
 | File | What it holds |

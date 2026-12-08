@@ -21,7 +21,7 @@ import type { Island, Light } from "./progress.ts";
 import type { Shown, Step } from "./scene.ts";
 import { LAND, LINES, kindOf, type Region, type World } from "./world.ts";
 
-// Where an unwritten bottle bobs, in sight of each region's shore.
+// Where an unwritten bottle bobs, and crates wait their turn, in sight of each region's shore.
 const OFFSHORE: Readonly<Record<Region, Tile>> = {
   south: { x: 8, y: 28 },
   yard: { x: 38, y: 11 },
@@ -84,6 +84,8 @@ export interface Frame {
   // The open crate's box, drawn with its lid off, and whether a shut one is in hand, so the places it opens show.
   readonly opened: number | null;
   readonly carryingCrate: boolean;
+  // Crates work has sent that wait their turn offshore.
+  readonly waiting: number;
 }
 
 export function effectsFor(step: Step, now: number): Effect[] {
@@ -311,6 +313,11 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     const at = OFFSHORE[island.region];
     const bob = frame.reducedMotion ? 0 : Math.round(Math.sin(now / 380) * 1.5);
     blit(ctx, sprite("bottle", light), at.x * TILE + 8, at.y * TILE + 8 + bob);
+  }
+  for (let index = 0; index < Math.min(frame.waiting, 3) && !frame.ending; index++) {
+    const at = OFFSHORE[island.region];
+    const bob = frame.reducedMotion ? 0 : Math.round(Math.sin(now / 380 + index * 2) * 1.5);
+    blit(ctx, sprite("crate", light), at.x * TILE + 8 + index * 18, at.y * TILE + 8 + bob);
   }
   drawGull(ctx, game, island, light, now, you);
   // The island's effects sit in its light; a click's mark sits above it, like the labels.
