@@ -1212,32 +1212,36 @@ describe("Collections grouped by App", () => {
     render(
       <Explorer
         {...explorerProps({
-          files: [file("notes.md"), file("Plans/Spring.md")],
-          folders: ["Plans"],
+          files: [file("notes.md"), file("Plans/Spring.md"), file("trip/index.html")],
+          folders: ["Plans", "trip"],
           expandedFolders: ["Plans"],
           pinned: ["notes.md"],
+          appFolders: new Set(["trip"]),
+          apps: apps(),
           onBeginChanges,
         })}
       />,
     );
 
     const source = treeRow("Plans/Spring.md");
-    const pinnedRow = screen.getByTestId("sidebar-pinned-row");
-    const filesHeader = screen.getByTestId("explorer-files-header");
-    const dataTransfer = {
-      effectAllowed: "move",
-      dropEffect: "none",
-      types: [],
-      files: [],
-      setData: vi.fn(),
-    };
-
-    fireEvent.dragStart(source, { dataTransfer });
-    fireEvent.dragOver(pinnedRow, { dataTransfer });
-    fireEvent.drop(pinnedRow, { dataTransfer });
-    fireEvent.dragOver(filesHeader, { dataTransfer });
-    fireEvent.drop(filesHeader, { dataTransfer });
-    fireEvent.dragEnd(source);
+    const targets = [
+      screen.getByTestId("sidebar-pinned-row"),
+      screen.getByTestId("sidebar-app-row"),
+      screen.getByTestId("explorer-files-header"),
+    ];
+    for (const target of targets) {
+      const dataTransfer = {
+        effectAllowed: "move",
+        dropEffect: "none",
+        types: [],
+        files: [],
+        setData: vi.fn(),
+      };
+      fireEvent.dragStart(source, { dataTransfer });
+      fireEvent.dragOver(target, { dataTransfer });
+      fireEvent.drop(target, { dataTransfer });
+      fireEvent.dragEnd(source);
+    }
 
     expect(onBeginChanges).not.toHaveBeenCalled();
   });
