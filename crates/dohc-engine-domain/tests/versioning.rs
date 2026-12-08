@@ -1077,6 +1077,75 @@ fn day_pages_keep_a_page_whose_delete_was_rolled_back() {
 }
 
 #[test]
+fn day_pages_leave_out_a_page_a_peer_grew_between_two_local_deletes() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    let mut store = EngineStore::open(&db, 1).expect("open");
+    bootstrap(&mut store);
+    let (twice_100, twice_510) = ("t".repeat(100), "t".repeat(510));
+    {
+        let mut vt = VersionedTextStore::new(&mut store);
+        vt.write_text(
+            &write("main", "twice.md", &twice_100, "twice-made", "twice", 100),
+            &NO_FAULTS,
+        )
+        .expect("write");
+        vt.delete_text_file(
+            &delete("main", "twice.md", "twice-deleted", 110),
+            &NO_FAULTS,
+        )
+        .expect("delete");
+    }
+    // Another computer, its clock behind this day, restores the page and grows it.
+    let mut restore = write(
+        "main",
+        "twice.md",
+        &twice_100,
+        "twice-restored",
+        "twice",
+        10,
+    );
+    restore.metadata_origin = "restore".into();
+    store
+        .write_with(&NO_FAULTS, |tx| {
+            write_history_text_in_tx(tx, &restore, "twice-deleted")
+        })
+        .expect("restore");
+    {
+        let mut vt = VersionedTextStore::new(&mut store);
+        vt.write_text(
+            &write("main", "twice.md", &twice_510, "twice-grown", "twice", 20),
+            &NO_FAULTS,
+        )
+        .expect("grow");
+        vt.delete_text_file(
+            &delete("main", "twice.md", "twice-deleted-again", 120),
+            &NO_FAULTS,
+        )
+        .expect("delete again");
+        vt.rollback_text_file_mutation(
+            &rollback("main", "twice.md", "twice-deleted-again"),
+            &NO_FAULTS,
+        )
+        .expect("roll back");
+    }
+    store
+        .write_with(&NO_FAULTS, |tx| {
+            for (seq, moment) in ["twice-restored", "twice-grown"].into_iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO replication_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported) \
+                     VALUES (?1,'peer',?2,'moment.append',?3,1,1)",
+                    rusqlite::params![WS, seq as i64, format!(r#"{{"momentId":"{moment}"}}"#)],
+                )
+                .expect("imported");
+            }
+            Ok::<_, StorageError>(())
+        })
+        .expect("sync records");
+    assert_eq!(day_pages(&mut store, 50), Vec::<DayPage>::new());
+}
+
+#[test]
 fn delete_text_file_does_not_affect_sibling_fork() {
     let scratch = ScratchDir::new().expect("scratch");
     let db = engine_db_path(&scratch).expect("db");

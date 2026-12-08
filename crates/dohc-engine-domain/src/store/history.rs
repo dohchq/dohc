@@ -200,10 +200,10 @@ impl VersionedTextStore<'_> {
                 }
             }
             // Each local moment usually starts from the text the one before it left. Where it
-            // doesn't, a synced moment stamped outside the day, such as an edit from a clock that
-            // runs behind, may sit between them, and its bytes would count as this computer's.
-            // A rolled-back delete breaks the chain too, with nothing synced between, so the page
-            // drops only when a synced moment is there.
+            // doesn't, or the one before was a delete, a synced moment stamped outside the day,
+            // such as an edit from a clock that runs behind, may sit between them, and its bytes
+            // would count as this computer's. A rolled-back delete breaks the chain too, with
+            // nothing synced between, so the page drops only when a synced moment is there.
             let mut gaps = Vec::new();
             for (page, mut chain) in pages.iter().zip(chains) {
                 if synced.contains(&page.object_id) {
@@ -213,7 +213,7 @@ impl VersionedTextStore<'_> {
                 gaps.extend(
                     chain
                         .windows(2)
-                        .filter(|pair| pair[1].1 != pair[0].2)
+                        .filter(|pair| pair[0].2.is_none() || pair[1].1 != pair[0].2)
                         .map(|pair| serde_json::json!([page.object_id, pair[0].0, pair[1].0])),
                 );
             }
