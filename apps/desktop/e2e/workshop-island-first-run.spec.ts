@@ -286,8 +286,9 @@ for (const { look, width, name } of LOOKS)
       await stat(
         join(workspace.baseDir, "dohc", "Personal", "workshop-island", "app.publish.json"),
       );
-      await shoot(page, "workshop-island-first-frame");
-      // The canvas paints its night before the island's lines arrive; the prompt waits for them.
+      // No screenshot until the sampler stops: Playwright's screenshot of the window resizes the island's webview to the
+      // whole window for a frame or two, which a player never sees. The sampler takes the first moving frame instead.
+      // The canvas paints its opening scene before the island's lines arrive; the prompt waits for them.
       await expect.poll(() => inApp(startLine), { timeout: 30_000 }).toBe("Press any key");
       const prompted = Date.now();
       const wait = await sampled();
