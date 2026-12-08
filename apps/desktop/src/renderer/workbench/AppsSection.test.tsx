@@ -44,8 +44,6 @@ type HarnessProps = {
   activePath?: string | null;
   pinnedApps?: readonly string[];
   onOpenPath?: (path: string) => void;
-  reveal?: boolean;
-  onRevealed?: () => void;
   onApps?: (apps: WorkspaceApps) => void;
   onLookup?: (lookup: string) => void;
 };
@@ -93,8 +91,6 @@ function Harness(props: HarnessProps) {
       ...apps,
       pinnedApps: props.pinnedApps ?? [],
       onSetPinned: vi.fn(),
-      reveal: props.reveal ?? false,
-      onRevealed: props.onRevealed ?? vi.fn(),
     },
     onPathsChanged: noop,
     onImportFiles: noop,
@@ -115,10 +111,8 @@ function appTitles(seen: WorkspaceApps[]): string[] | null {
   return state?.status === "ready" ? state.apps.map((each) => each.title) : null;
 }
 
-function pinnedRow(root: string): HTMLElement | undefined {
-  return screen
-    .queryAllByTestId("sidebar-pinned-row")
-    .find((row) => row.dataset.pin === siteTabPath(root));
+function appRow(root: string): HTMLElement | undefined {
+  return screen.queryAllByTestId("sidebar-app-row").find((row) => row.dataset.appRoot === root);
 }
 
 function treeRow(path: string): HTMLElement {
@@ -306,28 +300,31 @@ describe("the workspace's Apps read", () => {
 });
 
 describe("Apps in the sidebar", () => {
-  it("lists a pinned App in Pinned by its title once the read settles, and opens it", async () => {
+  it("lists detected and pinned Apps in Apps by title once the read settles, and opens them", async () => {
     const onOpenPath = vi.fn();
     const user = userEvent.setup();
+    bridgeMock.listSites.mockResolvedValueOnce({ sites: [app, docs] });
     render(<Harness pinnedApps={["client-portal"]} onOpenPath={onOpenPath} />);
 
     // Until the read knows the App, its pin shows nothing, not a plain folder.
-    expect(pinnedRow("client-portal")).toBeUndefined();
-    await vi.waitFor(() => expect(pinnedRow("client-portal")).toBeDefined());
-    const row = pinnedRow("client-portal")!;
+    expect(appRow("client-portal")).toBeUndefined();
+    await vi.waitFor(() => expect(appRow("client-portal")).toBeDefined());
+    const row = appRow("client-portal")!;
     expect(row.textContent).toContain("Client Portal");
-    expect(row.querySelector("[data-testid=sidebar-pinned-app-tile]")?.textContent).toBe("C");
-    expect(pinnedRow("docs")).toBeUndefined();
+    expect(row.dataset.pinned).toBe("true");
+    expect(row.querySelector("[data-testid=sidebar-app-tile]")?.textContent).toBe("C");
+    expect(appRow("docs")?.dataset.pinned).toBeUndefined();
+    expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull();
     await user.click(row);
     expect(onOpenPath).toHaveBeenCalledWith(siteTabPath("client-portal"));
   });
 
-  it("marks the pinned App whose tab is open", async () => {
+  it("marks the App whose tab is open", async () => {
     bridgeMock.listSites.mockResolvedValueOnce({ sites: [app, docs] });
     render(<Harness pinnedApps={["client-portal", "docs"]} activePath={siteTabPath("docs")} />);
-    await vi.waitFor(() => expect(pinnedRow("docs")).toBeDefined());
-    expect(pinnedRow("docs")!.getAttribute("aria-current")).toBe("page");
-    expect(pinnedRow("client-portal")!.getAttribute("aria-current")).toBeNull();
+    await vi.waitFor(() => expect(appRow("docs")).toBeDefined());
+    expect(appRow("docs")!.getAttribute("aria-current")).toBe("page");
+    expect(appRow("client-portal")!.getAttribute("aria-current")).toBeNull();
   });
 
   it("opens an App from its folder row, and leaves its source to the chevron", async () => {
@@ -336,29 +333,5 @@ describe("Apps in the sidebar", () => {
     render(<Harness onOpenPath={onOpenPath} />);
     await user.click(treeRow("client-portal"));
     expect(onOpenPath).toHaveBeenCalledExactlyOnceWith(siteTabPath("client-portal"));
-  });
-
-  it("focuses the first App folder for a request to show the Apps, then ends the request", async () => {
-    bridgeMock.listSites.mockResolvedValue({ sites: [app, docs] });
-    const onRevealed = vi.fn();
-    render(<Harness reveal onRevealed={onRevealed} />);
-
-    await vi.waitFor(() => expect(onRevealed).toHaveBeenCalledOnce());
-    expect(document.activeElement).toBe(treeRow("client-portal"));
-  });
-
-  it("waits for the Apps read before it ends a request to show them", async () => {
-    const read = deferred<{ sites: SitePackageInfo[] }>();
-    bridgeMock.listSites.mockReturnValueOnce(read.promise);
-    const onRevealed = vi.fn();
-    render(<Harness reveal onRevealed={onRevealed} />);
-    await Promise.resolve();
-    expect(onRevealed).not.toHaveBeenCalled();
-
-    await act(async () => {
-      read.resolve({ sites: [] });
-      await read.promise;
-    });
-    await vi.waitFor(() => expect(onRevealed).toHaveBeenCalledOnce());
   });
 });

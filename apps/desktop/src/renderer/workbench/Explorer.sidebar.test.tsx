@@ -44,8 +44,6 @@ function apps(overrides: Partial<ExplorerApps> = {}): ExplorerApps {
     retry: vi.fn(),
     pinnedApps: [],
     onSetPinned: vi.fn(),
-    reveal: false,
-    onRevealed: vi.fn(),
     ...overrides,
   };
 }
@@ -316,7 +314,7 @@ describe("Pinned", () => {
     expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull();
   });
 
-  it("pins Apps first, then everything else pinned, once each", () => {
+  it("keeps Pinned to non-app pins while pinned Apps stay in Apps without double-listing", () => {
     render(
       <Explorer
         {...explorerProps({
@@ -326,7 +324,11 @@ describe("Pinned", () => {
       />,
     );
 
-    expect(pinnedLabels()).toEqual(["Trip", "notes", "tasks"]);
+    expect(pinnedLabels()).toEqual(["notes", "tasks"]);
+    const appRows = within(section("Apps")).getAllByTestId("sidebar-app-row");
+    expect(
+      appRows.map((row) => [row.querySelector(".truncate")?.textContent, row.dataset.pinned]),
+    ).toEqual([["Trip", "true"]]);
   });
 
   it("opens a pinned row, and offers Open, Open beside and Unpin from its menu", async () => {
@@ -369,31 +371,6 @@ describe("Pinned", () => {
     expect(props.onOpenFile).not.toHaveBeenCalled();
   });
 
-  it("shows a missing pinned app as removable with Unpin in its menu", async () => {
-    const user = userEvent.setup();
-    const onUnpin = vi.fn();
-    render(
-      <Explorer
-        {...explorerProps({
-          onUnpin,
-          apps: apps({
-            pinnedApps: ["apps/gone"],
-            pinnedAppDetails: [{ root: "apps/gone", label: "gone", missing: true }],
-          }),
-        })}
-      />,
-    );
-
-    const row = within(section("Pinned")).getByTestId("sidebar-pinned-row");
-    expect(row.dataset.missing).toBe("true");
-    fireEvent.contextMenu(row);
-    const menu = await screen.findByTestId("sidebar-pinned-menu");
-    expect(within(menu).queryByTestId("sidebar-pinned-open")).toBeNull();
-    expect(within(menu).queryByTestId("sidebar-pinned-open-beside")).toBeNull();
-    await user.click(within(menu).getByTestId("sidebar-pinned-unpin"));
-    expect(onUnpin).toHaveBeenCalledWith(siteTabPath("apps/gone"));
-  });
-
   it("leaves Search before revealing a clicked pinned folder", async () => {
     const onToggleSearch = vi.fn();
     const props = explorerProps({
@@ -411,6 +388,187 @@ describe("Pinned", () => {
 
     view.rerender(<Explorer {...props} searchView={null} />);
     await waitFor(() => expect(treeRow("Plans").getAttribute("aria-selected")).toBe("true"));
+  });
+});
+
+describe("Apps", () => {
+  const docsApp = { ...app, root: "docs", title: "Docs" } as unknown as SitePackageInfo;
+  const rootApp = { ...app, root: ".", title: "Root App" } as unknown as SitePackageInfo;
+
+  it("keeps a compact Apps header at 0 apps in own workspaces with New app and Workshop Island, and omits Apps in empty share views", async () => {
+    const user = userEvent.setup();
+    const onNewApp = vi.fn();
+    const onAddWorkshopIsland = vi.fn();
+    const props = explorerProps({
+      apps: apps({
+        state: { status: "ready", workspaceId: "workspace-1", apps: [] },
+        onNewApp,
+        onAddWorkshopIsland,
+      }),
+    });
+    const view = render(<Explorer {...props} />);
+    const appsRegion = section("Apps");
+    expect(within(appsRegion).queryAllByTestId("sidebar-app-row")).toEqual([]);
+    await user.click(within(appsRegion).getByRole("button", { name: "New app" }));
+    expect(onNewApp).toHaveBeenCalledOnce();
+    await user.click(within(appsRegion).getByRole("button", { name: "Apps actions" }));
+    await user.click(screen.getByRole("menuitem", { name: "Add Workshop Island" }));
+    expect(onAddWorkshopIsland).toHaveBeenCalledOnce();
+
+    // Once workshop-island exists, Apps actions disappears.
+    view.rerender(<Explorer {...props} folders={[...props.folders, "workshop-island"]} />);
+    expect(within(section("Apps")).queryByRole("button", { name: "Apps actions" })).toBeNull();
+
+    // In a share view with 0 apps, no failed read, and no missing pins, Apps omits itself.
+    view.rerender(<Explorer {...props} shareView={{ granterEmail: "owner@example.com" }} />);
+    expect(screen.queryByRole("region", { name: "Apps" })).toBeNull();
+  });
+
+  it("starts expanded, keeps pinned and active apps when collapsed, and resets on workspace switch", async () => {
+    const user = userEvent.setup();
+    const budgetApp = { ...app, root: "budget", title: "Budget" } as unknown as SitePackageInfo;
+    const props = explorerProps({
+      ...activeTab(siteTabPath("docs")),
+      apps: apps({
+        state: { status: "ready", workspaceId: "workspace-1", apps: [budgetApp, docsApp, app] },
+        pinnedApps: ["trip"],
+      }),
+    });
+    const view = render(<Explorer {...props} />);
+    const titles = () =>
+      within(section("Apps"))
+        .getAllByTestId("sidebar-app-row")
+        .map((row) => row.querySelector(".truncate")?.textContent ?? "");
+    expect(titles()).toEqual(["Trip", "Budget", "Docs"]);
+
+    const toggle = within(section("Apps")).getByRole("button", { name: "Apps" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await user.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(titles()).toEqual(["Trip", "Docs"]);
+
+    view.rerender(
+      <Explorer
+        {...props}
+        workspaceId="workspace-2"
+        apps={apps({
+          state: { status: "ready", workspaceId: "workspace-2", apps: [budgetApp, docsApp, app] },
+          pinnedApps: ["trip"],
+        })}
+      />,
+    );
+    expect(
+      within(section("Apps")).getByRole("button", { name: "Apps" }).getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(titles()).toEqual(["Trip", "Budget", "Docs"]);
+  });
+
+  it("preserves loading and missing pinned apps, and keeps pinned apps alongside RetryRow on failure", async () => {
+    const user = userEvent.setup();
+    const onUnpin = vi.fn();
+    const retry = vi.fn();
+    const view = render(
+      <Explorer
+        {...explorerProps({
+          onUnpin,
+          apps: apps({
+            state: { status: "failed", workspaceId: "workspace-1" },
+            retry,
+            pinnedApps: ["apps/gone", "trip"],
+            pinnedAppDetails: [
+              { root: "apps/gone", label: "gone", missing: true },
+              { root: "trip", label: "Trip", missing: false },
+            ],
+          }),
+        })}
+      />,
+    );
+
+    const appsRegion = section("Apps");
+    expect(within(appsRegion).getByTestId("sites-failed")).toBeTruthy();
+    await user.click(within(appsRegion).getByRole("button", { name: "Try again" }));
+    expect(retry).toHaveBeenCalledOnce();
+
+    const rows = within(appsRegion).getAllByTestId("sidebar-app-row");
+    expect(rows.map((row) => [row.dataset.appRoot, row.dataset.missing])).toEqual([
+      ["apps/gone", "true"],
+      ["trip", undefined],
+    ]);
+    fireEvent.contextMenu(rows[0]!);
+    const menu = await screen.findByTestId("sidebar-apps-menu");
+    expect(within(menu).queryByTestId("sidebar-apps-open")).toBeNull();
+    expect(within(menu).queryByTestId("sidebar-apps-open-beside")).toBeNull();
+    await user.click(within(menu).getByTestId("sidebar-apps-unpin"));
+    expect(onUnpin).toHaveBeenCalledWith(siteTabPath("apps/gone"));
+
+    view.unmount();
+  });
+
+  it("uses main's authoritative menu without leaking tree multiselection, and exits Search on Show source", async () => {
+    const user = userEvent.setup();
+    const onToggleSearch = vi.fn();
+    const props = explorerProps({ onToggleSearch });
+    const view = render(<Explorer {...props} />);
+
+    // Select two items in the tree, including the app folder "trip".
+    fireEvent.click(treeRow("notes.md"));
+    fireEvent.click(treeRow("trip"), { ctrlKey: true });
+
+    // Right-click "Trip" in the Apps section — must open single-item home-object menu, not multi-select.
+    const tripAppRow = within(section("Apps")).getByTestId("sidebar-app-row");
+    fireEvent.contextMenu(tripAppRow);
+    await waitFor(() => expect(bridge.readExplorerMenu).toHaveBeenCalledOnce());
+    expect(bridge.readExplorerMenu).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: "folder",
+        path: "trip",
+        surface: "home-object",
+        object: "app",
+      }),
+    );
+    expect(bridge.readExplorerMenu.mock.calls[0]![0]).not.toHaveProperty("paths");
+    await screen.findByTestId("explorer-menu-item-show-source");
+    await user.keyboard("{Escape}");
+
+    // Open again while Search is active and pick Show source — must exit Search and reveal in tree.
+    view.rerender(<Explorer {...props} searchView={<p data-testid="search-stub">Search</p>} />);
+    fireEvent.contextMenu(within(section("Apps")).getByTestId("sidebar-app-row"));
+    await waitFor(() => expect(bridge.readExplorerMenu).toHaveBeenCalledTimes(2));
+    const showSource = await screen.findByTestId("explorer-menu-item-show-source");
+    await user.click(showSource);
+    expect(onToggleSearch).toHaveBeenCalledOnce();
+    expect(props.onSetFolderExpanded).toHaveBeenCalledWith("trip", true);
+    view.rerender(<Explorer {...props} searchView={null} />);
+    await waitFor(() => expect(treeRow("trip").getAttribute("aria-selected")).toBe("true"));
+  });
+
+  it("limits root apps ('.') to Open, Open beside, and Pin/Unpin without calling main's folder menu", async () => {
+    const user = userEvent.setup();
+    const onSetPinned = vi.fn();
+    const onOpenBeside = vi.fn();
+    render(
+      <Explorer
+        {...explorerProps({
+          onOpenBeside,
+          apps: apps({
+            state: { status: "ready", workspaceId: "workspace-1", apps: [rootApp] },
+            onSetPinned,
+          }),
+        })}
+      />,
+    );
+
+    const row = within(section("Apps")).getByTestId("sidebar-app-row");
+    fireEvent.contextMenu(row);
+    const menu = await screen.findByTestId("sidebar-apps-menu");
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Open", "Open beside", "Pin"]);
+    expect(bridge.readExplorerMenu).not.toHaveBeenCalled();
+    await user.click(within(menu).getByTestId("sidebar-apps-pin"));
+    expect(onSetPinned).toHaveBeenCalledWith(".", true);
   });
 });
 

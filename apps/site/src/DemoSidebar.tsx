@@ -140,8 +140,6 @@ export function DemoSidebar(props: {
       retry: noop,
       pinnedApps: props.pinnedApps,
       onSetPinned: props.onSetAppPinned,
-      reveal: false,
-      onRevealed: noop,
     }),
     [props.onSetAppPinned, props.pinnedApps],
   );

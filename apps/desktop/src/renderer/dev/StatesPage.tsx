@@ -7083,8 +7083,6 @@ const HOME_APPS: ExplorerApps = {
   retry: noop,
   pinnedApps: ["trip-planner"],
   onSetPinned: noop,
-  reveal: false,
-  onRevealed: noop,
 };
 
 const HOME_NO_APPS: ExplorerApps = {

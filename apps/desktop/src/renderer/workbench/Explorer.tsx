@@ -112,7 +112,7 @@ import {
   type HomeLookup,
   type HomeRowModel,
 } from "./explorerHomeModel";
-import { CollectionsBand, PinnedSection, SectionActions, SidebarNav } from "./SidebarSections";
+import { AppsSection, CollectionsBand, PinnedSection, SidebarNav } from "./SidebarSections";
 import { TARGET_FLASH_MS } from "./landOnMessage";
 import { ipcErrorMessage } from "../ipcError";
 import { fileManagerName } from "../../workspaces/explorerMenu";
@@ -1989,19 +1989,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     done();
   }, [fileByPath, focusRow, isFolderPath, onRevealed, renderIndexByPath, reveal, searching]);
 
-  // A request to show the workspace's Apps focuses the first App's row once
-  // the Apps read settles, then ends.
-  const appsReveal = props.apps?.reveal ?? false;
-  const appsSettled = props.apps !== undefined && props.apps.state.status !== "loading";
-  const onAppsRevealed = props.apps?.onRevealed;
-  const appFolders = props.appFolders;
-  useEffect(() => {
-    if (!appsReveal || !appsSettled) return;
-    const first = rows.find((row) => row.isFolder && appFolders?.has(row.fullPath));
-    if (first) focusRow(first.fullPath);
-    onAppsRevealed?.();
-  }, [appFolders, appsReveal, appsSettled, focusRow, onAppsRevealed, rows]);
-
   // Selects these paths in the tree, opening the folders that hold them.
   const showInTree = useCallback(
     (paths: readonly string[]) => {
@@ -2060,6 +2047,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     () => pinnedRows(props.apps?.pinnedApps ?? [], props.pinned, pinnedLookup),
     [pinnedLookup, props.apps?.pinnedApps, props.pinned],
   );
+  const pinnedAppRows = useMemo(() => pinned.filter((row) => row.glyph?.glyph === "app"), [pinned]);
+  const pinnedNonApps = useMemo(() => pinned.filter((row) => row.glyph?.glyph !== "app"), [pinned]);
   // A pinned folder opens nothing, so it returns from Search if needed and
   // shows its row in the tree, open.
   const onToggleSearch = props.onToggleSearch;
@@ -2238,7 +2227,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     ) => {
       const selected = selectionRef.current;
       const many =
-        path !== undefined && selected.size > 1 && selected.has(path) ? [...selected] : undefined;
+        surface === "files" && path !== undefined && selected.size > 1 && selected.has(path)
+          ? [...selected]
+          : undefined;
       const pinPath =
         !many && dataCollection
           ? transactionalCollectionTabPath(dataCollection.datasetPath, dataCollection.tableId)
@@ -2261,8 +2252,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           testId: "explorer-menu-item-show-source",
           icon: <Code2 size={14} aria-hidden />,
           onSelect: () => {
+            if (searching) onToggleSearch?.();
             if (!expandedSetRef.current.has(path)) onSetFolderExpanded(path, true);
-            focusRow(path);
+            showInTree([path]);
           },
         });
       }
@@ -2369,8 +2361,16 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       onOpenBeside,
       onSetFolderExpanded,
       onShareIntent,
+      onToggleSearch,
+      searching,
+      showInTree,
       workspaceId,
     ],
+  );
+  const onAppFolderMenu = useCallback(
+    (root: string, at: { x: number; y: number }, keyboard: boolean) =>
+      openMenu("folder", root, at, keyboard, "home-object"),
+    [openMenu],
   );
 
   const closeMenu = useCallback(() => {
@@ -3143,14 +3143,14 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
 
   const addIsland = props.apps?.onAddWorkshopIsland;
   const islandName = (path: string) => path.toLowerCase() === ISLAND_APP_ROOT;
-  const workspaceActions =
+  const addWorkshopIsland =
     addIsland &&
     props.listed &&
     !props.shareView &&
     !projected.files.some(({ path }) => islandName(path)) &&
     !projected.folders.some(islandName)
-      ? [{ id: "add-workshop-island", label: "Add Workshop Island", onSelect: addIsland }]
-      : null;
+      ? addIsland
+      : undefined;
 
   const empty = renderItems.length === 0;
   const onOpenSharing =
@@ -3167,18 +3167,37 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         onOpenSharing={onOpenSharing}
         hasConflict={props.hasConflict ?? false}
       />
-      <PinnedSection
-        rows={pinned}
-        activeTab={activeTab}
-        onOpen={openPinned}
-        onOpenBeside={onOpenBeside}
-        onUnpin={props.onUnpin}
-      />
-      {props.chatsSection}
+      <div
+        data-testid="sidebar-upper-sections"
+        className="flex min-h-0 max-h-[55%] shrink flex-col overflow-y-auto"
+      >
+        <PinnedSection
+          rows={pinnedNonApps}
+          activeTab={activeTab}
+          onOpen={openPinned}
+          onOpenBeside={onOpenBeside}
+          onUnpin={props.onUnpin}
+        />
+        {props.apps ? (
+          <AppsSection
+            workspaceId={workspaceId}
+            apps={props.apps}
+            pinnedRows={pinnedAppRows}
+            activeTab={activeTab}
+            shareView={Boolean(props.shareView)}
+            addWorkshopIsland={addWorkshopIsland}
+            onOpen={openTabPath}
+            onOpenBeside={onOpenBeside}
+            onUnpin={props.onUnpin}
+            onFolderMenu={onAppFolderMenu}
+          />
+        ) : null}
+        {props.chatsSection}
+      </div>
       <section
         data-testid="explorer-files-section"
         aria-labelledby={workspaceHeadingId}
-        className="flex min-h-0 flex-1 flex-col pt-1"
+        className="flex min-h-[180px] flex-1 flex-col pt-1"
       >
         <header
           data-testid="explorer-files-header"
@@ -3224,13 +3243,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
               >
                 <FolderPlus size={13} aria-hidden />
               </SectionActionButton>
-            ) : null}
-            {!searching && workspaceActions ? (
-              <SectionActions
-                label="Workspace actions"
-                testId="explorer-workspace-actions"
-                items={workspaceActions}
-              />
             ) : null}
           </div>
         </header>

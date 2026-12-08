@@ -1,11 +1,13 @@
 import { Tooltip, useTooltip } from "@dohc/collection-views/tooltip";
 import {
+  ChevronDown,
   ChevronRight,
   Folder,
   History,
   House,
   Laptop,
   MoreHorizontal,
+  Pin,
   PinOff,
   Plus,
   Share2,
@@ -14,6 +16,7 @@ import {
 import {
   memo,
   useCallback,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -34,13 +37,19 @@ import { RetryRow, ROW_PRESS, SecondaryButton } from "../ui/controls";
 import { isContextMenuKey } from "../ui/keys";
 import { MENU_SEPARATOR, Menu, type MenuEntry } from "../ui/Menu";
 import { middleClick } from "../ui/middleClick";
+import { AppMarks, type ExplorerApps } from "./AppsSection";
 import { NavRow } from "./ChatNavRow";
 import type { ExplorerProps } from "./Explorer";
-import { collectionRows, type HomeGlyph, type HomeRowModel } from "./explorerHomeModel";
+import {
+  appRootFromPin,
+  collectionRows,
+  type HomeGlyph,
+  type HomeRowModel,
+} from "./explorerHomeModel";
 import { navigateTree, type FlatRow } from "./file-tree-nav";
 import { pinnedAppInitial } from "./pinnedApps";
 import { TabGlyph } from "./tabGlyph";
-import { HISTORY_TAB_PATH, HOME_TAB_PATH, SHARING_TAB_PATH } from "./workbenchState";
+import { HISTORY_TAB_PATH, HOME_TAB_PATH, SHARING_TAB_PATH, siteTabPath } from "./workbenchState";
 
 // The parts of the sidebar above and beside the workspace tree: the rows
 // that open dohc's own pages, Pinned, and the Collections band.
@@ -138,7 +147,51 @@ function RowGlyph({ glyph, tone }: { glyph: HomeGlyph; tone: string }) {
   return <TabGlyph glyph={glyph.glyph} icon={glyph.icon} size={GLYPH_SIZE} className={tone} />;
 }
 
-type PinnedMenu = { key: string; at: { x: number; y: number }; keyboard: boolean };
+type LocalRowMenu = { key: string; at: { x: number; y: number }; keyboard: boolean };
+
+function localMenuItems(opts: {
+  prefix: string;
+  open: string | null;
+  canOpen: boolean;
+  onOpen: () => void;
+  onOpenBeside?: (path: string) => void;
+  onPin?: () => void;
+  onUnpin?: () => void;
+}): MenuEntry[] {
+  const items: MenuEntry[] = [];
+  if (opts.canOpen)
+    items.push({ id: "open", label: "Open", testId: `${opts.prefix}-open`, onSelect: opts.onOpen });
+  if (opts.open !== null && opts.onOpenBeside) {
+    const path = opts.open;
+    items.push({
+      id: "open-beside",
+      label: "Open beside",
+      testId: `${opts.prefix}-open-beside`,
+      onSelect: () => opts.onOpenBeside!(path),
+    });
+  }
+  if (opts.onUnpin || opts.onPin) {
+    if (items.length > 0) items.push(MENU_SEPARATOR);
+    items.push(
+      opts.onUnpin
+        ? {
+            id: "unpin",
+            label: "Unpin",
+            testId: `${opts.prefix}-unpin`,
+            icon: <PinOff size={14} aria-hidden />,
+            onSelect: opts.onUnpin,
+          }
+        : {
+            id: "pin",
+            label: "Pin",
+            testId: `${opts.prefix}-pin`,
+            icon: <Pin size={14} aria-hidden />,
+            onSelect: opts.onPin!,
+          },
+    );
+  }
+  return items;
+}
 
 export function PinnedSection(props: {
   rows: readonly HomeRowModel[];
@@ -147,51 +200,27 @@ export function PinnedSection(props: {
   onOpenBeside?: (path: string) => void;
   onUnpin?: (pin: string) => void;
 }) {
-  const [menu, setMenu] = useState<PinnedMenu | null>(null);
+  const [menu, setMenu] = useState<LocalRowMenu | null>(null);
   const menuRow = menu ? props.rows.find((row) => row.key === menu.key) : undefined;
   if (props.rows.length === 0) return null;
-  const items: MenuEntry[] = [];
-  if (menuRow) {
-    const { onOpenBeside, onUnpin } = props;
-    const canOpen = menuRow.open !== null || menuRow.menu !== null;
-    if (canOpen) {
-      items.push({
-        id: "open",
-        label: "Open",
-        testId: "sidebar-pinned-open",
-        onSelect: () => props.onOpen(menuRow),
-      });
-    }
-    if (menuRow.open !== null && onOpenBeside) {
-      const open = menuRow.open;
-      items.push({
-        id: "open-beside",
-        label: "Open beside",
-        testId: "sidebar-pinned-open-beside",
-        onSelect: () => onOpenBeside(open),
-      });
-    }
-    if (menuRow.pin !== undefined && onUnpin) {
-      const pin = menuRow.pin;
-      if (items.length > 0) items.push(MENU_SEPARATOR);
-      items.push({
-        id: "unpin",
-        label: "Unpin",
-        testId: "sidebar-pinned-unpin",
-        icon: <PinOff size={14} aria-hidden />,
-        onSelect: () => onUnpin(pin),
-      });
-    }
-  }
+  const items = menuRow
+    ? localMenuItems({
+        prefix: "sidebar-pinned",
+        open: menuRow.open,
+        canOpen: menuRow.open !== null || menuRow.menu !== null,
+        onOpen: () => props.onOpen(menuRow),
+        onOpenBeside: props.onOpenBeside,
+        onUnpin:
+          menuRow.pin !== undefined && props.onUnpin
+            ? () => props.onUnpin!(menuRow.pin!)
+            : undefined,
+      })
+    : [];
   return (
     <section aria-label="Pinned" data-testid="sidebar-pinned" className="shrink-0 px-1 pt-1">
       <h3 className={`m-0 ${HEADING}`}>Pinned</h3>
       <div className="max-h-[168px] overflow-y-auto">
         {props.rows.map((row) => {
-          const app =
-            row.glyph?.glyph === "app"
-              ? (row.menu?.path ?? (row.pin ? row.pin : row.label))
-              : undefined;
           const missing = Boolean(row.unavailable);
           return (
             <NavRow
@@ -208,19 +237,7 @@ export function PinnedSection(props: {
               title={missing ? `${row.label}\n${row.unavailable}` : (row.menu?.path ?? row.label)}
               active={row.open !== null && row.open === props.activeTab}
               className={`rounded-md ${ROW_PRESS}`}
-              icon={
-                app !== undefined ? (
-                  <span
-                    aria-hidden
-                    data-testid="sidebar-pinned-app-tile"
-                    className={`grid size-4 shrink-0 place-items-center rounded-[4px] text-[10px] font-semibold leading-none ${missing ? "bg-hover text-subtle" : appTileHue(app)}`}
-                  >
-                    {pinnedAppInitial(row.label)}
-                  </span>
-                ) : row.glyph ? (
-                  <RowGlyph glyph={row.glyph} tone="text-subtle" />
-                ) : null
-              }
+              icon={row.glyph ? <RowGlyph glyph={row.glyph} tone="text-subtle" /> : null}
               onClick={() => {
                 if (row.open !== null || row.menu !== null) props.onOpen(row);
               }}
@@ -242,6 +259,194 @@ export function PinnedSection(props: {
             if (!open) setMenu(null);
           }}
           menuTestId="sidebar-pinned-menu"
+        />
+      ) : null}
+    </section>
+  );
+}
+
+export function AppsSection(props: {
+  workspaceId: string;
+  apps: ExplorerApps;
+  pinnedRows: readonly HomeRowModel[];
+  activeTab: string | null;
+  shareView: boolean;
+  addWorkshopIsland?: () => void;
+  onOpen: (tabPath: string) => void;
+  onOpenBeside?: (tabPath: string) => void;
+  onUnpin?: (pin: string) => void;
+  onFolderMenu: (root: string, at: { x: number; y: number }, keyboard: boolean) => void;
+}) {
+  const listId = useId();
+  const [collapse, setCollapse] = useState({ workspaceId: props.workspaceId, expanded: true });
+  const [menu, setMenu] = useState<LocalRowMenu | null>(null);
+  const expanded = collapse.workspaceId === props.workspaceId ? collapse.expanded : true;
+  const detected = props.apps.state.status === "ready" ? props.apps.state.apps : [];
+  const failed = props.apps.state.status === "failed";
+  const rows = useMemo(() => {
+    const byRoot = new Map(detected.map((site) => [site.root, site]));
+    const pinnedByRoot = new Map<string, HomeRowModel>();
+    for (const row of props.pinnedRows) {
+      const root = appRootFromPin(row.pin ?? row.open ?? "") ?? row.menu?.path ?? row.label;
+      if (!pinnedByRoot.has(root)) pinnedByRoot.set(root, row);
+    }
+    const roots = [...pinnedByRoot.keys(), ...detected.map((site) => site.root)];
+    const seen = new Set<string>();
+    return roots.flatMap((root) => {
+      if (seen.has(root)) return [];
+      seen.add(root);
+      const pinRow = pinnedByRoot.get(root);
+      const site = byRoot.get(root);
+      const missing = Boolean(pinRow?.unavailable);
+      return [
+        {
+          root,
+          label: site?.title ?? pinRow?.label ?? root,
+          site,
+          pinned: pinRow !== undefined,
+          missing,
+          pin: pinRow?.pin,
+          icon: site?.icon ?? (pinRow?.glyph?.glyph === "app" ? pinRow.glyph.icon : undefined),
+          tabPath: missing ? null : (pinRow?.open ?? siteTabPath(root)),
+          detail: pinRow?.detail,
+          unavailable: pinRow?.unavailable,
+        },
+      ];
+    });
+  }, [detected, props.pinnedRows]);
+  if (!failed && rows.length === 0 && props.shareView) return null;
+
+  const visible = expanded
+    ? rows
+    : rows.filter((row) => row.pinned || (row.tabPath !== null && row.tabPath === props.activeTab));
+  const menuRow = menu ? rows.find((row) => row.root === menu.key) : undefined;
+  const items = menuRow
+    ? localMenuItems({
+        prefix: "sidebar-apps",
+        open: menuRow.tabPath,
+        canOpen: menuRow.tabPath !== null,
+        onOpen: () => menuRow.tabPath && props.onOpen(menuRow.tabPath),
+        onOpenBeside: props.onOpenBeside,
+        onUnpin: menuRow.pinned
+          ? () =>
+              props.onUnpin
+                ? props.onUnpin(menuRow.pin ?? siteTabPath(menuRow.root))
+                : props.apps.onSetPinned(menuRow.root, false)
+          : undefined,
+        onPin: !menuRow.pinned ? () => props.apps.onSetPinned(menuRow.root, true) : undefined,
+      })
+    : [];
+  const Chevron = expanded ? ChevronDown : ChevronRight;
+  return (
+    <section aria-label="Apps" data-testid="sidebar-apps" className="shrink-0 px-1 pt-1">
+      <div className="group flex h-6 items-center gap-0.5 text-[12px]">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={listId}
+          onClick={() => setCollapse({ workspaceId: props.workspaceId, expanded: !expanded })}
+          className={`dohc-focus-row flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded px-1.5 text-left font-medium text-ink transition-colors ${ROW_PRESS} hover:bg-hover`}
+        >
+          <Chevron size={13} aria-hidden />
+          <span className="truncate">Apps</span>
+        </button>
+        {props.apps.onNewApp ? (
+          <button
+            type="button"
+            data-testid="sidebar-apps-new"
+            aria-label="New app"
+            title="New app"
+            onClick={props.apps.onNewApp}
+            className={HEADER_BUTTON}
+          >
+            <Plus size={13} aria-hidden />
+          </button>
+        ) : null}
+        {props.addWorkshopIsland ? (
+          <SectionActions
+            label="Apps actions"
+            testId="explorer-apps-actions"
+            items={[
+              {
+                id: "add-workshop-island",
+                label: "Add Workshop Island",
+                onSelect: props.addWorkshopIsland,
+              },
+            ]}
+          />
+        ) : null}
+      </div>
+      <div id={listId} className="max-h-[168px] overflow-y-auto">
+        {failed ? <RetryRow testId="sites-failed" onRetry={props.apps.retry} /> : null}
+        {visible.map((row) => (
+          <NavRow
+            key={row.root}
+            testId="sidebar-app-row"
+            label={row.label}
+            detail={row.detail}
+            muted={row.missing}
+            data={{
+              "data-app-root": row.root,
+              ...(row.pinned ? { "data-pinned": "true" } : {}),
+              ...(row.missing ? { "data-missing": "true" } : {}),
+            }}
+            title={
+              row.missing
+                ? `${row.label}\n${row.unavailable}`
+                : row.root === "." || row.root === ""
+                  ? row.label
+                  : row.root
+            }
+            active={row.tabPath !== null && row.tabPath === props.activeTab}
+            className={`rounded-md ${ROW_PRESS}`}
+            icon={
+              row.icon && !row.missing ? (
+                <TabGlyph glyph="app" icon={row.icon} size={GLYPH_SIZE} className="text-subtle" />
+              ) : (
+                <span
+                  aria-hidden
+                  data-testid="sidebar-app-tile"
+                  className={`grid size-4 shrink-0 place-items-center rounded-[4px] text-[10px] font-semibold leading-none ${row.missing ? "bg-hover text-subtle" : appTileHue(row.root)}`}
+                >
+                  {pinnedAppInitial(row.label)}
+                </span>
+              )
+            }
+            mark={row.site ? <AppMarks app={row.site} /> : null}
+            trailing={
+              row.pinned && !row.missing ? (
+                <Pin size={11} aria-hidden className="shrink-0 text-subtle" />
+              ) : null
+            }
+            onClick={() => {
+              if (row.tabPath) props.onOpen(row.tabPath);
+            }}
+            onMiddleClick={
+              row.tabPath && props.onOpenBeside
+                ? () => props.onOpenBeside!(row.tabPath!)
+                : undefined
+            }
+            menuOpen={menu?.key === row.root}
+            onMenu={(at, keyboard) =>
+              !row.missing && row.site && row.root !== "." && row.root !== ""
+                ? props.onFolderMenu(row.root, at, keyboard)
+                : setMenu({ key: row.root, at, keyboard })
+            }
+          />
+        ))}
+      </div>
+      {menu && menuRow && items.length > 0 ? (
+        <Menu
+          key={`${menu.key}:${menu.at.x}:${menu.at.y}`}
+          label={menuRow.label}
+          items={items}
+          at={menu.at}
+          fromKeyboard={menu.keyboard}
+          open
+          menuTestId="sidebar-apps-menu"
+          onOpenChange={(open) => {
+            if (!open) setMenu(null);
+          }}
         />
       ) : null}
     </section>
