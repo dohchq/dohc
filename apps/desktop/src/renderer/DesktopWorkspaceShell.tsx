@@ -362,6 +362,7 @@ import {
   type HomeAttention,
   type HomeCollection,
 } from "./workbench/EmptyEditorGroup";
+import { ActivityBar, type CanvasDestination } from "./workbench/ActivityBar";
 import { Explorer, type LivePageRefused } from "./workbench/Explorer";
 import { ExplorerChatsSection } from "./workbench/ExplorerChatsSection";
 import { createPathMarks, PendingShareMarks } from "./workbench/pendingShareMarks";
@@ -502,6 +503,7 @@ import {
   ABOUT_MIN_WIDTH,
   SIDEBAR_MIN_WIDTH,
   effectivePanelWidth,
+  setView,
   showView,
   fitWorkbenchSidebars,
   toggleAbout,
@@ -2424,18 +2426,23 @@ function WorkspaceShell(props: {
     return () => observer.disconnect();
   }, [writeWb]);
 
+  const showChatsOnRail = !(props.workspace.shareView && !props.workspace.shareView.membership);
+  const activeRailView = !showChatsOnRail && wb.activeView === "chats" ? "explorer" : wb.activeView;
   const shownSidebarWidth = effectivePanelWidth(wb.sidebarWidth, workbenchWidth, SIDEBAR_MIN_WIDTH);
   const shownAboutWidth = effectivePanelWidth(wb.aboutWidth, workbenchWidth, ABOUT_MIN_WIDTH);
   const shownWb = useMemo(
     () =>
-      shownSidebarWidth !== wb.sidebarWidth || shownAboutWidth !== wb.aboutWidth
+      shownSidebarWidth !== wb.sidebarWidth ||
+      shownAboutWidth !== wb.aboutWidth ||
+      activeRailView !== wb.activeView
         ? {
             ...wb,
+            activeView: activeRailView,
             sidebarWidth: shownSidebarWidth,
             aboutWidth: shownAboutWidth,
           }
         : wb,
-    [shownAboutWidth, shownSidebarWidth, wb],
+    [activeRailView, shownAboutWidth, shownSidebarWidth, wb],
   );
   const pinnedRoots = useMemo(
     () => pinnedAppsFor(props.userSettings?.settings, workspaceId),
@@ -3060,7 +3067,12 @@ function WorkspaceShell(props: {
     return titles;
   }, [workspaceApps.state, workspaceId]);
   const pinnedApps = usePinnedApps(workspaceId, pinnedRoots, appTitles);
-  const sidePanelTitle = wb.activeView === "search" ? "Search" : "Workspace";
+  const sidePanelTitle =
+    shownWb.activeView === "search"
+      ? "Search"
+      : shownWb.activeView === "chats"
+        ? "Chats"
+        : "Workspace";
   // The app folder of each entry file, so a file view shows Run.
   const appEntries = useMemo(() => {
     const entries = new Map<string, string>();
@@ -5521,7 +5533,7 @@ function WorkspaceShell(props: {
     setConnectionsWorkspaceId(workspaceId);
   }, [workspaceId]);
   const openGraphTab = useCallback(() => {
-    openVirtualTab(GRAPH_TAB_PATH);
+    openVirtualTab(GRAPH_TAB_PATH, false, openTabOnce);
   }, [openVirtualTab]);
   const openHistoryTab = useCallback(() => {
     openVirtualTab(HISTORY_TAB_PATH, false, openTabOnce);
@@ -8922,21 +8934,15 @@ function WorkspaceShell(props: {
     }
     return folders;
   }, [workspaceChatUnread]);
-  const renderExplorerView = (searchView: ReactNode | null, onToggleSearch: () => void) => (
+  const explorerView = (
     <PendingShareMarks.Provider value={pendingShareMarks}>
       <NotVersionedMarks.Provider value={notVersionedMarks}>
         <Explorer
           workspaceId={workspaceId}
           onRowPointed={preloadRowView}
           onShareIntent={preloadShareDialog}
-          onOpenHome={openHomeTab}
-          onOpenHistory={openHistoryTab}
-          onOpenSharing={openSharingTab}
-          hasConflict={syncStatus?.state === "conflict"}
           onOpenBeside={openPathBeside}
           onUnpin={unpinFromSidebar}
-          searchView={searchView}
-          onToggleSearch={onToggleSearch}
           listed={fileListingCommit !== null}
           files={files}
           folders={folders}
@@ -9006,7 +9012,6 @@ function WorkspaceShell(props: {
           onError={explorerReports.onError}
           onNotice={explorerReports.onNotice}
           onNewCollection={setNewCollectionFolder}
-          chatsSection={explorerChatsSection}
         />
       </NotVersionedMarks.Provider>
     </PendingShareMarks.Provider>
@@ -9266,9 +9271,10 @@ function WorkspaceShell(props: {
     workspaceIsReady && chatsAvailable && !workspaceStopped && !(shareView && !membershipView),
   );
   useDirectListRecovery(shellErrors, clearIdentity);
-  const hasSidebarUnreadChats = useMemo(() => {
-    if (directUnread > 0) return true;
-    if (!watchChatUnread || workspaceChatUnread.length === 0) return false;
+  const chatRailUnread = useMemo(() => {
+    if (!watchChatUnread || workspaceChatUnread.length === 0) {
+      return { count: directUnread, activity: false };
+    }
     const archivedIds = new Set([
       ...archivedChatsFor(props.userSettings?.settings, workspaceId),
       ...hiddenChatsFor(props.userSettings?.settings, workspaceId),
@@ -9281,7 +9287,7 @@ function WorkspaceShell(props: {
       settingsAgents,
       personalRosterHolds: (id) => personalRoster?.some((a) => a.agentId === id) ?? null,
     });
-    return counts.addressed > 0 || counts.activity;
+    return { count: directUnread + counts.addressed, activity: counts.activity };
   }, [
     directUnread,
     membershipView,
@@ -9339,35 +9345,38 @@ function WorkspaceShell(props: {
     chatsAvailable &&
     !workspaceStopped &&
     !(shareView && !membershipView);
-  const explorerChatsSection = useMemo(
-    () =>
-      explorerChatsEnabled ? (
-        <ExplorerChatsSection
-          workspaceId={workspaceId}
-          chatsEnabled
-          chats={workspaceChatUnread}
-          userSettings={props.userSettings?.settings}
-          agentFilter={{
-            inJoinedWorkspace: membershipView,
-            joinedEnded: shareViewEnded,
-            hasSettings: props.userSettings != null,
-            settingsAgents,
-            personalRosterHolds: (id) => personalRoster?.some((a) => a.agentId === id) ?? null,
-          }}
-          activeChatPath={focusedTabPath}
-          activeSidePanePath={wb.aboutVisible ? sidePaneChatPath : null}
-          onOpenChat={openChatsNavFromSidebar}
-          onOpenInTab={openChatsNavInTab}
-          onOpenBeside={openChatsNavInSidePane}
-          onOpenAllChats={openChatsTab}
-          {...(canCreateSidebarGroup
-            ? { onNewGroup: () => setCreatingSidebarGroup(workspaceId) }
-            : {})}
-          {...(!membershipView ? { onAddAgent: openAddAgent } : {})}
-        />
-      ) : undefined,
+  const chatsPanelView = useMemo(
+    () => (
+      <ExplorerChatsSection
+        workspaceId={workspaceId}
+        chatsEnabled={explorerChatsEnabled}
+        unavailableCopy={captureDecided && !chatsAvailable ? chatsOffCopy(syncStatus) : undefined}
+        chats={workspaceChatUnread}
+        userSettings={props.userSettings?.settings}
+        agentFilter={{
+          inJoinedWorkspace: membershipView,
+          joinedEnded: shareViewEnded,
+          hasSettings: props.userSettings != null,
+          settingsAgents,
+          personalRosterHolds: (id) => personalRoster?.some((a) => a.agentId === id) ?? null,
+        }}
+        activeChatPath={focusedTabPath}
+        activeSidePanePath={wb.aboutVisible ? sidePaneChatPath : null}
+        onOpenChat={openChatsNavFromSidebar}
+        onOpenInTab={openChatsNavInTab}
+        onOpenBeside={openChatsNavInSidePane}
+        onOpenAllChats={openChatsTab}
+        {...(canCreateSidebarGroup
+          ? { onNewGroup: () => setCreatingSidebarGroup(workspaceId) }
+          : {})}
+        {...(!membershipView ? { onAddAgent: openAddAgent } : {})}
+      />
+    ),
     [
       explorerChatsEnabled,
+      captureDecided,
+      chatsAvailable,
+      syncStatus,
       workspaceId,
       workspaceChatUnread,
       props.userSettings,
@@ -9385,6 +9394,29 @@ function WorkspaceShell(props: {
       canCreateSidebarGroup,
       openAddAgent,
     ],
+  );
+  const CANVAS_TAB_PATHS: Record<CanvasDestination, string> = {
+    home: HOME_TAB_PATH,
+    graph: GRAPH_TAB_PATH,
+    history: HISTORY_TAB_PATH,
+    sharing: SHARING_TAB_PATH,
+  };
+  const focusedTabKind = parseTab(focusedTabPath)?.kind;
+  const activeCanvas: CanvasDestination | null =
+    focusedTabKind && focusedTabKind in CANVAS_TAB_PATHS
+      ? (focusedTabKind as CanvasDestination)
+      : null;
+  const openCanvas = useCallback(
+    (dest: CanvasDestination) => openVirtualTab(CANVAS_TAB_PATHS[dest], false, openTabOnce),
+    [openVirtualTab],
+  );
+  const openCanvasBeside = useCallback(
+    (dest: CanvasDestination) => openPathBeside(CANVAS_TAB_PATHS[dest]),
+    [openPathBeside],
+  );
+  const preloadCanvas = useCallback(
+    (dest: CanvasDestination) => preloadViewForTab(CANVAS_TAB_PATHS[dest]),
+    [],
   );
   const currentTabReference = useMemo(() => {
     if (!activeDocumentPath) return null;
@@ -10572,64 +10604,6 @@ function WorkspaceShell(props: {
                         <PendingSendNotices onAgentWaitsForTrust={trustForHeldAgent} />
                         <ShellTitlebar
                           update={<TitlebarUpdateButton update={desktopUpdate} />}
-                          notices={
-                            <NoticeCenter
-                              host="titlebar"
-                              agentRunning={agentRunState.active}
-                              hasConflict={syncStatus?.state === "conflict"}
-                              workspaceId={workspaceId}
-                              openRequest={noticeOpenRequest}
-                              syncStatus={syncStatus}
-                              failedSaves={failedSaves}
-                              activeAgentRun={activeAgentRun}
-                              conflictSummaries={conflictSummaries}
-                              onOpenHistory={openHistoryView}
-                              onOpenConflicts={() => setConflictReviewOpen(true)}
-                              onRefreshShareView={() => void refreshShareView()}
-                              keptTyping={keptTyping.keptTyping}
-                              onDismissKeptTyping={keptTyping.dismiss}
-                              shareChangeNotices={shareChangeNotices}
-                              onReviewShareChanges={setReviewProposalId}
-                              onOpenSettings={() => openSettings()}
-                              onConnectServer={cloudSettings.onConnect}
-                              onSignInAgain={signInAgain}
-                              onConfirmSyncAccount={confirmSyncAccount}
-                              onOpenSyncSettings={openSyncSettings}
-                              onRebuildEngineStore={(returnFocus) => {
-                                const refusal = syncStatus?.engineStoreRefused;
-                                if (!refusal || engineStoreRefusalRecovery(refusal) !== "rebuild")
-                                  return;
-                                engineRebuildReturnFocusRef.current = returnFocus;
-                                setEngineRebuild({ phase: "confirm", refusal });
-                              }}
-                              workspaceErrors={workspaceErrors}
-                              onRetryWorkspaceError={retryShellError}
-                              onWorkspaceErrorAction={runShellErrorAction}
-                              onHideWorkspaceError={hideShellError}
-                              onReadWorkspaceError={readWorkspaceError}
-                              onDismissWorkspaceError={dismissWorkspaceError}
-                              onWorkspaceErrorShown={reportsNoticeShown}
-                              onRetryLiveDelivery={retryLiveDelivery}
-                              onOpenSharingDeclined={openSharingDeclined}
-                              onOpenTarget={openNoticeRowTarget}
-                              {...(shareView
-                                ? {}
-                                : {
-                                    onOpenLiveDocuments: () => openLiveDocuments(workspaceId),
-                                  })}
-                              {...crashReportNotice}
-                              automationHolds={automationHolds}
-                              onAllowAutomationHold={allowAutomationHold}
-                              automationHoldsUnreadable={automationHoldsUnreadable}
-                              onResetAutomationHolds={resetAutomationHolds}
-                              onRevealAutomationHolds={revealAutomationHolds}
-                              {...sentNoticeProps}
-                              automationStops={automationStops}
-                              onDismissAutomationStops={dismissAutomationStops}
-                            />
-                          }
-                          onOpenSettings={() => openSettings()}
-                          settingsShortcut={shortcutText("settings", bridge().platform)}
                           workspace={props.workspace}
                           workspaces={props.workspaces}
                           onSwitchWorkspace={props.onSwitchWorkspace}
@@ -10661,7 +10635,6 @@ function WorkspaceShell(props: {
                               : undefined
                           }
                           wb={wb}
-                          sidebarUnread={hasSidebarUnreadChats}
                           toggleSidePanel={toggleSidePanel}
                           mutateWb={mutateWb}
                           version={
@@ -10889,6 +10862,86 @@ function WorkspaceShell(props: {
                             onUnread={setChatUnread}
                             runRevision={chatRunRevision}
                           />
+                          <ActivityBar
+                            activeView={shownWb.activeView}
+                            sidebarVisible={wb.sidebarVisible}
+                            activeCanvas={activeCanvas}
+                            showChats={showChatsOnRail}
+                            showSharing={!shareView || membershipView}
+                            hasConflict={syncStatus?.state === "conflict"}
+                            chatsUnreadCount={chatRailUnread.count}
+                            chatsActivity={chatRailUnread.activity}
+                            onSelectView={(view) =>
+                              mutateWb((state) =>
+                                setView(
+                                  !showChatsOnRail && state.activeView === "chats"
+                                    ? { ...state, activeView: "explorer" }
+                                    : state,
+                                  view,
+                                ),
+                              )
+                            }
+                            onOpenCanvas={openCanvas}
+                            onOpenCanvasBeside={openCanvasBeside}
+                            onCanvasPointed={preloadCanvas}
+                            onOpenSettings={() => openSettings()}
+                            viewsDisabled={!workbenchRestored || workspaceStopped}
+                            notices={
+                              <NoticeCenter
+                                host="rail"
+                                agentRunning={agentRunState.active}
+                                workspaceId={workspaceId}
+                                openRequest={noticeOpenRequest}
+                                syncStatus={syncStatus}
+                                failedSaves={failedSaves}
+                                activeAgentRun={activeAgentRun}
+                                conflictSummaries={conflictSummaries}
+                                onOpenHistory={openHistoryView}
+                                onOpenConflicts={() => setConflictReviewOpen(true)}
+                                onRefreshShareView={() => void refreshShareView()}
+                                keptTyping={keptTyping.keptTyping}
+                                onDismissKeptTyping={keptTyping.dismiss}
+                                shareChangeNotices={shareChangeNotices}
+                                onReviewShareChanges={setReviewProposalId}
+                                onOpenSettings={() => openSettings()}
+                                onConnectServer={cloudSettings.onConnect}
+                                onSignInAgain={signInAgain}
+                                onConfirmSyncAccount={confirmSyncAccount}
+                                onOpenSyncSettings={openSyncSettings}
+                                onRebuildEngineStore={(returnFocus) => {
+                                  const refusal = syncStatus?.engineStoreRefused;
+                                  if (!refusal || engineStoreRefusalRecovery(refusal) !== "rebuild")
+                                    return;
+                                  engineRebuildReturnFocusRef.current = returnFocus;
+                                  setEngineRebuild({ phase: "confirm", refusal });
+                                }}
+                                workspaceErrors={workspaceErrors}
+                                onRetryWorkspaceError={retryShellError}
+                                onWorkspaceErrorAction={runShellErrorAction}
+                                onHideWorkspaceError={hideShellError}
+                                onReadWorkspaceError={readWorkspaceError}
+                                onDismissWorkspaceError={dismissWorkspaceError}
+                                onWorkspaceErrorShown={reportsNoticeShown}
+                                onRetryLiveDelivery={retryLiveDelivery}
+                                onOpenSharingDeclined={openSharingDeclined}
+                                onOpenTarget={openNoticeRowTarget}
+                                {...(shareView
+                                  ? {}
+                                  : {
+                                      onOpenLiveDocuments: () => openLiveDocuments(workspaceId),
+                                    })}
+                                {...crashReportNotice}
+                                automationHolds={automationHolds}
+                                onAllowAutomationHold={allowAutomationHold}
+                                automationHoldsUnreadable={automationHoldsUnreadable}
+                                onResetAutomationHolds={resetAutomationHolds}
+                                onRevealAutomationHolds={revealAutomationHolds}
+                                {...sentNoticeProps}
+                                automationStops={automationStops}
+                                onDismissAutomationStops={dismissAutomationStops}
+                              />
+                            }
+                          />
                           <div
                             ref={workbenchRef}
                             data-testid="workspace-workbench"
@@ -10900,7 +10953,8 @@ function WorkspaceShell(props: {
                                 wb={shownWb}
                                 mutateWb={mutateWb}
                                 sidePanelTitle={sidePanelTitle}
-                                explorerView={renderExplorerView}
+                                explorerView={explorerView}
+                                chatsView={chatsPanelView}
                                 search={search}
                                 openSearchResult={openSearchResult}
                                 files={files}

@@ -985,8 +985,9 @@ describe("ui-state merge-on-load", () => {
     await screen.findByTestId("chats-personal-feed");
     await user.click(await screen.findByTestId("chats-channel"));
     await waitFor(() => expect(presence.presencePublish).toHaveBeenCalled());
-    // The sidebar Chats section holds no presence transport of its own:
+    // The sidebar Chats panel holds no presence transport of its own:
     // the channel topic has exactly one publisher, the live conversation tab.
+    await user.click(screen.getByTestId("activity-chats"));
     expect(
       within(screen.getByTestId("side-panel")).getByRole("region", { name: "Chats" }),
     ).toBeTruthy();

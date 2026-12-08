@@ -47,7 +47,6 @@ import {
   Pin,
   PinOff,
   RefreshCw,
-  Search,
   Smile,
   Trash2,
   Unlink,
@@ -114,7 +113,7 @@ import {
   type HomeLookup,
   type HomeRowModel,
 } from "./explorerHomeModel";
-import { AppsSection, CollectionsBand, PinnedSection, SidebarNav } from "./SidebarSections";
+import { AppsSection, CollectionsBand, PinnedSection } from "./SidebarSections";
 import { TARGET_FLASH_MS } from "./landOnMessage";
 import { ipcErrorMessage } from "../ipcError";
 import { fileManagerName } from "../../workspaces/explorerMenu";
@@ -153,26 +152,13 @@ export type LivePageRefused =
 
 export interface ExplorerProps {
   workspaceId: string;
-  chatsSection?: ReactNode;
   // A row someone points at or focuses, so its view can load before the click.
   onRowPointed?: (path: string, collection: boolean) => void;
   onShareIntent?: () => void;
-  // dohc's own pages, above Pinned. A row shows only with its handler.
-  onOpenHome?: () => void;
-  onOpenHistory?: () => void;
-  onOpenSharing?: () => void;
-  // Sharing has a sync conflict to settle, which its row marks.
-  hasConflict?: boolean;
-  // Where this person cannot see sharing, such as a share view.
-  hideSharing?: boolean;
   // Opens a tab in a group beside the active one.
   onOpenBeside?: (tabPath: string) => void;
   // Takes a Pinned row's pin away: the path the person pinned.
   onUnpin?: (pin: string) => void;
-  // Search, when the sidebar shows it in place of the tree. The tree stays
-  // mounted under it, so its scroll and focus come back.
-  searchView?: ReactNode | null;
-  onToggleSearch?: () => void;
   // Whether the workspace's first listing has landed.
   listed: boolean;
   files: WorkspaceFileEntry[];
@@ -859,9 +845,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   const activeTab =
     props.editorGroups.find((group) => group.id === props.activeEditorGroup)?.activeTab ?? null;
   const activeRow = rowPathOfTab(activeTab);
-  const searching = props.searchView !== undefined && props.searchView !== null;
-  const searchingRef = useRef(searching);
-  searchingRef.current = searching;
   const [pending, setPending] = useState<AnsweredTreeChange[]>([]);
   const [editing, setEditing] = useState<EditingState | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -1461,7 +1444,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   }, [props.newFolderRequest, beginCreateFolder]);
 
   useEffect(() => {
-    if (editing && !searching) {
+    if (editing) {
       editInputRef.current?.focus();
       if (editing.mode === "rename" && !editing.isFolder) {
         // Select the basename, not the extension (rename ergonomics).
@@ -1471,8 +1454,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         editInputRef.current?.select();
       }
     }
-    // Only when the editing TARGET changes or Search closes — not per keystroke.
-  }, [editing, searching]);
+    // Only when the editing TARGET changes — not per keystroke.
+  }, [editing]);
 
   // Optimistic op runner: stage pending changes, run the IPCs, roll back the
   // failures (with a visible error), re-project shell paths for successes,
@@ -2069,23 +2052,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   const selectionIsOpenFile =
     activeRow !== null && selection.size === 1 && selection.has(activeRow);
 
-  const wasSearchingRef = useRef(searching);
-  useEffect(() => {
-    const wasSearching = wasSearchingRef.current;
-    wasSearchingRef.current = searching;
-    // When inline Search closes (Escape or Back to files), return keyboard focus
-    // to the tree instead of dropping it to <body>.
-    if (wasSearching && !searching && document.activeElement === document.body) {
-      const target =
-        fileTreeRef.current?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]') ??
-        fileTreeRef.current;
-      target?.focus();
-    }
-  }, [searching]);
-
   const reveal = revealPaths ?? ownReveal;
   useEffect(() => {
-    if (!reveal || searching) return;
+    if (!reveal) return;
     // A landing move neither selects nor takes focus from outside the tree.
     const quiet = reveal === quietReveal.current;
     const done = () => {
@@ -2132,7 +2101,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     onRevealed,
     renderIndexByPath,
     reveal,
-    searching,
     setShowBackingFolders,
     showBackingFolders,
     visibleTreeSource.folders,
@@ -2217,19 +2185,16 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   );
   const pinnedAppRows = useMemo(() => pinned.filter((row) => row.glyph?.glyph === "app"), [pinned]);
   const pinnedNonApps = useMemo(() => pinned.filter((row) => row.glyph?.glyph !== "app"), [pinned]);
-  // A pinned folder opens nothing, so it returns from Search if needed and
-  // shows its row in the tree, open.
-  const onToggleSearch = props.onToggleSearch;
+  // A pinned folder opens nothing, so it shows its row in the tree, open.
   const openPinned = useCallback(
     (row: HomeRowModel) => {
       if (row.open !== null) openTabPath(row.open);
       else if (row.menu) {
-        if (searching) onToggleSearch?.();
         onSetFolderExpanded(row.menu.path, true);
         showInTree([row.menu.path]);
       }
     },
-    [onSetFolderExpanded, onToggleSearch, openTabPath, searching, showInTree],
+    [onSetFolderExpanded, openTabPath, showInTree],
   );
   const workspaceHeadingId = useId();
 
@@ -2420,7 +2385,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           testId: "explorer-menu-item-show-source",
           icon: <Code2 size={14} aria-hidden />,
           onSelect: () => {
-            if (searchingRef.current) onToggleSearch?.();
             if (!expandedSetRef.current.has(path)) onSetFolderExpanded(path, true);
             showInTree([path]);
           },
@@ -2540,7 +2504,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       onOpenBeside,
       onSetFolderExpanded,
       onShareIntent,
-      onToggleSearch,
       showInTree,
       workspaceId,
     ],
@@ -2594,7 +2557,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             if (appTitleRename) {
               setAppRename({ workspaceId, root: path });
             } else {
-              if (searchingRef.current) onToggleSearch?.();
               beginRename(path, kind === "folder");
             }
           }
@@ -2650,7 +2612,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       props.onNewCollection,
       newPageIn,
       props.onSetPageIcon,
-      onToggleSearch,
     ],
   );
 
@@ -2711,9 +2672,13 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
 
   const onContainerContextMenu = useCallback(
     (event: MouseEvent) => {
+      if (event.defaultPrevented) return;
       event.preventDefault();
       if (fromMenuKey(keyboardMenu)) return;
-      if (event.target instanceof Element && event.target.closest("[data-explorer-section-header]"))
+      if (
+        event.target instanceof Element &&
+        event.target.closest("[data-explorer-section-header], [data-explorer-section]")
+      )
         return;
       openMenu("root", undefined, { x: event.clientX, y: event.clientY }, false, "files");
     },
@@ -2736,7 +2701,13 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           { capture: true, once: true },
         );
       }
-      if (target instanceof Element && target.closest("[data-explorer-section-header]")) return;
+      if (
+        target instanceof Element &&
+        target.closest(
+          "[data-explorer-section-header], [data-explorer-section]:not([data-testid='explorer-collections'])",
+        )
+      )
+        return;
       const band =
         target instanceof Element ? target.closest<HTMLElement>("[data-band-key]") : null;
       if (band) {
@@ -2947,7 +2918,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
 
   const onTreeKeyDown = useCallback(
     (event: React.KeyboardEvent) => {
-      if (editing) return;
+      if (editing || event.defaultPrevented) return;
       if (isContextMenuKey(event)) {
         event.preventDefault();
         openMenuFromKeyboard(event.target);
@@ -3349,135 +3320,17 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       : undefined;
 
   const empty = renderItems.length === 0;
-  const onOpenSharing =
-    props.hideSharing || (props.shareView && !props.shareView.membership)
-      ? undefined
-      : props.onOpenSharing;
 
   return (
     <>
-      <SidebarNav
-        activeTab={activeTab}
-        onOpenHome={props.onOpenHome}
-        onOpenHistory={props.onOpenHistory}
-        onOpenSharing={onOpenSharing}
-        hasConflict={props.hasConflict ?? false}
-      />
-      <div className="flex min-h-0 max-h-[55%] shrink flex-col overflow-y-auto">
-        <PinnedSection
-          rows={pinnedNonApps}
-          activeTab={activeTab}
-          onOpen={openPinned}
-          onOpenBeside={onOpenBeside}
-          onUnpin={props.onUnpin}
-        />
-        {props.apps ? (
-          <AppsSection
-            key={workspaceId}
-            apps={props.apps}
-            pinnedRows={pinnedAppRows}
-            activeTab={activeTab}
-            shareView={Boolean(props.shareView)}
-            addWorkshopIsland={addWorkshopIsland}
-            onOpen={openTabPath}
-            onOpenBeside={onOpenBeside}
-            onUnpin={props.onUnpin}
-            onFolderMenu={onAppFolderMenu}
-            renamingRoot={appRenameRoot}
-            onStartRename={
-              changes && !props.shareView
-                ? (root) => setAppRename({ workspaceId, root })
-                : undefined
-            }
-            onCommitRename={(root, name) => {
-              setAppRename(null);
-              saveAppName(root, name);
-            }}
-            onCancelRename={() => setAppRename(null)}
-          />
-        ) : null}
-        {props.chatsSection}
-      </div>
       <section
         data-testid="explorer-files-section"
         aria-labelledby={workspaceHeadingId}
-        className="flex min-h-[180px] flex-1 flex-col pt-1"
+        className="flex min-h-0 flex-1 flex-col"
       >
-        <header
-          data-testid="explorer-files-header"
-          data-explorer-section-header="true"
-          className="group flex h-6 shrink-0 items-center gap-1 px-1"
-        >
-          <h3
-            id={workspaceHeadingId}
-            className="m-0 flex h-full min-w-0 flex-1 items-center px-1.5 text-[12px] font-medium text-ink"
-          >
-            <span className="truncate">Files</span>
-          </h3>
-          <div className="flex shrink-0 items-center gap-0.5">
-            {searching ? null : (
-              <span className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                <SectionActionButton label="Refresh files" onClick={props.onRefresh}>
-                  <RefreshCw size={13} aria-hidden />
-                </SectionActionButton>
-                <SectionActionButton label="Collapse folders" onClick={props.onCollapseFolders}>
-                  <ChevronsUp size={13} aria-hidden />
-                </SectionActionButton>
-                {backingFilter.hiddenCount === 0 && !showBackingFolders ? (
-                  <SectionActionButton
-                    testId="sidebar-toggle-backing-folders"
-                    label="Show all folders"
-                    pressed={false}
-                    onClick={() => setShowBackingFolders(true)}
-                  >
-                    <Eye size={13} aria-hidden />
-                  </SectionActionButton>
-                ) : null}
-              </span>
-            )}
-            {!searching && (backingFilter.hiddenCount > 0 || showBackingFolders) ? (
-              <SectionActionButton
-                testId="sidebar-toggle-backing-folders"
-                label={
-                  showBackingFolders ? "Hide app, chat, and collection folders" : "Show all folders"
-                }
-                pressed={showBackingFolders}
-                onClick={() => setShowBackingFolders((shown) => !shown)}
-              >
-                <Eye size={13} aria-hidden />
-              </SectionActionButton>
-            ) : null}
-            {props.onToggleSearch ? (
-              <SectionActionButton
-                testId="sidebar-search-toggle"
-                label="Search"
-                pressed={searching}
-                onClick={props.onToggleSearch}
-              >
-                <Search size={13} aria-hidden />
-              </SectionActionButton>
-            ) : null}
-            {!searching && props.creates?.pages !== false ? (
-              <SectionActionButton label="New page" onClick={() => newPageIn(creationParentPath())}>
-                <FilePlus2 size={13} aria-hidden />
-              </SectionActionButton>
-            ) : null}
-            {!searching && props.creates?.folders !== false ? (
-              <SectionActionButton
-                label="New folder"
-                onClick={() => beginCreateFolder(creationParentPath())}
-              >
-                <FolderPlus size={13} aria-hidden />
-              </SectionActionButton>
-            ) : null}
-          </div>
-        </header>
-        {/* Hidden, not unmounted, while Search shows, so the tree keeps its
-            scroll, expansion and focus for the way back. */}
         <nav
           ref={fileTreeRef}
           tabIndex={-1}
-          hidden={searching}
           data-focus-surface="tree"
           data-testid="file-tree"
           aria-label="Workspace"
@@ -3492,6 +3345,39 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           }`}
         >
           <div ref={bandRef}>
+            <PinnedSection
+              key={`pinned:${workspaceId}`}
+              rows={pinnedNonApps}
+              activeTab={activeTab}
+              onOpen={openPinned}
+              onOpenBeside={onOpenBeside}
+              onUnpin={props.onUnpin}
+            />
+            {props.apps ? (
+              <AppsSection
+                key={`apps:${workspaceId}`}
+                apps={props.apps}
+                pinnedRows={pinnedAppRows}
+                activeTab={activeTab}
+                shareView={Boolean(props.shareView)}
+                addWorkshopIsland={addWorkshopIsland}
+                onOpen={openTabPath}
+                onOpenBeside={onOpenBeside}
+                onUnpin={props.onUnpin}
+                onFolderMenu={onAppFolderMenu}
+                renamingRoot={appRenameRoot}
+                onStartRename={
+                  changes && !props.shareView
+                    ? (root) => setAppRename({ workspaceId, root })
+                    : undefined
+                }
+                onCommitRename={(root, name) => {
+                  setAppRename(null);
+                  saveAppName(root, name);
+                }}
+                onCancelRename={() => setAppRename(null)}
+              />
+            ) : null}
             <CollectionsBand
               explorer={props}
               fileByPath={fileByPath}
@@ -3500,6 +3386,68 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
               onRowMenu={onBandRowMenu}
               onShowInTree={showInTree}
             />
+            <header
+              data-testid="explorer-files-header"
+              data-explorer-section-header="true"
+              className="group flex h-6 shrink-0 items-center gap-1 px-1 pt-1"
+            >
+              <h3
+                id={workspaceHeadingId}
+                className="m-0 flex h-full min-w-0 flex-1 items-center px-1.5 text-[12px] font-medium text-ink"
+              >
+                <span className="truncate">Files</span>
+              </h3>
+              <div className="flex shrink-0 items-center gap-0.5">
+                <span className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                  <SectionActionButton label="Refresh files" onClick={props.onRefresh}>
+                    <RefreshCw size={13} aria-hidden />
+                  </SectionActionButton>
+                  <SectionActionButton label="Collapse folders" onClick={props.onCollapseFolders}>
+                    <ChevronsUp size={13} aria-hidden />
+                  </SectionActionButton>
+                  {backingFilter.hiddenCount === 0 && !showBackingFolders ? (
+                    <SectionActionButton
+                      testId="sidebar-toggle-backing-folders"
+                      label="Show all folders"
+                      pressed={false}
+                      onClick={() => setShowBackingFolders(true)}
+                    >
+                      <Eye size={13} aria-hidden />
+                    </SectionActionButton>
+                  ) : null}
+                </span>
+                {backingFilter.hiddenCount > 0 || showBackingFolders ? (
+                  <SectionActionButton
+                    testId="sidebar-toggle-backing-folders"
+                    label={
+                      showBackingFolders
+                        ? "Hide app, chat, and collection folders"
+                        : "Show all folders"
+                    }
+                    pressed={showBackingFolders}
+                    onClick={() => setShowBackingFolders((shown) => !shown)}
+                  >
+                    <Eye size={13} aria-hidden />
+                  </SectionActionButton>
+                ) : null}
+                {props.creates?.pages !== false ? (
+                  <SectionActionButton
+                    label="New page"
+                    onClick={() => newPageIn(creationParentPath())}
+                  >
+                    <FilePlus2 size={13} aria-hidden />
+                  </SectionActionButton>
+                ) : null}
+                {props.creates?.folders !== false ? (
+                  <SectionActionButton
+                    label="New folder"
+                    onClick={() => beginCreateFolder(creationParentPath())}
+                  >
+                    <FolderPlus size={13} aria-hidden />
+                  </SectionActionButton>
+                ) : null}
+              </div>
+            </header>
           </div>
           {empty ? (
             props.listed && backingFilter.hiddenCount === 0 ? (
@@ -3516,7 +3464,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             </ul>
           )}
         </nav>
-        {searching ? <div className="flex min-h-0 flex-1 flex-col">{props.searchView}</div> : null}
       </section>
 
       {/* Outside the tree, so a right-click on the menu never reaches the

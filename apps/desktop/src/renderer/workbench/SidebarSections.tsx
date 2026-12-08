@@ -3,15 +3,12 @@ import {
   ChevronDown,
   ChevronRight,
   Folder,
-  History,
-  House,
   Laptop,
   MoreHorizontal,
   Pencil,
   Pin,
   PinOff,
   Plus,
-  Share2,
   TriangleAlert,
 } from "lucide-react";
 import {
@@ -25,7 +22,6 @@ import {
   useState,
   type KeyboardEvent,
   type MouseEvent,
-  type ReactNode,
 } from "react";
 import type { SitePackageInfo, WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import {
@@ -51,78 +47,44 @@ import {
 import { navigateTree, type FlatRow } from "./file-tree-nav";
 import { pinnedAppInitial } from "./pinnedApps";
 import { TabGlyph } from "./tabGlyph";
-import { HISTORY_TAB_PATH, HOME_TAB_PATH, SHARING_TAB_PATH, siteTabPath } from "./workbenchState";
+import { siteTabPath } from "./workbenchState";
 
-// The parts of the sidebar above and beside the workspace tree: the rows
-// that open dohc's own pages, Pinned, and the Collections band.
+// The parts of the Files sidebar above the workspace tree: Pinned, Apps, and
+// the Collections band.
 
 const GLYPH_SIZE = 14;
-// A sidebar section's name, as Chats draws its own.
+const SIDEBAR_SECTION_LIMIT = 5;
 const HEADING = "flex h-6 min-w-0 items-center px-1.5 text-[12px] font-medium text-ink";
 const HEADER_BUTTON =
   "grid size-6 shrink-0 place-items-center rounded text-subtle group-hover:text-muted hover:bg-hover hover:text-ink";
 
-export function SidebarNav(props: {
-  activeTab: string | null;
-  onOpenHome?: () => void;
-  onOpenHistory?: () => void;
-  // Absent where this person cannot see sharing, such as a share view.
-  onOpenSharing?: () => void;
-  hasConflict: boolean;
+function capRows<T>(rows: readonly T[], keep: (row: T) => boolean, showAll: boolean) {
+  const visible =
+    !showAll && rows.length > SIDEBAR_SECTION_LIMIT + 1
+      ? rows.filter((row, index) => index < SIDEBAR_SECTION_LIMIT || keep(row))
+      : rows;
+  return { visible, hiddenCount: rows.length - visible.length };
+}
+
+function ShowMoreButton(props: {
+  testId: string;
+  showAll: boolean;
+  total: number;
+  hiddenCount: number;
+  onToggle: () => void;
 }) {
-  const icon = (Icon: typeof House) => (
-    <Icon size={14} aria-hidden className="shrink-0 text-muted" />
+  if (props.hiddenCount === 0 && !(props.showAll && props.total > SIDEBAR_SECTION_LIMIT + 1))
+    return null;
+  return (
+    <button
+      type="button"
+      data-testid={props.testId}
+      onClick={props.onToggle}
+      className="dohc-focus-row mx-1 flex h-7 w-[calc(100%-8px)] items-center rounded-md px-2 text-left text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
+    >
+      {props.hiddenCount === 0 ? "Show less" : `Show ${props.hiddenCount} more`}
+    </button>
   );
-  const rows: ReactNode[] = [];
-  if (props.onOpenHome)
-    rows.push(
-      <NavRow
-        key="home"
-        testId="sidebar-nav-home"
-        label="Home"
-        icon={icon(House)}
-        active={props.activeTab === HOME_TAB_PATH}
-        onClick={props.onOpenHome}
-        className={`rounded-md ${ROW_PRESS}`}
-      />,
-    );
-  if (props.onOpenHistory)
-    rows.push(
-      <NavRow
-        key="history"
-        testId="sidebar-nav-history"
-        label="History"
-        icon={icon(History)}
-        active={props.activeTab === HISTORY_TAB_PATH}
-        onClick={props.onOpenHistory}
-        className={`rounded-md ${ROW_PRESS}`}
-      />,
-    );
-  if (props.onOpenSharing)
-    rows.push(
-      <NavRow
-        key="sharing"
-        testId="sidebar-nav-sharing"
-        label="Sharing"
-        title={props.hasConflict ? "Sharing\nSync conflict" : undefined}
-        icon={icon(Share2)}
-        active={props.activeTab === SHARING_TAB_PATH}
-        onClick={props.onOpenSharing}
-        className={`rounded-md ${ROW_PRESS}`}
-        trailing={
-          props.hasConflict ? (
-            <span
-              data-testid="sidebar-sharing-conflict"
-              className="relative ml-auto size-1.5 shrink-0 rounded-full bg-danger"
-            >
-              <span className="sr-only">Sync conflict</span>
-            </span>
-          ) : null
-        }
-      />,
-    );
-  if (rows.length === 0) return null;
-  return <div className="flex shrink-0 flex-col px-1 pt-1">{rows}</div>;
 }
 
 // A pinned App's tile takes one of the identity hues, from its folder, so
@@ -202,9 +164,15 @@ export function PinnedSection(props: {
   onOpenBeside?: (path: string) => void;
   onUnpin?: (pin: string) => void;
 }) {
+  const [showAll, setShowAll] = useState(false);
   const [menu, setMenu] = useState<LocalRowMenu | null>(null);
   const menuRow = menu ? props.rows.find((row) => row.key === menu.key) : undefined;
   if (props.rows.length === 0) return null;
+  const { visible, hiddenCount } = capRows(
+    props.rows,
+    (row) => row.open !== null && row.open === props.activeTab,
+    showAll,
+  );
   const items = menuRow
     ? localMenuItems({
         prefix: "sidebar-pinned",
@@ -219,10 +187,17 @@ export function PinnedSection(props: {
       })
     : [];
   return (
-    <section aria-label="Pinned" data-testid="sidebar-pinned" className="shrink-0 px-1 pt-1">
-      <h3 className={`m-0 ${HEADING}`}>Pinned</h3>
-      <div className="max-h-[168px] overflow-y-auto">
-        {props.rows.map((row) => {
+    <section
+      aria-label="Pinned"
+      data-testid="sidebar-pinned"
+      data-explorer-section="pinned"
+      className="px-1 pt-1"
+    >
+      <h3 data-explorer-section-header="true" className={`m-0 ${HEADING}`}>
+        Pinned
+      </h3>
+      <div>
+        {visible.map((row) => {
           const missing = Boolean(row.unavailable);
           return (
             <NavRow
@@ -248,6 +223,13 @@ export function PinnedSection(props: {
             />
           );
         })}
+        <ShowMoreButton
+          testId="sidebar-pinned-more"
+          showAll={showAll}
+          total={props.rows.length}
+          hiddenCount={hiddenCount}
+          onToggle={() => setShowAll((open) => !open)}
+        />
       </div>
       {menu && menuRow && items.length > 0 ? (
         <Menu
@@ -284,6 +266,7 @@ export function AppsSection(props: {
 }) {
   const listId = useId();
   const [expanded, setExpanded] = useState(true);
+  const [showAll, setShowAll] = useState(false);
   const [menu, setMenu] = useState<LocalRowMenu | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
@@ -367,14 +350,13 @@ export function AppsSection(props: {
   if (!failed && rows.length === 0 && props.shareView) return null;
 
   const collapsible = failed || rows.length > 0;
-  const visible = expanded
-    ? rows
-    : rows.filter(
-        (row) =>
-          row.pinned ||
-          row.root === renamingRoot ||
-          (row.tabPath !== null && row.tabPath === props.activeTab),
-      );
+  const keepApp = (row: (typeof rows)[number]) =>
+    row.pinned ||
+    row.root === renamingRoot ||
+    (row.tabPath !== null && row.tabPath === props.activeTab);
+  const { visible, hiddenCount } = expanded
+    ? capRows(rows, keepApp, showAll)
+    : { visible: rows.filter(keepApp), hiddenCount: 0 };
   const menuRow = menu ? rows.find((row) => row.root === menu.key) : undefined;
   const items: MenuEntry[] = menuRow
     ? [
@@ -419,8 +401,16 @@ export function AppsSection(props: {
   };
   const Chevron = expanded ? ChevronDown : ChevronRight;
   return (
-    <section aria-label="Apps" data-testid="sidebar-apps" className="shrink-0 px-1 pt-1">
-      <div className="group flex h-6 items-center gap-0.5 text-[12px]">
+    <section
+      aria-label="Apps"
+      data-testid="sidebar-apps"
+      data-explorer-section="apps"
+      className="px-1 pt-1"
+    >
+      <div
+        data-explorer-section-header="true"
+        className="group flex h-6 items-center gap-0.5 text-[12px]"
+      >
         {collapsible ? (
           <button
             type="button"
@@ -457,7 +447,7 @@ export function AppsSection(props: {
         ) : null}
       </div>
       {collapsible ? (
-        <div id={listId} className="max-h-[168px] overflow-y-auto">
+        <div id={listId}>
           {failed ? <RetryRow testId="sites-failed" onRetry={props.apps.retry} /> : null}
           {visible.map((row) => {
             const icon =
@@ -560,6 +550,15 @@ export function AppsSection(props: {
               />
             );
           })}
+          {expanded ? (
+            <ShowMoreButton
+              testId="sidebar-apps-more"
+              showAll={showAll}
+              total={rows.length}
+              hiddenCount={hiddenCount}
+              onToggle={() => setShowAll((open) => !open)}
+            />
+          ) : null}
         </div>
       ) : null}
       {menu && menuRow && items.length > 0 ? (
@@ -617,6 +616,30 @@ const EMPTY_GROUPS: ReadonlySet<string> = new Set();
 const NO_FOLDERS: ReadonlySet<string> = new Set();
 const MORE_KEY = "collections:more";
 
+function capCollectionRows(
+  rows: readonly HomeRowModel[],
+  activeTab: string | null,
+  limit: number,
+): { rows: readonly HomeRowModel[]; hiddenCount: number } {
+  const items = rows.filter((row) => row.groupId === undefined);
+  if (items.length <= limit + 1) return { rows, hiddenCount: 0 };
+  const kept = new Set<string>();
+  const keptGroups = new Set<string>();
+  let seen = 0;
+  for (const row of items) {
+    const active = row.open !== null && row.open === activeTab;
+    if (seen < limit || active) {
+      kept.add(row.key);
+      if (row.parentKey !== "collections") keptGroups.add(row.parentKey);
+      seen += 1;
+    }
+  }
+  const visible = rows.filter((row) =>
+    row.groupId !== undefined ? !row.expanded || keptGroups.has(row.key) : kept.has(row.key),
+  );
+  return { rows: visible, hiddenCount: items.length - kept.size };
+}
+
 // The workspace's Collections, above the tree: those kept in a dataset, which
 // the tree shows only as a folder or a file, and those kept in a folder.
 // Grouped by the App that uses them, with the section's own controls.
@@ -637,6 +660,11 @@ export function CollectionsBand(props: {
     [apps?.state],
   );
   const [open, setOpen] = useState(true);
+  const [showAll, setShowAll] = useState<{ workspaceId: string; all: boolean }>(() => ({
+    workspaceId: explorer.workspaceId,
+    all: false,
+  }));
+  const showingAll = showAll.workspaceId === explorer.workspaceId && showAll.all;
   const [collapsedGroups, setCollapsedGroups] = useState<{
     workspaceId: string;
     ids: ReadonlySet<string>;
@@ -682,10 +710,18 @@ export function CollectionsBand(props: {
     ],
   );
   const grouped = rows.some((row) => row.groupId !== undefined);
-  const more = refusal ? undefined : explorer.onMoreDataCollections;
+  const totalItems = rows.filter((row) => row.groupId === undefined).length;
+  const { rows: visibleRows, hiddenCount } = useMemo(
+    () =>
+      showingAll
+        ? { rows, hiddenCount: 0 }
+        : capCollectionRows(rows, props.activeTab, SIDEBAR_SECTION_LIMIT),
+    [props.activeTab, rows, showingAll],
+  );
+  const more = refusal || hiddenCount > 0 ? undefined : explorer.onMoreDataCollections;
 
   const navRows = useMemo(() => {
-    const out: FlatRow[] = rows.map((row) => ({
+    const out: FlatRow[] = visibleRows.map((row) => ({
       fullPath: row.key,
       isFolder: row.folder,
       isExpanded: row.expanded,
@@ -701,8 +737,8 @@ export function CollectionsBand(props: {
         parentPath: null,
       });
     return out;
-  }, [rows, more]);
-  const rowByKey = useMemo(() => new Map(rows.map((row) => [row.key, row])), [rows]);
+  }, [visibleRows, more]);
+  const rowByKey = useMemo(() => new Map(visibleRows.map((row) => [row.key, row])), [visibleRows]);
 
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const tabbableKey =
@@ -848,24 +884,22 @@ export function CollectionsBand(props: {
 
   // A read on its way holds one row's height and says nothing, so the tree
   // under it stays put and the band does not claim to be empty too soon.
-  const body = refusal ? (
-    <CollectionsRefusalRow
-      refusal={refusal}
-      onKeep={explorer.onKeepCollections}
-      onRetry={explorer.onRetryCollections}
-    />
-  ) : unknown === "failed" && explorer.onRetryCollections ? (
+  const body = refusal ? null : unknown === "failed" && explorer.onRetryCollections ? (
     <RetryRow testId="collections-failed" onRetry={explorer.onRetryCollections} />
   ) : unknown || waitingForApps ? (
     <div aria-hidden className="h-7" />
   ) : null;
-  const empty = !refusal && !unknown && !waitingForApps && !more && count === 0;
-  const countLabel = more
+  const countLabel = explorer.onMoreDataCollections
     ? `${count} or more Collections`
     : plural(count, "Collection", "Collections");
 
   return (
-    <section data-testid="explorer-collections" aria-label="Collections" className="pb-2">
+    <section
+      data-testid="explorer-collections"
+      data-explorer-section="collections"
+      aria-label="Collections"
+      className="pt-1"
+    >
       <header
         data-testid="explorer-collections-header"
         data-explorer-section-header="true"
@@ -890,7 +924,7 @@ export function CollectionsBand(props: {
               className="rounded bg-line/70 px-1.5 py-0.5 text-[10px] leading-none text-subtle"
             >
               {count}
-              {more ? "+" : null}
+              {explorer.onMoreDataCollections ? "+" : null}
             </span>
           ) : null}
         </button>
@@ -914,20 +948,21 @@ export function CollectionsBand(props: {
           </button>
         )}
       </header>
+      {refusal ? (
+        <div className="px-1">
+          <CollectionsRefusalRow
+            refusal={refusal}
+            onKeep={explorer.onKeepCollections}
+            onRetry={explorer.onRetryCollections}
+          />
+        </div>
+      ) : null}
       {open ? (
         <>
           {body ? <div className="px-1">{body}</div> : null}
-          {empty ? (
-            <p
-              data-testid="explorer-collections-empty"
-              className="m-0 px-3 py-1.5 text-[12px] leading-4 text-muted"
-            >
-              No Collections yet.
-            </p>
-          ) : null}
           {navRows.length > 0 ? (
             <ul aria-label="Collections" onKeyDown={onKeyDown} className="m-0 list-none p-0">
-              {rows.map((row) => (
+              {visibleRows.map((row) => (
                 <BandRow
                   key={row.key}
                   row={row}
@@ -960,6 +995,13 @@ export function CollectionsBand(props: {
               ) : null}
             </ul>
           ) : null}
+          <ShowMoreButton
+            testId="sidebar-collections-more"
+            showAll={showingAll}
+            total={totalItems}
+            hiddenCount={hiddenCount}
+            onToggle={() => setShowAll({ workspaceId: explorer.workspaceId, all: !showingAll })}
+          />
         </>
       ) : null}
     </section>

@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { desktopPins } from "../testPins";
 import { RestrictedModeIndicator } from "./RestrictedMode";
 import { Titlebar, workspaceName } from "./Titlebar";
 import type { Workspace } from "./DesktopWorkspaceShell";
@@ -431,37 +430,10 @@ describe("Titlebar", () => {
     expect(screen.queryByTestId("titlebar-about-sidebar")).toBeNull();
   });
 
-  it("shows an unread indicator dot on the primary sidebar toggle only while the sidebar is hidden", () => {
-    const view = render(
-      <Titlebar
-        workspace={workspace}
-        workspaces={[workspace]}
-        primarySidebar={{ visible: false, unread: true, onToggle: vi.fn() }}
-      />,
-    );
-    const toggle = screen.getByTestId("titlebar-primary-sidebar");
-    expect(toggle.dataset.unread).toBe("true");
-    expect(screen.getByTestId("titlebar-primary-sidebar-unread")).toBeTruthy();
-
-    view.rerender(
-      <Titlebar
-        workspace={workspace}
-        workspaces={[workspace]}
-        primarySidebar={{ visible: true, unread: true, onToggle: vi.fn() }}
-      />,
-    );
-    expect(toggle.dataset.unread).toBeUndefined();
-    expect(screen.queryByTestId("titlebar-primary-sidebar-unread")).toBeNull();
-  });
-
-  it("orders the update, Notices, Settings, and layout controls in the right group", () => {
-    const onOpenSettings = vi.fn();
+  it("orders the update button before the layout controls in the right group", () => {
     render(
       <Titlebar
         update={<button type="button">Update dohc</button>}
-        notices={<button type="button">Notices</button>}
-        onOpenSettings={onOpenSettings}
-        settingsShortcut="Ctrl+,"
         primarySidebar={{ visible: true, onToggle: vi.fn() }}
         aboutSidebar={{ visible: false, onToggle: vi.fn() }}
       />,
@@ -471,27 +443,7 @@ describe("Titlebar", () => {
     const buttons = within(group).getAllByRole("button");
     expect(
       buttons.map((button) => button.getAttribute("aria-label") ?? button.textContent),
-    ).toEqual(["Update dohc", "Notices", "Settings", "Show or hide sidebar", "Show or hide About"]);
-    const settings = screen.getByTestId(desktopPins.titlebarSettings);
-    expect(settings).toBe(buttons[2]);
-    expect(settings.closest("[inert]")).toBeNull();
-    expect(settings.classList.contains("titlebar-no-drag")).toBe(true);
-    expect(settings.classList.contains("size-7")).toBe(true);
-    expect(settings.title).toBe("Settings (Ctrl+,)");
-    fireEvent.click(settings);
-    expect(onOpenSettings).toHaveBeenCalledOnce();
-  });
-
-  it("shows a Settings-only right group with a tooltip without a shortcut", () => {
-    render(<Titlebar onOpenSettings={vi.fn()} />);
-    const group = screen.getByTestId("titlebar-right-group");
-    expect(within(group).getByRole("button", { name: "Settings" }).title).toBe("Settings");
-  });
-
-  it("shows a Notices-only right group", () => {
-    render(<Titlebar notices={<button type="button">Notices</button>} />);
-    const group = screen.getByTestId("titlebar-right-group");
-    expect(within(group).getByRole("button", { name: "Notices" })).toBeTruthy();
+    ).toEqual(["Update dohc", "Show or hide sidebar", "Show or hide About"]);
   });
 
   it("triggers onIntent on pointer enter and focus for layout toggles", () => {

@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { beginSearch } from "../workbench/search-model";
 import type { WorkspaceSearchApi } from "../workbench/useWorkspaceSearch";
 import {
   defaultWorkbenchState,
+  setView,
   type ViewId,
   type WorkbenchState,
 } from "../workbench/workbenchState";
@@ -27,34 +27,35 @@ const search: WorkspaceSearchApi = {
   clear: vi.fn(),
 };
 
-// Stands in for the Explorer: its Search button and the tree Search replaces.
-function sidebar(searchView: ReactNode | null, onToggleSearch: () => void) {
-  return (
-    <>
-      <button type="button" data-testid="sidebar-search-toggle" onClick={onToggleSearch}>
-        Search
-      </button>
-      <nav data-testid="file-tree" hidden={searchView !== null} />
-      {searchView}
-    </>
-  );
-}
-
 function Harness(props: { initial?: Partial<WorkbenchState>; seen: WorkbenchState[] }) {
   const [wb, setWb] = useState<WorkbenchState>({ ...defaultWorkbenchState(), ...props.initial });
   props.seen.push(wb);
   return (
-    <ShellSidePanel
-      wb={wb}
-      mutateWb={(update) => setWb((state) => update(state))}
-      sidePanelTitle="Files"
-      explorerView={sidebar}
-      search={search}
-      openSearchResult={vi.fn()}
-      files={[]}
-      listingVisibility={{ status: "ready", rules: [] }}
-      openPathWithHeading={vi.fn()}
-    />
+    <>
+      <button type="button" onClick={() => setWb((state) => setView(state, "explorer"))}>
+        Rail Files
+      </button>
+      <button type="button" onClick={() => setWb((state) => setView(state, "search"))}>
+        Rail Search
+      </button>
+      <button type="button" onClick={() => setWb((state) => setView(state, "chats"))}>
+        Rail Chats
+      </button>
+      <ShellSidePanel
+        wb={wb}
+        mutateWb={(update) => setWb((state) => update(state))}
+        sidePanelTitle={
+          wb.activeView === "search" ? "Search" : wb.activeView === "chats" ? "Chats" : "Workspace"
+        }
+        explorerView={<nav data-testid="file-tree" />}
+        chatsView={<section data-testid="chats-panel" />}
+        search={search}
+        openSearchResult={vi.fn()}
+        files={[]}
+        listingVisibility={{ status: "ready", rules: [] }}
+        openPathWithHeading={vi.fn()}
+      />
+    </>
   );
 }
 
@@ -68,36 +69,43 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("ShellSidePanel", () => {
-  it("shows Search in place of the tree and goes back by the toggle or Back to files", async () => {
-    const user = userEvent.setup();
+  it("switches between Files, Search, and Chats while keeping Files mounted", () => {
     const seen: WorkbenchState[] = [];
     render(<Harness seen={seen} />);
 
-    expect(screen.getByTestId("file-tree").hidden).toBe(false);
+    const tree = screen.getByTestId("file-tree");
+    expect(tree.closest("[hidden]")).toBeNull();
     expect(screen.queryByTestId("search-view")).toBeNull();
+    expect(screen.queryByTestId("chats-panel")).toBeNull();
 
-    await user.click(screen.getByTestId("sidebar-search-toggle"));
+    fireEvent.click(screen.getByRole("button", { name: "Rail Search" }));
     expect(shownView(seen)).toBe("search");
     expect(screen.getByTestId("search-view")).toBeTruthy();
-    expect(screen.getByTestId("file-tree").hidden).toBe(true);
+    expect(screen.getByTestId("file-tree")).toBe(tree);
+    expect(tree.closest("[hidden]")).not.toBeNull();
 
-    await user.click(screen.getByTestId("search-back-to-files"));
-    expect(shownView(seen)).toBe("explorer");
+    fireEvent.click(screen.getByRole("button", { name: "Rail Chats" }));
+    expect(shownView(seen)).toBe("chats");
+    expect(screen.getByTestId("chats-panel")).toBeTruthy();
     expect(screen.queryByTestId("search-view")).toBeNull();
-    expect(screen.getByTestId("file-tree").hidden).toBe(false);
+    expect(screen.getByTestId("file-tree")).toBe(tree);
+    expect(tree.closest("[hidden]")).not.toBeNull();
 
-    await user.click(screen.getByTestId("sidebar-search-toggle"));
-    await user.click(screen.getByTestId("sidebar-search-toggle"));
+    fireEvent.click(screen.getByRole("button", { name: "Rail Files" }));
     expect(shownView(seen)).toBe("explorer");
-    expect(screen.queryByTestId("search-view")).toBeNull();
-    // Search keeps the sidebar showing; only its toggle changes the view.
-    expect(seen.every((state) => state.sidebarVisible)).toBe(true);
+    expect(screen.queryByTestId("chats-panel")).toBeNull();
+    expect(tree.closest("[hidden]")).toBeNull();
   });
 
-  it("opens a saved Search view in Search", () => {
-    render(<Harness seen={[]} initial={{ activeView: "search" }} />);
+  it("opens a saved Search or Chats view directly", () => {
+    const { unmount } = render(<Harness seen={[]} initial={{ activeView: "search" }} />);
     expect(screen.getByTestId("search-view")).toBeTruthy();
-    expect(screen.getByTestId("file-tree").hidden).toBe(true);
+    expect(screen.getByTestId("file-tree").closest("[hidden]")).not.toBeNull();
+    unmount();
+
+    render(<Harness seen={[]} initial={{ activeView: "chats" }} />);
+    expect(screen.getByTestId("chats-panel")).toBeTruthy();
+    expect(screen.getByTestId("file-tree").closest("[hidden]")).not.toBeNull();
   });
 
   it("renders nothing inside a hidden panel and keeps the resize handle's width", () => {

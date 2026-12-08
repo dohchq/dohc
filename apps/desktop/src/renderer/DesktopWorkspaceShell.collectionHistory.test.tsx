@@ -135,7 +135,7 @@ function collectionShell(state: WorkspaceUiState | null = null) {
 
 async function collectionRow(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByTestId("titlebar-about-sidebar");
-  await user.click(screen.getByTestId("sidebar-nav-history"));
+  await user.click(screen.getByTestId("activity-history"));
   return screen.findByTestId("history-collection-open");
 }
 
@@ -153,7 +153,7 @@ describe("a Collection change in the History timeline", () => {
 
     await user.click(within(history).getByRole("button", { name: "Close history" }));
     expect(screen.queryByRole("complementary", { name: "History of Budget" })).toBeNull();
-    await user.click(screen.getByTestId("sidebar-nav-history"));
+    await user.click(screen.getByTestId("activity-history"));
     await user.click(await screen.findByTestId("history-collection-open"));
     expect(await screen.findByRole("complementary", { name: "History of Budget" })).toBeTruthy();
   });
@@ -345,11 +345,9 @@ describe("the Collections section", () => {
 
     await act(async () => listed.resolve({ kind: "list", datasets: [], nextCursor: null }));
     await user.click(await screen.findByRole("button", { name: "Collections actions" }));
-    expect(screen.getByTestId("explorer-collections-empty").textContent).toBe(
-      "No Collections yet.",
-    );
-    await user.click(screen.getByRole("menuitemradio", { name: "Show archived Collections" }));
     expect(screen.queryByTestId("explorer-collections-empty")).toBeNull();
+    expect(screen.queryByTestId("collection-row")).toBeNull();
+    await user.click(screen.getByRole("menuitemradio", { name: "Show archived Collections" }));
     await user.click(screen.getByRole("button", { name: "Collections actions" }));
     expect(screen.getByRole("menuitem", { name: "Restore from recovery file…" })).toBeTruthy();
     expect(
@@ -384,9 +382,8 @@ describe("the Collections section", () => {
     expect(screen.queryByTestId("collections-failed")).toBeNull();
     expect(screen.queryByTestId("explorer-collections-empty")).toBeNull();
     await act(async () => archived[1]!.resolve({ kind: "list", datasets: [], nextCursor: null }));
-    expect(screen.getByTestId("explorer-collections-empty").textContent).toBe(
-      "No Collections yet.",
-    );
+    expect(screen.queryByTestId("collections-failed")).toBeNull();
+    expect(screen.queryByTestId("collection-row")).toBeNull();
     expect(archivedReads).toBe(2);
   });
 });

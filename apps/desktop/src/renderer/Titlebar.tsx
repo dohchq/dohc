@@ -10,7 +10,6 @@ import {
   PanelLeft,
   PanelRight,
   Search,
-  Settings,
   Users,
 } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -61,7 +60,6 @@ type TitlebarPanelToggle = {
   visible: boolean;
   onToggle: () => void;
   onIntent?: () => void;
-  unread?: boolean;
 };
 
 // Shared by centered quick-open and the left group's available width. Below
@@ -79,20 +77,17 @@ function LayoutToggle(props: {
   label: string;
   testId: string;
   pressed: boolean;
-  unread?: boolean;
   onClick: () => void;
   onIntent?: () => void;
   Icon: typeof PanelLeft;
 }) {
-  const showUnread = Boolean(props.unread && !props.pressed);
   return (
     <button
       type="button"
       data-testid={props.testId}
-      data-unread={showUnread ? "true" : undefined}
       aria-label={props.label}
       aria-pressed={props.pressed}
-      title={showUnread ? `${props.label} (unread chats)` : props.label}
+      title={props.label}
       onPointerEnter={props.onIntent}
       onFocus={props.onIntent}
       onClick={props.onClick}
@@ -103,13 +98,6 @@ function LayoutToggle(props: {
       }`}
     >
       <props.Icon size={15} strokeWidth={1.8} aria-hidden />
-      {showUnread ? (
-        <span
-          data-testid={`${props.testId}-unread`}
-          aria-hidden
-          className="pointer-events-none absolute right-1 top-1 size-1.5 rounded-full bg-accent"
-        />
-      ) : null}
     </button>
   );
 }
@@ -136,9 +124,6 @@ export function Titlebar(props: {
   workspaceStatus?: ReactNode;
   onWorkspaceContextMenu?: () => void;
   update?: ReactNode;
-  notices?: ReactNode;
-  onOpenSettings?: () => void;
-  settingsShortcut?: string;
 }) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const switcherRef = useRef<HTMLDivElement | null>(null);
@@ -211,8 +196,6 @@ export function Titlebar(props: {
     : "calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 140px)))";
   const hasRightGroup =
     props.update !== undefined ||
-    props.notices != null ||
-    props.onOpenSettings != null ||
     props.primarySidebar !== undefined ||
     props.aboutSidebar !== undefined;
 
@@ -437,23 +420,6 @@ export function Titlebar(props: {
           {props.update ? (
             <div className="@container flex min-w-7 flex-1 justify-end">{props.update}</div>
           ) : null}
-          {props.notices}
-          {props.onOpenSettings ? (
-            <button
-              type="button"
-              data-testid={desktopPins.titlebarSettings}
-              aria-label={COMMAND_ROWS.settings.label}
-              title={
-                props.settingsShortcut
-                  ? `${COMMAND_ROWS.settings.label} (${props.settingsShortcut})`
-                  : COMMAND_ROWS.settings.label
-              }
-              onClick={props.onOpenSettings}
-              className="titlebar-no-drag grid size-7 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink"
-            >
-              <Settings size={15} strokeWidth={1.8} aria-hidden />
-            </button>
-          ) : null}
           {props.primarySidebar || props.aboutSidebar ? (
             <div
               data-testid="titlebar-layout-controls"
@@ -466,7 +432,6 @@ export function Titlebar(props: {
                   testId="titlebar-primary-sidebar"
                   label={COMMAND_ROWS["toggle-sidebar"].label}
                   pressed={props.primarySidebar.visible}
-                  unread={props.primarySidebar.unread}
                   onClick={props.primarySidebar.onToggle}
                   onIntent={props.primarySidebar.onIntent}
                   Icon={PanelLeft}

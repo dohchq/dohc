@@ -101,6 +101,7 @@ it("routes sidebar primary clicks by chats.openIn while middle-click always open
     chats: { openIn: "side-pane" },
   });
   const user = userEvent.setup();
+  await user.click(await screen.findByTestId("activity-chats"));
   const sidePanel = await screen.findByTestId("side-panel");
   const tripRow = await within(sidePanel).findByTestId("explorer-chat-row");
 
@@ -129,30 +130,29 @@ it("preserves unsent drafts with one live host across tab <-> side-pane handoffs
   });
   renderWithSettings(bridge, DEFAULT_USER_SETTINGS);
   const user = userEvent.setup();
+  await user.click(await screen.findByTestId("activity-chats"));
   const sidePanel = await screen.findByTestId("side-panel");
   const tripRow = await within(sidePanel).findByTestId("explorer-chat-row");
 
-  // Default chats.openIn ("side-pane") opens in the right pane; type an unsent draft.
+  // Default chats.openIn ("tab") opens a full center tab; type an unsent draft.
   await user.click(tripRow);
-  const sideInput = (await screen.findByLabelText("Side pane chat draft")) as HTMLInputElement;
-  fireEvent.change(sideInput, { target: { value: "Book flights tomorrow" } });
-  expect(screen.queryByTestId("mock-tab-chat")).toBeNull();
-
-  // Promote to an editor tab via the rail header control while keeping the draft.
-  await user.click(screen.getByRole("button", { name: "Open in tab" }));
   const tabInput = (await screen.findByLabelText("Tab chat draft")) as HTMLInputElement;
-  expect(tabInput.value).toBe("Book flights tomorrow");
+  fireEvent.change(tabInput, { target: { value: "Book flights tomorrow" } });
   expect(screen.queryByTestId("mock-side-pane-chat")).toBeNull();
 
-  // Edit the draft in the tab, then move back to the side pane via context menu -> Open beside.
-  fireEvent.change(tabInput, { target: { value: "Book flights tomorrow at 9" } });
+  // Move to the right side pane via context menu -> Open beside while keeping the draft.
   fireEvent.contextMenu(tripRow);
   await user.click(await screen.findByRole("menuitem", { name: "Open beside" }));
-  const restoredSideInput = (await screen.findByLabelText(
-    "Side pane chat draft",
-  )) as HTMLInputElement;
-  expect(restoredSideInput.value).toBe("Book flights tomorrow at 9");
+  const sideInput = (await screen.findByLabelText("Side pane chat draft")) as HTMLInputElement;
+  expect(sideInput.value).toBe("Book flights tomorrow");
   expect(screen.queryByTestId("mock-tab-chat")).toBeNull();
+
+  // Edit the draft in the side pane, then promote back to an editor tab via the rail header control.
+  fireEvent.change(sideInput, { target: { value: "Book flights tomorrow at 9" } });
+  await user.click(screen.getByRole("button", { name: "Open in tab" }));
+  const restoredTabInput = (await screen.findByLabelText("Tab chat draft")) as HTMLInputElement;
+  expect(restoredTabInput.value).toBe("Book flights tomorrow at 9");
+  expect(screen.queryByTestId("mock-side-pane-chat")).toBeNull();
 });
 
 it("opens an owner app's source entry file beside the app in a split group", async () => {
@@ -232,6 +232,7 @@ it("switches a side-pane conversation to About when an inline Markdown comment i
     chats: { openIn: "side-pane" },
   });
   const user = userEvent.setup();
+  await user.click(await screen.findByTestId("activity-chats"));
   const sidePanel = await screen.findByTestId("side-panel");
   await user.click(await within(sidePanel).findByTestId("explorer-chat-row"));
   expect(await screen.findByTestId("mock-side-pane-chat")).toBeTruthy();
@@ -266,6 +267,7 @@ it("updates a mounted side-pane conversation when userSettings change", async ()
   };
   const view = renderWithSettings(bridge, initialSettings);
   const user = userEvent.setup();
+  await user.click(await screen.findByTestId("activity-chats"));
   const sidePanel = await screen.findByTestId("side-panel");
   await user.click(await within(sidePanel).findByTestId("explorer-chat-row"));
   const mounted = await screen.findByTestId("mock-side-pane-chat");
@@ -953,7 +955,7 @@ it("omits the Page Access pill on unsynced local-only workspaces instead of show
   expect(bridge.getObjectAccess).not.toHaveBeenCalled();
 });
 
-it("shows an unread indicator on the titlebar sidebar toggle when the sidebar is collapsed and lets + create a Group", async () => {
+it("shows unread activity on the rail Chats button while collapsed and lets + create a Group", async () => {
   const bridge = makeChatBridge({
     ...STORED_STATE,
     sidebarVisible: false,
@@ -976,13 +978,12 @@ it("shows an unread indicator on the titlebar sidebar toggle when the sidebar is
   Object.assign(bridge, { createChatChannel });
   renderWithSettings(bridge, DEFAULT_USER_SETTINGS);
 
-  // Collapsed sidebar with unread Group shows unread indicator dot on titlebar toggle.
-  await waitFor(() => expect(screen.getByTestId("titlebar-primary-sidebar-unread")).toBeTruthy());
+  // Collapsed sidebar with unread Group shows unread indicator dot on the rail Chats icon.
+  await waitFor(() => expect(screen.getByTestId("activity-chats-dot")).toBeTruthy());
 
-  // Expanding the sidebar clears the collapsed indicator and exposes Chats + -> New Group.
+  // Clicking Chats on the rail opens the Chats panel and exposes + -> New Group.
   const user = userEvent.setup();
-  await user.click(screen.getByTestId("titlebar-primary-sidebar"));
-  await waitFor(() => expect(screen.queryByTestId("titlebar-primary-sidebar-unread")).toBeNull());
+  await user.click(screen.getByTestId("activity-chats"));
 
   const sidePanel = await screen.findByTestId("side-panel");
   await user.click(within(sidePanel).getByTestId("explorer-chats-add"));
@@ -996,6 +997,6 @@ it("shows an unread indicator on the titlebar sidebar toggle when the sidebar is
       expect.objectContaining({ workspaceId: WORKSPACE.workspaceId, name: "Logistics" }),
     ),
   );
-  const sidePaneChat = await screen.findByTestId("mock-side-pane-chat");
-  expect(sidePaneChat.getAttribute("data-tab-path")).toBe("tab://chats/channel/ch-new");
+  const tabChat = await screen.findByTestId("mock-tab-chat");
+  expect(tabChat.getAttribute("data-tab-path")).toBe("tab://chats/channel/ch-new");
 });

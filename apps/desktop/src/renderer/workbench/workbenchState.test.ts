@@ -1185,7 +1185,14 @@ describe("ui-state persistence round-trip", () => {
     ).toBe("explorer");
   });
 
-  it.each(["chats", "history", "graph", "sharing", "app-view:apps%2Ftrip"])(
+  it("restores the chats sidebar view", () => {
+    expect(
+      parseUiState({ ...serializeUiState(defaultWorkbenchState()), activeView: "chats" })
+        .activeView,
+    ).toBe("chats");
+  });
+
+  it.each(["history", "graph", "sharing", "app-view:apps%2Ftrip"])(
     "opens the tree for the retired %s sidebar view",
     (activeView) => {
       expect(

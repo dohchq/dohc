@@ -81,13 +81,8 @@ export function DemoSidebar(props: {
   onSetAppPinned: (appRoot: string, pinned: boolean) => void;
   onNewCollection: () => void;
   onOpenDocument: (path: string) => void;
-  onOpenHome: () => void;
-  onOpenHistory: () => void;
   onOpenBeside: (path: string) => void;
   onUnpin: (pin: string) => void;
-  onShowFiles: () => void;
-  onToggleSearch: () => void;
-  chatsSection: ReactNode;
   chatsView: ReactNode;
   historyView: ReactNode;
   onOpenTabsChange: (update: (tabs: string[]) => string[]) => void;
@@ -186,31 +181,23 @@ export function DemoSidebar(props: {
           </button>
         </div>
       ) : null}
-      <SearchView search={search} onOpenResult={props.onOpenDocument} onBack={props.onShowFiles} />
+      <SearchView search={search} onOpenResult={props.onOpenDocument} />
     </div>
   );
 
   return (
-    <SidePanel
-      title={DEMO_PANELS[props.activePanel === "search" ? "explorer" : props.activePanel].label}
-      width={width}
-      onWidthChange={setWidth}
-    >
-      {props.activePanel === "chats" ? (
+    <SidePanel title={DEMO_PANELS[props.activePanel].label} width={width} onWidthChange={setWidth}>
+      {props.activePanel === "search" ? (
+        searchView
+      ) : props.activePanel === "chats" ? (
         props.chatsView
       ) : props.activePanel === "history" ? (
         props.historyView
       ) : (
         <Explorer
           workspaceId="marketing-demo"
-          onOpenHome={props.onOpenHome}
-          onOpenHistory={props.onOpenHistory}
           onOpenBeside={props.onOpenBeside}
           onUnpin={props.onUnpin}
-          hideSharing
-          chatsSection={props.chatsSection}
-          searchView={props.activePanel === "search" ? searchView : null}
-          onToggleSearch={props.onToggleSearch}
           listed
           shareView={null}
           files={files}

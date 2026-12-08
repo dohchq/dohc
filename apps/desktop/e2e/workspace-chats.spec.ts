@@ -174,8 +174,22 @@ test("a sidebar Chats click opens the conversation in its own tab and the sideba
     await explorerRow(page, "notes.md").click();
     await expect(page.getByTestId(editorTabTestId("notes.md"))).toBeVisible();
 
-    // By default, clicking a sidebar conversation opens it in the right side
-    // pane beside the active page so discussion stays alongside work.
+    // Switch Settings -> Open chats in to Side pane to verify the side-pane flow beside work.
+    const settingsDialog = await openSettings(page);
+    await settingsDialog.getByTestId("settings-search").fill("Open chats in");
+    const openInRow = settingsDialog.getByTestId("settings-row-chats-open-in");
+    await expect(openInRow.getByRole("radio", { name: "Tab", exact: true })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await openInRow.getByRole("radio", { name: "Side pane", exact: true }).click();
+    await expect(openInRow.getByRole("radio", { name: "Side pane", exact: true })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await expect(settingsDialog.getByText("Saved", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Close settings" }).click();
+
     const general = await sidebarChat(page, "general");
     await general.click();
     const aboutRail = page.getByTestId("about-rail");
@@ -188,10 +202,9 @@ test("a sidebar Chats click opens the conversation in its own tab and the sideba
     await expect(general).toHaveAttribute("aria-current", "page");
     await aboutRail.getByRole("button", { name: "Close conversation" }).click();
 
-    // Switch Settings -> Open chats in to Tab to exercise the full-tab flow.
-    const settingsDialog = await openSettings(page);
+    // Switch Settings -> Open chats in back to Tab (default) to exercise the full-tab flow.
+    await openSettings(page);
     await settingsDialog.getByTestId("settings-search").fill("Open chats in");
-    const openInRow = settingsDialog.getByTestId("settings-row-chats-open-in");
     await openInRow.getByRole("radio", { name: "Tab", exact: true }).click();
     await expect(openInRow.getByRole("radio", { name: "Tab", exact: true })).toHaveAttribute(
       "aria-checked",
@@ -272,7 +285,7 @@ test("a sidebar Chats click opens the conversation in its own tab and the sideba
     await page.emulateMedia({ reducedMotion: "reduce" });
     const allChats = page
       .getByRole("region", { name: "Chats", exact: true })
-      .getByRole("button", { name: "All", exact: true });
+      .getByTestId("chats-open-tab");
     for (const theme of ["Light", "Dark"] as const) {
       await openSettings(page);
       await page.getByTestId(settingsNavPin("appearance")).click();

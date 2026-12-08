@@ -24,6 +24,7 @@ import { PageIdentity } from "../../desktop/src/renderer/PageIdentity";
 import { PropertiesPanel } from "../../desktop/src/renderer/PropertiesPanel";
 import { QuickOpenPalette } from "../../desktop/src/renderer/QuickOpenPalette";
 import { Titlebar } from "../../desktop/src/renderer/Titlebar";
+import { ActivityBar } from "../../desktop/src/renderer/workbench/ActivityBar";
 import { DeleteCollectionRecordDialog } from "../../desktop/src/renderer/DeleteCollectionRecordDialog";
 import { TransactionalCollectionPage } from "../../desktop/src/renderer/TransactionalCollectionPage";
 import { Menu, MENU_SEPARATOR, type MenuEntry } from "../../desktop/src/renderer/ui/Menu";
@@ -295,7 +296,8 @@ function ProductDemoWindow() {
   const [recentPaths, setRecentPaths] = useState<string[]>([]);
   const [palette, setPalette] = useState<"commands" | "quick-open" | null>(null);
   const [selectedPanel, setActivePanel] = useState<Exclude<DemoPanelId, "graph">>("explorer");
-  const activePanel = phone || selectedPanel === "search" ? selectedPanel : "explorer";
+  const activePanel =
+    phone || selectedPanel === "search" || selectedPanel === "chats" ? selectedPanel : "explorer";
   const [sidebarVisible, setSidebarVisible] = useState(() => !phoneWidth());
   const [pinnedPages, setPinnedPages] = useState<string[]>(DEMO_PINNED_PAGES);
   const [pinnedApps, setPinnedApps] = useState<string[]>(() => DEMO_APPS.map((app) => app.root));
@@ -912,10 +914,6 @@ function ProductDemoWindow() {
     setSidebarVisible(true);
   }, []);
 
-  const toggleSearch = useCallback(() => {
-    setActivePanel((current) => (current === "search" ? "explorer" : "search"));
-  }, []);
-
   const openHistory = useCallback(() => openDocument(HISTORY_TAB_PATH), [openDocument]);
 
   const selectPanel = useCallback(
@@ -1325,7 +1323,7 @@ function ProductDemoWindow() {
   const notices = (
     <NoticeCenter
       workspaceId={WORKSPACE_ID}
-      host={phone ? "rail" : "titlebar"}
+      host="rail"
       portal={false}
       syncStatus={null}
       activeAgentRun={null}
@@ -1369,8 +1367,6 @@ function ProductDemoWindow() {
           )
         }
         primarySidebar={{ visible: sidebarVisible, onToggle: toggleSidebar }}
-        notices={phone ? undefined : notices}
-        onOpenSettings={phone ? undefined : openSettings}
       />
       <span
         className="demo-window-controls"
@@ -1387,6 +1383,32 @@ function ProductDemoWindow() {
           <PendingSendsProvider workspaceId={WORKSPACE_ID}>
             <PendingSendNotices />
             <div className="demo-workbench">
+              {!phone ? (
+                <ActivityBar
+                  activeView={
+                    activePanel === "search" || activePanel === "chats" ? activePanel : "explorer"
+                  }
+                  sidebarVisible={sidebarVisible}
+                  activeCanvas={
+                    activeTab === HOME_TAB_PATH
+                      ? "home"
+                      : activeTab === GRAPH_TAB_PATH
+                        ? "graph"
+                        : activeTab === HISTORY_TAB_PATH
+                          ? "history"
+                          : null
+                  }
+                  showSharing={false}
+                  onSelectView={selectPanel}
+                  onOpenCanvas={(dest) => {
+                    if (dest === "home") openDocument(HOME_TAB_PATH);
+                    else if (dest === "graph") openDocument(GRAPH_TAB_PATH);
+                    else if (dest === "history") openHistory();
+                  }}
+                  onOpenSettings={openSettings}
+                  notices={notices}
+                />
+              ) : null}
               <DemoSidebar
                 activePanel={activePanel}
                 visible={sidebarVisible}
@@ -1402,8 +1424,6 @@ function ProductDemoWindow() {
                 onSetAppPinned={setAppPinned}
                 onNewCollection={newCollection}
                 onOpenDocument={openDocument}
-                onOpenHome={() => openDocument(HOME_TAB_PATH)}
-                onOpenHistory={openHistory}
                 onOpenBeside={createGroupRight}
                 onUnpin={(pin) => {
                   const tab = parseTab(pin);
@@ -1411,10 +1431,7 @@ function ProductDemoWindow() {
                     setAppPinned(tab.siteRoot, false);
                   else setPinnedPages((current) => current.filter((path) => path !== pin));
                 }}
-                onShowFiles={showFiles}
-                onToggleSearch={toggleSearch}
-                chatsSection={phone ? null : chatsSection}
-                chatsView={chatsView}
+                chatsView={phone ? chatsView : chatsSection}
                 historyView={historyView}
                 onOpenTabsChange={setOpenTabs}
                 onCreateDocument={createDocument}

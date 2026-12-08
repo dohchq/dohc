@@ -1,4 +1,4 @@
-// Pure workbench model: sidebar view (explorer or inline search), side-panel visibility
+// Pure workbench model: sidebar view (explorer, search, or chats), side-panel visibility
 // and width, open editor tabs, and the right-hand About rail. Pure like
 // window/windowState.ts so every transition and the persistence round-trip
 // are unit-tested without Electron. `dirty` is runtime-only (derived from the
@@ -11,8 +11,8 @@ import { fileDisplayName, type FileDisplayKind } from "@dohc/workspace-contracts
 import type { WorkspaceUiState } from "../../ipc/bridgeContract";
 import type { ObjectKind } from "../ui/KindGlyph";
 
-// What the sidebar shows: the workspace tree, or search in its place.
-export const VIEW_IDS = ["explorer", "search"] as const;
+// What the left sidebar shows: the workspace tree, search, or chats.
+export const VIEW_IDS = ["explorer", "search", "chats"] as const;
 export type ViewId = (typeof VIEW_IDS)[number];
 
 export function isViewId(value: unknown): value is ViewId {
@@ -1761,7 +1761,7 @@ export function parseUiState(raw: unknown): WorkbenchState {
   const rawAboutWidth = own("aboutWidth");
   const rawRecordPanelWidth = own("recordPanelWidth");
   const parsed: Omit<WorkbenchState, "directNames"> = {
-    // A view the sidebar no longer has, such as Chats or a pinned app, opens the tree.
+    // Views that moved to center tabs (graph, history, sharing, app-view:*) fall back to Files.
     activeView: isViewId(rawView) ? rawView : defaults.activeView,
     sidebarVisible:
       typeof rawSidebarVisible === "boolean" ? rawSidebarVisible : defaults.sidebarVisible,

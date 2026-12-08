@@ -1,15 +1,5 @@
-import {
-  ChevronDown,
-  ChevronRight,
-  Dot,
-  Hash,
-  PanelRight,
-  PanelsTopLeft,
-  Plus,
-  Square,
-  UserRound,
-} from "lucide-react";
-import { useId, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { Dot, Hash, PanelRight, PanelsTopLeft, Plus, Square, UserRound } from "lucide-react";
+import { useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { archivedChatsFor, hiddenChatsFor } from "../../settings/archivedChats";
 import type { DesktopUserSettings } from "../../settings/userSettings";
 import type { ChatUnreadSnapshot } from "../shell/chatUnread";
@@ -32,6 +22,7 @@ import { directPersonName, useDirectConversations } from "./directConversations"
 export interface ExplorerChatsSectionProps {
   workspaceId: string;
   chatsEnabled: boolean;
+  unavailableCopy?: string;
   chats: ChatUnreadSnapshot["chats"];
   userSettings?: DesktopUserSettings | null;
   agentFilter: Omit<ActiveChatFilter, "settingsAgents"> & {
@@ -53,7 +44,16 @@ type ChatDestination = Extract<ChatsNav, { level: "channel" | "direct" }>;
 type Row = { nav: ChatDestination; title: string; unread: number; running?: boolean };
 
 export function ExplorerChatsSection(props: ExplorerChatsSectionProps) {
-  if (!props.chatsEnabled) return null;
+  if (!props.chatsEnabled) {
+    return props.unavailableCopy ? (
+      <div
+        data-testid="chats-off"
+        className="flex min-h-0 flex-1 items-center justify-center px-4 text-center text-sm text-muted"
+      >
+        {props.unavailableCopy}
+      </div>
+    ) : null;
+  }
   return <ExplorerChatsSectionBody {...props} />;
 }
 
@@ -61,8 +61,6 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
   const { workspaceId, agentFilter, activeChatPath, activeSidePanePath, onOpenAllChats } = props;
   const openInTab = props.onOpenInTab ?? props.onOpenChat;
   const { state } = useDirectConversations();
-  const listId = useId();
-  const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
@@ -71,7 +69,7 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
     at: { x: number; y: number };
     fromKeyboard: boolean;
   } | null>(null);
-  const order = useRef<{ workspaceId: string; expanded: boolean; paths: string[] }>(null);
+  const order = useRef<{ workspaceId: string; paths: string[] }>(null);
   const excluded = new Set([
     ...archivedChatsFor(props.userSettings, workspaceId),
     ...hiddenChatsFor(props.userSettings, workspaceId),
@@ -118,27 +116,16 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
   const byPath = new Map(rows.map((row) => [chatEditorPath(row.nav), row]));
   const visible = new Map<string, Row>();
   const previous = order.current;
-  const sameList = previous?.workspaceId === workspaceId && previous.expanded === expanded;
-  if (sameList && (hovered || focused)) {
+  if (previous?.workspaceId === workspaceId && (hovered || focused)) {
     for (const path of previous.paths) {
       const row = byPath.get(path);
       if (row) visible.set(path, row);
     }
   }
-  for (const [path, row] of byPath) {
-    if (
-      expanded ||
-      row.unread > 0 ||
-      row.running ||
-      path === activeChatPath ||
-      path === activeSidePanePath
-    )
-      visible.set(path, row);
-  }
+  for (const [path, row] of byPath) visible.set(path, row);
   useLayoutEffect(() => {
-    order.current = { workspaceId, expanded, paths: [...visible.keys()] };
+    order.current = { workspaceId, paths: [...visible.keys()] };
   });
-  const Chevron = expanded ? ChevronDown : ChevronRight;
   const buttonClass = `dohc-focus-row flex h-6 items-center gap-1.5 rounded px-1.5 text-left transition-colors ${ROW_PRESS} hover:bg-hover`;
   const openAll = (event: MouseEvent) => {
     event.preventDefault();
@@ -186,7 +173,7 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
   return (
     <section
       aria-label="Chats"
-      className="shrink-0 px-1 pt-1"
+      className="flex min-h-0 flex-1 flex-col px-1 pt-1"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocus={() => setFocused(true)}
@@ -194,15 +181,15 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
         if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
       }}
     >
-      <div className="group flex h-6 items-center gap-0.5 text-[12px]">
+      <div className="group flex h-6 shrink-0 items-center justify-end gap-0.5 text-[12px]">
         <button
           type="button"
-          className={`${buttonClass} flex-1 font-medium text-ink`}
-          aria-expanded={expanded}
-          aria-controls={listId}
-          onClick={() => setExpanded(!expanded)}
+          data-testid="chats-open-tab"
+          title="Open Chats in tab"
+          className={`${buttonClass} mr-auto text-muted hover:text-ink`}
+          {...allActions}
         >
-          <Chevron size={13} aria-hidden /> Chats
+          All chats
         </button>
         {createItems.length > 1 ? (
           <Menu
@@ -245,11 +232,11 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
             <Plus size={13} aria-hidden />
           </SectionActionButton>
         ) : null}
-        <button type="button" className={buttonClass} {...allActions}>
-          All
-        </button>
       </div>
-      <div id={listId} className="max-h-[168px] overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
+        {visible.size === 0 ? (
+          <p className="m-0 px-2 py-2 text-[12px] leading-4 text-muted">No chats yet.</p>
+        ) : null}
         {[...visible].map(([path, row]) => {
           const group = row.nav.level === "channel" && row.nav.channel.kind === "channel";
           const Icon = row.nav.level === "direct" ? UserRound : group ? Hash : AgentGlyph;

@@ -78,9 +78,9 @@ it("keeps a demo Explorer collision in Notices after the toast closes", async ()
   expect(within(toast).getByRole("button", { name: "Copy details" })).toBeTruthy();
   fireEvent.click(within(toast).getByRole("button", { name: "Dismiss workspace error" }));
   expect(demo.queryByTestId("workspace-shell-error")).toBeNull();
-  const titlebar = within(demo.getByTestId("titlebar"));
-  fireEvent.click(titlebar.getByRole("button", { name: "Notices, 1 unread" }));
-  expect(titlebar.getByText("A folder already exists at Budget.md").getRootNode()).toBe(shadow);
+  const rail = within(demo.getByRole("navigation", { name: "Activity bar" }));
+  fireEvent.click(rail.getByRole("button", { name: "Notices, 1 unread" }));
+  expect(rail.getByText("A folder already exists at Budget.md").getRootNode()).toBe(shadow);
   const copy = demo.getByRole("button", { name: "Copy details" });
   fireEvent.pointerDown(copy, { bubbles: true, composed: true });
   expect(demo.getByRole("button", { name: "Copy details" })).toBe(copy);
@@ -108,10 +108,13 @@ it("opens every view, a Group, the Graph tab, the Collection, and the app on the
   shadow.append(container);
   render(<ProductDemo />, { container });
   const demo = within(container);
-  expect(demo.queryByRole("navigation", { name: "Activity bar" })).toBeNull();
+  const rail = within(demo.getByRole("navigation", { name: "Activity bar" }));
   expect(demo.queryByText("Open editors")).toBeNull();
-  const chats = within(demo.getByRole("region", { name: "Chats" }));
-  const openChats = () => fireEvent.click(chats.getByRole("button", { name: "All" }));
+  const openChats = () => {
+    const chatsButton = rail.getByTestId("activity-chats");
+    if (chatsButton.getAttribute("aria-pressed") !== "true") fireEvent.click(chatsButton);
+    fireEvent.click(demo.getByTestId("chats-open-tab"));
+  };
 
   openChats();
   expect(demo.getByRole("tab", { name: "Chats", selected: true })).toBeTruthy();
@@ -132,25 +135,26 @@ it("opens every view, a Group, the Graph tab, the Collection, and the app on the
   await waitFor(() =>
     expect(demo.getByTestId("chats-group-lane-chat").getAttribute("aria-selected")).toBe("true"),
   );
-  fireEvent.click(demo.getByTestId("sidebar-search-toggle"));
+  fireEvent.click(rail.getByTestId("activity-search"));
   expect(demo.getByTestId("search-input")).toBeTruthy();
-  expect(demo.getByTestId("file-tree").hasAttribute("hidden")).toBe(true);
-  fireEvent.click(demo.getByTestId("search-back-to-files"));
-  expect(demo.getByTestId("file-tree").hasAttribute("hidden")).toBe(false);
+  expect(demo.queryByTestId("file-tree")).toBeNull();
+  fireEvent.click(rail.getByTestId("activity-explorer"));
+  expect(demo.getByTestId("file-tree")).toBeTruthy();
   openChats();
   await demo.findByTestId("chats-view");
   fireEvent.click(await overview().findByText("bookings"));
   expect(await demo.findByPlaceholderText("Post to #bookings")).toBeTruthy();
-  fireEvent.click(demo.getByTestId("sidebar-nav-home"));
+  fireEvent.click(rail.getByTestId("activity-home"));
   expect(demo.getByRole("tab", { name: "Home", selected: true })).toBeTruthy();
-  fireEvent.click(demo.getByTestId("sidebar-nav-history"));
+  fireEvent.click(rail.getByTestId("activity-history"));
   expect(demo.getByRole("tab", { name: "History", selected: true })).toBeTruthy();
-  fireEvent.pointerDown(demo.getByRole("tab", { name: "Graph" }), { button: 0 });
+  fireEvent.click(rail.getByTestId("activity-graph"));
   expect(demo.getByRole("tab", { name: "Graph", selected: true })).toBeTruthy();
   fireEvent.pointerDown(demo.getByRole("tab", { name: /Guests/ }), { button: 0 });
   expect((await demo.findAllByText("Arrives")).length).toBeGreaterThan(0);
   fireEvent.pointerDown(demo.getByRole("tab", { name: /Trip planner/ }), { button: 0 });
   await waitFor(() => expect(container.querySelector("iframe[title='Trip planner']")).toBeTruthy());
+  fireEvent.click(rail.getByTestId("activity-explorer"));
   const appsRegion = within(demo.getByRole("region", { name: "Apps" }));
   const demoAppRow = () =>
     appsRegion
@@ -161,7 +165,7 @@ it("opens every view, a Group, the Graph tab, the Collection, and the app on the
   fireEvent.click(await demo.findByTestId("explorer-menu-item-unpin"));
   await waitFor(() => expect(demoAppRow().dataset.pinned).toBeUndefined());
 
-  fireEvent.click(within(demo.getByTestId("titlebar")).getByRole("button", { name: "Settings" }));
+  fireEvent.click(rail.getByRole("button", { name: "Settings" }));
   expect((await demo.findByTestId("workspace-shell-notice")).textContent).toContain(
     "The demo has no settings",
   );

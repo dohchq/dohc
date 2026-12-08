@@ -10,13 +10,7 @@ import type {
 } from "../../ipc/bridgeContract";
 import type { ExplorerApps } from "./AppsSection";
 import { Explorer, type ExplorerProps } from "./Explorer";
-import {
-  collectionTabPath,
-  HISTORY_TAB_PATH,
-  HOME_TAB_PATH,
-  siteTabPath,
-  transactionalCollectionTabPath,
-} from "./workbenchState";
+import { collectionTabPath, siteTabPath, transactionalCollectionTabPath } from "./workbenchState";
 
 const app = {
   root: "trip",
@@ -279,50 +273,6 @@ describe("the sidebar's Files section", () => {
   });
 });
 
-describe("the sidebar's own pages", () => {
-  it("opens Home, History and Sharing, and marks the one that shows", async () => {
-    const user = userEvent.setup();
-    const onOpenHome = vi.fn();
-    const onOpenHistory = vi.fn();
-    const onOpenSharing = vi.fn();
-    const props = explorerProps({ onOpenHome, onOpenHistory, onOpenSharing });
-    const view = render(<Explorer {...props} />);
-
-    await user.click(screen.getByTestId("sidebar-nav-home"));
-    await user.click(screen.getByTestId("sidebar-nav-history"));
-    await user.click(screen.getByTestId("sidebar-nav-sharing"));
-    expect(onOpenHome).toHaveBeenCalledOnce();
-    expect(onOpenHistory).toHaveBeenCalledOnce();
-    expect(onOpenSharing).toHaveBeenCalledOnce();
-    expect(screen.getByTestId("sidebar-nav-home").getAttribute("aria-current")).toBeNull();
-
-    view.rerender(<Explorer {...props} {...activeTab(HOME_TAB_PATH)} />);
-    expect(screen.getByTestId("sidebar-nav-home").getAttribute("aria-current")).toBe("page");
-    view.rerender(<Explorer {...props} {...activeTab(HISTORY_TAB_PATH)} />);
-    expect(screen.getByTestId("sidebar-nav-home").getAttribute("aria-current")).toBeNull();
-    expect(screen.getByTestId("sidebar-nav-history").getAttribute("aria-current")).toBe("page");
-  });
-
-  it("marks a sync conflict on Sharing, and leaves Sharing out of a share view or where it is hidden", () => {
-    const props = explorerProps({ onOpenSharing: vi.fn(), hasConflict: true });
-    const view = render(<Explorer {...props} />);
-    expect(screen.getByTestId("sidebar-sharing-conflict").textContent).toBe("Sync conflict");
-
-    view.rerender(<Explorer {...props} hasConflict={false} />);
-    expect(screen.getByTestId("sidebar-nav-sharing")).toBeTruthy();
-    expect(screen.queryByTestId("sidebar-sharing-conflict")).toBeNull();
-
-    view.rerender(<Explorer {...props} shareView={{ granterEmail: "owner@example.com" }} />);
-    expect(screen.queryByTestId("sidebar-nav-sharing")).toBeNull();
-    view.rerender(
-      <Explorer {...props} shareView={{ granterEmail: "owner@example.com", membership: true }} />,
-    );
-    expect(screen.getByTestId("sidebar-nav-sharing")).toBeTruthy();
-    view.rerender(<Explorer {...props} hideSharing />);
-    expect(screen.queryByTestId("sidebar-nav-sharing")).toBeNull();
-  });
-});
-
 describe("Pinned", () => {
   it("draws no Pinned section with nothing pinned", () => {
     render(<Explorer {...explorerProps()} />);
@@ -385,25 +335,6 @@ describe("Pinned", () => {
     expect(props.onSetFolderExpanded).toHaveBeenCalledWith("Plans", true);
     await waitFor(() => expect(treeRow("Plans").getAttribute("aria-selected")).toBe("true"));
     expect(props.onOpenFile).not.toHaveBeenCalled();
-  });
-
-  it("leaves Search before revealing a clicked pinned folder", async () => {
-    const onToggleSearch = vi.fn();
-    const props = explorerProps({
-      pinned: ["Plans"],
-      folders: ["Plans"],
-      onToggleSearch,
-    });
-    const view = render(
-      <Explorer {...props} searchView={<p data-testid="search-stub">Search</p>} />,
-    );
-
-    fireEvent.click(within(section("Pinned")).getByRole("button", { name: "Plans" }));
-    expect(onToggleSearch).toHaveBeenCalledOnce();
-    expect(props.onSetFolderExpanded).toHaveBeenCalledWith("Plans", true);
-
-    view.rerender(<Explorer {...props} searchView={null} />);
-    await waitFor(() => expect(treeRow("Plans").getAttribute("aria-selected")).toBe("true"));
   });
 });
 
@@ -518,11 +449,10 @@ describe("Apps", () => {
     expect(onUnpin).toHaveBeenCalledWith(siteTabPath("apps/gone"));
   });
 
-  it("uses main's authoritative menu without leaking tree multiselection, and exits Search on Show source", async () => {
+  it("uses main's authoritative menu without leaking tree multiselection, and auto-reveals hidden folders on Show source", async () => {
     const user = userEvent.setup();
-    const onToggleSearch = vi.fn();
-    const props = explorerProps({ onToggleSearch });
-    const view = render(<Explorer {...props} />);
+    const props = explorerProps();
+    render(<Explorer {...props} />);
 
     // Select two items in the tree (after showing backing folders), including "trip".
     await user.click(screen.getByTestId("sidebar-toggle-backing-folders"));
@@ -545,20 +475,34 @@ describe("Apps", () => {
       }),
     );
     expect(bridge.readExplorerMenu.mock.calls[0]![0]).not.toHaveProperty("count");
-    await screen.findByTestId("explorer-menu-item-show-source");
-    await user.keyboard("{Escape}");
-
-    // Open menu before Search activates, then toggle Search while the menu is open —
-    // Show source must still read current Search state, exit Search, and reveal "trip".
-    fireEvent.contextMenu(within(section("Apps")).getByTestId("sidebar-app-row"));
-    await waitFor(() => expect(bridge.readExplorerMenu).toHaveBeenCalledTimes(2));
     const showSource = await screen.findByTestId("explorer-menu-item-show-source");
-    view.rerender(<Explorer {...props} searchView={<p data-testid="search-stub">Search</p>} />);
     await user.click(showSource);
-    expect(onToggleSearch).toHaveBeenCalledOnce();
     expect(props.onSetFolderExpanded).toHaveBeenCalledWith("trip", true);
-    view.rerender(<Explorer {...props} searchView={null} />);
     await waitFor(() => expect(treeRow("trip").getAttribute("aria-selected")).toBe("true"));
+  });
+
+  it("caps Apps at 5 rows by default and expands via Show N more", async () => {
+    const user = userEvent.setup();
+    const manyApps = Array.from({ length: 8 }, (_, index) => ({
+      ...app,
+      root: `app-${index}`,
+      title: `App ${index + 1}`,
+    })) as unknown as SitePackageInfo[];
+    render(
+      <Explorer
+        {...explorerProps({
+          apps: apps({ state: { status: "ready", workspaceId: "workspace-1", apps: manyApps } }),
+        })}
+      />,
+    );
+
+    const appsRegion = section("Apps");
+    expect(within(appsRegion).getAllByTestId("sidebar-app-row")).toHaveLength(5);
+    const more = within(appsRegion).getByTestId("sidebar-apps-more");
+    expect(more.textContent).toBe("Show 3 more");
+    await user.click(more);
+    expect(within(appsRegion).getAllByTestId("sidebar-app-row")).toHaveLength(8);
+    expect(within(appsRegion).getByTestId("sidebar-apps-more").textContent).toBe("Show less");
   });
 
   it("renders a non-collapsible Apps heading when a workspace has zero apps", () => {
@@ -736,36 +680,6 @@ describe("Apps", () => {
   });
 });
 
-describe("Search in the sidebar", () => {
-  it("hides the tree for Search and keeps it mounted for the way back", () => {
-    const onToggleSearch = vi.fn();
-    const props = explorerProps({ onToggleSearch });
-    const view = render(<Explorer {...props} />);
-    const toggle = screen.getByTestId("sidebar-search-toggle");
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(toggle);
-    expect(onToggleSearch).toHaveBeenCalledOnce();
-
-    const tree = screen.getByTestId("file-tree");
-    view.rerender(<Explorer {...props} searchView={<p data-testid="search-stub">Search</p>} />);
-    expect(screen.getByTestId("search-stub")).toBeTruthy();
-    expect(screen.getByTestId("file-tree")).toBe(tree);
-    expect(tree.hidden).toBe(true);
-    expect(screen.getByTestId("sidebar-search-toggle").getAttribute("aria-pressed")).toBe("true");
-    expect(within(section("Files")).queryByRole("button", { name: "New page" })).toBeNull();
-
-    view.rerender(<Explorer {...props} searchView={null} />);
-    expect(screen.queryByTestId("search-stub")).toBeNull();
-    expect(tree.hidden).toBe(false);
-  });
-
-  it("draws no Search toggle without a way to open Search", () => {
-    render(<Explorer {...explorerProps()} />);
-
-    expect(screen.queryByTestId("sidebar-search-toggle")).toBeNull();
-  });
-});
-
 describe("Collections above the tree", () => {
   it("holds Collections' place while its list is read again, and says nothing yet", () => {
     render(
@@ -819,7 +733,7 @@ describe("Collections above the tree", () => {
     expect(props.onOpenCollection).toHaveBeenCalledWith("tasks");
   });
 
-  it("counts the Collections loaded so far with a + while more can load", () => {
+  it("caps Collections at 5 rows and counts loaded Collections with a + while more can load", () => {
     const loaded = Array.from({ length: 24 }, (_, index) => ({
       datasetId: `d${index}`,
       datasetPath: `c${index}/dataset.json`,
@@ -836,6 +750,10 @@ describe("Collections above the tree", () => {
       />,
     );
     expect(screen.getByLabelText("24 or more Collections").textContent).toBe("24+");
+    expect(screen.getAllByTestId("collection-row")).toHaveLength(5);
+    expect(screen.getByTestId("sidebar-collections-more").textContent).toBe("Show 19 more");
+    fireEvent.click(screen.getByTestId("sidebar-collections-more"));
+    expect(screen.getAllByTestId("collection-row")).toHaveLength(24);
     expect(screen.getByTestId("collections-more").textContent).toBe("Show more Collections");
     view.rerender(
       <Explorer {...explorerProps({ dataCollections: loaded, collectionFolders: new Set() })} />,
