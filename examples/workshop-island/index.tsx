@@ -742,6 +742,10 @@ function App() {
                 : 1
               : 0,
         westFrom: state.westFrom,
+        dusk:
+          state.crates?.kept.length === CRATES.length &&
+          state.westFrom > 0 &&
+          now < state.westFrom + westLook(CRATES.length),
         opened: state.crates?.open ? state.crates.out!.line : null,
         carryingCrate:
           !!state.crates?.out &&
@@ -1151,12 +1155,16 @@ function App() {
   function lookWest() {
     const g = game.current;
     if (!g) return;
+    const kept = ui.current.crates?.kept.length ?? 0;
     ui.current.westFrom = g.now;
+    // Wren's reply frames the light and Gull Rock together, so the beam between them is on screen at any width.
     ui.current.focus = {
-      ...WEST_LIGHT,
-      until: g.now + westLook(ui.current.crates?.kept.length ?? 0),
+      x: kept === CRATES.length ? (WEST_LIGHT.x + SPOT_TILES.ledge.x * TILE + 8) / 2 : WEST_LIGHT.x,
+      y: WEST_LIGHT.y,
+      until: g.now + westLook(kept),
       full: true,
     };
+    if (kept === CRATES.length) audio.current?.sfx("west-reply", { pan: -0.65 });
   }
 
   // The island opens and empties its bottles, and brings, opens and keeps its crates, through the ledger, one write
@@ -1209,7 +1217,10 @@ function App() {
     const kept = state.crates?.kept.length ?? 0;
     if (chapterEnd(kept)) {
       // The last keep's beat turns the view west itself, once the light is lit, and holds it there for the reply.
-      if (performance.now() < state.tideAfter || state.lookWest || state.listAfter) return;
+      // A look already under way plays out, so its light and sound stay in step.
+      const looking = g.now < state.westFrom + westLook(kept);
+      if (performance.now() < state.tideAfter || state.lookWest || state.listAfter || looking)
+        return;
       lookWest();
       return say(WREN_LAST[kept === CHAPTER ? 0 : 1]!, true);
     }
@@ -1647,7 +1658,7 @@ const KEEP_LANDS = 900;
 const KEEP_BEAT = 4200;
 // After a chapter's last beat, how long the view rests on the light west of the rock: for Wren's reply, two whole
 // cycles of it, before the list of every crate kept opens over that corner.
-const westLook = (kept: number) => (kept === CHAPTER ? 3500 : 2 * REPLY_CYCLE + 400);
+const westLook = (kept: number) => (kept === CHAPTER ? 3500 : 3 * REPLY_CYCLE + 400);
 
 // How long a caption stays up: long enough to read.
 const readMs = (text: string) => Math.max(2600, text.length * 62);

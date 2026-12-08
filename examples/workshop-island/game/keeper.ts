@@ -229,7 +229,7 @@ export const WREN_LAST = [
   ],
   [
     "The west light, answering Gull Rock. Short, long, long, then dark.",
-    "That's a W. Wren's reply, on the beam.",
+    "That's a W. Wren's reply, on the beam. And under it, a second light, low on the water, moving.",
   ],
 ];
 export const CHART_EMPTY = "A bare board. Wren pinned charts here. Nothing on it now.";

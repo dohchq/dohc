@@ -79,6 +79,8 @@ export interface Frame {
   readonly westLight: 0 | 1 | 2;
   // When the view turned west, so Wren's reply starts a whole cycle as it arrives.
   readonly westFrom: number;
+  // Dusk falls while Wren's reply plays, so the west light is the brightest thing on the sea.
+  readonly dusk: boolean;
   // The open crate's box, drawn with its lid off, and whether a shut one is in hand, so the places it opens show.
   readonly opened: number | null;
   readonly carryingCrate: boolean;
@@ -154,7 +156,7 @@ function progress(step: Step, now: number): number {
 export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   const { game, island, scale, camera } = frame;
   const now = game.now;
-  const light = island.light;
+  const light = frame.dusk ? "night" : island.light;
   const width = ctx.canvas.width / scale;
   const height = ctx.canvas.height / scale;
   const left = Math.round(Math.max(0, Math.min(WIDTH * TILE - width, camera.x - width / 2)));
@@ -201,13 +203,6 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     const lean = !clock ? 0 : gust > 0.55 ? 1 : gust < -0.9 ? -1 : 0;
     ctx.drawImage(tuft(lean, light), spot.x - 5, spot.y - 7);
   }
-  if (frame.westLight)
-    drawWestLight(ctx, now - frame.westFrom, frame.reducedMotion, frame.westLight === 2, {
-      left,
-      top,
-      width,
-      height,
-    });
   if (frame.carryingCrate)
     for (const spot of LAND) {
       const tile = SPOT_TILES[spot];
@@ -325,6 +320,13 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   drawFog(ctx, light, now, frame.reducedMotion);
   drawLight(ctx, island, game.shown, light, now, frame.reducedMotion, { left, top, width, height });
   drawBeam(ctx, island, light, now, frame.reducedMotion);
+  if (frame.westLight)
+    drawWestLight(ctx, now - frame.westFrom, frame.reducedMotion, frame.westLight === 2, {
+      left,
+      top,
+      width,
+      height,
+    });
   for (const effect of frame.effects)
     if (sign(effect)) drawEffect(ctx, effect, now, light, frame.reducedMotion);
   // The focus ring stays; its label shows only when it says what E would pick up.
@@ -565,28 +567,65 @@ function drawWestLight(
   // Out of view to the west, it still shows as a glint on the horizon, at the edge of the view.
   const x = Math.max(WEST_LIGHT.x, view.left + 3);
   const y = Math.max(view.top + 3, Math.min(view.top + view.height - 3, WEST_LIGHT.y));
-  if (x === WEST_LIGHT.x) {
-    ctx.fillStyle = "rgba(18,28,40,0.7)";
+  const onScreen = x === WEST_LIGHT.x;
+  if (onScreen) {
+    ctx.fillStyle = "rgba(18,28,40,0.8)";
     ctx.beginPath();
-    ctx.ellipse(x, y + 4, 14, 4, 0, Math.PI, 0);
+    ctx.ellipse(x, y + 5, 16, 4.5, 0, Math.PI, 0);
+    ctx.ellipse(x - 10, y + 6, 8, 3, 0, Math.PI, 0);
     ctx.fill();
+    ctx.fillRect(x - 1, y, 3, 5);
   }
   // Wren's reply is a W, short, long, long, then dark. With reduced motion it holds steady.
   const t = ((now % REPLY_CYCLE) + REPLY_CYCLE) % REPLY_CYCLE;
-  const on = still
-    ? 1
-    : reply
-      ? REPLY.some(([from, to]) => t >= from && t < to)
-        ? 1
-        : 0.08
-      : 0.55 + 0.45 * Math.sin(now / 520);
-  const glow = ctx.createRadialGradient(x, y, 0, x, y, 10);
-  glow.addColorStop(0, `rgba(255,226,150,${(0.7 * on).toFixed(2)})`);
-  glow.addColorStop(1, "rgba(255,226,150,0)");
-  ctx.fillStyle = glow;
-  ctx.fillRect(x - 10, y - 10, 20, 20);
-  ctx.fillStyle = `rgba(255,240,200,${on.toFixed(2)})`;
-  ctx.fillRect(x - 1, y - 1, 2, 2);
+  const lit = still || REPLY.some(([from, to]) => t >= from && t < to);
+  const on = still ? 1 : reply ? (lit ? 1 : 0.08) : 0.55 + 0.45 * Math.sin(now / 520);
+  if (onScreen && reply && lit) {
+    const rock = { x: SPOT_TILES.ledge.x * TILE + 8, y: SPOT_TILES.ledge.y * TILE + 2 };
+    const span = rock.x - x;
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    const beam = ctx.createLinearGradient(x, y, rock.x + 12, rock.y);
+    beam.addColorStop(0, "rgba(255,244,200,0.75)");
+    beam.addColorStop(0.55, "rgba(255,226,150,0.38)");
+    beam.addColorStop(1, "rgba(255,214,130,0)");
+    ctx.fillStyle = beam;
+    ctx.beginPath();
+    ctx.moveTo(x, y - 1.5);
+    ctx.lineTo(rock.x + 12, rock.y - 11);
+    ctx.lineTo(rock.x + 12, rock.y + 11);
+    ctx.lineTo(x, y + 1.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,250,224,0.55)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x + 2, y);
+    ctx.lineTo(rock.x, rock.y);
+    ctx.stroke();
+    // Water reflections along Wren's bearing, echoing the dashed line on sheet two.
+    for (let i = 0; i < 5; i++) {
+      const p = (i + 1) / 6;
+      const sway = still ? 0 : Math.round(Math.sin(now / 260 + i * 1.4));
+      ctx.fillStyle = `rgba(255,238,184,${(0.65 - p * 0.35).toFixed(2)})`;
+      ctx.fillRect(Math.round(x + span * p - 3 + sway), y + 6 + (i % 2) * 2, 6 - (i >> 1), 1);
+    }
+    const flare = ctx.createRadialGradient(rock.x, rock.y, 0, rock.x, rock.y, 18);
+    flare.addColorStop(0, "rgba(255,234,170,0.45)");
+    flare.addColorStop(1, "rgba(255,214,130,0)");
+    ctx.fillStyle = flare;
+    ctx.fillRect(rock.x - 18, rock.y - 18, 36, 36);
+    ctx.restore();
+  }
+  const radius = reply && lit ? 22 : 10;
+  const halo = ctx.createRadialGradient(x, y, 0, x, y, radius);
+  halo.addColorStop(0, `rgba(255,232,164,${((reply ? 0.85 : 0.7) * on).toFixed(2)})`);
+  halo.addColorStop(1, "rgba(255,226,150,0)");
+  ctx.fillStyle = halo;
+  ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+  ctx.fillStyle = `rgba(255,248,218,${on.toFixed(2)})`;
+  const core = reply && lit ? 3 : 2;
+  ctx.fillRect(x - 1, y - 1, core, core);
 }
 
 function drawGull(
