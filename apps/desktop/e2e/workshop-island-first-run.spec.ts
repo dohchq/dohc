@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
@@ -78,6 +78,8 @@ test("Play Workshop Island makes a new workspace, opens the island without a rev
 
     const review = watchForReview(page);
     const pressed = Date.now();
+    // When the island's tab first shows, and when its app first loads: the rest is approving it.
+    const marks: { tab?: number; app?: number } = {};
     await card.getByRole("button", { name: "Play Workshop Island" }).click();
     // The app runs in its own guest; its page is the srcdoc frame inside it.
     const inApp = (script: string) => inIsland(desktop!, script);
@@ -86,12 +88,15 @@ test("Play Workshop Island makes a new workspace, opens the island without a rev
       .poll(
         async () => {
           await review.check();
+          if (await page.getByTestId("app-view-checking").isVisible()) marks.tab ??= Date.now();
           return inApp(`(() => {
             const canvas = document.querySelector("canvas.island-canvas");
             if (!canvas || !canvas.width || !canvas.height) return false;
             const pixel = canvas.getContext("2d").getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data;
             return pixel[3] !== 0;
-          })()`).catch(() => false);
+          })()`)
+            .then((drawn: unknown) => ((marks.app ??= Date.now()), drawn))
+            .catch(() => false);
         },
         { timeout: 120_000, intervals: [25] },
       )
@@ -99,7 +104,7 @@ test("Play Workshop Island makes a new workspace, opens the island without a rev
     const firstFrame = Date.now();
     test.info().annotations.push({
       type: "timing",
-      description: `Play to first frame ${firstFrame - pressed} ms`,
+      description: `Play to first frame ${firstFrame - pressed} ms: tab ${(marks.tab ?? NaN) - pressed}, app loaded ${(marks.app ?? NaN) - pressed}`,
     });
     expect(review.seen.review).toBe(false);
     await stat(join(workspace.baseDir, "dohc", "Personal", "workshop-island", "app.publish.json"));
@@ -160,3 +165,33 @@ for (const theme of ["light", "dark"] as const) {
     }
   });
 }
+
+test("Add Workshop Island again, after its folder is gone, opens Review app: the island was approved here before", async () => {
+  test.setTimeout(240_000);
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    await trustOpenWorkspace(desktop);
+    await openExplorerHome(page);
+    const add = async () => {
+      const actions = page.getByRole("button", { name: "Apps actions" });
+      await expect(actions).toBeVisible({ timeout: 30_000 });
+      await actions.click();
+      await page.getByRole("menuitem", { name: "Add Workshop Island" }).click();
+    };
+    await add();
+    await expect
+      .poll(() => inIsland(desktop!, startLine).catch(() => null), { timeout: 120_000 })
+      .toBe("Press any key");
+    // The person deletes the folder outside dohc. Its approval and Island ledger stay.
+    await rm(join(workspace.rootPath, "workshop-island"), { recursive: true, maxRetries: 5 });
+    await add();
+    await expect(page.getByTestId("app-publication-dialog")).toBeVisible({ timeout: 120_000 });
+    await shoot(page, "workshop-island-add-again-review");
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});

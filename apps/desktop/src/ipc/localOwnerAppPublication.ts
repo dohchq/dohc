@@ -709,12 +709,13 @@ export function createLocalOwnerAppPublicationHandler<
       ) => Promise<string | undefined>,
     ): Promise<boolean> {
       const { workspaceId } = operation.workspace;
-      const { apps } = await deps.datasetForWorkspace(operation.workspace, operation.signal);
-      const staged = await handle({ action: "stage", workspaceId, appRoot }, callerKey, operation);
-      if (staged?.kind !== "staged") return false;
-      const { stageId, reviewDigest } = staged.stage;
-      const approve = { action: "approveStaged", workspaceId, stageId, reviewDigest } as const;
+      const stage = { action: "stage", workspaceId, appRoot } as const;
       try {
+        const { apps } = await deps.datasetForWorkspace(operation.workspace, operation.signal);
+        const staged = await handle(stage, callerKey, operation);
+        if (staged?.kind !== "staged") return false;
+        const { stageId, reviewDigest } = staged.stage;
+        const approve = { action: "approveStaged", workspaceId, stageId, reviewDigest } as const;
         await handle(approve, callerKey, operation, null, true, (proposal) =>
           refuse(proposal, apps.list(appRoot, "main")),
         );

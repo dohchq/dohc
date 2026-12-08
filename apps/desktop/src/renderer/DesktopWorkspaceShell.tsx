@@ -4818,7 +4818,7 @@ function WorkspaceShell(props: {
       .approveWorkshopIsland({ workspaceId })
       .catch(() => false);
     if (workspaceAdmission.superseded) return;
-    if (approved) retryCollectionsList();
+    retryCollectionsList(); // An approval refused partway may still have made the Collection.
     setSeededApp((seeded) => seeded && { ...seeded, approving: false, review: !approved });
   }, [retryCollectionsList, workspaceAdmission, workspaceId]);
   useEffect(() => {
