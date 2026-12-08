@@ -921,6 +921,13 @@ function preloadActiveFileViews(state: WorkbenchState): void {
   }
 }
 
+const CANVAS_TAB_PATHS: Record<CanvasDestination, string> = {
+  home: HOME_TAB_PATH,
+  graph: GRAPH_TAB_PATH,
+  history: HISTORY_TAB_PATH,
+  sharing: SHARING_TAB_PATH,
+};
+
 function WorkspaceShell(props: {
   workspace: Workspace;
   workspaces: Workspace[];
@@ -9395,12 +9402,6 @@ function WorkspaceShell(props: {
       openAddAgent,
     ],
   );
-  const CANVAS_TAB_PATHS: Record<CanvasDestination, string> = {
-    home: HOME_TAB_PATH,
-    graph: GRAPH_TAB_PATH,
-    history: HISTORY_TAB_PATH,
-    sharing: SHARING_TAB_PATH,
-  };
   const focusedTabKind = parseTab(focusedTabPath)?.kind;
   const activeCanvas: CanvasDestination | null =
     focusedTabKind && focusedTabKind in CANVAS_TAB_PATHS

@@ -2899,11 +2899,26 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   }, [clearDragPreview]);
 
   const onContainerDragOver = useCallback(
-    (event: DragEvent) => showDropPreview(event, previewForDrop(event, "", null)),
-    [previewForDrop, showDropPreview],
+    (event: DragEvent) => {
+      if (event.target instanceof Node && bandRef.current?.contains(event.target)) {
+        clearDragPreview();
+        return;
+      }
+      showDropPreview(event, previewForDrop(event, "", null));
+    },
+    [clearDragPreview, previewForDrop, showDropPreview],
   );
 
-  const onContainerDrop = useCallback((event: DragEvent) => handleDrop("", event), [handleDrop]);
+  const onContainerDrop = useCallback(
+    (event: DragEvent) => {
+      if (event.target instanceof Node && bandRef.current?.contains(event.target)) {
+        clearDragPreview();
+        return;
+      }
+      handleDrop("", event);
+    },
+    [clearDragPreview, handleDrop],
+  );
 
   const onContainerDragLeave = useCallback(
     (event: DragEvent<HTMLElement>) => {

@@ -1,7 +1,6 @@
 import { dirnameOf, sharedNameFolders } from "../path";
 import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import {
-  ArrowLeft,
   CaseSensitive,
   ChevronDown,
   ChevronRight,
@@ -315,9 +314,7 @@ interface SearchViewProps {
     openIn?: OpenIn,
   ) => void;
   names?: SearchNames;
-  // Search sits in the sidebar's tree slot; this returns to the tree.
-  onBack?: () => void;
-  // Escape with no selected result leaves Search without showing a Back button.
+  // Escape with no selected result leaves Search.
   onEscape?: () => void;
 }
 
@@ -478,10 +475,9 @@ export function SearchView(props: SearchViewProps) {
         issueNow(criteria);
       }
     } else if (event.key === "Escape") {
-      const leave = props.onEscape ?? props.onBack;
-      if (selectedIndex < 0 && leave) {
+      if (selectedIndex < 0 && props.onEscape) {
         event.preventDefault();
-        leave();
+        props.onEscape();
       } else setSelected(-1);
     }
   }
@@ -503,17 +499,6 @@ export function SearchView(props: SearchViewProps) {
       className="flex min-h-0 flex-1 flex-col"
     >
       <div className="flex flex-col gap-1.5 border-b border-line px-2 py-2">
-        {props.onBack ? (
-          <button
-            type="button"
-            data-testid="search-back-to-files"
-            onClick={props.onBack}
-            className={`dohc-focus-row flex h-6 w-fit items-center gap-1.5 rounded px-1.5 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
-          >
-            <ArrowLeft size={13} aria-hidden />
-            Back to files
-          </button>
-        ) : null}
         <div className="flex items-center gap-1.5 rounded-md border border-line bg-bg px-2 py-1 transition-colors focus-within:border-ink">
           <Search size={13} aria-hidden className="shrink-0 text-subtle" />
           <input

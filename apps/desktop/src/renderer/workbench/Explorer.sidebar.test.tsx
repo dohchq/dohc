@@ -695,7 +695,6 @@ describe("Collections above the tree", () => {
     );
 
     expect(section("Collections")).toBeTruthy();
-    expect(screen.queryByTestId("explorer-collections-empty")).toBeNull();
     expect(screen.queryByTestId("collections-failed")).toBeNull();
   });
 
@@ -714,7 +713,6 @@ describe("Collections above the tree", () => {
       />,
     );
 
-    expect(screen.queryByTestId("explorer-collections-empty")).toBeNull();
     fireEvent.click(
       within(screen.getByTestId("collections-failed")).getByRole("button", { name: "Try again" }),
     );
@@ -1011,7 +1009,6 @@ describe("Collections grouped by App", () => {
     );
     expect(screen.getByLabelText("5 Collections").textContent).toBe("5");
     expect(bandLabels()).toEqual([]);
-    expect(screen.queryByTestId("explorer-collections-empty")).toBeNull();
 
     view.rerender(
       <Explorer
@@ -1208,5 +1205,40 @@ describe("Collections grouped by App", () => {
     await user.click(within(band).getByText("Beta"));
     expect(within(band).getByText("Beta")).toBeTruthy();
     expect(within(band).getByText("Beta 1")).toBeTruthy();
+  });
+
+  it("ignores file drops onto Pinned, Apps, or the Files header instead of moving to root", () => {
+    const onBeginChanges = vi.fn(async () => ({ settle: async () => undefined, release: vi.fn() }));
+    render(
+      <Explorer
+        {...explorerProps({
+          files: [file("notes.md"), file("Plans/Spring.md")],
+          folders: ["Plans"],
+          expandedFolders: ["Plans"],
+          pinned: ["notes.md"],
+          onBeginChanges,
+        })}
+      />,
+    );
+
+    const source = treeRow("Plans/Spring.md");
+    const pinnedRow = screen.getByTestId("sidebar-pinned-row");
+    const filesHeader = screen.getByTestId("explorer-files-header");
+    const dataTransfer = {
+      effectAllowed: "move",
+      dropEffect: "none",
+      types: [],
+      files: [],
+      setData: vi.fn(),
+    };
+
+    fireEvent.dragStart(source, { dataTransfer });
+    fireEvent.dragOver(pinnedRow, { dataTransfer });
+    fireEvent.drop(pinnedRow, { dataTransfer });
+    fireEvent.dragOver(filesHeader, { dataTransfer });
+    fireEvent.drop(filesHeader, { dataTransfer });
+    fireEvent.dragEnd(source);
+
+    expect(onBeginChanges).not.toHaveBeenCalled();
   });
 });

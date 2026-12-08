@@ -1739,11 +1739,11 @@ try {
     };
   }
   async function chatChannel(page, slug) {
-    const chats = page.getByRole("region", { name: "Chats", exact: true });
-    const disclosure = chats.getByRole("button", { name: "Chats", exact: true });
-    if ((await disclosure.getAttribute("aria-expanded", { timeout: 30000 })) !== "true") {
-      await disclosure.click();
+    const chatsButton = page.getByTestId("activity-chats");
+    if ((await chatsButton.getAttribute("aria-pressed", { timeout: 30000 })) !== "true") {
+      await chatsButton.click();
     }
+    const chats = page.getByRole("region", { name: "Chats", exact: true });
     const channel = chats
       .getByTestId("explorer-chat-row")
       .and(chats.getByTitle(new RegExp("^" + RegExp.escape(slug) + "$", "i")));

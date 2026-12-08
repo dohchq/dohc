@@ -135,11 +135,20 @@ it("opens every view, a Group, the Graph tab, the Collection, and the app on the
   await waitFor(() =>
     expect(demo.getByTestId("chats-group-lane-chat").getAttribute("aria-selected")).toBe("true"),
   );
-  fireEvent.click(rail.getByTestId("activity-search"));
-  expect(demo.getByTestId("search-input")).toBeTruthy();
-  expect(demo.queryByTestId("file-tree")).toBeNull();
   fireEvent.click(rail.getByTestId("activity-explorer"));
-  expect(demo.getByTestId("file-tree")).toBeTruthy();
+  const appsToggle = () => demo.getByRole("button", { name: "Apps" });
+  fireEvent.click(appsToggle());
+  expect(appsToggle().getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(rail.getByTestId("activity-search"));
+  const searchInput = demo.getByTestId("search-input");
+  expect(searchInput).toBeTruthy();
+  expect(demo.getByTestId("file-tree").closest("[aria-hidden='true']")).toBeTruthy();
+  fireEvent.keyDown(searchInput, { key: "Escape" });
+  expect(demo.queryByTestId("search-input")).toBeNull();
+  expect(demo.getByTestId("file-tree").closest("[aria-hidden='true']")).toBeNull();
+  expect(appsToggle().getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(appsToggle());
+  expect(appsToggle().getAttribute("aria-expanded")).toBe("true");
   openChats();
   await demo.findByTestId("chats-view");
   fireEvent.click(await overview().findByText("bookings"));

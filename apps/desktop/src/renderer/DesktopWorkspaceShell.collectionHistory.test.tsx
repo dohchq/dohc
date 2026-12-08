@@ -345,7 +345,6 @@ describe("the Collections section", () => {
 
     await act(async () => listed.resolve({ kind: "list", datasets: [], nextCursor: null }));
     await user.click(await screen.findByRole("button", { name: "Collections actions" }));
-    expect(screen.queryByTestId("explorer-collections-empty")).toBeNull();
     expect(screen.queryByTestId("collection-row")).toBeNull();
     await user.click(screen.getByRole("menuitemradio", { name: "Show archived Collections" }));
     await user.click(screen.getByRole("button", { name: "Collections actions" }));
@@ -376,11 +375,9 @@ describe("the Collections section", () => {
     await user.click(screen.getByRole("menuitemradio", { name: "Show archived Collections" }));
     await act(async () => archived[0]!.reject(new Error("The archived list could not be read.")));
     const failed = await screen.findByTestId("collections-failed");
-    expect(screen.queryByTestId("explorer-collections-empty")).toBeNull();
 
     await user.click(within(failed).getByRole("button", { name: "Try again" }));
     expect(screen.queryByTestId("collections-failed")).toBeNull();
-    expect(screen.queryByTestId("explorer-collections-empty")).toBeNull();
     await act(async () => archived[1]!.resolve({ kind: "list", datasets: [], nextCursor: null }));
     expect(screen.queryByTestId("collections-failed")).toBeNull();
     expect(screen.queryByTestId("collection-row")).toBeNull();

@@ -564,11 +564,10 @@ function declinedStatus(...sharingDeclined: SharingDeclined[]): SyncStatusResult
   };
 }
 
-describe("a title bar host", () => {
-  it("keeps its bell out of the drag region and opens Notices and toasts outside the title bar", async () => {
-    const titlebar = document.createElement("div");
-    titlebar.className = "titlebar-drag";
-    document.body.append(titlebar);
+describe("a rail host", () => {
+  it("opens Notices beside the rail and renders the bell badges cleanly", async () => {
+    const rail = document.createElement("div");
+    document.body.append(rail);
     const failure: WorkspaceErrorNotice = {
       id: "failed",
       message: "dohc could not save a.md.",
@@ -578,42 +577,40 @@ describe("a title bar host", () => {
     };
     render(
       noticeElement({
-        host: "titlebar",
+        host: "rail",
         agentRunning: true,
         hasConflict: true,
         conflictSummaries: ["a.md"],
         workspaceErrors: [failure],
       }),
-      { container: titlebar },
+      { container: rail },
     );
     const bell = screen.getByTestId("notice-center-toggle");
-    expect(titlebar.contains(bell)).toBe(true);
-    expect(bell.className).toContain("size-7");
-    expect(bell.className).toContain("titlebar-no-drag");
+    expect(rail.contains(bell)).toBe(true);
+    expect(bell.className).toContain("size-9");
     expect(bell.getAttribute("aria-label")).toContain("conflict to review");
     expect(within(bell).getByRole("status", { name: "Agent running" }).dataset.testid).toBe(
       "agent-run-indicator",
     );
     expect(within(bell).getByTestId("notice-conflict-dot").className).toContain("bg-danger");
-    expect(titlebar.contains(screen.getByTestId("notice-toasts"))).toBe(false);
+    expect(rail.contains(screen.getByTestId("notice-toasts"))).toBe(true);
 
     await userEvent.click(bell);
     const panel = screen.getByTestId("notice-center");
-    expect(titlebar.contains(panel)).toBe(false);
-    expect(panel.className).toContain("top-11");
+    expect(rail.contains(panel)).toBe(true);
+    expect(panel.className).toContain("bottom-12");
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByTestId("notice-center")).toBeNull();
     expect(document.activeElement).toBe(bell);
-    titlebar.remove();
+    rail.remove();
   });
 
-  it("keeps the title bar panel and toasts inside a shadow root when the portal is disabled", () => {
+  it("keeps the rail panel and toasts inside a shadow root when the portal is disabled", () => {
     const host = document.createElement("div");
     document.body.append(host);
     const shadow = host.attachShadow({ mode: "open" });
-    const titlebar = document.createElement("div");
-    titlebar.className = "titlebar-drag";
-    shadow.append(titlebar);
+    const rail = document.createElement("div");
+    shadow.append(rail);
     const errors: WorkspaceErrorNotice[] = Array.from({ length: 10 }, (_, index) => ({
       id: String(index),
       message: "dohc could not save a.md.",
@@ -622,11 +619,11 @@ describe("a title bar host", () => {
       seen: false,
     }));
     const { unmount } = render(
-      noticeElement({ host: "titlebar", portal: false, workspaceErrors: errors }),
-      { container: titlebar },
+      noticeElement({ host: "rail", portal: false, workspaceErrors: errors }),
+      { container: rail },
     );
     try {
-      const inside = within(titlebar);
+      const inside = within(rail);
       expect(inside.getByTestId("notice-toasts").getRootNode()).toBe(shadow);
       const bell = inside.getByRole("button", { name: "Notices, 10 unread" });
       expect(bell.textContent).toBe("9+");

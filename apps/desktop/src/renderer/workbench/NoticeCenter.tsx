@@ -1103,8 +1103,7 @@ const sharingDeclinedKey = (workspaceId: string, declined: SharingDeclined): str
   JSON.stringify([workspaceId, declined.objectId, declined.versionId, declined.headBlobSha256]);
 
 // Corner hosts need room above the bell; rail hosts use the bottom-right corner.
-// A title bar host opens Notices downward, outside the title bar's drag region.
-export type NoticeHostPlacement = "rail" | "corner" | "titlebar";
+export type NoticeHostPlacement = "rail" | "corner";
 
 function inToastLayer(portal: boolean, stack: ReactElement): ReactNode {
   return portal ? createPortal(stack, document.body) : stack;
@@ -1121,8 +1120,6 @@ const TOAST_STACK_CLASS: Record<NoticeHostPlacement, string> = {
   // The corner toggle is 36px tall on an 8px inset; 56px clears it with a gap.
   corner:
     "fixed bottom-[max(3.5rem,calc(var(--dohc-composer-room,0px)+0.75rem))] right-3 z-60 flex flex-col items-end gap-2",
-  titlebar:
-    "fixed bottom-[calc(var(--dohc-composer-room,0px)+0.75rem)] right-3 z-60 flex flex-col items-end gap-2",
 };
 
 const HEADER_ACTION_CLASS = `shrink-0 rounded-md px-1.5 py-0.5 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`;
@@ -1130,7 +1127,6 @@ const HEADER_ACTION_CLASS = `shrink-0 rounded-md px-1.5 py-0.5 text-[12px] text-
 const PANEL_POSITION_CLASS: Record<NoticeHostPlacement, string> = {
   rail: "bottom-12 left-14 w-[min(360px,calc(100vw-68px))]",
   corner: "bottom-14 right-3 w-[min(360px,calc(100vw-24px))]",
-  titlebar: "top-11 right-3 w-[min(360px,calc(100vw-24px))]",
 };
 
 // A toast's worded actions sit in a row under its text, as on its row in
@@ -3453,15 +3449,11 @@ export function NoticeCenter(props: {
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={() => setOpen((value) => !value)}
-        className={`relative grid shrink-0 place-items-center transition-colors ${ROW_PRESS} ${
-          host === "titlebar" ? "titlebar-no-drag size-7 rounded-md" : "size-9 rounded-lg"
-        } ${open ? "bg-selected text-ink" : "text-subtle hover:bg-hover hover:text-ink"}`}
+        className={`relative grid size-9 shrink-0 place-items-center rounded-lg transition-colors ${ROW_PRESS} ${
+          open ? "bg-selected text-ink" : "text-subtle hover:bg-hover hover:text-ink"
+        }`}
       >
-        <Bell
-          size={host === "titlebar" ? 15 : 18}
-          strokeWidth={host === "titlebar" ? 1.8 : 1.9}
-          aria-hidden
-        />
+        <Bell size={18} strokeWidth={1.9} aria-hidden />
         {count > 0 ? (
           <span
             aria-hidden
