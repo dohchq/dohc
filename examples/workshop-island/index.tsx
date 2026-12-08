@@ -1363,7 +1363,9 @@ function App() {
     if (out) {
       const where = g.thing(out.line)?.where;
       const carried = !where || where === "pack";
-      return say(state.crates?.blocked ?? (carried ? CRATE_LAND : crateArrives(where)), true);
+      const tag = state.tags.get(out.crate);
+      const line = carried ? CRATE_LAND : crateArrives(where, tag && broughtBy(tag));
+      return say(state.crates?.blocked ?? line, true);
     }
     const kept = state.crates?.kept.length ?? 0;
     const tide = workTide(state.crateLog?.length ?? 0, false, state.heard);
@@ -1935,6 +1937,8 @@ function CrateCard(props: {
 }) {
   const { out, crate, open, kept, blocked } = props.crates;
   const last = kept.at(-1);
+  // Chapter one's hand-over, until crate 7 is in.
+  const handOver = kept.length === CHAPTER && !out;
   const [picked, setSheet] = useState<number | null>(null);
   const sheet = picked ?? (kept.length > CHAPTER ? CHAPTER : 0);
   const turnOn = (
@@ -1978,7 +1982,7 @@ function CrateCard(props: {
             ))}
         </ol>
         {/* Chapter one hands over to work, while there's still an evening for it. */}
-        {kept.length === CHAPTER && (
+        {handOver && (
           <p>
             {props.ready
               ? WORK_READY.join(" ")
@@ -1987,9 +1991,9 @@ function CrateCard(props: {
                 : `${WORK_HANDOVER[0]} It comes for work you do in this workspace.`}
           </p>
         )}
-        {kept.length === CHAPTER && !props.on && what}
+        {handOver && !props.on && what}
         <div className="island-card-actions">
-          {kept.length === CHAPTER && !props.on && turnOn}
+          {handOver && !props.on && turnOn}
           {kept.length > CHAPTER && (
             <button type="button" className="quiet" onClick={() => setSheet(sheet ? 0 : CHAPTER)}>
               {sheet ? "See sheet one" : "See sheet two"}
