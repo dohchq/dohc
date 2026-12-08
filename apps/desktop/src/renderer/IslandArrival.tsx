@@ -4,7 +4,7 @@ import { islandView, WORLD } from "./islandView";
 
 /**
  * Workshop Island's opening scene, placed where the game will draw it in the box `inset` from this one's corner.
- * `arrive` fades it in from the sea; `leaving` fades it out, then calls `onLeft`.
+ * `arrive` fades it in, already part-way in on its first frame; `leaving` fades it out, then calls `onLeft`.
  */
 export function IslandArrival(props: {
   inset?: { left: number; top: number };
@@ -44,9 +44,8 @@ export function IslandArrival(props: {
           <img
             src={poster}
             alt=""
-            draggable={false}
             decoding="sync"
-            className="absolute left-0 top-0 max-w-none [image-rendering:pixelated]"
+            className={`absolute left-0 top-0 max-w-none [image-rendering:pixelated] ${props.arrive ? "dohc-island-arrive" : ""}`}
             style={{
               width: WORLD.width * view.size,
               transform: `translate(${view.x}px, ${view.y}px)`,
@@ -54,10 +53,6 @@ export function IslandArrival(props: {
           />
         ) : null}
       </div>
-      {/* The sea lifts off the picture. It rests clear, so a frame drawn before its fade starts still shows the island. */}
-      {props.arrive ? (
-        <div className="dohc-island-sea dohc-island-arrive absolute inset-0" />
-      ) : null}
     </div>
   );
 }

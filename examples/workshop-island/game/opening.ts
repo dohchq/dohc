@@ -20,18 +20,11 @@ export const OPENING: readonly Thing[] = (
 export function openingScene(world: World): Frame {
   const game = new Game([...OPENING], world, { send: async () => {}, read: async () => [] });
   game.update(0, 0);
-  const beat = BEATS[game.island.current]!;
+  const { x, y } = BEATS[game.island.current]!.at;
   return {
     game,
     island: game.island,
-    keeper: {
-      x: beat.at.x * TILE + 8,
-      y: beat.at.y * TILE + 8,
-      facing: "down",
-      step: 0,
-      pose: "wave",
-      alpha: 1,
-    },
+    keeper: { x: x * TILE + 8, y: y * TILE + 8, facing: "down", step: 0, pose: "wave", alpha: 1 },
     effects: [],
     labels: false,
     reducedMotion: true,

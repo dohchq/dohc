@@ -11647,10 +11647,9 @@ function WorkspaceShell(props: {
                               className={
                                 workbenchRestored
                                   ? "sr-only"
-                                  : arrival
-                                    ? "dohc-island-words dohc-elevated relative flex flex-col items-center gap-2 rounded-xl bg-panel px-5 py-4"
-                                    : "dohc-reveal-if-slow flex flex-col items-center gap-2"
+                                  : `dohc-reveal-if-slow flex flex-col items-center gap-2 ${arrival ? "dohc-elevated relative rounded-xl bg-panel px-5 py-4" : ""}`
                               }
+                              style={arrival ? { animationDelay: "2s" } : undefined}
                             >
                               <p className="text-sm font-medium text-ink">
                                 Preparing this workspace

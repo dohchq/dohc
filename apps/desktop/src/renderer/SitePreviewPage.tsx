@@ -57,11 +57,9 @@ import {
   type WorkspacePreviewMode,
 } from "./previewModes";
 
-// How long the island's picture waits for the app's frame once the bootstrap page has loaded. A session that failed
-// before the app loaded leaves the bootstrap page's own words, which then show.
+// How long the island's picture waits for the app's frame, so the bootstrap page's own error words still show.
 export const ARRIVAL_ALONE_MS = 3_000;
-// How long the picture stays once the app's frame has loaded and shows: the island draws its first scene a little after
-// its document loads, and the picture is that same scene.
+// How long it stays once that frame loads, while the island draws the same scene.
 export const ARRIVAL_DRAW_MS = 300;
 const APP_MISSING_MESSAGE = "This app is no longer part of the workspace.";
 // Shown through the shell's error hook, with Try again.

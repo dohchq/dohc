@@ -394,26 +394,14 @@ table {
   animation: dohc-island-drift 8s ease-in-out forwards;
 }
 
-/* Play's picture of the island rises out of its sea, already part-way in on its
- * first frame, says what it waits for after 2s, then fades onto the game's own
- * first frame. Reduced motion (above) cuts the fades and keeps the wait. */
+/* Play's picture of the island fades in from its sea, a third in on its first frame, and out onto
+ * the game's own first frame. Reduced motion (above) cuts both fades. */
 .dohc-island-sea {
   background-color: #0b1626;
 }
 
 .dohc-island-arrive {
-  opacity: 0;
-  animation: dohc-island-surface 300ms var(--dohc-ease-exit);
-}
-
-@keyframes dohc-island-surface {
-  from {
-    opacity: 0.7;
-  }
-}
-
-.dohc-island-words {
-  animation: dohc-reveal-if-slow var(--dohc-duration-enter) var(--dohc-ease-settle) 2s backwards;
+  animation: dohc-arrive 450ms linear -150ms;
 }
 
 .dohc-island-leave {
