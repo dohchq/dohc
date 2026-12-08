@@ -493,6 +493,19 @@ describe("About Access", () => {
     expect(screen.queryByTestId("about-access-more")).toBeNull();
     expect(screen.queryByTestId("about-access-failed")).toBeNull();
     expect(bridgeMock.getObjectAccess).toHaveBeenCalledTimes(1);
+
+    // Even a Notices Try again callback captured before the switch cannot fire while versionPending is true.
+    bridgeMock.getObjectAccess.mockRejectedValueOnce(new Error("offline"));
+    rerender(<Access versionId={null} versionPending={false} />);
+    await screen.findByTestId("about-access-failed");
+    const retryFromNotice = notices.report.mock.calls.at(-1)?.[0]?.retry as
+      | (() => void)
+      | undefined;
+    expect(retryFromNotice).toBeTypeOf("function");
+    const readsBeforePending = bridgeMock.getObjectAccess.mock.calls.length;
+    rerender(<Access versionId={null} versionPending />);
+    await act(async () => retryFromNotice?.());
+    expect(bridgeMock.getObjectAccess).toHaveBeenCalledTimes(readsBeforePending);
   });
 
   it("neither reports nor clears when workspace A's read fails after the switch to B", async () => {

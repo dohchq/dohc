@@ -1771,6 +1771,9 @@ export function AboutAccess(props: {
     typeof facts.cloud === "string"
       ? facts.cloud
       : `${facts.cloud.connected}:${facts.cloud.workspaceSynced}:${facts.cloud.workspaceSyncConnected}`;
+  const waitingForVersion = subject.kind === "path" && props.versionPending === true;
+  const waitingForVersionRef = useRef(waitingForVersion);
+  waitingForVersionRef.current = waitingForVersion;
   const read = useSectionRead<AccessView>(
     `${workspaceId}\0${subjectKey}`,
     `about-access:${subjectKey}`,
@@ -1783,6 +1786,7 @@ export function AboutAccess(props: {
   // answer's own freshness, so a refused refresh is not reported apart.
   const load = useCallback(
     async (options: { refresh?: boolean | "reconnected"; after?: AccessAnswer }) => {
+      if (waitingForVersionRef.current) return;
       const request = begin();
       const retry = () => void load({ refresh: true });
       try {
@@ -1833,11 +1837,11 @@ export function AboutAccess(props: {
     // `ref` follows `subjectKey`.
     [begin, noun, subjectKey, workspaceId],
   );
-  const waitingForVersion = subject.kind === "path" && props.versionPending === true;
   const refreshedUnder = useRef<string | null>(null);
   useEffect(() => {
     if (!props.expanded || waitingForVersion) {
       refreshedUnder.current = null;
+      if (waitingForVersion) props.notices.clear(`about-access:${subjectKey}`);
       return;
     }
     const checking = connection === "checking";
@@ -1845,7 +1849,7 @@ export function AboutAccess(props: {
     if (!checking) refreshedUnder.current = connection;
     void load({ refresh });
     return cancel;
-  }, [cancel, connection, load, props.expanded, waitingForVersion]);
+  }, [cancel, connection, load, props.expanded, props.notices, subjectKey, waitingForVersion]);
   // A share made in the dialog changes who has access, so Access reads again
   // when it closes. An "Only you" head has no toggle to ask again with.
   const sharing = props.context.sharing === true;
