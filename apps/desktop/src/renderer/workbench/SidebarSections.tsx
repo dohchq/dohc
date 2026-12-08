@@ -36,7 +36,7 @@ import {
   type CollectionsRefusalRead,
 } from "../../ipc/errorWords";
 import { RetryRow, ROW_PRESS, SecondaryButton } from "../ui/controls";
-import { isContextMenuKey } from "../ui/keys";
+import { isComposingKey, isContextMenuKey } from "../ui/keys";
 import { MENU_SEPARATOR, Menu, type MenuEntry } from "../ui/Menu";
 import { middleClick } from "../ui/middleClick";
 import { AppMarks, type ExplorerApps } from "./AppsSection";
@@ -488,6 +488,7 @@ export function AppsSection(props: {
                     value={renameValue}
                     onChange={(event) => setRenameValue(event.target.value)}
                     onKeyDown={(event) => {
+                      if (isComposingKey(event)) return;
                       if (event.key === "Enter" || event.key === "Escape") {
                         event.preventDefault();
                         event.stopPropagation();

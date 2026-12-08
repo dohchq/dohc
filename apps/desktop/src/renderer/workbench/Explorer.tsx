@@ -864,16 +864,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   const [pending, setPending] = useState<AnsweredTreeChange[]>([]);
   const [editing, setEditing] = useState<EditingState | null>(null);
   const [editValue, setEditValue] = useState("");
-  const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
+  const [rawSelection, setSelection] = useState<ReadonlySet<string>>(new Set());
   const [anchorPath, setAnchorPath] = useState<string | null>(null);
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
-  // Row-callback mirrors, synced during render (idempotent, so a repeated
-  // render commits the same value). The row callbacks read these instead of
-  // depending on the state: a selection or anchor change re-renders only the
-  // rows whose flags changed, not every row via new callback identities —
-  // TreeRow's memo is only as good as the stability of what it is passed.
-  const selectionRef = useRef(selection);
-  selectionRef.current = selection;
   const anchorPathRef = useRef(anchorPath);
   anchorPathRef.current = anchorPath;
   // Same ref-mirror idiom: rows keep their memoized callbacks when the
@@ -1136,6 +1129,33 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     () => buildTree(visibleTreeSource.files, visibleTreeSource.folders),
     [visibleTreeSource.files, visibleTreeSource.folders],
   );
+  const visiblePathSet = useMemo(() => {
+    const paths = new Set<string>();
+    const walk = (node: TreeNode) => {
+      for (const child of node.children) {
+        paths.add(child.fullPath);
+        if (child.file === null) walk(child);
+      }
+    };
+    walk(tree);
+    return paths;
+  }, [tree]);
+  // Intersect selection with visible tree paths synchronously during render so
+  // hiding backing folders can never leave hidden paths in Delete or Drag.
+  const selection = useMemo(() => {
+    for (const path of rawSelection) {
+      if (!visiblePathSet.has(path)) {
+        return new Set([...rawSelection].filter((p) => visiblePathSet.has(p)));
+      }
+    }
+    return rawSelection;
+  }, [rawSelection, visiblePathSet]);
+  // Row-callback mirror, synced during render (idempotent, so a repeated
+  // render commits the same value). The row callbacks read this instead of
+  // depending on the state: a selection change re-renders only the rows whose
+  // flags changed, not every row via new callback identities.
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
 
   const rows = useMemo(() => {
     const out: VisibleRow[] = [];
@@ -1259,14 +1279,16 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
 
   const isFolderPath = useCallback((path: string) => folderPathSet.has(path), [folderPathSet]);
 
-  // A path another person, agent or device removes leaves the selection, so
-  // the count and Delete name only rows that are still there.
+  // A path removed or hidden (such as hiding backing folders) leaves the
+  // selection, so the count, drag, and Delete name only visible rows.
   useEffect(() => {
     setSelection((current) => {
-      const kept = [...current].filter((path) => fileByPath.has(path) || folderPathSet.has(path));
+      const kept = [...current].filter((path) => visiblePathSet.has(path));
       return kept.length === current.size ? current : new Set(kept);
     });
-  }, [fileByPath, folderPathSet]);
+    setAnchorPath((current) => (current && !visiblePathSet.has(current) ? null : current));
+    setFocusedPath((current) => (current && !visiblePathSet.has(current) ? null : current));
+  }, [visiblePathSet]);
 
   const registerRef = useCallback((path: string, el: HTMLButtonElement | null) => {
     if (el) rowRefs.current.set(path, el);

@@ -65,6 +65,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
   syncStatus: SyncStatusResult | null;
   workspaceId: string;
   versionId?: string | null;
+  versionPending?: boolean;
   activeDocumentPath: string | null;
   aboutTabOpen: boolean;
   shareView: NonNullable<WorkspaceSummary["shareView"]> | null;
@@ -104,6 +105,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
     syncStatus,
     workspaceId,
     versionId,
+    versionPending,
     activeDocumentPath,
     aboutTabOpen,
     shareView,
@@ -299,6 +301,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
               workspaceId={workspaceId}
               filePath={activeDocumentPath}
               versionId={versionId}
+              versionPending={versionPending}
               tabPath={focusedTabPath}
               aboutTabOpen={aboutTabOpen}
               {...(shareView

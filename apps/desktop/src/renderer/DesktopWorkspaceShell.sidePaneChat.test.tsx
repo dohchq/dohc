@@ -757,6 +757,151 @@ it("does not copy a Main publication share link when previewing another version 
   expect(screen.queryByTestId("site-preview-copy-share-link")).toBeNull();
 });
 
+it("drops a cached Main app share link immediately when switching to Draft while version refresh is still pending", async () => {
+  const tripTab = siteTabPath("apps/trip");
+  const bridge = makeBridge(
+    Promise.resolve({
+      ...STORED_STATE,
+      aboutVisible: false,
+      editorGroups: [{ id: "primary", tabs: [tripTab], activeTab: tripTab, size: 1 }],
+    }),
+  );
+  bridge.cloudStatus = vi.fn(async () => ({
+    connected: true,
+    settled: true,
+    email: "ice@example.com",
+    sessionKey: "session-ice",
+    workspaceServerUrl: "https://relay.example.com",
+    workspaceSynced: true,
+    workspaceSyncConnected: true,
+  })) as never;
+  const mainVersion = {
+    id: "main",
+    name: "Main",
+    kind: "main" as const,
+    createdAtMs: 1,
+    canMergeIntoMain: false,
+  };
+  const draftVersion = {
+    id: "v-draft",
+    name: "Draft",
+    kind: "named" as const,
+    createdAtMs: 2,
+    canMergeIntoMain: true,
+    madeFromVersionId: "main",
+  };
+  let releaseDraftRefresh: () => void = () => {};
+  const draftRefreshGate = new Promise<void>((resolve) => {
+    releaseDraftRefresh = resolve;
+  });
+  let versionReads = 0;
+  bridge.listWorkspaceVersions = vi.fn(async () => {
+    versionReads += 1;
+    if (versionReads === 1) {
+      return { versions: [mainVersion, draftVersion], activeVersionId: "main" };
+    }
+    await draftRefreshGate;
+    return { versions: [mainVersion, draftVersion], activeVersionId: "v-draft" };
+  });
+  bridge.switchWorkspaceVersion = vi.fn(async () => ({
+    activeVersionId: "v-draft",
+    changedFileCount: 0,
+  })) as never;
+  const site: SitePackageInfo = {
+    root: "apps/trip",
+    title: "Trip App",
+    kind: "static",
+    confidence: "high",
+    entryPath: "apps/trip/index.html",
+    configPath: null,
+    packagePath: null,
+    packageManager: null,
+    scripts: {},
+    configuredScripts: {},
+    configuredPreviewMode: null,
+    configuredBuildOutput: null,
+    buildOutputs: [],
+    sourceFiles: ["apps/trip/index.html"],
+    shareManifest: { ok: true, manifest: { entryPath: "apps/trip/index.html", assets: [] } },
+    diagnostics: [],
+    authority: { kind: "workspace" },
+  };
+  bridge.listSites = vi.fn(async () => ({ sites: [site] }));
+  Object.assign(bridge, {
+    getSitePackage: vi.fn(async () => site),
+    onLocalAppsChanged: vi.fn(() => () => undefined),
+    startSitePreview: vi.fn(async () => ({
+      workspaceId: WORKSPACE.workspaceId,
+      siteRoot: "apps/trip",
+      mode: "static" as const,
+      url: "http://127.0.0.1:41237/",
+      generation: 1,
+      logs: [],
+    })),
+    stopSitePreview: vi.fn(async () => undefined),
+    onSitePreviewReplaced: vi.fn(() => () => undefined),
+    getSitePreviewLogs: vi.fn(async () => ({ logs: [] })),
+    publishOwnerApp: vi.fn(async (req: { action: string }) =>
+      req.action === "list"
+        ? {
+            kind: "listed" as const,
+            publications: [
+              {
+                publicationId: "d".repeat(64),
+                appRoot: "apps/trip",
+                movedToRoot: null,
+                successorPublicationId: null,
+                manifestUnavailable: false,
+                active: true,
+                linkCurrent: true,
+                operatorTakedown: false,
+                audience: "link" as const,
+                shareId: "share-main",
+                grantId: "grant-main",
+                sourceRevision: "rev-1",
+              },
+            ],
+            nextCursor: null,
+          }
+        : { kind: "listUnavailable" },
+    ),
+    listRelayShareLinks: vi.fn(async () => ({
+      links: [
+        {
+          shareId: "share-main",
+          grantId: "grant-main",
+          status: "active" as const,
+          revokedAtMs: null,
+          access: "view" as const,
+          url: "https://share.dohc.app/s/main-only",
+          selector: { paths: ["apps/trip"], versionId: null },
+        },
+      ],
+      nextCursor: null,
+    })),
+  });
+
+  renderWithSettings(bridge, DEFAULT_USER_SETTINGS);
+  // On Main, Copy share link is exposed.
+  await screen.findByTestId("site-preview-copy-share-link");
+
+  // Switch to Draft while the follow-up listWorkspaceVersions read is held pending.
+  const user = userEvent.setup();
+  await user.click(screen.getByTestId("version-menu-button"));
+  await user.click(await screen.findByRole("menuitemradio", { name: "Draft" }));
+
+  // Even before listWorkspaceVersions settles, the Main Copy share link disappears immediately.
+  await waitFor(() => expect(bridge.switchWorkspaceVersion).toHaveBeenCalledOnce());
+  await waitFor(() => expect(screen.queryByTestId("site-preview-copy-share-link")).toBeNull());
+
+  // Releasing the refresh keeps Copy share link absent on Draft.
+  releaseDraftRefresh();
+  await waitFor(() =>
+    expect(screen.getByTestId("version-menu-button").textContent).toContain("Draft"),
+  );
+  expect(screen.queryByTestId("site-preview-copy-share-link")).toBeNull();
+});
+
 it("omits the Page Access pill on unsynced local-only workspaces instead of showing Access unknown", async () => {
   const bridge = makeBridge(
     Promise.resolve({

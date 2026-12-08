@@ -174,8 +174,28 @@ test("a sidebar Chats click opens the conversation in its own tab and the sideba
     await explorerRow(page, "notes.md").click();
     await expect(page.getByTestId(editorTabTestId("notes.md"))).toBeVisible();
 
-    // The sidebar's Chats lists conversations; each opens in its own tab.
+    // By default, clicking a sidebar conversation opens it in the right side
+    // pane beside the active page so discussion stays alongside work.
     const general = await sidebarChat(page, "general");
+    await general.click();
+    const aboutRail = page.getByTestId("about-rail");
+    await expect(aboutRail).toBeVisible();
+    await expect(aboutRail.getByTestId("chats-channel-view")).toBeVisible();
+    await expect(page.getByTestId(editorTabTestId("notes.md"))).toHaveAttribute(
+      "data-active",
+      "true",
+    );
+    await expect(general).toHaveAttribute("aria-current", "page");
+    await aboutRail.getByRole("button", { name: "Close conversation" }).click();
+
+    // Switch Settings -> Open chats in to Tab to exercise the full-tab flow.
+    await openSettings(page);
+    await page.getByTestId("settings-search").fill("Open chats in");
+    const openInRow = page.getByTestId("settings-row-chats-open-in");
+    await openInRow.getByRole("radio", { name: "Tab", exact: true }).click();
+    await page.getByRole("button", { name: "Close settings" }).click();
+
+    // With Open chats in = Tab, clicking the sidebar row opens a full editor tab.
     await general.click();
     const chatsTab = page.getByTestId(editorTabPrefixPattern("tab://chats/channel/", true));
     await expect(chatsTab).toBeVisible();

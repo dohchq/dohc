@@ -10232,7 +10232,12 @@ function WorkspaceShell(props: {
   const activeVersionId = workspaceVersions.onMain ? null : (workspaceVersions.active?.id ?? null);
   const activeVersionName = activeVersionId ? (workspaceVersions.active?.name ?? null) : null;
   const versionPending =
-    !shareView && (!captureDecided || (captureAvailable && workspaceVersions.snapshot === null));
+    !shareView &&
+    (!captureDecided ||
+      (captureAvailable &&
+        (workspaceVersions.snapshot === null ||
+          workspaceVersions.active === null ||
+          workspaceVersions.busy === "switch")));
   const versionPreview = useMemo(
     () =>
       activeVersionId && activeVersionName
@@ -12038,6 +12043,7 @@ function WorkspaceShell(props: {
                                 syncStatus={syncStatus}
                                 workspaceId={workspaceId}
                                 versionId={activeVersionId}
+                                versionPending={versionPending}
                                 activeDocumentPath={activeDocumentPath}
                                 aboutTabOpen={aboutTabOpen}
                                 shareView={shareView}

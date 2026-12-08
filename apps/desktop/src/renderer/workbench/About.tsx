@@ -1723,6 +1723,8 @@ export function AboutAccess(props: {
   // For a chat: whether this workspace reads it through someone else's
   // share. Null until the Chats page knows, which explains nothing.
   received?: boolean | null;
+  // True while the active workspace version is still loading or switching.
+  versionPending?: boolean;
   expanded: boolean;
   onToggle: () => void;
   notices: AboutNotices;
@@ -1831,9 +1833,10 @@ export function AboutAccess(props: {
     // `ref` follows `subjectKey`.
     [begin, noun, subjectKey, workspaceId],
   );
+  const waitingForVersion = subject.kind === "path" && props.versionPending === true;
   const refreshedUnder = useRef<string | null>(null);
   useEffect(() => {
-    if (!props.expanded) {
+    if (!props.expanded || waitingForVersion) {
       refreshedUnder.current = null;
       return;
     }
@@ -1842,7 +1845,7 @@ export function AboutAccess(props: {
     if (!checking) refreshedUnder.current = connection;
     void load({ refresh });
     return cancel;
-  }, [cancel, connection, load, props.expanded]);
+  }, [cancel, connection, load, props.expanded, waitingForVersion]);
   // A share made in the dialog changes who has access, so Access reads again
   // when it closes. An "Only you" head has no toggle to ask again with.
   const sharing = props.context.sharing === true;
@@ -1850,8 +1853,8 @@ export function AboutAccess(props: {
   useEffect(() => {
     const closed = wasSharing.current && !sharing;
     wasSharing.current = sharing;
-    if (closed && props.expanded) void load({ refresh: true });
-  }, [load, props.expanded, sharing]);
+    if (closed && props.expanded && !waitingForVersion) void load({ refresh: true });
+  }, [load, props.expanded, sharing, waitingForVersion]);
   // Sync works again: an open Access not showing a fresh answer reads again, as main has it.
   const reconnects = props.context.reconnects;
   const readReconnects = useRef(reconnects);
@@ -1859,8 +1862,8 @@ export function AboutAccess(props: {
   useEffect(() => {
     if (readReconnects.current === reconnects) return;
     readReconnects.current = reconnects;
-    if (props.expanded && !fresh) void load({ refresh: "reconnected" });
-  }, [fresh, load, props.expanded, reconnects]);
+    if (props.expanded && !waitingForVersion && !fresh) void load({ refresh: "reconnected" });
+  }, [fresh, load, props.expanded, reconnects, waitingForVersion]);
 
   const setup = useMemo<AccessSetup>(
     () => ({ reason, server, openSyncSettings, connect }),

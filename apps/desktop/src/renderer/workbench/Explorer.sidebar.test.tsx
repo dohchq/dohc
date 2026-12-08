@@ -668,14 +668,55 @@ describe("Apps", () => {
     );
     expect(bridge.moveWorkspacePath).not.toHaveBeenCalled();
 
-    // F2 on the focused App row opens the same inline title rename input.
+    // F2 on the focused App row opens the same inline title rename input, and IME
+    // composition keys neither commit nor cancel the rename.
     const row = within(section("Apps")).getByTestId("sidebar-app-row");
     row.focus();
     fireEvent.keyDown(row, { key: "F2" });
     const f2Input = await screen.findByTestId("sidebar-app-rename-input");
     expect(document.activeElement).toBe(f2Input);
+    fireEvent.keyDown(f2Input, { key: "Enter", keyCode: 229, isComposing: true });
+    fireEvent.keyDown(f2Input, { key: "Escape", keyCode: 229, isComposing: true });
+    expect(screen.getByTestId("sidebar-app-rename-input")).toBeTruthy();
     fireEvent.keyDown(f2Input, { key: "Escape" });
     expect(screen.queryByTestId("sidebar-app-rename-input")).toBeNull();
+  });
+
+  it("prunes hidden backing folders from selection so bulk Delete and drag never act on hidden rows", async () => {
+    const user = userEvent.setup();
+    render(<Explorer {...explorerProps()} />);
+
+    // Show backing folders, select both the app folder "trip" and "notes.md", then hide backing folders.
+    await user.click(screen.getByTestId("sidebar-toggle-backing-folders"));
+    fireEvent.click(treeRow("notes.md"));
+    fireEvent.click(treeRow("trip"), { ctrlKey: true });
+    expect(screen.getByText("2 selected")).toBeTruthy();
+
+    await user.click(screen.getByTestId("sidebar-toggle-backing-folders"));
+    expect(screen.queryByRole("treeitem", { name: "trip" })).toBeNull();
+    expect(screen.queryByText("2 selected")).toBeNull();
+
+    // Dragging "notes.md" carries only "notes.md", never the hidden "trip" folder.
+    const transferred: Record<string, string> = {};
+    fireEvent.dragStart(treeRow("notes.md"), {
+      dataTransfer: {
+        effectAllowed: "",
+        setData: (type: string, value: string) => {
+          transferred[type] = value;
+        },
+      },
+    });
+    expect(transferred["text/plain"]).toBe("notes.md");
+
+    // Right-clicking "notes.md" -> Delete deletes only "notes.md", never hidden "trip".
+    fireEvent.contextMenu(treeRow("notes.md"));
+    await waitFor(() => expect(bridge.readExplorerMenu).toHaveBeenCalledOnce());
+    expect(bridge.readExplorerMenu.mock.calls[0]![0]).not.toHaveProperty("count");
+    await user.click(await screen.findByTestId("explorer-menu-item-delete"));
+    await waitFor(() => expect(bridge.deleteWorkspacePath).toHaveBeenCalledOnce());
+    expect(bridge.deleteWorkspacePath).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceId: "workspace-1", relativePath: "notes.md" }),
+    );
   });
 });
 

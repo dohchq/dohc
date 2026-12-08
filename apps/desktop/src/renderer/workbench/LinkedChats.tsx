@@ -108,6 +108,8 @@ export function LinkedChatsPanel(props: {
   filePath: string | null;
   // Active workspace version id (null on Main), threaded into Access.
   versionId?: string | null;
+  // True while the active workspace version is still loading or switching.
+  versionPending?: boolean;
   // The focused tab, which About is about.
   tabPath?: string | null;
   // With no file or conversation focused: whether another tab holds a file
@@ -911,6 +913,7 @@ export function LinkedChatsPanel(props: {
         <AboutAccess
           workspaceId={workspaceId}
           subject={{ kind: "path", path: filePath, versionId: props.versionId ?? null }}
+          versionPending={props.versionPending}
           expanded={sectionsOpen.access}
           onToggle={toggleSection("access")}
           toggleRef={toggles.access}

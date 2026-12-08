@@ -447,7 +447,7 @@ export function useWorkspaceVersions(props: WorkspaceVersionsOptions): Workspace
     () => snapshot?.versions.find((version) => version.id === snapshot.activeVersionId) ?? null,
     [snapshot],
   );
-  const onMain = (active?.kind ?? "main") === "main";
+  const onMain = active !== null ? active.kind === "main" : snapshot === null;
   // The version this workspace is on, readable inside async continuations
   // without a stale closure (assigned during render, readOnlyRef precedent).
   // performSwitch's failure path compares against it: a switch that never
@@ -485,6 +485,10 @@ export function useWorkspaceVersions(props: WorkspaceVersionsOptions): Workspace
         switchIssued = true;
         await bridge().switchWorkspaceVersion({ workspaceId, versionId });
         if (!operationToken.isCurrent(token)) return;
+        // Reflect the switched version immediately before announcing so
+        // version-scoped queries and share links never keep reading the old
+        // snapshot while `refresh()` is still in flight.
+        setSnapshot((current) => (current ? { ...current, activeVersionId: versionId } : current));
         // The switch succeeded, so this IS the active version now — say so
         // before awaiting anything else. Main notifies the renderer before
         // this invoke returns, so a history refresh for the old version can

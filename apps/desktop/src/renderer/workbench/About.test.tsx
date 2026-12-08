@@ -133,6 +133,7 @@ function Access(props: {
   workspaceId?: string;
   path?: string;
   versionId?: string | null;
+  versionPending?: boolean;
   open?: boolean;
   facts?: AccessFacts;
   sharing?: boolean;
@@ -152,6 +153,7 @@ function Access(props: {
         path: props.path ?? "docs/plan.md",
         versionId: props.versionId ?? null,
       }}
+      versionPending={props.versionPending}
       expanded={open}
       onToggle={() => setOpen((current) => !current)}
       notices={notices}
@@ -459,6 +461,28 @@ describe("About Access", () => {
       "draft@example.com",
     );
     expect(bridgeMock.getObjectAccess).toHaveBeenLastCalledWith({
+      workspaceId: "workspace-a",
+      ref: { kind: "path", path: "docs/plan.md", versionId: "v-draft" },
+    });
+  });
+
+  it("waits while versionPending is true instead of querying Main before a Draft workspace's snapshot loads", async () => {
+    bridgeMock.getObjectAccess.mockResolvedValue(
+      answer({
+        ref: { kind: "path", path: "docs/plan.md", versionId: "v-draft" },
+        rows: [share({ recipientEmail: "draft@example.com" })],
+      }),
+    );
+    const { rerender } = render(<Access versionId={null} versionPending />);
+    await act(async () => undefined);
+    expect(bridgeMock.getObjectAccess).not.toHaveBeenCalled();
+
+    rerender(<Access versionId="v-draft" versionPending={false} />);
+    expect((await screen.findByTestId("about-access-row")).textContent).toContain(
+      "draft@example.com",
+    );
+    expect(bridgeMock.getObjectAccess).toHaveBeenCalledTimes(1);
+    expect(bridgeMock.getObjectAccess).toHaveBeenCalledWith({
       workspaceId: "workspace-a",
       ref: { kind: "path", path: "docs/plan.md", versionId: "v-draft" },
     });
