@@ -623,6 +623,8 @@ describe("CollectionPage", () => {
 
     const grid = await screen.findByRole("grid");
     expect(within(grid).getAllByRole("columnheader").length).toBeGreaterThan(0);
+    // The table shows before the records arrive; the count and New record wait for them.
+    await screen.findByTestId("collection-new-record");
     expect(screen.queryByText("No records in this collection yet.")).toBeNull();
     // Fields and Views set up a Collection, so its menu has them before it has records.
     openActions();
@@ -3399,11 +3401,31 @@ describe("a new record in the table", () => {
   const newRow = () => document.querySelector<HTMLElement>("[data-new-record]");
   const editorInput = () => document.querySelector<HTMLInputElement>("[data-cell-editor] input")!;
   async function startRow(title: string, leave: "Enter" | "Tab") {
-    await screen.findByRole("grid");
-    fireEvent.click(screen.getByTestId("collection-new-record"));
+    // The table shows before the records arrive, and New record only once they have.
+    fireEvent.click(await screen.findByTestId("collection-new-record"));
     fireEvent.change(editorInput(), { target: { value: title } });
     fireEvent.keyDown(editorInput(), { key: leave });
   }
+  it("offers New record once the records arrive, though the table shows before them", async () => {
+    const bridge = makeBridge([], TWO_FIELDS);
+    let resolveRecords!: () => void;
+    const arrived = new Promise<void>((resolve) => {
+      resolveRecords = resolve;
+    });
+    const records = bridge.queryCollectionRecords.getMockImplementation()!;
+    bridge.queryCollectionRecords.mockImplementationOnce(async (params) => {
+      await arrived;
+      return records(params);
+    });
+    renderPage(bridge);
+    await screen.findByRole("grid");
+    expect(screen.queryByTestId("collection-new-record")).toBeNull();
+
+    resolveRecords();
+    fireEvent.click(await screen.findByTestId("collection-new-record"));
+    expect(document.querySelectorAll("[data-new-record]")).toHaveLength(1);
+    expect(document.activeElement).toBe(editorInput());
+  });
   function typeNext(title: string) {
     fireEvent.change(editorInput(), { target: { value: title } });
     fireEvent.keyDown(editorInput(), { key: "Enter" });
@@ -3644,8 +3666,7 @@ describe("a new record in the table", () => {
       const onNewRecord = vi.fn<CollectionPageProps["onNewRecord"]>();
       const onError = vi.fn();
       const view = renderPage(bridge, onNewRecord, undefined, { onError });
-      await screen.findByRole("grid");
-      fireEvent.click(screen.getByTestId("collection-new-record"));
+      fireEvent.click(await screen.findByTestId("collection-new-record"));
       if (title !== null) fireEvent.change(editorInput(), { target: { value: title } });
       fireEvent.keyDown(editorInput(), { key: "Tab" });
       fireEvent.keyDown(grid(), { key: "a" });
@@ -3675,8 +3696,7 @@ describe("a new record in the table", () => {
     const bridge = makeBridge([], TWO_FIELDS);
     const onNewRecord = vi.fn<CollectionPageProps["onNewRecord"]>();
     renderPage(bridge, onNewRecord);
-    await screen.findByRole("grid");
-    fireEvent.click(screen.getByTestId("collection-new-record"));
+    fireEvent.click(await screen.findByTestId("collection-new-record"));
     fireEvent.keyDown(editorInput(), { key: "Tab" });
     fireEvent.keyDown(grid(), { key: "F2" });
     fireEvent.click(
