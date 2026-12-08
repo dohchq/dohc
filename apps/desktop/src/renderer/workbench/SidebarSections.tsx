@@ -283,33 +283,43 @@ export function AppsSection(props: {
   const failed = props.apps.state.status === "failed";
   const rows = useMemo(() => {
     const byRoot = new Map(detected.map((site) => [site.root, site]));
-    const pinnedByRoot = new Map<string, HomeRowModel>();
-    for (const row of props.pinnedRows) {
-      const root = appRootFromPin(row.pin ?? row.open ?? "") ?? row.menu?.path ?? row.label;
-      if (!pinnedByRoot.has(root)) pinnedByRoot.set(root, row);
-    }
-    const seen = new Set<string>();
-    return [...pinnedByRoot.keys(), ...detected.map((site) => site.root)].flatMap((root) => {
-      if (seen.has(root)) return [];
-      seen.add(root);
-      const pinRow = pinnedByRoot.get(root);
+    const pinnedRoots = new Set<string>();
+    const pinned = props.pinnedRows.flatMap((row) => {
+      const root = row.pin ? appRootFromPin(row.pin) : null;
+      if (root === null) return [];
+      pinnedRoots.add(root);
       const site = byRoot.get(root);
-      const missing = Boolean(pinRow?.unavailable);
+      const missing = Boolean(row.unavailable);
       return [
         {
           root,
-          label: site?.title ?? pinRow?.label ?? root,
+          label: site?.title ?? row.label,
           site,
-          pinned: pinRow !== undefined,
+          pinned: true,
           missing,
-          pin: pinRow?.pin,
-          icon: site?.icon ?? (pinRow?.glyph?.glyph === "app" ? pinRow.glyph.icon : undefined),
-          tabPath: missing ? null : (pinRow?.open ?? siteTabPath(root)),
-          detail: pinRow?.detail,
-          unavailable: pinRow?.unavailable,
+          pin: row.pin,
+          icon: site?.icon ?? (row.glyph?.glyph === "app" ? row.glyph.icon : undefined),
+          tabPath: missing ? null : (row.open ?? siteTabPath(root)),
+          detail: row.detail,
+          unavailable: row.unavailable,
         },
       ];
     });
+    const unpinned = detected
+      .filter((site) => !pinnedRoots.has(site.root))
+      .map((site) => ({
+        root: site.root,
+        label: site.title,
+        site,
+        pinned: false,
+        missing: false,
+        pin: undefined as string | undefined,
+        icon: site.icon,
+        tabPath: siteTabPath(site.root) as string | null,
+        detail: undefined as string | undefined,
+        unavailable: undefined as string | undefined,
+      }));
+    return [...pinned, ...unpinned];
   }, [detected, props.pinnedRows]);
   if (!failed && rows.length === 0 && props.shareView) return null;
 

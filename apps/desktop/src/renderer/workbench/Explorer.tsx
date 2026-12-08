@@ -853,6 +853,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     props.editorGroups.find((group) => group.id === props.activeEditorGroup)?.activeTab ?? null;
   const activeRow = rowPathOfTab(activeTab);
   const searching = props.searchView !== undefined && props.searchView !== null;
+  const searchingRef = useRef(searching);
+  searchingRef.current = searching;
   const [pending, setPending] = useState<AnsweredTreeChange[]>([]);
   const [editing, setEditing] = useState<EditingState | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -2272,7 +2274,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           testId: "explorer-menu-item-show-source",
           icon: <Code2 size={14} aria-hidden />,
           onSelect: () => {
-            if (searching) onToggleSearch?.();
+            if (searchingRef.current) onToggleSearch?.();
             if (!expandedSetRef.current.has(path)) onSetFolderExpanded(path, true);
             showInTree([path]);
           },
@@ -2373,7 +2375,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         );
     },
     [
-      focusRow,
       isPinned,
       menuRequests,
       objectTab,
@@ -2382,7 +2383,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       onSetFolderExpanded,
       onShareIntent,
       onToggleSearch,
-      searching,
       showInTree,
       workspaceId,
     ],
@@ -2423,7 +2423,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           break;
         case "rename":
           if (path) {
-            if (searching) onToggleSearch?.();
+            if (searchingRef.current) onToggleSearch?.();
             beginRename(path, kind === "folder");
           }
           break;
@@ -2479,7 +2479,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       newPageIn,
       props.onSetPageIcon,
       onToggleSearch,
-      searching,
     ],
   );
 

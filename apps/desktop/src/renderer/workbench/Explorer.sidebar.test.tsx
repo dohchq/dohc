@@ -467,7 +467,7 @@ describe("Apps", () => {
     const user = userEvent.setup();
     const onUnpin = vi.fn();
     const retry = vi.fn();
-    const view = render(
+    render(
       <Explorer
         {...explorerProps({
           onUnpin,
@@ -500,8 +500,6 @@ describe("Apps", () => {
     expect(within(menu).queryByTestId("sidebar-apps-open-beside")).toBeNull();
     await user.click(within(menu).getByTestId("sidebar-apps-unpin"));
     expect(onUnpin).toHaveBeenCalledWith(siteTabPath("apps/gone"));
-
-    view.unmount();
   });
 
   it("uses main's authoritative menu without leaking tree multiselection, and exits Search on Show source", async () => {
@@ -526,15 +524,16 @@ describe("Apps", () => {
         object: "app",
       }),
     );
-    expect(bridge.readExplorerMenu.mock.calls[0]![0]).not.toHaveProperty("paths");
+    expect(bridge.readExplorerMenu.mock.calls[0]![0]).not.toHaveProperty("count");
     await screen.findByTestId("explorer-menu-item-show-source");
     await user.keyboard("{Escape}");
 
-    // Open again while Search is active and pick Show source — must exit Search and reveal in tree.
-    view.rerender(<Explorer {...props} searchView={<p data-testid="search-stub">Search</p>} />);
+    // Open menu before Search activates, then toggle Search while the menu is open —
+    // Show source must still read current Search state and exit Search before revealing.
     fireEvent.contextMenu(within(section("Apps")).getByTestId("sidebar-app-row"));
     await waitFor(() => expect(bridge.readExplorerMenu).toHaveBeenCalledTimes(2));
     const showSource = await screen.findByTestId("explorer-menu-item-show-source");
+    view.rerender(<Explorer {...props} searchView={<p data-testid="search-stub">Search</p>} />);
     await user.click(showSource);
     expect(onToggleSearch).toHaveBeenCalledOnce();
     expect(props.onSetFolderExpanded).toHaveBeenCalledWith("trip", true);
