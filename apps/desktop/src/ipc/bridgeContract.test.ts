@@ -2421,10 +2421,15 @@ describe("workspace UI state IPC contract", () => {
     expect(parsed.editorGroups).toEqual(validState.editorGroups);
   });
 
+  it("accepts the rail's Files, Search, and Chats views", () => {
+    for (const activeView of ["explorer", "search", "chats"] as const) {
+      expect(WorkspaceUiState.parse({ ...validState, activeView }).activeView).toBe(activeView);
+    }
+  });
+
   it.each([
     ["a removed plugin view", "plugin-view:dohc-sites/sites"],
     ["the removed plugins view", "plugins"],
-    ["the retired Chats view", "chats"],
     ["the retired History view", "history"],
     ["the retired Graph view", "graph"],
     ["the retired Sharing view", "sharing"],
