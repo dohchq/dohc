@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { compareAppCollectionPaths } from "@dohc/security-contract/app-collection-checks";
 import { OwnerAppPublicationResult } from "@dohc/cli/app-publication";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
@@ -267,10 +267,16 @@ async function fixture(
       },
     );
   };
-  const unconnectedApp = () => {
+  const unconnectedApp = (workSummary = false) => {
     sources.set(
       "trip/app.publish.json",
-      JSON.stringify({ version: 1, entryPath: "main.ts", inputs: ["main.ts"], packageMap: {} }),
+      JSON.stringify({
+        version: 1,
+        entryPath: "main.ts",
+        inputs: ["main.ts"],
+        packageMap: {},
+        ...(workSummary ? { workSummary: true } : {}),
+      }),
     );
     return prepareLocalAppPublication(
       { workspaceId: "w", appRoot: "trip", versionId: "main" },
@@ -820,6 +826,42 @@ body`,
       lifetime.abort();
       await launcher.close();
     }
+  });
+
+  it("keeps the work summary off until it is switched on, through a source change, and ends it with the approval", async () => {
+    const f = await fixture();
+    // A committed approval stays approved when its work mark can't be stored.
+    const markApp = vi.spyOn(f.host.workSummary, "markApp").mockImplementationOnce(() => {
+      throw new Error("disk I/O error");
+    });
+    vi.spyOn(console, "warn").mockImplementationOnce(() => {});
+    await f.host.apps.activate(await f.unconnectedApp(), signal());
+    expect(markApp).toHaveBeenCalledWith(expect.any(String), "person", "trip");
+    expect(f.host.apps.list("trip", "main").find((value) => value.active)).toBeDefined();
+    expect(() => f.host.apps.setWorkSummary("trip", true)).toThrow(/doesn't ask/);
+    const prepared = await f.unconnectedApp(true);
+    expect(prepared.candidate.workSummary).toBe(true);
+    const app = await f.host.apps.activate(prepared, signal());
+    const active = () => f.host.apps.list("trip", "main").find((value) => value.active);
+    expect(active()?.workSummary).toEqual({ on: false });
+    expect(f.host.apps.workSummary?.(app.publicationId, app.authorityRevision, 0)).toBeNull();
+    f.host.apps.setWorkSummary("trip", true);
+    expect(active()?.workSummary).toEqual({ on: true });
+    expect(f.host.apps.workSummary?.(app.publicationId, app.authorityRevision, 0)).toEqual([]);
+    f.sources.set("trip/main.ts", "document.body.textContent = 'Trip, again';");
+    const next = await f.host.apps.activate(await f.unconnectedApp(true), signal());
+    expect(next.publicationId).not.toBe(app.publicationId);
+    expect(active()?.workSummary).toEqual({ on: true });
+    expect(() => f.host.apps.workSummary?.(app.publicationId, app.authorityRevision, 0)).toThrow(
+      /approval changed/,
+    );
+    let ended = await f.host.apps.withdraw(next.publicationId, next.authorityRevision);
+    if (ended.kind !== "withdrawn")
+      ended = await f.host.apps.withdraw(next.publicationId, ended.authorityRevision);
+    expect(f.host.workSummary.isOn("trip")).toBe(false);
+    const again = await f.host.apps.activate(await f.unconnectedApp(true), signal());
+    expect(active()?.publicationId).toBe(again.publicationId);
+    expect(active()?.workSummary).toEqual({ on: false });
   });
 
   it("runs an app that reaches no workspace data on this device, refusing its every data request", async () => {

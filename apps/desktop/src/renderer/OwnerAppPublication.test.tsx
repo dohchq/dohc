@@ -158,6 +158,7 @@ const api = {
   retryPhoneApp: vi.fn(async () => undefined),
   onLocalAppsChanged: vi.fn((_listener: (event: { workspaceId: string }) => void) => () => {}),
   appPreview: vi.fn(async (_request: unknown): Promise<AppPreviewResult> => ({ kind: "opened" })),
+  setAppWorkSummary: vi.fn(async (_request: unknown) => undefined),
 };
 const previewIdOf = (index: number) =>
   (api.appPreview.mock.calls[index]![0] as { previewId: string }).previewId;
@@ -1452,6 +1453,94 @@ describe("owner app publication", () => {
       await userEvent.setup().click(approveButton());
       await waitFor(() => expect(dialog()).toBeNull());
       expect(actions("approve")).toHaveLength(1);
+    });
+
+    it("keeps the work summary's Off switch while changed source waits, even when it drops the key", async () => {
+      for (const asks of [true, false]) {
+        const answers = local([{ ...localRow, workSummary: { on: true } }], {
+          revision: "e".repeat(64),
+        });
+        api.publishOwnerApp.mockImplementation(async (request) => {
+          const result = await answers(request);
+          return request.action === "prepareLocal" && asks
+            ? { ...result, workSummary: true }
+            : result;
+        });
+        const view = renderLocal();
+        await openLocal();
+        await ready();
+        const toggle = screen.getByRole("switch", { name: "Work summary" });
+        expect(toggle.getAttribute("aria-checked")).toBe("true");
+        await userEvent.setup().click(toggle);
+        await waitFor(() =>
+          expect(api.setAppWorkSummary).toHaveBeenLastCalledWith({
+            workspaceId: "ws-trip",
+            appRoot: "trip",
+            on: false,
+          }),
+        );
+        view.unmount();
+      }
+    });
+
+    it("keeps the work summary's Off switch when preparation fails and while a staged update waits", async () => {
+      const stage = (workSummary: boolean) => ({
+        stageId: "stage-trip",
+        appRoot: "trip",
+        reviewDigest: "f".repeat(64),
+        createdAtMs: 1_790_000_000_000,
+        sourceRevision: "e".repeat(64),
+        sourcePaths: ["trip/main.tsx"],
+        likelySecrets: [],
+        collections: [],
+        capabilities: [approvedAccess],
+        externalNetwork: false,
+        ...(workSummary ? { workSummary: true } : {}),
+      });
+      const offAt = async () => {
+        const toggle = await screen.findByRole("switch", { name: "Work summary" });
+        expect(toggle.getAttribute("aria-checked")).toBe("true");
+        api.setAppWorkSummary.mockClear();
+        await userEvent.setup().click(toggle);
+        await waitFor(() =>
+          expect(api.setAppWorkSummary).toHaveBeenCalledExactlyOnceWith({
+            workspaceId: "ws-trip",
+            appRoot: "trip",
+            on: false,
+          }),
+        );
+      };
+      const on = { ...localRow, workSummary: { on: true } };
+      for (const review of ["failed", "staged keeps it", "staged drops it"] as const) {
+        const answers = local([on], { revision: "e".repeat(64) });
+        api.publishOwnerApp.mockImplementation(async (request) => {
+          if (request.action === "prepareLocal" && review === "failed")
+            throw new Error("Syntax error in main.tsx");
+          if (request.action === "listStaged")
+            return {
+              kind: "stagedListed",
+              stages: review === "failed" ? [] : [stage(review === "staged keeps it")],
+            } as unknown as OwnerAppPublicationResult;
+          return answers(request);
+        });
+        const view = renderLocal();
+        await openLocal();
+        await offAt();
+        view.unmount();
+      }
+      // A staged update that adds it shows it as new.
+      const answers = local([localRow]);
+      api.publishOwnerApp.mockImplementation(async (request) =>
+        request.action === "listStaged"
+          ? ({
+              kind: "stagedListed",
+              stages: [stage(true)],
+            } as unknown as OwnerAppPublicationResult)
+          : answers(request),
+      );
+      renderLocal();
+      await openLocal();
+      expect((await screen.findByTestId("app-access-work-summary")).textContent).toContain("New");
     });
 
     it("keeps an unconfirmed removal distinct from success and retries at its ending revision", async () => {

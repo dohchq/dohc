@@ -208,6 +208,7 @@ import {
   type LocalDatasetAgent,
   type LocalDatasetHost,
 } from "./workspaces/localDatasetHost";
+import { finalizeWorkSummary } from "./workspaces/workSummary";
 import { localCollectionAuthor } from "./workspaces/localCollectionApps";
 import {
   collectionsHolderRequired,
@@ -8242,6 +8243,42 @@ const datasetRuntimePath = () =>
     app.isPackaged ? process.resourcesPath : join(desktopPackageRootInDev(), "resources"),
     "app-backend-runtime",
   );
+// Counts the finished days for the apps whose work summary is on. One run per workspace at a time.
+const workSummaryRuns = new Map<string, Promise<void>>();
+function finalizeWorkSummariesFor(workspaceId: string): void {
+  const workspace = findWorkspace(workspaceId);
+  if (!workspace || workspace.shareView || workSummaryRuns.has(workspaceId)) return;
+  const run = (async () => {
+    if (!(await localDatasetStoreExists(workspace.rootPath))) return;
+    const store = (await localDatasetHostFor(workspace, new AbortController().signal)).workSummary;
+    if (store.pending().length === 0) return;
+    const engine = async <T>(work: (adapter: VersionedLiveAdapter) => Promise<T>) => {
+      const result = await withEngineAdapter(workspace, work);
+      if (result === null) throw new Error("The workspace engine is not running.");
+      return result;
+    };
+    const { requesters, unattributedCounts } = workspaceRequesters(workspace);
+    await finalizeWorkSummary({
+      store,
+      readDay: async (startMs, endMs) =>
+        (await engine((adapter) => adapter.readHistoryDayPages({ startMs, endMs }))).pages,
+      collectionFolders: async () =>
+        (await engine((adapter) => adapter.listCollections())).collections.map(
+          (collection) => collection.path,
+        ),
+      me: { ids: new Set([localUserId(), ...requesters]), unattributedCounts },
+      now: Date.now(),
+    });
+  })()
+    .catch((error) => console.warn("[desktop] work summary:", error))
+    .finally(() => workSummaryRuns.delete(workspaceId));
+  workSummaryRuns.set(workspaceId, run);
+}
+app.on("browser-window-focus", () => {
+  for (const workspaceId of workspaceAuthorities.workspaceIds())
+    finalizeWorkSummariesFor(workspaceId);
+});
+
 const localDatasetHostFor = async (
   workspace: { workspaceId: string; rootPath: string },
   signal: AbortSignal,
@@ -9456,6 +9493,7 @@ const desktopEngine = createDesktopEngine({
       .catch((error) => {
         console.warn("[notices] could not refresh workspace sync refusals after open", error);
       });
+    finalizeWorkSummariesFor(workspaceId);
   },
   onRefusalsChanged: notifyNoticesChanged,
   onShareViewPullProgress: (progress) => {
@@ -12643,7 +12681,14 @@ function registerIpcHandlers(): void {
         { keepAlive: true, ...actions },
       ),
   });
-  registerOperations(operationBoundary, appViewOperations, { appView: appViews.appView });
+  registerOperations(operationBoundary, appViewOperations, {
+    appView: appViews.appView,
+    setAppWorkSummary: async ({ appRoot, on }, { operation }) =>
+      (await localDatasetHostFor(operation.workspace, operation.signal)).apps.setWorkSummary(
+        appRoot,
+        on,
+      ),
+  });
   registerOperations(
     operationBoundary,
     visualPreviewOperations,

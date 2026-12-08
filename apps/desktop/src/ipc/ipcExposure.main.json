@@ -27,6 +27,7 @@
     "desktop:visual-preview",
     "desktop:app-view",
     "desktop:app-view-event",
+    "desktop:set-app-work-summary",
     "desktop:append-relay-share-discussion",
     "desktop:apply-database-edit",
     "desktop:archive-chat-bookmark",

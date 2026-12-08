@@ -561,6 +561,15 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
             emit(entry, { kind: "app-notice", viewId: entry.viewId, ...notice }),
           ...(active.versionId === "main" &&
             input.inEditorTab === true && {
+              workSummary: true,
+              beginOpenAccess: () =>
+                focusedPress()
+                  ? () => {
+                      entry.lastPress = undefined;
+                      emit(entry, { kind: "app-open-access", viewId: entry.viewId });
+                      return true;
+                    }
+                  : undefined,
               beginOpenCollection: () => {
                 if (!focusedPress()) return;
                 const press = entry.lastPress;

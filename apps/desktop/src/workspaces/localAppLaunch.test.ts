@@ -27,6 +27,9 @@ async function fixture(keepAlive = false, actions: AppLaunchActions = {}) {
     shared = false;
   const bytes = Buffer.from("document.getElementById('root').textContent='Approved app';");
   const backend = {
+    workSummary: vi.fn<NonNullable<LocalAppLaunchBackend["workSummary"]>>((_id, _revision, after) =>
+      after < 1 ? [{ id: 1, kind: "page", by: "agent", first: true }] : [],
+    ),
     openCollection: vi.fn<NonNullable<LocalAppLaunchBackend["openCollection"]>>(
       async (_id, _revision, input, _signal, show) =>
         show({
@@ -436,6 +439,39 @@ it("exposes /open only with a dohc tab action, its proof, and a recent activatio
   expect(f.backend.openCollection).toHaveBeenCalledTimes(1);
   now += 5_000;
   expect(await (await f.post("/open", body, headers)).json()).toBe(true);
+});
+
+it("answers the work summary only to a Main tab that offers it, and opens access only after a click", async () => {
+  for (const f of [await fixture(false, { workSummary: true }), await fixture(true)]) {
+    const { proof } = await f.open();
+    const bootstrap = await (await fetch(f.origin + "/bootstrap")).text();
+    expect(bootstrap).not.toContain("/work-summary");
+    expect(bootstrap).not.toContain("/open-access");
+    const headers = { "x-dohc-app-proof": proof, "x-dohc-app-activated": "1" };
+    expect((await f.post("/work-summary", { after: 0 }, headers)).status).toBe(404);
+    expect((await f.post("/open-access", undefined, headers)).status).toBe(404);
+  }
+  const opened = vi.fn(() => true);
+  const f = await fixture(true, { workSummary: true, beginOpenAccess: () => opened });
+  const { proof } = await f.open();
+  const headers = { "x-dohc-app-proof": proof };
+  expect((await f.post("/work-summary", { after: 0 })).status).toBe(404);
+  expect(await (await f.post("/work-summary", { after: 0 }, headers)).json()).toEqual({
+    on: true,
+    arrivals: [{ id: 1, kind: "page", by: "agent", first: true }],
+  });
+  for (const body of [{}, { after: -1 }, { after: 1.5 }, { after: "0" }, { after: 0, more: 1 }])
+    expect((await f.post("/work-summary", body, headers)).status).toBe(400);
+  f.backend.workSummary.mockReturnValue(null);
+  expect(await (await f.post("/work-summary", { after: 0 }, headers)).json()).toEqual({
+    on: false,
+  });
+  expect(await (await f.post("/open-access", undefined, headers)).json()).toBe(false);
+  expect(opened).not.toHaveBeenCalled();
+  const activated = { ...headers, "x-dohc-app-activated": "1" };
+  expect(await (await f.post("/open-access", undefined, activated)).json()).toBe(true);
+  expect(await (await f.post("/open-access", undefined, activated)).json()).toBe(false);
+  expect(opened).toHaveBeenCalledOnce();
 });
 
 it("passes the window a record an app asks to edit by its key, and refuses an ID no record has or a record with History", async () => {

@@ -10,6 +10,7 @@ import {
 import type { JournalDb } from "@dohc/app-backend-runtime/journal";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
 import type { ClosedAppBuild } from "./closedAppCompiler";
+import { carryWorkSummary, ensureWorkSummarySchema } from "./workSummaryStore";
 
 /** What an approval reaches: a Dataset, a document Collection, or no workspace data. */
 export type LocalAppKind = "dataset" | "collection" | "unconnected";
@@ -151,6 +152,7 @@ export function createLocalAppStore(options: {
         "CREATE INDEX IF NOT EXISTS idx_local_app_history_root ON local_app_history(app_root,saved_at_ms DESC);" +
         "CREATE TABLE IF NOT EXISTS local_app_history_artifacts(publication_id TEXT NOT NULL REFERENCES local_app_history(publication_id) ON DELETE CASCADE,path TEXT NOT NULL,content BLOB NOT NULL,PRIMARY KEY(publication_id,path)) STRICT",
     );
+    ensureWorkSummarySchema(db);
     for (const storage of options.sources) storage.ensureSchema();
     for (const storage of options.sources) {
       const table = storage.publicationTable;
@@ -574,6 +576,8 @@ export function createLocalAppStore(options: {
             true,
           );
           if (outgoing && outgoingFiles) archiveToHistory(outgoing, outgoingFiles);
+          if (currentRoot && candidate.workSummary && outgoing?.candidate.workSummary)
+            carryWorkSummary(db, candidate.appRoot, currentRoot.revision, authorityRevision);
         }),
       );
       row(input.publicationId, authorityRevision);

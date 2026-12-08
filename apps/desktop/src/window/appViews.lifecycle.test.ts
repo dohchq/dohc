@@ -101,8 +101,8 @@ function fixture() {
   // Calls go through the row, as main registers it, in a window whose open workspace is "w".
   registerOperations<typeof appViewOperations, IpcMainInvokeEvent, typeof operation>(
     {
-      handle: (_channel, listener) => {
-        handler = listener;
+      handle: (channel, listener) => {
+        if (channel === appViewOperations.appView.channel) handler = listener;
       },
       assertTrustedSender: () => {},
       withActiveWorkspace: async (_event, workspaceId, _message, work) => {
@@ -116,7 +116,7 @@ function fixture() {
       },
     },
     appViewOperations,
-    { appView: manager.appView },
+    { appView: manager.appView, setAppWorkSummary: async () => {} },
   );
   installAppViewEmbedder(owner as unknown as WebContents);
   cleanups.push(() => manager.closeOwner(owner.id));
@@ -246,6 +246,29 @@ it("offers no Collection open to an app outside an editor tab, as one pinned in 
   expect(f.launches.map((launch) => launch.actions.beginOpenCollection)).toEqual([
     undefined,
     undefined,
+  ]);
+});
+
+it("offers the work summary and open access only to a Main app in an editor tab", async () => {
+  const f = fixture();
+  await f.open("side");
+  await f.open("tab", true);
+  f.activePublication.mockResolvedValueOnce({ publicationId: "approved", versionId: "feature" });
+  await f.invoke({
+    action: "open",
+    workspaceId: "w",
+    appRoot: "app",
+    viewId: "feature",
+    colorScheme: "dark",
+    versionId: "feature",
+    inEditorTab: true,
+  });
+  expect(
+    f.launches.map(({ actions }) => [actions.workSummary, typeof actions.beginOpenAccess]),
+  ).toEqual([
+    [undefined, "undefined"],
+    [true, "function"],
+    [undefined, "undefined"],
   ]);
 });
 

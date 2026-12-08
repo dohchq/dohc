@@ -23,7 +23,11 @@ import {
   readLocalAppSource,
   type AppPublicationPreparationDependencies,
 } from "../workspaces/ownerAppPublication";
-import { createLocalStagedApps, type StagedDatasetApproved } from "../workspaces/localStagedApps";
+import {
+  createLocalStagedApps,
+  WORK_SUMMARY_WINDOW_ONLY,
+  type StagedDatasetApproved,
+} from "../workspaces/localStagedApps";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "../workspaces/closedAppCompiler";
 import type { LocalDatasetHost } from "../workspaces/localDatasetHost";
 import { hasGeneratedDatasetSources } from "../workspaces/datasetFieldMigration";
@@ -159,6 +163,8 @@ export function createLocalOwnerAppPublicationHandler<
     callerKey: string,
     operation: Operation,
     attribution?: ApprovalAgent | null,
+    /** True only from the window's own registration. */
+    fromWindow = false,
   ): Promise<OwnerAppPublicationResult | null> => {
     const agent = parseApprovalAgent(attribution);
     if (
@@ -345,6 +351,7 @@ export function createLocalOwnerAppPublicationHandler<
           reviewDigest: input.reviewDigest,
           agent,
           signal: operation.signal,
+          fromWindow,
         });
         current();
         return OwnerAppPublicationResult.parse({ kind: "stagedApproved", ...result });
@@ -635,6 +642,7 @@ export function createLocalOwnerAppPublicationHandler<
         throw new Error(
           "This app calls outside services with a workspace secret. Approve it in the dohc window: open the app and choose Review.",
         );
+      if (candidate.workSummary && !fromWindow) throw new Error(WORK_SUMMARY_WINDOW_ONLY);
       const approvalId = randomUUID(),
         digest = createHash("sha256").update(JSON.stringify(candidate)).digest("hex");
       const clear = () => {
@@ -677,6 +685,7 @@ export function createLocalOwnerAppPublicationHandler<
         likelySecrets: prepared.likelySecrets,
         capabilities: shown,
         ...(candidate.external ? { external: candidate.external } : {}),
+        ...(candidate.workSummary ? { workSummary: true } : {}),
         externalNetwork: true,
         local: true,
       });

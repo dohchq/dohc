@@ -984,6 +984,30 @@ it("counts an app approved on the owner's computer toward the workspace's storag
   expect(usage()).toEqual(plus(row));
 });
 
+it("binds an owner's app that reads the daily work summary", async () => {
+  const f = await httpFixture();
+  await f.activate();
+  const { candidate: published } = f.storage.readAppPublication({
+    workspaceId: "w",
+    publicationId: f.publicationId,
+    ownerUserId: "owner",
+    limits,
+  });
+  const capability = resolveAppDatasetCapability(
+    {
+      kind: "dataset",
+      datasetId: id(1),
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationIds: [id(5), id(6)],
+    },
+    revision,
+  );
+  const candidate = { ...published, capabilities: [capability], workSummary: true };
+  const registered = await f.http(`${f.path}/binding`, { localApp: candidate });
+  expect(registered.status).toBe(200);
+});
+
 it("runs an app on the owner's computer on a server that publishes no apps", async () => {
   const f = await httpFixture(undefined, false);
   await f.activate();

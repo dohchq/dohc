@@ -340,6 +340,7 @@ const VERSIONED_PARAM_SHAPES = {
     optionalI64: ["limit"],
     optionalJson: ["cursor"],
   },
+  [VERSIONED_METHOD.historyDayPages]: { optionalI64: ["startMs", "endMs"] },
   [VERSIONED_METHOD.searchEnsureIndex]: {
     requiredStrings: ["workspaceId", "versionId"],
   },

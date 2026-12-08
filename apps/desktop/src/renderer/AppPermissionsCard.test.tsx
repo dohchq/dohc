@@ -9,6 +9,83 @@ import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
+describe("AppAccessSummary work summary", () => {
+  afterEach(cleanup);
+  it("marks the work summary New against an approval without it, and switches it only where offered", async () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <AppAccessSummary
+        capabilities={[]}
+        approved={[]}
+        workSummary
+        approvedWorkSummary={false}
+        failed={false}
+        onRetry={vi.fn()}
+      />,
+    );
+    const row = screen.getByTestId("app-access-work-summary");
+    expect(row.textContent).toContain("Work summary");
+    expect(row.textContent).toContain("New");
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.queryByText("No workspace data")).toBeNull();
+    expect(screen.getByTestId("app-access-boundary").textContent).toBe(
+      "No workspace files. Sees a daily work summary.",
+    );
+    rerender(
+      <AppAccessSummary
+        capabilities={[]}
+        approved={null}
+        workSummary
+        workSummarySwitch={{ on: false, busy: false, onChange }}
+        failed={false}
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("app-access-work-summary").textContent).not.toContain("New");
+    const toggle = screen.getByRole("switch", { name: "Work summary" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await userEvent.click(toggle);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(true);
+    // Changed source that drops it: the approved version keeps it, and its switch.
+    rerender(
+      <AppAccessSummary
+        capabilities={[]}
+        approved={[]}
+        approvedWorkSummary
+        workSummarySwitch={{ on: true, busy: false, onChange }}
+        failed={false}
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("app-access-work-summary").textContent).toContain(
+      "Only the approved version asks for it. Approving the changes ends it.",
+    );
+    expect(screen.queryByText("No workspace data")).toBeNull();
+    await userEvent.click(screen.getByRole("switch", { name: "Work summary" }));
+    expect(onChange).toHaveBeenLastCalledWith(false);
+    // A failed preparation still shows the approved app's switch beside the failure.
+    rerender(
+      <AppAccessSummary
+        capabilities={null}
+        approved={null}
+        workSummarySwitch={{ on: true, busy: false, onChange }}
+        failed
+        failure="Syntax error in main.tsx"
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("switch", { name: "Work summary" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(screen.getByTestId("app-access-retry").textContent).toContain("Syntax error");
+    rerender(
+      <AppAccessSummary capabilities={[]} approved={null} failed={false} onRetry={vi.fn()} />,
+    );
+    expect(screen.queryByTestId("app-access-work-summary")).toBeNull();
+    expect(screen.getByText("No workspace data")).toBeTruthy();
+  });
+});
+
 describe("AppAccessSummary multi-table wording", () => {
   afterEach(() => {
     cleanup();

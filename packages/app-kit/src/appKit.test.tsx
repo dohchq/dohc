@@ -2092,6 +2092,22 @@ describe("dohc/ui and dohc/charts", () => {
     client.close();
   });
 
+  it("asks for the work summary after an id, and opens the app's access card", async () => {
+    const fake = makeFakePort();
+    const client = createAppClient({ port: fake.port });
+    await expect(client.workSummary!({ after: -1 })).rejects.toMatchObject({ status: 400 });
+    const summary = client.workSummary!({ after: 2 });
+    expect(fake.sent[0]).toEqual({ id: expect.any(String), op: "host.workSummary", after: 2 });
+    const arrivals = [{ id: 3, kind: "page", by: "agent", first: true }];
+    fake.reply({ id: fake.sent[0]!.id, ok: true, value: { on: true, arrivals } });
+    await expect(summary).resolves.toEqual({ on: true, arrivals });
+    const opened = client.openAccess!();
+    expect(fake.sent[1]).toEqual({ id: expect.any(String), op: "host.openAccess" });
+    fake.reply({ id: fake.sent[1]!.id, ok: true, value: true });
+    await expect(opened).resolves.toBe(true);
+    client.close();
+  });
+
   it("sends the record an app asks to edit, and answers false when the broker refuses it", async () => {
     const fake = makeFakePort();
     const client = createAppClient({ port: fake.port });

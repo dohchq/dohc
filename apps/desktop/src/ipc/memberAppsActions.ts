@@ -124,6 +124,8 @@ export function promotedAppFiles(folder: string, files: ReadonlyArray<SourceFile
       throw new Error(
         "This app calls outside services, which official apps can't do yet. Ask its author for a version without them.",
       );
+    if (declared.workSummary)
+      throw new Error("This app reads the daily work summary, which only its owner's apps can do.");
     const outside = declared.inputs.find((path) => !path.startsWith(`${folder}/`));
     if (outside) throw new Error(`This app reads ${outside}, outside its own folder.`);
   }

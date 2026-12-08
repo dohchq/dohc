@@ -29,6 +29,7 @@ import {
 import { isAppCollectionPageRequest } from "@dohc/security-contract/app-collection-checks";
 import { encodeTransactionalRecordKey } from "../ipc/bridgeContract";
 import { palette } from "../renderer/tokens";
+import type { WorkArrival } from "./workSummaryStore";
 const BULK_INVOKE_REPLY_BYTES = APP_BACKEND_BULK_LIMITS.resultBytes + 4096;
 export type LocalAppAction = "invoke" | "query" | "upload" | "attempt" | "list" | "create";
 /** The workspace engine cannot answer now. The app may retry; this is not a refusal. */
@@ -94,6 +95,12 @@ export interface LocalAppLaunchBackend {
     show: (target: AppCollectionTarget) => boolean,
   ): Promise<boolean>;
   localBudget?(): boolean;
+  /** Null unless the app asks for the work summary and its switch is on. */
+  workSummary?(
+    publicationId: string,
+    authorityRevision: number,
+    after: number,
+  ): WorkArrival[] | null;
 }
 export interface AppCollectionTarget {
   datasetPath: string;
@@ -105,6 +112,10 @@ export interface AppCollectionTarget {
 export type AppLaunchActions = {
   onNotice?(notice: AppNotice): void;
   beginOpenCollection?(): ((target: AppCollectionTarget) => boolean) | undefined;
+  /** Main's apps in the owner's own tab read the work summary their switch allows. */
+  workSummary?: true;
+  /** Opens the app's review card at its Work summary switch. */
+  beginOpenAccess?(): (() => boolean) | undefined;
 };
 export interface LocalAppLaunchHost {
   launch(publicationId: string, signal: AbortSignal): Promise<string>;
@@ -347,6 +358,13 @@ export async function createLocalAppLaunchHost(options: {
           launchOptions?.keepAlive && options.backend.openCollection
             ? launchOptions.beginOpenCollection
             : undefined;
+        const workSummary =
+          launchOptions?.keepAlive && launchOptions.workSummary
+            ? options.backend.workSummary
+            : undefined;
+        const beginOpenAccess = launchOptions?.keepAlive
+          ? launchOptions.beginOpenAccess
+          : undefined;
         let handoffDigest: string | null = digest(handoff),
           origin = "",
           pending = 0,
@@ -404,6 +422,12 @@ export async function createLocalAppLaunchHost(options: {
             : "",
           beginOpenCollection
             ? "openCollection:(n,a)=>fetch('/open',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof,'x-dohc-app-activated':a.activated?'1':'0'},body:JSON.stringify(n),signal:lifetime.signal}).then(async r=>r.ok&&(await r.json())===true)"
+            : "",
+          workSummary
+            ? "workSummary:after=>fetch('/work-summary',{method:'POST',headers:{'content-type':'application/json','x-dohc-app-proof':proof},body:JSON.stringify({after}),signal:lifetime.signal}).then(r=>r.ok?r.json():{on:false})"
+            : "",
+          beginOpenAccess
+            ? "openAccess:a=>fetch('/open-access',{method:'POST',headers:{'x-dohc-app-proof':proof,'x-dohc-app-activated':a.activated?'1':'0'},signal:lifetime.signal}).then(async r=>r.ok&&(await r.json())===true)"
             : "",
         ]
           .filter(Boolean)
@@ -478,6 +502,8 @@ export async function createLocalAppLaunchHost(options: {
                 "/status",
                 "/notice",
                 "/open",
+                "/work-summary",
+                "/open-access",
                 "/close",
               ].includes(url.pathname)
             )
@@ -576,6 +602,29 @@ export async function createLocalAppLaunchHost(options: {
                 }
               } catch {}
               return reply(response, 200, accepted === true);
+            }
+            if (url.pathname === "/work-summary") {
+              if (!workSummary) return reply(response, 404);
+              const body = await readJson(request, 256, activeSignal);
+              if (
+                !exact(body, ["after"]) ||
+                typeof body.after !== "number" ||
+                !Number.isSafeInteger(body.after) ||
+                body.after < 0
+              )
+                return reply(response, 400);
+              current();
+              const arrivals = workSummary(publicationId, authorityRevision, body.after);
+              return reply(response, 200, arrivals ? { on: true, arrivals } : { on: false });
+            }
+            if (url.pathname === "/open-access") {
+              if (!beginOpenAccess) return reply(response, 404);
+              if (request.headers["x-dohc-app-activated"] !== "1")
+                return reply(response, 200, false);
+              const now = Date.now();
+              if (now < nextOpenAt) return reply(response, 200, false);
+              nextOpenAt = now + OPEN_COLLECTION_COOLDOWN_MS;
+              return reply(response, 200, beginOpenAccess()?.() === true);
             }
             if (url.pathname === "/notice") {
               if (!onNotice) return reply(response, 404);

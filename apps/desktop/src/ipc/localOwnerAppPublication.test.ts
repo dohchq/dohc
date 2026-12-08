@@ -126,6 +126,8 @@ function harness(active: string | null = null) {
       { action: "prepareLocal", workspaceId: "w", appRoot: "app" },
       "caller",
       operation,
+      null,
+      true,
     );
     if (result?.kind !== "prepared") throw new Error("Expected preparation.");
     return result;
@@ -383,6 +385,25 @@ describe("local app publication review", () => {
         h.operation,
       ),
     ).rejects.toThrow("Approve it in the dohc window");
+  });
+
+  it("shows the work summary for review here, and refuses it to the CLI", async () => {
+    const h = harness();
+    vi.mocked(prepareLocalAppPublication).mockResolvedValue({
+      candidate: { ...candidate, workSummary: true },
+      files: [],
+      likelySecrets: [],
+    });
+    await expect(h.prepare()).resolves.toMatchObject({ workSummary: true });
+    // Only the window's registration says it is the window; the CLI and any other caller are refused.
+    for (const caller of [localOwnerCliCaller("w"), "another-caller"])
+      await expect(
+        h.handler(
+          { action: "prepareLocal", workspaceId: "w", appRoot: "app" },
+          caller,
+          h.operation,
+        ),
+      ).rejects.toThrow("reads your daily work summary. Approve it in the dohc window");
   });
 
   it("lists local apps without share identities and allows cancellation", async () => {

@@ -107,6 +107,9 @@ const LISTED_CAPABILITIES = {
   "app.view": capability(
     "Open, theme or close an approved app in a tab of the admitted workspace.",
   ),
+  "app.work.summary.set": capability(
+    "Turn an approved app's daily work summary on or off, from the window only.",
+  ),
   "app.preview": capability(
     "Preview an app awaiting the owner's review in its own window, on temporary data.",
   ),

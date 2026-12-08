@@ -630,6 +630,45 @@ impl EngineService {
         )
     }
 
+    pub(super) async fn history_day_pages(
+        &self,
+        ctx: &RequestContext,
+        handle: Option<WorkspaceHandle>,
+        params: Value,
+    ) -> Result<Value, WireError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Params {
+            start_ms: i64,
+            end_ms: i64,
+        }
+        let params: Params = parse(params)?;
+        let open = self.open(handle.as_ref())?;
+        let cancellation = OperationCancellation::new(ctx);
+        let pages = Self::read_under_ctx(
+            &cancellation,
+            "history.dayPages",
+            open.actor
+                .history_day_pages(open.workspace_id.clone(), params.start_ms, params.end_ms),
+        )
+        .await?;
+        let pages = pages
+            .iter()
+            .map(|page| {
+                let authors = page.author_jsons.as_ref().map(|authors| {
+                    authors
+                        .iter()
+                        .map(|raw| raw.as_deref().map(parsed_moment_authors))
+                        .collect::<Vec<_>>()
+                });
+                json!({"objectId":page.object_id,"path":page.path,
+                    "beforeByteLength":page.before_byte_length,
+                    "afterByteLength":page.after_byte_length,"authors":authors})
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({ "pages": pages }))
+    }
+
     pub(super) async fn history_page(
         &self,
         ctx: &RequestContext,

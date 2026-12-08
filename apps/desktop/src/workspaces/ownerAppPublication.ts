@@ -192,6 +192,7 @@ export function parseAppPublicationDeclaration(
         "dataset",
         "datasets",
         "external",
+        "workSummary",
       ].includes(key),
   );
   if (unknownKey !== undefined) {
@@ -324,6 +325,8 @@ export function parseAppPublicationDeclaration(
       );
     }
   }
+  if (Object.hasOwn(row, "workSummary") && row.workSummary !== true)
+    throw new Error(`${manifestPath} workSummary must be true.`);
   return {
     entryPath,
     inputs,
@@ -332,6 +335,7 @@ export function parseAppPublicationDeclaration(
     dataset,
     datasets,
     external,
+    workSummary: row.workSummary === true,
   };
 }
 
@@ -363,6 +367,7 @@ function staticDeclaration(
     dataset: undefined,
     datasets: undefined,
     external: undefined,
+    workSummary: false,
   };
 }
 
@@ -666,6 +671,10 @@ async function prepareAppSources(
     throw new Error(
       "Personal apps can't call outside services. Only the workspace's owner can approve that.",
     );
+  if (declared.workSummary && dependencies.resolveDatasetCapability)
+    throw new Error(
+      "Personal apps can't read the daily work summary. Only the workspace's owner can approve that.",
+    );
   if (declared.collection && dependencies.resolveDatasetCapability && !dependencies.sharedPath)
     throw new Error(
       "Personal apps can't add files to a document Collection. Use a Collection with actions instead.",
@@ -822,6 +831,7 @@ async function prepareAppSources(
       files: built.files.map(({ bytes: _, ...file }) => file),
       capabilities,
       ...(declared.external ? { external: declared.external } : {}),
+      ...(declared.workSummary ? { workSummary: true } : {}),
     },
     APP_PUBLICATION_LIMITS,
   );

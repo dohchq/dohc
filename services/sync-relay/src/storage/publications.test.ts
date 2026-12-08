@@ -1669,6 +1669,32 @@ it("publishes to the owner's phones over HTTP only without outside calls or Coll
   expect((await f.http("w/app-publications?audience=link")).status).toBe(400);
 });
 
+it("refuses to publish or reactivate an app that reads the daily work summary", async () => {
+  const f = httpFixture();
+  await f.upload();
+  const { candidate } = ownRequest();
+  const refused = {
+    error: "Apps that read the daily work summary run only on the owner's computer.",
+  };
+  const body = {
+    audience: "owner",
+    candidate: { ...candidate, workSummary: true },
+    expectedCurrentPublicationId: null,
+  };
+  expect(await (await f.http("w/app-publications", body)).json()).toMatchObject(refused);
+  // No supported path stores one; if one is stored, it is not made current again.
+  const shared = request();
+  const { publicationId } = f.storage.publishAppPublication({
+    ...shared,
+    candidate: { ...shared.candidate, workSummary: true },
+  });
+  const path = `w/app-publications/${publicationId}`;
+  expect((await f.http(`${path}/withdraw`, { expectedAuthorityRevision: 1 })).status).toBe(200);
+  expect(
+    await (await f.http(`${path}/reactivate`, { expectedAuthorityRevision: 2 })).json(),
+  ).toMatchObject(refused);
+});
+
 it("keeps an owner whose publishing is held from making an earlier version current again", () => {
   const f = fixture();
   const first = f.storage.publishAppPublication(ownRequest()).publicationId;

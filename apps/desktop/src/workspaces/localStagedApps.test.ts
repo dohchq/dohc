@@ -1586,6 +1586,33 @@ describe("localStagedApps", () => {
     expect(resumedRows.result.map((r) => r.notes)).toEqual(["backfilled"]);
   }, 60_000);
 
+  it("stages an app that reads the work summary for an agent, and leaves approving it to the window", async () => {
+    const { host, staged } = await openFixture();
+    const files = await loadControlTowerFiles();
+    const manifest = JSON.parse(files.get("personal-control-tower/app.publish.json")!);
+    files.set(
+      "personal-control-tower/app.publish.json",
+      JSON.stringify({ ...manifest, workSummary: true }),
+    );
+    const signal = new AbortController().signal;
+
+    const summary = await staged.stage({
+      appRoot: "personal-control-tower",
+      deferredWrites: [],
+      adapter: sourceCaptureAdapter(files),
+      signal,
+    });
+    expect(summary.workSummary).toBe(true);
+    expect((await staged.list("personal-control-tower"))[0]?.workSummary).toBe(true);
+
+    const approval = { stageId: summary.stageId, reviewDigest: summary.reviewDigest, signal };
+    await expect(staged.approve(approval)).rejects.toThrow("Approve it in the dohc window");
+    expect(host.list().datasets).toHaveLength(0);
+
+    const approved = await staged.approve({ ...approval, fromWindow: true });
+    expect(approved.collectionsApplied).toHaveLength(2);
+  }, 60_000);
+
   it("keeps the likely secret scan in the staged review", async () => {
     const { staged } = await openFixture();
     const files = await loadControlTowerFiles();

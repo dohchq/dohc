@@ -206,8 +206,8 @@ pub use store::{
     write_replicated_projected_text_in_tx, write_text_in_tx,
 };
 pub use store::{
-    HistoryCursor, HistoryMarkerPosition, HistoryMomentMetadata, HistoryMomentPosition,
-    HistoryPageRead,
+    HistoryCursor, HistoryDayPage, HistoryMarkerPosition, HistoryMomentMetadata,
+    HistoryMomentPosition, HistoryPageRead,
 };
 
 pub use dohc_engine_storage::{EngineStore, FaultInjector, NoFaults, StorageError, TxnOutcome};

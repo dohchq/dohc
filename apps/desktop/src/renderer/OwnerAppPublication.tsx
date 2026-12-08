@@ -607,6 +607,7 @@ function PublicationDialog(
     setPreviewNotes([]);
   };
   const [approveFailed, setApproveFailed] = useState<string | null>(null);
+  const [workSummaryBusy, setWorkSummaryBusy] = useState(false);
   // Opening an approved app in the browser failed. It shows here while the dialog is open, and goes to Notices when it closes.
   const [openFailed, setOpenFailed] = useState<string | null>(null);
   const openFailure = useRef<{ publicationId: string; cause: unknown } | null>(null);
@@ -1655,6 +1656,35 @@ function PublicationDialog(
     : !needsCandidate && approval
       ? (approval.external ?? null)
       : (localCandidate?.external ?? null);
+  const boxWorkSummary = staged
+    ? !!staged.workSummary
+    : !needsCandidate && approval
+      ? !!approval.workSummary
+      : !!localCandidate?.workSummary;
+  // The approved build keeps its access while changed source waits, so its switch stays too.
+  const shownSummary = versionId === "main" ? approval?.workSummary : undefined;
+  // Turning it on grants access, so the switch moves only once main confirms.
+  const workSummarySwitch = shownSummary
+    ? {
+        on: shownSummary.on,
+        busy: workSummaryBusy,
+        onChange: (on: boolean) => {
+          setWorkSummaryBusy(true);
+          void api
+            .setAppWorkSummary({ workspaceId: props.workspaceId, appRoot: props.appRoot, on })
+            .then(
+              () =>
+                setLocalReview((value) =>
+                  value.status === "ready" && value.approval
+                    ? { ...value, approval: { ...value.approval, workSummary: { on } } }
+                    : value,
+                ),
+              (error) => failLocal("dohc could not change the work summary. Try again.", error),
+            )
+            .finally(() => alive.current && setWorkSummaryBusy(false));
+        },
+      }
+    : null;
   const approving = busy === "approve" || candidateState === "loading";
   const canApprove =
     !!localCandidate && candidateState === "idle" && synced !== null && !busy && !responsesBusy;
@@ -2030,6 +2060,9 @@ function PublicationDialog(
               <AppAccessSummary
                 capabilities={staged.capabilities}
                 approved={approval ? approvedCapabilities(approval) : null}
+                workSummary={!!staged.workSummary}
+                approvedWorkSummary={approval ? !!approval.workSummary : null}
+                workSummarySwitch={workSummarySwitch}
                 failed={false}
                 onRetry={() => setLocalReload((value) => value + 1)}
               />
@@ -2145,6 +2178,9 @@ function PublicationDialog(
                 external={boxExternal}
                 approvedExternal={changed && approval ? (approval.external ?? null) : null}
                 onServer={synced === true}
+                workSummary={boxWorkSummary}
+                approvedWorkSummary={changed && approval ? !!approval.workSummary : null}
+                workSummarySwitch={workSummarySwitch}
                 failed={localReview.status === "failed" || candidateState === "failed"}
                 failure={localFailure}
                 onRetry={() =>
@@ -2398,6 +2434,8 @@ function PublicationDialog(
                 external={prepared.external ?? null}
                 approvedExternal={approval?.external ?? null}
                 onServer={synced === true}
+                workSummary={!!prepared.workSummary}
+                approvedWorkSummary={approval ? !!approval.workSummary : null}
                 failed={false}
                 onRetry={() => undefined}
               />

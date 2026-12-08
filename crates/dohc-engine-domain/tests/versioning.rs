@@ -1,8 +1,9 @@
 use dohc_engine_domain::store::SourceCaptureBounds;
 use dohc_engine_domain::{
-    CreateNamedVersion, DeleteTextFile, HistoryMomentPosition, ListMomentsQuery,
-    MergeTextFileFromVersion, MergeTextFileResult, NoFaults, RenameTextFile,
+    CaptureIngest, CaptureRetire, CreateNamedVersion, DeleteTextFile, HistoryMomentPosition,
+    ListMomentsQuery, MergeTextFileFromVersion, MergeTextFileResult, NoFaults, RenameTextFile,
     RollbackTextFileMutation, VersionKind, VersionedTextStore, WriteText,
+    record_capture_recovery_in_tx, write_history_text_in_tx, write_text_in_tx,
 };
 use dohc_engine_storage::{EngineStore, StorageError, hex_sha256};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -759,6 +760,389 @@ fn history_lists_a_relay_record_of_the_change_a_local_save_just_made_once_under_
             .as_deref(),
         Some(credited)
     );
+}
+
+#[test]
+fn day_pages_follow_renames_and_drop_pages_that_sync_touched() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    let mut store = EngineStore::open(&db, 1).expect("open");
+    bootstrap(&mut store);
+    let body = "a".repeat(400);
+    let credited = r#"[{"humanId":"owner","humanName":"Owner","kind":"human"}]"#;
+    let (grown_1, grown_501, grown_502) = ("g".to_string(), "g".repeat(501), "g".repeat(502));
+    let (collab_10, collab_510, collab_511) = ("c".repeat(10), "c".repeat(510), "c".repeat(511));
+    let (skew_10, skew_410, skew_420) = ("s".repeat(10), "s".repeat(410), "s".repeat(420));
+    {
+        let mut vt = VersionedTextStore::new(&mut store);
+        for (path, text, moment, object, at) in [
+            ("away.md", body.as_str(), "away-made", "away", 100),
+            ("in.txt", "b", "in-made", "in", 110),
+            ("synced.md", body.as_str(), "synced-made", "synced", 120),
+            // One byte here, 500 synced in, one more here.
+            ("grown.md", grown_1.as_str(), "grown-1", "grown", 140),
+            ("grown.md", grown_501.as_str(), "grown-500", "grown", 150),
+            ("grown.md", grown_502.as_str(), "grown-2", "grown", 160),
+            ("collab.md", collab_10.as_str(), "collab-1", "collab", 170),
+            ("collab.md", collab_510.as_str(), "collab-bo", "collab", 180),
+            ("collab.md", collab_511.as_str(), "collab-2", "collab", 190),
+            // Ten bytes here, 400 synced in from a clock behind this day, ten more here.
+            ("skew.md", skew_10.as_str(), "skew-1", "skew", 260),
+            ("skew.md", skew_410.as_str(), "skew-peer", "skew", 10),
+            ("skew.md", skew_420.as_str(), "skew-2", "skew", 270),
+            ("gone.md", body.as_str(), "gone-made", "gone", 220),
+            ("moved.md", body.as_str(), "moved-made", "moved", 240),
+        ] {
+            vt.write_text(&write("main", path, text, moment, object, at), &NO_FAULTS)
+                .expect("write");
+        }
+        vt.delete_text_file(&delete("main", "gone.md", "gone-deleted", 230), &NO_FAULTS)
+            .expect("delete gone");
+        vt.rename_text_file(
+            &rename("main", "moved.md", "moved.txt", "moved-away", 250),
+            &NO_FAULTS,
+        )
+        .expect("rename moved");
+        vt.rename_text_file(
+            &rename("main", "away.md", "away.txt", "away-moved", 200),
+            &NO_FAULTS,
+        )
+        .expect("rename away");
+        vt.rename_text_file(
+            &rename("main", "in.txt", "in.md", "in-moved", 210),
+            &NO_FAULTS,
+        )
+        .expect("rename in");
+        vt.write_text(
+            &write("main", "in.md", &body, "in-grown", "in", 300),
+            &NO_FAULTS,
+        )
+        .expect("grow");
+        let mut settled = write("main", "settled.md", &body, "settled-stop", "settled", 130);
+        settled.metadata_origin = "ydoc".into();
+        settled.author_json = Some(r#"[{"kind":"unattributed"}]"#.into());
+        vt.write_text(&settled, &NO_FAULTS).expect("settle");
+    }
+    store
+        .write_with(&NO_FAULTS, |tx| {
+            tx.execute_batch(&format!(
+                "CREATE TEMP TABLE copied AS SELECT * FROM moments WHERE moment_id='settled-stop';
+                 UPDATE copied SET moment_id='settled-relay', recorded_at_ms=140, metadata_origin='local-file',
+                   sync_record_only=1, author_json='{credited}',
+                   moment_order=(SELECT MAX(moment_order)+1 FROM moments);
+                 INSERT INTO moments SELECT * FROM copied;
+                 DROP TABLE copied;"
+            ))
+            .expect("relay copy");
+            tx.execute(
+                "INSERT INTO live_settlement_publication_admissions(workspace_id,origin_id,origin_seq,moment_id,admission_json) \
+                 VALUES (?1,'host',0,'settled-relay','{\"status\":\"accepted\",\"settlementId\":\"s\"}')",
+                [WS],
+            )
+            .expect("admission");
+            tx.execute(
+                "UPDATE moments SET author_json='[{\"kind\":\"human\",\"humanId\":\"bo\"}]' \
+                 WHERE moment_id='collab-bo'",
+                [],
+            )
+            .expect("collaborator");
+            // Another device's or a collaborator's moments, and the relay's copy of this
+            // computer's settlement, all arrive by sync.
+            for (seq, moment) in [
+                "synced-made",
+                "settled-relay",
+                "grown-500",
+                "collab-bo",
+                "gone-deleted",
+                "moved-away",
+                "skew-peer",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                tx.execute(
+                    "INSERT INTO replication_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported) \
+                     VALUES (?1,'peer',?2,'moment.append',?3,1,1)",
+                    rusqlite::params![WS, seq as i64, format!(r#"{{"momentId":"{moment}"}}"#)],
+                )
+                .expect("imported");
+            }
+            Ok::<_, StorageError>(())
+        })
+        .expect("sync records");
+    let pages = VersionedTextStore::new(&mut store)
+        .history_day_pages(WS, 50, 1_000)
+        .expect("day");
+    let summary = pages
+        .iter()
+        .map(|page| {
+            (
+                page.path.as_str(),
+                page.before_byte_length,
+                page.after_byte_length,
+                page.author_jsons.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        summary,
+        [
+            ("in.md", Some(0), Some(400), Some(vec![None])),
+            (
+                "settled.md",
+                Some(0),
+                Some(400),
+                Some(vec![Some(credited.to_owned())])
+            ),
+        ]
+    );
+}
+
+type DayPage = (
+    String,
+    Option<i64>,
+    Option<i64>,
+    Option<Vec<Option<String>>>,
+);
+
+fn day_pages(store: &mut EngineStore, start_ms: i64) -> Vec<DayPage> {
+    VersionedTextStore::new(store)
+        .history_day_pages(WS, start_ms, 1_000)
+        .expect("day")
+        .into_iter()
+        .map(|page| {
+            (
+                page.path,
+                page.before_byte_length,
+                page.after_byte_length,
+                page.author_jsons,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn day_pages_keep_a_page_deleted_and_brought_back_under_its_object() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    let mut store = EngineStore::open(&db, 1).expect("open");
+    bootstrap(&mut store);
+    let (back_100, back_510) = ("b".repeat(100), "b".repeat(510));
+    let ingest = |text: &str, now_ms| CaptureIngest {
+        workspace_id: WS.to_owned(),
+        version_id: "main".to_owned(),
+        path: "again.md".to_owned(),
+        text: text.to_owned(),
+        metadata_origin: "local-file".to_owned(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms,
+        request_id: None,
+        claim_foreign_head: true,
+    };
+    {
+        let mut vt = VersionedTextStore::new(&mut store);
+        vt.write_text(
+            &write("main", "back.md", &back_100, "back-made", "back", 10),
+            &NO_FAULTS,
+        )
+        .expect("write");
+        vt.delete_text_file(&delete("main", "back.md", "back-deleted", 100), &NO_FAULTS)
+            .expect("delete");
+        // A file saved, removed, and saved again on disk keeps its object.
+        vt.capture_ingest(&ingest("aaaaaaaaaa", 110), &NO_FAULTS)
+            .expect("capture");
+        vt.capture_retire(
+            &CaptureRetire {
+                workspace_id: WS.to_owned(),
+                version_id: "main".to_owned(),
+                path: "again.md".to_owned(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                now_ms: 120,
+                request_id: None,
+                only_if_text_head: false,
+                only_if_capture_origin: false,
+                allow_ydoc_origin: true,
+            },
+            &NO_FAULTS,
+        )
+        .expect("retire");
+        vt.capture_ingest(&ingest(&"a".repeat(410), 130), &NO_FAULTS)
+            .expect("recapture");
+    }
+    let mut restore = write("main", "back.md", &back_100, "back-restored", "back", 140);
+    restore.metadata_origin = "restore".into();
+    store
+        .write_with(&NO_FAULTS, |tx| {
+            write_history_text_in_tx(tx, &restore, "back-deleted")
+        })
+        .expect("restore");
+    VersionedTextStore::new(&mut store)
+        .write_text(
+            &write("main", "back.md", &back_510, "back-grown", "back", 150),
+            &NO_FAULTS,
+        )
+        .expect("grow");
+    assert_eq!(
+        day_pages(&mut store, 50),
+        [
+            ("back.md".into(), Some(100), Some(510), Some(vec![None])),
+            ("again.md".into(), Some(0), Some(410), Some(vec![None])),
+        ]
+    );
+}
+
+#[test]
+fn day_pages_leave_out_kept_typing_from_a_disk_save() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    let mut store = EngineStore::open(&db, 1).expect("open");
+    bootstrap(&mut store);
+    VersionedTextStore::new(&mut store)
+        .write_text(
+            &write("main", "kept.md", &"k".repeat(10), "kept-made", "kept", 10),
+            &NO_FAULTS,
+        )
+        .expect("write");
+    // After a restart, a disk save keeps typing the file never held, credited to whoever typed it.
+    let typist = r#"[{"kind":"human","humanId":"bo"}]"#;
+    store
+        .write_with(&NO_FAULTS, |tx| {
+            let saved = write_text_in_tx(
+                tx,
+                &write(
+                    "main",
+                    "kept.md",
+                    &"k".repeat(420),
+                    "kept-saved",
+                    "kept",
+                    100,
+                ),
+            )?;
+            record_capture_recovery_in_tx(
+                tx,
+                WS,
+                &saved.snapshot,
+                "typing",
+                "state",
+                Some(typist),
+                100,
+            )?;
+            Ok::<_, dohc_engine_domain::DomainError>(())
+        })
+        .expect("save with recovery");
+    VersionedTextStore::new(&mut store)
+        .write_text(
+            &write(
+                "main",
+                "kept.md",
+                &"k".repeat(430),
+                "kept-more",
+                "kept",
+                110,
+            ),
+            &NO_FAULTS,
+        )
+        .expect("save again");
+    assert_eq!(
+        day_pages(&mut store, 50),
+        [("kept.md".into(), Some(10), Some(430), Some(vec![None]))]
+    );
+}
+
+#[test]
+fn day_pages_keep_a_page_whose_delete_was_rolled_back() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    let mut store = EngineStore::open(&db, 1).expect("open");
+    bootstrap(&mut store);
+    let mut vt = VersionedTextStore::new(&mut store);
+    for (text, moment, at) in [
+        ("r".repeat(10), "rb-made", 10),
+        ("r".repeat(420), "rb-grown", 100),
+    ] {
+        vt.write_text(&write("main", "rb.md", &text, moment, "rb", at), &NO_FAULTS)
+            .expect("write");
+    }
+    vt.delete_text_file(&delete("main", "rb.md", "rb-deleted", 110), &NO_FAULTS)
+        .expect("delete");
+    vt.rollback_text_file_mutation(&rollback("main", "rb.md", "rb-deleted"), &NO_FAULTS)
+        .expect("roll back");
+    assert_eq!(
+        day_pages(&mut store, 50),
+        [("rb.md".into(), Some(10), Some(420), Some(vec![None]))]
+    );
+}
+
+#[test]
+fn day_pages_leave_out_a_page_a_peer_grew_between_two_local_deletes() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    let mut store = EngineStore::open(&db, 1).expect("open");
+    bootstrap(&mut store);
+    let (twice_100, twice_510) = ("t".repeat(100), "t".repeat(510));
+    {
+        let mut vt = VersionedTextStore::new(&mut store);
+        vt.write_text(
+            &write("main", "twice.md", &twice_100, "twice-made", "twice", 100),
+            &NO_FAULTS,
+        )
+        .expect("write");
+        vt.delete_text_file(
+            &delete("main", "twice.md", "twice-deleted", 110),
+            &NO_FAULTS,
+        )
+        .expect("delete");
+    }
+    // Another computer, its clock behind this day, restores the page and grows it.
+    let mut restore = write(
+        "main",
+        "twice.md",
+        &twice_100,
+        "twice-restored",
+        "twice",
+        10,
+    );
+    restore.metadata_origin = "restore".into();
+    store
+        .write_with(&NO_FAULTS, |tx| {
+            write_history_text_in_tx(tx, &restore, "twice-deleted")
+        })
+        .expect("restore");
+    {
+        let mut vt = VersionedTextStore::new(&mut store);
+        vt.write_text(
+            &write("main", "twice.md", &twice_510, "twice-grown", "twice", 20),
+            &NO_FAULTS,
+        )
+        .expect("grow");
+        vt.delete_text_file(
+            &delete("main", "twice.md", "twice-deleted-again", 120),
+            &NO_FAULTS,
+        )
+        .expect("delete again");
+        vt.rollback_text_file_mutation(
+            &rollback("main", "twice.md", "twice-deleted-again"),
+            &NO_FAULTS,
+        )
+        .expect("roll back");
+    }
+    store
+        .write_with(&NO_FAULTS, |tx| {
+            for (seq, moment) in ["twice-restored", "twice-grown"].into_iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO replication_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported) \
+                     VALUES (?1,'peer',?2,'moment.append',?3,1,1)",
+                    rusqlite::params![WS, seq as i64, format!(r#"{{"momentId":"{moment}"}}"#)],
+                )
+                .expect("imported");
+            }
+            Ok::<_, StorageError>(())
+        })
+        .expect("sync records");
+    assert_eq!(day_pages(&mut store, 50), Vec::<DayPage>::new());
 }
 
 #[test]

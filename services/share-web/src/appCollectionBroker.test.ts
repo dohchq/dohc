@@ -1272,3 +1272,52 @@ it("answers a notice as not recorded where the host keeps no Notices", async () 
     shared.close();
   }
 });
+
+it("answers the work summary off without a host action, and opens access only after a click", async () => {
+  let active = false;
+  const activation = () =>
+    vi.stubGlobal("navigator", {
+      userActivation: {
+        get isActive() {
+          return active;
+        },
+      },
+    });
+  activation();
+  const bare = harness();
+  try {
+    expect(await bare.request({ id: "s", op: "host.workSummary", after: 0 })).toEqual({
+      id: "s",
+      ok: true,
+      value: { on: false },
+    });
+    expect(await bare.request({ id: "x", op: "host.workSummary", after: -1 })).toMatchObject({
+      status: 400,
+    });
+  } finally {
+    bare.close();
+  }
+  const summary = {
+    on: true as const,
+    arrivals: [{ id: 4, kind: "app" as const, by: "person" as const, first: false }],
+  };
+  const workSummary = vi.fn(async () => summary);
+  const openAccess = vi.fn(async () => true);
+  activation();
+  const f = harness(undefined, undefined, { workSummary, openAccess });
+  try {
+    expect(await f.request({ id: "s", op: "host.workSummary", after: 3 })).toEqual({
+      id: "s",
+      ok: true,
+      value: summary,
+    });
+    expect(workSummary).toHaveBeenCalledExactlyOnceWith(3);
+    expect(await f.request({ id: "a", op: "host.openAccess" })).toMatchObject({ value: false });
+    expect(openAccess).not.toHaveBeenCalled();
+    active = true;
+    expect(await f.request({ id: "b", op: "host.openAccess" })).toMatchObject({ value: true });
+    expect(openAccess).toHaveBeenCalledExactlyOnceWith({ activated: true });
+  } finally {
+    f.close();
+  }
+});

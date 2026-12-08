@@ -239,7 +239,7 @@ Returns `{ ok, app, checks: { name, ok, message?, path? }[] }`. `ok` is true whe
 
 Verify, approve, launch, and publish a local app, a folder with app.publish.json, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: createLink with a stable operationId, so a retry returns the same link, then prepare and approve; these need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined, use dohc_publish_app for private Personal apps and dohc_list_member_apps for published workspace apps. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.
 
-- `request`: `{ action: "verifyFrontend", workspaceId?: string, appRoot?: string, publicationId?: SHA-256 hex, memberId?: string, versionId?: string, expectStartupBackend?: ({ op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.openCollection" | "unknown", operation?: string, status?: integer, refusalCode?: string })[], steps?: ({ kind: "waitFor", selector: string, textIncludes?: string } | { kind: "fill", selector: string, value: string } | { kind: "click", selector: string, expectBackend?: { op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.openCollection" | "unknown", operation?: string, status?: integer, refusalCode?: string } })[], timeoutMs?: integer, seed?: ({ kind: "invoke", dataset?: string, operation: string, input?: any JSON } | { kind: "record", fields: { [key: string]: any JSON } })[], exampleData?: boolean } | { action: "readiness", workspaceId?: string, publicationId: SHA-256 hex, memberId?: string } | { action: "createLink", workspaceId?: string, appRoot: string, paths?: string[], access?: "view" | "comment" | "edit", operationId: UUID, agentLabel?: string } | { action: "personalFolder", workspaceId?: string, open?: boolean } | { action: "listLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "checkLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "prepareLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "stage", workspaceId?: string, appRoot: string, migrations?: { [key: string]: string }, agentLabel?: string } | { action: "listStaged", workspaceId?: string, appRoot?: string } | { action: "approveStaged", workspaceId?: string, stageId: UUID, reviewDigest: SHA-256 hex, agentLabel?: string } | { action: "discardStaged", workspaceId?: string, stageId: UUID } | { action: "launchLocal", workspaceId?: string, publicationId: SHA-256 hex } | { action: "list", workspaceId?: string, appRoot: string, cursor?: SHA-256 hex } | { action: "prepare", workspaceId?: string, appRoot: string, audience?: "workspace", shareId?: string, grantId?: string } | { action: "approve", workspaceId?: string, approvalId: UUID, candidateDigest: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "cancel", workspaceId?: string, approvalId: UUID } | { action: "withdraw", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "revokeCollection", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "reviewReactivation", workspaceId?: string, publicationId: SHA-256 hex }`. Required.
+- `request`: `{ action: "verifyFrontend", workspaceId?: string, appRoot?: string, publicationId?: SHA-256 hex, memberId?: string, versionId?: string, expectStartupBackend?: ({ op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "unknown", operation?: string, status?: integer, refusalCode?: string })[], steps?: ({ kind: "waitFor", selector: string, textIncludes?: string } | { kind: "fill", selector: string, value: string } | { kind: "click", selector: string, expectBackend?: { op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "unknown", operation?: string, status?: integer, refusalCode?: string } })[], timeoutMs?: integer, seed?: ({ kind: "invoke", dataset?: string, operation: string, input?: any JSON } | { kind: "record", fields: { [key: string]: any JSON } })[], exampleData?: boolean } | { action: "readiness", workspaceId?: string, publicationId: SHA-256 hex, memberId?: string } | { action: "createLink", workspaceId?: string, appRoot: string, paths?: string[], access?: "view" | "comment" | "edit", operationId: UUID, agentLabel?: string } | { action: "personalFolder", workspaceId?: string, open?: boolean } | { action: "listLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "checkLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "prepareLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "stage", workspaceId?: string, appRoot: string, migrations?: { [key: string]: string }, agentLabel?: string } | { action: "listStaged", workspaceId?: string, appRoot?: string } | { action: "approveStaged", workspaceId?: string, stageId: UUID, reviewDigest: SHA-256 hex, agentLabel?: string } | { action: "discardStaged", workspaceId?: string, stageId: UUID } | { action: "launchLocal", workspaceId?: string, publicationId: SHA-256 hex } | { action: "list", workspaceId?: string, appRoot: string, cursor?: SHA-256 hex } | { action: "prepare", workspaceId?: string, appRoot: string, audience?: "workspace", shareId?: string, grantId?: string } | { action: "approve", workspaceId?: string, approvalId: UUID, candidateDigest: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "cancel", workspaceId?: string, approvalId: UUID } | { action: "withdraw", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "revokeCollection", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "reviewReactivation", workspaceId?: string, publicationId: SHA-256 hex }`. Required.
 
 Returns the requested action's result, listed under [`dohc app`](#dohc-app). Only `createLink` returns a bearer link `url` once, in `linkCreated`. `urlUnavailable` includes `grantId` so the owner can end it in dohc. Shared approval returns `published` with `appQuery` (`?app=<publicationId>`), never the link URL. An app for members returns no `appQuery`. Append `appQuery` before the fragment of any link URL, including one returned by `createLink`. Keep the link secret yourself.
 
@@ -3042,8 +3042,8 @@ Pass exactly one of appRoot (compile candidate without preparing an approval) or
 - `publicationId`: `SHA-256 hex`
 - `memberId`: `string`
 - `versionId`: `string`
-- `expectStartupBackend`: `({ op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.openCollection" | "unknown", operation?: string, status?: integer, refusalCode?: string })[]`
-- `steps`: `({ kind: "waitFor", selector: string, textIncludes?: string } | { kind: "fill", selector: string, value: string } | { kind: "click", selector: string, expectBackend?: { op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.openCollection" | "unknown", operation?: string, status?: integer, refusalCode?: string } })[]`
+- `expectStartupBackend`: `({ op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "unknown", operation?: string, status?: integer, refusalCode?: string })[]`
+- `steps`: `({ kind: "waitFor", selector: string, textIncludes?: string } | { kind: "fill", selector: string, value: string } | { kind: "click", selector: string, expectBackend?: { op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "unknown", operation?: string, status?: integer, refusalCode?: string } })[]`
 - `timeoutMs`: `integer`
 - `seed`: `({ kind: "invoke", dataset?: string, operation: string, input?: any JSON } | { kind: "record", fields: { [key: string]: any JSON } })[]`
 - `exampleData`: `boolean`
@@ -3098,7 +3098,7 @@ Optional versionId names a version from Versions. It defaults to the active vers
 - `appRoot`: `string`. Required.
 - `versionId`: `string`
 
-Returns `{ kind: "localListed", publications: ({ publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external? })[], history?: { publicationId, appRoot, sourceRevision, savedAtMs }[] }`.
+Returns `{ kind: "localListed", publications: ({ publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary? })[], history?: { publicationId, appRoot, sourceRevision, savedAtMs }[] }`.
 
 #### `dohc app checkLocal`
 
@@ -3122,7 +3122,7 @@ Review the source and any Collection access it asks for, then approve. The app f
 - `appRoot`: `string`. Required.
 - `versionId`: `string`
 
-Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, externalNetwork: true, local?: true }`.
+Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, externalNetwork: true, local?: true }`.
 
 #### `dohc app stage`
 
@@ -3135,7 +3135,7 @@ Reads app.publish.json and each bound Collection without writing workspace files
 - `migrations`: `{ [key: string]: string }`
 - `agentLabel`: `string`
 
-Returns `{ kind: "staged", stage: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, externalNetwork: true } }`.
+Returns `{ kind: "staged", stage: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, externalNetwork: true } }`.
 
 #### `dohc app listStaged`
 
@@ -3146,7 +3146,7 @@ Pass optional appRoot to filter to one app folder.
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`
 
-Returns `{ kind: "stagedListed", stages: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, externalNetwork: true }[] }`.
+Returns `{ kind: "stagedListed", stages: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, workSummary?: true, externalNetwork: true }[] }`.
 
 #### `dohc app approveStaged`
 
@@ -3207,7 +3207,7 @@ Set `shareId` to `shareId` from `createLink`. Set `grantId` to `grantId` from `c
 - `shareId`: `string`
 - `grantId`: `string`
 
-Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, externalNetwork: true, local?: true }`.
+Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, externalNetwork: true, local?: true }`.
 
 #### `dohc app approve`
 
@@ -3267,7 +3267,7 @@ Review the result, then approve.
 - `workspaceId`: `string`. Required.
 - `publicationId`: `SHA-256 hex`. Required.
 
-Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, externalNetwork: true, local?: true }`.
+Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, externalNetwork: true, local?: true }`.
 
 #### `dohc app responses`
 
