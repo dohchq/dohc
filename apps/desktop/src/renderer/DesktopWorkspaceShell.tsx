@@ -116,6 +116,7 @@ import {
   LazyTransactionalCollection,
 } from "./shell/lazyViews";
 import type { AppOpenCollection, AppViewNotices } from "./AppView";
+import { IslandArrival } from "./IslandArrival";
 import { ShellAboutRail, type AboutSearchHit } from "./shell/ShellAboutRail";
 import { FileCommentsReader } from "./workbench/FileCommentsReader";
 import { onFileCommentRequest } from "./workbench/fileComments";
@@ -495,6 +496,7 @@ import {
   togglePinned,
   toggleSidebarOnRail,
   SHARING_VIEW_ID,
+  SIDEBAR_DEFAULT_WIDTH,
   type ActivityViewId,
   type ClosedTabs,
   type CollectionsGroupBy,
@@ -703,6 +705,10 @@ const COMMANDS_DROPPED_UNDER_COVER: ReadonlySet<CommandId> = new Set([
 export const WORKBENCH_PERSIST_DELAY_MS = 500;
 // How long after admission the opening cover says it waits for the saved tabs.
 export const COVER_WAIT_LINES_MS = 5_000;
+// Once the workbench shows, the island's tab takes Play's picture over, or the picture goes after this long.
+export const ARRIVAL_HANDOVER_MS = 1_000;
+// Where a new workspace's island tab body will be in the cover: past the sidebar, the tab strip and the app toolbar.
+const ISLAND_TAB_BODY = { left: SIDEBAR_DEFAULT_WIDTH, top: 36 + 40 };
 
 function scheduleMarkdownEditorPreload(): () => void {
   let idleHandle: number | null = null;
@@ -921,6 +927,8 @@ function WorkspaceShell(props: {
   // The account deletion review, owned above the shell.
   accountDeletion: AccountDeletion;
   openOnReady?: NoticeTarget;
+  // Play Workshop Island made this workspace: the cover shows the island until its tab does.
+  arrival?: boolean;
   // Forget left this window showing this workspace, so it can no longer
   // edit it. OpenElsewhere: another window shows it now.
   oldWindow?: { readonly openElsewhere: boolean } | null;
@@ -986,6 +994,8 @@ function WorkspaceShell(props: {
     review: boolean;
     approving: boolean;
   } | null>(null);
+  const [arrival, setArrival] = useState(props.arrival === true);
+  const arrivalShown = useCallback(() => setArrival(false), []);
   // The New collection dialog: null = closed, otherwise the folder to
   // create inside ("" = workspace root).
   const [newCollectionFolder, setNewCollectionFolder] = useState<string | null>(null);
@@ -2612,6 +2622,11 @@ function WorkspaceShell(props: {
     return () => clearTimeout(timer);
   }, [workspaceAdmission, workspaceIsReady, workbenchRestored]);
   const coverWaits = workspaceIsReady && coverWaitedFor === workspaceAdmission;
+  useEffect(() => {
+    if (!arrival || !workbenchRestored) return;
+    const timer = setTimeout(arrivalShown, ARRIVAL_HANDOVER_MS);
+    return () => clearTimeout(timer);
+  }, [arrival, arrivalShown, workbenchRestored]);
   useEffect(() => {
     if (
       restoredSurfaceCommit?.selectionGeneration !== workspaceSelectionGeneration ||
@@ -11345,6 +11360,7 @@ function WorkspaceShell(props: {
                                         approving={
                                           seededApp?.root === siteRoot && seededApp.approving
                                         }
+                                        onArrivalShown={arrivalShown}
                                         onReviewOnOpenShown={() =>
                                           setSeededApp(
                                             (seeded) => seeded && { ...seeded, review: false },
@@ -11615,15 +11631,27 @@ function WorkspaceShell(props: {
                               />
                             ) : null}
                           </>
-                        ) : !workbenchRestored ? (
+                        ) : !workbenchRestored || arrival ? (
                           <div
                             data-testid="workspace-preparing"
                             role="status"
                             aria-live="polite"
-                            className="absolute left-12 right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-2 bg-bg px-6 text-center"
+                            className={`absolute left-12 right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-2 px-6 text-center ${arrival ? "" : "bg-bg"}`}
                           >
-                            <PendingState />
-                            <div className="dohc-reveal-if-slow flex flex-col items-center gap-2">
+                            {arrival ? (
+                              <IslandArrival arrive inset={ISLAND_TAB_BODY} />
+                            ) : (
+                              <PendingState />
+                            )}
+                            <div
+                              className={
+                                workbenchRestored
+                                  ? "sr-only"
+                                  : arrival
+                                    ? "dohc-island-words dohc-elevated relative flex flex-col items-center gap-2 rounded-xl bg-panel px-5 py-4"
+                                    : "dohc-reveal-if-slow flex flex-col items-center gap-2"
+                              }
+                            >
                               <p className="text-sm font-medium text-ink">
                                 Preparing this workspace
                               </p>

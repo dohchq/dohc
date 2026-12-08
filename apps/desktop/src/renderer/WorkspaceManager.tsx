@@ -249,7 +249,8 @@ export function WorkspaceManager(props: {
   userSettings?: DesktopUserSettingsResult | null;
   onUserSettingsChange?: (result: DesktopUserSettingsResult) => void;
   // May reject: the manager stays open and a toast says why.
-  onOpenWorkspace: (workspace: Workspace) => void | Promise<void>;
+  // `island`: Play Workshop Island made it.
+  onOpenWorkspace: (workspace: Workspace, island?: true) => void | Promise<void>;
   onForgot: () => Promise<unknown>;
   handoffStatus?: ShareHandoffStatus;
   onDismissShareHandoff?: () => void;
@@ -524,10 +525,10 @@ export function WorkspaceManager(props: {
   const workspacesRef = useRef(props.workspaces);
   workspacesRef.current = props.workspaces;
 
-  async function open(workspace: Workspace) {
+  async function open(workspace: Workspace, island?: true) {
     setOpening((ids) => [...ids, workspace.workspaceId]);
     try {
-      await props.onOpenWorkspace(workspace);
+      await props.onOpenWorkspace(workspace, island);
       clearIdentity(rowIdentity("open", workspace.workspaceId));
     } catch (cause) {
       reportRowError(
@@ -630,7 +631,7 @@ export function WorkspaceManager(props: {
     await refreshAfterRemoval();
   }
 
-  const onWorkspaceReady = (workspace: Workspace) => void open(workspace);
+  const onWorkspaceReady = (workspace: Workspace, island?: true) => void open(workspace, island);
   // Where Try again goes when the panel that failed is gone. A handoff is
   // driven from outside the manager, so its retry lands on the share route,
   // which is the same connect step the user was on.

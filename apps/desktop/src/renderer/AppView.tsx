@@ -87,6 +87,9 @@ export function useAppView(options: {
   const [state, setState] = useState<ViewState>({ status: "checking" });
   const [loading, setLoading] = useState(false);
   const [painted, setPainted] = useState(false);
+  // The app's own document has loaded in the frame the bootstrap page made, or the session ended.
+  const [framed, setFramed] = useState(false);
+  const [ended, setEnded] = useState(false);
   const [canGoBack, setCanGoBack] = useState(false);
   const [canGoForward, setCanGoForward] = useState(false);
   const [publicationId, setPublicationId] = useState<string | null>(null);
@@ -143,6 +146,8 @@ export function useAppView(options: {
     setState({ status: "checking" });
     setLoading(false);
     setPainted(false);
+    setFramed(false);
+    setEnded(false);
     setCanGoBack(false);
     setCanGoForward(false);
     try {
@@ -284,6 +289,7 @@ export function useAppView(options: {
           return;
         }
         sessionEnded.current = true;
+        setEnded(true);
         notices?.report({
           identity: sessionId,
           message: APP_SESSION_ENDED,
@@ -409,6 +415,8 @@ export function useAppView(options: {
         setPainted(true);
         syncHistory();
       };
+      const framed = (event: Event) =>
+        !(event as Electron.DidFrameFinishLoadEvent).isMainFrame && setFramed(true);
       const failed = (event: Event) => {
         const { isMainFrame, errorCode, errorDescription } = event as Electron.DidFailLoadEvent;
         if (!isMainFrame || errorCode === LOAD_ABORTED) return;
@@ -423,6 +431,7 @@ export function useAppView(options: {
         );
       element.addEventListener("did-start-loading", started);
       element.addEventListener("did-stop-loading", stopped);
+      element.addEventListener("did-frame-finish-load", framed);
       element.addEventListener("did-navigate", syncHistory);
       element.addEventListener("did-navigate-in-page", syncHistory);
       element.addEventListener("did-fail-load", failed);
@@ -431,6 +440,7 @@ export function useAppView(options: {
       return () => {
         element.removeEventListener("did-start-loading", started);
         element.removeEventListener("did-stop-loading", stopped);
+        element.removeEventListener("did-frame-finish-load", framed);
         element.removeEventListener("did-navigate", syncHistory);
         element.removeEventListener("did-navigate-in-page", syncHistory);
         element.removeEventListener("did-fail-load", failed);
@@ -445,6 +455,8 @@ export function useAppView(options: {
     state,
     loading,
     painted,
+    framed,
+    ended,
     attach,
     toolbarStart,
     canGoBack: state.status === "open" && canGoBack,
@@ -470,7 +482,7 @@ export function AppViewBody(props: { view: AppView; onReview: () => void }) {
         <div
           role="progressbar"
           aria-label="Opening app"
-          className="dohc-reveal-if-slow pointer-events-none absolute inset-x-0 top-0 h-0.5 overflow-hidden"
+          className="dohc-reveal-if-slow pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 overflow-hidden"
         >
           <div className="dohc-progress-slide h-full bg-accent" />
         </div>
@@ -521,7 +533,7 @@ export function AppViewBody(props: { view: AppView; onReview: () => void }) {
           data-testid="app-view-loading"
           role="progressbar"
           aria-label="Loading app"
-          className="dohc-reveal-if-slow pointer-events-none absolute inset-x-0 top-0 h-0.5 overflow-hidden"
+          className="dohc-reveal-if-slow pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 overflow-hidden"
         >
           <div className="dohc-progress-slide h-full bg-accent" />
         </div>

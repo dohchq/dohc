@@ -89,8 +89,10 @@ import {
   tileAt,
   worldPoint,
   type Effect,
+  type Frame,
   type KeeperView,
 } from "./game/render.ts";
+import { openingScene } from "./game/opening.ts";
 import type { Motion } from "./game/scene.ts";
 import { nextReaction } from "./game/laws.ts";
 import { ON_LAND, type Thing, type Write } from "./game/types.ts";
@@ -693,6 +695,7 @@ function App() {
   // The frame loop. The island runs on its own clock, which stands still while a weighty law holds its beat.
   useEffect(() => {
     let frame = 0;
+    let opening: Frame | null = null;
     let last = performance.now();
     let clock = last;
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -721,8 +724,8 @@ function App() {
       const css = Math.max(2, Math.min(4, Math.floor(element.clientWidth / 300)));
       state.scale = Math.max(1, Math.round(css * dpr));
       if (!g) {
-        ctx.fillStyle = "#0b1626";
-        ctx.fillRect(0, 0, width, height);
+        opening ??= openingScene(WORLD);
+        draw(ctx, { ...opening, scale: state.scale });
         return;
       }
       const was = g.visitor.tile;

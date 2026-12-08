@@ -329,6 +329,8 @@ export function DesktopRoot() {
   const { oldWindow, recheck: recheckOldWindow } = useOldWindowState(
     isManagerWindow ? null : (workspace?.workspaceId ?? null),
   );
+  // The workspace Play Workshop Island made, until another one opens.
+  const [arrival, setArrival] = useState<string | null>(null);
   const [openOnSwitch, setOpenOnSwitch] = useState<{
     workspaceId: string;
     open: NoticeTarget;
@@ -663,7 +665,8 @@ export function DesktopRoot() {
                 connectServerUrl={connectServerUrl}
                 onConnectServerShown={connectServerShown}
                 onForgot={refreshWorkspaceRegistry}
-                onOpenWorkspace={(next) => {
+                onOpenWorkspace={(next, island) => {
+                  setArrival(island ? next.workspaceId : null);
                   setWorkspaces((known) =>
                     known.some((entry) => entry.workspaceId === next.workspaceId)
                       ? known
@@ -700,6 +703,7 @@ export function DesktopRoot() {
                 {...(openOnSwitch?.workspaceId === workspace.workspaceId
                   ? { openOnReady: openOnSwitch.open }
                   : {})}
+                arrival={arrival === workspace.workspaceId}
                 onSwitchWorkspace={(next, open) => {
                   // File ▸ Open Workspace… can hand us a workspace the registry list
                   // didn't know yet — keep the switcher list complete.
@@ -709,6 +713,7 @@ export function DesktopRoot() {
                       : [...known, next],
                   );
                   setOpenOnSwitch(open ? { workspaceId: next.workspaceId, open } : null);
+                  setArrival(null);
                   setWorkspace(next);
                 }}
               />

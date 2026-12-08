@@ -1,24 +1,31 @@
 import { Play } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { isCloudSyncFolderCancelled } from "../ipc/errorWords";
+import islandPoster from "./assets/workshop-island-poster.png";
 import islandPreview from "./assets/workshop-island-preview.png";
 import { bridge } from "./bridge";
 import type { Workspace } from "./DesktopWorkspaceShell";
 import { ipcErrorMessage } from "./ipcError";
+import { LazySitePreviewPage } from "./shell/lazyViews";
 import { SecondaryButton } from "./ui/controls";
 
 // Play Workshop Island: a new workspace holding the example game, opened on
 // the island's tab. The preview drifts once, then rests on its last frame.
-export function WorkshopIslandCard(props: { onWorkspaceReady: (workspace: Workspace) => void }) {
+export function WorkshopIslandCard(props: {
+  onWorkspaceReady: (workspace: Workspace, island: true) => void;
+}) {
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The picture that covers Play's wait, ready before the window switches.
+  useEffect(() => void (new Image().src = islandPoster), []);
 
   async function play() {
     if (playing) return;
     setPlaying(true);
     setError(null);
+    void LazySitePreviewPage.preload();
     try {
-      props.onWorkspaceReady(await bridge().playWorkshopIsland({}));
+      props.onWorkspaceReady(await bridge().playWorkshopIsland({}), true);
     } catch (cause) {
       if (!isCloudSyncFolderCancelled(cause)) setError(ipcErrorMessage(cause));
       setPlaying(false);
