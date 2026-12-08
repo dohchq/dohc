@@ -10,7 +10,11 @@ import {
 import type { JournalDb } from "@dohc/app-backend-runtime/journal";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
 import type { ClosedAppBuild } from "./closedAppCompiler";
-import { carryWorkSummary, ensureWorkSummarySchema } from "./workSummaryStore";
+import {
+  carryWorkSummary,
+  ensureWorkSummarySchema,
+  type WorkSummaryStore,
+} from "./workSummaryStore";
 
 /** What an approval reaches: a Dataset, a document Collection, or no workspace data. */
 export type LocalAppKind = "dataset" | "collection" | "unconnected";
@@ -79,6 +83,7 @@ export function createLocalAppStore(options: {
   transaction<T>(work: () => T): T;
   charge(kind: LocalAppKind, resourceId: string, bytes: number): void;
   maxHistoryBytes?: number;
+  markWork?: WorkSummaryStore["markApp"];
 }) {
   const { db } = options;
   const maxHistoryBytes = options.maxHistoryBytes ?? DEFAULT_MAX_HISTORY_BYTES;
@@ -581,6 +586,12 @@ export function createLocalAppStore(options: {
         }),
       );
       row(input.publicationId, authorityRevision);
+      // The approval has committed. A lost mark only costs an app arrival.
+      try {
+        options.markWork?.(Date.now(), input.agent ? "agent" : "person", candidate.appRoot);
+      } catch (error) {
+        console.warn("[desktop] work summary mark:", error);
+      }
       return { publicationId: input.publicationId, authorityRevision };
     },
     /**

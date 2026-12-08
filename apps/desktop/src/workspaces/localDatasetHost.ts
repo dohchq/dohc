@@ -1865,6 +1865,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         })());
       },
     };
+    const workSummary = createWorkSummaryStore(db, transaction);
     appStore = createLocalAppStore({
       db,
       sources: [
@@ -1877,8 +1878,8 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       charge: (kind, resourceId, bytes) =>
         charge(kind === "dataset" && resourceId ? resourceId : null, bytes),
       maxHistoryBytes: Math.min(64 * 1024 * 1024, Math.floor(maxStoredBytes / 8)),
+      markWork: (...args) => workSummary.markApp(...args),
     });
-    const workSummary = createWorkSummaryStore(db, transaction);
     const appsOver = (store: LocalAppStore, preview: boolean) => {
       const collections = createLocalCollectionApps({
         db,

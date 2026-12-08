@@ -344,7 +344,7 @@ if (summary?.on) for (const arrival of summary.arrivals) show(arrival.kind, arri
 
 - Each arrival is `{ id, kind, by, first }`. `kind` is `"page"` or `"app"`. `by` is `"person"` or `"agent"`. `first` is true the first time that pair arrives since the switch went on.
 - Asking with `after` marks every arrival up to that id seen, and returns only later ones. Store the highest id you showed, and pass it next time.
-- A finished local day brings at most two arrivals plus one first. At most three wait.
+- Work counts from the moment the owner turns on **Work summary**. A finished local day brings at most two arrivals plus one first. At most three wait.
 - The answer is `{ on: false }` until the owner turns on **Work summary** in the app's review card, and after the approval ends. It is always off outside a Main editor tab.
 - `useApp().openAccess?.()` opens the app's review card so the owner can turn it on. Call it from a click. It returns false without one.
 

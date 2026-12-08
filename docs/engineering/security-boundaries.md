@@ -804,12 +804,16 @@ the relay's owner publish and reactivate routes, and sending to the phone refuse
 the app. Only an app open in a Main editor tab can read it. A version preview, a side
 panel, the external browser, and share-web answer that it's off.
 
-The desktop counts a finished local day when a window gains focus or the workspace opens,
-never while answering the app. A page counts when it is Markdown at the day's end, grew by
-at least 280 bytes on Main through moments made on this computer, sits outside Collection
-folders and the asking app's own folder, and every moment's authors are this person or this
-person's agent alone. A page that another device or a collaborator changed that day through
-sync doesn't count for that day. The relay's copy of this computer's own save doesn't stop it. This person is the
+Work starts counting when the owner turns on the switch. The first day includes only page
+growth and approvals recorded after that time. The desktop counts finished local days when
+a window gains focus, a workspace opens, or the computer wakes or unlocks. An app's read
+waits for a count already running in its workspace. The read never starts one.
+
+A page counts when it is Markdown at the day's end, grew by at least 280 bytes on Main
+through moments made on this computer, sits outside Collection folders and the asking app's
+own folder, and every counted moment's authors are this person or this person's agent alone.
+A page that another device or a collaborator changed through sync during the counted period
+doesn't count. The relay's copy of this computer's own save doesn't stop it. This person is the
 computer's local person id plus the accounts this person reaches the workspace with. An
 unattributed edit counts only outside a share view.
 Automation, link, public, and corrupt authors never count. An app counts when the owner

@@ -20,16 +20,21 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await Promise.all(hosts.splice(0).map((host) => host.close()));
 });
-async function fixture(keepAlive = false, actions: AppLaunchActions = {}) {
+async function fixture(
+  keepAlive = false,
+  actions: AppLaunchActions = {},
+  workSummaryInProgress?: () => Promise<void> | undefined,
+) {
   const lifetime = new AbortController(),
     session = new AbortController();
   let revision = 1,
     shared = false;
   const bytes = Buffer.from("document.getElementById('root').textContent='Approved app';");
+  const readWorkSummary = vi.fn((after: number) =>
+    after < 1 ? [{ id: 1, kind: "page" as const, by: "agent" as const, first: true }] : [],
+  );
   const backend = {
-    workSummary: vi.fn<NonNullable<LocalAppLaunchBackend["workSummary"]>>((_id, _revision, after) =>
-      after < 1 ? [{ id: 1, kind: "page", by: "agent", first: true }] : [],
-    ),
+    workSummary: vi.fn<NonNullable<LocalAppLaunchBackend["workSummary"]>>(() => readWorkSummary),
     openCollection: vi.fn<NonNullable<LocalAppLaunchBackend["openCollection"]>>(
       async (_id, _revision, input, _signal, show) =>
         show({
@@ -83,7 +88,11 @@ async function fixture(keepAlive = false, actions: AppLaunchActions = {}) {
       bytes: Buffer.from("%PDF"),
     })),
   };
-  const host = await createLocalAppLaunchHost({ backend, lifetime: lifetime.signal });
+  const host = await createLocalAppLaunchHost({
+    backend,
+    lifetime: lifetime.signal,
+    workSummaryInProgress,
+  });
   hosts.push(host);
   const launched = await host.launchSession(publicationId, session.signal, {
     keepAlive,
@@ -107,6 +116,7 @@ async function fixture(keepAlive = false, actions: AppLaunchActions = {}) {
   return {
     host,
     backend,
+    readWorkSummary,
     lifetime,
     session,
     managed,
@@ -439,6 +449,58 @@ it("exposes /open only with a dohc tab action, its proof, and a recent activatio
   expect(f.backend.openCollection).toHaveBeenCalledTimes(1);
   now += 5_000;
   expect(await (await f.post("/open", body, headers)).json()).toBe(true);
+});
+
+it("returns arrivals from a count already running for this workspace", async () => {
+  const started = Promise.withResolvers<void>();
+  const count = Promise.withResolvers<void>();
+  const workSummaryInProgress = vi.fn(() => {
+    started.resolve();
+    return count.promise;
+  });
+  const f = await fixture(true, { workSummary: true }, workSummaryInProgress);
+  f.readWorkSummary.mockReturnValue([]);
+  const { proof } = await f.open();
+  const reply = f.post("/work-summary", { after: 0 }, { "x-dohc-app-proof": proof });
+  try {
+    expect(
+      await Promise.race([started.promise.then(() => "waiting"), reply.then(() => "answered")]),
+    ).toBe("waiting");
+    expect(f.readWorkSummary).not.toHaveBeenCalled();
+    f.readWorkSummary.mockReturnValue([{ id: 1, kind: "page", by: "agent", first: true }]);
+  } finally {
+    count.resolve();
+  }
+  expect(await (await reply).json()).toEqual({
+    on: true,
+    arrivals: [{ id: 1, kind: "page", by: "agent", first: true }],
+  });
+  f.backend.workSummary.mockReturnValue(null);
+  expect(
+    await (await f.post("/work-summary", { after: 0 }, { "x-dohc-app-proof": proof })).json(),
+  ).toEqual({ on: false });
+  expect(workSummaryInProgress).toHaveBeenCalledTimes(1);
+});
+
+it("does not acknowledge an arrival if approval changes while a read waits", async () => {
+  const started = Promise.withResolvers<void>();
+  const count = Promise.withResolvers<void>();
+  const f = await fixture(true, { workSummary: true }, () => {
+    started.resolve();
+    return count.promise;
+  });
+  const { proof } = await f.open();
+  const reply = f.post("/work-summary", { after: 1 }, { "x-dohc-app-proof": proof });
+  try {
+    expect(
+      await Promise.race([started.promise.then(() => "waiting"), reply.then(() => "answered")]),
+    ).toBe("waiting");
+    f.narrow();
+  } finally {
+    count.resolve();
+  }
+  expect((await reply).status).toBe(404);
+  expect(f.readWorkSummary).not.toHaveBeenCalled();
 });
 
 it("answers the work summary only to a Main tab that offers it, and opens access only after a click", async () => {
