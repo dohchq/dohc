@@ -256,7 +256,11 @@ export function DemoSidebar(props: {
                 : [...current, path],
             )
           }
-          onTogglePin={props.onTogglePinnedPage}
+          onTogglePin={(path) =>
+            APP_FOLDERS.has(path)
+              ? props.onSetAppPinned(path, !props.pinnedApps.includes(path))
+              : props.onTogglePinnedPage(path)
+          }
           onBeginChanges={async () => {
             await props.onBeforeChanges();
             return {

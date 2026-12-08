@@ -199,9 +199,11 @@ test("@apps pins an app from its sidebar row and opens it from the keyboard", as
     await expect(row).toBeVisible({ timeout: 20_000 });
     await row.click({ button: "right" });
     await page.getByTestId("explorer-menu-item-pin").click();
-    const pinned = page.getByTestId("sidebar-pinned").getByTestId("sidebar-pinned-row");
+    const pinned = page
+      .getByTestId("sidebar-apps")
+      .locator('[data-testid="sidebar-app-row"][data-pinned="true"]');
     await expect(pinned).toHaveCount(1);
-    await expect(pinned).toHaveAttribute("data-path", "demo");
+    await expect(pinned).toHaveAttribute("data-app-root", "demo");
 
     await row.focus();
     await page.keyboard.press("Enter");

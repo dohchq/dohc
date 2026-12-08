@@ -38,7 +38,7 @@ import { isContextMenuKey } from "../ui/keys";
 import { MENU_SEPARATOR, Menu, type MenuEntry } from "../ui/Menu";
 import { middleClick } from "../ui/middleClick";
 import { AppMarks, type ExplorerApps } from "./AppsSection";
-import { NavRow } from "./ChatNavRow";
+import { NavRow, SectionActionButton } from "./ChatNavRow";
 import type { ExplorerProps } from "./Explorer";
 import {
   appRootFromPin,
@@ -266,7 +266,6 @@ export function PinnedSection(props: {
 }
 
 export function AppsSection(props: {
-  workspaceId: string;
   apps: ExplorerApps;
   pinnedRows: readonly HomeRowModel[];
   activeTab: string | null;
@@ -278,9 +277,8 @@ export function AppsSection(props: {
   onFolderMenu: (root: string, at: { x: number; y: number }, keyboard: boolean) => void;
 }) {
   const listId = useId();
-  const [collapse, setCollapse] = useState({ workspaceId: props.workspaceId, expanded: true });
+  const [expanded, setExpanded] = useState(true);
   const [menu, setMenu] = useState<LocalRowMenu | null>(null);
-  const expanded = collapse.workspaceId === props.workspaceId ? collapse.expanded : true;
   const detected = props.apps.state.status === "ready" ? props.apps.state.apps : [];
   const failed = props.apps.state.status === "failed";
   const rows = useMemo(() => {
@@ -290,9 +288,8 @@ export function AppsSection(props: {
       const root = appRootFromPin(row.pin ?? row.open ?? "") ?? row.menu?.path ?? row.label;
       if (!pinnedByRoot.has(root)) pinnedByRoot.set(root, row);
     }
-    const roots = [...pinnedByRoot.keys(), ...detected.map((site) => site.root)];
     const seen = new Set<string>();
-    return roots.flatMap((root) => {
+    return [...pinnedByRoot.keys(), ...detected.map((site) => site.root)].flatMap((root) => {
       if (seen.has(root)) return [];
       seen.add(root);
       const pinRow = pinnedByRoot.get(root);
@@ -344,23 +341,16 @@ export function AppsSection(props: {
           type="button"
           aria-expanded={expanded}
           aria-controls={listId}
-          onClick={() => setCollapse({ workspaceId: props.workspaceId, expanded: !expanded })}
+          onClick={() => setExpanded((open) => !open)}
           className={`dohc-focus-row flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded px-1.5 text-left font-medium text-ink transition-colors ${ROW_PRESS} hover:bg-hover`}
         >
           <Chevron size={13} aria-hidden />
           <span className="truncate">Apps</span>
         </button>
         {props.apps.onNewApp ? (
-          <button
-            type="button"
-            data-testid="sidebar-apps-new"
-            aria-label="New app"
-            title="New app"
-            onClick={props.apps.onNewApp}
-            className={HEADER_BUTTON}
-          >
+          <SectionActionButton label="New app" onClick={props.apps.onNewApp}>
             <Plus size={13} aria-hidden />
-          </button>
+          </SectionActionButton>
         ) : null}
         {props.addWorkshopIsland ? (
           <SectionActions

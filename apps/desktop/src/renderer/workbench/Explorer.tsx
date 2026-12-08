@@ -107,6 +107,7 @@ import {
 } from "./workbenchState";
 import type { ExplorerApps } from "./AppsSection";
 import {
+  appRootFromPin,
   pinnedRows,
   type DataCollection,
   type HomeLookup,
@@ -851,6 +852,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   const activeTab =
     props.editorGroups.find((group) => group.id === props.activeEditorGroup)?.activeTab ?? null;
   const activeRow = rowPathOfTab(activeTab);
+  const searching = props.searchView !== undefined && props.searchView !== null;
   const [pending, setPending] = useState<AnsweredTreeChange[]>([]);
   const [editing, setEditing] = useState<EditingState | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -1337,7 +1339,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   }, [props.newFolderRequest, beginCreateFolder]);
 
   useEffect(() => {
-    if (editing) {
+    if (editing && !searching) {
       editInputRef.current?.focus();
       if (editing.mode === "rename" && !editing.isFolder) {
         // Select the basename, not the extension (rename ergonomics).
@@ -1347,8 +1349,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         editInputRef.current?.select();
       }
     }
-    // Only when the editing TARGET changes — not per keystroke.
-  }, [editing]);
+    // Only when the editing TARGET changes or Search closes — not per keystroke.
+  }, [editing, searching]);
 
   // Optimistic op runner: stage pending changes, run the IPCs, roll back the
   // failures (with a visible error), re-project shell paths for successes,
@@ -1945,7 +1947,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   const selectionIsOpenFile =
     activeRow !== null && selection.size === 1 && selection.has(activeRow);
 
-  const searching = props.searchView !== undefined && props.searchView !== null;
   const wasSearchingRef = useRef(searching);
   useEffect(() => {
     const wasSearching = wasSearchingRef.current;
@@ -2014,18 +2015,34 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
 
   const appsState = props.apps?.state;
   const pinnedAppDetails = props.apps?.pinnedAppDetails;
+  const pinnedAppsProp = props.apps?.pinnedApps;
   const pinnedLookup = useMemo<HomeLookup>(() => {
+    const ready = appsState?.status === "ready" && appsState.workspaceId === workspaceId;
     const apps = new Map<string, { title: string; icon?: string; missing?: boolean }>(
-      appsState?.status === "ready"
-        ? appsState.apps.map((app) => [app.root, { title: app.title, icon: app.icon }])
-        : [],
+      ready ? appsState.apps.map((app) => [app.root, { title: app.title, icon: app.icon }]) : [],
     );
     for (const detail of pinnedAppDetails ?? []) {
       if (!apps.has(detail.root)) {
         apps.set(detail.root, {
           title: detail.label,
-          ...(detail.missing ? { missing: true } : {}),
+          ...(detail.missing || ready ? { missing: true } : {}),
         });
+      }
+    }
+    if (ready) {
+      for (const root of [
+        ...(pinnedAppsProp ?? []),
+        ...props.pinned.flatMap((pin) => {
+          const parsed = appRootFromPin(pin);
+          return parsed === null ? [] : [parsed];
+        }),
+      ]) {
+        if (!apps.has(root)) {
+          apps.set(root, {
+            title: root === "." || root === "" ? "Workspace" : basenameOf(root),
+            missing: true,
+          });
+        }
       }
     }
     return {
@@ -2040,8 +2057,11 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     fileByPath,
     folderPathSet,
     pinnedAppDetails,
+    pinnedAppsProp,
     props.collectionFolders,
     props.dataCollections,
+    props.pinned,
+    workspaceId,
   ]);
   const pinned = useMemo(
     () => pinnedRows(props.apps?.pinnedApps ?? [], props.pinned, pinnedLookup),
@@ -2402,7 +2422,10 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           props.onNewCollection(targetDir);
           break;
         case "rename":
-          if (path) beginRename(path, kind === "folder");
+          if (path) {
+            if (searching) onToggleSearch?.();
+            beginRename(path, kind === "folder");
+          }
           break;
         case "set-icon":
           if (!path) break;
@@ -2455,6 +2478,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       props.onNewCollection,
       newPageIn,
       props.onSetPageIcon,
+      onToggleSearch,
+      searching,
     ],
   );
 
@@ -3167,10 +3192,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         onOpenSharing={onOpenSharing}
         hasConflict={props.hasConflict ?? false}
       />
-      <div
-        data-testid="sidebar-upper-sections"
-        className="flex min-h-0 max-h-[55%] shrink flex-col overflow-y-auto"
-      >
+      <div className="flex min-h-0 max-h-[55%] shrink flex-col overflow-y-auto">
         <PinnedSection
           rows={pinnedNonApps}
           activeTab={activeTab}
@@ -3180,7 +3202,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         />
         {props.apps ? (
           <AppsSection
-            workspaceId={workspaceId}
+            key={workspaceId}
             apps={props.apps}
             pinnedRows={pinnedAppRows}
             activeTab={activeTab}

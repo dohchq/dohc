@@ -151,6 +151,15 @@ it("opens every view, a Group, the Graph tab, the Collection, and the app on the
   expect((await demo.findAllByText("Arrives")).length).toBeGreaterThan(0);
   fireEvent.pointerDown(demo.getByRole("tab", { name: /Trip planner/ }), { button: 0 });
   await waitFor(() => expect(container.querySelector("iframe[title='Trip planner']")).toBeTruthy());
+  const appsRegion = within(demo.getByRole("region", { name: "Apps" }));
+  const demoAppRow = () =>
+    appsRegion
+      .getAllByTestId("sidebar-app-row")
+      .find((row) => row.dataset.appRoot === DEMO_APPS[0]!.root)!;
+  expect(demoAppRow().dataset.pinned).toBe("true");
+  fireEvent.contextMenu(demoAppRow());
+  fireEvent.click(await demo.findByTestId("explorer-menu-item-unpin"));
+  await waitFor(() => expect(demoAppRow().dataset.pinned).toBeUndefined());
 
   fireEvent.click(within(demo.getByTestId("titlebar")).getByRole("button", { name: "Settings" }));
   expect((await demo.findByTestId("workspace-shell-notice")).textContent).toContain(

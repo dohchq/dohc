@@ -570,6 +570,61 @@ describe("Apps", () => {
     await user.click(within(menu).getByTestId("sidebar-apps-pin"));
     expect(onSetPinned).toHaveBeenCalledWith(".", true);
   });
+
+  it("marks disappeared settings pins and legacy app-tab pins Missing once discovery settles, and keeps Unpin working", async () => {
+    const user = userEvent.setup();
+    const onUnpin = vi.fn();
+    render(
+      <Explorer
+        {...explorerProps({
+          onUnpin,
+          pinned: [siteTabPath("apps/legacy-gone")],
+          apps: apps({
+            state: { status: "ready", workspaceId: "workspace-1", apps: [] },
+            pinnedApps: ["apps/settings-gone"],
+            // Stale pinnedAppDetails still claims missing: false after discovery refreshed.
+            pinnedAppDetails: [{ root: "apps/settings-gone", label: "Old Portal", missing: false }],
+          }),
+        })}
+      />,
+    );
+
+    const rows = within(section("Apps")).getAllByTestId("sidebar-app-row");
+    expect(
+      rows.map((row) => [
+        row.dataset.appRoot,
+        row.querySelector(".truncate")?.textContent,
+        row.dataset.missing,
+      ]),
+    ).toEqual([
+      ["apps/settings-gone", "Old Portal", "true"],
+      ["apps/legacy-gone", "legacy-gone", "true"],
+    ]);
+
+    fireEvent.contextMenu(rows[1]!);
+    const menu = await screen.findByTestId("sidebar-apps-menu");
+    expect(within(menu).queryByTestId("sidebar-apps-open")).toBeNull();
+    await user.click(within(menu).getByTestId("sidebar-apps-unpin"));
+    expect(onUnpin).toHaveBeenCalledWith(siteTabPath("apps/legacy-gone"));
+  });
+
+  it("exits Search and focuses the inline rename input when Rename runs from Apps while Search is active", async () => {
+    const user = userEvent.setup();
+    const onToggleSearch = vi.fn();
+    const props = explorerProps({ onToggleSearch });
+    const view = render(
+      <Explorer {...props} searchView={<p data-testid="search-stub">Search</p>} />,
+    );
+
+    fireEvent.contextMenu(within(section("Apps")).getByTestId("sidebar-app-row"));
+    await user.click(await screen.findByTestId("explorer-menu-item-rename"));
+    expect(onToggleSearch).toHaveBeenCalledOnce();
+
+    view.rerender(<Explorer {...props} searchView={null} />);
+    const input = await screen.findByTestId("tree-edit-input");
+    expect(document.activeElement).toBe(input);
+    expect((input as HTMLInputElement).value).toBe("trip");
+  });
 });
 
 describe("Search in the sidebar", () => {
