@@ -718,6 +718,22 @@ describe("Apps", () => {
       expect.objectContaining({ workspaceId: "workspace-1", relativePath: "notes.md" }),
     );
   });
+
+  it("closes an already-open bulk Files menu when app discovery hides one of its targets", async () => {
+    const initial = explorerProps({ appFolders: new Set() });
+    const view = render(<Explorer {...initial} />);
+
+    // Before app discovery classifies "trip", select both "notes.md" and "trip" and open the bulk menu.
+    fireEvent.click(treeRow("notes.md"));
+    fireEvent.click(treeRow("trip"), { ctrlKey: true });
+    fireEvent.contextMenu(treeRow("notes.md"));
+    await screen.findByTestId("explorer-menu-item-delete");
+
+    // App discovery classifies "trip" as a backing folder -> tree hides "trip" and closes the stale menu.
+    view.rerender(<Explorer {...initial} appFolders={new Set(["trip"])} />);
+    await waitFor(() => expect(screen.queryByTestId("explorer-menu-item-delete")).toBeNull());
+    expect(bridge.deleteWorkspacePath).not.toHaveBeenCalled();
+  });
 });
 
 describe("Search in the sidebar", () => {

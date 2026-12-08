@@ -486,6 +486,13 @@ describe("About Access", () => {
       workspaceId: "workspace-a",
       ref: { kind: "path", path: "docs/plan.md", versionId: "v-draft" },
     });
+
+    // While a version switch is pending again, hide stale rows / Show more so old-version reads cannot fire.
+    rerender(<Access versionId="v-draft" versionPending />);
+    expect(screen.queryByTestId("about-access-row")).toBeNull();
+    expect(screen.queryByTestId("about-access-more")).toBeNull();
+    expect(screen.queryByTestId("about-access-failed")).toBeNull();
+    expect(bridgeMock.getObjectAccess).toHaveBeenCalledTimes(1);
   });
 
   it("neither reports nor clears when workspace A's read fails after the switch to B", async () => {

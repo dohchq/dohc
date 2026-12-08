@@ -1877,7 +1877,11 @@ export function AboutAccess(props: {
   );
   const joined = membershipLevel !== undefined;
   // The owner's answer names each membership. Access then reads the people from the Members page.
-  const ownedMembers = !joined && view.status === "ready" && view.answer.rows.some(isMembershipRow);
+  const ownedMembers =
+    !waitingForVersion &&
+    !joined &&
+    view.status === "ready" &&
+    view.answer.rows.some(isMembershipRow);
   // Members answers only the account that joined, so another one reads nothing a Try again could fix.
   const otherAccount = joined ? props.context.otherAccount : undefined;
   const members = useMemberPeople(
@@ -1912,13 +1916,21 @@ export function AboutAccess(props: {
     ownedMembers && members.people?.status === "ready" ? members.people.view : undefined;
   return (
     <AboutAccessView
-      view={ownedMembers && members.people?.status === "loading" ? { status: "loading" } : view}
+      view={
+        waitingForVersion || (ownedMembers && members.people?.status === "loading")
+          ? { status: "loading" }
+          : view
+      }
       {...(people ? { people } : {})}
       expanded={props.expanded}
       onToggle={props.onToggle}
       toggleRef={props.toggleRef}
-      onRetry={() => void load({ refresh: true })}
-      onMore={(answer) => void load({ after: answer })}
+      onRetry={() => {
+        if (!waitingForVersion) void load({ refresh: true });
+      }}
+      onMore={(answer) => {
+        if (!waitingForVersion) void load({ after: answer });
+      }}
       setup={setup}
       noun={noun}
       {...(props.context.ownName ? { ownName: props.context.ownName } : {})}

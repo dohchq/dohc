@@ -189,10 +189,15 @@ test("a sidebar Chats click opens the conversation in its own tab and the sideba
     await aboutRail.getByRole("button", { name: "Close conversation" }).click();
 
     // Switch Settings -> Open chats in to Tab to exercise the full-tab flow.
-    await openSettings(page);
-    await page.getByTestId("settings-search").fill("Open chats in");
-    const openInRow = page.getByTestId("settings-row-chats-open-in");
+    const settingsDialog = await openSettings(page);
+    await settingsDialog.getByTestId("settings-search").fill("Open chats in");
+    const openInRow = settingsDialog.getByTestId("settings-row-chats-open-in");
     await openInRow.getByRole("radio", { name: "Tab", exact: true }).click();
+    await expect(openInRow.getByRole("radio", { name: "Tab", exact: true })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await expect(settingsDialog.getByText("Saved", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Close settings" }).click();
 
     // With Open chats in = Tab, clicking the sidebar row opens a full editor tab.

@@ -711,6 +711,7 @@ type IconPickerTarget =
 type OpenMenu = {
   id: number;
   workspaceId: string;
+  surface: ExplorerMenuSurface;
   kind: "file" | "folder" | "root";
   path?: string;
   many?: string[];
@@ -1140,6 +1141,21 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     walk(tree);
     return paths;
   }, [tree]);
+  const visiblePathSetRef = useRef(visiblePathSet);
+  visiblePathSetRef.current = visiblePathSet;
+  // Close an open Files context menu if any of its targets disappeared from
+  // the visible tree (e.g. app discovery classified a selected folder as a
+  // hidden backing folder while a bulk menu was open).
+  if (
+    menu &&
+    menu.surface === "files" &&
+    (menu.many ?? (menu.path !== undefined ? [menu.path] : [])).some(
+      (target) => !visiblePathSet.has(target),
+    )
+  ) {
+    menuRequests.next();
+    setMenu(null);
+  }
   // Intersect selection with visible tree paths synchronously during render so
   // hiding backing folders can never leave hidden paths in Delete or Drag.
   const selection = useMemo(() => {
@@ -2466,12 +2482,21 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         .then(
           (entries) => {
             if (!menuRequests.isCurrent(request) || entries.length === 0) return;
+            if (
+              surface === "files" &&
+              (many ?? (path !== undefined ? [path] : [])).some(
+                (target) => !visiblePathSetRef.current.has(target),
+              )
+            ) {
+              return;
+            }
             if (entries.some((entry) => entry.kind !== "separator" && entry.id === "share")) {
               onShareIntent?.();
             }
             setMenu({
               id: request,
               workspaceId,
+              surface,
               kind,
               ...(path !== undefined ? { path } : {}),
               ...(many ? { many } : {}),
@@ -2529,7 +2554,16 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       iconTarget?: IconPickerTarget,
       pinPath?: string,
       appTitleRename?: true,
+      surface?: ExplorerMenuSurface,
     ) => {
+      if (
+        surface === "files" &&
+        (many ?? (path !== undefined ? [path] : [])).some(
+          (target) => !visiblePathSetRef.current.has(target),
+        )
+      ) {
+        return;
+      }
       const targetDir =
         kind === "root" ? "" : kind === "folder" ? (path ?? "") : dirnameOf(path ?? "");
       switch (command) {
@@ -3499,6 +3533,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                 menu.iconTarget,
                 menu.pinPath,
                 menu.appTitleRename,
+                menu.surface,
               ),
             ),
           ]}
