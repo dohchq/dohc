@@ -1,7 +1,7 @@
 import { nextReaction } from "./laws.ts";
 import type { Island } from "./progress.ts";
 import { ON_LAND, type Thing } from "./types.ts";
-import { FLAGS, LAND, SHORES, kindOf, type Flag } from "./world.ts";
+import { FLAGS, FLOORS, LAND, SHORES, kindOf, type Flag } from "./world.ts";
 
 // After the bottles, crates: one puzzle each, made by hand. A crate washes up on the visitor's shore. Carried up onto
 // land, it opens: its pieces land where it says, and its count starts. Once its goal holds on a settled island, the
@@ -38,11 +38,12 @@ export type Gull = "fed" | "hungry" | "";
 export const CHAPTER = 6;
 export const chapterEnd = (kept: number) => kept === CHAPTER || kept === CRATES.length;
 
-export type Area = "shore" | "ledge" | "hearth" | "";
+export type Area = "shore" | "ledge" | "hearth" | "strait-floor" | "";
 export const AREAS: Readonly<Record<Area, readonly string[] | null>> = {
   shore: SHORES,
   ledge: ["ledge"],
   hearth: ["hearth"],
+  "strait-floor": FLOORS.filter((floor) => floor !== "bay-floor"),
   "": null,
 };
 
@@ -202,15 +203,14 @@ export const CRATES: readonly Crate[] = [
     goal: [[0, "coin", "ledge"]],
   },
   {
-    text: "Put bread on Gull Rock.",
+    text: "Sink the lens in the strait.",
     par: 2,
-    // On the cove, the far end of the island from the bay.
-    pieces: [["fish", "cove", ["tasty"]]],
+    pieces: [["anchor", "bay-floor", ["heavy"]]],
     gull: "",
-    goal: [[0, "bread", "ledge"]],
+    goal: [[0, "lens", "strait-floor"]],
   },
   {
-    text: "Light Gull Rock with the torch.",
+    text: "Put the signal torch on Gull Rock.",
     par: 2,
     pieces: [
       ["torch", "barrel", ["hot"]],

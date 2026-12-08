@@ -1327,7 +1327,7 @@
       ["nest", "nest"],
       ["fish", "ledge"],
     ],
-    [["fish", "cove"]],
+    [["anchor", "bay-floor"]],
     [
       ["torch", "barrel"],
       ["fish", "ledge"],
@@ -1365,11 +1365,16 @@
       [1, "coin", "ledge"],
     ],
     [[0, "coin", "ledge"]],
-    [[0, "bread", "ledge"]],
+    [[0, "lens", "strait-floor"]],
     [[0, "fire", "ledge"]],
   ];
   const SHORES = ["beach", "cove", "north-shore", "islet-shore"];
-  const AREAS = { shore: SHORES, ledge: ["ledge"], hearth: ["hearth"] };
+  const AREAS = {
+    shore: SHORES,
+    ledge: ["ledge"],
+    hearth: ["hearth"],
+    "strait-floor": ["strait-floor-1", "strait-floor-2", "strait-floor-3"],
+  };
   // The crates that wait for a fed gull, which would take what they bring, or a hungry one, which takes what they give
   // it. Keep in step with CRATES too.
   const GULL = ["", "fed", "fed", "fed", "", "", "", "hungry", "hungry", "hungry", "", ""];

@@ -471,34 +471,35 @@ export const CRATE_LINES: readonly CrateLines[] = [
     chart: "The west island's near shore, and a landing Wren marked.",
   },
   {
-    read: (island) =>
-      `A fish on the cove. Wren's note: the gull wants bread. Gull Rock's fire is ${rockLit(island) ? "lit" : "out"} up there.`,
+    read: "An anchor in the bay. Wren's note: leave me a lens under the strait, by the wreck.",
     hints: [
-      "Look at what's on Gull Rock, where the bread would land.",
-      "Bread burns beside fire. Put Gull Rock's fire out first. The water sends food up.",
+      "Look down in the bay. The anchor is on the floor.",
+      "Write it as a plank so it rises. Carry it to the strait, make it a lens, and throw it in from the bank.",
     ],
-    stuck: ([food], island) => {
-      if (!food) return null;
-      const [word, up] = [named(island, food), food.where === "ledge"];
-      if (rockLit(island))
-        return up && word === "ash"
-          ? "Gull Rock's fire is still lit. Put it out, then write the ash as bread."
-          : null;
-      if (word === "bread" && up) return null;
-      const write = `Write the ${word} as bread`;
-      const todo =
-        word === "bread" ? "Throw it in the bay" : up ? write : `${write}, and throw it in the bay`;
-      return `Nothing's lit up there now. ${todo}.`;
+    stuck: ([piece], island) => {
+      if (!piece) return null;
+      const word = named(island, piece);
+      if (piece.where.startsWith("strait-floor"))
+        return word === "lens" ? null : `It's on the strait floor. Write the ${word} as a lens.`;
+      if (piece.where === "bay-floor")
+        return word === "anchor"
+          ? null
+          : "Write it as a plank so it rises. Carry it to the strait, make it a lens, and throw it in from the bank.";
+      if (piece.where === "bay" || piece.where.startsWith("strait")) return null;
+      return word === "lens"
+        ? "Throw the lens into the strait from the bank."
+        : "Take it to the strait. Make it a lens, and throw it in from the bank.";
     },
-    wrong: ([food], island) =>
-      food?.where === "ledge" && named(island, food) === "ash" && rockLit(island)
-        ? "Ash on the ledge, beside Gull Rock's fire. Bread burns."
+    wrong: ([piece], island) =>
+      piece?.where === "bay-floor" && named(island, piece) === "lens"
+        ? "Down on the bay floor. A lens shines, but it's heavy."
         : null,
-    solved: (where) => `Bread's on ${where}. Under it, a chart piece, and Gull Rock's dark.`,
+    solved: () =>
+      "Lens is down in the strait, winking up through the water. A chart piece was under the anchor.",
     chart: "The sea between, and a dotted line out from Gull Rock.",
   },
   {
-    read: "A torch, and a fish for the gull. Wren's note: light Gull Rock. I'm watching.",
+    read: "A torch, and a fish for the gull. Wren's note: send up the signal torch. I'm watching.",
     hints: [
       "Look at the gull. It's fed.",
       "A fed gull won't take shiny things. The water still sends food up.",
@@ -513,7 +514,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
       torch && isShore(torch.where) && island.is(torch, "shiny")
         ? "Back on the shore. The gull's fed, and a fed gull leaves shiny things."
         : null,
-    solved: (where) => `Light on ${where} again. The last piece was wrapped round the torch.`,
+    solved: () => "The signal torch is lit on Gull Rock. The last piece was wrapped round it.",
     chart: "The west island's light, and Wren's line from it to Gull Rock.",
   },
 ];
