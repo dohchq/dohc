@@ -486,6 +486,8 @@ export const CRATE_LINES: readonly CrateLines[] = [
           ? null
           : "Write it as a plank so it rises. Carry it to the strait, make it a lens, and throw it in from the bank.";
       if (piece.where === "bay" || piece.where.startsWith("strait")) return null;
+      if (piece.where === "ledge")
+        return "Up on Gull Rock, out of reach. Write it heavy and it drops back in the bay.";
       return word === "lens"
         ? "Throw the lens into the strait from the bank."
         : "Take it to the strait. Make it a lens, and throw it in from the bank.";

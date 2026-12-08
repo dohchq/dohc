@@ -1632,11 +1632,12 @@ describe("Workshop Island crates", () => {
     // look, then the rule.
     const back =
       "Write it as a plank so it rises. Carry it to the strait, make it a lens, and throw it in from the bank.";
-    const [start, down, carry, toss] = [
+    const [start, down, carry, toss, up] = [
       [null, null],
       ["Down on the bay floor. A lens shines, but it's heavy.", back],
       [null, "Take it to the strait. Make it a lens, and throw it in from the bank."],
       [null, "Throw the lens into the strait from the bank."],
+      [null, "Up on Gull Rock, out of reach. Write it heavy and it drops back in the bay."],
     ];
     type Step = (play: Play, line: number) => unknown;
     const write =
@@ -1659,6 +1660,8 @@ describe("Workshop Island crates", () => {
           [par, [start, carry, carry, toss], 2],
           // The first idea, and its way back.
           [[lens, ...par], [start, down, carry, carry, toss], 3],
+          // Food rises to Gull Rock, out of reach; written heavy, it falls back to the bay floor.
+          [[write("fish"), write("anchor"), ...par], [start, up, start, carry, carry, toss], 4],
           [
             [plank, pick, lens, out, ...(hungry ? par : [sink])],
             [start, carry, carry, toss, ...(hungry ? [down, carry, carry, toss] : [toss])],
