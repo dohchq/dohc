@@ -82,7 +82,7 @@ test("@app-work-summary the window approves an app that reads the work summary, 
     await expect(row).toContainText("Work summary");
     await expect(row.getByRole("switch")).toHaveCount(0);
     await expect(dialog.getByTestId("app-access-boundary")).toHaveText(
-      "No workspace files. Sees a daily work summary.",
+      "No workspace files. It can see a daily work summary once you turn it on.",
     );
     await shoot(page, dialog.getByTestId("app-access"), "work-summary-review");
     await dialog.getByTestId("app-publication-approve").click();

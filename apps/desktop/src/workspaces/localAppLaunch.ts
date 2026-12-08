@@ -99,8 +99,7 @@ export interface LocalAppLaunchBackend {
   workSummary?(
     publicationId: string,
     authorityRevision: number,
-    after: number,
-  ): WorkArrival[] | null;
+  ): ((after: number) => WorkArrival[] | null) | null;
 }
 export interface AppCollectionTarget {
   datasetPath: string;
@@ -257,6 +256,7 @@ async function readBinary(
 export async function createLocalAppLaunchHost(options: {
   backend: LocalAppLaunchBackend;
   lifetime: AbortSignal;
+  workSummaryInProgress?: () => Promise<void> | undefined;
 }): Promise<LocalAppLaunchHost> {
   options.lifetime.throwIfAborted();
   const sessions = new Set<() => Promise<void>>();
@@ -614,7 +614,18 @@ export async function createLocalAppLaunchHost(options: {
               )
                 return reply(response, 400);
               current();
-              const arrivals = workSummary(publicationId, authorityRevision, body.after);
+              const read = workSummary(publicationId, authorityRevision);
+              if (!read) return reply(response, 200, { on: false });
+              const run = options.workSummaryInProgress?.();
+              if (run) {
+                if (pending >= maxPending) return reply(response, 429);
+                pending++;
+                admitted = true;
+                await run;
+                activeSignal.throwIfAborted();
+                current();
+              }
+              const arrivals = read(body.after);
               return reply(response, 200, arrivals ? { on: true, arrivals } : { on: false });
             }
             if (url.pathname === "/open-access") {

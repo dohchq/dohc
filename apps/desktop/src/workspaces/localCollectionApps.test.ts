@@ -836,7 +836,7 @@ body`,
     });
     vi.spyOn(console, "warn").mockImplementationOnce(() => {});
     await f.host.apps.activate(await f.unconnectedApp(), signal());
-    expect(markApp).toHaveBeenCalledWith(expect.any(String), "person", "trip");
+    expect(markApp).toHaveBeenCalledWith(expect.any(Number), "person", "trip");
     expect(f.host.apps.list("trip", "main").find((value) => value.active)).toBeDefined();
     expect(() => f.host.apps.setWorkSummary("trip", true)).toThrow(/doesn't ask/);
     const prepared = await f.unconnectedApp(true);
@@ -844,15 +844,26 @@ body`,
     const app = await f.host.apps.activate(prepared, signal());
     const active = () => f.host.apps.list("trip", "main").find((value) => value.active);
     expect(active()?.workSummary).toEqual({ on: false });
-    expect(f.host.apps.workSummary?.(app.publicationId, app.authorityRevision, 0)).toBeNull();
+    expect(f.host.apps.workSummary?.(app.publicationId, app.authorityRevision)).toBeNull();
     f.host.apps.setWorkSummary("trip", true);
     expect(active()?.workSummary).toEqual({ on: true });
-    expect(f.host.apps.workSummary?.(app.publicationId, app.authorityRevision, 0)).toEqual([]);
+    // A read admitted before a count records can't mark the new arrival seen with a cursor past it.
+    const waiting = f.host.apps.workSummary?.(app.publicationId, app.authorityRevision);
+    const [root] = f.host.workSummary.pending();
+    const arrival = { kind: "page", by: "person", first: true } as const;
+    expect(f.host.workSummary.record(root!, root!.day, root!.day, [arrival])).toBe(true);
+    expect(waiting?.(100)).toEqual([{ id: 1, ...arrival }]);
+    expect(f.host.apps.workSummary?.(app.publicationId, app.authorityRevision)?.(1)).toEqual([]);
+    expect(f.host.apps.workSummary?.(app.publicationId, app.authorityRevision)?.(0)).toEqual([]);
+    markApp.mockClear();
+    expect(await f.host.apps.activate(prepared, signal())).toEqual(app);
+    expect(markApp).not.toHaveBeenCalled();
     f.sources.set("trip/main.ts", "document.body.textContent = 'Trip, again';");
     const next = await f.host.apps.activate(await f.unconnectedApp(true), signal());
     expect(next.publicationId).not.toBe(app.publicationId);
+    expect(markApp).toHaveBeenCalledWith(expect.any(Number), "person", "trip");
     expect(active()?.workSummary).toEqual({ on: true });
-    expect(() => f.host.apps.workSummary?.(app.publicationId, app.authorityRevision, 0)).toThrow(
+    expect(() => f.host.apps.workSummary?.(app.publicationId, app.authorityRevision)).toThrow(
       /approval changed/,
     );
     let ended = await f.host.apps.withdraw(next.publicationId, next.authorityRevision);

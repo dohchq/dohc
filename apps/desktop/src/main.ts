@@ -8274,10 +8274,11 @@ function finalizeWorkSummariesFor(workspaceId: string): void {
     .finally(() => workSummaryRuns.delete(workspaceId));
   workSummaryRuns.set(workspaceId, run);
 }
-app.on("browser-window-focus", () => {
+function finalizeOpenWorkSummaries() {
   for (const workspaceId of workspaceAuthorities.workspaceIds())
     finalizeWorkSummariesFor(workspaceId);
-});
+}
+app.on("browser-window-focus", finalizeOpenWorkSummaries);
 
 const localDatasetHostFor = async (
   workspace: { workspaceId: string; rootPath: string },
@@ -10266,6 +10267,8 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
         nativeTheme.on("updated", refreshTrayIcon);
         // A backoff can outlast a sleep. On wake, try each failing sync now.
         powerMonitor.on("resume", () => activity.retryFailingCloudSyncs());
+        powerMonitor.on("resume", finalizeOpenWorkSummaries);
+        powerMonitor.on("unlock-screen", finalizeOpenWorkSummaries);
         for (const workspace of listWorkspaces()) {
           if (workspace.remote === undefined && workspace.shareView === undefined) continue;
           if (overlapsStateFolder(workspace.rootPath, stateDir())) continue;
@@ -12459,7 +12462,11 @@ function registerIpcHandlers(): void {
       const host = await localDatasetHostFor(workspace, signal);
       let pending = localDatasetLaunches.get(host);
       if (!pending) {
-        pending = createLocalAppLaunchHost({ backend: host.apps, lifetime: operation.signal });
+        pending = createLocalAppLaunchHost({
+          backend: host.apps,
+          lifetime: operation.signal,
+          workSummaryInProgress: () => workSummaryRuns.get(workspace.workspaceId),
+        });
         localDatasetLaunches.set(host, pending);
         void pending.catch(() => localDatasetLaunches.delete(host));
       }

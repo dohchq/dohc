@@ -29,7 +29,7 @@ describe("AppAccessSummary work summary", () => {
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.queryByText("No workspace data")).toBeNull();
     expect(screen.getByTestId("app-access-boundary").textContent).toBe(
-      "No workspace files. Sees a daily work summary.",
+      "No workspace files. It can see a daily work summary once you turn it on.",
     );
     rerender(
       <AppAccessSummary

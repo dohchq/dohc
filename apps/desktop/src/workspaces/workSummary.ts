@@ -2,6 +2,7 @@ import type { HistoryDayPage } from "@dohc/workspace-engine-client";
 import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
 import {
   WORK_PAIRS,
+  dayKey,
   pairBit,
   type WorkBy,
   type WorkPick,
@@ -45,15 +46,11 @@ export function workBy(authors: MomentAuthors, me: ThisPerson): WorkBy | null {
   return by && each.every((value) => value === by) ? by : null;
 }
 
-export const dayKey = (ms: number) => {
-  const date = new Date(ms);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-};
 const dayStart = (day: string, plus = 0) => {
   const [year, month, date] = day.split("-").map(Number) as [number, number, number];
   return new Date(year, month - 1, date + plus).getTime();
 };
-export const nextDay = (day: string) => dayKey(dayStart(day, 1));
+const nextDay = (day: string) => dayKey(dayStart(day, 1));
 
 /** The day's pairs in order: one first besides at most two others. */
 export function pickDay(present: ReadonlySet<string>, seenPairs: number): WorkPick[] {
@@ -74,25 +71,21 @@ export async function finalizeWorkSummary(deps: {
   now: number;
 }): Promise<void> {
   const today = dayKey(deps.now);
-  const pages = new Map<string, Promise<[path: string, by: WorkBy][]>>();
+  const pages = new Map<number, Promise<[path: string, by: WorkBy][]>>();
   let folders: Promise<readonly string[]> | undefined;
-  const pagesOn = (day: string) => {
-    const known = pages.get(day);
+  const pagesOn = (start: number, end: number) => {
+    if (start >= end) return [];
+    const known = pages.get(start);
     if (known) return known;
     const read = (async () => {
       const outside = await (folders ??= deps.collectionFolders());
       const found: [string, WorkBy][] = [];
       // A day too large for one engine reply counts nothing, so it can't stall the days after it.
-      const dayPages = await deps
-        .readDay(dayStart(day), dayStart(day, 1))
-        .catch((error: unknown) => {
-          if (
-            error instanceof EngineRequestError &&
-            error.message === "response-wire-limit-exceeded"
-          )
-            return [];
-          throw error;
-        });
+      const dayPages = await deps.readDay(start, end).catch((error: unknown) => {
+        if (error instanceof EngineRequestError && error.message === "response-wire-limit-exceeded")
+          return [];
+        throw error;
+      });
       for (const page of dayPages) {
         if (
           page.authors === null ||
@@ -108,21 +101,25 @@ export async function finalizeWorkSummary(deps: {
       }
       return found;
     })();
-    pages.set(day, read);
+    pages.set(start, read);
     return read;
   };
   for (const root of deps.store.pending()) {
     for (let day = root.day; day < today; day = nextDay(day)) {
+      const midnight = dayStart(day);
+      // Work recorded in the same millisecond as consent could precede it.
+      const start = Math.max(midnight, (root.enabledAt ?? -1) + 1);
       // An app's own pages are not work it can see.
       const present = new Set(
-        (await pagesOn(day))
+        (await pagesOn(start, dayStart(day, 1)))
           .filter(([path]) => !path.startsWith(`${root.appRoot}/`))
           .map(([, by]) => `page/${by}`),
       );
-      for (const by of deps.store.marks(day, root.appRoot)) present.add(`app/${by}`);
+      for (const by of deps.store.marks(day, root.appRoot, start > midnight ? start : 0))
+        present.add(`app/${by}`);
       const picks = pickDay(present, deps.store.seenPairs(root.appRoot));
       // The switch may have changed while History was read; then this root stops here.
-      if (!deps.store.record(root.appRoot, root.rootRevision, day, nextDay(day), picks)) break;
+      if (!deps.store.record(root, day, nextDay(day), picks)) break;
     }
   }
 }

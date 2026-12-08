@@ -10,7 +10,6 @@ import type { createLocalDatasetApps } from "./localDatasetApps";
 import type { createServerDatasetApps } from "./serverDatasetApps";
 import type { createLocalUnconnectedApps } from "./localUnconnectedApps";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
-import { dayKey, nextDay } from "./workSummary";
 import type { WorkSummaryStore } from "./workSummaryStore";
 
 /** The only local publication API exposed to owner handlers and browser launch. */
@@ -99,10 +98,13 @@ export function createLocalApps(
         ? dataset.subscribeDatasetChanges(publicationId, authorityRevision, onWake)
         : () => {};
     },
-    workSummary(publicationId, authorityRevision, after) {
+    workSummary(publicationId, authorityRevision) {
       kind(publicationId, authorityRevision);
       const row = store.row(publicationId, authorityRevision);
-      return row.candidate.workSummary && workSummary ? workSummary.read(row.appRoot, after) : null;
+      if (!row.candidate.workSummary || !workSummary?.isOn(row.appRoot)) return null;
+      // A read may wait for a count. What that count adds is newer than any id the app has seen.
+      const last = workSummary.lastId(row.appRoot);
+      return (after) => workSummary.read(row.appRoot, Math.min(after, last));
     },
     ...(localBudget ? { localBudget } : {}),
   };
@@ -162,12 +164,6 @@ export function createLocalApps(
         : declared.kind !== "collection-create"
           ? await dataset.activate(prepared, signal, agent, expectedAuthorityRevision)
           : await collection.activate(prepared, signal, agent, displace, expectedAuthorityRevision);
-      // The approval has committed; a lost mark only costs a day's app arrival.
-      try {
-        workSummary?.markApp(dayKey(Date.now()), agent ? "agent" : "person", candidate.appRoot);
-      } catch (error) {
-        console.warn("[desktop] work summary mark:", error);
-      }
       onPublicationChanged?.();
       return result;
     },
@@ -199,12 +195,12 @@ export function createLocalApps(
             : {}),
           versionId,
         })),
-    /** Only the window turns the switch; counting starts with the next full day. */
+    /** Only the window turns the switch. */
     setWorkSummary(appRoot: string, on: boolean) {
       const active = store.list(appRoot).find((value) => value.active);
       if (!workSummary || !active?.candidate.workSummary)
         throw new Error("This app doesn't ask for the daily work summary. Review it again.");
-      workSummary.setSwitch(appRoot, on, active.authorityRevision, nextDay(dayKey(Date.now())));
+      workSummary.setSwitch(appRoot, on, active.authorityRevision, Date.now());
       onPublicationChanged?.();
     },
     /** Confirmed only when no admitted response can still be saved. Repeat at the returned revision to confirm. */
@@ -243,8 +239,8 @@ export function routeLocalApps(main: LocalApps, preview: LocalApps): LocalApps {
     datasetRevisions: (id, revision) => of(id).datasetRevisions?.(id, revision) ?? null,
     subscribeDatasetChanges: (id, revision, onWake) =>
       of(id).subscribeDatasetChanges?.(id, revision, onWake) ?? (() => {}),
-    workSummary: (id, revision, after) =>
-      preview.has(id) ? null : (main.workSummary?.(id, revision, after) ?? null),
+    workSummary: (id, revision) =>
+      preview.has(id) ? null : (main.workSummary?.(id, revision) ?? null),
     setWorkSummary: (appRoot, on) => main.setWorkSummary(appRoot, on),
     ...(main.localBudget ? { localBudget: main.localBudget } : {}),
     activate: (prepared, signal, agent, expectedAuthorityRevision) =>
