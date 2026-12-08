@@ -25,6 +25,23 @@ const drift = (state: string) => `(() => {
 
 const startLine = `document.querySelector(".island-start")?.textContent ?? null`;
 
+// Play and Add approve the island as dohc ships it, so neither Review app nor its button ever shows.
+function watchForReview(page: Page) {
+  const seen = { review: false };
+  const check = async () => {
+    seen.review ||= await page
+      .evaluate(
+        () =>
+          !!document.querySelector('[data-testid="app-publication-dialog"]') ||
+          [...document.querySelectorAll("button")].some(
+            (button) => button.textContent === "Review and open app",
+          ),
+      )
+      .catch(() => false);
+  };
+  return { seen, check };
+}
+
 function inIsland({ app }: Awaited<ReturnType<typeof launchDesktopApp>>, script: string) {
   return app.evaluate(async ({ webContents }, script) => {
     const guest = webContents
@@ -36,7 +53,7 @@ function inIsland({ app }: Awaited<ReturnType<typeof launchDesktopApp>>, script:
   }, script);
 }
 
-test("Play Workshop Island makes a new workspace, reviews the app, and the first key press reaches the island", async () => {
+test("Play Workshop Island makes a new workspace, opens the island without a review, and the first key press reaches the island", async () => {
   test.setTimeout(240_000);
   const workspace = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
@@ -59,39 +76,34 @@ test("Play Workshop Island makes a new workspace, reviews the app, and the first
     await page.evaluate(() => delete document.documentElement.dataset.theme);
     await page.emulateMedia({ reducedMotion: null });
 
+    const review = watchForReview(page);
     const pressed = Date.now();
     await card.getByRole("button", { name: "Play Workshop Island" }).click();
-    const publication = page.getByTestId("app-publication-dialog");
-    const approve = publication.getByTestId("staged-app-approve");
-    await expect(approve).toHaveText("Approve and open", { timeout: 120_000 });
-    await expect(approve).toBeEnabled();
-    const reviewShown = Date.now();
-    await shoot(page, "workshop-island-review");
-    await stat(join(workspace.baseDir, "dohc", "Personal", "workshop-island", "app.publish.json"));
-
-    const approved = Date.now();
-    await approve.click();
-    await expect(publication).toBeHidden();
     // The app runs in its own guest; its page is the srcdoc frame inside it.
     const inApp = (script: string) => inIsland(desktop!, script);
     // The first frame: the canvas has drawn something other than clear pixels.
     await expect
       .poll(
-        () =>
-          inApp(`(() => {
+        async () => {
+          await review.check();
+          return inApp(`(() => {
             const canvas = document.querySelector("canvas.island-canvas");
             if (!canvas || !canvas.width || !canvas.height) return false;
             const pixel = canvas.getContext("2d").getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data;
             return pixel[3] !== 0;
-          })()`).catch(() => false),
+          })()`).catch(() => false);
+        },
         { timeout: 120_000, intervals: [25] },
       )
       .toBe(true);
     const firstFrame = Date.now();
     test.info().annotations.push({
       type: "timing",
-      description: `Play to review ${reviewShown - pressed} ms; Approve to first frame ${firstFrame - approved} ms`,
+      description: `Play to first frame ${firstFrame - pressed} ms`,
     });
+    expect(review.seen.review).toBe(false);
+    await stat(join(workspace.baseDir, "dohc", "Personal", "workshop-island", "app.publish.json"));
+    await shoot(page, "workshop-island-first-frame");
     // The canvas paints its night before the island's lines arrive; the prompt waits for them.
     await expect.poll(() => inApp(startLine), { timeout: 30_000 }).toBe("Press any key");
 
@@ -108,7 +120,7 @@ test("Play Workshop Island makes a new workspace, reviews the app, and the first
 });
 
 for (const theme of ["light", "dark"] as const) {
-  test(`Add Workshop Island opens the app and its review in an existing workspace (${theme})`, async () => {
+  test(`Add Workshop Island opens the island without a review in an existing workspace (${theme})`, async () => {
     test.setTimeout(240_000);
     const workspace = await createTempWorkspace();
     let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
@@ -126,19 +138,21 @@ for (const theme of ["light", "dark"] as const) {
       const add = page.getByRole("menuitem", { name: "Add Workshop Island" });
       await expect(add).toBeVisible();
       await shoot(page, `workshop-island-add-menu-${theme}`);
+      const review = watchForReview(page);
       await add.click();
-      const publication = page.getByTestId("app-publication-dialog");
-      const approve = publication.getByTestId("staged-app-approve");
-      await expect(approve).toHaveText("Approve and open", { timeout: 120_000 });
       // An app's tab carries its folder's name.
       await expect(page.getByRole("tab", { name: /workshop-island/ })).toBeVisible();
       await stat(join(workspace.rootPath, "workshop-island", "app.publish.json"));
-      await shoot(page, `workshop-island-add-review-${theme}`);
-      await approve.click();
-      await expect(publication).toBeHidden();
       await expect
-        .poll(() => inIsland(desktop!, startLine).catch(() => null), { timeout: 120_000 })
+        .poll(
+          async () => {
+            await review.check();
+            return inIsland(desktop!, startLine).catch(() => null);
+          },
+          { timeout: 120_000, intervals: [25] },
+        )
         .toBe("Press any key");
+      expect(review.seen.review).toBe(false);
       await expect(actions).toHaveCount(0);
       await shoot(page, `workshop-island-added-${theme}`);
     } finally {

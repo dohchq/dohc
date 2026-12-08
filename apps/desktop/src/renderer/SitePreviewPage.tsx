@@ -173,6 +173,8 @@ export function SitePreviewPage(props: {
   // Opens Review app once the app loads, as after Play Workshop Island.
   reviewOnOpen?: boolean;
   onReviewOnOpenShown?: () => void;
+  // dohc is approving the app, as after Play Workshop Island, so the tab waits to open it.
+  approving?: boolean;
 }) {
   const versionPending = props.versionPending ?? false;
   const versionId = props.version?.id ?? "main";
@@ -776,7 +778,7 @@ export function SitePreviewPage(props: {
     workspaceId: props.workspaceId,
     appRoot: props.siteRoot,
     versionId,
-    enabled: needsPublication && !versionPending,
+    enabled: needsPublication && !versionPending && !props.approving,
     visible: props.visible ?? true,
     focused: props.focused ?? false,
     focusRequest: props.focusRequest ?? 0,
