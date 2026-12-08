@@ -1047,6 +1047,9 @@ const LISTED_CAPABILITIES = {
     "Make a new workspace in a new folder with Workshop Island in it.",
   ),
   "workspace.example.add": capability("Add Workshop Island to the active workspace."),
+  "workspace.example.approve": capability(
+    "Approve the active workspace's Workshop Island when it is the copy dohc ships.",
+  ),
   "workspace.name.suggest": capability(
     "Suggest a new workspace's folder name that is free in a location dohc offered.",
   ),

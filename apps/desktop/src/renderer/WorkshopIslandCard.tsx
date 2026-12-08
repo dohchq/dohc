@@ -45,8 +45,8 @@ export function WorkshopIslandCard(props: { onWorkspaceReady: (workspace: Worksp
             Workshop Island
           </h2>
           <p className="m-0 text-[12px] leading-5 text-muted">
-            A short game in a new workspace. You play it with a Collection, its History, and app
-            review.
+            A short game in a new workspace, approved and ready to play. You play it with a
+            Collection, its History, and app review.
           </p>
         </div>
         {error ? (

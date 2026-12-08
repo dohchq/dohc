@@ -979,10 +979,12 @@ function WorkspaceShell(props: {
   const [workspaceAppsOpen, setWorkspaceAppsOpen] = useState(false);
   // The folder a Member app was just promoted into: its app page opens Review app for Workspace members.
   const [promotedApp, setPromotedApp] = useState<string | null>(null);
+  // Play or Add's island: its tab opens, waits while dohc approves it, then runs or opens Review app.
   const [seededApp, setSeededApp] = useState<{
     root: string;
     open: boolean;
     review: boolean;
+    approving: boolean;
   } | null>(null);
   // The New collection dialog: null = closed, otherwise the folder to
   // create inside ("" = workspace root).
@@ -4810,11 +4812,22 @@ function WorkspaceShell(props: {
     (siteRoot: string) => openPathWithHeading(siteTabPath(siteRoot)),
     [openPathWithHeading],
   );
+  const approveSeeded = useCallback(async () => {
+    if (workspaceAdmission.superseded) return;
+    const approved = await bridge()
+      .approveWorkshopIsland({ workspaceId })
+      .catch(() => false);
+    if (workspaceAdmission.superseded) return;
+    retryCollectionsList(); // An approval refused partway may still have made the Collection.
+    setSeededApp((seeded) => seeded && { ...seeded, approving: false, review: !approved });
+  }, [retryCollectionsList, workspaceAdmission, workspaceId]);
   useEffect(() => {
     if (!workbenchRestored || !seededApp?.open) return;
     openAppTab(seededApp.root);
+    // Runs once per Play or Add: `open` is false before this effect can run again.
     setSeededApp({ ...seededApp, open: false });
-  }, [openAppTab, seededApp, workbenchRestored]);
+    if (seededApp.approving) void approveSeeded();
+  }, [approveSeeded, openAppTab, seededApp, workbenchRestored]);
   // An app's notices: one row per tab and kind, which a later success takes back.
   const appNotices = useMemo<AppViewNotices>(
     () => ({
@@ -5117,7 +5130,8 @@ function WorkspaceShell(props: {
     () =>
       bridge().onWorkspaceActivated((next, file, message, seeded) => {
         if (next.workspaceId !== workspaceId) return;
-        if (seeded !== undefined) setSeededApp({ root: seeded, open: true, review: true });
+        if (seeded !== undefined)
+          setSeededApp({ root: seeded, open: true, review: false, approving: true });
         if (file !== undefined) setOpenedFromOs((files) => [...files, file]);
         if (message !== undefined) setOpenedFromLink(workLinkTarget(message));
       }),
@@ -7635,7 +7649,7 @@ function WorkspaceShell(props: {
       try {
         await bridge().addWorkshopIsland({ workspaceId });
         if (!workspaceAdmission.superseded)
-          setSeededApp({ root: ISLAND_APP_ROOT, open: true, review: true });
+          setSeededApp({ root: ISLAND_APP_ROOT, open: true, review: false, approving: true });
       } catch (error) {
         if (!workspaceAdmission.superseded)
           reportShellError("dohc could not add Workshop Island.", error, () => void addIsland());
@@ -11327,6 +11341,9 @@ function WorkspaceShell(props: {
                                         onReviewForMembersOpened={() => setPromotedApp(null)}
                                         reviewOnOpen={
                                           seededApp?.review === true && seededApp.root === siteRoot
+                                        }
+                                        approving={
+                                          seededApp?.root === siteRoot && seededApp.approving
                                         }
                                         onReviewOnOpenShown={() =>
                                           setSeededApp(

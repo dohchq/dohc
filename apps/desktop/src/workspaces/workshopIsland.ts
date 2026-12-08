@@ -1,7 +1,21 @@
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  rmdir,
+  stat,
+} from "node:fs/promises";
 import { join } from "node:path";
+import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
+import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { DEFAULT_WORKSPACE_FOLDER_NAME, ISLAND_APP_ROOT } from "../ipc/bridgeContract";
+import type { StagedAppProposal } from "./localStagedApps";
 import { cloudSyncFolderCancelledError } from "./cloudSyncFolder";
 import {
   FOLDER_CHANGED,
@@ -42,6 +56,38 @@ export async function seedExample(source: string, target: string): Promise<void>
     else if (entry.isFile()) await copyFile(from, to, constants.COPYFILE_EXCL);
   }
 }
+
+/** Why a staged island is not the one dohc ships, or is already approved here, or undefined. */
+export const islandChange =
+  (exampleRoot: string) =>
+  async (proposal: StagedAppProposal, approvals: readonly { active: boolean }[]) => {
+    if (approvals.some((approval) => approval.active)) return "it is already approved";
+    // The file seedExample copied to `path`, read now.
+    const shipped = (path: string) =>
+      path.startsWith(`${ISLAND_APP_ROOT}/`) && !path.endsWith(".test.mts")
+        ? readFile(join(exampleRoot, path.slice(ISLAND_APP_ROOT.length + 1))).catch(() => null)
+        : null;
+    for (const file of proposal.app.candidate.inputs) {
+      const bytes = await shipped(file.path);
+      if (!bytes || createHash("sha256").update(bytes).digest("hex") !== file.sha256)
+        return `${file.path} differs from the shipped island`;
+    }
+    const [step, ...others] = proposal.collections;
+    if (step?.action !== "create" || others.length > 0) return "its Collection already exists";
+    const text = async (path: string) => (await shipped(path))?.toString("utf8") ?? "";
+    const descriptorPath = `${ISLAND_APP_ROOT}/dataset.json`;
+    const definition = parseDatasetDefinition(JSON.parse(await text(descriptorPath)), {
+      descriptorPath,
+    });
+    const revision = describeDatasetRevision({
+      definition,
+      revision: 1,
+      schemaSql: await text(definition.schemaPath),
+      operationSource: await text(definition.operationsPath),
+    });
+    if (step.targetRevisionSha256 !== revision.revisionSha256)
+      return "its Collection differs from the shipped island";
+  };
 
 export async function addWorkshopIsland(source: string, root: string, assertCurrent: () => void) {
   await stat(join(source, "app.publish.json"));

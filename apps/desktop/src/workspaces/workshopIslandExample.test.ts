@@ -5,6 +5,7 @@ import { afterEach, expect, it } from "vitest";
 import { compileClosedApp } from "./closedAppCompiler";
 import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
 import { createLocalStagedApps, WORK_SUMMARY_WINDOW_ONLY } from "./localStagedApps";
+import { islandChange } from "./workshopIsland";
 import { readLocalStateFrom } from "./workspaceLocalState";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
@@ -62,7 +63,7 @@ interface Row {
   values: Record<string, unknown>;
 }
 
-it("stages Workshop Island, and its grant lets the app move, rewrite, read bottles and bring crates but not write things", async () => {
+async function islandWorkspace() {
   const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-workshop-island-"));
   roots.push(workspaceRoot);
   await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
@@ -81,7 +82,13 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, read bottl
     assertCurrent() {},
     compile: compileClosedApp,
     preflightCreate: (input) => host.preflightCreate(input),
-    tryApprovedArtifacts: async () => null,
+    tryApprovedArtifacts: async (datasetId) => {
+      try {
+        return host.approvedArtifacts(datasetId);
+      } catch {
+        return null;
+      }
+    },
     prepareCreate: (input) => host.prepare(input),
     approveCreate: (input) => host.approve(input),
     discardCreate: (id) => host.discard(id),
@@ -97,7 +104,58 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, read bottl
         }),
       ),
   });
+  return { host, staged };
+}
 
+it("approves the island as dohc ships it, and refuses a changed copy, an existing Collection, or an active approval", async () => {
+  const { host, staged } = await islandWorkspace();
+  const signal = new AbortController().signal;
+  const stage = async (change?: [path: string, text: string]) => {
+    const files = await exampleFiles();
+    if (change) files.set(`workshop-island/${change[0]}`, change[1]);
+    return staged.stage({
+      appRoot: "workshop-island",
+      deferredWrites: [],
+      adapter: sourceCaptureAdapter(files),
+      signal,
+    });
+  };
+  const approve = (
+    summary: Awaited<ReturnType<typeof stage>>,
+    approvals: readonly { active: boolean }[] = host.apps.list("workshop-island", "main"),
+  ) =>
+    staged.approve({
+      stageId: summary.stageId,
+      reviewDigest: summary.reviewDigest,
+      signal,
+      fromWindow: true,
+      refuse: (proposal) => islandChange(EXAMPLE_ROOT)(proposal, approvals),
+    });
+  const world = await readFile(join(EXAMPLE_ROOT, "world.json"), "utf8");
+  const operations = await readFile(join(EXAMPLE_ROOT, "operations.js"), "utf8");
+
+  await expect(approve(await stage(["world.json", world + "\n"]))).rejects.toThrow(
+    "workshop-island/world.json differs from the shipped island",
+  );
+  await expect(approve(await stage(["operations.js", operations + "\n"]))).rejects.toThrow(
+    "its Collection differs from the shipped island",
+  );
+  await expect(approve(await stage(), [{ active: true }])).rejects.toThrow(
+    "it is already approved",
+  );
+  // A refusal approves nothing and leaves the stage for Review app.
+  expect(host.apps.list("workshop-island", "main")).toEqual([]);
+  expect(await staged.list("workshop-island")).toHaveLength(1);
+
+  const approved = await approve(await stage());
+  expect(approved.collectionsApplied).toMatchObject([{ action: "create", revision: 1 }]);
+  expect(host.apps.list("workshop-island", "main")).toMatchObject([{ active: true }]);
+  // The island's Collection now exists, so a second copy goes to Review app even with no approval here.
+  await expect(approve(await stage(), [])).rejects.toThrow("its Collection already exists");
+});
+
+it("stages Workshop Island, and its grant lets the app move, rewrite, read bottles and bring crates but not write things", async () => {
+  const { host, staged } = await islandWorkspace();
   const signal = new AbortController().signal;
   const summary = await staged.stage({
     appRoot: "workshop-island",

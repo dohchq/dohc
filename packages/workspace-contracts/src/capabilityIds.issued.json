@@ -368,6 +368,7 @@
   "work.reference.describe",
   "work.reference.make",
   "workspace.example.add",
+  "workspace.example.approve",
   "workspace.example.create",
   "workspace.example.offer.read",
   "workspace.list",

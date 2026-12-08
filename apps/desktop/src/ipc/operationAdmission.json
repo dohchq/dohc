@@ -192,6 +192,7 @@
   "desktop:workshop-island-offered": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "workshopIslandIpc.withActiveWorkspace" }, "capability": "workspace.example.offer.read" },
   "desktop:play-workshop-island": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "workspace.example.create" },
   "desktop:add-workshop-island": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "workspace.example.add" },
+  "desktop:approve-workshop-island": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "workspace.example.approve" },
   "desktop:open-system-privacy-settings": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "device.privacy.open" },
   "desktop:check-for-updates": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "device.update.check" },
   "desktop:download-update": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "device.update.download" },

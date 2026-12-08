@@ -141,7 +141,11 @@ import {
 import { registerSystemMotionIpc } from "./ipc/systemMotionIpc";
 import { registerWorkspaceFolderNameIpc } from "./ipc/workspaceFolderNameIpc";
 import { registerWorkshopIslandIpc } from "./ipc/workshopIslandIpc";
-import { addWorkshopIsland, createWorkshopIslandPlay } from "./workspaces/workshopIsland";
+import {
+  addWorkshopIsland,
+  createWorkshopIslandPlay,
+  islandChange,
+} from "./workspaces/workshopIsland";
 import { registerSystemPrivacySettingsIpc } from "./ipc/systemPrivacySettingsIpc";
 import { createWindowIpc } from "./ipc/windowIpc";
 import {
@@ -11244,6 +11248,13 @@ function registerIpcHandlers(): void {
       await addWorkshopIsland(islandExampleRoot, rootPath, () => operation.assertCurrent());
       notifyRenderer({ workspaceId, paths: [ISLAND_APP_ROOT], pathSetChanged: true });
     },
+    approve: (operation, event) =>
+      localPublication.approveUnless(
+        ISLAND_APP_ROOT,
+        String(event.sender.id),
+        operation,
+        islandChange(islandExampleRoot),
+      ),
     play: createWorkshopIslandPlay<IpcMainInvokeEvent>({
       exampleRoot: islandExampleRoot,
       baseFolder: () => defaultWorkspaceRoot(effectiveHome()),
