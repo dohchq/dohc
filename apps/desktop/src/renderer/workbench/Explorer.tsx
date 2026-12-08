@@ -1103,13 +1103,20 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       }),
     [workspaceId],
   );
+  // Keep app folders visible in Files whenever Apps discovery has not settled
+  // for this workspace, so a loading or failed Apps read never strands them.
+  const appsReadyForWorkspace =
+    props.apps === undefined ||
+    (props.apps.state.status === "ready" && props.apps.state.workspaceId === workspaceId);
   const backingRoots = useMemo(() => {
     const roots = new Set<string>();
     const add = (path: string | null | undefined) => {
       if (path && path !== "." && path !== "") roots.add(path);
     };
     for (const folder of props.collectionFolders) add(folder);
-    if (props.appFolders) for (const folder of props.appFolders) add(folder);
+    if (appsReadyForWorkspace && props.appFolders) {
+      for (const folder of props.appFolders) add(folder);
+    }
     if (props.dataCollections) {
       for (const collection of props.dataCollections) {
         add(collection.datasetPath ? dirnameOf(collection.datasetPath) : null);
@@ -1117,7 +1124,13 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     }
     if (props.chatFolders) for (const folder of props.chatFolders) add(folder);
     return roots;
-  }, [props.appFolders, props.chatFolders, props.collectionFolders, props.dataCollections]);
+  }, [
+    appsReadyForWorkspace,
+    props.appFolders,
+    props.chatFolders,
+    props.collectionFolders,
+    props.dataCollections,
+  ]);
   const backingRootsRef = useRef(backingRoots);
   backingRootsRef.current = backingRoots;
   const backingFilter = useMemo(
