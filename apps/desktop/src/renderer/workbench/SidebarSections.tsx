@@ -248,7 +248,11 @@ export function PinnedSection(props: {
   );
 }
 
-function SectionActions(props: { label: string; testId: string; items: readonly MenuEntry[] }) {
+export function SectionActions(props: {
+  label: string;
+  testId: string;
+  items: readonly MenuEntry[];
+}) {
   const [open, setOpen] = useState(false);
   return (
     <Menu

@@ -5,7 +5,6 @@ import { launchDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  openExplorerHome,
   openWorkspaceFromFirstRun,
   trustOpenWorkspace,
 } from "./helpers/workspace";
@@ -367,11 +366,10 @@ for (const theme of ["light", "dark"] as const) {
       const { page } = desktop;
       await openWorkspaceFromFirstRun(page, workspace);
       await trustOpenWorkspace(desktop);
-      await openExplorerHome(page);
       await page.evaluate((value) => {
         document.documentElement.dataset.theme = value;
       }, theme);
-      const actions = page.getByRole("button", { name: "Apps actions" });
+      const actions = page.getByRole("button", { name: "Workspace actions" });
       await actions.click();
       const add = page.getByRole("menuitem", { name: "Add Workshop Island" });
       await expect(add).toBeVisible();

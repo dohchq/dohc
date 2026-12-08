@@ -170,7 +170,9 @@ describe("the workspace's Apps read", () => {
     const onLookup = vi.fn();
     const seen: WorkspaceApps[] = [];
     const refetch = deferred<{ sites: SitePackageInfo[] }>();
-    const view = render(<Harness enabled={false} onLookup={onLookup} onApps={(a) => seen.push(a)} />);
+    const view = render(
+      <Harness enabled={false} onLookup={onLookup} onApps={(a) => seen.push(a)} />,
+    );
     expect(onLookup).toHaveBeenLastCalledWith("unknown");
     view.rerender(<Harness onLookup={onLookup} onApps={(a) => seen.push(a)} />);
     expect(onLookup).toHaveBeenLastCalledWith("pending");

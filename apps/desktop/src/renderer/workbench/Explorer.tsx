@@ -67,13 +67,14 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import type {
-  DeleteWorkspacePathResult,
-  ExplorerMenuCommand,
-  ExplorerMenuEntry,
-  ExplorerMenuSurface,
-  MoveWorkspacePathResult,
-  WorkspaceFileEntry,
+import {
+  ISLAND_APP_ROOT,
+  type DeleteWorkspacePathResult,
+  type ExplorerMenuCommand,
+  type ExplorerMenuEntry,
+  type ExplorerMenuSurface,
+  type MoveWorkspacePathResult,
+  type WorkspaceFileEntry,
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import type { DraftFlush } from "../useAutosavedTextDraft";
@@ -111,7 +112,7 @@ import {
   type HomeLookup,
   type HomeRowModel,
 } from "./explorerHomeModel";
-import { CollectionsBand, PinnedSection, SidebarNav } from "./SidebarSections";
+import { CollectionsBand, PinnedSection, SectionActions, SidebarNav } from "./SidebarSections";
 import { TARGET_FLASH_MS } from "./landOnMessage";
 import { ipcErrorMessage } from "../ipcError";
 import { fileManagerName } from "../../workspaces/explorerMenu";
@@ -3140,6 +3141,17 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     );
   }
 
+  const addIsland = props.apps?.onAddWorkshopIsland;
+  const islandName = (path: string) => path.toLowerCase() === ISLAND_APP_ROOT;
+  const workspaceActions =
+    addIsland &&
+    props.listed &&
+    !props.shareView &&
+    !projected.files.some(({ path }) => islandName(path)) &&
+    !projected.folders.some(islandName)
+      ? [{ id: "add-workshop-island", label: "Add Workshop Island", onSelect: addIsland }]
+      : null;
+
   const empty = renderItems.length === 0;
   const onOpenSharing =
     props.hideSharing || (props.shareView && !props.shareView.membership)
@@ -3212,6 +3224,13 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
               >
                 <FolderPlus size={13} aria-hidden />
               </SectionActionButton>
+            ) : null}
+            {!searching && workspaceActions ? (
+              <SectionActions
+                label="Workspace actions"
+                testId="explorer-workspace-actions"
+                items={workspaceActions}
+              />
             ) : null}
           </div>
         </header>
