@@ -129,13 +129,15 @@ function setup(
       paste(prefix);
     }
     const target = textbox.querySelector("p")!;
-    const existing = target.firstChild;
+    // Pasted punctuation sits in its own element, so type after the last text.
+    const existing = target.lastChild;
     if (existing && existing.nodeType === Node.TEXT_NODE) {
       existing.textContent = (existing.textContent ?? "") + triggerChar;
       setCaretAt(existing, existing.textContent.length);
     } else {
       const created = document.createTextNode(triggerChar);
-      target.replaceChildren(created);
+      if (target.textContent) target.append(created);
+      else target.replaceChildren(created);
       setCaretAt(created, created.textContent!.length);
     }
     void paragraph;
@@ -577,7 +579,7 @@ describe("mountLiveBodyEditor", () => {
 });
 
 describe("mountLiveBodyEditor on a note in format 2", () => {
-  function sequenceNote(markdown: string, options: { editable?: boolean } = {}) {
+  function sequenceNote(markdown: string, options: { editable?: boolean; doc?: Y.Doc } = {}) {
     const ctx = setup(markdown, options);
     const stored = new Y.Doc();
     Y.applyUpdate(stored, Y.encodeStateAsUpdate(ctx.doc));
@@ -637,6 +639,64 @@ describe("mountLiveBodyEditor on a note in format 2", () => {
       expect(rule.refusals.every((refusal) => refusal === undefined)).toBe(true);
     } finally {
       rule.cleanup();
+    }
+  });
+
+  it.each([undefined, "<p>rich</p>"])(
+    "writes punctuation in a pasted text of several paragraphs as text (HTML: %s)",
+    (html) => {
+      const ctx = sequenceNote("Path");
+      try {
+        ctx.setCaretAt(ctx.textbox.querySelector("p")!.firstChild!, 4);
+        ctx.paste(" C:\\Users\n\nmid a*b*c\n\nfoo_bar *end*", html);
+        expect(yDocToMarkdown(ctx.doc)).toBe(
+          "Path C:\\Users\n\nmid a&#42;b&#42;c\n\nfoo_bar &#42;end&#42;\n",
+        );
+        expect(ctx.refusals.every((refusal) => refusal === undefined)).toBe(true);
+      } finally {
+        ctx.cleanup();
+      }
+    },
+  );
+
+  it("writes punctuation in pasted paragraphs as text when the paste starts inside inline code", () => {
+    const ctx = sequenceNote("Say `xy`");
+    try {
+      ctx.setCaretAt(ctx.textbox.querySelector("code")!.firstChild!, 1);
+      ctx.paste("*z*");
+      expect(yDocToMarkdown(ctx.doc)).toBe("Say `x*z*y`\n");
+      ctx.paste("first\n\n*a*\n\nb_c_");
+      expect(yDocToMarkdown(ctx.doc)).toBe("Say `x*z*`first\n\n&#42;a&#42;\n\nb_c_`y`\n");
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it("changes a list's kind without touching the punctuation or short links it holds", () => {
+    const markdown = "- https://a.example/a_b and x_y\n";
+    const reading = { linkSpelling: true, literalPunctuation: true };
+    const ctx = sequenceNote(markdown, { doc: markdownToYDoc(markdown, reading) });
+    try {
+      ctx.setCaretAt(ctx.textbox.querySelector("li p")!.lastChild!, 2);
+      expect(ctx.editor.toggleOrderedList()).toBe(true);
+      expect(yDocToMarkdown(ctx.doc)).toBe("1. https://a.example/a_b and x_y\n");
+    } finally {
+      ctx.cleanup();
+    }
+  });
+
+  it("writes pasted plain-text punctuation as text the relay takes, and undoes it whole", () => {
+    const ctx = sequenceNote("Path");
+    try {
+      ctx.setCaretAt(ctx.textbox.querySelector("p")!.firstChild!, 4);
+      ctx.paste(" C:\\Users a*b*c");
+      expect(yDocToMarkdown(ctx.doc)).toBe("Path C:\\Users a&#42;b&#42;c\n");
+      expect(ctx.refusals.length).toBeGreaterThan(0);
+      expect(ctx.refusals.every((refusal) => refusal === undefined)).toBe(true);
+      expect(ctx.editor.undo()).toBe(true);
+      expect(yDocToMarkdown(ctx.doc)).toBe("Path\n");
+    } finally {
+      ctx.cleanup();
     }
   });
 

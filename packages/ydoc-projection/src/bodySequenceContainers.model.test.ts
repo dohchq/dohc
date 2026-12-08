@@ -1037,7 +1037,8 @@ function person(baseline: Uint8Array, who: number, oracle: Oracle, gc: boolean, 
       () => {
         if (fault === FAULT.givenWithItsChange) writeBody(doc, whole, LOCAL, LOCAL);
         else writeBody(doc, whole, LOCAL);
-        const { index, letters } = typed ?? { index: 0, letters: "" };
+        const { index, runs } = typed ?? { index: 0, runs: [] };
+        const letters = runs.map((run) => run.letters).join("");
         if (letters !== "") doc.transact(() => sequence.insert(index, letters), LOCAL);
         return between;
       },

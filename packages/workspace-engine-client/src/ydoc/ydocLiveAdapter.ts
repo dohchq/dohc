@@ -5,7 +5,7 @@ import { ydocUpdateDependsOn } from "./ydocUpdateDependencies";
 import { isWellFormedUtf16, Utf16Ledger } from "./utf16Ledger";
 import { EXCALIDRAW_SCENE_ROOTS } from "@dohc/workspace-contracts/live-documents";
 import {
-  keepsLinkSpelling,
+  keepsFileSpelling,
   markdownToYDoc,
   NoteDoesNotFitError,
   yDocToMarkdown,
@@ -262,8 +262,8 @@ export type SeedClients = {
   reshapedSeedClientId?: number | undefined;
 };
 
-// A rich document whose file keeps a link's short spelling seeds under its own client, so one
-// client never names both that seed and the one an older build makes from the same file.
+// A rich document whose file keeps a short link or escaped punctuation seeds under its own
+// client, so one client never names both that seed and the one an older build makes from it.
 function seedClientOf(clients: SeedClients, reshaped: boolean): number {
   const id = reshaped ? clients.reshapedSeedClientId : clients.seedClientId;
   if (!validClient(id))
@@ -280,12 +280,13 @@ export interface LargeSeedReading {
 }
 
 /**
- * A file's seed keeps its short links, under the client for the shape it takes. Reading the file
- * to choose is part of the build, so a relay that builds seeds in an isolated process reads it there.
+ * A file's seed keeps its short links and escaped punctuation, under the client for the shape it
+ * takes. Reading the file to choose is part of the build, so a relay that builds seeds in an
+ * isolated process reads it there.
  */
 export function buildRichdocSeed(markdown: string, clients: SeedClients): Uint8Array {
-  const clientID = seedClientOf(clients, keepsLinkSpelling(markdown));
-  const doc = markdownToYDoc(markdown, { clientID, linkSpelling: true });
+  const clientID = seedClientOf(clients, keepsFileSpelling(markdown));
+  const doc = markdownToYDoc(markdown, { clientID, linkSpelling: true, literalPunctuation: true });
   try {
     let projection: string | undefined;
     try {

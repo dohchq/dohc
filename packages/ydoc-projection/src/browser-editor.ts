@@ -35,6 +35,7 @@ import { findWrapping } from "@tiptap/pm/transform";
 import { EditorView } from "@tiptap/pm/view";
 import type * as Y from "yjs";
 import { caretBeforeRemoteChanges } from "./caretBeforeRemoteChanges.js";
+import { literalPunctuationPlugin } from "./literalPunctuationPlugin.js";
 import {
   bodySequencePlugin,
   createBodySequenceHistory,
@@ -595,6 +596,7 @@ export function mountLiveBodyEditor(
           ...(input.unwritten ? { unwritten: input.unwritten } : {}),
         }),
         caretBeforeRemoteChanges(input.doc),
+        literalPunctuationPlugin(),
         buildMarkdownInputRules(schema, input.canEdit),
         keymap(formattingKeymap),
         keymap(baseKeymap),
@@ -704,9 +706,12 @@ export function mountLiveBodyEditor(
       const nodes = blocks.map((block) =>
         block.length > 0 ? paragraphType.create(null, schema.text(block)) : paragraphType.create(),
       );
-      view.dispatch(
-        view.state.tr.replaceSelection(new Slice(Fragment.fromArray(nodes), 1, 1)).scrollIntoView(),
-      );
+      // As ProseMirror does with a paste it reads as plain text, so the plugins see it.
+      let slice = new Slice(Fragment.fromArray(nodes), 1, 1);
+      view.someProp("transformPasted", (transform) => {
+        slice = transform(slice, view, true);
+      });
+      view.dispatch(view.state.tr.replaceSelection(slice).scrollIntoView());
       return true;
     },
     handleDOMEvents: {

@@ -205,7 +205,11 @@ describe("raw HTML in a browser", () => {
       );
       await waitFor(() => expect(onPendingUndoConsumed).toHaveBeenCalledWith(1));
       const restored = canonical
-        .nodeFromJSON(readingLinkSpelling(true, () => parseRichdocMarkdown(restoredText)))
+        .nodeFromJSON(
+          readingLinkSpelling(true, () =>
+            parseRichdocMarkdown(restoredText, undefined, undefined, true),
+          ),
+        )
         .toJSON();
       expect(editor.getJSON()).toEqual(restored);
       view.rerender(
@@ -220,7 +224,11 @@ describe("raw HTML in a browser", () => {
       });
       expect(editor.getJSON()).toEqual(
         canonical
-          .nodeFromJSON(readingLinkSpelling(true, () => parseRichdocMarkdown(undoText)))
+          .nodeFromJSON(
+            readingLinkSpelling(true, () =>
+              parseRichdocMarkdown(undoText, undefined, undefined, true),
+            ),
+          )
           .toJSON(),
       );
       const materialize = onDirty.mock.calls.at(-1)?.[0];

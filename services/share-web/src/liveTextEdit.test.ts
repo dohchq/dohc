@@ -83,7 +83,8 @@ it.each(["**bold** plain", "**bold** plain **tail**"])(
 );
 
 describe("a format-2 note", () => {
-  const note = (markdown: string) => markdownToYDoc(markdown);
+  const note = (markdown: string) =>
+    markdownToYDoc(markdown, { linkSpelling: true, literalPunctuation: true });
   /** Replaces in the note, and checks each change it makes as the relay checks a page's edit. */
   function replaced(
     markdown: string,
@@ -145,6 +146,20 @@ describe("a format-2 note", () => {
   ])("replaces %s and keeps its marks", (_, markdown, find, replacement, expected) => {
     expect(replaced(markdown, find, replacement)).toBe(expected);
   });
+
+  it.each([
+    ["across where typed punctuation starts", "Say a&#42;b now", "a*b", "x_y", "Say x_y now\n"],
+    ["with punctuation", "Hello world", "world", "2*3 *x*", "Hello 2*3 &#42;x&#42;\n"],
+    ["in code with punctuation", "Run `a` now", "a", "*b*", "Run `*b*` now\n"],
+    ["in a code block with punctuation", "~~~\nlet a\n~~~", "a", "*b*", "```\nlet *b*\n```\n"],
+  ])("replaces text %s and keeps it as text", (_, markdown, find, replacement, expected) => {
+    const after = replaced(markdown, find, replacement);
+    expect(after).toBe(expected);
+    expect(yDocToMarkdown(note(after))).toBe(after);
+  });
+
+  it("refuses a match across formatting beside typed punctuation", () =>
+    refused("Say a&#42;**b** now", "a*b", "c", /crosses formatting/));
 
   it("replaces text in a code block", () => {
     const after = replaced("~~~\nlet a = 1\n~~~", "a = 1", "b = 2");

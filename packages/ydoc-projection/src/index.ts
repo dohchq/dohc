@@ -13,7 +13,7 @@ export {
   getDohcYDocFrontmatter,
   getDohcYDocMeta,
   getDohcYDocPlainText,
-  keepsLinkSpelling,
+  keepsFileSpelling,
   markdownToYDoc,
   NoteDoesNotFitError,
   parseRichdocMarkdown,

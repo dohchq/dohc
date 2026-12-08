@@ -13,6 +13,7 @@ import {
   storedMarkAttrs,
   writeBody,
 } from "@dohc/ydoc-projection/body-sequence-writer";
+import { LITERAL_PUNCTUATION, literalRuns } from "@dohc/ydoc-projection/literal-punctuation";
 
 const NOT_ONCE =
   "The text must occur exactly once in a single text block. Read the live document before retrying.";
@@ -52,14 +53,31 @@ export function replaceLiveText(doc: Y.Doc, find: string, replacement: string): 
     doc.getMap(BODY_CONTAINERS_FIELD),
   ).reading();
   const pos = positionOf(reading, index);
-  const shown = pos < 0 ? null : reading.doc.resolve(pos).nodeAfter;
   const last = find.length - 1;
-  if (!shown?.isText || shown.nodeSize <= last || positionOf(reading, index + last) !== pos + last)
-    throw new Error(CROSSES);
+  if (pos < 0 || positionOf(reading, index + last) !== pos + last) throw new Error(CROSSES);
+  // The match may cross where punctuation typed as text starts or ends, but no other formatting.
+  const literal = schema.marks[LITERAL_PUNCTUATION]!;
+  let real: typeof reading.doc.marks | undefined;
+  reading.doc.nodesBetween(pos, pos + find.length, (node) => {
+    if (!node.isInline) return true;
+    const marks = node.isText ? literal.removeFromSet(node.marks) : null;
+    const differs = (seen: typeof marks & {}) =>
+      seen.length !== marks!.length || seen.some((mark, at) => !mark.eq(marks![at]!));
+    if (!marks || (real && differs(real))) throw new Error(CROSSES);
+    real = marks;
+    return false;
+  });
   const marks = Object.fromEntries(
-    shown.marks.map((mark) => [mark.type.name, storedMarkAttrs(mark.type.name, mark.attrs)]),
+    real!.map((mark) => [mark.type.name, storedMarkAttrs(mark.type.name, mark.attrs)]),
   );
-  const change = replaceLetters(schema, doc, at, offset, find.length, replacement, marks);
+  const parent = reading.doc.resolve(pos).parent;
+  const marksLiteral =
+    parent.type.allowsMarkType(literal) && !real!.some((mark) => mark.type.spec.code);
+  const runs = literalRuns(replacement).map((run) => ({
+    letters: run.text,
+    marks: run.literal && marksLiteral ? { ...marks, [LITERAL_PUNCTUATION]: {} } : marks,
+  }));
+  const change = replaceLetters(schema, doc, at, offset, find.length, runs);
   if (!change) throw new Error(NOT_ONCE);
   writeBody(doc, change, null);
 }

@@ -881,8 +881,9 @@ export const LITERAL_PUNCTUATION = "literalPunctuation";
 const DohcLiteralPunctuation = Mark.create({
   name: LITERAL_PUNCTUATION,
   inclusive: false,
-  parseHTML: () => [],
-  renderHTML: () => ["span", 0],
+  // Copied text carries the mark in its HTML, so pasting it keeps the punctuation as text.
+  parseHTML: () => [{ tag: "span[data-literal-punctuation]" }],
+  renderHTML: () => ["span", { "data-literal-punctuation": "" }, 0],
 });
 
 // Obsidian/Pandoc TeX math. Inline `$...$` and block `$$...$$` (single- or

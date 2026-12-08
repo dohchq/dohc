@@ -22,6 +22,7 @@
     "./frontmatter-map": "./src/frontmatter-map.ts",
     "./live-journal-validation": "./src/live-journal-validation.ts",
     "./image-src": "./src/image-src.ts",
+    "./literal-punctuation": "./src/literalPunctuationPlugin.ts",
     "./lossy-markdown": "./src/lossy-markdown.ts",
     "./markdown-extensions": "./src/dohc-markdown-extensions.ts",
     "./list-markdown": "./src/list-markdown.ts",

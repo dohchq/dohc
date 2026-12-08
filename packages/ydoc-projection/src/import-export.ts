@@ -705,12 +705,18 @@ export function markdownToYDoc(markdown: string, options: NewNoteOptions = {}): 
   return doc;
 }
 
-/** Whether a file's note keeps a link's short spelling, which gives its seed another client. */
-export function keepsLinkSpelling(markdown: string): boolean {
+/**
+ * Whether a file's note keeps a link's short spelling or punctuation written as text, which gives
+ * its seed another client.
+ */
+export function keepsFileSpelling(markdown: string): boolean {
   const { body } = parseFrontmatter(markdown, markdown.includes("\r\n"));
   const keeps = (node: JSONContent): boolean =>
-    !!node.marks?.some((mark) => mark.attrs?.spelling) || !!node.content?.some(keeps);
-  return keeps(readingLinkSpelling(true, () => parseRichdocMarkdown(body)));
+    !!node.marks?.some((mark) => mark.attrs?.spelling || mark.type === LITERAL_PUNCTUATION) ||
+    !!node.content?.some(keeps);
+  return keeps(
+    readingLinkSpelling(true, () => parseRichdocMarkdown(body, undefined, undefined, true)),
+  );
 }
 
 /**

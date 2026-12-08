@@ -87,6 +87,13 @@ it("does not flag a note dohc wrote, with or without its final newline", () => {
   expect(isLossyMarkdown(`${written.replaceAll("\n", "\r\n")}\r\n`)).toBe(false);
 });
 
+it.each(["Paths a&#42;b&#42;c C:\\Users foo_bar\n", "&#42;so&#42; and &#95;so&#95;\n"])(
+  "does not flag punctuation dohc saved as text: %j",
+  (markdown) => {
+    expect(isLossyMarkdown(markdown)).toBe(false);
+  },
+);
+
 it("does not flag a respelling that keeps the meaning", () => {
   expect(isLossyMarkdown("Title\n=====\n\n* one\n* two\n\n_emphasis_\n")).toBe(false);
 });
