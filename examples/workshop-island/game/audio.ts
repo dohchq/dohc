@@ -35,6 +35,7 @@ export type Sfx =
   | "crossing"
   | "beacon-lit"
   | "beacon-aim"
+  | "west-reply"
   | "dawn"
   | "grey-dawn"
   | "parcel"
@@ -1233,6 +1234,25 @@ const SOUNDS: Readonly<Record<Sfx, (c: Cue) => void>> = {
     k.bell(c.out, at + 0.08, mtof(81), 0.1, 1.8);
     k.bell(c.out, at + 0.1, mtof(88), 0.035, 1.2);
   },
+  // Wren's reply from the west: a distant horn and bell on each mark of the W, three times, in step with the west
+  // light (REPLY in render.ts).
+  "west-reply": (c) => {
+    const { k, t } = c;
+    c.duck(10.8);
+    const soft = k.filter(c.out, "lowpass", 1400, 0.7);
+    const pulses: readonly (readonly [number, number, readonly number[]])[] = [
+      [0, 0.28, [62, 69]],
+      [0.6, 0.85, [62, 66, 74]],
+      [1.8, 0.85, [62, 69, 74, 78]],
+    ];
+    for (const cycle of [0, 3.6, 7.2])
+      for (const [offset, len, notes] of pulses) {
+        const at = t + cycle + offset;
+        for (const midi of notes)
+          k.tone(soft, at, { type: "triangle", f: mtof(midi), a: 0.03, d: len, peak: 0.055 });
+        k.bell(c.out, at, mtof(notes.at(-1)! + 12), 0.045, len + 0.45);
+      }
+  },
   // The ending: a long swell on the suspended chord that finally lets go.
   dawn: (c) => {
     const { k, t } = c;
@@ -1365,6 +1385,7 @@ const GAP: Readonly<Partial<Record<Sfx, number>>> = {
   crossing: 0.6,
   "beacon-lit": 2,
   "beacon-aim": 1.2,
+  "west-reply": 10,
   dawn: 6,
   "grey-dawn": 4,
 };

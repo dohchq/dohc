@@ -204,6 +204,18 @@ body {
   left: 12px;
 }
 
+/* A sheet's pieces can outgrow a short pane: the list scrolls, clear of the caption, and Close stays in view. */
+.island-chart {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - 100px);
+}
+
+.island-chart ol {
+  min-height: 0;
+  overflow-y: auto;
+}
+
 /* On a narrow window, open rules would cover the middle of the view; they sit low instead, above the caption. */
 @media (max-width: 520px) {
   .island-bottle:has(details[open]) {
@@ -213,7 +225,6 @@ body {
   /* The view puts the chart's board below this card; a short pane keeps room for it above the caption. */
   .island-chart {
     max-height: calc(100% - 270px);
-    overflow-y: auto;
   }
 }
 

@@ -1,7 +1,7 @@
 import { nextReaction } from "./laws.ts";
 import type { Island } from "./progress.ts";
 import { ON_LAND, type Thing } from "./types.ts";
-import { FLAGS, LAND, SHORES, kindOf, type Flag } from "./world.ts";
+import { FLAGS, FLOORS, LAND, SHORES, kindOf, type Flag } from "./world.ts";
 
 // After the bottles, crates: one puzzle each, made by hand. A crate washes up on the visitor's shore. Carried up onto
 // land, it opens: its pieces land where it says, and its count starts. Once its goal holds on a settled island, the
@@ -22,24 +22,53 @@ export interface Crate {
   // What it brings, in line order, and the flags each piece must have for the crate to work as made. Keep in step
   // with PIECES in operations.js; the example's test checks both.
   readonly pieces: readonly (readonly [word: string, where: string, flags: readonly Flag[]])[];
-  // The gull has to be fed, or it takes what the crate needs.
-  readonly fed: boolean;
+  // What the gull has to be when it opens: fed, or it takes what the crate needs; hungry, or it won't take what the
+  // crate gives it; or either.
+  readonly gull: Gull;
   // What the goal asks of its pieces: which piece, what it must be called, and where it must be, if anywhere. Keep in
   // step with GOALS in operations.js, which checks it again when the crate is kept.
   readonly goal: readonly (readonly [piece: number, name: string, area: Area])[];
+  // A piece that stays on the map once the rest are put away, until the next crate comes in. Keep in step with STAYS
+  // in operations.js.
+  readonly stays?: number;
 }
 
-export type Area = "shore" | "ledge" | "hearth" | "";
+export type Gull = "fed" | "hungry" | "";
+// Crate 6 ends chapter one; crate 12, chapter two.
+export const CHAPTER = 6;
+export const chapterEnd = (kept: number) => kept === CHAPTER || kept === CRATES.length;
+
+export type Area = "shore" | "ledge" | "hearth" | "strait-floor" | "";
 export const AREAS: Readonly<Record<Area, readonly string[] | null>> = {
   shore: SHORES,
   ledge: ["ledge"],
   hearth: ["hearth"],
+  "strait-floor": FLOORS.filter((floor) => floor !== "bay-floor"),
   "": null,
 };
 
+// Pieces packed alike are alike: the goal holds if each of its entries fits a different piece packed as that entry's
+// piece was, in any order. Keep in step with keep in operations.js.
+export function matches(
+  crate: Crate,
+  fits: (piece: number, name: string, area: Area) => boolean,
+  used: readonly number[] = [],
+): boolean {
+  const entry = crate.goal[used.length];
+  if (!entry) return true;
+  const [index, name, area] = entry;
+  return crate.pieces.some(
+    ([word], piece) =>
+      word === crate.pieces[index]![0] &&
+      !used.includes(piece) &&
+      fits(piece, name, area) &&
+      matches(crate, fits, [...used, piece]),
+  );
+}
+
 export function holds(island: Island, crate: Crate, pieces: readonly (Thing | undefined)[]) {
-  return crate.goal.every(([index, name, area]) => {
-    const thing = pieces[index];
+  return matches(crate, (piece, name, area) => {
+    const thing = pieces[piece];
     const places = AREAS[area];
     return (
       !!thing &&
@@ -57,14 +86,14 @@ export const CRATES: readonly Crate[] = [
       ["nest", "nest", ["burns"]],
       ["map", "nest", ["burns"]],
     ],
-    fed: false,
+    gull: "",
     goal: [[1, "map", "shore"]],
   },
   {
     text: "Bring the coin home from the ledge.",
     par: 2,
     pieces: [["coin", "ledge", ["shiny"]]],
-    fed: true,
+    gull: "fed",
     goal: [[0, "coin", "shore"]],
   },
   {
@@ -76,7 +105,7 @@ export const CRATES: readonly Crate[] = [
       ["coin", "nest", ["shiny"]],
       ["nest", "nest", ["burns"]],
     ],
-    fed: true,
+    gull: "fed",
     goal: [
       [0, "ash", ""],
       [1, "ash", ""],
@@ -87,7 +116,7 @@ export const CRATES: readonly Crate[] = [
     text: "Pay the gull. Put the coin on Gull Rock.",
     par: 1,
     pieces: [["coin", "beacon", ["shiny"]]],
-    fed: true,
+    gull: "fed",
     goal: [[0, "coin", "ledge"]],
   },
   {
@@ -97,7 +126,7 @@ export const CRATES: readonly Crate[] = [
       ["plank", "hearth", ["floats", "burns"]],
       ["map", "shelf", ["burns"]],
     ],
-    fed: false,
+    gull: "",
     goal: [
       [0, "embers", "hearth"],
       [1, "map", ""],
@@ -111,11 +140,86 @@ export const CRATES: readonly Crate[] = [
       ["nest", "nest", ["burns"]],
       ["map", "nest", ["burns"]],
     ],
-    fed: false,
+    gull: "",
     goal: [
       [0, "map", "shore"],
       [2, "ash", ""],
     ],
+  },
+  // Chapter two: each crate's first idea is a law learned in chapter one, and here it costs one change over par.
+  {
+    text: "Get the letter out. Keep the nest.",
+    par: 2,
+    pieces: [
+      ["letter", "nest", ["burns"]],
+      ["nest", "nest", ["burns"]],
+    ],
+    gull: "",
+    goal: [
+      [0, "map", "shore"],
+      [1, "nest", ""],
+    ],
+  },
+  {
+    text: "Pay the gull one coin. Bring the other home.",
+    par: 2,
+    pieces: [
+      ["coin", "nest", ["shiny"]],
+      ["coin", "nest", ["shiny"]],
+      ["fish", "nest", ["tasty"]],
+      ["nest", "nest", ["burns"]],
+    ],
+    gull: "hungry",
+    goal: [
+      [0, "coin", "shore"],
+      [1, "coin", "ledge"],
+    ],
+  },
+  {
+    text: "Again: pay the gull one coin, and bring the other home.",
+    par: 2,
+    pieces: [
+      ["coin", "nest", ["shiny"]],
+      ["coin", "nest", ["shiny"]],
+      ["bread", "nest", ["burns", "tasty"]],
+      ["nest", "nest", ["burns"]],
+    ],
+    gull: "hungry",
+    goal: [
+      [0, "coin", "shore"],
+      [1, "coin", "ledge"],
+    ],
+  },
+  {
+    text: "Pay the gull the coin.",
+    par: 2,
+    pieces: [
+      ["coin", "nest", ["shiny"]],
+      ["fish", "nest", ["tasty"]],
+      ["nest", "nest", ["burns"]],
+      ["fish", "ledge", ["tasty"]],
+    ],
+    gull: "hungry",
+    goal: [[0, "coin", "ledge"]],
+  },
+  {
+    text: "Sink the lens in the strait.",
+    par: 2,
+    pieces: [["anchor", "bay-floor", ["heavy"]]],
+    gull: "",
+    goal: [[0, "lens", "strait-floor"]],
+  },
+  {
+    text: "Put the signal torch on Gull Rock.",
+    par: 2,
+    pieces: [
+      ["torch", "barrel", ["hot"]],
+      ["fish", "ledge", ["tasty"]],
+    ],
+    gull: "",
+    goal: [[0, "fire", "ledge"]],
+    // Lit on Gull Rock, for the west light to answer.
+    stays: 0,
   },
 ];
 
@@ -146,6 +250,8 @@ export interface Crates {
   readonly out: Opened | null;
   readonly crate: Crate | null;
   readonly open: boolean;
+  // The shut crate is in the visitor's hands.
+  readonly carried: boolean;
   // What keeps a crate on land shut, in the keeper's words.
   readonly blocked: string | null;
   readonly next: CrateCall | null;
@@ -184,8 +290,11 @@ export function blocked(island: Island, crate: Crate, box?: Thing): string | nul
     return `This crate packed a ${word} the old way. world.json says otherwise now. Put it back, and it opens.`;
   if (crate.pieces.some(([, where]) => where === "nest") && island.at("nest").length)
     return "The crate wants the nest. Something's in it.";
-  if (crate.fed && !island.at("ledge").some((thing) => island.is(thing, "tasty")))
+  const fed = island.at("ledge").some((thing) => kindOf(island.world, thing.word).flags.tasty);
+  if (crate.gull === "fed" && !fed)
     return "The gull's hungry. It'd take what's in here. Feed it first.";
+  if (crate.gull === "hungry" && fed)
+    return "The gull's fed. It wouldn't take what's in here. Write over its food on the ledge first.";
   // Each crate lands settled: nothing where it unpacks may act on what it brings.
   const landed = crate.pieces.map(([word, where], index) => ({
     line: 100_000 + index,
@@ -215,11 +324,12 @@ export function crates(
   const open = !!out && out.since !== null;
   let stop: string | null = null;
   let next: CrateCall | null = null;
-  // The last kept crate's pieces still on the map: its keep's beat hasn't finished. A deleted line doesn't wait.
+  // The last kept crate's pieces still on the map, but for one that stays: its keep's beat hasn't finished. A deleted
+  // line doesn't wait.
   const done = kept.at(-1);
-  const unstowed = done?.pieces.some((line) => {
+  const unstowed = done?.pieces.some((line, piece) => {
     const where = island.line(line)?.where;
-    return where !== undefined && where !== "kept";
+    return piece !== CRATES[done.crate - 1]?.stays && where !== undefined && where !== "kept";
   });
   if (out && crate && open) {
     // world.json changed since it opened, or it was opened past a piece world.json reads another way.
@@ -242,5 +352,6 @@ export function crates(
   } else if (!out && done && unstowed) next = { op: "stow", crate: done.crate };
   else if (bottlesRead && rows.length < CRATES.length)
     next = { op: "tide", crate: rows.length + 1 };
-  return { kept, out, crate, open, blocked: stop, next };
+  const carried = !!out && !open && island.line(out.line)?.where === "pack";
+  return { kept, out, crate, open, carried, blocked: stop, next };
 }
