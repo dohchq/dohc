@@ -585,11 +585,11 @@ function drawWestLight(
     const span = rock.x - x;
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
-    const beam = ctx.createLinearGradient(x, y, rock.x + 12, rock.y);
-    beam.addColorStop(0, "rgba(255,244,200,0.75)");
-    beam.addColorStop(0.55, "rgba(255,226,150,0.38)");
-    beam.addColorStop(1, "rgba(255,214,130,0)");
-    ctx.fillStyle = beam;
+    const ray = ctx.createLinearGradient(x, y, rock.x + 12, rock.y);
+    ray.addColorStop(0, "rgba(255,244,200,0.75)");
+    ray.addColorStop(0.55, "rgba(255,226,150,0.38)");
+    ray.addColorStop(1, "rgba(255,214,130,0)");
+    ctx.fillStyle = ray;
     ctx.beginPath();
     ctx.moveTo(x, y - 1.5);
     ctx.lineTo(rock.x + 12, rock.y - 11);

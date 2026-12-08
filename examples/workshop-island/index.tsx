@@ -1162,7 +1162,7 @@ function App() {
     if (!g) return;
     const kept = ui.current.crates?.kept.length ?? 0;
     ui.current.westFrom = g.now;
-    // Wren's reply frames the light and Gull Rock together, so the beam between them is on screen at any width.
+    // Wren's reply frames the light and Gull Rock together, so the light between them is on screen at any width.
     ui.current.focus = {
       x: kept === CRATES.length ? (WEST_LIGHT.x + SPOT_TILES.ledge.x * TILE + 8) / 2 : WEST_LIGHT.x,
       y: WEST_LIGHT.y,
