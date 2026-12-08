@@ -83,3 +83,57 @@ function materializeTree(node: BuilderTreeNode): TreeNode {
     children,
   };
 }
+
+// True when `path` is one of `roots` or lives inside one of them.
+export function isHiddenByRoots(path: string, roots: ReadonlySet<string>): boolean {
+  if (roots.size === 0 || path === "" || path === ".") return false;
+  if (roots.has(path)) return true;
+  for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
+    if (roots.has(path.slice(0, slash))) return true;
+  }
+  return false;
+}
+
+// Filters files and folders owned by first-class sidebar objects (Apps,
+// Collections, and Chat Groups) out of the default Files tree. Container
+// folders (such as `apps/`) are pruned only when all their descendants were
+// hidden backing folders; plain empty folders stay visible.
+export function filterBackingFolders(
+  files: ReadonlyArray<FileRow>,
+  folders: ReadonlyArray<FolderInput>,
+  backingRoots: ReadonlySet<string>,
+): { files: FileRow[]; folders: FolderInput[]; hiddenCount: number } {
+  if (backingRoots.size === 0) {
+    return { files: [...files], folders: [...folders], hiddenCount: 0 };
+  }
+  const visibleFiles: FileRow[] = [];
+  for (const file of files) {
+    if (!isHiddenByRoots(file.path, backingRoots)) visibleFiles.push(file);
+  }
+  const backingAncestors = new Set<string>();
+  for (const root of backingRoots) {
+    for (let slash = root.indexOf("/"); slash !== -1; slash = root.indexOf("/", slash + 1)) {
+      backingAncestors.add(root.slice(0, slash));
+    }
+  }
+  const keptNonAncestorFolders: string[] = [];
+  const candidateAncestors: string[] = [];
+  for (const folder of folders) {
+    if (isHiddenByRoots(folder, backingRoots)) continue;
+    if (backingAncestors.has(folder)) candidateAncestors.push(folder);
+    else keptNonAncestorFolders.push(folder);
+  }
+  const hasVisibleDescendant = (dir: string) => {
+    const prefix = `${dir}/`;
+    return (
+      visibleFiles.some((f) => f.path.startsWith(prefix)) ||
+      keptNonAncestorFolders.some((f) => f.startsWith(prefix))
+    );
+  };
+  const visibleFolders = [
+    ...keptNonAncestorFolders,
+    ...candidateAncestors.filter(hasVisibleDescendant),
+  ];
+  const hiddenCount = files.length - visibleFiles.length + (folders.length - visibleFolders.length);
+  return { files: visibleFiles, folders: visibleFolders, hiddenCount };
+}

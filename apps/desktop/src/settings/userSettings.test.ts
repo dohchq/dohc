@@ -76,7 +76,7 @@ describe("desktop user settings model", () => {
       profile: {},
       agents: {},
       allowDirectMessageTools: false,
-      chats: { openIn: "tab" },
+      chats: { openIn: "side-pane" },
       sidebar: DEFAULT_SIDEBAR_SETTINGS,
       privacy: DEFAULT_PRIVACY_SETTINGS,
       apps: DEFAULT_APPS_SETTINGS,
@@ -633,19 +633,16 @@ describe("desktop user settings store", () => {
       source: "stored",
     });
 
-    await writeFile(
-      path,
-      JSON.stringify({ ...settings, chats: { openIn: "side-pane", width: 400 } }),
-    );
+    await writeFile(path, JSON.stringify({ ...settings, chats: { openIn: "tab", width: 400 } }));
     expect(await readUserSettingsFile(root)).toMatchObject({
-      settings: { chats: { openIn: "side-pane" } },
+      settings: { chats: { openIn: "tab" } },
       source: "stored",
       ignored: [{ key: "chats.width", reason: "unknown" }],
     });
 
     await writeFile(path, JSON.stringify({ ...settings, chats: { openIn: "window" } }));
     expect(await readUserSettingsFile(root)).toMatchObject({
-      settings: { chats: { openIn: "tab" } },
+      settings: { chats: { openIn: "side-pane" } },
       source: "stored",
       ignored: [{ key: "chats.openIn", reason: "invalid" }],
     });

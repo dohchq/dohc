@@ -132,6 +132,7 @@ function contextFor(facts: AccessFacts) {
 function Access(props: {
   workspaceId?: string;
   path?: string;
+  versionId?: string | null;
   open?: boolean;
   facts?: AccessFacts;
   sharing?: boolean;
@@ -146,7 +147,11 @@ function Access(props: {
   return (
     <AboutAccess
       workspaceId={props.workspaceId ?? "workspace-a"}
-      subject={{ kind: "path", path: props.path ?? "docs/plan.md" }}
+      subject={{
+        kind: "path",
+        path: props.path ?? "docs/plan.md",
+        versionId: props.versionId ?? null,
+      }}
       expanded={open}
       onToggle={() => setOpen((current) => !current)}
       notices={notices}
@@ -433,6 +438,30 @@ describe("About Access", () => {
     await userEvent.setup().click(within(failed).getByText("Try again"));
     await screen.findByTestId("about-access-empty");
     expect(notices.clear).toHaveBeenLastCalledWith("about-access:file:docs/plan.md");
+  });
+
+  it("queries the viewed versionId for path access and re-reads when switching versions", async () => {
+    bridgeMock.getObjectAccess.mockResolvedValueOnce(answer()).mockResolvedValueOnce(
+      answer({
+        ref: { kind: "path", path: "docs/plan.md", versionId: "v-draft" },
+        rows: [share({ recipientEmail: "draft@example.com" })],
+      }),
+    );
+    const { rerender } = render(<Access versionId={null} />);
+    await screen.findByTestId("about-access-empty");
+    expect(bridgeMock.getObjectAccess).toHaveBeenLastCalledWith({
+      workspaceId: "workspace-a",
+      ref: { kind: "path", path: "docs/plan.md", versionId: null },
+    });
+
+    rerender(<Access versionId="v-draft" />);
+    expect((await screen.findByTestId("about-access-row")).textContent).toContain(
+      "draft@example.com",
+    );
+    expect(bridgeMock.getObjectAccess).toHaveBeenLastCalledWith({
+      workspaceId: "workspace-a",
+      ref: { kind: "path", path: "docs/plan.md", versionId: "v-draft" },
+    });
   });
 
   it("neither reports nor clears when workspace A's read fails after the switch to B", async () => {

@@ -3250,6 +3250,7 @@ export const ListChatUnreadResult = z.object({
       agentId: z.string().min(1).optional(),
       unreadCount: z.number().int().min(0),
       title: z.string().min(1).max(CHAT_CHANNEL_NAME_MAX).optional(),
+      folderPath: PATH_STRING.optional(),
       activeRun: z.boolean().optional(),
     }),
   ),

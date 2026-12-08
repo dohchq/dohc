@@ -77,6 +77,7 @@ describe("Explorer collection folders", () => {
       ],
     });
     render(<Explorer {...props} />);
+    fireEvent.click(screen.getByTestId("sidebar-toggle-backing-folders"));
     for (const path of ["notes.md", "tasks", "site", "rooms", "archive"]) {
       const row = treeRow(path);
       fireEvent.mouseDown(row, { button: 1 });
@@ -343,6 +344,7 @@ describe("Explorer collection folders", () => {
   it("opens the collection on a row click instead of toggling the folder", () => {
     const props = explorerProps();
     render(<Explorer {...props} />);
+    fireEvent.click(screen.getByTestId("sidebar-toggle-backing-folders"));
 
     fireEvent.click(treeRow("tasks"));
 
@@ -354,6 +356,7 @@ describe("Explorer collection folders", () => {
   it("still toggles a collection folder from its chevron", () => {
     const props = explorerProps();
     render(<Explorer {...props} />);
+    fireEvent.click(screen.getByTestId("sidebar-toggle-backing-folders"));
 
     fireEvent.click(within(treeRow("tasks")).getByTestId("tree-row-chevron"));
 
@@ -367,6 +370,7 @@ describe("Explorer collection folders", () => {
   ])("opens the collection with %s instead of toggling the folder", (_label, key) => {
     const props = explorerProps();
     render(<Explorer {...props} />);
+    fireEvent.click(screen.getByTestId("sidebar-toggle-backing-folders"));
     const row = treeRow("tasks");
 
     // The click gives the row the tree's internal focus; clear its open so

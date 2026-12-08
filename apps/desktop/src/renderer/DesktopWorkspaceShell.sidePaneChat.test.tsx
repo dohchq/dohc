@@ -132,25 +132,27 @@ it("preserves unsent drafts with one live host across tab <-> side-pane handoffs
   const sidePanel = await screen.findByTestId("side-panel");
   const tripRow = await within(sidePanel).findByTestId("explorer-chat-row");
 
-  // Default chats.openIn ("tab") opens an editor tab; type an unsent draft.
+  // Default chats.openIn ("side-pane") opens in the right pane; type an unsent draft.
   await user.click(tripRow);
-  const tabInput = await screen.findByLabelText("Tab chat draft");
-  fireEvent.change(tabInput, { target: { value: "Book flights tomorrow" } });
-  expect(screen.queryByTestId("mock-side-pane-chat")).toBeNull();
-
-  // Context menu -> Open beside closes the tab and moves the live host to AboutRail with the draft.
-  fireEvent.contextMenu(tripRow);
-  await user.click(await screen.findByRole("menuitem", { name: "Open beside" }));
   const sideInput = (await screen.findByLabelText("Side pane chat draft")) as HTMLInputElement;
-  expect(sideInput.value).toBe("Book flights tomorrow");
+  fireEvent.change(sideInput, { target: { value: "Book flights tomorrow" } });
   expect(screen.queryByTestId("mock-tab-chat")).toBeNull();
 
-  // Edit the draft in the side pane, then promote back to a tab via the rail header control.
-  fireEvent.change(sideInput, { target: { value: "Book flights tomorrow at 9" } });
+  // Promote to an editor tab via the rail header control while keeping the draft.
   await user.click(screen.getByRole("button", { name: "Open in tab" }));
-  const restoredTabInput = (await screen.findByLabelText("Tab chat draft")) as HTMLInputElement;
-  expect(restoredTabInput.value).toBe("Book flights tomorrow at 9");
+  const tabInput = (await screen.findByLabelText("Tab chat draft")) as HTMLInputElement;
+  expect(tabInput.value).toBe("Book flights tomorrow");
   expect(screen.queryByTestId("mock-side-pane-chat")).toBeNull();
+
+  // Edit the draft in the tab, then move back to the side pane via context menu -> Open beside.
+  fireEvent.change(tabInput, { target: { value: "Book flights tomorrow at 9" } });
+  fireEvent.contextMenu(tripRow);
+  await user.click(await screen.findByRole("menuitem", { name: "Open beside" }));
+  const restoredSideInput = (await screen.findByLabelText(
+    "Side pane chat draft",
+  )) as HTMLInputElement;
+  expect(restoredSideInput.value).toBe("Book flights tomorrow at 9");
+  expect(screen.queryByTestId("mock-tab-chat")).toBeNull();
 });
 
 it("opens an owner app's source entry file beside the app in a split group", async () => {
@@ -640,4 +642,215 @@ it("reports share-URL lookup failures with Try again without blocking another vi
   );
   expect(tripAttempts).toBe(2);
   expect(screen.queryByTestId("workspace-shell-error")).toBeNull();
+});
+
+it("does not copy a Main publication share link when previewing another version of an app", async () => {
+  const tripTab = siteTabPath("apps/trip");
+  const bridge = makeBridge(
+    Promise.resolve({
+      ...STORED_STATE,
+      aboutVisible: false,
+      editorGroups: [{ id: "primary", tabs: [tripTab], activeTab: tripTab, size: 1 }],
+    }),
+  );
+  bridge.cloudStatus = vi.fn(async () => ({
+    connected: true,
+    settled: true,
+    email: "ice@example.com",
+    sessionKey: "session-ice",
+    workspaceServerUrl: "https://relay.example.com",
+    workspaceSynced: true,
+    workspaceSyncConnected: true,
+  })) as never;
+  bridge.listWorkspaceVersions = vi.fn(async () => ({
+    versions: [
+      { id: "main", name: "Main", kind: "main" as const, createdAtMs: 1, canMergeIntoMain: false },
+      {
+        id: "v-draft",
+        name: "Draft",
+        kind: "named" as const,
+        createdAtMs: 2,
+        canMergeIntoMain: true,
+        madeFromVersionId: "main",
+      },
+    ],
+    activeVersionId: "v-draft",
+  }));
+  const site: SitePackageInfo = {
+    root: "apps/trip",
+    title: "Trip App",
+    kind: "static",
+    confidence: "high",
+    entryPath: "apps/trip/index.html",
+    configPath: null,
+    packagePath: null,
+    packageManager: null,
+    scripts: {},
+    configuredScripts: {},
+    configuredPreviewMode: null,
+    configuredBuildOutput: null,
+    buildOutputs: [],
+    sourceFiles: ["apps/trip/index.html"],
+    shareManifest: { ok: true, manifest: { entryPath: "apps/trip/index.html", assets: [] } },
+    diagnostics: [],
+    authority: { kind: "workspace" },
+  };
+  bridge.listSites = vi.fn(async () => ({ sites: [site] }));
+  const listRelayShareLinks = vi.fn(async () => ({
+    links: [
+      {
+        shareId: "share-main",
+        grantId: "grant-main",
+        status: "active" as const,
+        revokedAtMs: null,
+        access: "view" as const,
+        url: "https://share.dohc.app/s/main-only",
+        // Link belongs to Main (null), not the active "v-draft" version.
+        selector: { paths: ["apps/trip"], versionId: null },
+      },
+    ],
+    nextCursor: null,
+  }));
+  Object.assign(bridge, {
+    getSitePackage: vi.fn(async () => site),
+    onLocalAppsChanged: vi.fn(() => () => undefined),
+    startSitePreview: vi.fn(async () => ({
+      workspaceId: WORKSPACE.workspaceId,
+      siteRoot: "apps/trip",
+      mode: "static" as const,
+      url: "http://127.0.0.1:41236/",
+      generation: 1,
+      logs: [],
+    })),
+    stopSitePreview: vi.fn(async () => undefined),
+    onSitePreviewReplaced: vi.fn(() => () => undefined),
+    getSitePreviewLogs: vi.fn(async () => ({ logs: [] })),
+    publishOwnerApp: vi.fn(async (req: { action: string }) =>
+      req.action === "list"
+        ? {
+            kind: "listed" as const,
+            publications: [
+              {
+                publicationId: "c".repeat(64),
+                appRoot: "apps/trip",
+                movedToRoot: null,
+                successorPublicationId: null,
+                manifestUnavailable: false,
+                active: true,
+                linkCurrent: true,
+                operatorTakedown: false,
+                audience: "link" as const,
+                shareId: "share-main",
+                grantId: "grant-main",
+                sourceRevision: "rev-1",
+              },
+            ],
+            nextCursor: null,
+          }
+        : { kind: "listUnavailable" },
+    ),
+    listRelayShareLinks,
+  });
+
+  renderWithSettings(bridge, DEFAULT_USER_SETTINGS);
+  await waitFor(() => expect(listRelayShareLinks).toHaveBeenCalled());
+  expect(screen.queryByTestId("site-preview-copy-share-link")).toBeNull();
+});
+
+it("omits the Page Access pill on unsynced local-only workspaces instead of showing Access unknown", async () => {
+  const bridge = makeBridge(
+    Promise.resolve({
+      ...STORED_STATE,
+      aboutVisible: false,
+      editorGroups: [{ id: "primary", tabs: ["a.md"], activeTab: "a.md", size: 1 }],
+    }),
+  );
+  bridge.cloudStatus = vi.fn(async () => ({
+    connected: false,
+    settled: true,
+    workspaceSynced: false,
+    workspaceSyncConnected: false,
+  })) as never;
+  bridge.listFileChats = vi.fn(async () => ({
+    fileObjectId: "obj-a",
+    threads: [],
+  })) as never;
+  bridge.listEngineMoments = vi.fn(async () => ({
+    moments: [
+      {
+        id: "m-local",
+        versionId: "main",
+        path: "a.md",
+        recordedAtMs: Date.now() - 60_000,
+        operation: "write" as const,
+        origin: "ydoc" as const,
+        momentOrder: 1,
+        personAuthorName: "Ice",
+      },
+    ],
+    nextCursor: null,
+  })) as never;
+  bridge.getObjectAccess = vi.fn(async () => ({
+    ref: { kind: "path" as const, path: "a.md", versionId: null },
+    rows: [],
+    visibility: "unknown" as const,
+    unknownReason: "not-listed-yet" as const,
+    coverage: { kind: "unavailable" as const, complete: false, observation: "interval" as const },
+    checkedAtMs: null,
+    freshness: "unknown" as const,
+    nextCursor: null,
+  })) as never;
+
+  renderWithSettings(bridge, DEFAULT_USER_SETTINGS);
+  // Change provenance renders, while Access is omitted on an unsynced local workspace.
+  await screen.findByTestId("page-provenance-change");
+  expect(screen.queryByTestId("page-provenance-access")).toBeNull();
+  expect(bridge.getObjectAccess).not.toHaveBeenCalled();
+});
+
+it("shows an unread indicator on the titlebar sidebar toggle when the sidebar is collapsed and lets + create a Group", async () => {
+  const bridge = makeChatBridge({
+    ...STORED_STATE,
+    sidebarVisible: false,
+    aboutVisible: false,
+    editorGroups: [{ id: "primary", tabs: ["a.md"], activeTab: "a.md", size: 1 }],
+  });
+  const createChatChannel = vi.fn(async (input: { name: string }) => ({
+    channel: {
+      id: "ch-new",
+      kind: "channel" as const,
+      name: input.name,
+      slug: "logistics",
+      folderPath: "logistics",
+      createdAtMs: 1,
+      updatedAtMs: 1,
+      threadCount: 0,
+      unreadCount: 0,
+    },
+  }));
+  Object.assign(bridge, { createChatChannel });
+  renderWithSettings(bridge, DEFAULT_USER_SETTINGS);
+
+  // Collapsed sidebar with unread Group shows unread indicator dot on titlebar toggle.
+  await waitFor(() => expect(screen.getByTestId("titlebar-primary-sidebar-unread")).toBeTruthy());
+
+  // Expanding the sidebar clears the collapsed indicator and exposes Chats + -> New Group.
+  const user = userEvent.setup();
+  await user.click(screen.getByTestId("titlebar-primary-sidebar"));
+  await waitFor(() => expect(screen.queryByTestId("titlebar-primary-sidebar-unread")).toBeNull());
+
+  const sidePanel = await screen.findByTestId("side-panel");
+  await user.click(within(sidePanel).getByTestId("explorer-chats-add"));
+  await user.click(await screen.findByTestId("explorer-chats-new-group"));
+  const nameInput = await screen.findByTestId("chats-new-channel-name");
+  await user.type(nameInput, "Logistics");
+  await user.click(screen.getByRole("button", { name: "Create Group" }));
+
+  await waitFor(() =>
+    expect(createChatChannel).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceId: WORKSPACE.workspaceId, name: "Logistics" }),
+    ),
+  );
+  const sidePaneChat = await screen.findByTestId("mock-side-pane-chat");
+  expect(sidePaneChat.getAttribute("data-tab-path")).toBe("tab://chats/channel/ch-new");
 });

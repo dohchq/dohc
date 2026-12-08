@@ -38,6 +38,7 @@ export function ShellTitlebar(props: {
   showWorkbenchMenu: (context: "status") => Promise<void>;
   restrictedMode?: { asking: boolean; onTrust: () => void };
   wb: WorkbenchState;
+  sidebarUnread?: boolean;
   toggleSidePanel: () => void;
   mutateWb: (updater: (state: WorkbenchState) => WorkbenchState) => void;
 }) {
@@ -85,6 +86,7 @@ export function ShellTitlebar(props: {
       settingsShortcut={props.settingsShortcut}
       primarySidebar={{
         visible: wb.sidebarVisible,
+        unread: props.sidebarUnread,
         onToggle: toggleSidePanel,
       }}
       aboutSidebar={{

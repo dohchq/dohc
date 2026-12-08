@@ -139,6 +139,7 @@ describe("Explorer kind glyphs", () => {
         })}
       />,
     );
+    fireEvent.click(screen.getByTestId("sidebar-toggle-backing-folders"));
     const app = treeRow("site");
     expect(app.dataset.app).toBe("true");
     expect(app.dataset.collection).toBe("true");

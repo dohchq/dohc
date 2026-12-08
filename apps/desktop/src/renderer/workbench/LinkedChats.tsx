@@ -106,6 +106,8 @@ function isWorkspaceUpdatingResponse(
 export function LinkedChatsPanel(props: {
   workspaceId: string;
   filePath: string | null;
+  // Active workspace version id (null on Main), threaded into Access.
+  versionId?: string | null;
   // The focused tab, which About is about.
   tabPath?: string | null;
   // With no file or conversation focused: whether another tab holds a file
@@ -908,7 +910,7 @@ export function LinkedChatsPanel(props: {
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-2">
         <AboutAccess
           workspaceId={workspaceId}
-          subject={{ kind: "path", path: filePath }}
+          subject={{ kind: "path", path: filePath, versionId: props.versionId ?? null }}
           expanded={sectionsOpen.access}
           onToggle={toggleSection("access")}
           toggleRef={toggles.access}

@@ -145,8 +145,10 @@ describe("collection folders", () => {
     });
     renderShell(bridge);
     const row = await waitFor(() => {
-      const row = screen.getAllByTestId("tree-row").find((entry) => entry.dataset.path === "tasks");
-      expect(row?.dataset.collection).toBe("true");
+      const row = screen
+        .getAllByTestId("collection-row")
+        .find((entry) => entry.dataset.path === "tasks");
+      expect(row).toBeTruthy();
       return row!;
     });
     fireEvent.click(row);
@@ -172,13 +174,7 @@ describe("collection folders", () => {
     });
     // The listing has the first file by now, so the same name takes the next number.
     await waitFor(() => expect(bridge.listWorkspaceFiles.mock.results.length).toBeGreaterThan(1));
-    await waitFor(() =>
-      expect(
-        screen
-          .getAllByTestId("tree-row")
-          .some((entry) => entry.dataset.path === "tasks/Plan Q4 Launch.md") || files.length === 1,
-      ).toBe(true),
-    );
+    await waitFor(() => expect(files).toHaveLength(1));
     await saveRow("Plan: Q4/Launch");
     await waitFor(() => expect(bridge.createCollectionRecord).toHaveBeenCalledTimes(2));
     expect(bridge.createCollectionRecord.mock.calls[1]![0].name).toBe("Plan Q4 Launch 2");
@@ -216,8 +212,10 @@ describe("collection folders", () => {
     });
     render();
     const row = await waitFor(() => {
-      const row = screen.getAllByTestId("tree-row").find((entry) => entry.dataset.path === "tasks");
-      expect(row?.dataset.collection).toBe("true");
+      const row = screen
+        .getAllByTestId("collection-row")
+        .find((entry) => entry.dataset.path === "tasks");
+      expect(row).toBeTruthy();
       return row!;
     });
     fireEvent.click(row);
@@ -633,9 +631,9 @@ describe("collection folders", () => {
 
     const row = await waitFor(() => {
       const candidate = screen
-        .getAllByTestId("tree-row")
+        .getAllByTestId("collection-row")
         .find((entry) => entry.dataset.path === "tasks");
-      expect(candidate?.dataset.collection).toBe("true");
+      expect(candidate).toBeTruthy();
       return candidate as HTMLElement;
     });
     await user.click(row);
@@ -909,10 +907,20 @@ describe("workspace tree apps", () => {
     renderShell(bridge);
 
     const tree = await screen.findByRole("tree");
+    // Listed app lives in Apps and its backing folder is hidden from Files by default.
+    await waitFor(() =>
+      expect(
+        screen.getAllByTestId("sidebar-app-row").some((row) => row.dataset.appRoot === "trip"),
+      ).toBe(true),
+    );
+    expect(tree.querySelector('[data-path="notes.md"]')).not.toBeNull();
+    expect(tree.querySelector('[data-path="trip"]')).toBeNull();
+    expect(tree.querySelector('[data-path="trip/README.md"]')).toBeNull();
+    // Showing all folders reveals the app folder without spilling its files to root.
+    fireEvent.click(screen.getByTestId("sidebar-toggle-backing-folders"));
     await waitFor(() =>
       expect(tree.querySelector('[data-path="trip"][data-app="true"]')).not.toBeNull(),
     );
-    expect(tree.querySelector('[data-path="notes.md"]')).not.toBeNull();
     expect(tree.querySelector('[data-path="trip/README.md"]')).toBeNull();
   });
 });

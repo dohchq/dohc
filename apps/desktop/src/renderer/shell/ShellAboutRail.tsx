@@ -64,6 +64,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
   focusedTabPath: string | null;
   syncStatus: SyncStatusResult | null;
   workspaceId: string;
+  versionId?: string | null;
   activeDocumentPath: string | null;
   aboutTabOpen: boolean;
   shareView: NonNullable<WorkspaceSummary["shareView"]> | null;
@@ -102,6 +103,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
     focusedTabPath,
     syncStatus,
     workspaceId,
+    versionId,
     activeDocumentPath,
     aboutTabOpen,
     shareView,
@@ -296,6 +298,7 @@ export const ShellAboutRail = memo(function ShellAboutRail(props: {
             <LazyLinkedChatsPanel
               workspaceId={workspaceId}
               filePath={activeDocumentPath}
+              versionId={versionId}
               tabPath={focusedTabPath}
               aboutTabOpen={aboutTabOpen}
               {...(shareView

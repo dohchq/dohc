@@ -7,6 +7,7 @@ import {
   House,
   Laptop,
   MoreHorizontal,
+  Pencil,
   Pin,
   PinOff,
   Plus,
@@ -16,6 +17,7 @@ import {
 import {
   memo,
   useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
@@ -275,10 +277,19 @@ export function AppsSection(props: {
   onOpenBeside?: (tabPath: string) => void;
   onUnpin?: (pin: string) => void;
   onFolderMenu: (root: string, at: { x: number; y: number }, keyboard: boolean) => void;
+  renamingRoot?: string | null;
+  onStartRename?: (root: string) => void;
+  onCommitRename?: (root: string, name: string) => void;
+  onCancelRename?: () => void;
 }) {
   const listId = useId();
   const [expanded, setExpanded] = useState(true);
   const [menu, setMenu] = useState<LocalRowMenu | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const renameDoneRef = useRef(false);
+  const rowRefs = useRef(new Map<string, HTMLButtonElement>());
+  const pendingFocusRoot = useRef<string | null>(null);
   const detected = props.apps.state.status === "ready" ? props.apps.state.apps : [];
   const failed = props.apps.state.status === "failed";
   const rows = useMemo(() => {
@@ -286,7 +297,7 @@ export function AppsSection(props: {
     const pinnedRoots = new Set<string>();
     const pinned = props.pinnedRows.flatMap((row) => {
       const root = row.pin ? appRootFromPin(row.pin) : null;
-      if (root === null) return [];
+      if (root === null || pinnedRoots.has(root)) return [];
       pinnedRoots.add(root);
       const site = byRoot.get(root);
       const missing = Boolean(row.unavailable);
@@ -321,42 +332,111 @@ export function AppsSection(props: {
       }));
     return [...pinned, ...unpinned];
   }, [detected, props.pinnedRows]);
+
+  const renamingRoot = props.renamingRoot ?? null;
+  const renamingRow = renamingRoot ? rows.find((row) => row.root === renamingRoot) : undefined;
+  const seededRenameRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!renamingRoot) {
+      seededRenameRef.current = null;
+      return;
+    }
+    if (!renamingRow) {
+      seededRenameRef.current = null;
+      props.onCancelRename?.();
+      return;
+    }
+    if (seededRenameRef.current !== renamingRoot) {
+      seededRenameRef.current = renamingRoot;
+      renameDoneRef.current = false;
+      setRenameValue(renamingRow.label);
+    }
+  }, [props.onCancelRename, renamingRoot, renamingRow]);
+  useEffect(() => {
+    if (!renamingRoot || !renamingRow) return;
+    renameInputRef.current?.focus();
+    renameInputRef.current?.select();
+  }, [renamingRoot]);
+  useLayoutEffect(() => {
+    const target = pendingFocusRoot.current;
+    if (!target || renamingRoot === target) return;
+    pendingFocusRoot.current = null;
+    rowRefs.current.get(target)?.focus({ preventScroll: true });
+  }, [renamingRoot, rows]);
+
   if (!failed && rows.length === 0 && props.shareView) return null;
 
+  const collapsible = failed || rows.length > 0;
   const visible = expanded
     ? rows
-    : rows.filter((row) => row.pinned || (row.tabPath !== null && row.tabPath === props.activeTab));
+    : rows.filter(
+        (row) =>
+          row.pinned ||
+          row.root === renamingRoot ||
+          (row.tabPath !== null && row.tabPath === props.activeTab),
+      );
   const menuRow = menu ? rows.find((row) => row.root === menu.key) : undefined;
-  const items = menuRow
-    ? localMenuItems({
-        prefix: "sidebar-apps",
-        open: menuRow.tabPath,
-        canOpen: menuRow.tabPath !== null,
-        onOpen: () => menuRow.tabPath && props.onOpen(menuRow.tabPath),
-        onOpenBeside: props.onOpenBeside,
-        onUnpin: menuRow.pinned
-          ? () =>
-              props.onUnpin
-                ? props.onUnpin(menuRow.pin ?? siteTabPath(menuRow.root))
-                : props.apps.onSetPinned(menuRow.root, false)
-          : undefined,
-        onPin: !menuRow.pinned ? () => props.apps.onSetPinned(menuRow.root, true) : undefined,
-      })
+  const items: MenuEntry[] = menuRow
+    ? [
+        ...localMenuItems({
+          prefix: "sidebar-apps",
+          open: menuRow.tabPath,
+          canOpen: menuRow.tabPath !== null,
+          onOpen: () => menuRow.tabPath && props.onOpen(menuRow.tabPath),
+          onOpenBeside: props.onOpenBeside,
+          onUnpin: menuRow.pinned
+            ? () =>
+                props.onUnpin
+                  ? props.onUnpin(menuRow.pin ?? siteTabPath(menuRow.root))
+                  : props.apps.onSetPinned(menuRow.root, false)
+            : undefined,
+          onPin: !menuRow.pinned ? () => props.apps.onSetPinned(menuRow.root, true) : undefined,
+        }),
+        ...(props.onStartRename && !menuRow.missing && menuRow.site
+          ? ([
+              MENU_SEPARATOR,
+              {
+                id: "rename",
+                label: "Rename",
+                testId: "sidebar-apps-menu-rename",
+                icon: <Pencil size={14} aria-hidden />,
+                onSelect: () => props.onStartRename?.(menuRow.root),
+              },
+            ] satisfies MenuEntry[])
+          : []),
+      ]
     : [];
+  const finishAppRename = (row: (typeof rows)[number], commit: boolean, returnFocus = false) => {
+    if (renameDoneRef.current) return;
+    renameDoneRef.current = true;
+    if (returnFocus) pendingFocusRoot.current = row.root;
+    const trimmed = renameValue.trim();
+    if (commit && trimmed && trimmed !== row.label) {
+      props.onCommitRename?.(row.root, trimmed);
+    } else {
+      props.onCancelRename?.();
+    }
+  };
   const Chevron = expanded ? ChevronDown : ChevronRight;
   return (
     <section aria-label="Apps" data-testid="sidebar-apps" className="shrink-0 px-1 pt-1">
       <div className="group flex h-6 items-center gap-0.5 text-[12px]">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          aria-controls={listId}
-          onClick={() => setExpanded((open) => !open)}
-          className={`dohc-focus-row flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded px-1.5 text-left font-medium text-ink transition-colors ${ROW_PRESS} hover:bg-hover`}
-        >
-          <Chevron size={13} aria-hidden />
-          <span className="truncate">Apps</span>
-        </button>
+        {collapsible ? (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={listId}
+            onClick={() => setExpanded((open) => !open)}
+            className={`dohc-focus-row flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded px-1.5 text-left font-medium text-ink transition-colors ${ROW_PRESS} hover:bg-hover`}
+          >
+            <Chevron size={13} aria-hidden />
+            <span className="truncate">Apps</span>
+          </button>
+        ) : (
+          <h3 className={`m-0 flex-1 ${HEADING}`}>
+            <span className="truncate">Apps</span>
+          </h3>
+        )}
         {props.apps.onNewApp ? (
           <SectionActionButton label="New app" onClick={props.apps.onNewApp}>
             <Plus size={13} aria-hidden />
@@ -376,30 +456,11 @@ export function AppsSection(props: {
           />
         ) : null}
       </div>
-      <div id={listId} className="max-h-[168px] overflow-y-auto">
-        {failed ? <RetryRow testId="sites-failed" onRetry={props.apps.retry} /> : null}
-        {visible.map((row) => (
-          <NavRow
-            key={row.root}
-            testId="sidebar-app-row"
-            label={row.label}
-            detail={row.detail}
-            muted={row.missing}
-            data={{
-              "data-app-root": row.root,
-              ...(row.pinned ? { "data-pinned": "true" } : {}),
-              ...(row.missing ? { "data-missing": "true" } : {}),
-            }}
-            title={
-              row.missing
-                ? `${row.label}\n${row.unavailable}`
-                : row.root === "." || row.root === ""
-                  ? row.label
-                  : row.root
-            }
-            active={row.tabPath !== null && row.tabPath === props.activeTab}
-            className={`rounded-md ${ROW_PRESS}`}
-            icon={
+      {collapsible ? (
+        <div id={listId} className="max-h-[168px] overflow-y-auto">
+          {failed ? <RetryRow testId="sites-failed" onRetry={props.apps.retry} /> : null}
+          {visible.map((row) => {
+            const icon =
               row.icon && !row.missing ? (
                 <TabGlyph glyph="app" icon={row.icon} size={GLYPH_SIZE} className="text-subtle" />
               ) : (
@@ -410,31 +471,96 @@ export function AppsSection(props: {
                 >
                   {pinnedAppInitial(row.label)}
                 </span>
-              )
+              );
+            if (renamingRoot === row.root) {
+              return (
+                <div
+                  key={row.root}
+                  data-testid="sidebar-app-rename-row"
+                  className="mx-1 flex h-8 items-center gap-2 rounded-md bg-selected px-2"
+                >
+                  {icon}
+                  <input
+                    ref={renameInputRef}
+                    type="text"
+                    aria-label="New name"
+                    data-testid="sidebar-app-rename-input"
+                    value={renameValue}
+                    onChange={(event) => setRenameValue(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === "Escape") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        finishAppRename(row, event.key === "Enter", true);
+                      }
+                    }}
+                    onBlur={() => finishAppRename(row, true)}
+                    className="min-w-0 flex-1 rounded border border-line bg-bg px-1.5 py-0.5 text-[13px] text-ink focus:border-ink"
+                  />
+                </div>
+              );
             }
-            mark={row.site ? <AppMarks app={row.site} /> : null}
-            trailing={
-              row.pinned && !row.missing ? (
-                <Pin size={11} aria-hidden className="shrink-0 text-subtle" />
-              ) : null
-            }
-            onClick={() => {
-              if (row.tabPath) props.onOpen(row.tabPath);
-            }}
-            onMiddleClick={
-              row.tabPath && props.onOpenBeside
-                ? () => props.onOpenBeside!(row.tabPath!)
-                : undefined
-            }
-            menuOpen={menu?.key === row.root}
-            onMenu={(at, keyboard) =>
-              !row.missing && row.site && row.root !== "." && row.root !== ""
-                ? props.onFolderMenu(row.root, at, keyboard)
-                : setMenu({ key: row.root, at, keyboard })
-            }
-          />
-        ))}
-      </div>
+            return (
+              <NavRow
+                key={row.root}
+                testId="sidebar-app-row"
+                label={row.label}
+                detail={row.detail}
+                muted={row.missing}
+                buttonRef={(el) => {
+                  if (el) rowRefs.current.set(row.root, el);
+                  else rowRefs.current.delete(row.root);
+                }}
+                onKeyDown={
+                  props.onStartRename && !row.missing && row.site
+                    ? (event) => {
+                        if (event.key === "F2") {
+                          event.preventDefault();
+                          props.onStartRename?.(row.root);
+                        }
+                      }
+                    : undefined
+                }
+                data={{
+                  "data-app-root": row.root,
+                  ...(row.pinned ? { "data-pinned": "true" } : {}),
+                  ...(row.missing ? { "data-missing": "true" } : {}),
+                }}
+                title={
+                  row.missing
+                    ? `${row.label}\n${row.unavailable}`
+                    : row.root === "." || row.root === ""
+                      ? row.label
+                      : row.root
+                }
+                active={row.tabPath !== null && row.tabPath === props.activeTab}
+                className={`rounded-md ${ROW_PRESS}`}
+                icon={icon}
+                mark={row.site ? <AppMarks app={row.site} /> : null}
+                trailing={
+                  row.pinned && !row.missing ? (
+                    <Pin size={11} aria-hidden className="shrink-0 text-subtle" />
+                  ) : null
+                }
+                onClick={() => {
+                  if (row.tabPath) props.onOpen(row.tabPath);
+                }}
+                onMiddleClick={
+                  row.tabPath && props.onOpenBeside
+                    ? () => props.onOpenBeside!(row.tabPath!)
+                    : undefined
+                }
+                menuOpen={menu?.key === row.root}
+                onMenu={(at, keyboard) =>
+                  !row.missing && row.site && row.root !== "." && row.root !== ""
+                    ? props.onFolderMenu(row.root, at, keyboard)
+                    : setMenu({ key: row.root, at, keyboard })
+                }
+              />
+            );
+          })}
+        </div>
+      ) : null}
       {menu && menuRow && items.length > 0 ? (
         <Menu
           key={`${menu.key}:${menu.at.x}:${menu.at.y}`}

@@ -164,11 +164,9 @@ it("shows every eligible unread, running, and selected chat in the collapsed scr
   for (const name of ["Archived Group", "Hidden Group", "Removed agent"]) {
     expect(screen.queryByText(name)).toBeNull();
   }
-  const fullChats = screen.getByRole("link", { name: "Open full Chats" });
-  expect(fullChats.getAttribute("href")).toBe("tab://chats");
-  fireEvent.click(fullChats);
+  expect(screen.queryByRole("link", { name: "Open full Chats" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "All" }));
-  expect(props.onOpenAllChats).toHaveBeenCalledTimes(2);
+  expect(props.onOpenAllChats).toHaveBeenCalledTimes(1);
   fireEvent(groupRow, new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
   expect(props.onOpenChat).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
@@ -283,6 +281,40 @@ it("uses the watcher snapshot to add, rename, and clear a running chat", async (
   await act(async () => view.rerender(<Sidebar revision={3} />));
   expect(screen.queryByText("Project two")).toBeNull();
   expect(listChatUnread).toHaveBeenCalledTimes(4);
+});
+
+it("offers New Group and Add an agent from the Chats header + action", async () => {
+  directMessages();
+  const onNewGroup = vi.fn();
+  const onAddAgent = vi.fn();
+  const view = await renderSection(
+    input({
+      chats: [],
+      onNewGroup,
+      onAddAgent,
+    }),
+  );
+
+  fireEvent.click(screen.getByTestId("explorer-chats-add"));
+  fireEvent.click(await screen.findByTestId("explorer-chats-new-group"));
+  expect(onNewGroup).toHaveBeenCalledOnce();
+
+  fireEvent.click(screen.getByTestId("explorer-chats-add"));
+  fireEvent.click(await screen.findByTestId("explorer-chats-add-agent"));
+  expect(onAddAgent).toHaveBeenCalledOnce();
+
+  // Joined admin with only New Group gets a direct button instead of a one-item menu.
+  view.rerender(
+    <ExplorerChatsSection
+      {...input({
+        chats: [],
+        onNewGroup,
+      })}
+    />,
+  );
+  fireEvent.click(screen.getByTestId("explorer-chats-add"));
+  expect(onNewGroup).toHaveBeenCalledTimes(2);
+  expect(screen.queryByTestId("explorer-chats-add-menu")).toBeNull();
 });
 
 async function renderSection(props: ExplorerChatsSectionProps) {

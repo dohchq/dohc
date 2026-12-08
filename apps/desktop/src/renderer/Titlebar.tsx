@@ -61,6 +61,7 @@ type TitlebarPanelToggle = {
   visible: boolean;
   onToggle: () => void;
   onIntent?: () => void;
+  unread?: boolean;
 };
 
 // Shared by centered quick-open and the left group's available width. Below
@@ -78,17 +79,20 @@ function LayoutToggle(props: {
   label: string;
   testId: string;
   pressed: boolean;
+  unread?: boolean;
   onClick: () => void;
   onIntent?: () => void;
   Icon: typeof PanelLeft;
 }) {
+  const showUnread = Boolean(props.unread && !props.pressed);
   return (
     <button
       type="button"
       data-testid={props.testId}
+      data-unread={showUnread ? "true" : undefined}
       aria-label={props.label}
       aria-pressed={props.pressed}
-      title={props.label}
+      title={showUnread ? `${props.label} (unread chats)` : props.label}
       onPointerEnter={props.onIntent}
       onFocus={props.onIntent}
       onClick={props.onClick}
@@ -99,6 +103,13 @@ function LayoutToggle(props: {
       }`}
     >
       <props.Icon size={15} strokeWidth={1.8} aria-hidden />
+      {showUnread ? (
+        <span
+          data-testid={`${props.testId}-unread`}
+          aria-hidden
+          className="pointer-events-none absolute right-1 top-1 size-1.5 rounded-full bg-accent"
+        />
+      ) : null}
     </button>
   );
 }
@@ -455,6 +466,7 @@ export function Titlebar(props: {
                   testId="titlebar-primary-sidebar"
                   label={COMMAND_ROWS["toggle-sidebar"].label}
                   pressed={props.primarySidebar.visible}
+                  unread={props.primarySidebar.unread}
                   onClick={props.primarySidebar.onToggle}
                   onIntent={props.primarySidebar.onIntent}
                   Icon={PanelLeft}

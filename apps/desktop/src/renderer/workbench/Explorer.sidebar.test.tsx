@@ -145,7 +145,8 @@ const bridge = {
     operationId: "dohc-operation:22222222-2222-4222-8222-222222222222",
     undo: { available: true as const },
   })),
-  createWorkspaceFile: vi.fn(),
+  createWorkspaceFile: vi.fn().mockResolvedValue({}),
+  moveWorkspacePath: vi.fn(),
   readWorkspaceText: vi.fn(),
   writeWorkspaceText: vi.fn(),
 };
@@ -161,7 +162,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("the sidebar's Workspace section", () => {
+describe("the sidebar's Files section", () => {
   const empty = {
     files: [],
     folders: [],
@@ -169,7 +170,7 @@ describe("the sidebar's Workspace section", () => {
     collectionFolders: new Set<string>(),
   };
 
-  it("shows nothing under Workspace before the first listing", () => {
+  it("shows nothing under Files before the first listing", () => {
     render(<Explorer {...explorerProps({ ...empty, listed: false })} />);
 
     expect(screen.queryByText("No files yet.")).toBeNull();
@@ -179,7 +180,7 @@ describe("the sidebar's Workspace section", () => {
   it('shows "No files yet." after an empty listing', () => {
     render(<Explorer {...explorerProps(empty)} />);
 
-    const line = within(section("Workspace")).getByText("No files yet.");
+    const line = within(section("Files")).getByText("No files yet.");
     expect(line.className).toContain("text-muted");
     expect(screen.queryByRole("tree")).toBeNull();
   });
@@ -195,7 +196,7 @@ describe("the sidebar's Workspace section", () => {
     const user = userEvent.setup();
     render(<Explorer {...explorerProps(empty)} />);
 
-    await user.click(within(section("Workspace")).getByRole("button", { name: "New folder" }));
+    await user.click(within(section("Files")).getByRole("button", { name: "New folder" }));
 
     expect((await screen.findByTestId("tree-edit-input")).getAttribute("aria-label")).toBe(
       "New folder name",
@@ -203,10 +204,23 @@ describe("the sidebar's Workspace section", () => {
     expect(screen.queryByText("No files yet.")).toBeNull();
   });
 
-  it("opens an App, a Collection and a folder's one data Collection from the folder's row", () => {
-    const props = explorerProps();
+  it("hides App, Collection, and Chat Group backing folders by default and reveals them on toggle", () => {
+    const props = explorerProps({
+      folders: ["trip", "tasks", "guests", "trip-logistics", "Plans"],
+      chatFolders: new Set(["trip-logistics"]),
+    });
     render(<Explorer {...props} />);
 
+    // Backing folders are hidden in Files by default; plain folders and pages stay visible.
+    expect(screen.queryByRole("treeitem", { name: "trip" })).toBeNull();
+    expect(screen.queryByRole("treeitem", { name: "tasks" })).toBeNull();
+    expect(screen.queryByRole("treeitem", { name: "guests" })).toBeNull();
+    expect(screen.queryByRole("treeitem", { name: "trip-logistics" })).toBeNull();
+    expect(treeRow("Plans")).toBeTruthy();
+    expect(treeRow("notes.md")).toBeTruthy();
+
+    // Toggling Show all folders reveals them and keeps object-folder clicks working.
+    fireEvent.click(screen.getByTestId("sidebar-toggle-backing-folders"));
     fireEvent.click(treeRow("trip"));
     expect(props.onOpenFile).toHaveBeenCalledWith(siteTabPath("trip"));
     fireEvent.click(treeRow("tasks"));
@@ -216,6 +230,7 @@ describe("the sidebar's Workspace section", () => {
     fireEvent.click(treeRow("Plans"));
     expect(props.onToggleFolder).toHaveBeenCalledWith("Plans");
     expect(props.onToggleFolder).toHaveBeenCalledTimes(1);
+    expect(treeRow("trip-logistics")).toBeTruthy();
   });
 
   it("leads an App folder's menu with Show source and Open beside", async () => {
@@ -224,6 +239,7 @@ describe("the sidebar's Workspace section", () => {
     const props = explorerProps({ onOpenBeside });
     render(<Explorer {...props} />);
 
+    await user.click(screen.getByTestId("sidebar-toggle-backing-folders"));
     fireEvent.contextMenu(treeRow("trip"));
     const menu = await screen.findByRole("menu", { name: "trip" });
     expect(bridge.readExplorerMenu).toHaveBeenLastCalledWith(
@@ -508,9 +524,13 @@ describe("Apps", () => {
     const props = explorerProps({ onToggleSearch });
     const view = render(<Explorer {...props} />);
 
-    // Select two items in the tree, including the app folder "trip".
+    // Select two items in the tree (after showing backing folders), including "trip".
+    await user.click(screen.getByTestId("sidebar-toggle-backing-folders"));
     fireEvent.click(treeRow("notes.md"));
     fireEvent.click(treeRow("trip"), { ctrlKey: true });
+    // Hide backing folders again so Show source must auto-reveal the app folder.
+    await user.click(screen.getByTestId("sidebar-toggle-backing-folders"));
+    expect(screen.queryByRole("treeitem", { name: "trip" })).toBeNull();
 
     // Right-click "Trip" in the Apps section — must open single-item home-object menu, not multi-select.
     const tripAppRow = within(section("Apps")).getByTestId("sidebar-app-row");
@@ -529,7 +549,7 @@ describe("Apps", () => {
     await user.keyboard("{Escape}");
 
     // Open menu before Search activates, then toggle Search while the menu is open —
-    // Show source must still read current Search state and exit Search before revealing.
+    // Show source must still read current Search state, exit Search, and reveal "trip".
     fireEvent.contextMenu(within(section("Apps")).getByTestId("sidebar-app-row"));
     await waitFor(() => expect(bridge.readExplorerMenu).toHaveBeenCalledTimes(2));
     const showSource = await screen.findByTestId("explorer-menu-item-show-source");
@@ -541,7 +561,24 @@ describe("Apps", () => {
     await waitFor(() => expect(treeRow("trip").getAttribute("aria-selected")).toBe("true"));
   });
 
-  it("limits root apps ('.') to Open, Open beside, and Pin/Unpin without calling main's folder menu", async () => {
+  it("renders a non-collapsible Apps heading when a workspace has zero apps", () => {
+    render(
+      <Explorer
+        {...explorerProps({
+          apps: apps({
+            state: { status: "ready", workspaceId: "workspace-1", apps: [] },
+            onNewApp: vi.fn(),
+          }),
+        })}
+      />,
+    );
+    const appsRegion = section("Apps");
+    expect(within(appsRegion).queryByRole("button", { name: "Apps" })).toBeNull();
+    expect(within(appsRegion).getByRole("heading", { name: "Apps" })).toBeTruthy();
+    expect(within(appsRegion).getByRole("button", { name: "New app" })).toBeTruthy();
+  });
+
+  it("limits root apps ('.') to Open, Open beside, Pin/Unpin, and title Rename without calling main's folder menu", async () => {
     const user = userEvent.setup();
     const onSetPinned = vi.fn();
     const onOpenBeside = vi.fn();
@@ -564,7 +601,7 @@ describe("Apps", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Open", "Open beside", "Pin"]);
+    ).toEqual(["Open", "Open beside", "Pin", "Rename"]);
     expect(bridge.readExplorerMenu).not.toHaveBeenCalled();
     await user.click(within(menu).getByTestId("sidebar-apps-pin"));
     expect(onSetPinned).toHaveBeenCalledWith(".", true);
@@ -607,22 +644,38 @@ describe("Apps", () => {
     expect(onUnpin).toHaveBeenCalledWith(siteTabPath("apps/legacy-gone"));
   });
 
-  it("exits Search and focuses the inline rename input when Rename runs from Apps while Search is active", async () => {
+  it("renames an App's title in dohc.json from Apps menu or F2 without moving its folder", async () => {
     const user = userEvent.setup();
-    const onToggleSearch = vi.fn();
-    const props = explorerProps({ onToggleSearch });
-    const view = render(
-      <Explorer {...props} searchView={<p data-testid="search-stub">Search</p>} />,
-    );
+    const props = explorerProps();
+    render(<Explorer {...props} />);
 
+    // Menu Rename writes title to dohc.json (even with characters invalid in folder names).
     fireEvent.contextMenu(within(section("Apps")).getByTestId("sidebar-app-row"));
     await user.click(await screen.findByTestId("explorer-menu-item-rename"));
-    expect(onToggleSearch).toHaveBeenCalledOnce();
-
-    view.rerender(<Explorer {...props} searchView={null} />);
-    const input = await screen.findByTestId("tree-edit-input");
+    const input = await screen.findByTestId("sidebar-app-rename-input");
     expect(document.activeElement).toBe(input);
-    expect((input as HTMLInputElement).value).toBe("trip");
+    expect((input as HTMLInputElement).value).toBe("Trip");
+    await user.clear(input);
+    await user.type(input, "Trip Planner: Q3/Q4{Enter}");
+    await waitFor(() =>
+      expect(bridge.createWorkspaceFile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceId: "workspace-1",
+          relativePath: "trip/dohc.json",
+          initialText: expect.stringContaining('"title": "Trip Planner: Q3/Q4"'),
+        }),
+      ),
+    );
+    expect(bridge.moveWorkspacePath).not.toHaveBeenCalled();
+
+    // F2 on the focused App row opens the same inline title rename input.
+    const row = within(section("Apps")).getByTestId("sidebar-app-row");
+    row.focus();
+    fireEvent.keyDown(row, { key: "F2" });
+    const f2Input = await screen.findByTestId("sidebar-app-rename-input");
+    expect(document.activeElement).toBe(f2Input);
+    fireEvent.keyDown(f2Input, { key: "Escape" });
+    expect(screen.queryByTestId("sidebar-app-rename-input")).toBeNull();
   });
 });
 
@@ -642,7 +695,7 @@ describe("Search in the sidebar", () => {
     expect(screen.getByTestId("file-tree")).toBe(tree);
     expect(tree.hidden).toBe(true);
     expect(screen.getByTestId("sidebar-search-toggle").getAttribute("aria-pressed")).toBe("true");
-    expect(within(section("Workspace")).queryByRole("button", { name: "New page" })).toBeNull();
+    expect(within(section("Files")).queryByRole("button", { name: "New page" })).toBeNull();
 
     view.rerender(<Explorer {...props} searchView={null} />);
     expect(screen.queryByTestId("search-stub")).toBeNull();
@@ -755,7 +808,7 @@ describe("Collections above the tree", () => {
     fireEvent.contextMenu(screen.getByTestId("explorer-collections-toggle"));
     fireEvent.contextMenu(screen.getByTestId("explorer-collections-toggle").querySelector("svg")!);
     fireEvent.contextMenu(screen.getByTestId("explorer-files-header"));
-    const newPage = within(section("Workspace")).getByRole("button", { name: "New page" });
+    const newPage = within(section("Files")).getByRole("button", { name: "New page" });
     newPage.focus();
     fireEvent.keyDown(newPage, { key: "ContextMenu" });
     fireEvent.keyDown(newPage, { key: "F10", shiftKey: true });

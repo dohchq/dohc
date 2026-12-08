@@ -431,6 +431,29 @@ describe("Titlebar", () => {
     expect(screen.queryByTestId("titlebar-about-sidebar")).toBeNull();
   });
 
+  it("shows an unread indicator dot on the primary sidebar toggle only while the sidebar is hidden", () => {
+    const view = render(
+      <Titlebar
+        workspace={workspace}
+        workspaces={[workspace]}
+        primarySidebar={{ visible: false, unread: true, onToggle: vi.fn() }}
+      />,
+    );
+    const toggle = screen.getByTestId("titlebar-primary-sidebar");
+    expect(toggle.dataset.unread).toBe("true");
+    expect(screen.getByTestId("titlebar-primary-sidebar-unread")).toBeTruthy();
+
+    view.rerender(
+      <Titlebar
+        workspace={workspace}
+        workspaces={[workspace]}
+        primarySidebar={{ visible: true, unread: true, onToggle: vi.fn() }}
+      />,
+    );
+    expect(toggle.dataset.unread).toBeUndefined();
+    expect(screen.queryByTestId("titlebar-primary-sidebar-unread")).toBeNull();
+  });
+
   it("orders the update, Notices, Settings, and layout controls in the right group", () => {
     const onOpenSettings = vi.fn();
     render(

@@ -36,6 +36,7 @@ import {
   ChevronRight,
   Columns2,
   Code2,
+  Eye,
   FilePlus2,
   Folder,
   FolderInput,
@@ -95,7 +96,7 @@ import {
   undoRefusedNotice,
   type RecordedTreeChange,
 } from "./explorerOperationNotices";
-import { buildTree, type TreeNode } from "./path-tree";
+import { buildTree, filterBackingFolders, isHiddenByRoots, type TreeNode } from "./path-tree";
 import {
   collectionTabPath,
   parseTab,
@@ -211,6 +212,8 @@ export interface ExplorerProps {
   // Folders main recognizes as apps. Clicking the row opens the App; the
   // chevron expands its source in place.
   appFolders?: ReadonlySet<string>;
+  // Backing folders owned by Chat Groups (hidden from Files by default).
+  chatFolders?: ReadonlySet<string>;
   folderIcons?: ReadonlyMap<string, string>;
   onOpenCollection: (path: string) => void;
   apps?: ExplorerApps;
@@ -713,6 +716,9 @@ type OpenMenu = {
   many?: string[];
   iconTarget?: IconPickerTarget;
   pinPath?: string;
+  // Set when the menu opened on an App row in the Apps section: Rename edits
+  // the app's title in dohc.json instead of moving its source folder on disk.
+  appTitleRename?: true;
   at: { x: number; y: number };
   keyboard: boolean;
   // The renderer's own rows, above main's: what opens the object.
@@ -947,6 +953,25 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     [],
   );
   const answerNotVersioned = useCallback(() => setNotVersionedAsks((asks) => asks.slice(1)), []);
+  const [appRename, setAppRename] = useState<{ workspaceId: string; root: string } | null>(null);
+  if (appRename && appRename.workspaceId !== workspaceId) setAppRename(null);
+  const appRenameRoot = appRename?.workspaceId === workspaceId ? appRename.root : null;
+  const saveAppName = useCallback(
+    (root: string, name: string) => {
+      const save = () =>
+        writeAppConfig({
+          workspaceId,
+          root,
+          key: "title",
+          value: name,
+          listed: fileByPathRef.current.has(root === "." ? "dohc.json" : `${root}/dohc.json`),
+        }).catch((cause: unknown) =>
+          onError(ipcErrorMessage(cause, "dohc could not rename the app."), cause, save),
+        );
+      void save();
+    },
+    [onError, workspaceId],
+  );
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   // The newest menu request is the only one that may open; closing the menu
   // or leaving the workspace retires it.
@@ -1071,7 +1096,46 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   const expandedSetRef = useRef(expandedSet);
   expandedSetRef.current = expandedSet;
 
-  const tree = useMemo(() => buildTree(projected.files, projected.folders), [projected]);
+  const [backingToggle, setBackingToggle] = useState<{ workspaceId: string; show: boolean } | null>(
+    null,
+  );
+  const showBackingFolders =
+    backingToggle?.workspaceId === workspaceId ? backingToggle.show : false;
+  const setShowBackingFolders = useCallback(
+    (next: boolean | ((current: boolean) => boolean)) =>
+      setBackingToggle((current) => {
+        const value = current?.workspaceId === workspaceId ? current.show : false;
+        return { workspaceId, show: typeof next === "function" ? next(value) : next };
+      }),
+    [workspaceId],
+  );
+  const backingRoots = useMemo(() => {
+    const roots = new Set<string>();
+    const add = (path: string | null | undefined) => {
+      if (path && path !== "." && path !== "") roots.add(path);
+    };
+    for (const folder of props.collectionFolders) add(folder);
+    if (props.appFolders) for (const folder of props.appFolders) add(folder);
+    if (props.dataCollections) {
+      for (const collection of props.dataCollections) {
+        add(collection.datasetPath ? dirnameOf(collection.datasetPath) : null);
+      }
+    }
+    if (props.chatFolders) for (const folder of props.chatFolders) add(folder);
+    return roots;
+  }, [props.appFolders, props.chatFolders, props.collectionFolders, props.dataCollections]);
+  const backingRootsRef = useRef(backingRoots);
+  backingRootsRef.current = backingRoots;
+  const backingFilter = useMemo(
+    () => filterBackingFolders(projected.files, projected.folders, backingRoots),
+    [projected.files, projected.folders, backingRoots],
+  );
+  const visibleTreeSource = showBackingFolders ? projected : backingFilter;
+
+  const tree = useMemo(
+    () => buildTree(visibleTreeSource.files, visibleTreeSource.folders),
+    [visibleTreeSource.files, visibleTreeSource.folders],
+  );
 
   const rows = useMemo(() => {
     const out: VisibleRow[] = [];
@@ -1284,14 +1348,18 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   // New page in a folder shows the folder, so the page's row shows in it.
   const newPageIn = useCallback(
     (dir: string) => {
+      if (dir && isHiddenByRoots(dir, backingRootsRef.current)) setShowBackingFolders(true);
       for (const folder of dir ? [...ancestorsOf(dir), dir] : []) onSetFolderExpanded(folder, true);
       props.onNewPage(dir);
     },
-    [onSetFolderExpanded, props.onNewPage],
+    [onSetFolderExpanded, props.onNewPage, setShowBackingFolders],
   );
 
   const beginCreateFolder = useCallback(
     (parentPath: string) => {
+      if (parentPath && isHiddenByRoots(parentPath, backingRootsRef.current)) {
+        setShowBackingFolders(true);
+      }
       // beginPending auto-expands the target dir (old FileTree behavior) so
       // the editbox is actually visible.
       if (parentPath) {
@@ -1305,7 +1373,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       setEditPending(false);
       setEditing({ mode: "create", parentPath });
     },
-    [onSetFolderExpanded],
+    [onSetFolderExpanded, setShowBackingFolders],
   );
 
   const creationParentPath = useCallback(() => {
@@ -1324,6 +1392,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   const beginRename = useCallback(
     (path: string, isFolder: boolean) => {
       if (!changes) return;
+      if (isHiddenByRoots(path, backingRootsRef.current)) setShowBackingFolders(true);
       for (const ancestor of ancestorsOf(path))
         if (!expandedSet.has(ancestor)) onSetFolderExpanded(ancestor, true);
       setEditValue(basenameOf(path));
@@ -1332,7 +1401,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       setEditPending(false);
       setEditing({ mode: "rename", path, isFolder });
     },
-    [changes, expandedSet, onSetFolderExpanded],
+    [changes, expandedSet, onSetFolderExpanded, setShowBackingFolders],
   );
 
   useEffect(() => {
@@ -1979,7 +2048,21 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       return;
     }
     const shown = reveal.filter((path) => renderIndexByPath.has(path));
-    if (shown.length === 0) return;
+    if (shown.length === 0) {
+      // If the revealed path lives inside a hidden backing folder (or is a pruned
+      // container ancestor of one), reveal backing folders so its row can mount.
+      if (
+        !showBackingFolders &&
+        reveal.some(
+          (path) =>
+            isHiddenByRoots(path, backingRoots) ||
+            (isFolderPath(path) && !visibleTreeSource.folders.includes(path)),
+        )
+      ) {
+        setShowBackingFolders(true);
+      }
+      return;
+    }
     const first = shown.reduce((a, b) =>
       renderIndexByPath.get(a)! <= renderIndexByPath.get(b)! ? a : b,
     );
@@ -1990,7 +2073,19 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     }
     focusRow(first, !quiet || focus === document.body || !!fileTreeRef.current?.contains(focus));
     done();
-  }, [fileByPath, focusRow, isFolderPath, onRevealed, renderIndexByPath, reveal, searching]);
+  }, [
+    backingRoots,
+    fileByPath,
+    focusRow,
+    isFolderPath,
+    onRevealed,
+    renderIndexByPath,
+    reveal,
+    searching,
+    setShowBackingFolders,
+    showBackingFolders,
+    visibleTreeSource.folders,
+  ]);
 
   // Selects these paths in the tree, opening the folders that hold them.
   const showInTree = useCallback(
@@ -2360,6 +2455,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
               ...(many ? { many } : {}),
               ...(iconTarget ? { iconTarget } : {}),
               ...(pinPath ? { pinPath } : {}),
+              ...(surface === "home-object" && menuObject === "app"
+                ? { appTitleRename: true as const }
+                : {}),
               at,
               keyboard,
               lead,
@@ -2408,6 +2506,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       origin: HTMLElement | null,
       iconTarget?: IconPickerTarget,
       pinPath?: string,
+      appTitleRename?: true,
     ) => {
       const targetDir =
         kind === "root" ? "" : kind === "folder" ? (path ?? "") : dirnameOf(path ?? "");
@@ -2423,8 +2522,12 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           break;
         case "rename":
           if (path) {
-            if (searchingRef.current) onToggleSearch?.();
-            beginRename(path, kind === "folder");
+            if (appTitleRename) {
+              setAppRename({ workspaceId, root: path });
+            } else {
+              if (searchingRef.current) onToggleSearch?.();
+              beginRename(path, kind === "folder");
+            }
           }
           break;
         case "set-icon":
@@ -3211,6 +3314,17 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             onOpenBeside={onOpenBeside}
             onUnpin={props.onUnpin}
             onFolderMenu={onAppFolderMenu}
+            renamingRoot={appRenameRoot}
+            onStartRename={
+              changes && !props.shareView
+                ? (root) => setAppRename({ workspaceId, root })
+                : undefined
+            }
+            onCommitRename={(root, name) => {
+              setAppRename(null);
+              saveAppName(root, name);
+            }}
+            onCancelRename={() => setAppRename(null)}
           />
         ) : null}
         {props.chatsSection}
@@ -3229,7 +3343,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             id={workspaceHeadingId}
             className="m-0 flex h-full min-w-0 flex-1 items-center px-1.5 text-[12px] font-medium text-ink"
           >
-            <span className="truncate">Workspace</span>
+            <span className="truncate">Files</span>
           </h3>
           <div className="flex shrink-0 items-center gap-0.5">
             {searching ? null : (
@@ -3240,8 +3354,30 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                 <SectionActionButton label="Collapse folders" onClick={props.onCollapseFolders}>
                   <ChevronsUp size={13} aria-hidden />
                 </SectionActionButton>
+                {backingFilter.hiddenCount === 0 && !showBackingFolders ? (
+                  <SectionActionButton
+                    testId="sidebar-toggle-backing-folders"
+                    label="Show all folders"
+                    pressed={false}
+                    onClick={() => setShowBackingFolders(true)}
+                  >
+                    <Eye size={13} aria-hidden />
+                  </SectionActionButton>
+                ) : null}
               </span>
             )}
+            {!searching && (backingFilter.hiddenCount > 0 || showBackingFolders) ? (
+              <SectionActionButton
+                testId="sidebar-toggle-backing-folders"
+                label={
+                  showBackingFolders ? "Hide app, chat, and collection folders" : "Show all folders"
+                }
+                pressed={showBackingFolders}
+                onClick={() => setShowBackingFolders((shown) => !shown)}
+              >
+                <Eye size={13} aria-hidden />
+              </SectionActionButton>
+            ) : null}
             {props.onToggleSearch ? (
               <SectionActionButton
                 testId="sidebar-search-toggle"
@@ -3297,7 +3433,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             />
           </div>
           {empty ? (
-            props.listed ? (
+            props.listed && backingFilter.hiddenCount === 0 ? (
               <p className="m-0 px-3 py-1.5 text-[12px] leading-4 text-muted">No files yet.</p>
             ) : null
           ) : (
@@ -3340,6 +3476,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                 menu.origin,
                 menu.iconTarget,
                 menu.pinPath,
+                menu.appTitleRename,
               ),
             ),
           ]}

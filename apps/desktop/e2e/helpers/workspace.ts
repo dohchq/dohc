@@ -331,6 +331,11 @@ export async function openWorkspaceFromFirstRun(
 export async function showExplorerFiles(page: Page): Promise<void> {
   await expect(page.getByTestId("workspace-workbench")).not.toHaveAttribute("inert");
   await openExplorerView(page);
+  const toggle = page.getByTestId("sidebar-toggle-backing-folders");
+  if ((await toggle.getAttribute("aria-pressed")) !== "true") {
+    await toggle.click();
+  }
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
 }
 
 export async function activeWorkspace(page: Page, rootPath: string): Promise<WorkspaceSummary> {
@@ -427,9 +432,9 @@ export async function revealExplorerPath(page: Page, path: string): Promise<void
   await expect(explorerRow(page, path)).toBeVisible();
 }
 
-// An App folder's row in the sidebar's tree. A click opens the App.
+// An App's row in the sidebar's Apps section. A click opens the App.
 export function explorerAppRow(page: Page, root: string) {
-  return page.locator(`[data-testid="tree-row"][data-app="true"][data-path=${cssString(root)}]`);
+  return page.locator(`[data-testid="sidebar-app-row"][data-app-root=${cssString(root)}]`);
 }
 
 // Shows the left sidebar (idempotent: the title bar button toggles it, and a

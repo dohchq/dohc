@@ -1714,7 +1714,7 @@ function AboutMemberAccess(props: {
 
 // What Access asks about: a file by its path, or a chat by its wire identity.
 export type AccessSubject =
-  | { kind: "path"; path: string }
+  | { kind: "path"; path: string; versionId?: string | null }
   | { kind: "chat"; channelWireId: string };
 
 export function AboutAccess(props: {
@@ -1748,13 +1748,18 @@ export function AboutAccess(props: {
   // Only the owner shares a file further, from the same dialog as its header's Share.
   const { share, openSharing } = props.context;
   const sharePath = owned && subject.kind === "path" && share ? subject.path : null;
+  const versionId = subject.kind === "path" ? (subject.versionId ?? null) : null;
   // The key names the subject in full, kind first so a path never reads as a
   // wire id, and a read keyed on it asks about the ref it was built from.
   const subjectKey =
-    subject.kind === "path" ? `file:${subject.path}` : `chat:${subject.channelWireId}`;
+    subject.kind === "path"
+      ? versionId
+        ? `file:${subject.path}\0${versionId}`
+        : `file:${subject.path}`
+      : `chat:${subject.channelWireId}`;
   const ref: AccessObjectRef =
     subject.kind === "path"
-      ? { kind: "path", path: subject.path, versionId: null }
+      ? { kind: "path", path: subject.path, versionId }
       : { kind: "chat", channelWireId: subject.channelWireId };
   // The server connection the last refresh was asked under. A new one, such
   // as a Connect server that signed in, refreshes and reads again. A session
