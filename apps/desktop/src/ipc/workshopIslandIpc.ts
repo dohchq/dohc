@@ -18,6 +18,8 @@ export function registerWorkshopIslandIpc<
     // Staging approves a Collection on Main only, so an island added to another version can't be reviewed.
     activeVersion(operation: Operation): Promise<string>;
     add(operation: Operation): Promise<void>;
+    // Approves the island as dohc ships it, from the window that added it.
+    approve(operation: Operation, event: Event): Promise<boolean>;
     play(event: Event): Promise<CreatedWorkspace>;
     refreshNativeWorkspaceSurfaces(): void;
   },
@@ -57,5 +59,6 @@ export function registerWorkshopIslandIpc<
         throw new Error("Switch to Main to add Workshop Island.");
       await deps.add(operation);
     },
+    approveWorkshopIsland: (_input, { event, operation }) => deps.approve(operation, event),
   });
 }

@@ -9799,6 +9799,16 @@ export const workshopIslandOperations = {
     guard: "active-workspace",
     inactiveMessage: "This window changed workspaces. Reopen the workspace and try again.",
   },
+  // False when the island needs Review app: its copy changed, or it was approved here before.
+  approveWorkshopIsland: {
+    capabilityId: "workspace.example.approve",
+    scope: "workspace",
+    channel: "desktop:approve-workshop-island",
+    payload: z.strictObject({ workspaceId: z.string().min(1) }),
+    result: z.boolean(),
+    guard: "active-workspace",
+    inactiveMessage: "This window changed workspaces. Reopen the workspace and try again.",
+  },
 } as const satisfies OperationTable;
 
 export const SystemReducedMotionResult = z.boolean();
