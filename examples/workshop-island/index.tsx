@@ -53,6 +53,7 @@ import {
   WREN_LAST,
   WORK_ELSEWHERE,
   WORK_HANDOVER,
+  WORK_READY,
   broughtBy,
   chartRead,
   crateArrives,
@@ -437,8 +438,8 @@ function App() {
         : { on: false, looks: (was && !was.on ? was.looks : 0) + 1 };
       setHeard(state.heard);
       // Turned on while crate 7 waits: now the keeper can say what brings it.
-      if (was && !was.on && answer.on && state.crateLog?.length === CHAPTER)
-        say(WORK_HANDOVER[1]!, true);
+      const handOver = state.crates?.kept.length === CHAPTER && state.crateLog?.length === CHAPTER;
+      if (was && !was.on && answer.on && handOver) say(WORK_HANDOVER[1]!, true);
     },
     [say],
   );
@@ -835,7 +836,11 @@ function App() {
           !!state.crates?.out &&
           !state.crates.open &&
           g.heldThing()?.line === state.crates.out.line,
-        waiting: state.heard?.on ? state.heard.arrivals.length : 0,
+        // Once chapter one is kept, and no more than the season has crates left for.
+        waiting:
+          state.heard?.on && (state.crates?.kept.length ?? 0) >= CHAPTER
+            ? Math.min(state.heard.arrivals.length, CRATES.length - (state.crateLog?.length ?? 0))
+            : 0,
       });
     };
     frame = requestAnimationFrame(tick);
@@ -1100,7 +1105,7 @@ function App() {
       const box = out && settled.line(out.line);
       const tag = out && state.tags.get(out.crate);
       if (out && box && out.crate !== last.out?.crate)
-        say(tag ? [crateArrives(box.where), broughtBy(tag)] : crateArrives(box.where));
+        say(crateArrives(box.where, tag ? broughtBy(tag) : undefined));
       // Picked up, the keeper names where it opens.
       else if (now.carried && !last.carried) say(CRATE_LAND, true);
       else if (out && now.open && !last.open) {
@@ -1174,7 +1179,8 @@ function App() {
       setWestAhead(false);
       if (now.kept.length === CHAPTER) {
         // Wren's invitation only once work can reach the island; the chart offers the switch until then.
-        say(state.heard?.on ? WORK_HANDOVER : WORK_HANDOVER[0]!);
+        const heard = state.heard;
+        say(!heard?.on ? WORK_HANDOVER[0]! : heard.arrivals.length ? WORK_READY : WORK_HANDOVER);
         look(true);
       }
     }
@@ -1598,8 +1604,11 @@ function App() {
         !westAhead));
   const showStart = !started || !burst;
   const tide = workTide(crateLog?.length ?? 0, !!crate?.out, heard);
+  // Not over chapter one's last beat: the hand-over says it first.
   const waits =
-    tide.do === "wait" || tide.do === "switch" ? workWaits(tide.crate, tide.do === "wait") : null;
+    !westAhead && (tide.do === "wait" || tide.do === "switch")
+      ? workWaits(tide.crate, tide.do === "wait")
+      : null;
 
   return (
     <main className="island" data-beat={beat}>
@@ -1747,6 +1756,7 @@ function App() {
             tag={crateShown.out ? tags.get(crateShown.out.crate) : undefined}
             waits={waits}
             on={heard?.on === true}
+            ready={!!heard?.on && heard.arrivals.length > 0}
             onTurnOn={turnOn}
             cardRef={chartCard}
             onClose={closeChart}
@@ -1916,6 +1926,7 @@ function CrateCard(props: {
   // Why the next crate hasn't come, and whether Work summary is on.
   waits: readonly string[] | null;
   on: boolean;
+  ready: boolean;
   onTurnOn: () => void;
   cardRef: (element: HTMLElement | null) => void;
   onClose: () => void;
@@ -1934,7 +1945,7 @@ function CrateCard(props: {
   const what = (
     <p className="island-bottle-count">The island learns that you worked here, not what.</p>
   );
-  const tag = props.tag && <p className="island-bottle-count">{broughtBy(props.tag)}</p>;
+  const tag = props.tag && <p>{broughtBy(props.tag)}</p>;
   const mark = (row: Opened) => {
     const par = CRATES[row.crate - 1]!.par;
     return `${changeCount(row.lines ?? 0)}, par ${par}. ${row.fair ? verdict(row.lines ?? 0, par) : "No mark: a shortcut was used."}`;
@@ -1969,9 +1980,11 @@ function CrateCard(props: {
         {/* Chapter one hands over to work, while there's still an evening for it. */}
         {kept.length === CHAPTER && (
           <p>
-            {props.on
-              ? WORK_HANDOVER.join(" ")
-              : `${WORK_HANDOVER[0]} It comes for work you do in this workspace.`}
+            {props.ready
+              ? WORK_READY.join(" ")
+              : props.on
+                ? WORK_HANDOVER.join(" ")
+                : `${WORK_HANDOVER[0]} It comes for work you do in this workspace.`}
           </p>
         )}
         {kept.length === CHAPTER && !props.on && what}

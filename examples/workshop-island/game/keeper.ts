@@ -211,8 +211,9 @@ const PLACE_NAMES: Readonly<Record<string, string>> = {
 };
 export const placeName = (where: string) => PLACE_NAMES[where] ?? `the ${where}`;
 
-export const crateArrives = (where: string) =>
-  `A crate, on ${placeName(where)}. Somebody packed that. Carry it onto land and it'll open.`;
+// A crate that came for work says so first.
+export const crateArrives = (where: string, by = "Somebody packed that.") =>
+  `A crate, on ${placeName(where)}. ${by} Carry it onto land and it'll open.`;
 export const CRATE_LAND =
   "Set it down by the barrel, the lamp, the beacon or the workshop. The rings show where.";
 export const CRATE_FORFEIT =
@@ -238,15 +239,20 @@ export const workWaits = (crate: number, on: boolean): readonly string[] =>
   on
     ? [
         `Crate ${crate} comes the morning after you finish work in this workspace.`,
-        "A page that grows, or an app you approve.",
+        "A paragraph or two on a page, or an app you approve.",
       ]
     : [
         "Work isn't reaching the island yet.",
-        `Turn on Work summary, and crate ${crate} comes the morning after you finish work here.`,
+        `Crate ${crate} comes the morning after you finish work here.`,
       ];
 export const WORK_HANDOVER = [
   "Wren's next crate rides the morning tide.",
   "Write a paragraph or two in this workspace tonight, and it'll be on the beach tomorrow.",
+];
+// Work already waiting when chapter one ends.
+export const WORK_READY = [
+  "Your work here already brought Wren's next crate.",
+  "Close the chart, and it's on the beach.",
 ];
 export const WORK_ELSEWHERE = [
   "The switch is in the dohc window.",
