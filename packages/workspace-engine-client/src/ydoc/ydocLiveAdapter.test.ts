@@ -21,7 +21,9 @@ import {
   YdocSessionQuarantinedError,
   YdocLiveAdapter,
   YdocOwnerDraftPendingError,
+  buildRichdocSeed,
   type EngineTransport,
+  type SeedClients,
   type YdocAdapterSession,
   type YdocDeliveredHead,
 } from "./ydocLiveAdapter";
@@ -2272,6 +2274,78 @@ describe("seeding an absent lineage", () => {
       expect(clientsOf(later)).not.toEqual(clientsOf(first));
     },
   );
+
+  it.each([
+    ["keeps a short link", "See https://a.example now.\n", true],
+    ["has only a bracket link", "Read [x](https://a.example) now.\n", false],
+  ] as const)(
+    "seeds a file that %s under the client the engine names for it, as the file spells it",
+    async (_name, content, short) => {
+      const engine = new YdocLoopbackEngine();
+      engine.seedFile({ workspace: WORKSPACE, versionId: VERSION, path: PATH, content });
+      let opened: { seedClientId?: number; reshapedSeedClientId?: number } = {};
+      const adapter = new YdocLiveAdapter({
+        ...forwardYdocBlobEgress(engine),
+        onEvent: (handler) => engine.onEvent(handler),
+        async sendRequest(request) {
+          const response = await engine.sendRequest(request);
+          if (request.method === YDOC_METHOD.open) opened = response.result as typeof opened;
+          return response;
+        },
+      });
+      const session = await adapter.openSession({
+        workspace: WORKSPACE,
+        versionId: VERSION,
+        path: PATH,
+        contentKind: "richdoc",
+      });
+      await session.close({ settle: false });
+      adapter.dispose();
+      const [seed] = recordedUpdates(engine, true);
+      expect(opened.reshapedSeedClientId).not.toBe(opened.seedClientId);
+      expect([...clientsOf(seed!)]).toEqual([
+        short ? opened.reshapedSeedClientId : opened.seedClientId,
+      ]);
+      const note = new Y.Doc();
+      Y.applyUpdate(note, seed!);
+      expect(ydocProjection.yDocToMarkdown(note)).toBe(content);
+      expect(note.getMap("meta").has("dohcMarkdownSource")).toBe(false);
+    },
+  );
+
+  it("leaves reading a file for its seed client to an isolated seed builder", async () => {
+    const content = "See https://a.example now.\n";
+    const engine = new YdocLoopbackEngine();
+    engine.seedFile({ workspace: WORKSPACE, versionId: VERSION, path: PATH, content });
+    let opened: { seedClientId?: number; reshapedSeedClientId?: number } = {};
+    const adapter = new YdocLiveAdapter({
+      ...forwardYdocBlobEgress(engine),
+      onEvent: (handler) => engine.onEvent(handler),
+      async sendRequest(request) {
+        const response = await engine.sendRequest(request);
+        if (request.method === YDOC_METHOD.open) opened = response.result as typeof opened;
+        return response;
+      },
+    });
+    const given: SeedClients[] = [];
+    const session = await adapter.openSession({
+      workspace: WORKSPACE,
+      versionId: VERSION,
+      path: PATH,
+      contentKind: "richdoc",
+      buildExactRichdocSeed: async (markdown, clients) => {
+        given.push(clients);
+        return buildRichdocSeed(markdown, clients);
+      },
+    });
+    await session.close({ settle: false });
+    adapter.dispose();
+    expect(given).toEqual([
+      { seedClientId: opened.seedClientId, reshapedSeedClientId: opened.reshapedSeedClientId },
+    ]);
+    const [seed] = recordedUpdates(engine, true);
+    expect([...clientsOf(seed!)]).toEqual([opened.reshapedSeedClientId]);
+  });
 
   it("authors every edit after the seed under another client", async () => {
     const engine = seedPlaintextEngine("seed");
@@ -6577,8 +6651,10 @@ describe("YdocLiveAdapter", () => {
           contentKind: exact ? "richdoc" : "plaintext",
           ...(exact
             ? {
-                buildExactRichdocSeed: async (markdown, clientID) => {
-                  const doc = ydocProjection.markdownToYDoc(markdown, { clientID });
+                buildExactRichdocSeed: async (markdown, clients) => {
+                  const doc = ydocProjection.markdownToYDoc(markdown, {
+                    clientID: clients.seedClientId!,
+                  });
                   try {
                     return Y.encodeStateAsUpdate(doc);
                   } finally {

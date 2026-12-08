@@ -437,7 +437,7 @@ function followCaretAboveKeyboard(toolbar: EditorToolbar) {
 
 function fittingNote(markdown: string): Y.Doc | null {
   try {
-    return markdownToYDoc(markdown);
+    return markdownToYDoc(markdown, { linkSpelling: true });
   } catch (error) {
     if (error instanceof NoteDoesNotFitError) return null;
     throw error;

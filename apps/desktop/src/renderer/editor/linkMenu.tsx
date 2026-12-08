@@ -170,12 +170,18 @@ export function applyLinkMenu(editor: Editor, state: OpenLinkMenuState, rawUrl: 
       .setTextSelection(from + normalized.length)
       .run();
   } else {
+    // A new destination drops the short spelling the file gave the old one.
+    const link = editor.state.doc.nodeAt(from)?.marks.find((mark) => mark.type.name === "link");
+    const attributes =
+      link?.attrs.spelling && normalized === normalizeLinkUrl(state.url)
+        ? { href: state.url }
+        : { href: normalized, spelling: null };
     editor
       .chain()
       .focus()
       .setTextSelection({ from, to })
       .extendMarkRange("link")
-      .setLink({ href: normalized })
+      .setLink(attributes)
       .run();
   }
   return true;

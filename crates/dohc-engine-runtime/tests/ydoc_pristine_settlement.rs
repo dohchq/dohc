@@ -138,6 +138,15 @@ async fn pristine_cycles(sync: bool, edit: bool) -> ScratchDir {
                 .doc
         } else {
             assert_eq!(state.seed_content.as_deref(), Some(SOURCE));
+            // A seed that keeps a link's short spelling has its own client.
+            let reshaped = dohc_engine_collab::reshaped_seed_client_id(
+                &state.key,
+                ContentKind::Richdoc,
+                "original-head",
+                &source_sha,
+            );
+            assert_eq!(state.reshaped_seed_client_id, Some(reshaped));
+            assert_ne!(state.seed_client_id, Some(reshaped));
             let doc = dohc_engine_collab::ydoc::format_two_note_for_test("seed");
             record(&actor, &state, doc.encode_full_state(), true).await;
             doc

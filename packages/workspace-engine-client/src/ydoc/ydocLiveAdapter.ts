@@ -4,7 +4,12 @@ import { YDOC_PENDING_MAX_BYTES, YDOC_PENDING_MAX_RECORDS } from "./ydocPendingL
 import { ydocUpdateDependsOn } from "./ydocUpdateDependencies";
 import { isWellFormedUtf16, Utf16Ledger } from "./utf16Ledger";
 import { EXCALIDRAW_SCENE_ROOTS } from "@dohc/workspace-contracts/live-documents";
-import { markdownToYDoc, NoteDoesNotFitError, yDocToMarkdown } from "@dohc/ydoc-projection";
+import {
+  keepsLinkSpelling,
+  markdownToYDoc,
+  NoteDoesNotFitError,
+  yDocToMarkdown,
+} from "@dohc/ydoc-projection";
 import { EngineRequestDeadlineError, EngineRequestError } from "../daemon/engineClient";
 import {
   DaemonRefusalError,
@@ -241,11 +246,32 @@ export interface OpenYdocAdapterSessionInput {
   // into a populated doc appends a second copy of the file instead of
   // resuming it. Callers that pass false own re-establishing the content.
   seedAbsentLineage?: boolean;
-  buildExactRichdocSeed?: (markdown: string, clientId: number) => Promise<Uint8Array>;
+  buildExactRichdocSeed?: (markdown: string, clients: SeedClients) => Promise<Uint8Array>;
   // A seed past the engine's in-band cap arrives as a blob, read in this
   // workspace, when it is at most `maxBytes`. Without it, such a seed refuses
   // the open.
   largeSeed?: LargeSeedReading;
+}
+
+const validClient = (id: number | undefined): id is number =>
+  id !== undefined && Number.isInteger(id) && id >= 1 && id <= 0xffff_ffff;
+
+/** The clients the engine names for a file's seed, one for each shape the seed can take. */
+export type SeedClients = {
+  seedClientId?: number | undefined;
+  reshapedSeedClientId?: number | undefined;
+};
+
+// A rich document whose file keeps a link's short spelling seeds under its own client, so one
+// client never names both that seed and the one an older build makes from the same file.
+function seedClientOf(clients: SeedClients, reshaped: boolean): number {
+  const id = reshaped ? clients.reshapedSeedClientId : clients.seedClientId;
+  if (!validClient(id))
+    throw new YdocAdapterError(
+      "response-mismatch",
+      "The engine returned seed content without a valid seed client id.",
+    );
+  return id;
 }
 
 export interface LargeSeedReading {
@@ -253,8 +279,13 @@ export interface LargeSeedReading {
   maxBytes: number;
 }
 
-export function buildRichdocSeed(markdown: string, clientID: number): Uint8Array {
-  const doc = markdownToYDoc(markdown, { clientID });
+/**
+ * A file's seed keeps its short links, under the client for the shape it takes. Reading the file
+ * to choose is part of the build, so a relay that builds seeds in an isolated process reads it there.
+ */
+export function buildRichdocSeed(markdown: string, clients: SeedClients): Uint8Array {
+  const clientID = seedClientOf(clients, keepsLinkSpelling(markdown));
+  const doc = markdownToYDoc(markdown, { clientID, linkSpelling: true });
   try {
     let projection: string | undefined;
     try {
@@ -1694,28 +1725,20 @@ export class YdocLiveAdapter {
         if (!isWellFormedUtf16(seedContent)) {
           throw new IllFormedUtf16EditError();
         }
-        const clientID = result.seedClientId;
-        if (
-          clientID === undefined ||
-          !Number.isInteger(clientID) ||
-          clientID < 1 ||
-          clientID > 0xffff_ffff
-        ) {
-          throw new YdocAdapterError(
-            "response-mismatch",
-            "The engine returned seed content without a valid seed client id.",
-          );
-        }
         let update: Uint8Array;
         if (result.contentKind === "plaintext") {
-          const seedDoc = createPlaintextSeedDoc(seedContent, clientID);
+          const seedDoc = createPlaintextSeedDoc(seedContent, seedClientOf(result, false));
           try {
             update = Y.encodeStateAsUpdate(seedDoc);
           } finally {
             seedDoc.destroy();
           }
         } else {
-          update = await (input.buildExactRichdocSeed ?? buildRichdocSeed)(seedContent, clientID);
+          const clients = {
+            seedClientId: result.seedClientId,
+            reshapedSeedClientId: result.reshapedSeedClientId,
+          };
+          update = await (input.buildExactRichdocSeed ?? buildRichdocSeed)(seedContent, clients);
         }
         await session.applySeedUpdate(update);
         session.initialUpdate = Y.encodeStateAsUpdate(session.doc);

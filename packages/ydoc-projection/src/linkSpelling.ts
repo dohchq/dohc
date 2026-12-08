@@ -26,6 +26,26 @@ export function readingLinkSpelling<T>(on: boolean, read: () => T): T {
   }
 }
 
+let probe = "";
+let probed = "";
+
+/**
+ * Runs `write` with the writer keeping each short link short around `marker`, a character an
+ * edit puts in a note, in place of `replaced`, to find where text was written.
+ */
+export function writingAround<T>(marker: string, write: () => T, replaced = ""): T {
+  const was = [probe, probed] as const;
+  [probe, probed] = [marker, replaced];
+  try {
+    return write();
+  } finally {
+    [probe, probed] = was;
+  }
+}
+
+// Text as the note holds it, without an edit's marker.
+const unprobed = (text: string) => (probe ? text.replaceAll(probe, probed) : text);
+
 /**
  * The Link mark with its `spelling`. It renders and parses no HTML attribute,
  * so a copy, a paste, and every link the editor makes have none.
@@ -71,33 +91,37 @@ const LOOSE_UNDERSCORE = /(?:^|[^A-Za-z0-9])_|_(?:[^A-Za-z0-9]|$)/u;
 
 /** The short spelling's bytes for a link with this label and destination, if it has one. */
 export function shortLink(spelling: LinkSpelling, text: string, href: string): string | null {
-  if (!PLAIN.test(text) || REFERENCE.test(text)) return null;
-  const email = EMAIL.test(text) && href === `mailto:${text}`;
+  const label = unprobed(text);
+  if (!PLAIN.test(label) || REFERENCE.test(label)) return null;
+  const email = EMAIL.test(label) && href === `mailto:${label}`;
   // A bare form must also read back whole: `++` starts an underline inside an email.
-  const bare = !LOOSE_UNDERSCORE.test(text);
+  const bare = !LOOSE_UNDERSCORE.test(label);
   switch (spelling) {
     case "angle":
-      return email || (href === text && WEB.test(text)) ? `<${text}>` : null;
+      return email || (href === label && WEB.test(label)) ? `<${text}>` : null;
     case "bareEmail":
-      return email && bare && !text.includes("++") ? text : null;
+      return email && bare && !label.includes("++") ? text : null;
     case "bareUrl":
-      if (!bare || TRAILING.test(text)) return null;
-      return (href === text && WEB.test(text)) ||
-        (/^www\.[A-Za-z0-9]/u.test(text) && href === `http://${text}`)
+      if (!bare || TRAILING.test(label)) return null;
+      return (href === label && WEB.test(label)) ||
+        (/^www\.[A-Za-z0-9]/u.test(label) && href === `http://${label}`)
         ? text
         : null;
   }
 }
 
-const opens = (node: JSONContent | undefined) =>
-  node === undefined ||
-  node.type === "hardBreak" ||
-  (node.type === "text" && !node.marks?.length && /[ \t\n]$/u.test(node.text ?? ""));
+function opens(content: JSONContent[], at: number): boolean {
+  const node = content[at];
+  if (node === undefined || node.type === "hardBreak") return true;
+  if (node.type !== "text" || node.marks?.length) return false;
+  const text = unprobed(node.text ?? "");
+  return text ? /[ \t\n]$/u.test(text) : opens(content, at - 1);
+}
 function closes(content: JSONContent[], at: number): boolean {
   const node = content[at];
   if (node === undefined || node.type === "hardBreak") return true;
   if (node.type !== "text" || node.marks?.length) return false;
-  const rest = (node.text ?? "").replace(/^[.,:!?]+/u, "");
+  const rest = unprobed(node.text ?? "").replace(/^[.,:!?]+/u, "");
   // Punctuation alone must end the line, or what follows it could join the URL.
   return rest ? /^[ \t\n]/u.test(rest) : [undefined, "hardBreak"].includes(content[at + 1]?.type);
 }
@@ -113,7 +137,7 @@ export function shortLinkAt(content: JSONContent[], index: number): string | nul
   const link = node.marks?.length === 1 ? node.marks[0] : undefined;
   if (node.type !== "text" || link?.type !== "link" || link.attrs?.title) return null;
   const spelling = linkSpelling(link.attrs?.spelling);
-  if (!spelling || !opens(content[index - 1]) || !closes(content, index + 1)) return null;
+  if (!spelling || !opens(content, index - 1) || !closes(content, index + 1)) return null;
   const href = link.attrs?.href;
   return typeof href === "string" ? shortLink(spelling, node.text ?? "", href) : null;
 }

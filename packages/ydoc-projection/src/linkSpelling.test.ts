@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { reshapedSeedClientId, seedClientId } from "@dohc/live-session-contract/seed-client";
 import { resolveMarkdownSource } from "./artifact-markdown.js";
+import { documentEditUpdate, settledDocumentMarkdown } from "./document-edit.js";
 import { markdownToYDoc, yDocToMarkdown } from "./import-export.js";
 import { checkMarkdownWitness } from "./lossy-markdown.js";
 import { BODY_SEQUENCE_FIELD } from "./bodySequenceStore.js";
@@ -235,5 +236,70 @@ describe("link spelling", () => {
     if (process.env.BODY_SEQUENCE_WRITE_FIXTURES === "1")
       writeFileSync(WITNESS_FILE, `${JSON.stringify(made, null, 2)}\n`);
     expect(JSON.parse(readFileSync(WITNESS_FILE, "utf8"))).toEqual(made);
+  });
+});
+
+describe("a Markdown edit beside a short link", () => {
+  it.each([
+    ["See https://a.example then old\n", "See https://a.example then new *x*\n"],
+    ["Mail <b@c.example> then old\n", "Mail <b@c.example> then new *x*\n"],
+    ["See https://a.example\n\nthen old\n", "See https://a.example\n\nthen new *x*\n"],
+  ])("replaces only the text asked for in %j and keeps the link's spelling", (markdown, edited) => {
+    const doc = markdownToYDoc(markdown, { linkSpelling: true });
+    const update = documentEditUpdate(
+      Y.encodeStateAsUpdate(doc),
+      { find: "old", replacement: "new *x*" },
+      { keepBlocks: true },
+    )!;
+    Y.applyUpdate(doc, update);
+    expect(yDocToMarkdown(doc)).toBe(edited);
+    doc.destroy();
+  });
+
+  it.each([
+    ["See https://a.example, then old\n", ", then", "! so", "See https://a.example! so old\n"],
+    ["See <https://a.example> then old\n", "See", "Go", "Go <https://a.example> then old\n"],
+    ["See https://a.example then old\n", "See ", "Go ", "Go https://a.example then old\n"],
+    [
+      "| a                 | b   |\n| ----------------- | --- |\n| https://a.example | old |\n",
+      "old",
+      "new",
+      "| a                 | b   |\n| ----------------- | --- |\n| https://a.example | new |\n",
+    ],
+    // A link the file wrote in brackets stays in brackets.
+    ["See <https://a.example>—old\n", "—", "–", "See [https://a.example](https://a.example)–old\n"],
+    // Text the edit touches reads as Markdown does, without the file's spelling.
+    [
+      "See https://a.example then old\n",
+      "https://a.example",
+      "https://b.example",
+      "See [https://b.example](https://b.example) then old\n",
+    ],
+  ])("edits %j beside or inside a short link", (markdown, find, replacement, edited) => {
+    const doc = markdownToYDoc(markdown, { linkSpelling: true });
+    Y.applyUpdate(
+      doc,
+      documentEditUpdate(Y.encodeStateAsUpdate(doc), { find, replacement }, { keepBlocks: true })!,
+    );
+    expect(yDocToMarkdown(doc)).toBe(edited);
+    doc.destroy();
+  });
+
+  it("reads an unopened note's short links as an edit to it finds them", () => {
+    expect(settledDocumentMarkdown("See https://a.example then <b@c.example>\n")).toBe(
+      "See https://a.example then <b@c.example>\n",
+    );
+  });
+
+  it("still changes a short link whose destination the edit changes", () => {
+    const doc = markdownToYDoc("See https://a.example then old\n", { linkSpelling: true });
+    const update = documentEditUpdate(
+      Y.encodeStateAsUpdate(doc),
+      { find: "https://a.example", replacement: "[https://a.example](https://b.example)" },
+      { keepBlocks: true },
+    )!;
+    Y.applyUpdate(doc, update);
+    expect(yDocToMarkdown(doc)).toBe("See [https://a.example](https://b.example) then old\n");
+    doc.destroy();
   });
 });

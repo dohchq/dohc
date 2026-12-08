@@ -14,7 +14,7 @@ process.on("message", (message) => {
   const work = message as LiveValidationWork;
   if (work.kind === "seed") {
     try {
-      send({ kind: "seed", update: buildRichdocSeed(work.input.markdown, work.input.clientId) });
+      send({ kind: "seed", update: buildRichdocSeed(work.input.markdown, work.input.clients) });
     } catch (error) {
       send(
         error instanceof NoteDoesNotFitError

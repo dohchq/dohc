@@ -9,6 +9,7 @@ import * as Y from "yjs";
 import {
   getDohcProseMirrorSchema,
   parseRichdocMarkdown,
+  readingLinkSpelling,
   serializeRichdocBody,
   yDocToMarkdown as projectYDocToMarkdown,
 } from "@dohc/ydoc-projection";
@@ -203,7 +204,9 @@ describe("raw HTML in a browser", () => {
         createElement(MarkdownEditor, { ...props, pendingUndo, onPendingUndoConsumed }),
       );
       await waitFor(() => expect(onPendingUndoConsumed).toHaveBeenCalledWith(1));
-      const restored = canonical.nodeFromJSON(parseRichdocMarkdown(restoredText)).toJSON();
+      const restored = canonical
+        .nodeFromJSON(readingLinkSpelling(true, () => parseRichdocMarkdown(restoredText)))
+        .toJSON();
       expect(editor.getJSON()).toEqual(restored);
       view.rerender(
         createElement(MarkdownEditor, { ...props, pendingUndo, onPendingUndoConsumed }),
@@ -216,7 +219,9 @@ describe("raw HTML in a browser", () => {
         editor.commands.undo();
       });
       expect(editor.getJSON()).toEqual(
-        canonical.nodeFromJSON(parseRichdocMarkdown(undoText)).toJSON(),
+        canonical
+          .nodeFromJSON(readingLinkSpelling(true, () => parseRichdocMarkdown(undoText)))
+          .toJSON(),
       );
       const materialize = onDirty.mock.calls.at(-1)?.[0];
       expect(materialize).toBeTypeOf("function");

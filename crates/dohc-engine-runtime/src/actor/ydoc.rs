@@ -72,6 +72,10 @@ pub struct YdocOpenState {
     /// The Yjs client the seed of `seed_content` must use. Present exactly
     /// when `seed_content` is; see [`dohc_engine_collab::seed_client_id`].
     pub seed_client_id: Option<u32>,
+    /// The client a format-2 rich-document seed uses instead when its import
+    /// keeps a link's short spelling; see
+    /// [`dohc_engine_collab::reshaped_seed_client_id`].
+    pub reshaped_seed_client_id: Option<u32>,
     /// The schema version the seed of `seed_content` is written in.
     pub seed_schema_version: u8,
     /// Where this open kept edits an old-format note held but its file never
@@ -2713,6 +2717,16 @@ pub(super) fn ydoc_open_state_on_store(
             &snapshot.blob_sha256,
         )
     });
+    let reshaped_seed_client_id = seed
+        .filter(|_| content_kind == ContentKind::Richdoc && seed_schema_version == 2)
+        .map(|snapshot| {
+            dohc_engine_collab::reshaped_seed_client_id(
+                &key,
+                content_kind,
+                &snapshot.latest_moment_id,
+                &snapshot.blob_sha256,
+            )
+        });
     Ok(YdocOpenState {
         owner_seed_source: head.as_ref().map(|snapshot| {
             dohc_engine_collab::owner_base_source::OwnerSeedSource {
@@ -2733,6 +2747,7 @@ pub(super) fn ydoc_open_state_on_store(
         restore_generation,
         seed_content: seed_client_id.and(head).map(|snapshot| snapshot.text),
         seed_client_id,
+        reshaped_seed_client_id,
         seed_schema_version,
         kept_edits_path,
         artifact_assets,

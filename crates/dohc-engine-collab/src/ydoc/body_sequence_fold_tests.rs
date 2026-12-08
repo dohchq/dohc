@@ -84,7 +84,7 @@ fn each_shared_fold_reads_as_its_document_after() {
             }
         }
     }
-    assert_eq!(folds.len(), 35);
+    assert_eq!(folds.len(), 36);
     assert!(differing.is_empty(), "{}", differing.join("\n"));
 }
 

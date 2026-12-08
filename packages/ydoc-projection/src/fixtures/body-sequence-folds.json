@@ -5283,5 +5283,295 @@
       },
       "markdown": "Run `npm install` first\n"
     }
+  },
+  {
+    "name": "short links, read as a file spells them",
+    "before": "AQUBACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9AgcBCHNlcXVlbmNlAwVibG9jaygAAQEEdHlwZQF3CXBhcmFncmFwaCgAAQEEcGF0aAF1AIQBAQVMaW5rcwA=",
+    "target": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "See "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://a.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareUrl"
+                  }
+                }
+              ],
+              "text": "https://a.example"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "http://www.b.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareUrl"
+                  }
+                }
+              ],
+              "text": "www.b.example"
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "mailto:a@c.example",
+                    "target": "_blank",
+                    "rel": "noopener noreferrer nofollow",
+                    "class": null,
+                    "title": null,
+                    "spelling": "bareEmail"
+                  }
+                }
+              ],
+              "text": "a@c.example"
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "bulletList",
+          "attrs": {
+            "loose": null
+          },
+          "content": [
+            {
+              "type": "listItem",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Go "
+                    },
+                    {
+                      "type": "text",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "https://d.example",
+                            "target": "_blank",
+                            "rel": "noopener noreferrer nofollow",
+                            "class": null,
+                            "title": null,
+                            "spelling": "angle"
+                          }
+                        }
+                      ],
+                      "text": "https://d.example"
+                    },
+                    {
+                      "type": "text",
+                      "text": " or "
+                    },
+                    {
+                      "type": "text",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "mailto:e@f.example",
+                            "target": "_blank",
+                            "rel": "noopener noreferrer nofollow",
+                            "class": null,
+                            "title": null,
+                            "spelling": "angle"
+                          }
+                        }
+                      ],
+                      "text": "e@f.example"
+                    },
+                    {
+                      "type": "text",
+                      "text": " now"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "file": "See https://a.example, www.b.example and a@c.example.\n\n- Go <https://d.example> or <e@f.example> now\n",
+    "after": {
+      "document": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "See "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://a.example",
+                      "target": "_blank",
+                      "rel": "noopener noreferrer nofollow",
+                      "class": null,
+                      "title": null,
+                      "spelling": "bareUrl"
+                    }
+                  }
+                ],
+                "text": "https://a.example"
+              },
+              {
+                "type": "text",
+                "text": ", "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "http://www.b.example",
+                      "target": "_blank",
+                      "rel": "noopener noreferrer nofollow",
+                      "class": null,
+                      "title": null,
+                      "spelling": "bareUrl"
+                    }
+                  }
+                ],
+                "text": "www.b.example"
+              },
+              {
+                "type": "text",
+                "text": " and "
+              },
+              {
+                "type": "text",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "mailto:a@c.example",
+                      "target": "_blank",
+                      "rel": "noopener noreferrer nofollow",
+                      "class": null,
+                      "title": null,
+                      "spelling": "bareEmail"
+                    }
+                  }
+                ],
+                "text": "a@c.example"
+              },
+              {
+                "type": "text",
+                "text": "."
+              }
+            ]
+          },
+          {
+            "type": "bulletList",
+            "attrs": {
+              "loose": null
+            },
+            "content": [
+              {
+                "type": "listItem",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Go "
+                      },
+                      {
+                        "type": "text",
+                        "marks": [
+                          {
+                            "type": "link",
+                            "attrs": {
+                              "href": "https://d.example",
+                              "target": "_blank",
+                              "rel": "noopener noreferrer nofollow",
+                              "class": null,
+                              "title": null,
+                              "spelling": "angle"
+                            }
+                          }
+                        ],
+                        "text": "https://d.example"
+                      },
+                      {
+                        "type": "text",
+                        "text": " or "
+                      },
+                      {
+                        "type": "text",
+                        "marks": [
+                          {
+                            "type": "link",
+                            "attrs": {
+                              "href": "mailto:e@f.example",
+                              "target": "_blank",
+                              "rel": "noopener noreferrer nofollow",
+                              "class": null,
+                              "title": null,
+                              "spelling": "angle"
+                            }
+                          }
+                        ],
+                        "text": "e@f.example"
+                      },
+                      {
+                        "type": "text",
+                        "text": " now"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "See https://a.example, www.b.example and a@c.example.\n\n- Go <https://d.example> or <e@f.example> now\n"
+    }
   }
 ]

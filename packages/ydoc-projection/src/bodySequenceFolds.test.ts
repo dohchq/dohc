@@ -7,6 +7,7 @@ import { getDohcYDocBodyFragment } from "./body-fragment.js";
 import { recordsOfContainer } from "./bodySequenceGrammar.js";
 import { writeNewBody } from "./bodySequenceWriter.js";
 import { readBodySequence } from "./bodySequenceYjs.js";
+import { readingLinkSpelling } from "./linkSpelling.js";
 import {
   getDohcProseMirrorSchema,
   markdownToYDoc,
@@ -73,8 +74,10 @@ function stored(doc: Y.Doc) {
   };
 }
 
-const parsed = (markdown: string) =>
-  schema.nodeFromJSON(parseRichdocMarkdown(markdown, "projection")).toJSON() as Document;
+const parsed = (markdown: string, short = false) =>
+  schema
+    .nodeFromJSON(readingLinkSpelling(short, () => parseRichdocMarkdown(markdown, "projection")))
+    .toJSON() as Document;
 
 function written(document: Document): string {
   const doc = new Y.Doc();
@@ -100,8 +103,8 @@ function withoutMarksBesideCode(node: Document): Document {
   };
 }
 
-function fold(name: string, before: Y.Doc, file: string, held = true) {
-  const target = parsed(file);
+function fold(name: string, before: Y.Doc, file: string, held = true, short = false) {
+  const target = parsed(file, short);
   expect(written(target), name).toBe(file);
   const document = readInFormatTwo(held ? target : withoutMarksBesideCode(target));
   return {
@@ -289,6 +292,13 @@ function folds() {
       formatTwo("Run it first\n"),
       "Run [`npm install`](https://example.com) first\n",
       false,
+    ),
+    fold(
+      "short links, read as a file spells them",
+      formatTwo("Links\n"),
+      "See https://a.example, www.b.example and a@c.example.\n\n- Go <https://d.example> or <e@f.example> now\n",
+      true,
+      true,
     ),
   ];
 }

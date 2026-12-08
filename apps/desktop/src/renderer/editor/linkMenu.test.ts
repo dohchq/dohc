@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
+import { DohcLink } from "@dohc/ydoc-projection/markdown-extensions";
 import { bridge } from "../bridge";
 import { normalizeLinkUrl, openLinkExternally } from "../linkActivation";
 import {
@@ -213,6 +214,47 @@ describe("applyLinkMenu / removeLinkMenu (real Editor instance)", () => {
     expect(editor.getHTML()).not.toContain("old.example.com");
     editor.destroy();
   });
+
+  it.each([
+    ["https://a.example/path", "https://b.example", { href: "https://b.example/", spelling: null }],
+    [
+      "https://a.example/path",
+      "https://a.example/path",
+      { href: "https://a.example/path", spelling: "bareUrl" },
+    ],
+    ["https://a.example", "https://a.example", { href: "https://a.example", spelling: "bareUrl" }],
+    // A link the file spelled in brackets takes the destination as typed.
+    ["notes.md", "https://notes.md", { href: "https://notes.md/", spelling: null }, null],
+  ])(
+    "keeps the spelling of link %s only while its destination stays: %s",
+    (href, url, attrs, spelling: string | null = "bareUrl") => {
+      const editor = new Editor({
+        extensions: [StarterKit.configure({ link: false }), DohcLink],
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                {
+                  type: "text",
+                  text: href,
+                  marks: [{ type: "link", attrs: { href, spelling } }],
+                },
+              ],
+            },
+          ],
+        },
+      });
+      editor.commands.setTextSelection(3);
+      const state = computeLinkMenuState(editor.view);
+      if (!state.open) throw new Error("expected open state");
+
+      expect(applyLinkMenu(editor, state, url)).toBe(true);
+      expect(editor.getJSON().content?.[0]?.content?.[0]?.marks?.[0]?.attrs).toMatchObject(attrs);
+      editor.destroy();
+    },
+  );
 
   it("removes a link, leaving the plain text behind", () => {
     const editor = makeEditor('<p><a href="https://example.com/">hello</a> world</p>');
