@@ -246,14 +246,14 @@ export const workWaits = (crate: number, on: boolean): readonly string[] =>
       ];
 export const WORK_HANDOVER = [
   "Wren's next crate rides the morning tide.",
-  "Write something in this workspace tonight, and it'll be on the beach tomorrow.",
+  "Write a paragraph or two in this workspace tonight, and it'll be on the beach tomorrow.",
 ];
 export const WORK_ELSEWHERE = [
   "The switch is in the dohc window.",
   "Open the island in its own tab there, and turn on Work summary.",
 ];
 export const broughtBy = ({ kind, by, first }: WorkArrival) =>
-  `${kind === "page" ? (by === "agent" ? "A page your agent wrote" : "A page you wrote") : by === "agent" ? "An app your agent made" : "An app you approved"} brought this one in.${first ? " That's a first." : ""}`;
+  `${kind === "page" ? (by === "agent" ? "A page your agent wrote" : "A page you wrote") : by === "agent" ? "An app your agent approved" : "An app you approved"} brought this one in.${first ? " That's a first." : ""}`;
 export const CHART_EMPTY = "A bare board. Wren pinned charts here. Nothing on it now.";
 export const chartRead = (pieces: number) =>
   pieces > CHAPTER

@@ -1864,7 +1864,7 @@ describe("Workshop Island crates from work", () => {
   it("says what brought a crate, and why one hasn't come, in the keeper's short lines", () => {
     expect(broughtBy(page(1))).toBe("A page you wrote brought this one in.");
     expect(broughtBy({ id: 2, kind: "app", by: "agent", first: true })).toBe(
-      "An app your agent made brought this one in. That's a first.",
+      "An app your agent approved brought this one in. That's a first.",
     );
     const lines = [
       ...workWaits(7, true),

@@ -367,6 +367,7 @@ function App() {
     acked: 0,
     looking: false,
     lookedFor: 0,
+    bringing: false,
     tags: new Map<number, WorkArrival>(),
   });
   ui.current.log = log;
@@ -427,14 +428,20 @@ function App() {
   );
 
   // From crate 7, the island looks at the work summary with after 0, which marks nothing seen.
-  const hear = useCallback((answer: WorkSummary) => {
-    const state = ui.current;
-    const was = state.heard;
-    state.heard = answer.on
-      ? { on: true, arrivals: answer.arrivals.filter((arrival) => arrival.id > state.acked) }
-      : { on: false, looks: (was && !was.on ? was.looks : 0) + 1 };
-    setHeard(state.heard);
-  }, []);
+  const hear = useCallback(
+    (answer: WorkSummary) => {
+      const state = ui.current;
+      const was = state.heard;
+      state.heard = answer.on
+        ? { on: true, arrivals: answer.arrivals.filter((arrival) => arrival.id > state.acked) }
+        : { on: false, looks: (was && !was.on ? was.looks : 0) + 1 };
+      setHeard(state.heard);
+      // Turned on while crate 7 waits: now the keeper can say what brings it.
+      if (was && !was.on && answer.on && state.crateLog?.length === CHAPTER)
+        say(WORK_HANDOVER[1]!, true);
+    },
+    [say],
+  );
   const look = useCallback(
     (again: boolean) => {
       const state = ui.current;
@@ -1166,7 +1173,8 @@ function App() {
       state.listAfter = 0;
       setWestAhead(false);
       if (now.kept.length === CHAPTER) {
-        say(WORK_HANDOVER);
+        // Wren's invitation only once work can reach the island; the chart offers the switch until then.
+        say(state.heard?.on ? WORK_HANDOVER : WORK_HANDOVER[0]!);
         look(true);
       }
     }
@@ -1212,7 +1220,7 @@ function App() {
     if (next?.op !== "tide") return askLedger(next);
     const tide = workTide(next.crate - 1, false, state.heard);
     if (tide.do === "tide") askLedger(next);
-    else if (tide.do === "bring") bring(next, tide.arrival);
+    else if (tide.do === "bring") bring(next);
     // After each keep's beat, and on a load with no crate in, the island looks for work.
     else if (state.lookedFor !== next.crate) {
       state.lookedFor = next.crate;
@@ -1220,24 +1228,41 @@ function App() {
     }
   }
 
-  // A crate for an arrival: the tide brings it as the table's would, then the arrival is marked seen. A crash in
-  // between leaves the arrival waiting, so it brings one crate more later, and nothing is lost.
-  function bring(call: CrateCall, arrival: WorkArrival) {
+  // A crate for an arrival: the island reads the summary again, since the switch may have gone off since the last
+  // look, then the tide brings the crate as the table's would, and the arrival is marked seen. A crash in between
+  // leaves the arrival waiting, so it brings one crate more later, and nothing is lost.
+  function bring(call: CrateCall) {
     const state = ui.current;
     // Brought already, and its row not read back yet: the next arrival waits for the next crate.
-    if (state.tags.has(call.crate)) return;
-    state.tags.set(call.crate, arrival);
-    setTags(new Map(state.tags));
-    askLedger(call, (ok) => {
-      if (!ok) {
-        state.tags.delete(call.crate);
+    if (state.bringing || state.tags.has(call.crate)) return;
+    state.bringing = true;
+    void (client.workSummary?.({ after: 0 }) ?? Promise.resolve<WorkSummary>({ on: false }))
+      .catch((): WorkSummary => ({ on: false }))
+      .then((answer) => {
+        hear(answer);
+        const arrival = state.heard?.on ? state.heard.arrivals[0] : undefined;
+        const sent =
+          arrival &&
+          askLedger(call, (ok) => {
+            state.bringing = false;
+            if (!ok) {
+              state.tags.delete(call.crate);
+              setTags(new Map(state.tags));
+              return;
+            }
+            state.acked = Math.max(state.acked, arrival.id);
+            if (state.heard?.on) hear(state.heard);
+            void client.workSummary?.({ after: arrival.id }).then(hear, () => {});
+          });
+        // Not sent, as while the last refusal settles: try again in a moment.
+        if (!sent) {
+          if (arrival) window.setTimeout(() => (state.bringing = false), 1500);
+          else state.bringing = false;
+          return;
+        }
+        state.tags.set(call.crate, arrival);
         setTags(new Map(state.tags));
-        return;
-      }
-      state.acked = Math.max(state.acked, arrival.id);
-      if (state.heard?.on) hear(state.heard);
-      void client.workSummary?.({ after: arrival.id }).then(hear, () => {});
-    });
+      });
   }
 
   // A keep's beat: the view goes to the chart, the newest piece drops onto it, and the next crate, or the last one's
@@ -1285,10 +1310,10 @@ function App() {
 
   // The island opens and empties its bottles, and brings, opens and keeps its crates, through the ledger, one write
   // at a time. A refused write is tried again after a moment, on whatever the island looks like then.
-  function askLedger(call: BottleCall | CrateCall | null, done?: (ok: boolean) => void) {
+  function askLedger(call: BottleCall | CrateCall | null, done?: (ok: boolean) => void): boolean {
     const state = ui.current;
     const key = JSON.stringify(call);
-    if (!call || state.asking || key === state.asked) return;
+    if (!call || state.asking || key === state.asked) return false;
     state.asking = true;
     const { op, ...input } = call;
     client.invoke(op, input, `${op}:${crypto.randomUUID()}`).then(
@@ -1306,6 +1331,7 @@ function App() {
         }, 1500);
       },
     );
+    return true;
   }
 
   const hint = useCallback(() => {
@@ -1944,7 +1970,7 @@ function CrateCard(props: {
           <p>
             {props.on
               ? WORK_HANDOVER.join(" ")
-              : `${WORK_HANDOVER[0]} Turn on Work summary, then write something in this workspace tonight. It'll be on the beach tomorrow.`}
+              : `${WORK_HANDOVER[0]} It comes for work you do in this workspace.`}
           </p>
         )}
         {kept.length === CHAPTER && !props.on && what}
