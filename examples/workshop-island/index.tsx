@@ -1240,7 +1240,8 @@ function App() {
       .catch((): WorkSummary => ({ on: false }))
       .then((answer) => {
         hear(answer);
-        const arrival = state.heard?.on ? state.heard.arrivals[0] : undefined;
+        const tide = workTide(call.crate - 1, false, state.heard);
+        const arrival = tide.do === "bring" ? tide.arrival : undefined;
         const sent =
           arrival &&
           askLedger(call, (ok) => {
