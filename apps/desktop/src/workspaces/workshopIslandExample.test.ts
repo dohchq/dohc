@@ -4,7 +4,7 @@ import { join, relative, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { compileClosedApp } from "./closedAppCompiler";
 import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
-import { createLocalStagedApps } from "./localStagedApps";
+import { createLocalStagedApps, WORK_SUMMARY_WINDOW_ONLY } from "./localStagedApps";
 import { readLocalStateFrom } from "./workspaceLocalState";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
@@ -105,10 +105,15 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, read bottl
     adapter: sourceCaptureAdapter(await exampleFiles()),
     signal,
   });
+  // The island reads the work summary, so only the dohc window approves it.
+  await expect(
+    staged.approve({ stageId: summary.stageId, reviewDigest: summary.reviewDigest, signal }),
+  ).rejects.toThrow(WORK_SUMMARY_WINDOW_ONLY);
   const approved = await staged.approve({
     stageId: summary.stageId,
     reviewDigest: summary.reviewDigest,
     signal,
+    fromWindow: true,
   });
 
   let callSeq = 0;

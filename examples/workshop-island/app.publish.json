@@ -1,6 +1,7 @@
 {
   "version": 1,
   "entryPath": "index.tsx",
+  "workSummary": true,
   "dataset": {
     "kind": "dataset",
     "datasetPath": "workshop-island/dataset.json",

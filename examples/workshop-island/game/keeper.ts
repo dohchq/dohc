@@ -1,3 +1,4 @@
+import type { WorkArrival } from "dohc/app";
 import { CHAPTER } from "./crates.ts";
 import type { Tile } from "./map.ts";
 import type { Island } from "./progress.ts";
@@ -232,6 +233,27 @@ export const WREN_LAST = [
     "That's a W. Wren's reply. And under it, a second light, low on the water, moving.",
   ],
 ];
+// From crate 7, crates come for work: the card and H say why none has come yet, and the keeper says what brought one.
+export const workWaits = (crate: number, on: boolean): readonly string[] =>
+  on
+    ? [
+        `Crate ${crate} comes the morning after you finish work in this workspace.`,
+        "A page that grows, or an app you approve.",
+      ]
+    : [
+        "Work isn't reaching the island yet.",
+        `Turn on Work summary, and crate ${crate} comes the morning after you finish work here.`,
+      ];
+export const WORK_HANDOVER = [
+  "Wren's next crate rides the morning tide.",
+  "Write something in this workspace tonight, and it'll be on the beach tomorrow.",
+];
+export const WORK_ELSEWHERE = [
+  "The switch is in the dohc window.",
+  "Open the island in its own tab there, and turn on Work summary.",
+];
+export const broughtBy = ({ kind, by, first }: WorkArrival) =>
+  `${kind === "page" ? (by === "agent" ? "A page your agent wrote" : "A page you wrote") : by === "agent" ? "An app your agent made" : "An app you approved"} brought this one in.${first ? " That's a first." : ""}`;
 export const CHART_EMPTY = "A bare board. Wren pinned charts here. Nothing on it now.";
 export const chartRead = (pieces: number) =>
   pieces > CHAPTER

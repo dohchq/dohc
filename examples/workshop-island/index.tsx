@@ -1,7 +1,15 @@
 import "./styles.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { AppProvider, copyText, useApp, useDatasetQuery, type AppClient } from "dohc/app";
+import {
+  AppProvider,
+  copyText,
+  useApp,
+  useDatasetQuery,
+  type AppClient,
+  type WorkArrival,
+  type WorkSummary,
+} from "dohc/app";
 import worldJson from "./world.json";
 import { createIslandAudio, voiceOf, type IslandAudio, type Sfx } from "./game/audio.ts";
 import {
@@ -20,7 +28,9 @@ import {
   changesSince,
   crates,
   digest,
+  workTide,
   type Area,
+  type Heard,
   type CrateCall,
   type Crates,
   type Opened,
@@ -41,6 +51,9 @@ import {
   CHAPTER_DONE,
   CHART_EMPTY,
   WREN_LAST,
+  WORK_ELSEWHERE,
+  WORK_HANDOVER,
+  broughtBy,
   chartRead,
   crateArrives,
   cutOff,
@@ -49,6 +62,7 @@ import {
   reaction,
   enqueue,
   stepReaction,
+  workWaits,
   type Beat,
   type Caption,
   type Pointer,
@@ -264,6 +278,9 @@ function App() {
   const [shelved, setShelved] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [crate, setCrate] = useState<Crates | null>(null);
+  // What the work summary last said, and what brought each crate in this session.
+  const [heard, setHeard] = useState<Heard>(null);
+  const [tags, setTags] = useState<ReadonlyMap<number, WorkArrival>>(new Map());
   // How many crates were kept when a chapter's list was put away.
   const [cratesShelved, setCratesShelved] = useState(0);
   // From the sixth keep until the view has been west and back: the kept card stays, and the list waits.
@@ -345,6 +362,12 @@ function App() {
     asked: "",
     // When the morning you made began, on the island's clock, until its card is put away.
     endingAt: null as number | null,
+    heard: null as Heard,
+    // The highest arrival this session marked seen, a look in flight, and the crate the island last looked for.
+    acked: 0,
+    looking: false,
+    lookedFor: 0,
+    tags: new Map<number, WorkArrival>(),
   });
   ui.current.log = log;
   ui.current.crateLog = crateLog;
@@ -402,6 +425,57 @@ function App() {
     },
     [client, say],
   );
+
+  // From crate 7, the island looks at the work summary with after 0, which marks nothing seen.
+  const hear = useCallback((answer: WorkSummary) => {
+    const state = ui.current;
+    const was = state.heard;
+    state.heard = answer.on
+      ? { on: true, arrivals: answer.arrivals.filter((arrival) => arrival.id > state.acked) }
+      : { on: false, looks: (was && !was.on ? was.looks : 0) + 1 };
+    setHeard(state.heard);
+  }, []);
+  const look = useCallback(
+    (again: boolean) => {
+      const state = ui.current;
+      const brought = state.crateLog?.length ?? 0;
+      if (state.looking || brought < CHAPTER || brought >= CRATES.length) return;
+      state.looking = true;
+      void (client.workSummary?.({ after: 0 }) ?? Promise.resolve<WorkSummary>({ on: false }))
+        .catch((): WorkSummary => ({ on: false }))
+        .then((answer) => {
+          state.looking = false;
+          hear(answer);
+          // The desktop may still be counting the night's work as the island opens: look once more in a moment.
+          if (again && !(answer.on && answer.arrivals.length))
+            window.setTimeout(() => look(false), LOOK_AGAIN);
+        });
+    },
+    [client, hear],
+  );
+  const turnOn = useCallback(() => {
+    void (client.openAccess?.() ?? Promise.resolve(false)).then((opened) => {
+      if (!opened) return say(WORK_ELSEWHERE, true);
+      // The switch is in dohc's review card, out of the island's sight: look again while it's turned on.
+      for (const ms of LOOK_AFTER_SWITCH) window.setTimeout(() => look(false), ms);
+    });
+  }, [client, look, say]);
+
+  // The island looks on load, when it comes to the front or into view, and every few minutes in view.
+  const loaded = crateLog !== null;
+  useEffect(() => {
+    if (!loaded) return;
+    look(true);
+    const front = () => !document.hidden && look(true);
+    const timer = window.setInterval(() => !document.hidden && look(false), LOOK_EVERY);
+    window.addEventListener("focus", front);
+    document.addEventListener("visibilitychange", front);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", front);
+      document.removeEventListener("visibilitychange", front);
+    };
+  }, [loaded, look]);
 
   const copy = useCallback(async (text: string) => {
     try {
@@ -754,6 +828,7 @@ function App() {
           !!state.crates?.out &&
           !state.crates.open &&
           g.heldThing()?.line === state.crates.out.line,
+        waiting: state.heard?.on ? state.heard.arrivals.length : 0,
       });
     };
     frame = requestAnimationFrame(tick);
@@ -1016,7 +1091,9 @@ function App() {
     if (last) {
       const out = now.out;
       const box = out && settled.line(out.line);
-      if (out && box && out.crate !== last.out?.crate) say(crateArrives(box.where));
+      const tag = out && state.tags.get(out.crate);
+      if (out && box && out.crate !== last.out?.crate)
+        say(tag ? [crateArrives(box.where), broughtBy(tag)] : crateArrives(box.where));
       // Picked up, the keeper names where it opens.
       else if (now.carried && !last.carried) say(CRATE_LAND, true);
       else if (out && now.open && !last.open) {
@@ -1088,6 +1165,10 @@ function App() {
     if (state.listAfter && performance.now() >= state.listAfter) {
       state.listAfter = 0;
       setWestAhead(false);
+      if (now.kept.length === CHAPTER) {
+        say(WORK_HANDOVER);
+        look(true);
+      }
     }
     // Where each open crate's piece last stood on the map, for the line that names it once it's kept.
     if (now.open)
@@ -1126,7 +1207,37 @@ function App() {
             ? state.cratesShelved === CHAPTER
             : state.shelved || now.kept.length > 0)
         ));
-    if (!wait) askLedger(now.next);
+    if (wait) return;
+    const next = now.next;
+    if (next?.op !== "tide") return askLedger(next);
+    const tide = workTide(next.crate - 1, false, state.heard);
+    if (tide.do === "tide") askLedger(next);
+    else if (tide.do === "bring") bring(next, tide.arrival);
+    // After each keep's beat, and on a load with no crate in, the island looks for work.
+    else if (state.lookedFor !== next.crate) {
+      state.lookedFor = next.crate;
+      look(true);
+    }
+  }
+
+  // A crate for an arrival: the tide brings it as the table's would, then the arrival is marked seen. A crash in
+  // between leaves the arrival waiting, so it brings one crate more later, and nothing is lost.
+  function bring(call: CrateCall, arrival: WorkArrival) {
+    const state = ui.current;
+    // Brought already, and its row not read back yet: the next arrival waits for the next crate.
+    if (state.tags.has(call.crate)) return;
+    state.tags.set(call.crate, arrival);
+    setTags(new Map(state.tags));
+    askLedger(call, (ok) => {
+      if (!ok) {
+        state.tags.delete(call.crate);
+        setTags(new Map(state.tags));
+        return;
+      }
+      state.acked = Math.max(state.acked, arrival.id);
+      if (state.heard?.on) hear(state.heard);
+      void client.workSummary?.({ after: arrival.id }).then(hear, () => {});
+    });
   }
 
   // A keep's beat: the view goes to the chart, the newest piece drops onto it, and the next crate, or the last one's
@@ -1174,7 +1285,7 @@ function App() {
 
   // The island opens and empties its bottles, and brings, opens and keeps its crates, through the ledger, one write
   // at a time. A refused write is tried again after a moment, on whatever the island looks like then.
-  function askLedger(call: BottleCall | CrateCall | null) {
+  function askLedger(call: BottleCall | CrateCall | null, done?: (ok: boolean) => void) {
     const state = ui.current;
     const key = JSON.stringify(call);
     if (!call || state.asking || key === state.asked) return;
@@ -1184,10 +1295,12 @@ function App() {
       () => {
         state.asked = key;
         state.asking = false;
+        done?.(true);
       },
       () => {
         state.asked = key;
         state.asking = false;
+        done?.(false);
         window.setTimeout(() => {
           if (state.asked === key) state.asked = "";
         }, 1500);
@@ -1220,6 +1333,10 @@ function App() {
       return say(state.crates?.blocked ?? (carried ? CRATE_LAND : crateArrives(where)), true);
     }
     const kept = state.crates?.kept.length ?? 0;
+    const tide = workTide(state.crateLog?.length ?? 0, false, state.heard);
+    const over = performance.now() >= state.tideAfter && !state.lookWest && !state.listAfter;
+    if (over && (tide.do === "wait" || tide.do === "switch"))
+      return say(workWaits(tide.crate, tide.do === "wait"), true);
     if (chapterEnd(kept)) {
       // The last keep's beat turns the view west itself, once the light is lit, and holds it there for the reply.
       // A look already under way plays out, so its light and sound stay in step.
@@ -1453,6 +1570,9 @@ function App() {
         cratesShelved !== crateShown.kept.length &&
         !westAhead));
   const showStart = !started || !burst;
+  const tide = workTide(crateLog?.length ?? 0, !!crate?.out, heard);
+  const waits =
+    tide.do === "wait" || tide.do === "switch" ? workWaits(tide.crate, tide.do === "wait") : null;
 
   return (
     <main className="island" data-beat={beat}>
@@ -1587,12 +1707,20 @@ function App() {
         burst &&
         !held &&
         !ending &&
-        (chartShown || crateShown.out || !chapterEnd(crateShown.kept.length) || westAhead) && (
+        (chartShown ||
+          crateShown.out ||
+          !chapterEnd(crateShown.kept.length) ||
+          westAhead ||
+          waits) && (
           <CrateCard
             key={folds}
             crates={crateShown}
             chart={chartShown}
             changes={crateChanges}
+            tag={crateShown.out ? tags.get(crateShown.out.crate) : undefined}
+            waits={waits}
+            on={heard?.on === true}
+            onTurnOn={turnOn}
             cardRef={chartCard}
             onClose={closeChart}
             onRules={(open) => {
@@ -1664,6 +1792,12 @@ const KEEP_BEAT = 4200;
 // After a chapter's last beat, how long the view rests on the light west of the rock: for Wren's reply, two whole
 // cycles of it, before the list of every crate kept opens over that corner.
 const westLook = (kept: number) => (kept === CHAPTER ? 3500 : 3 * REPLY_CYCLE + 400);
+
+// After a look finds nothing, the island looks once more, in case the desktop was still counting; in view, it looks
+// every few minutes. After Turn on Work summary, it looks a few times while the owner flips the switch.
+const LOOK_AGAIN = 4000;
+const LOOK_EVERY = 3 * 60_000;
+const LOOK_AFTER_SWITCH = [4000, 15_000, 40_000];
 
 // How long a caption stays up: long enough to read.
 const readMs = (text: string) => Math.max(2600, text.length * 62);
@@ -1750,6 +1884,12 @@ function CrateCard(props: {
   crates: Crates;
   chart: boolean;
   changes: number;
+  // What brought the crate that's in, this session.
+  tag: WorkArrival | undefined;
+  // Why the next crate hasn't come, and whether Work summary is on.
+  waits: readonly string[] | null;
+  on: boolean;
+  onTurnOn: () => void;
   cardRef: (element: HTMLElement | null) => void;
   onClose: () => void;
   onRules: (open: boolean) => void;
@@ -1759,6 +1899,15 @@ function CrateCard(props: {
   const last = kept.at(-1);
   const [picked, setSheet] = useState<number | null>(null);
   const sheet = picked ?? (kept.length > CHAPTER ? CHAPTER : 0);
+  const turnOn = (
+    <button type="button" onClick={props.onTurnOn}>
+      Turn on Work summary
+    </button>
+  );
+  const what = (
+    <p className="island-bottle-count">The island learns that you worked here, not what.</p>
+  );
+  const tag = props.tag && <p className="island-bottle-count">{broughtBy(props.tag)}</p>;
   const mark = (row: Opened) => {
     const par = CRATES[row.crate - 1]!.par;
     return `${changeCount(row.lines ?? 0)}, par ${par}. ${row.fair ? verdict(row.lines ?? 0, par) : "No mark: a shortcut was used."}`;
@@ -1790,7 +1939,17 @@ function CrateCard(props: {
               </li>
             ))}
         </ol>
+        {/* Chapter one hands over to work, while there's still an evening for it. */}
+        {kept.length === CHAPTER && (
+          <p>
+            {props.on
+              ? WORK_HANDOVER.join(" ")
+              : `${WORK_HANDOVER[0]} Turn on Work summary, then write something in this workspace tonight. It'll be on the beach tomorrow.`}
+          </p>
+        )}
+        {kept.length === CHAPTER && !props.on && what}
         <div className="island-card-actions">
+          {kept.length === CHAPTER && !props.on && turnOn}
           {kept.length > CHAPTER && (
             <button type="button" className="quiet" onClick={() => setSheet(sheet ? 0 : CHAPTER)}>
               {sheet ? "See sheet one" : "See sheet two"}
@@ -1809,6 +1968,7 @@ function CrateCard(props: {
           Crate {out.crate} of {CRATES.length}
         </h2>
         <p className="island-bottle-message">{crate.text}</p>
+        {tag}
         {/* As on the bottle's card, a click hands the keys back to the island; Enter or Space keeps them here. */}
         <details
           className="island-bottle-count"
@@ -1833,6 +1993,7 @@ function CrateCard(props: {
               ? CRATE_LAND
               : "A crate's washed up. Carry it onto land to open it. The rings show where.")}
         </p>
+        {tag}
       </div>
     );
   if (!last) return null;
@@ -1841,6 +2002,9 @@ function CrateCard(props: {
       <h2>Crate {last.crate} kept</h2>
       <p className="island-bottle-count">{mark(last)}</p>
       <p>{CRATE_LINES[last.crate - 1]!.chart}</p>
+      {props.waits && <p>{props.waits.join(" ")}</p>}
+      {props.waits && !props.on && what}
+      {props.waits && !props.on && <div className="island-card-actions">{turnOn}</div>}
     </div>
   );
 }
