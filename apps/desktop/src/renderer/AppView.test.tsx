@@ -629,10 +629,16 @@ describe("an owner app in its tab", () => {
 
     it("covers the tab with the island's opening scene until the island draws, then fades onto it", async () => {
       await played();
-      await openedView();
+      await screen.findByTestId("app-view-webview");
       fire("did-frame-finish-load", { isMainFrame: true });
-      expect(picture()!.className).not.toContain("dohc-island-leave");
+      // The bootstrap page's frame reports its blank first document before the app's.
       fire("did-frame-finish-load", { isMainFrame: false });
+      expect(picture()!.className).not.toContain("dohc-island-leave");
+      fire("did-frame-navigate", { isMainFrame: false, url: "about:srcdoc" });
+      fire("did-frame-finish-load", { isMainFrame: false });
+      // The island's frame has loaded, but its webview shows only once the whole page has.
+      expect(picture()!.className).not.toContain("dohc-island-leave");
+      fire("did-stop-loading");
       await waitFor(() => expect(picture()!.className).toContain("dohc-island-leave"));
       // jsdom has no AnimationEvent, so React listens for the prefixed name.
       fireEvent(picture()!, new Event("webkitAnimationEnd", { bubbles: true }));

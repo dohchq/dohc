@@ -45,7 +45,8 @@ export function IslandArrival(props: {
             src={poster}
             alt=""
             draggable={false}
-            className={`absolute left-0 top-0 max-w-none [image-rendering:pixelated] ${props.arrive ? "dohc-island-arrive" : ""}`}
+            decoding="sync"
+            className="absolute left-0 top-0 max-w-none [image-rendering:pixelated]"
             style={{
               width: WORLD.width * view.size,
               transform: `translate(${view.x}px, ${view.y}px)`,
@@ -53,6 +54,10 @@ export function IslandArrival(props: {
           />
         ) : null}
       </div>
+      {/* The sea lifts off the picture. It rests clear, so a frame drawn before its fade starts still shows the island. */}
+      {props.arrive ? (
+        <div className="dohc-island-sea dohc-island-arrive absolute inset-0" />
+      ) : null}
     </div>
   );
 }

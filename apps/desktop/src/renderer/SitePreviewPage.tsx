@@ -60,6 +60,9 @@ import {
 // How long the island's picture waits for the app's frame once the bootstrap page has loaded. A session that failed
 // before the app loaded leaves the bootstrap page's own words, which then show.
 export const ARRIVAL_ALONE_MS = 3_000;
+// How long the picture stays once the app's frame has loaded and shows: the island draws its first scene a little after
+// its document loads, and the picture is that same scene.
+export const ARRIVAL_DRAW_MS = 300;
 const APP_MISSING_MESSAGE = "This app is no longer part of the workspace.";
 // Shown through the shell's error hook, with Try again.
 const SHARE_BUILD_REPLACED_MESSAGE =
@@ -812,18 +815,11 @@ export function SitePreviewPage(props: {
       setArrival(null);
       return;
     }
-    let frame = 0;
-    if (appView.framed)
-      frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(() => setArrival("leaving"));
-      });
-    const timer = appView.painted
-      ? setTimeout(() => setArrival(null), ARRIVAL_ALONE_MS)
-      : undefined;
-    return () => {
-      cancelAnimationFrame(frame);
-      clearTimeout(timer);
-    };
+    if (!appView.painted) return;
+    const timer = appView.framed
+      ? setTimeout(() => setArrival("leaving"), ARRIVAL_DRAW_MS)
+      : setTimeout(() => setArrival(null), ARRIVAL_ALONE_MS);
+    return () => clearTimeout(timer);
   }, [arrival, site, arrivalEnds, appView.framed, appView.painted, onArrivalShown]);
   const showPublication = !props.sharedView && site?.authority.kind === "workspace";
   const hidePublicationTrigger =
@@ -1278,7 +1274,7 @@ export function SitePreviewPage(props: {
                 ) : null}
               </div>
             ) : null}
-            {arrival ? (
+            {arrival && !arrivalEnds ? (
               <IslandArrival leaving={arrival === "leaving"} onLeft={() => setArrival(null)} />
             ) : null}
           </div>

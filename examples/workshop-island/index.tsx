@@ -1,5 +1,5 @@
 import "./styles.css";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   AppProvider,
@@ -692,8 +692,9 @@ function App() {
     state.trauma = Math.min(1, state.trauma + amount);
   }
 
-  // The frame loop. The island runs on its own clock, which stands still while a weighty law holds its beat.
-  useEffect(() => {
+  // The frame loop. The island runs on its own clock, which stands still while a weighty law holds its beat. Its
+  // first frame draws as the canvas mounts, so the page never paints an empty night.
+  useLayoutEffect(() => {
     let frame = 0;
     let opening: Frame | null = null;
     let last = performance.now();
@@ -846,7 +847,7 @@ function App() {
             : 0,
       });
     };
-    frame = requestAnimationFrame(tick);
+    tick(last);
     return () => cancelAnimationFrame(frame);
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the loop reads everything it needs through refs
   }, []);

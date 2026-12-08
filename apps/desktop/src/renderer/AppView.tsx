@@ -415,8 +415,14 @@ export function useAppView(options: {
         setPainted(true);
         syncHistory();
       };
+      // The app's document is the srcdoc frame the bootstrap page adds. That frame first reports a blank document loading.
+      let srcdoc = false;
+      const navigated = (event: Event) => {
+        const { isMainFrame, url } = event as Electron.DidFrameNavigateEvent;
+        srcdoc ||= !isMainFrame && url === "about:srcdoc";
+      };
       const framed = (event: Event) =>
-        !(event as Electron.DidFrameFinishLoadEvent).isMainFrame && setFramed(true);
+        srcdoc && !(event as Electron.DidFrameFinishLoadEvent).isMainFrame && setFramed(true);
       const failed = (event: Event) => {
         const { isMainFrame, errorCode, errorDescription } = event as Electron.DidFailLoadEvent;
         if (!isMainFrame || errorCode === LOAD_ABORTED) return;
@@ -431,6 +437,7 @@ export function useAppView(options: {
         );
       element.addEventListener("did-start-loading", started);
       element.addEventListener("did-stop-loading", stopped);
+      element.addEventListener("did-frame-navigate", navigated);
       element.addEventListener("did-frame-finish-load", framed);
       element.addEventListener("did-navigate", syncHistory);
       element.addEventListener("did-navigate-in-page", syncHistory);
@@ -440,6 +447,7 @@ export function useAppView(options: {
       return () => {
         element.removeEventListener("did-start-loading", started);
         element.removeEventListener("did-stop-loading", stopped);
+        element.removeEventListener("did-frame-navigate", navigated);
         element.removeEventListener("did-frame-finish-load", framed);
         element.removeEventListener("did-navigate", syncHistory);
         element.removeEventListener("did-navigate-in-page", syncHistory);

@@ -426,7 +426,7 @@ describe("styles.css mirrors tokens.ts", () => {
       "animation-duration: 0.001ms !important",
       "animation-duration: 0.001ms !important",
       "animation: dohc-island-drift 8s ease-in-out forwards",
-      "animation: dohc-arrive 300ms var(--dohc-ease-settle) backwards",
+      "animation: dohc-island-surface 300ms var(--dohc-ease-exit)",
       "animation: dohc-reveal-if-slow var(--dohc-duration-enter) var(--dohc-ease-settle) 2s backwards",
       "animation: dohc-arrive 200ms var(--dohc-ease-exit) reverse forwards",
       "animation: dohc-reveal-if-slow var(--dohc-duration-enter) var(--dohc-ease-settle) 150ms backwards",
