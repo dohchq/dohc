@@ -847,6 +847,13 @@ body`,
     expect(f.host.apps.workSummary?.(app.publicationId, app.authorityRevision)).toBeNull();
     f.host.apps.setWorkSummary("trip", true);
     expect(active()?.workSummary).toEqual({ on: true });
+    // A read admitted before a count records can't mark the new arrival seen with a cursor past it.
+    const waiting = f.host.apps.workSummary?.(app.publicationId, app.authorityRevision);
+    const [root] = f.host.workSummary.pending();
+    const arrival = { kind: "page", by: "person", first: true } as const;
+    expect(f.host.workSummary.record(root!, root!.day, root!.day, [arrival])).toBe(true);
+    expect(waiting?.(100)).toEqual([{ id: 1, ...arrival }]);
+    expect(f.host.apps.workSummary?.(app.publicationId, app.authorityRevision)?.(1)).toEqual([]);
     expect(f.host.apps.workSummary?.(app.publicationId, app.authorityRevision)?.(0)).toEqual([]);
     markApp.mockClear();
     expect(await f.host.apps.activate(prepared, signal())).toEqual(app);

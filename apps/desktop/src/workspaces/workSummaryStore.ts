@@ -81,6 +81,7 @@ export function createWorkSummaryStore(db: JournalDb, transaction: <T>(work: () 
   };
   return {
     isOn: (appRoot: string) => transaction(() => live(appRoot) !== null),
+    lastId: (appRoot: string) => transaction(() => nextId(appRoot) - 1),
     /** The roots whose switch is on, each with the next day to count. */
     pending: (): PendingSwitch[] =>
       transaction(() =>

@@ -805,7 +805,9 @@ the app. Only an app open in a Main editor tab can read it. A version preview, a
 panel, the external browser, and share-web answer that it's off.
 
 Work starts counting when the owner turns on the switch. The first day includes only page
-growth and approvals recorded after that time. The desktop counts finished local days when
+growth and approvals recorded after that time. History records a page edit when the page
+saves, usually within two seconds, so an edit still saving at the switch counts with that
+save. The desktop counts finished local days when
 a window gains focus, a workspace opens, or the computer wakes or unlocks. An app's read
 waits for a count already running in its workspace. The read never starts one.
 

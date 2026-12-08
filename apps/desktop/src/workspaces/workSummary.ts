@@ -50,7 +50,7 @@ const dayStart = (day: string, plus = 0) => {
   const [year, month, date] = day.split("-").map(Number) as [number, number, number];
   return new Date(year, month - 1, date + plus).getTime();
 };
-export const nextDay = (day: string) => dayKey(dayStart(day, 1));
+const nextDay = (day: string) => dayKey(dayStart(day, 1));
 
 /** The day's pairs in order: one first besides at most two others. */
 export function pickDay(present: ReadonlySet<string>, seenPairs: number): WorkPick[] {

@@ -101,9 +101,10 @@ export function createLocalApps(
     workSummary(publicationId, authorityRevision) {
       kind(publicationId, authorityRevision);
       const row = store.row(publicationId, authorityRevision);
-      return row.candidate.workSummary && workSummary?.isOn(row.appRoot)
-        ? (after) => workSummary.read(row.appRoot, after)
-        : null;
+      if (!row.candidate.workSummary || !workSummary?.isOn(row.appRoot)) return null;
+      // A read may wait for a count. What that count adds is newer than any id the app has seen.
+      const last = workSummary.lastId(row.appRoot);
+      return (after) => workSummary.read(row.appRoot, Math.min(after, last));
     },
     ...(localBudget ? { localBudget } : {}),
   };
