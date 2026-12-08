@@ -80,7 +80,6 @@ export function ActivityBar(props: {
   sidebarVisible: boolean;
   activeCanvas: CanvasDestination | null;
   showChats?: boolean;
-  showHistory?: boolean;
   showSharing?: boolean;
   hasConflict?: boolean;
   chatsUnreadCount?: number;
@@ -142,11 +141,7 @@ export function ActivityBar(props: {
         })}
         <div aria-hidden className="my-1 h-px w-6 shrink-0 bg-line" />
         {CANVAS_ITEMS.map(({ id, label, Icon }) => {
-          if (
-            (id === "history" && props.showHistory === false) ||
-            (id === "sharing" && !showSharing)
-          )
-            return null;
+          if (id === "sharing" && !showSharing) return null;
           const conflict = id === "sharing" && props.hasConflict;
           return (
             <RailButton

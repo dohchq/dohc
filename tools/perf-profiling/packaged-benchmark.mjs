@@ -1610,7 +1610,7 @@ try {
       focused: '[data-testid="search-input"]',
     });
     const started = performance.now();
-    await page.getByTestId("sidebar-search-toggle").click();
+    await page.getByTestId("activity-search").click();
     const observed = await settle();
     return {
       observedMs: performance.now() - started,
@@ -2357,7 +2357,7 @@ try {
           cycle.searchSettledMs = (
             await searchQuery(page, SOAK_SEARCH_QUERY, null)
           ).submitToSettledMs;
-          await page.getByTestId("search-back-to-files").click();
+          await page.getByTestId("activity-explorer").click();
           await page.getByTestId("file-tree").waitFor({ timeout: 30000 });
           cycle.switchEditableObservedMs = [
             (await switchTo(page, 1)).editablePaintObservedMs,

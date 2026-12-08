@@ -1423,6 +1423,7 @@ function ProductDemoWindow() {
                 onTogglePinnedPage={togglePinnedPage}
                 onSetAppPinned={setAppPinned}
                 onNewCollection={newCollection}
+                onShowFiles={showFiles}
                 onOpenDocument={openDocument}
                 onOpenBeside={createGroupRight}
                 onUnpin={(pin) => {

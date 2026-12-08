@@ -1158,4 +1158,55 @@ describe("Collections grouped by App", () => {
       transactionalCollectionTabPath("crm/dataset.json", dealsId),
     );
   });
+
+  it("keeps a reopened Collection group visible when expanding it while capped", async () => {
+    const user = userEvent.setup();
+    const appAData = Array.from({ length: 8 }, (_, index) => ({
+      datasetId: `ds-a-${index}`,
+      datasetPath: `apps/alpha/dataset-${index}.json`,
+      tableId: `t-a-${index}`,
+      name: `Alpha ${index + 1}`,
+    }));
+    const appBData = [
+      {
+        datasetId: "ds-b-0",
+        datasetPath: "apps/beta/dataset.json",
+        tableId: "t-b-0",
+        name: "Beta 1",
+      },
+    ];
+    render(
+      <Explorer
+        {...explorerProps({
+          files: [
+            ...appAData.map((d) => ({ path: d.datasetPath, kind: "file" as const })),
+            { path: appBData[0]!.datasetPath, kind: "file" as const },
+          ],
+          dataCollections: [...appAData, ...appBData],
+          apps: apps({
+            state: {
+              status: "ready",
+              workspaceId: "workspace-1",
+              apps: [siteApp("apps/alpha", "Alpha"), siteApp("apps/beta", "Beta")],
+            },
+          }),
+          collectionsGroupBy: "app",
+        })}
+      />,
+    );
+
+    const band = screen.getByTestId("explorer-collections");
+    await user.click(within(band).getByTestId("sidebar-collections-more"));
+    expect(within(band).getByText("Beta 1")).toBeTruthy();
+
+    await user.click(within(band).getByText("Beta"));
+    expect(within(band).queryByText("Beta 1")).toBeNull();
+
+    await user.click(within(band).getByTestId("sidebar-collections-more"));
+    expect(within(band).getByText("Beta")).toBeTruthy();
+
+    await user.click(within(band).getByText("Beta"));
+    expect(within(band).getByText("Beta")).toBeTruthy();
+    expect(within(band).getByText("Beta 1")).toBeTruthy();
+  });
 });

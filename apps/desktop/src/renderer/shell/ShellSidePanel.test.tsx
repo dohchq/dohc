@@ -47,7 +47,7 @@ function Harness(props: { initial?: Partial<WorkbenchState>; seen: WorkbenchStat
         sidePanelTitle={
           wb.activeView === "search" ? "Search" : wb.activeView === "chats" ? "Chats" : "Workspace"
         }
-        explorerView={<nav data-testid="file-tree" />}
+        explorerView={<nav tabIndex={-1} data-testid="file-tree" />}
         chatsView={<section data-testid="chats-panel" />}
         search={search}
         openSearchResult={vi.fn()}
@@ -118,5 +118,19 @@ describe("ShellSidePanel", () => {
     render(<Harness seen={seen} initial={{ sidebarWidth: 400 }} />);
     fireEvent.keyDown(screen.getByTestId("sidebar-resize"), { key: "ArrowRight" });
     expect(seen[seen.length - 1]!.sidebarWidth).toBe(416);
+  });
+
+  it("returns to Files and focuses the tree when Escape leaves empty Search", () => {
+    const seen: WorkbenchState[] = [];
+    render(<Harness seen={seen} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Rail Search" }));
+    const input = screen.getByTestId("search-input");
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(shownView(seen)).toBe("explorer");
+    expect(screen.queryByTestId("search-view")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("file-tree"));
   });
 });

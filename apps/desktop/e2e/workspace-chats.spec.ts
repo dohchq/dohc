@@ -689,12 +689,11 @@ test("performance: channel-list first paint and composer send latency", async ()
     // page (rAF-polled), so harness polling/CDP overhead does not count
     // against the budget. Includes the lazy view chunk + the IPC round trip.
     // The sidebar's Chats All opens the Chats tab and its directory.
+    await page.getByTestId("activity-chats").click();
     await expect(page.getByRole("region", { name: "Chats", exact: true })).toBeVisible();
     const firstPaintMs = await page.evaluate(async () => {
-      const all = [
-        ...document.querySelectorAll<HTMLButtonElement>('section[aria-label="Chats"] button'),
-      ].find((button) => button.textContent?.trim() === "All");
-      if (!all) throw new Error("the sidebar's Chats All is missing");
+      const all = document.querySelector<HTMLButtonElement>('[data-testid="chats-open-tab"]');
+      if (!all) throw new Error("the sidebar's All chats button is missing");
       const start = performance.now();
       all.click();
       await new Promise<void>((resolve) => {

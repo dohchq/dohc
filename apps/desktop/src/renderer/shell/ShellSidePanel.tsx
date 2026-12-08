@@ -1,8 +1,8 @@
-import type { ComponentProps, ReactNode } from "react";
+import { useEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { SearchView, type SearchNames } from "../workbench/SearchView";
 import { SidePanel } from "../workbench/SidePanel";
-import { setSidebarWidth, type WorkbenchState } from "../workbench/workbenchState";
+import { setSidebarWidth, showView, type WorkbenchState } from "../workbench/workbenchState";
 
 export interface ShellSidePanelProps {
   wb: WorkbenchState;
@@ -21,6 +21,23 @@ export interface ShellSidePanelProps {
 // switching panels), Search, or Chats.
 export function ShellSidePanel(props: ShellSidePanelProps) {
   const { wb, mutateWb } = props;
+  const explorerBoxRef = useRef<HTMLDivElement>(null);
+  const prevViewRef = useRef(wb.activeView);
+  useEffect(() => {
+    const prev = prevViewRef.current;
+    prevViewRef.current = wb.activeView;
+    if (
+      prev === "search" &&
+      wb.activeView === "explorer" &&
+      wb.sidebarVisible &&
+      document.activeElement === document.body
+    ) {
+      const target =
+        explorerBoxRef.current?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]') ??
+        explorerBoxRef.current?.querySelector<HTMLElement>('[data-testid="file-tree"]');
+      target?.focus();
+    }
+  }, [wb.activeView, wb.sidebarVisible]);
   return (
     <SidePanel
       title={props.sidePanelTitle}
@@ -31,6 +48,7 @@ export function ShellSidePanel(props: ShellSidePanelProps) {
       {wb.sidebarVisible ? (
         <ErrorBoundary scope="side-panel" resetKeys={[wb.activeView]}>
           <div
+            ref={explorerBoxRef}
             hidden={wb.activeView !== "explorer"}
             style={{ display: wb.activeView !== "explorer" ? "none" : "flex" }}
             className="min-h-0 flex-1 flex-col"
@@ -41,6 +59,7 @@ export function ShellSidePanel(props: ShellSidePanelProps) {
             <SearchView
               search={props.search}
               onOpenResult={props.openSearchResult}
+              onEscape={() => mutateWb((state) => showView(state, "explorer"))}
               names={{
                 files: props.files,
                 visibility: props.listingVisibility,

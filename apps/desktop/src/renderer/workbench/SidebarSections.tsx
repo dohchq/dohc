@@ -671,6 +671,8 @@ export function CollectionsBand(props: {
   }>(() => ({ workspaceId: explorer.workspaceId, ids: EMPTY_GROUPS }));
   const collapsed =
     collapsedGroups.workspaceId === explorer.workspaceId ? collapsedGroups.ids : EMPTY_GROUPS;
+  const collapsedRef = useRef(collapsed);
+  collapsedRef.current = collapsed;
   const collectionFolders = explorer.collectionFolders ?? NO_FOLDERS;
   const collectionIcons = useMemo(() => {
     const icons = new Map<string, string>();
@@ -767,7 +769,9 @@ export function CollectionsBand(props: {
 
   const workspaceId = explorer.workspaceId;
   const toggleGroup = useCallback(
-    (groupId: string, expand?: boolean) =>
+    (groupId: string, expand?: boolean) => {
+      if (expand !== false && collapsedRef.current.has(groupId))
+        setShowAll({ workspaceId, all: true });
       setCollapsedGroups((current) => {
         const ids = current.workspaceId === workspaceId ? current.ids : EMPTY_GROUPS;
         const isOpen = !ids.has(groupId);
@@ -776,7 +780,8 @@ export function CollectionsBand(props: {
         if (isOpen) next.add(groupId);
         else next.delete(groupId);
         return { workspaceId, ids: next };
-      }),
+      });
+    },
     [workspaceId],
   );
 

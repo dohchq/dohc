@@ -317,6 +317,8 @@ interface SearchViewProps {
   names?: SearchNames;
   // Search sits in the sidebar's tree slot; this returns to the tree.
   onBack?: () => void;
+  // Escape with no selected result leaves Search without showing a Back button.
+  onEscape?: () => void;
 }
 
 export function SearchView(props: SearchViewProps) {
@@ -476,9 +478,10 @@ export function SearchView(props: SearchViewProps) {
         issueNow(criteria);
       }
     } else if (event.key === "Escape") {
-      if (selectedIndex < 0 && props.onBack) {
+      const leave = props.onEscape ?? props.onBack;
+      if (selectedIndex < 0 && leave) {
         event.preventDefault();
-        props.onBack();
+        leave();
       } else setSelected(-1);
     }
   }
