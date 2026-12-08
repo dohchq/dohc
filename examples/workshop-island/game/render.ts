@@ -626,6 +626,17 @@ function drawWestLight(
   ctx.fillStyle = `rgba(255,248,218,${on.toFixed(2)})`;
   const core = reply && lit ? 3 : 2;
   ctx.fillRect(x - 1, y - 1, core, core);
+  // Under the reply, a second light, low on the water and moving: what chapter three brings.
+  if (onScreen && reply) {
+    const [bx, by] = [Math.round(x + 18 + (still ? 0 : 8 * Math.sin(now / 2400))), y + 13];
+    const glow = ctx.createRadialGradient(bx, by, 0, bx, by, 5);
+    glow.addColorStop(0, "rgba(255,196,120,0.6)");
+    glow.addColorStop(1, "rgba(255,196,120,0)");
+    ctx.fillStyle = glow;
+    ctx.fillRect(bx - 5, by - 5, 10, 10);
+    ctx.fillStyle = "rgba(255,214,150,0.9)";
+    ctx.fillRect(bx, by, 2, 1);
+  }
 }
 
 function drawGull(
