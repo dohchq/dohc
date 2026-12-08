@@ -1,13 +1,14 @@
 //! The editor reads a block's inline Markdown with marked, so this reader
 //! follows marked's own lexer, in UTF-16 units as marked counts. It reads code
-//! spans, links, images, emphasis and strike. Anything else, and anything it
-//! cannot follow exactly, leaves the block's text as written.
+//! spans, links, images, emphasis and strike, and in a format 2 note the
+//! writer's spellings of punctuation typed as text. Anything else, and
+//! anything it cannot follow exactly, leaves the block's text as written.
 
 use super::*;
 
 const LINK_REL: &str = "noopener noreferrer nofollow";
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) enum InlinePiece {
     Text(TextRun),
     Atom(&'static str, BTreeMap<String, Value>),
@@ -34,24 +35,53 @@ pub(super) fn read_inline(text: &str, paragraph: bool) -> Option<Vec<InlinePiece
 
 pub(super) fn read_sequence_inline(text: &str, paragraph: bool) -> Option<Vec<InlinePiece>> {
     // marked masks escaped backticks before it masks code for emphasis.
-    if text.contains("\\`") {
+    if escapes_a_backtick(text) {
         return None;
     }
     let (pieces, written) = read_and_write(text, paragraph, Reading::Sequence)?;
     if written != text {
         let has_break = pieces.contains(&InlinePiece::HardBreak);
-        if !has_break
-            && outside_code_spans(text).replace('_', "*")
-                != outside_code_spans(&written).replace('_', "*")
-        {
+        let shown = |text: &str| decoded_literals(&outside_code_spans(text)).replace('_', "*");
+        if !has_break && shown(text) != shown(&written) {
             return None;
         }
+        // The writer spells punctuation typed as text bare where it reads as text, and a bare
+        // character reads back unmarked.
         let (reopened, _) = read_and_write(&written, paragraph, Reading::Sequence)?;
-        if reopened != pieces {
+        if unmarked(reopened) != unmarked(pieces.clone()) {
             return None;
         }
     }
     Some(pieces)
+}
+
+fn escapes_a_backtick(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.iter().enumerate().any(|(at, &byte)| {
+        byte == b'`'
+            && bytes[..at]
+                .iter()
+                .rev()
+                .take_while(|&&before| before == b'\\')
+                .count()
+                % 2
+                == 1
+    })
+}
+
+fn unmarked(pieces: Vec<InlinePiece>) -> Vec<InlinePiece> {
+    merged(
+        pieces
+            .into_iter()
+            .map(|mut piece| {
+                if let InlinePiece::Text(run) = &mut piece {
+                    run.marks
+                        .retain(|mark| mark.kind != MarkKind::LiteralPunctuation);
+                }
+                piece
+            })
+            .collect(),
+    )
 }
 
 pub(super) fn read_table_inline(text: &str) -> Option<Vec<InlinePiece>> {
@@ -81,31 +111,50 @@ fn read_and_write(
 ) -> Option<(Vec<InlinePiece>, String)> {
     let breaks = paragraph && reading == Reading::Sequence;
     let math = reading != Reading::Legacy && text.contains('$');
+    // The editor leaves a reference inside a written tag as it is, and a
+    // character this reader sets references aside as must not be one already.
+    let literal = reading == Reading::Sequence
+        && !math
+        && !text.contains("&lt;")
+        && !text.contains(|character| {
+            LITERAL_REFERENCES
+                .iter()
+                .any(|(_, _, aside)| *aside == character)
+        });
     if !text.bytes().any(|byte| {
         matches!(
             byte,
-            b'*' | b'_' | b'`' | b'~' | b'[' | b'!' | b'&' | b'<' | b'@'
+            b'*' | b'_' | b'`' | b'~' | b'[' | b'!' | b'&' | b'<' | b'@' | b'\\'
         )
     }) && !text.contains("://")
         && !text.contains("www.")
         && !(math || breaks && (text.contains("  \n") || text.contains("\\\n")))
         || (!math
-            && unsure_text(text, breaks)
+            && unsure_text(text, breaks, literal)
             && (reading == Reading::Legacy
                 || !text.contains('`')
-                || unsure_text(&outside_code_spans(text), breaks)))
+                || unsure_text(&outside_code_spans(text), breaks, literal)))
         || (!paragraph && text.trim() != text)
     {
         return None;
     }
-    let units: Vec<u16> = text.encode_utf16().collect();
+    let units: Vec<u16> = if literal {
+        set_aside_references(text).encode_utf16().collect()
+    } else {
+        text.encode_utf16().collect()
+    };
     let mut pieces = Vec::new();
     let mut work = units.len().saturating_mul(SCAN_WORK_PER_UNIT);
     lex(&units, &[], false, reading, &mut work, &mut pieces).ok()?;
-    let mut pieces = merged(pieces);
+    let pieces = merged(pieces);
     if pieces.iter().any(|piece| unsure_piece(piece, math, breaks)) {
         return None;
     }
+    let mut pieces = if literal {
+        merged(pieces.into_iter().flat_map(literal_references).collect())
+    } else {
+        pieces
+    };
     for piece in &mut pieces {
         if let InlinePiece::Text(run) = piece {
             if !run.marks.iter().any(|mark| mark.kind == MarkKind::Code) {
@@ -148,9 +197,113 @@ fn outside_code_spans(text: &str) -> String {
 const SCAN_WORK_PER_UNIT: usize = 32;
 
 // The editor sets character references aside before marked reads the text,
-// inside code spans too, which changes where emphasis closes.
-fn unsure_text(text: &str, breaks: bool) -> bool {
-    text.ends_with(' ') || (!breaks && text.contains(" \n")) || unsure_characters(text, breaks)
+// inside code spans too, which changes where emphasis closes. With `literal`,
+// this reader sets aside the references the writer spells punctuation typed as
+// text with, and the lexer decides where a doubled backslash reads so.
+fn unsure_text(text: &str, breaks: bool, literal: bool) -> bool {
+    let text = if literal {
+        std::borrow::Cow::Owned(without_literal_spellings(text))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    };
+    text.ends_with(' ') || (!breaks && text.contains(" \n")) || unsure_characters(&text, breaks)
+}
+
+// Each reference the editor reads as punctuation typed as text, outside code,
+// and the character this reader sets it aside as. No source holds that
+// character, as private-use text is unsure, and like the editor's own
+// stand-in, it reads as a letter beside a delimiter.
+static LITERAL_REFERENCES: [(&str, char, char); 3] = [
+    ("&#42;", '*', '\u{f8f0}'),
+    ("&#95;", '_', '\u{f8f1}'),
+    ("&#96;", '`', '\u{f8f2}'),
+];
+
+fn literal_reference(unit: u16) -> Option<&'static (&'static str, char, char)> {
+    LITERAL_REFERENCES
+        .iter()
+        .find(|(_, _, aside)| u32::from(unit) == u32::from(*aside))
+}
+
+fn set_aside_references(text: &str) -> String {
+    LITERAL_REFERENCES
+        .iter()
+        .fold(text.to_owned(), |text, (spelling, _, aside)| {
+            text.replace(spelling, aside.encode_utf8(&mut [0; 4]))
+        })
+}
+
+fn without_literal_spellings(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(character) = rest.chars().next() {
+        let width = if rest.starts_with("\\\\") {
+            2
+        } else {
+            LITERAL_REFERENCES
+                .iter()
+                .find(|(spelling, ..)| rest.starts_with(spelling))
+                .map_or(0, |(spelling, ..)| spelling.len())
+        };
+        if width == 0 {
+            out.push(character);
+            rest = &rest[character.len_utf8()..];
+        } else {
+            out.push('x');
+            rest = &rest[width..];
+        }
+    }
+    out
+}
+
+fn decoded_literals(text: &str) -> String {
+    let mut text = text.replace("\\\\", "\\");
+    for (spelling, character, _) in &LITERAL_REFERENCES {
+        text = text.replace(spelling, character.encode_utf8(&mut [0; 4]));
+    }
+    text
+}
+
+fn with_literal(marks: &[MarkdownMark]) -> Vec<MarkdownMark> {
+    let mut marks = marks.to_vec();
+    marks.push(plain(MarkKind::LiteralPunctuation));
+    marks.sort_by_key(|mark| mark.kind.rank());
+    marks
+}
+
+// A text run's set-aside references, as the punctuation they stand for outside
+// code, and as written inside it.
+fn literal_references(piece: InlinePiece) -> Vec<InlinePiece> {
+    let InlinePiece::Text(run) = piece else {
+        return vec![piece];
+    };
+    let code = run.marks.iter().any(|mark| mark.kind == MarkKind::Code);
+    let mut pieces = Vec::new();
+    let mut text = String::new();
+    for character in run.text.chars() {
+        let aside = u16::try_from(u32::from(character))
+            .ok()
+            .and_then(literal_reference);
+        match aside {
+            Some((spelling, _, _)) if code => text.push_str(spelling),
+            Some((_, literal, _)) => {
+                pieces.push(InlinePiece::Text(TextRun {
+                    text: std::mem::take(&mut text),
+                    marks: run.marks.clone(),
+                }));
+                pieces.push(InlinePiece::Text(TextRun {
+                    text: literal.to_string(),
+                    marks: with_literal(&run.marks),
+                }));
+            }
+            None => text.push(character),
+        }
+    }
+    pieces.push(InlinePiece::Text(TextRun {
+        text,
+        marks: run.marks,
+    }));
+    pieces
 }
 
 fn unsure_characters(text: &str, breaks: bool) -> bool {
@@ -205,7 +358,12 @@ fn replaced_references(text: &str, decode: bool) -> String {
 }
 
 fn unsure_piece(piece: &InlinePiece, math: bool, breaks: bool) -> bool {
-    let unsafe_attribute = |text: &str| unsure_syntax(text, false);
+    let unsafe_attribute = |text: &str| {
+        unsure_syntax(text, false)
+            || text
+                .encode_utf16()
+                .any(|unit| literal_reference(unit).is_some())
+    };
     match piece {
         InlinePiece::Text(run) => {
             (!run.marks.iter().any(|mark| mark.kind == MarkKind::Code)
@@ -452,6 +610,25 @@ fn lex(
                 }
             }
         }
+        if reading == Reading::Sequence && rest.starts_with(&[0x5c, 0x5c]) {
+            // The writer doubles a backslash typed as text before what one alone
+            // would escape, and the editor reads it back as text there and at the
+            // end of formatting. Elsewhere it reads as an escape this reader leaves.
+            let typed = rest.get(2).map_or(!marks.is_empty(), |&next| {
+                next == 0x0a
+                    || ascii(next).is_some_and(|byte| byte.is_ascii_punctuation())
+                    || literal_reference(next).is_some()
+            });
+            if !typed {
+                return Err(Unsure);
+            }
+            out.push(InlinePiece::Text(TextRun {
+                text: "\\".into(),
+                marks: with_literal(marks),
+            }));
+            at += 2;
+            continue;
+        }
         if matches!(first, Some(b'['))
             || (first == Some(b'!') && rest.get(1) == Some(&u16::from(b'[')))
         {
@@ -646,6 +823,10 @@ fn short_link(src: &[u16], work: &mut usize, out: &mut Vec<InlinePiece>) -> Read
     };
     if link_spelling::short_link(spelling, text, &href).is_none() {
         return Ok(None);
+    }
+    // marked's link runs on over the editor's stand-in for a reference.
+    if src.get(end).copied().and_then(literal_reference).is_some() {
+        return Err(Unsure);
     }
     let attrs = json!({
         "href": href,
@@ -1674,6 +1855,51 @@ Run `make` and see [`npm install`](https://docs.example/install).
             )
             .expect("folds");
         assert!(update.len() < 1_000, "{} bytes", update.len());
+    }
+
+    #[test]
+    fn only_the_writers_spellings_of_typed_punctuation_read_as_text() {
+        let typed = |text: &str| {
+            read_sequence_inline(text, true).map(|pieces| {
+                pieces
+                    .into_iter()
+                    .filter_map(|piece| match piece {
+                        InlinePiece::Text(run)
+                            if run
+                                .marks
+                                .iter()
+                                .any(|mark| mark.kind == MarkKind::LiteralPunctuation) =>
+                        {
+                            Some(run.text)
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(typed("x&#42;*y*"), Some(vec!["*".to_owned()]));
+        assert_eq!(typed("**a\\\\** b"), Some(vec!["\\".to_owned()]));
+        assert_eq!(typed("a\\\\\nb"), Some(vec!["\\".to_owned()]));
+        assert_eq!(typed("&#96;&#96;"), Some(vec!["``".to_owned()]));
+        // The editor reads each of these another way, or this reader can't tell.
+        for text in [
+            "a\\\\b",
+            "a \\\\ b",
+            "a\\\\",
+            "a\\\\\\b",
+            "&#92; *x*",
+            "&#92;&#42;",
+            "&#420; *x*",
+            "&amp;#42; *x*",
+            "https://a.example&#42; x",
+            "[a](https://e.example \"&#42;\") *x*",
+            "a\\\\$x$",
+            "&lt;b&gt;x&#42;y&lt;/b&gt;",
+            "`\u{f8f0}` and &#42;",
+        ] {
+            assert_eq!(typed(text), None, "{text:?}");
+        }
+        assert!(read_inline("a&#42;b *x*", true).is_none());
     }
 
     #[test]

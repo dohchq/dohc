@@ -166,6 +166,129 @@ fn outside_inline_syntax_keeps_its_editor_reading_and_original_bytes() {
     }
 }
 
+/// Each text in the first block, with its marks' names in order of name.
+fn first_block_texts(body: &serde_json::Value) -> Vec<(String, Vec<String>)> {
+    body["content"][0]["content"]
+        .as_array()
+        .expect("the first block's content")
+        .iter()
+        .map(|node| {
+            let mut marks: Vec<String> = node["marks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|mark| mark["type"].as_str().expect("a mark name").to_owned())
+                .collect();
+            marks.sort();
+            let text = node["text"]
+                .as_str()
+                .map_or_else(|| format!("<{}>", node["type"]), str::to_owned);
+            (text, marks)
+        })
+        .collect()
+}
+
+#[test]
+fn an_outside_save_reads_the_writers_spellings_of_typed_punctuation_as_text() {
+    let text = |text: &str, marks: &[&str]| {
+        let mut marks: Vec<String> = marks.iter().map(|mark| (*mark).to_owned()).collect();
+        marks.sort();
+        (text.to_owned(), marks)
+    };
+    let typed = |character: &str| text(character, &["literalPunctuation"]);
+    for (source, expected) in [
+        (
+            "2&#42;3 and a&#95;b and &#96;x&#96;.\n",
+            vec![
+                text("2", &[]),
+                typed("*"),
+                text("3 and a", &[]),
+                typed("_"),
+                text("b and ", &[]),
+                typed("`"),
+                text("x", &[]),
+                typed("`"),
+                text(".", &[]),
+            ],
+        ),
+        (
+            "Say &#42;so&#42; with **bold**.\n",
+            vec![
+                text("Say ", &[]),
+                typed("*"),
+                text("so", &[]),
+                typed("*"),
+                text(" with ", &[]),
+                text("bold", &["bold"]),
+                text(".", &[]),
+            ],
+        ),
+        (
+            "# A &#95;b&#95;\n",
+            vec![text("A ", &[]), typed("_"), text("b", &[]), typed("_")],
+        ),
+        (
+            "- a &#42;&#42;b&#42;&#42;\n",
+            vec![text("a ", &[]), typed("**"), text("b", &[]), typed("**")],
+        ),
+        (
+            "a\\\\*b and `&#42;`\n",
+            vec![
+                text("a", &[]),
+                typed("\\"),
+                text("*b and ", &[]),
+                text("&#42;", &["code"]),
+            ],
+        ),
+        (
+            "a\\\\&#42;b\n",
+            vec![text("a", &[]), typed("\\*"), text("b", &[])],
+        ),
+        (
+            "*a\\\\* b\n",
+            vec![
+                text("a", &["italic"]),
+                text("\\", &["italic", "literalPunctuation"]),
+                text(" b", &[]),
+            ],
+        ),
+        (
+            "C:\\\\`dir` and [a&#42;](https://e.example)\n",
+            vec![
+                text("C:", &[]),
+                typed("\\"),
+                text("dir", &["code"]),
+                text(" and ", &[]),
+                text("a", &["link"]),
+                text("*", &["link", "literalPunctuation"]),
+            ],
+        ),
+    ] {
+        let doc = seeded(2, "Before\n");
+        doc.fold_outside_save_derived(ContentKind::Richdoc, source, Some("Before\n"))
+            .unwrap();
+        let (body, canonical) = reading(&doc).unwrap();
+        // A list's first block is its first item's paragraph.
+        let texts = if source.starts_with('-') {
+            first_block_texts(&body["content"][0]["content"][0])
+        } else {
+            first_block_texts(&body)
+        };
+        assert_eq!(texts, expected, "{source:?}");
+        assert_eq!(
+            doc.preserved_markdown_source(&canonical).as_deref(),
+            (source != canonical).then_some(source),
+            "{source:?} as {canonical:?}"
+        );
+    }
+    // The editor leaves a reference to a backslash as written.
+    let doc = seeded(2, "Before\n");
+    doc.fold_outside_save_derived(ContentKind::Richdoc, "&#92; x\n", Some("Before\n"))
+        .unwrap();
+    let (body, _) = reading(&doc).unwrap();
+    assert_eq!(first_block_texts(&body), vec![text("&#92; x", &[])]);
+}
+
 #[test]
 fn an_escaped_backtick_does_not_hide_an_emphasis_delimiter_in_an_outside_save() {
     for source in [r"*a `b*\` c*", r"_a `b_\` c_", r"~~a `b~~\` c~~"] {

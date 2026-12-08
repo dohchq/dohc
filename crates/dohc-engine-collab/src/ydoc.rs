@@ -7554,6 +7554,14 @@ fn append_markdown_text(
     )?;
     push_mark(
         &mut marks,
+        MarkKind::LiteralPunctuation,
+        attrs.get(MarkKind::LiteralPunctuation.name()),
+        depth + 2,
+        remaining_nodes,
+        source_text_bytes,
+    )?;
+    push_mark(
+        &mut marks,
         MarkKind::Bold,
         attrs.get("bold").or_else(|| attrs.get("strong")),
         depth + 2,
