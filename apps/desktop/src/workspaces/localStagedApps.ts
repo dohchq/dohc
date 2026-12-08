@@ -185,6 +185,8 @@ interface StoredInProgressStep {
 export const WORK_SUMMARY_WINDOW_ONLY =
   "This app reads your daily work summary. Approve it in the dohc window: open the app and choose Review.";
 
+export type StagedAppProposal = StoredStageProposal;
+
 interface StoredStageProposal {
   version: 1;
   stageId: string;
@@ -1096,6 +1098,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
       signal: AbortSignal;
       /** False for the CLI and MCP: only the window approves an app that reads the work summary. */
       fromWindow?: boolean;
+      refuse?(proposal: StoredStageProposal): Promise<string | undefined>;
     }): Promise<{
       stageId: string;
       publicationId: string;
@@ -1133,6 +1136,8 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
         );
         if (proposal.app.candidate.workSummary && !input.fromWindow)
           throw new Error(WORK_SUMMARY_WINDOW_ONLY);
+        const refusal = await input.refuse?.(proposal);
+        if (refusal !== undefined) throw new Error(refusal);
         activeStageApprovals.set(lockKey, { stageId, appRoot: proposal.appRoot });
         const dir = stageDirIn(root, stageId);
 
