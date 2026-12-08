@@ -338,6 +338,8 @@ function App() {
     lookWest: 0,
     westFrom: 0,
     listAfter: 0,
+    // When the gull last took something, so the line about what that left wrong says so too.
+    tookAt: 0,
     // The bottle write in flight, and the last one sent, so a frame never sends the same one twice.
     asking: false,
     asked: "",
@@ -564,6 +566,7 @@ function App() {
         if (write.kind === "rewrite" && write.law === "visitor" && !kindOf(WORLD, write.word).known)
           say(reaction("parcel", write.word), true);
         else if (topic) say(reaction(topic));
+        if (topic === "gull-took") state.tookAt = performance.now();
         break;
       }
       case "say":
@@ -1102,7 +1105,9 @@ function App() {
         ) ?? null)
       : null;
     if (wrong && wrong !== state.wrong) {
-      say(wrong, true);
+      // Said after the gull's snatch, not over it.
+      const took = performance.now() - state.tookAt < 3000;
+      say(took ? [reaction("gull-took")!, wrong] : wrong, true);
       // The view stays on the piece that went wrong while the keeper says why.
       const g = game.current;
       const at = g?.shown.find((shown) => shown.line === opened!.pieces[goalOf(opened!).index]);

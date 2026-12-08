@@ -572,7 +572,10 @@ export class Game {
       this.gullAlert = this.now;
     }
     const spot = platformSpotAt(v.tile.x, v.tile.y);
-    if (spot && OPEN_WATER.has(spot)) this.writer.nudge();
+    if (!spot || !OPEN_WATER.has(spot)) return;
+    // Play what open water does to the load (the gull's snatch) now, as act() does, ahead of the ledger.
+    this.scene.play(settle(this.scene.target, this.world, this.player).writes);
+    this.writer.nudge();
   }
 
   private crossRegion(region: Region): void {
