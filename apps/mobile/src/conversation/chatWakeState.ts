@@ -1,6 +1,11 @@
 import { chatWords } from "@dohc/interface-words/notices";
-import type { PhoneChatWake, PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
+import {
+  PHONE_CONTEXT_MESSAGES_MAX,
+  type PhoneChatWake,
+  type PhoneMentionCandidate,
+} from "@dohc/workspace-contracts/chat-wakes";
 import type { SignIn } from "../server/account";
+import type { ChatMessage, ChatThread, GroupStream } from "../server/workspaceReads";
 import {
   earlierWakeCursor,
   readConversationWakes,
@@ -104,6 +109,46 @@ export interface ChatWakes {
 
 export const wakeKey = (target: WakeTarget) =>
   target.kind === "stream" ? `stream:${target.groupId}` : `thread:${target.threadId}`;
+
+export type WakeContent = GroupStream | ChatThread | null;
+
+const addPeople = (names: Set<string>, message: ChatMessage) => {
+  if (message.authorKind === "human") names.add(message.authorName);
+  for (const reaction of message.reactions) {
+    if (reaction.authorKind === "human") names.add(reaction.authorName);
+  }
+};
+
+/**
+ * Sorted distinct human authors and reactors in the messages a context read covers, so a new person refreshes
+ * mention candidates even when the thread set and wakes did not change.
+ */
+const peopleIn = (content: WakeContent): string[] => {
+  if (!content) return [];
+  const names = new Set<string>();
+  if (content.kind === "stream") {
+    const start = Math.max(0, content.items.length - PHONE_CONTEXT_MESSAGES_MAX);
+    for (let i = start; i < content.items.length; i += 1) {
+      const item = content.items[i];
+      if (item) addPeople(names, item.message);
+    }
+  } else {
+    const start = Math.max(0, content.messages.length - PHONE_CONTEXT_MESSAGES_MAX);
+    for (let i = start; i < content.messages.length; i += 1) {
+      const message = content.messages[i];
+      if (message) addPeople(names, message);
+    }
+  }
+  return [...names].sort();
+};
+
+/** What a screen wants now: the same conversation, threads and people want nothing new. */
+export const wantKey = (
+  workspaceId: string,
+  target: WakeTarget,
+  threads: ReadonlySet<string>,
+  content: WakeContent,
+) => JSON.stringify([workspaceId, wakeKey(target), [...threads].sort(), peopleIn(content)]);
 
 /**
  * A screen's one want of its conversation's wakes. Each `want` takes the new want before it lets the last go, so a want

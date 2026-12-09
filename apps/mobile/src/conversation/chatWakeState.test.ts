@@ -4,8 +4,20 @@ import { createServerClient } from "../server/client";
 import { deferred, testServer, type Answer } from "../server/testServer";
 import { answerReply } from "../notices/noticeAnswers";
 import type { ShownQuestion } from "../notices/noticeWrites";
-import { readStreamLanes, type ChatMessage } from "../server/workspaceReads";
-import { createChatWakes, wakeLine, wakeLines, wakeWords, type ChatWakes } from "./chatWakeState";
+import {
+  readStreamLanes,
+  type ChatMessage,
+  type ChatThread,
+  type GroupStream,
+} from "../server/workspaceReads";
+import {
+  createChatWakes,
+  wakeLine,
+  wakeLines,
+  wakeWords,
+  wantKey,
+  type ChatWakes,
+} from "./chatWakeState";
 
 // The wakes of the conversations on screen: each wanted conversation reads its context, then one wait per workspace
 // follows the account's wake changes from the earliest cursor read. Background, release, a sign-in change and stop
@@ -552,5 +564,92 @@ describe("answerReply", () => {
     const question = message({ decisionState: "resolved", resolvedByMessageId: "r-2" });
     expect(answerReply(shown(question, [reply]))).toBeNull();
     expect(answerReply(null)).toBeNull();
+  });
+});
+
+describe("wantKey", () => {
+  const message = (fields: Partial<ChatMessage>): ChatMessage => ({
+    id: "m-1",
+    threadId: "thread-1",
+    authorKind: "human",
+    authorName: "Maya",
+    body: "hi",
+    createdAtMs: 1,
+    parentMessageId: null,
+    attachments: [],
+    needsDecision: false,
+    decisionState: null,
+    options: [],
+    optionDetails: [],
+    chosenOption: null,
+    resolvedByMessageId: null,
+    reactions: [],
+    ...fields,
+  });
+  const streamOf = (messages: ChatMessage[]): GroupStream => ({
+    kind: "stream",
+    name: "Planning",
+    groupKind: "group",
+    items: messages.map((each) => ({
+      lane: "chat",
+      message: each,
+      replyCount: 0,
+      lastReplyAtMs: null,
+    })),
+    readPosition: null,
+  });
+  const threadOf = (messages: ChatMessage[]): ChatThread => ({
+    kind: "thread",
+    id: "thread-1",
+    title: "Planning",
+    messages,
+  });
+
+  it("stays equal for new messages from existing people or agents, and changes when a new person replies or reacts", () => {
+    const first = message({ id: "m-1", authorName: "Maya" });
+    const samePerson = message({ id: "m-2", authorName: "Maya", body: "again" });
+    const agentReply = message({ id: "m-3", authorKind: "agent", authorName: "Nova" });
+    const newPerson = message({ id: "m-4", authorName: "Ben" });
+    const newReactor = message({
+      id: "m-1",
+      authorName: "Maya",
+      reactions: [
+        { emoji: "👍", authorId: "u-3", authorKind: "human", authorName: "Sam", atMs: 5 },
+      ],
+    });
+    const agentReactor = message({
+      id: "m-1",
+      authorName: "Maya",
+      reactions: [
+        { emoji: "👍", authorId: "a-1", authorKind: "agent", authorName: "Nova", atMs: 5 },
+      ],
+    });
+
+    const base = wantKey("w1", STREAM, SHOWN, streamOf([first]));
+    expect(wantKey("w1", STREAM, SHOWN, streamOf([first, samePerson, agentReply]))).toBe(base);
+    expect(wantKey("w1", STREAM, SHOWN, streamOf([agentReactor]))).toBe(base);
+    expect(wantKey("w1", STREAM, SHOWN, streamOf([first, newPerson]))).not.toBe(base);
+    expect(wantKey("w1", STREAM, SHOWN, streamOf([newReactor]))).not.toBe(base);
+
+    const threadBase = wantKey("w1", THREAD, SHOWN, threadOf([first]));
+    expect(wantKey("w1", THREAD, SHOWN, threadOf([first, samePerson, agentReply]))).toBe(
+      threadBase,
+    );
+    expect(wantKey("w1", THREAD, SHOWN, threadOf([first, newPerson]))).not.toBe(threadBase);
+  });
+
+  it("tracks the newest context window for long threads", () => {
+    const older = message({ id: "m-0", authorName: "Older" });
+    const middle = Array.from({ length: 100 }, (_, i) =>
+      message({ id: `m-${i + 1}`, authorName: "Maya", createdAtMs: i + 2 }),
+    );
+    const before = wantKey("w1", THREAD, SHOWN, threadOf([older, ...middle]));
+    const after = wantKey(
+      "w1",
+      THREAD,
+      SHOWN,
+      threadOf([older, ...middle, message({ id: "m-101", authorName: "Older", createdAtMs: 200 })]),
+    );
+    expect(after).not.toBe(before);
   });
 });

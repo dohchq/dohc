@@ -4,8 +4,9 @@ import { useAccount } from "../account/AccountProvider";
 import type { WakeTarget } from "../server/chatWakes";
 import {
   screenWant,
-  wakeKey,
+  wantKey,
   type ChatWakes,
+  type WakeContent,
   type WakeRetry,
   type WakeView,
 } from "./chatWakeState";
@@ -15,23 +16,20 @@ import { confirmTryElsewhere } from "./wakeRetryAlert";
 const noSubscribe = () => () => undefined;
 const NO_RETRIES: ReadonlyMap<string, WakeRetry> = new Map();
 
-/** What a screen wants now: the same conversation and threads want nothing new. */
-const wantKey = (workspaceId: string, target: WakeTarget, threads: ReadonlySet<string>) =>
-  JSON.stringify([workspaceId, wakeKey(target), [...threads].sort()]);
-
 /**
  * A conversation's wakes in the open workspace, wanted only while `visible` and its content read shows it. `content`
- * is that read's value. A new one reads the wakes again only when it shows other threads, or the wakes' last read
- * failed: the wake feed already reads them again when a thread they cover changes. A want of the same wakes keeps a
- * Try again on its way. Returns the last wakes read, or null before any, Try again of the read, and its lines' Try
- * again. `writable` says, when called, whether writes are unblocked for the screen's activation; a line's Try again
- * acts only while it does and the screen still shows the conversation it was pressed in.
+ * is that read's value. A new one reads the wakes again only when it shows other threads or other people (whose names
+ * feed mention suggestions), or the wakes' last read failed: the wake feed already reads them again when a thread they
+ * cover changes. A want of the same wakes keeps a Try again on its way. Returns the last wakes read, or null before
+ * any, Try again of the read, and its lines' Try again. `writable` says, when called, whether writes are unblocked for
+ * the screen's activation; a line's Try again acts only while it does and the screen still shows the conversation it
+ * was pressed in.
  */
 export function useChatWakes(
   target: WakeTarget | null,
   threads: ReadonlySet<string> | null,
   visible: boolean,
-  content: unknown,
+  content: WakeContent,
   writable: (() => boolean) | null = null,
 ): {
   readonly view: WakeView | null;
@@ -57,7 +55,7 @@ export function useChatWakes(
       kept.current = null;
       return;
     }
-    const key = wantKey(workspaceId, target, threads);
+    const key = wantKey(workspaceId, target, threads, content);
     if (
       kept.current?.wakes === wakes &&
       kept.current.key === key &&
