@@ -552,7 +552,7 @@ it("asks the agent only from a dohc tab that offers it, after a click, one messa
   const { proof } = await f.open();
   const headers = { "x-dohc-app-proof": proof };
   const activated = { ...headers, "x-dohc-app-activated": "1" };
-  const answer = async (body: unknown, sent = activated) =>
+  const answer = async (body: unknown, sent: Record<string, string> = activated) =>
     (await f.post("/ask-agent", body, sent)).json();
   expect(await answer({ text: "hi" }, headers)).toBe("unavailable");
   expect(ask).not.toHaveBeenCalled();

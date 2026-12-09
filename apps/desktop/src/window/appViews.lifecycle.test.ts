@@ -82,6 +82,7 @@ function fixture(extra: Pick<Parameters<typeof registerAppViews>[0], "askAgent" 
       ({ publicationId: "approved", versionId: "main" }) as {
         publicationId: string;
         versionId: string;
+        agent?: boolean;
       } | null,
   );
   let handler!: (event: IpcMainInvokeEvent, payload: unknown) => Promise<unknown>;

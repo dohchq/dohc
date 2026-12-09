@@ -665,7 +665,7 @@ const ChatMessageSchema = mutableStruct({
   authorActorKey: Schema.optionalKey(Schema.String),
   authorUserId: Schema.optionalKey(Schema.String),
   parentMessageId: Schema.optionalKey(Schema.String),
-  origin: Schema.optionalKey(Schema.Literal("cli")),
+  origin: Schema.optionalKey(Schema.Literals(["cli", "app"])),
   body: Schema.String,
   createdAtMs: AnyInt,
   automation: Schema.optionalKey(ChatMessageAutomationSchema),
@@ -869,7 +869,7 @@ const ChatAgentRequestDetailSchema = mutableStruct({
 });
 const ChatChannelOpeningMessageSchema = mutableStruct({
   authorActorKey: Schema.optionalKey(Schema.String),
-  origin: Schema.optionalKey(Schema.Literal("cli")),
+  origin: Schema.optionalKey(Schema.Literals(["cli", "app"])),
   id: Schema.String,
   author: ChatActorSchema,
   authorOwnerDisplayName: Schema.optionalKey(Schema.String),
