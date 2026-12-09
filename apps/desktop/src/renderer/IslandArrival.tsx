@@ -34,6 +34,8 @@ export function IslandArrival(props: {
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<{ size: number; x: number; y: number } | null>(null);
+  // Measured again as the inset changes, before that frame paints: the cover's inset follows the sidebar, which a
+  // narrow window shrinks once the workbench is measured, and the resize observer would only catch up a frame later.
   useLayoutEffect(() => {
     const element = box.current!;
     const measure = () => {
@@ -45,7 +47,7 @@ export function IslandArrival(props: {
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [props.inset?.left, props.inset?.top]);
   return (
     <div
       aria-hidden
