@@ -214,6 +214,22 @@ describe("PageIdentity", () => {
       expect(currentMeta().icon).toBe("🌵");
     });
 
+    it("rejects multi-emoji or text-mixed paste on Enter instead of writing an invalid icon", async () => {
+      const user = userEvent.setup();
+      render(<ControlledPageIdentity initialBody={"# Body\n"} stem="note" />);
+
+      await user.click(screen.getByTestId("page-icon-add"));
+      const input = screen.getByTestId("page-icon-input");
+      await user.type(input, "🚀 launch{Enter}");
+      expect(currentMeta().icon).toBeUndefined();
+      expect(screen.getByTestId("page-icon-picker")).toBeTruthy();
+
+      await user.clear(input);
+      await user.type(input, "🚀🔥{Enter}");
+      expect(currentMeta().icon).toBeUndefined();
+      expect(screen.getByTestId("page-icon-picker")).toBeTruthy();
+    });
+
     it("filters emoji live when typing a word and picks the top match on Enter without committing raw ASCII", async () => {
       const user = userEvent.setup();
       render(<ControlledPageIdentity initialBody={"# Body\n"} stem="note" />);

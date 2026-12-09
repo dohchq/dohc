@@ -39,8 +39,20 @@ export function cutText(text: string, max: number): string {
 }
 
 // The characters the engine drops from a name (names.rs, shown_name), keeping ZWNJ, ZWJ, and variation selectors.
-const HIDDEN_IN_NAMES =
+export const HIDDEN_IN_NAMES =
   /(?![\u200C\u200D\p{Variation_Selector}])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
+
+// Single emoji grapheme cluster: a pictographic (with optional skin-tone modifier,
+// variation selector, or keycap), a keycap sequence, a regional-indicator flag pair,
+// a UK subdivision flag, or a ZWJ sequence of those atoms.
+const EMOJI_ATOM =
+  "(?:[#*0-9]\\uFE0F?\\u20E3|\\u{1F3F4}\\u{E0067}\\u{E0062}(?:\\u{E0065}\\u{E006E}\\u{E0067}|\\u{E0073}\\u{E0063}\\u{E0074}|\\u{E0077}\\u{E006C}\\u{E0073})\\u{E007F}|\\p{Regional_Indicator}\\p{Regional_Indicator}|\\p{Extended_Pictographic}[\\p{Emoji_Modifier}\\uFE0F\\u20E3]*)";
+export const EMOJI_GRAPHEME_PATTERN = new RegExp(`^${EMOJI_ATOM}(?:\\u200D${EMOJI_ATOM})*$`, "u");
+
+/** True when `value` is a single emoji grapheme within the UTF-16 length cap. */
+export function isSingleEmoji(value: string, maxLength = 64): boolean {
+  return value.length > 0 && value.length <= maxLength && EMOJI_GRAPHEME_PATTERN.test(value);
+}
 
 /** A name as the engine shows it: hidden characters dropped, trimmed, and cut to 40 characters. */
 export function shownName(name: string): string {

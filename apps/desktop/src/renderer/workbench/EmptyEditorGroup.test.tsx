@@ -299,6 +299,34 @@ describe("workspace home", () => {
     expect(onOpen.mock.calls).toEqual([["tab://app/apps%2Ftrip"], ["tab://collection/Budget"]]);
   });
 
+  it("shows custom emoji icon and summary on Home App cards, falling back to an initial tile", () => {
+    renderStart({
+      apps: [
+        {
+          root: "trip-planner",
+          name: "Trip planner",
+          icon: "✈️",
+          summary: "Day-by-day stops and bookings",
+          tabPath: "tab://app/trip-planner",
+        },
+        {
+          root: "budget",
+          name: "Budget",
+          tabPath: "tab://app/budget",
+        },
+      ],
+    });
+    const band = within(screen.getByRole("region", { name: "Apps and Collections" }));
+    const [trip, budget] = band.getAllByRole("button");
+    expect(trip!.textContent).toContain("✈️");
+    expect(trip!.textContent).toContain("Trip planner");
+    expect(trip!.textContent).toContain("Day-by-day stops and bookings");
+    expect(trip!.title).toBe("Trip planner\nDay-by-day stops and bookings");
+    expect(budget!.textContent).toContain("B");
+    expect(budget!.textContent).toContain("Budget");
+    expect(budget!.title).toBe("");
+  });
+
   it("opens a recent file by middle click", () => {
     const { onOpen } = renderStart({ recent: ["a.md"] });
     const row = within(screen.getByRole("region", { name: "Recent" })).getByRole("button");

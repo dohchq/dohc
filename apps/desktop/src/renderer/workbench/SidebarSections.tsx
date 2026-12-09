@@ -113,6 +113,36 @@ export function appTileHue(root: string): string {
   return APP_TILE_HUES[hash % APP_TILE_HUES.length]!;
 }
 
+/** 32×32 App icon tile: custom emoji on neutral fill, or hue initial fallback. */
+export function AppIconTile(props: {
+  root: string;
+  label: string;
+  icon?: string | undefined;
+  missing?: boolean;
+  testId?: string;
+}) {
+  if (props.icon && !props.missing) {
+    return (
+      <span
+        aria-hidden
+        data-testid={props.testId}
+        className="grid size-8 shrink-0 place-items-center rounded-lg bg-panel-2"
+      >
+        <TabGlyph glyph="app" icon={props.icon} size={16} className="text-ink" />
+      </span>
+    );
+  }
+  return (
+    <span
+      aria-hidden
+      data-testid={props.testId}
+      className={`grid size-8 shrink-0 place-items-center rounded-lg text-[13px] font-semibold leading-none ${props.missing ? "bg-hover text-subtle" : appTileHue(props.root)}`}
+    >
+      {pinnedAppInitial(props.label)}
+    </span>
+  );
+}
+
 function RowGlyph({ glyph, size, tone }: { glyph: HomeGlyph; size: number; tone: string }) {
   if (glyph.glyph === "folder")
     return <Folder size={size} aria-hidden className={`shrink-0 ${tone}`} />;
@@ -724,6 +754,7 @@ export function AppsSection(props: {
           missing,
           pin: row.pin,
           icon: site?.icon ?? (row.glyph?.glyph === "app" ? row.glyph.icon : undefined),
+          summary: site?.summary,
           tabPath: missing ? null : (row.open ?? siteTabPath(root)),
           detail: row.detail,
           unavailable: row.unavailable,
@@ -740,6 +771,7 @@ export function AppsSection(props: {
         missing: false,
         pin: undefined as string | undefined,
         icon: site.icon,
+        summary: site.summary,
         tabPath: siteTabPath(site.root) as string | null,
         detail: undefined as string | undefined,
         unavailable: undefined as string | undefined,
@@ -940,30 +972,31 @@ export function AppsSection(props: {
                 const appActive = row.tabPath !== null && row.tabPath === props.activeTab;
                 const trayOpen = owned.length > 0 && openRoot === row.root;
                 const menuOpen = menu?.key === row.root;
-                const icon =
-                  row.icon && !row.missing ? (
-                    <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-panel-2">
-                      <TabGlyph glyph="app" icon={row.icon} size={16} className="text-ink" />
-                    </span>
-                  ) : (
-                    <span
-                      aria-hidden
-                      data-testid="sidebar-app-tile"
-                      className={`grid size-8 shrink-0 place-items-center rounded-lg text-[13px] font-semibold leading-none ${row.missing ? "bg-hover text-subtle" : appTileHue(row.root)}`}
-                    >
-                      {pinnedAppInitial(row.label)}
-                    </span>
-                  );
+                const icon = (
+                  <AppIconTile
+                    root={row.root}
+                    label={row.label}
+                    icon={row.icon}
+                    missing={row.missing}
+                    testId="sidebar-app-tile"
+                  />
+                );
+                const summary = row.missing ? undefined : row.summary;
+                const collectionCountLabel =
+                  owned.length > 0 ? `${owned.length}${props.onMoreCollections ? "+" : ""}` : null;
                 const subtitle = row.missing
                   ? (row.detail ?? "Missing")
-                  : owned.length > 0
-                    ? `${owned.length}${props.onMoreCollections ? "+" : ""} ${owned.length === 1 && !props.onMoreCollections ? "Collection" : "Collections"}`
-                    : "App";
-                const appTitle = row.missing
+                  : summary
+                    ? summary
+                    : owned.length > 0
+                      ? `${collectionCountLabel} ${owned.length === 1 && !props.onMoreCollections ? "Collection" : "Collections"}`
+                      : "App";
+                const baseTitle = row.missing
                   ? `${row.label}\n${row.unavailable}`
                   : row.root === "." || row.root === ""
                     ? row.label
                     : row.root;
+                const appTitle = summary ? `${baseTitle}\n${summary}` : baseTitle;
                 return (
                   <div
                     key={row.root}
@@ -1099,8 +1132,21 @@ export function AppsSection(props: {
                             onClick={() =>
                               setOpenRoot((current) => (current === row.root ? null : row.root))
                             }
-                            className="dohc-focus-row grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-subtle transition-colors hover:bg-panel-2 hover:text-ink"
+                            className={`dohc-focus-row shrink-0 cursor-pointer rounded-md text-subtle transition-colors hover:bg-panel-2 hover:text-ink ${
+                              summary
+                                ? "inline-flex h-6 items-center justify-center gap-0.5 px-1"
+                                : "grid size-6 place-items-center"
+                            }`}
                           >
+                            {summary && collectionCountLabel ? (
+                              <span
+                                aria-hidden
+                                data-testid="sidebar-app-collection-count"
+                                className="text-[11px] tabular-nums"
+                              >
+                                {collectionCountLabel}
+                              </span>
+                            ) : null}
                             {trayOpen ? (
                               <ChevronDown size={13} aria-hidden />
                             ) : (

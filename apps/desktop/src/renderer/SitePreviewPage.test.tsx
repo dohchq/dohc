@@ -1596,5 +1596,51 @@ describe("SitePreviewPage", () => {
       expect(screen.queryByTestId("site-preview-error")).toBeNull();
       bridgeMock.getSitePackage.mockResolvedValue(site);
     });
+
+    it("renders live icon and summary overrides and clears them immediately when null", async () => {
+      bridgeMock.getSitePackage.mockResolvedValue({
+        ...site,
+        icon: "✈️",
+        summary: "Day-by-day stops and bookings",
+      });
+      const view = render(<SitePreviewPage workspaceId="ws-sites" siteRoot="report" focused />);
+      await screen.findByTestId("site-preview-frame");
+
+      const header = screen.getByTestId("site-preview-header");
+      expect(header.textContent).toContain("✈️");
+      expect(screen.getByTestId("site-preview-summary").textContent).toBe(
+        "Day-by-day stops and bookings",
+      );
+
+      // Live props update immediately without reloading the site package.
+      view.rerender(
+        <SitePreviewPage
+          workspaceId="ws-sites"
+          siteRoot="report"
+          focused
+          icon="🧾"
+          summary="Split shared trip expenses"
+        />,
+      );
+      expect(header.textContent).toContain("🧾");
+      expect(screen.getByTestId("site-preview-summary").textContent).toBe(
+        "Split shared trip expenses",
+      );
+
+      // Explicit null clears a removed icon and summary while undefined preserves loaded values.
+      view.rerender(
+        <SitePreviewPage
+          workspaceId="ws-sites"
+          siteRoot="report"
+          focused
+          icon={null}
+          summary={null}
+        />,
+      );
+      expect(header.textContent).not.toContain("🧾");
+      expect(header.textContent).not.toContain("✈️");
+      expect(screen.queryByTestId("site-preview-summary")).toBeNull();
+      bridgeMock.getSitePackage.mockResolvedValue(site);
+    });
   });
 });

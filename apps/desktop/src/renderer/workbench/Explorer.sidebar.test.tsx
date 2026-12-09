@@ -1364,4 +1364,51 @@ describe("Accordion App cards and Files Collections", () => {
 
     expect(onBeginChanges).not.toHaveBeenCalled();
   });
+
+  it("shows custom emoji icon and summary on sidebar App cards with compact Collection count beside the toggle", async () => {
+    const user = userEvent.setup();
+    const money = {
+      ...siteApp("money", "Money", {
+        datasetPaths: ["currencies/dataset.json", "accounts/dataset.json"],
+        collectionPaths: [],
+      }),
+      icon: "🧾",
+      summary: "Track monthly cashflow and shared expenses",
+    };
+    const empty = siteApp("empty-app", "Empty app");
+    const props = groupedWorkspaceProps({
+      apps: apps({
+        pinnedApps: ["money"],
+        state: {
+          status: "ready",
+          workspaceId: "workspace-1",
+          apps: [money, empty],
+        },
+      }),
+    });
+    render(<Explorer {...props} />);
+
+    const card = (root: string) =>
+      screen.getAllByTestId("sidebar-app-card").find((el) => el.dataset.appRoot === root)!;
+
+    // Pinned app with custom icon + summary replaces "2 Collections" subtitle and keeps count on the chevron button.
+    const moneyCard = card("money");
+    expect(within(moneyCard).getByTestId("sidebar-app-tile").textContent).toBe("🧾");
+    expect(moneyCard.textContent).toContain("Track monthly cashflow and shared expenses");
+    expect(moneyCard.textContent).not.toContain("2 Collections");
+    expect(within(moneyCard).getByTestId("sidebar-app-row").title).toBe(
+      "money\nTrack monthly cashflow and shared expenses",
+    );
+    expect(within(moneyCard).getByTestId("sidebar-app-collection-count").textContent).toBe("2");
+
+    // Accordion ledger still opens and shows the 2 owned Collections.
+    await user.click(within(moneyCard).getByTestId("sidebar-app-collections-toggle"));
+    expect(within(moneyCard).getAllByTestId("collection-row")).toHaveLength(2);
+
+    // Fallback app without icon or summary keeps hue initial tile and "App" subtitle.
+    const emptyCard = card("empty-app");
+    expect(within(emptyCard).getByTestId("sidebar-app-tile").textContent).toBe("E");
+    expect(emptyCard.textContent).toContain("App");
+    expect(within(emptyCard).queryByTestId("sidebar-app-collection-count")).toBeNull();
+  });
 });

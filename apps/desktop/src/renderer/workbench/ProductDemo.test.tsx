@@ -161,6 +161,9 @@ it("opens every view, a Group, the Graph tab, the Collection, and the app on the
   fireEvent.pointerDown(demo.getByRole("tab", { name: /Guests/ }), { button: 0 });
   expect((await demo.findAllByText("Arrives")).length).toBeGreaterThan(0);
   fireEvent.pointerDown(demo.getByRole("tab", { name: /Trip planner/ }), { button: 0 });
+  expect(demo.getByRole("tab", { name: /Trip planner/ }).textContent).toContain(
+    DEMO_APPS[0]!.icon!,
+  );
   await waitFor(() => expect(container.querySelector("iframe[title='Trip planner']")).toBeTruthy());
   fireEvent.click(rail.getByTestId("activity-explorer"));
   const appsRegion = within(demo.getByRole("region", { name: "Apps" }));
@@ -168,6 +171,8 @@ it("opens every view, a Group, the Graph tab, the Collection, and the app on the
     appsRegion
       .getAllByTestId("sidebar-app-row")
       .find((row) => row.dataset.appRoot === DEMO_APPS[0]!.root)!;
+  expect(demoAppRow().textContent).toContain(DEMO_APPS[0]!.icon!);
+  expect(demoAppRow().textContent).toContain(DEMO_APPS[0]!.summary!);
   expect(demoAppRow().dataset.pinned).toBe("true");
   fireEvent.contextMenu(demoAppRow());
   fireEvent.click(await demo.findByTestId("explorer-menu-item-unpin"));

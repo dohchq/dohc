@@ -1,15 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { isSingleEmoji } from "@dohc/workspace-contracts/names";
 import { EMOJI_DATA } from "./editor/emojiData";
 import { modalFocusableElements, switchModalRegion, trapModalTabKey } from "./modalFocus";
 import { announceOverlayOpen } from "./overlayStack";
 import { useFocusReturn } from "./ui/focusReturn";
 import { isComposingKey } from "./ui/keys";
-
-const HAS_EMOJI = /(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3)/u;
-
-function isEmojiText(value: string): boolean {
-  return HAS_EMOJI.test(value);
-}
 
 function searchIconChoices(query: string): readonly string[] {
   const q = query.trim().toLowerCase();
@@ -218,7 +213,7 @@ export function IconPicker(props: {
             const trimmed = emojiInput.trim();
             if (event.key === "Enter" && !isComposingKey(event) && trimmed) {
               event.preventDefault();
-              if (isEmojiText(trimmed)) choose(trimmed);
+              if (isSingleEmoji(trimmed, ICON_MAX_LENGTH)) choose(trimmed);
               else if (iconChoices[0]) choose(iconChoices[0]);
             }
           }}

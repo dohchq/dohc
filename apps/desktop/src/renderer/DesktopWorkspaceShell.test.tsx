@@ -919,6 +919,44 @@ describe("workspace tree apps", () => {
     );
     expect(tree.querySelector('[data-path="trip/README.md"]')).toBeNull();
   });
+
+  it("surfaces custom App emoji icon on its EditorTab and summary on the sidebar App card", async () => {
+    const user = userEvent.setup();
+    const bridge = makeBridge(Promise.resolve(HOME_STATE));
+    const tripSite = {
+      ...SITE,
+      root: "trip",
+      title: "Trip planner",
+      icon: "✈️",
+      summary: "Day-by-day stops and bookings",
+    };
+    bridge.listSites.mockResolvedValue({ sites: [tripSite] });
+    Object.assign(bridge, {
+      getSitePackage: vi.fn(async () => tripSite),
+      stopSitePreview: vi.fn(async () => undefined),
+      onLocalAppsChanged: vi.fn(() => () => undefined),
+      onSitePreviewReplaced: vi.fn(() => () => undefined),
+    });
+    bridge.listWorkspaceFiles.mockResolvedValue({
+      visibility: { status: "ready", rules: [] },
+      files: [
+        { path: "trip/index.html", kind: "file" },
+        { path: "trip/dohc.json", kind: "file" },
+      ],
+      folders: ["trip"],
+    });
+    renderShell(bridge);
+
+    const appRow = await waitFor(() =>
+      screen.getAllByTestId("sidebar-app-row").find((row) => row.dataset.appRoot === "trip"),
+    );
+    expect(appRow!.textContent).toContain("✈️");
+    expect(appRow!.textContent).toContain("Day-by-day stops and bookings");
+
+    await user.click(appRow!);
+    const tab = await screen.findByRole("tab", { name: /Trip planner/ });
+    expect(tab.textContent).toContain("✈️");
+  });
 });
 
 describe("workbench render cost", () => {

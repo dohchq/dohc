@@ -88,7 +88,7 @@ function EmojiGlyph(props: { icon: string; size: number }) {
     <span
       aria-hidden
       style={{ width: props.size, height: props.size, fontSize: props.size - 2 }}
-      className="grid shrink-0 place-items-center leading-none"
+      className="grid shrink-0 place-items-center overflow-hidden leading-none"
     >
       {props.icon}
     </span>

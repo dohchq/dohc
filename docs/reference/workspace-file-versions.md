@@ -6,7 +6,7 @@ For people and agents editing workspace files, these formats use `version: 1`:
 | --- | --- | --- |
 | `app.publish.json` | `"version": 1` | App source inputs and data bindings |
 | `collection.yaml` | `version: 1` | Collection fields and views |
-| `dohc.json` | `"version": 1` | App preview and build settings |
+| `dohc.json` | `"version": 1` | App card metadata (`title`, `icon`, `summary`), preview, and build settings |
 | `.dohc/files.toml` | `version = 1` | File tracking and search rules |
 
 Put the version at the root of each document, before any TOML table headers.
@@ -15,7 +15,7 @@ dohc treats a missing version as 1. Generated app and Collection files include t
 A newer version stops that file from applying and names the file with an instruction to update dohc.
 An invalid version also stops the file from applying.
 
-`dohc.json` uses `"type": "app"` to declare an app folder. The type is optional.
+`dohc.json` uses `"type": "app"` to declare an app folder. The type is optional. Optional `"title"`, `"icon"` (a single emoji), and `"summary"` (up to 140 characters, single line) set how the app appears on App cards and tabs.
 An explicit different type needs an independent app signal, such as `index.html` or `app.publish.json`, for detection.
 A configured build output path alone is not an independent signal.
 

@@ -3160,6 +3160,36 @@ describe("site IPC contract", () => {
     expect(parsed?.configuredScripts).toEqual({});
   });
 
+  it("accepts site icon and summary within contract bounds and rejects overlong summary", () => {
+    const baseSite = {
+      root: "trip",
+      title: "Trip planner",
+      kind: "configured" as const,
+      confidence: "high" as const,
+      entryPath: "trip/index.html",
+      configPath: "trip/dohc.json",
+      packagePath: null,
+      packageManager: null,
+      scripts: {},
+      configuredScripts: {},
+      configuredPreviewMode: null,
+      configuredBuildOutput: null,
+      buildOutputs: [],
+      sourceFiles: ["trip/index.html", "trip/dohc.json"],
+      shareManifest: { ok: false as const, reason: "no-runnable-artifact" as const },
+      diagnostics: [],
+      authority: { kind: "workspace" as const },
+    };
+    const parsed = ListSitesResult.parse({
+      sites: [{ ...baseSite, icon: "✈️", summary: "a".repeat(140) }],
+    }).sites[0];
+    expect(parsed?.icon).toBe("✈️");
+    expect(parsed?.summary).toBe("a".repeat(140));
+    expect(() =>
+      ListSitesResult.parse({ sites: [{ ...baseSite, summary: "a".repeat(141) }] }),
+    ).toThrow();
+  });
+
   it("accepts more than 100 detected sites", () => {
     const sites = Array.from({ length: 101 }, (_, index) => ({
       root: `site-${index}`,

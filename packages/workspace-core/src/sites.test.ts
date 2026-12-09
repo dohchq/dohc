@@ -553,25 +553,83 @@ describe("parseDohcSiteConfig", () => {
     ]);
   });
 
-  it("reads an app's icon, and flags one that is not a short string", () => {
-    expect(parseDohcSiteConfig(JSON.stringify({ icon: " 🎟️ " }))).toEqual({
-      config: { icon: "🎟️" },
-      diagnostics: [],
-      declaredType: undefined,
-    });
-    for (const icon of ["", 7, "x".repeat(65)]) {
+  it("reads an app's icon, and rejects malicious, non-emoji, or multi-emoji values", () => {
+    for (const valid of [" 🎟️ ", "✈️", "👨‍👩‍👧‍👦", "1️⃣", "🇯🇵"]) {
+      expect(parseDohcSiteConfig(JSON.stringify({ icon: valid }))).toEqual({
+        config: { icon: valid.trim() },
+        diagnostics: [],
+        declaredType: undefined,
+      });
+    }
+    for (const icon of [
+      "",
+      7,
+      "x".repeat(65),
+      "plane",
+      "https://evil.example/icon.png",
+      "data:image/svg+xml,<svg/>",
+      "javascript:alert(1)",
+      "<svg onload=alert(1)>",
+      "../secret.png",
+      "🚀🔥",
+      "🚀 launch",
+      "🚀\u0301",
+      "Д\u20E3",
+      "🇺",
+      "\u202E🚀",
+    ]) {
       const parsed = parseDohcSiteConfig(JSON.stringify({ icon }));
-      expect(parsed.config).toEqual({});
+      expect(parsed.config, JSON.stringify(icon)).toEqual({});
       expect(parsed.diagnostics.map((d) => d.code)).toEqual(["invalid-icon"]);
     }
   });
 
-  it("carries the icon onto the discovered app", () => {
+  it("carries the icon and sanitized summary onto the discovered app", () => {
     const [site] = discoverSites([
       { path: "signups/index.html", body: "<!doctype html>" },
-      { path: "signups/dohc.json", body: JSON.stringify({ icon: "🎟️" }) },
+      {
+        path: "signups/dohc.json",
+        body: JSON.stringify({
+          icon: "🎟️",
+          summary: "  Collect\u202E RSVPs\n\tand\u2028meal\u2029choices\u0007  ",
+        }),
+      },
     ]);
-    expect(site).toMatchObject({ root: "signups", icon: "🎟️" });
+    expect(site).toMatchObject({
+      root: "signups",
+      icon: "🎟️",
+      summary: "Collect RSVPs and meal choices",
+    });
+  });
+
+  it("rejects empty or non-string summaries and truncates long summaries safely", () => {
+    for (const summary of ["", "   \n\t ", "\u202E\u0000\u2066", 42, null, ["a"]]) {
+      const parsed = parseDohcSiteConfig(JSON.stringify({ summary }), "app/dohc.json");
+      expect(parsed.config, JSON.stringify(summary)).toEqual({});
+      expect(parsed.diagnostics.map((d) => d.code)).toEqual(["invalid-summary"]);
+    }
+
+    // Trailing space exposed at the 140-char cutoff is trimmed cleanly.
+    const spaced = `${"a".repeat(139)} word`;
+    const parsedSpaced = parseDohcSiteConfig(JSON.stringify({ summary: spaced }), "app/dohc.json");
+    expect(parsedSpaced.config?.summary).toBe("a".repeat(139));
+    expect(parsedSpaced.diagnostics).toEqual([
+      expect.objectContaining({
+        path: "app/dohc.json",
+        severity: "warning",
+        code: "summary-too-long",
+        message: expect.stringContaining("140"),
+      }),
+    ]);
+
+    // Surrogate pair straddling index 139..140 is dropped whole rather than split.
+    const surrogateBoundary = `${"a".repeat(139)}🚀tail`;
+    const parsedSurrogate = parseDohcSiteConfig(
+      JSON.stringify({ summary: surrogateBoundary }),
+      "app/dohc.json",
+    );
+    expect(parsedSurrogate.config?.summary).toBe("a".repeat(139));
+    expect(parsedSurrogate.diagnostics[0]?.message).toContain("145 characters");
   });
 
   it("truncates a title over the 200-character contract limit and carries a diagnostic", () => {

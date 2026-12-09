@@ -12,6 +12,8 @@ export type DemoAppBinding =
 export type DemoApp = {
   root: string;
   title: string;
+  icon?: string;
+  summary?: string;
   entryPath: string;
   // The app's files as Explorer lists them, by workspace path.
   files: Readonly<Record<string, string>>;
@@ -24,7 +26,12 @@ type Manifest = {
   datasets?: Record<string, { datasetPath: string; operations: string[] }>;
 };
 
-function demoApp(root: string, title: string, files: Record<string, string>): DemoApp {
+function demoApp(
+  root: string,
+  title: string,
+  meta: { icon?: string; summary?: string },
+  files: Record<string, string>,
+): DemoApp {
   const manifest = JSON.parse(files["app.publish.json"] ?? "{}") as Manifest;
   const binding: DemoAppBinding = manifest.datasets
     ? { kind: "datasets", datasets: manifest.datasets }
@@ -32,6 +39,8 @@ function demoApp(root: string, title: string, files: Record<string, string>): De
   return {
     root,
     title,
+    ...(meta.icon ? { icon: meta.icon } : {}),
+    ...(meta.summary ? { summary: meta.summary } : {}),
     entryPath: `${root}/${manifest.entryPath}`,
     files: Object.fromEntries(
       Object.entries(files).map(([name, text]) => [`${root}/${name}`, text]),
@@ -41,16 +50,26 @@ function demoApp(root: string, title: string, files: Record<string, string>): De
 }
 
 export const DEMO_APPS: readonly DemoApp[] = [
-  demoApp("trip-planner", "Trip planner", {
-    "app.publish.json": tripPlannerManifest,
-    "main.tsx": tripPlannerSource,
-    "style.css": tripPlannerStyle,
-  }),
-  demoApp("settle-up", "Settle up", {
-    "app.publish.json": settleUpManifest,
-    "main.tsx": settleUpSource,
-    "style.css": settleUpStyle,
-  }),
+  demoApp(
+    "trip-planner",
+    "Trip planner",
+    { icon: "✈️", summary: "Day-by-day stops and bookings" },
+    {
+      "app.publish.json": tripPlannerManifest,
+      "main.tsx": tripPlannerSource,
+      "style.css": tripPlannerStyle,
+    },
+  ),
+  demoApp(
+    "settle-up",
+    "Settle up",
+    { icon: "🧾", summary: "Split shared trip expenses" },
+    {
+      "app.publish.json": settleUpManifest,
+      "main.tsx": settleUpSource,
+      "style.css": settleUpStyle,
+    },
+  ),
 ];
 
 /** Each Collection an app may use: its alias ("" for a `dataset` app), path, and operations. */

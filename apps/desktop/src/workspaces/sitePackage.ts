@@ -38,6 +38,8 @@ export interface SiteDeclaredCollections {
 export interface SitePackageInfo {
   root: string;
   title: string;
+  icon?: string;
+  summary?: string;
   kind: "static" | "package" | "configured";
   confidence: "high" | "medium" | "low";
   entryPath: string | null;
@@ -3443,6 +3445,7 @@ async function mapWorkspaceSite(
     root,
     title: site.title,
     ...(site.icon ? { icon: site.icon } : {}),
+    ...(site.summary ? { summary: site.summary } : {}),
     kind: site.kind,
     confidence: site.confidence,
     entryPath,

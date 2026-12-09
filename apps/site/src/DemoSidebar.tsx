@@ -15,6 +15,9 @@ import { DEMO_PANELS, type DemoPanelId } from "./demoPanels";
 
 const noCollectionFolders: ReadonlySet<string> = new Set();
 const APP_FOLDERS: ReadonlySet<string> = new Set(DEMO_APPS.map((app) => app.root));
+const APP_FOLDER_ICONS: ReadonlyMap<string, string> = new Map(
+  DEMO_APPS.flatMap((app) => (app.icon ? [[app.root, app.icon] as const] : [])),
+);
 const DATA_COLLECTIONS = DEMO_COLLECTIONS.map((collection) => ({
   datasetId: collection.description.datasetId,
   datasetPath: collection.path,
@@ -24,6 +27,8 @@ const DATA_COLLECTIONS = DEMO_COLLECTIONS.map((collection) => ({
 const APPS: SitePackageInfo[] = DEMO_APPS.map((app) => ({
   root: app.root,
   title: app.title,
+  ...(app.icon ? { icon: app.icon } : {}),
+  ...(app.summary ? { summary: app.summary } : {}),
   kind: "static",
   confidence: "high",
   entryPath: app.entryPath,
@@ -237,6 +242,7 @@ export function DemoSidebar(props: {
             onOpenCollection={noop}
             onNewCollection={props.onNewCollection}
             appFolders={APP_FOLDERS}
+            folderIcons={APP_FOLDER_ICONS}
             apps={apps}
             dataCollections={DATA_COLLECTIONS}
             onOpenDataCollection={(datasetPath) => props.onOpenDocument(datasetPath)}

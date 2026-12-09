@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import {
   accountAuthorName,
   cutText,
+  isSingleEmoji,
   nameSlug,
   nameByteLength,
   isPortableNamePath,
@@ -103,4 +104,30 @@ it("names an account's phone writes by its name as the engine shows it, or Unnam
   expect(accountAuthorName("A".repeat(50))).toBe(`${"A".repeat(39)}…`);
   expect(accountAuthorName("​")).toBe("Unnamed");
   expect(accountAuthorName(null)).toBe("Unnamed");
+});
+
+it("accepts only single emoji graphemes and rejects URLs, markup, multi-emoji, and Zalgo spoofs", () => {
+  for (const valid of ["🚀", "🎟️", "✈️", "🧾", "1️⃣", "🇯🇵", "🏴󠁧󠁢󠁥󠁮󠁧󠁿", "👨‍👩‍👧‍👦"]) {
+    expect(isSingleEmoji(valid), valid).toBe(true);
+  }
+  for (const invalid of [
+    "",
+    " ",
+    "plane",
+    "https://evil.example/icon.png",
+    "javascript:alert(1)",
+    "data:image/svg+xml,<svg onload=alert(1)/>",
+    "<svg></svg>",
+    "../icon.svg",
+    "🚀🔥",
+    "🚀 launch",
+    "🚀\u0301",
+    "Д\u20E3",
+    "🇺",
+    "\u202E🚀",
+    "🚀\n",
+    "🚀".repeat(33),
+  ]) {
+    expect(isSingleEmoji(invalid), JSON.stringify(invalid)).toBe(false);
+  }
 });
