@@ -203,7 +203,6 @@ export function ArchivedAgents(props: {
             <SecondaryButton
               data-testid="agent-archived-remove"
               size="row"
-              className="text-danger"
               aria-label={`Remove ${agent.name}…`}
               onClick={() => props.onRemove(agent)}
             >
@@ -234,7 +233,6 @@ export function ArchivedAgents(props: {
               <SecondaryButton
                 data-testid="agent-hide-chat"
                 size="row"
-                className="text-danger"
                 aria-label={`Remove ${label}'s chat from the list…`}
                 onClick={() => setHiding({ workspaceId, chat, name: label })}
               >

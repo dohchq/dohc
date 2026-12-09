@@ -785,7 +785,6 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           </SecondaryButton>
           {owner && !copy?.offline && (
             <SecondaryButton
-              className="text-danger"
               disabled={loading || restoring}
               onClick={() => setDeletingCollection(true)}
             >

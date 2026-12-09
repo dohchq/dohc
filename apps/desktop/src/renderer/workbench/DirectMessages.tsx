@@ -1703,7 +1703,6 @@ function NewMessageForAccount(props: NewMessageProps) {
                     name={pickName}
                     kind="human"
                     size="strip"
-                    className="size-4 text-[8px]"
                   />
                   <span className="max-w-40 truncate">{pickName}</span>
                   <button

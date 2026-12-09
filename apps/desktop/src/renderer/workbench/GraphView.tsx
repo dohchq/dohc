@@ -1186,7 +1186,7 @@ export function GraphView(props: {
             aria-pressed={includeChatMentions}
             title="Show chat and heading mentions"
             onClick={() => setIncludeChatMentions((value) => !value)}
-            className="shrink-0 aria-pressed:bg-selected aria-pressed:text-ink"
+            className="shrink-0"
           >
             <MessageSquare size={13} aria-hidden />
           </IconButton>
@@ -1206,7 +1206,7 @@ export function GraphView(props: {
           aria-pressed={settingsOpen}
           title="Graph settings"
           onClick={() => setSettingsOpen((open) => !open)}
-          className="shrink-0 aria-pressed:bg-selected aria-pressed:text-ink"
+          className="shrink-0"
         >
           <SlidersHorizontal size={13} aria-hidden />
         </IconButton>

@@ -1178,7 +1178,6 @@ export function AgentPage(props: {
             <SecondaryButton
               data-testid="agent-remove"
               size="row"
-              className="text-danger"
               aria-label={`Remove ${agent.name}…`}
               onClick={props.onRemove}
             >
