@@ -549,7 +549,10 @@ function DirectImagePreview(props: {
     key,
   ]);
 
-  if (!src || failed) return null;
+  if (failed || (!src && props.offline)) return null;
+  // Group chat's image frame. It holds the preview's place while it downloads, so the messages below do not move.
+  const frame = "flex h-48 max-w-[320px] items-start";
+  if (!src) return <div aria-hidden className={`${frame} w-[320px] rounded-md bg-panel-2`} />;
   return (
     <button
       type="button"
@@ -557,12 +560,12 @@ function DirectImagePreview(props: {
       aria-label={`Download ${props.attachment.filename}`}
       title={`Download ${props.attachment.filename}`}
       onClick={props.onDownload}
-      className="block max-w-[320px] cursor-pointer overflow-hidden rounded-md border border-line bg-panel-2 text-left"
+      className={`${frame} cursor-pointer text-left`}
     >
       <img
         src={src}
         alt={props.attachment.filename}
-        className="block max-h-[220px] max-w-full object-contain"
+        className="max-h-full max-w-full rounded-md border border-line object-contain"
       />
     </button>
   );
