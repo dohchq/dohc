@@ -112,10 +112,11 @@ describe("partitionCollectionsByApp", () => {
   ];
 
   it("partitions declared and co-located Collections into byApp and keeps the rest standalone", () => {
-    const result = partitionCollectionsByApp(data, new Set(["tasks", "apps/island/notes"]), {
-      groupBy: "app",
-      apps: workspaceApps,
-    });
+    const result = partitionCollectionsByApp(
+      data,
+      new Set(["tasks", "apps/island/notes"]),
+      workspaceApps,
+    );
     expect(result.byApp.get("apps/island")?.map((r) => r.label)).toEqual([
       "Shared",
       "Things",
@@ -126,18 +127,12 @@ describe("partitionCollectionsByApp", () => {
     expect(result.standalone.map((r) => r.label)).toEqual(["Expenses", "tasks"]);
   });
 
-  it("returns all Collections as standalone when groupBy is none", () => {
-    const result = partitionCollectionsByApp(data, new Set(["tasks"]), {
-      groupBy: "none",
-      apps: workspaceApps,
+  it("includes share-authority Apps when includeShareApps is set (share views)", () => {
+    const result = partitionCollectionsByApp(data, new Set(["tasks"]), workspaceApps, {
+      includeShareApps: true,
     });
-    expect(result.byApp.size).toBe(0);
-    expect(result.standalone.map((r) => r.label)).toEqual([
-      "Shared",
-      "Things",
-      "Expenses",
-      "tasks",
-    ]);
+    expect(result.byApp.get("shared-with-me/alice/ext")?.map((r) => r.label)).toEqual(["Expenses"]);
+    expect(result.standalone.map((r) => r.label)).toEqual(["tasks"]);
   });
 });
 

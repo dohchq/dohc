@@ -42,7 +42,6 @@ import {
   pruneMissingRestoredTabs,
   serializeUiState,
   setDirectTabName,
-  setCollectionsGroupBy,
   MAX_DIRECT_NAMES,
   setSidebarWidth,
   setAboutWidth,
@@ -1984,22 +1983,13 @@ describe("the record a Collection tab shows open, and the record panel's width",
       RECORD_PANEL_MIN_WIDTH,
     );
   });
-  it("persists collectionsGroupBy and degrades unknown values to app", () => {
-    const initial = defaultWorkbenchState();
-    expect(initial.collectionsGroupBy).toBe("app");
-    expect(setCollectionsGroupBy(initial, "app")).toBe(initial);
-
-    const flat = setCollectionsGroupBy(initial, "none");
-    expect(flat.collectionsGroupBy).toBe("none");
-    const saved = serializeUiState(flat);
+  it("ignores legacy collectionsGroupBy keys on persisted state", () => {
+    const saved = serializeUiState(defaultWorkbenchState());
+    expect("collectionsGroupBy" in saved).toBe(false);
     expect(
       SetWorkspaceUiStatePayload.safeParse({ workspaceId: "workspace-a", state: saved }).success,
     ).toBe(true);
-    expect(parseUiState(JSON.parse(JSON.stringify(saved))).collectionsGroupBy).toBe("none");
-
-    const { collectionsGroupBy: _omitted, ...before } = saved;
-    expect(parseUiState(before).collectionsGroupBy).toBe("app");
-    expect(parseUiState({ ...saved, collectionsGroupBy: "folder" }).collectionsGroupBy).toBe("app");
+    expect(parseUiState({ ...saved, collectionsGroupBy: "none" })).toEqual(parseUiState(saved));
   });
 });
 

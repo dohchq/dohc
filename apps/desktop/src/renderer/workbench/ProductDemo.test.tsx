@@ -207,8 +207,8 @@ it("opens on the Graph at phone width, and a view from the bottom bar gives way 
   expect(bar.getByRole("button", { name: "Files" }).getAttribute("aria-current")).toBe("page");
   expect(editor.hasAttribute("inert")).toBe(true);
   fireEvent.click(
-    await within(demo.getByRole("region", { name: "Collections" })).findByRole("button", {
-      name: "Bookings",
+    await demo.findByRole("treeitem", {
+      name: "bookings",
     }),
   );
   expect(demo.getByRole("tab", { name: /Bookings/, selected: true })).toBeTruthy();

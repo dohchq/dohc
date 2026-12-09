@@ -77,7 +77,6 @@ describe("Explorer collection folders", () => {
       ],
     });
     render(<Explorer {...props} />);
-    fireEvent.click(screen.getByTestId("sidebar-toggle-backing-folders"));
     for (const path of ["notes.md", "tasks", "site", "rooms", "archive"]) {
       const row = treeRow(path);
       fireEvent.mouseDown(row, { button: 1 });
@@ -112,7 +111,7 @@ describe("Explorer collection folders", () => {
       <Explorer {...explorerProps({ dataCollections: [], onRestoreCollection })} />,
     );
     fireEvent.click(
-      within(screen.getByRole("region", { name: "Collections" })).getByRole("button", {
+      within(screen.getByTestId("explorer-files-header")).getByRole("button", {
         name: "Collections actions",
       }),
     );
@@ -344,7 +343,6 @@ describe("Explorer collection folders", () => {
   it("opens the collection on a row click instead of toggling the folder", () => {
     const props = explorerProps();
     render(<Explorer {...props} />);
-    fireEvent.click(screen.getByTestId("sidebar-toggle-backing-folders"));
 
     fireEvent.click(treeRow("tasks"));
 
@@ -356,7 +354,6 @@ describe("Explorer collection folders", () => {
   it("still toggles a collection folder from its chevron", () => {
     const props = explorerProps();
     render(<Explorer {...props} />);
-    fireEvent.click(screen.getByTestId("sidebar-toggle-backing-folders"));
 
     fireEvent.click(within(treeRow("tasks")).getByTestId("tree-row-chevron"));
 
@@ -370,7 +367,6 @@ describe("Explorer collection folders", () => {
   ])("opens the collection with %s instead of toggling the folder", (_label, key) => {
     const props = explorerProps();
     render(<Explorer {...props} />);
-    fireEvent.click(screen.getByTestId("sidebar-toggle-backing-folders"));
     const row = treeRow("tasks");
 
     // The click gives the row the tree's internal focus; clear its open so
@@ -435,7 +431,7 @@ describe("Collections this computer cannot use", () => {
     expect(within(section).getByTestId("collections-refusal").textContent).toBe(
       "Choose which computer keeps these CollectionsUse this computer",
     );
-    expect(within(section).queryByRole("button", { name: "Collections actions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Collections actions" })).toBeNull();
     fireEvent.click(within(section).getByRole("button", { name: "Use this computer" }));
     expect(onKeepCollections).toHaveBeenCalledOnce();
     expect(within(section).queryByRole("button", { name: "Try again" })).toBeNull();

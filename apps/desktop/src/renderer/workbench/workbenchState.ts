@@ -376,9 +376,6 @@ export interface EditorGroup {
   size: number;
 }
 
-export const COLLECTIONS_GROUP_BY = ["none", "app"] as const;
-export type CollectionsGroupBy = (typeof COLLECTIONS_GROUP_BY)[number];
-
 export interface WorkbenchState {
   activeView: ViewId;
   sidebarVisible: boolean;
@@ -398,7 +395,6 @@ export interface WorkbenchState {
   // Recently opened files, most recent first, capped — boosts
   // quick-open ranking. Persisted with the rest of the ui-state.
   recentFiles: string[];
-  collectionsGroupBy: CollectionsGroupBy;
   // Which view each collection tab shows, keyed by the collection's folder
   // path. Per-user local state: closing the tab or
   // restarting the app must not reset the open view.
@@ -468,7 +464,6 @@ export function defaultWorkbenchState(): WorkbenchState {
     expandedFolders: [],
     pinned: [],
     recentFiles: [],
-    collectionsGroupBy: "app",
     collectionViews: {},
     openRecords: {},
     recordPanelWidth: RECORD_PANEL_DEFAULT_WIDTH,
@@ -1300,13 +1295,6 @@ export function setSidebarWidth(state: WorkbenchState, width: number): Workbench
   return clamped === state.sidebarWidth ? state : { ...state, sidebarWidth: clamped };
 }
 
-export function setCollectionsGroupBy(
-  state: WorkbenchState,
-  collectionsGroupBy: CollectionsGroupBy,
-): WorkbenchState {
-  return collectionsGroupBy === state.collectionsGroupBy ? state : { ...state, collectionsGroupBy };
-}
-
 export function setAboutWidth(state: WorkbenchState, width: number): WorkbenchState {
   const clamped = clampAboutWidth(width);
   return clamped === state.aboutWidth ? state : { ...state, aboutWidth: clamped };
@@ -1595,7 +1583,6 @@ export function serializeUiState(state: WorkbenchState): WorkspaceUiState {
     expandedFolders: state.expandedFolders,
     pinned: state.pinned,
     recentFiles: state.recentFiles,
-    collectionsGroupBy: state.collectionsGroupBy,
     collectionViews: state.collectionViews,
     openRecords: state.openRecords,
     recordPanelWidth: clampRecordPanelWidth(state.recordPanelWidth),
@@ -1764,9 +1751,6 @@ export function parseUiState(raw: unknown): WorkbenchState {
     expandedFolders: collectPaths(own("expandedFolders"), MAX_EXPANDED_FOLDERS),
     pinned: collectPaths(own("pinned"), MAX_PINNED_PATHS),
     recentFiles: collectPaths(own("recentFiles"), MAX_RECENT_FILES),
-    collectionsGroupBy:
-      COLLECTIONS_GROUP_BY.find((mode) => mode === own("collectionsGroupBy")) ??
-      defaults.collectionsGroupBy,
     collectionViews: collectCollectionViews(own("collectionViews")),
     // Only a tab that restored shows its record again.
     openRecords: collectOpenRecords(

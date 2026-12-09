@@ -331,11 +331,6 @@ export async function openWorkspaceFromFirstRun(
 export async function showExplorerFiles(page: Page): Promise<void> {
   await expect(page.getByTestId("workspace-workbench")).not.toHaveAttribute("inert");
   await openExplorerView(page);
-  const toggle = page.getByTestId("sidebar-toggle-backing-folders");
-  if ((await toggle.getAttribute("aria-pressed")) !== "true") {
-    await toggle.click();
-  }
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
 }
 
 export async function activeWorkspace(page: Page, rootPath: string): Promise<WorkspaceSummary> {

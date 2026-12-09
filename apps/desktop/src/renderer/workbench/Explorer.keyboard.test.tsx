@@ -79,7 +79,8 @@ function expectTabStop(path: string) {
 }
 
 async function tabIntoTree(user: ReturnType<typeof userEvent.setup>, path: string) {
-  screen.getByRole("button", { name: "New folder" }).focus();
+  const buttons = within(screen.getByTestId("explorer-files-header")).getAllByRole("button");
+  buttons[buttons.length - 1]!.focus();
   await user.tab();
   expect(document.activeElement).toBe(row(path));
   expectTabStop(path);
@@ -100,7 +101,7 @@ describe("Explorer tree tab stop", () => {
     await user.tab({ shift: true });
     expect(document.activeElement).toBe(row("notes.md"));
     await user.tab({ shift: true });
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "New folder" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "New Collection" }));
   });
 
   it("re-enters at the selected row", async () => {

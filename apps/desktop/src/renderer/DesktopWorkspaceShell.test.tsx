@@ -146,8 +146,8 @@ describe("collection folders", () => {
     renderShell(bridge);
     const row = await waitFor(() => {
       const row = screen
-        .getAllByTestId("collection-row")
-        .find((entry) => entry.dataset.path === "tasks");
+        .getAllByTestId("tree-row")
+        .find((entry) => entry.dataset.path === "tasks" && entry.dataset.collection === "true");
       expect(row).toBeTruthy();
       return row!;
     });
@@ -213,8 +213,8 @@ describe("collection folders", () => {
     render();
     const row = await waitFor(() => {
       const row = screen
-        .getAllByTestId("collection-row")
-        .find((entry) => entry.dataset.path === "tasks");
+        .getAllByTestId("tree-row")
+        .find((entry) => entry.dataset.path === "tasks" && entry.dataset.collection === "true");
       expect(row).toBeTruthy();
       return row!;
     });
@@ -631,8 +631,8 @@ describe("collection folders", () => {
 
     const row = await waitFor(() => {
       const candidate = screen
-        .getAllByTestId("collection-row")
-        .find((entry) => entry.dataset.path === "tasks");
+        .getAllByTestId("tree-row")
+        .find((entry) => entry.dataset.path === "tasks" && entry.dataset.collection === "true");
       expect(candidate).toBeTruthy();
       return candidate as HTMLElement;
     });
@@ -907,17 +907,13 @@ describe("workspace tree apps", () => {
     renderShell(bridge);
 
     const tree = await screen.findByRole("tree");
-    // Listed app lives in Apps and its backing folder is hidden from Files by default.
+    // Listed app lives in Apps and its folder stays visible in Files without spilling its children to root.
     await waitFor(() =>
       expect(
         screen.getAllByTestId("sidebar-app-row").some((row) => row.dataset.appRoot === "trip"),
       ).toBe(true),
     );
     expect(tree.querySelector('[data-path="notes.md"]')).not.toBeNull();
-    expect(tree.querySelector('[data-path="trip"]')).toBeNull();
-    expect(tree.querySelector('[data-path="trip/README.md"]')).toBeNull();
-    // Showing all folders reveals the app folder without spilling its files to root.
-    fireEvent.click(screen.getByTestId("sidebar-toggle-backing-folders"));
     await waitFor(() =>
       expect(tree.querySelector('[data-path="trip"][data-app="true"]')).not.toBeNull(),
     );

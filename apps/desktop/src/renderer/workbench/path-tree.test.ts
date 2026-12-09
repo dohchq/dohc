@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildTree, filterBackingFolders, type FileRow } from "./path-tree";
+import { buildTree, type FileRow } from "./path-tree";
 
 function row(path: string): FileRow {
   return { path, kind: "file" };
@@ -42,42 +42,5 @@ describe("buildTree — sort order (folders → alphabetical)", () => {
   it("sorts alphabetically within each tier", () => {
     const tree = buildTree([row("b.md"), row("a.md")], ["zfolder", "afolder"]);
     expect(tree.children.map((c) => c.segment)).toEqual(["afolder", "zfolder", "a.md", "b.md"]);
-  });
-});
-
-describe("filterBackingFolders", () => {
-  it("hides backing folders and prunes empty container ancestors while preserving loose files and plain folders", () => {
-    const filtered = filterBackingFolders(
-      [
-        row("Packing list.md"),
-        row("Days/Day 1.md"),
-        row("apps/trip-planner/index.html"),
-        row("apps/budget/index.html"),
-        row("Expenses/collection.yaml"),
-        row("Expenses/hotel.md"),
-        row("mixed/only-app/index.html"),
-        row("mixed/notes.md"),
-      ],
-      [
-        "Days",
-        "Notes",
-        "apps",
-        "apps/trip-planner",
-        "apps/budget",
-        "Expenses",
-        "trip-logistics",
-        "mixed",
-        "mixed/only-app",
-      ],
-      new Set(["apps/trip-planner", "apps/budget", "Expenses", "trip-logistics", "mixed/only-app"]),
-    );
-
-    expect(filtered.files.map((f) => f.path)).toEqual([
-      "Packing list.md",
-      "Days/Day 1.md",
-      "mixed/notes.md",
-    ]);
-    expect(filtered.folders).toEqual(["Days", "Notes", "mixed"]);
-    expect(filtered.hiddenCount).toBeGreaterThan(0);
   });
 });

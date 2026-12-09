@@ -1428,10 +1428,7 @@ test("@two-client an admin changes the owner's Collection rules, and the owner c
   const shot = (name: string) => test.info().outputPath(`${name}.png`);
   const openCollection = async (page: Page, name: string) => {
     await openExplorerView(page);
-    await page
-      .getByRole("region", { name: "Collections", exact: true })
-      .getByRole("button", { name, exact: true })
-      .click();
+    await page.getByRole("treeitem", { name, exact: true }).click();
     return page.getByRole("region", { name, exact: true });
   };
   const themed = async (page: Page, name: string, ready: () => Promise<Locator>) => {

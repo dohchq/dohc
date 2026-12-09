@@ -381,9 +381,10 @@ test("@dataset-collection a deleted Collection leaves every list, and its files 
     const folder = dirname(dataset.datasetPath);
     expect(folder).not.toBe(".");
     expect(await cliListed()).toContain(dataset.datasetId);
-    const home = page.getByTestId("explorer-collections");
+    const row = explorerRow(page, folder);
     await openExplorerView(page);
-    await expect(home.getByText("Registration", { exact: true })).toBeVisible();
+    await expect(row).toBeVisible();
+    await expect(row).toContainText("Registration");
 
     const saved = new Map<string, Buffer>();
     for (const entry of await readdir(join(workspace.rootPath, folder), {
@@ -397,11 +398,11 @@ test("@dataset-collection a deleted Collection leaves every list, and its files 
         );
     }
     await showExplorerFiles(page);
-    await explorerRow(page, folder).click();
-    await explorerRow(page, folder).press("Delete");
-    await expect(explorerRow(page, folder)).toHaveCount(0);
+    await row.click();
+    await row.press("Delete");
+    await expect(row).toHaveCount(0);
     await openExplorerView(page);
-    await expect(home.getByText("Registration", { exact: true })).toHaveCount(0);
+    await expect(row).toHaveCount(0);
     await expect.poll(async () => (await listed()).length).toBe(0);
     const cliAfterDelete = await cliListed();
     expect(cliAfterDelete).toContain('"kind":"list"');
@@ -415,7 +416,7 @@ test("@dataset-collection a deleted Collection leaves every list, and its files 
     await expect
       .poll(async () => (await listed()).map((entry) => entry.datasetPath))
       .toEqual([dataset.datasetPath]);
-    await expect(home.getByText("Registration", { exact: true })).toBeVisible();
+    await expect(row).toContainText("Registration");
     expect(await cliListed()).toContain(dataset.datasetId);
     const operationId = dataset.operations.find(
       (operation) => operation.kind === "read",

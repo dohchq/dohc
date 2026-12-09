@@ -177,10 +177,7 @@ test("Set icon… gives document and data Collections an emoji from Explorer and
 
     // Data Collection: create via UI, set and remove icon from Explorer and header, pin, and save a view.
     await openExplorerView(page);
-    const collectionsSection = page.getByTestId("explorer-collections");
-    await expect(
-      collectionsSection.locator('[data-testid="collection-row"][data-path="tasks"]'),
-    ).toContainText("🎯", { timeout: 20_000 });
+    await expect(explorerRow(page, "tasks")).toContainText("🎯", { timeout: 20_000 });
     await page.getByTestId("explorer-collections-add").click();
     const nameInput = page.getByRole("textbox", { name: "Collection name" });
     await expect(nameInput).toBeVisible({ timeout: 15_000 });
@@ -188,9 +185,7 @@ test("Set icon… gives document and data Collections an emoji from Explorer and
     await page.getByRole("button", { name: "Create Collection" }).click();
     await expect(nameInput).toHaveCount(0, { timeout: 20_000 });
 
-    const expensesRow = collectionsSection.locator(
-      '[data-testid="collection-row"][data-path="Expenses"]',
-    );
+    const expensesRow = explorerRow(page, "Expenses");
     await expect(expensesRow).toBeVisible({ timeout: 20_000 });
     await expensesRow.click({ button: "right" });
     await menu.getByRole("menuitem", { name: "Set icon…" }).click();

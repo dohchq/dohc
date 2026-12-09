@@ -7,7 +7,6 @@ import {
   parseTab,
   siteTabPath,
   transactionalCollectionTabPath,
-  type CollectionsGroupBy,
 } from "./workbenchState";
 
 // The sidebar's Pinned and Collections rows, over the same listing the
@@ -280,16 +279,18 @@ type CollectionItem = {
 };
 
 // Partitions workspace Collections into those owned by an App (shown inside
-// that App's card tray) and standalone Collections (shown under Collections).
+// that App's accordion card) and standalone Collections (shown in Files, or
+// in the fallback strip when they have no single folder row).
 export function partitionCollectionsByApp(
   data: readonly DataCollection[],
   collectionFolders: ReadonlySet<string>,
-  grouping: {
-    groupBy: CollectionsGroupBy;
-    apps: readonly CollectionGroupingApp[];
+  apps: readonly CollectionGroupingApp[],
+  options?: {
+    includeShareApps?: boolean;
+    collectionIcons?: ReadonlyMap<string, string>;
   },
-  collectionIcons?: ReadonlyMap<string, string>,
 ): PartitionedCollections {
+  const collectionIcons = options?.collectionIcons;
   const items: CollectionItem[] = [
     ...data.map((entry): CollectionItem => ({
       kind: "dataset",
@@ -330,10 +331,12 @@ export function partitionCollectionsByApp(
     byApp: new Map(),
     standalone: items.map((item) => item.toRow("collections:")),
   });
-  if (grouping.groupBy !== "app" || items.length === 0) return flat();
+  if (items.length === 0) return flat();
 
-  const workspaceApps = grouping.apps.filter((app) => app.authority.kind === "workspace");
-  if (workspaceApps.length === 0) return flat();
+  const matchingApps = options?.includeShareApps
+    ? apps
+    : apps.filter((app) => app.authority.kind === "workspace");
+  if (matchingApps.length === 0) return flat();
 
   const explicitApps = new Map<string, CollectionGroupingApp[]>();
   const index = (key: string, app: CollectionGroupingApp) => {
@@ -341,11 +344,11 @@ export function partitionCollectionsByApp(
     if (!list) explicitApps.set(key, [app]);
     else if (!list.some((existing) => existing.root === app.root)) list.push(app);
   };
-  for (const app of workspaceApps) {
+  for (const app of matchingApps) {
     for (const p of app.declaredCollections?.datasetPaths ?? []) index(`dataset:${p}`, app);
     for (const p of app.declaredCollections?.collectionPaths ?? []) index(`folder:${p}`, app);
   }
-  const nonRootApps = workspaceApps
+  const nonRootApps = matchingApps
     .filter((app) => app.root !== ".")
     .sort((a, b) => b.root.length - a.root.length);
 

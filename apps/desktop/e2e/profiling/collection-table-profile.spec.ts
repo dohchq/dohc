@@ -105,13 +105,12 @@ async function tableSample(page: Page, initial: boolean) {
       new Promise<number>((resolve, reject) => {
         const region = () => document.querySelector<HTMLElement>(`section[aria-label="${title}"]`);
         const previous = region();
-        const container = initial
-          ? document.querySelector('section[aria-label="Collections"]')
-          : previous;
-        const button = [...(container?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
-          (button) => button.textContent?.trim() === (initial ? title : "Refresh"),
-        );
-        if (!button || button.disabled) {
+        const target = initial
+          ? document.querySelector<HTMLElement>('[data-testid="tree-row"][data-path="performance"]')
+          : [...(previous?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+              (button) => button.textContent?.trim() === "Refresh",
+            );
+        if (!target || (target instanceof HTMLButtonElement && target.disabled)) {
           reject(Error("The Collection control is unavailable."));
           return;
         }
@@ -155,14 +154,14 @@ async function tableSample(page: Page, initial: boolean) {
           attributes: true,
           attributeFilter: ["aria-busy"],
         });
-        button.addEventListener(
+        target.addEventListener(
           "click",
           () => {
             started = performance.now();
           },
           { once: true, capture: true },
         );
-        button.click();
+        target.click();
       }),
     { initial, title },
   );
@@ -343,11 +342,7 @@ globalThis.operations.count=(ctx)=>{if(ctx.caller.kind!=='owner')ctx.refuse('for
     page = desktop.page;
     await openWorkspaceFromFirstRun(page, workspace);
     await openExplorerView(page);
-    await expect(
-      page
-        .getByRole("region", { name: "Collections", exact: true })
-        .getByRole("button", { name: title, exact: true }),
-    ).toBeVisible();
+    await expect(page.getByRole("treeitem", { name: "performance", exact: true })).toBeVisible();
     const coldMs = await tableSample(page, true);
     const warm: number[] = [],
       input: number[] = [];

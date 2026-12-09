@@ -498,7 +498,6 @@ import {
   setRecordPanelWidth,
   setDirectTabName,
   setFolderExpanded,
-  setCollectionsGroupBy,
   ABOUT_MIN_WIDTH,
   SIDEBAR_MIN_WIDTH,
   effectivePanelWidth,
@@ -510,7 +509,6 @@ import {
   togglePinned,
   toggleSidebar,
   type ClosedTabs,
-  type CollectionsGroupBy,
   type WorkbenchState,
   type WorkbenchTab,
 } from "./workbench/workbenchState";
@@ -6853,10 +6851,6 @@ function WorkspaceShell(props: {
       workspaceId,
     ],
   );
-  const setCollectionsGroupByInWb = useCallback(
-    (groupBy: CollectionsGroupBy) => mutateWb((state) => setCollectionsGroupBy(state, groupBy)),
-    [mutateWb],
-  );
   const collapseExplorerFolders = useCallback(() => {
     mutateWb((state) =>
       state.expandedFolders.length === 0 ? state : { ...state, expandedFolders: [] },
@@ -8897,13 +8891,6 @@ function WorkspaceShell(props: {
       />
     );
   };
-  const chatFolders = useMemo(() => {
-    const folders = new Set<string>();
-    for (const row of workspaceChatUnread) {
-      if (row.kind === "channel" && row.folderPath) folders.add(row.folderPath);
-    }
-    return folders;
-  }, [workspaceChatUnread]);
   const explorerView = (
     <PendingShareMarks.Provider value={pendingShareMarks}>
       <NotVersionedMarks.Provider value={notVersionedMarks}>
@@ -8936,13 +8923,10 @@ function WorkspaceShell(props: {
           onTogglePin={toggleExplorerPin}
           collectionFolders={collectionFolders}
           appFolders={appFolders}
-          chatFolders={chatFolders}
           folderIcons={folderIcons}
           onOpenCollection={openCollectionTab}
           apps={explorerApps}
           dataCollections={dataCollections}
-          collectionsGroupBy={wb.collectionsGroupBy}
-          onCollectionsGroupByChange={shareView ? undefined : setCollectionsGroupByInWb}
           includeArchivedCollections={includeArchived}
           collectionsUnknown={collectionsUnknown}
           onIncludeArchivedCollections={

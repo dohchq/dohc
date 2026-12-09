@@ -83,7 +83,6 @@ import {
   classifyOutcome,
   cpuByKind,
   DATASET_FOLDER,
-  DATASET_NAME,
   dismissToasts,
   datasetListRequest,
   datasetRowValues,
@@ -2284,7 +2283,7 @@ try {
     await showExplorer(page, "home");
     const collections = page.getByRole("region", { name: "Collections", exact: true });
     await collections.getByRole("button", { name: "Use this computer", exact: true }).click();
-    await collections.getByTestId("collections-refusal").waitFor({ state: "hidden" });
+    await page.getByTestId("collections-refusal").waitFor({ state: "hidden" });
     const setup = await datasetCli(
       instance,
       runDir,
@@ -2297,7 +2296,7 @@ try {
       join(workspace.rootPath, DATASET_FOLDER, "automations.yaml"),
       automationsYaml(cases, "dataset"),
     );
-    const opener = collections.getByRole("button", { name: DATASET_NAME, exact: true });
+    const opener = page.locator(`[data-testid="tree-row"][data-path="${DATASET_FOLDER}"]`);
     const datasets = {
       label: TRIGGER.dataset.label,
       setup,
