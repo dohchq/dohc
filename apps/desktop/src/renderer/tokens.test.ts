@@ -636,6 +636,27 @@ describe("copies of the palette mirror tokens.ts", () => {
     });
   }
 
+  // The phone keeps its own subtle; theme.ts says why.
+  it("the phone theme", () => {
+    const source = readFileSync(new URL("../../../mobile/src/theme.ts", import.meta.url), "utf8");
+    const darkAt = source.indexOf("  dark: {");
+    expect(darkAt).toBeGreaterThan(0);
+    for (const [mode, block] of [
+      ["light", source.slice(0, darkAt)],
+      ["dark", source.slice(darkAt)],
+    ] as const) {
+      const desktop: Record<string, string> = { ...palette[mode], ...identityHues[mode] };
+      const shared = [...block.matchAll(/^\s+(\w+): "(#[0-9a-f]{6})",$/gm)].filter(
+        ([, key]) => key! in desktop && key !== "subtle",
+      );
+      for (const [, key, value] of shared) expect(value, `${key} (${mode})`).toBe(desktop[key!]);
+      expect(shared.map(([, key]) => key)).toEqual([
+        ...["bg", "panel", "panel2", "line", "ink", "muted", "accent", "agent"],
+        ...["success", "warning", "danger", ...IDENTITY_HUES],
+      ]);
+    }
+  });
+
   it("the boot page", () => {
     const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
     const darkAt = html.indexOf("prefers-color-scheme: dark");
