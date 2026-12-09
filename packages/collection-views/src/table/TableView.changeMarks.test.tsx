@@ -200,4 +200,69 @@ describe("TableView inline change marks", () => {
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(document.activeElement).toBe(grid);
   });
+
+  it("dismisses a clicked cell popover on Escape from the trigger, outside click, or clicking another cell, and opens even when another cell holds a status note", () => {
+    const changeMarks = makeMarks(
+      {
+        "rec-2:status": {
+          author: "Claude",
+          actorKind: "agent",
+          timeLabel: "1m ago",
+          beforeText: "Draft",
+          afterText: "Open",
+          onInspect: vi.fn(),
+        },
+      },
+      {},
+    );
+    const unconfirmedStatus = {
+      state: "unconfirmed" as const,
+      value: "Done",
+      reason: "Could not save",
+      retry: vi.fn(),
+    };
+    const statuses: TableCellStatuses = {
+      subscribe: () => () => undefined,
+      get: (recordId, field) =>
+        recordId === "rec-1" && field === "status" ? unconfirmedStatus : undefined,
+    };
+
+    render(
+      <TableView
+        schema={SCHEMA}
+        records={RECORDS}
+        cellStatuses={statuses}
+        changeMarks={changeMarks}
+      />,
+    );
+
+    const grid = screen.getByRole("grid");
+    // Select rec-1:status so its status note is visible.
+    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    fireEvent.keyDown(grid, { key: "ArrowRight" });
+    expect(document.querySelector('[data-cell-note="unconfirmed"]')).not.toBeNull();
+
+    // Clicking rec-2:status change mark still opens its popover.
+    const trigger = screen.getByTestId("table-change-mark");
+    trigger.focus();
+    fireEvent.click(trigger);
+    expect(screen.getByTestId("table-change-mark-popover")).toBeTruthy();
+
+    // Pressing Escape while focus is on the trigger button dismisses the popover.
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    expect(screen.queryByTestId("table-change-mark-popover")).toBeNull();
+
+    // Reopen and dismiss via outside pointerdown.
+    fireEvent.click(trigger);
+    expect(screen.getByTestId("table-change-mark-popover")).toBeTruthy();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByTestId("table-change-mark-popover")).toBeNull();
+
+    // Reopen and dismiss by clicking another cell.
+    fireEvent.click(trigger);
+    expect(screen.getByTestId("table-change-mark-popover")).toBeTruthy();
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.click(cells[0]!);
+    expect(screen.queryByTestId("table-change-mark-popover")).toBeNull();
+  });
 });

@@ -4,7 +4,7 @@ import { parseRichdocMarkdown, readingLinkSpelling } from "@dohc/ydoc-projection
 import { isCaptureRecoveryOrigin } from "@dohc/workspace-contracts/engine";
 import type { IdentityHue } from "@dohc/workspace-contracts/agent-hues";
 import type { EngineMomentRecord } from "../../ipc/bridgeContract";
-import { actorHue, neutralPresentation } from "../workbench/actorPresentation";
+import { hueFor, neutralPresentation } from "../workbench/actorPresentation";
 import { engineMomentAuthorName, engineOriginLabel } from "../workbench/EngineHistory";
 import { momentProperties } from "../workbench/momentProperties";
 
@@ -71,27 +71,36 @@ export function classifyMomentActor(
   let primaryIndex = 0;
 
   if (authors?.length) {
-    type Author = NonNullable<EngineMomentRecord["authors"]>[number];
-    const pick = (fn: (a: Author, i: number) => boolean) => authors.findIndex(fn);
-    const idx =
-      pick((a) => a.kind === "agent") >= 0
-        ? ((actorKind = "agent"), pick((a) => a.kind === "agent"))
-        : pick((a) => a.kind === "automation") >= 0
-          ? ((actorKind = "automation"), pick((a) => a.kind === "automation"))
-          : pick(
-              (a, i) =>
-                a.kind === "named" ||
-                a.kind === "link" ||
-                a.kind === "public" ||
-                (!receivedShare &&
-                  a.kind === "human" &&
-                  "humanName" in a &&
-                  a.relayConfirmed === true &&
-                  presentations?.[i]?.self === false),
-            );
-    if (idx >= 0) {
-      actorKind ??= "collaborator";
-      primaryIndex = idx;
+    let automationIndex = -1;
+    let collaboratorIndex = -1;
+    for (let i = 0; i < authors.length; i += 1) {
+      const a = authors[i]!;
+      if (a.kind === "agent") {
+        actorKind = "agent";
+        primaryIndex = i;
+        break;
+      }
+      if (a.kind === "automation" && automationIndex < 0) automationIndex = i;
+      else if (
+        collaboratorIndex < 0 &&
+        (a.kind === "named" ||
+          a.kind === "link" ||
+          a.kind === "public" ||
+          (!receivedShare &&
+            a.kind === "human" &&
+            "humanName" in a &&
+            a.relayConfirmed === true &&
+            presentations?.[i]?.self === false))
+      ) {
+        collaboratorIndex = i;
+      }
+    }
+    if (!actorKind && automationIndex >= 0) {
+      actorKind = "automation";
+      primaryIndex = automationIndex;
+    } else if (!actorKind && collaboratorIndex >= 0) {
+      actorKind = "collaborator";
+      primaryIndex = collaboratorIndex;
     }
   } else if (moment.agentAuthorName !== undefined) actorKind = "agent";
   else if (moment.automationAuthor !== undefined) actorKind = "automation";
@@ -103,7 +112,7 @@ export function classifyMomentActor(
   const rawHue =
     actorKind === "automation"
       ? null
-      : actorHue(presentation, actorKind === "agent" ? "agent" : "human");
+      : hueFor(presentation, actorKind === "agent" ? "agent" : "human");
   return {
     actorKind,
     authorName: engineMomentAuthorName(moment) ?? engineOriginLabel(moment.origin),
@@ -126,21 +135,16 @@ export function selectLatestExternalMoment(
 
 export const normalizeBlockAnchor = (text: string) => text.replace(/\s+/g, "");
 
-function collectRawText(node: JSONContent, out: string[]): void {
-  if (node.type === "text") {
-    if (node.text) out.push(node.text);
-    return;
-  }
-  if (!node.content?.length) return;
-  for (const child of node.content) collectRawText(child, out);
-}
-
-function collectLines(node: JSONContent, lines: string[]): void {
+function collectBlockText(node: JSONContent, lines: string[], raw: string[]): void {
   const append = (s: string) => {
     if (lines.length === 0) lines.push(s);
     else lines[lines.length - 1] += s;
   };
-  if (node.type === "text") return append(node.text ?? "");
+  if (node.type === "text") {
+    const text = node.text ?? "";
+    if (text) raw.push(text);
+    return append(text);
+  }
   if (node.type === "hardBreak") return void lines.push("");
   if (node.type === "image")
     return append(
@@ -154,7 +158,7 @@ function collectLines(node: JSONContent, lines: string[]): void {
       if (node.type === "tableRow") append(" | ");
       else lines.push("");
     }
-    collectLines(children[i]!, lines);
+    collectBlockText(children[i]!, lines, raw);
   }
 }
 
@@ -165,9 +169,8 @@ function parseTopLevelBlocks(body: string) {
   );
   return (doc.content ?? []).map((node) => {
     const lines: string[] = [];
-    collectLines(node, lines);
     const raw: string[] = [];
-    collectRawText(node, raw);
+    collectBlockText(node, lines, raw);
     const text = lines.join("\n");
     const type = node.type ?? "paragraph";
     return {

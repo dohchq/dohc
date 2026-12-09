@@ -1225,7 +1225,7 @@ body {
   --dohc-block-hang: 0px;
   --dohc-block-gutter: max(var(--dohc-editor-gutter), 50% - var(--dohc-editor-measure) / 2);
   --dohc-block-gap: min(
-    max(10px, var(--dohc-block-hang) + 6px),
+    max(12px, var(--dohc-block-hang) + 10px),
     var(--dohc-block-gutter) - 20px
   );
   position: absolute;
@@ -1317,8 +1317,8 @@ body {
   --dohc-change-color: var(--dohc-warning);
   position: absolute;
   top: auto;
-  right: calc(100% - var(--dohc-block-gutter) + var(--dohc-block-hang) + 4px);
-  width: 9px;
+  right: calc(100% - var(--dohc-block-gutter) + var(--dohc-block-hang) + 1px);
+  width: 7px;
   height: 22px;
   transform: translateY(0.1em);
   z-index: 2;

@@ -24,7 +24,7 @@ const MAX_UPDATING_RETRIES = 5;
 const UPDATING_RETRY_MS = 1_000;
 
 const dismissedTransactional = new Map<string, number>();
-const dismissedDocument = new Map<string, string>();
+const dismissedDocument = new Map<string, { momentId: string; recordedAtMs: number }>();
 
 export function resetCollectionChangeMarksForTests(): void {
   dismissedTransactional.clear();
@@ -124,7 +124,7 @@ export function buildTransactionalChangeMarks(input: {
     const undo = entry.undo;
     if (!undo) continue;
     const tableForOp = opTable.get(undo.operationId);
-    if (tableForOp !== undefined && tableForOp !== input.tableId) continue;
+    if (opTable.size > 0 && tableForOp !== input.tableId) continue;
 
     const recordKey = JSON.stringify(undo.recordId);
     const classified = classifyDatasetEntry(entry);
@@ -205,6 +205,7 @@ export function buildDocumentCollectionChangeMarks(input: {
   recordHistories: ReadonlyMap<string, readonly RecordHistoryEntry[]>;
   receivedShare?: boolean;
   dismissedMomentId?: string | null;
+  dismissedAtMs?: number | null;
   seenUpToMs?: number | null;
   onOpenRecordHistory?: (target: RecordHistoryTarget) => void;
   onOpenMomentDiff?: (momentId: string, path: string) => void;
@@ -222,15 +223,16 @@ export function buildDocumentCollectionChangeMarks(input: {
       actorKind: ChangeActorKind;
     }
   >();
-  let latestMomentId: string | null = null;
+  let latestMoment: { momentId: string; recordedAtMs: number } | null = null;
+  const cutoffMs = Math.max(input.seenUpToMs ?? -Infinity, input.dismissedAtMs ?? -Infinity);
 
   for (const moment of input.moments) {
     if (!moment.path.startsWith(prefix)) continue;
     const record = byPath.get(moment.path);
     if (!record) continue;
-    latestMomentId ??= moment.id;
+    latestMoment ??= { momentId: moment.id, recordedAtMs: moment.recordedAtMs };
     if (input.dismissedMomentId && moment.id === input.dismissedMomentId) break;
-    if (input.seenUpToMs != null && moment.recordedAtMs <= input.seenUpToMs) break;
+    if (moment.recordedAtMs <= cutoffMs) break;
     if (decided.has(record.id) || moment.operation === "rename") continue;
     decided.add(record.id);
     const actor = classifyMomentActor(moment, { receivedShare: input.receivedShare });
@@ -271,7 +273,7 @@ export function buildDocumentCollectionChangeMarks(input: {
       }
     >();
     for (const entry of input.recordHistories.get(recordId) ?? []) {
-      if (input.seenUpToMs != null && entry.recordedAtMs <= input.seenUpToMs) break;
+      if (entry.recordedAtMs <= cutoffMs) break;
       if (settled.has(entry.field)) continue;
       const classified = classifyRecordAuthor(entry.author);
       if (!classified) {
@@ -318,7 +320,7 @@ export function buildDocumentCollectionChangeMarks(input: {
       onDismiss: input.onDismiss,
     });
   }
-  return { cells, rows, latestMomentId };
+  return { cells, rows, latestMoment };
 }
 
 export function useTransactionalChangeMarks(options: {
@@ -460,7 +462,7 @@ export function useDocumentCollectionChangeMarks(options: {
   const [dismissEpoch, setDismissEpoch] = useState(0);
   const [retries, setRetries] = useState(0);
   const scopeKey = `${workspaceId}\0${collectionPath}`;
-  const latestMomentRef = useRef<string | null>(null);
+  const latestMomentRef = useRef<{ momentId: string; recordedAtMs: number } | null>(null);
   const recordsRef = useRef(records);
   recordsRef.current = records;
   const openHistoryRef = useRef(onOpenRecordHistory);
@@ -550,19 +552,21 @@ export function useDocumentCollectionChangeMarks(options: {
 
   useEffect(() => {
     if (!enabled || query.value?.status !== "ready") return store.replace(new Map(), new Map());
+    const dismissed = dismissedDocument.get(scopeKey);
     const built = buildDocumentCollectionChangeMarks({
       collectionPath,
       records,
       moments: query.value.moments,
       recordHistories: query.value.histories,
       receivedShare,
-      dismissedMomentId: dismissedDocument.get(scopeKey) ?? null,
+      dismissedMomentId: dismissed?.momentId ?? null,
+      dismissedAtMs: dismissed?.recordedAtMs ?? null,
       seenUpToMs,
       onOpenRecordHistory: openHistoryRef.current ? (t) => openHistoryRef.current?.(t) : undefined,
       onOpenMomentDiff: openDiffRef.current ? (id, p) => openDiffRef.current?.(id, p) : undefined,
       onDismiss: dismiss,
     });
-    latestMomentRef.current = built.latestMomentId;
+    latestMomentRef.current = built.latestMoment;
     store.replace(built.cells, built.rows);
   }, [
     collectionPath,

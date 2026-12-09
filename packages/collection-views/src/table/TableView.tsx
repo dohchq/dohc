@@ -1520,6 +1520,7 @@ export function TableView({
   const startEdit = (recordId: string, column: number, typed?: string) => {
     const field = fields[column];
     if (!field) return;
+    setInspectedChange(null);
     const grid = scrollRef.current;
     const width = popoverWidth(field);
     let left = gutter + columnLeft(column);
@@ -1553,6 +1554,12 @@ export function TableView({
     // Inside a shadow root the document sees the root's host as the target.
     const target = event.composedPath()[0];
     if (!(target instanceof Element)) return;
+    if (
+      !noteRef.current?.contains(target) &&
+      !target.closest('[data-testid="table-change-mark"]')
+    ) {
+      setInspectedChange(null);
+    }
     if (target.closest("[data-starts-new-record]")) press.current = "starts";
     else if (
       newRowElement.current?.contains(target) ||
@@ -1620,6 +1627,7 @@ export function TableView({
   useEffect(() => () => queueMicrotask(release), [release]);
 
   const clickCell = (row: number, column: number) => {
+    setInspectedChange(null);
     // The press that brought this click left the new row, and a value there stops its save.
     if (pressHeld.current) {
       pressHeld.current = false;
@@ -1829,6 +1837,13 @@ export function TableView({
 
   const onGridKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (composing(event)) return;
+    if (event.key === "Escape" && inspectedChange !== null) {
+      event.preventDefault();
+      event.stopPropagation();
+      setInspectedChange(null);
+      leaveNote();
+      return;
+    }
     if (event.target !== event.currentTarget) {
       if (at && at.row !== newRowIndex && !editorRef.current && event.target instanceof Element) {
         const cell = selectedCellElement();
@@ -2041,14 +2056,25 @@ export function TableView({
     fields[at.column]?.name === draftNote.field
       ? draftNote
       : null;
-  // The active change-mark overlay: clicked mark, or selected cell's mark when no status note or editor covers it.
-  const changeOverlay: { row: number; column: number; mark: TableChangeMark } | null =
+  // The active change-mark overlay: explicitly clicked mark (even if another cell holds a status note),
+  // or the selected cell's mark when no status note or validation error covers it.
+  const changeOverlay: {
+    row: number;
+    column: number;
+    mark: TableChangeMark;
+    explicit: boolean;
+  } | null =
     editing !== null
       ? null
       : inspectedMark && inspectedRowIndex >= 0 && inspectedColumnIndex >= 0
-        ? { row: inspectedRowIndex, column: inspectedColumnIndex, mark: inspectedMark }
+        ? {
+            row: inspectedRowIndex,
+            column: inspectedColumnIndex,
+            mark: inspectedMark,
+            explicit: true,
+          }
         : !note && !invalid && at && selectedChangeMark
-          ? { row: at.row, column: at.column, mark: selectedChangeMark }
+          ? { row: at.row, column: at.column, mark: selectedChangeMark, explicit: false }
           : null;
   // What the new row says under it: a value the row gave back, and a value that stops the save in a field the table does not show.
   const rowNote =
@@ -2057,6 +2083,38 @@ export function TableView({
       ? draftNote
       : null;
   const newRowNoteId = useId();
+
+  const onNoteKeyDown = (event: KeyboardEvent<HTMLDivElement>, clearInspect = false) => {
+    if (event.key !== "Escape" && event.key !== "Tab") return;
+    event.preventDefault();
+    event.stopPropagation();
+    const actions = [...event.currentTarget.querySelectorAll<HTMLElement>("button")];
+    const action =
+      event.key === "Tab"
+        ? actions[actions.indexOf(event.target as HTMLElement) + (event.shiftKey ? -1 : 1)]
+        : undefined;
+    if (action) return action.focus();
+    const to =
+      event.key === "Tab" && !event.shiftKey && at ? beside(at.row, at.column, false) : null;
+    if (clearInspect) setInspectedChange(null);
+    if (to) select(...to);
+    else leaveNote();
+  };
+  const anchorCellOverlay = (row: number, column: number, content: ReactNode) =>
+    column === 0 ? (
+      <div
+        className="pointer-events-none absolute inset-x-0 top-0"
+        style={{ paddingTop: (row + 1) * ROW_HEIGHT }}
+      >
+        {content}
+      </div>
+    ) : (
+      content
+    );
+  const cellOverlayStyle = (row: number, column: number, minWidth: number) =>
+    column === 0
+      ? { left: gutter, marginLeft: gutter, minWidth }
+      : { top: (row + 1) * ROW_HEIGHT, left: gutter + columnLeft(column), minWidth };
 
   const openColumn = Boolean(onOpenRecord);
   const newRowLead = hasDraft ? (
@@ -2599,151 +2657,81 @@ export function TableView({
                   );
                 })()
               : null}
-            {note && at
-              ? (() => {
-                  const pinned = at.column === 0;
-                  const noteEl = (
-                    <div
-                      ref={noteRef}
-                      id={noteId}
-                      role="note"
-                      data-cell-note={note.state}
-                      className={`dohc-popover ${pinned ? "pointer-events-auto sticky w-max" : "absolute"} z-20 flex max-w-80 flex-col items-start gap-1 rounded-md border border-line bg-bg px-2 py-1 text-[12px] font-normal`}
-                      style={
-                        pinned
-                          ? { left: gutter, marginLeft: gutter, minWidth: columnWidth(0) }
-                          : {
-                              top: (at.row + 1) * ROW_HEIGHT,
-                              left: gutter + columnLeft(at.column),
-                              minWidth: columnWidth(at.column),
-                            }
-                      }
-                      onKeyDown={(event) => {
-                        if (event.key !== "Escape" && event.key !== "Tab") return;
-                        event.preventDefault();
-                        event.stopPropagation();
-                        // Tab goes through the note's actions before it leaves.
-                        const actions = [
-                          ...event.currentTarget.querySelectorAll<HTMLElement>("button"),
-                        ];
-                        const action =
-                          event.key === "Tab"
-                            ? actions[
-                                actions.indexOf(event.target as HTMLElement) +
-                                  (event.shiftKey ? -1 : 1)
-                              ]
-                            : undefined;
-                        if (action) return action.focus();
-                        const to =
-                          event.key === "Tab" && !event.shiftKey
-                            ? beside(at.row, at.column, false)
-                            : null;
-                        if (to) select(...to);
-                        else leaveNote();
-                      }}
+            {note && at && !changeOverlay?.explicit
+              ? anchorCellOverlay(
+                  at.row,
+                  at.column,
+                  <div
+                    ref={noteRef}
+                    id={noteId}
+                    role="note"
+                    data-cell-note={note.state}
+                    className={`dohc-popover ${at.column === 0 ? "pointer-events-auto sticky w-max" : "absolute"} z-20 flex max-w-80 flex-col items-start gap-1 rounded-md border border-line bg-bg px-2 py-1 text-[12px] font-normal`}
+                    style={cellOverlayStyle(at.row, at.column, columnWidth(at.column))}
+                    onKeyDown={(event) => onNoteKeyDown(event)}
+                  >
+                    <p
+                      className={`m-0 ${note.state === "waiting" || note.state === "held" ? "text-muted" : note.state === "unconfirmed" ? "text-warning" : "text-danger"}`}
                     >
-                      <p
-                        className={`m-0 ${note.state === "waiting" || note.state === "held" ? "text-muted" : note.state === "unconfirmed" ? "text-warning" : "text-danger"}`}
-                      >
-                        {note.reason}
-                      </p>
-                      <div className="flex gap-1 empty:hidden">
-                        {note.state !== "waiting" ? (
-                          <button
-                            type="button"
-                            // Tab on the selected cell reaches it.
-                            tabIndex={-1}
-                            className="h-6 rounded-md border border-line px-2 text-[12px] text-ink transition-colors duration-75 hover:bg-hover"
-                            onClick={() => {
-                              // The words go once the action runs, so the grid takes the keys back first.
-                              leaveNote();
-                              if (note.state === "unconfirmed") note.retry();
-                              else note.dismiss();
-                            }}
-                          >
-                            {note.state === "unconfirmed" ? "Try again" : "Dismiss"}
-                          </button>
-                        ) : null}
-                        {note.state === "unconfirmed" && note.discard ? (
-                          <button
-                            type="button"
-                            tabIndex={-1}
-                            title={DISCARD_HINT}
-                            className="h-6 rounded-md border border-line px-2 text-[12px] text-ink transition-colors duration-75 hover:bg-hover"
-                            onClick={() => {
-                              leaveNote();
-                              note.discard?.();
-                            }}
-                          >
-                            Discard
-                          </button>
-                        ) : null}
-                      </div>
+                      {note.reason}
+                    </p>
+                    <div className="flex gap-1 empty:hidden">
+                      {note.state !== "waiting" ? (
+                        <button
+                          type="button"
+                          // Tab on the selected cell reaches it.
+                          tabIndex={-1}
+                          className="h-6 rounded-md border border-line px-2 text-[12px] text-ink transition-colors duration-75 hover:bg-hover"
+                          onClick={() => {
+                            // The words go once the action runs, so the grid takes the keys back first.
+                            leaveNote();
+                            if (note.state === "unconfirmed") note.retry();
+                            else note.dismiss();
+                          }}
+                        >
+                          {note.state === "unconfirmed" ? "Try again" : "Dismiss"}
+                        </button>
+                      ) : null}
+                      {note.state === "unconfirmed" && note.discard ? (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          title={DISCARD_HINT}
+                          className="h-6 rounded-md border border-line px-2 text-[12px] text-ink transition-colors duration-75 hover:bg-hover"
+                          onClick={() => {
+                            leaveNote();
+                            note.discard?.();
+                          }}
+                        >
+                          Discard
+                        </button>
+                      ) : null}
                     </div>
-                  );
-                  return pinned ? (
-                    <div
-                      className="pointer-events-none absolute inset-x-0 top-0"
-                      style={{ paddingTop: (at.row + 1) * ROW_HEIGHT }}
-                    >
-                      {noteEl}
-                    </div>
-                  ) : (
-                    noteEl
-                  );
-                })()
+                  </div>,
+                )
               : null}
-            {!note && !invalid && changeOverlay
+            {changeOverlay
               ? (() => {
                   const { row, column, mark } = changeOverlay;
-                  const pinned = column === 0;
                   const ActorIcon =
                     mark.actorKind === "agent" ? Bot : mark.actorKind === "automation" ? Zap : User;
                   const actorTone = mark.actorKind === "agent" ? "text-agent" : "text-warning";
-                  const cardEl = (
+                  const minWidth =
+                    column === 0
+                      ? Math.min(columnWidth(0), 260)
+                      : Math.min(Math.max(columnWidth(column), 200), 320);
+                  return anchorCellOverlay(
+                    row,
+                    column,
                     <div
                       ref={noteRef}
                       id={noteId}
                       role="note"
                       data-testid="table-change-mark-popover"
                       data-cell-note="change"
-                      className={`dohc-popover dohc-pop-in ${pinned ? "pointer-events-auto sticky w-max" : "absolute"} z-20 flex max-w-80 flex-col items-start gap-1.5 rounded-lg border border-line bg-panel px-2.5 py-2 text-[12px] font-normal text-ink`}
-                      style={
-                        pinned
-                          ? {
-                              left: gutter,
-                              marginLeft: gutter,
-                              minWidth: Math.min(columnWidth(0), 260),
-                            }
-                          : {
-                              top: (row + 1) * ROW_HEIGHT,
-                              left: gutter + columnLeft(column),
-                              minWidth: Math.min(Math.max(columnWidth(column), 200), 320),
-                            }
-                      }
-                      onKeyDown={(event) => {
-                        if (event.key !== "Escape" && event.key !== "Tab") return;
-                        event.preventDefault();
-                        event.stopPropagation();
-                        const actions = [
-                          ...event.currentTarget.querySelectorAll<HTMLElement>("button"),
-                        ];
-                        const action =
-                          event.key === "Tab"
-                            ? actions[
-                                actions.indexOf(event.target as HTMLElement) +
-                                  (event.shiftKey ? -1 : 1)
-                              ]
-                            : undefined;
-                        if (action) return action.focus();
-                        const to =
-                          event.key === "Tab" && !event.shiftKey && at
-                            ? beside(at.row, at.column, false)
-                            : null;
-                        setInspectedChange(null);
-                        if (to) select(...to);
-                        else leaveNote();
-                      }}
+                      className={`dohc-popover dohc-pop-in ${column === 0 ? "pointer-events-auto sticky w-max" : "absolute"} z-20 flex max-w-80 flex-col items-start gap-1.5 rounded-lg border border-line bg-panel px-2.5 py-2 text-[12px] font-normal text-ink`}
+                      style={cellOverlayStyle(row, column, minWidth)}
+                      onKeyDown={(event) => onNoteKeyDown(event, true)}
                     >
                       <div className="flex w-full items-center gap-1.5">
                         <ActorIcon
@@ -2814,17 +2802,7 @@ export function TableView({
                           </button>
                         ) : null}
                       </div>
-                    </div>
-                  );
-                  return pinned ? (
-                    <div
-                      className="pointer-events-none absolute inset-x-0 top-0"
-                      style={{ paddingTop: (row + 1) * ROW_HEIGHT }}
-                    >
-                      {cardEl}
-                    </div>
-                  ) : (
-                    cardEl
+                    </div>,
                   );
                 })()
               : null}

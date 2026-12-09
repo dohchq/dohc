@@ -278,4 +278,42 @@ describe("makeChangeMarksPlugin and ChangeMarkPopover", () => {
 
     host.remove();
   });
+
+  it("re-resolves marks when an initially empty collaborative doc hydrates later", () => {
+    const moment = makeMoment();
+    const marks = computeBlockChangeMarks(
+      "notes/plan.md",
+      "Intro\n\nOld line",
+      "Intro\n\nHydrated line",
+      moment,
+    );
+    const onOpenRef = { current: vi.fn<(request: ChangeMarkOpenRequest) => void>() };
+    const onHoverLeaveRef = { current: vi.fn() };
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+
+    const editor = new Editor({
+      element: host,
+      extensions: [
+        StarterKit,
+        Extension.create({
+          name: "changeMarksHydrateTestExt",
+          addProseMirrorPlugins: () => [
+            makeChangeMarksPlugin({ marks: () => [], onOpenRef, onHoverLeaveRef }),
+          ],
+        }),
+      ],
+      content: "",
+    });
+    editors.push(editor);
+
+    // Dispatch marks BEFORE BodySequence hydrates content.
+    editor.view.dispatch(setChangeMarks(editor.state, marks));
+    expect(host.querySelector('[data-testid="editor-change-mark"]')).toBeNull();
+
+    // Content arrives later -> decorations appear automatically.
+    editor.commands.setContent("<p>Intro</p><p>Hydrated line</p>");
+    expect(host.querySelector('[data-testid="editor-change-mark"]')).not.toBeNull();
+    host.remove();
+  });
 });

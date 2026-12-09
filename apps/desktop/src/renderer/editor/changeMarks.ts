@@ -148,7 +148,14 @@ export function makeChangeMarksPlugin(options: {
             decorations: buildDecorations(tr.doc, nextMarks, callbacks),
           };
         }
-        if (!tr.docChanged || previous.decorations === DecorationSet.empty) return previous;
+        if (!tr.docChanged) return previous;
+        if (previous.decorations === DecorationSet.empty) {
+          if (previous.marks.length === 0) return previous;
+          return {
+            marks: previous.marks,
+            decorations: buildDecorations(tr.doc, previous.marks, callbacks),
+          };
+        }
         return {
           marks: previous.marks,
           decorations: previous.decorations.map(tr.mapping, tr.doc),

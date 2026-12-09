@@ -1260,7 +1260,9 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     useEffect(() => {
       if (!editor || editor.isDestroyed) return;
       editor.view.dispatch(setChangeMarks(editor.state, resolvedChangeMarks));
-      if (resolvedChangeMarks.length === 0) setChangePopover(null);
+      setChangePopover((current) =>
+        current && resolvedChangeMarks.some((m) => m.id === current.mark.id) ? current : null,
+      );
     }, [editor, resolvedChangeMarks]);
 
     const reveal = useFileCommentReveal(workspaceId, path);
