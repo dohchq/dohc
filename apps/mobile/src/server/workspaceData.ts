@@ -578,7 +578,7 @@ export function createReadCache(files?: CacheRows): ReadCache {
         // The list from the server, or one this phone changed, decides which workspaces the cache keeps: only those the
         // phone can open.
         listed(workspaces) {
-          void files.writeList(scope, workspaces);
+          const saved = files.writeList(scope, workspaces);
           const kept = new Set([
             directCacheScope(signIn),
             ...workspaces
@@ -592,6 +592,7 @@ export function createReadCache(files?: CacheRows): ReadCache {
           ]))
             if (!kept.has(known)) forget(known);
           void files.keep([...kept]);
+          return saved;
         },
         loadChosen() {
           const expected = epoch;

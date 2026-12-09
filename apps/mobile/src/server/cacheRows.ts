@@ -55,8 +55,8 @@ export interface CacheRows {
   keep(scopes: readonly string[]): Promise<void>;
   /** The workspace list, or the chosen workspace, last saved for the account `scope`, unchecked, or null. */
   readList(scope: string): Promise<unknown>;
-  /** Saves the account's workspace list, or its chosen workspace, now. */
-  writeList(scope: string, workspaces: unknown): Promise<void>;
+  /** Saves the account's workspace list, or its chosen workspace, now. Resolves false when the write failed. */
+  writeList(scope: string, workspaces: unknown): Promise<boolean | void>;
 }
 
 export const WRITE_DELAY_MS = 1000;
@@ -120,11 +120,27 @@ export function createCacheRows(
 
   /** The last change asked for, which settles after every one before it. */
   let last: Promise<void> = Promise.resolve();
-  const change = (body: (sql: Sql) => Promise<unknown>) =>
-    (last = store.transaction(body).then(
-      () => undefined,
-      () => forget(),
-    ));
+  const runChange = (body: (sql: Sql) => Promise<unknown>): Promise<boolean> => {
+    const ok = store
+      .transaction(async (sql) => {
+        try {
+          await body(sql);
+        } catch (error) {
+          forget();
+          throw error;
+        }
+      })
+      .then(
+        () => true,
+        () => {
+          forget();
+          return false;
+        },
+      );
+    last = ok.then(() => undefined);
+    return ok;
+  };
+  const change = (body: (sql: Sql) => Promise<unknown>) => runChange(body).then(() => undefined);
 
   /** The scope's views, read from cache.db on the scope's first save this run. */
   async function storedViews(sql: Sql, scope: string): Promise<Map<string, StoredView>> {
@@ -442,7 +458,7 @@ export function createCacheRows(
       ),
 
     writeList: (scope, workspaces) =>
-      change((sql) =>
+      runChange((sql) =>
         sql.run(
           "INSERT INTO lists (scope, value) VALUES (?, ?) ON CONFLICT (scope) DO UPDATE SET value = excluded.value",
           [scope, JSON.stringify(workspaces)],

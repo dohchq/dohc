@@ -56,7 +56,7 @@ export interface SavedList {
   /** The list last saved, or null. It never rejects. */
   load(): Promise<readonly AccountWorkspace[] | null>;
   /** The list as the server answered it, or as a change on this phone left it: it's saved, and decides what the cache keeps. */
-  listed(workspaces: readonly AccountWorkspace[]): void;
+  listed(workspaces: readonly AccountWorkspace[]): void | Promise<boolean | void>;
   /** The workspace the person chose last, or null. It never rejects. */
   loadChosen(): Promise<string | null>;
   chose(workspaceId: string): void;
@@ -106,7 +106,17 @@ export function createWorkspaceList(
     const json = JSON.stringify(workspaces);
     if (json !== savedJson) {
       savedJson = json;
-      saved?.listed(workspaces);
+      const write = saved?.listed(workspaces);
+      if (write) {
+        void write.then(
+          (ok) => {
+            if (ok === false && savedJson === json) savedJson = null;
+          },
+          () => {
+            if (savedJson === json) savedJson = null;
+          },
+        );
+      }
     }
     if (state.status === "ready" && unchanged(state, json, problem, pending)) return;
     set({ status: "ready", workspaces, problem, pending: new Set(pending) });
