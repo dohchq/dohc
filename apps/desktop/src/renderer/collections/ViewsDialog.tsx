@@ -2,7 +2,7 @@ import { useState } from "react";
 import { CalendarDays, SquareKanban, Table, X } from "lucide-react";
 import { isComposingKey } from "../ui/keys";
 import type { CollectionSchema, ViewDefinition, ViewKind } from "@dohc/workspace-contracts";
-import { Overlay } from "../Overlay";
+import { dialogPanel, Overlay } from "../Overlay";
 import {
   FieldError,
   IconButton,
@@ -135,7 +135,7 @@ export function ViewsDialog(props: {
   }
 
   return (
-    <Overlay onClose={props.onClose}>
+    <Overlay onClose={props.onClose} panelProps={dialogPanel("Views")}>
       <div
         data-testid="collection-views-dialog"
         className="dohc-elevated dohc-pop-in flex max-h-[85vh] w-130 max-w-[85vw] flex-col gap-3 overflow-y-auto rounded-xl border border-line bg-panel p-5"

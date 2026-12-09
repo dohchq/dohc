@@ -26,6 +26,11 @@ type PanelProps = Omit<HTMLAttributes<HTMLDivElement>, "children" | "onClick" | 
   "data-testid"?: string;
 };
 
+// The panel takes focus as the dialog opens, so it carries the dialog's role
+// and name. A confirmation's comes from confirmPanel.
+export const dialogPanel = (label: string) =>
+  ({ role: "dialog", "aria-modal": true, "aria-label": label }) as const;
+
 // The backdrop and panel alone, without the keyboard and stack behavior.
 // Overlay adds that; the states page renders this to show the scrim.
 //

@@ -1,4 +1,5 @@
 import { matchShellShortcut, shortcutText } from "../shortcuts/shortcutRegistry";
+import { shortcutName } from "../shortcuts/shortcutNames";
 import { isComposingKey } from "./ui/keys";
 import {
   AppWindow,
@@ -37,7 +38,7 @@ import {
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { rendererMarks } from "../performance/rendererMarks";
 import type { CommandIconId } from "./commands/commandRows";
-import { Overlay } from "./Overlay";
+import { dialogPanel, Overlay } from "./Overlay";
 import { ROW_PRESS } from "./ui/controls";
 import { MENU_ACTIVE_OPTION, movedPointer } from "./ui/Menu";
 import { middleClick } from "./ui/middleClick";
@@ -309,6 +310,7 @@ export function CommandPalette(props: {
     <Overlay
       onClose={props.onClose}
       panelProps={{
+        ...dialogPanel(shortcutName(props.toggleShortcut ?? "command-palette")),
         onKeyDown: (event) => {
           if (
             matchShellShortcut(event.nativeEvent, window.dohcDesktop?.platform) ===

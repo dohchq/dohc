@@ -339,7 +339,7 @@ import { OpenSharedView, shareLevel, type MountedShare } from "./OpenSharedView"
 import { addedShareNotice, editCopyAt, useOpenShareToEdit } from "./shell/shareCopyEdit";
 import { levelChangedWords, levelMark, youCan } from "./workbench/membershipWords";
 import { shareSenderParts } from "./ShareSender";
-import { Overlay } from "./Overlay";
+import { dialogPanel, Overlay } from "./Overlay";
 import { ShareHandoffSurface, type HandoffChatsOutcome } from "./ShareHandoffSurface";
 import { DEFAULT_SETTINGS_SECTION, type SettingsSectionId } from "./settings/settingsRegistry";
 import type { AgentsOpen } from "./settings/AgentList";
@@ -12971,7 +12971,10 @@ function WorkspaceShell(props: {
                         ) : null}
                         {/* After Settings, so a dialog opened from Settings paints above it. */}
                         {cloudOpen ? (
-                          <Overlay onClose={closeCloud}>
+                          <Overlay
+                            onClose={closeCloud}
+                            panelProps={dialogPanel("Sync and sharing")}
+                          >
                             {/* Once signed in, what is left is settings: the account and the
               sync switch. A session the dialog finds goes there too. */}
                             <CloudLogin
