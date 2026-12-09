@@ -827,6 +827,28 @@ See the [counting tests](../../apps/desktop/src/workspaces/workSummary.test.ts),
 the [day pages store test](../../crates/dohc-engine-domain/tests/versioning.rs) for renames
 and synced work.
 
+## An app messages its owner's agent only on a press
+
+An app whose `app.publish.json` says `"agent": true` can post text it writes into its
+owner's chat with their first agent that is on. Approval follows the work summary's rules:
+only the window approves it, and Personal apps, member apps, sharing, the relay's owner
+publish and reactivate routes, and the phone refuse or skip it.
+
+Main offers the call only to an app open in a Main editor tab, and admits it only on a
+pointer press or an Enter or Space key in the focused app within five seconds. Arrow keys
+and other keys don't count. One press allows one call. Each tab sends one message at a time
+and one per 10 seconds. The text is at most 2,000 characters with no control characters
+other than line breaks.
+
+The message is written as a person's message under the app's name with origin `app`. It
+wakes only that agent, in the same local write, whatever names its text holds. An agent that
+reads its requests counts an app's message only in its own chat. The relay's wakes and its
+personal agent routes refuse any message with an origin, so an app's message reaches no
+other agent from another device.
+
+`openFile` opens a file inside the app's folder beside the app, on the same press rules.
+Main refuses `..`, absolute paths, and any path whose resolved location leaves the folder.
+
 ## Incoming webhooks
 
 Incoming webhooks accept unauthenticated HTTPS `POST` deliveries at `/sync/hooks/:token`

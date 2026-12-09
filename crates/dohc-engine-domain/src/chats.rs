@@ -1362,7 +1362,8 @@ fn agent_requests_sql(reader: &AgentReader, detail: bool) -> String {
              AND c.kind IS NOT 'agent'",
         ),
         // Its chat, a mention of its handle, and a reply in a thread it
-        // posted in, each by its person and not from the CLI.
+        // posted in, each by its person and not from the CLI. An app's
+        // message counts only in this agent's own chat.
         AgentReader::Connected { .. } => (
             format!(
                 "WITH posted AS MATERIALIZED ( \
@@ -1400,7 +1401,8 @@ fn agent_requests_sql(reader: &AgentReader, detail: bool) -> String {
             "FROM candidates candidate CROSS JOIN chat_messages m \
                ON m.workspace_id = ?1 AND m.message_id = candidate.message_id \
                  AND m.thread_id = candidate.thread_id",
-            "m.author_kind = 'human' AND m.origin IS NOT 'cli' \
+            "m.author_kind = 'human' \
+             AND (m.origin IS NULL OR (m.origin = 'app' AND c.agent_id = ?2)) \
              AND (m.author_user_id IN (SELECT value FROM json_each(?10)) \
                OR (m.author_user_id IS NULL AND ?11 = 1))",
         ),
@@ -2574,11 +2576,11 @@ pub fn is_js_trim_ws(c: char) -> bool {
     c == '\u{FEFF}' || (c.is_whitespace() && c != '\u{0085}')
 }
 
-/// `normalizeMessageOrigin`: absent -> None; only "cli" is accepted.
+/// `normalizeMessageOrigin`: absent -> None; only "cli" and "app" are accepted.
 fn normalize_origin(origin: Option<&str>) -> Result<Option<String>, DomainError> {
     match origin {
         None => Ok(None),
-        Some("cli") => Ok(Some("cli".to_owned())),
+        Some(origin @ ("cli" | "app")) => Ok(Some(origin.to_owned())),
         Some(_) => Err(DomainError::chat(
             "invalid-message-body",
             "Message origin is invalid.",

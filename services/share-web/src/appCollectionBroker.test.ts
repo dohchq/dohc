@@ -1321,3 +1321,94 @@ it("answers the work summary off without a host action, and opens access only af
     f.close();
   }
 });
+
+it("asks the agent only with the host's action, after a click, and one message at a time", async () => {
+  let active = false;
+  const activation = () =>
+    vi.stubGlobal("navigator", {
+      userActivation: {
+        get isActive() {
+          return active;
+        },
+      },
+    });
+  activation();
+  const bare = harness();
+  try {
+    active = true;
+    // The host offers askAgent only to an app approved with "agent": true.
+    expect(await bare.request({ id: "u", op: "host.askAgent", text: "hi" })).toEqual({
+      id: "u",
+      ok: true,
+      value: "unavailable",
+    });
+  } finally {
+    bare.close();
+  }
+  let finish!: (value: "sent") => void;
+  const askAgent = vi.fn(
+    (input: { text?: string }) =>
+      new Promise<"ready" | "sent">((resolve) =>
+        input.text === undefined
+          ? resolve("ready")
+          : input.text === "Tock is stuck."
+            ? (finish = resolve)
+            : resolve("sent"),
+      ),
+  );
+  const openFile = vi.fn(async () => true);
+  activation();
+  const f = harness(undefined, undefined, { askAgent, openFile });
+  try {
+    active = false;
+    expect(await f.request({ id: "a", op: "host.askAgent" })).toMatchObject({
+      value: "unavailable",
+    });
+    expect(askAgent).not.toHaveBeenCalled();
+    active = true;
+    expect(await f.request({ id: "b", op: "host.askAgent" })).toMatchObject({ value: "ready" });
+    expect(askAgent).toHaveBeenLastCalledWith({}, { activated: true });
+    const replies = new Map<string, unknown>();
+    const collect = (reply: { id: string }) => replies.set(reply.id, reply);
+    f.port.on("message", collect);
+    f.port.postMessage({ id: "c", op: "host.askAgent", text: "Tock is stuck." });
+    await vi.waitFor(() => expect(askAgent).toHaveBeenCalledTimes(2));
+    f.port.postMessage({ id: "d", op: "host.askAgent", text: "again" });
+    await vi.waitFor(() => expect(replies.get("d")).toMatchObject({ value: "busy" }));
+    finish("sent");
+    await vi.waitFor(() => expect(replies.get("c")).toMatchObject({ value: "sent" }));
+    f.port.off("message", collect);
+    expect(askAgent).toHaveBeenCalledTimes(2);
+    expect(await f.request({ id: "e", op: "host.askAgent", text: "x".repeat(2001) })).toMatchObject(
+      {
+        ok: false,
+        status: 413,
+        error: {
+          message: "An agent message exceeded its limit of 2000 characters (used 2001 characters).",
+        },
+      },
+    );
+    for (const [index, text] of ["", "  ", "bell\u0007", "tab\there"].entries())
+      expect(await f.request({ id: `g${index}`, op: "host.askAgent", text })).toMatchObject({
+        status: 400,
+      });
+    expect(await f.request({ id: "h", op: "host.askAgent", text: "two\nlines" })).toMatchObject({
+      value: "sent",
+    });
+    expect(await f.request({ id: "i", op: "host.askAgent", extra: 1 })).toMatchObject({
+      status: 400,
+    });
+    active = false;
+    expect(await f.request({ id: "j", op: "host.openFile", path: "a.md" })).toMatchObject({
+      value: false,
+    });
+    expect(openFile).not.toHaveBeenCalled();
+    active = true;
+    expect(await f.request({ id: "k", op: "host.openFile", path: "a.md" })).toMatchObject({
+      value: true,
+    });
+    expect(openFile).toHaveBeenCalledExactlyOnceWith({ path: "a.md" }, { activated: true });
+  } finally {
+    f.close();
+  }
+});

@@ -1213,3 +1213,42 @@ describe("the work summary in app.publish.json", () => {
     expect(h.compile).not.toHaveBeenCalled();
   });
 });
+
+describe("agent messages in app.publish.json", () => {
+  const declaration = { entryPath: "main.ts", inputs: ["main.ts"], packageMap: {} };
+  const local = (h: ReturnType<typeof harness>, personal = false) =>
+    prepareLocalAppPublication(
+      { workspaceId: "w", appRoot: "app", versionId: "main" },
+      {
+        adapter: h.adapter,
+        signal: h.controller.signal,
+        assertCurrent() {},
+        deferredWrites: [],
+        compile: h.compile,
+        ...(personal
+          ? { resolveDatasetCapability: () => Promise.reject(new Error("unused")) }
+          : {}),
+      },
+    );
+
+  it("binds the request into what the owner approves", async () => {
+    const h = harness();
+    h.setDeclaration({ ...declaration, agent: true });
+    expect((await local(h)).candidate.agent).toBe(true);
+  });
+
+  it.each([false, "yes", 1])("refuses %j", async (value) => {
+    const h = harness();
+    h.setDeclaration({ ...declaration, agent: value });
+    await expect(local(h)).rejects.toThrow("app/app.publish.json agent must be true.");
+  });
+
+  it("refuses a Personal app before compiling it", async () => {
+    const h = harness();
+    h.setDeclaration({ ...declaration, agent: true });
+    await expect(local(h, true)).rejects.toThrow(
+      "Personal apps can't send messages to an agent. Only the workspace's owner can approve that.",
+    );
+    expect(h.compile).not.toHaveBeenCalled();
+  });
+});

@@ -126,6 +126,8 @@ export function promotedAppFiles(folder: string, files: ReadonlyArray<SourceFile
       );
     if (declared.workSummary)
       throw new Error("This app reads the daily work summary, which only its owner's apps can do.");
+    if (declared.agent)
+      throw new Error("This app sends messages to an agent, which only its owner's apps can do.");
     const outside = declared.inputs.find((path) => !path.startsWith(`${folder}/`));
     if (outside) throw new Error(`This app reads ${outside}, outside its own folder.`);
   }

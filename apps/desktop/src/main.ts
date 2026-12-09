@@ -275,6 +275,8 @@ import {
 } from "./workspaces/personalApps";
 import { createSharedAppVerifier } from "./workspaces/sharedAppVerifier";
 import { registerAppViews } from "./window/appViews";
+import { askAgentFromApp } from "./workspaces/appAskAgent";
+import { isInside } from "./security/pathContainment";
 import { createDesktopAppRuntimeLauncher } from "./workspaces/localAppBackendRuntime";
 import {
   registerOwnerAppResponsesIpc,
@@ -445,7 +447,7 @@ import {
   writeSync,
 } from "node:fs";
 import { execFile } from "node:child_process";
-import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { homedir, hostname, release as osRelease, type as osType } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -12717,7 +12719,45 @@ function registerIpcHandlers(): void {
         listed?.kind === "localListed"
           ? listed.publications.find((publication) => publication.active)
           : undefined;
-      return active ? { publicationId: active.publicationId, versionId: active.versionId } : null;
+      return active
+        ? {
+            publicationId: active.publicationId,
+            versionId: active.versionId,
+            agent: active.agent === true,
+          }
+        : null;
+    },
+    askAgent: async (workspace, { appRoot, text }) =>
+      askAgentFromApp(
+        (await readCachedUserSettingsFile(stateDir())).settings,
+        text,
+        (agent, body) =>
+          withWorkspaceAttachmentAsync(workspace, async (lease) => {
+            const place = { workspaceId: workspace.workspaceId, store: linkedChatStoreFor(lease) };
+            const channel = await place.store.ensureAgentChannel({
+              workspaceId: workspace.workspaceId,
+              agentId: agent.id,
+              name: agent.name,
+            });
+            await chatWrites.startThread(place, {
+              writer: { via: "app", name: basename(appRoot), agentId: agent.id },
+              channelId: channel.id,
+              body,
+              resolveAttachments: async () => [],
+            });
+            return channel.id;
+          }),
+      ),
+    appFile: async (workspace, appRoot, path) => {
+      try {
+        const [folder, file] = await Promise.all([
+          realpath(join(workspace.rootPath, appRoot)),
+          realpath(join(workspace.rootPath, path)),
+        ]);
+        return isInside(folder, file) && (await lstat(file)).isFile();
+      } catch {
+        return false;
+      }
     },
     launch: async (operation, publicationId, actions) =>
       (await localAppLauncher(operation.workspace, operation.signal)).launchSession(

@@ -602,6 +602,25 @@ describe("chat writes", () => {
       expect(input).not.toHaveProperty("wakeAgentIds");
   });
 
+  it("writes an app's message as the app, with the app origin, waking only its agent", async () => {
+    const test = fixture();
+    test.store.getChannelWireId.mockResolvedValue("channel_wire_agent_v1_codex");
+    await test.writes.startThread(test.place, {
+      writer: { via: "app", name: "workshop-island", agentId: "codex" },
+      channelId: "channel",
+      body: "@nova and @Codex, Tock is stuck on the bridge.",
+      resolveAttachments: async () => [],
+    });
+    expect(test.store.startChannelThread).toHaveBeenCalledWith(
+      expect.objectContaining({
+        author: { kind: "human", displayName: "workshop-island" },
+        origin: "app",
+        wakeAgentIds: ["codex"],
+      }),
+    );
+    expect(test.effects.scanChatDispatch).toHaveBeenCalledWith("workspace");
+  });
+
   it("wakes the agent of the DM a person writes in, unless they run it", async () => {
     const test = fixture();
     const send = (wireId: string) => {

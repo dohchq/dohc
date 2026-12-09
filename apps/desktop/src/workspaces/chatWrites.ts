@@ -81,9 +81,12 @@ export type ChatWriter =
     }
   // `local` marks a message that stays on this computer, such as a wake in
   // an agent's chat, so it never waits for a session.
-  | { via: "automation"; automationId: string; name: string; depth: number; local?: true };
+  | { via: "automation"; automationId: string; name: string; depth: number; local?: true }
+  // An app its person approved to message their agent, on their press. It
+  // shows as the app and wakes only `agentId`, whatever its text names.
+  | { via: "app"; name: string; agentId: string };
 // A person or their agent: only they react.
-export type PersonWriter = Exclude<ChatWriter, { via: "automation" }>;
+export type PersonWriter = Exclude<ChatWriter, { via: "automation" } | { via: "app" }>;
 
 export type ChatWriteStore = ChatRelayIdentityStore &
   Pick<
@@ -528,6 +531,8 @@ export function createChatWrites(dependencies: {
         automation: { automationId: writer.automationId, chainDepth: writer.depth },
       };
     }
+    if (writer.via === "app")
+      return { author: { kind: "human" as const, displayName: writer.name } };
     return await personActorFor(writer);
   }
 
@@ -628,7 +633,9 @@ export function createChatWrites(dependencies: {
               ? await answeredAgentIdOf(place, target.threadId, input.parentMessageId)
               : null,
           )
-        : [];
+        : input.writer.via === "app"
+          ? [input.writer.agentId]
+          : [];
     const attachments = await input.resolveAttachments();
     const authorActorKey = deriveChatActorKey({
       credentials: admission.actorCredentials,
@@ -645,7 +652,9 @@ export function createChatWrites(dependencies: {
         ...(input.messageId ? { messageId: input.messageId } : {}),
         ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
         ...(authorUserId ? { authorUserId } : {}),
-        ...(input.writer.via === "cli" ? { origin: "cli" as const } : {}),
+        ...(input.writer.via === "cli" || input.writer.via === "app"
+          ? { origin: input.writer.via }
+          : {}),
         ...(wakeAgentIds.length > 0 ? { wakeAgentIds } : {}),
         body,
         ...(input.needsDecision ? { needsDecision: true } : {}),
@@ -666,7 +675,7 @@ export function createChatWrites(dependencies: {
     writer?: ChatWriter,
   ) {
     // Nothing on screen asked for an automation's message, so the windows hear of it.
-    if (writer?.via === "automation") notifyRenderer(workspaceId);
+    if (writer?.via === "automation" || writer?.via === "app") notifyRenderer(workspaceId);
     if (message) {
       signalChatWrite(workspaceId);
       // A message can mark a live bookmark projection pending, and a person's
@@ -1128,7 +1137,7 @@ export function deriveChatActorKey(input: {
                 { kind: "agent", claimedName: input.writer.agentId }
               : { kind: "human" },
         displayName: input.displayName,
-        origin: input.writer.via,
+        origin: input.writer.via === "app" ? "renderer" : input.writer.via,
       }).key,
     );
   } catch {

@@ -26,6 +26,7 @@ import {
 import {
   createLocalStagedApps,
   WORK_SUMMARY_WINDOW_ONLY,
+  AGENT_WINDOW_ONLY,
   type StagedAppProposal,
   type StagedDatasetApproved,
 } from "../workspaces/localStagedApps";
@@ -646,6 +647,7 @@ export function createLocalOwnerAppPublicationHandler<
           "This app calls outside services with a workspace secret. Approve it in the dohc window: open the app and choose Review.",
         );
       if (candidate.workSummary && !fromWindow) throw new Error(WORK_SUMMARY_WINDOW_ONLY);
+      if (candidate.agent && !fromWindow) throw new Error(AGENT_WINDOW_ONLY);
       const approvalId = randomUUID(),
         digest = createHash("sha256").update(JSON.stringify(candidate)).digest("hex");
       const clear = () => {
@@ -689,6 +691,7 @@ export function createLocalOwnerAppPublicationHandler<
         capabilities: shown,
         ...(candidate.external ? { external: candidate.external } : {}),
         ...(candidate.workSummary ? { workSummary: true } : {}),
+        ...(candidate.agent ? { agent: true } : {}),
         externalNetwork: true,
         local: true,
       });

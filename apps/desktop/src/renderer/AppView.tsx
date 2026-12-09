@@ -77,6 +77,10 @@ export function useAppView(options: {
   notices?: AppViewNotices | undefined;
   onOpenCollection?: ((request: AppOpenCollection) => void) | undefined;
   onOpenAccess?: (() => void) | undefined;
+  /** After a press in the app: Settings at Agents, its chat with the agent, or a file from its folder. */
+  onAgentSetup?: ((agentId: string | undefined) => void) | undefined;
+  onOpenChat?: ((channelId: string) => void) | undefined;
+  onOpenFile?: ((path: string) => void) | undefined;
   reportError?: ReportError | undefined;
 }) {
   const { workspaceId, appRoot, versionId, enabled } = options;
@@ -319,6 +323,14 @@ export function useAppView(options: {
         if (latest.current.visible && !hasBlockingModal()) latest.current.onOpenCollection?.(event);
       } else if (event.kind === "app-open-access") {
         if (latest.current.visible && !hasBlockingModal()) latest.current.onOpenAccess?.();
+      } else if (event.kind === "app-agent-setup") {
+        if (latest.current.visible && !hasBlockingModal())
+          latest.current.onAgentSetup?.(event.agentId);
+      } else if (event.kind === "app-open-chat") {
+        // The message saved, so its chat opens even if a dialog came up while it sent.
+        if (latest.current.visible) latest.current.onOpenChat?.(event.channelId);
+      } else if (event.kind === "app-open-file") {
+        if (latest.current.visible && !hasBlockingModal()) latest.current.onOpenFile?.(event.path);
       } else if (event.kind === "external-link") {
         void openLinkExternally(event.url);
       } else if (event.kind === "shortcut") {

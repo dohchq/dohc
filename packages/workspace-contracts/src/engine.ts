@@ -452,7 +452,7 @@ export interface ChatMessageAppendPayload {
   parentMessageId?: ChatMessageId;
   // Local CLI writes are replicated so every device can exclude them from
   // agent dispatch. Absent preserves the pre-CLI wire shape.
-  origin?: "cli";
+  origin?: "cli" | "app";
   // A link message's link, present only with `authorKind: "link"`. Such a
   // message carries no `authorUserId`, `authorOwnerDisplayName` or `origin`.
   linkGrantId?: string;
@@ -917,7 +917,7 @@ export interface ChannelThreadSummary {
   // consumers can omit it; an empty thread has no preview.
   openingMessage?: {
     authorActorKey?: string;
-    origin?: "cli";
+    origin?: "cli" | "app";
     id: ChatMessageId;
     author: ChatActor;
     authorOwnerDisplayName?: string;
@@ -1038,7 +1038,7 @@ export interface ChatMessage {
   // Serialized by this device at trusted admission. Never replicated or projected into a share.
   authorActorKey?: string;
   parentMessageId?: ChatMessageId;
-  origin?: "cli";
+  origin?: "cli" | "app";
   body: string;
   createdAtMs: number;
   automation?: ChatMessageAutomation;
@@ -1327,7 +1327,7 @@ export interface LinkedChatStore {
     authorUserId?: string;
     // Local admission metadata, separate from the immutable replicated payload.
     authorActorKey: string | null;
-    origin?: "cli";
+    origin?: "cli" | "app";
     body: string;
     needsDecision?: boolean;
     // A poll's choices. Implies needsDecision.
@@ -1409,7 +1409,7 @@ export interface LinkedChatStore {
     // Local admission metadata, separate from the immutable replicated payload.
     authorActorKey: string | null;
     parentMessageId?: ChatMessageId;
-    origin?: "cli";
+    origin?: "cli" | "app";
     body: string;
     needsDecision?: boolean;
     // A poll's choices. Implies needsDecision.

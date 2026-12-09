@@ -1652,6 +1652,11 @@ function PublicationDialog(
     : !needsCandidate && approval
       ? !!approval.workSummary
       : !!localCandidate?.workSummary;
+  const boxAgent = staged
+    ? !!staged.agent
+    : !needsCandidate && approval
+      ? !!approval.agent
+      : !!localCandidate?.agent;
   // The approved build keeps its access while changed source waits, so its switch stays too.
   const shownSummary = versionId === "main" ? approval?.workSummary : undefined;
   // Turning it on grants access, so the switch moves only once main confirms.
@@ -2080,6 +2085,8 @@ function PublicationDialog(
                 workSummary={!!staged.workSummary}
                 approvedWorkSummary={approval ? !!approval.workSummary : null}
                 workSummarySwitch={workSummarySwitch}
+                agent={!!staged.agent}
+                approvedAgent={approval ? !!approval.agent : null}
                 failed={false}
                 onRetry={() => setLocalReload((value) => value + 1)}
               />
@@ -2198,6 +2205,8 @@ function PublicationDialog(
                 workSummary={boxWorkSummary}
                 approvedWorkSummary={changed && approval ? !!approval.workSummary : null}
                 workSummarySwitch={workSummarySwitch}
+                agent={boxAgent}
+                approvedAgent={changed && approval ? !!approval.agent : null}
                 failed={localReview.status === "failed" || candidateState === "failed"}
                 failure={localFailure}
                 onRetry={() =>
@@ -2453,6 +2462,8 @@ function PublicationDialog(
                 onServer={synced === true}
                 workSummary={!!prepared.workSummary}
                 approvedWorkSummary={approval ? !!approval.workSummary : null}
+                agent={!!prepared.agent}
+                approvedAgent={approval ? !!approval.agent : null}
                 failed={false}
                 onRetry={() => undefined}
               />

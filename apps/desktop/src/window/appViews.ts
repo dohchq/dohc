@@ -23,6 +23,7 @@ import {
   type AppLaunchActions,
   type LocalAppLaunchSession,
 } from "../workspaces/localAppLaunch";
+import type { AppAskAgentAnswer } from "../workspaces/appAskAgent";
 
 type ColorScheme = "light" | "dark";
 // One partition per app: every launch is on 127.0.0.1, so apps sharing one would share its cache and cookies.
@@ -62,6 +63,19 @@ export function appViewExternalUrl(raw: string): string | null {
 const EXTERNAL_LINK_ACTIVATION_MS = 5_000;
 const ACTIVATING_INPUT = new Set(["mouseDown", "keyDown", "touchEnd", "gestureTap"]);
 const NOT_A_PRESS = new Set(["Escape", "Control", "Shift", "Alt", "Meta", "AltGraph"]);
+
+/** The workspace path of a file in the app's own folder, or null for any path that could leave it. */
+export function appFilePath(appRoot: string, path: string): string | null {
+  const segments = path.split("/");
+  if (
+    path.length > 1024 ||
+    /[\\:\0]/.test(path) ||
+    segments.some((segment) => segment === "" || segment === "." || segment === "..")
+  )
+    return null;
+  const joined = `${appRoot}/${path}`;
+  return isShareablePath(joined) ? joined : null;
+}
 
 export function appViewLaunchUrl(raw: string): string | null {
   try {
@@ -167,6 +181,8 @@ interface Entry {
   launch?: LocalAppLaunchSession;
   guest?: WebContents;
   lastPress?: number;
+  // The last press, when it was a pointer, Enter or Space. Arrow keys in a game don't message an agent.
+  lastAskPress?: number;
   attached: boolean;
   closed: boolean;
   closing?: Promise<void>;
@@ -255,7 +271,13 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     operation: AppViewOperation<Workspace>,
     appRoot: string,
     versionId: string | undefined,
-  ): Promise<{ publicationId: string; versionId: string } | null>;
+  ): Promise<{ publicationId: string; versionId: string; agent?: boolean } | null>;
+  askAgent?(
+    workspace: Workspace,
+    request: { appRoot: string; text: string | undefined },
+  ): Promise<AppAskAgentAnswer>;
+  /** Whether the workspace path is a file inside the app's folder, symlinks resolved. */
+  appFile?(workspace: Workspace, appRoot: string, path: string): Promise<boolean>;
   launch(
     operation: AppViewOperation<Workspace>,
     publicationId: string,
@@ -438,8 +460,13 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       return { action: "deny" };
     });
     // The before- events cover the app's child frames. input-event sees only the guest's main frame, so it adds only taps.
-    const press = (input: { type: string }) => {
-      if (ACTIVATING_INPUT.has(input.type)) entry.lastPress = Date.now();
+    const press = (input: { type: string; key?: string }) => {
+      if (!ACTIVATING_INPUT.has(input.type)) return;
+      entry.lastPress = Date.now();
+      entry.lastAskPress =
+        input.type !== "keyDown" || input.key === "Enter" || input.key === " "
+          ? entry.lastPress
+          : undefined;
     };
     guest.on("before-mouse-event", (_event, mouse) => press(mouse));
     guest.on("input-event", (_event, input) => {
@@ -457,7 +484,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     // A press doesn't carry over into a page dohc reloads. A navigation the page starts has an initiator.
     guest.on("did-start-navigation", (event) => {
       if (event.isMainFrame && !event.isSameDocument && !event.initiator)
-        entry.lastPress = undefined;
+        entry.lastPress = entry.lastAskPress = undefined;
     });
     guest.once("destroyed", () => {
       void close(entry);
@@ -582,6 +609,46 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
                   return true;
                 };
               },
+              beginOpenFile: () => {
+                if (!focusedPress() || !dependencies.appFile) return;
+                entry.lastPress = entry.lastAskPress = undefined;
+                return async (path) => {
+                  const file = appFilePath(input.appRoot, path);
+                  if (
+                    !file ||
+                    !(await dependencies.appFile?.(operation.workspace, input.appRoot, file))
+                  )
+                    return false;
+                  emit(entry, { kind: "app-open-file", viewId: entry.viewId, path: file });
+                  return true;
+                };
+              },
+              ...(active.agent &&
+                dependencies.askAgent && {
+                  beginAskAgent: () => {
+                    if (!focusedPress() || entry.lastAskPress !== entry.lastPress) return;
+                    entry.lastPress = entry.lastAskPress = undefined;
+                    return async (text) => {
+                      const answer = await dependencies.askAgent!(operation.workspace, {
+                        appRoot: input.appRoot,
+                        text,
+                      });
+                      if (answer.kind === "setup")
+                        emit(entry, {
+                          kind: "app-agent-setup",
+                          viewId: entry.viewId,
+                          ...(answer.agentId ? { agentId: answer.agentId } : {}),
+                        });
+                      if (answer.kind === "sent")
+                        emit(entry, {
+                          kind: "app-open-chat",
+                          viewId: entry.viewId,
+                          channelId: answer.channelId,
+                        });
+                      return answer.kind;
+                    };
+                  },
+                }),
             }),
         });
         entry.launch = launch;

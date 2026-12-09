@@ -12,6 +12,8 @@ export type AppBrokerOp =
   | "host.openCollection"
   | "host.workSummary"
   | "host.openAccess"
+  | "host.askAgent"
+  | "host.openFile"
   | "unknown";
 
 export type AppBrokerLocalRejectionReason =
@@ -64,7 +66,12 @@ export interface AppBrokerHostActions {
   ): Promise<boolean>;
   workSummary?(after: number): Promise<AppWorkSummary>;
   openAccess?(activation: { activated: boolean }): Promise<boolean>;
+  askAgent?(input: { text?: string }, activation: { activated: boolean }): Promise<AppAskAgent>;
+  openFile?(input: { path: string }, activation: { activated: boolean }): Promise<boolean>;
 }
+
+/** ready: an agent can take a message. setup: dohc opened Agents in Settings. busy: wait and press again. */
+export type AppAskAgent = "ready" | "sent" | "setup" | "busy" | "unavailable";
 
 /** The owner's finished work since `after`, as the owner allowed in the app's review card. */
 export type AppWorkSummary =
@@ -127,6 +134,7 @@ export function attachAppCollectionBroker(
     printing = false,
     nextPrintAt = 0,
     noticing = false,
+    asking = false,
     openingCollection = false,
     nextCollectionOpenAt = 0;
   const channel = new MessageChannel(),
@@ -159,7 +167,9 @@ export function attachAppCollectionBroker(
     v === "host.notice" ||
     v === "host.openCollection" ||
     v === "host.workSummary" ||
-    v === "host.openAccess"
+    v === "host.openAccess" ||
+    v === "host.askAgent" ||
+    v === "host.openFile"
       ? v
       : "unknown";
   const knownOperation = (v: unknown): string | undefined =>
@@ -484,6 +494,63 @@ export function attachAppCollectionBroker(
         nextCollectionOpenAt = now + 1000;
         try {
           accepted = await hostActions.openAccess({ activated });
+        } catch {
+        } finally {
+          openingCollection = false;
+        }
+      }
+      if (closed) return emit({ kind: "aborted", id, op });
+      channel.port1.postMessage({ id, ok: true, value: accepted === true });
+      emit({ kind: "completed", id, op, status: 200, ok: true });
+      return;
+    }
+    if (body.op === "host.askAgent") {
+      const text = body.text;
+      if (
+        !["id,op", "id,op,text"].includes(keys) ||
+        (text !== undefined && typeof text !== "string")
+      )
+        return rejectLocal("invalid_keys", 400);
+      if (typeof text === "string" && (text.trim() === "" || /[^\P{Cc}\n]/u.test(text)))
+        return rejectLocal("invalid_keys", 400, {
+          code: "invalid_text",
+          message: "An agent message needs text, and no control characters other than line breaks.",
+        });
+      if (typeof text === "string" && text.length > 2000)
+        return rejectLocal("payload_too_large", 413, {
+          code: "payload_too_large",
+          message: `An agent message exceeded its limit of 2000 characters (used ${text.length} characters).`,
+        });
+      let value: AppAskAgent = asking ? "busy" : "unavailable";
+      emit({ kind: "started", id, op });
+      if (hostActions?.askAgent && activated && !asking) {
+        asking = true;
+        try {
+          const answer = await hostActions.askAgent(text === undefined ? {} : { text }, {
+            activated,
+          });
+          if (["ready", "sent", "setup", "busy"].includes(answer)) value = answer;
+        } catch {
+        } finally {
+          asking = false;
+        }
+      }
+      if (closed) return emit({ kind: "aborted", id, op });
+      channel.port1.postMessage({ id, ok: true, value });
+      emit({ kind: "completed", id, op, status: 200, ok: true });
+      return;
+    }
+    if (body.op === "host.openFile") {
+      if (keys !== "id,op,path" || typeof body.path !== "string" || body.path.length > 1024)
+        return rejectLocal("invalid_keys", 400);
+      const now = Date.now();
+      let accepted = false;
+      emit({ kind: "started", id, op });
+      if (hostActions?.openFile && activated && !openingCollection && now >= nextCollectionOpenAt) {
+        openingCollection = true;
+        nextCollectionOpenAt = now + 1000;
+        try {
+          accepted = await hostActions.openFile({ path: body.path }, { activated });
         } catch {
         } finally {
           openingCollection = false;

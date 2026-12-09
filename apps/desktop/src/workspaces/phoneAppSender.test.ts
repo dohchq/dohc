@@ -682,6 +682,14 @@ describe("createPhoneAppSender", () => {
     expect(test.sender.notSent("ws")).toEqual([]);
   });
 
+  it("keeps an app that messages its owner's agent on this computer without a Notice", async () => {
+    const test = harness({ files: html("apps/island"), revisions: { "apps/island": "r1" } });
+    prepare.mockResolvedValueOnce(prepared("apps/island", "r1", { agent: true }));
+    await test.sender.run("ws");
+    expect(test.posts).toEqual([]);
+    expect(test.sender.notSent("ws")).toEqual([]);
+  });
+
   it("activates a Collection app the server holds pending", async () => {
     const test = harness({ files: html("apps/books"), revisions: { "apps/books": "r1" } });
     prepare.mockResolvedValueOnce(

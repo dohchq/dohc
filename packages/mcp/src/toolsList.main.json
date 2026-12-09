@@ -4961,6 +4961,8 @@
                             "host.openCollection",
                             "host.workSummary",
                             "host.openAccess",
+                            "host.askAgent",
+                            "host.openFile",
                             "unknown"
                           ]
                         },
@@ -5065,6 +5067,8 @@
                                     "host.openCollection",
                                     "host.workSummary",
                                     "host.openAccess",
+                                    "host.askAgent",
+                                    "host.openFile",
                                     "unknown"
                                   ]
                                 },
@@ -9505,6 +9509,8 @@
                             "host.openCollection",
                             "host.workSummary",
                             "host.openAccess",
+                            "host.askAgent",
+                            "host.openFile",
                             "unknown"
                           ]
                         },
@@ -9609,6 +9615,8 @@
                                     "host.openCollection",
                                     "host.workSummary",
                                     "host.openAccess",
+                                    "host.askAgent",
+                                    "host.openFile",
                                     "unknown"
                                   ]
                                 },
@@ -12826,6 +12834,8 @@
                             "host.openCollection",
                             "host.workSummary",
                             "host.openAccess",
+                            "host.askAgent",
+                            "host.openFile",
                             "unknown"
                           ]
                         },
@@ -12930,6 +12940,8 @@
                                     "host.openCollection",
                                     "host.workSummary",
                                     "host.openAccess",
+                                    "host.askAgent",
+                                    "host.openFile",
                                     "unknown"
                                   ]
                                 },
@@ -16613,6 +16625,8 @@
                             "host.openCollection",
                             "host.workSummary",
                             "host.openAccess",
+                            "host.askAgent",
+                            "host.openFile",
                             "unknown"
                           ]
                         },
@@ -16717,6 +16731,8 @@
                                     "host.openCollection",
                                     "host.workSummary",
                                     "host.openAccess",
+                                    "host.askAgent",
+                                    "host.openFile",
                                     "unknown"
                                   ]
                                 },

@@ -247,7 +247,7 @@ export class ChatsLiveAdapter {
     authorOwnerDisplayName?: string;
     authorUserId?: string;
     authorActorKey: string | null;
-    origin?: "cli";
+    origin?: "cli" | "app";
     body: string;
     needsDecision?: boolean;
     options?: string[];
@@ -428,7 +428,7 @@ export class ChatsLiveAdapter {
     authorUserId?: string;
     authorActorKey: string | null;
     parentMessageId?: string;
-    origin?: "cli";
+    origin?: "cli" | "app";
     body: string;
     needsDecision?: boolean;
     options?: string[];

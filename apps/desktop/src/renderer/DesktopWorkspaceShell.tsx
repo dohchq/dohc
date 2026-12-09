@@ -482,6 +482,7 @@ import {
   openTabInBackground,
   openTabOnce,
   openTabToRight,
+  chatTabPath,
   resizeEditorGroups,
   moveTabToNewGroup,
   newPageTabPath,
@@ -10510,32 +10511,36 @@ function WorkspaceShell(props: {
     reportShellFailure,
     workspaceId,
   ]);
-  const openAppCollection = (groupId: string, appPath: string, target: AppOpenCollection) => {
-    const { datasetPath, datasetId, tableId, history, recordKey } = target;
+  // What an app opens on its press goes in the group to its right. True when the tab shows there.
+  const openBesideApp = (groupId: string, appPath: string, path: string): boolean => {
     if (
       workspaceIdRef.current !== workspaceId ||
       !workspaceIsReady ||
       workspaceStopped ||
       shareView ||
       versionPending ||
-      currentVersionId !== "main" ||
-      isMountedSharePath(datasetPath)
+      currentVersionId !== "main"
     )
-      return;
+      return false;
     const current = wbRef.current;
     const sourceIndex = current.editorGroups.findIndex((group) => group.id === groupId);
     // A press in the app leaves the focused group as it was, so only main's check that the app has focus counts.
-    if (current.editorGroups[sourceIndex]?.activeTab !== appPath) return;
-    const path = transactionalCollectionTabPath(datasetPath, tableId);
+    if (current.editorGroups[sourceIndex]?.activeTab !== appPath) return false;
     const right = current.editorGroups[sourceIndex + 1];
     const next = openTabToRight(current, groupId, path, crypto.randomUUID());
-    if (next !== current) {
-      if (right) invalidateDeferredFileOpen(right.id);
-      preloadViewForTab(path);
-      mutateWb(() => next);
-    } else if (right?.activeTab !== path) return;
+    if (next === current) return right?.activeTab === path;
+    if (right) invalidateDeferredFileOpen(right.id);
+    preloadViewForTab(path);
+    mutateWb(() => next);
+    return true;
+  };
+  const openAppCollection = (groupId: string, appPath: string, target: AppOpenCollection) => {
+    const { datasetPath, datasetId, tableId, history, recordKey } = target;
+    const path = transactionalCollectionTabPath(datasetPath, tableId);
+    if (isMountedSharePath(datasetPath) || !openBesideApp(groupId, appPath, path)) return;
     // A table already shown beside the app still opens History when asked.
-    const rightId = wbRef.current.editorGroups[sourceIndex + 1]?.id;
+    const groups = wbRef.current.editorGroups;
+    const rightId = groups[groups.findIndex((group) => group.id === groupId) + 1]?.id;
     if (history && rightId) askCollectionHistory(rightId, path, datasetId, false);
     if (recordKey && rightId)
       requestTransactionalRecordFocus({
@@ -12140,6 +12145,17 @@ function WorkspaceShell(props: {
                                         onOpenCollection={(target) =>
                                           openAppCollection(groupId, path, target)
                                         }
+                                        onAgentSetup={(agentId) =>
+                                          agentId ? openAgentSettings(agentId) : openAddAgent()
+                                        }
+                                        onOpenChat={(channelId) =>
+                                          openBesideApp(
+                                            groupId,
+                                            path,
+                                            chatTabPath({ kind: "channel", id: channelId }),
+                                          )
+                                        }
+                                        onOpenFile={(file) => openBesideApp(groupId, path, file)}
                                         visible={shown}
                                         focused={shown && groupId === wb.activeEditorGroup}
                                         focusRequest={

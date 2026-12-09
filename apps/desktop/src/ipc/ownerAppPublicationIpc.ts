@@ -398,6 +398,8 @@ export function createOwnerAppPublicationHandler<
           );
         if (candidate.workSummary)
           throw new Error("This app reads your daily work summary, so it can't be shared.");
+        if (candidate.agent)
+          throw new Error("This app sends messages to your agent, so it can't be shared.");
         const capabilities = await Promise.all(
           candidate.capabilities.map(async (capability) => {
             if (capability.kind !== "dataset") return capability;

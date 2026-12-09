@@ -371,8 +371,8 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
       );
       if (candidate.sourceRevision !== revision || !deps.synced(workspace))
         return later(workspaceId);
-      // The work summary stays on the owner's computer, which is where the app is meant to run.
-      if (candidate.workSummary) return;
+      // The work summary and agent messages stay on the owner's computer, where the app is meant to run.
+      if (candidate.workSummary || candidate.agent) return;
       await admit();
       for (const file of files) {
         signal.throwIfAborted();

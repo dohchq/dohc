@@ -19,6 +19,7 @@ import {
   TriangleAlert,
   User,
   Users,
+  Bot,
 } from "lucide-react";
 import type { AppDatasetCapability, DatasetRevision } from "@dohc/security-contract/dataset";
 import { hasGeneratedDatasetOperations } from "@dohc/security-contract/dataset-operations";
@@ -290,6 +291,24 @@ function WorkSummaryRow({
   );
 }
 
+function AgentRow({ added }: { added: boolean }) {
+  return (
+    <div
+      data-testid="app-access-agent"
+      className="grid grid-cols-[14px_minmax(0,1fr)] items-start gap-x-2 px-3"
+    >
+      <Bot size={14} aria-hidden className="mt-0.5 text-muted" />
+      <span className="min-w-0 text-[13px]">
+        <span className="font-medium text-ink">Messages to your agent</span>
+        {added ? <NewMark /> : null}
+        <span className="block text-muted">
+          Can send your agent a message that this app writes, when you press its buttons.
+        </span>
+      </span>
+    </div>
+  );
+}
+
 function ActionCell({ row, changes }: { row: Row; changes: boolean }) {
   const Icon = row.kind ? kindIcons[row.kind] : Table2;
   return (
@@ -505,6 +524,8 @@ export function AppAccessSummary({
   workSummary = false,
   approvedWorkSummary = null,
   workSummarySwitch = null,
+  agent = false,
+  approvedAgent = null,
   failed,
   failure = null,
   onRetry,
@@ -520,6 +541,10 @@ export function AppAccessSummary({
   approvedWorkSummary?: boolean | null;
   /** The approved app's switch. Only the window shows it. */
   workSummarySwitch?: WorkSummarySwitch | null;
+  /** The app may message its owner's agent. */
+  agent?: boolean;
+  /** Whether the approval it is compared with allowed it, or null with nothing to compare. */
+  approvedAgent?: boolean | null;
   failed: boolean;
   failure?: string | null;
   onRetry(): void;
@@ -560,6 +585,7 @@ export function AppAccessSummary({
                   control={workSummarySwitch}
                 />
               ) : null}
+              {agent ? <AgentRow added={approvedAgent === false} /> : null}
             </div>
             <p
               data-testid="app-access-boundary"

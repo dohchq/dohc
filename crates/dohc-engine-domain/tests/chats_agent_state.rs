@@ -303,6 +303,31 @@ fn connected_reader_reads_its_chat_its_mentions_and_threads_it_posted_in() {
 }
 
 #[test]
+fn an_apps_message_asks_only_the_agent_whose_chat_it_is_in() {
+    let (_scratch, mut store) = open_store();
+    let mut chats = LinkedChatStore::new(&mut store);
+    agent_chats(&mut chats);
+    ask(&mut chats, "channel-agent-terminal", "dm", "dm-ask", 10);
+    ask(&mut chats, "channel-agent-research", "other", "other-ask", 20);
+    ask(&mut chats, "channel", "group", "plain", 30);
+    for (thread, message, at) in [
+        ("dm", "app-ask", 40),
+        ("other", "app @terminal", 50),
+        ("group", "group @terminal", 60),
+    ] {
+        let mut app = send_input(thread, message, ChatActorKind::Human, at);
+        app.origin = Some("app".to_owned());
+        chats.send_message(&app, &NO_FAULTS).expect("app post");
+    }
+
+    assert_eq!(
+        requests_for(&chats, &terminal(&["ada"], false)),
+        ["dm-ask", "app-ask"],
+        "an app's mention of another agent, in its chat or a channel, does not ask it."
+    );
+}
+
+#[test]
 fn each_reader_keeps_its_own_place() {
     let (_scratch, mut store) = open_store();
     let mut chats = LinkedChatStore::new(&mut store);

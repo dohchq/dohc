@@ -165,7 +165,7 @@ type ChatThreadStartParams = ChatsJsonObject & {
   authorOwnerDisplayName?: string;
   authorUserId?: string;
   authorActorKey?: string;
-  origin?: "cli";
+  origin?: "cli" | "app";
   body: string;
   needsDecision?: boolean;
   options?: string[];
@@ -220,7 +220,7 @@ type ChatMessageSendParams = ChatsJsonObject & {
   authorUserId?: string;
   authorActorKey?: string;
   parentMessageId?: string;
-  origin?: "cli";
+  origin?: "cli" | "app";
   body: string;
   needsDecision?: boolean;
   options?: string[];

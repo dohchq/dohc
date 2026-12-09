@@ -267,6 +267,9 @@ export function SitePreviewPage(props: {
   // Notices by identity, so a later success takes back an app's failure.
   notices?: AppViewNotices;
   onOpenCollection?: Parameters<typeof useAppView>[0]["onOpenCollection"];
+  onAgentSetup?: Parameters<typeof useAppView>[0]["onAgentSetup"];
+  onOpenChat?: Parameters<typeof useAppView>[0]["onOpenChat"];
+  onOpenFile?: Parameters<typeof useAppView>[0]["onOpenFile"];
   // The tab shows this page. A hidden page stays mounted, so its app keeps running.
   visible?: boolean;
   // The tab is the focused group's active tab, so focus belongs in the app.
@@ -970,6 +973,9 @@ export function SitePreviewPage(props: {
     notices: props.notices,
     onOpenCollection: props.onOpenCollection,
     onOpenAccess: () => setReviewOpen(true),
+    onAgentSetup: props.onAgentSetup,
+    onOpenChat: props.onOpenChat,
+    onOpenFile: props.onOpenFile,
     reportError: props.reportError,
   });
   // The island's picture leaves once the island has drawn, and at once for Review app, an error or an ended session.
