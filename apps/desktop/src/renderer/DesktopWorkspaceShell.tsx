@@ -712,7 +712,7 @@ export const COVER_WAIT_LINES_MS = 5_000;
 export const ARRIVAL_HANDOVER_MS = 1_000;
 // Where a new workspace's island tab body will start in the cover, below the tab strip and the app toolbar. It starts
 // past the sidebar, which a narrow window shrinks.
-const ISLAND_TAB_TOP = 36 + 40;
+const ISLAND_TAB_TOP = 36 + 36;
 
 function scheduleMarkdownEditorPreload(): () => void {
   let idleHandle: number | null = null;

@@ -56,7 +56,7 @@ const LAYER = `(() => {
 })()`;
 // The island tab's body, in window pixels: past the activity rail and the sidebar, below the title bar, the tab strip
 // and the app's toolbar.
-const TAB_BODY = { x: 48 + 320, y: 40 + 36 + 40 };
+const TAB_BODY = { x: 48 + 320, y: 40 + 36 + 36 };
 
 async function sampleWait(
   desktop: Awaited<ReturnType<typeof launchDesktopApp>>,
