@@ -96,7 +96,7 @@ type Palette = {
 // as far as every node colour keeps 3:1 and every label 4.5:1 on both
 // surfaces (GraphCanvas.test.ts). Links aren't targets, so they dim further.
 export const NODE_TOKEN = { light: "subtle", dark: "muted" } as const;
-export const NODE_DIM = { light: 0.88, dark: 0.56 } as const;
+export const NODE_DIM = { light: 0.75, dark: 0.56 } as const;
 export const LABEL_DIM = { light: 0.88, dark: 0.75 } as const;
 const LINK_DIM = 0.12;
 
