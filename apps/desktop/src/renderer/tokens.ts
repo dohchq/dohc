@@ -52,9 +52,9 @@ export const palette: Record<"light" | "dark", ThemeTokens> = {
     selected: "color-mix(in srgb, var(--dohc-ink) 14%, transparent)",
     scrim: "rgba(28, 27, 24, 0.32)",
     muted: "#55524a",
-    // Decorative text must clear 3.0:1 on every surface it sits on —
-    // panel-2 (insets), not just bg — in both modes (see the contrast
-    // test).
+    // Quiet text people still read (timestamps, folder names) must clear
+    // 4.5:1 on every surface it sits on, panel-2 included, in both modes
+    // (see the contrast test).
     subtle: "#6c685d",
     // Green-graphite (the brand accent): keyboard focus, primary buttons.
     accent: "#2d342e",
