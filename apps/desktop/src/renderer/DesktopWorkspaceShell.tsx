@@ -44,6 +44,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import type {
   CaptureFileHold,
   ResolveAutomationControlsResult,
@@ -7782,7 +7783,11 @@ function WorkspaceShell(props: {
         if (activeSharePath) onSharePath(activeSharePath);
       },
       "toggle-about": () => mutateWb(toggleAbout),
-      "show-explorer": () => mutateWb((state) => showView(state, "explorer")),
+      // Unlike the rail button, the command takes focus to the tree.
+      "show-explorer": () => {
+        flushSync(() => mutateWb((state) => showView(state, "explorer")));
+        document.querySelector<HTMLElement>('[role="tree"] [tabindex="0"]')?.focus();
+      },
       "show-chats": openChatsTab,
       "show-search": () => {
         if (wbRef.current.sidebarVisible && wbRef.current.activeView === "search") {
