@@ -6,6 +6,12 @@ declare module "*.png" {
   export default url;
 }
 
+// Vite's `?inline` import: the file as a data URL.
+declare module "*?inline" {
+  const url: string;
+  export default url;
+}
+
 // Vite's `?raw` import: the file's exact bytes as a string.
 declare module "*?raw" {
   const text: string;

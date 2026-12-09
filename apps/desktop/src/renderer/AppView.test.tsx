@@ -1,5 +1,14 @@
 // @vitest-environment jsdom
-import { act, cleanup, configure, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  configure,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
@@ -11,7 +20,7 @@ import type {
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import { deferred } from "../testing/deferred";
 import { APP_CRASHED, APP_LIMIT, APP_OPEN_FAILED } from "./AppView";
-import { SitePreviewPage } from "./SitePreviewPage";
+import { ARRIVAL_ALONE_MS, SitePreviewPage } from "./SitePreviewPage";
 
 configure({ asyncUtilTimeout: 10_000 });
 vi.setConfig({ testTimeout: 20_000 });
@@ -595,5 +604,102 @@ describe("an owner app in its tab", () => {
     expect(back.disabled).toBe(false);
     await userEvent.setup().click(back);
     expect(guest.goBack).toHaveBeenCalledOnce();
+  });
+
+  describe("after Play Workshop Island", () => {
+    const picture = () => screen.queryByTestId("island-arrival");
+    beforeEach(() =>
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          observe() {}
+          disconnect() {}
+        },
+      ),
+    );
+    // The shell approves the app while its tab shows, then lets the tab open it.
+    async function played() {
+      const onArrivalShown = vi.fn();
+      const view = render(<Page approving onArrivalShown={onArrivalShown} />);
+      await waitFor(() => expect(onArrivalShown).toHaveBeenCalledOnce());
+      expect(picture()!.getAttribute("aria-hidden")).toBe("true");
+      expect(picture()!.className).toContain("pointer-events-none");
+      view.rerender(<Page approving={false} onArrivalShown={onArrivalShown} />);
+    }
+
+    it("covers the tab with the island's opening scene until the island draws, then fades onto it", async () => {
+      await played();
+      await screen.findByTestId("app-view-webview");
+      fire("did-frame-finish-load", { isMainFrame: true });
+      // The bootstrap page's frame reports its blank first document before the app's.
+      fire("did-frame-finish-load", { isMainFrame: false });
+      expect(picture()!.className).not.toContain("dohc-island-leave");
+      fire("did-frame-navigate", { isMainFrame: false, url: "about:srcdoc" });
+      fire("did-frame-finish-load", { isMainFrame: false });
+      // The island's frame has loaded, but its webview shows only once the whole page has.
+      expect(picture()!.className).not.toContain("dohc-island-leave");
+      fire("did-stop-loading");
+      await waitFor(() => expect(picture()!.className).toContain("dohc-island-leave"));
+      // jsdom has no AnimationEvent, so React listens for the prefixed name.
+      fireEvent(picture()!, new Event("webkitAnimationEnd", { bubbles: true }));
+      expect(picture()).toBeNull();
+    });
+
+    it("never covers a tab it did not open, or one opened after a review", async () => {
+      render(<Page />);
+      await openedView();
+      expect(picture()).toBeNull();
+      cleanup();
+      approved = false;
+      const user = userEvent.setup();
+      render(<Page />);
+      await user.click(await screen.findByRole("button", { name: "Review and open app" }));
+      const approve = (await screen.findByRole("button", {
+        name: "Approve and open",
+      })) as HTMLButtonElement;
+      await waitFor(() => expect(approve.disabled).toBe(false));
+      await user.click(approve);
+      await openedView();
+      expect(picture()).toBeNull();
+    });
+
+    it("leaves at once for Review app", async () => {
+      approved = false;
+      await played();
+      expect(await screen.findByRole("button", { name: "Review and open app" })).toBeTruthy();
+      expect(picture()).toBeNull();
+    });
+
+    it("leaves at once when the app fails to open", async () => {
+      await played();
+      await openedView();
+      fire("did-fail-load", {
+        isMainFrame: true,
+        errorCode: -102,
+        errorDescription: "ERR_CONNECTION_REFUSED",
+      });
+      expect(within(screen.getByTestId("app-view-retry")).getByText(APP_OPEN_FAILED)).toBeTruthy();
+      expect(picture()).toBeNull();
+    });
+
+    it("leaves at once when the app's session ends", async () => {
+      await played();
+      await openedView();
+      emit({ viewId: viewIdOf(), kind: "session-ended" });
+      expect(picture()).toBeNull();
+    });
+
+    it("leaves when the page loads and no app frame follows", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await played();
+        await openedView();
+        expect(picture()).not.toBeNull();
+        act(() => vi.advanceTimersByTime(ARRIVAL_ALONE_MS));
+        expect(picture()).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

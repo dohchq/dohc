@@ -1040,6 +1040,11 @@ let grade: { from: Light; to: Light | null; at: number; state: TerrainState | nu
   at: 0,
   state: null,
 };
+// The opening scene draws before the island's lines arrive. Forgetting its light lets the first real frame cut to the
+// island's own light instead of fading in from night.
+export function restLight(): void {
+  grade = { from: "night", to: null, at: 0, state: null };
+}
 function faded(now: number): number {
   return Math.min(1, Math.max(0, (now - grade.at) / (grade.to === "morning" ? 3200 : 1200)));
 }

@@ -1,5 +1,5 @@
 import "./styles.css";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   AppProvider,
@@ -86,11 +86,14 @@ import {
   chartCell,
   draw,
   effectsFor,
+  restLight,
   tileAt,
   worldPoint,
   type Effect,
+  type Frame,
   type KeeperView,
 } from "./game/render.ts";
+import { openingScene } from "./game/opening.ts";
 import type { Motion } from "./game/scene.ts";
 import { nextReaction } from "./game/laws.ts";
 import { ON_LAND, type Thing, type Write } from "./game/types.ts";
@@ -690,9 +693,11 @@ function App() {
     state.trauma = Math.min(1, state.trauma + amount);
   }
 
-  // The frame loop. The island runs on its own clock, which stands still while a weighty law holds its beat.
-  useEffect(() => {
+  // The frame loop. The island runs on its own clock, which stands still while a weighty law holds its beat. Its
+  // first frame draws as the canvas mounts, so the page never paints an empty night.
+  useLayoutEffect(() => {
     let frame = 0;
+    let opening: Frame | null = null;
     let last = performance.now();
     let clock = last;
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -721,8 +726,11 @@ function App() {
       const css = Math.max(2, Math.min(4, Math.floor(element.clientWidth / 300)));
       state.scale = Math.max(1, Math.round(css * dpr));
       if (!g) {
-        ctx.fillStyle = "#0b1626";
-        ctx.fillRect(0, 0, width, height);
+        // The island's page can start at no size, and its light can't be drawn into nothing.
+        if (!width || !height) return;
+        opening ??= openingScene(WORLD);
+        draw(ctx, { ...opening, scale: state.scale });
+        restLight();
         return;
       }
       const was = g.visitor.tile;
@@ -843,7 +851,7 @@ function App() {
             : 0,
       });
     };
-    frame = requestAnimationFrame(tick);
+    tick(last);
     return () => cancelAnimationFrame(frame);
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the loop reads everything it needs through refs
   }, []);

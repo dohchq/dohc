@@ -44,6 +44,7 @@ import { AppReviewCollectionContext } from "./appReviewCollectionContext";
 import { OwnerAppPublication } from "./OwnerAppPublication";
 import { AppInspectorDrawer } from "./AppInspectorDrawer";
 import { AppViewBody, useAppView, type AppViewNotices } from "./AppView";
+import { IslandArrival } from "./IslandArrival";
 import { ipcErrorMessage } from "./ipcError";
 import { isWorkspaceRestricted, withErrorWords } from "../ipc/errorWords";
 import { RestrictedModeState, TRUST_READ_FAILED_MESSAGE } from "./RestrictedMode";
@@ -56,6 +57,10 @@ import {
   type WorkspacePreviewMode,
 } from "./previewModes";
 
+// How long the island's picture waits for the app's frame, so the bootstrap page's own error words still show.
+export const ARRIVAL_ALONE_MS = 3_000;
+// How long it stays once that frame loads, while the island draws the same scene.
+export const ARRIVAL_DRAW_MS = 300;
 const APP_MISSING_MESSAGE = "This app is no longer part of the workspace.";
 // Shown through the shell's error hook, with Try again.
 const SHARE_BUILD_REPLACED_MESSAGE =
@@ -173,8 +178,10 @@ export function SitePreviewPage(props: {
   // Opens Review app once the app loads, as after Play Workshop Island.
   reviewOnOpen?: boolean;
   onReviewOnOpenShown?: () => void;
-  // dohc is approving the app, as after Play Workshop Island, so the tab waits to open it.
+  // dohc is approving the app, as after Play Workshop Island, so the tab waits to open it. The island's opening scene
+  // covers the page until the island draws its own; it calls onArrivalShown as it shows.
   approving?: boolean;
+  onArrivalShown?: () => void;
 }) {
   const versionPending = props.versionPending ?? false;
   const versionId = props.version?.id ?? "main";
@@ -789,6 +796,33 @@ export function SitePreviewPage(props: {
     onOpenAccess: () => setReviewOpen(true),
     reportError: props.reportError,
   });
+  // The island's picture leaves once the island has drawn, and at once for Review app, an error or an ended session.
+  const [arrival, setArrival] = useState<"shown" | "leaving" | null>(
+    props.approving ? "shown" : null,
+  );
+  const { onArrivalShown } = props;
+  const arrivalEnds =
+    (load.status !== "loading" && !site) ||
+    appView.state.status === "unapproved" ||
+    appView.state.status === "failed" ||
+    appView.ended;
+  useEffect(() => {
+    if (arrival !== "shown" || !(site || arrivalEnds)) return;
+    onArrivalShown?.();
+    if (arrivalEnds) {
+      setArrival(null);
+      return;
+    }
+    if (!appView.painted) return;
+    const timer = appView.framed
+      ? setTimeout(() => setArrival("leaving"), ARRIVAL_DRAW_MS)
+      : setTimeout(() => setArrival(null), ARRIVAL_ALONE_MS);
+    return () => clearTimeout(timer);
+  }, [arrival, site, arrivalEnds, appView.framed, appView.painted, onArrivalShown]);
+  // A hidden tab runs no fade, so its picture would fade out over the game when the tab shows again.
+  useEffect(() => {
+    if (arrival === "leaving" && props.visible === false) setArrival(null);
+  }, [arrival, props.visible]);
   const showPublication = !props.sharedView && site?.authority.kind === "workspace";
   const hidePublicationTrigger =
     needsPublication &&
@@ -1241,6 +1275,9 @@ export function SitePreviewPage(props: {
                   />
                 ) : null}
               </div>
+            ) : null}
+            {arrival && !arrivalEnds ? (
+              <IslandArrival leaving={arrival === "leaving"} onLeft={() => setArrival(null)} />
             ) : null}
           </div>
         </>
