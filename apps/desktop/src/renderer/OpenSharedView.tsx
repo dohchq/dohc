@@ -386,7 +386,7 @@ export function OpenSharedView(
       className="dohc-elevated flex w-105 flex-col gap-4 rounded-xl border border-line bg-panel p-5"
     >
       <div className="flex items-center gap-2">
-        <IconButton aria-label="Back" onClick={props.onBack} className="shrink-0">
+        <IconButton aria-label="Back" title="Back" onClick={props.onBack} className="shrink-0">
           <ArrowLeft size={13} aria-hidden />
         </IconButton>
         <h2 className="m-0 text-base font-semibold text-ink">

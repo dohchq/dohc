@@ -3,6 +3,7 @@ import type * as React from "react";
 import type { JoinedSharedChannelRow } from "../../ipc/bridgeContract";
 import type { AgentPresenceActivity } from "../../collab/agentPresence";
 import { PanelHeader } from "../ui/recipes";
+import { SecondaryButton } from "../ui/controls";
 import { WorkLinkText } from "./workReferences";
 
 // Why a committed share read carried no rows. "unreachable" covers both a
@@ -122,14 +123,14 @@ export function ShareReadFailureNotice(props: {
             )}${staleLine}`}
       </span>
       {props.failure.kind === "unreachable" ? (
-        <button
-          type="button"
+        <SecondaryButton
+          size="row"
           data-testid={`${props.testId}-retry`}
           onClick={props.onRetry}
-          className="h-5 shrink-0 cursor-pointer rounded border border-line px-1.5 text-[12px] text-muted hover:bg-hover hover:text-ink"
+          className="shrink-0"
         >
           Try again
-        </button>
+        </SecondaryButton>
       ) : null}
     </div>
   );

@@ -216,6 +216,7 @@ export function JoinSyncedWorkspace(
         {/* Gated while a join is in flight: the request cannot be cancelled. */}
         <IconButton
           aria-label="Back"
+          title="Back"
           disabled={joining}
           onClick={props.onBack}
           className="shrink-0"

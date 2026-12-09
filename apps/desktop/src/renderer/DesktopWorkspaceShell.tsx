@@ -10863,17 +10863,17 @@ function WorkspaceShell(props: {
                                       </span>
                                       {/* Submitting is reversible, so the reverse path is
                           visible for as long as it exists. */}
-                                      <button
-                                        type="button"
+                                      <SecondaryButton
+                                        size="row"
                                         data-testid="share-changes-withdraw"
                                         disabled={shareChangesSubmitting}
                                         onClick={() =>
                                           void withdrawShareChanges(myShareChange.proposalId)
                                         }
-                                        className="shrink-0 rounded border border-line bg-panel px-2 py-0.5 text-[12px] text-muted hover:text-ink disabled:opacity-50"
+                                        className="shrink-0"
                                       >
                                         Withdraw
-                                      </button>
+                                      </SecondaryButton>
                                     </>
                                   ) : null}
                                 </span>
@@ -10918,25 +10918,25 @@ function WorkspaceShell(props: {
                                       .join(" ")}
                                   </span>
                                 ) : null}
-                                <button
-                                  type="button"
+                                <SecondaryButton
+                                  size="row"
                                   data-testid="share-changes-send"
                                   disabled={shareChangesSubmitting || !workspaceIsReady}
                                   onClick={() => void sendShareChanges()}
-                                  className="flex shrink-0 items-center gap-1.5 rounded border border-line bg-panel px-2 py-0.5 text-[12px] text-muted hover:text-ink disabled:opacity-50"
+                                  className="shrink-0"
                                 >
                                   <Send size={12} aria-hidden />
                                   {shareChangesSubmitting ? "Sending…" : "Send changes"}
-                                </button>
+                                </SecondaryButton>
                               </>
                             ) : null}
                             {!shareViewEnded && !shareViewDamaged && !membershipView ? (
-                              <button
-                                type="button"
+                              <SecondaryButton
+                                size="row"
                                 data-testid="shared-view-refresh"
                                 disabled={shareRefreshing || !workspaceIsReady}
                                 onClick={() => void refreshShareView()}
-                                className="flex shrink-0 items-center gap-1.5 rounded border border-line bg-panel px-2 py-0.5 text-[12px] text-muted hover:text-ink disabled:opacity-50"
+                                className="shrink-0"
                               >
                                 <RefreshCw
                                   size={12}
@@ -10944,7 +10944,7 @@ function WorkspaceShell(props: {
                                   className={shareRefreshing ? "animate-spin" : undefined}
                                 />
                                 {shareRefreshing ? "Refreshing…" : "Refresh"}
-                              </button>
+                              </SecondaryButton>
                             ) : null}
                           </div>
                         ) : null}
@@ -13033,6 +13033,7 @@ function WorkspaceShell(props: {
                                   <PendingState label="Loading share dialog…" />
                                   <IconButton
                                     aria-label="Close"
+                                    title="Close"
                                     onClick={() => setShareTarget(null)}
                                     className="absolute right-5 top-5"
                                   >
