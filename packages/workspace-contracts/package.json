@@ -80,7 +80,8 @@
     "./drawing": "./src/drawing.ts",
     "./inbox-declarations": "./src/inboxDeclarations.ts",
     "./inbox-write-declarations": "./src/inboxWriteDeclarations.ts",
-    "./incoming-webhooks": "./src/incomingWebhooks.ts"
+    "./incoming-webhooks": "./src/incomingWebhooks.ts",
+    "./last-seen": "./src/lastSeen.ts"
   },
   "scripts": {
     "test": "vitest run",

@@ -1272,6 +1272,19 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return accountWorkspaceStorage.setShowOnPhone(this, input);
   }
 
+  getWorkspaceLastSeen(input: { userId: string; workspaceId: string }) {
+    return accountWorkspaceStorage.getWorkspaceLastSeen(this, input);
+  }
+
+  mergeWorkspaceLastSeen(input: {
+    userId: string;
+    workspaceId: string;
+    cursor: import("@dohc/workspace-contracts/last-seen").WorkspaceLastSeenCursor;
+    nowMs: number;
+  }) {
+    return accountWorkspaceStorage.mergeWorkspaceLastSeen(this, input);
+  }
+
   endAccountReasonsOfHiddenOrDisownedCopies() {
     accountWorkspaceStorage.endAccountReasonsOfHiddenOrDisownedCopies(this);
   }

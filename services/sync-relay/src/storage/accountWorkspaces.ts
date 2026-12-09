@@ -1,3 +1,10 @@
+import {
+  LAST_SEEN_FUTURE_SKEW_MS,
+  compactLastSeenCursor,
+  mergeLastSeenCursors,
+  parseWorkspaceLastSeenCursor,
+  type WorkspaceLastSeenCursor,
+} from "@dohc/workspace-contracts/last-seen";
 import { endCopyReasonInTransaction } from "./automationWorkspaces";
 import type { StorageContext } from "./context";
 import type { SqliteDb } from "./types";
@@ -14,6 +21,14 @@ export function initializeAccountWorkspaceSchema(db: SqliteDb): void {
       workspace_id TEXT NOT NULL REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE,
       owner_user_id TEXT NOT NULL CHECK (length(owner_user_id) BETWEEN 1 AND 256),
       PRIMARY KEY (workspace_id, owner_user_id)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS sync_relay_workspace_last_seen (
+      user_id TEXT NOT NULL CHECK (length(user_id) BETWEEN 1 AND 256),
+      workspace_id TEXT NOT NULL REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE,
+      workspace_seen_at_ms INTEGER NOT NULL CHECK (workspace_seen_at_ms >= 0),
+      objects_json TEXT NOT NULL CHECK (json_valid(objects_json)),
+      updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0),
+      PRIMARY KEY (user_id, workspace_id)
     ) STRICT;
   `);
 }
@@ -151,5 +166,79 @@ export function setShowOnPhone(
       if (role === "owner") endCopyReasonInTransaction(storage, input.workspaceId, "account");
     }
     return true;
+  });
+}
+
+function readStoredLastSeenRow(
+  storage: StorageContext,
+  userId: string,
+  workspaceId: string,
+): WorkspaceLastSeenCursor | null {
+  const row = storage.db
+    .prepare(
+      "SELECT workspace_seen_at_ms, objects_json FROM sync_relay_workspace_last_seen WHERE user_id = ? AND workspace_id = ?",
+    )
+    .get(userId, workspaceId);
+  if (!row) return null;
+  let parsedObjects: unknown = {};
+  try {
+    parsedObjects = JSON.parse(String(row.objects_json));
+  } catch {
+    parsedObjects = {};
+  }
+  const parsed = parseWorkspaceLastSeenCursor({
+    version: 1,
+    workspaceSeenAtMs: Number(row.workspace_seen_at_ms),
+    objects: parsedObjects,
+  });
+  return parsed.ok ? parsed.cursor : compactLastSeenCursor(Number(row.workspace_seen_at_ms), []);
+}
+
+export function getWorkspaceLastSeen(
+  storage: StorageContext,
+  input: { userId: string; workspaceId: string },
+): { found: false } | { found: true; cursor: WorkspaceLastSeenCursor | null } {
+  return storage.readTx(() => {
+    if (!workspaceRoleOf(storage, input.workspaceId, input.userId)) return { found: false };
+    return {
+      found: true,
+      cursor: readStoredLastSeenRow(storage, input.userId, input.workspaceId),
+    };
+  });
+}
+
+export function mergeWorkspaceLastSeen(
+  storage: StorageContext,
+  input: {
+    userId: string;
+    workspaceId: string;
+    cursor: WorkspaceLastSeenCursor;
+    nowMs: number;
+  },
+): WorkspaceLastSeenCursor | null {
+  return storage.tx(() => {
+    if (!workspaceRoleOf(storage, input.workspaceId, input.userId)) return null;
+    const nowMs = Math.max(0, Math.trunc(input.nowMs));
+    const maxAtMs = nowMs + LAST_SEEN_FUTURE_SKEW_MS;
+    const existing = readStoredLastSeenRow(storage, input.userId, input.workspaceId);
+    const merged = mergeLastSeenCursors(existing, input.cursor, maxAtMs)!;
+    storage.db
+      .prepare(
+        `INSERT INTO sync_relay_workspace_last_seen
+           (user_id, workspace_id, workspace_seen_at_ms, objects_json, updated_at_ms)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, workspace_id) DO UPDATE SET
+           workspace_seen_at_ms = excluded.workspace_seen_at_ms,
+           objects_json = excluded.objects_json,
+           updated_at_ms = excluded.updated_at_ms`,
+      )
+      .run(
+        input.userId,
+        input.workspaceId,
+        merged.workspaceSeenAtMs,
+        JSON.stringify(merged.objects),
+        nowMs,
+      );
+    return merged;
   });
 }

@@ -5,6 +5,7 @@ import {
   captureRecoveryOperations,
   folderAppOfferOperations,
   historyOperations,
+  lastSeenOperations,
   liveDraftRecoveryOperations,
   workspaceVersionOperations,
 } from "./bridgeContract";
@@ -59,6 +60,7 @@ const READ_CHANNELS: ReadonlySet<string> = new Set([
     workspaceVersionOperations.listNotVersionedFiles,
     historyOperations.listHistory,
     historyOperations.listVersionLastChanges,
+    lastSeenOperations.getLastSeen,
     agentRunHistoryOperations.planUndoAgentRun,
     captureRecoveryOperations.getCaptureRecoveryStatus,
     liveDraftRecoveryOperations.listLiveDraftRecovery,

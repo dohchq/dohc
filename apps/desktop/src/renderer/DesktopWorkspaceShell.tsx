@@ -363,6 +363,7 @@ import {
   type HomeAttention,
   type HomeCollection,
 } from "./workbench/EmptyEditorGroup";
+import { useHomeChanges } from "./workbench/useHomeChanges";
 import { ActivityBar } from "./workbench/ActivityBar";
 import { VIEW_IDENTITY } from "./workbench/viewIdentity";
 import { Explorer, type LivePageRefused } from "./workbench/Explorer";
@@ -8839,6 +8840,17 @@ function WorkspaceShell(props: {
     },
     [openAppTab, openFile, openVirtualTab],
   );
+  const homeAppsLookup = useMemo(
+    () =>
+      listedAppsByRoot !== null
+        ? [...listedAppsByRoot.values()].map((app) => ({
+            root: app.root,
+            title: app.title,
+            icon: app.icon,
+          }))
+        : [],
+    [listedAppsByRoot],
+  );
   const renderHomeCanvas = () => {
     const homeApps: HomeApp[] =
       listedAppsByRoot !== null
@@ -8898,6 +8910,7 @@ function WorkspaceShell(props: {
         workspaceName={workspaceName(props.workspace)}
         onShare={shareView ? undefined : () => openSharing({ lane: "granted", shareId: null })}
         needsAttention={homeAttention}
+        changesSinceLastSeen={changesSinceLastSeen}
         apps={homeApps}
         collections={homeCollections}
         shareBanner={homeShareBanner}
@@ -9118,6 +9131,34 @@ function WorkspaceShell(props: {
       }),
     [],
   );
+  const homeVisible = useMemo(
+    () =>
+      wb.editorGroups.some(
+        (group) => group.activeTab === null || group.activeTab === HOME_TAB_PATH,
+      ),
+    [wb.editorGroups],
+  );
+  const changesSinceLastSeen = useHomeChanges({
+    session: workspaceSession,
+    workspaceId,
+    cloudSessionEpoch: cloudSession.epoch,
+    currentUserId: null,
+    reconnects,
+    historyEnabled: captureDecidedFor === workspaceId && historyReadable(syncStatus),
+    historyRefreshCounter,
+    versionEpoch,
+    receivedShare: Boolean(shareView),
+    homeVisible,
+    focusedTabPath,
+    apps: homeAppsLookup,
+    collectionFolders,
+    folderIcons,
+    dataCollections,
+    files: fileListingCommit ? files : [],
+    onOpenTab: openHomeTarget,
+    onOpenMomentDiff: openMomentDiffTab,
+    onOpenHistory: openHistoryView,
+  });
   const saveChatsSidebarSnapshot = useCallback((snapshot: ChatsSidebarSnapshot) => {
     if (snapshot.workspaceId === sidebarCacheRef.current.workspaceId) {
       sidebarCacheRef.current.cache.chats = snapshot;

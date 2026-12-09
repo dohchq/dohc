@@ -92,7 +92,12 @@ import { DiscussionActivityHub } from "./discussionActivity";
 import type { HeldDocumentHost } from "./heldDocumentRoutes";
 import { automationHostMaxBodyBytes } from "./automationHostRoutes";
 import { AUTOMATION_SERVER_MAX_BODY_BYTES, isAutomationServerPath } from "./automationServerRoutes";
-import { ACCOUNT_WORKSPACE_MAX_BODY_BYTES, isAccountWorkspacePath } from "./accountWorkspaceRoutes";
+import {
+  ACCOUNT_WORKSPACE_MAX_BODY_BYTES,
+  isAccountWorkspacePath,
+  isWorkspaceLastSeenPath,
+} from "./accountWorkspaceRoutes";
+import { LAST_SEEN_MAX_BODY_BYTES } from "@dohc/workspace-contracts/last-seen";
 import { isAutomationPressPath, pruneAutomationPresses } from "./automationPressRoutes";
 import { AUTOMATION_PRESS_MAX_BODY_BYTES } from "@dohc/workspace-contracts/relay";
 import {
@@ -1217,22 +1222,24 @@ const server = serveFetchHandler({
           ? AUTOMATION_PRESS_MAX_BODY_BYTES
           : isAutomationServerPath(url.pathname)
             ? AUTOMATION_SERVER_MAX_BODY_BYTES
-            : isAccountWorkspacePath(url.pathname)
-              ? ACCOUNT_WORKSPACE_MAX_BODY_BYTES
-              : isLiveAdmissionPath(url.pathname) && namedBrowserSessionLimits
-                ? namedBrowserSessionLimits.maxRequestBytes
-                : (url.pathname === "/sync/live/named-tickets" ||
-                      url.pathname === "/sync/live/personal-tickets" ||
-                      isLinkLivePath(url.pathname)) &&
-                    namedLiveConfig
-                  ? namedLiveConfig.transport.maxRequestBytes
-                  : (isNamedBrowserSessionPath(url.pathname) ||
-                        url.pathname === "/sync/named-chat/messages") &&
-                      namedBrowserSessionLimits
-                    ? namedBrowserSessionLimits.maxRequestBytes
-                    : isLinkExchangePath(url.pathname) || isLinkRefreshPath(url.pathname)
-                      ? MAX_LINK_EXCHANGE_BODY_BYTES
-                      : maxRequestBodyBytes(url)),
+            : isWorkspaceLastSeenPath(url.pathname)
+              ? LAST_SEEN_MAX_BODY_BYTES
+              : isAccountWorkspacePath(url.pathname)
+                ? ACCOUNT_WORKSPACE_MAX_BODY_BYTES
+                : isLiveAdmissionPath(url.pathname) && namedBrowserSessionLimits
+                  ? namedBrowserSessionLimits.maxRequestBytes
+                  : (url.pathname === "/sync/live/named-tickets" ||
+                        url.pathname === "/sync/live/personal-tickets" ||
+                        isLinkLivePath(url.pathname)) &&
+                      namedLiveConfig
+                    ? namedLiveConfig.transport.maxRequestBytes
+                    : (isNamedBrowserSessionPath(url.pathname) ||
+                          url.pathname === "/sync/named-chat/messages") &&
+                        namedBrowserSessionLimits
+                      ? namedBrowserSessionLimits.maxRequestBytes
+                      : isLinkExchangePath(url.pathname) || isLinkRefreshPath(url.pathname)
+                        ? MAX_LINK_EXCHANGE_BODY_BYTES
+                        : maxRequestBodyBytes(url)),
   oversized: (url, { limit, bytes, declared }) =>
     isLinkEndpointPath(url.pathname)
       ? opaqueLinkRefusal()

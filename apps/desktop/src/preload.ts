@@ -137,6 +137,7 @@ import {
   folderAppOfferOperations,
   workspaceVersionOperations,
   historyOperations,
+  lastSeenOperations,
   engineYDocAdmissionOperations,
   engineYDocSaveOperations,
   parseWorkspaceActivityEventForIpc,
@@ -211,6 +212,7 @@ const bridge: DohcDesktopBridge = {
   ...operationBridge(serverAccountOperations, invoke),
   ...operationBridge(connectServerOperations, invoke),
   ...operationBridge(historyOperations, invoke),
+  ...operationBridge(lastSeenOperations, invoke),
   ...operationBridge(shareDirectWriteDeliveryOperations, invoke),
   ...operationBridge(shareCopyOperations, invoke),
   ...operationBridge(linksOperations, invoke),
@@ -378,6 +380,7 @@ const bridge: DohcDesktopBridge = {
     onEvent(CHANNELS.collectionAutomationsChanged, WorkspaceIdPayload, listener),
   onLocalAppsChanged: (listener) =>
     onEvent(CHANNELS.localAppsChanged, WorkspaceIdPayload, listener),
+  onLastSeenChanged: (listener) => onEvent(CHANNELS.lastSeenChanged, WorkspaceIdPayload, listener),
   onCollectionRulesChanged: (listener) =>
     onEvent(CHANNELS.collectionRulesChanged, CollectionRulesChangedEvent, listener),
   onCollectionCopyChanged: (listener) =>

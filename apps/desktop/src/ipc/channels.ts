@@ -285,6 +285,7 @@ export const CHANNELS = {
   findAutomationCollection: "desktop:find-automation-collection",
   collectionAutomationsChanged: "desktop:collection-automations-changed",
   localAppsChanged: "desktop:local-apps-changed",
+  lastSeenChanged: "desktop:last-seen-changed",
   collectionRulesChanged: "desktop:collection-rules-changed",
   collectionCopyChanged: "desktop:collection-copy-changed",
   collectionRecordsChanged: "desktop:collection-records-changed",
