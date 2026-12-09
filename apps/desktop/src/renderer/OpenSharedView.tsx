@@ -397,7 +397,7 @@ export function OpenSharedView(
         <IconButton aria-label="Back" onClick={props.onBack} className="shrink-0">
           <ArrowLeft size={13} aria-hidden />
         </IconButton>
-        <h2 className="m-0 text-[15px] font-semibold text-ink">
+        <h2 className="m-0 text-base font-semibold text-ink">
           {membership ? `Open ${membershipName ?? "workspace"}` : "Open a share"}
         </h2>
       </div>
