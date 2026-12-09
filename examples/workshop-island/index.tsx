@@ -1977,8 +1977,9 @@ function onBoard(tile: { x: number; y: number }): boolean {
 const KEEP_LANDS = 900;
 const KEEP_BEAT = 4200;
 // After a chapter's last beat, how long the view rests on the light west of the rock: for Wren's reply, two whole
-// cycles of it, before the list of every crate kept opens over that corner.
-const westLook = (kept: number) => (kept === CHAPTER ? 3500 : 3 * REPLY_CYCLE + 400);
+// cycles of it, before the list of every crate kept opens over that corner. The last rests until Wren is ashore.
+const westLook = (kept: number) =>
+  kept === CHAPTER ? 3500 : kept === CRATES.length ? 14_000 : 3 * REPLY_CYCLE + 400;
 // What the light west of the rock shows with this many crates kept, once the last one's beat has played or not.
 const westStage = (kept: number, done: boolean) =>
   Math.min(Math.floor(kept / CHAPTER) - +(chapterEnd(kept) && !done), 4) as Frame["westLight"];

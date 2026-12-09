@@ -274,7 +274,7 @@ export const WREN_LAST = [
   ],
   [
     "A lantern on a mast, round the north of the island, slow, in to the beacon.",
-    "Wren's ashore, by the boat at the beacon, under its light. That's every crate.",
+    "Wren's coming ashore at the beacon, under its light. That's every crate.",
   ],
 ];
 // From crate 7, crates come for work: the card and H say why none has come yet, and the keeper says what brought one.
