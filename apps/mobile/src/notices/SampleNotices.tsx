@@ -3,7 +3,7 @@ import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { Stack, useIsFocused, useScrollToTop } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
 import { Check } from "../icons";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { AccessibilityInfo, Platform, StyleSheet, Text, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { File, Paths } from "expo-file-system";
@@ -104,17 +104,20 @@ export function SampleNotices() {
     }
   }, [opened]);
 
+  const hasUnread = unread > 0;
+  const options = useMemo(
+    () => ({
+      title: noticesWords.heading,
+      headerRight:
+        Platform.OS === "android" && hasUnread
+          ? () => <HeaderButton label={noticesWords.markAllRead} onPress={markAllRead} />
+          : undefined,
+    }),
+    [hasUnread, markAllRead],
+  );
   const header = (
     <>
-      <Stack.Screen
-        options={{
-          title: noticesWords.heading,
-          headerRight:
-            Platform.OS === "android" && unread > 0
-              ? () => <HeaderButton label={noticesWords.markAllRead} onPress={markAllRead} />
-              : undefined,
-        }}
-      />
+      <Stack.Screen options={options} />
       {demoMode === "notices-frames" ? <NoticesFrameProbe /> : null}
       {/* A system bar button: the platform draws its padding, glass, label colour and pressed state. A tint of
           our own made its label read as disabled on dark glass. */}

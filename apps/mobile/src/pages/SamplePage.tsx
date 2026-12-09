@@ -26,6 +26,7 @@ import {
 import { samplePages } from "./sample";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple } from "../touch";
+import { useLatest } from "../useLatest";
 import {
   explanationOf,
   labelOf,
@@ -264,6 +265,8 @@ export function SamplePage() {
           ms: Math.round(data.at - startedAt),
           mountMs: Math.round(mountAt.current - startedAt),
           fontsMs: fontsAt.current === null ? null : Math.round(fontsAt.current - startedAt),
+          // In the web view: reading the Markdown, drawing the body, and the frame that shows it.
+          phases: "phases" in data ? data.phases : null,
         }),
       );
       // Design review only: "page-warm" opens the page again three times in the same run, for warm timings.
@@ -295,60 +298,64 @@ export function SamplePage() {
     : "null";
   const injected = page ? `window.__dohcPage = ${pageJson}; true;` : undefined;
 
+  // The header reads the latest render's handlers, so it is sent again only when what it shows changes.
+  const headerActions = useLatest({ endEditing, copyMarkdown });
+  const options = useMemo(
+    () => ({
+      title: name,
+      headerLargeTitle: false,
+      headerTransparent: false,
+      headerStyle: { backgroundColor: theme.bg },
+      headerShadowVisible: false,
+      // With a mark, the whole title block is the tap target, as iOS treats a tappable title.
+      headerTitle: () =>
+        markKey ? (
+          <Pressable
+            onPress={() => setExplaining((value) => !value)}
+            android_ripple={ripple(theme)}
+            style={({ pressed }) => [styles.headerTitle, styles.titleTarget, pressOpacity(pressed)]}
+            accessibilityRole="button"
+            accessibilityLabel={`${name}, ${labelOf(markKey)}`}
+            accessibilityValue={{ text: explanationOf(markKey) }}
+          >
+            <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
+              {name}
+            </Text>
+            <Mark markKey={markKey} theme={theme} />
+          </Pressable>
+        ) : (
+          <Text
+            style={[styles.name, { color: theme.ink }]}
+            numberOfLines={1}
+            accessibilityRole="header"
+          >
+            {name}
+          </Text>
+        ),
+      headerRight:
+        Platform.OS === "android"
+          ? () =>
+              typing ? (
+                <HeaderButton label="Done" onPress={() => headerActions.current.endEditing()} />
+              ) : (
+                <HeaderButton
+                  icon={copied ? Check : EllipsisVertical}
+                  label={documentWords.documentActions}
+                  onPress={() =>
+                    void documentActions({
+                      copyMarkdown: () => headerActions.current.copyMarkdown(),
+                    })
+                  }
+                />
+              )
+          : undefined,
+    }),
+    [name, theme, markKey, typing, copied, headerActions],
+  );
   return (
     <View style={[styles.screen, { backgroundColor: theme.bg }]}>
       {/* The file's name, and under it the mark when there is one, as a conversation's name sits over its members. */}
-      <Stack.Screen
-        options={{
-          title: name,
-          headerLargeTitle: false,
-          headerTransparent: false,
-          headerStyle: { backgroundColor: theme.bg },
-          headerShadowVisible: false,
-          // With a mark, the whole title block is the tap target, as iOS treats a tappable title.
-          headerTitle: () =>
-            markKey ? (
-              <Pressable
-                onPress={() => setExplaining((value) => !value)}
-                android_ripple={ripple(theme)}
-                style={({ pressed }) => [
-                  styles.headerTitle,
-                  styles.titleTarget,
-                  pressOpacity(pressed),
-                ]}
-                accessibilityRole="button"
-                accessibilityLabel={`${name}, ${labelOf(markKey)}`}
-                accessibilityValue={{ text: explanationOf(markKey) }}
-              >
-                <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
-                  {name}
-                </Text>
-                <Mark markKey={markKey} theme={theme} />
-              </Pressable>
-            ) : (
-              <Text
-                style={[styles.name, { color: theme.ink }]}
-                numberOfLines={1}
-                accessibilityRole="header"
-              >
-                {name}
-              </Text>
-            ),
-          headerRight:
-            Platform.OS === "android"
-              ? () =>
-                  typing ? (
-                    <HeaderButton label="Done" onPress={endEditing} />
-                  ) : (
-                    <HeaderButton
-                      icon={copied ? Check : EllipsisVertical}
-                      label={documentWords.documentActions}
-                      onPress={() => void documentActions({ copyMarkdown })}
-                    />
-                  )
-              : undefined,
-        }}
-      />
+      <Stack.Screen options={options} />
       {Platform.OS === "ios" ? (
         <Stack.Toolbar placement="right">
           {typing ? (

@@ -18,6 +18,7 @@ export {
   NoteDoesNotFitError,
   parseRichdocMarkdown,
   plainTextToYDoc,
+  readNote,
   serializeRichdocBody,
   startsWithFrontmatter,
   yDocToMarkdown,

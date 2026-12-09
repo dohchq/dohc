@@ -3,7 +3,7 @@ import { noticesWords } from "@dohc/interface-words/notices";
 import * as Notifications from "expo-notifications";
 import { useRouter } from "expo-router";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useAccount } from "../account/AccountProvider";
+import { useAccountStores } from "../account/AccountProvider";
 import { Toast } from "../notices/Toast";
 import { serverName } from "../server/origin";
 import { openTap, tapData, type AlertsState } from "./alerts";
@@ -14,8 +14,7 @@ const none = { subscribe: () => () => undefined, state: () => UNAVAILABLE };
 export function AlertTaps() {
   const router = useRouter();
   const response = Notifications.useLastNotificationResponse();
-  const { state, alerts, workspaceList, chooseWorkspace } = useAccount();
-  const signIn = state.status === "signed-in" ? state.signIn : null;
+  const { signIn, alerts, workspaceList, chooseWorkspace } = useAccountStores();
   const alertsState = useSyncExternalStore((alerts ?? none).subscribe, (alerts ?? none).state);
   const handled = useRef<string | null>(null);
   const [failed, setFailed] = useState<ServerProblemKind | null>(null);

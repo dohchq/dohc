@@ -12,6 +12,8 @@ import { sampleOnly } from "../src/sampleOnly";
 const probes = __DEV__ || process.env.EXPO_PUBLIC_DOHC_SAMPLE === "1" ? (require("../src/probes") as typeof import("../src/probes")) : null;
 
 // Phase 0 only: shows whether each shared package works on this phone.
+const CHECKS_OPTIONS = { title: "dohc checks" };
+
 function ProbeScreen() {
   const insets = useSafeAreaInsets();
   const [results, setResults] = useState<ProbeResult[] | null>(null);
@@ -41,7 +43,7 @@ function ProbeScreen() {
 
   return (
     <View style={[styles.screen, { backgroundColor: dark ? "#1a1917" : "#faf8f4" }]}>
-      <Stack.Screen options={{ title: "dohc checks" }} />
+      <Stack.Screen options={CHECKS_OPTIONS} />
       <FlatList
         data={results ?? []}
         keyExtractor={(item) => item.name}

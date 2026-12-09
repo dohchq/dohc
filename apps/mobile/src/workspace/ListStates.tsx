@@ -4,7 +4,7 @@ import { noticesWords } from "@dohc/interface-words/notices";
 import { TriangleAlert } from "../icons";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
-import { useAccount, useSignIn } from "../account/AccountProvider";
+import { useAccountStatus, useAccountStores, useSignIn } from "../account/AccountProvider";
 import { ProblemLine } from "../account/ProblemLine";
 import { DohcMark } from "../DohcMark";
 import { ActionPill } from "../notices/ActionPill";
@@ -81,7 +81,7 @@ export function EmptyLine({ text }: { text: string }) {
 
 /** Why no workspace is open, once the account's list says (workspaceGap); null while it loads or one is open. */
 export function useWorkspaceGap(): WorkspaceGap | null {
-  const { workspaces, currentWorkspaceId, choosingWorkspace } = useAccount();
+  const { workspaces, currentWorkspaceId, choosingWorkspace } = useAccountStatus();
   return workspaceGap(workspaces, { currentWorkspaceId, choosing: choosingWorkspace });
 }
 
@@ -91,7 +91,7 @@ export function useWorkspaceGap(): WorkspaceGap | null {
  */
 export function NoWorkspace() {
   const theme = useTheme();
-  const { reloadWorkspaces } = useAccount();
+  const { reloadWorkspaces } = useAccountStores();
   const gap = useWorkspaceGap();
   const server = serverName(useSignIn().origin);
   if (!gap) return null;

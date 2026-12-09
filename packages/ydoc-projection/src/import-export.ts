@@ -692,6 +692,20 @@ const containerId = (_container: ProseMirrorNode, index: number) => index.toStri
  * bytes.
  */
 export function markdownToYDoc(markdown: string, options: NewNoteOptions = {}): Y.Doc {
+  const { body, doc } = readNote(markdown, options);
+  writeNewBody(schema, doc, body, containerId);
+  return doc;
+}
+
+/**
+ * The note `markdownToYDoc` makes from Markdown, without its body written: `doc` holds its properties and `body` its
+ * body. It throws `NoteDoesNotFitError` wherever `markdownToYDoc` does. A page shown read-only draws `body` and reads
+ * `doc`'s properties, without the cost of writing the body into the document.
+ */
+export function readNote(
+  markdown: string,
+  options: NewNoteOptions = {},
+): { readonly doc: Y.Doc; readonly body: ProseMirrorNode } {
   const { parsed, note } = newNote(markdown, options);
   const sequence = newBodyWeight(schema, parsed, containerId);
   if (!sequence) throw new NoteDoesNotFitError();
@@ -701,8 +715,7 @@ export function markdownToYDoc(markdown: string, options: NewNoteOptions = {}): 
     doc.destroy();
     throw new NoteDoesNotFitError();
   }
-  writeNewBody(schema, doc, parsed, containerId);
-  return doc;
+  return { doc, body: parsed };
 }
 
 /**

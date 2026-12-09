@@ -2,7 +2,7 @@ import { NativeTabs } from "expo-router/native-tabs";
 import { File, Paths } from "expo-file-system";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { Platform, View } from "react-native";
-import { useAccount } from "../../src/account/AccountProvider";
+import { useAccountStores } from "../../src/account/AccountProvider";
 import { useWorkspaces, WorkspacesProvider } from "../../src/chats/Workspaces";
 import { demoMode } from "../../src/demo";
 import { useNoticesUnread } from "../../src/notices/NoticesState";
@@ -23,7 +23,7 @@ export default function TabsLayout() {
 const noUnsubscribe = () => undefined;
 // The badge's number alone: a change to the chats or direct messages that keeps it renders nothing here.
 const useServerChatsUnread = () => {
-  const { data, direct } = useAccount();
+  const { data, direct } = useAccountStores();
   const subscribe = useCallback(
     (listener: () => void) => {
       const chats = data ? data.subscribe(views.chats, listener) : noUnsubscribe;

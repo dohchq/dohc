@@ -3,12 +3,13 @@ import { confirmWords } from "@dohc/interface-words/confirmations";
 import { haptics } from "../haptics";
 import { Stack, useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
 import { X } from "../icons";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { HeaderButton as AndroidHeaderButton } from "../AndroidHeader";
-import { useAccount } from "../account/AccountProvider";
+import { useAccountStores } from "../account/AccountProvider";
+import { useLatest } from "../useLatest";
 import { askDiscardEdits } from "../confirm";
 import type {
   CollectionField,
@@ -31,7 +32,7 @@ import { RelationPicker } from "./RelationPicker";
 /** `value` is the JSON of a value to start from instead of the record's: one a change the server refused held. */
 export function FieldEditorScreen() {
   const { field: fieldId, value } = useLocalSearchParams<{ field?: string; value?: string }>();
-  const { collections } = useAccount();
+  const { collections } = useAccountStores();
   // As it opens: Save names the record's version and the rules then, so a change made since answers as one.
   const [opened] = useState(() => {
     const edit = (fieldId && collections?.edit(fieldId)) || null;
@@ -141,34 +142,32 @@ function Editor(props: {
     [store, tableId, field.fieldId],
   );
   const uploading = upload.uploadingField !== null;
-  const header = (
-    <Stack.Screen
-      options={{
-        title: field.name,
-        headerTransparent: false,
-        headerStyle: { backgroundColor: theme.bg },
-        headerShadowVisible: false,
-        headerLeft: () =>
-          Platform.OS === "android" ? (
-            <AndroidHeaderButton
-              icon={X}
-              label={confirmWords.cancel}
-              onPress={() => router.back()}
-            />
-          ) : (
-            <HeaderButton label={confirmWords.cancel} onPress={() => router.back()} />
-          ),
-        headerRight: () => (
-          <HeaderButton
-            label={collectionWords.save}
-            onPress={() => save()}
-            disabled={uploading}
-            strong
-          />
+  // Save reads the latest render's draft, so the header is sent again only when what it shows changes.
+  const headerActions = useLatest({ save });
+  const options = useMemo(
+    () => ({
+      title: field.name,
+      headerTransparent: false,
+      headerStyle: { backgroundColor: theme.bg },
+      headerShadowVisible: false,
+      headerLeft: () =>
+        Platform.OS === "android" ? (
+          <AndroidHeaderButton icon={X} label={confirmWords.cancel} onPress={() => router.back()} />
+        ) : (
+          <HeaderButton label={confirmWords.cancel} onPress={() => router.back()} />
         ),
-      }}
-    />
+      headerRight: () => (
+        <HeaderButton
+          label={collectionWords.save}
+          onPress={() => headerActions.current.save()}
+          disabled={uploading}
+          strong
+        />
+      ),
+    }),
+    [field.name, theme, router, uploading, headerActions],
   );
+  const header = <Stack.Screen options={options} />;
   if (kind === "relation")
     return (
       <>

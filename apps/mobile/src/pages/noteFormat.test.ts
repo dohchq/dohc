@@ -18,6 +18,7 @@ const hoisted = vi.hoisted(() => ({
     unsubscribeToolbar: ReturnType<typeof vi.fn>;
   }[],
   readDoc: null as Y.Doc | null,
+  drawn: [] as { label: string }[],
   adapter: null as Parameters<typeof createLiveAdapter>[0] | null,
 }));
 
@@ -44,6 +45,9 @@ vi.mock("../../editor/bridge", () => ({
   },
 }));
 vi.mock("@dohc/ydoc-projection/browser-editor", () => ({
+  renderReadOnlyBody: (_element: unknown, _body: unknown, input: { label: string }) => {
+    hoisted.drawn.push(input);
+  },
   mountLiveBodyEditor: (
     _element: unknown,
     options: { doc: Y.Doc; canEdit(): boolean; edit(change: () => void): boolean },
@@ -166,6 +170,7 @@ beforeEach(() => {
   hoisted.payloads.length = 0;
   hoisted.copied.length = 0;
   hoisted.mounted.length = 0;
+  hoisted.drawn.length = 0;
   hoisted.adapter = null;
   rootEl = new FakeElement();
   docEl = new FakeElement();
@@ -355,6 +360,63 @@ describe("a newer read of the page", () => {
     expect(hoisted.posted).toContain("unsupportedFormat");
     expect(app().__dohcCopyMarkdown).toBeUndefined();
     expect(app().__dohcSetEditable).toBeUndefined();
+  });
+});
+
+describe("a page that can't be edited here", () => {
+  const app = () =>
+    window as unknown as {
+      __dohcCopyMarkdown(): void;
+      __dohcSetEditable(value: boolean): void;
+    };
+
+  it("draws its text without an editor, copies its Markdown, and gets an editor once editing turns on", () => {
+    hoisted.readDoc = sequenceNote();
+    mountDocument({ ...page, editable: false, live: false });
+    expect(hoisted.drawn).toEqual([{ label: "Trip" }]);
+    expect(hoisted.mounted).toHaveLength(0);
+    app().__dohcCopyMarkdown();
+    expect(hoisted.copied).toEqual(["Packing list\n"]);
+
+    hoisted.readDoc = sequenceNote();
+    app().__dohcSetEditable(true);
+    expect(hoisted.mounted).toHaveLength(1);
+    expect(hoisted.mounted[0]!.canEdit()).toBe(true);
+    app().__dohcSetEditable(false);
+    expect(hoisted.mounted).toHaveLength(1);
+    expect(hoisted.mounted[0]!.refresh).toHaveBeenCalled();
+    expect(hoisted.mounted[0]!.canEdit()).toBe(false);
+  });
+
+  it("draws a live page's read text without an editor, and still follows the live document", () => {
+    hoisted.readDoc = sequenceNote();
+    mountDocument({ ...page, editable: false, live: true });
+    expect(hoisted.drawn).toHaveLength(1);
+    expect(hoisted.mounted).toHaveLength(0);
+    expect(hoisted.adapter).not.toBeNull();
+    app().__dohcSetEditable(true);
+    expect(hoisted.mounted).toHaveLength(0);
+    hoisted.adapter!.changed(provider(sequenceNote()));
+    expect(hoisted.mounted).toHaveLength(1);
+  });
+
+  it("reports where its time to first text went", () => {
+    // Fake timers draw frames too.
+    vi.useFakeTimers();
+    try {
+      hoisted.readDoc = sequenceNote();
+      mountDocument({ ...page, editable: false, live: false });
+      vi.runAllTimers();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(hoisted.payloads[hoisted.posted.indexOf("painted")]).toMatchObject({
+      phases: {
+        parse: expect.any(Number),
+        mount: expect.any(Number),
+        paint: expect.any(Number),
+      },
+    });
   });
 });
 

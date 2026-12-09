@@ -1,6 +1,6 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { useEffect, useRef } from "react";
-import { useAccount } from "../account/AccountProvider";
+import { useAccountStores } from "../account/AccountProvider";
 import { useWorkspaces } from "../chats/Workspaces";
 import { useCover, useReconnect } from "./serverUnreachable";
 import { useFailureNotice, useFeed } from "./useView";
@@ -10,7 +10,7 @@ import { useFailureNotice, useFeed } from "./useView";
 // band, what the band covered reads again, once.
 export function FeedNotice() {
   const { current } = useWorkspaces();
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const reach = useCover()?.reach;
   const reconnect = useReconnect();
   const last = useRef({ data, reach });

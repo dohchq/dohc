@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } 
 import { ActivityIndicator, Alert, Platform, StyleSheet, useColorScheme, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { WebView } from "react-native-webview";
-import { useAccount, useSignIn } from "../account/AccountProvider";
+import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { HeaderButton } from "../AndroidHeader";
 import { useShownWorkspaces } from "../chats/Workspaces";
 import { useFileLifecycle } from "../home/FileNameSheet";
@@ -41,8 +41,9 @@ const CLEAN_EDIT = {
 
 export function ServerSketch() {
   const theme = useTheme();
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const { path = "" } = useLocalSearchParams<{ path?: string }>();
+  const joinedOptions = useMemo(() => ({ title: sketchTitle(path) }), [path]);
   if (!data)
     return (
       <View style={[pageStyles.screen, { backgroundColor: theme.bg }]}>
@@ -52,7 +53,7 @@ export function ServerSketch() {
   if (data.joined) {
     return (
       <View style={[pageStyles.screen, { backgroundColor: theme.bg }]}>
-        <Stack.Screen options={{ title: sketchTitle(path) }} />
+        <Stack.Screen options={joinedOptions} />
         <ScreenFailure text={workspaceWords.sketchUnavailableJoined} />
       </View>
     );
@@ -65,7 +66,7 @@ function SketchScreen({ path }: { path: string }) {
   const router = useRouter();
   const scheme = useColorScheme() === "dark" ? "dark" : "light";
   const problemText = useProblemText();
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const signIn = useSignIn();
   const { current: currentWorkspace } = useShownWorkspaces();
   const lifecycle = useFileLifecycle(currentWorkspace?.name ?? "");

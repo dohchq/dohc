@@ -2,7 +2,7 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { File } from "expo-file-system";
 import { Stack, useLocalSearchParams } from "expo-router";
 import { ExternalLink, File as FileIcon, Share as ShareIcon } from "../icons";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Image,
@@ -16,7 +16,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
-import { useAccount, useSignIn } from "../account/AccountProvider";
+import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { HeaderButton } from "../AndroidHeader";
 import { useShowToast } from "../notices/Toast";
 import {
@@ -55,7 +55,7 @@ export function FileViewerScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const signIn = useSignIn();
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const problemText = useProblemText();
   const showToast = useShowToast();
   const workspaceId = data?.workspaceId ?? null;
@@ -156,39 +156,41 @@ export function FileViewerScreen() {
   );
   const actionLabel =
     Platform.OS === "ios" ? workspaceWords.shareFile : workspaceWords.openInAnotherApp;
+  const loaded = state.status === "ready" ? state.loaded : null;
+  const options = useMemo(
+    () => ({
+      title,
+      headerTransparent: false,
+      headerStyle: { backgroundColor: theme.bg },
+      headerShadowVisible: false,
+      headerRight: loaded
+        ? () =>
+            Platform.OS === "android" ? (
+              <HeaderButton
+                icon={ExternalLink}
+                label={actionLabel}
+                onPress={() => void openExternal(loaded)}
+              />
+            ) : (
+              <Pressable
+                onPress={() => void openExternal(loaded)}
+                hitSlop={8}
+                android_ripple={ripple(theme, true)}
+                style={({ pressed }) => [styles.headerBtn, pressOpacity(pressed)]}
+                accessibilityRole="button"
+                accessibilityLabel={actionLabel}
+              >
+                <ShareIcon size={20} color={theme.ink} strokeWidth={2} />
+              </Pressable>
+            )
+        : undefined,
+    }),
+    [title, theme, loaded, actionLabel, openExternal],
+  );
 
   return (
     <View style={[styles.flex, { backgroundColor: theme.bg }]}>
-      <Stack.Screen
-        options={{
-          title,
-          headerTransparent: false,
-          headerStyle: { backgroundColor: theme.bg },
-          headerShadowVisible: false,
-          headerRight:
-            state.status === "ready"
-              ? () =>
-                  Platform.OS === "android" ? (
-                    <HeaderButton
-                      icon={ExternalLink}
-                      label={actionLabel}
-                      onPress={() => void openExternal(state.loaded)}
-                    />
-                  ) : (
-                    <Pressable
-                      onPress={() => void openExternal(state.loaded)}
-                      hitSlop={8}
-                      android_ripple={ripple(theme, true)}
-                      style={({ pressed }) => [styles.headerBtn, pressOpacity(pressed)]}
-                      accessibilityRole="button"
-                      accessibilityLabel={actionLabel}
-                    >
-                      <ShareIcon size={20} color={theme.ink} strokeWidth={2} />
-                    </Pressable>
-                  )
-              : undefined,
-        }}
-      />
+      <Stack.Screen options={options} />
       {state.status === "loading" ? (
         <View style={styles.center}>
           <ActivityIndicator />

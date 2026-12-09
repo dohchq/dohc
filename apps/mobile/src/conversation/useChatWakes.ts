@@ -1,6 +1,6 @@
 import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useAccount } from "../account/AccountProvider";
+import { useAccountStores } from "../account/AccountProvider";
 import type { WakeTarget } from "../server/chatWakes";
 import {
   screenWant,
@@ -37,7 +37,7 @@ export function useChatWakes(
   readonly retries: ReadonlyMap<string, WakeRetry>;
   retryWake(wake: PhoneChatWake): void;
 } {
-  const { wakes, data } = useAccount();
+  const { wakes, data } = useAccountStores();
   const workspaceId = data?.workspaceId ?? null;
   const joined = data?.joined === true;
   const [held] = useState(screenWant);

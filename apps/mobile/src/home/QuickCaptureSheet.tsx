@@ -4,7 +4,7 @@ import { haptics } from "../haptics";
 import { useEffect, useRef, useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput } from "react-native";
 import { TOUCH } from "../touch";
-import { useAccount } from "../account/AccountProvider";
+import { useAccountStores } from "../account/AccountProvider";
 import {
   CAPTURE_MAX_BODY_BYTES,
   capturePayloadBytes,
@@ -21,7 +21,7 @@ export function QuickCaptureSheet(props: {
 }) {
   const { open, draft, onClose } = props;
   const theme = useTheme();
-  const { data, captureQueue } = useAccount();
+  const { data, captureQueue } = useAccountStores();
   const [note, setNote] = useState("");
   const [title, setTitle] = useState("");
   const [link, setLink] = useState("");

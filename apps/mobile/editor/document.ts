@@ -4,8 +4,13 @@ import {
   RECORD_ID_FRONTMATTER_KEY,
   type FieldDefinition,
 } from "@dohc/workspace-contracts/collection";
-import { markdownToYDoc, NoteDoesNotFitError, yDocToMarkdown } from "@dohc/ydoc-projection";
-import { mountLiveBodyEditor } from "@dohc/ydoc-projection/browser-editor";
+import {
+  markdownToYDoc,
+  NoteDoesNotFitError,
+  readNote as readNoteParts,
+  yDocToMarkdown,
+} from "@dohc/ydoc-projection";
+import { mountLiveBodyEditor, renderReadOnlyBody } from "@dohc/ydoc-projection/browser-editor";
 import {
   frontmatterEditsRefused,
   frontmatterValueFlowYaml,
@@ -265,30 +270,68 @@ export function mountDocument(page: PageConfig) {
     onCommand: () => requestAnimationFrame(revealCaret),
   });
   let readOnly: ReturnType<typeof mountLiveBodyEditor> | null = null;
+  // Whether the body shows the note, not its source or nothing: only a note goes live.
+  let showsNote = false;
+  let shownMarkdown = page.markdown;
+  // Where the time to first text goes, reported with "painted": reading the Markdown, drawing the body, then the frame
+  // that shows it.
+  const phases = { parse: 0, mount: 0 };
   const showRead = (markdown: string) => {
-    const app = window as Window & { __dohcCopyMarkdown?: unknown; __dohcSetEditable?: unknown };
+    const app = window as Window & {
+      __dohcCopyMarkdown?: () => void;
+      __dohcSetEditable?: (value: boolean) => void;
+    };
     delete app.__dohcCopyMarkdown;
     delete app.__dohcSetEditable;
     toolbar.detach();
     readOnly?.destroy();
     readOnly = null;
+    showsNote = false;
+    shownMarkdown = markdown;
     body.replaceChildren();
-    const doc = page.large ? null : fittingNote(markdown);
-    if (doc === null) {
+    const started = performance.now();
+    // A page that can't be edited here draws its body without writing it into a Y.Doc or mounting an editor:
+    // readNote keeps a properties-only Y.Doc for fit and frontmatter-edit checks; a live page's editor comes
+    // with its live document (live.ts), and any other's when editing turns on.
+    const drawn = page.large
+      ? null
+      : editable && !page.live
+        ? editorNote(markdown)
+        : readNote(markdown);
+    const parsed = performance.now();
+    phases.parse = parsed - started;
+    if (drawn === null) {
       activeDoc = null;
       activeLive = false;
       renderProperties(null);
       body.append(element("pre", "source", markdown));
+      phases.mount = performance.now() - parsed;
       return;
     }
-    if (!opensFormat(doc)) return refuseFormat();
-    activeDoc = doc;
+    if (!opensFormat(drawn.doc)) return refuseFormat();
+    activeDoc = drawn.doc;
     activeLive = false;
-    renderProperties(doc);
+    showsNote = true;
+    renderProperties(drawn.doc);
+    // The app turns editing off when the page goes read-only (offline, deleted, access ended), and on again. A page
+    // drawn without an editor gets one when editing turns on.
+    app.__dohcSetEditable = (value) => {
+      editable = value;
+      if (editable && !readOnly && !page.live) return showRead(shownMarkdown);
+      readOnly?.refresh();
+      toolbar.refresh();
+    };
+    if (drawn.body) {
+      // Nobody can edit the page while it shows this way, so its Markdown is the text it was read from.
+      app.__dohcCopyMarkdown = () => post("markdown", { markdown: copiedMarkdown(markdown) });
+      renderReadOnlyBody(body, drawn.body, { label: page.title });
+      phases.mount = performance.now() - parsed;
+      return;
+    }
+    const doc = drawn.doc;
     // Copy as Markdown copies the page as it is now, with the person's edits.
-    (window as Window & { __dohcCopyMarkdown?: () => void }).__dohcCopyMarkdown = () =>
-      post("markdown", { markdown: yDocToMarkdown(doc) });
-    const editor = mountLiveBodyEditor(body, {
+    app.__dohcCopyMarkdown = () => post("markdown", { markdown: yDocToMarkdown(doc) });
+    readOnly = mountLiveBodyEditor(body, {
       doc,
       label: page.title,
       canEdit: () => editable,
@@ -298,21 +341,13 @@ export function mountDocument(page: PageConfig) {
         return true;
       },
     });
-    readOnly = editor;
-    if (!page.live) toolbar.attach(editor, () => editable);
-    // The app turns editing off when the page goes read-only (offline, deleted, access ended).
-    (window as Window & { __dohcSetEditable?: (value: boolean) => void }).__dohcSetEditable = (
-      value,
-    ) => {
-      editable = value;
-      editor.refresh();
-      toolbar.refresh();
-    };
+    if (!page.live) toolbar.attach(readOnly, () => editable);
+    phases.mount = performance.now() - parsed;
   };
   showRead(page.markdown);
   (window as Window & { __dohcReplaceRead?: (markdown: string) => void }).__dohcReplaceRead =
     showRead;
-  if (readOnly) {
+  if (showsNote) {
     if (page.live)
       followLive({
         body,
@@ -342,7 +377,21 @@ export function mountDocument(page: PageConfig) {
   revealCaret = keyboard.reveal;
   syncKeyboardLayout = keyboard.syncLayout;
   // First text on screen: after the frame that paints it.
-  requestAnimationFrame(() => setTimeout(() => post("painted", { at: Date.now() }), 0));
+  const drawn = performance.now();
+  requestAnimationFrame(() =>
+    setTimeout(
+      () =>
+        post("painted", {
+          at: Date.now(),
+          phases: {
+            parse: Math.round(phases.parse),
+            mount: Math.round(phases.mount),
+            paint: Math.round(performance.now() - drawn),
+          },
+        }),
+      0,
+    ),
+  );
 }
 
 function typingSummary(samples: readonly number[]) {
@@ -438,11 +487,34 @@ function followCaretAboveKeyboard(toolbar: EditorToolbar) {
   return { reveal, syncLayout };
 }
 
-function fittingNote(markdown: string): Y.Doc | null {
+const READING = { linkSpelling: true, literalPunctuation: true } as const;
+
+/** The note's properties and body to draw read-only, or null for Markdown a note can't hold. */
+function readNote(markdown: string): ReturnType<typeof readNoteParts> | null {
   try {
-    return markdownToYDoc(markdown, { linkSpelling: true, literalPunctuation: true });
+    return readNoteParts(markdown, READING);
   } catch (error) {
     if (error instanceof NoteDoesNotFitError) return null;
     throw error;
+  }
+}
+
+/** The note as a document an editor edits, or null for Markdown a note can't hold. */
+function editorNote(markdown: string): { readonly doc: Y.Doc; readonly body?: undefined } | null {
+  try {
+    return { doc: markdownToYDoc(markdown, READING) };
+  } catch (error) {
+    if (error instanceof NoteDoesNotFitError) return null;
+    throw error;
+  }
+}
+
+/** The Markdown Copy as Markdown gives for a note read from `markdown`, as the editor's document would write it. */
+function copiedMarkdown(markdown: string): string {
+  const doc = markdownToYDoc(markdown, READING);
+  try {
+    return yDocToMarkdown(doc);
+  } finally {
+    doc.destroy();
   }
 }

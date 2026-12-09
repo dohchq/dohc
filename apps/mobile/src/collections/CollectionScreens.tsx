@@ -14,7 +14,7 @@ import {
   Undo2,
   X,
 } from "../icons";
-import { memo, useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   ActivityIndicator,
   AppState,
@@ -28,7 +28,8 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useAccount, useSignIn } from "../account/AccountProvider";
+import { useAccountStores, useSignIn } from "../account/AccountProvider";
+import { useLatest } from "../useLatest";
 import { ProblemLine } from "../account/ProblemLine";
 import { outsideLink } from "../apps/appNavigation";
 import { offerLink } from "../apps/offerLink";
@@ -77,7 +78,7 @@ const nothing = () => () => undefined;
 
 export function CollectionScreen() {
   const { id } = useLocalSearchParams<{ id?: string }>();
-  const { collections } = useAccount();
+  const { collections } = useAccountStores();
   if (!collections || !id) return <ScreenFailure text={collectionWords.collectionFailed} />;
   return (
     <Records key={`${collections.workspaceId}:${id}`} collections={collections} datasetId={id} />
@@ -197,68 +198,80 @@ function Records({
   const sheetOpen =
     creating && Boolean(showCreate && table && newKey && table.createFields.length > 0);
 
-  const title = (
-    <Stack.Screen
-      options={{
-        title: description?.name ?? "",
-        headerTransparent: false,
-        headerStyle: { backgroundColor: theme.bg },
-        headerShadowVisible: false,
-        headerRight:
-          showSort || showCreate
-            ? () => (
-                <View style={styles.headerButtons}>
-                  {showSort ? (
-                    <Pressable
-                      onPress={() => void pickSort()}
-                      hitSlop={8}
-                      android_ripple={ripple(theme, true)}
-                      style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
-                      accessibilityRole="button"
-                      accessibilityLabel={
-                        sortField && view?.sort
-                          ? collectionWords.sortedBy(sortField.name, view.sort.direction === "asc")
-                          : collectionWords.sort
-                      }
-                    >
-                      <ArrowUpDown
-                        size={22}
-                        color={view?.sort ? theme.accent : theme.ink}
-                        strokeWidth={2}
-                      />
-                    </Pressable>
-                  ) : null}
-                  {!showCreate ? null : adding?.state.kind === "saving" && !sheetOpen ? (
-                    <View style={styles.headerButton}>
-                      <ActivityIndicator accessibilityLabel={collectionWords.saving} />
-                    </View>
-                  ) : (
-                    <Pressable
-                      onPress={() =>
-                        table.createFields.length > 0
-                          ? setCreating(true)
-                          : void collections.create().then(added)
-                      }
-                      disabled={
-                        table.createFields.length === 0
-                          ? adding !== undefined
-                          : adding?.state.kind === "saving"
-                      }
-                      hitSlop={8}
-                      android_ripple={ripple(theme, true)}
-                      style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
-                      accessibilityRole="button"
-                      accessibilityLabel={collectionWords.newRecord}
-                    >
-                      <Plus size={24} color={theme.ink} strokeWidth={2} />
-                    </Pressable>
-                  )}
-                </View>
-              )
-            : undefined,
-      }}
-    />
+  const sortLabel =
+    sortField && view?.sort
+      ? collectionWords.sortedBy(sortField.name, view.sort.direction === "asc")
+      : collectionWords.sort;
+  const sorted = Boolean(view?.sort);
+  const savingNew = adding?.state.kind === "saving" && !sheetOpen;
+  const createsWithFields = (table?.createFields.length ?? 0) > 0;
+  const createDisabled = createsWithFields ? adding?.state.kind === "saving" : adding !== undefined;
+  // The header's buttons read the latest render's handlers, so the header is sent again only when what it shows changes.
+  const headerActions = useLatest({
+    pickSort: () => void pickSort(),
+    create: () => (createsWithFields ? setCreating(true) : void collections.create().then(added)),
+  });
+  const heading = description?.name ?? "";
+  const options = useMemo(
+    () => ({
+      title: heading,
+      headerTransparent: false,
+      headerStyle: { backgroundColor: theme.bg },
+      headerShadowVisible: false,
+      headerRight:
+        showSort || showCreate
+          ? () => (
+              <View style={styles.headerButtons}>
+                {showSort ? (
+                  <Pressable
+                    onPress={() => headerActions.current.pickSort()}
+                    hitSlop={8}
+                    android_ripple={ripple(theme, true)}
+                    style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
+                    accessibilityRole="button"
+                    accessibilityLabel={sortLabel}
+                  >
+                    <ArrowUpDown
+                      size={22}
+                      color={sorted ? theme.accent : theme.ink}
+                      strokeWidth={2}
+                    />
+                  </Pressable>
+                ) : null}
+                {!showCreate ? null : savingNew ? (
+                  <View style={styles.headerButton}>
+                    <ActivityIndicator accessibilityLabel={collectionWords.saving} />
+                  </View>
+                ) : (
+                  <Pressable
+                    onPress={() => headerActions.current.create()}
+                    disabled={createDisabled}
+                    hitSlop={8}
+                    android_ripple={ripple(theme, true)}
+                    style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
+                    accessibilityRole="button"
+                    accessibilityLabel={collectionWords.newRecord}
+                  >
+                    <Plus size={24} color={theme.ink} strokeWidth={2} />
+                  </Pressable>
+                )}
+              </View>
+            )
+          : undefined,
+    }),
+    [
+      heading,
+      theme,
+      showSort,
+      showCreate,
+      sortLabel,
+      sorted,
+      savingNew,
+      createDisabled,
+      headerActions,
+    ],
   );
+  const title = <Stack.Screen options={options} />;
   if (!view || !description)
     return (
       <>
@@ -483,7 +496,7 @@ export function RecordScreen() {
   const router = useRouter();
   const navigation = useNavigation();
   const problemText = useProblemText();
-  const { collections } = useAccount();
+  const { collections } = useAccountStores();
   const view = useSyncExternalStore(
     collections?.subscribe ?? nothing,
     useCallback(() => collections?.view() ?? null, [collections]),
@@ -549,49 +562,14 @@ export function RecordScreen() {
       style={{ backgroundColor: theme.bg }}
       contentContainerStyle={[styles.record, { paddingBottom: 48 + insets.bottom }]}
     >
-      <Stack.Screen
-        options={{
-          title,
-          headerTransparent: false,
-          headerStyle: { backgroundColor: theme.bg },
-          headerShadowVisible: false,
-          headerRight:
-            undo || canDelete
-              ? () => (
-                  <View style={styles.headerButtons}>
-                    {undo ? (
-                      <Pressable
-                        onPress={() => collections.undo(key)}
-                        hitSlop={8}
-                        android_ripple={ripple(theme, true)}
-                        style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
-                        accessibilityRole="button"
-                        accessibilityLabel={collectionWords.undoLastEdit}
-                      >
-                        <Undo2 size={22} color={theme.ink} strokeWidth={2} />
-                      </Pressable>
-                    ) : null}
-                    {!canDelete ? null : deleting ? (
-                      <View style={styles.headerButton}>
-                        <ActivityIndicator accessibilityLabel={collectionWords.saving} />
-                      </View>
-                    ) : (
-                      <Pressable
-                        onPress={() => void askDelete()}
-                        disabled={last?.state.kind === "saving"}
-                        hitSlop={8}
-                        android_ripple={ripple(theme, true)}
-                        style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
-                        accessibilityRole="button"
-                        accessibilityLabel={collectionWords.deleteRecord}
-                      >
-                        <Trash2 size={22} color={theme.danger} strokeWidth={2} />
-                      </Pressable>
-                    )}
-                  </View>
-                )
-              : undefined,
-        }}
+      <RecordHeader
+        title={title}
+        undo={undo}
+        canDelete={canDelete}
+        deleting={deleting}
+        deleteBlocked={last?.state.kind === "saving"}
+        onUndo={() => collections.undo(key)}
+        onDelete={askDelete}
       />
       {view.problem ? (
         <ProblemLine
@@ -822,6 +800,74 @@ function FieldValue(props: {
       {shown.text}
     </Text>
   );
+}
+
+/** A record's header. Its buttons read the latest handlers, so it is sent again only when what it shows changes. */
+function RecordHeader({
+  title,
+  undo,
+  canDelete,
+  deleting,
+  deleteBlocked,
+  onUndo,
+  onDelete,
+}: {
+  title: string;
+  undo: boolean;
+  canDelete: boolean;
+  deleting: boolean;
+  deleteBlocked: boolean;
+  onUndo(): void;
+  onDelete(): Promise<void>;
+}) {
+  const theme = useTheme();
+  const headerActions = useLatest({ undo: onUndo, askDelete: onDelete });
+  const options = useMemo(
+    () => ({
+      title,
+      headerTransparent: false,
+      headerStyle: { backgroundColor: theme.bg },
+      headerShadowVisible: false,
+      headerRight:
+        undo || canDelete
+          ? () => (
+              <View style={styles.headerButtons}>
+                {undo ? (
+                  <Pressable
+                    onPress={() => headerActions.current.undo()}
+                    hitSlop={8}
+                    android_ripple={ripple(theme, true)}
+                    style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
+                    accessibilityRole="button"
+                    accessibilityLabel={collectionWords.undoLastEdit}
+                  >
+                    <Undo2 size={22} color={theme.ink} strokeWidth={2} />
+                  </Pressable>
+                ) : null}
+                {!canDelete ? null : deleting ? (
+                  <View style={styles.headerButton}>
+                    <ActivityIndicator accessibilityLabel={collectionWords.saving} />
+                  </View>
+                ) : (
+                  <Pressable
+                    onPress={() => void headerActions.current.askDelete()}
+                    disabled={deleteBlocked}
+                    hitSlop={8}
+                    android_ripple={ripple(theme, true)}
+                    style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
+                    accessibilityRole="button"
+                    accessibilityLabel={collectionWords.deleteRecord}
+                  >
+                    <Trash2 size={22} color={theme.danger} strokeWidth={2} />
+                  </Pressable>
+                )}
+              </View>
+            )
+          : undefined,
+    }),
+    [title, theme, undo, canDelete, deleting, deleteBlocked, headerActions],
+  );
+  return <Stack.Screen options={options} />;
 }
 
 const styles = StyleSheet.create({
