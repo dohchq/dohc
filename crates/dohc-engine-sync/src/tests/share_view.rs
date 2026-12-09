@@ -5887,3 +5887,81 @@ fn share_view_pull_retains_oversized_and_over_budget_prefetched_batches_without_
     assert_eq!(*client2.transport().share_blob_batches.lock().unwrap(), [5]);
     assert_eq!(note_text(&mut engine2), Some(five[4].clone()));
 }
+
+#[test]
+fn share_pull_falls_back_to_relay_when_local_blob_row_is_corrupt() {
+    // Case 1: corrupt row in `blobs` does not abort share replay; the pull
+    // falls back to fetching verified bytes from the relay.
+    let (_scratch, _path, mut engine) = open_store();
+    seed_replication_version(&mut engine, "main", "main");
+    let valid_bytes = b"valid shared markdown body from relay\n".to_vec();
+    let valid_sha = dohc_engine_storage::hex_sha256(&valid_bytes);
+    engine
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "INSERT INTO blobs (sha256,byte_length,text) VALUES (?1,?2,?3)",
+                params![&valid_sha, 11_i64, "corrupt row"],
+            )
+            .map_err(SyncError::persist)?;
+            Ok::<_, SyncError>(())
+        })
+        .expect("seed corrupt local text blob row");
+
+    let client = RelaySyncClient::new(note_share_relay(std::slice::from_ref(&valid_bytes)));
+    let outcome = client
+        .pull_share_view(
+            &mut engine,
+            "ws",
+            "share",
+            &tracked_grant(["docs"]),
+            &NoFaults,
+        )
+        .expect("corrupt local text blob row must fall back to relay fetch");
+    assert_eq!(
+        (outcome.fetched, outcome.applied, outcome.skipped),
+        (1, 1, 0)
+    );
+    assert_eq!(
+        *client.transport().share_blob_calls.lock().unwrap(),
+        [valid_sha],
+        "relay must be fetched once when the local text blob row is corrupt"
+    );
+
+    // Case 2: corrupt row in `binary_blobs` falls back to the relay and writes
+    // the verified text payload into `blobs`.
+    let (_scratch2, _path2, mut engine2) = open_store();
+    seed_replication_version(&mut engine2, "main", "main");
+    let valid_bytes2 = b"valid markdown recovered past corrupt binary row\n".to_vec();
+    let valid_sha2 = dohc_engine_storage::hex_sha256(&valid_bytes2);
+    engine2
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "INSERT INTO binary_blobs (sha256,byte_length,bytes) VALUES (?1,?2,?3)",
+                params![&valid_sha2, 7_i64, b"corrupt".as_slice()],
+            )
+            .map_err(SyncError::persist)?;
+            Ok::<_, SyncError>(())
+        })
+        .expect("seed corrupt local binary blob row");
+
+    let client2 = RelaySyncClient::new(note_share_relay(std::slice::from_ref(&valid_bytes2)));
+    let outcome2 = client2
+        .pull_share_view(
+            &mut engine2,
+            "ws",
+            "share",
+            &tracked_grant(["docs"]),
+            &NoFaults,
+        )
+        .expect("corrupt local binary blob row must fall back to relay fetch");
+    assert_eq!(
+        (outcome2.fetched, outcome2.applied, outcome2.skipped),
+        (1, 1, 0)
+    );
+    assert_eq!(
+        *client2.transport().share_blob_calls.lock().unwrap(),
+        [valid_sha2],
+        "relay must be fetched once when the local binary blob row is corrupt"
+    );
+    assert_eq!(note_text(&mut engine2), Some(valid_bytes2));
+}

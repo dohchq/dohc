@@ -2594,6 +2594,8 @@ fn outbound_gzip_capability_persists_across_transports_and_falls_back_on_415() {
     enum Mode {
         Advertise(String),
         RejectGzip415,
+        RejectGzip400Rollback,
+        Reject400WithAccept,
         NoAcceptHeader,
     }
 
@@ -2617,6 +2619,13 @@ fn outbound_gzip_capability_persists_across_transports_and_falls_back_on_415() {
         let current = server_mode.lock().unwrap().clone();
         if matches!(current, Mode::RejectGzip415) && encoding.as_deref() == Some("gzip") {
             return TestResponse::json(415, json!({"ok": false, "code": "bad_request"}));
+        }
+        if matches!(current, Mode::RejectGzip400Rollback) && encoding.as_deref() == Some("gzip") {
+            return TestResponse::json(400, json!({"ok": false, "code": "bad_request"}));
+        }
+        if matches!(current, Mode::Reject400WithAccept) {
+            return TestResponse::json(400, json!({"ok": false, "code": "bad_request"}))
+                .with_header("accept-encoding", "gzip, zstd");
         }
         let mut response = match (request.method.as_str(), request.path()) {
             ("GET", "/sync/ws/log") => log_page(Vec::new(), 0, false),
@@ -2796,5 +2805,61 @@ fn outbound_gzip_capability_persists_across_transports_and_falls_back_on_415() {
             log[0].encoding, None,
             "2xx without Accept-Encoding must clear cached gzip capability"
         );
+    }
+
+    // Rolled-back relay returning 400 (without Accept-Encoding: gzip) on a
+    // compressed push retries uncompressed once and clears cached capability.
+    *mode.lock().unwrap() = Mode::Advertise("gzip, zstd".to_owned());
+    probe(&transport(&server)).expect("re-learn gzip before 400 rollback");
+    *mode.lock().unwrap() = Mode::RejectGzip400Rollback;
+    seen.lock().unwrap().clear();
+    transport(&server)
+        .push(push_req())
+        .expect("push succeeds via uncompressed retry after 400 without Accept-Encoding");
+    {
+        let log = seen.lock().unwrap();
+        assert_eq!(
+            log.len(),
+            2,
+            "400 without Accept-Encoding must trigger exactly one uncompressed retry"
+        );
+        assert_eq!(log[0].encoding.as_deref(), Some("gzip"));
+        assert_eq!(log[1].encoding, None);
+    }
+    seen.lock().unwrap().clear();
+    transport(&server)
+        .push(push_req())
+        .expect("next fresh push after 400 rollback sends uncompressed immediately");
+    {
+        let log = seen.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].encoding, None);
+    }
+
+    // A genuine 400 from a gzip-capable relay (carrying Accept-Encoding: gzip)
+    // must neither retry nor clear the cached capability.
+    *mode.lock().unwrap() = Mode::Advertise("gzip, zstd".to_owned());
+    probe(&transport(&server)).expect("re-learn gzip before genuine 400");
+    *mode.lock().unwrap() = Mode::Reject400WithAccept;
+    seen.lock().unwrap().clear();
+    assert!(transport(&server).push(push_req()).is_err());
+    {
+        let log = seen.lock().unwrap();
+        assert_eq!(
+            log.len(),
+            1,
+            "400 carrying Accept-Encoding: gzip must not retry uncompressed"
+        );
+        assert_eq!(log[0].encoding.as_deref(), Some("gzip"));
+    }
+    *mode.lock().unwrap() = Mode::Advertise("gzip, zstd".to_owned());
+    seen.lock().unwrap().clear();
+    transport(&server)
+        .push(push_req())
+        .expect("cached gzip capability survives a genuine 400");
+    {
+        let log = seen.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].encoding.as_deref(), Some("gzip"));
     }
 }

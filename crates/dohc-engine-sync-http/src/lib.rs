@@ -701,7 +701,10 @@ impl HttpRelayTransport {
                 .header("content-type", content_type)
                 .header("content-encoding", "gzip")
                 .send(gzipped.as_slice())?;
-            if response.status().as_u16() != 415 {
+            let status = response.status().as_u16();
+            let unsupported_encoding =
+                status == 415 || (status == 400 && !response_accepts_gzip(response.headers()));
+            if !unsupported_encoding {
                 return Ok(response);
             }
             record_relay_accepts_gzip(&self.endpoint_key, &self.relay_accepts_gzip_request, false);

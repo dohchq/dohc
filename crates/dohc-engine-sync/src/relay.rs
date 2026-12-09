@@ -8354,10 +8354,16 @@ fn local_share_blob_bytes(
     } else {
         [BlobKind::Text, BlobKind::Ydoc]
     };
-    kinds
-        .into_iter()
-        .find_map(|kind| local_blob_bytes(store, sha256, kind).transpose())
-        .transpose()
+    for kind in kinds {
+        match local_blob_bytes(store, sha256, kind) {
+            Ok(Some(bytes)) => return Ok(Some(bytes)),
+            // A corrupt local cache row must not abort share replay when the
+            // relay still holds valid bytes for the same SHA-256.
+            Ok(None) | Err(RelayError::BlobInvalid) => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
 }
 
 fn has_local_share_blob(store: &EngineStore, sha256: &str) -> Result<bool, RelayError> {
