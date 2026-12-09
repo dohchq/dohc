@@ -158,7 +158,7 @@ test("@dataset-recovery owner exports and restores records, files, history, and 
       "Choose which computer keeps these CollectionsUse this computer",
     );
     await expect(
-      collections.getByRole("button", { name: "Collections actions", exact: true }),
+      restored.getByRole("button", { name: "Collections actions", exact: true }),
     ).toHaveCount(0);
     const missing = (...path: string[]) =>
       lstat(join(target.rootPath, ...path)).then(
@@ -168,14 +168,14 @@ test("@dataset-recovery owner exports and restores records, files, history, and 
     expect(await missing(".dohc", "local", "datasets", "state.sqlite")).toBe(true);
     expect(await missing(".dohc", "datasets")).toBe(true);
     await collections.getByRole("button", { name: "Use this computer", exact: true }).click();
-    await expect(collections.getByTestId("collections-refusal")).toBeHidden();
+    await expect(restored.getByTestId("collections-refusal")).toBeHidden();
     expect(
       await dataset(restored, { action: "list", workspaceId, includeArchived: true }),
     ).toMatchObject({ kind: "list", datasets: [] });
     await restoredDesktop.app.evaluate(({ dialog }, filePath) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
     }, archivePath);
-    await collections.getByRole("button", { name: "Collections actions", exact: true }).click();
+    await restored.getByRole("button", { name: "Collections actions", exact: true }).click();
     await restored
       .getByRole("menuitem", { name: "Restore from recovery file…", exact: true })
       .click();

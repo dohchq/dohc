@@ -136,13 +136,9 @@ export function AppMarks({ app }: { app: SitePackageInfo }) {
 export interface ExplorerApps extends WorkspaceApps {
   // Apps pinned to the sidebar in this workspace, by folder.
   pinnedApps: readonly string[];
-  // Resolved titles for pinned apps so Pinned shows immediately before listSites settles.
+  // Resolved titles for pinned apps so Apps shows immediately before listSites settles.
   pinnedAppDetails?: readonly PinnedApp[];
   onSetPinned: (appRoot: string, pinned: boolean) => void;
-  // A request to show the Apps: the first App folder in the tree takes
-  // focus, then onRevealed clears the request.
-  reveal?: boolean;
-  onRevealed?: () => void;
   onNewApp?: (() => void) | undefined;
   onAddWorkshopIsland?: (() => void) | undefined;
 }

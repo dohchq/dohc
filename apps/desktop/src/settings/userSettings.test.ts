@@ -633,12 +633,9 @@ describe("desktop user settings store", () => {
       source: "stored",
     });
 
-    await writeFile(
-      path,
-      JSON.stringify({ ...settings, chats: { openIn: "side-pane", width: 400 } }),
-    );
+    await writeFile(path, JSON.stringify({ ...settings, chats: { openIn: "tab", width: 400 } }));
     expect(await readUserSettingsFile(root)).toMatchObject({
-      settings: { chats: { openIn: "side-pane" } },
+      settings: { chats: { openIn: "tab" } },
       source: "stored",
       ignored: [{ key: "chats.width", reason: "unknown" }],
     });

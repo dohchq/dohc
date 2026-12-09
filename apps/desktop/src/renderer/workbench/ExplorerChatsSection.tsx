@@ -1,14 +1,5 @@
-import {
-  ChevronDown,
-  ChevronRight,
-  Dot,
-  Hash,
-  PanelRight,
-  PanelsTopLeft,
-  Square,
-  UserRound,
-} from "lucide-react";
-import { useId, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { Dot, Hash, PanelRight, PanelsTopLeft, Plus, Square, UserRound } from "lucide-react";
+import { useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { archivedChatsFor, hiddenChatsFor } from "../../settings/archivedChats";
 import type { DesktopUserSettings } from "../../settings/userSettings";
 import type { ChatUnreadSnapshot } from "../shell/chatUnread";
@@ -23,15 +14,15 @@ import {
   type ActiveChatFilter,
   type SettingsAgent,
 } from "./agentChat";
-import { NavRow } from "./ChatNavRow";
+import { NavRow, SectionActionButton } from "./ChatNavRow";
 import { UnreadPill } from "./ChatsControls";
 import type { ChatsNav } from "./ChatsView";
 import { directPersonName, useDirectConversations } from "./directConversations";
-import { CHATS_TAB_PATH } from "./workbenchState";
 
 export interface ExplorerChatsSectionProps {
   workspaceId: string;
   chatsEnabled: boolean;
+  unavailableCopy?: string;
   chats: ChatUnreadSnapshot["chats"];
   userSettings?: DesktopUserSettings | null;
   agentFilter: Omit<ActiveChatFilter, "settingsAgents"> & {
@@ -45,13 +36,24 @@ export interface ExplorerChatsSectionProps {
   onOpenInTab?: (nav: ChatsNav) => void;
   onOpenBeside?: (nav: ChatsNav) => void;
   onOpenAllChats: () => void;
+  onNewGroup?: () => void;
+  onAddAgent?: () => void;
 }
 
 type ChatDestination = Extract<ChatsNav, { level: "channel" | "direct" }>;
 type Row = { nav: ChatDestination; title: string; unread: number; running?: boolean };
 
 export function ExplorerChatsSection(props: ExplorerChatsSectionProps) {
-  if (!props.chatsEnabled) return null;
+  if (!props.chatsEnabled) {
+    return props.unavailableCopy ? (
+      <div
+        data-testid="chats-off"
+        className="flex min-h-0 flex-1 items-center justify-center px-4 text-center text-sm text-muted"
+      >
+        {props.unavailableCopy}
+      </div>
+    ) : null;
+  }
   return <ExplorerChatsSectionBody {...props} />;
 }
 
@@ -59,16 +61,15 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
   const { workspaceId, agentFilter, activeChatPath, activeSidePanePath, onOpenAllChats } = props;
   const openInTab = props.onOpenInTab ?? props.onOpenChat;
   const { state } = useDirectConversations();
-  const listId = useId();
-  const [expanded, setExpanded] = useState(false);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [menu, setMenu] = useState<{
     path: string;
     at: { x: number; y: number };
     fromKeyboard: boolean;
   } | null>(null);
-  const order = useRef<{ workspaceId: string; expanded: boolean; paths: string[] }>(null);
+  const order = useRef<{ workspaceId: string; paths: string[] }>(null);
   const excluded = new Set([
     ...archivedChatsFor(props.userSettings, workspaceId),
     ...hiddenChatsFor(props.userSettings, workspaceId),
@@ -115,27 +116,16 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
   const byPath = new Map(rows.map((row) => [chatEditorPath(row.nav), row]));
   const visible = new Map<string, Row>();
   const previous = order.current;
-  const sameList = previous?.workspaceId === workspaceId && previous.expanded === expanded;
-  if (sameList && (hovered || focused)) {
+  if (previous?.workspaceId === workspaceId && (hovered || focused)) {
     for (const path of previous.paths) {
       const row = byPath.get(path);
       if (row) visible.set(path, row);
     }
   }
-  for (const [path, row] of byPath) {
-    if (
-      expanded ||
-      row.unread > 0 ||
-      row.running ||
-      path === activeChatPath ||
-      path === activeSidePanePath
-    )
-      visible.set(path, row);
-  }
+  for (const [path, row] of byPath) visible.set(path, row);
   useLayoutEffect(() => {
-    order.current = { workspaceId, expanded, paths: [...visible.keys()] };
+    order.current = { workspaceId, paths: [...visible.keys()] };
   });
-  const Chevron = expanded ? ChevronDown : ChevronRight;
   const buttonClass = `dohc-focus-row flex h-6 items-center gap-1.5 rounded px-1.5 text-left transition-colors ${ROW_PRESS} hover:bg-hover`;
   const openAll = (event: MouseEvent) => {
     event.preventDefault();
@@ -161,10 +151,29 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
       });
     }
   }
+  const createItems: MenuEntry[] = [];
+  if (props.onNewGroup) {
+    createItems.push({
+      id: "new-group",
+      label: "New Group",
+      testId: "explorer-chats-new-group",
+      icon: <Hash size={14} aria-hidden />,
+      onSelect: props.onNewGroup,
+    });
+  }
+  if (props.onAddAgent) {
+    createItems.push({
+      id: "add-agent",
+      label: "Add an agent",
+      testId: "explorer-chats-add-agent",
+      icon: <AgentGlyph size={14} aria-hidden />,
+      onSelect: props.onAddAgent,
+    });
+  }
   return (
     <section
       aria-label="Chats"
-      className="shrink-0 px-1 pt-1"
+      className="flex min-h-0 flex-1 flex-col px-1 pt-1"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocus={() => setFocused(true)}
@@ -172,21 +181,62 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
         if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
       }}
     >
-      <div className="flex items-center gap-1 text-[12px]">
+      <div className="group flex h-6 shrink-0 items-center justify-end gap-0.5 text-[12px]">
         <button
           type="button"
-          className={`${buttonClass} flex-1 font-medium text-ink`}
-          aria-expanded={expanded}
-          aria-controls={listId}
-          onClick={() => setExpanded(!expanded)}
+          data-testid="chats-open-tab"
+          title="Open Chats in tab"
+          className={`${buttonClass} mr-auto text-muted hover:text-ink`}
+          {...allActions}
         >
-          <Chevron size={13} aria-hidden /> Chats
+          All chats
         </button>
-        <button type="button" className={buttonClass} {...allActions}>
-          All
-        </button>
+        {createItems.length > 1 ? (
+          <Menu
+            label="Start a chat"
+            items={createItems}
+            open={createMenuOpen}
+            onOpenChange={setCreateMenuOpen}
+            width={200}
+            menuTestId="explorer-chats-add-menu"
+            trigger={(trigger) => (
+              <button
+                ref={trigger.ref}
+                type="button"
+                data-testid="explorer-chats-add"
+                aria-label="New chat"
+                title="New chat"
+                aria-haspopup={trigger["aria-haspopup"]}
+                aria-expanded={trigger["aria-expanded"]}
+                onClick={trigger.onClick}
+                className="grid size-6 shrink-0 place-items-center rounded text-subtle group-hover:text-muted hover:bg-hover hover:text-ink"
+              >
+                <Plus size={13} aria-hidden />
+              </button>
+            )}
+          />
+        ) : createItems.length === 1 && props.onNewGroup ? (
+          <SectionActionButton
+            testId="explorer-chats-add"
+            label="New Group"
+            onClick={props.onNewGroup}
+          >
+            <Plus size={13} aria-hidden />
+          </SectionActionButton>
+        ) : createItems.length === 1 && props.onAddAgent ? (
+          <SectionActionButton
+            testId="explorer-chats-add"
+            label="Add an agent"
+            onClick={props.onAddAgent}
+          >
+            <Plus size={13} aria-hidden />
+          </SectionActionButton>
+        ) : null}
       </div>
-      <div id={listId} className="max-h-[168px] overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
+        {visible.size === 0 ? (
+          <p className="m-0 px-2 py-2 text-[12px] leading-4 text-muted">No chats yet.</p>
+        ) : null}
         {[...visible].map(([path, row]) => {
           const group = row.nav.level === "channel" && row.nav.channel.kind === "channel";
           const Icon = row.nav.level === "direct" ? UserRound : group ? Hash : AgentGlyph;
@@ -216,11 +266,6 @@ function ExplorerChatsSectionBody(props: ExplorerChatsSectionProps) {
             />
           );
         })}
-        {expanded && (
-          <a href={CHATS_TAB_PATH} className={buttonClass} {...allActions}>
-            Open full Chats
-          </a>
-        )}
       </div>
       {menu && menuRow ? (
         <Menu

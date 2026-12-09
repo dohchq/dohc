@@ -869,6 +869,7 @@ export function registerChatsIpcHandlers<
           ...(channel.agentId !== undefined ? { agentId: channel.agentId } : {}),
           unreadCount: channel.unreadCount,
           title: channel.name,
+          ...(channel.folderPath !== undefined ? { folderPath: channel.folderPath } : {}),
           ...(channel.id === activeChannelId ? { activeRun: true } : {}),
         })),
     });

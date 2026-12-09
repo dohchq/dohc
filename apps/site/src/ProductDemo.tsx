@@ -24,6 +24,7 @@ import { PageIdentity } from "../../desktop/src/renderer/PageIdentity";
 import { PropertiesPanel } from "../../desktop/src/renderer/PropertiesPanel";
 import { QuickOpenPalette } from "../../desktop/src/renderer/QuickOpenPalette";
 import { Titlebar } from "../../desktop/src/renderer/Titlebar";
+import { ActivityBar } from "../../desktop/src/renderer/workbench/ActivityBar";
 import { DeleteCollectionRecordDialog } from "../../desktop/src/renderer/DeleteCollectionRecordDialog";
 import { TransactionalCollectionPage } from "../../desktop/src/renderer/TransactionalCollectionPage";
 import { Menu, MENU_SEPARATOR, type MenuEntry } from "../../desktop/src/renderer/ui/Menu";
@@ -52,8 +53,6 @@ import { EditorGroupFrame } from "../../desktop/src/renderer/workbench/tabRowAct
 import {
   CHATS_TAB_PATH,
   GRAPH_TAB_PATH,
-  HISTORY_TAB_PATH,
-  HOME_TAB_PATH,
   parseTab,
   siteTabPath,
   transactionalCollectionTabPath,
@@ -135,8 +134,6 @@ const TAB_LABELS: ReadonlyMap<string, string> = new Map([
   ),
   [GRAPH_TAB_PATH, "Graph"],
   [CHATS_TAB_PATH, "Chats"],
-  [HISTORY_TAB_PATH, "History"],
-  [HOME_TAB_PATH, "Home"],
 ]);
 // Files the visitor reads but does not edit, with their text. A Collection's
 // dataset.json opens as the Collection.
@@ -160,13 +157,12 @@ type DemoTab =
   | { kind: "source"; text: string }
   | { kind: "app"; app: DemoApp }
   | { kind: "collection"; collection: DemoCollection }
-  | { kind: "graph" | "chats" | "history" | "home" };
+  | { kind: "graph" | "chats" };
 
 // What a tab shows, or null for one the demo cannot open.
 function demoTab(path: string): DemoTab | null {
   const tab = parseTab(path);
-  if (tab.kind === "graph" || tab.kind === "history" || tab.kind === "home")
-    return { kind: tab.kind };
+  if (tab.kind === "graph") return { kind: tab.kind };
   if (path === CHATS_TAB_PATH) return { kind: "chats" };
   if (tab.kind === "site") {
     const app = DEMO_APPS.find((each) => each.root === tab.siteRoot);
@@ -294,8 +290,7 @@ function ProductDemoWindow() {
   });
   const [recentPaths, setRecentPaths] = useState<string[]>([]);
   const [palette, setPalette] = useState<"commands" | "quick-open" | null>(null);
-  const [selectedPanel, setActivePanel] = useState<Exclude<DemoPanelId, "graph">>("explorer");
-  const activePanel = phone || selectedPanel === "search" ? selectedPanel : "explorer";
+  const [activePanel, setActivePanel] = useState<Exclude<DemoPanelId, "graph">>("explorer");
   const [sidebarVisible, setSidebarVisible] = useState(() => !phoneWidth());
   const [pinnedPages, setPinnedPages] = useState<string[]>(DEMO_PINNED_PAGES);
   const [pinnedApps, setPinnedApps] = useState<string[]>(() => DEMO_APPS.map((app) => app.root));
@@ -912,11 +907,10 @@ function ProductDemoWindow() {
     setSidebarVisible(true);
   }, []);
 
-  const toggleSearch = useCallback(() => {
-    setActivePanel((current) => (current === "search" ? "explorer" : "search"));
+  const showHistory = useCallback(() => {
+    setActivePanel("history");
+    setSidebarVisible(true);
   }, []);
-
-  const openHistory = useCallback(() => openDocument(HISTORY_TAB_PATH), [openDocument]);
 
   const selectPanel = useCallback(
     (next: Exclude<DemoPanelId, "graph">) => {
@@ -974,14 +968,14 @@ function ProductDemoWindow() {
       command("show-search", showSearch),
       command("show-chats", () => showChats(null)),
       command("show-graph", () => openDocument(GRAPH_TAB_PATH)),
-      command("show-history", openHistory),
+      command("show-history", showHistory),
     ];
   }, [
     activeTab,
     closeTab,
     createDocument,
     openDocument,
-    openHistory,
+    showHistory,
     openTabs.length,
     pageOpen,
     showChats,
@@ -1293,8 +1287,6 @@ function ProductDemoWindow() {
     );
   } else if (activeView?.kind === "chats") {
     view = phone && sidebarVisible && activePanel === "chats" ? null : chatsView;
-  } else if (activeView?.kind === "history") {
-    view = historyView;
   } else if (activeView?.kind === "graph") {
     view = (
       <div className="flex min-h-0 flex-1 flex-col">
@@ -1325,12 +1317,11 @@ function ProductDemoWindow() {
   const notices = (
     <NoticeCenter
       workspaceId={WORKSPACE_ID}
-      host={phone ? "rail" : "titlebar"}
-      portal={false}
+      host="rail"
       syncStatus={null}
       activeAgentRun={null}
       conflictSummaries={[]}
-      onOpenHistory={openHistory}
+      onOpenHistory={showHistory}
       onOpenSettings={openSettings}
       onOpenConflicts={() => undefined}
       onRefreshShareView={() => undefined}
@@ -1369,8 +1360,6 @@ function ProductDemoWindow() {
           )
         }
         primarySidebar={{ visible: sidebarVisible, onToggle: toggleSidebar }}
-        notices={phone ? undefined : notices}
-        onOpenSettings={phone ? undefined : openSettings}
       />
       <span
         className="demo-window-controls"
@@ -1387,6 +1376,20 @@ function ProductDemoWindow() {
           <PendingSendsProvider workspaceId={WORKSPACE_ID}>
             <PendingSendNotices />
             <div className="demo-workbench">
+              {!phone ? (
+                <ActivityBar
+                  activeView={activePanel}
+                  sidebarVisible={sidebarVisible}
+                  graphActive={activeTab === GRAPH_TAB_PATH}
+                  showSharing={false}
+                  onSelectView={(view) => {
+                    if (view !== "sharing") selectPanel(view);
+                  }}
+                  onOpenGraph={() => openDocument(GRAPH_TAB_PATH)}
+                  onOpenSettings={openSettings}
+                  notices={notices}
+                />
+              ) : null}
               <DemoSidebar
                 activePanel={activePanel}
                 visible={sidebarVisible}
@@ -1401,9 +1404,8 @@ function ProductDemoWindow() {
                 onTogglePinnedPage={togglePinnedPage}
                 onSetAppPinned={setAppPinned}
                 onNewCollection={newCollection}
+                onShowFiles={showFiles}
                 onOpenDocument={openDocument}
-                onOpenHome={() => openDocument(HOME_TAB_PATH)}
-                onOpenHistory={openHistory}
                 onOpenBeside={createGroupRight}
                 onUnpin={(pin) => {
                   const tab = parseTab(pin);
@@ -1411,10 +1413,7 @@ function ProductDemoWindow() {
                     setAppPinned(tab.siteRoot, false);
                   else setPinnedPages((current) => current.filter((path) => path !== pin));
                 }}
-                onShowFiles={showFiles}
-                onToggleSearch={toggleSearch}
-                chatsSection={phone ? null : chatsSection}
-                chatsView={chatsView}
+                chatsView={phone ? chatsView : chatsSection}
                 historyView={historyView}
                 onOpenTabsChange={setOpenTabs}
                 onCreateDocument={createDocument}

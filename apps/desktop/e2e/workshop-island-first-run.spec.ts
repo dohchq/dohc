@@ -370,7 +370,7 @@ for (const theme of ["light", "dark"] as const) {
       await page.evaluate((value) => {
         document.documentElement.dataset.theme = value;
       }, theme);
-      const actions = page.getByRole("button", { name: "Workspace actions" });
+      const actions = page.getByRole("button", { name: "Apps actions" });
       await actions.click();
       const add = page.getByRole("menuitem", { name: "Add Workshop Island" });
       await expect(add).toBeVisible();
@@ -409,7 +409,7 @@ test("Add Workshop Island again, after its folder is gone, opens Review app: the
     await trustOpenWorkspace(desktop);
     await openExplorerView(page);
     const add = async () => {
-      const actions = page.getByRole("button", { name: "Workspace actions" });
+      const actions = page.getByRole("button", { name: "Apps actions" });
       await expect(actions).toBeVisible({ timeout: 30_000 });
       await actions.click();
       await page.getByRole("menuitem", { name: "Add Workshop Island" }).click();

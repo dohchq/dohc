@@ -103,8 +103,32 @@ it("saves the record a tab shows open, the panel's width, and that the panel clo
   await waitFor(() => expect(saved()?.openRecords).toEqual({}));
 });
 
-it("suppresses the rightmost Collection right panel while About is open, and closes About when the panel opens", async () => {
-  const { saved } = collectionShell({ ...withTab, aboutVisible: true });
+it("does not hide an open Collection record behind an empty About pane, and suppresses the record panel once About has a subject", async () => {
+  const { saved } = collectionShell({
+    ...withTab,
+    openRecords: { [budgetTab]: "7" },
+    aboutVisible: true,
+  });
+  // Empty About (Collection tab focused, no side-pane chat) yields to the open record.
+  expect((await screen.findByRole("status", { name: "Panel suppressed" })).textContent).toBe("no");
+  expect(screen.queryByTestId("about-rail")).toBeNull();
+
+  // In a split where the focused left group holds a file, About has a real subject and
+  // suppresses the rightmost Collection's right panel until the user reveals it.
+  fireEvent.click(screen.getByRole("button", { name: "Close the record" }));
+  await waitFor(() => expect(saved()?.openRecords).toEqual({}));
+});
+
+it("suppresses a rightmost Collection beside About when another split group focuses a file, and closes About when the record panel opens", async () => {
+  const { saved } = collectionShell({
+    ...STORED_STATE,
+    aboutVisible: true,
+    activeEditorGroup: "left",
+    editorGroups: [
+      { id: "left", tabs: ["b.md"], activeTab: "b.md", size: 0.5 },
+      { id: "right", tabs: [budgetTab], activeTab: budgetTab, size: 0.5 },
+    ],
+  });
   expect((await screen.findByRole("status", { name: "Panel suppressed" })).textContent).toBe("yes");
   fireEvent.click(screen.getByRole("button", { name: "Reveal right panel" }));
   await waitFor(() => {
@@ -113,7 +137,7 @@ it("suppresses the rightmost Collection right panel while About is open, and clo
   });
 });
 
-it("keeps a left split group's Collection unsuppressed beside About until closing the right group makes it rightmost", async () => {
+it("keeps a left split group's Collection unsuppressed beside About, and stays unsuppressed when closing the right file leaves About empty", async () => {
   collectionShell({
     ...STORED_STATE,
     aboutVisible: true,
@@ -126,6 +150,6 @@ it("keeps a left split group's Collection unsuppressed beside About until closin
   expect((await screen.findByRole("status", { name: "Panel suppressed" })).textContent).toBe("no");
   fireEvent.click(screen.getByRole("button", { name: "Close b" }));
   await waitFor(() =>
-    expect(screen.getByRole("status", { name: "Panel suppressed" }).textContent).toBe("yes"),
+    expect(screen.getByRole("status", { name: "Panel suppressed" }).textContent).toBe("no"),
   );
 });

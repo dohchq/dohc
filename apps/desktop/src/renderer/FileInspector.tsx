@@ -340,6 +340,9 @@ type FileInspectorProps = {
   // Threaded to the engine editor so a version switch re-binds it to the new
   // version's Y.Doc lineage. Distinct from refreshKey, which also bumps on
   // ordinary history growth (which must not reopen the live engine session).
+  // The active workspace version id (null on Main) so provenance Access reads
+  // ask about the viewed version rather than defaulting to Main.
+  versionId?: string | null;
   engineVersionKey?: number;
   // Signed-in collaboration for owner workspaces. Read-only shared views do
   // not open an engine session and never bind drawing presence.
@@ -1030,6 +1033,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
                 <PageProvenanceStrip
                   workspaceId={props.workspaceId}
                   path={props.path}
+                  versionId={props.versionId}
                   engineObjectId={engine.objectId}
                   historyEnabled={props.historyEnabled ?? false}
                   accessEnabled={props.accessEnabled ?? false}
