@@ -12899,8 +12899,6 @@ function WorkspaceShell(props: {
                           />
                         ) : null}
                         {settingsSection ? (
-                          // A finished pop keeps no transform, so an agent row's fixed ⋯ menu
-                          // places itself against the window. `!` outranks the unlayered class.
                           <Overlay
                             onClose={closeSettings}
                             // A dialog opened from Settings dims the window once, not twice.
@@ -12908,9 +12906,6 @@ function WorkspaceShell(props: {
                               !cloudOpen &&
                               !(liveDocumentsWorkspaceId === workspaceId && !shareView)
                             }
-                            panelProps={{
-                              className: "dohc-pop-in [animation-fill-mode:backwards]!",
-                            }}
                           >
                             <LazyDesktopSettings
                               onMessageMember={(memberId) => {

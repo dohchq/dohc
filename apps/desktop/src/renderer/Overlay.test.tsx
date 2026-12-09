@@ -268,9 +268,8 @@ describe("Overlay", () => {
     expect(onCloseOuter).toHaveBeenCalledTimes(1);
   });
 
-  // A finished pop-in keeps a transform on the outer panel, so the inner
-  // backdrop covers only that panel and a press beside it lands on the outer
-  // backdrop. It still closes only the inner dialog, and not while it is busy.
+  // An outer panel that holds a transform makes the inner backdrop cover only
+  // that panel, so a press beside it lands on the outer backdrop. It still closes only the inner dialog, and not while it is busy.
   it("gives a press on the outer backdrop to the nested overlay on top", () => {
     const onCloseOuter = vi.fn();
     const onCloseInner = vi.fn();

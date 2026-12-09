@@ -167,7 +167,7 @@ function buildCalloutHeader(
   );
 
   const typeMenu = document.createElement("div");
-  typeMenu.className = "dohc-callout-type-menu";
+  typeMenu.className = "dohc-callout-type-menu dohc-popover";
   typeMenu.setAttribute("role", "listbox");
   typeMenu.setAttribute("aria-label", "Callout type");
   typeMenu.hidden = true;

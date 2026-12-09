@@ -39,6 +39,7 @@
     56px,
     (3 + var(--dohc-editor-number-suffix)) * 0.6 * var(--dohc-editor-font-size) + 32px
   );
+  --dohc-editor-measure: 720px;
 
   --dohc-bg: #faf9f5;
   --dohc-panel: #f3f1ea;
@@ -353,8 +354,7 @@ table {
     0 20px 48px rgba(28, 27, 24, 0.07);
 }
 
-[data-theme='dark'] :is(.dohc-popover, .dohc-bubble-menu, .dohc-link-menu, .dohc-find-replace,
-  .dohc-page-identity__picker, .dohc-callout-type-menu) {
+[data-theme='dark'] .dohc-popover {
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--dohc-ink) 10%, transparent),
     0 1px 2px rgba(0, 0, 0, 0.3),
@@ -381,10 +381,6 @@ table {
   from {
     opacity: 0;
     transform: translateY(3px) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
   }
 }
 
@@ -671,7 +667,6 @@ body {
 .dohc-tiptap-editor,
 .dohc-readable-text,
 .dohc-notion-editor {
-  --dohc-editor-measure: 720px;
   /* How far framed blocks (code, tables, callouts, mermaid previews) extend
    * past the text column on each side. Their inner horizontal padding equals
    * this inset (minus their border), which lands the text inside them back on
@@ -1396,7 +1391,6 @@ body {
   border-radius: 8px;
   background: var(--dohc-panel);
   color: var(--dohc-ink);
-  box-shadow: 0 8px 24px rgba(28, 27, 24, 0.18);
   opacity: 0.92;
   pointer-events: none;
 }
@@ -1523,9 +1517,6 @@ body {
   border: 1px solid var(--dohc-line);
   border-radius: 8px;
   background: var(--dohc-panel);
-  box-shadow:
-    0 1px 2px rgba(28, 27, 24, 0.05),
-    0 8px 24px rgba(28, 27, 24, 0.12);
   animation: dohc-pop-in var(--dohc-duration-enter) var(--dohc-ease-settle) both;
 }
 
@@ -1778,9 +1769,6 @@ body {
   border: 1px solid var(--dohc-line);
   border-radius: 8px;
   background: var(--dohc-panel);
-  box-shadow:
-    0 1px 2px rgba(28, 27, 24, 0.05),
-    0 8px 24px rgba(28, 27, 24, 0.12);
   animation: dohc-pop-in var(--dohc-duration-enter) var(--dohc-ease-settle) both;
 }
 
@@ -1901,9 +1889,6 @@ body {
   background: var(--dohc-panel);
   padding: 6px;
   pointer-events: auto;
-  box-shadow:
-    0 1px 2px rgba(28, 27, 24, 0.05),
-    0 8px 24px rgba(28, 27, 24, 0.12);
 }
 
 .dohc-editor-presence ~ .dohc-find-replace-anchor .dohc-find-replace {
@@ -2210,7 +2195,6 @@ body {
   background: var(--dohc-panel);
   padding: 6px 9px;
   color: var(--dohc-ink);
-  box-shadow: 0 5px 16px rgba(28, 27, 24, 0.16);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
@@ -2694,7 +2678,7 @@ body {
 }
 
 .dohc-page-identity__inner {
-  max-width: 720px;
+  max-width: var(--dohc-editor-measure);
   margin: 0 auto;
 }
 
@@ -2725,9 +2709,6 @@ body {
   border-radius: 10px;
   background: var(--dohc-panel);
   padding: 8px;
-  box-shadow:
-    0 1px 2px rgba(28, 27, 24, 0.05),
-    0 8px 24px rgba(28, 27, 24, 0.12);
 }
 
 .dohc-page-identity__picker-grid {
@@ -2953,9 +2934,6 @@ body {
   border: 1px solid var(--dohc-line);
   border-radius: 8px;
   background: var(--dohc-panel);
-  box-shadow:
-    0 1px 2px rgba(28, 27, 24, 0.05),
-    0 8px 24px rgba(28, 27, 24, 0.12);
 }
 .dohc-callout-type-menu[hidden] {
   display: none;
