@@ -1468,7 +1468,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_set_record_fields",
     {
       description:
-        'Set fields on a Document Collection record, or on any page, as the agent, e.g. fields: {"status": "done"}. A Data Collection changes only through its operations (dohc_dataset invoke). The change lands in the record\'s live frontmatter, open desktop views update, and record history attributes it to the agent.',
+        'Set fields on a Document Collection record, or on any page, as the agent, e.g. fields: {"status": "done"}. A Data Collection changes only through its operations: dohc_dataset invoke, or dohc_collection_access invoke in a workspace you joined. The change lands in the record\'s live frontmatter, open desktop views update, and record history attributes it to the agent.',
       inputSchema: {
         recordPath: z.string().min(1).max(4096),
         fields: z.record(z.string().min(1).max(200), z.unknown()),

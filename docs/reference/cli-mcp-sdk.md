@@ -188,7 +188,7 @@ Returns `{ ok: true, recordId, recordPath, kept? } | { ok: false, reason, partia
 
 ### `dohc_set_record_fields`
 
-Set fields on a Document Collection record, or on any page, as the agent, e.g. fields: {"status": "done"}. A Data Collection changes only through its operations (dohc_dataset invoke). The change lands in the record's live frontmatter, open desktop views update, and record history attributes it to the agent.
+Set fields on a Document Collection record, or on any page, as the agent, e.g. fields: {"status": "done"}. A Data Collection changes only through its operations: dohc_dataset invoke, or dohc_collection_access invoke in a workspace you joined. The change lands in the record's live frontmatter, open desktop views update, and record history attributes it to the agent.
 
 Changes the workspace, so a shared view does not offer it.
 
