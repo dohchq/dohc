@@ -266,7 +266,7 @@ export async function fetchShareViewReach(input: {
 }): Promise<ListedReach> {
   const response = await shareFetch(
     input.relay,
-    `/sync/shares/${encodeURIComponent(input.shareId)}/log?since=0&limit=1`,
+    `/sync/shares/${encodeURIComponent(input.shareId)}/log?since=0&limit=1&includeReferences=false`,
     { signal: input.signal },
   );
   const body: unknown = await response.json();
@@ -293,7 +293,7 @@ export async function probeShareViewLog(input: {
   // including group shares. Only shared-channel pulls pass a channel filter.
   const response = await shareFetch(
     input.relay,
-    `/sync/shares/${encodeURIComponent(input.shareId)}/log?since=${input.since}&scan=page${input.hold ? `&hold=${input.hold}` : ""}${input.level ? `&level=${input.level}` : ""}`,
+    `/sync/shares/${encodeURIComponent(input.shareId)}/log?since=${input.since}&scan=page&includeReferences=false${input.hold ? `&hold=${input.hold}` : ""}${input.level ? `&level=${input.level}` : ""}`,
     { signal: input.signal },
   );
   const body: unknown = await response.json();

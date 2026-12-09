@@ -1736,6 +1736,9 @@ export interface SyncRelayStorage {
     visible?: (path: string) => boolean;
     pastHidden?: true;
   }): number | null;
+  currentFileBlobContentKind(
+    input: Parameters<SyncRelayStorage["currentFileBlobByteLength"]>[0],
+  ): "text" | "binary" | null;
   listLinkRevisionLogRows(input: {
     workspaceId: string;
     versionId: string;

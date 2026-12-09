@@ -1812,4 +1812,42 @@ describe("relay capability reads", () => {
 
     expect(limiterCalls.map((spy) => spy.mock.calls.length)).toEqual(callsAfterPublicExhaustion);
   });
+
+  it("sets x-dohc-content-kind on link blob reads for text, binary, and earlier revisions", async () => {
+    const storage = await newStorage();
+    const h = editHandler(storage);
+    const seeded = await seed(h, "edit");
+    const binaryBytes = "utf8-but-marked-binary";
+    const binarySha = await putBlob(h, binaryBytes);
+    const updatedText = "# updated\n";
+    const updatedSha = await putBlob(h, updatedText);
+    await appendMoments(h, [
+      moment(3, "docs/icon.bin", binaryBytes, 1_300, {
+        objectId: "object-bin",
+        payload: { payloadAfterContentKind: "binary" },
+      }),
+      moment(4, "docs/shared.md", updatedText, 1_400, {
+        objectId: "object-shared",
+        beforePath: "docs/shared.md",
+        beforeContent: "# shared\n",
+      }),
+    ]);
+
+    const currentText = await h(linkRequest(seeded.capability, `/sync/link/blobs/${updatedSha}`));
+    expect(currentText.status).toBe(200);
+    expect(currentText.headers.get("x-dohc-content-kind")).toBe("text");
+    expect(await currentText.text()).toBe(updatedText);
+
+    const currentBinary = await h(linkRequest(seeded.capability, `/sync/link/blobs/${binarySha}`));
+    expect(currentBinary.status).toBe(200);
+    expect(currentBinary.headers.get("x-dohc-content-kind")).toBe("binary");
+    expect(await currentBinary.text()).toBe(binaryBytes);
+
+    const earlierRevision = await h(
+      linkRequest(seeded.capability, `/sync/link/blobs/${seeded.sharedSha}`),
+    );
+    expect(earlierRevision.status).toBe(200);
+    expect(earlierRevision.headers.get("x-dohc-content-kind")).toBe("text");
+    expect(await earlierRevision.text()).toBe("# shared\n");
+  });
 });

@@ -2615,11 +2615,18 @@ export function createShareWebApplication({
       if (!pathname.startsWith("/api/view/blob/") || !SHA256_HEX_PATTERN.test(sha)) {
         return refused();
       }
+      const agent = agentCallers.get(request);
       return await callRelay(request, authenticated, {
         path: `/sync/link/blobs/${sha}`,
         limiter: blobProxyLimiter,
         retryable: true,
-        ok: (relayResponse, holdSlot) => streamingBlobResponse(relayResponse, holdSlot()),
+        ok: async (relayResponse, holdSlot) => {
+          const result = await streamingBlobResponse(relayResponse, holdSlot());
+          const contentKind = agent ? relayResponse.headers.get("x-dohc-content-kind") : null;
+          if (contentKind === "text" || contentKind === "binary")
+            result.headers.set("x-dohc-content-kind", contentKind);
+          return result;
+        },
       });
     }
 

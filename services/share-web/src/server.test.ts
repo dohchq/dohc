@@ -1634,8 +1634,10 @@ describe("share-web sessions", () => {
             capabilityExpiresAtMs: 901_000,
           });
         }
-        if (pathname.endsWith(pngSha)) return new Response(png);
-        if (pathname.endsWith(svgSha)) return new Response(svg);
+        if (pathname.endsWith(pngSha))
+          return new Response(png, { headers: { "x-dohc-content-kind": "binary" } });
+        if (pathname.endsWith(svgSha))
+          return new Response(svg, { headers: { "x-dohc-content-kind": "text" } });
         return new Response("missing", { status: 404 });
       },
     });
@@ -1648,6 +1650,7 @@ describe("share-web sessions", () => {
     );
     expect(pngResponse.headers.get("content-type")).toBe("image/png");
     expect(pngResponse.headers.get("content-disposition")).toBeNull();
+    expect(pngResponse.headers.get("x-dohc-content-kind")).toBeNull();
     expectSecurityHeaders(pngResponse);
 
     const svgResponse = await handler(
@@ -1655,6 +1658,7 @@ describe("share-web sessions", () => {
     );
     expect(svgResponse.headers.get("content-type")).toBe("application/octet-stream");
     expect(svgResponse.headers.get("content-disposition")).toBe("attachment");
+    expect(svgResponse.headers.get("x-dohc-content-kind")).toBeNull();
     expect(svgResponse.headers.get("x-content-type-options")).toBe("nosniff");
     expect(await svgResponse.text()).toContain("<svg");
   });

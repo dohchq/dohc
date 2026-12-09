@@ -694,7 +694,7 @@ it("authenticates refresh from its cookie, rebuilds current bytes, and rotates o
   expect((await read()).status).toBe(404);
   expect(
     f.requests.filter((request) => new URL(request.url).pathname.includes("/blobs/")),
-  ).toHaveLength(2);
+  ).toHaveLength(1);
   expect((await f.redeem(app.handoff)).status).toBe(404);
 });
 
@@ -915,4 +915,118 @@ it("sets dynamic iframe height, color-scheme sync, and single-flight bfcache-saf
   expect(html).toContain(
     "addEventListener('pageshow',e=>{if(e.persisted&&!stopped)void poll();});",
   );
+});
+
+it("caches immutable bundle blobs across launches, still checks descriptor, evicts on deleteAccount/withdrawal, enforces LRU cap, and sets document content-length", async () => {
+  const pubA = "a".repeat(64),
+    pubB = "b".repeat(64);
+  const bytesA = Buffer.from("document.body.textContent='App A';");
+  const bytesB = Buffer.from("document.body.textContent='App B';");
+  const fileOf = (bytes: Buffer) => ({
+    path: "bundle.js",
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    byteLength: bytes.length,
+    contentType: "text/javascript; charset=utf-8",
+  });
+  const fileA = fileOf(bytesA),
+    fileB = fileOf(bytesB);
+  const active = new Set([pubA, pubB]);
+  const requests: Request[] = [];
+  // Fits one bundle (34 bytes) but not both (68 bytes).
+  const handler = createAppLaunchHandler({
+    config,
+    relayUrl: "https://relay.example.org",
+    nowMs: () => 1_000_000,
+    maxBlobCacheBytes: bytesA.length + 4,
+    resolveMaterial: async () => ({
+      ok: true,
+      capabilityToken: "cap",
+      profileSecret: "prof",
+      setCookie: null,
+      currentCapability: async () => "cap",
+    }),
+    fetchRelay: async (request) => {
+      requests.push(request);
+      const pathname = new URL(request.url).pathname;
+      const pubId = pathname.includes(pubA) ? pubA : pubB;
+      if (!active.has(pubId)) return new Response(null, { status: 404 });
+      if (pathname.endsWith("/backend/events")) return new Response(null, { status: 404 });
+      const file = pubId === pubA ? fileA : fileB;
+      const bytes = pubId === pubA ? bytesA : bytesB;
+      if (pathname.endsWith(`/blobs/${file.sha256}`))
+        return new Response(bytes, { headers: { "content-type": file.contentType } });
+      return Response.json({ publicationId: pubId, authorityRevision: 1, files: [file] });
+    },
+  });
+  const post = (url: string, body: string, headers: Record<string, string>) =>
+    handler.handle(
+      new Request(url, { method: "POST", body, headers: { host: new URL(url).host, ...headers } }),
+    );
+  const open = async (pubId: string, acceptEncoding?: string) => {
+    const issued = await post(
+      `${config.viewerOrigin}/api/apps/launch`,
+      JSON.stringify({ discriminator: "abcdefghijkl", publicationId: pubId }),
+      { origin: config.viewerOrigin, "content-type": "application/json", cookie: "viewer=session" },
+    );
+    if (issued.status !== 200) return { issued };
+    const handoff = (await issued.json()) as { action: string; handoff: string };
+    const redeemed = await post(
+      handoff.action,
+      new URLSearchParams({ handoff: handoff.handoff }).toString(),
+      { origin: config.viewerOrigin, "content-type": "application/x-www-form-urlencoded" },
+    );
+    const html = await redeemed.text();
+    const proof = /const proof="([A-Za-z0-9_-]{43})"/.exec(html)![1]!;
+    const cookie = redeemed.headers.get("set-cookie")!.split(";")[0]!;
+    const origin = new URL(handoff.action).origin;
+    const doc = await post(`${origin}/document`, "", {
+      origin,
+      cookie,
+      "x-dohc-app-proof": proof,
+      ...(acceptEncoding ? { "accept-encoding": acceptEncoding } : {}),
+    });
+    return { issued, doc };
+  };
+  const blobCalls = (pubId: string) =>
+    requests.filter((r) => {
+      const p = new URL(r.url).pathname;
+      return p.includes(pubId) && p.includes("/blobs/");
+    }).length;
+  const descriptorCalls = (pubId: string) =>
+    requests.filter((r) => new URL(r.url).pathname === `/sync/link/app-publications/${pubId}`)
+      .length;
+
+  const firstA = await open(pubA);
+  expect(firstA.doc!.status).toBe(200);
+  const plainBytes = Buffer.from(await firstA.doc!.arrayBuffer());
+  expect(firstA.doc!.headers.get("content-length")).toBe(String(plainBytes.byteLength));
+  expect(blobCalls(pubA)).toBe(1);
+
+  // Second launch of pubA reuses cached bundle (0 new blob fetches) while still checking descriptor.
+  const descBeforeSecond = descriptorCalls(pubA);
+  const secondA = await open(pubA, "gzip");
+  expect(secondA.doc!.status).toBe(200);
+  expect(secondA.doc!.headers.get("content-encoding")).toBe("gzip");
+  const gzippedBytes = Buffer.from(await secondA.doc!.arrayBuffer());
+  expect(secondA.doc!.headers.get("content-length")).toBe(String(gzippedBytes.byteLength));
+  expect(blobCalls(pubA)).toBe(1);
+  expect(descriptorCalls(pubA)).toBeGreaterThan(descBeforeSecond);
+
+  // Revoking pubA is still enforced immediately via descriptor(), AND evicts cached bytes.
+  active.delete(pubA);
+  expect((await open(pubA)).issued.status).toBe(404);
+  active.add(pubA);
+  expect((await open(pubA)).doc!.status).toBe(200);
+  expect(blobCalls(pubA)).toBe(2);
+
+  // deleteAccount() evicts pubA's cached bundle bytes.
+  handler.deleteAccount("owner", [], [pubA]);
+  expect((await open(pubA)).doc!.status).toBe(200);
+  expect(blobCalls(pubA)).toBe(3);
+
+  // Launching pubB evicts pubA because maxBlobCacheBytes fits only one bundle.
+  expect((await open(pubB)).doc!.status).toBe(200);
+  expect(blobCalls(pubB)).toBe(1);
+  expect((await open(pubA)).doc!.status).toBe(200);
+  expect(blobCalls(pubA)).toBe(4);
 });

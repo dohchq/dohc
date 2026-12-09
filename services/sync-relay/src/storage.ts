@@ -2425,6 +2425,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return currentFilesStorage.currentFileBlobByteLength(this, input);
   }
 
+  currentFileBlobContentKind(input: Parameters<SyncRelayStorage["currentFileBlobByteLength"]>[0]) {
+    return currentFilesStorage.currentFileBlobContentKind(this, input);
+  }
+
   listLinkRevisionLogRows(input: {
     workspaceId: string;
     versionId: string;

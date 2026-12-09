@@ -138,6 +138,7 @@ function fixture(
   contentKind: "text" | "binary" = "text",
   paths: string[] = [],
   automationText?: string,
+  sendBlobContentKind = false,
 ) {
   const calls: Request[] = [];
   const tokens = new Set<string>();
@@ -251,7 +252,10 @@ function fixture(
       if (path === `/sync/link/blobs/${withdrawn}`) return new Response(null, { status: 404 });
       if (path.startsWith("/sync/link/blobs/"))
         return new Response(automationText ?? "hello", {
-          headers: { "content-type": "text/plain" },
+          headers: {
+            "content-type": "text/plain",
+            ...(sendBlobContentKind ? { "x-dohc-content-kind": contentKind } : {}),
+          },
         });
       if (path === "/sync/link/collection-writes") {
         const body = (await request.json()) as {
@@ -1183,3 +1187,66 @@ it("answers 503 in plain words while the relay can't check a personal agent's si
   for (const secret of [personalPath, token, "relay words"])
     expect(logged.join("\n")).not.toContain(secret);
 });
+
+it.each(["legacy", "auto"] as const)(
+  "answers %s MCP requests with application/json instead of SSE framing",
+  async (mode) => {
+    const f = fixture();
+    const bearer = f.token();
+    const seen: Array<{ contentType: string | null; cacheControl: string | null }> = [];
+    const client = new Client(
+      { name: "json-agent", version: "1" },
+      { versionNegotiation: { mode } },
+    );
+    clients.push(client);
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(resource), {
+        requestInit: { headers: { authorization: `Bearer ${bearer}` } },
+        fetch: async (input, init) => {
+          const request = new Request(input, init);
+          request.headers.set("host", "share.example.test");
+          const result = await f.send(new URL(request.url).pathname, {
+            method: request.method,
+            headers: Object.fromEntries(request.headers),
+            body: request.method === "POST" ? await request.text() : undefined,
+          });
+          if (result.status === 200)
+            seen.push({
+              contentType: result.headers.get("content-type"),
+              cacheControl: result.headers.get("cache-control"),
+            });
+          return result;
+        },
+      }),
+    );
+    expect((await client.listTools()).tools.length).toBeGreaterThan(0);
+    expect(seen.length).toBeGreaterThan(0);
+    for (const headers of seen) {
+      expect(headers.contentType).toContain("application/json");
+      expect(headers.contentType).not.toContain("text/event-stream");
+      expect(headers.cacheControl ?? "").not.toContain("no-transform");
+    }
+  },
+);
+
+it.each(["text", "binary"] as const)(
+  "skips /sync/link/current on dohc_read_file when x-dohc-content-kind=%s is present",
+  async (contentKind) => {
+    const f = fixture("view", false, null, contentKind, [], undefined, true);
+    const client = await f.connect(f.token());
+    const before = f.calls.length;
+    const result = await client.callTool({
+      name: "dohc_read_file",
+      arguments: { blobSha256: first },
+    });
+    expect(result.structuredContent).toEqual({
+      ok: true,
+      source: "settled",
+      encoding: contentKind === "binary" ? "base64" : "utf8",
+      content: contentKind === "binary" ? Buffer.from("hello").toString("base64") : "hello",
+    });
+    expect(f.calls.slice(before).map((call) => new URL(call.url).pathname)).not.toContain(
+      "/sync/link/current",
+    );
+  },
+);

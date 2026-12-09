@@ -31,7 +31,7 @@ it.each([
   ).resolves.toEqual(expected);
   expect(fetch).toHaveBeenCalledOnce();
   expect(fetch.mock.calls[0]![0]).toBe(
-    "https://relay.test/sync/shares/share%2Fid/log?since=42&scan=page",
+    "https://relay.test/sync/shares/share%2Fid/log?since=42&scan=page&includeReferences=false",
   );
   expect(new Headers(fetch.mock.calls[0]![1]!.headers).get("authorization")).toBe("Bearer account");
 });
@@ -113,7 +113,7 @@ it("reads a membership's listed reach from its smallest page, and refuses one it
     }),
   ).resolves.toEqual(listed);
   expect(fetch.mock.calls[0]![0]).toBe(
-    "https://relay.test/sync/shares/share%2Fid/log?since=0&limit=1",
+    "https://relay.test/sync/shares/share%2Fid/log?since=0&limit=1&includeReferences=false",
   );
   for (const body of [
     { ...page(undefined) },

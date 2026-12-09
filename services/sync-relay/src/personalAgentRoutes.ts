@@ -584,28 +584,30 @@ export function createPersonalAgentToolRoutes(input: {
     if (typeof body.sha256 !== "string" || !SHA256.test(body.sha256))
       throw badRequest("sha256 is invalid");
     const sha256 = body.sha256;
-    // The byte length of a current file with these bytes at a path the reach reads, or null.
-    const reachedLength = (reach: PersonalReach) => {
+    const blobLookup = (reach: PersonalReach) => {
       const files = workspaceFileReach(reach.selector);
-      return storage.currentFileBlobByteLength({
+      return {
         workspaceId,
         versionId: MAIN_VERSION_ID,
-        selectorPaths: [],
+        selectorPaths: [] as readonly string[],
         sha256,
         epochLogFloor: storage.getEpochLogFloor(workspaceId),
-        visible: (path) => pathLevel(files, path) !== null,
-        pastHidden: true,
-      });
+        visible: (path: string) => pathLevel(files, path) !== null,
+        pastHidden: true as const,
+      };
     };
-    const byteLength = reachedLength(reachIn(authority, workspaceId));
+    const reach = reachIn(authority, workspaceId);
+    const byteLength = storage.currentFileBlobByteLength(blobLookup(reach));
+    const contentKind =
+      byteLength === null ? null : storage.currentFileBlobContentKind(blobLookup(reach));
     return stream(
       authority,
       workspaceId,
       sha256,
       byteLength,
-      {},
+      contentKind ? { "x-dohc-content-kind": contentKind } : {},
       signal,
-      (reach) => reachedLength(reach) === byteLength,
+      (current) => storage.currentFileBlobByteLength(blobLookup(current)) === byteLength,
     );
   }
 

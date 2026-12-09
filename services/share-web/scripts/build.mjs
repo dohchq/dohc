@@ -11,6 +11,7 @@ await build({
   entryPoints: [entry],
   outfile,
   bundle: true,
+  minify: true,
   platform: "node",
   format: "esm",
   target: "node24",

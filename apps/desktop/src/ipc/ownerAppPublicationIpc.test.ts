@@ -91,6 +91,7 @@ function harness() {
       if (path.endsWith("/withdraw"))
         return { publicationId, active: false, authorityRevision: 2, owner: { workspaceId: "w" } };
       const body = JSON.parse(String(init!.body));
+      if (path.endsWith("/blobs/have")) return { ok: true, missing: body.sha256s };
       if (path.endsWith("/collection-approval"))
         return {
           publicationId,
@@ -124,7 +125,15 @@ function harness() {
     }),
   );
   const compile = vi.fn(compileClosedApp),
-    upload = vi.fn(async () => {}),
+    upload = vi.fn(
+      async (
+        _credentials: typeof credentials,
+        _workspaceId: string,
+        _sha256: string,
+        _bytes: Uint8Array,
+        _signal: AbortSignal,
+      ) => {},
+    ),
     flush = vi.fn(async () => ({ deferredWrites: [] as string[] }));
   const remote = vi.fn(
     async (_workspace: typeof workspace, _options?: { allowPaused: boolean }) => ({
@@ -850,6 +859,50 @@ describe("owner app publication", () => {
       expect(h.upload).not.toHaveBeenCalled();
     },
   );
+  it("checks blobs/have before uploading and skips blobs the relay already holds", async () => {
+    const h = harness();
+    h.source.set("app/style.css", Buffer.from("body { color: #222; }"));
+    h.source.set(
+      "app/app.publish.json",
+      Buffer.from(
+        JSON.stringify({
+          entryPath: "index.js",
+          inputs: ["index.js", "style.css"],
+          packageMap: {},
+        }),
+      ),
+    );
+    h.source.set(
+      "app/index.js",
+      Buffer.from("import './style.css';document.body.textContent='x';"),
+    );
+    const prepared = await h.prepare();
+    const original = h.relay.getMockImplementation()!;
+    let requestedHashes: string[] = [];
+    h.relay.mockImplementation(async (credentials, path, init) => {
+      if (path.endsWith("/blobs/have")) {
+        const body = JSON.parse(String(init!.body)) as { sha256s: string[] };
+        requestedHashes = body.sha256s;
+        return { ok: true, missing: body.sha256s.slice(1) };
+      }
+      return original(credentials, path, init);
+    });
+    expect(await h.approve(prepared)).toMatchObject({ kind: "published" });
+    expect(requestedHashes.length).toBeGreaterThanOrEqual(2);
+    expect(h.upload).toHaveBeenCalledTimes(requestedHashes.length - 1);
+    expect(h.upload.mock.calls.map((call) => call[2])).toEqual(requestedHashes.slice(1));
+
+    // Falls back to uploading all blobs when blobs/have fails with an ordinary error.
+    h.upload.mockClear();
+    const second = await h.prepare();
+    h.relay.mockImplementation(async (credentials, path, init) => {
+      if (path.endsWith("/blobs/have")) throw new Error("Sharing failed (404).");
+      return original(credentials, path, init);
+    });
+    expect(await h.approve(second)).toMatchObject({ kind: "published" });
+    expect(h.upload).toHaveBeenCalledTimes(requestedHashes.length);
+  });
+
   it("keeps the prepared grant generation for the relay CAS", async () => {
     const h = harness(),
       prepared = await h.prepare();
@@ -863,7 +916,11 @@ describe("owner app publication", () => {
     const prepared = await h.prepare();
     h.upload.mockRejectedValueOnce(new Error("upload failed"));
     await expect(h.approve(prepared)).rejects.toThrow("upload failed");
-    expect(h.relay.mock.calls.every((call) => call[1].endsWith("/shares/links"))).toBe(true);
+    expect(
+      h.relay.mock.calls.every(
+        (call) => call[1].endsWith("/shares/links") || call[1].endsWith("/blobs/have"),
+      ),
+    ).toBe(true);
   });
   it("refuses overlapping preparation in one window", async () => {
     const h = harness();

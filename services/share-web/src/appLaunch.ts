@@ -36,6 +36,7 @@ const MAX_BUNDLE = APP_PUBLICATION_MAX_BUNDLE_BYTES,
   MAX_DOCUMENT = APP_PUBLICATION_MAX_DOCUMENT_BYTES;
 const MAX_LAUNCHES = 512,
   MAX_PENDING = 4,
+  MAX_BLOB_CACHE_BYTES = 32 * 1024 * 1024,
   HANDOFF_MS = 30_000,
   SESSION_MS = 10 * 60_000;
 const headers = {
@@ -81,7 +82,7 @@ const stoppedPage = (status: 404 | 410, words: string) =>
       },
     },
   );
-const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const token = () => randomBytes(32).toString("base64url");
 const exact = (v: unknown, keys: string): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).sort().join() === keys;
@@ -219,11 +220,30 @@ export function createAppLaunchHandler(options: {
     signal: AbortSignal,
   ): Promise<AppNamedBrowserMaterial>;
   onLaunched?: (callerKind: "link" | "named") => void;
+  maxBlobCacheBytes?: number;
 }) {
   const config = parseAppLaunchConfig(options.config),
     viewerHost = new URL(config.viewerOrigin).host;
   const now = options.nowMs ?? Date.now,
-    launches = new Map<string, Launch>();
+    launches = new Map<string, Launch>(),
+    blobCache = new Map<string, Uint8Array>(),
+    maxBlobCacheBytes = options.maxBlobCacheBytes ?? MAX_BLOB_CACHE_BYTES;
+  let blobCacheBytes = 0;
+  const dropBlob = (key: string) => {
+    blobCacheBytes -= blobCache.get(key)?.byteLength ?? 0;
+    blobCache.delete(key);
+  };
+  const evictPublication = (id: string) => {
+    for (const key of blobCache.keys()) if (key.startsWith(`${id}:`)) dropBlob(key);
+  };
+  const cacheBlob = (key: string, bytes: Uint8Array) => {
+    if (maxBlobCacheBytes <= 0 || bytes.byteLength > maxBlobCacheBytes) return;
+    dropBlob(key);
+    while (blobCacheBytes + bytes.byteLength > maxBlobCacheBytes)
+      dropBlob(blobCache.keys().next().value!);
+    blobCache.set(key, bytes);
+    blobCacheBytes += bytes.byteLength;
+  };
   const requests = new Set<{
     publicationId: string;
     material?: LaunchMaterial;
@@ -292,6 +312,8 @@ export function createAppLaunchHandler(options: {
   ): Promise<Descriptor> {
     const response = await relay(launch, "", signal);
     try {
+      if (response.status === 404 || response.status === 410)
+        evictPublication(launch.publicationId);
       if (response.status === 429) throw new RelayRateLimited();
       if (response.status === 410) throw new CollectionMissing();
       if (response.status >= 500) throw new RelayUnavailable();
@@ -354,6 +376,14 @@ export function createAppLaunchHandler(options: {
     const current = await descriptor(launch, signal),
       files: AppDocumentFile[] = [];
     for (const file of current.files) {
+      const key = `${current.publicationId}:${file.sha256}`,
+        cached = blobCache.get(key);
+      if (cached?.byteLength === file.byteLength) {
+        blobCache.delete(key);
+        blobCache.set(key, cached);
+        files.push({ ...file, bytes: cached });
+        continue;
+      }
       const response = await relay(
         launch,
         `/blobs/${file.sha256}?authorityRevision=${launch.revision}`,
@@ -369,7 +399,10 @@ export function createAppLaunchHandler(options: {
           response.headers.get("content-type") !== file.contentType
         )
           throw new Error("Unavailable bundle.");
-        files.push({ ...file, bytes: await boundedBytes(response, file.byteLength, signal) });
+        const bytes = await boundedBytes(response, file.byteLength, signal);
+        if (bytes.byteLength === file.byteLength && hash(bytes) === file.sha256)
+          cacheBlob(key, bytes);
+        files.push({ ...file, bytes });
       } finally {
         await response.body?.cancel().catch(() => {});
       }
@@ -394,6 +427,7 @@ export function createAppLaunchHandler(options: {
       if (matches(request.publicationId, request.material)) request.abort.abort();
     for (const [host, launch] of launches)
       if (matches(launch.publicationId, launch.material)) {
+        evictPublication(launch.publicationId);
         launch.staged = undefined;
         stagedSlots.delete(launch);
         launches.delete(host);
@@ -409,6 +443,7 @@ export function createAppLaunchHandler(options: {
   };
   return {
     deleteAccount(userId: string, grantIds: readonly string[], publicationIds: readonly string[]) {
+      for (const publicationId of publicationIds) evictPublication(publicationId);
       end(
         (publicationId, material) =>
           publicationIds.includes(publicationId) ||
@@ -943,6 +978,7 @@ export function createAppLaunchHandler(options: {
           headers: {
             ...headers,
             "content-type": "text/html; charset=utf-8",
+            "content-length": String(gzipped ? gzipped.byteLength : Buffer.byteLength(doc.html)),
             vary: "Accept-Encoding",
             ...(gzipped && { "content-encoding": "gzip" }),
           },
