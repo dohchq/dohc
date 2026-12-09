@@ -314,7 +314,22 @@ export interface World {
   readonly problems: readonly string[];
 }
 
+// What each Word was last read as, per world: every frame asks again for the same few Words.
+const kinds = new WeakMap<World, Map<string, Kind>>();
+
 export function kindOf(world: World, word: string): Kind {
+  let known = kinds.get(world);
+  if (!known) kinds.set(world, (known = new Map()));
+  let kind = known.get(word);
+  if (!kind) {
+    if (known.size > 2000) known.clear();
+    kind = readKind(world, word);
+    known.set(word, kind);
+  }
+  return kind;
+}
+
+function readKind(world: World, word: string): Kind {
   const name = normalize(word);
   const found = lookup(world, name);
   if (found) return found;
