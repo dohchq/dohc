@@ -9,7 +9,8 @@ import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp"
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  openExplorerHome,
+  explorerAppRow,
+  openExplorerView,
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
@@ -71,8 +72,8 @@ test("@app-work-summary the window approves an app that reads the work summary, 
     );
     await expect(agent).rejects.toThrow("Approve it in the dohc window");
 
-    await openExplorerHome(page);
-    await page.locator('[data-testid="sites-row"][data-root="island"]').click();
+    await openExplorerView(page);
+    await explorerAppRow(page, "island").click();
     await page
       .getByTestId("site-preview-page")
       .getByRole("button", { name: "Review and open app", exact: true })

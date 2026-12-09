@@ -5,6 +5,7 @@ import { launchDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
+  openExplorerView,
   openWorkspaceFromFirstRun,
   trustOpenWorkspace,
 } from "./helpers/workspace";
@@ -406,9 +407,9 @@ test("Add Workshop Island again, after its folder is gone, opens Review app: the
     const { page } = desktop;
     await openWorkspaceFromFirstRun(page, workspace);
     await trustOpenWorkspace(desktop);
-    await openExplorerHome(page);
+    await openExplorerView(page);
     const add = async () => {
-      const actions = page.getByRole("button", { name: "Apps actions" });
+      const actions = page.getByRole("button", { name: "Workspace actions" });
       await expect(actions).toBeVisible({ timeout: 30_000 });
       await actions.click();
       await page.getByRole("menuitem", { name: "Add Workshop Island" }).click();
