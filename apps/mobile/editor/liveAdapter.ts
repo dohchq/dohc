@@ -123,7 +123,6 @@ export function createLiveAdapter(options: {
       // Only a new open's first message starts its stream.
       if (message.type !== "connect" || message.seq !== 1) return;
       gen = message.gen;
-      reported = null;
       check = incoming(gen);
       toApp = outgoing<FromPage>(gen, options.post);
     }

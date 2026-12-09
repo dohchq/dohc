@@ -4,7 +4,7 @@ import { sketchAssets, sketchVersion } from "./sketchAssets.generated";
 
 const folder = new Directory(Paths.cache, `sketch-${sketchVersion}`);
 const htmlFile = new File(folder, "sketch.html");
-// Written only after every asset is in place, so one check stands for all of them.
+// Written only after every asset is in place; a folder without it is an interrupted copy.
 const readyFile = new File(folder, ".ready");
 const files = sketchAssets.map((entry) => ({ entry, file: new File(folder, entry.target) }));
 const parents = [
@@ -20,7 +20,9 @@ let pending: Promise<string> | null = null;
 /** Synchronous check for an already-prepared sketch bundle on disk, so WebView can mount on frame 0. */
 export function cachedSketchHtmlUri(): string | null {
   try {
-    return folder.exists && readyFile.exists && htmlFile.exists ? htmlFile.uri : null;
+    return folder.exists && readyFile.exists && files.every((item) => item.file.exists)
+      ? htmlFile.uri
+      : null;
   } catch {
     return null;
   }
@@ -46,20 +48,21 @@ async function copyAsset(module: number, target: string, destination: File): Pro
 export function sketchHtmlUri(): Promise<string> {
   pending ??= (async () => {
     try {
-      if (readyFile.exists && htmlFile.exists) return htmlFile.uri;
+      // A folder without `.ready` was left behind by an interrupted copy; wipe it so truncated files can't stick.
+      if (folder.exists && !readyFile.exists) folder.delete();
+      const missing = files.filter((item) => !item.file.exists);
+      if (missing.length === 0 && readyFile.exists) return htmlFile.uri;
       if (!folder.exists) folder.create({ intermediates: true });
       for (const parent of parents) if (!parent.exists) parent.create({ intermediates: true });
       // Every copy settles before a failure clears the folder, so no copy lands in it afterwards.
       const copies = await Promise.allSettled(
-        files
-          .filter((item) => !item.file.exists)
-          .map((item) => copyAsset(item.entry.module, item.entry.target, item.file)),
+        missing.map((item) => copyAsset(item.entry.module, item.entry.target, item.file)),
       );
       const failed = copies.find(
         (copy): copy is PromiseRejectedResult => copy.status === "rejected",
       );
       if (failed) throw failed.reason;
-      await readyFile.write(sketchVersion);
+      if (!readyFile.exists) await readyFile.write(sketchVersion);
       return htmlFile.uri;
     } catch (error) {
       try {

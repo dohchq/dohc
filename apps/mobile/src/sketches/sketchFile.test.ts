@@ -141,23 +141,28 @@ describe("sketch static native asset loader", () => {
     expect(disk.paths.has("cache/sketch-testver/sketch.js")).toBe(true);
   });
 
-  it("writes the ready marker last and trusts it on the next open without touching each asset", async () => {
+  it("wipes an interrupted copy without `.ready` and repairs a single OS-evicted asset", async () => {
     const { cachedSketchHtmlUri, sketchHtmlUri } = await import("./sketchFile");
     disk.paths.add("cache/sketch-testver");
     disk.paths.add("cache/sketch-testver/sketch.html");
     disk.paths.add("cache/sketch-testver/sketch.js");
     disk.paths.add("cache/sketch-testver/fonts/Excalifont-Regular.woff2");
-    // Every file without the marker is a copy that never finished.
+    // Every file without the marker is a copy that never finished and may hold truncated assets.
     expect(cachedSketchHtmlUri()).toBeNull();
 
     await expect(sketchHtmlUri()).resolves.toBe("cache/sketch-testver/sketch.html");
     expect(disk.paths.has("cache/sketch-testver/.ready")).toBe(true);
-    expect(disk.downloads).toBe(0);
+    expect(disk.downloads).toBe(3);
     expect(cachedSketchHtmlUri()).toBe("cache/sketch-testver/sketch.html");
 
+    // Partial OS cache eviction (oldest file deleted while `.ready` survives) is detected and repaired.
     disk.paths.delete("cache/sketch-testver/sketch.js");
+    expect(cachedSketchHtmlUri()).toBeNull();
     await expect(sketchHtmlUri()).resolves.toBe("cache/sketch-testver/sketch.html");
-    expect(disk.downloads).toBe(0);
+    expect(disk.paths.has("cache/sketch-testver/sketch.js")).toBe(true);
+    expect(cachedSketchHtmlUri()).toBe("cache/sketch-testver/sketch.html");
+    // Only the evicted file had to be re-copied; the cached expo-asset copy was reused without re-downloading.
+    expect(disk.downloads).toBe(3);
   });
 
   it("copies every asset at once", async () => {

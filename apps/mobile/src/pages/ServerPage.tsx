@@ -503,9 +503,10 @@ function PageScreen(props: {
       return;
     }
     if (typeof data !== "object" || data === null || !("kind" in data)) return;
-    const current = from === host.state().mount;
+    const hostState = host.state();
+    const current = from === hostState.mount;
     // The session belongs to the mounted web view; an earlier one's messages never reach it.
-    if (current && data.kind === "live") live?.receive(data);
+    if (current && data.kind === "live") hostState.live?.receive(data);
     if (current && data.kind === "started") setStarted(from);
     if (data.kind === "painted") host.painted(from);
     if (current && (data.kind === "started" || data.kind === "painted")) timing?.(data.kind);

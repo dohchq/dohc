@@ -185,6 +185,7 @@ function SketchCanvas() {
   useEffect(() => {
     delete host.__dohcSketchInitial;
     const load = (next: SketchPayload) => {
+      delete host.__dohcSketchInitial;
       const scene = restoreScene(next);
       setBase(snapshot(scene.elements));
       loadedFileIdsRef.current = fileIds(scene.files);
@@ -196,16 +197,10 @@ function SketchCanvas() {
     };
     host.__dohcSketchLoad = load;
     host.__dohcSketchRefresh = (next) => {
-      const api = apiRef.current;
-      if (
-        !api ||
-        apiMountRef.current !== mountRef.current ||
-        next.readOnly !== readOnlyRef.current
-      ) {
+      if (mountRef.current === 0 || next.readOnly !== readOnlyRef.current) {
         load(next);
         return;
       }
-      setTheme(next.theme);
       const scene = restoreScene(next);
       const nextBase = snapshot(scene.elements);
       const appState = exportableAppState(scene.appState);
@@ -213,9 +208,21 @@ function SketchCanvas() {
       const filesKnown = Object.values(scene.files).every((f) =>
         loadedFileIdsRef.current.has(f.id),
       );
-      // The same scene again keeps the canvas as it is, pan and zoom included.
-      if (filesKnown && appStateKey === appStateRef.current && sameBase(nextBase, baseRef.current))
+      // The same scene again keeps the canvas as it is, pan and zoom included (even before `excalidrawAPI` fires).
+      if (
+        filesKnown &&
+        appStateKey === appStateRef.current &&
+        sameBase(nextBase, baseRef.current)
+      ) {
+        setTheme(next.theme);
         return;
+      }
+      const api = apiRef.current;
+      if (!api || apiMountRef.current !== mountRef.current) {
+        load(next);
+        return;
+      }
+      setTheme(next.theme);
       setBase(nextBase);
       appStateRef.current = appStateKey;
       setDirty(false);
@@ -225,6 +232,7 @@ function SketchCanvas() {
         appState: appState as unknown as UpdateScene["appState"],
         captureUpdate: CaptureUpdateAction.NEVER,
       });
+      api.history.clear();
     };
     host.__dohcSketchTheme = (next) => setTheme(next);
     host.__dohcSketchApplySaved = (next) => {
