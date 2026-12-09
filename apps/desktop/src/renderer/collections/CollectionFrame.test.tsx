@@ -749,7 +749,7 @@ describe("the toolbar", () => {
       return <Frame search={{ value, onChange: setValue, onSubmit }} />;
     }
     render(<Searching />);
-    const box = screen.getByLabelText<HTMLInputElement>("Search Collection");
+    const box = screen.getByLabelText<HTMLInputElement>("Search records");
     expect(box.maxLength).toBe(200);
     await user.type(box, "camera{Enter}");
     expect(box.value).toBe("camera");
@@ -794,7 +794,7 @@ describe("the toolbar", () => {
         );
       }
       render(<SwitchingSearch />);
-      const box = screen.getByLabelText<HTMLInputElement>("Search Collection");
+      const box = screen.getByLabelText<HTMLInputElement>("Search records");
 
       fireEvent.change(box, { target: { value: "old query" } });
       fireEvent.click(tab("By status"));
@@ -822,10 +822,10 @@ describe("the toolbar", () => {
 
   it("shows no search for a page that has none, and holds one that is disabled", () => {
     const first = render(<Frame />);
-    expect(screen.queryByLabelText("Search Collection")).toBeNull();
+    expect(screen.queryByLabelText("Search records")).toBeNull();
     first.unmount();
     render(<Frame search={{ value: "", onChange: vi.fn(), onSubmit: vi.fn(), disabled: true }} />);
-    expect(screen.getByLabelText<HTMLInputElement>("Search Collection").disabled).toBe(true);
+    expect(screen.getByLabelText<HTMLInputElement>("Search records").disabled).toBe(true);
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Search" }).disabled).toBe(true);
   });
 

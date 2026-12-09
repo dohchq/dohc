@@ -1403,7 +1403,7 @@ describe("a Data Collection's table", () => {
     expect(handlers.onArchive).not.toHaveBeenCalled();
     expect(onOpenHistory).not.toHaveBeenCalled();
     expect(viewTabs().every((tab) => (tab as HTMLButtonElement).disabled)).toBe(true);
-    expect(screen.getByLabelText<HTMLInputElement>("Search Collection").disabled).toBe(true);
+    expect(screen.getByLabelText<HTMLInputElement>("Search records").disabled).toBe(true);
     expect(command("Open source").getAttribute("aria-disabled")).toBeNull();
     fireEvent.click(command("Open source"));
     expect(handlers.onOpenSource).toHaveBeenCalledOnce();

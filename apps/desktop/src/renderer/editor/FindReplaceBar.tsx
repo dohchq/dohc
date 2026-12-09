@@ -105,6 +105,7 @@ export function FindReplaceBar({ editor }: { editor: Editor | null }) {
             ref={findInputRef}
             type="text"
             className="dohc-find-replace__input"
+            aria-label="Find"
             placeholder="Find"
             value={state.query}
             onChange={(event) => dispatch({ type: "setQuery", query: event.target.value })}
@@ -194,6 +195,7 @@ export function FindReplaceBar({ editor }: { editor: Editor | null }) {
               ref={replaceInputRef}
               type="text"
               className="dohc-find-replace__input"
+              aria-label="Replace"
               placeholder="Replace"
               value={state.replacement}
               onChange={(event) =>
