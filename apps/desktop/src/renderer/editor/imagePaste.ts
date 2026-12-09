@@ -745,7 +745,9 @@ export async function placeImageFiles(
     }
     context.onBeforeInsert?.();
     pos = rebasePositionAfterDocumentChange(pos, anchorDoc, view.state.doc);
-    pos = insertImageAtPosition(view, { src: relativeSrc, alt: "" }, pos);
+    // The file name says what the image is, as chat attachments do.
+    const alt = source.name.replace(/\.[^./\\]*$/, "");
+    pos = insertImageAtPosition(view, { src: relativeSrc, alt }, pos);
     anchorDoc = view.state.doc;
   }
 }

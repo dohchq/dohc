@@ -966,7 +966,7 @@ describe("handleImagePaste", () => {
     expect(bytes).toBeInstanceOf(Uint8Array);
 
     await vi.waitFor(() => expect(dispatched).toHaveLength(1));
-    expect(dispatched[0]!.node.attrs).toMatchObject({ alt: "" });
+    expect(dispatched[0]!.node.attrs).toMatchObject({ alt: "My Photo" });
     expect(dispatched[0]!.node.attrs.src).toMatch(/^assets\/my-photo-[0-9a-z]+\.png$/);
   });
 
