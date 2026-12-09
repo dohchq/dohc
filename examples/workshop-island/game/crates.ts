@@ -29,27 +29,31 @@ export interface Crate {
   // What the goal asks of its pieces: which piece, what it must be called, and where it must be, if anywhere. Keep in
   // step with GOALS in operations.js, which checks it again when the crate is kept.
   readonly goal: readonly (readonly [piece: number, name: string, area: Area])[];
-  // A piece that stays on the map once the rest are put away, until the next crate comes in. Keep in step with STAYS
-  // in operations.js.
-  readonly stays?: number;
+  // It waits for Gull Rock's fire to be lit, which its par counts on. Keep in step with LIT in operations.js.
+  readonly lit?: boolean;
+  // Pieces its lid doesn't tell apart: any of them fills another's goal entry. Keep in step with LOOSE in operations.js.
+  readonly loose?: readonly number[];
 }
 
 export type Gull = "fed" | "hungry" | "";
-// Crate 6 ends chapter one; crate 12, chapter two.
 export const CHAPTER = 6;
-export const chapterEnd = (kept: number) => kept === CHAPTER || kept === CRATES.length;
+export const chapterEnd = (kept: number) => kept > 0 && kept % CHAPTER === 0;
 
-export type Area = "shore" | "ledge" | "hearth" | "strait-floor" | "";
+export type Area = "shore" | "ledge" | "hearth" | "shelf" | "strait-floor" | "";
 export const AREAS: Readonly<Record<Area, readonly string[] | null>> = {
   shore: SHORES,
   ledge: ["ledge"],
   hearth: ["hearth"],
+  shelf: ["shelf"],
   "strait-floor": FLOORS.filter((floor) => floor !== "bay-floor"),
   "": null,
 };
 
-// Pieces packed alike are alike: the goal holds if each of its entries fits a different piece packed as that entry's
-// piece was, in any order. Keep in step with keep in operations.js.
+// Pieces packed alike are alike, and so are a crate's loose pieces: the goal holds if each of its entries fits a
+// different piece alike with the entry's own, in any order. Keep in step with keep in operations.js.
+export const alike = (crate: Crate, piece: number, index: number) =>
+  crate.pieces[piece]![0] === crate.pieces[index]![0] ||
+  (!!crate.loose?.includes(piece) && crate.loose.includes(index));
 export function matches(
   crate: Crate,
   fits: (piece: number, name: string, area: Area) => boolean,
@@ -59,8 +63,8 @@ export function matches(
   if (!entry) return true;
   const [index, name, area] = entry;
   return crate.pieces.some(
-    ([word], piece) =>
-      word === crate.pieces[index]![0] &&
+    (_, piece) =>
+      alike(crate, piece, index) &&
       !used.includes(piece) &&
       fits(piece, name, area) &&
       matches(crate, fits, [...used, piece]),
@@ -218,9 +222,70 @@ export const CRATES: readonly Crate[] = [
       ["fish", "ledge", ["tasty"]],
     ],
     gull: "",
-    goal: [[0, "fire", "ledge"]],
     // Lit on Gull Rock, for the west light to answer.
-    stays: 0,
+    goal: [[0, "fire", "ledge"]],
+  },
+  {
+    text: "Bring the anchor home as a fish.",
+    par: 2,
+    pieces: [["anchor", "bay-floor", ["heavy"]]],
+    gull: "",
+    goal: [[0, "fish", "shore"]],
+  },
+  {
+    text: "Sink the map in the strait as a lens.",
+    par: 2,
+    pieces: [
+      ["map", "nest", ["burns"]],
+      ["nest", "nest", ["burns"]],
+    ],
+    gull: "",
+    goal: [[0, "lens", "strait-floor"]],
+  },
+  {
+    text: "Pay the gull the coin. Bring the compass home.",
+    par: 2,
+    pieces: [
+      ["coin", "nest", ["shiny"]],
+      ["bread", "nest", ["burns", "tasty"]],
+      ["compass", "nest", ["shiny", "burns"]],
+      ["nest", "nest", ["burns"]],
+    ],
+    gull: "hungry",
+    goal: [
+      [2, "compass", "shore"],
+      [0, "coin", "ledge"],
+    ],
+    lit: true,
+    loose: [1, 2],
+  },
+  {
+    text: "Hang the crab on Gull Rock as a lantern.",
+    par: 2,
+    pieces: [["crab", "strait-floor-1", ["heavy"]]],
+    gull: "",
+    goal: [[0, "lantern", "ledge"]],
+  },
+  {
+    text: "Put the bottle on the shelf as a map, and the nest in the hearth as embers.",
+    par: 3,
+    pieces: [
+      ["bottle", "nest", []],
+      ["nest", "nest", ["burns"]],
+    ],
+    gull: "",
+    goal: [
+      [0, "map", "shelf"],
+      [1, "embers", "hearth"],
+    ],
+  },
+  {
+    text: "Leave the map on Gull Rock.",
+    par: 3,
+    pieces: [["map", "barrel", ["burns"]]],
+    gull: "",
+    // On Gull Rock for the boat to read. Its par counts on the fire it puts out: opened with the fire out, it's under.
+    goal: [[0, "map", "ledge"]],
   },
 ];
 
@@ -296,6 +361,8 @@ export function blocked(island: Island, crate: Crate, box?: Thing): string | nul
     return "The gull's hungry. It'd take what's in here. Feed it first.";
   if (crate.gull === "hungry" && fed)
     return "The gull's fed. It wouldn't take what's in here. Write over its food on the ledge first.";
+  if (crate.lit && !island.at("ledge").some((thing) => kindOf(island.world, thing.word).flags.hot))
+    return "Gull Rock's fire is out, and this one needs it. Light it again first.";
   // Each crate lands settled: nothing where it unpacks may act on what it brings.
   const landed = crate.pieces.map(([word, where], index) => ({
     line: 100_000 + index,
@@ -325,13 +392,8 @@ export function crates(
   const open = !!out && out.since !== null;
   let stop: string | null = null;
   let next: CrateCall | null = null;
-  // The last kept crate's pieces still on the map, but for one that stays: its keep's beat hasn't finished. A deleted
-  // line doesn't wait.
+  // The last kept crate's box waits off the map until its keep's beat has played. A deleted box doesn't wait.
   const done = kept.at(-1);
-  const unstowed = done?.pieces.some((line, piece) => {
-    const where = island.line(line)?.where;
-    return piece !== CRATES[done.crate - 1]?.stays && where !== undefined && where !== "kept";
-  });
   if (out && crate && open) {
     // world.json changed since it opened, or it was opened past a piece world.json reads another way.
     if (out.fair && (out.world !== world || repacked(island, crate)))
@@ -350,7 +412,8 @@ export function crates(
       stop = blocked(island, crate, box);
       if (!stop) next = { op: "unpack", crate: out.crate, line: out.line, world };
     }
-  } else if (!out && done && unstowed) next = { op: "stow", crate: done.crate };
+  } else if (!out && done && island.line(done.line)?.where === "stowing")
+    next = { op: "stow", crate: done.crate };
   else if (bottlesRead && rows.length < CRATES.length)
     next = { op: "tide", crate: rows.length + 1 };
   const carried = !!out && !open && island.line(out.line)?.where === "pack";

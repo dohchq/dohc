@@ -27,6 +27,7 @@ import {
   has,
   isFloor,
   isSpot,
+  isWater,
   kindOf,
   type Kind,
   type Region,
@@ -97,6 +98,7 @@ export class Game {
   private heldOrder: Facing[] = [];
   // Taps that land between frames, or while a step is under way, still count: up to two wait their turn.
   private taps: Facing[] = [];
+  private thrown: { from: readonly Thing[]; key: string; where?: string } | null = null;
   hover: number | null = null;
   shown: Shown[] = [];
   now = 0;
@@ -370,6 +372,31 @@ export class Game {
   private inReach(line: number): boolean {
     const shown = this.shown.find((each) => each.line === line);
     return shown !== undefined && this.reach(shown) !== null;
+  }
+
+  // Where E would put down what you carry, as a label: where it lands from the water you face, or the nearest place.
+  dropAt(): { readonly text: string; readonly x: number; readonly y: number } | null {
+    const face = this.facingTile();
+    const spot = this.boatInReach() ? null : (waterAt(face.x, face.y) ?? this.dropSpot());
+    const tile = !spot || isWater(spot) ? face : SPOT_TILES[spot as keyof typeof SPOT_TILES];
+    const held = this.heldThing();
+    let where: string | undefined = spot ?? undefined;
+    if (held && spot && isWater(spot)) {
+      // Settling the throw is worked out again only when the island, the thing or the water changes, not every frame.
+      const from = this.scene.target;
+      const key = `${held.line} ${held.word} ${spot} ${this.player.onOpenWater}`;
+      if (this.thrown?.from !== from || this.thrown.key !== key) {
+        const lands = settle(applyWrite(from, move(held, spot)), this.world, this.player);
+        this.thrown = {
+          from,
+          key,
+          where: lands.things.find((each) => each.line === held.line)?.where,
+        };
+      }
+      where = this.thrown?.where;
+    }
+    const text = where === "ledge" ? "Gull Rock" : where?.replace(/-\d$/, "").replace("-", " ");
+    return text ? { text, x: tile.x * TILE + 8, y: tile.y * TILE - 4 } : null;
   }
 
   private dropSpot(): Spot | null {
