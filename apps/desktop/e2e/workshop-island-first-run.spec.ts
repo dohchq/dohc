@@ -193,6 +193,27 @@ async function sampleWait(
     }>;
 }
 
+// The island's warnings and errors, printed with the test's output, so a page that never draws says why.
+async function watchIslandConsole({ app }: Awaited<ReturnType<typeof launchDesktopApp>>) {
+  await app.evaluate(({ app }) => {
+    const lines: string[] = [];
+    (globalThis as unknown as { islandConsole: string[] }).islandConsole = lines;
+    app.on("web-contents-created", (_event, contents) => {
+      if (contents.getType() !== "webview") return;
+      contents.on("console-message", ({ level, message, sourceId, lineNumber }) => {
+        if (level === "warning" || level === "error")
+          lines.push(`${level}: ${message} (${sourceId}:${lineNumber})`);
+      });
+    });
+  });
+  return async () => {
+    const lines = await app.evaluate(
+      () => (globalThis as unknown as { islandConsole: string[] }).islandConsole,
+    );
+    if (lines.length) console.log(`The island's console:\n${lines.join("\n")}`);
+  };
+}
+
 function inIsland({ app }: Awaited<ReturnType<typeof launchDesktopApp>>, script: string) {
   return app.evaluate(async ({ webContents }, script) => {
     const guest = webContents
@@ -216,8 +237,10 @@ for (const { look, width, name } of LOOKS)
     test.setTimeout(240_000);
     const workspace = await createTempWorkspace();
     let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+    let printConsole = async () => {};
     try {
       desktop = await launchDesktopApp({ workspace });
+      printConsole = await watchIslandConsole(desktop);
       const { page } = desktop;
       if (width)
         await (
@@ -329,6 +352,7 @@ for (const { look, width, name } of LOOKS)
         .toBe("Walk with the arrow keys or a click. Click a thing, or press E, to pick it up.");
       await shoot(page, "workshop-island-burst");
     } finally {
+      await printConsole().catch(() => {});
       await cleanupDesktopWorkspace(desktop, workspace);
     }
   });
