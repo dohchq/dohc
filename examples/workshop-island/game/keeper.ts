@@ -385,6 +385,7 @@ function wayHome(island: Island, piece: Thing | undefined, want: string, packed?
     : null;
 }
 
+const OLD_ANCHOR = "the old anchor, on the bay floor, as a map: it rises and floats home.";
 const BACK_TO_STRAIT =
   "Write it as a plank so it rises. Carry it to the strait, make it a lens, and throw it in from the north shore.";
 function toStrait(island: Island, piece: Thing | undefined, packed?: Packed) {
@@ -882,7 +883,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
       // The nest broken, the rest said in turn, so H never repeats a step already taken.
       if (named(island, nest) !== "nest") {
         const old = untouched(island, anchor!, ["anchor", "bay-floor"])
-          ? "Then write the old anchor, on the bay floor, as a map: it rises and floats home."
+          ? `Then write ${OLD_ANCHOR}`
           : wayHome(island, anchor, "map");
         return [wayHome(island, nest, "nest", ["nest", "nest"]), old].filter(
           (step) => !!step,
@@ -897,6 +898,9 @@ export const CRATE_LINES: readonly CrateLines[] = [
             ? "Throw the anchor in the bay: it sinks."
             : `Write the ${named(island, map)} as an anchor, and throw it in the bay.`,
         ];
+      // Once the map has sunk and the nest is back, the old anchor is the last step, though it hasn't moved.
+      if (map?.where !== "nest" && untouched(island, anchor!, ["anchor", "bay-floor"]))
+        return `Write ${OLD_ANCHOR}`;
       return wayHome(island, anchor, "map", ["anchor", "bay-floor"]);
     },
     wrong: ([map, nest], island, laws) =>

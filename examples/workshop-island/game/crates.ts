@@ -517,7 +517,15 @@ export function crates(
       )
     )
       next = { op: "keep", crate: out.crate };
-    else if (crate.packed && !changesSince(island.things, out))
+    // Wren's helper repacks a piece still as it landed, until the person writes a piece some other way. Its lens breaks
+    // the nest, so a piece the person takes back has left it, and the helper leaves it be.
+    else if (
+      crate.packed?.length &&
+      crate.pieces.every(([landed], piece) => {
+        const word = kindOf(island.world, island.line(out.pieces[piece]!)?.word ?? landed).name;
+        return word === landed || crate.packed!.some(([at, to]) => at === piece && to === word);
+      })
+    )
       for (const [piece, word] of crate.packed) {
         const thing = island.line(out.pieces[piece]!);
         const [was, where] = crate.pieces[piece]!;

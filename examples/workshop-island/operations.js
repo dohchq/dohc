@@ -1715,12 +1715,19 @@
     ],
   };
   const generatedPack = globalThis.operations.pack;
-  // Pack is the app writing the helper's word on the open crate's piece before the person has changed anything, and
-  // it isn't the person's change, so Since takes it. Its Undo in History puts the packed word back, and counts.
+  // The island marks the helper's own pack. It writes the helper's word on a piece still where it landed, and it isn't
+  // the person's change, so Since takes it. Any other pack, such as History's Undo of a Repack or the Undo of that
+  // Undo, writes either word and counts.
   globalThis.operations.pack = (ctx, input) => {
     ownerOnly(ctx);
+    const helper = object(input) && own(input, "helper") && input.helper === true;
+    if (object(input) && own(input, "helper")) {
+      const { helper: _helper, ...rest } = input;
+      input = rest;
+    }
     if (!object(input) || !object(input.values)) invalid(ctx);
-    const word = named(cleanWord(ctx, input.values[WORD]));
+    input = { ...input, values: { ...input.values, [WORD]: cleanWord(ctx, input.values[WORD]) } };
+    const word = named(input.values[WORD]);
     const open = ctx.db.query(
       'SELECT "since","pieces","crate" FROM "crates" WHERE "since" IS NOT NULL AND "lines" IS NULL',
       [],
@@ -1730,15 +1737,14 @@
       ([piece]) => lines[piece] === input.id,
     );
     const thing =
-      repack && ctx.db.query('SELECT "word" FROM "things" WHERE "line"=?', [input.id])[0];
+      repack && ctx.db.query('SELECT "word","place" FROM "things" WHERE "line"=?', [input.id])[0];
     const was = thing && named(thing.word);
     const packing = !!thing && was === repack[1] && word === repack[2];
-    if (!thing || !(packing || (was === repack[2] && word === repack[1])))
+    const landed = packing && thing.place === PIECES[open.crate - 1][repack[0]][1];
+    if (!(helper ? landed : packing || (!!thing && was === repack[2] && word === repack[1])))
       ctx.refuse("invalid_input", "Only a crate's own repacked piece can be packed.");
-    if (packing && changeCount(ctx) !== open.since)
-      ctx.refuse("stale_record", "The crate's count has started. Refresh the table.");
     const result = generatedPack(ctx, input);
-    if (packing)
+    if (helper)
       ctx.db.execute(
         `UPDATE "crates" SET "since"="since"+1,"_record_version"="_record_version"+1
           WHERE "since" IS NOT NULL AND "lines" IS NULL`,

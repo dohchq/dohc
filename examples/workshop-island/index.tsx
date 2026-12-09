@@ -1460,10 +1460,15 @@ function App() {
     if (!call || state.asking || key === state.asked) return false;
     state.asking = true;
     const { op, ...input } = call;
-    // Pack is an edit: it writes the helper's word on a thing the way a rewrite does.
+    // Pack is an edit: it writes the helper's word on a thing the way a rewrite does, marked as the helper's.
     const sent =
       call.op === "pack"
-        ? { id: call.id, expectedVersion: call.expectedVersion, values: { [WORD]: call.word } }
+        ? {
+            id: call.id,
+            expectedVersion: call.expectedVersion,
+            values: { [WORD]: call.word },
+            helper: true,
+          }
         : input;
     client.invoke(op, sent, `${op}:${crypto.randomUUID()}`).then(
       () => {
@@ -1494,9 +1499,11 @@ function App() {
     const cut = cutOff(g.island);
     if (cut) return say(cut, true);
     if (out && state.crates?.open) {
-      // Why it went wrong comes first: H waits behind it, then answers the island as it is.
+      // Why it went wrong comes first, and so does the helper's repack: H waits behind them, then answers the island
+      // as it is.
       const said = [state.showing, ...state.queue.map((line) => line.text)];
-      state.hintWanted = !!state.wrong && said.includes(state.wrong);
+      state.hintWanted =
+        (!!state.wrong && said.includes(state.wrong)) || state.crates.next?.op === "pack";
       if (!state.hintWanted) say(crateHint(out, g.island, state), true);
       return;
     }

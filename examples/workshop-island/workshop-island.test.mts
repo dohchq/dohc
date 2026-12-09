@@ -3018,6 +3018,41 @@ describe("Workshop Island crates", () => {
     ]);
     expect(play.thing(nest!).word).toBe("sticks");
     for (const said of askH(play, 19, pieces)(4)) expect(said).not.toMatch(/map as an anchor/);
+    // With the nest back, the old anchor is all that's left, though it hasn't moved.
+    play.rewrite(nest!, "nest");
+    expect(askH(play, 19, pieces)(2)).toEqual(
+      Array(2).fill("Write the old anchor, on the bay floor, as a map: it rises and floats home."),
+    );
+  });
+
+  it("has crate 22's helper repack after the person's own lantern, and stop for a piece written another way", () => {
+    const play = afterBottles();
+    const [map, nest, bottle] = CRATES[21]!.pieces.map(([word, where], offset) => ({
+      line: 991 + offset,
+      word,
+      where,
+      version: 1,
+    }));
+    const row: Opened = {
+      crate: 22,
+      line: 990,
+      since: versions(play) + 3,
+      pieces: [991, 992, 993],
+      lines: null,
+      fair: true,
+      world: "w",
+    };
+    const next = (...pieces: Thing[]) =>
+      crates(new Island([...play.things, ...pieces], play.rules), [row], true, "w").next;
+    const repack = (id: number, word: string) =>
+      ({ op: "pack", crate: 22, id, expectedVersion: 1, word }) as const;
+    expect(next(map!, nest!, bottle!)).toEqual(repack(993, "lantern"));
+    // The person's lantern, written while the read line plays, leaves the map to the helper.
+    expect(next(map!, nest!, { ...bottle!, word: "lantern", version: 2 })).toEqual(
+      repack(991, "lens"),
+    );
+    // A piece written some other way is the person's, and the helper stops.
+    expect(next({ ...map!, word: "plank", version: 2 }, nest!, bottle!)).toBeNull();
   });
 
   it("opens a nest crate whose unpack reads back before its row, with no line about the nest", () => {
@@ -3517,11 +3552,17 @@ describe("Workshop Island crates in the ledger", () => {
     readBottles();
     skipTo(22);
     const [map, nest, bottle] = open(22);
+    type Packed = { version: number; priorValues: Record<string, string> };
     const pack = (id: number, word: string) =>
-      call("pack", { id, expectedVersion: version(id), values: { [WORD_FIELD]: word } }) as {
-        version: number;
-        priorValues: Record<string, string>;
-      };
+      call("pack", {
+        id,
+        expectedVersion: version(id),
+        values: { [WORD_FIELD]: word },
+        helper: true,
+      }) as Packed;
+    // History's Undo edit replays Pack, unmarked, with the word it replaced.
+    const undo = (id: number, edit: Packed) =>
+      call("pack", { id, expectedVersion: edit.version, values: edit.priorValues }) as Packed;
     // Only the crate's own pieces, and only the helper's words.
     refused(() => pack(nest!, "lens"), "invalid_input");
     refused(() => pack(map!, "anchor"), "invalid_input");
@@ -3536,27 +3577,28 @@ describe("Workshop Island crates in the ledger", () => {
     move(bottle!, "beach");
     move(nest!, "beach");
     expect(changes()).toBe(0);
-    // History's Undo edit replays Pack with the word it replaced, and that counts, on the wrong Repack too.
-    call("pack", { id: bottle, expectedVersion: lantern.version, values: lantern.priorValues });
+    // Each Undo edit counts, on the wrong Repack too, and so does the Undo edit of that Undo.
+    const bottled = undo(bottle!, lantern);
     expect(changes()).toBe(1);
-    rewrite(bottle!, "lantern");
-    call("pack", { id: map, expectedVersion: packed.version, values: packed.priorValues });
+    undo(bottle!, bottled);
+    expect(changes()).toBe(2);
+    undo(map!, packed);
+    // A piece that has left where it landed is the person's: the helper's mark can't repack it.
+    refused(() => pack(map!, "lens"), "invalid_input");
     rewrite(nest!, "nest");
     expect(changes()).toBe(4);
     move(map!, "bay");
     move(map!, "beach");
     expect(call("keep", { crate: 22 })).toEqual({ crate: 22, lines: 4 });
-    // Once the person has changed something, the helper's too late.
-    const late = ledger();
-    late.readBottles();
-    late.skipTo(22);
-    const [own, kindling] = late.open(22);
-    rewriter(late.call, late.version)(kindling!, "plank");
-    const word = { [WORD_FIELD]: "lens" };
-    refused(
-      () => late.call("pack", { id: own, expectedVersion: late.version(own!), values: word }),
-      "stale_record",
-    );
+    // A change of the person's before the helper's leaves the helper's out of the count.
+    const early = ledger();
+    early.readBottles();
+    early.skipTo(22);
+    const [own, , light] = early.open(22);
+    rewriter(early.call, early.version)(light!, "lantern");
+    const values = { [WORD_FIELD]: "lens" };
+    early.call("pack", { id: own, expectedVersion: early.version(own!), values, helper: true });
+    expect(early.changes()).toBe(1);
   });
 
   it("forfeits from the app, and the next crate reuses the last one's lines", () => {
