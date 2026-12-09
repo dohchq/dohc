@@ -1,11 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import poster from "./assets/workshop-island-poster.png";
+// Inline: a file URL loads again for each new image, and the cover's first frames would show its sea alone.
+import poster from "./assets/workshop-island-poster.png?inline";
 import { islandView, WORLD } from "./islandView";
-
-// Loaded as the window starts and held, so the cover's first frame already has the picture. An image nothing holds can
-// leave the memory cache, and the cover would then show its sea alone while the file loads again.
-const preloaded = new Image();
-preloaded.src = poster;
 
 // Play in the manager window opens its workspace in a new window, which takes the arrival once as it starts.
 const ARRIVAL_KEY = "dohc.islandArrival";
