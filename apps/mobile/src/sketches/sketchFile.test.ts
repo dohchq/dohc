@@ -6,6 +6,9 @@ const disk = vi.hoisted(() => ({
   paths: new Set<string>(),
   failing: false,
   noFolder: false,
+  failTarget: null as string | null,
+  gate: null as Promise<void> | null,
+  started: 0,
   downloads: 0,
   assets: new Map<
     number,
@@ -38,6 +41,8 @@ vi.mock("expo-asset", () => ({
           downloaded: false,
           async downloadAsync() {
             if (this.downloaded) return;
+            disk.started += 1;
+            if (disk.gate) await disk.gate;
             disk.downloads += 1;
             const path = `file:///cache/ExponentAsset-${mod}`;
             disk.paths.add(path);
@@ -82,11 +87,15 @@ vi.mock("expo-file-system", () => {
     }
     async copy(destination: File) {
       if (!disk.paths.has(this.uri)) throw new Error(`Missing source ${this.uri}`);
-      if (disk.failing) {
+      if (disk.failing || (disk.failTarget && destination.uri.endsWith(disk.failTarget))) {
         disk.paths.add(destination.uri);
         throw new Error("No space left on device");
       }
+      await Promise.resolve();
       disk.paths.add(destination.uri);
+    }
+    async write() {
+      disk.paths.add(this.uri);
     }
   }
   return { Directory, File, Paths: { cache: "cache" } };
@@ -96,6 +105,9 @@ beforeEach(() => {
   disk.paths.clear();
   disk.failing = false;
   disk.noFolder = false;
+  disk.failTarget = null;
+  disk.gate = null;
+  disk.started = 0;
   disk.downloads = 0;
   disk.assets.clear();
   vi.resetModules();
@@ -127,6 +139,59 @@ describe("sketch static native asset loader", () => {
     await expect(sketchHtmlUri()).resolves.toBe("cache/sketch-testver/sketch.html");
     expect(disk.downloads).toBe(6);
     expect(disk.paths.has("cache/sketch-testver/sketch.js")).toBe(true);
+  });
+
+  it("wipes an interrupted copy without `.ready` and repairs a single OS-evicted asset", async () => {
+    const { cachedSketchHtmlUri, sketchHtmlUri } = await import("./sketchFile");
+    disk.paths.add("cache/sketch-testver");
+    disk.paths.add("cache/sketch-testver/sketch.html");
+    disk.paths.add("cache/sketch-testver/sketch.js");
+    disk.paths.add("cache/sketch-testver/fonts/Excalifont-Regular.woff2");
+    // Every file without the marker is a copy that never finished and may hold truncated assets.
+    expect(cachedSketchHtmlUri()).toBeNull();
+
+    await expect(sketchHtmlUri()).resolves.toBe("cache/sketch-testver/sketch.html");
+    expect(disk.paths.has("cache/sketch-testver/.ready")).toBe(true);
+    expect(disk.downloads).toBe(3);
+    expect(cachedSketchHtmlUri()).toBe("cache/sketch-testver/sketch.html");
+
+    // Partial OS cache eviction (oldest file deleted while `.ready` survives) is detected and repaired.
+    disk.paths.delete("cache/sketch-testver/sketch.js");
+    expect(cachedSketchHtmlUri()).toBeNull();
+    await expect(sketchHtmlUri()).resolves.toBe("cache/sketch-testver/sketch.html");
+    expect(disk.paths.has("cache/sketch-testver/sketch.js")).toBe(true);
+    expect(cachedSketchHtmlUri()).toBe("cache/sketch-testver/sketch.html");
+    // Only the evicted file had to be re-copied; the cached expo-asset copy was reused without re-downloading.
+    expect(disk.downloads).toBe(3);
+  });
+
+  it("copies every asset at once", async () => {
+    const { sketchHtmlUri } = await import("./sketchFile");
+    let release = () => {};
+    disk.gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const uri = sketchHtmlUri();
+    await vi.waitFor(() => expect(disk.started).toBe(3));
+    expect(disk.downloads).toBe(0);
+    expect(disk.paths.has("cache/sketch-testver/fonts")).toBe(true);
+    release();
+    await expect(uri).resolves.toBe("cache/sketch-testver/sketch.html");
+    expect(disk.downloads).toBe(3);
+    expect(disk.paths.has("cache/sketch-testver/.ready")).toBe(true);
+  });
+
+  it("clears the folder after every copy settles when one asset fails", async () => {
+    const { cachedSketchHtmlUri, sketchHtmlUri } = await import("./sketchFile");
+    disk.failTarget = "sketch.js";
+    await expect(sketchHtmlUri()).rejects.toThrow("No space left on device");
+    expect(disk.downloads).toBe(3);
+    expect([...disk.paths].filter((p) => p.startsWith("cache/sketch-testver"))).toEqual([]);
+    expect(cachedSketchHtmlUri()).toBeNull();
+
+    disk.failTarget = null;
+    await expect(sketchHtmlUri()).resolves.toBe("cache/sketch-testver/sketch.html");
+    expect(disk.paths.has("cache/sketch-testver/.ready")).toBe(true);
   });
 
   it("never inlines Excalidraw JS/CSS/fonts into the generated Hermes module", () => {

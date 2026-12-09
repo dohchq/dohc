@@ -340,6 +340,32 @@ describe("the save mark", () => {
     expect(liveMark(t.live.state())).toBe("saved");
   });
 
+  it("wakes no listener for a report that changes nothing the app shows", async () => {
+    const t = await connected();
+    const page = t.fromPage(1);
+    page({ type: "state", facts: facts("live", 1) });
+    let heard = 0;
+    t.live.subscribe(() => heard++);
+    const before = t.live.state();
+    page({ type: "state", facts: facts("live", 1) });
+    expect(heard).toBe(0);
+    expect(t.live.state()).toBe(before);
+
+    page({ type: "state", facts: facts("live", 2) });
+    expect(heard).toBe(1);
+    expect(liveMark(t.live.state())).toBe("saving");
+    page({ type: "state", facts: facts("live") });
+    expect(heard).toBe(2);
+    expect(liveMark(t.live.state())).toBe("saved");
+    page({ type: "state", facts: facts("live") });
+    expect(heard).toBe(2);
+    page({ type: "state", facts: { ...facts("live"), reason: "slow" } });
+    expect(heard).toBe(3);
+    page({ type: "state", facts: facts("disconnected", 0, true) });
+    expect(heard).toBe(4);
+    expect(holdsUnsent(t.live.state())).toBe(true);
+  });
+
   it("never says Saved on a retry until the new connection's provider reports", async () => {
     const t = await connected(ready(), ready());
     const page = t.fromPage(1);

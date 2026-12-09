@@ -99,6 +99,7 @@ function SketchScreen({ path }: { path: string }) {
 
   const sceneRef = useRef<SketchScene | null>(null);
   const loadedIntoWeb = useRef(false);
+  const startedWithInitial = useRef(false);
   const savedOnMountRef = useRef(false);
   const collectToken = useRef(0);
   const pendingCollect = useRef<{
@@ -143,23 +144,26 @@ function SketchScreen({ path }: { path: string }) {
     };
   }, [attempt]);
 
+  const scenePayload = useCallback(
+    (scene: SketchScene, preserved?: readonly ElementSnapshot[]) =>
+      JSON.stringify({
+        elements: scene.elements,
+        appState: scene.appState,
+        files: scene.files,
+        readOnly: !writesIn(data) || scene.readOnly === true || mutatingRef.current,
+        theme: scheme,
+        ...(preserved?.length ? { preserved } : {}),
+      }),
+    [data, scheme],
+  );
+
   const sendScene = useCallback(
     (
       scene: SketchScene,
-      fn: "__dohcSketchLoad" | "__dohcSketchApplySaved",
+      fn: "__dohcSketchLoad" | "__dohcSketchRefresh" | "__dohcSketchApplySaved",
       preserved?: readonly ElementSnapshot[],
-    ) =>
-      web.current?.injectJavaScript(
-        `window.${fn}?.(${JSON.stringify({
-          elements: scene.elements,
-          appState: scene.appState,
-          files: scene.files,
-          readOnly: !writesIn(data) || scene.readOnly === true || mutatingRef.current,
-          theme: scheme,
-          ...(preserved?.length ? { preserved } : {}),
-        })}); true;`,
-      ),
-    [data, scheme],
+    ) => web.current?.injectJavaScript(`window.${fn}?.(${scenePayload(scene, preserved)}); true;`),
+    [scenePayload],
   );
 
   useEffect(() => {
@@ -189,13 +193,15 @@ function SketchScreen({ path }: { path: string }) {
     const nextScene = viewState.value;
     setLatchedScene(nextScene);
     if (webPhase !== "idle") {
+      // The canvas keeps its view when the fresh scene matches the cached one, and loads in full if it holds none.
+      loadedIntoWeb.current = true;
       sceneRef.current = nextScene;
       setEdit((prev) =>
         prev.missingAssets === nextScene.missingAssets
           ? prev
           : { ...prev, missingAssets: nextScene.missingAssets },
       );
-      sendScene(nextScene, "__dohcSketchLoad");
+      sendScene(nextScene, "__dohcSketchRefresh");
     }
   }, [
     data,
@@ -209,6 +215,13 @@ function SketchScreen({ path }: { path: string }) {
     webPhase,
   ]);
 
+  // A sketch already in memory when the web view mounts rides in before the page loads, so it draws on its first frame.
+  const [early, setEarly] = useState<{
+    attempt: number;
+    scene: SketchScene | null;
+    script?: string;
+  } | null>(null);
+
   useEffect(() => {
     if (webPhase === "idle" || activeScene === null || loadedIntoWeb.current) return;
     loadedIntoWeb.current = true;
@@ -218,8 +231,10 @@ function SketchScreen({ path }: { path: string }) {
         ? prev
         : { ...prev, missingAssets: activeScene.missingAssets },
     );
-    sendScene(activeScene, "__dohcSketchLoad");
-  }, [webPhase, activeScene, sendScene]);
+    const given = startedWithInitial.current && early?.attempt === attempt ? early.scene : null;
+    if (given === null) sendScene(activeScene, "__dohcSketchLoad");
+    else if (given !== activeScene) sendScene(activeScene, "__dohcSketchRefresh");
+  }, [webPhase, activeScene, sendScene, early, attempt]);
 
   useEffect(() => {
     if (webPhase !== "idle")
@@ -327,6 +342,7 @@ function SketchScreen({ path }: { path: string }) {
   const retry = () => {
     if (assetError) {
       loadedIntoWeb.current = false;
+      startedWithInitial.current = false;
       setWebPhase("idle");
       setAttempt((n) => n + 1);
     }
@@ -341,6 +357,7 @@ function SketchScreen({ path }: { path: string }) {
     saveAbortRef.current?.abort();
     saveAttemptRef.current = null;
     loadedIntoWeb.current = false;
+    startedWithInitial.current = false;
     setWebPhase("idle");
     setEdit(CLEAN_EDIT);
     setAssetError("failed");
@@ -373,6 +390,18 @@ function SketchScreen({ path }: { path: string }) {
   ) : null;
 
   const webShown = failure === null && uri !== null;
+  if (!webShown) {
+    if (early !== null) setEarly(null);
+  } else if (early === null || early.attempt !== attempt) {
+    setEarly({
+      attempt,
+      scene: activeScene,
+      script:
+        activeScene === null
+          ? undefined
+          : `window.__dohcSketchInitial = ${scenePayload(activeScene)}; true;`,
+    });
+  }
   const webReady = webShown && activeScene !== null && webPhase === "painted";
   const canSave = editable && webReady && (edit.dirty || edit.saving);
 
@@ -403,8 +432,10 @@ function SketchScreen({ path }: { path: string }) {
     } catch {
       return;
     }
-    if (msg.kind === "started") setWebPhase((p) => (p === "idle" ? "started" : p));
-    else if (msg.kind === "painted") setWebPhase("painted");
+    if (msg.kind === "started") {
+      startedWithInitial.current = msg.initial === true;
+      setWebPhase((p) => (p === "idle" ? "started" : p));
+    } else if (msg.kind === "painted") setWebPhase("painted");
     else if (msg.kind === "dirty" && typeof msg.dirty === "boolean") {
       if (mutatingRef.current) return;
       setEdit((prev) =>
@@ -535,53 +566,64 @@ function SketchScreen({ path }: { path: string }) {
       });
   };
 
+  const headerActions = useRef({ performSave, openActions: () => {} });
+  headerActions.current = {
+    performSave,
+    openActions: () => {
+      if (objectId)
+        lifecycle.openActions({
+          title: documentWords.documentActions,
+          path,
+          objectId,
+          guard: guardDirty,
+          before: freezeForMutation,
+          onCancel: unfreezeAfterMutation,
+          onRenamed,
+          onDeleted,
+        });
+    },
+  };
+  const saving = edit.saving;
+  const showFileActions = canEditFiles && objectId !== null;
+  const screenOptions = useMemo(
+    () => ({
+      title: sketchTitle(path),
+      headerLargeTitle: false,
+      headerStyle: { backgroundColor: theme.bg },
+      headerShadowVisible: false,
+      headerRight:
+        Platform.OS === "android" && (canSave || canEditFiles)
+          ? () => (
+              <View style={styles.headerRight}>
+                {canSave ? (
+                  saving ? (
+                    <View style={styles.spinner}>
+                      <ActivityIndicator accessibilityLabel={workspaceWords.sketchSaving} />
+                    </View>
+                  ) : (
+                    <HeaderButton
+                      label={workspaceWords.sketchSave}
+                      onPress={() => void headerActions.current.performSave()}
+                    />
+                  )
+                ) : null}
+                {showFileActions ? (
+                  <HeaderButton
+                    icon={EllipsisVertical}
+                    label={documentWords.documentActions}
+                    onPress={() => headerActions.current.openActions()}
+                  />
+                ) : null}
+              </View>
+            )
+          : undefined,
+    }),
+    [path, theme.bg, canSave, canEditFiles, saving, showFileActions],
+  );
+
   return (
     <View style={[pageStyles.screen, { backgroundColor: theme.bg }]}>
-      <Stack.Screen
-        options={{
-          title: sketchTitle(path),
-          headerLargeTitle: false,
-          headerStyle: { backgroundColor: theme.bg },
-          headerShadowVisible: false,
-          headerRight:
-            Platform.OS === "android" && (canSave || canEditFiles)
-              ? () => (
-                  <View style={styles.headerRight}>
-                    {canSave ? (
-                      edit.saving ? (
-                        <View style={styles.spinner}>
-                          <ActivityIndicator accessibilityLabel={workspaceWords.sketchSaving} />
-                        </View>
-                      ) : (
-                        <HeaderButton
-                          label={workspaceWords.sketchSave}
-                          onPress={() => void performSave()}
-                        />
-                      )
-                    ) : null}
-                    {canEditFiles && objectId ? (
-                      <HeaderButton
-                        icon={EllipsisVertical}
-                        label={documentWords.documentActions}
-                        onPress={() =>
-                          lifecycle.openActions({
-                            title: documentWords.documentActions,
-                            path,
-                            objectId,
-                            guard: guardDirty,
-                            before: freezeForMutation,
-                            onCancel: unfreezeAfterMutation,
-                            onRenamed,
-                            onDeleted,
-                          })
-                        }
-                      />
-                    ) : null}
-                  </View>
-                )
-              : undefined,
-        }}
-      />
+      <Stack.Screen options={screenOptions} />
       {Platform.OS === "ios" && (canSave || canEditFiles) ? (
         <Stack.Toolbar placement="right">
           {canSave ? (
@@ -627,6 +669,9 @@ function SketchScreen({ path }: { path: string }) {
                 source={{ uri }}
                 allowingReadAccessToURL={sketchFolderUri}
                 allowFileAccess
+                injectedJavaScriptBeforeContentLoaded={
+                  early?.attempt === attempt ? early.script : undefined
+                }
                 onMessage={(e) => handleMessage(e.nativeEvent.data)}
                 onError={webFailed}
                 onContentProcessDidTerminate={webFailed}

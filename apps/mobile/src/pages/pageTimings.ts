@@ -6,6 +6,8 @@ export interface PageOpen {
   read?: number;
   started?: number;
   painted?: number;
+  /** The live document took over: the page takes edits from here. */
+  live?: number;
 }
 
 export const timingOwner = (signIn: Pick<SignIn, "origin" | "userId">) =>
@@ -21,7 +23,8 @@ export function createPageTimings(now: () => number = Date.now, keep = 10) {
       const open: PageOpen = { name, tap };
       opens.unshift(open);
       opens.splice(keep);
-      return (step: "read" | "started" | "painted") => void (open[step] ??= now() - open.tap);
+      return (step: "read" | "started" | "painted" | "live") =>
+        void (open[step] ??= now() - open.tap);
     },
     opens: (signIn: string): readonly PageOpen[] => (signIn === owner ? opens : []),
     follow: (account: { state(): AccountState; subscribe(listener: () => void): () => void }) =>

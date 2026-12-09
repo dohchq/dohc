@@ -36,17 +36,27 @@ export function createLiveAdapter(options: {
   type Connection = { waiting?: { resolve(): void; reject(error: Error): void } };
   let connection: Connection | undefined;
 
+  // What the app last heard on this connection. Typing changes only the count of waiting updates, which the app
+  // reads as none or some, so a report that changes nothing else stays on the page.
+  let reported: string | null = null;
+
   function report(made: LiveProvider) {
     const state = made.state();
-    toApp({
-      type: "state",
-      facts: {
-        status: state.status,
-        reason: state.reason,
-        pendingUpdates: state.pendingUpdates,
-        unsent: unsent(made),
-      },
-    });
+    const facts = {
+      status: state.status,
+      reason: state.reason,
+      pendingUpdates: state.pendingUpdates,
+      unsent: unsent(made),
+    };
+    const summary = JSON.stringify([
+      facts.status,
+      facts.reason,
+      facts.pendingUpdates > 0,
+      facts.unsent,
+    ]);
+    if (summary === reported) return;
+    reported = summary;
+    toApp({ type: "state", facts });
   }
 
   /** Ends the connection. Its waiting send fails, so the provider keeps the update to send again. */
@@ -60,6 +70,7 @@ export function createLiveAdapter(options: {
 
   function connect(message: Extract<ToPage, { type: "connect" }>) {
     drop();
+    reported = null;
     const reply = toApp;
     try {
       const successor = provider && successorOf(provider);

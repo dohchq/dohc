@@ -3,12 +3,14 @@ import { build } from "esbuild";
 import { createHash } from "node:crypto";
 import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = resolve(root, "assets/sketch");
 const cdnFallback = /[\w$]+\.push\(new URL\([\w$]+, ?[\w$]+\.ASSETS_FALLBACK_URL\)\)/gu;
+const excalidrawLocale = /[\\/]@excalidraw[\\/]excalidraw[\\/].*[\\/]locales[\\/].*\.js$/;
+const englishLocaleFile = /^en(?:[-.]|$)/;
 
 await rm(outDir, { recursive: true, force: true });
 await mkdir(outDir, { recursive: true });
@@ -36,6 +38,12 @@ await build({
           contents: 'export function parseMermaidToExcalidraw(){throw new Error("Unavailable")}',
           loader: "js",
         }));
+        // The canvas runs with langCode="en"; the other ~1.5 MiB of translations would only be bundled, never read.
+        b.onLoad({ filter: excalidrawLocale }, (args) =>
+          englishLocaleFile.test(basename(args.path))
+            ? null
+            : { contents: "export default {};", loader: "js" },
+        );
         b.onLoad({ filter: /[\\/]@excalidraw[\\/]excalidraw[\\/].*\.js$/ }, async (args) => {
           const code = await readFile(args.path, "utf8");
           return code.includes("ASSETS_FALLBACK_URL")

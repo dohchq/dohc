@@ -240,16 +240,23 @@ export function mountDocument(page: PageConfig) {
     if (ctx.relationLabels !== undefined) relationLabels = ctx.relationLabels;
     renderProperties(activeDoc);
   };
-  // Keystroke to paint: from the browser's `beforeinput` to the frame that shows it.
+  // Keystroke to paint: from the browser's `beforeinput` to the frame that shows it. The listener is on the page,
+  // not the body, which the live editor replaces.
   const samples: number[] = [];
   let pending: number | null = null;
-  body.addEventListener(
+  root.addEventListener(
     "beforeinput",
     () => {
       pending ??= performance.now();
     },
     { capture: true },
   );
+  const timeEdit = () => {
+    const started = pending;
+    pending = null;
+    if (started !== null)
+      requestAnimationFrame(() => setTimeout(() => samples.push(performance.now() - started), 0));
+  };
   let revealCaret = () => {};
   let syncKeyboardLayout = () => {};
   const toolbar = createEditorToolbar({
@@ -287,12 +294,7 @@ export function mountDocument(page: PageConfig) {
       canEdit: () => editable,
       edit(change) {
         change();
-        const started = pending;
-        pending = null;
-        if (started !== null)
-          requestAnimationFrame(() =>
-            setTimeout(() => samples.push(performance.now() - started), 0),
-          );
+        timeEdit();
         return true;
       },
     });
@@ -324,6 +326,7 @@ export function mountDocument(page: PageConfig) {
           renderProperties(doc);
         },
         getPropertyField: (key) => propertyFields.find((f) => f.name === key),
+        onEdit: timeEdit,
       });
     // Design review only: type a sentence at the end of the page, then report keystroke-to-paint.
     if (page.autotype) autotype(body, samples);

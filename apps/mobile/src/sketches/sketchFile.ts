@@ -4,13 +4,23 @@ import { sketchAssets, sketchVersion } from "./sketchAssets.generated";
 
 const folder = new Directory(Paths.cache, `sketch-${sketchVersion}`);
 const htmlFile = new File(folder, "sketch.html");
-const assetFiles = sketchAssets.map((entry) => new File(folder, entry.target));
+// Written only after every asset is in place; a folder without it is an interrupted copy.
+const readyFile = new File(folder, ".ready");
+const files = sketchAssets.map((entry) => ({ entry, file: new File(folder, entry.target) }));
+const parents = [
+  ...new Set(
+    sketchAssets.flatMap((entry) => {
+      const slash = entry.target.lastIndexOf("/");
+      return slash > 0 ? [entry.target.slice(0, slash)] : [];
+    }),
+  ),
+].map((path) => new Directory(folder, path));
 let pending: Promise<string> | null = null;
 
 /** Synchronous check for an already-prepared sketch bundle on disk, so WebView can mount on frame 0. */
 export function cachedSketchHtmlUri(): string | null {
   try {
-    return folder.exists && htmlFile.exists && assetFiles.every((file) => file.exists)
+    return folder.exists && readyFile.exists && files.every((item) => item.file.exists)
       ? htmlFile.uri
       : null;
   } catch {
@@ -18,32 +28,41 @@ export function cachedSketchHtmlUri(): string | null {
   }
 }
 
+async function copyAsset(module: number, target: string, destination: File): Promise<void> {
+  const asset = Asset.fromModule(module);
+  // The OS may have cleared expo-asset's own copy from the cache while the app ran.
+  if (
+    asset.downloaded &&
+    asset.localUri?.startsWith("file://") &&
+    !new File(asset.localUri).exists
+  ) {
+    asset.downloaded = false;
+    asset.localUri = null;
+  }
+  await asset.downloadAsync();
+  const sourceUri = asset.localUri ?? asset.uri;
+  if (!sourceUri) throw new Error(`Missing sketch asset ${target}.`);
+  await new File(sourceUri).copy(destination);
+}
+
 export function sketchHtmlUri(): Promise<string> {
   pending ??= (async () => {
     try {
+      // A folder without `.ready` was left behind by an interrupted copy; wipe it so truncated files can't stick.
+      if (folder.exists && !readyFile.exists) folder.delete();
+      const missing = files.filter((item) => !item.file.exists);
+      if (missing.length === 0 && readyFile.exists) return htmlFile.uri;
       if (!folder.exists) folder.create({ intermediates: true });
-      for (const entry of sketchAssets) {
-        const destination = new File(folder, entry.target);
-        if (destination.exists) continue;
-        const slash = entry.target.lastIndexOf("/");
-        if (slash > 0) {
-          const parent = new Directory(folder, entry.target.slice(0, slash));
-          if (!parent.exists) parent.create({ intermediates: true });
-        }
-        const asset = Asset.fromModule(entry.module);
-        if (
-          asset.downloaded &&
-          asset.localUri?.startsWith("file://") &&
-          !new File(asset.localUri).exists
-        ) {
-          asset.downloaded = false;
-          asset.localUri = null;
-        }
-        await asset.downloadAsync();
-        const sourceUri = asset.localUri ?? asset.uri;
-        if (!sourceUri) throw new Error(`Missing sketch asset ${entry.target}.`);
-        await new File(sourceUri).copy(destination);
-      }
+      for (const parent of parents) if (!parent.exists) parent.create({ intermediates: true });
+      // Every copy settles before a failure clears the folder, so no copy lands in it afterwards.
+      const copies = await Promise.allSettled(
+        missing.map((item) => copyAsset(item.entry.module, item.entry.target, item.file)),
+      );
+      const failed = copies.find(
+        (copy): copy is PromiseRejectedResult => copy.status === "rejected",
+      );
+      if (failed) throw failed.reason;
+      if (!readyFile.exists) await readyFile.write(sketchVersion);
       return htmlFile.uri;
     } catch (error) {
       try {

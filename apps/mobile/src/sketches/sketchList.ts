@@ -9,10 +9,17 @@ const dir = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndex
 export const sketchTitle = (path: string) => base(path).replace(/\.excalidraw$/i, "");
 
 export function allSketchRows(files: readonly WorkspaceFile[]): HomeRow[] {
-  const owners = new Set(
-    files.filter((f) => base(f.path) === "dataset.json").map((f) => dir(f.path)),
-  );
-  const owned = (p: string) => [...owners].some((o) => p === o || p.startsWith(`${o}/`));
+  const owners = new Set<string>();
+  for (const f of files) if (base(f.path) === "dataset.json") owners.add(dir(f.path));
+  // A path is owned when it, or a prefix of it that ends before a "/", holds a dataset: one set lookup per ancestor.
+  const owned = (p: string) => {
+    if (owners.size === 0) return false;
+    for (let end = p.length; end >= 0; end = p.lastIndexOf("/", end - 1)) {
+      if (owners.has(p.slice(0, end))) return true;
+      if (end === 0) break;
+    }
+    return false;
+  };
   return files
     .filter((f) => !owned(f.path) && fileKindForPath(f.path).displayKind === "drawing")
     .sort(

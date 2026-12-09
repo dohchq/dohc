@@ -71,6 +71,24 @@ const wait = (ms: number, signal: AbortSignal) =>
     });
   });
 
+const sameFacts = (a: LiveFacts | null, b: LiveFacts | null) =>
+  a === b ||
+  (a !== null &&
+    b !== null &&
+    a.status === b.status &&
+    a.reason === b.reason &&
+    a.pendingUpdates === b.pendingUpdates &&
+    a.unsent === b.unsent);
+
+const sameState = (a: PageLiveState, b: PageLiveState) =>
+  a.phase === b.phase &&
+  a.reason === b.reason &&
+  a.unsent === b.unsent &&
+  a.shown === b.shown &&
+  a.confirming === b.confirming &&
+  a.objectId === b.objectId &&
+  sameFacts(a.facts, b.facts);
+
 export function createPageLive(options: {
   readonly client: ServerClient;
   readonly workspaceId: string;
@@ -102,8 +120,11 @@ export function createPageLive(options: {
   // The connection before Try again. Its late reports can't show Saved, but their unsent text still asks before leaving.
   let retired: Stream | null = null;
 
+  // A report that changes nothing the app shows, as most of typing's do, wakes no listener.
   const set = (next: Partial<PageLiveState>) => {
-    state = { ...state, ...next };
+    const merged = { ...state, ...next };
+    if (sameState(state, merged)) return;
+    state = merged;
     for (const listener of listeners) listener();
   };
 

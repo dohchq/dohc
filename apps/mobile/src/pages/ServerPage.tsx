@@ -166,6 +166,13 @@ function ElsewherePage() {
   );
 }
 
+/** The latest value, for a callback that reads it when called rather than being made again for it. */
+function useLatest<T>(value: T): { readonly current: T } {
+  const latest = useRef(value);
+  latest.current = value;
+  return latest;
+}
+
 const noSession = () => () => undefined;
 const NO_STATE: PageLiveState = {
   phase: "ended",
@@ -321,6 +328,10 @@ function PageScreen(props: {
     return live?.subscribe(update);
   }, [live, mountKey, onHold]);
   const holding = live !== null && holdsPage(liveState);
+  const liveShown = liveState.facts?.status === "live";
+  useEffect(() => {
+    if (liveShown) timing?.("live");
+  }, [liveShown, timing]);
   const lifecycle = useFileLifecycle(currentWorkspace?.name ?? "");
   const readObjectId = state.value?.kind === "page" ? (state.value.objectId ?? null) : null;
   const displayedReadObjectId = holding ? (sentObjectIdTo(mount) ?? readObjectId) : readObjectId;
@@ -418,9 +429,17 @@ function PageScreen(props: {
       if (mountedRef.current) setPropSaving(false);
     }
   };
+  // A rename or delete closes the socket, and no session opens until it ends or is cancelled. The ref holds while the
+  // host's own update renders ahead of `mutating`.
+  const mutatingRef = useRef(false);
   const closeSocketBeforeMutation = async () => {
+    mutatingRef.current = true;
     setMutating(true);
     await host.gone();
+  };
+  const cancelMutation = () => {
+    mutatingRef.current = false;
+    setMutating(false);
   };
   const guardUnsent = () => {
     if (!holdsUnsent(host.state().live?.state() ?? NO_STATE)) return false;
@@ -439,7 +458,7 @@ function PageScreen(props: {
       objectId,
       before: closeSocketBeforeMutation,
       onDone: (nextPath) => router.replace({ pathname: "/page", params: { path: nextPath } }),
-      onCancel: () => setMutating(false),
+      onCancel: cancelMutation,
     });
   };
   const startDelete = () => {
@@ -450,7 +469,7 @@ function PageScreen(props: {
       guard: guardUnsent,
       before: closeSocketBeforeMutation,
       onDone: () => (router.canGoBack() ? router.back() : router.replace("/")),
-      onCancel: () => setMutating(false),
+      onCancel: cancelMutation,
     });
   };
 
@@ -484,8 +503,10 @@ function PageScreen(props: {
       return;
     }
     if (typeof data !== "object" || data === null || !("kind" in data)) return;
-    if (data.kind === "live") live?.receive(data);
-    const current = from === host.state().mount;
+    const hostState = host.state();
+    const current = from === hostState.mount;
+    // The session belongs to the mounted web view; an earlier one's messages never reach it.
+    if (current && data.kind === "live") hostState.live?.receive(data);
     if (current && data.kind === "started") setStarted(from);
     if (data.kind === "painted") host.painted(from);
     if (current && (data.kind === "started" || data.kind === "painted")) timing?.(data.kind);
@@ -665,12 +686,13 @@ function PageScreen(props: {
   useEffect(() => {
     if (markdown === null && !holding && sentTo(mount) !== null) void host.gone();
   }, [markdown, holding, mount]);
+  // The session opens while the web view loads; its messages wait in the host until the page has drawn.
   useEffect(() => {
-    if (!editsLive || !webShown || !data) return;
+    if (!editsLive || !webShown || !data || mutatingRef.current) return;
     host.open((post) =>
       createPageLive({ client: signIn.client, workspaceId: data.workspaceId, path, post }),
     );
-  }, [editsLive, webShown, painted, live, data, signIn, path]);
+  }, [editsLive, webShown, live, data, signIn, path]);
 
   // What stopped editing, under the header, with Try again when another open may work.
   const lostReason = liveState.phase === "lost" ? liveState.reason : null;
@@ -690,77 +712,86 @@ function PageScreen(props: {
       />
     ) : null;
 
-  return (
-    <View style={[styles.screen, { backgroundColor: theme.bg }]}>
-      <Stack.Screen
-        options={{
-          title: name,
-          headerLargeTitle: false,
-          headerTransparent: false,
-          headerStyle: { backgroundColor: theme.bg },
-          headerShadowVisible: false,
-          headerTitle: () =>
-            markdown === null ? (
-              <Text
-                style={[styles.name, { color: theme.ink }]}
-                numberOfLines={1}
-                accessibilityRole="header"
-              >
-                {name}
-              </Text>
-            ) : (
-              <Pressable
-                onPress={() => setExplaining((value) => !value)}
-                android_ripple={ripple(theme)}
-                style={({ pressed }) => [
-                  styles.headerTitle,
-                  styles.titleTarget,
-                  pressOpacity(pressed),
-                ]}
-                accessibilityRole="button"
-                accessibilityLabel={`${name}, ${labelOf(markKey)}`}
-                accessibilityValue={{ text: explanationOf(markKey) }}
-              >
-                <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
-                  {name}
-                </Text>
-                <Mark markKey={markKey} theme={theme} />
-              </Pressable>
-            ),
-          headerRight:
-            Platform.OS === "android" && markdown !== null
-              ? () =>
-                  typing ? (
-                    <HeaderButton label="Done" onPress={endEditing} />
-                  ) : (
-                    <View style={{ flexDirection: "row", alignItems: "center" }}>
-                      {!deleted ? (
-                        <HeaderButton
-                          icon={MessageSquare}
-                          label={documentWords.comments}
-                          onPress={() => setCommentsOpen(true)}
-                        />
-                      ) : null}
-                      <HeaderButton
-                        icon={copied ? Check : EllipsisVertical}
-                        label={documentWords.documentActions}
-                        onPress={() =>
-                          void documentActions({
-                            copyMarkdown: () => copyMarkdown(),
-                            ...(canRenameFile ? { rename: startRename } : {}),
-                            ...(canEditFiles ? { remove: startDelete } : {}),
-                          })
-                        }
-                      />
-                    </View>
-                  )
-              : undefined,
-        }}
-      />
-      {Platform.OS !== "ios" || markdown === null ? null : (
+  // The header rebuilds only when what it shows changes, not on every keystroke's or sheet's render. Its buttons call
+  // the latest actions when pressed.
+  const headerActions = useLatest({
+    endEditing,
+    copyMarkdown,
+    startRename,
+    startDelete,
+    canRenameFile,
+    canEditFiles,
+  });
+  const showsText = markdown !== null;
+  const headerOptions = useMemo(
+    () => ({
+      title: name,
+      headerLargeTitle: false,
+      headerTransparent: false,
+      headerStyle: { backgroundColor: theme.bg },
+      headerShadowVisible: false,
+      headerTitle: () =>
+        showsText ? (
+          <Pressable
+            onPress={() => setExplaining((value) => !value)}
+            android_ripple={ripple(theme)}
+            style={({ pressed }) => [styles.headerTitle, styles.titleTarget, pressOpacity(pressed)]}
+            accessibilityRole="button"
+            accessibilityLabel={`${name}, ${labelOf(markKey)}`}
+            accessibilityValue={{ text: explanationOf(markKey) }}
+          >
+            <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
+              {name}
+            </Text>
+            <Mark markKey={markKey} theme={theme} />
+          </Pressable>
+        ) : (
+          <Text
+            style={[styles.name, { color: theme.ink }]}
+            numberOfLines={1}
+            accessibilityRole="header"
+          >
+            {name}
+          </Text>
+        ),
+      headerRight:
+        Platform.OS === "android" && showsText
+          ? () =>
+              typing ? (
+                <HeaderButton label="Done" onPress={() => headerActions.current.endEditing()} />
+              ) : (
+                <View style={{ flexDirection: "row", alignItems: "center" }}>
+                  {!deleted ? (
+                    <HeaderButton
+                      icon={MessageSquare}
+                      label={documentWords.comments}
+                      onPress={() => setCommentsOpen(true)}
+                    />
+                  ) : null}
+                  <HeaderButton
+                    icon={copied ? Check : EllipsisVertical}
+                    label={documentWords.documentActions}
+                    onPress={() => {
+                      const actions = headerActions.current;
+                      void documentActions({
+                        copyMarkdown: () => actions.copyMarkdown(),
+                        ...(actions.canRenameFile ? { rename: actions.startRename } : {}),
+                        ...(actions.canEditFiles ? { remove: actions.startDelete } : {}),
+                      });
+                    }}
+                  />
+                </View>
+              )
+          : undefined,
+    }),
+    [name, theme, showsText, markKey, typing, deleted, copied, headerActions],
+  );
+  const headerToolbar = useMemo(
+    () =>
+      Platform.OS !== "ios" || !showsText ? null : (
         <Stack.Toolbar placement="right">
           {typing ? (
-            <Stack.Toolbar.Button variant="done" onPress={endEditing}>
+            <Stack.Toolbar.Button variant="done" onPress={() => headerActions.current.endEditing()}>
               Done
             </Stack.Toolbar.Button>
           ) : null}
@@ -777,22 +808,39 @@ function PageScreen(props: {
             icon={copied ? "checkmark" : "ellipsis"}
             accessibilityLabel={documentWords.documentActions}
           >
-            <Stack.Toolbar.MenuAction icon="doc.on.doc" onPress={() => copyMarkdown()}>
+            <Stack.Toolbar.MenuAction
+              icon="doc.on.doc"
+              onPress={() => headerActions.current.copyMarkdown()}
+            >
               {documentWords.copyAsMarkdown}
             </Stack.Toolbar.MenuAction>
             {canRenameFile ? (
-              <Stack.Toolbar.MenuAction icon="pencil" onPress={startRename}>
+              <Stack.Toolbar.MenuAction
+                icon="pencil"
+                onPress={() => headerActions.current.startRename()}
+              >
                 {documentWords.rename}
               </Stack.Toolbar.MenuAction>
             ) : null}
             {canEditFiles ? (
-              <Stack.Toolbar.MenuAction icon="trash" destructive onPress={startDelete}>
+              <Stack.Toolbar.MenuAction
+                icon="trash"
+                destructive
+                onPress={() => headerActions.current.startDelete()}
+              >
                 {confirmWords.delete}
               </Stack.Toolbar.MenuAction>
             ) : null}
           </Stack.Toolbar.Menu>
         </Stack.Toolbar>
-      )}
+      ),
+    [showsText, typing, deleted, copied, canRenameFile, canEditFiles, headerActions],
+  );
+
+  return (
+    <View style={[styles.screen, { backgroundColor: theme.bg }]}>
+      <Stack.Screen options={headerOptions} />
+      {headerToolbar}
       {failure ?? (
         <>
           {/* What's shown stays while a refresh that failed, or a failing feed, waits for Try again. */}

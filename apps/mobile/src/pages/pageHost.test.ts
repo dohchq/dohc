@@ -41,50 +41,118 @@ function setup(scope: WorkspaceScope, pages: ScopedEnds, ...answers: Answer[]) {
 }
 
 describe("a page's web view and its session", () => {
-  it("opens for the web view that drew, ends with it, and opens again in the next one", async () => {
+  it("opens while the web view loads, holds its messages until it draws, then passes them in order", async () => {
     const t = setup({ signIn: {}, workspaceId: "ws-1" }, createScopedEnds(), ready());
     t.open();
-    expect(t.host.state().live).toBeNull();
+    expect(t.host.state()).toMatchObject({ mount: 0, painted: false });
+    expect(t.host.state().live).not.toBeNull();
+    await vi.waitFor(() => expect(t.sockets).toHaveLength(1));
+    t.latest().open();
+    t.latest().frame(1, 2);
+    expect(t.injected).toEqual([]);
+
+    t.painted();
+    expect(t.injected).toEqual([
+      { mount: 0, message: expect.objectContaining({ type: "connect", gen: 1, seq: 1 }) },
+      {
+        mount: 0,
+        message: expect.objectContaining({ type: "frame", gen: 1, seq: 2, data: "AQI=" }),
+      },
+    ]);
+    // Once drawn, each message goes straight through.
+    t.latest().frame(3);
+    expect(t.injected.at(-1)).toEqual({
+      mount: 0,
+      message: expect.objectContaining({ type: "frame", seq: 3 }),
+    });
+    t.open();
+    expect(t.opens()).toBe(1);
+  });
+
+  it("ends with the web view, and opens again for the next one", async () => {
+    const t = setup({ signIn: {}, workspaceId: "ws-1" }, createScopedEnds(), ready(), ready());
     t.painted();
     t.open();
     await vi.waitFor(() => expect(t.sockets).toHaveLength(1));
     t.latest().open();
-    expect(t.injected).toEqual([
-      { mount: 0, message: expect.objectContaining({ type: "connect" }) },
-    ]);
 
-    // The web view fails: its session ends, and none opens while the failure shows.
+    // The web view goes: its session ends, and it hears the loss.
     t.host.gone();
     expect(t.latest().closed).toBe(true);
-    expect(t.host.state()).toMatchObject({ live: null, painted: false });
-    t.open();
-    expect(t.host.state().live).toBeNull();
+    expect(t.injected.at(-1)).toEqual({
+      mount: 0,
+      message: expect.objectContaining({ type: "lost" }),
+    });
+    expect(t.host.state()).toMatchObject({ mount: 1, live: null, painted: false });
 
-    // Try again mounts a new web view; its session opens once it draws, and connects to it alone.
-    t.host.gone();
-    t.open();
-    expect(t.host.state().live).toBeNull();
-    t.painted();
+    // The next web view's session opens as it loads, and connects to it alone once it draws.
+    const before = t.injected.length;
     t.open();
     await vi.waitFor(() => expect(t.sockets).toHaveLength(2));
     t.latest().open();
-    expect(t.injected.at(-1)).toEqual({
-      mount: 2,
-      message: expect.objectContaining({ type: "connect", gen: 1, seq: 1 }),
-    });
+    expect(t.injected).toHaveLength(before);
+    t.painted();
+    expect(t.injected.slice(before)).toEqual([
+      { mount: 1, message: expect.objectContaining({ type: "connect", gen: 1, seq: 1 }) },
+    ]);
     const live = t.host.state().live!;
     pageSide(live)(1)({ type: "state", facts: facts("live") });
     expect(liveMark(live.state())).toBe("saved");
     expect(t.opens()).toBe(2);
   });
 
-  it("ignores a late painted report from a web view it replaced", () => {
+  it("drops the held messages and closes the socket when the web view goes before it draws", async () => {
+    for (const how of ["gone", "end"] as const) {
+      const t = setup({ signIn: {}, workspaceId: "ws-1" }, createScopedEnds(), ready());
+      t.open();
+      await vi.waitFor(() => expect(t.sockets).toHaveLength(1));
+      t.latest().open();
+      t.latest().frame(1);
+      if (how === "gone") void t.host.gone();
+      else t.host.end();
+      expect(t.latest().closed, how).toBe(true);
+      expect(t.host.state(), how).toMatchObject({ mount: 1, painted: false, live: null });
+
+      // The replaced web view's late report changes nothing, and the next one hears nothing of the old session.
+      t.host.painted(0);
+      expect(t.host.state().painted, how).toBe(false);
+      t.painted();
+      expect(t.host.state(), how).toMatchObject({ mount: 1, painted: true, live: null });
+      expect(t.injected, how).toEqual([]);
+    }
+  });
+
+  it("stops passing held messages when the web view is replaced as it draws", async () => {
+    const t = setup({ signIn: {}, workspaceId: "ws-1" }, createScopedEnds(), ready());
+    t.open();
+    await vi.waitFor(() => expect(t.sockets).toHaveLength(1));
+    t.latest().open();
+    t.latest().frame(1);
+    const stop = t.host.subscribe(() => {
+      if (!t.host.state().painted) return;
+      stop();
+      void t.host.gone();
+    });
+    t.painted();
+    expect(t.injected).toEqual([]);
+    expect(t.latest().closed).toBe(true);
+    expect(t.host.state()).toMatchObject({ mount: 1, painted: false, live: null });
+  });
+
+  it("ignores a late painted report from a web view it replaced", async () => {
     const t = setup({ signIn: {}, workspaceId: "ws-1" }, createScopedEnds(), ready());
     t.host.gone();
     t.host.painted(0);
-    t.open();
     expect(t.host.state()).toMatchObject({ mount: 1, painted: false, live: null });
-    expect(t.opens()).toBe(0);
+    t.open();
+    await vi.waitFor(() => expect(t.sockets).toHaveLength(1));
+    t.latest().open();
+    t.host.painted(0);
+    expect(t.injected).toEqual([]);
+    t.host.painted(1);
+    expect(t.injected).toEqual([
+      { mount: 1, message: expect.objectContaining({ type: "connect" }) },
+    ]);
   });
 });
 

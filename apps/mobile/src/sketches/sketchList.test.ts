@@ -36,6 +36,24 @@ describe("sketch list helpers", () => {
     expect(rows.some((r) => r.path === "people/hidden.excalidraw")).toBe(false);
   });
 
+  it("hides sketches only under a dataset's own folder, at any depth", () => {
+    const rows = allSketchRows([
+      file("dataset.json"),
+      file("Top.excalidraw"),
+      file("crm/people/dataset.json"),
+      file("crm/people/deep/inner/Card.excalidraw"),
+      file("crm/people.excalidraw"),
+      file("crm/peoplex/Board.excalidraw"),
+      file("crm/Map.excalidraw"),
+    ]);
+    expect(rows.map((r) => r.path)).toEqual([
+      "crm/peoplex/Board.excalidraw",
+      "crm/Map.excalidraw",
+      "crm/people.excalidraw",
+      "Top.excalidraw",
+    ]);
+  });
+
   it("picks the first unused Untitled sketch name case-insensitively", () => {
     expect(uniqueSketchPath([])).toBe("Untitled.excalidraw");
     expect(uniqueSketchPath([file("untitled.excalidraw")])).toBe("Untitled 2.excalidraw");

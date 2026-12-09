@@ -24,7 +24,9 @@ interface SketchPayload {
 
 interface SketchHostWindow extends Window {
   ReactNativeWebView?: { postMessage?: (message: string) => void };
+  __dohcSketchInitial?: SketchPayload;
   __dohcSketchLoad?: (payload: SketchPayload) => void;
+  __dohcSketchRefresh?: (payload: SketchPayload) => void;
   __dohcSketchApplySaved?: (payload: SketchPayload) => void;
   __dohcSketchCollect?: (token: number) => void;
   __dohcSketchTheme?: (theme: "light" | "dark") => void;
@@ -76,6 +78,51 @@ function restoreScene(payload: SketchPayload) {
   };
 }
 
+function exportableAppState(appState: Record<string, unknown>) {
+  return Object.fromEntries(
+    EXCALIDRAW_EXPORTABLE_APP_STATE.flatMap((k) =>
+      appState[k] === undefined ? [] : [[k, appState[k]]],
+    ),
+  );
+}
+
+function sameBase(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>) {
+  if (a.size !== b.size) return false;
+  for (const [id, key] of a) if (b.get(id) !== key) return false;
+  return true;
+}
+
+function fileIds(files: Record<string, BinaryFileData>) {
+  return new Set(Object.values(files).map((f) => f.id));
+}
+
+/** Versions only grow when Excalidraw mutates an element in place, so an unchanged sum on the same array means no
+ * element changed since the last look. */
+function versionSum(elements: readonly ElementSnapshot[]) {
+  let sum = 0;
+  for (const e of elements) sum += e.version;
+  return sum;
+}
+
+type Loaded = { mount: number; readOnly: boolean; scene: ReturnType<typeof restoreScene> };
+
+/** The scene the host handed over before the page loaded, so a cached sketch draws on its first frame. */
+function takeInitial() {
+  const payload = host.__dohcSketchInitial;
+  if (!payload) return null;
+  const scene = restoreScene(payload);
+  document.documentElement.dataset.theme = payload.theme;
+  return {
+    loaded: { mount: 1, readOnly: payload.readOnly, scene } satisfies Loaded,
+    theme: payload.theme,
+    base: snapshot(scene.elements),
+    fileIds: fileIds(scene.files),
+    appState: JSON.stringify(exportableAppState(scene.appState)),
+  };
+}
+
+type UpdateScene = Parameters<ExcalidrawImperativeAPI["updateScene"]>[0];
+
 function mergePreserved(
   remote: readonly ElementSnapshot[],
   preserved: readonly ElementSnapshot[] | undefined,
@@ -93,16 +140,22 @@ function mergePreserved(
 }
 
 function SketchCanvas() {
-  const [loaded, setLoaded] = useState<{
-    mount: number;
-    readOnly: boolean;
-    scene: ReturnType<typeof restoreScene>;
-  } | null>(null);
-  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [initial] = useState(takeInitial);
+  const [loaded, setLoaded] = useState<Loaded | null>(initial?.loaded ?? null);
+  const [theme, setTheme] = useState<"light" | "dark">(initial?.theme ?? "light");
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
-  const baseRef = useRef<Map<string, string>>(new Map());
+  const apiMountRef = useRef(0);
+  const mountRef = useRef(initial?.loaded.mount ?? 0);
+  const baseRef = useRef<Map<string, string>>(initial?.base ?? new Map());
+  const loadedFileIdsRef = useRef<Set<string>>(initial?.fileIds ?? new Set());
+  const appStateRef = useRef(initial?.appState ?? "");
+  const lastElementsRef = useRef<readonly ElementSnapshot[] | null>(null);
+  const lastVersionSumRef = useRef(0);
+  const dirtyWitnessRef = useRef<{ index: number; id: string } | null>(null);
   const dirtyRef = useRef(false);
   const paintedMountRef = useRef(0);
+  const startedRef = useRef(false);
+  const paintPendingRef = useRef(false);
   const readOnlyRef = useRef(true);
   readOnlyRef.current = loaded?.readOnly ?? true;
 
@@ -112,40 +165,89 @@ function SketchCanvas() {
     post("dirty", { dirty: next });
   };
 
+  const setBase = (next: Map<string, string>) => {
+    baseRef.current = next;
+    dirtyWitnessRef.current = null;
+    lastElementsRef.current = null;
+  };
+
+  const addNewFiles = (api: ExcalidrawImperativeAPI, files: Record<string, BinaryFileData>) => {
+    const fresh = Object.values(files).filter((f) => !loadedFileIdsRef.current.has(f.id));
+    if (fresh.length === 0) return;
+    for (const f of fresh) loadedFileIdsRef.current.add(f.id);
+    api.addFiles(fresh);
+  };
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
   useEffect(() => {
-    host.__dohcSketchLoad = (next) => {
+    delete host.__dohcSketchInitial;
+    const load = (next: SketchPayload) => {
+      delete host.__dohcSketchInitial;
       const scene = restoreScene(next);
-      baseRef.current = snapshot(scene.elements);
+      setBase(snapshot(scene.elements));
+      loadedFileIdsRef.current = fileIds(scene.files);
+      appStateRef.current = JSON.stringify(exportableAppState(scene.appState));
       setDirty(false);
       setTheme(next.theme);
-      setLoaded((prev) => ({ mount: (prev?.mount ?? 0) + 1, readOnly: next.readOnly, scene }));
+      const mount = ++mountRef.current;
+      setLoaded({ mount, readOnly: next.readOnly, scene });
+    };
+    host.__dohcSketchLoad = load;
+    host.__dohcSketchRefresh = (next) => {
+      if (mountRef.current === 0 || next.readOnly !== readOnlyRef.current) {
+        load(next);
+        return;
+      }
+      const scene = restoreScene(next);
+      const nextBase = snapshot(scene.elements);
+      const appState = exportableAppState(scene.appState);
+      const appStateKey = JSON.stringify(appState);
+      const filesKnown = Object.values(scene.files).every((f) =>
+        loadedFileIdsRef.current.has(f.id),
+      );
+      // The same scene again keeps the canvas as it is, pan and zoom included (even before `excalidrawAPI` fires).
+      if (
+        filesKnown &&
+        appStateKey === appStateRef.current &&
+        sameBase(nextBase, baseRef.current)
+      ) {
+        setTheme(next.theme);
+        return;
+      }
+      const api = apiRef.current;
+      if (!api || apiMountRef.current !== mountRef.current) {
+        load(next);
+        return;
+      }
+      setTheme(next.theme);
+      setBase(nextBase);
+      appStateRef.current = appStateKey;
+      setDirty(false);
+      addNewFiles(api, scene.files);
+      api.updateScene({
+        elements: scene.elements as unknown as UpdateScene["elements"],
+        appState: appState as unknown as UpdateScene["appState"],
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+      api.history.clear();
     };
     host.__dohcSketchTheme = (next) => setTheme(next);
     host.__dohcSketchApplySaved = (next) => {
       const scene = restoreScene(next);
-      baseRef.current = snapshot(scene.elements);
+      setBase(snapshot(scene.elements));
       const elements = mergePreserved(scene.elements, next.preserved);
       setDirty((next.preserved?.length ?? 0) > 0);
       const api = apiRef.current;
       if (!api) return;
-      const files = Object.values(scene.files);
-      if (files.length > 0) api.addFiles(files);
-      const appState = Object.fromEntries(
-        EXCALIDRAW_EXPORTABLE_APP_STATE.flatMap((k) =>
-          scene.appState[k] === undefined ? [] : [[k, scene.appState[k]]],
-        ),
-      );
+      addNewFiles(api, scene.files);
+      const appState = exportableAppState(scene.appState);
+      appStateRef.current = JSON.stringify(appState);
       api.updateScene({
-        elements: elements as unknown as Parameters<
-          ExcalidrawImperativeAPI["updateScene"]
-        >[0]["elements"],
-        appState: appState as unknown as Parameters<
-          ExcalidrawImperativeAPI["updateScene"]
-        >[0]["appState"],
+        elements: elements as unknown as UpdateScene["elements"],
+        appState: appState as unknown as UpdateScene["appState"],
         captureUpdate: CaptureUpdateAction.NEVER,
       });
     };
@@ -162,7 +264,13 @@ function SketchCanvas() {
         post("collected", { token, elements });
       });
     };
-    post("started");
+    startedRef.current = true;
+    // `initial` tells the host this page already holds its scene, so it must not load it again.
+    post("started", { initial: initial !== null });
+    if (paintPendingRef.current) {
+      paintPendingRef.current = false;
+      post("painted");
+    }
   }, []);
 
   if (!loaded) return null;
@@ -182,13 +290,17 @@ function SketchCanvas() {
         aiEnabled={false}
         validateEmbeddable={false}
         onLinkOpen={(_element, event) => event.preventDefault()}
+        langCode="en"
         excalidrawAPI={(api) => {
           apiRef.current = api;
+          apiMountRef.current = loaded.mount;
           if (paintedMountRef.current === loaded.mount) return;
           paintedMountRef.current = loaded.mount;
           const files = Object.values(loaded.scene.files);
           if (files.length > 0) api.addFiles(files);
-          post("painted");
+          // A first-frame scene can paint before the bridge handlers exist; the host hears "started" first.
+          if (startedRef.current) post("painted");
+          else paintPendingRef.current = true;
         }}
         UIOptions={{
           canvasActions: {
@@ -205,7 +317,26 @@ function SketchCanvas() {
             : (elements) => {
                 if (readOnlyRef.current) return;
                 const list = elements as unknown as readonly ElementSnapshot[];
-                setDirty(list.some((e) => isChangedElement(e, baseRef.current)));
+                const base = baseRef.current;
+                const witness = dirtyWitnessRef.current;
+                if (dirtyRef.current && witness) {
+                  const e = list[witness.index];
+                  if (e && e.id === witness.id && isChangedElement(e, base)) return;
+                }
+                const sum = versionSum(list);
+                if (list === lastElementsRef.current && sum === lastVersionSumRef.current) return;
+                lastElementsRef.current = list;
+                lastVersionSumRef.current = sum;
+                for (let index = 0; index < list.length; index += 1) {
+                  const e = list[index];
+                  if (e && isChangedElement(e, base)) {
+                    dirtyWitnessRef.current = { index, id: e.id };
+                    setDirty(true);
+                    return;
+                  }
+                }
+                dirtyWitnessRef.current = null;
+                setDirty(false);
               }
         }
       >
