@@ -308,7 +308,13 @@ fn an_apps_message_asks_only_the_agent_whose_chat_it_is_in() {
     let mut chats = LinkedChatStore::new(&mut store);
     agent_chats(&mut chats);
     ask(&mut chats, "channel-agent-terminal", "dm", "dm-ask", 10);
-    ask(&mut chats, "channel-agent-research", "other", "other-ask", 20);
+    ask(
+        &mut chats,
+        "channel-agent-research",
+        "other",
+        "other-ask",
+        20,
+    );
     ask(&mut chats, "channel", "group", "plain", 30);
     for (thread, message, at) in [
         ("dm", "app-ask", 40),
