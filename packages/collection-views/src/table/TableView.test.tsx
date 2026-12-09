@@ -640,6 +640,36 @@ describe("selection and keys", () => {
     expect(document.querySelector("[data-cell-editor]")).toBeNull();
   });
 
+  it("opens the host's record menu from a right press on a row or the context menu key on a selected cell", () => {
+    const onRecordMenu = vi.fn();
+    const { cell, press, selectDone } = setup({
+      onRecordMenu,
+      renderButton: () => createPortal(<button type="button">Confirm</button>, document.body),
+    });
+    const menuFor = () => onRecordMenu.mock.lastCall?.map((arg, index) => (index ? arg : arg.id));
+    expect(fireEvent.contextMenu(cell(1, 0), { clientX: 30, clientY: 40 })).toBe(false);
+    expect(menuFor()).toEqual(["rec-b", { x: 30, y: 40 }, false]);
+    // A checkbox is the row's too.
+    fireEvent.contextMenu(cell(2, DONE).querySelector("input")!, { clientX: 5, clientY: 6 });
+    expect(menuFor()).toEqual(["rec-c", { x: 5, y: 6 }, false]);
+
+    selectDone(0);
+    expect(press("ContextMenu")).toBe(false);
+    expect(menuFor()).toEqual(["rec-a", { x: 0, y: 0 }, true]);
+    expect(press("F10", { shiftKey: true })).toBe(false);
+    expect(onRecordMenu).toHaveBeenCalledTimes(4);
+
+    // Selected text keeps the window's Copy menu, and the dialog a cell opened is not the row.
+    const text = within(cell(1, 0)).getByText("Task b").firstChild!;
+    window.getSelection()!.setBaseAndExtent(text, 0, text, 4);
+    expect(fireEvent.contextMenu(cell(1, 0))).toBe(true);
+    window.getSelection()!.removeAllRanges();
+    expect(fireEvent.contextMenu(screen.getAllByRole("button", { name: "Confirm" })[0]!)).toBe(
+      true,
+    );
+    expect(onRecordMenu).toHaveBeenCalledTimes(4);
+  });
+
   it("lets keyboard users focus, cycle, peek, and open relation chips from a selected cell while keeping Enter and F2 for editing", () => {
     const relationSchema = makeSchema([
       { name: "title", type: "text" },

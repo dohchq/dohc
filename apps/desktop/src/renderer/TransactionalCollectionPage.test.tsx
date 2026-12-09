@@ -2868,6 +2868,50 @@ describe("a Data Collection's record panel and forms", () => {
     expect(sent(invoke, remove)[0]!.input).toEqual({ id: 1, expectedVersion: 3 });
   });
 
+  it("opens or deletes a record from its row's menu, with the panel's confirmation and operation", async () => {
+    let asked: (confirmed: boolean) => void = () => undefined;
+    const confirmDelete = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          asked = resolve;
+        }),
+    );
+    const { invoke } = setup({ confirmDelete });
+    const alice = () => within(grid()).getByText("Alice");
+    await screen.findByText("Alice");
+    fireEvent.contextMenu(alice(), { clientX: 20, clientY: 30 });
+    const menu = screen.getByRole("menu", { name: "Record actions" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Open", "Delete record…"]);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Delete record…" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    // The confirmation returns focus to the table.
+    expect(document.activeElement).toBe(grid());
+    expect(confirmDelete).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 1, version: 2 }),
+    );
+    await act(async () => asked(true));
+    await waitFor(() => expect(sent(invoke, remove)).toHaveLength(1));
+    expect(sent(invoke, remove)[0]!.input).toEqual({ id: 1, expectedVersion: 2 });
+  });
+
+  it("offers only Open in a row's menu where the panel has no Delete record", async () => {
+    setup();
+    await screen.findByText("Alice");
+    fireEvent.contextMenu(within(grid()).getByText("Alice"));
+    const menu = screen.getByRole("menu", { name: "Record actions" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Open"]);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Open" }));
+    expect(screen.getByRole("complementary", { name: "Alice" })).toBeTruthy();
+  });
+
   it("clears previously displayed records when a read loses access", async () => {
     const result = setup();
     await screen.findByText("Alice");
