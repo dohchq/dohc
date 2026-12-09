@@ -2373,6 +2373,7 @@ export const HistoryCursor = z
     versionId: OPAQUE_ID,
     operationId: OPAQUE_ID.nullable(),
     objectId: OPAQUE_ID.nullable(),
+    pathPrefix: SAFE_RELATIVE_PATH.nullable(),
     textFence: z.number().int().min(-1),
     protectedFence: z.number().int().min(-1),
     markerFence: z.number().int().min(-1),
@@ -2400,10 +2401,15 @@ export const ListEngineMomentsPayload = z
   .object({
     workspaceId: WORKSPACE_ID,
     objectId: OPAQUE_ID.optional(),
+    pathPrefix: SAFE_RELATIVE_PATH.optional(),
     limit: z.number().int().min(1).max(50).optional(),
     cursor: HistoryCursor.optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (payload) => payload.objectId === undefined || payload.pathPrefix === undefined,
+    "Pass either objectId or pathPrefix, not both.",
+  );
 export type ListEngineMomentsPayload = z.infer<typeof ListEngineMomentsPayload>;
 export const ListEngineMomentsResult = z
   .object({
@@ -2511,9 +2517,15 @@ export const TimelineCursor = z
   )
   .refine(
     (cursor) =>
-      (cursor.versionId === "main" && cursor.object?.kind !== "file") ||
+      (cursor.versionId === "main" &&
+        cursor.object?.kind !== "file" &&
+        !cursor.engine?.pathPrefix) ||
       (cursor.collections.length === 0 && cursor.omittedSources === 0),
     "Collections belong only to main workspace History.",
+  )
+  .refine(
+    (cursor) => !(cursor.object && cursor.engine?.pathPrefix),
+    "History cursor cannot combine object and pathPrefix.",
   )
   .refine((cursor) => {
     const object = cursor.object;
@@ -2546,10 +2558,15 @@ export const ListHistoryPayload = z
     workspaceId: WORKSPACE_ID,
     versionId: OPAQUE_ID.optional(),
     object: HistoryObject.optional(),
+    pathPrefix: SAFE_RELATIVE_PATH.optional(),
     limit: z.number().int().min(1).max(50).optional(),
     cursor: TimelineCursor.optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (payload) => payload.object === undefined || payload.pathPrefix === undefined,
+    "Pass either object or pathPrefix, not both.",
+  );
 export type ListHistoryPayload = z.infer<typeof ListHistoryPayload>;
 export const ListHistoryPage = z
   .object({

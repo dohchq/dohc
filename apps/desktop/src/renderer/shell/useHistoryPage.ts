@@ -119,6 +119,7 @@ export function useHistoryPage(
   workspaceId: string,
   markReady: () => void,
   receivedShare = false,
+  pathPrefix: string | null = null,
 ): {
   page: HistoryPage | null;
   loadingMore: boolean;
@@ -136,10 +137,14 @@ export function useHistoryPage(
   const loadingMoreNow = useRef(false);
   // The newest history refresh ISSUED, including one that reads no page.
   const newestRefresh = useRef(0);
-  // The request whose answer is displayed, and the version it describes, so
-  // a pagination can prove its page extends the timeline it appends to.
+  // The request whose answer is displayed, and the version/scope it describes,
+  // so a pagination can prove its page extends the timeline it appends to.
   const committed = useRef(0);
   const committedVersionId = useRef<string | null>(null);
+  const committedPathPrefix = useRef<string | null>(null);
+  const activePathPrefix = useRef<string | null>(pathPrefix);
+  activePathPrefix.current = pathPrefix;
+  const previousPathPrefix = useRef<string | null>(pathPrefix);
   // A pagination in flight, or 0. Its page is fetched from a cursor into the
   // displayed timeline, so an older refresh must not reset the timeline under
   // it. Cleared when the pagination settles, so a failed one stops holding
@@ -166,6 +171,7 @@ export function useHistoryPage(
     const hideForPolicy = (token: number, result: HistoryPolicyUnreadableResult) => {
       committed.current = token;
       committedVersionId.current = null;
+      committedPathPrefix.current = null;
       heldRefresh.current = null;
       setPage(null);
       setLoadingMore(false);
@@ -192,12 +198,14 @@ export function useHistoryPage(
     // timer.
     const readPage = async (
       cursor: TimelineCursor | undefined,
+      scope: string | null,
       current: () => boolean,
     ): Promise<ListHistoryResult> => {
       for (let attempt = 0; ; attempt += 1) {
         const response = await bridge().listHistory({
           workspaceId,
           limit: HISTORY_PAGE_LIMIT,
+          ...(scope ? { pathPrefix: scope } : {}),
           ...(cursor ? { cursor } : {}),
         });
         if (response.status !== "updating") return response;
@@ -221,6 +229,7 @@ export function useHistoryPage(
     };
 
     const refresh = async (token: number): Promise<void> => {
+      const scope = activePathPrefix.current;
       newestRefresh.current = token;
       // A read is on the way, so the surface does not know yet, which is a
       // different thing from knowing the last read failed. Saying so here is
@@ -229,12 +238,17 @@ export function useHistoryPage(
       setReadState((state) => (state === "updating" ? state : "loading"));
       let response: ListHistoryResult;
       try {
-        response = await readPage(undefined, () => token === newestRefresh.current);
+        response = await readPage(
+          undefined,
+          scope,
+          () => token === newestRefresh.current && scope === activePathPrefix.current,
+        );
       } catch (error) {
-        if (token !== newestRefresh.current) return;
+        if (token !== newestRefresh.current || scope !== activePathPrefix.current) return;
         setReadState("failed");
         throw error;
       }
+      if (scope !== activePathPrefix.current) return;
       if (response.status !== "ready") {
         if (token === newestRefresh.current) {
           if (response.status === "policy-unreadable") {
@@ -253,8 +267,10 @@ export function useHistoryPage(
       if (isStale(token, answer.versionId)) return;
       noteVersion(token, answer.versionId);
       const commit = () => {
+        if (scope !== activePathPrefix.current) return;
         committed.current = token;
         committedVersionId.current = answer.versionId;
+        committedPathPrefix.current = scope;
         setPolicyError(null);
         // The page replaces History still taking in changes, so a page
         // dropped later reads as not known yet.
@@ -283,19 +299,25 @@ export function useHistoryPage(
       const cursor = latestPage.current?.nextCursor;
       if (cursor === null || cursor === undefined || loadingMoreNow.current) return;
       const token = ++issue.current;
-      // The version this page belongs to: the one the displayed timeline
-      // shows, because that is the timeline the cursor points into.
+      // The version and scope this page belongs to: the ones the displayed
+      // timeline shows, because that is the timeline the cursor points into.
       const pageVersionId = committedVersionId.current;
+      const pageScope = committedPathPrefix.current;
       pendingPage.current = token;
       setLoadingMore(true);
       try {
         const answer = await readPage(
           cursor,
-          () => pendingPage.current === token && token > committed.current,
+          pageScope,
+          () =>
+            pendingPage.current === token &&
+            token > committed.current &&
+            pageScope === activePathPrefix.current,
         );
         // The displayed page remains the honest last answer while capture is
         // settling. Releasing the button below gives the user a bounded
         // retry; this expected progress result is never a global error.
+        if (pageScope !== activePathPrefix.current) return;
         if (answer.status !== "ready") {
           if (
             answer.status === "policy-unreadable" &&
@@ -310,7 +332,7 @@ export function useHistoryPage(
         if (answer.workspaceId !== workspaceId) return;
         // The committed-answer rule, applied to this page as well, plus the
         // one question an append owes: the page must describe the same
-        // version as the timeline it extends.
+        // version and scope as the timeline it extends.
         const stale = isStale(token, answer.versionId);
         if (!stale) noteVersion(token, answer.versionId);
         const current = latestPage.current;
@@ -318,7 +340,8 @@ export function useHistoryPage(
           current &&
           token > committed.current &&
           !stale &&
-          answer.versionId === committedVersionId.current
+          answer.versionId === committedVersionId.current &&
+          pageScope === committedPathPrefix.current
         ) {
           committed.current = token;
           const earlier = pageOf(answer);
@@ -330,7 +353,8 @@ export function useHistoryPage(
         // committed watermark, so the version is the only thing that can
         // tell it apart.
         const forALeftVersion = pageVersionId !== null && isStale(token, pageVersionId);
-        if (token > committed.current && !forALeftVersion) throw error;
+        if (token > committed.current && !forALeftVersion && pageScope === activePathPrefix.current)
+          throw error;
       } finally {
         // Settlement, not success, releases what this pagination held: the
         // pending slot, the refresh it blocked, and the button. A pagination
@@ -386,6 +410,27 @@ export function useHistoryPage(
     return { owner, hideForPolicy };
   }, [issue, markReady, workspaceId, receivedShare]);
 
+  // Changing the folder/App scope drops the prior scope's rows and invalidates
+  // any in-flight refresh or pagination so rows from one folder never appear
+  // under another folder's scope chip.
+  useEffect(() => {
+    if (previousPathPrefix.current === pathPrefix) return;
+    previousPathPrefix.current = pathPrefix;
+    issue.current += 1;
+    committed.current = issue.current;
+    newestRefresh.current = issue.current;
+    committedVersionId.current = null;
+    committedPathPrefix.current = null;
+    heldRefresh.current = null;
+    pendingPage.current = 0;
+    loadingMoreNow.current = false;
+    latestPage.current = null;
+    setLoadingMoreState(false);
+    setPageState(null);
+    setPolicyError(null);
+    setReadState("loading");
+  }, [issue, pathPrefix]);
+
   // The owner is gone, so every read in flight is stale: the counter moves
   // past every issued token, both marks jump to it, and nothing held or
   // pending survives. Not a disposed flag: StrictMode replays this cleanup
@@ -425,13 +470,15 @@ export function useHistoryPage(
     let liveRequest = true;
     const watermark = committed.current;
     const version = committedVersionId.current;
+    const scope = committedPathPrefix.current;
     const refreshAtStart = newestRefresh.current;
     const live = () =>
       liveRequest &&
       !loadingMoreNow.current &&
       latestPage.current === shown &&
       committed.current === watermark &&
-      committedVersionId.current === version;
+      committedVersionId.current === version &&
+      committedPathPrefix.current === scope;
     const oldest = shownMoments.reduce((last, moment) =>
       compareMomentPositions(moment, last) > 0 ? moment : last,
     );
@@ -455,6 +502,7 @@ export function useHistoryPage(
         const response = await bridge().listHistory({
           workspaceId,
           limit: HISTORY_PAGE_LIMIT,
+          ...(scope ? { pathPrefix: scope } : {}),
           ...(cursor ? { cursor } : {}),
         });
         if (!live()) return false;

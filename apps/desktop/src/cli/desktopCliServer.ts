@@ -36,6 +36,7 @@ import {
   WORKSPACE_METHOD,
   decodeWorkspaceResult,
   decodeChatsResult,
+  type HistoryCursor,
   type VersionedLiveAdapter,
 } from "@dohc/workspace-engine-client";
 import type { EngineDaemonLifecycle, EngineWorkspace } from "@dohc/workspace-engine-client/daemon";
@@ -108,6 +109,7 @@ import type {
 import { createDrawing, editDrawing } from "../workspaces/drawingEdit";
 import { readWorkspaceText } from "../workspaces/workspaceAssets";
 import {
+  historyExcludesSubtree,
   historyPathAdmission,
   historyMomentPathsAdmitted,
   readWorkspaceEnginePolicy,
@@ -123,6 +125,7 @@ import {
   VersionedTextStoreError,
   type MomentWriteAuthor,
   type ChatChannelSummary,
+  type VersionedTextMomentSummary,
 } from "@dohc/workspace-contracts/engine";
 
 // The engine reads at most this many accounts for one agent you run.
@@ -1522,38 +1525,62 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         capture
           ? await capture.filePathForObjectId(objectId)
           : ((await resolveViewFile({ objectId }))?.path ?? null),
-      listMoments: async ({ limit, objectId }) => {
+      listMoments: async ({ limit, objectId, pathPrefix }) => {
         // Unreadable rules hide every change, as the desktop's History does.
         // A share view's store holds only what its share imported, so it reads no rules.
         const policy = capture ? await readWorkspaceEnginePolicy(workspace.rootPath) : null;
         if (policy?.errors.length)
           return { status: "policy-unreadable", unreadable: policy.unreadable };
-        const input = { limit, ...(objectId ? { objectId } : {}) };
-        const page = capture
-          ? await capture.listMoments(input)
-          : await withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) =>
-              dependencies.sharedViewHistory(operation.workspace).listMoments(input),
-            );
+        if (policy && pathPrefix !== undefined && historyExcludesSubtree(policy, pathPrefix)) {
+          return [];
+        }
         const admitted = policy ? historyPathAdmission(policy) : () => true;
-        return page.moments
-          .filter(
-            (moment): moment is typeof moment & { objectId: string; protected: false } =>
-              !moment.protected && Boolean(moment.objectId) && admitted(moment.path),
-          )
-          .map((moment) => ({
-            id: moment.id,
-            workspaceId: workspace.workspaceId,
-            versionId: moment.versionId,
-            objectId: moment.objectId,
-            path: moment.path,
-            recordedAtMs: moment.recordedAtMs,
-            operation: moment.operation,
-            ...(moment.contentKind ? { contentKind: moment.contentKind } : {}),
-            ...(moment.byteLength !== undefined ? { byteLength: moment.byteLength } : {}),
-            metadata: moment.metadata,
-            ...(moment.authors ? { authors: moment.authors } : {}),
-            momentOrder: moment.momentOrder,
-          }));
+        const pageLimit = Math.min(50, Math.max(1, limit));
+        const maxPages = Math.min(40, Math.ceil(2_000 / pageLimit));
+        const collected: VersionedTextMomentSummary[] = [];
+        let cursor: HistoryCursor | undefined;
+        for (let pageIndex = 0; pageIndex < maxPages && collected.length < limit; pageIndex += 1) {
+          const input = {
+            limit: pageLimit,
+            ...(objectId ? { objectId } : {}),
+            ...(pathPrefix ? { pathPrefix } : {}),
+            ...(cursor ? { cursor } : {}),
+          };
+          const page = capture
+            ? await capture.listMoments(input)
+            : await withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) =>
+                dependencies.sharedViewHistory(operation.workspace).listMoments(input),
+              );
+          for (const moment of page.moments) {
+            if (
+              moment.protected ||
+              !moment.objectId ||
+              !admitted(moment.path) ||
+              (moment.beforePath !== undefined && !admitted(moment.beforePath))
+            ) {
+              continue;
+            }
+            collected.push({
+              id: moment.id,
+              workspaceId: workspace.workspaceId,
+              versionId: moment.versionId,
+              objectId: moment.objectId,
+              path: moment.path,
+              ...(moment.beforePath !== undefined ? { beforePath: moment.beforePath } : {}),
+              recordedAtMs: moment.recordedAtMs,
+              operation: moment.operation,
+              ...(moment.contentKind ? { contentKind: moment.contentKind } : {}),
+              ...(moment.byteLength !== undefined ? { byteLength: moment.byteLength } : {}),
+              metadata: moment.metadata,
+              ...(moment.authors ? { authors: moment.authors } : {}),
+              momentOrder: moment.momentOrder,
+            });
+            if (collected.length >= limit) break;
+          }
+          if (page.nextCursor === null) break;
+          cursor = page.nextCursor;
+        }
+        return collected;
       },
       readMoment: async (momentId) => {
         if (!capture) {

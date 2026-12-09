@@ -26,6 +26,7 @@ pub struct HistoryCursor {
     pub version_id: String,
     pub object_id: Option<String>,
     pub operation_id: Option<String>,
+    pub path_prefix: Option<String>,
     pub text_fence: i64,
     pub protected_fence: i64,
     // Version rows are append-only. Their rowid fences imported old-dated forks too.
@@ -241,19 +242,27 @@ impl VersionedTextStore<'_> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn history_page(
         &self,
         workspace_id: &str,
         version_id: Option<&str>,
         object_id: Option<&str>,
         operation_id: Option<&str>,
+        path_prefix: Option<&str>,
         limit: usize,
         cursor: Option<HistoryCursor>,
     ) -> Result<HistoryPageRead, DomainError> {
-        if !(1..=50).contains(&limit) || object_id == Some("") {
+        if !(1..=50).contains(&limit)
+            || object_id == Some("")
+            || (path_prefix.is_some() && (object_id.is_some() || operation_id.is_some()))
+        {
             return Err(DomainError::InvalidInput {
                 reason: "invalid history page scope or limit",
             });
+        }
+        if let Some(prefix) = path_prefix {
+            validate_path_prefix(prefix)?;
         }
         if let Some(operation) = operation_id {
             super::validate_identifier(operation, "operation_id")?;
@@ -267,6 +276,8 @@ impl VersionedTextStore<'_> {
         let selected_version_id = version_id.unwrap_or(&active_version.version_id).to_owned();
         let version_id = selected_version_id.as_str();
         let engine_uuid = self.store.engine_uuid().map_err(DomainError::from)?;
+        let scoped_no_protected = object_id.is_some() || operation_id.is_some();
+        let scoped_no_markers = scoped_no_protected || path_prefix.is_some();
         self.store.read_with(|conn| {
             get_version(conn, workspace_id, version_id)?.ok_or(DomainError::VersionNotFound)?;
             let cursor = match cursor {
@@ -276,23 +287,24 @@ impl VersionedTextStore<'_> {
                             .as_ref()
                             .is_none_or(|p| p.moment_order >= 0 && p.moment_order <= fence)
                     };
-                    let object_streams_empty = (object_id.is_none() && operation_id.is_none())
-                        || (cursor.protected_fence == -1
-                            && cursor.marker_fence == -1
-                            && cursor.protected.is_none()
-                            && cursor.marker.is_none());
+                    let protected_streams_empty = !scoped_no_protected
+                        || (cursor.protected_fence == -1 && cursor.protected.is_none());
+                    let marker_streams_empty = !scoped_no_markers
+                        || (cursor.marker_fence == -1 && cursor.marker.is_none());
                     if cursor.format != 1
                         || cursor.engine_uuid != engine_uuid
                         || cursor.workspace_id != workspace_id
                         || cursor.version_id != version_id
                         || cursor.object_id.as_deref() != object_id
                         || cursor.operation_id.as_deref() != operation_id
+                        || cursor.path_prefix.as_deref() != path_prefix
                         || cursor.text_fence < -1
                         || cursor.protected_fence < -1
                         || cursor.marker_fence < -1
                         || !valid_position(&cursor.text, cursor.text_fence)
                         || !valid_position(&cursor.protected, cursor.protected_fence)
-                        || !object_streams_empty
+                        || !protected_streams_empty
+                        || !marker_streams_empty
                     {
                         return Err(DomainError::InvalidInput {
                             reason: "history cursor scope or store changed; refresh history",
@@ -308,6 +320,7 @@ impl VersionedTextStore<'_> {
                         version_id: version_id.to_owned(),
                         object_id: object_id.map(str::to_owned),
                         operation_id: operation_id.map(str::to_owned),
+                        path_prefix: path_prefix.map(str::to_owned),
                         text_fence: conn
                             .query_row(
                                 text_fence_query(object_id.is_some()),
@@ -319,7 +332,7 @@ impl VersionedTextStore<'_> {
                                 |r| r.get(0),
                             )
                             .map_err(DomainError::sql_corrupt)?,
-                        protected_fence: if object_id.is_some() || operation_id.is_some() {
+                        protected_fence: if scoped_no_protected {
                             -1
                         } else {
                             conn.query_row(
@@ -330,7 +343,7 @@ impl VersionedTextStore<'_> {
                             )
                             .map_err(DomainError::sql_corrupt)?
                         },
-                        marker_fence: if object_id.is_some() || operation_id.is_some() {
+                        marker_fence: if scoped_no_markers {
                             -1
                         } else {
                             conn.query_row(
@@ -345,12 +358,12 @@ impl VersionedTextStore<'_> {
                 }
             };
             let moments = read_text(conn, &cursor, limit + 1)?;
-            let protected_moments = if object_id.is_some() || operation_id.is_some() {
+            let protected_moments = if scoped_no_protected {
                 Vec::new()
             } else {
                 read_protected(conn, &cursor, limit + 1)?
             };
-            let version_markers = if object_id.is_some() || operation_id.is_some() {
+            let version_markers = if scoped_no_markers {
                 Vec::new()
             } else {
                 read_markers(conn, &cursor, limit + 1)?
@@ -364,6 +377,48 @@ impl VersionedTextStore<'_> {
             })
         })
     }
+}
+
+fn validate_path_prefix(prefix: &str) -> Result<(), DomainError> {
+    if prefix.is_empty()
+        || prefix.len() > 4096
+        || prefix.contains(['\0', '\\'])
+        || prefix.starts_with('/')
+        || prefix.ends_with('/')
+        || prefix.as_bytes().get(1) == Some(&b':')
+    {
+        return Err(DomainError::InvalidInput {
+            reason: "invalid history path prefix",
+        });
+    }
+    for segment in prefix.split('/') {
+        if segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || dohc_engine_files::floor::segment_is_ignored(
+                &dohc_engine_files::floor::reserved_key(segment),
+            )
+        {
+            return Err(DomainError::InvalidInput {
+                reason: "invalid history path prefix",
+            });
+        }
+    }
+    Ok(())
+}
+
+fn push_path_prefix_sql(
+    binds: &mut Vec<Box<dyn rusqlite::ToSql>>,
+    column: &str,
+    prefix: &str,
+) -> String {
+    let eq_idx = binds.len() + 1;
+    let lo_idx = eq_idx + 1;
+    let hi_idx = eq_idx + 2;
+    binds.push(Box::new(prefix.to_owned()));
+    binds.push(Box::new(format!("{prefix}/")));
+    binds.push(Box::new(format!("{prefix}0")));
+    format!("({column}=?{eq_idx} OR ({column}>=?{lo_idx} AND {column}<?{hi_idx}))")
 }
 
 fn text_fence_query(object: bool) -> &'static str {
@@ -419,6 +474,11 @@ fn text_query(cursor: &HistoryCursor, limit: usize) -> (String, Vec<Box<dyn rusq
     if let Some(object_id) = &cursor.object_id {
         sql.push_str(&format!(" AND m.object_id=?{}", binds.len() + 1));
         binds.push(Box::new(object_id.clone()));
+    }
+    if let Some(prefix) = &cursor.path_prefix {
+        let path_match = push_path_prefix_sql(&mut binds, "m.path", prefix);
+        let before_match = push_path_prefix_sql(&mut binds, "m.payload_before_path", prefix);
+        sql.push_str(&format!(" AND ({path_match} OR {before_match})"));
     }
     if let Some(operation_id) = &cursor.operation_id {
         sql.push_str(&format!(
@@ -544,21 +604,30 @@ fn map_history_text_row(
     }))
 }
 
-fn read_protected(
-    conn: &Connection,
+fn protected_query(
     cursor: &HistoryCursor,
     limit: usize,
-) -> Result<Vec<SecretMomentRecord>, DomainError> {
+) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
     let mut sql = String::from(
-        "SELECT moment_order,moment_id,workspace_id,version_id,path,recorded_at_ms,operation,metadata_origin,metadata_summary,metadata_correlation_id FROM secret_moments WHERE workspace_id=?1 AND version_id=?2 AND moment_order<=?3",
+        "SELECT moment_order,moment_id,workspace_id,version_id,path,recorded_at_ms,operation,metadata_origin,metadata_summary,metadata_correlation_id \
+         FROM secret_moments INDEXED BY idx_secret_moments_history_time \
+         WHERE workspace_id=?1 AND version_id=?2 AND moment_order<=?3",
     );
     let mut binds: Vec<Box<dyn rusqlite::ToSql>> = vec![
         Box::new(cursor.workspace_id.clone()),
         Box::new(cursor.version_id.clone()),
         Box::new(cursor.protected_fence),
     ];
+    if let Some(prefix) = &cursor.path_prefix {
+        let path_match = push_path_prefix_sql(&mut binds, "path", prefix);
+        sql.push_str(&format!(" AND {path_match}"));
+    }
     if let Some(p) = &cursor.protected {
-        sql.push_str(" AND (recorded_at_ms,moment_order)<(?4,?5)");
+        sql.push_str(&format!(
+            " AND (recorded_at_ms,moment_order)<(?{},?{})",
+            binds.len() + 1,
+            binds.len() + 2
+        ));
         binds.push(Box::new(p.recorded_at_ms));
         binds.push(Box::new(p.moment_order));
     }
@@ -567,6 +636,15 @@ fn read_protected(
         binds.len() + 1
     ));
     binds.push(Box::new(limit as i64));
+    (sql, binds)
+}
+
+fn read_protected(
+    conn: &Connection,
+    cursor: &HistoryCursor,
+    limit: usize,
+) -> Result<Vec<SecretMomentRecord>, DomainError> {
+    let (sql, binds) = protected_query(cursor, limit);
     let refs = binds.iter().map(|b| b.as_ref()).collect::<Vec<_>>();
     let mut stmt = conn.prepare(&sql).map_err(DomainError::sql_corrupt)?;
     let rows = stmt
@@ -647,6 +725,7 @@ mod tests {
                 version_id: "main".into(),
                 object_id: None,
                 operation_id: None,
+                path_prefix: None,
                 text_fence: 100,
                 protected_fence: -1,
                 marker_fence: -1,
@@ -696,6 +775,7 @@ mod tests {
                 version_id: "main".into(),
                 object_id: Some("object".into()),
                 operation_id: None,
+                path_prefix: None,
                 text_fence: 100,
                 protected_fence: -1,
                 marker_fence: -1,
@@ -743,5 +823,99 @@ mod tests {
             !plans.iter().any(|p| p.contains("SCAN moments")),
             "{plans:?}"
         );
+    }
+
+    #[test]
+    fn path_prefix_history_queries_use_time_indexes_without_a_sort() {
+        let dir = dohc_engine_testkit::ScratchDir::new().unwrap();
+        let store = dohc_engine_storage::EngineStore::open(
+            &dohc_engine_testkit::engine_db_path(&dir).unwrap(),
+            1,
+        )
+        .unwrap();
+        for position in [
+            None,
+            Some(HistoryMomentPosition {
+                recorded_at_ms: 100,
+                moment_order: 10,
+            }),
+        ] {
+            let cursor = HistoryCursor {
+                format: 1,
+                engine_uuid: "test".into(),
+                workspace_id: "ws".into(),
+                version_id: "main".into(),
+                object_id: None,
+                operation_id: None,
+                path_prefix: Some("apps/island".into()),
+                text_fence: 100,
+                protected_fence: 100,
+                marker_fence: -1,
+                text: position.clone(),
+                protected: position,
+                marker: None,
+            };
+            let (sql, binds) = text_query(&cursor, 51);
+            let plans: Vec<String> = store
+                .read_with(|conn| {
+                    let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                    let refs = binds.iter().map(|b| b.as_ref()).collect::<Vec<_>>();
+                    stmt.query_map(refs.as_slice(), |r| r.get(3))?
+                        .collect::<Result<Vec<String>, rusqlite::Error>>()
+                })
+                .unwrap();
+            assert!(
+                plans.iter().any(|p| p.contains("idx_moments_history_time")),
+                "{plans:?}"
+            );
+            assert!(
+                !plans.iter().any(|p| p.contains("TEMP B-TREE")),
+                "{plans:?}"
+            );
+
+            let (sql, binds) = protected_query(&cursor, 51);
+            let plans: Vec<String> = store
+                .read_with(|conn| {
+                    let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                    let refs = binds.iter().map(|b| b.as_ref()).collect::<Vec<_>>();
+                    stmt.query_map(refs.as_slice(), |r| r.get(3))?
+                        .collect::<Result<Vec<String>, rusqlite::Error>>()
+                })
+                .unwrap();
+            assert!(
+                plans
+                    .iter()
+                    .any(|p| p.contains("idx_secret_moments_history_time")),
+                "{plans:?}"
+            );
+            assert!(
+                !plans.iter().any(|p| p.contains("TEMP B-TREE")),
+                "{plans:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_path_prefix_accepts_relative_folders_and_rejects_unsafe_paths() {
+        for ok in ["notes", "apps/workshop-island", "a/b/c..d", "dir/file.md"] {
+            assert!(validate_path_prefix(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../outside",
+            "notes/../secret",
+            "/leading",
+            "trailing/",
+            "a//b",
+            "a\\b",
+            "C:apps",
+            "a\0b",
+            ".dohc",
+            "apps/.dohc/state",
+        ] {
+            assert!(validate_path_prefix(bad).is_err(), "{bad}");
+        }
     }
 }

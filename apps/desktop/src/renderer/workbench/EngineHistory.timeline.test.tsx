@@ -1165,4 +1165,29 @@ describe("History timeline sources", () => {
     fireEvent.click(screen.getByTestId("engine-moment-group-toggle"));
     expect(screen.queryByTestId("engine-moment-undo-restore-batch")).toBeNull();
   });
+
+  it("renders a scope bar and scoped empty state with Show all history", () => {
+    const onClearScope = vi.fn();
+    view({
+      entries: [file("m-1", { path: "apps/island/index.html", recordedAtMs: DAY })],
+      scope: { pathPrefix: "apps/island", label: "Workshop Island" },
+      onClearScope,
+    });
+    expect(screen.getByTestId("history-scope-label").textContent).toBe("Workshop Island");
+    expect(screen.getByTestId("history-scope-label").getAttribute("title")).toBe("apps/island");
+    fireEvent.click(screen.getByTestId("history-scope-clear"));
+    expect(onClearScope).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    view({
+      entries: [],
+      scope: { pathPrefix: "notes/guides" },
+      onClearScope,
+    });
+    expect(screen.getByTestId("engine-history-empty-scope").textContent).toContain(
+      "No changes in notes/guides yet.",
+    );
+    fireEvent.click(screen.getByTestId("history-scope-show-all"));
+    expect(onClearScope).toHaveBeenCalledTimes(2);
+  });
 });

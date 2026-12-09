@@ -342,6 +342,7 @@ async fn history_rejects_cursors_from_another_workspace_engine_version_or_object
         ("engineUuid", "other-engine"),
         ("versionId", "other-version"),
         ("objectId", "other-object"),
+        ("pathPrefix", "other-folder"),
     ] {
         let mut cursor = first["startCursor"].clone();
         cursor[field] = json!(value);

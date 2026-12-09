@@ -7,6 +7,7 @@ function historyCursor(): HistoryCursor {
     versionId: "main",
     objectId: null,
     operationId: null,
+    pathPrefix: null,
     textFence: 41,
     protectedFence: -1,
     markerFence: -1,

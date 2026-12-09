@@ -192,6 +192,7 @@ export type CaptureVersionedTextStore = VersionedTextStore & {
     workspaceId: string;
     versionId?: string;
     objectId?: string;
+    pathPrefix?: string;
     limit?: number;
     cursor?: HistoryCursor;
   }): Promise<{
@@ -458,6 +459,7 @@ function momentSummaryFromWire(
     versionId: moment.versionId,
     objectId: moment.objectId,
     path: moment.path,
+    ...(moment.beforePath !== null ? { beforePath: moment.beforePath } : {}),
     recordedAtMs: moment.recordedAtMs,
     operation: moment.operation,
     contentKind: moment.afterContentKind,
@@ -1274,6 +1276,7 @@ export function createCaptureLiveStores(
       workspaceId: string;
       versionId?: string;
       objectId?: string;
+      pathPrefix?: string;
       limit?: number;
       cursor?: HistoryCursor;
     }) {

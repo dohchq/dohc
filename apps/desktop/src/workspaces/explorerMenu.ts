@@ -154,6 +154,9 @@ export function explorerMenuEntries(
       ? [item("Rename", "rename"), ...(scope.iconable ? [item("Set icon…", "set-icon")] : [])]
       : []),
     scope.pinned ? item("Unpin", "unpin") : item("Pin", "pin"),
+    ...(scope.kind === "folder" && scope.object !== "data-collection"
+      ? [item("Show history", "show-history")]
+      : []),
     separator,
     item("Export as zip…", "export-zip"),
     reveal,

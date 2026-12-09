@@ -7,6 +7,7 @@ import {
   Cloud,
   FileArchive,
   FilePen,
+  Folder,
   Info,
   Keyboard,
   Layers,
@@ -1617,6 +1618,42 @@ function HistorySourcesNotice(props: {
   );
 }
 
+export type HistoryScope = {
+  pathPrefix: string;
+  label?: string;
+};
+
+function HistoryScopeBar(props: { scope: HistoryScope; onClear?: () => void }) {
+  const title = props.scope.label ?? props.scope.pathPrefix;
+  return (
+    <div
+      data-testid="history-scope-bar"
+      className="flex shrink-0 items-center gap-1.5 px-2 pb-1 text-[12px] text-muted"
+    >
+      <Folder size={12} aria-hidden className="shrink-0 text-subtle" />
+      <span
+        data-testid="history-scope-label"
+        title={props.scope.pathPrefix}
+        className="min-w-0 flex-1 truncate font-medium text-ink"
+      >
+        {title}
+      </span>
+      {props.onClear ? (
+        <button
+          type="button"
+          data-testid="history-scope-clear"
+          aria-label="Show all history"
+          title="Show all history"
+          onClick={props.onClear}
+          className="dohc-focus-row grid size-5 shrink-0 cursor-pointer place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink"
+        >
+          <X size={12} aria-hidden />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 // The timeline body (side panel History view and the history tab render
 // this over the same root-owned page state).
 export function EngineHistoryView(props: {
@@ -1635,6 +1672,9 @@ export function EngineHistoryView(props: {
   onUndoRestoreBatch?: (correlationId: string) => void;
   // History stopped recording, so this page may be missing changes.
   paused?: boolean;
+  // Active App/folder scope filter, if narrowed from Explorer or an App tab.
+  scope?: HistoryScope | null;
+  onClearScope?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(new Set());
@@ -1778,8 +1818,36 @@ export function EngineHistoryView(props: {
     }
     if (props.paused) {
       return (
-        <div className="flex flex-1 items-center justify-center px-4">
-          <HistoryPaused testId="history-paused" />
+        <div className="flex min-h-0 flex-1 flex-col">
+          {props.scope ? (
+            <HistoryScopeBar scope={props.scope} onClear={props.onClearScope} />
+          ) : null}
+          <div className="flex flex-1 items-center justify-center px-4">
+            <HistoryPaused testId="history-paused" />
+          </div>
+        </div>
+      );
+    }
+    if (props.scope) {
+      const scopeTitle = props.scope.label ?? props.scope.pathPrefix;
+      return (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <HistoryScopeBar scope={props.scope} onClear={props.onClearScope} />
+          <EmptyState
+            data-testid="engine-history-empty-scope"
+            picture={EMPTY_ART.history}
+            title={`No changes in ${scopeTitle} yet.`}
+          >
+            {props.onClearScope ? (
+              <SecondaryButton
+                size="compact"
+                data-testid="history-scope-show-all"
+                onClick={props.onClearScope}
+              >
+                Show all history
+              </SecondaryButton>
+            ) : null}
+          </EmptyState>
         </div>
       );
     }
@@ -1788,6 +1856,7 @@ export function EngineHistoryView(props: {
 
   return (
     <>
+      {props.scope ? <HistoryScopeBar scope={props.scope} onClear={props.onClearScope} /> : null}
       <div className="relative shrink-0 px-1 pb-1">
         <span
           aria-hidden

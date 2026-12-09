@@ -76,7 +76,9 @@ import type { LocalPersonAuthor } from "../workspaces/desktopRecordEdits";
 import { createHistoryTimeline, type TimelineReads } from "../workspaces/historyTimeline";
 import { CollectionsRefusalError } from "../workspaces/collectionsHolder";
 import { sharedViewHistory } from "../workspaces/sharedViewHistory";
+import { isSharedWithMePath } from "@dohc/workspace-core";
 import {
+  historyExcludesSubtree,
   historyPathAdmission,
   historyMomentPathsAdmitted,
   type readWorkspaceEnginePolicy,
@@ -675,6 +677,11 @@ export function createWorkspaceEngineIpc<
             const policy = shared ? null : await readWorkspaceEnginePolicy(workspace.rootPath);
             assertCurrent();
             if (policy?.errors.length) return policyUnreadable(policy);
+            if (!shared && input.pathPrefix && isSharedWithMePath(input.pathPrefix)) {
+              throw new Error(
+                "Mounted shared folders under shared-with-me/ do not have local workspace History.",
+              );
+            }
             const engine = shared
               ? sharedViewHistory(
                   receivedShareEngine.storeFor({
@@ -804,10 +811,28 @@ export function createWorkspaceEngineIpc<
       workspaceHandler(async (event, payload, operation) => {
         const input = ListEngineMomentsPayload.parse(payload);
         return readHistory(operation, async (history, rootPath, presentations, assertCurrent) => {
+          if (rootPath !== null && input.pathPrefix && isSharedWithMePath(input.pathPrefix)) {
+            throw new Error(
+              "Mounted shared folders under shared-with-me/ do not have local workspace History.",
+            );
+          }
           const policy = rootPath === null ? null : await readWorkspaceEnginePolicy(rootPath);
           assertCurrent();
           if (policy?.errors.length) return policyUnreadable(policy);
           const admitted = policy ? historyPathAdmission(policy) : null;
+          const subtreeExcluded =
+            policy !== null &&
+            input.pathPrefix !== undefined &&
+            historyExcludesSubtree(policy, input.pathPrefix);
+          const momentAdmitted = (moment: {
+            protected: boolean;
+            path: string;
+            beforePath?: string;
+          }) =>
+            moment.protected ||
+            !admitted ||
+            (admitted(moment.path) &&
+              (moment.beforePath === undefined || admitted(moment.beforePath)));
           return listEngineMomentsForIpc(
             async () => {
               let cursor = input.cursor;
@@ -820,17 +845,19 @@ export function createWorkspaceEngineIpc<
               for (let pageIndex = 0; ; pageIndex += 1) {
                 const page = await history.listMoments({
                   ...(input.objectId !== undefined ? { objectId: input.objectId } : {}),
+                  ...(input.pathPrefix !== undefined ? { pathPrefix: input.pathPrefix } : {}),
                   ...(input.limit !== undefined ? { limit: input.limit } : {}),
                   ...(cursor !== undefined ? { cursor } : {}),
                 });
                 assertCurrent();
                 startCursor ??= page.startCursor;
                 versionMarkers.push(...page.versionMarkers);
-                const moments = admitted
-                  ? page.moments.filter((moment) => moment.protected || admitted(moment.path))
-                  : page.moments;
+                const moments = admitted ? page.moments.filter(momentAdmitted) : page.moments;
                 if (moments.length > 0 || page.nextCursor === null || pageIndex + 1 >= pageReach) {
                   return { ...page, moments, startCursor, versionMarkers };
+                }
+                if (pageIndex === 0 && subtreeExcluded) {
+                  return { ...page, moments, nextCursor: null, startCursor, versionMarkers };
                 }
                 if (pageIndex === 0 && admitted && input.objectId !== undefined) {
                   const objectPath = await history.filePathForObjectId?.(input.objectId);

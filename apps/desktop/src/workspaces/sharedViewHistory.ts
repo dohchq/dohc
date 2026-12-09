@@ -25,6 +25,7 @@ export function sharedViewHistory(
           ? { versionId: input.versionId ?? input.cursor!.versionId }
           : {}),
         ...(input.objectId !== undefined ? { objectId: input.objectId } : {}),
+        ...(input.pathPrefix !== undefined ? { pathPrefix: input.pathPrefix } : {}),
         ...(input.limit !== undefined ? { limit: input.limit } : {}),
         ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
       });

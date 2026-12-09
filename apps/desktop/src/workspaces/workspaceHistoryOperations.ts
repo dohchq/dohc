@@ -332,7 +332,8 @@ function decodeCursor(cursor: string, workspaceId: string, operationId: string):
   if (
     parsed.workspaceId !== workspaceId ||
     parsed.operationId !== operationId ||
-    parsed.objectId !== null
+    parsed.objectId !== null ||
+    parsed.pathPrefix !== null
   )
     throw new Error("This operation page belongs to another operation or workspace.");
   return parsed;

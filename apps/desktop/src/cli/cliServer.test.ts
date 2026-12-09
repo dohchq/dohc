@@ -3097,6 +3097,53 @@ describe("CLI socket server", () => {
     expect("changes" in moments && moments.changes.map((change) => change.path)).toEqual([
       "scoped.md",
     ]);
+
+    const listMomentsSpy = vi
+      .spyOn(scopedContext, "listMoments")
+      .mockImplementation(async (args) =>
+        [
+          scopedMoments.summary,
+          { ...scopedMoments.summary, id: "scoped-2", recordedAtMs: SERVER_NOW_MS },
+          { ...scopedMoments.summary, id: "scoped-3", recordedAtMs: SERVER_NOW_MS - 1 },
+        ].slice(0, args.limit),
+      );
+    const limitedMoments = await invoke("moments", {
+      cwd: scopedRoot,
+      actor: "agent",
+      pathPrefix: "apps/island/",
+      limit: 1,
+    });
+    expect(listMomentsSpy).toHaveBeenCalledWith({
+      limit: 500,
+      pathPrefix: "apps/island",
+    });
+    expect(limitedMoments).toMatchObject({
+      count: 1,
+      totalAvailable: 3,
+      hasMore: true,
+    });
+    await expect(
+      invoke("moments", {
+        cwd: scopedRoot,
+        actor: "agent",
+        path: "scoped.md",
+        pathPrefix: "apps/island",
+      }),
+    ).rejects.toThrow("either path or pathPrefix");
+    await expect(
+      invoke("moments", {
+        cwd: scopedRoot,
+        actor: "agent",
+        pathPrefix: "../outside",
+      }),
+    ).rejects.toThrow("invalid pathPrefix");
+    await expect(
+      invoke("moments", {
+        cwd: scopedRoot,
+        actor: "agent",
+        pathPrefix: "shared-with-me/team",
+      }),
+    ).rejects.toThrow("shared-with-me/");
     await expect(
       invoke("moment", {
         cwd: scopedRoot,

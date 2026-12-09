@@ -6,6 +6,7 @@ import { ROW_PRESS } from "../ui/controls";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import type { AboutNotices } from "./About";
+import type { EngineMomentRecord } from "../../ipc/bridgeContract";
 import { summarizePageAccess } from "./accessSummary";
 import {
   MomentAuthor,
@@ -39,6 +40,91 @@ function Pill(props: {
       {props.children}
     </button>
   );
+}
+
+// Shared post-paint read of recent engine moments for a page or App/folder,
+// with 1s retry while History is updating and Notices reporting on failure.
+export function useLatestEngineMoments(options: {
+  workspaceId: string;
+  queryKey: string;
+  objectId?: string | null;
+  pathPrefix?: string;
+  limit: number;
+  enabled: boolean;
+  visible?: boolean;
+  refreshKey?: number | undefined;
+  noticeIdentity: string;
+  noticeMessage: string;
+  notices?: Pick<AboutNotices, "report" | "clear"> | undefined;
+}): {
+  moments: readonly EngineMomentRecord[];
+  error: unknown;
+  retry: () => Promise<void>;
+} {
+  const {
+    workspaceId,
+    queryKey,
+    objectId,
+    pathPrefix,
+    limit,
+    enabled,
+    visible = true,
+    refreshKey,
+    noticeIdentity,
+    noticeMessage,
+    notices,
+  } = options;
+  const session = useWorkspaceSession();
+  const query = useWorkspaceQuery(session, {
+    key: queryKey,
+    load: () =>
+      bridge().listEngineMoments({
+        workspaceId,
+        ...(objectId != null ? { objectId } : {}),
+        ...(pathPrefix !== undefined ? { pathPrefix } : {}),
+        limit,
+      }),
+    manual: true,
+  });
+  const readMoments = query.retry;
+  const lastFetchedRef = useRef<string | null>(null);
+  const fetchToken = `${queryKey}\0${refreshKey ?? ""}`;
+  useEffect(() => {
+    if (!enabled || !visible) return;
+    if (lastFetchedRef.current === fetchToken) return;
+    lastFetchedRef.current = fetchToken;
+    void readMoments();
+  }, [enabled, visible, fetchToken, readMoments]);
+  const momentsUpdating =
+    enabled &&
+    visible &&
+    query.value !== undefined &&
+    "status" in query.value &&
+    query.value.status === "updating";
+  useEffect(() => {
+    if (!momentsUpdating) return;
+    const timer = setTimeout(() => void readMoments(), 1_000);
+    return () => clearTimeout(timer);
+  }, [momentsUpdating, readMoments]);
+  useEffect(() => {
+    if (!notices) return;
+    if (enabled && query.error) {
+      notices.report({
+        identity: noticeIdentity,
+        message: noticeMessage,
+        cause: query.error,
+        retry: () => {
+          lastFetchedRef.current = null;
+          void readMoments();
+        },
+      });
+    } else {
+      notices.clear(noticeIdentity);
+    }
+    return () => notices.clear(noticeIdentity);
+  }, [enabled, noticeIdentity, noticeMessage, notices, query.error, readMoments]);
+  const moments = enabled && query.value && !("status" in query.value) ? query.value.moments : [];
+  return { moments, error: query.error, retry: readMoments };
 }
 
 // A page's latest change, who else has it, and its comments, above its text.
@@ -81,10 +167,16 @@ export function PageProvenanceStrip(props: {
     ? (published?.threadCount ?? chats?.threads.length ?? 0)
     : (chats?.threads.length ?? published?.threadCount ?? 0);
   const objectId = props.engineObjectId ?? published?.fileObjectId ?? chats?.fileObjectId ?? null;
-  const moments = useWorkspaceQuery(session, {
-    key: JSON.stringify(["provenance-moments", workspaceId, objectId]),
-    load: () => bridge().listEngineMoments({ workspaceId, objectId: objectId!, limit: 1 }),
-    manual: true,
+  const { moments: latestMoments } = useLatestEngineMoments({
+    workspaceId,
+    queryKey: JSON.stringify(["provenance-moments", workspaceId, objectId]),
+    objectId,
+    limit: 1,
+    enabled: historyEnabled && objectId !== null,
+    refreshKey: props.refreshKey,
+    noticeIdentity: `provenance-moments:${path}`,
+    noticeMessage: "dohc could not check the latest change on this page.",
+    notices,
   });
   const [shareCloseEpoch, setShareCloseEpoch] = useState(0);
   const refreshNextAccess = useRef(false);
@@ -111,26 +203,11 @@ export function PageProvenanceStrip(props: {
     },
     manual: true,
   });
-  const [readChats, readMoments, readAccess] = [listed.retry, moments.retry, access.retry];
+  const [readChats, readAccess] = [listed.retry, access.retry];
   useEffect(
     () => void (!props.isActiveDocument && readChats()),
     [props.isActiveDocument, props.refreshKey, readChats],
   );
-  useEffect(
-    () => void (historyEnabled && objectId !== null && readMoments()),
-    [historyEnabled, objectId, props.refreshKey, readMoments],
-  );
-  const momentsUpdating =
-    historyEnabled &&
-    objectId !== null &&
-    moments.value !== undefined &&
-    "status" in moments.value &&
-    moments.value.status === "updating";
-  useEffect(() => {
-    if (!momentsUpdating) return;
-    const timer = setTimeout(() => void readMoments(), 1_000);
-    return () => clearTimeout(timer);
-  }, [momentsUpdating, readMoments]);
   const sharing = props.sharing === true;
   const wasSharing = useRef(sharing);
   useEffect(() => {
@@ -158,12 +235,6 @@ export function PageProvenanceStrip(props: {
     if (!notices) return;
     const reports: readonly [string, unknown, string, () => Promise<void>][] = [
       [
-        `provenance-moments:${path}`,
-        historyEnabled ? moments.error : null,
-        "dohc could not check the latest change on this page.",
-        readMoments,
-      ],
-      [
         `provenance-access:${path}`,
         accessEnabled ? access.error : null,
         "dohc could not check who has access to this page.",
@@ -186,21 +257,15 @@ export function PageProvenanceStrip(props: {
   }, [
     access.error,
     accessEnabled,
-    historyEnabled,
     listed.error,
-    moments.error,
     notices,
     path,
     props.isActiveDocument,
     readAccess,
     readChats,
-    readMoments,
   ]);
 
-  const moment =
-    historyEnabled && moments.value && !("status" in moments.value)
-      ? moments.value.moments[0]
-      : undefined;
+  const moment = latestMoments[0];
   const summary = accessEnabled && access.value ? summarizePageAccess(access.value, props) : null;
   const name = moment ? (engineMomentAuthorName(moment) ?? engineOriginLabel(moment.origin)) : "";
   const agentRunId = !props.receivedShare && moment ? soleAgentRunId(moment) : undefined;

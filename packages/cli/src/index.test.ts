@@ -1655,6 +1655,53 @@ describe("executeCli", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("forwards --path-prefix on history list and refuses combining it with a file path", async () => {
+    const send = vi.fn(async () => ({
+      changes: [],
+      count: 0,
+      totalAvailable: 0,
+      hasMore: false,
+      cursorMs: 0,
+    }));
+    const ok = await executeCli({
+      argv: ["history", "list", "--path-prefix", "apps/island", "--limit", "10"],
+      env: {},
+      request: send,
+    });
+    expect(ok.exitCode).toBe(0);
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        verb: "moments",
+        args: expect.objectContaining({ pathPrefix: "apps/island", limit: 10 }),
+      }),
+    );
+
+    send.mockClear();
+    expect(
+      await executeCli({
+        argv: ["history", "list", "notes.md", "--path-prefix", "apps/island"],
+        env: {},
+        request: send,
+      }),
+    ).toEqual({
+      exitCode: 1,
+      stdout: "",
+      stderr: "dohc: pass either a file path or --path-prefix, not both\n",
+    });
+    expect(
+      await executeCli({
+        argv: ["history", "list", "--path-prefix", ""],
+        env: {},
+        request: send,
+      }),
+    ).toEqual({
+      exitCode: 1,
+      stdout: "",
+      stderr: "dohc: --path-prefix must not be empty\n",
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("returns exactly one stderr line and exit 1", async () => {
     const result = await executeCli({
       argv: ["chat", "groups"],

@@ -653,7 +653,7 @@ describe("MCP tool results", () => {
     };
     // `file` for `path` would otherwise list the whole workspace's history as a success.
     expect(await refusal("dohc_list_changes", { file: "notes/plan.md", limit: 5 })).toContain(
-      'Unknown argument "file". This tool takes sinceMs, limit, includeFiles, path.',
+      'Unknown argument "file". This tool takes sinceMs, limit, includeFiles, path, pathPrefix.',
     );
     expect(await refusal("dohc_list_groups", { group: "general", kind: "dm" })).toContain(
       'Unknown arguments "group", "kind". This tool takes no arguments.',
@@ -765,8 +765,14 @@ describe("MCP tool results", () => {
       arguments: { path: "notes/plan.md", limit: 5 },
     });
     expect(result.isError).not.toBe(true);
+    const folderResult = await client.callTool({
+      name: "dohc_list_changes",
+      arguments: { pathPrefix: "apps/island", limit: 5 },
+    });
+    expect(folderResult.isError).not.toBe(true);
     expect(requests).toEqual([
       { cwd: "/workspace", actor: "agent", path: "notes/plan.md", limit: 5 },
+      { cwd: "/workspace", actor: "agent", pathPrefix: "apps/island", limit: 5 },
     ]);
   });
 

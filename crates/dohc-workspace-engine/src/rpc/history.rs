@@ -79,6 +79,8 @@ struct HistoryPageParams {
     #[serde(default)]
     operation_id: Option<String>,
     #[serde(default)]
+    path_prefix: Option<String>,
+    #[serde(default)]
     limit: Option<i64>,
     #[serde(default)]
     cursor: Option<HistoryCursor>,
@@ -730,6 +732,7 @@ impl EngineService {
                 params.version_id,
                 params.object_id,
                 params.operation_id,
+                params.path_prefix,
                 limit,
                 params.cursor,
             ),

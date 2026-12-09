@@ -269,16 +269,19 @@ export function createHistoryTimeline() {
     };
     current();
     const requestedObject = input.object ?? null,
+      requestedPathPrefix = input.pathPrefix ?? null,
       limit = input.limit ?? PAGE_LIMIT;
     let cursor = input.cursor ? structuredClone(CursorSchema.parse(input.cursor)) : null;
     if (
       cursor &&
       (cursor.workspaceId !== input.workspaceId ||
         (input.versionId !== undefined && cursor.versionId !== input.versionId) ||
-        JSON.stringify(cursor.object) !== JSON.stringify(requestedObject))
+        JSON.stringify(cursor.object) !== JSON.stringify(requestedObject) ||
+        (cursor.engine?.pathPrefix ?? null) !== requestedPathPrefix)
     )
       throw new Error("History cursor scope changed. Refresh History.");
     const engineRows: TimelineEntry[] = [];
+    const hiddenMomentIds = new Set<string>();
     const engineState: { page: WorkspaceEngineMomentPage | null } = { page: null };
     let scannedEnginePages = 0;
     const readEngine = async () => {
@@ -288,10 +291,22 @@ export function createHistoryTimeline() {
         limit: PAGE_LIMIT,
         ...(input.versionId ? { versionId: input.versionId } : {}),
         ...(requestedObject?.kind === "file" ? { objectId: requestedObject.objectId } : {}),
+        ...(requestedPathPrefix !== null ? { pathPrefix: requestedPathPrefix } : {}),
         ...(cursor?.engine ? { cursor: structuredClone(cursor.engine) } : {}),
       });
       current();
       reads.names.prepare?.(engineState.page.moments.flatMap((m) => m.authors ?? []));
+      if (reads.admitted) {
+        for (const moment of engineState.page.moments) {
+          if (
+            !moment.protected &&
+            (!reads.admitted(moment.path) ||
+              (moment.beforePath !== undefined && !reads.admitted(moment.beforePath)))
+          ) {
+            hiddenMomentIds.add(moment.id);
+          }
+        }
+      }
       engineRows.push(
         ...engineState.page.moments.map((moment) => ({
           kind: "file" as const,
@@ -320,21 +335,21 @@ export function createHistoryTimeline() {
     const state = cursor;
     if (initialEngine) {
       state.engine = structuredClone(initialEngine.startCursor);
-      if (state.versionId !== state.engine.versionId)
+      if (
+        state.versionId !== state.engine.versionId ||
+        (state.engine.pathPrefix ?? null) !== requestedPathPrefix
+      )
         throw new Error("History cursor scope changed. Refresh History.");
     }
-    const includeCollections = state.versionId === "main" && requestedObject?.kind !== "file";
+    const includeCollections =
+      state.versionId === "main" &&
+      requestedObject?.kind !== "file" &&
+      requestedPathPrefix === null;
     const live = () => state.collections.filter((source) => !source.done && !source.excluded);
     const boundary = () =>
       [
         ...engineRows
-          .filter(
-            (row) =>
-              row.kind !== "file" ||
-              row.moment.protected ||
-              !reads.admitted ||
-              reads.admitted(row.moment.path),
-          )
+          .filter((row) => row.kind !== "file" || !hiddenMomentIds.has(row.moment.id))
           .map(order),
         ...live().flatMap((source) => sourceOrder(source) ?? []),
       ].sort(compare)[limit - 1];
@@ -536,12 +551,7 @@ export function createHistoryTimeline() {
           throw new Error("Collection history position changed. Refresh History.");
       }
       if (!row) break;
-      if (
-        row.kind === "file" &&
-        !row.moment.protected &&
-        reads.admitted &&
-        !reads.admitted(row.moment.path)
-      ) {
+      if (row.kind === "file" && hiddenMomentIds.has(row.moment.id)) {
         advanceEngine(row);
         continue;
       }

@@ -838,3 +838,56 @@ describe("moment-diff tab after a failed capture build", () => {
     expect(screen.queryByTestId("workspace-shell-error")).toBeNull();
   });
 });
+
+describe("folder-scoped History from Explorer", () => {
+  it("opens folder-scoped History from Explorer menu and clears scope on clear or activity-rail History", async () => {
+    const user = userEvent.setup();
+    const bridge = makeBridge(Promise.resolve(null));
+    bridge.listWorkspaceFiles = vi.fn(async () => ({
+      files: [{ path: "notes/plan.md", kind: "file" as const }],
+      folders: ["notes"],
+      visibility: { status: "ready" as const, rules: [] },
+    }));
+    bridge.readExplorerMenu = vi.fn(async () => [
+      { kind: "item" as const, label: "Show history", id: "show-history" as const },
+    ]);
+    const makeMoment = (id: string, summary: string, path: string): EngineMomentRecord => ({
+      id,
+      versionId: "main",
+      path,
+      recordedAtMs: 1_700_000_000_000,
+      operation: "write",
+      origin: "api",
+      summary,
+      momentOrder: 1,
+    });
+    bridge.listHistory = vi.fn(async (input) =>
+      timelinePage(
+        input.pathPrefix === "notes"
+          ? [{ kind: "file", moment: makeMoment("m-notes", "Edited plan", "notes/plan.md") }]
+          : [{ kind: "file", moment: makeMoment("m-root", "Edited root", "readme.md") }],
+        { workspaceId: WORKSPACE.workspaceId },
+      ),
+    );
+    renderShell(bridge);
+
+    const folderRow = await screen.findByRole("treeitem", { name: /notes/i });
+    fireEvent.contextMenu(folderRow);
+    await user.click(await screen.findByTestId("explorer-menu-item-show-history"));
+
+    expect((await screen.findByTestId("history-scope-label")).textContent).toBe("notes");
+    expect(await screen.findByText("Edited plan")).toBeTruthy();
+    expect(bridge.listHistory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workspaceId: WORKSPACE.workspaceId, pathPrefix: "notes" }),
+    );
+
+    // Clearing the scope chip returns to unscoped workspace History.
+    await user.click(screen.getByTestId("history-scope-clear"));
+    expect(await screen.findByText("Edited root")).toBeTruthy();
+    expect(screen.queryByTestId("history-scope-bar")).toBeNull();
+    expect(bridge.listHistory).toHaveBeenLastCalledWith({
+      workspaceId: WORKSPACE.workspaceId,
+      limit: 50,
+    });
+  });
+});

@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { needsBuiltArtifact } from "@dohc/workspace-core";
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import {
   useCallback,
   useContext,
@@ -26,7 +27,14 @@ import {
   useState,
   type ComponentProps,
 } from "react";
-import { EmptyState, IconButton, Pill, PrimaryButton, SecondaryButton } from "./ui/controls";
+import {
+  EmptyState,
+  IconButton,
+  Pill,
+  PrimaryButton,
+  ROW_PRESS,
+  SecondaryButton,
+} from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
 import { ObjectGlyph } from "./ui/KindGlyph";
 import { MENU_SEPARATOR, Menu, type MenuEntry } from "./ui/Menu";
@@ -34,6 +42,7 @@ import { PendingState } from "./ui/PendingState";
 import { hasBlockingModal } from "./modalFocus";
 import {
   previewRunsAppCode,
+  type EngineMomentRecord,
   type SitePackageInfo,
   type SitePreviewMode,
   type StartSitePreviewResult,
@@ -60,6 +69,73 @@ import {
   rememberMode,
   type WorkspacePreviewMode,
 } from "./previewModes";
+import { cornerTime, relativeTime } from "./relativeTime";
+import {
+  MomentAuthor,
+  OriginMark,
+  engineMomentAuthorName,
+  engineOriginLabel,
+} from "./workbench/EngineHistory";
+import { useLatestEngineMoments } from "./workbench/PageProvenanceStrip";
+
+const APP_BUILD_OUTPUT_DIRS = ["dist", "build", "out"] as const;
+
+export function pickAppProvenanceMoment(
+  moments: readonly EngineMomentRecord[],
+  siteRoot: string,
+): EngineMomentRecord | undefined {
+  const prefix = siteRoot && siteRoot !== "." ? `${siteRoot}/` : "";
+  const isBuildOutput = (path: string) => {
+    const rel = prefix && path.startsWith(prefix) ? path.slice(prefix.length) : path;
+    return APP_BUILD_OUTPUT_DIRS.some((dir) => rel === dir || rel.startsWith(`${dir}/`));
+  };
+  return moments.find((moment) => !isBuildOutput(moment.path)) ?? moments[0];
+}
+
+// Quiet, post-paint provenance cue inside the 36px App header. Mounted only when
+// History is enabled for an active-version workspace App (including received shares,
+// excluding shared-with-me/ mounts and version preview tabs).
+function AppProvenanceCue(props: {
+  workspaceId: string;
+  siteRoot: string;
+  appTitle: string;
+  visible: boolean;
+  refreshKey?: number | undefined;
+  notices?: AppViewNotices | undefined;
+  onOpenAppHistory?: ((pathPrefix: string | null, label: string) => void) | undefined;
+}) {
+  const pathPrefix = props.siteRoot && props.siteRoot !== "." ? props.siteRoot : undefined;
+  const { moments } = useLatestEngineMoments({
+    workspaceId: props.workspaceId,
+    queryKey: JSON.stringify(["app-provenance-moments", props.workspaceId, pathPrefix ?? null]),
+    pathPrefix,
+    limit: 10,
+    enabled: true,
+    visible: props.visible,
+    refreshKey: props.refreshKey,
+    noticeIdentity: `app-provenance-moments:${props.siteRoot}`,
+    noticeMessage: "dohc could not check the latest change to this app.",
+    notices: props.notices,
+  });
+  const moment = pickAppProvenanceMoment(moments, props.siteRoot);
+  if (!moment) return null;
+  const name = engineMomentAuthorName(moment) ?? engineOriginLabel(moment.origin);
+  return (
+    <button
+      type="button"
+      data-testid="app-provenance-change"
+      title={`Show history for ${props.appTitle} · latest change to ${fileDisplayName(moment.path)}`}
+      aria-label={`Latest change to ${props.appTitle} by ${name}, ${relativeTime(moment.recordedAtMs)}. Show app history`}
+      onClick={() => props.onOpenAppHistory?.(pathPrefix ?? null, props.appTitle)}
+      className={`inline-flex h-6 min-w-0 max-w-[220px] shrink cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-[12px] text-muted hover:bg-hover hover:text-ink dohc-focus-row ${ROW_PRESS}`}
+    >
+      <MomentAuthor moment={moment} fallback={<OriginMark moment={moment} />} />
+      <span className="min-w-0 truncate">
+        {name} · {cornerTime(moment.recordedAtMs)}
+      </span>
+    </button>
+  );
+}
 
 // How long the island's picture waits for the app's frame, so the bootstrap page's own error words still show.
 export const ARRIVAL_ALONE_MS = 3_000;
@@ -218,6 +294,9 @@ export function SitePreviewPage(props: {
   // covers the page until the island draws its own; it calls onArrivalShown as it shows.
   approving?: boolean;
   onArrivalShown?: () => void;
+  historyEnabled?: boolean;
+  historyRefreshKey?: number;
+  onOpenAppHistory?: (pathPrefix: string | null, label: string) => void;
 }) {
   const versionPending = props.versionPending ?? false;
   const versionId = props.version?.id ?? "main";
@@ -1088,7 +1167,7 @@ export function SitePreviewPage(props: {
           title={site?.summary ? `${site.title}\n${site.summary}` : (site?.title ?? props.siteRoot)}
         >
           <ObjectGlyph kind="app" icon={site?.icon} size={14} className="text-subtle" />
-          <span className="min-w-0 truncate text-[13px] font-medium text-ink">
+          <span className="min-w-0 shrink truncate text-[13px] font-medium text-ink">
             {site?.title ?? props.siteRoot}
           </span>
           {site?.summary ? (
@@ -1098,11 +1177,27 @@ export function SitePreviewPage(props: {
               </span>
               <span
                 data-testid="site-preview-summary"
-                className="hidden min-w-0 flex-1 truncate text-[12px] text-subtle @[540px]:inline"
+                className="hidden min-w-0 shrink truncate text-[12px] text-subtle @[540px]:inline"
               >
                 {site.summary}
               </span>
             </>
+          ) : null}
+          {props.historyEnabled === true &&
+          props.variant !== "panel" &&
+          !props.approving &&
+          !props.version &&
+          site !== null &&
+          site.authority.kind === "workspace" ? (
+            <AppProvenanceCue
+              workspaceId={props.workspaceId}
+              siteRoot={props.siteRoot}
+              appTitle={site.title}
+              visible={props.visible !== false}
+              refreshKey={props.historyRefreshKey}
+              notices={props.notices}
+              onOpenAppHistory={props.onOpenAppHistory}
+            />
           ) : null}
         </div>
         {site?.authority.kind === "share" ? (

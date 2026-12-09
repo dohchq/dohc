@@ -1408,7 +1408,13 @@ const LIST_CHANGES_HARD_LIMIT = 500;
 
 export async function listChanges(
   ctx: ToolContext,
-  args: { sinceMs?: number; limit?: number; includeFiles?: boolean; path?: string } = {},
+  args: {
+    sinceMs?: number;
+    limit?: number;
+    includeFiles?: boolean;
+    path?: string;
+    pathPrefix?: string;
+  } = {},
 ) {
   return requestCli(ctx, "moments", {
     ...args,

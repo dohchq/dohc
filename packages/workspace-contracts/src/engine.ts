@@ -524,6 +524,7 @@ export interface VersionedTextMomentSummary {
   versionId: VersionId;
   objectId: WorkspaceObjectId;
   path: string;
+  beforePath?: string;
   recordedAtMs: number;
   operation: "write" | "rename" | "delete";
   contentKind?: VersionedFileContentKind;

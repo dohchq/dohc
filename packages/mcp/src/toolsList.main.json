@@ -3901,7 +3901,7 @@
     },
     {
       "name": "dohc_list_changes",
-      "description": "List workspace history, newest first: workspace-engine moments (the recorder for this workspace). Each entry carries path/operation/versionId. Pass path, relative to the MCP server folder, to list only that file's changes across its renames.",
+      "description": "List workspace history, newest first: workspace-engine moments (the recorder for this workspace). Each entry carries path/operation/versionId. Pass path, relative to the MCP server folder, to list only that file's changes across its renames, or pass pathPrefix, relative to the workspace root, to list changes inside a folder or App.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -3919,6 +3919,11 @@
             "type": "boolean"
           },
           "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "pathPrefix": {
             "type": "string",
             "minLength": 1,
             "maxLength": 4096
@@ -8745,7 +8750,7 @@
     },
     {
       "name": "dohc_list_changes",
-      "description": "List workspace history, newest first: workspace-engine moments (the recorder for this workspace). Each entry carries path/operation/versionId. Pass path, relative to the MCP server folder, to list only that file's changes across its renames.",
+      "description": "List workspace history, newest first: workspace-engine moments (the recorder for this workspace). Each entry carries path/operation/versionId. Pass path, relative to the MCP server folder, to list only that file's changes across its renames, or pass pathPrefix, relative to the workspace root, to list changes inside a folder or App.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -8763,6 +8768,11 @@
             "type": "boolean"
           },
           "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "pathPrefix": {
             "type": "string",
             "minLength": 1,
             "maxLength": 4096
@@ -12061,7 +12071,7 @@
     },
     {
       "name": "dohc_list_changes",
-      "description": "List workspace history, newest first: workspace-engine moments (the recorder for this workspace). Each entry carries path/operation/versionId. Pass path, relative to the MCP server folder, to list only that file's changes across its renames.",
+      "description": "List workspace history, newest first: workspace-engine moments (the recorder for this workspace). Each entry carries path/operation/versionId. Pass path, relative to the MCP server folder, to list only that file's changes across its renames, or pass pathPrefix, relative to the workspace root, to list changes inside a folder or App.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -12079,6 +12089,11 @@
             "type": "boolean"
           },
           "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "pathPrefix": {
             "type": "string",
             "minLength": 1,
             "maxLength": 4096
@@ -15843,7 +15858,7 @@
     },
     {
       "name": "dohc_list_changes",
-      "description": "List workspace history, newest first: workspace-engine moments (the recorder for this workspace). Each entry carries path/operation/versionId. Pass path, relative to the MCP server folder, to list only that file's changes across its renames.",
+      "description": "List workspace history, newest first: workspace-engine moments (the recorder for this workspace). Each entry carries path/operation/versionId. Pass path, relative to the MCP server folder, to list only that file's changes across its renames, or pass pathPrefix, relative to the workspace root, to list changes inside a folder or App.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -15861,6 +15876,11 @@
             "type": "boolean"
           },
           "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "pathPrefix": {
             "type": "string",
             "minLength": 1,
             "maxLength": 4096

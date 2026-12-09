@@ -376,6 +376,7 @@ export interface WorkspaceEngineMomentSummary {
   versionId: string;
   objectId?: string;
   path: string;
+  beforePath?: string;
   recordedAtMs: number;
   operation: "write" | "rename" | "delete";
   contentKind?: "text" | "binary";
@@ -846,6 +847,7 @@ export interface WorkspaceEngineCapture {
     limit?: number;
     cursor?: HistoryCursor;
     objectId?: string;
+    pathPrefix?: string;
   }): Promise<WorkspaceEngineMomentPage>;
   readMoment(momentId: string): Promise<WorkspaceEngineMomentDetail | null>;
   findRestoreReceipt(
@@ -9973,6 +9975,7 @@ export function createWorkspaceEngineCapture(
           ? { versionId: input.versionId ?? input.cursor!.versionId }
           : {}),
         ...(input.objectId !== undefined ? { objectId: input.objectId } : {}),
+        ...(input.pathPrefix !== undefined ? { pathPrefix: input.pathPrefix } : {}),
         ...(input.limit !== undefined ? { limit: input.limit } : {}),
         ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
       });
