@@ -2161,7 +2161,9 @@ describe("Workshop Island crates", () => {
     const said = askH(play, 18, pieces)(4);
     expect(said.slice(0, 3)).toEqual([
       expect.stringMatching(/^Look at Gull Rock\./),
-      expect.stringMatching(/^Off Gull Rock, heavy things fall in the bay, and what floats/),
+      expect.stringMatching(
+        /^Only heavy things fall off Gull Rock, into the bay\. What floats comes home from there\.$/,
+      ),
       expect.stringMatching(
         /^The fish.s up on Gull Rock.* fish\. Then carry it in to the hearth\.$/,
       ),

@@ -837,7 +837,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
         return [
           "Look at Gull Rock. The crab went up there as food.",
           rockLit(island)
-            ? "Off Gull Rock, heavy things fall in the bay, and what floats comes home."
+            ? "Only heavy things fall off Gull Rock, into the bay. What floats comes home from there."
             : "With Gull Rock's fire out, a thing that flies leaves the rock and comes home.",
           `${wayHome(island, crab, "fish")} Then carry it in to the hearth.`,
         ];
