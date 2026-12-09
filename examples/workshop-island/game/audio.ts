@@ -327,13 +327,13 @@ class Kit {
   }
 }
 
-function makeNoise(ctx: AudioContext, brown: boolean): AudioBuffer {
-  const length = Math.floor(ctx.sampleRate * 3);
-  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
-  const data = buffer.getChannelData(0);
+// Three seconds of noise, white or brown. Every sample stands on its own or on the one before, so the first
+// seconds' worth at a lower rate is the same noise as noise made at that rate.
+export function makeNoise(length: number, brown: boolean, random = Math.random): Float32Array {
+  const data = new Float32Array(length);
   let last = 0;
   for (let i = 0; i < length; i++) {
-    const white = Math.random() * 2 - 1;
+    const white = random() * 2 - 1;
     if (brown) {
       last = (last + 0.02 * white) / 1.02;
       data[i] = last * 3.5;
@@ -341,25 +341,82 @@ function makeNoise(ctx: AudioContext, brown: boolean): AudioBuffer {
       data[i] = white;
     }
   }
-  return buffer;
+  return data;
 }
 
-// A warm room: decaying noise that loses its highs as it fades.
-function makeImpulse(ctx: AudioContext): AudioBuffer {
+// A warm room: decaying noise that loses its highs as it fades. One channel of the impulse at one sample rate.
+function makeRoom(rate: number, random = Math.random): Float32Array {
   const seconds = 2.6;
-  const length = Math.floor(ctx.sampleRate * seconds);
-  const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
-  const predelay = Math.floor(ctx.sampleRate * 0.018);
-  for (let channel = 0; channel < 2; channel++) {
-    const data = buffer.getChannelData(channel);
-    let smooth = 0;
-    for (let i = predelay; i < length; i++) {
-      const p = (i - predelay) / (length - predelay);
-      const k = 0.25 + 0.7 * p;
-      smooth = smooth * k + (Math.random() * 2 - 1) * (1 - k);
-      data[i] = smooth * Math.exp(-p * 6) * (1 + p);
-    }
+  const length = Math.floor(rate * seconds);
+  const data = new Float32Array(length);
+  const predelay = Math.floor(rate * 0.018);
+  let smooth = 0;
+  for (let i = predelay; i < length; i++) {
+    const p = (i - predelay) / (length - predelay);
+    const k = 0.25 + 0.7 * p;
+    smooth = smooth * k + (random() * 2 - 1) * (1 - k);
+    data[i] = smooth * Math.exp(-p * 6) * (1 + p);
   }
+  return data;
+}
+
+// The samples sound is made from, ready before the first key: noise at the highest common rate, and the room at each
+// common rate. Making them needs no AudioContext, so the page makes them while it is idle; unlock() only copies them.
+const NOISE_RATE = 48000;
+const ROOM_RATES = [48000, 44100] as const;
+interface Samples {
+  white?: Float32Array;
+  brown?: Float32Array;
+  readonly rooms: Map<number, readonly [Float32Array, Float32Array]>;
+}
+const samples: Samples = { rooms: new Map() };
+let warming = false;
+
+export function prewarmIslandAudio(): void {
+  if (warming) return;
+  warming = true;
+  const jobs = [
+    () => (samples.white ??= makeNoise(NOISE_RATE * 3, false)),
+    () => (samples.brown ??= makeNoise(NOISE_RATE * 3, true)),
+    ...ROOM_RATES.map((rate) => () => room(rate)),
+  ];
+  const scope = globalThis as {
+    requestIdleCallback?: (run: () => void, options: { timeout: number }) => number;
+  };
+  const later = (run: () => void) =>
+    scope.requestIdleCallback
+      ? scope.requestIdleCallback(run, { timeout: 1000 })
+      : setTimeout(run, 0);
+  const next = () => {
+    jobs.shift()?.();
+    if (jobs.length) later(next);
+  };
+  later(next);
+}
+
+function room(rate: number): readonly [Float32Array, Float32Array] {
+  let found = samples.rooms.get(rate);
+  if (!found) {
+    found = [makeRoom(rate), makeRoom(rate)];
+    samples.rooms.set(rate, found);
+  }
+  return found;
+}
+
+function noiseAt(rate: number, brown: boolean): Float32Array {
+  const length = Math.floor(rate * 3);
+  if (rate > NOISE_RATE) return makeNoise(length, brown);
+  const made = brown
+    ? (samples.brown ??= makeNoise(NOISE_RATE * 3, true))
+    : (samples.white ??= makeNoise(NOISE_RATE * 3, false));
+  return made.subarray(0, length);
+}
+
+function bufferOf(ctx: AudioContext, channels: readonly Float32Array[]): AudioBuffer {
+  const buffer = ctx.createBuffer(channels.length, channels[0]!.length, ctx.sampleRate);
+  channels.forEach((channel, index) =>
+    buffer.copyToChannel(channel as Float32Array<ArrayBuffer>, index),
+  );
   return buffer;
 }
 
@@ -1483,7 +1540,11 @@ class Engine implements IslandAudio {
       return;
     }
     this.ctx = ctx;
-    this.kit = new Kit(ctx, makeNoise(ctx, false), makeNoise(ctx, true));
+    this.kit = new Kit(
+      ctx,
+      bufferOf(ctx, [noiseAt(ctx.sampleRate, false)]),
+      bufferOf(ctx, [noiseAt(ctx.sampleRate, true)]),
+    );
     this.graph = this.build(ctx, this.kit);
     if (this.scene) this.apply(this.scene, true);
     this.sync();
@@ -1628,7 +1689,7 @@ class Engine implements IslandAudio {
 
     const reverb = k.gain(mix, 1);
     const convolver = ctx.createConvolver();
-    convolver.buffer = makeImpulse(ctx);
+    convolver.buffer = bufferOf(ctx, room(ctx.sampleRate));
     convolver.connect(reverb);
     const send = k.gain(convolver, 1);
 

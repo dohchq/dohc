@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { runInNewContext } from "node:vm";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { bakedWaterLights, pennant, waterBase } from "./game/art.ts";
+import { makeNoise } from "./game/audio.ts";
 import { ANSWERED, EMPTY, MESSAGES, bottles, type Logged } from "./game/bottles.ts";
 import {
   AREAS,
@@ -35,9 +37,18 @@ import {
 } from "./game/keeper.ts";
 import { nextReaction, settle } from "./game/laws.ts";
 import { OPENING, openingScene } from "./game/opening.ts";
-import { worldPoint } from "./game/render.ts";
+import { Pace } from "./game/pace.ts";
+import { draw, restLight, worldPoint } from "./game/render.ts";
 import { islandView } from "../../apps/desktop/src/renderer/islandView.ts";
-import { LANDINGS, SPOT_TILES, findPath, regionAt, type Ground, type Tile } from "./game/map.ts";
+import {
+  LANDINGS,
+  SPOT_TILES,
+  TILE,
+  findPath,
+  regionAt,
+  type Ground,
+  type Tile,
+} from "./game/map.ts";
 import { Island } from "./game/progress.ts";
 import { Scene } from "./game/scene.ts";
 import { applyWrite, ON_LAND, type PlayerState, type Thing, type Write } from "./game/types.ts";
@@ -3132,4 +3143,206 @@ describe("the opening scene", () => {
       expect(islandView(width, height, dpr)).toEqual({ scale, left: corner.x, top: corner.y });
     });
   }
+});
+
+// A canvas that records what is drawn on it, for drawing without a browser.
+interface Recorded {
+  width: number;
+  height: number;
+  readonly calls: { readonly name: string; readonly args: readonly unknown[] }[];
+  image?: { readonly data: Uint8ClampedArray };
+  getContext(): Record<string, unknown>;
+}
+function recordingCanvas(width = 0, height = 0): Recorded {
+  const canvas: Recorded = { width, height, calls: [], getContext: () => ctx };
+  const state: Record<string | symbol, unknown> = { canvas, globalAlpha: 1 };
+  const ctx = new Proxy(state, {
+    get(target, key) {
+      if (key in target) return target[key];
+      if (key === "createImageData")
+        return (w: number, h: number) => ({
+          width: w,
+          height: h,
+          data: new Uint8ClampedArray(w * h * 4),
+        });
+      if (key === "putImageData")
+        return (image: { data: Uint8ClampedArray }) => {
+          canvas.image = image;
+        };
+      if (key === "measureText") return (text: string) => ({ width: text.length * 4 });
+      if (
+        key === "createRadialGradient" ||
+        key === "createLinearGradient" ||
+        key === "createPattern"
+      )
+        return () => ({ addColorStop() {} });
+      return (...args: unknown[]) => {
+        canvas.calls.push({ name: String(key), args });
+      };
+    },
+    set(target, key, value) {
+      target[key] = value;
+      return true;
+    },
+  });
+  return canvas;
+}
+
+describe("Workshop Island on a slow machine", () => {
+  const had = (globalThis as { document?: unknown }).document;
+  beforeAll(() => {
+    (globalThis as { document?: unknown }).document = {
+      createElement: () => recordingCanvas(),
+    };
+  });
+  afterAll(() => {
+    (globalThis as { document?: unknown }).document = had;
+  });
+
+  const frameAt = (scale: number, width: number, height: number, now: number, still: boolean) => {
+    const scene = openingScene(world);
+    scene.game.update(now, 0);
+    const canvas = recordingCanvas(width, height);
+    restLight();
+    draw(canvas.getContext() as unknown as CanvasRenderingContext2D, {
+      ...scene,
+      scale,
+      reducedMotion: still,
+    });
+    return canvas;
+  };
+
+  it("draws the island's art once per frame above one device pixel per world pixel", () => {
+    const shown = frameAt(4, 1920, 1080, 0, true);
+    const copies = shown.calls.filter((call) => call.name === "drawImage");
+    expect(copies).toHaveLength(1);
+    const [art, x, y, w, h] = copies[0]!.args as [Recorded, number, number, number, number];
+    expect([art.width, art.height]).toEqual([480, 270]);
+    expect([x, y, w, h]).toEqual([0, 0, 1920, 1080]);
+    // A box that doesn't divide by the scale still fills every device pixel.
+    const odd = frameAt(5, 1366, 771, 0, true).calls.find((call) => call.name === "drawImage")!;
+    const [part, , , ow, oh] = odd.args as [Recorded, number, number, number, number];
+    expect([part.width, part.height]).toEqual([274, 155]);
+    expect(ow).toBeGreaterThanOrEqual(1366);
+    expect(oh).toBeGreaterThanOrEqual(771);
+  });
+
+  it("draws straight onto a canvas at one device pixel per world pixel, as the poster does", () => {
+    const shown = frameAt(1, 704, 528, 0, true);
+    const copies = shown.calls.filter((call) => call.name === "drawImage");
+    // The terrain lands on the canvas itself, cut to the view, and nothing is copied over the whole canvas after.
+    const whole = (call: (typeof copies)[number]) => {
+      const source = call.args[0] as Recorded;
+      return source.width === 704 && source.height === 528;
+    };
+    expect(copies.some((call) => whole(call) && call.args.length === 9)).toBe(true);
+    expect(copies.some((call) => call.args.length === 5 && call.args[3] === 704)).toBe(false);
+  });
+
+  it("holds the pennants still with reduced motion", () => {
+    const flags = (canvas: Recorded) =>
+      canvas.calls
+        .filter(
+          (call) =>
+            call.name === "drawImage" &&
+            call.args[1] === 4 * TILE &&
+            call.args[2] === 22 * TILE - 6,
+        )
+        .map((call) => call.args[0]);
+    const still = [0, 260, 520, 9000].map((now) => flags(frameAt(1, 704, 528, now, true)));
+    for (const seen of still) expect(seen).toEqual([pennant(0, "night")]);
+    const moving = [0, 260, 520].map((now) => flags(frameAt(1, 704, 528, now, false))[0]);
+    expect(new Set(moving).size).toBe(3);
+  });
+
+  it("keeps every light's water once baked, so going back to a light never bakes it again", () => {
+    const lights = ["night", "lit", "grey", "morning"] as const;
+    const first = lights.map((light) => waterBase(light));
+    expect([...bakedWaterLights()].sort()).toEqual([...lights].sort());
+    expect(lights.map((light) => waterBase(light))).toEqual(first);
+    // Every pixel of still water is opaque, and each light colours it its own way.
+    const pixels = first.map((canvas) => (canvas as unknown as Recorded).image!.data);
+    for (const data of pixels)
+      for (let i = 3; i < data.length; i += 4 * 97) expect(data[i]).toBe(255);
+    expect(pixels[0]).not.toEqual(pixels[3]);
+  });
+});
+
+describe("Workshop Island's caches", () => {
+  it("reads a Word once per world", () => {
+    expect(kindOf(world, "stone")).toBe(kindOf(world, "stone"));
+    expect(kindOf(world, "stones")).toEqual(kindOf(world, "stone"));
+    const odd = kindOf(world, "glorp");
+    expect(odd.known).toBe(false);
+    expect(kindOf(world, "glorp")).toBe(odd);
+    const other = parseWorld(readFileSync(join(here, "world.json"), "utf8"));
+    expect(kindOf(other, "stone")).toEqual(kindOf(world, "stone"));
+  });
+
+  it("reads the island again only when the scene's things change", () => {
+    const game = new Game([...OPENING], world, { send: async () => {}, read: async () => [] });
+    game.update(0, 0);
+    const island = game.island;
+    expect(game.island).toBe(island);
+    expect(island.things).toBe(game.scene.things);
+    game.scene.reconcile(
+      OPENING.map((thing) => (thing.line === 2 ? { ...thing, word: "rope" } : thing)),
+    );
+    game.update(10_000, 16);
+    game.update(20_000, 16);
+    expect(game.island).not.toBe(island);
+    expect(game.island.line(2)?.word).toBe("rope");
+    expect(game.island.current).toBe(new Island(game.scene.things, world).current);
+  });
+});
+
+describe("Workshop Island's pace", () => {
+  it("draws every display frame while busy, and 30 a second at rest", () => {
+    const pace = new Pace();
+    expect(pace.due(0, true)).toBe(true);
+    pace.drew(0, 4);
+    expect(pace.due(8, true)).toBe(true);
+    expect(pace.due(17, false)).toBe(false);
+    expect(pace.due(33.3, false)).toBe(true);
+    pace.now();
+    expect(pace.due(1, false)).toBe(true);
+  });
+
+  it("settles for 30 and 15 when drawing keeps running slow, and comes back once it keeps up", () => {
+    const pace = new Pace();
+    let time = 0;
+    for (let i = 0; i < 3; i++) pace.drew((time += 16), 20);
+    expect(pace.slow).toBe(true);
+    expect(pace.interval(true)).toBeCloseTo(1000 / 30);
+    expect(pace.interval(false)).toBeCloseTo(1000 / 15);
+    // One fast frame doesn't undo it: the average has to come down.
+    pace.drew((time += 33), 2);
+    expect(pace.slow).toBe(true);
+    for (let i = 0; i < 30 && pace.slow; i++) pace.drew((time += 33), 2);
+    expect(pace.slow).toBe(false);
+    expect(pace.interval(true)).toBe(0);
+  });
+});
+
+describe("Workshop Island's sound", () => {
+  // The same random draws, so noise made two ways can be compared sample by sample.
+  const seeded = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  it("cuts noise made ahead at 48 kHz to the very noise a 44.1 kHz context would make", () => {
+    for (const brown of [false, true]) {
+      const ahead = makeNoise(48000 * 3, brown, seeded(7)).subarray(0, 44100 * 3);
+      expect(ahead).toEqual(makeNoise(44100 * 3, brown, seeded(7)));
+    }
+  });
+
+  it("keeps brown noise within the range white noise has", () => {
+    const brown = makeNoise(48000, true, seeded(3));
+    expect(Math.max(...brown.map(Math.abs))).toBeLessThan(3.5);
+    expect(brown.some((sample) => sample !== 0)).toBe(true);
+  });
 });

@@ -154,7 +154,9 @@ function progress(step: Step, now: number): number {
   return Math.min(1, Math.max(0, (now - step.start) / (step.end - step.start)));
 }
 
-// One frame of the island, drawn at an integer scale so every pixel stays crisp.
+// One frame of the island, drawn at an integer scale so every pixel stays crisp. Above one device pixel per world
+// pixel, the island's art is drawn once at world size and scaled up in a single copy; only text and the arrows to
+// chain steps off screen are drawn at the device's own resolution, on top.
 export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   const { game, island, scale, camera } = frame;
   const now = game.now;
@@ -164,10 +166,12 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   const left = Math.round(Math.max(0, Math.min(WIDTH * TILE - width, camera.x - width / 2)));
   const top = Math.round(Math.max(0, Math.min(HEIGHT * TILE - height, camera.y - height / 2)));
   ctx.imageSmoothingEnabled = false;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = "#0b1626";
-  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-  ctx.setTransform(scale, 0, 0, scale, -left * scale, -top * scale);
+  const art = scale > 1 ? worldBuffer(Math.ceil(width), Math.ceil(height)) : ctx;
+  art.imageSmoothingEnabled = false;
+  art.setTransform(1, 0, 0, 1, 0, 0);
+  art.fillStyle = "#0b1626";
+  art.fillRect(0, 0, art.canvas.width, art.canvas.height);
+  art.setTransform(1, 0, 0, 1, -left, -top);
 
   const view = {
     x: Math.floor(left / TILE),
@@ -175,10 +179,17 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     w: Math.ceil(width / TILE) + 1,
     h: Math.ceil(height / TILE) + 1,
   };
+  // The part of a whole-island picture that is in view.
+  const seen = {
+    x: left,
+    y: top,
+    w: Math.min(WIDTH * TILE - left, Math.ceil(width)),
+    h: Math.min(HEIGHT * TILE - top, Math.ceil(height)),
+  };
   const clock = frame.reducedMotion ? 0 : now;
   const thing = (shown: Shown) => {
-    drawThing(ctx, game.world, shown, light, now, frame.reducedMotion);
-    if (shown.line === frame.opened && !shown.step) lidOff(ctx, shown, light);
+    drawThing(art, game.world, shown, light, now, frame.reducedMotion);
+    if (shown.line === frame.opened && !shown.step) lidOff(art, shown, light);
   };
   const state = {
     gateOpen: island.gateOpen,
@@ -190,12 +201,12 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   if (grade.to !== light)
     grade = { from: grade.to ?? light, to: light, at: grade.to ? now : 0, state: grade.state };
   const fade = faded(now);
-  drawWater(ctx, light, clock, view);
-  if (fade < 1) fadeOver(ctx, waterBase(grade.from), 1 - fade);
-  drawFish(ctx, clock, game.visitorPoint(now));
+  drawWater(art, light, clock, view);
+  if (fade < 1) fadeOver(art, waterBase(grade.from), 1 - fade, seen);
+  drawFish(art, clock, game.visitorPoint(now));
   for (const shown of game.shown) if (shown.under) thing(shown);
-  ctx.drawImage(terrain(light, state), 0, 0);
-  if (fade < 1) fadeOver(ctx, terrain(grade.from, grade.state ?? state), 1 - fade);
+  fadeOver(art, terrain(light, state), 1, seen);
+  if (fade < 1) fadeOver(art, terrain(grade.from, grade.state ?? state), 1 - fade, seen);
   else grade.state = state;
   for (const spot of tuftSpots()) {
     if (spot.x < left - 8 || spot.x > left + width + 8 || spot.y < top || spot.y > top + height + 8)
@@ -203,21 +214,22 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     // A gust rolls east across the island; between gusts the grass leans a little with the breeze.
     const gust = Math.sin(clock / 520 - spot.x / 40 + Math.sin(spot.y / 37));
     const lean = !clock ? 0 : gust > 0.55 ? 1 : gust < -0.9 ? -1 : 0;
-    ctx.drawImage(tuft(lean, light), spot.x - 5, spot.y - 7);
+    art.drawImage(tuft(lean, light), spot.x - 5, spot.y - 7);
   }
   if (frame.carryingCrate)
     for (const spot of LAND) {
       const tile = SPOT_TILES[spot];
       const pulse = frame.reducedMotion ? 0.85 : 0.7 + Math.sin(now / 260) * 0.25;
-      ctx.strokeStyle = `rgba(255,233,168,${pulse.toFixed(2)})`;
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.ellipse(tile.x * TILE + 8, tile.y * TILE + 13, 10, 4.5, 0, 0, Math.PI * 2);
-      ctx.stroke();
+      art.strokeStyle = `rgba(255,233,168,${pulse.toFixed(2)})`;
+      art.lineWidth = 1.5;
+      art.beginPath();
+      art.ellipse(tile.x * TILE + 8, tile.y * TILE + 13, 10, 4.5, 0, 0, Math.PI * 2);
+      art.stroke();
     }
-  const flag = pennant((Math.floor(now / 260) % 3) as 0 | 1 | 2, light);
-  ctx.drawImage(flag, 4 * TILE, 22 * TILE - 6);
-  ctx.drawImage(flag, 16 * TILE, 23 * TILE - 8);
+  // Reduced motion holds the pennants still, like the grass.
+  const flag = pennant((Math.floor(clock / 260) % 3) as 0 | 1 | 2, light);
+  art.drawImage(flag, 4 * TILE, 22 * TILE - 6);
+  art.drawImage(flag, 16 * TILE, 23 * TILE - 8);
 
   // Things, the keeper, and the visitor, back to front.
   const v = game.visitor;
@@ -232,12 +244,11 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
       ? (game.boatInReach()?.line ?? null)
       : (game.hover ?? game.reachableLine());
   // The board stands on its tile, so a visitor behind it is behind it.
-  const bodies: { y: number; paint: () => void }[] = [
-    {
-      y: CHART_TILE.y * TILE + 8,
-      paint: () => drawChart(ctx, frame.chart, frame.landing, frame.reducedMotion),
-    },
-  ];
+  bodies.length = 0;
+  bodies.push({
+    y: CHART_TILE.y * TILE + 8,
+    paint: () => drawChart(art, frame.chart, frame.landing, frame.reducedMotion),
+  });
   for (const shown of game.shown) {
     if (shown.under || shown.where === "pack") continue;
     const focused = shown.line === focus && !shown.step;
@@ -246,11 +257,11 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
       paint: () => {
         if (focused) {
           const pulse = frame.reducedMotion ? 0 : Math.sin(now / 240) * 0.2;
-          ctx.strokeStyle = `rgba(255,233,168,${(0.65 + pulse).toFixed(2)})`;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.ellipse(shown.x, shown.y + 5, 7, 3, 0, 0, Math.PI * 2);
-          ctx.stroke();
+          art.strokeStyle = `rgba(255,233,168,${(0.65 + pulse).toFixed(2)})`;
+          art.lineWidth = 1;
+          art.beginPath();
+          art.ellipse(shown.x, shown.y + 5, 7, 3, 0, 0, Math.PI * 2);
+          art.stroke();
         }
         thing(focused ? { ...shown, z: shown.z + 1 } : shown);
       },
@@ -261,9 +272,9 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     bodies.push({
       y: k.y,
       paint: () => {
-        ctx.globalAlpha = k.alpha;
-        blit(ctx, keeper(k.facing, k.step, k.pose, light), k.x, k.y - 4);
-        ctx.globalAlpha = 1;
+        art.globalAlpha = k.alpha;
+        blit(art, keeper(k.facing, k.step, k.pose, light), k.x, k.y - 4);
+        art.globalAlpha = 1;
       },
     });
   // Until the first press, the visitor is still in the barrel.
@@ -285,16 +296,16 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
         const sway = heavy ? Math.round(Math.sin(Math.PI * t)) * (stride ? 1 : -1) : 0;
         const squash = frame.reducedMotion ? 1 : bodySquash(game.shown, now);
         if (v.swimming) {
-          ctx.globalAlpha = 0.85;
-          blit(ctx, visitor(v.facing, 0, light), you.x, you.y + 4, 0.6);
-          ctx.globalAlpha = 1;
+          art.globalAlpha = 0.85;
+          blit(art, visitor(v.facing, 0, light), you.x, you.y + 4, 0.6);
+          art.globalAlpha = 1;
           return;
         }
         const body =
           kind.name === "visitor"
             ? visitor(v.facing, stride as 0 | 1, light)
             : sprite(kind.art, light);
-        blit(ctx, body, you.x + sway, you.y - 4 + bob, squash, 2 - squash);
+        blit(art, body, you.x + sway, you.y - 4 + bob, squash, 2 - squash);
         for (const shown of game.shown)
           if (shown.where === "pack")
             thing({
@@ -307,35 +318,43 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
     });
   bodies.sort((a, b) => a.y - b.y);
   for (const body of bodies) body.paint();
+  bodies.length = 0;
 
   const shelf = frame.shelf;
   if (shelf?.message && !shelf.open && !shelf.next && !frame.ending) {
     const at = OFFSHORE[island.region];
     const bob = frame.reducedMotion ? 0 : Math.round(Math.sin(now / 380) * 1.5);
-    blit(ctx, sprite("bottle", light), at.x * TILE + 8, at.y * TILE + 8 + bob);
+    blit(art, sprite("bottle", light), at.x * TILE + 8, at.y * TILE + 8 + bob);
   }
   for (let index = 0; index < Math.min(frame.waiting, 3) && !frame.ending; index++) {
     const at = OFFSHORE[island.region];
     const bob = frame.reducedMotion ? 0 : Math.round(Math.sin(now / 380 + index * 2) * 1.5);
-    blit(ctx, sprite("crate", light), at.x * TILE + 8 + index * 18, at.y * TILE + 8 + bob);
+    blit(art, sprite("crate", light), at.x * TILE + 8 + index * 18, at.y * TILE + 8 + bob);
   }
-  drawGull(ctx, game, island, light, now, you);
-  // The island's effects sit in its light; a click's mark sits above it, like the labels.
-  const sign = (effect: Effect) => effect.kind === "mark" || effect.kind === "nope";
+  drawGull(art, game, island, light, now, you);
+  // The island's effects sit in its light; a click's mark and a changing Word's letters sit above it, like the labels.
   for (const effect of frame.effects)
-    if (!sign(effect)) drawEffect(ctx, effect, now, light, frame.reducedMotion);
-  drawFog(ctx, light, now, frame.reducedMotion);
-  drawLight(ctx, island, game.shown, light, now, frame.reducedMotion, { left, top, width, height });
-  drawBeam(ctx, island, light, now, frame.reducedMotion);
+    if (!overlay(effect)) drawEffect(art, effect, now, light, frame.reducedMotion);
+  drawFog(art, light, now, frame.reducedMotion);
+  drawLight(art, island, game.shown, light, now, frame.reducedMotion, { left, top, width, height });
+  drawBeam(art, island, light, now, frame.reducedMotion);
   if (frame.westLight)
-    drawWestLight(ctx, now - frame.westFrom, frame.reducedMotion, frame.westLight, {
+    drawWestLight(art, now - frame.westFrom, frame.reducedMotion, frame.westLight, {
       left,
       top,
       width,
       height,
     });
+  art.setTransform(1, 0, 0, 1, 0, 0);
+  drawSky(art, game.world, island, light, width, now, frame.reducedMotion);
+
+  if (art !== ctx) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(art.canvas, 0, 0, art.canvas.width * scale, art.canvas.height * scale);
+  }
+  ctx.setTransform(scale, 0, 0, scale, -left * scale, -top * scale);
   for (const effect of frame.effects)
-    if (sign(effect)) drawEffect(ctx, effect, now, light, frame.reducedMotion);
+    if (overlay(effect)) drawEffect(ctx, effect, now, light, frame.reducedMotion);
   // The focus ring stays; its label shows only when it says what E would pick up.
   const named = held || frame.ending ? null : focus;
   const all = frame.labels && !frame.ending;
@@ -344,8 +363,29 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   if (all || named !== null || drop) drawLabels(ctx, game, all, named, light, now, drop);
 
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
-  drawSky(ctx, game.world, island, light, width, now, frame.reducedMotion);
   drawOffscreen(ctx, game.shown, left, top, width, height, now);
+}
+
+// Drawn at the device's resolution over the island's art: text, and a click's mark.
+function overlay(effect: Effect): boolean {
+  return effect.kind === "mark" || effect.kind === "nope" || effect.kind === "letters";
+}
+
+const bodies: { y: number; paint: () => void }[] = [];
+
+// The island's art at one pixel per world pixel, kept between frames.
+let worldCanvas: HTMLCanvasElement | null = null;
+let worldContext: CanvasRenderingContext2D | null = null;
+function worldBuffer(w: number, h: number): CanvasRenderingContext2D {
+  if (!worldCanvas || !worldContext) {
+    worldCanvas = document.createElement("canvas");
+    worldContext = worldCanvas.getContext("2d", { alpha: false })!;
+  }
+  if (worldCanvas.width !== w || worldCanvas.height !== h) {
+    worldCanvas.width = w;
+    worldCanvas.height = h;
+  }
+  return worldContext;
 }
 
 function blit(
@@ -650,19 +690,21 @@ function drawWestLight(
       ctx.fillStyle = `rgba(255,238,184,${(0.65 - p * 0.35).toFixed(2)})`;
       ctx.fillRect(Math.round(x + span * p - 3 + sway), y + 6 + (i % 2) * 2, 6 - (i >> 1), 1);
     }
-    const flare = ctx.createRadialGradient(rock.x, rock.y, 0, rock.x, rock.y, 18);
-    flare.addColorStop(0, "rgba(255,234,170,0.45)");
-    flare.addColorStop(1, "rgba(255,214,130,0)");
-    ctx.fillStyle = flare;
-    ctx.fillRect(rock.x - 18, rock.y - 18, 36, 36);
+    ctx.drawImage(
+      radial(0, 18, "rgba(255,234,170,0.45)", "rgba(255,214,130,0)"),
+      rock.x - 18,
+      rock.y - 18,
+    );
     ctx.restore();
   }
   const radius = reply && lit ? 22 : 10;
-  const halo = ctx.createRadialGradient(x, y, 0, x, y, radius);
-  halo.addColorStop(0, `rgba(255,232,164,${((reply ? 0.85 : 0.7) * on).toFixed(2)})`);
-  halo.addColorStop(1, "rgba(255,226,150,0)");
-  ctx.fillStyle = halo;
-  ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+  ctx.globalAlpha = (reply ? 0.85 : 0.7) * on;
+  ctx.drawImage(
+    radial(0, radius, "rgba(255,232,164,1)", "rgba(255,226,150,0)"),
+    x - radius,
+    y - radius,
+  );
+  ctx.globalAlpha = 1;
   ctx.fillStyle = `rgba(255,248,218,${on.toFixed(2)})`;
   const core = reply && lit ? 3 : 2;
   ctx.fillRect(x - 1, y - 1, core, core);
@@ -674,11 +716,7 @@ function drawWestLight(
   // Under the reply, a second light, low on the water and moving: what chapter three brings.
   else if (onScreen && reply) {
     const [bx, by] = [Math.round(x + 18 + (still ? 0 : 8 * Math.sin(now / 2400))), y + 13];
-    const glow = ctx.createRadialGradient(bx, by, 0, bx, by, 5);
-    glow.addColorStop(0, "rgba(255,196,120,0.6)");
-    glow.addColorStop(1, "rgba(255,196,120,0)");
-    ctx.fillStyle = glow;
-    ctx.fillRect(bx - 5, by - 5, 10, 10);
+    ctx.drawImage(radial(0, 5, "rgba(255,196,120,0.6)", "rgba(255,196,120,0)"), bx - 5, by - 5);
     ctx.fillStyle = "rgba(255,214,150,0.9)";
     ctx.fillRect(bx, by, 2, 1);
   }
@@ -710,18 +748,44 @@ const BOAT: readonly string[] = [
   " hhhhhhhhhhh ",
   "  hhhhhhhhh  ",
 ];
+// The boat and its lantern's glow, baked once: 18 wide, its keel 19 rows down.
+let boatImage: HTMLCanvasElement | null = null;
 function drawBoat(ctx: CanvasRenderingContext2D, x: number, y: number): void {
-  const glow = ctx.createRadialGradient(x, y - 10, 0, x, y - 10, 9);
-  glow.addColorStop(0, "rgba(255,196,120,0.85)");
-  glow.addColorStop(1, "rgba(255,196,120,0)");
-  ctx.fillStyle = glow;
-  ctx.fillRect(x - 9, y - 19, 18, 18);
-  BOAT.forEach((row, dy) =>
-    [...row].forEach((cell, dx) => {
-      ctx.fillStyle = CHART_INK[cell]!;
-      if (cell !== " ") ctx.fillRect(x - 6 + dx, y - 10 + dy, 1, 1);
-    }),
-  );
+  if (!boatImage) {
+    boatImage = document.createElement("canvas");
+    boatImage.width = 18;
+    boatImage.height = 20;
+    const b = boatImage.getContext("2d")!;
+    b.drawImage(radial(0, 9, "rgba(255,196,120,0.85)", "rgba(255,196,120,0)"), 0, 0);
+    BOAT.forEach((row, dy) =>
+      [...row].forEach((cell, dx) => {
+        b.fillStyle = CHART_INK[cell]!;
+        if (cell !== " ") b.fillRect(3 + dx, 9 + dy, 1, 1);
+      }),
+    );
+  }
+  ctx.drawImage(boatImage, x - 9, y - 19);
+}
+
+// A radial gradient from its centre to its edge, baked once at its own size and drawn with its top-left corner at
+// the centre less the radius, where a frame would otherwise build the same gradient again.
+const radials = new Map<string, HTMLCanvasElement>();
+function radial(inner: number, radius: number, from: string, to: string): HTMLCanvasElement {
+  const key = `${inner}|${radius}|${from}|${to}`;
+  let found = radials.get(key);
+  if (!found) {
+    found = document.createElement("canvas");
+    found.width = radius * 2;
+    found.height = radius * 2;
+    const c = found.getContext("2d")!;
+    const g = c.createRadialGradient(radius, radius, inner, radius, radius, radius);
+    g.addColorStop(0, from);
+    g.addColorStop(1, to);
+    c.fillStyle = g;
+    c.fillRect(0, 0, radius * 2, radius * 2);
+    radials.set(key, found);
+  }
+  return found;
 }
 
 function drawGull(
@@ -909,18 +973,13 @@ function drawLight(
   m.globalAlpha = 1;
   m.globalCompositeOperation = "destination-out";
   const hole = (x: number, y: number, radius: number, strength: number) => {
-    const g = m.createRadialGradient(
-      x - view.left,
-      y - view.top,
-      0,
-      x - view.left,
-      y - view.top,
-      radius,
+    m.globalAlpha = strength;
+    m.drawImage(
+      radial(0, radius, "rgba(0,0,0,1)", "rgba(0,0,0,0)"),
+      x - view.left - radius,
+      y - view.top - radius,
     );
-    g.addColorStop(0, `rgba(0,0,0,${strength})`);
-    g.addColorStop(1, "rgba(0,0,0,0)");
-    m.fillStyle = g;
-    m.fillRect(x - view.left - radius, y - view.top - radius, radius * 2, radius * 2);
+    m.globalAlpha = 1;
   };
   const glows = (thing: Shown) => {
     const flags = kindOf(island.world, thing.word).flags;
@@ -934,16 +993,7 @@ function drawLight(
     m.save();
     m.translate(lamp.x - view.left, lamp.y - view.top);
     m.rotate(angle);
-    const sweep = m.createLinearGradient(0, 0, 220, 0);
-    sweep.addColorStop(0, "rgba(0,0,0,0.85)");
-    sweep.addColorStop(1, "rgba(0,0,0,0)");
-    m.fillStyle = sweep;
-    m.beginPath();
-    m.moveTo(0, 0);
-    m.lineTo(220, -34);
-    m.lineTo(220, 34);
-    m.closePath();
-    m.fill();
+    m.drawImage(wedge("rgba(0,0,0,0.85)", "rgba(0,0,0,0)"), 0, -34);
     m.restore();
   }
   const beacon = { x: SPOT_TILES.beacon.x * TILE + 16, y: 3 * TILE };
@@ -1066,18 +1116,18 @@ const FIREFLIES: readonly (readonly [number, number])[] = [
   [24, 25],
 ];
 
-// The lamp's shaft: a warm wedge fading with distance, baked once.
-let shaft: HTMLCanvasElement | null = null;
-function cone(): HTMLCanvasElement {
-  if (shaft) return shaft;
-  shaft = document.createElement("canvas");
-  shaft.width = 220;
-  shaft.height = 68;
-  const c = shaft.getContext("2d")!;
+// The lamp's shaft, and the hole it cuts in the night: a wedge 220 long fading with distance, baked once each.
+const wedges = new Map<string, HTMLCanvasElement>();
+function wedge(...stops: string[]): HTMLCanvasElement {
+  const key = stops.join("|");
+  let found = wedges.get(key);
+  if (found) return found;
+  found = document.createElement("canvas");
+  found.width = 220;
+  found.height = 68;
+  const c = found.getContext("2d")!;
   const g = c.createLinearGradient(0, 0, 220, 0);
-  g.addColorStop(0, "rgba(255,214,140,0.9)");
-  g.addColorStop(0.5, "rgba(255,200,120,0.3)");
-  g.addColorStop(1, "rgba(255,200,120,0)");
+  stops.forEach((stop, i) => g.addColorStop(i / (stops.length - 1), stop));
   c.fillStyle = g;
   c.beginPath();
   c.moveTo(0, 34);
@@ -1085,8 +1135,10 @@ function cone(): HTMLCanvasElement {
   c.lineTo(220, 68);
   c.closePath();
   c.fill();
-  return shaft;
+  wedges.set(key, found);
+  return found;
 }
+const cone = () => wedge("rgba(255,214,140,0.9)", "rgba(255,200,120,0.3)", "rgba(255,200,120,0)");
 
 // Fish shadows under open water, in pixels. They dart on when the visitor comes near.
 const FISH = [
@@ -1123,14 +1175,37 @@ let grade: { from: Light; to: Light | null; at: number; state: TerrainState | nu
 export function restLight(): void {
   grade = { from: "night", to: null, at: 0, state: null };
 }
+// Whether a new light is still fading in over the last one.
+export function lightSettling(now: number): boolean {
+  return grade.to !== null && faded(now) < 1;
+}
+
 function faded(now: number): number {
   return Math.min(1, Math.max(0, (now - grade.at) / (grade.to === "morning" ? 3200 : 1200)));
 }
 
-function fadeOver(ctx: CanvasRenderingContext2D, image: HTMLCanvasElement, alpha: number): void {
+// Lays the part in view of a whole-island picture over the frame.
+function fadeOver(
+  ctx: CanvasRenderingContext2D,
+  image: HTMLCanvasElement,
+  alpha: number,
+  seen: { x: number; y: number; w: number; h: number },
+): void {
   ctx.globalAlpha = alpha;
-  ctx.drawImage(image, 0, 0);
+  ctx.drawImage(image, seen.x, seen.y, seen.w, seen.h, seen.x, seen.y, seen.w, seen.h);
   ctx.globalAlpha = 1;
+}
+
+// A label's width with its margin, in the labels' font, measured once per text.
+const widths = new Map<string, number>();
+function textWidth(ctx: CanvasRenderingContext2D, text: string): number {
+  let w = widths.get(text);
+  if (w === undefined) {
+    w = Math.ceil(ctx.measureText(text).width) + 6;
+    if (widths.size > 500) widths.clear();
+    widths.set(text, w);
+  }
+  return w;
 }
 
 function drawLabels(
@@ -1148,7 +1223,7 @@ function drawLabels(
     .filter((shown) => all || shown.line === focus)
     .map((shown) => {
       const text = `${shown.line} ${shown.word}`;
-      const w = Math.ceil(ctx.measureText(text).width) + 6;
+      const w = textWidth(ctx, text);
       return {
         line: shown.line,
         text,
@@ -1159,8 +1234,7 @@ function drawLabels(
     })
     // The pointed-at label keeps its place; the rest, nearest the front first, step up until each one is clear.
     .sort((a, b) => Number(b.line === focus) - Number(a.line === focus) || b.y - a.y);
-  if (drop)
-    labels.unshift({ ...drop, line: -1, w: Math.ceil(ctx.measureText(drop.text).width) + 6 });
+  if (drop) labels.unshift({ ...drop, line: -1, w: textWidth(ctx, drop.text) });
   const placed: typeof labels = [];
   for (const label of labels) {
     const hits = (other: (typeof labels)[number]) =>
@@ -1202,11 +1276,8 @@ function drawSky(
   const day = light === "grey" || light === "morning";
   const rise = !still && night && day ? (1 - faded(now)) ** 2 * 28 : 0;
   const y = 22 + (still ? 0 : Math.sin(now / 1800)) + rise;
-  const aura = ctx.createRadialGradient(x, y, 2, x, y, 22);
-  aura.addColorStop(0, light === "morning" ? "rgba(255,220,140,0.55)" : "rgba(220,230,255,0.35)");
-  aura.addColorStop(1, "rgba(0,0,0,0)");
-  ctx.fillStyle = aura;
-  ctx.fillRect(x - 22, y - 22, 44, 44);
+  const from = light === "morning" ? "rgba(255,220,140,0.55)" : "rgba(220,230,255,0.35)";
+  ctx.drawImage(radial(2, 22, from, "rgba(0,0,0,0)"), x - 22, y - 22);
   ctx.drawImage(image, Math.round(x - image.width / 2), Math.round(y - image.height / 2));
 }
 

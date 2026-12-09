@@ -152,9 +152,14 @@ export class Game {
     return { onOpenWater: spot !== null && OPEN_WATER.has(spot) };
   }
 
+  // The island as the scene shows it, read again only when the scene's things change.
   get island(): Island {
-    return new Island([...this.scene.things], this.world);
+    const things = this.scene.things;
+    if (this.islandOf?.things !== things)
+      this.islandOf = { things, island: new Island(things, this.world) };
+    return this.islandOf.island;
   }
+  private islandOf: { readonly things: readonly Thing[]; readonly island: Island } | null = null;
 
   // Where the scene is heading: progress and the keeper read this once the scene has caught up.
   get settledIsland(): Island | null {

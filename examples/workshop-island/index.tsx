@@ -11,7 +11,13 @@ import {
   type WorkSummary,
 } from "dohc/app";
 import worldJson from "./world.json";
-import { createIslandAudio, voiceOf, type IslandAudio, type Sfx } from "./game/audio.ts";
+import {
+  createIslandAudio,
+  prewarmIslandAudio,
+  voiceOf,
+  type IslandAudio,
+  type Sfx,
+} from "./game/audio.ts";
 import {
   MESSAGES,
   SEALED,
@@ -89,6 +95,7 @@ import {
   chartCell,
   draw,
   effectsFor,
+  lightSettling,
   restLight,
   tileAt,
   worldPoint,
@@ -97,6 +104,7 @@ import {
   type KeeperView,
 } from "./game/render.ts";
 import { openingScene } from "./game/opening.ts";
+import { Pace } from "./game/pace.ts";
 import type { Motion } from "./game/scene.ts";
 import { nextReaction } from "./game/laws.ts";
 import { ON_LAND, applyWrite, type Thing, type Write } from "./game/types.ts";
@@ -336,8 +344,12 @@ function App() {
     reducedMotion: false,
     // Where each line was last seen, so a line that comes back from a kept crate washes up like a new one.
     lines: new Map<number, string>(),
+    // The scene's things that lines was last read from.
+    linesOf: null as readonly Thing[] | null,
     // Where each thing was last drawn, for the sparkle as a kept crate's pieces leave the map.
     drawn: new Map<number, { x: number; y: number }>(),
+    // Last frame's map, cleared and refilled as the next one.
+    drawnSpare: new Map<number, { x: number; y: number }>(),
     autoHinted: false,
     pointerShown: false,
     // H pressed while a law chain plays out: it answers once the island settles, from where things end up.
@@ -729,40 +741,81 @@ function App() {
   }
 
   // The frame loop. The island runs on its own clock, which stands still while a weighty law holds its beat. Its
-  // first frame draws as the canvas mounts, so the page never paints an empty night.
+  // first frame draws as the canvas mounts, so the page never paints an empty night. The island moves on every
+  // display frame, but draws at the pace it needs: see pace.ts. It stops while the page is hidden.
   useLayoutEffect(() => {
     let frame = 0;
     let opening: Frame | null = null;
+    // The opening is still: it draws again only when the canvas's size or scale changes.
+    let openingAt = "";
     let last = performance.now();
     let clock = last;
+    let input = Number.NEGATIVE_INFINITY;
+    const pace = new Pace();
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const tick = (time: number) => {
+    const element = canvas.current;
+    let ctx: CanvasRenderingContext2D | null = null;
+    // The canvas's size in CSS pixels, read again only when it resizes.
+    let cssWidth = element?.clientWidth ?? 0;
+    let cssHeight = element?.clientHeight ?? 0;
+    const resized = new ResizeObserver(() => {
+      if (!element) return;
+      cssWidth = element.clientWidth;
+      cssHeight = element.clientHeight;
+      pace.now();
+    });
+    if (element) resized.observe(element);
+    // A key or the pointer draws the next frame, and every frame for a moment after.
+    const poke = () => {
+      input = performance.now();
+      pace.now();
+    };
+    const shown = () => {
+      if (document.hidden) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        return;
+      }
+      if (frame) return;
+      last = performance.now();
+      pace.now();
       frame = requestAnimationFrame(tick);
-      const real = Math.min(64, time - last);
+    };
+    const tick = (time: number) => {
+      frame = 0;
+      if (document.hidden) return;
+      frame = requestAnimationFrame(tick);
+      step(time);
+    };
+    const step = (time: number) => {
+      const real = Math.max(0, Math.min(64, time - last));
       last = time;
       const still = time < ui.current.stillUntil;
       const dt = still ? 0 : real;
       clock += dt;
       const now = clock;
-      const element = canvas.current;
       const g = game.current;
       const state = ui.current;
       state.reducedMotion = media.matches;
       if (!element) return;
       const dpr = window.devicePixelRatio || 1;
-      const width = Math.round(element.clientWidth * dpr);
-      const height = Math.round(element.clientHeight * dpr);
+      const width = Math.round(cssWidth * dpr);
+      const height = Math.round(cssHeight * dpr);
       if (element.width !== width || element.height !== height) {
         element.width = width;
         element.height = height;
+        pace.now();
       }
-      const ctx = element.getContext("2d");
+      ctx ??= element.getContext("2d", { alpha: false });
       if (!ctx) return;
-      const css = Math.max(2, Math.min(4, Math.floor(element.clientWidth / 300)));
+      const css = Math.max(2, Math.min(4, Math.floor(cssWidth / 300)));
       state.scale = Math.max(1, Math.round(css * dpr));
       if (!g) {
         // The island's page can start at no size, and its light can't be drawn into nothing.
         if (!width || !height) return;
+        const at = `${width}x${height}x${state.scale}`;
+        if (at === openingAt) return;
+        openingAt = at;
         opening ??= openingScene(WORLD);
         draw(ctx, { ...opening, scale: state.scale });
         restLight();
@@ -846,6 +899,23 @@ function App() {
       const corner = worldPoint(0, 0, state, element);
       const view = `${Math.round(corner.x)},${Math.round(corner.y)},${state.scale}`;
       if (element.dataset.view !== view) element.dataset.view = view;
+      // Anything moving, easing or fading draws every frame; an island at rest draws at the resting pace.
+      const busy =
+        time - input < 250 ||
+        walk ||
+        g.visitor.crossing !== null ||
+        !g.scene.settled ||
+        k.path.length > 0 ||
+        focus !== null ||
+        state.trauma > 0 ||
+        state.effects.length > 0 ||
+        state.endingAt !== null ||
+        Math.abs(target.x - state.camera.x) + Math.abs(target.y - state.camera.y) > 0.05 ||
+        now - g.gullAlert < 2600 ||
+        (state.landing > 0 && now - state.landing < KEEP_LANDS) ||
+        lightSettling(now);
+      if (!pace.due(time, busy)) return;
+      const started = performance.now();
       draw(ctx, {
         game: g,
         island,
@@ -878,9 +948,24 @@ function App() {
             ? Math.min(state.heard.arrivals.length, CRATES.length - (state.crateLog?.length ?? 0))
             : 0,
       });
+      pace.drew(time, performance.now() - started);
     };
-    tick(last);
-    return () => cancelAnimationFrame(frame);
+    step(last);
+    if (!document.hidden) frame = requestAnimationFrame(tick);
+    // Sound's noise is made while the page is idle after its first frame, so the first key doesn't wait for it.
+    prewarmIslandAudio();
+    document.addEventListener("visibilitychange", shown);
+    window.addEventListener("keydown", poke, true);
+    window.addEventListener("pointerdown", poke, true);
+    window.addEventListener("pointermove", poke, true);
+    return () => {
+      cancelAnimationFrame(frame);
+      resized.disconnect();
+      document.removeEventListener("visibilitychange", shown);
+      window.removeEventListener("keydown", poke, true);
+      window.removeEventListener("pointerdown", poke, true);
+      window.removeEventListener("pointermove", poke, true);
+    };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the loop reads everything it needs through refs
   }, []);
 
@@ -888,9 +973,33 @@ function App() {
   function watch(g: Game, now: number) {
     const state = ui.current;
     const settled = g.settledIsland;
-    // New lines wash up with a swell, wherever they land.
-    const lines = new Map(g.scene.things.map((thing) => [thing.line, thing.where]));
-    for (const thing of g.scene.things) {
+    // New lines wash up with a swell, wherever they land. Only a change in the scene's things can bring one.
+    const things = g.scene.things;
+    if (things !== state.linesOf) watchLines(g, things, now);
+    // Where each thing was drawn, refilling last frame's map rather than making a new one.
+    const drawn = state.drawnSpare;
+    drawn.clear();
+    for (const shown of g.shown) {
+      const at = state.drawn.get(shown.line);
+      if (at) {
+        at.x = shown.x;
+        at.y = shown.y;
+        drawn.set(shown.line, at);
+      } else drawn.set(shown.line, { x: shown.x, y: shown.y });
+    }
+    state.drawnSpare = state.drawn;
+    state.drawn = drawn;
+    // The bottles as they loaded, so a reload doesn't read the open bottle aloud again.
+    if (state.log) state.bottles ??= bottles(g.island, state.log);
+    if (!settled) return;
+    watchSettled(g, settled, now);
+  }
+
+  function watchLines(g: Game, things: readonly Thing[], now: number) {
+    const state = ui.current;
+    state.linesOf = things;
+    const lines = new Map(things.map((thing) => [thing.line, thing.where]));
+    for (const thing of things) {
       const was = state.lines.get(thing.line);
       // Gone off the map with a kept crate: a sparkle where it was.
       if (was !== undefined && isSpot(was) && !isSpot(thing.where)) {
@@ -912,10 +1021,11 @@ function App() {
         say(reaction("toy", kind.name));
     }
     state.lines = lines;
-    state.drawn = new Map(g.shown.map((shown) => [shown.line, { x: shown.x, y: shown.y }]));
-    // The bottles as they loaded, so a reload doesn't read the open bottle aloud again.
-    if (state.log) state.bottles ??= bottles(g.island, state.log);
-    if (!settled) return;
+  }
+
+  // Once the island settles, the keeper and the beat catch up with it.
+  function watchSettled(g: Game, settled: Island, now: number) {
+    const state = ui.current;
     const before = state.settled;
     state.settled = settled;
     const crating = (state.crates?.kept.length ?? 0) > 0;
