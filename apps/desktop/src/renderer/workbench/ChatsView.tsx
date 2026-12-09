@@ -86,6 +86,7 @@ import {
   clearWorkspaceChatsCache,
   getWorkspaceChats,
   isWorkspaceChatsEligible,
+import { SEGMENT_TRACK, segmentOption } from "../ui/SegmentedControl";
   pruneWorkspaceChatsCache,
   recordWorkspaceChats,
   workspaceAccessFingerprint,
@@ -5956,11 +5957,7 @@ export function ChatsView(props: {
             variant === "page" ? "shrink-0" : "flex shrink-0 border-b border-line px-3 py-1.5"
           }
         >
-          <div
-            role="tablist"
-            aria-label="Group lanes"
-            className="flex rounded-lg border border-line bg-panel-2 p-0.5 dark:bg-bg"
-          >
+          <div role="tablist" aria-label="Group lanes" className={`flex ${SEGMENT_TRACK}`}>
             {(
               [
                 ["posts", "Posts"],
@@ -5974,11 +5971,7 @@ export function ChatsView(props: {
                 aria-selected={lane === value}
                 data-testid={`chats-group-lane-${value}`}
                 onClick={() => setLane(value)}
-                className={`rounded-md border px-2.5 py-1 text-xs transition-colors ${
-                  lane === value
-                    ? "border-transparent bg-bg text-ink shadow-sm dark:border-line/70 dark:bg-panel-2"
-                    : "border-transparent text-muted hover:text-ink"
-                }`}
+                className={`px-2.5 py-1 text-xs ${segmentOption(lane === value)}`}
               >
                 {label}
               </button>

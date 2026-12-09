@@ -358,7 +358,7 @@ export function CalendarView({
         <div
           role="radiogroup"
           aria-label="Calendar view"
-          className="flex rounded-lg border border-line bg-panel-2 p-0.5"
+          className="flex rounded-lg border border-line bg-panel-2 p-0.5 dark:bg-bg"
         >
           {(["month", "week"] as const).map((mode) => (
             <button
@@ -368,7 +368,9 @@ export function CalendarView({
               aria-checked={view === mode}
               onClick={() => setView(mode)}
               className={`rounded-md px-2.5 py-1 text-xs transition-colors duration-75 ${
-                view === mode ? "bg-bg text-ink shadow-sm" : "text-muted hover:text-ink"
+                view === mode
+                  ? "bg-bg text-ink shadow-sm dark:bg-panel-2"
+                  : "text-muted hover:text-ink"
               }`}
             >
               {mode === "month" ? "Month" : "Week"}

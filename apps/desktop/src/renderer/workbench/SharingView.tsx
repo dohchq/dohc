@@ -63,7 +63,7 @@ import { KindGlyph } from "../ui/KindGlyph";
 import type { MenuEntry } from "../ui/Menu";
 import { MoreMenu, type MoreMenuItem } from "../ui/MoreMenu";
 import { NameLine } from "../ui/NameLine";
-import { useRadioGroup } from "../ui/SegmentedControl";
+import { SEGMENT_TRACK, segmentOption, useRadioGroup } from "../ui/SegmentedControl";
 import { REVEAL_MS, useShownAfter } from "../ui/useShownAfter";
 import { notSentWords } from "../notSentWords";
 import { useRequestSequence } from "../useRequestSequence";
@@ -1751,7 +1751,7 @@ function LaneSwitch(props: {
       aria-label="Sharing"
       data-testid="sharing-lanes"
       onKeyDown={group.onKeyDown}
-      className="mx-3 mb-2 flex rounded-lg border border-line bg-panel-2 p-0.5"
+      className={`mx-3 mb-2 flex ${SEGMENT_TRACK}`}
     >
       {LANES.map((option, index) => (
         <button
@@ -1760,9 +1760,7 @@ function LaneSwitch(props: {
           data-testid={`sharing-lane-${option.value}`}
           data-sharing-lane-focus={option.value}
           title={option.label}
-          className={`flex min-w-0 flex-auto items-center justify-center gap-1 rounded-md px-1 py-1 text-xs transition-colors ${
-            props.lane === option.value ? "bg-bg text-ink shadow-sm" : "text-muted hover:text-ink"
-          }`}
+          className={`flex min-w-0 flex-auto items-center justify-center gap-1 px-1 py-1 text-xs ${segmentOption(props.lane === option.value)}`}
         >
           <span className="sr-only">{option.label}</span>
           <span aria-hidden className="truncate">
