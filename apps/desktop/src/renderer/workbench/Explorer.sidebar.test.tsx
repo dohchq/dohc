@@ -943,64 +943,126 @@ describe("Collections grouped by App", () => {
     ).toBeNull();
   });
 
-  it("groups Collections by App, with Other, leaves out an App with none, and counts each once", async () => {
+  it("attaches app-owned Collections to App cards, keeps standalone Collections separate, and collapses trays when 3+ Apps own data", async () => {
     const user = userEvent.setup();
     const props = groupedWorkspaceProps();
     render(<Explorer {...props} />);
 
-    // Accounts shows under both Dashboard and Money but counts once.
-    expect(screen.getByLabelText("5 Collections").textContent).toBe("5");
-    expect(bandLabels()).toEqual([
-      "Dashboard",
-      "Accounts",
-      "Money",
-      "Currencies",
-      "Accounts",
-      "Workouts",
-      "Sets",
-      "notes",
-      "Other",
-      "drive-waitlist",
-    ]);
+    // 3 workspace Apps own Collections, so their trays start collapsed; Empty app has no toggle.
+    const appCard = (root: string) =>
+      screen.getAllByTestId("sidebar-app-card").find((card) => card.dataset.appRoot === root)!;
+    expect(
+      within(appCard("dashboard")).getByTestId("sidebar-app-collections-toggle").textContent,
+    ).toBe("1");
+    expect(within(appCard("money")).getByTestId("sidebar-app-collections-toggle").textContent).toBe(
+      "2",
+    );
+    expect(
+      within(appCard("workouts")).getByTestId("sidebar-app-collections-toggle").textContent,
+    ).toBe("2");
+    expect(within(appCard("empty-app")).queryByTestId("sidebar-app-collections-toggle")).toBeNull();
+
+    // Only standalone drive-waitlist sits under Collections, with no Other header.
+    expect(screen.getByLabelText("1 Collection").textContent).toBe("1");
+    expect(bandLabels()).toEqual(["drive-waitlist"]);
+    expect(within(section("Collections")).queryByRole("button", { name: "Other" })).toBeNull();
     expect(within(section("Collections")).queryByRole("button", { name: "Empty app" })).toBeNull();
 
-    await user.click(band("Currencies"));
-    expect(props.onOpenDataCollection).toHaveBeenCalledWith("currencies/dataset.json", TABLE);
-    await user.click(band("notes"));
-    expect(props.onOpenCollection).toHaveBeenCalledWith("workouts/notes");
+    // Expanding trays reveals each App's Collections; shared Accounts shows on both Dashboard and Money.
+    await user.click(within(appCard("dashboard")).getByTestId("sidebar-app-collections-toggle"));
+    await user.click(within(appCard("money")).getByTestId("sidebar-app-collections-toggle"));
+    await user.click(within(appCard("workouts")).getByTestId("sidebar-app-collections-toggle"));
+    expect(
+      within(appCard("dashboard"))
+        .getAllByTestId("collection-row")
+        .map((row) => row.querySelector(".truncate")?.textContent),
+    ).toEqual(["Accounts"]);
+    expect(
+      within(appCard("money"))
+        .getAllByTestId("collection-row")
+        .map((row) => row.querySelector(".truncate")?.textContent),
+    ).toEqual(["Currencies", "Accounts"]);
+    expect(
+      within(appCard("workouts"))
+        .getAllByTestId("collection-row")
+        .map((row) => row.querySelector(".truncate")?.textContent),
+    ).toEqual(["Sets", "notes"]);
 
-    // Other is no App and no folder, so it draws only its chevron.
-    expect(band("Other").querySelectorAll("svg")).toHaveLength(1);
+    await user.click(within(appCard("money")).getByRole("button", { name: "Currencies" }));
+    expect(props.onOpenDataCollection).toHaveBeenCalledWith("currencies/dataset.json", TABLE);
+    await user.click(within(appCard("workouts")).getByRole("button", { name: "notes" }));
+    expect(props.onOpenCollection).toHaveBeenCalledWith("workouts/notes");
   });
 
-  it("folds a group by click and keyboard, and never deletes, renames or asks main on its header", async () => {
+  it("auto-expands trays for <=2 owning Apps or an active Collection, toggles on click, and resets on workspace switch", async () => {
     const user = userEvent.setup();
     const open = transactionalCollectionTabPath("currencies/dataset.json", TABLE);
-    render(<Explorer {...groupedWorkspaceProps(activeTab(open))} />);
+    const props = groupedWorkspaceProps(activeTab(open));
+    const view = render(<Explorer {...props} />);
+    const appCard = (root: string) =>
+      screen.getAllByTestId("sidebar-app-card").find((card) => card.dataset.appRoot === root)!;
 
-    const money = band("Money");
-    expect(money.getAttribute("aria-expanded")).toBe("true");
-    expect(band("Currencies").getAttribute("aria-current")).toBe("page");
+    // With 3 owning Apps, only Money opens automatically because Currencies is active.
+    const moneyToggle = within(appCard("money")).getByTestId("sidebar-app-collections-toggle");
+    expect(moneyToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      within(appCard("dashboard"))
+        .getByTestId("sidebar-app-collections-toggle")
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(
+      within(appCard("money"))
+        .getByRole("button", { name: "Currencies" })
+        .getAttribute("aria-current"),
+    ).toBe("page");
 
-    band("Currencies").focus();
-    await user.keyboard("{ArrowLeft}");
-    expect(document.activeElement).toBe(money);
-    await user.keyboard("{Delete}");
-    await user.keyboard("{F2}");
-    fireEvent.contextMenu(money);
-    expect(bridge.deleteWorkspacePath).not.toHaveBeenCalled();
-    expect(bridge.readExplorerMenu).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("tree-edit-input")).toBeNull();
+    // Clicking the toggle overrides auto-open and collapses the tray.
+    await user.click(moneyToggle);
+    expect(moneyToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(appCard("money")).queryByRole("button", { name: "Currencies" })).toBeNull();
 
-    await user.keyboard("{ArrowLeft}");
-    expect(money.getAttribute("aria-expanded")).toBe("false");
-    expect(within(section("Collections")).queryByRole("button", { name: "Currencies" })).toBeNull();
-    await user.keyboard("{ArrowRight}");
-    expect(money.getAttribute("aria-expanded")).toBe("true");
-    expect(band("Currencies")).toBeTruthy();
+    // Switching workspaces resets local tray overrides.
+    view.rerender(<Explorer {...props} workspaceId="workspace-2" />);
+    expect(
+      within(appCard("money"))
+        .getByTestId("sidebar-app-collections-toggle")
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
 
-    await user.click(money);
-    expect(money.getAttribute("aria-expanded")).toBe("false");
+    // With <=2 owning Apps, trays start open automatically even when inactive.
+    view.rerender(
+      <Explorer
+        {...groupedWorkspaceProps({
+          workspaceId: "workspace-3",
+          apps: apps({
+            state: {
+              status: "ready",
+              workspaceId: "workspace-3",
+              apps: [
+                siteApp("dashboard", "Dashboard", {
+                  datasetPaths: ["accounts/dataset.json"],
+                  collectionPaths: [],
+                }),
+                siteApp("money", "Money", {
+                  datasetPaths: ["accounts/dataset.json", "currencies/dataset.json"],
+                  collectionPaths: [],
+                }),
+              ],
+            },
+          }),
+        })}
+      />,
+    );
+    expect(
+      within(appCard("dashboard"))
+        .getByTestId("sidebar-app-collections-toggle")
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(
+      within(appCard("money"))
+        .getByTestId("sidebar-app-collections-toggle")
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
   });
 
   it("falls back to flat when no workspace App matches, ignores mounted share Apps, and holds while Apps load", () => {
@@ -1035,19 +1097,7 @@ describe("Collections grouped by App", () => {
     expect(within(section("Collections")).queryByRole("button", { name: "Other" })).toBeNull();
   });
 
-  it("opens folded groups again in another workspace", async () => {
-    const user = userEvent.setup();
-    const props = groupedWorkspaceProps();
-    const view = render(<Explorer {...props} />);
-
-    await user.click(band("Money"));
-    expect(band("Money").getAttribute("aria-expanded")).toBe("false");
-
-    view.rerender(<Explorer {...props} workspaceId="workspace-2" />);
-    expect(band("Money").getAttribute("aria-expanded")).toBe("true");
-  });
-
-  it("sets and shows icons for document Collections and multi-table or co-located data Collections", async () => {
+  it("sets and shows icons for standalone and App-tray Collections via mouse and keyboard menus", async () => {
     const user = userEvent.setup();
     const datasetId = "11111111-1111-4111-8111-111111111111";
     const contactsId = "22222222-2222-4222-8222-222222222222";
@@ -1113,8 +1163,10 @@ describe("Collections grouped by App", () => {
       />,
     );
 
+    const contacts = within(section("Apps")).getByRole("button", { name: /Contacts/ });
+    const deals = within(section("Apps")).getByRole("button", { name: "Deals" });
     expect(band("tasks").textContent).toContain("✅");
-    expect(band("Contacts").textContent).toContain("👤");
+    expect(contacts.textContent).toContain("👤");
 
     fireEvent.contextMenu(band("tasks"));
     await user.click(await screen.findByRole("menuitem", { name: "Set icon…" }));
@@ -1131,8 +1183,8 @@ describe("Collections grouped by App", () => {
     );
 
     // Deals shares its folder with the App and with Contacts, so its menu
-    // targets its own table.
-    fireEvent.contextMenu(band("Deals"));
+    // targets its own table (both by mouse and keyboard ContextMenu).
+    fireEvent.contextMenu(deals);
     expect(bridge.readExplorerMenu).toHaveBeenLastCalledWith(
       expect.objectContaining({ path: "crm", kind: "folder", object: "data-collection" }),
     );
@@ -1148,76 +1200,77 @@ describe("Collections grouped by App", () => {
       ),
     );
 
-    // Pinning a data Collection pins its table's tab, not the folder.
-    fireEvent.contextMenu(band("Deals"));
+    // Pinning an App-tray data Collection via keyboard menu pins its table tab.
+    deals.focus();
+    fireEvent.keyDown(deals, { key: "ContextMenu" });
     await user.click(await screen.findByRole("menuitem", { name: "Pin" }));
     expect(onTogglePin).toHaveBeenCalledWith(
       transactionalCollectionTabPath("crm/dataset.json", dealsId),
     );
   });
 
-  it("keeps a reopened Collection group visible when expanding it while capped", async () => {
+  it("keeps an App card visible while collapsed when its Collection is active, and marks revealed backing folders as source", async () => {
     const user = userEvent.setup();
-    const appAData = Array.from({ length: 8 }, (_, index) => ({
-      datasetId: `ds-a-${index}`,
-      datasetPath: `apps/alpha/dataset-${index}.json`,
-      tableId: `t-a-${index}`,
-      name: `Alpha ${index + 1}`,
-    }));
-    const appBData = [
-      {
-        datasetId: "ds-b-0",
-        datasetPath: "apps/beta/dataset.json",
-        tableId: "t-b-0",
-        name: "Beta 1",
-      },
-    ];
+    const activeSet = transactionalCollectionTabPath("sets/dataset.json", TABLE);
+    render(<Explorer {...groupedWorkspaceProps(activeTab(activeSet))} />);
+
+    await user.click(within(section("Apps")).getByRole("button", { name: "Apps" }));
+    expect(
+      within(section("Apps"))
+        .getAllByTestId("sidebar-app-row")
+        .map((row) => row.dataset.appRoot),
+    ).toEqual(["workouts"]);
+    expect(within(section("Apps")).getByRole("button", { name: "Sets" })).toBeTruthy();
+
+    // Revealing backing folders tags App and Collection folders with a quiet source pill.
+    await user.click(screen.getByTestId("sidebar-toggle-backing-folders"));
+    const workoutsFolder = treeRow("workouts");
+    expect(workoutsFolder.getAttribute("aria-label")).toBe("workouts");
+    expect(within(workoutsFolder).getByTestId("tree-row-source").textContent).toBe("source");
+    expect(within(treeRow("notes.md")).queryByTestId("tree-row-source")).toBeNull();
+  });
+
+  it("does not dim or tag App folders as source when Apps failed to load and Show all folders is off", () => {
     render(
       <Explorer
         {...explorerProps({
-          files: [
-            ...appAData.map((d) => ({ path: d.datasetPath, kind: "file" as const })),
-            { path: appBData[0]!.datasetPath, kind: "file" as const },
-          ],
-          dataCollections: [...appAData, ...appBData],
-          apps: apps({
-            state: {
-              status: "ready",
-              workspaceId: "workspace-1",
-              apps: [siteApp("apps/alpha", "Alpha"), siteApp("apps/beta", "Beta")],
-            },
-          }),
-          collectionsGroupBy: "app",
+          apps: apps({ state: { status: "failed", workspaceId: "workspace-1" } }),
         })}
       />,
     );
-
-    const band = screen.getByTestId("explorer-collections");
-    await user.click(within(band).getByTestId("sidebar-collections-more"));
-    expect(within(band).getByText("Beta 1")).toBeTruthy();
-
-    await user.click(within(band).getByText("Beta"));
-    expect(within(band).queryByText("Beta 1")).toBeNull();
-
-    await user.click(within(band).getByTestId("sidebar-collections-more"));
-    expect(within(band).getByText("Beta")).toBeTruthy();
-
-    await user.click(within(band).getByText("Beta"));
-    expect(within(band).getByText("Beta")).toBeTruthy();
-    expect(within(band).getByText("Beta 1")).toBeTruthy();
+    expect(within(treeRow("trip")).queryByTestId("tree-row-source")).toBeNull();
   });
 
-  it("ignores file drops onto Pinned, Apps, or the Files header instead of moving to root", () => {
+  it("ignores file drops onto Pinned, Apps, Collections, or the Files header instead of moving to root", () => {
     const onBeginChanges = vi.fn(async () => ({ settle: async () => undefined, release: vi.fn() }));
     render(
       <Explorer
         {...explorerProps({
-          files: [file("notes.md"), file("Plans/Spring.md"), file("trip/index.html")],
+          files: [
+            file("notes.md"),
+            file("Plans/Spring.md"),
+            file("trip/index.html"),
+            file("trip/dataset.json"),
+          ],
           folders: ["Plans", "trip"],
           expandedFolders: ["Plans"],
           pinned: ["notes.md"],
           appFolders: new Set(["trip"]),
           apps: apps(),
+          dataCollections: [
+            {
+              datasetId: "d-trip",
+              datasetPath: "trip/dataset.json",
+              tableId: TABLE,
+              name: "Stops",
+            },
+            {
+              datasetId: "d-g",
+              datasetPath: "guests/dataset.json",
+              tableId: TABLE,
+              name: "Guests",
+            },
+          ],
           onBeginChanges,
         })}
       />,
@@ -1227,6 +1280,8 @@ describe("Collections grouped by App", () => {
     const targets = [
       screen.getByTestId("sidebar-pinned-row"),
       screen.getByTestId("sidebar-app-row"),
+      within(section("Apps")).getByRole("button", { name: "Stops" }),
+      within(section("Collections")).getByRole("button", { name: "Guests" }),
       screen.getByTestId("explorer-files-header"),
     ];
     for (const target of targets) {

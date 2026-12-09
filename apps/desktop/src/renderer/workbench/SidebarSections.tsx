@@ -9,6 +9,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  Table2,
   TriangleAlert,
 } from "lucide-react";
 import {
@@ -23,7 +24,6 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
-import type { SitePackageInfo, WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import {
   HELD_COLLECTIONS_REFUSALS,
   KEEPABLE_COLLECTIONS_REFUSALS,
@@ -36,27 +36,21 @@ import { isComposingKey, isContextMenuKey } from "../ui/keys";
 import { MENU_SEPARATOR, Menu, type MenuEntry } from "../ui/Menu";
 import { middleClick } from "../ui/middleClick";
 import { AppMarks, type ExplorerApps } from "./AppsSection";
-import { NavRow, SectionActionButton } from "./ChatNavRow";
+import { SectionActionButton } from "./ChatNavRow";
 import type { ExplorerProps } from "./Explorer";
-import {
-  appRootFromPin,
-  collectionRows,
-  type HomeGlyph,
-  type HomeRowModel,
-} from "./explorerHomeModel";
-import { navigateTree, type FlatRow } from "./file-tree-nav";
+import { appRootFromPin, type HomeGlyph, type HomeRowModel } from "./explorerHomeModel";
 import { pinnedAppInitial } from "./pinnedApps";
 import { TabGlyph } from "./tabGlyph";
-import { siteTabPath } from "./workbenchState";
+import { siteTabPath, type CollectionsGroupBy } from "./workbenchState";
 
-// The parts of the Files sidebar above the workspace tree: Pinned, Apps, and
-// the Collections band.
+// The parts of the Files sidebar above the workspace tree: Pinned chips, App
+// cards (with attached Collection trays), and standalone Collections chips.
 
-const GLYPH_SIZE = 14;
 const SIDEBAR_SECTION_LIMIT = 5;
 const HEADING = "flex h-6 min-w-0 items-center px-1.5 text-[12px] font-medium text-ink";
 const HEADER_BUTTON =
   "grid size-6 shrink-0 place-items-center rounded text-subtle group-hover:text-muted hover:bg-hover hover:text-ink";
+const EMPTY_ROWS: readonly HomeRowModel[] = [];
 
 function capRows<T>(rows: readonly T[], keep: (row: T) => boolean, showAll: boolean) {
   const visible =
@@ -80,15 +74,15 @@ function ShowMoreButton(props: {
       type="button"
       data-testid={props.testId}
       onClick={props.onToggle}
-      className="dohc-focus-row mx-1 flex h-7 w-[calc(100%-8px)] items-center rounded-md px-2 text-left text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
+      className="dohc-focus-row mx-1 mt-0.5 flex h-7 w-[calc(100%-8px)] cursor-pointer items-center rounded-md px-2 text-left text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
     >
       {props.hiddenCount === 0 ? "Show less" : `Show ${props.hiddenCount} more`}
     </button>
   );
 }
 
-// A pinned App's tile takes one of the identity hues, from its folder, so
-// the same App keeps its color across workspaces and restarts.
+// An App's tile takes one of the identity hues, from its folder, so the same
+// App keeps its color across workspaces and restarts.
 const APP_TILE_HUES = [
   "bg-hue-rust/15 text-hue-rust",
   "bg-hue-amber/15 text-hue-amber",
@@ -105,10 +99,10 @@ export function appTileHue(root: string): string {
   return APP_TILE_HUES[hash % APP_TILE_HUES.length]!;
 }
 
-function RowGlyph({ glyph, tone }: { glyph: HomeGlyph; tone: string }) {
+function RowGlyph({ glyph, size, tone }: { glyph: HomeGlyph; size: number; tone: string }) {
   if (glyph.glyph === "folder")
-    return <Folder size={GLYPH_SIZE} aria-hidden className={`shrink-0 ${tone}`} />;
-  return <TabGlyph glyph={glyph.glyph} icon={glyph.icon} size={GLYPH_SIZE} className={tone} />;
+    return <Folder size={size} aria-hidden className={`shrink-0 ${tone}`} />;
+  return <TabGlyph glyph={glyph.glyph} icon={glyph.icon} size={size} className={tone} />;
 }
 
 type LocalRowMenu = { key: string; at: { x: number; y: number }; keyboard: boolean };
@@ -157,6 +151,47 @@ function localMenuItems(opts: {
   return items;
 }
 
+// Track when the Menu key or Shift+F10 opened a local menu so the browser's
+// follow-up contextmenu event does not reopen it at the pointer.
+function useKeyedMenuGuard() {
+  const keyed = useRef(false);
+  const open = useCallback(
+    (
+      onOpen: (at: { x: number; y: number }, keyboard: boolean) => void,
+      extraKeyDown?: (event: KeyboardEvent<HTMLButtonElement>) => void,
+    ) => ({
+      onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
+        extraKeyDown?.(event);
+        if (event.defaultPrevented || !isContextMenuKey(event)) return;
+        event.preventDefault();
+        if (!keyed.current) {
+          keyed.current = true;
+          window.addEventListener(
+            "pointerdown",
+            () => {
+              keyed.current = false;
+            },
+            { capture: true, once: true },
+          );
+        }
+        const box = event.currentTarget.getBoundingClientRect();
+        onOpen({ x: box.left, y: box.bottom }, true);
+      },
+      onContextMenu: (event: MouseEvent<HTMLButtonElement>) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (keyed.current) {
+          keyed.current = false;
+          return;
+        }
+        onOpen({ x: event.clientX, y: event.clientY }, false);
+      },
+    }),
+    [],
+  );
+  return open;
+}
+
 export function PinnedSection(props: {
   rows: readonly HomeRowModel[];
   activeTab: string | null;
@@ -166,6 +201,7 @@ export function PinnedSection(props: {
 }) {
   const [showAll, setShowAll] = useState(false);
   const [menu, setMenu] = useState<LocalRowMenu | null>(null);
+  const menuTrigger = useKeyedMenuGuard();
   const menuRow = menu ? props.rows.find((row) => row.key === menu.key) : undefined;
   if (props.rows.length === 0) return null;
   const { visible, hiddenCount } = capRows(
@@ -196,41 +232,62 @@ export function PinnedSection(props: {
       <h3 data-explorer-section-header="true" className={`m-0 ${HEADING}`}>
         Pinned
       </h3>
-      <div>
+      <div className="flex flex-wrap gap-1 px-1.5 pt-1">
         {visible.map((row) => {
           const missing = Boolean(row.unavailable);
+          const active = row.open !== null && row.open === props.activeTab;
+          const menuOpen = menu?.key === row.key;
           return (
-            <NavRow
+            <button
               key={row.key}
-              testId="sidebar-pinned-row"
-              data={{
-                "data-pin": row.pin ?? "",
-                ...(row.menu ? { "data-path": row.menu.path } : {}),
-                ...(missing ? { "data-missing": "true" } : {}),
-              }}
-              label={row.label}
-              detail={row.detail}
-              muted={missing}
+              type="button"
+              data-testid="sidebar-pinned-row"
+              data-pin={row.pin ?? ""}
+              data-path={row.menu?.path}
+              data-missing={missing ? "true" : undefined}
+              data-active={active ? "true" : "false"}
+              aria-current={active ? "page" : undefined}
+              aria-haspopup="menu"
               title={missing ? `${row.label}\n${row.unavailable}` : (row.menu?.path ?? row.label)}
-              active={row.open !== null && row.open === props.activeTab}
-              className={`rounded-md ${ROW_PRESS}`}
-              icon={row.glyph ? <RowGlyph glyph={row.glyph} tone="text-subtle" /> : null}
               onClick={() => {
                 if (row.open !== null || row.menu !== null) props.onOpen(row);
               }}
-              menuOpen={menu?.key === row.key}
-              onMenu={(at, keyboard) => setMenu({ key: row.key, at, keyboard })}
-            />
+              {...middleClick(
+                row.open !== null && props.onOpenBeside
+                  ? () => props.onOpenBeside!(row.open!)
+                  : row.open !== null || row.menu !== null
+                    ? () => props.onOpen(row)
+                    : undefined,
+              )}
+              {...menuTrigger((at, keyboard) => setMenu({ key: row.key, at, keyboard }))}
+              className={`dohc-focus-row inline-flex h-6 max-w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-[12px] transition-colors ${ROW_PRESS} ${
+                active
+                  ? "bg-selected font-medium text-ink"
+                  : menuOpen
+                    ? "bg-hover text-ink"
+                    : missing
+                      ? "bg-panel-2 text-muted hover:bg-hover"
+                      : "bg-panel-2 text-ink hover:bg-hover"
+              }`}
+            >
+              {row.glyph ? (
+                <RowGlyph glyph={row.glyph} size={12} tone={active ? "text-ink" : "text-subtle"} />
+              ) : null}
+              <span className="min-w-0 truncate">{row.label}</span>
+              {row.detail ? (
+                <span className="shrink-0 text-[11px] text-subtle">{row.detail}</span>
+              ) : null}
+            </button>
           );
         })}
-        <ShowMoreButton
-          testId="sidebar-pinned-more"
-          showAll={showAll}
-          total={props.rows.length}
-          hiddenCount={hiddenCount}
-          onToggle={() => setShowAll((open) => !open)}
-        />
       </div>
+      <ShowMoreButton
+        testId="sidebar-pinned-more"
+        showAll={showAll}
+        total={props.rows.length}
+        hiddenCount={hiddenCount}
+        onToggle={() => setShowAll((open) => !open)}
+      />
       {menu && menuRow && items.length > 0 ? (
         <Menu
           key={`${menu.key}:${menu.at.x}:${menu.at.y}`}
@@ -249,9 +306,155 @@ export function PinnedSection(props: {
   );
 }
 
+// One Collection chip, shared by App card data trays and standalone Collections.
+const CollectionChip = memo(function CollectionChip(props: {
+  row: HomeRowModel;
+  active: boolean;
+  tabbable?: boolean;
+  registerRef?: (key: string, element: HTMLElement | null) => void;
+  onFocus?: (key: string) => void;
+  onPoint?: (path: string, collection: boolean) => void;
+  onClick: (row: HomeRowModel) => void;
+  onOpenBeside?: (path: string) => void;
+  onContextMenu: (row: HomeRowModel, event: MouseEvent) => void;
+}) {
+  const { row, active } = props;
+  const [fixMenu, setFixMenu] = useState<"pointer" | "keyboard" | null>(null);
+  const rowButton = useRef<HTMLButtonElement | null>(null);
+  const rowBox = useRef<HTMLDivElement | null>(null);
+  const cause = row.unavailable ? row.detail : undefined;
+  const tone = active ? "text-ink" : "text-subtle";
+  const point = () => {
+    if (row.open) props.onPoint?.(row.open, false);
+  };
+  const buttonProps = {
+    type: "button" as const,
+    ref: (element: HTMLButtonElement | null) => {
+      rowButton.current = element;
+      props.registerRef?.(row.key, element);
+    },
+    "data-band-key": row.key,
+    "data-testid": "collection-row",
+    "data-path": row.menu?.path,
+    "data-menu-kind": row.menu?.kind,
+    "data-menu-object": row.menu?.object ? "true" : undefined,
+    "data-dataset-id": row.menu?.dataCollection?.datasetId,
+    "data-dataset-path": row.menu?.dataCollection?.datasetPath,
+    "data-table-id": row.menu?.dataCollection?.tableId,
+    // The Explorer leaves the Menu key and Shift+F10 to a row with its own menu.
+    "data-own-menu": row.fix ? "" : undefined,
+    "aria-current": active ? ("page" as const) : undefined,
+    "aria-disabled": row.unavailable && !row.fix ? true : undefined,
+    title: row.unavailable ?? row.menu?.path,
+    tabIndex: props.tabbable === undefined ? undefined : props.tabbable ? 0 : -1,
+    onPointerEnter: point,
+    onFocus: () => {
+      point();
+      props.onFocus?.(row.key);
+    },
+    onClick: () => props.onClick(row),
+  };
+
+  if (cause) {
+    return (
+      <div
+        ref={rowBox}
+        className="group relative flex w-full items-center rounded-md border border-line bg-bg text-muted transition-colors hover:bg-hover hover:text-ink"
+      >
+        <button
+          {...buttonProps}
+          onKeyDown={
+            row.fix
+              ? (event) => {
+                  if (!isContextMenuKey(event)) return;
+                  event.preventDefault();
+                  setFixMenu("keyboard");
+                }
+              : undefined
+          }
+          onContextMenu={(event) => {
+            props.onContextMenu(row, event);
+            if (row.fix) setFixMenu((current) => current ?? "pointer");
+          }}
+          className={`dohc-focus-row grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-1.5 rounded-md py-1 pl-2 text-left text-[12px] ${
+            row.fix ? "pr-8" : "pr-2"
+          }`}
+        >
+          {row.glyph ? <RowGlyph glyph={row.glyph} size={12} tone={tone} /> : null}
+          <span title={row.label} className="min-w-0 truncate text-ink">
+            {row.label}
+          </span>
+          <span className="col-start-2 min-w-0 truncate text-[11px] leading-4 text-warning">
+            {cause}
+          </span>
+        </button>
+        {row.fix ? (
+          <span className="absolute right-1 top-1 flex items-center">
+            <Menu
+              label={`More actions for ${row.label}`}
+              items={[
+                {
+                  id: "show-in-workspace",
+                  label: "Show in workspace",
+                  testId: "collection-row-show-in-workspace",
+                  onSelect: () => props.onClick(row),
+                },
+              ]}
+              open={fixMenu !== null}
+              fromKeyboard={fixMenu === "keyboard"}
+              anchor={rowBox}
+              onOpenChange={(shown) => {
+                setFixMenu(shown ? "pointer" : null);
+                if (!shown) rowButton.current?.focus();
+              }}
+              trigger={(trigger) => (
+                <button
+                  {...trigger}
+                  type="button"
+                  data-testid="collection-row-menu"
+                  aria-label={`More actions for ${row.label}`}
+                  title="More actions"
+                  tabIndex={-1}
+                  className="grid size-6 place-items-center rounded text-subtle opacity-0 hover:bg-hover hover:text-ink aria-expanded:opacity-100 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100"
+                >
+                  <MoreHorizontal size={13} aria-hidden />
+                </button>
+              )}
+            />
+          </span>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <button
+      {...buttonProps}
+      {...middleClick(
+        row.open !== null
+          ? () => (props.onOpenBeside ? props.onOpenBeside(row.open!) : props.onClick(row))
+          : undefined,
+      )}
+      onContextMenu={(event) => props.onContextMenu(row, event)}
+      className={`dohc-focus-row inline-flex h-6 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-line px-2 text-left text-[12px] transition-colors ${ROW_PRESS} ${
+        active
+          ? "bg-selected font-medium text-ink"
+          : row.detail
+            ? "bg-bg text-muted hover:bg-hover hover:text-ink"
+            : "bg-bg text-ink hover:bg-hover"
+      }`}
+    >
+      {row.glyph ? <RowGlyph glyph={row.glyph} size={12} tone={tone} /> : null}
+      <span className="min-w-0 truncate">{row.label}</span>
+      {row.detail ? <span className="shrink-0 text-[11px] text-subtle">{row.detail}</span> : null}
+    </button>
+  );
+});
+
 export function AppsSection(props: {
   apps: ExplorerApps;
   pinnedRows: readonly HomeRowModel[];
+  collectionsByApp?: ReadonlyMap<string, readonly HomeRowModel[]>;
   activeTab: string | null;
   shareView: boolean;
   addWorkshopIsland?: () => void;
@@ -259,6 +462,9 @@ export function AppsSection(props: {
   onOpenBeside?: (tabPath: string) => void;
   onUnpin?: (pin: string) => void;
   onFolderMenu: (root: string, at: { x: number; y: number }, keyboard: boolean) => void;
+  onCollectionMenu?: (row: HomeRowModel, event: MouseEvent) => void;
+  onShowInTree?: (paths: readonly string[]) => void;
+  onCollectionPointed?: (path: string, collection: boolean) => void;
   renamingRoot?: string | null;
   onStartRename?: (root: string) => void;
   onCommitRename?: (root: string, name: string) => void;
@@ -267,12 +473,14 @@ export function AppsSection(props: {
   const listId = useId();
   const [expanded, setExpanded] = useState(true);
   const [showAll, setShowAll] = useState(false);
+  const [trayOverrides, setTrayOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const [menu, setMenu] = useState<LocalRowMenu | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
   const renameDoneRef = useRef(false);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
   const pendingFocusRoot = useRef<string | null>(null);
+  const menuTrigger = useKeyedMenuGuard();
   const detected = props.apps.state.status === "ready" ? props.apps.state.apps : [];
   const failed = props.apps.state.status === "failed";
   const rows = useMemo(() => {
@@ -347,13 +555,30 @@ export function AppsSection(props: {
     rowRefs.current.get(target)?.focus({ preventScroll: true });
   }, [renamingRoot, rows]);
 
+  const live = useRef(props);
+  live.current = props;
+  const openCollection = useCallback((row: HomeRowModel) => {
+    if (row.open !== null) live.current.onOpen(row.open);
+    else if (row.fix) live.current.onShowInTree?.(row.fix);
+  }, []);
+  const onCollectionMenu = useCallback((row: HomeRowModel, event: MouseEvent) => {
+    if (row.menu && live.current.onCollectionMenu) live.current.onCollectionMenu(row, event);
+    else {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, []);
+
   if (!failed && rows.length === 0 && props.shareView) return null;
 
   const collapsible = failed || rows.length > 0;
+  const collectionsFor = (root: string) => props.collectionsByApp?.get(root) ?? EMPTY_ROWS;
+  const appsWithCollections = rows.filter((row) => collectionsFor(row.root).length > 0).length;
   const keepApp = (row: (typeof rows)[number]) =>
     row.pinned ||
     row.root === renamingRoot ||
-    (row.tabPath !== null && row.tabPath === props.activeTab);
+    (row.tabPath !== null && row.tabPath === props.activeTab) ||
+    collectionsFor(row.root).some((c) => c.open !== null && c.open === props.activeTab);
   const { visible, hiddenCount } = expanded
     ? capRows(rows, keepApp, showAll)
     : { visible: rows.filter(keepApp), hiddenCount: 0 };
@@ -388,6 +613,17 @@ export function AppsSection(props: {
           : []),
       ]
     : [];
+  const openAppMenu = (
+    row: (typeof rows)[number],
+    at: { x: number; y: number },
+    keyboard: boolean,
+  ) => {
+    if (!row.missing && row.site && row.root !== "." && row.root !== "") {
+      props.onFolderMenu(row.root, at, keyboard);
+    } else {
+      setMenu({ key: row.root, at, keyboard });
+    }
+  };
   const finishAppRename = (row: (typeof rows)[number], commit: boolean, returnFocus = false) => {
     if (renameDoneRef.current) return;
     renameDoneRef.current = true;
@@ -398,6 +634,13 @@ export function AppsSection(props: {
     } else {
       props.onCancelRename?.();
     }
+  };
+  const toggleTray = (root: string, nextOpen: boolean) => {
+    setTrayOverrides((current) => {
+      const next = new Map(current);
+      next.set(root, nextOpen);
+      return next;
+    });
   };
   const Chevron = expanded ? ChevronDown : ChevronRight;
   return (
@@ -449,107 +692,198 @@ export function AppsSection(props: {
       {collapsible ? (
         <div id={listId}>
           {failed ? <RetryRow testId="sites-failed" onRetry={props.apps.retry} /> : null}
-          {visible.map((row) => {
-            const icon =
-              row.icon && !row.missing ? (
-                <TabGlyph glyph="app" icon={row.icon} size={GLYPH_SIZE} className="text-subtle" />
-              ) : (
-                <span
-                  aria-hidden
-                  data-testid="sidebar-app-tile"
-                  className={`grid size-4 shrink-0 place-items-center rounded-[4px] text-[10px] font-semibold leading-none ${row.missing ? "bg-hover text-subtle" : appTileHue(row.root)}`}
-                >
-                  {pinnedAppInitial(row.label)}
-                </span>
-              );
-            if (renamingRoot === row.root) {
-              return (
-                <div
-                  key={row.root}
-                  data-testid="sidebar-app-rename-row"
-                  className="mx-1 flex h-8 items-center gap-2 rounded-md bg-selected px-2"
-                >
-                  {icon}
-                  <input
-                    ref={renameInputRef}
-                    type="text"
-                    aria-label="New name"
-                    data-testid="sidebar-app-rename-input"
-                    value={renameValue}
-                    onChange={(event) => setRenameValue(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (isComposingKey(event)) return;
-                      if (event.key === "Enter" || event.key === "Escape") {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        finishAppRename(row, event.key === "Enter", true);
-                      }
-                    }}
-                    onBlur={() => finishAppRename(row, true)}
-                    className="min-w-0 flex-1 rounded border border-line bg-bg px-1.5 py-0.5 text-[13px] text-ink focus:border-ink"
-                  />
-                </div>
-              );
-            }
-            return (
-              <NavRow
-                key={row.root}
-                testId="sidebar-app-row"
-                label={row.label}
-                detail={row.detail}
-                muted={row.missing}
-                buttonRef={(el) => {
-                  if (el) rowRefs.current.set(row.root, el);
-                  else rowRefs.current.delete(row.root);
-                }}
-                onKeyDown={
-                  props.onStartRename && !row.missing && row.site
-                    ? (event) => {
-                        if (event.key === "F2") {
-                          event.preventDefault();
-                          props.onStartRename?.(row.root);
-                        }
-                      }
-                    : undefined
-                }
-                data={{
-                  "data-app-root": row.root,
-                  ...(row.pinned ? { "data-pinned": "true" } : {}),
-                  ...(row.missing ? { "data-missing": "true" } : {}),
-                }}
-                title={
-                  row.missing
-                    ? `${row.label}\n${row.unavailable}`
-                    : row.root === "." || row.root === ""
-                      ? row.label
-                      : row.root
-                }
-                active={row.tabPath !== null && row.tabPath === props.activeTab}
-                className={`rounded-md ${ROW_PRESS}`}
-                icon={icon}
-                mark={row.site ? <AppMarks app={row.site} /> : null}
-                trailing={
-                  row.pinned && !row.missing ? (
-                    <Pin size={11} aria-hidden className="shrink-0 text-subtle" />
-                  ) : null
-                }
-                onClick={() => {
-                  if (row.tabPath) props.onOpen(row.tabPath);
-                }}
-                onMiddleClick={
-                  row.tabPath && props.onOpenBeside
-                    ? () => props.onOpenBeside!(row.tabPath!)
-                    : undefined
-                }
-                menuOpen={menu?.key === row.root}
-                onMenu={(at, keyboard) =>
-                  !row.missing && row.site && row.root !== "." && row.root !== ""
-                    ? props.onFolderMenu(row.root, at, keyboard)
-                    : setMenu({ key: row.root, at, keyboard })
-                }
-              />
-            );
-          })}
+          {visible.length > 0 ? (
+            <div className="space-y-1.5 px-1.5 pt-1">
+              {visible.map((row) => {
+                const owned = collectionsFor(row.root);
+                const appActive = row.tabPath !== null && row.tabPath === props.activeTab;
+                const hasActiveCollection = owned.some(
+                  (c) => c.open !== null && c.open === props.activeTab,
+                );
+                const trayOpen =
+                  owned.length > 0 &&
+                  (trayOverrides.get(row.root) ??
+                    (appsWithCollections <= 2 || hasActiveCollection));
+                const menuOpen = menu?.key === row.root;
+                const icon =
+                  row.icon && !row.missing ? (
+                    <span className="grid size-6 shrink-0 place-items-center rounded-md bg-panel-2">
+                      <TabGlyph glyph="app" icon={row.icon} size={14} className="text-ink" />
+                    </span>
+                  ) : (
+                    <span
+                      aria-hidden
+                      data-testid="sidebar-app-tile"
+                      className={`grid size-6 shrink-0 place-items-center rounded-md text-[12px] font-semibold leading-none ${row.missing ? "bg-hover text-subtle" : appTileHue(row.root)}`}
+                    >
+                      {pinnedAppInitial(row.label)}
+                    </span>
+                  );
+                const appTitle = row.missing
+                  ? `${row.label}\n${row.unavailable}`
+                  : row.root === "." || row.root === ""
+                    ? row.label
+                    : row.root;
+                return (
+                  <div
+                    key={row.root}
+                    data-testid="sidebar-app-card"
+                    data-app-root={row.root}
+                    className={`overflow-hidden rounded-lg border bg-bg transition-colors ${
+                      appActive ? "border-subtle" : "border-line"
+                    }`}
+                  >
+                    {renamingRoot === row.root ? (
+                      <div
+                        data-testid="sidebar-app-rename-row"
+                        className="flex min-h-9 items-center gap-2 bg-selected px-2 py-1.5"
+                      >
+                        {icon}
+                        <input
+                          ref={renameInputRef}
+                          type="text"
+                          aria-label="New name"
+                          data-testid="sidebar-app-rename-input"
+                          value={renameValue}
+                          onChange={(event) => setRenameValue(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (isComposingKey(event)) return;
+                            if (event.key === "Enter" || event.key === "Escape") {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              finishAppRename(row, event.key === "Enter", true);
+                            }
+                          }}
+                          onBlur={() => finishAppRename(row, true)}
+                          className="min-w-0 flex-1 rounded border border-line bg-bg px-1.5 py-0.5 text-[13px] text-ink focus:border-ink"
+                        />
+                      </div>
+                    ) : (
+                      <div
+                        className={`group/nav flex min-h-9 items-center gap-0.5 pr-1 transition-colors ${
+                          appActive ? "bg-selected" : menuOpen ? "bg-hover" : "hover:bg-hover"
+                        }`}
+                      >
+                        <button
+                          ref={(el) => {
+                            if (el) rowRefs.current.set(row.root, el);
+                            else rowRefs.current.delete(row.root);
+                          }}
+                          type="button"
+                          data-testid="sidebar-app-row"
+                          data-active={appActive ? "true" : "false"}
+                          data-app-root={row.root}
+                          data-pinned={row.pinned ? "true" : undefined}
+                          data-missing={row.missing ? "true" : undefined}
+                          aria-current={appActive ? "page" : undefined}
+                          aria-haspopup="menu"
+                          title={appTitle}
+                          onClick={() => {
+                            if (row.tabPath) props.onOpen(row.tabPath);
+                          }}
+                          {...middleClick(
+                            row.tabPath
+                              ? () =>
+                                  props.onOpenBeside
+                                    ? props.onOpenBeside(row.tabPath!)
+                                    : props.onOpen(row.tabPath!)
+                              : undefined,
+                          )}
+                          {...menuTrigger(
+                            (at, keyboard) => openAppMenu(row, at, keyboard),
+                            (event) => {
+                              if (
+                                props.onStartRename &&
+                                !row.missing &&
+                                row.site &&
+                                event.key === "F2"
+                              ) {
+                                event.preventDefault();
+                                props.onStartRename(row.root);
+                              }
+                            },
+                          )}
+                          className={`dohc-focus-row flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-1.5 pl-2 pr-1 text-left ${ROW_PRESS}`}
+                        >
+                          {icon}
+                          <span
+                            className={`min-w-0 flex-1 truncate text-[13px] ${
+                              row.missing ? "text-muted" : "font-medium text-ink"
+                            }`}
+                          >
+                            {row.label}
+                          </span>
+                          {row.site ? <AppMarks app={row.site} /> : null}
+                          {row.detail ? (
+                            <span className="shrink-0 text-[11px] text-subtle">{row.detail}</span>
+                          ) : null}
+                          {row.pinned && !row.missing ? (
+                            <Pin size={11} aria-hidden className="shrink-0 text-subtle" />
+                          ) : null}
+                        </button>
+                        {owned.length > 0 ? (
+                          <button
+                            type="button"
+                            data-testid="sidebar-app-collections-toggle"
+                            aria-expanded={trayOpen}
+                            aria-label={`${trayOpen ? "Hide" : "Show"} ${plural(owned.length, "Collection", "Collections")} for ${row.label}`}
+                            title={plural(owned.length, "Collection", "Collections")}
+                            onClick={() => toggleTray(row.root, !trayOpen)}
+                            className="dohc-focus-row flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded bg-panel-2 px-1.5 text-[11px] text-muted transition-colors hover:bg-hover hover:text-ink"
+                          >
+                            <Table2 size={12} aria-hidden className="shrink-0" />
+                            <span>{owned.length}</span>
+                            {trayOpen ? (
+                              <ChevronDown size={12} aria-hidden className="shrink-0" />
+                            ) : (
+                              <ChevronRight size={12} aria-hidden className="shrink-0" />
+                            )}
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          aria-label={`More actions for ${row.label}`}
+                          aria-haspopup="menu"
+                          aria-expanded={menuOpen}
+                          title="More actions"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            const box = event.currentTarget.getBoundingClientRect();
+                            openAppMenu(row, { x: box.left, y: box.bottom }, event.detail === 0);
+                          }}
+                          className={`grid size-6 shrink-0 cursor-pointer place-items-center rounded text-subtle transition-opacity hover:bg-hover hover:text-ink ${
+                            menuOpen
+                              ? "opacity-100"
+                              : "opacity-0 group-hover/nav:opacity-100 group-focus-within/nav:opacity-100"
+                          }`}
+                        >
+                          <MoreHorizontal size={13} aria-hidden />
+                        </button>
+                      </div>
+                    )}
+                    {trayOpen ? (
+                      <div
+                        data-testid="sidebar-app-collections"
+                        className="flex flex-wrap gap-1 border-t border-line bg-panel p-2"
+                      >
+                        {owned.map((collection) => (
+                          <CollectionChip
+                            key={collection.key}
+                            row={collection}
+                            active={collection.open !== null && collection.open === props.activeTab}
+                            onPoint={props.onCollectionPointed}
+                            onClick={openCollection}
+                            onOpenBeside={props.onOpenBeside}
+                            onContextMenu={onCollectionMenu}
+                          />
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
           {expanded ? (
             <ShowMoreButton
               testId="sidebar-apps-more"
@@ -612,132 +946,42 @@ function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-const EMPTY_GROUPS: ReadonlySet<string> = new Set();
-const NO_FOLDERS: ReadonlySet<string> = new Set();
 const MORE_KEY = "collections:more";
 
-function capCollectionRows(
-  rows: readonly HomeRowModel[],
-  activeTab: string | null,
-  limit: number,
-): { rows: readonly HomeRowModel[]; hiddenCount: number } {
-  const items = rows.filter((row) => row.groupId === undefined);
-  if (items.length <= limit + 1) return { rows, hiddenCount: 0 };
-  const kept = new Set<string>();
-  const keptGroups = new Set<string>();
-  let seen = 0;
-  for (const row of items) {
-    const active = row.open !== null && row.open === activeTab;
-    if (seen < limit || active) {
-      kept.add(row.key);
-      if (row.parentKey !== "collections") keptGroups.add(row.parentKey);
-      seen += 1;
-    }
-  }
-  const visible = rows.filter((row) =>
-    row.groupId !== undefined ? !row.expanded || keptGroups.has(row.key) : kept.has(row.key),
-  );
-  return { rows: visible, hiddenCount: items.length - kept.size };
-}
-
-// The workspace's Collections, above the tree: those kept in a dataset, which
-// the tree shows only as a folder or a file, and those kept in a folder.
-// Grouped by the App that uses them, with the section's own controls.
+// Standalone workspace Collections (or all Collections when "Group by app" is
+// off / in share views), rendered as compact chips above the Files tree.
 export function CollectionsBand(props: {
   explorer: ExplorerProps;
-  fileByPath: ReadonlyMap<string, WorkspaceFileEntry>;
+  rows: readonly HomeRowModel[];
+  totalCount: number;
+  groupBy: CollectionsGroupBy;
+  waitingForApps: boolean;
   activeTab: string | null;
   onOpenTab: (path: string) => void;
+  onOpenBeside?: (path: string) => void;
   // Main's menu for the row's folder.
   onRowMenu: (row: HomeRowModel, event: MouseEvent) => void;
   // Selects these paths in the tree, opening the folders that hold them.
   onShowInTree: (paths: readonly string[]) => void;
 }) {
-  const { explorer, fileByPath } = props;
-  const apps = explorer.apps;
-  const appList = useMemo<readonly SitePackageInfo[]>(
-    () => (apps?.state.status === "ready" ? apps.state.apps : []),
-    [apps?.state],
-  );
+  const { explorer, rows, totalCount, groupBy, waitingForApps } = props;
   const [open, setOpen] = useState(true);
   const [showAll, setShowAll] = useState<{ workspaceId: string; all: boolean }>(() => ({
     workspaceId: explorer.workspaceId,
     all: false,
   }));
   const showingAll = showAll.workspaceId === explorer.workspaceId && showAll.all;
-  const [collapsedGroups, setCollapsedGroups] = useState<{
-    workspaceId: string;
-    ids: ReadonlySet<string>;
-  }>(() => ({ workspaceId: explorer.workspaceId, ids: EMPTY_GROUPS }));
-  const collapsed =
-    collapsedGroups.workspaceId === explorer.workspaceId ? collapsedGroups.ids : EMPTY_GROUPS;
-  const collapsedRef = useRef(collapsed);
-  collapsedRef.current = collapsed;
-  const collectionFolders = explorer.collectionFolders ?? NO_FOLDERS;
-  const collectionIcons = useMemo(() => {
-    const icons = new Map<string, string>();
-    for (const folder of collectionFolders) {
-      const icon =
-        fileByPath.get(`${folder}/collection.yaml`)?.icon ?? explorer.folderIcons?.get(folder);
-      if (icon) icons.set(folder, icon);
-    }
-    return icons;
-  }, [collectionFolders, explorer.folderIcons, fileByPath]);
-
-  const dataCollections = explorer.dataCollections;
   const refusal = explorer.collectionsRefusal ?? null;
   const unknown = refusal ? undefined : explorer.collectionsUnknown;
-  const groupBy = explorer.shareView ? "none" : (explorer.collectionsGroupBy ?? "app");
-  const count = (dataCollections?.length ?? 0) + collectionFolders.size;
-  const waitingForApps =
-    groupBy === "app" && apps?.state.status === "loading" && !refusal && !unknown && count > 0;
-  const rows = useMemo(
-    () =>
-      waitingForApps
-        ? []
-        : collectionRows(
-            dataCollections ?? [],
-            collectionFolders,
-            { groupBy, apps: appList, collapsedGroups: collapsed },
-            collectionIcons,
-          ),
-    [
-      waitingForApps,
-      dataCollections,
-      collectionFolders,
-      groupBy,
-      appList,
-      collapsed,
-      collectionIcons,
-    ],
-  );
-  const grouped = rows.some((row) => row.groupId !== undefined);
-  const totalItems = rows.filter((row) => row.groupId === undefined).length;
-  const { rows: visibleRows, hiddenCount } = useMemo(
-    () =>
-      showingAll
-        ? { rows, hiddenCount: 0 }
-        : capCollectionRows(rows, props.activeTab, SIDEBAR_SECTION_LIMIT),
+  const { visible: visibleRows, hiddenCount } = useMemo(
+    () => capRows(rows, (row) => row.open !== null && row.open === props.activeTab, showingAll),
     [props.activeTab, rows, showingAll],
   );
   const more = refusal || hiddenCount > 0 ? undefined : explorer.onMoreDataCollections;
 
-  const navRows = useMemo(() => {
-    const out: FlatRow[] = visibleRows.map((row) => ({
-      fullPath: row.key,
-      isFolder: row.folder,
-      isExpanded: row.expanded,
-      depth: row.depth - 1,
-      parentPath: row.parentKey === "collections" ? null : row.parentKey,
-    }));
-    if (more)
-      out.push({
-        fullPath: MORE_KEY,
-        isFolder: false,
-        isExpanded: false,
-        depth: 0,
-        parentPath: null,
-      });
+  const navKeys = useMemo(() => {
+    const out = visibleRows.map((row) => row.key);
+    if (more) out.push(MORE_KEY);
     return out;
   }, [visibleRows, more]);
   const rowByKey = useMemo(() => new Map(visibleRows.map((row) => [row.key, row])), [visibleRows]);
@@ -746,56 +990,22 @@ export function CollectionsBand(props: {
   const tabbableKey =
     focusedKey !== null && (rowByKey.has(focusedKey) || focusedKey === MORE_KEY)
       ? focusedKey
-      : (navRows[0]?.fullPath ?? null);
+      : (navKeys[0] ?? null);
   const rowRefs = useRef(new Map<string, HTMLElement>());
   const registerRef = useCallback((key: string, element: HTMLElement | null) => {
     if (element) rowRefs.current.set(key, element);
     else rowRefs.current.delete(key);
   }, []);
-  const pendingFocus = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    const key = pendingFocus.current;
-    const element = key ? rowRefs.current.get(key) : undefined;
-    if (!element) return;
-    pendingFocus.current = null;
-    element.focus();
-  });
   const focusKey = (key: string) => {
     setFocusedKey(key);
-    const element = rowRefs.current.get(key);
-    if (element) element.focus();
-    else pendingFocus.current = key;
+    rowRefs.current.get(key)?.focus();
   };
 
-  const workspaceId = explorer.workspaceId;
-  const toggleGroup = useCallback(
-    (groupId: string, expand?: boolean) => {
-      if (expand !== false && collapsedRef.current.has(groupId))
-        setShowAll({ workspaceId, all: true });
-      setCollapsedGroups((current) => {
-        const ids = current.workspaceId === workspaceId ? current.ids : EMPTY_GROUPS;
-        const isOpen = !ids.has(groupId);
-        if (expand === isOpen) return current;
-        const next = new Set(ids);
-        if (isOpen) next.add(groupId);
-        else next.delete(groupId);
-        return { workspaceId, ids: next };
-      });
-    },
-    [workspaceId],
-  );
-
-  // Rows keep one callback each across renders and read these through it.
-  const live = useRef({ props, toggleGroup });
-  live.current = { props, toggleGroup };
+  const live = useRef(props);
+  live.current = props;
   const openRow = useCallback((row: HomeRowModel) => {
-    const { props: current, toggleGroup: toggle } = live.current;
-    if (row.groupId) {
-      toggle(row.groupId);
-      return;
-    }
-    if (row.open !== null) current.onOpenTab(row.open);
-    else if (row.fix) current.onShowInTree(row.fix);
+    if (row.open !== null) live.current.onOpenTab(row.open);
+    else if (row.fix) live.current.onShowInTree(row.fix);
   }, []);
   const onRowClick = useCallback(
     (row: HomeRowModel) => {
@@ -806,7 +1016,7 @@ export function CollectionsBand(props: {
   );
   const onRowMenu = useCallback((row: HomeRowModel, event: MouseEvent) => {
     setFocusedKey(row.key);
-    if (row.menu) live.current.props.onRowMenu(row, event);
+    if (row.menu) live.current.onRowMenu(row, event);
     else {
       event.preventDefault();
       event.stopPropagation();
@@ -814,28 +1024,52 @@ export function CollectionsBand(props: {
   }, []);
 
   const onKeyDown = (event: KeyboardEvent) => {
-    const action = navigateTree(navRows, focusedKey, event.key);
-    if (!action) return;
-    event.preventDefault();
-    const row = rowByKey.get(action.path);
-    switch (action.kind) {
-      case "focus":
-        focusKey(action.path);
+    if (event.defaultPrevented || navKeys.length === 0) return;
+    const targetKey =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>("[data-band-key]")?.dataset.bandKey
+        : undefined;
+    const current = targetKey ?? focusedKey;
+    const at = current ? navKeys.indexOf(current) : -1;
+    switch (event.key) {
+      case "ArrowDown":
+      case "ArrowRight": {
+        event.preventDefault();
+        const next = at === -1 ? 0 : Math.min(navKeys.length - 1, at + 1);
+        focusKey(navKeys[next]!);
         break;
-      case "expand":
-      case "collapse":
-        if (row?.groupId) toggleGroup(row.groupId, action.kind === "expand");
+      }
+      case "ArrowUp":
+      case "ArrowLeft": {
+        event.preventDefault();
+        const prev = at === -1 ? navKeys.length - 1 : Math.max(0, at - 1);
+        focusKey(navKeys[prev]!);
         break;
-      case "toggle":
-      case "open":
-        if (action.path === MORE_KEY) more?.();
-        else if (row) openRow(row);
+      }
+      case "Home":
+        event.preventDefault();
+        focusKey(navKeys[0]!);
         break;
+      case "End":
+        event.preventDefault();
+        focusKey(navKeys[navKeys.length - 1]!);
+        break;
+      case "Enter":
+      case " ": {
+        if (!targetKey) return;
+        event.preventDefault();
+        if (targetKey === MORE_KEY) more?.();
+        else {
+          const row = rowByKey.get(targetKey);
+          if (row) openRow(row);
+        }
+        break;
+      }
     }
   };
 
   const showBand =
-    count > 0 ||
+    totalCount > 0 ||
     !!explorer.onIncludeArchivedCollections ||
     !!explorer.onRestoreCollection ||
     !!refusal;
@@ -846,7 +1080,7 @@ export function CollectionsBand(props: {
     !refusal &&
     !explorer.shareView &&
     explorer.onCollectionsGroupByChange &&
-    (count > 0 || groupBy === "app")
+    (totalCount > 0 || groupBy === "app")
   ) {
     actions.push({
       id: "group-by-app",
@@ -894,41 +1128,39 @@ export function CollectionsBand(props: {
   ) : unknown || waitingForApps ? (
     <div aria-hidden className="h-7" />
   ) : null;
+  const displayCount = waitingForApps ? totalCount : rows.length;
   const countLabel = explorer.onMoreDataCollections
-    ? `${count} or more Collections`
-    : plural(count, "Collection", "Collections");
+    ? `${displayCount} or more Collections`
+    : plural(displayCount, "Collection", "Collections");
+  const Chevron = open ? ChevronDown : ChevronRight;
 
   return (
     <section
       data-testid="explorer-collections"
       data-explorer-section="collections"
       aria-label="Collections"
-      className="pt-1"
+      className="px-1 pt-1"
     >
       <header
         data-testid="explorer-collections-header"
         data-explorer-section-header="true"
-        className="group mx-1 flex h-6 items-center gap-1 rounded-md hover:bg-hover"
+        className="group flex h-6 items-center gap-0.5 text-[12px]"
       >
         <button
           type="button"
           data-testid="explorer-collections-toggle"
           aria-expanded={open}
           onClick={() => setOpen((shown) => !shown)}
-          className="dohc-focus-row flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left dohc-section-label group-hover:text-muted"
+          className={`dohc-focus-row flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded px-1.5 text-left font-medium text-ink transition-colors ${ROW_PRESS} hover:bg-hover`}
         >
-          <ChevronRight
-            size={12}
-            aria-hidden
-            className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
-          />
+          <Chevron size={13} aria-hidden className="shrink-0" />
           <span className="min-w-0 truncate">Collections</span>
-          {!refusal && count > 0 ? (
+          {!refusal && displayCount > 0 ? (
             <span
               aria-label={countLabel}
-              className="rounded bg-line/70 px-1.5 py-0.5 text-[10px] leading-none text-subtle"
+              className="rounded bg-panel-2 px-1.5 py-0.5 text-[10px] leading-none text-subtle"
             >
-              {count}
+              {displayCount}
               {explorer.onMoreDataCollections ? "+" : null}
             </span>
           ) : null}
@@ -954,36 +1186,38 @@ export function CollectionsBand(props: {
         )}
       </header>
       {refusal ? (
-        <div className="px-1">
-          <CollectionsRefusalRow
-            refusal={refusal}
-            onKeep={explorer.onKeepCollections}
-            onRetry={explorer.onRetryCollections}
-          />
-        </div>
+        <CollectionsRefusalRow
+          refusal={refusal}
+          onKeep={explorer.onKeepCollections}
+          onRetry={explorer.onRetryCollections}
+        />
       ) : null}
       {open ? (
         <>
-          {body ? <div className="px-1">{body}</div> : null}
-          {navRows.length > 0 ? (
-            <ul aria-label="Collections" onKeyDown={onKeyDown} className="m-0 list-none p-0">
+          {body}
+          {navKeys.length > 0 ? (
+            <ul
+              aria-label="Collections"
+              onKeyDown={onKeyDown}
+              className="m-0 flex list-none flex-wrap gap-1 px-1.5 pt-1"
+            >
               {visibleRows.map((row) => (
-                <BandRow
-                  key={row.key}
-                  row={row}
-                  active={row.open !== null && row.open === props.activeTab}
-                  tabbable={tabbableKey === row.key}
-                  chevronSlot={grouped}
-                  registerRef={registerRef}
-                  onFocus={setFocusedKey}
-                  onPoint={explorer.onRowPointed}
-                  onClick={onRowClick}
-                  onOpen={openRow}
-                  onContextMenu={onRowMenu}
-                />
+                <li key={row.key} className={row.unavailable ? "w-full" : "max-w-full"}>
+                  <CollectionChip
+                    row={row}
+                    active={row.open !== null && row.open === props.activeTab}
+                    tabbable={tabbableKey === row.key}
+                    registerRef={registerRef}
+                    onFocus={setFocusedKey}
+                    onPoint={explorer.onRowPointed}
+                    onClick={onRowClick}
+                    onOpenBeside={props.onOpenBeside}
+                    onContextMenu={onRowMenu}
+                  />
+                </li>
               ))}
               {more ? (
-                <li className="px-1">
+                <li className="w-full">
                   <button
                     type="button"
                     ref={(element) => registerRef(MORE_KEY, element)}
@@ -992,7 +1226,7 @@ export function CollectionsBand(props: {
                     tabIndex={tabbableKey === MORE_KEY ? 0 : -1}
                     onFocus={() => setFocusedKey(MORE_KEY)}
                     onClick={more}
-                    className="dohc-focus-row flex h-7 w-full items-center rounded-md px-2 text-left text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
+                    className="dohc-focus-row flex h-7 w-full cursor-pointer items-center rounded-md px-1.5 text-left text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
                   >
                     Show more Collections
                   </button>
@@ -1003,7 +1237,7 @@ export function CollectionsBand(props: {
           <ShowMoreButton
             testId="sidebar-collections-more"
             showAll={showingAll}
-            total={totalItems}
+            total={rows.length}
             hiddenCount={hiddenCount}
             onToggle={() => setShowAll({ workspaceId: explorer.workspaceId, all: !showingAll })}
           />
@@ -1012,158 +1246,6 @@ export function CollectionsBand(props: {
     </section>
   );
 }
-
-// One Collections row. Primitives and stable callbacks, so a focus change
-// re-renders only the rows it touches.
-const BandRow = memo(function BandRow(props: {
-  row: HomeRowModel;
-  active: boolean;
-  tabbable: boolean;
-  chevronSlot: boolean;
-  registerRef: (key: string, element: HTMLElement | null) => void;
-  onFocus: (key: string) => void;
-  onPoint?: (path: string, collection: boolean) => void;
-  onClick: (row: HomeRowModel) => void;
-  onOpen: (row: HomeRowModel) => void;
-  onContextMenu: (row: HomeRowModel, event: MouseEvent) => void;
-}) {
-  const { row, active } = props;
-  const [fixMenu, setFixMenu] = useState<"pointer" | "keyboard" | null>(null);
-  const rowButton = useRef<HTMLButtonElement | null>(null);
-  const rowBox = useRef<HTMLDivElement | null>(null);
-  // A cause takes its own line under the name, so the name never gives way
-  // to it. The first line keeps the row's 28px, so the mark stays on it.
-  const cause = row.unavailable ? row.detail : undefined;
-  const fill = active
-    ? "bg-selected font-medium text-ink"
-    : "text-muted hover:bg-hover hover:text-ink";
-  const tone = active ? "text-ink" : "text-subtle";
-  const point = () => {
-    if (row.open) props.onPoint?.(row.open, false);
-  };
-  return (
-    <li className="px-1">
-      <div
-        ref={rowBox}
-        className={`group relative flex items-center rounded-md transition-colors ${cause ? "" : "h-7"} ${fill}`}
-      >
-        <button
-          type="button"
-          ref={(element) => {
-            rowButton.current = element;
-            props.registerRef(row.key, element);
-          }}
-          data-band-key={row.key}
-          data-testid="collection-row"
-          data-path={row.menu?.path}
-          data-menu-kind={row.menu?.kind}
-          data-menu-object={row.menu?.object ? "true" : undefined}
-          data-dataset-id={row.menu?.dataCollection?.datasetId}
-          data-dataset-path={row.menu?.dataCollection?.datasetPath}
-          data-table-id={row.menu?.dataCollection?.tableId}
-          // The Explorer leaves the Menu key and Shift+F10 to a row with its own menu.
-          data-own-menu={row.fix ? "" : undefined}
-          aria-current={active ? "page" : undefined}
-          {...(row.folder ? { "aria-expanded": row.expanded } : {})}
-          title={
-            row.unavailable ??
-            (row.groupId?.startsWith("app:") ? row.groupId.slice(4) : row.menu?.path)
-          }
-          aria-disabled={row.unavailable && !row.fix ? true : undefined}
-          tabIndex={props.tabbable ? 0 : -1}
-          onPointerEnter={point}
-          onFocus={() => {
-            point();
-            props.onFocus(row.key);
-          }}
-          onClick={() => props.onClick(row)}
-          {...middleClick(row.open !== null ? () => props.onOpen(row) : undefined)}
-          onKeyDown={
-            row.fix
-              ? (event) => {
-                  if (!isContextMenuKey(event)) return;
-                  event.preventDefault();
-                  setFixMenu("keyboard");
-                }
-              : undefined
-          }
-          onContextMenu={(event) => {
-            props.onContextMenu(row, event);
-            // The browser's own event after the Menu key keeps the keyboard's open.
-            if (row.fix) setFixMenu((current) => current ?? "pointer");
-          }}
-          style={{ paddingLeft: 8 + (row.depth - 1) * 20, paddingRight: row.fix ? 32 : 8 }}
-          className={`dohc-focus-row min-w-0 flex-1 items-center rounded-md text-left text-[13px] ${
-            cause
-              ? `grid grid-rows-[28px_auto] gap-x-2 pb-1 ${props.chevronSlot ? "grid-cols-[auto_auto_minmax(0,1fr)]" : "grid-cols-[auto_minmax(0,1fr)]"}`
-              : "flex h-full gap-2"
-          }`}
-        >
-          {props.chevronSlot ? (
-            row.folder ? (
-              <ChevronRight
-                size={12}
-                aria-hidden
-                className={`-ml-0.5 w-4 shrink-0 text-subtle transition-transform ${row.expanded ? "rotate-90" : ""}`}
-              />
-            ) : (
-              <span aria-hidden className="-ml-0.5 w-4 shrink-0" />
-            )
-          ) : null}
-          {row.glyph ? <RowGlyph glyph={row.glyph} tone={tone} /> : null}
-          {/* A row with a cause keeps its sentence as the row's title, so its name has its own. */}
-          <span title={cause ? row.label : undefined} className="min-w-0 flex-auto truncate">
-            {row.label}
-          </span>
-          {row.detail ? (
-            <span
-              className={`min-w-0 truncate text-[12px] ${cause ? "col-[-2/-1] row-start-2 -mt-1 leading-4 text-warning" : "shrink-[999] text-subtle"}`}
-            >
-              {row.detail}
-            </span>
-          ) : null}
-        </button>
-        {row.fix ? (
-          <span className="absolute right-1 top-0.5 flex items-center">
-            <Menu
-              label={`More actions for ${row.label}`}
-              items={[
-                {
-                  id: "show-in-workspace",
-                  label: "Show in workspace",
-                  testId: "collection-row-show-in-workspace",
-                  onSelect: () => props.onClick(row),
-                },
-              ]}
-              open={fixMenu !== null}
-              fromKeyboard={fixMenu === "keyboard"}
-              // Under the cause line, so the list never covers what it acts on.
-              anchor={cause ? rowBox : undefined}
-              // Focus goes back to the row, where the arrows and Enter work.
-              onOpenChange={(shown) => {
-                setFixMenu(shown ? "pointer" : null);
-                if (!shown) rowButton.current?.focus();
-              }}
-              trigger={(trigger) => (
-                <button
-                  {...trigger}
-                  type="button"
-                  data-testid="collection-row-menu"
-                  aria-label={`More actions for ${row.label}`}
-                  title="More actions"
-                  tabIndex={-1}
-                  className="grid size-6 place-items-center rounded text-subtle opacity-0 hover:bg-hover hover:text-ink aria-expanded:opacity-100 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100"
-                >
-                  <MoreHorizontal size={13} aria-hidden />
-                </button>
-              )}
-            />
-          </span>
-        ) : null}
-      </div>
-    </li>
-  );
-});
 
 // A Collections row's mark and words. Given a `detail`, the words take focus
 // and show it as a tooltip on hover or keyboard focus. The row that holds

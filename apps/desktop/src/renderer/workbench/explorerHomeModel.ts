@@ -13,21 +13,15 @@ import {
 // The sidebar's Pinned and Collections rows, over the same listing the
 // workspace tree shows. Nothing here reads a file's contents.
 
-export type HomeSectionId = "pinned" | "collections";
-
 export type HomeGlyph = TabMark | { glyph: "folder"; open: boolean };
 
 export type HomeRowModel = {
   // Unique across the sidebar. The same Collection can be pinned and listed.
   key: string;
-  section: HomeSectionId;
-  parentKey: string;
-  // 1 directly under the section heading.
-  depth: number;
   label: string;
   glyph?: HomeGlyph;
-  // What a click opens: a workspace path or a tab path. A Collection group or
-  // a pinned folder opens nothing.
+  // What a click opens: a workspace path or a tab path. A pinned folder opens
+  // nothing.
   open: string | null;
   // A pinned row's pin, as canonicalPinKey spells it. Unpinning removes it
   // from both places a pin can be kept.
@@ -40,10 +34,6 @@ export type HomeRowModel = {
     object?: true;
     dataCollection?: { datasetId: string; datasetPath: string; tableId: string };
   } | null;
-  // Collection groups fold; everything else is a leaf.
-  folder: boolean;
-  expanded: boolean;
-  groupId?: string;
   // Muted text at the end of the row, such as "Archived".
   detail?: string;
   // Why the row cannot open, as the sentence that says what to fix. It is the
@@ -131,11 +121,6 @@ function pinnedRow(path: string, pin: string, lookup: HomeLookup): HomeRowModel 
   const base = {
     key: `pinned:${pin}`,
     pin,
-    section: "pinned" as const,
-    parentKey: "pinned",
-    depth: 1,
-    folder: false,
-    expanded: false,
   };
   const tab = parseTab(path);
   if (tab.kind === "site") {
@@ -283,37 +268,33 @@ type CollectionGroupingApp = Pick<
   "root" | "title" | "icon" | "authority" | "declaredCollections"
 >;
 
-type CollectionGrouping = {
-  groupBy: CollectionsGroupBy;
-  apps: readonly CollectionGroupingApp[];
-  collapsedGroups: ReadonlySet<string>;
+type PartitionedCollections = {
+  byApp: ReadonlyMap<string, readonly HomeRowModel[]>;
+  standalone: readonly HomeRowModel[];
 };
 
 type CollectionItem = {
   path: string | null;
   kind: "dataset" | "folder";
-  toRow: (parentKey: string, depth: number, keyPrefix: string) => HomeRowModel;
+  toRow: (keyPrefix: string) => HomeRowModel;
 };
 
-export function collectionRows(
+// Partitions workspace Collections into those owned by an App (shown inside
+// that App's card tray) and standalone Collections (shown under Collections).
+export function partitionCollectionsByApp(
   data: readonly DataCollection[],
   collectionFolders: ReadonlySet<string>,
-  grouping?: CollectionGrouping,
+  grouping: {
+    groupBy: CollectionsGroupBy;
+    apps: readonly CollectionGroupingApp[];
+  },
   collectionIcons?: ReadonlyMap<string, string>,
-): HomeRowModel[] {
-  const leaf = (parentKey: string, depth: number) => ({
-    section: "collections" as const,
-    parentKey,
-    depth,
-    folder: false,
-    expanded: false,
-  });
+): PartitionedCollections {
   const items: CollectionItem[] = [
     ...data.map((entry): CollectionItem => ({
       kind: "dataset",
       path: entry.datasetPath,
-      toRow: (parentKey, depth, keyPrefix) => ({
-        ...leaf(parentKey, depth),
+      toRow: (keyPrefix) => ({
         key: `${keyPrefix}${entry.datasetId}:${entry.tableId}`,
         label: entry.name,
         glyph: { glyph: "collection", icon: entry.icon },
@@ -341,16 +322,15 @@ export function collectionRows(
       .map((folder): CollectionItem => ({
         kind: "folder",
         path: folder,
-        toRow: (parentKey, depth, keyPrefix) =>
-          collectionRow(
-            { ...leaf(parentKey, depth), key: `${keyPrefix}${folder}/` },
-            folder,
-            collectionIcons?.get(folder),
-          ),
+        toRow: (keyPrefix) =>
+          collectionRow({ key: `${keyPrefix}${folder}/` }, folder, collectionIcons?.get(folder)),
       })),
   ];
-  const flat = () => items.map((item) => item.toRow("collections", 1, "collections:"));
-  if (!grouping || grouping.groupBy !== "app" || items.length === 0) return flat();
+  const flat = (): PartitionedCollections => ({
+    byApp: new Map(),
+    standalone: items.map((item) => item.toRow("collections:")),
+  });
+  if (grouping.groupBy !== "app" || items.length === 0) return flat();
 
   const workspaceApps = grouping.apps.filter((app) => app.authority.kind === "workspace");
   if (workspaceApps.length === 0) return flat();
@@ -369,12 +349,13 @@ export function collectionRows(
     .filter((app) => app.root !== ".")
     .sort((a, b) => b.root.length - a.root.length);
 
-  const buckets = new Map<string, { app: CollectionGroupingApp; items: CollectionItem[] }>();
-  const unmatched: CollectionItem[] = [];
+  const byApp = new Map<string, HomeRowModel[]>();
+  const standalone: HomeRowModel[] = [];
   const put = (app: CollectionGroupingApp, item: CollectionItem) => {
-    const bucket = buckets.get(app.root);
-    if (bucket) bucket.items.push(item);
-    else buckets.set(app.root, { app, items: [item] });
+    const row = item.toRow(`collections:app:${app.root}:`);
+    const list = byApp.get(app.root);
+    if (list) list.push(row);
+    else byApp.set(app.root, [row]);
   };
   for (const item of items) {
     const matched = item.path === null ? undefined : explicitApps.get(`${item.kind}:${item.path}`);
@@ -386,45 +367,7 @@ export function collectionRows(
       ? nonRootApps.find((app) => item.path === app.root || item.path!.startsWith(`${app.root}/`))
       : undefined;
     if (colocated) put(colocated, item);
-    else unmatched.push(item);
+    else standalone.push(item.toRow("collections:"));
   }
-  if (buckets.size === 0) return flat();
-
-  const rows: HomeRowModel[] = [];
-  const pushGroup = (
-    groupId: string,
-    label: string,
-    groupItems: readonly CollectionItem[],
-    keyPrefix: string,
-    glyph?: HomeGlyph,
-  ) => {
-    const key = `collections:group:${groupId}`;
-    const open = !grouping.collapsedGroups.has(groupId);
-    rows.push({
-      key,
-      section: "collections",
-      parentKey: "collections",
-      depth: 1,
-      label,
-      ...(glyph ? { glyph } : {}),
-      open: null,
-      menu: null,
-      folder: true,
-      expanded: open,
-      groupId,
-    });
-    if (open) for (const item of groupItems) rows.push(item.toRow(key, 2, keyPrefix));
-  };
-  const sortedGroups = [...buckets.values()].sort(
-    (a, b) =>
-      collator.compare(a.app.title, b.app.title) || collator.compare(a.app.root, b.app.root),
-  );
-  for (const { app, items: groupItems } of sortedGroups) {
-    pushGroup(`app:${app.root}`, app.title, groupItems, `collections:app:${app.root}:`, {
-      glyph: "app",
-      icon: app.icon,
-    });
-  }
-  if (unmatched.length > 0) pushGroup("other", "Other", unmatched, "collections:other:");
-  return rows;
+  return { byApp, standalone };
 }

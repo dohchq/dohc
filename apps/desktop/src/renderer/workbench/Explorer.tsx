@@ -74,6 +74,7 @@ import {
   type ExplorerMenuEntry,
   type ExplorerMenuSurface,
   type MoveWorkspacePathResult,
+  type SitePackageInfo,
   type WorkspaceFileEntry,
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
@@ -108,6 +109,7 @@ import {
 import type { ExplorerApps } from "./AppsSection";
 import {
   appRootFromPin,
+  partitionCollectionsByApp,
   pinnedRows,
   type DataCollection,
   type HomeLookup,
@@ -424,6 +426,8 @@ const TREE_ROW_HEIGHT = 28;
 const TREE_VIRTUALIZATION_THRESHOLD = 200;
 const TREE_VIRTUAL_OVERSCAN = 12;
 const TREE_INITIAL_WINDOW_SIZE = 64;
+const EMPTY_APP_COLLECTIONS: ReadonlyMap<string, readonly HomeRowModel[]> = new Map();
+const EMPTY_HOME_ROWS: readonly HomeRowModel[] = [];
 
 function rowPathOfTab(tab: string | null): string | null {
   if (tab === null) return null;
@@ -497,6 +501,7 @@ export const TreeRow = memo(function TreeRow(props: {
   // clicking.
   collection: boolean;
   app: boolean;
+  backingSource?: boolean;
   objectIcon?: string | undefined;
   // In the selection, for aria-selected.
   selected: boolean;
@@ -537,6 +542,8 @@ export const TreeRow = memo(function TreeRow(props: {
   // says so without dimming, as the rest of it is versioned.
   const notVersioned = useNotVersionedMark(row.fullPath, !row.isFolder, rollup);
   const dimmed = notVersioned && !row.isFolder;
+  const backingSource = Boolean(props.backingSource) && rollup;
+  const mutedRow = dimmed || backingSource;
   const glyphClass = props.dropPreview ? "" : glyphTone(props.picked || props.active);
   const openEdge = !props.dropPreview && props.pickedElsewhere === true && props.active;
   const canOpen = props.onMiddleOpen && (!row.isFolder || props.collection || props.app);
@@ -604,7 +611,7 @@ export const TreeRow = memo(function TreeRow(props: {
                 ? props.pickedElsewhere
                   ? "font-medium text-ink hover:bg-hover"
                   : "bg-selected font-medium text-ink"
-                : dimmed
+                : mutedRow
                   ? "text-subtle hover:bg-hover hover:text-muted"
                   : "text-muted hover:bg-hover hover:text-ink"
         }${props.landed && !props.dropPreview && !props.picked && !props.active ? " dohc-target-flash" : ""}`}
@@ -658,6 +665,15 @@ export const TreeRow = memo(function TreeRow(props: {
           </>
         )}
         <MiddleCutName name={name} />
+        {backingSource && !notVersioned ? (
+          <span
+            aria-hidden
+            data-testid="tree-row-source"
+            className="ml-auto shrink-0 rounded bg-panel-2 px-1 text-[10px] leading-4 text-subtle"
+          >
+            source
+          </span>
+        ) : null}
         {notVersioned && !pendingShare ? (
           <span
             aria-hidden
@@ -671,7 +687,7 @@ export const TreeRow = memo(function TreeRow(props: {
           <span
             aria-hidden
             data-testid="tree-row-pending-share"
-            className="ml-auto size-2 shrink-0 rounded-full border-[1.5px] border-current text-subtle"
+            className={`${backingSource && !notVersioned ? "" : "ml-auto "}size-2 shrink-0 rounded-full border-[1.5px] border-current text-subtle`}
           />
         ) : null}
       </button>
@@ -2179,6 +2195,48 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     props.pinned,
     workspaceId,
   ]);
+  const collectionIcons = useMemo(() => {
+    const icons = new Map<string, string>();
+    for (const folder of props.collectionFolders) {
+      const icon =
+        fileByPath.get(`${folder}/collection.yaml`)?.icon ?? props.folderIcons?.get(folder);
+      if (icon) icons.set(folder, icon);
+    }
+    return icons;
+  }, [props.collectionFolders, props.folderIcons, fileByPath]);
+  const collectionsGroupBy = props.shareView ? "none" : (props.collectionsGroupBy ?? "app");
+  const totalCollectionCount = (props.dataCollections?.length ?? 0) + props.collectionFolders.size;
+  const collectionsRefusal = props.collectionsRefusal ?? null;
+  const collectionsUnknown = collectionsRefusal ? undefined : props.collectionsUnknown;
+  const waitingForApps =
+    collectionsGroupBy === "app" &&
+    props.apps?.state.status === "loading" &&
+    !collectionsRefusal &&
+    !collectionsUnknown &&
+    totalCollectionCount > 0;
+  const detectedApps = useMemo<readonly SitePackageInfo[]>(
+    () => (props.apps?.state.status === "ready" ? props.apps.state.apps : []),
+    [props.apps?.state],
+  );
+  const partitionedCollections = useMemo(
+    () =>
+      waitingForApps
+        ? { byApp: EMPTY_APP_COLLECTIONS, standalone: EMPTY_HOME_ROWS }
+        : partitionCollectionsByApp(
+            props.dataCollections ?? [],
+            props.collectionFolders,
+            { groupBy: collectionsGroupBy, apps: detectedApps },
+            collectionIcons,
+          ),
+    [
+      waitingForApps,
+      props.dataCollections,
+      props.collectionFolders,
+      collectionsGroupBy,
+      detectedApps,
+      collectionIcons,
+    ],
+  );
   const pinned = useMemo(
     () => pinnedRows(props.apps?.pinnedApps ?? [], props.pinned, pinnedLookup),
     [pinnedLookup, props.apps?.pinnedApps, props.pinned],
@@ -2701,13 +2759,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           { capture: true, once: true },
         );
       }
-      if (
-        target instanceof Element &&
-        target.closest(
-          "[data-explorer-section-header], [data-explorer-section]:not([data-testid='explorer-collections'])",
-        )
-      )
-        return;
       const band =
         target instanceof Element ? target.closest<HTMLElement>("[data-band-key]") : null;
       if (band) {
@@ -2719,6 +2770,11 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         openBandMenu(band, { x: box.left, y: box.bottom }, true);
         return;
       }
+      if (
+        target instanceof Element &&
+        target.closest("[data-explorer-section-header], [data-explorer-section]")
+      )
+        return;
       const row =
         target instanceof Element ? target.closest<HTMLElement>('[data-testid="tree-row"]') : null;
       const path = row?.dataset.path;
@@ -3279,6 +3335,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             (props.collectionFolders.has(row.fullPath) || dataCollectionByFolder.has(row.fullPath))
           }
           app={row.isFolder && (props.appFolders?.has(row.fullPath) ?? false)}
+          backingSource={showBackingFolders}
           objectIcon={
             row.isFolder
               ? (props.folderIcons?.get(row.fullPath) ??
@@ -3373,6 +3430,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                 key={`apps:${workspaceId}`}
                 apps={props.apps}
                 pinnedRows={pinnedAppRows}
+                collectionsByApp={partitionedCollections.byApp}
                 activeTab={activeTab}
                 shareView={Boolean(props.shareView)}
                 addWorkshopIsland={addWorkshopIsland}
@@ -3380,6 +3438,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
                 onOpenBeside={onOpenBeside}
                 onUnpin={props.onUnpin}
                 onFolderMenu={onAppFolderMenu}
+                onCollectionMenu={onBandRowMenu}
+                onShowInTree={showInTree}
+                onCollectionPointed={props.onRowPointed}
                 renamingRoot={appRenameRoot}
                 onStartRename={
                   changes && !props.shareView
@@ -3395,9 +3456,13 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             ) : null}
             <CollectionsBand
               explorer={props}
-              fileByPath={fileByPath}
+              rows={partitionedCollections.standalone}
+              totalCount={totalCollectionCount}
+              groupBy={collectionsGroupBy}
+              waitingForApps={waitingForApps}
               activeTab={activeTab}
               onOpenTab={openTabPath}
+              onOpenBeside={onOpenBeside}
               onRowMenu={onBandRowMenu}
               onShowInTree={showInTree}
             />
