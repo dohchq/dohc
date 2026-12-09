@@ -1,4 +1,4 @@
-import { activityPin, desktopPins } from "../src/testPins";
+import { desktopPins } from "../src/testPins";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -66,8 +66,7 @@ test("@ui-audit adding an agent, its screen, and an answered question", async ()
     await trustOpenWorkspace(desktop);
     const page = desktop.page;
 
-    await page.getByTestId(activityPin("chats")).click();
-    await expect(page.getByTestId("chats-view")).toBeVisible();
+    await openChatsView(page);
 
     // No runner yet: Agents has no agent of yours and offers Add an agent,
     // which creates its channel.
@@ -486,7 +485,7 @@ test("@ui-audit link agent and link holder marks", async () => {
       },
       { workspaceId: LINK_WORKSPACE_ID, threadId: postThreadId },
     );
-    await page.getByTestId("chats-feed-link").click();
+    await (await openChatsView(page)).getByTestId("chats-feed-link").click();
     const home = page.locator('[data-testid="chats-personal-feed"][data-variant="page"]');
     const feedRow = (body: string) => home.getByTestId("chats-feed-item").filter({ hasText: body });
     await expect(feedRow(SAID.linkAgentComment)).toBeVisible();

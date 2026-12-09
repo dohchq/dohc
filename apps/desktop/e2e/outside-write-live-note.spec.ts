@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
-import { activityPin, editorTabTestId, settingsNavPin } from "../src/testPins";
+import { editorTabTestId, settingsNavPin } from "../src/testPins";
 import { engineDaemonPids, hardKillPid, waitForFreshEngineDaemon } from "./helpers/daemonKill";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
@@ -30,6 +30,8 @@ import {
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
+  openSettings,
+  openExplorerView,
 } from "./helpers/workspace";
 
 test.skip(
@@ -184,7 +186,7 @@ for (const variant of ["closed", "open-reload", "restart"] as const) {
       desktop = await launchDesktopApp({ workspace: temp, env: stack.trustEnv });
       const page = desktop.page;
       workspaceId = (await openWorkspaceFromFirstRun(page, temp)).workspaceId;
-      await page.getByTestId(activityPin("settings")).click();
+      await openSettings(page);
       await page.getByTestId(settingsNavPin("cloud")).click();
       await page.getByTestId("settings-cloud-connect").click();
       await expect(page.getByTestId("cloud-sync-panel")).toBeVisible();
@@ -198,8 +200,7 @@ for (const variant of ["closed", "open-reload", "restart"] as const) {
       await waitForWorkspaceFile(page, workspaceId, PATH);
       // The server hosts a note live only after its owner has opened it once in dohc.
       const openNote = async () => {
-        const explorer = page.getByTestId(activityPin("explorer"));
-        if ((await explorer.getAttribute("aria-current")) !== "page") await explorer.click();
+        await openExplorerView(page);
         await explorerRow(page, PATH).click();
         await expect(page.getByTestId("markdown-edit-toggle")).toHaveCount(0, { timeout: 30_000 });
         await expect(editor(page)).toBeVisible();

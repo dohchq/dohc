@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
-import { activityPin, settingsNavPin } from "../src/testPins";
+import { settingsNavPin } from "../src/testPins";
 import { buildSyncCode } from "../src/workspaces/syncCode";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { ownerEnrollment } from "./helpers/engineDb";
@@ -28,6 +28,7 @@ import {
   waitForWorkspaceReady,
   writeWorkspaceFiles,
   chooseJoinFolder,
+  openSettings,
 } from "./helpers/workspace";
 
 test.skip(
@@ -131,7 +132,7 @@ test("@live-note-conflict-resume a live-shared note whose version conflict is re
     desktops.push(first);
     const page = first.page;
     const { workspaceId } = await openWorkspaceFromFirstRun(page, firstTemp);
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("cloud")).click();
     await page.getByTestId("settings-cloud-connect").click();
     await expect(page.getByTestId("cloud-sync-panel")).toBeVisible();
@@ -190,7 +191,7 @@ test("@live-note-conflict-resume a live-shared note whose version conflict is re
 
     const liveDocuments = page.getByTestId("live-documents-dialog");
     const openLiveDocuments = async () => {
-      await page.getByTestId(activityPin("settings")).click();
+      await openSettings(page);
       await page.getByTestId(settingsNavPin("cloud")).click();
       await page.getByRole("button", { name: "Open live documents", exact: true }).click();
       await expect(liveDocuments).toBeVisible();

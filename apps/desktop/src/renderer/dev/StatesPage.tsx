@@ -142,7 +142,6 @@ import { QueryBody } from "../ui/QueryBody";
 import { SAVE_STATE, StateMark, type SaveStateKey } from "../ui/StateMark";
 import { FolderChip, Step } from "../ui/Step";
 import { Titlebar } from "../Titlebar";
-import { ActivityBar } from "../workbench/ActivityBar";
 import { AgentBadge } from "../workbench/AgentBadge";
 import { AgentColorContext, AgentColorSwatches } from "../workbench/AgentColorPicker";
 import type { ExplorerApps } from "../workbench/AppsSection";
@@ -153,7 +152,6 @@ import {
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MIN_WIDTH,
   siteTabPath,
-  VIEW_IDS,
 } from "../workbench/workbenchState";
 import { AutomationBadge } from "../workbench/AutomationBadge";
 import { ChatAvatar } from "../workbench/ChatAvatar";
@@ -4970,22 +4968,21 @@ function Pane(props: { theme: "light" | "dark" }) {
         ))}
       </Section>
 
-      {/* The Explorer's Home, at the sidebar's narrowest. */}
-      <Section part="explorer-home" title="Files, Home" menusAtRest>
-        <Specimen label="open editors with one unsaved, apps, pinned, pages in folders, Collections, other files; a page open; a row hovered">
+      <Section part="explorer-home" title="Workspace sidebar" menusAtRest>
+        <Specimen label="a workspace with pinned items, Collections and files; a page open; a pinned row hovered">
           <div
             className="w-60 rounded-lg border border-line bg-panel"
             data-force-state="hover"
-            data-force-target='[data-section="pages"]:nth-of-type(1)'
+            data-force-target='[data-testid="sidebar-pinned-row"]'
           >
             <Explorer {...HOME_SPECIMEN} />
           </div>
         </Specimen>
-        <Specimen label="a new workspace: no open editors, and Apps, Pages and Collections each say they have nothing">
+        <Specimen label="a new workspace with no files">
           <div className="w-60 rounded-lg border border-line bg-panel">
             <Explorer
               {...HOME_SPECIMEN}
-              editorGroups={HOME_NO_EDITORS}
+              editorGroups={EMPTY_SIDEBAR_GROUPS}
               files={[]}
               folders={[]}
               pinned={[]}
@@ -4996,11 +4993,11 @@ function Pane(props: { theme: "light" | "dark" }) {
             />
           </div>
         </Specimen>
-        <Specimen label="a share view holding one app: Open editors, then only Apps">
+        <Specimen label="a share view holding one app">
           <div className="w-60 rounded-lg border border-line bg-panel">
             <Explorer
               {...HOME_SPECIMEN}
-              editorGroups={HOME_NO_EDITORS}
+              editorGroups={EMPTY_SIDEBAR_GROUPS}
               files={[{ path: "trip-planner/index.html", kind: "file" }]}
               folders={["trip-planner"]}
               pinned={[]}
@@ -5008,22 +5005,6 @@ function Pane(props: { theme: "light" | "dark" }) {
               appFolders={new Set(["trip-planner"])}
               dataCollections={[]}
               shareView={{ granterEmail: "sam@example.com" }}
-            />
-          </div>
-        </Specimen>
-        <Specimen label="keyboard focus on an open editor">
-          <div
-            className="w-60 rounded-lg border border-line bg-panel"
-            data-force-state="focus focus-visible"
-            data-force-target='[data-testid="open-editor-row"]:nth-child(2) > button'
-          >
-            <Explorer
-              {...HOME_SPECIMEN}
-              files={[]}
-              folders={[]}
-              pinned={[]}
-              apps={undefined}
-              dataCollections={[]}
             />
           </div>
         </Specimen>
@@ -5455,29 +5436,13 @@ function Pane(props: { theme: "light" | "dark" }) {
         </Specimen>
       </Section>
 
-      <Section part="rails" title="Rails">
-        <Specimen label="activity bar: Chats beside Files, selected; Search hovered; Graph focused">
-          <div className="flex h-[400px] overflow-hidden rounded-lg border border-line">
-            <div
-              className="flex"
-              data-force-state="hover"
-              data-force-target={`[data-testid="activity-search"]`}
-            >
-              <div
-                className="flex"
-                data-force-state="focus-visible"
-                data-force-target={`[data-testid="activity-graph"]`}
-              >
-                <ActivityBar
-                  views={VIEW_IDS}
-                  activeView="chats"
-                  sidebarVisible
-                  hasConflict={false}
-                  onSelectView={noop}
-                  onOpenSettings={noop}
-                />
-              </div>
-            </div>
+      <Section part="rails" title="Titlebar">
+        <Specimen label="layout controls">
+          <div className="w-[480px] rounded-lg border border-line">
+            <Titlebar
+              primarySidebar={{ visible: true, onToggle: noop }}
+              aboutSidebar={{ visible: true, onToggle: noop }}
+            />
           </div>
         </Specimen>
         <Specimen label="layout toggles: side panel and About shown; About hidden">
@@ -7102,8 +7067,6 @@ const HOME_APPS: ExplorerApps = {
   retry: noop,
   pinnedApps: ["trip-planner"],
   onSetPinned: noop,
-  reveal: false,
-  onRevealed: noop,
 };
 
 const HOME_NO_APPS: ExplorerApps = {
@@ -7117,7 +7080,7 @@ const HOME_SHARED_APP: ExplorerApps = {
   state: { status: "ready", workspaceId: "states", apps: [SHELF_APP] },
 };
 
-const HOME_NO_EDITORS: ExplorerProps["editorGroups"] = [
+const EMPTY_SIDEBAR_GROUPS: ExplorerProps["editorGroups"] = [
   { id: "primary", tabs: [], activeTab: null, size: 1 },
 ];
 
@@ -7140,8 +7103,6 @@ const HOME_FILES = [
 
 const HOME_SPECIMEN: ExplorerProps = {
   workspaceId: "states",
-  mode: "home",
-  onModeChange: noop,
   listed: true,
   files: HOME_FILES,
   folders: [
@@ -7164,18 +7125,12 @@ const HOME_SPECIMEN: ExplorerProps = {
     },
   ],
   activeEditorGroup: "primary",
-  dirtyPaths: new Set(["Budget.md"]),
-  recoveryPaths: new Set(),
   expandedFolders: ["Days"],
   pinned: ["Trip plan.md"],
-  openEditorsHeight: 180,
-  onOpenEditorsHeightChange: noop,
   newFolderRequest: null,
   onNewPage: noop,
   onOpenFile: noop,
   onActivateTab: noop,
-  onCloseTab: noop,
-  onCloseAllTabs: noop,
   onCollapseFolders: noop,
   onSetFolderExpanded: noop,
   onToggleFolder: noop,

@@ -10,7 +10,7 @@ import type {
   OwnerAppPublicationRequest,
   OwnerAppPublicationResult,
 } from "@dohc/cli/app-publication";
-import { activityPin, settingsNavPin } from "../src/testPins";
+import { settingsNavPin } from "../src/testPins";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { claimRelayWorkspace, relayJson } from "./helpers/relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
@@ -21,6 +21,7 @@ import {
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
+  openSettings,
 } from "./helpers/workspace";
 
 const OWNER = {
@@ -141,7 +142,7 @@ test("@workspace-app-readiness an agent checks what a workspace app gives a memb
     const before = await liveRows();
     expect(before).toContain("Kyoto");
 
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("general")).click();
     await page.getByTestId(settingsNavPin("members")).click();
     const members = page.getByTestId("settings-members-page");

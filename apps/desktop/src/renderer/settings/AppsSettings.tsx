@@ -494,7 +494,10 @@ function AppPage(props: {
           ) : null}
         </SettingRow>
         {props.onSetPinned ? (
-          <SettingRow title="Pin to sidebar" testId="settings-app-pin">
+          <SettingRow
+            title={props.pinned ? "Pinned in sidebar" : "Pin in sidebar"}
+            testId="settings-app-pin"
+          >
             <SwitchControl
               label={`Pin ${app.title} to sidebar`}
               checked={props.pinned}

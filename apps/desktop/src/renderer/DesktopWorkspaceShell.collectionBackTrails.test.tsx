@@ -76,8 +76,7 @@ describe("collectionBackTrails pruning", () => {
     await waitFor(() => expect(within(primary).queryByRole("tab", { name: "People" })).toBeNull());
 
     const explorer = screen.getByTestId("side-panel");
-    fireEvent.click(within(explorer).getByTestId("explorer-mode-home"));
-    fireEvent.click(await within(explorer).findByText("People"));
+    fireEvent.click(await within(explorer).findByRole("treeitem", { name: "People" }));
     await within(primary).findByTestId("mock-collection-People");
     fireEvent.click(within(primary).getByRole("button", { name: "Open alice People" }));
 

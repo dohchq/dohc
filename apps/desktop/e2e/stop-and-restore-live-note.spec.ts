@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
-import { activityPin, settingsNavPin } from "../src/testPins";
+import { settingsNavPin } from "../src/testPins";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
   approveDesktop,
@@ -22,6 +22,7 @@ import {
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
+  openSettings,
 } from "./helpers/workspace";
 
 test.skip(
@@ -103,7 +104,7 @@ test("@stop-and-restore-live Stop and restore ends one Edit link of a live note 
     owner = await launchDesktopApp({ workspace: temp, env: stack.trustEnv });
     const page = owner.page;
     const { workspaceId } = await openWorkspaceFromFirstRun(page, temp);
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("cloud")).click();
     await page.getByTestId("settings-cloud-connect").click();
     await expect(page.getByTestId("cloud-sync-panel")).toBeVisible();

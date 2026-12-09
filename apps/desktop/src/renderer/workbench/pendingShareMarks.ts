@@ -6,6 +6,9 @@ import { createContext, useContext, useSyncExternalStore } from "react";
 export interface PathMarks {
   subscribe(onChange: () => void): () => void;
   has(path: string): boolean;
+  // Whether any marked path sits inside `folder`, so an App or Collection
+  // folder can carry the marks of the files it holds.
+  anyUnder?(folder: string): boolean;
 }
 
 export function createPathMarks(): PathMarks & {
@@ -21,6 +24,7 @@ export function createPathMarks(): PathMarks & {
       };
     },
     has: (path) => marked.has(path),
+    anyUnder: (folder) => [...marked].some((path) => path.startsWith(`${folder}/`)),
     set(waiting, open) {
       const opened = new Set(open);
       const paths = new Set(waiting.filter((path) => !opened.has(path)));
@@ -34,7 +38,10 @@ export function createPathMarks(): PathMarks & {
 const NO_MARKS: PathMarks = { subscribe: () => () => undefined, has: () => false };
 export const PendingShareMarks = createContext<PathMarks>(NO_MARKS);
 
-export function usePendingShareMark(path: string, file: boolean): boolean {
+// `rollup` marks a folder when any file inside it is marked.
+export function usePendingShareMark(path: string, file: boolean, rollup = false): boolean {
   const marks = useContext(PendingShareMarks);
-  return useSyncExternalStore(marks.subscribe, () => file && marks.has(path));
+  return useSyncExternalStore(marks.subscribe, () =>
+    file ? marks.has(path) : rollup && (marks.anyUnder?.(path) ?? false),
+  );
 }

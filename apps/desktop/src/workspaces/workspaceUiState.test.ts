@@ -41,7 +41,6 @@ const STATE: WorkspaceUiState = {
   activeEditorGroup: "primary",
   aboutVisible: false,
   aboutWidth: 320,
-  openEditorsHeight: 126,
   expandedFolders: [],
   pinned: [],
   recentFiles: ["notes/a.md"],

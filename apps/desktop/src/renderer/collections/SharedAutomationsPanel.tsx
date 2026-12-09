@@ -12,6 +12,7 @@ import { useRequestSequence } from "../useRequestSequence";
 import { Sentence, StatusLine } from "./AutomationParts";
 import { AUTOMATIONS_FILE, type AutomationFocus } from "./AutomationsPanel";
 import { automationSentence, sentenceText } from "./automationSentence";
+import { useSidePanelHidden } from "./sidePanelHidden";
 
 // The ⚡ panel for a Collection reached through a share: its automations as
 // automations.yaml says, with a switch where the share allows one. A switch
@@ -115,6 +116,7 @@ export function SharedAutomationsPanel(props: {
 }) {
   const { workspaceId, collectionPath, definitions, version, reload, onError } = props;
   const filePath = `${collectionPath}/${AUTOMATIONS_FILE}`;
+  const hidden = useSidePanelHidden();
   // The switch on its way to main, shown where the person put it.
   const [sending, setSending] = useState<{ automation: string; enabled: boolean } | null>(null);
   // Switches main saved, by automation. Until a read after the save
@@ -264,6 +266,7 @@ export function SharedAutomationsPanel(props: {
 
   return (
     <aside
+      hidden={hidden || undefined}
       data-testid="collection-automations-panel"
       aria-label="Automations"
       className="flex w-80 shrink-0 flex-col border-l border-line bg-panel"

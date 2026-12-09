@@ -84,7 +84,7 @@ test("@ui-audit a group's Members dialog", async () => {
     await expect(page.getByTestId("chats-share-member")).toHaveCount(1);
     await page.getByTestId("chats-share-close").click();
 
-    await page.getByTestId("chats-new-channel").click();
+    await (await openChatsView(page)).getByTestId("chats-new-channel").click();
     await page.getByTestId("chats-new-channel-name").fill("Launch team");
     await page.getByTestId("chats-new-channel-submit").click();
     await expect(page.getByTestId("chats-channel-title")).toHaveText("Launch team");

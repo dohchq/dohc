@@ -9,7 +9,6 @@ import {
   adjacentTabPath,
   allTabs,
   clampAboutWidth,
-  clampOpenEditorsHeight,
   clampSidebarWidth,
   closeTab,
   closeEditorGroup,
@@ -31,28 +30,23 @@ import {
   versionCompareTabPath,
   GRAPH_TAB_PATH,
   HOME_TAB_PATH,
-  SHARING_TAB_PATH,
   moveTab,
   newPageTabPath,
   openMomentDiff,
   openTab,
   openTabInBackground,
   openTabOnce,
+  openTabBeside,
   openTabToRight,
   parseUiState,
   pruneMissingRestoredTabs,
   serializeUiState,
   setDirectTabName,
-  setCollectionsGroupBy,
   MAX_DIRECT_NAMES,
   setSidebarWidth,
   setAboutWidth,
-  setOpenEditorsHeight,
   setView,
   showView,
-  OPEN_EDITORS_DEFAULT_HEIGHT,
-  OPEN_EDITORS_MAX_HEIGHT,
-  OPEN_EDITORS_MIN_HEIGHT,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
@@ -127,6 +121,79 @@ describe("openTabToRight", () => {
 function withTabs(...paths: string[]): WorkbenchState {
   return paths.reduce((state, path) => openTab(state, path), defaultWorkbenchState());
 }
+
+describe("openTabBeside", () => {
+  const app = siteTabPath("apps/trip");
+
+  it("splits a lone group into an empty right group without copying the tab the left one shows", () => {
+    const initial = withTabs("notes/a.md");
+    const next = openTabBeside(initial, "notes/b.md", "right");
+    expect(next.activeEditorGroup).toBe("right");
+    expect(next.editorGroups).toEqual([
+      { ...initial.editorGroups[0]!, size: 0.5 },
+      { id: "right", tabs: [{ path: "notes/b.md" }], activeTab: "notes/b.md", size: 0.5 },
+    ]);
+  });
+
+  it("opens in the group already right of the source and leaves the source showing its tab", () => {
+    const split = openTabBeside(withTabs("notes/a.md"), "notes/b.md", "right");
+    const left = focusEditorGroup(split, DEFAULT_EDITOR_GROUP_ID);
+    const next = openTabBeside(left, "notes/c.md", "unused");
+    expect(next.editorGroups.map((group) => group.id)).toEqual([DEFAULT_EDITOR_GROUP_ID, "right"]);
+    expect(next.editorGroups[0]!.activeTab).toBe("notes/a.md");
+    expect(next.editorGroups[1]!.tabs.map((tab) => tab.path)).toEqual(["notes/b.md", "notes/c.md"]);
+    expect(next.editorGroups[1]!.activeTab).toBe("notes/c.md");
+    expect(next.activeEditorGroup).toBe("right");
+    // A tab already open there is shown, not opened twice.
+    const again = openTabBeside(focusEditorGroup(next, DEFAULT_EDITOR_GROUP_ID), "notes/b.md", "x");
+    expect(again.editorGroups[1]!.tabs).toHaveLength(2);
+    expect(again.editorGroups[1]!.activeTab).toBe("notes/b.md");
+  });
+
+  it("splits beside a named source group rather than the focused one", () => {
+    const split = openTabBeside(withTabs("notes/a.md"), "notes/b.md", "right");
+    const next = openTabBeside(split, "notes/c.md", "far-right", "right");
+    expect(next.editorGroups.map((group) => group.id)).toEqual([
+      DEFAULT_EDITOR_GROUP_ID,
+      "right",
+      "far-right",
+    ]);
+    expect(next.editorGroups[1]!.activeTab).toBe("notes/b.md");
+    expect(next.editorGroups[2]!.activeTab).toBe("notes/c.md");
+  });
+
+  it("moves an app open in another group, since an app is open once", () => {
+    const initial = withTabs("notes/a.md", app);
+    const left = {
+      ...initial,
+      editorGroups: [{ ...initial.editorGroups[0]!, activeTab: "notes/a.md" }],
+    };
+    const next = openTabBeside(left, app, "right");
+    expect(next.editorGroups[0]!.tabs.map((tab) => tab.path)).toEqual(["notes/a.md"]);
+    expect(next.editorGroups[0]!.activeTab).toBe("notes/a.md");
+    expect(next.editorGroups[1]!.tabs).toEqual([{ path: app }]);
+    expect(next.editorGroups[1]!.activeTab).toBe(app);
+    expect(allTabs(next).filter((tab) => tab.path === app)).toHaveLength(1);
+  });
+
+  it("refuses an unknown source group or an unusable new group id", () => {
+    const initial = withTabs("notes/a.md");
+    expect(openTabBeside(initial, "notes/b.md", "right", "missing")).toBe(initial);
+    expect(openTabBeside(initial, "notes/b.md", "")).toBe(initial);
+    expect(openTabBeside(initial, "notes/b.md", DEFAULT_EDITOR_GROUP_ID)).toBe(initial);
+  });
+
+  it("makes room at the tab limit without closing a tab a group shows", () => {
+    const full = Array.from({ length: MAX_OPEN_TABS }, (_, index) => `draft-${index}.md`).reduce(
+      (state, path) => openTab(state, path),
+      defaultWorkbenchState(),
+    );
+    const next = openTabBeside(full, "another.md", "right");
+    expect(allTabs(next)).toHaveLength(MAX_OPEN_TABS);
+    expect(next.editorGroups[0]!.activeTab).toBe(`draft-${MAX_OPEN_TABS - 1}.md`);
+    expect(next.editorGroups[1]!.activeTab).toBe("another.md");
+  });
+});
 
 describe("tabs", () => {
   it("finds the next and previous tab in a group, wrapping at the ends", () => {
@@ -427,19 +494,6 @@ describe("tabs", () => {
       ).editorGroups[0].tabs,
     ).toEqual([]);
     expect(parseUiState(serializeUiState(reopened))).toEqual(reopened);
-  });
-
-  it("opens Sharing once across groups and closes it like any tab", () => {
-    let state = withTabs(SHARING_TAB_PATH, "a.md");
-    state = moveTabToNewGroup(state, DEFAULT_EDITOR_GROUP_ID, "a.md", "right");
-    state = openTabOnce(state, SHARING_TAB_PATH);
-    expect(allTabs(state).filter((tab) => tab.path === SHARING_TAB_PATH)).toHaveLength(1);
-    expect(state.activeEditorGroup).toBe(DEFAULT_EDITOR_GROUP_ID);
-    expect(activeTabPath(state)).toBe(SHARING_TAB_PATH);
-    expect(parseUiState(serializeUiState(state))).toEqual(state);
-
-    state = closeTab(state, DEFAULT_EDITOR_GROUP_ID, SHARING_TAB_PATH);
-    expect(allTabs(state).map((tab) => tab.path)).toEqual(["a.md"]);
   });
 
   it("keeps Chats in its existing editor group", () => {
@@ -996,23 +1050,23 @@ describe("views and panels", () => {
     expect(toggleAbout(state).sidebarVisible).toBe(false);
   });
 
-  it("selects Chats like any other left view and leaves the About rail alone", () => {
+  it("selects Search like the tree and leaves the About rail alone", () => {
     const state = toggleAbout(defaultWorkbenchState());
-    const chats = setView(state, "chats");
-    expect(chats.activeView).toBe("chats");
-    expect(chats.sidebarVisible).toBe(true);
-    expect(chats.aboutVisible).toBe(true);
-    expect(setView(chats, "chats").sidebarVisible).toBe(false);
-    expect(setView(setView(chats, "chats"), "chats")).toEqual(chats);
+    const search = setView(state, "search");
+    expect(search.activeView).toBe("search");
+    expect(search.sidebarVisible).toBe(true);
+    expect(search.aboutVisible).toBe(true);
+    expect(setView(search, "search").sidebarVisible).toBe(false);
+    expect(setView(setView(search, "search"), "search")).toEqual(search);
   });
 
   it("showView shows a view and never hides it", () => {
-    const chats = showView(defaultWorkbenchState(), "chats");
-    expect(chats.activeView).toBe("chats");
-    expect(chats.sidebarVisible).toBe(true);
-    expect(showView(chats, "chats")).toBe(chats);
-    const hidden = toggleSidebar(chats);
-    expect(showView(hidden, "chats")).toEqual(chats);
+    const search = showView(defaultWorkbenchState(), "search");
+    expect(search.activeView).toBe("search");
+    expect(search.sidebarVisible).toBe(true);
+    expect(showView(search, "search")).toBe(search);
+    const hidden = toggleSidebar(search);
+    expect(showView(hidden, "search")).toEqual(search);
   });
 });
 
@@ -1045,21 +1099,6 @@ describe("rail widths", () => {
     const state = defaultWorkbenchState();
     expect(setAboutWidth(state, 360).aboutWidth).toBe(360);
     expect(setAboutWidth(state, ABOUT_DEFAULT_WIDTH)).toBe(state);
-  });
-
-  it("clamps the open-editors height into bounds and rounds; non-finite resets to the default", () => {
-    expect(clampOpenEditorsHeight(10)).toBe(OPEN_EDITORS_MIN_HEIGHT);
-    expect(clampOpenEditorsHeight(9999)).toBe(OPEN_EDITORS_MAX_HEIGHT);
-    expect(clampOpenEditorsHeight(300)).toBe(300);
-    expect(clampOpenEditorsHeight(300.6)).toBe(301);
-    expect(clampOpenEditorsHeight(Number.NaN)).toBe(OPEN_EDITORS_DEFAULT_HEIGHT);
-    expect(clampOpenEditorsHeight(Number.POSITIVE_INFINITY)).toBe(OPEN_EDITORS_DEFAULT_HEIGHT);
-  });
-
-  it("setOpenEditorsHeight stores the clamped height and no-ops on no change", () => {
-    const state = defaultWorkbenchState();
-    expect(setOpenEditorsHeight(state, 300).openEditorsHeight).toBe(300);
-    expect(setOpenEditorsHeight(state, OPEN_EDITORS_DEFAULT_HEIGHT)).toBe(state);
   });
 });
 
@@ -1108,21 +1147,20 @@ describe("ui-state persistence round-trip", () => {
     state = moveTabToNewGroup(state, DEFAULT_EDITOR_GROUP_ID, "notes/b.md", "right");
     state = openTab(state, "notes/a.md", "right");
     state = resizeEditorGroups(state, DEFAULT_EDITOR_GROUP_ID, "right", 0.35);
-    state = setView(state, "history");
+    state = setView(state, "search");
     state = setSidebarWidth(state, 333);
     state = setAboutWidth(state, 444);
-    state = setOpenEditorsHeight(state, 210);
     state = toggleAbout(state);
     expect(parseUiState(serializeUiState(state))).toEqual(state);
   });
 
-  it("keeps Chats open across a restart, through the stored file's schema", () => {
-    const stored = serializeUiState(setView(defaultWorkbenchState(), "chats"));
+  it("keeps Search open across a restart, through the stored file's schema", () => {
+    const stored = serializeUiState(setView(defaultWorkbenchState(), "search"));
     expect(
       SetWorkspaceUiStatePayload.parse({ workspaceId: "workspace", state: stored }).state
         .activeView,
-    ).toBe("chats");
-    expect(parseUiState(stored).activeView).toBe("chats");
+    ).toBe("search");
+    expect(parseUiState(stored).activeView).toBe("search");
   });
 
   it("falls back to the explorer for a stored view this build does not know", () => {
@@ -1132,14 +1170,23 @@ describe("ui-state persistence round-trip", () => {
     ).toBe("explorer");
   });
 
-  it("keeps Sharing open across a restart, through the stored file's schema", () => {
-    const stored = serializeUiState(setView(defaultWorkbenchState(), "sharing"));
-    expect(
-      SetWorkspaceUiStatePayload.parse({ workspaceId: "workspace", state: stored }).state
-        .activeView,
-    ).toBe("sharing");
-    expect(parseUiState(stored).activeView).toBe("sharing");
-  });
+  it.each(["chats", "history", "sharing"] as const)(
+    "restores the %s sidebar view",
+    (activeView) => {
+      expect(
+        parseUiState({ ...serializeUiState(defaultWorkbenchState()), activeView }).activeView,
+      ).toBe(activeView);
+    },
+  );
+
+  it.each(["graph", "app-view:apps%2Ftrip"])(
+    "opens the tree for the retired %s sidebar view",
+    (activeView) => {
+      expect(
+        parseUiState({ ...serializeUiState(defaultWorkbenchState()), activeView }).activeView,
+      ).toBe("explorer");
+    },
+  );
 
   it("does not migrate or alias the version-1 flat-tab contract", () => {
     expect(parseUiState({ version: 1, tabs: ["a.md"], activeTab: "a.md" })).toEqual(
@@ -1147,19 +1194,18 @@ describe("ui-state persistence round-trip", () => {
     );
   });
 
-  it("a version-3 file without openEditorsHeight falls back to the default", () => {
+  it("ignores the retired Explorer mode and Open editors height in an older file", () => {
     const raw = {
       version: 3,
       editorGroups: [{ id: "primary", tabs: ["a.md"], activeTab: "a.md", size: 1 }],
       activeEditorGroup: "primary",
     };
-    expect(parseUiState(raw).openEditorsHeight).toBe(OPEN_EDITORS_DEFAULT_HEIGHT);
-    expect(parseUiState({ ...raw, openEditorsHeight: 7 }).openEditorsHeight).toBe(
-      OPEN_EDITORS_MIN_HEIGHT,
-    );
-    expect(parseUiState({ ...raw, openEditorsHeight: "tall" }).openEditorsHeight).toBe(
-      OPEN_EDITORS_DEFAULT_HEIGHT,
-    );
+    const legacy = parseUiState({ ...raw, explorerMode: "files", openEditorsHeight: 210 });
+    expect(legacy).toEqual(parseUiState(raw));
+    expect(legacy).not.toHaveProperty("explorerMode");
+    expect(legacy).not.toHaveProperty("openEditorsHeight");
+    expect(serializeUiState(legacy)).not.toHaveProperty("explorerMode");
+    expect(serializeUiState(legacy)).not.toHaveProperty("openEditorsHeight");
   });
 
   it("parse is tolerant: null/garbage/foreign shapes yield defaults", () => {
@@ -1937,22 +1983,13 @@ describe("the record a Collection tab shows open, and the record panel's width",
       RECORD_PANEL_MIN_WIDTH,
     );
   });
-  it("persists collectionsGroupBy and degrades unknown values to app", () => {
-    const initial = defaultWorkbenchState();
-    expect(initial.collectionsGroupBy).toBe("app");
-    expect(setCollectionsGroupBy(initial, "app")).toBe(initial);
-
-    const flat = setCollectionsGroupBy(initial, "none");
-    expect(flat.collectionsGroupBy).toBe("none");
-    const saved = serializeUiState(flat);
+  it("ignores legacy collectionsGroupBy keys on persisted state", () => {
+    const saved = serializeUiState(defaultWorkbenchState());
+    expect("collectionsGroupBy" in saved).toBe(false);
     expect(
       SetWorkspaceUiStatePayload.safeParse({ workspaceId: "workspace-a", state: saved }).success,
     ).toBe(true);
-    expect(parseUiState(JSON.parse(JSON.stringify(saved))).collectionsGroupBy).toBe("none");
-
-    const { collectionsGroupBy: _omitted, ...before } = saved;
-    expect(parseUiState(before).collectionsGroupBy).toBe("app");
-    expect(parseUiState({ ...saved, collectionsGroupBy: "folder" }).collectionsGroupBy).toBe("app");
+    expect(parseUiState({ ...saved, collectionsGroupBy: "none" })).toEqual(parseUiState(saved));
   });
 });
 

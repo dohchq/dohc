@@ -983,13 +983,13 @@ describe("ui-state merge-on-load", () => {
     renderShell(presence);
 
     await screen.findByTestId("chats-personal-feed");
-    await user.click(screen.getByTestId("activity-chats"));
     await user.click(await screen.findByTestId("chats-channel"));
     await waitFor(() => expect(presence.presencePublish).toHaveBeenCalled());
-    // The list stays mounted beside the live tab and holds no transport of
-    // its own: the channel topic has exactly one publisher, the page.
+    // The sidebar Chats panel holds no presence transport of its own:
+    // the channel topic has exactly one publisher, the live conversation tab.
+    await user.click(screen.getByTestId("activity-chats"));
     expect(
-      screen.getByTestId("side-panel").querySelector('[data-testid="chats-view"]'),
+      within(screen.getByTestId("side-panel")).getByRole("region", { name: "Chats" }),
     ).toBeTruthy();
     const channelPublishes = (
       presence.presencePublish.mock.calls as unknown as [{ topic: string; incarnationId: string }][]

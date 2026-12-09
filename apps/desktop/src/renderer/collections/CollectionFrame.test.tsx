@@ -11,6 +11,7 @@ import {
   type CollectionFrameViews,
 } from "./CollectionFrame";
 import { deferred } from "../../testing/deferred";
+import { useSidePanelHidden } from "./sidePanelHidden";
 
 afterEach(() => {
   cleanup();
@@ -83,6 +84,27 @@ describe("the header", () => {
   it("shows no count when the page does not know one", () => {
     render(<Frame />);
     expect(screen.queryByTestId("collection-record-count")).toBeNull();
+  });
+});
+
+describe("the side panel", () => {
+  it("hides the panel in its place beside the view while the page says so, and the ⚡ button shows it is not open to see", () => {
+    function Side() {
+      return <aside aria-label="Automations" hidden={useSidePanelHidden() || undefined} />;
+    }
+    const automations = { open: true, count: 2, onToggle: vi.fn() };
+    const { rerender } = render(<Frame automations={automations} panel={<Side />} />);
+    const button = screen.getByTestId("collection-automations-button");
+    const side = screen.getByRole("complementary", { name: "Automations" });
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    rerender(<Frame automations={automations} panel={<Side />} panelHidden />);
+    expect(side.hidden).toBe(true);
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    // The row the panel shares with the view still holds it, so the panel measures that row.
+    expect(side.parentElement?.contains(screen.getByText("Records"))).toBe(true);
+    rerender(<Frame automations={automations} panel={<Side />} />);
+    expect(screen.getByRole("complementary", { name: "Automations" })).toBe(side);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
   });
 });
 

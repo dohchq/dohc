@@ -61,8 +61,6 @@ afterEach(() => {
 function explorerProps(overrides: Partial<ExplorerProps> = {}): ExplorerProps {
   return {
     workspaceId: "workspace-a",
-    mode: "files",
-    onModeChange: vi.fn(),
     listed: true,
     files: [
       { path: "notes.md", kind: "file" },
@@ -72,19 +70,13 @@ function explorerProps(overrides: Partial<ExplorerProps> = {}): ExplorerProps {
     folders: ["drafts"],
     editorGroups: [{ id: "group-1", tabs: [], activeTab: null, size: 1 }],
     activeEditorGroup: "group-1",
-    dirtyPaths: new Set(),
     shareView: null,
-    recoveryPaths: new Set(),
     expandedFolders: [],
     pinned: [],
-    openEditorsHeight: 180,
-    onOpenEditorsHeightChange: vi.fn(),
     newFolderRequest: null,
     onNewPage: vi.fn(),
     onOpenFile: vi.fn(),
     onActivateTab: vi.fn(),
-    onCloseTab: vi.fn(),
-    onCloseAllTabs: vi.fn(),
     onCollapseFolders: vi.fn(),
     onSetFolderExpanded: vi.fn(),
     onToggleFolder: vi.fn(),
@@ -178,7 +170,7 @@ describe("the Explorer's menu", () => {
     });
     fireEvent.pointerDown(screen.getByTestId("file-tree"));
     fireEvent.contextMenu(screen.getByTestId("file-tree"));
-    await screen.findByRole("menu", { name: "All files" });
+    await screen.findByRole("menu", { name: "Workspace" });
     expect(bridge.readExplorerMenu).toHaveBeenLastCalledWith({
       workspaceId: "workspace-a",
       kind: "root",

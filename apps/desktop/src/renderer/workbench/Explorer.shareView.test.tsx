@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Explorer, type ExplorerProps } from "./Explorer";
 import { newPageTabPath } from "./workbenchState";
@@ -24,8 +24,6 @@ const GRANTER = "granter@dohc.test";
 function explorerProps(overrides: Partial<ExplorerProps> = {}): ExplorerProps {
   return {
     workspaceId: "workspace-1",
-    mode: "files",
-    onModeChange: vi.fn(),
     listed: true,
     files: [
       { path: "note.md", kind: "file" },
@@ -34,19 +32,13 @@ function explorerProps(overrides: Partial<ExplorerProps> = {}): ExplorerProps {
     folders: [],
     editorGroups: [{ id: "group-1", tabs: [{ path: "note.md" }], activeTab: "note.md", size: 1 }],
     activeEditorGroup: "group-1",
-    dirtyPaths: new Set(),
     shareView: null,
-    recoveryPaths: new Set(),
     expandedFolders: [],
     pinned: [],
-    openEditorsHeight: 200,
-    onOpenEditorsHeightChange: vi.fn(),
     newFolderRequest: null,
     onNewPage: vi.fn(),
     onOpenFile: vi.fn(),
     onActivateTab: vi.fn(),
-    onCloseTab: vi.fn(),
-    onCloseAllTabs: vi.fn(),
     onCollapseFolders: vi.fn(),
     onSetFolderExpanded: vi.fn(),
     onToggleFolder: vi.fn(),
@@ -219,8 +211,6 @@ describe("changing files where this person can't", () => {
     within(screen.getByTestId("file-tree"))
       .getAllByTestId("tree-row")
       .find((row) => row.dataset.path === path)!;
-  const homeRowOf = (key: string) =>
-    document.querySelector<HTMLElement>(`[data-home-key="${key}"]`)!;
   const osFiles = () => ({
     dropEffect: "copy",
     effectAllowed: "all",
@@ -282,16 +272,6 @@ describe("changing files where this person can't", () => {
     } finally {
       vi.unstubAllGlobals();
     }
-  });
-
-  it("opens no rename, delete or drag from Home's rows either", () => {
-    render(<Explorer {...explorerProps({ mode: "home", shareView: joined, changes: false })} />);
-    act(() => homeRowOf("pages:note.md").focus());
-    fireEvent.keyDown(homeRowOf("pages:note.md"), { key: "F2" });
-    expect(screen.queryByTestId("tree-edit-input")).toBeNull();
-    fireEvent.keyDown(homeRowOf("pages:note.md"), { key: "Delete" });
-    expect(screen.queryByTestId("delete-confirm")).toBeNull();
-    expect(homeRowOf("pages:note.md").getAttribute("draggable")).toBeNull();
   });
 
   it("keeps rename, delete and drag at Edit", async () => {

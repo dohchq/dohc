@@ -118,10 +118,7 @@
       "raw-duration": 4
     },
     "apps/desktop/src/renderer/workbench/Explorer.tsx": {
-      "raw-duration": 2
-    },
-    "apps/desktop/src/renderer/workbench/ExplorerHome.tsx": {
-      "raw-duration": 3
+      "raw-duration": 1
     },
     "apps/desktop/src/renderer/workbench/GraphSettings.tsx": {
       "raw-duration": 1

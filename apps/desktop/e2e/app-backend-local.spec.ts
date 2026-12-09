@@ -9,9 +9,10 @@ import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  openExplorerHome,
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
+  openExplorerView,
+  explorerAppRow,
 } from "./helpers/workspace";
 
 const publish = (page: Page, request: OwnerAppPublicationRequest) =>
@@ -241,10 +242,8 @@ test("@app-backend-local personal control tower stages via CLI, approves from on
       stagedReply.stage.stageId,
     ]);
 
-    await openExplorerHome(desktop.page);
-    const row = desktop.page.locator(
-      '[data-testid="sites-row"][data-root="personal-control-tower"]',
-    );
+    await openExplorerView(desktop.page);
+    const row = explorerAppRow(desktop.page, "personal-control-tower");
     await expect(row).toBeVisible({ timeout: 20_000 });
     await row.click();
     await expect(desktop.page.getByTestId("app-view-unapproved")).toBeVisible({ timeout: 20_000 });

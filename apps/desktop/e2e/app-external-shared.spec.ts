@@ -3,7 +3,7 @@ import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { activityPin, settingsNavPin, settingsSectionPin } from "../src/testPins";
+import { settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
@@ -16,13 +16,15 @@ import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  openExplorerHome,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
+  openSettings,
+  openExplorerView,
+  explorerAppRow,
 } from "./helpers/workspace";
 
 const SECRET = "phx_e2e_shared_outside_call_secret_9191";
@@ -155,7 +157,7 @@ test("@app-external-shared a share-link visitor runs the app's approved outside 
     await openWorkspaceFromFirstRun(page, workspace);
     await waitForWorkspaceFile(page, workspaceId, "stats/app.publish.json");
 
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("secrets")).click();
     const secrets = page.getByTestId(settingsSectionPin("secrets"));
     await secrets.getByTestId("workspace-secrets-add").click();
@@ -168,8 +170,8 @@ test("@app-external-shared a share-link visitor runs the app's approved outside 
     await page.keyboard.press("Escape");
 
     const review = async () => {
-      await openExplorerHome(page);
-      await page.locator('[data-testid="sites-row"][data-root="stats"]').click();
+      await openExplorerView(page);
+      await explorerAppRow(page, "stats").click();
       await page
         .getByTestId("site-preview-page")
         .getByRole("button", { name: "Review and open app", exact: true })

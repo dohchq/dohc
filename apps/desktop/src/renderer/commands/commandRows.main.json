@@ -61,6 +61,10 @@
       "label": "Close tab"
     },
     {
+      "id": "close-all-tabs",
+      "label": "Close all tabs"
+    },
+    {
       "id": "reopen-closed-tab",
       "label": "Reopen closed tab"
     },
@@ -94,19 +98,23 @@
     },
     {
       "id": "show-chats",
-      "label": "Show Chats"
+      "label": "Open Chats"
     },
     {
       "id": "show-search",
-      "label": "Show Search"
+      "label": "Search in workspace"
     },
     {
       "id": "show-graph",
-      "label": "Show Graph"
+      "label": "Open Graph"
     },
     {
       "id": "show-history",
-      "label": "Show History"
+      "label": "Open History"
+    },
+    {
+      "id": "show-sharing",
+      "label": "Open Sharing"
     },
     {
       "id": "workspace-apps",
@@ -122,7 +130,7 @@
     },
     {
       "id": "show-app-view:apps%2FTrip%20planner",
-      "label": "Show Trip planner"
+      "label": "Open Trip planner"
     },
     {
       "id": "connect-cloud",

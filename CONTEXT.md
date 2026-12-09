@@ -5,7 +5,7 @@ Canonical names for the UI, docs, and code. Use the canonical term rather than i
 | Term | Meaning | Avoid |
 | --- | --- | --- |
 | **Workspace** | One folder on disk managed by dohc (files, pages, Collections, chats, apps, shares, history). | calling dohc itself a workspace |
-| **Files** | Side panel view of a workspace: Home, where the workspace starts, and All files, its folder tree. | Explorer (in UI), file browser |
+| **Files** | The workspace tree in the unified left sidebar, with inline Search. | Explorer (in UI), file browser |
 | **dohc Drive** | Optional managed sync and sharing service. | dohc Cloud |
 | **Self-hosted server** | User-operated dohc sync and sharing server. | self-hosted Drive |
 | **Server connection / Server account** | Device connection or identity scoped to one server. | Drive connection (self-hosted), global account |

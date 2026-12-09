@@ -1,4 +1,4 @@
-import { fileDisplayName, fileKindForPath, HTML_FILE_KIND } from "@dohc/workspace-contracts/kinds";
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import type { SitePackageInfo, WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { basenameOf, dirnameOf } from "../path";
 import { tabMark, type TabMark } from "./tabGlyph";
@@ -7,51 +7,33 @@ import {
   parseTab,
   siteTabPath,
   transactionalCollectionTabPath,
-  type CollectionsGroupBy,
 } from "./workbenchState";
 
-// The Explorer's Home: the workspace grouped by what each thing is, over the
-// same listing the Files tree shows. Nothing here reads a file's contents;
-// a page's name is its file name, which dohc takes from the title a person
-// gave it when the page was made.
-
-export type HomeSectionId =
-  | "pinned"
-  | "pages"
-  | "sketches"
-  | "visuals"
-  | "collections"
-  | "apps"
-  | "other";
+// The sidebar's Pinned and Collections rows, over the same listing the
+// workspace tree shows. Nothing here reads a file's contents.
 
 export type HomeGlyph = TabMark | { glyph: "folder"; open: boolean };
 
 export type HomeRowModel = {
-  // Unique across Home. The same page can be pinned and in Pages.
+  // Unique across the sidebar. The same Collection can be pinned and listed.
   key: string;
-  section: HomeSectionId;
-  parentKey: string;
-  // 1 directly under the section heading.
-  depth: number;
   label: string;
   glyph?: HomeGlyph;
-  // What a click opens: a workspace path or a tab path. A Pages folder or
-  // Collection group opens nothing; it folds.
+  // What a click opens: a workspace path or a tab path. A pinned folder opens
+  // nothing.
   open: string | null;
+  // A pinned row's pin, as canonicalPinKey spells it. Unpinning removes it
+  // from both places a pin can be kept.
+  pin?: string;
   // The workspace path whose Explorer menu this row shows, its kind, and
-  // whether the row is a folder-backed Home object (App, Collection, or
-  // pinned folder) rather than an expandable Pages folder.
+  // whether the row is a folder-backed object (App, Collection, or folder).
   menu: {
     path: string;
     kind: "file" | "folder";
     object?: true;
     dataCollection?: { datasetId: string; datasetPath: string; tableId: string };
   } | null;
-  // Pages folders and Collection groups fold; everything else is a leaf.
-  folder: boolean;
-  expanded: boolean;
-  groupId?: string;
-  // Muted text at the end of the row, such as a sketch's or an Other file's folder.
+  // Muted text at the end of the row, such as "Archived".
   detail?: string;
   // Why the row cannot open, as the sentence that says what to fix. It is the
   // row's tooltip and description.
@@ -74,208 +56,77 @@ export type DataCollection = {
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-// Folders whose contents belong to something else: a Collection's documents
-// are its records, and an app's files are its source.
-function ownedBy(path: string, owners: ReadonlySet<string>): boolean {
-  if (owners.size === 0) return false;
-  for (let end = path.indexOf("/"); end !== -1; end = path.indexOf("/", end + 1)) {
-    if (owners.has(path.slice(0, end))) return true;
-  }
-  return owners.has(path);
-}
-
-export const FILES_SHOWN = 20;
-
-export type FirstFiles = { shown: WorkspaceFileEntry[]; count: number };
-
-export type HomeKinds = {
-  pages: WorkspaceFileEntry[];
-  sketches: FirstFiles;
-  visuals: FirstFiles;
-  others: FirstFiles;
-};
-
-const compareByName = (a: WorkspaceFileEntry, b: WorkspaceFileEntry) =>
-  collator.compare(basenameOf(a.path), basenameOf(b.path)) || collator.compare(a.path, b.path);
-
-function keepFirst(list: FirstFiles, file: WorkspaceFileEntry): void {
-  list.count += 1;
-  const { shown } = list;
-  if (shown.length === FILES_SHOWN && compareByName(file, shown[FILES_SHOWN - 1]!) >= 0) return;
-  let at = shown.length;
-  while (at > 0 && compareByName(file, shown[at - 1]!) < 0) at -= 1;
-  shown.splice(at, 0, file);
-  if (shown.length > FILES_SHOWN) shown.pop();
-}
-
-function inHiddenFolder(path: string): boolean {
-  const slash = path.lastIndexOf("/");
-  if (slash === -1) return false;
-  return path
-    .slice(0, slash)
-    .split("/")
-    .some((segment) => segment.startsWith("."));
-}
-
-const TABLE_VIEWS_PATH =
-  /^collection-views\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/i;
-
-// One pass over the listing. A dataset's folder holds its dataset.json, except
-// one in `unclaimed`, whose dataset.json names no Collection on this computer.
-// Drawings and other files are never sorted whole: Home shows only the first few.
-export function classifyFiles(
-  files: readonly WorkspaceFileEntry[],
-  collectionFolders: ReadonlySet<string>,
-  appFolders: ReadonlySet<string>,
-  unclaimed: ReadonlySet<string>,
-): HomeKinds {
-  const owners = new Set([...collectionFolders, ...appFolders]);
-  // An app at the workspace root owns its HTML, not the workspace's pages.
-  const rootApp = appFolders.has(".") || appFolders.has("");
-  for (const file of files) {
-    if (basenameOf(file.path) === "dataset.json" && !unclaimed.has(dirnameOf(file.path)))
-      owners.add(dirnameOf(file.path));
-  }
-  const pages: WorkspaceFileEntry[] = [];
-  const sketches: FirstFiles = { shown: [], count: 0 };
-  const visuals: FirstFiles = { shown: [], count: 0 };
-  const others: FirstFiles = { shown: [], count: 0 };
-  for (const file of files) {
-    if (ownedBy(file.path, owners) || inHiddenFolder(file.path)) continue;
-    if (file.kind === "file" && TABLE_VIEWS_PATH.test(file.path)) continue;
-    const kind = file.kind === "file" ? fileKindForPath(file.path).displayKind : null;
-    if (kind === "markdown") pages.push(file);
-    else if (kind === "drawing") keepFirst(sketches, file);
-    else if (file.kind === "file" && fileKindForPath(file.path) === HTML_FILE_KIND)
-      keepFirst(rootApp ? others : visuals, file);
-    else keepFirst(others, file);
-  }
-  return { pages, sketches, visuals, others };
-}
-
-type PageFolder = { path: string; folders: Map<string, PageFolder>; pages: WorkspaceFileEntry[] };
-
-// The folders that hold pages, nested as the person made them. A folder
-// with no page anywhere under it does not appear.
-export function pageTree(pages: readonly WorkspaceFileEntry[]): PageFolder {
-  const root: PageFolder = { path: "", folders: new Map(), pages: [] };
-  for (const page of pages) {
-    let cursor = root;
-    const segments = page.path.split("/");
-    for (let index = 0; index < segments.length - 1; index += 1) {
-      const name = segments[index]!;
-      let next = cursor.folders.get(name);
-      if (!next) {
-        next = { path: segments.slice(0, index + 1).join("/"), folders: new Map(), pages: [] };
-        cursor.folders.set(name, next);
-      }
-      cursor = next;
-    }
-    cursor.pages.push(page);
-  }
-  return root;
-}
-
-// The Pages rows a person can see: folders first, then pages, each sorted
-// by the name the row shows.
-export function pageRows(tree: PageFolder, expanded: ReadonlySet<string>): HomeRowModel[] {
-  const out: HomeRowModel[] = [];
-  const walk = (folder: PageFolder, depth: number, parentKey: string) => {
-    const folders = [...folder.folders.entries()].sort(([a], [b]) => collator.compare(a, b));
-    for (const [name, child] of folders) {
-      const open = expanded.has(child.path);
-      const key = `pages:${child.path}/`;
-      out.push({
-        key,
-        section: "pages",
-        parentKey,
-        depth,
-        label: name,
-        glyph: { glyph: "folder", open },
-        open: null,
-        menu: { path: child.path, kind: "folder" },
-        folder: true,
-        expanded: open,
-      });
-      if (open) walk(child, depth + 1, key);
-    }
-    const pages = folder.pages
-      .map((page) => ({ page, title: fileDisplayName(page.path) }))
-      .sort(
-        (a, b) => collator.compare(a.title, b.title) || collator.compare(a.page.path, b.page.path),
-      );
-    for (const { page, title } of pages) {
-      out.push({
-        key: `pages:${page.path}`,
-        section: "pages",
-        parentKey,
-        depth,
-        label: title,
-        glyph: { glyph: "markdown", icon: page.icon },
-        open: page.path,
-        menu: { path: page.path, kind: "file" },
-        folder: false,
-        expanded: false,
-      });
-    }
-  };
-  walk(tree, 1, "pages");
-  return out;
-}
-
-// A Sketches, Visuals or Other files row: the file's name, then its folder.
-export function fileRows(
-  section: "sketches" | "visuals" | "other",
-  files: readonly WorkspaceFileEntry[],
-  lookup: ReadonlyMap<string, WorkspaceFileEntry>,
-): HomeRowModel[] {
-  return files.map((file) => ({
-    key: `${section}:${file.path}`,
-    section,
-    parentKey: section,
-    depth: 1,
-    label: fileDisplayName(file.path),
-    glyph: tabMark(file.path, lookup),
-    open: file.path,
-    menu: { path: file.path, kind: "file" },
-    folder: false,
-    expanded: false,
-    ...(dirnameOf(file.path) ? { detail: dirnameOf(file.path) } : {}),
-  }));
-}
-
 export type HomeLookup = {
   files: ReadonlyMap<string, WorkspaceFileEntry>;
   folders: ReadonlySet<string>;
   collectionFolders: ReadonlySet<string>;
   collectionIcons?: ReadonlyMap<string, string>;
-  apps: ReadonlyMap<string, Pick<SitePackageInfo, "title" | "icon">>;
+  apps: ReadonlyMap<string, Pick<SitePackageInfo, "title" | "icon"> & { missing?: boolean }>;
   dataCollections: readonly DataCollection[];
 };
 
+/**
+ * The App a pin names: an App tab's root, or a folder `isAppRoot` says holds
+ * an App. Apps are pinned in the settings file by root and in the workspace's
+ * pins by tab, so this is what tells the two apart from other pins.
+ */
+export function appRootFromPin(
+  pin: string,
+  isAppRoot: (path: string) => boolean = () => false,
+): string | null {
+  const tab = parseTab(pin);
+  if (tab.kind === "site") return tab.siteRoot;
+  return tab.kind === "file" && isAppRoot(pin) ? pin : null;
+}
+
+/** One spelling per pinned thing: an App's tab, or the pin itself. */
+export function canonicalPinKey(
+  pin: string,
+  isAppRoot: (path: string) => boolean = () => false,
+): string {
+  const root = appRootFromPin(pin, isAppRoot);
+  return root === null ? pin : siteTabPath(root);
+}
+
+function appPinnedRow(
+  base: Omit<HomeRowModel, "label" | "glyph" | "open" | "menu">,
+  root: string,
+  app: Pick<SitePackageInfo, "title" | "icon"> & { missing?: boolean },
+  openPath: string,
+): HomeRowModel {
+  if (app.missing) {
+    return {
+      ...base,
+      label: app.title,
+      glyph: { glyph: "app", icon: app.icon },
+      open: null,
+      menu: null,
+      detail: "Missing",
+      unavailable: "This app's folder is no longer in the workspace.",
+    };
+  }
+  return {
+    ...base,
+    label: app.title,
+    glyph: { glyph: "app", icon: app.icon },
+    open: openPath,
+    menu: { path: root, kind: "folder", object: true },
+  };
+}
+
 // The row a workspace path or tab path stands for in Pinned, or null when the
 // workspace no longer has it.
-function pinnedRow(path: string, lookup: HomeLookup): HomeRowModel | null {
+function pinnedRow(path: string, pin: string, lookup: HomeLookup): HomeRowModel | null {
   const base = {
-    key: `pinned:${path}`,
-    section: "pinned" as const,
-    parentKey: "pinned",
-    depth: 1,
-    folder: false,
-    expanded: false,
+    key: `pinned:${pin}`,
+    pin,
   };
   const tab = parseTab(path);
   if (tab.kind === "site") {
     const root = tab.siteRoot;
     const app = root === null ? undefined : lookup.apps.get(root);
     if (root === null || !app) return null;
-    return {
-      ...base,
-      label: app.title,
-      glyph: { glyph: "app", icon: app.icon },
-      open: path,
-      menu: { path: root, kind: "folder", object: true },
-    };
+    return appPinnedRow(base, root, app, path);
   }
   if (tab.kind === "collection") {
     const folder = tab.collectionPath;
@@ -306,15 +157,7 @@ function pinnedRow(path: string, lookup: HomeLookup): HomeRowModel | null {
   if (tab.kind !== "file") return null;
   // A pin names an app or a Collection by its folder.
   const app = lookup.apps.get(path);
-  if (app) {
-    return {
-      ...base,
-      label: app.title,
-      glyph: { glyph: "app", icon: app.icon },
-      open: siteTabPath(path),
-      menu: { path, kind: "folder", object: true },
-    };
-  }
+  if (app) return appPinnedRow(base, path, app, siteTabPath(path));
   if (lookup.collectionFolders.has(path))
     return collectionRow(
       base,
@@ -367,8 +210,9 @@ function collectionRow(
   };
 }
 
-// Pinned apps first, in pin order, then everything else pinned. An app
-// pinned both ways shows once.
+// Pinned apps first, in pin order, then everything else pinned. An App pinned
+// both by its root and by its tab shows once. A pinned App shows only once
+// the Apps read knows it, never as a plain folder.
 export function pinnedRows(
   pinnedApps: readonly string[],
   pinned: readonly string[],
@@ -376,18 +220,22 @@ export function pinnedRows(
 ): HomeRowModel[] {
   const seen = new Set<string>();
   const out: HomeRowModel[] = [];
-  for (const path of [...pinnedApps, ...pinned]) {
-    if (seen.has(path)) continue;
-    seen.add(path);
-    const row = pinnedRow(path, lookup);
+  const isAppRoot = (path: string) => lookup.apps.has(path);
+  for (const [path, pin] of [
+    ...pinnedApps.map((root) => [siteTabPath(root), siteTabPath(root)] as const),
+    ...pinned.map((path) => [path, canonicalPinKey(path, isAppRoot)] as const),
+  ]) {
+    if (seen.has(pin)) continue;
+    seen.add(pin);
+    const row = pinnedRow(path, pin, lookup);
     if (row) out.push(row);
   }
   return out;
 }
 
 // A Collection that can't open shows its cause in place of its detail. One
-// whose dataset.json files are in this workspace shows them in Files.
-function unavailableWords(
+// whose dataset.json files are in this workspace shows them in the tree.
+export function unavailableWords(
   entry: DataCollection,
 ): Pick<HomeRowModel, "detail" | "unavailable" | "fix"> {
   const fix = entry.datasetPaths ?? [];
@@ -419,37 +267,35 @@ type CollectionGroupingApp = Pick<
   "root" | "title" | "icon" | "authority" | "declaredCollections"
 >;
 
-type CollectionGrouping = {
-  groupBy: CollectionsGroupBy;
-  apps: readonly CollectionGroupingApp[];
-  collapsedGroups: ReadonlySet<string>;
+type PartitionedCollections = {
+  byApp: ReadonlyMap<string, readonly HomeRowModel[]>;
+  standalone: readonly HomeRowModel[];
 };
 
 type CollectionItem = {
   path: string | null;
   kind: "dataset" | "folder";
-  toRow: (parentKey: string, depth: number, keyPrefix: string) => HomeRowModel;
+  toRow: (keyPrefix: string) => HomeRowModel;
 };
 
-export function collectionRows(
+// Partitions workspace Collections into those owned by an App (shown inside
+// that App's accordion card) and standalone Collections (shown in Files, or
+// in the fallback strip when they have no single folder row).
+export function partitionCollectionsByApp(
   data: readonly DataCollection[],
   collectionFolders: ReadonlySet<string>,
-  grouping?: CollectionGrouping,
-  collectionIcons?: ReadonlyMap<string, string>,
-): HomeRowModel[] {
-  const leaf = (parentKey: string, depth: number) => ({
-    section: "collections" as const,
-    parentKey,
-    depth,
-    folder: false,
-    expanded: false,
-  });
+  apps: readonly CollectionGroupingApp[],
+  options?: {
+    includeShareApps?: boolean;
+    collectionIcons?: ReadonlyMap<string, string>;
+  },
+): PartitionedCollections {
+  const collectionIcons = options?.collectionIcons;
   const items: CollectionItem[] = [
     ...data.map((entry): CollectionItem => ({
       kind: "dataset",
       path: entry.datasetPath,
-      toRow: (parentKey, depth, keyPrefix) => ({
-        ...leaf(parentKey, depth),
+      toRow: (keyPrefix) => ({
         key: `${keyPrefix}${entry.datasetId}:${entry.tableId}`,
         label: entry.name,
         glyph: { glyph: "collection", icon: entry.icon },
@@ -477,19 +323,20 @@ export function collectionRows(
       .map((folder): CollectionItem => ({
         kind: "folder",
         path: folder,
-        toRow: (parentKey, depth, keyPrefix) =>
-          collectionRow(
-            { ...leaf(parentKey, depth), key: `${keyPrefix}${folder}/` },
-            folder,
-            collectionIcons?.get(folder),
-          ),
+        toRow: (keyPrefix) =>
+          collectionRow({ key: `${keyPrefix}${folder}/` }, folder, collectionIcons?.get(folder)),
       })),
   ];
-  const flat = () => items.map((item) => item.toRow("collections", 1, "collections:"));
-  if (!grouping || grouping.groupBy !== "app" || items.length === 0) return flat();
+  const flat = (): PartitionedCollections => ({
+    byApp: new Map(),
+    standalone: items.map((item) => item.toRow("collections:")),
+  });
+  if (items.length === 0) return flat();
 
-  const workspaceApps = grouping.apps.filter((app) => app.authority.kind === "workspace");
-  if (workspaceApps.length === 0) return flat();
+  const matchingApps = options?.includeShareApps
+    ? apps
+    : apps.filter((app) => app.authority.kind === "workspace");
+  if (matchingApps.length === 0) return flat();
 
   const explicitApps = new Map<string, CollectionGroupingApp[]>();
   const index = (key: string, app: CollectionGroupingApp) => {
@@ -497,20 +344,21 @@ export function collectionRows(
     if (!list) explicitApps.set(key, [app]);
     else if (!list.some((existing) => existing.root === app.root)) list.push(app);
   };
-  for (const app of workspaceApps) {
+  for (const app of matchingApps) {
     for (const p of app.declaredCollections?.datasetPaths ?? []) index(`dataset:${p}`, app);
     for (const p of app.declaredCollections?.collectionPaths ?? []) index(`folder:${p}`, app);
   }
-  const nonRootApps = workspaceApps
+  const nonRootApps = matchingApps
     .filter((app) => app.root !== ".")
     .sort((a, b) => b.root.length - a.root.length);
 
-  const buckets = new Map<string, { app: CollectionGroupingApp; items: CollectionItem[] }>();
-  const unmatched: CollectionItem[] = [];
+  const byApp = new Map<string, HomeRowModel[]>();
+  const standalone: HomeRowModel[] = [];
   const put = (app: CollectionGroupingApp, item: CollectionItem) => {
-    const bucket = buckets.get(app.root);
-    if (bucket) bucket.items.push(item);
-    else buckets.set(app.root, { app, items: [item] });
+    const row = item.toRow(`collections:app:${app.root}:`);
+    const list = byApp.get(app.root);
+    if (list) list.push(row);
+    else byApp.set(app.root, [row]);
   };
   for (const item of items) {
     const matched = item.path === null ? undefined : explicitApps.get(`${item.kind}:${item.path}`);
@@ -522,45 +370,7 @@ export function collectionRows(
       ? nonRootApps.find((app) => item.path === app.root || item.path!.startsWith(`${app.root}/`))
       : undefined;
     if (colocated) put(colocated, item);
-    else unmatched.push(item);
+    else standalone.push(item.toRow("collections:"));
   }
-  if (buckets.size === 0) return flat();
-
-  const rows: HomeRowModel[] = [];
-  const pushGroup = (
-    groupId: string,
-    label: string,
-    groupItems: readonly CollectionItem[],
-    keyPrefix: string,
-    glyph?: HomeGlyph,
-  ) => {
-    const key = `collections:group:${groupId}`;
-    const open = !grouping.collapsedGroups.has(groupId);
-    rows.push({
-      key,
-      section: "collections",
-      parentKey: "collections",
-      depth: 1,
-      label,
-      ...(glyph ? { glyph } : {}),
-      open: null,
-      menu: null,
-      folder: true,
-      expanded: open,
-      groupId,
-    });
-    if (open) for (const item of groupItems) rows.push(item.toRow(key, 2, keyPrefix));
-  };
-  const sortedGroups = [...buckets.values()].sort(
-    (a, b) =>
-      collator.compare(a.app.title, b.app.title) || collator.compare(a.app.root, b.app.root),
-  );
-  for (const { app, items: groupItems } of sortedGroups) {
-    pushGroup(`app:${app.root}`, app.title, groupItems, `collections:app:${app.root}:`, {
-      glyph: "app",
-      icon: app.icon,
-    });
-  }
-  if (unmatched.length > 0) pushGroup("other", "Other", unmatched, "collections:other:");
-  return rows;
+  return { byApp, standalone };
 }

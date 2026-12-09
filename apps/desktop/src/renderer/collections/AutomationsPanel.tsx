@@ -30,6 +30,7 @@ import { EmptyState, IconButton, SecondaryButton } from "../ui/controls";
 import { MoreMenu } from "../ui/MoreMenu";
 import { useRequestSequence } from "../useRequestSequence";
 import { useNarrowPanelOverlay } from "./useNarrowPanelOverlay";
+import { useSidePanelHidden } from "./sidePanelHidden";
 import { AutomationBuilder } from "./AutomationBuilder";
 import { AutomationRuns } from "./AutomationRuns";
 import { newAutomation, type AutomationTable } from "./automationDraft";
@@ -147,9 +148,11 @@ const AUTOMATIONS_PANEL_WIDTH = 320;
 export function AutomationsNote(props: { children?: ReactNode; onClose: () => void }) {
   const panel = useRef<HTMLElement | null>(null);
   const over = useNarrowPanelOverlay(panel, AUTOMATIONS_PANEL_WIDTH);
+  const hidden = useSidePanelHidden();
   return (
     <aside
       ref={panel}
+      hidden={hidden || undefined}
       data-testid="collection-automations-panel"
       aria-label="Automations"
       aria-busy={props.children === undefined}
@@ -651,6 +654,7 @@ function OwnerAutomationsPanel(props: {
   const { workspaceId, collectionPath, table, onError, onNotice } = props;
   const panel = useRef<HTMLElement | null>(null);
   const over = useNarrowPanelOverlay(panel, AUTOMATIONS_PANEL_WIDTH);
+  const hidden = useSidePanelHidden();
   const { file, holdsUnreadable, version, reload: load } = props.automations;
   const nextRuns = useNextRuns(file);
   const fileRef = useRef(file);
@@ -1165,6 +1169,7 @@ function OwnerAutomationsPanel(props: {
   return (
     <aside
       ref={panel}
+      hidden={hidden || undefined}
       data-testid="collection-automations-panel"
       aria-label="Automations"
       className={`flex w-80 shrink-0 flex-col border-l border-line bg-panel ${over ? "dohc-popover absolute inset-y-0 right-0 z-20" : "relative"}`}

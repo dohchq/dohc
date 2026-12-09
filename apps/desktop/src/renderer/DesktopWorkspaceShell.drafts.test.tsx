@@ -137,13 +137,7 @@ describe("workspace switch admission", () => {
   describe("saved tabs after a failed read", () => {
     const refused = () => new Error("dohc has not finished opening this workspace.");
     const notices = () => screen.getByTestId("notice-center-toggle").getAttribute("aria-label");
-    // With no saved layout read, the Explorer opens on Home, as a new workspace does.
-    const showFiles = async (user: ReturnType<typeof userEvent.setup>) => {
-      const files = await screen.findByTestId("explorer-mode-files");
-      if (files.getAttribute("aria-selected") !== "true") await user.click(files);
-    };
     const openFile = async (user: ReturnType<typeof userEvent.setup>, path: string) => {
-      await showFiles(user);
       await user.click(
         (await screen.findAllByTestId("tree-row")).find((row) => row.dataset.path === path)!,
       );
@@ -283,14 +277,14 @@ describe("workspace switch admission", () => {
 
     act(() => bridge.emitMenuCommand("show-chats"));
     act(() => bridge.emitMenuCommand("close-tab"));
-    expect(screen.getByTestId("activity-chats").getAttribute("aria-current")).toBeNull();
+    expect(screen.queryByTestId("tab-dohc://chats")).toBeNull();
 
     await act(async () => {
       stored.resolve(STORED_STATE);
       await stored.promise;
     });
     expect(await screen.findByTestId("tab-b.md")).toBeTruthy();
-    expect(screen.getByTestId("activity-chats").getAttribute("aria-current")).toBe("page");
+    expect(await screen.findByTestId("tab-dohc://chats")).toBeTruthy();
   });
 
   it("forgets a command chosen under the cover when that open fails", async () => {
@@ -311,7 +305,7 @@ describe("workspace switch admission", () => {
       await stored.promise;
     });
     expect(await screen.findByTestId("tab-b.md")).toBeTruthy();
-    expect(screen.getByTestId("activity-chats").getAttribute("aria-current")).toBeNull();
+    expect(screen.queryByTestId("tab-dohc://chats")).toBeNull();
   });
 
   it("forgets a command chosen under the cover when the saved layout read fails", async () => {
@@ -326,7 +320,7 @@ describe("workspace switch admission", () => {
       await stored.promise.catch(() => undefined);
     });
     await waitFor(() => expect(screen.queryByTestId("workspace-preparing")).toBeNull());
-    expect(screen.getByTestId("activity-chats").getAttribute("aria-current")).toBeNull();
+    expect(screen.queryByTestId("tab-dohc://chats")).toBeNull();
   });
 
   describe("after the selection moves on", () => {
@@ -809,13 +803,80 @@ describe("dirty tab close boundaries", () => {
     expect((await screen.findByTestId("workspace-shell-error")).textContent).toContain("disk full");
   });
 
+  it("does not open a second editor beside when flushing a dirty file fails", async () => {
+    const bridge = makeBridge(
+      Promise.resolve({ ...storedStateWithTabs(["a.md"]), pinned: ["a.md"] }),
+    );
+    bridge.writeWorkspaceText = vi.fn(async () => {
+      throw new Error("disk full");
+    });
+    const { user, editor } = await openDirtyMarkdown(bridge);
+
+    const pinnedRow = within(screen.getByTestId("sidebar-pinned")).getByTestId(
+      "sidebar-pinned-row",
+    );
+    fireEvent.contextMenu(pinnedRow);
+    await user.click(await screen.findByTestId("sidebar-pinned-open-beside"));
+
+    await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalled());
+    expect(screen.getAllByRole("region", { name: /^Editor group / })).toHaveLength(1);
+    expect(editor.isConnected).toBe(true);
+    expect((await screen.findByTestId("workspace-shell-error")).textContent).toContain(
+      "dohc could not save this file, so dohc did not open it beside.",
+    );
+  });
+
+  it("targets the original group and keeps newer focus when Open beside waits for a slow save", async () => {
+    const save = deferred<{ status: "written"; contentHash: string }>();
+    const bridge = makeBridge(
+      Promise.resolve({
+        ...STORED_STATE,
+        pinned: ["a.md"],
+        editorGroups: [
+          { id: "left", tabs: ["a.md"], activeTab: "a.md", size: 0.5 },
+          { id: "right", tabs: ["b.md"], activeTab: "b.md", size: 0.5 },
+        ],
+        activeEditorGroup: "left",
+      }),
+    );
+    bridge.writeWorkspaceText = vi.fn(() => save.promise);
+    const user = userEvent.setup();
+    renderShell(bridge);
+
+    await screen.findByTestId("tab-a.md");
+    const left = screen.getByRole("region", { name: "Editor group 1" });
+    const right = screen.getByRole("region", { name: "Editor group 2" });
+    await user.type(await enterMarkdownSource(user, left), "Left draft");
+
+    const pinnedRow = within(screen.getByTestId("sidebar-pinned")).getByTestId(
+      "sidebar-pinned-row",
+    );
+    fireEvent.contextMenu(pinnedRow);
+    await user.click(await screen.findByTestId("sidebar-pinned-open-beside"));
+    await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalled());
+
+    // Focus moves to the right group while the left draft's save is still in flight.
+    await user.click(within(right).getByTestId("tab-b.md"));
+
+    await act(async () => {
+      save.resolve({ status: "written", contentHash: "b".repeat(64) });
+      await save.promise;
+    });
+
+    await waitFor(() => expect(within(right).getByTestId("tab-a.md")).toBeTruthy());
+    expect(within(right).getByTestId("tab-b.md").dataset.active).toBe("true");
+    expect(within(right).getByTestId("tab-a.md").dataset.active).toBeUndefined();
+    expect(screen.getAllByRole("region", { name: /^Editor group / })).toHaveLength(2);
+  });
+
   it("does not close a tab reopened while close-all waits", async () => {
     const save = deferred<{ status: "written"; contentHash: string }>();
     const bridge = makeBridge(Promise.resolve(storedStateWithTabs(["a.md", "b.md"], "a.md")));
     bridge.writeWorkspaceText = vi.fn(() => save.promise);
     const { user } = await openDirtyMarkdown(bridge);
 
-    await user.click(screen.getByRole("button", { name: "Close all editors" }));
+    await user.keyboard("{Control>}k{/Control}");
+    await user.click(await screen.findByText("Close all tabs"));
     await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalled());
 
     fireEvent.click(
@@ -883,7 +944,8 @@ describe("dirty tab close boundaries", () => {
     await user.type(await enterMarkdownSource(user, left), "Left draft");
     await user.type(await enterMarkdownSource(user, right), "Right draft");
 
-    await user.click(screen.getByRole("button", { name: "Close all editors" }));
+    await user.keyboard("{Control>}k{/Control}");
+    await user.click(await screen.findByText("Close all tabs"));
     await waitFor(() => expect(heldPath).not.toBeNull());
     await waitFor(() => expect(savingEditors()).toHaveLength(1));
 

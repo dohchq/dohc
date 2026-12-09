@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { access, readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
-import { activityPin, settingsNavPin } from "../src/testPins";
+import { settingsNavPin } from "../src/testPins";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { claimRelayWorkspace, relayJson } from "./helpers/relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
@@ -13,6 +13,8 @@ import {
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
   writeWorkspaceFiles,
+  openSettings,
+  openSharingView,
 } from "./helpers/workspace";
 
 // A rule that hides a folder from members rebuilds a member's joined copy:
@@ -128,7 +130,7 @@ test("@two-client a rule that hides a folder rebuilds a member's copy without it
     await openWorkspaceFromFirstRun(page, ownerTemp);
 
     // The owner invites Sam, who has an account, so Sam joins at once.
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("general")).click();
     await page.getByTestId(settingsNavPin("members")).click();
     const members = page.getByTestId("settings-members-page");
@@ -169,7 +171,7 @@ test("@two-client a rule that hides a folder rebuilds a member's copy without it
     member = await launchDesktopApp({ workspace: memberTemp, env: syncEnv });
     const mine = member.page;
     await openWorkspaceFromFirstRun(mine, memberTemp);
-    await mine.getByTestId(activityPin("sharing")).click();
+    await openSharingView(mine);
     await mine.getByTestId("sharing-lane-received").click();
     const received = mine.getByTestId("sharing-received-row").filter({ hasText: workspaceName });
     await expect(received.getByTestId("sharing-row-who")).toContainText("·", { timeout: 60_000 });

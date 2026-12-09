@@ -1,4 +1,4 @@
-import { activityPin, settingsNavPin, editorTabTestId } from "../src/testPins";
+import { settingsNavPin, editorTabTestId } from "../src/testPins";
 import { expect, test } from "@playwright/test";
 import { sendCliRequest } from "@dohc/cli/client";
 import { CLI_PROTOCOL_VERSION } from "@dohc/cli/protocol";
@@ -23,9 +23,10 @@ import {
   createTempWorkspace,
   explorerRow,
   openChatsView,
-  openExplorerHome,
   openWorkspaceFromFirstRun,
   showExplorerFiles,
+  openSettings,
+  openExplorerView,
 } from "./helpers/workspace";
 
 test("@dataset-collection owner creates a Collection and form, submits, edits, and undoes from history after restart", async ({
@@ -229,7 +230,7 @@ test("@dataset-collection owner changes fields, archives, restores, and exports 
     await expect(collection.getByRole("menu")).toHaveCount(0);
     await page.emulateMedia({ reducedMotion: "reduce" });
     for (const theme of ["light", "dark"] as const) {
-      await page.getByTestId(activityPin("settings")).click();
+      await openSettings(page);
       await page.getByTestId(settingsNavPin("appearance")).click();
       await page
         .getByRole("radiogroup", { name: "Theme" })
@@ -380,9 +381,10 @@ test("@dataset-collection a deleted Collection leaves every list, and its files 
     const folder = dirname(dataset.datasetPath);
     expect(folder).not.toBe(".");
     expect(await cliListed()).toContain(dataset.datasetId);
-    const home = page.getByTestId("explorer-home").getByRole("region", { name: "Collections" });
-    await openExplorerHome(page);
-    await expect(home.getByText("Registration", { exact: true })).toBeVisible();
+    const row = explorerRow(page, folder);
+    await openExplorerView(page);
+    await expect(row).toHaveAttribute("data-collection", "true");
+    await expect(row).toContainText("Registration");
 
     const saved = new Map<string, Buffer>();
     for (const entry of await readdir(join(workspace.rootPath, folder), {
@@ -396,11 +398,11 @@ test("@dataset-collection a deleted Collection leaves every list, and its files 
         );
     }
     await showExplorerFiles(page);
-    await explorerRow(page, folder).click();
-    await explorerRow(page, folder).press("Delete");
-    await expect(explorerRow(page, folder)).toHaveCount(0);
-    await openExplorerHome(page);
-    await expect(home.getByText("Registration", { exact: true })).toHaveCount(0);
+    await row.click();
+    await row.press("Delete");
+    await expect(row).toHaveCount(0);
+    await openExplorerView(page);
+    await expect(row).toHaveCount(0);
     await expect.poll(async () => (await listed()).length).toBe(0);
     const cliAfterDelete = await cliListed();
     expect(cliAfterDelete).toContain('"kind":"list"');
@@ -414,7 +416,8 @@ test("@dataset-collection a deleted Collection leaves every list, and its files 
     await expect
       .poll(async () => (await listed()).map((entry) => entry.datasetPath))
       .toEqual([dataset.datasetPath]);
-    await expect(home.getByText("Registration", { exact: true })).toBeVisible();
+    await expect(row).toHaveAttribute("data-collection", "true");
+    await expect(row).toContainText("Registration");
     expect(await cliListed()).toContain(dataset.datasetId);
     const operationId = dataset.operations.find(
       (operation) => operation.kind === "read",

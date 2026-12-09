@@ -76,6 +76,7 @@ describe("desktop user settings model", () => {
       profile: {},
       agents: {},
       allowDirectMessageTools: false,
+      chats: { openIn: "tab" },
       sidebar: DEFAULT_SIDEBAR_SETTINGS,
       privacy: DEFAULT_PRIVACY_SETTINGS,
       apps: DEFAULT_APPS_SETTINGS,
@@ -617,6 +618,36 @@ describe("desktop user settings store", () => {
     });
   });
 
+  it("reads where chats open and reports only invalid or unknown chat settings", async () => {
+    const root = await createTestScratch("dohc-user-settings-");
+    const path = join(root, USER_SETTINGS_FILE);
+    const settings = {
+      version: 2,
+      appearance: DEFAULT_USER_SETTINGS.appearance,
+      editor: DEFAULT_USER_SETTINGS.editor,
+    };
+
+    await writeFile(path, JSON.stringify(settings));
+    expect(await readUserSettingsFile(root)).toEqual({
+      settings: DEFAULT_USER_SETTINGS,
+      source: "stored",
+    });
+
+    await writeFile(path, JSON.stringify({ ...settings, chats: { openIn: "tab", width: 400 } }));
+    expect(await readUserSettingsFile(root)).toMatchObject({
+      settings: { chats: { openIn: "tab" } },
+      source: "stored",
+      ignored: [{ key: "chats.width", reason: "unknown" }],
+    });
+
+    await writeFile(path, JSON.stringify({ ...settings, chats: { openIn: "window" } }));
+    expect(await readUserSettingsFile(root)).toMatchObject({
+      settings: { chats: { openIn: "tab" } },
+      source: "stored",
+      ignored: [{ key: "chats.openIn", reason: "invalid" }],
+    });
+  });
+
   it("corrupt, unsupported, and oversized files recover to defaults", async () => {
     const corrupt = await createTestScratch("dohc-user-settings-");
     await writeFile(join(corrupt, USER_SETTINGS_FILE), "{not json");
@@ -1008,17 +1039,15 @@ describe("desktop user settings store", () => {
     expect(await readFile(path, "utf8")).toBe("{}");
   });
 
-  it("keeps sidebar order, hidden views, pins, and archived chats, and turns off only a list it cannot use", async () => {
+  it("keeps sidebar pins and chat preferences, and ignores only a list it cannot use", async () => {
     const root = await createTestScratch("dohc-user-settings-");
     const path = join(root, USER_SETTINGS_FILE);
     const pinned: DesktopUserSettings = {
       ...DEFAULT_USER_SETTINGS,
       sidebar: {
-        order: ["history", "explorer"],
-        hidden: ["graph", "search"],
         pinnedApps: { "ws-a": ["apps/trip"] },
         archivedChats: { "ws-a": ["channel-1"] },
-        hiddenChats: {},
+        hiddenChats: { "ws-a": ["removed-agent"] },
       },
     };
     await writeUserSettingsFile(root, pinned, DEFAULT_USER_SETTINGS);
@@ -1040,83 +1069,36 @@ describe("desktop user settings store", () => {
         { key: "sidebar.pinnedApps.Not A Workspace", reason: "invalid" },
       ],
     });
-
-    await writeFile(
-      path,
-      JSON.stringify({
-        sidebar: { order: ["files", "search"], hidden: [], pinnedApps: { "ws-a": ["report"] } },
-      }),
-    );
-    expect(await readUserSettingsFile(root)).toMatchObject({
-      settings: { sidebar: { order: [], hidden: [], pinnedApps: { "ws-a": ["report"] } } },
-      ignored: [{ key: "sidebar.order", reason: "invalid" }],
-    });
   });
 
-  it("keeps Chats in the sidebar order and hidden list", async () => {
+  it.each([
+    { order: ["chats", "history"], hidden: ["graph"] },
+    { order: { extra: ["chats"] }, hidden: 7 },
+  ])("keeps retired sidebar values on disk without warnings: %j", async (retired) => {
     const root = await createTestScratch("dohc-user-settings-");
-    const withChats: DesktopUserSettings = {
-      ...DEFAULT_USER_SETTINGS,
-      sidebar: {
-        order: ["chats", "explorer", "search", "graph", "history"],
-        hidden: ["chats"],
-        pinnedApps: {},
-        archivedChats: {},
-        hiddenChats: {},
-      },
-    };
-    await writeUserSettingsFile(root, withChats, DEFAULT_USER_SETTINGS);
+    const path = join(root, USER_SETTINGS_FILE);
+    const sidebar = { ...retired, pinnedApps: { "ws-a": ["apps/trip"] } };
+    const original = JSON.stringify({ version: 2, sidebar });
+    await writeFile(path, original);
+
     const read = await readUserSettingsFile(root);
-    expect(read.settings.sidebar).toEqual(withChats.sidebar);
-    expect(read.ignored ?? []).toEqual([]);
-  });
+    expect(read.settings.sidebar).toEqual({
+      ...DEFAULT_SIDEBAR_SETTINGS,
+      pinnedApps: sidebar.pinnedApps,
+    });
+    expect(read.ignored).toBeUndefined();
+    expect(read.warning).toBeUndefined();
+    expect(await readFile(path, "utf8")).toBe(original);
 
-  it("hides Graph by default for fresh and absent sidebar settings while keeping an explicit empty hidden list", async () => {
-    const freshRoot = await createTestScratch("dohc-user-settings-");
-    expect((await readUserSettingsFile(freshRoot)).settings.sidebar.hidden).toEqual(["graph"]);
-
-    const absentSidebarRoot = await createTestScratch("dohc-user-settings-");
-    await writeFile(
-      join(absentSidebarRoot, USER_SETTINGS_FILE),
-      JSON.stringify({
-        version: 2,
-        appearance: DEFAULT_USER_SETTINGS.appearance,
-        editor: DEFAULT_USER_SETTINGS.editor,
-      }),
+    const saved = await writeUserSettingsFile(
+      root,
+      { ...read.settings, appearance: { ...read.settings.appearance, themeMode: "dark" } },
+      read.settings,
     );
-    expect((await readUserSettingsFile(absentSidebarRoot)).settings.sidebar.hidden).toEqual([
-      "graph",
-    ]);
-
-    const partialSidebarRoot = await createTestScratch("dohc-user-settings-");
-    await writeFile(
-      join(partialSidebarRoot, USER_SETTINGS_FILE),
-      JSON.stringify({ sidebar: { pinnedApps: { "ws-a": ["apps/trip"] } } }),
-    );
-    expect((await readUserSettingsFile(partialSidebarRoot)).settings.sidebar.hidden).toEqual([
-      "graph",
-    ]);
-
-    const explicitShownRoot = await createTestScratch("dohc-user-settings-");
-    await writeFile(
-      join(explicitShownRoot, USER_SETTINGS_FILE),
-      JSON.stringify({
-        ...DEFAULT_USER_SETTINGS,
-        sidebar: { ...DEFAULT_SIDEBAR_SETTINGS, hidden: [] },
-      }),
-    );
-    expect((await readUserSettingsFile(explicitShownRoot)).settings.sidebar.hidden).toEqual([]);
-
-    const enabledRoot = await createTestScratch("dohc-user-settings-");
-    const withGraphShown: DesktopUserSettings = {
-      ...DEFAULT_USER_SETTINGS,
-      sidebar: { ...DEFAULT_SIDEBAR_SETTINGS, hidden: [] },
-    };
-    await writeUserSettingsFile(enabledRoot, withGraphShown, DEFAULT_USER_SETTINGS);
-    expect((await readUserSettingsFile(enabledRoot)).settings.sidebar.hidden).toEqual([]);
-
-    await replaceUserSettingsFile(enabledRoot, DEFAULT_USER_SETTINGS);
-    expect((await readUserSettingsFile(enabledRoot)).settings.sidebar.hidden).toEqual(["graph"]);
+    expect(saved.settings.appearance.themeMode).toBe("dark");
+    expect(saved.ignored).toBeUndefined();
+    expect(saved.warning).toBeUndefined();
+    expect(JSON.parse(await readFile(path, "utf8")).sidebar).toEqual(sidebar);
   });
 
   it("refuses to read a symlinked user settings file", async () => {

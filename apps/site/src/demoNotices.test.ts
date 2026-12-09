@@ -10,34 +10,36 @@ const demoRules = readFileSync(join(import.meta.dirname, "demo.css"), "utf8").re
   "",
 );
 
-// The demo mounts the toasts and the Notices panel in its activity bar, or on a
-// phone in the bottom bar below the workbench. The demo window places them.
 beforeAll(() => {
   const style = document.createElement("style");
   style.textContent = demoRules;
   document.head.append(style);
   document.body.innerHTML = `
     <div class="demo-window">
-      <div class="demo-workbench">
-        <nav><div>
-          <div data-testid="notice-toasts"><div role="alert"></div></div>
-          <div data-testid="notice-center" role="dialog"></div>
-        </div></nav>
-      </div>
+      <nav data-testid="activity-bar">
+        <div data-testid="notice-toasts"><div role="alert"></div></div>
+        <div data-testid="notice-center" role="dialog"></div>
+      </nav>
     </div>`;
 });
 
-it("places the notice toasts against the demo window, inside it and clear of the activity bar", () => {
-  const toasts = document.querySelector('[data-testid="notice-toasts"]')!;
-  expect(getComputedStyle(toasts).position).toBe("absolute");
-  expect(getComputedStyle(toasts).maxWidth).toBe("calc(100% - 68px)");
-  expect(getComputedStyle(toasts.firstElementChild!).maxWidth).toBe("100%");
-});
+it("anchors rail notices to bottom-left and toasts to bottom-right of the demo window", () => {
+  const window = document.querySelector(".demo-window")!;
+  expect(getComputedStyle(window).getPropertyValue("anchor-name")).toBe("--demo-window");
+  const toasts = getComputedStyle(window.querySelector('[data-testid="notice-toasts"]')!);
+  expect(toasts.position).toBe("fixed");
+  expect(toasts.maxWidth).toContain("anchor-size(--demo-window");
+  expect(toasts.right).toContain("anchor(--demo-window");
+  expect(toasts.bottom).toContain("anchor(--demo-window");
 
-it("places the Notices panel against the demo window and keeps it inside", () => {
-  const panel = document.querySelector('[data-testid="notice-center"]')!;
-  const style = getComputedStyle(panel);
-  expect(style.position).toBe("absolute");
-  expect(style.maxWidth).toBe("calc(100% - 68px)");
-  expect(style.maxHeight).toBe("calc(100% - 100px)");
+  const center = getComputedStyle(window.querySelector('[data-testid="notice-center"]')!);
+  expect(center.position).toBe("fixed");
+  expect(center.maxWidth).toContain("anchor-size(--demo-window");
+  expect(center.left).toContain("anchor(--demo-window");
+  expect(center.bottom).toContain("anchor(--demo-window");
+  expect(center.top).toBe("auto");
+  expect(center.right).toBe("auto");
+
+  const toast = window.querySelector('[role="alert"]')!;
+  expect(getComputedStyle(toast).maxWidth).toBe("100%");
 });

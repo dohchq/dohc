@@ -123,7 +123,6 @@ export function Titlebar(props: {
   version?: ReactNode;
   workspaceStatus?: ReactNode;
   onWorkspaceContextMenu?: () => void;
-  // The update button, just left of the layout toggles.
   update?: ReactNode;
 }) {
   const [switcherOpen, setSwitcherOpen] = useState(false);

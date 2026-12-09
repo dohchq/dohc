@@ -1,6 +1,6 @@
 import { holdSystemClipboard } from "./helpers/systemClipboard";
 import { DOCUMENT_END } from "./helpers/keys";
-import { activityPin, settingsNavPin } from "../src/testPins";
+import { settingsNavPin } from "../src/testPins";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -22,6 +22,7 @@ import {
   waitForWorkspaceReady,
   writeWorkspaceFiles,
   chooseJoinFolder,
+  openSettings,
 } from "./helpers/workspace";
 
 test.skip(
@@ -88,7 +89,7 @@ test("@self-host-onboarding a real account connects two fresh desktops and keeps
     ]);
     left = await launchDesktopApp({ workspace: first });
     const workspace = await openWorkspaceFromFirstRun(left.page, first);
-    await left.page.getByTestId(activityPin("settings")).click();
+    await openSettings(left.page);
     await left.page.getByTestId(settingsNavPin("cloud")).click();
     await left.page.getByTestId("settings-cloud-connect").click();
     await expect(left.page.getByTestId("cloud-sync-panel")).toBeVisible();

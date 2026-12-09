@@ -1,4 +1,4 @@
-import { activityPin, desktopPins, settingsNavPin, settingsSectionPin } from "../src/testPins";
+import { desktopPins, settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { normalizeAbsolutePath } from "@dohc/workspace-core";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
@@ -14,6 +14,7 @@ import {
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
+  openSettings,
 } from "./helpers/workspace";
 
 const SHOT_DIR = process.env.PR1_SHOT_DIR ?? "";
@@ -69,7 +70,7 @@ async function assertNotInWorkspaceFolder(rootPath: string, needles: readonly st
 }
 
 async function openSecretsSettings(page: Page) {
-  await page.getByTestId(activityPin("settings")).click();
+  await openSettings(page);
   await expect(page.getByTestId(desktopPins.settingsDialog)).toBeVisible();
   await page.getByTestId(settingsNavPin("secrets")).click();
   await expect(page.getByTestId(settingsSectionPin("secrets"))).toBeVisible();

@@ -4,40 +4,25 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { Explorer, TreeRow, type ExplorerProps, type RowDropPreview } from "./Explorer";
-import {
-  GRAPH_TAB_PATH,
-  chatTabPath,
-  collectionTabPath,
-  momentDiffTabPath,
-  siteTabPath,
-  versionCompareTabPath,
-} from "./workbenchState";
+import { collectionTabPath } from "./workbenchState";
 
 afterEach(cleanup);
 
 function explorerProps(overrides: Partial<ExplorerProps> = {}): ExplorerProps {
   return {
     workspaceId: "workspace-1",
-    mode: "files",
-    onModeChange: vi.fn(),
     listed: true,
     files: [],
     folders: [],
     editorGroups: [{ id: "group-1", tabs: [], activeTab: null, size: 1 }],
     activeEditorGroup: "group-1",
-    dirtyPaths: new Set(),
     shareView: null,
-    recoveryPaths: new Set(),
     expandedFolders: [],
     pinned: [],
-    openEditorsHeight: 180,
-    onOpenEditorsHeightChange: vi.fn(),
     newFolderRequest: null,
     onNewPage: vi.fn(),
     onOpenFile: vi.fn(),
     onActivateTab: vi.fn(),
-    onCloseTab: vi.fn(),
-    onCloseAllTabs: vi.fn(),
     onCollapseFolders: vi.fn(),
     onSetFolderExpanded: vi.fn(),
     onToggleFolder: vi.fn(),
@@ -117,15 +102,11 @@ describe("Explorer kind glyphs", () => {
       <Explorer
         {...explorerProps({
           files: [file("cache.db"), file("store.bin", "database")],
-          editorGroups: [{ id: "group-1", tabs: [{ path: "cache.db" }], activeTab: null, size: 1 }],
         })}
       />,
     );
     expect(glyphOf(treeRow("cache.db")).classList.contains("lucide-file")).toBe(true);
     expect(glyphOf(treeRow("store.bin")).classList.contains("lucide-database")).toBe(true);
-    expect(glyphOf(screen.getByTestId("open-editor-row")).classList.contains("lucide-file")).toBe(
-      true,
-    );
   });
 
   it("shows a page's emoji in place of its glyph without renaming the row", () => {
@@ -171,7 +152,7 @@ describe("Explorer kind glyphs", () => {
     expect(treeRow("notes").querySelector(".lucide-folder")).not.toBeNull();
   });
 
-  it("draws every section's glyph at one size, ink on the selected fill and subtle elsewhere", () => {
+  it("draws the tree's glyphs at one size, ink on the selected fill and subtle elsewhere", () => {
     render(
       <Explorer
         {...explorerProps({
@@ -187,94 +168,72 @@ describe("Explorer kind glyphs", () => {
         })}
       />,
     );
-    const [activeEditor, otherEditor] = screen.getAllByTestId("open-editor-row");
-    const cases: Array<[HTMLElement | undefined, string]> = [
+    const cases: Array<[HTMLElement, string]> = [
       [treeRow("plan.md"), "text-ink"],
       [treeRow("notes.md"), "text-subtle"],
-      [activeEditor, "text-ink"],
-      [otherEditor, "text-subtle"],
     ];
     for (const [row, tone] of cases) {
-      if (!row) throw new Error("missing row");
       const glyph = glyphOf(row);
       expect(glyph.getAttribute("width")).toBe("15");
       expect(glyph.classList.contains(tone)).toBe(true);
     }
   });
 
-  describe("open editors", () => {
-    function openEditor(path: string): HTMLElement {
+  describe("pinned", () => {
+    function pinnedRow(pin: string): HTMLElement {
       const row = screen
-        .getAllByTestId("open-editor-row")
-        .find((candidate) => candidate.dataset.path === path);
-      if (!row) throw new Error(`no open editor for ${path}`);
+        .getAllByTestId("sidebar-pinned-row")
+        .find((candidate) => candidate.dataset.pin === pin);
+      if (!row) throw new Error(`no pinned row for ${pin}`);
       return row;
     }
 
-    function openEditors(
-      paths: string[],
-      files: WorkspaceFileEntry[],
-      overrides: Partial<ExplorerProps> = {},
-    ) {
+    it("takes a database from the listing's header check, as its tab does", () => {
       render(
         <Explorer
           {...explorerProps({
-            files,
-            editorGroups: [
-              { id: "group-1", tabs: paths.map((path) => ({ path })), activeTab: null, size: 1 },
+            files: [
+              file("store.bin", "database"),
+              file("cache.db"),
+              file("ledger.sqlite", "database"),
             ],
-            ...overrides,
+            pinned: ["store.bin", "cache.db", "ledger.sqlite"],
           })}
         />,
       );
-    }
-
-    it("takes a database from the listing's header check, as its tab does", () => {
-      openEditors(
-        ["store.bin", "cache.db", "ledger.sqlite"],
-        [file("store.bin", "database"), file("cache.db"), file("ledger.sqlite", "database")],
-      );
-      expect(glyphOf(openEditor("store.bin")).classList.contains("lucide-database")).toBe(true);
-      expect(glyphOf(openEditor("cache.db")).classList.contains("lucide-file")).toBe(true);
-      expect(glyphOf(openEditor("ledger.sqlite")).classList.contains("lucide-database")).toBe(true);
+      expect(glyphOf(pinnedRow("store.bin")).classList.contains("lucide-database")).toBe(true);
+      expect(glyphOf(pinnedRow("cache.db")).classList.contains("lucide-file")).toBe(true);
+      expect(glyphOf(pinnedRow("ledger.sqlite")).classList.contains("lucide-database")).toBe(true);
     });
 
     it("shows a page's emoji in place of its glyph without renaming the row", () => {
-      openEditors(["launch.md"], [{ path: "launch.md", kind: "file", icon: "🚀" }]);
-      const row = openEditor("launch.md");
-      expect(row.querySelector("svg:not(.lucide-x)")).toBeNull();
-      expect(within(row).getByText("🚀").getAttribute("aria-hidden")).toBe("true");
-      expect(within(row).getByRole("button", { name: "launch" })).toBeTruthy();
-    });
-
-    it("draws an app folder's app as its folder row does", () => {
-      const app = siteTabPath("site");
-      openEditors([app], [file("site/index.html")], {
-        folders: ["site"],
-        appFolders: new Set(["site"]),
-      });
-      const glyph = glyphOf(openEditor(app));
-      expect(glyph.classList.contains("lucide-app-window")).toBe(true);
-      expect(glyph.getAttribute("width")).toBe("15");
-      expect(glyph.getAttribute("aria-hidden")).toBe("true");
-      expect(treeRow("site").querySelector(".lucide-app-window")).not.toBeNull();
-    });
-
-    it("draws every other object's glyph from the map tabs use", () => {
-      const cases: Array<[string, string]> = [
-        [collectionTabPath("people"), "lucide-table-2"],
-        [chatTabPath({ kind: "channel", id: "trip" }), "lucide-hash"],
-        [chatTabPath({ kind: "dm", id: "person" }), "lucide-message-circle"],
-        [versionCompareTabPath("try"), "lucide-layers"],
-        [momentDiffTabPath("moment"), "lucide-file-diff"],
-        [GRAPH_TAB_PATH, "lucide-waypoints"],
-      ];
-      openEditors(
-        cases.map(([path]) => path),
-        [],
+      render(
+        <Explorer
+          {...explorerProps({
+            files: [{ path: "launch.md", kind: "file", icon: "🚀" }],
+            pinned: ["launch.md"],
+          })}
+        />,
       );
-      for (const [path, glyph] of cases)
-        expect(glyphOf(openEditor(path)).classList.contains(glyph)).toBe(true);
+      const row = pinnedRow("launch.md");
+      expect(row.querySelector("svg")).toBeNull();
+      expect(within(row).getByText("🚀").getAttribute("aria-hidden")).toBe("true");
+      expect(row.textContent).toContain("launch");
+    });
+
+    it("draws a Collection's glyph from the map tabs use", () => {
+      const pin = collectionTabPath("people");
+      render(
+        <Explorer
+          {...explorerProps({
+            files: [file("people/collection.yaml")],
+            folders: ["people"],
+            collectionFolders: new Set(["people"]),
+            pinned: [pin],
+          })}
+        />,
+      );
+      expect(glyphOf(pinnedRow(pin)).classList.contains("lucide-table-2")).toBe(true);
     });
   });
 

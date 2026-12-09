@@ -30,8 +30,6 @@ afterEach(() => {
 function explorerProps(overrides: Partial<ExplorerProps> = {}): ExplorerProps {
   return {
     workspaceId: "workspace-a",
-    mode: "files",
-    onModeChange: vi.fn(),
     listed: true,
     files: [
       { path: "notes.md", kind: "file" },
@@ -41,19 +39,13 @@ function explorerProps(overrides: Partial<ExplorerProps> = {}): ExplorerProps {
     folders: ["drafts"],
     editorGroups: [{ id: "group-1", tabs: [], activeTab: null, size: 1 }],
     activeEditorGroup: "group-1",
-    dirtyPaths: new Set(),
     shareView: null,
-    recoveryPaths: new Set(),
     expandedFolders: ["drafts"],
     pinned: [],
-    openEditorsHeight: 180,
-    onOpenEditorsHeightChange: vi.fn(),
     newFolderRequest: null,
     onNewPage: vi.fn(),
     onOpenFile: vi.fn(),
     onActivateTab: vi.fn(),
-    onCloseTab: vi.fn(),
-    onCloseAllTabs: vi.fn(),
     onCollapseFolders: vi.fn(),
     onSetFolderExpanded: vi.fn(),
     onToggleFolder: vi.fn(),
@@ -210,7 +202,6 @@ describe("Explorer move landing", () => {
     await waitFor(() => expect(landed.classList.contains("dohc-target-flash")).toBe(false), {
       timeout: 2000,
     });
-    expect(props.onModeChange).not.toHaveBeenCalled();
   });
 
   it("scrolls a landed row in a long list into view without taking focus from the editor", async () => {
@@ -259,80 +250,5 @@ describe("Explorer move landing", () => {
     fireEvent.drop(row("drafts"), { dataTransfer });
     await waitFor(() => expect(props.onError).toHaveBeenCalled());
     expect(document.querySelector(".dohc-target-flash")).toBeNull();
-  });
-
-  it("washes a page moved in Home and stays in Home", async () => {
-    const props = explorerProps({ mode: "home" });
-    render(<Explorer {...props} />);
-    const homeRow = (path: string) =>
-      screen.getAllByTestId("home-row").find((each) => each.dataset.path === path)!;
-    const dataTransfer = moving();
-    fireEvent.dragStart(homeRow("notes.md"), { dataTransfer });
-    fireEvent.dragOver(homeRow("drafts"), { dataTransfer });
-    expect(words()).toBe("Move to drafts");
-    fireEvent.drop(homeRow("drafts"), { dataTransfer });
-    await waitFor(() =>
-      expect(
-        homeRow("drafts/notes.md").parentElement!.classList.contains("dohc-target-flash"),
-      ).toBe(true),
-    );
-    expect(props.onModeChange).not.toHaveBeenCalled();
-  });
-
-  it("opens Pages when a move lands while Pages is closed", async () => {
-    let finish = () => {};
-    moveWorkspacePath.mockImplementationOnce(
-      (payload: { toPath: string }) =>
-        new Promise((resolve) => {
-          finish = () =>
-            resolve({
-              path: payload.toPath,
-              operationId: "dohc-operation:11111111-1111-4111-8111-111111111111",
-              undo: { available: true },
-            });
-        }),
-    );
-    render(<Explorer {...explorerProps({ mode: "home" })} />);
-    const homeRow = (path: string) =>
-      screen.queryAllByTestId("home-row").find((each) => each.dataset.path === path);
-    const dataTransfer = moving();
-    fireEvent.dragStart(homeRow("notes.md")!, { dataTransfer });
-    fireEvent.dragOver(homeRow("drafts")!, { dataTransfer });
-    fireEvent.drop(homeRow("drafts")!, { dataTransfer });
-    await waitFor(() => expect(moveWorkspacePath).toHaveBeenCalled());
-    const toggle = screen.getByTestId("explorer-pages-toggle");
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    finish();
-    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
-    expect(homeRow("drafts/notes.md")!.parentElement!.classList.contains("dohc-target-flash")).toBe(
-      true,
-    );
-  });
-
-  it("brings a page landed far down Home's long Pages list into view and washes it", async () => {
-    const pages = Array.from({ length: 250 }, (_, index) => ({
-      path: `a/p${String(index).padStart(3, "0")}.md`,
-      kind: "file" as const,
-    }));
-    const props = explorerProps({
-      mode: "home",
-      files: [...pages, { path: "b/zz.md", kind: "file" }],
-      folders: ["a", "b"],
-      expandedFolders: ["b"],
-    });
-    const { rerender } = render(<Explorer {...props} />);
-    const homeRow = (path: string) =>
-      screen.getAllByTestId("home-row").find((each) => each.dataset.path === path);
-    const dataTransfer = moving();
-    fireEvent.dragStart(homeRow("b/zz.md")!, { dataTransfer });
-    fireEvent.dragOver(homeRow("a")!, { dataTransfer });
-    fireEvent.drop(homeRow("a")!, { dataTransfer });
-    await waitFor(() => expect(props.onSetFolderExpanded).toHaveBeenCalledWith("a", true));
-    rerender(<Explorer {...props} expandedFolders={["a", "b"]} />);
-    await waitFor(() => expect(homeRow("a/zz.md")).toBeDefined());
-    const landed = homeRow("a/zz.md")!;
-    expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(landed);
-    expect(landed.parentElement!.classList.contains("dohc-target-flash")).toBe(true);
   });
 });

@@ -83,7 +83,6 @@ import {
   classifyOutcome,
   cpuByKind,
   DATASET_FOLDER,
-  DATASET_NAME,
   dismissToasts,
   datasetListRequest,
   datasetRowValues,
@@ -1739,10 +1738,14 @@ try {
     };
   }
   async function chatChannel(page, slug) {
-    const rail = page.getByTestId("activity-chats");
-    if ((await rail.getAttribute("aria-current")) !== "page") await rail.click();
-    await page.getByTestId("side-panel").getByTestId("chats-view").waitFor({ timeout: 30000 });
-    const channel = page.locator(`[data-testid="chats-channel"][data-channel-slug="${slug}"]`);
+    const chatsButton = page.getByTestId("activity-chats");
+    if ((await chatsButton.getAttribute("aria-pressed", { timeout: 30000 })) !== "true") {
+      await chatsButton.click();
+    }
+    const chats = page.getByRole("region", { name: "Chats", exact: true });
+    const channel = chats
+      .getByTestId("explorer-chat-row")
+      .and(chats.getByTitle(new RegExp("^" + RegExp.escape(slug) + "$", "i")));
     await channel.waitFor({ timeout: 60000 });
     return channel;
   }
@@ -2280,7 +2283,7 @@ try {
     await showExplorer(page, "home");
     const collections = page.getByRole("region", { name: "Collections", exact: true });
     await collections.getByRole("button", { name: "Use this computer", exact: true }).click();
-    await collections.getByTestId("collections-refusal").waitFor({ state: "hidden" });
+    await page.getByTestId("collections-refusal").waitFor({ state: "hidden" });
     const setup = await datasetCli(
       instance,
       runDir,
@@ -2293,7 +2296,9 @@ try {
       join(workspace.rootPath, DATASET_FOLDER, "automations.yaml"),
       automationsYaml(cases, "dataset"),
     );
-    const opener = collections.getByRole("button", { name: DATASET_NAME, exact: true });
+    const opener = page.locator(
+      `[data-testid="tree-row"][data-path="${DATASET_FOLDER}"][data-collection="true"]`,
+    );
     const datasets = {
       label: TRIGGER.dataset.label,
       setup,

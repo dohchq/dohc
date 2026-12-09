@@ -37,6 +37,7 @@ import { useDismiss } from "../ui/useDismiss";
 import { ObjectGlyph } from "../ui/KindGlyph";
 import { IconPicker } from "../IconPicker";
 import { inputClass, selectClass } from "./FieldForm";
+import { SidePanelHidden } from "./sidePanelHidden";
 
 // The page both kinds of Collection draw in: the name and its status, the
 // view tabs, the toolbar, and one actions menu. The frame owns the layout and
@@ -173,6 +174,8 @@ export interface CollectionFrameProps extends Omit<HTMLAttributes<HTMLElement>, 
   menu: readonly CollectionFrameMenuSection[];
   /** A panel docked at the right of the view: automations, or the open record. */
   panel?: ReactNode;
+  /** The panel is out of sight, as while About has the place at the right of the page. It keeps what it holds. */
+  panelHidden?: boolean;
   children: ReactNode;
 }
 
@@ -197,6 +200,7 @@ export function CollectionFrame({
   menuLabel,
   menu,
   panel,
+  panelHidden = false,
   children,
   className,
   ...rest
@@ -318,7 +322,7 @@ export function CollectionFrame({
             <GhostButton
               size="toolbar"
               data-testid="collection-automations-button"
-              aria-pressed={automations.open}
+              aria-pressed={automations.open && !panelHidden}
               disabled={automations.disabled}
               onClick={automations.onToggle}
             >
@@ -383,7 +387,7 @@ export function CollectionFrame({
       {/* The row places a panel that lies over the view, where the page is too narrow for both. */}
       <div className="relative flex min-h-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
-        {panel}
+        <SidePanelHidden.Provider value={panelHidden}>{panel}</SidePanelHidden.Provider>
       </div>
     </section>
   );

@@ -1,7 +1,6 @@
 import type { CapabilityId } from "@dohc/workspace-contracts/capabilities";
 import type { UpdateStateEvent } from "../../ipc/bridgeContract";
 import { workspaceCreateOffers, type ShareViewWriteScope } from "../../workspaces/shareWriteGate";
-import { APP_VIEW_ID_PREFIX, appViewId, type AppViewId } from "../workbench/workbenchState";
 
 export interface CommandContext {
   // The share view this workspace is, or null for an ordinary workspace.
@@ -168,6 +167,13 @@ export const COMMAND_ROWS = {
     icon: "x",
     keywords: ["editor", "dismiss"],
   },
+  "close-all-tabs": {
+    label: "Close all tabs",
+    availability: "always",
+    group: "Editor & layout",
+    icon: "x",
+    keywords: ["editor", "editors", "dismiss", "close all"],
+  },
   "reopen-closed-tab": {
     label: "Reopen closed tab",
     availability: "always",
@@ -225,32 +231,39 @@ export const COMMAND_ROWS = {
     keywords: ["files", "tree", "sidebar"],
   },
   "show-chats": {
-    label: "Show Chats",
-    availability: "localWorkspace",
+    label: "Open Chats",
+    availability: "membersWorkspace",
     group: "Views",
     icon: "message-circle",
     keywords: ["messages", "channels", "discussion"],
   },
   "show-search": {
-    label: "Show Search",
+    label: "Search in workspace",
     availability: "always",
     group: "Views",
     icon: "search",
     keywords: ["find", "grep", "text"],
   },
   "show-graph": {
-    label: "Show Graph",
+    label: "Open Graph",
     availability: "always",
     group: "Views",
     icon: "waypoints",
     keywords: ["links", "backlinks", "network"],
   },
   "show-history": {
-    label: "Show History",
+    label: "Open History",
     availability: "always",
     group: "Views",
     icon: "history",
     keywords: ["timeline", "changes", "diff", "restore"],
+  },
+  "show-sharing": {
+    label: "Open Sharing",
+    availability: "membersWorkspace",
+    group: "Views",
+    icon: "share",
+    keywords: ["shares", "links", "members"],
   },
   "personal-apps": {
     label: "Personal apps…",
@@ -369,7 +382,8 @@ export const COMMAND_ROWS = {
 } as const satisfies Record<string, StaticRow>;
 
 export type StaticCommandId = keyof typeof COMMAND_ROWS;
-export type PinnedAppCommandId = `show-${AppViewId}`;
+const PINNED_APP_COMMAND_PREFIX = "show-app-view:";
+export type PinnedAppCommandId = `${typeof PINNED_APP_COMMAND_PREFIX}${string}`;
 export type CommandId = StaticCommandId | PinnedAppCommandId;
 export type CommandHandlers = Record<CommandId, () => void>;
 
@@ -384,7 +398,7 @@ export interface CommandRow {
 }
 
 export function pinnedAppCommandId(root: string): PinnedAppCommandId {
-  return `show-${appViewId(root)}`;
+  return `${PINNED_APP_COMMAND_PREFIX}${encodeURIComponent(root)}`;
 }
 
 export function isStaticCommandId(id: string): id is StaticCommandId {
@@ -393,7 +407,7 @@ export function isStaticCommandId(id: string): id is StaticCommandId {
 
 export function isCommandAvailable(id: CommandId, context: CommandContext): boolean {
   if (isStaticCommandId(id)) return COMMAND_AVAILABILITY[COMMAND_ROWS[id].availability](context);
-  if (!id.startsWith(`show-${APP_VIEW_ID_PREFIX}`)) throw new Error(`Unknown command: ${id}`);
+  if (!id.startsWith(PINNED_APP_COMMAND_PREFIX)) throw new Error(`Unknown command: ${id}`);
   return COMMAND_AVAILABILITY.pinnedApp(context, id);
 }
 
@@ -405,11 +419,11 @@ export function paletteCommandRows(context: CommandContext): CommandRow[] {
       rows.push(
         ...context.pinnedApps.map((app) => ({
           id: pinnedAppCommandId(app.root),
-          label: `Show ${app.label}`,
+          label: `Open ${app.label}`,
           availability: "pinnedApp" as const,
           group: "Views" as const,
           icon: "app-window" as const,
-          keywords: ["app", "pinned", app.label],
+          keywords: ["app", "pinned", "sidebar"],
         })),
       );
     }

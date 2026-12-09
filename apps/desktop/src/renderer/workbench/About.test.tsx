@@ -132,6 +132,8 @@ function contextFor(facts: AccessFacts) {
 function Access(props: {
   workspaceId?: string;
   path?: string;
+  versionId?: string | null;
+  versionPending?: boolean;
   open?: boolean;
   facts?: AccessFacts;
   sharing?: boolean;
@@ -146,7 +148,12 @@ function Access(props: {
   return (
     <AboutAccess
       workspaceId={props.workspaceId ?? "workspace-a"}
-      subject={{ kind: "path", path: props.path ?? "docs/plan.md" }}
+      subject={{
+        kind: "path",
+        path: props.path ?? "docs/plan.md",
+        versionId: props.versionId ?? null,
+      }}
+      versionPending={props.versionPending}
       expanded={open}
       onToggle={() => setOpen((current) => !current)}
       notices={notices}
@@ -433,6 +440,72 @@ describe("About Access", () => {
     await userEvent.setup().click(within(failed).getByText("Try again"));
     await screen.findByTestId("about-access-empty");
     expect(notices.clear).toHaveBeenLastCalledWith("about-access:file:docs/plan.md");
+  });
+
+  it("queries the viewed versionId for path access and re-reads when switching versions", async () => {
+    bridgeMock.getObjectAccess.mockResolvedValueOnce(answer()).mockResolvedValueOnce(
+      answer({
+        ref: { kind: "path", path: "docs/plan.md", versionId: "v-draft" },
+        rows: [share({ recipientEmail: "draft@example.com" })],
+      }),
+    );
+    const { rerender } = render(<Access versionId={null} />);
+    await screen.findByTestId("about-access-empty");
+    expect(bridgeMock.getObjectAccess).toHaveBeenLastCalledWith({
+      workspaceId: "workspace-a",
+      ref: { kind: "path", path: "docs/plan.md", versionId: null },
+    });
+
+    rerender(<Access versionId="v-draft" />);
+    expect((await screen.findByTestId("about-access-row")).textContent).toContain(
+      "draft@example.com",
+    );
+    expect(bridgeMock.getObjectAccess).toHaveBeenLastCalledWith({
+      workspaceId: "workspace-a",
+      ref: { kind: "path", path: "docs/plan.md", versionId: "v-draft" },
+    });
+  });
+
+  it("waits while versionPending is true instead of querying Main before a Draft workspace's snapshot loads", async () => {
+    bridgeMock.getObjectAccess.mockResolvedValue(
+      answer({
+        ref: { kind: "path", path: "docs/plan.md", versionId: "v-draft" },
+        rows: [share({ recipientEmail: "draft@example.com" })],
+      }),
+    );
+    const { rerender } = render(<Access versionId={null} versionPending />);
+    await act(async () => undefined);
+    expect(bridgeMock.getObjectAccess).not.toHaveBeenCalled();
+
+    rerender(<Access versionId="v-draft" versionPending={false} />);
+    expect((await screen.findByTestId("about-access-row")).textContent).toContain(
+      "draft@example.com",
+    );
+    expect(bridgeMock.getObjectAccess).toHaveBeenCalledTimes(1);
+    expect(bridgeMock.getObjectAccess).toHaveBeenCalledWith({
+      workspaceId: "workspace-a",
+      ref: { kind: "path", path: "docs/plan.md", versionId: "v-draft" },
+    });
+
+    // While a version switch is pending again, hide stale rows / Show more so old-version reads cannot fire.
+    rerender(<Access versionId="v-draft" versionPending />);
+    expect(screen.queryByTestId("about-access-row")).toBeNull();
+    expect(screen.queryByTestId("about-access-more")).toBeNull();
+    expect(screen.queryByTestId("about-access-failed")).toBeNull();
+    expect(bridgeMock.getObjectAccess).toHaveBeenCalledTimes(1);
+
+    // Even a Notices Try again callback captured before the switch cannot fire while versionPending is true.
+    bridgeMock.getObjectAccess.mockRejectedValueOnce(new Error("offline"));
+    rerender(<Access versionId={null} versionPending={false} />);
+    await screen.findByTestId("about-access-failed");
+    const retryFromNotice = notices.report.mock.calls.at(-1)?.[0]?.retry as
+      | (() => void)
+      | undefined;
+    expect(retryFromNotice).toBeTypeOf("function");
+    const readsBeforePending = bridgeMock.getObjectAccess.mock.calls.length;
+    rerender(<Access versionId={null} versionPending />);
+    await act(async () => retryFromNotice?.());
+    expect(bridgeMock.getObjectAccess).toHaveBeenCalledTimes(readsBeforePending);
   });
 
   it("neither reports nor clears when workspace A's read fails after the switch to B", async () => {

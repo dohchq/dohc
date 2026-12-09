@@ -1,4 +1,3 @@
-import { activityPin } from "../src/testPins";
 import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -12,6 +11,7 @@ import {
   revealExplorerPath,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
+  openSearchView,
 } from "./helpers/workspace";
 
 type FileChatsAnswer = { status?: string; fileObjectId?: string | null };
@@ -106,7 +106,7 @@ test("a new file open in the editor keeps History, search, and its chats working
       .poll(async () => await readFile(join(temp.rootPath, "notes/readme.md"), "utf8"))
       .toBe("# Notes\n");
 
-    await page.getByTestId(activityPin("search")).click();
+    await openSearchView(page);
     await expect(page.getByTestId("search-view")).toBeVisible();
     await page.getByTestId("search-input").fill(sentinel);
     await expect(

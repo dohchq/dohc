@@ -1,7 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { desktopPins } from "../src/testPins";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { openMyAgent } from "./helpers/agentTools";
@@ -9,6 +8,7 @@ import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
+  openChatsView,
   openWorkspaceFromFirstRun,
   seedWorkspaceManifest,
   trustOpenWorkspace,
@@ -148,8 +148,7 @@ for (const door of ["mcp", "cli"] as const) {
 
         // The agent blocks its card, makes #needs-ice, and asks there with
         // the card attached.
-        const group = page
-          .getByTestId(desktopPins.sidePanel)
+        const group = (await openChatsView(page))
           .getByTestId("chats-channel")
           .filter({ hasText: "needs-ice" });
         await expect(group).toBeVisible({ timeout: 60_000 });

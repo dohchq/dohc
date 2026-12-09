@@ -2,19 +2,33 @@ import type { DraftFlush } from "./useAutosavedTextDraft";
 
 export const EDITOR_WRITE_STALL_MS = 20_000;
 
+type PendingEditorDraftTarget = {
+  workspaceId: string;
+  path: string;
+};
+
 type PendingEditorDraft = {
   pending(): boolean;
   flush: DraftFlush;
   capture(): void;
+  target?: () => PendingEditorDraftTarget;
   retired: boolean;
 };
 const editors = new Set<PendingEditorDraft>();
+const settleListeners = new Set<() => void>();
+
+export function notifyPendingEditorDraftSettled(): void {
+  for (const listener of settleListeners) listener();
+}
 
 async function flushEditor(editor: PendingEditorDraft): Promise<void> {
   try {
     await editor.flush({ captureOnFailure: true });
   } finally {
-    if (editor.retired && !editor.pending()) editors.delete(editor);
+    if (editor.retired && !editor.pending()) {
+      editors.delete(editor);
+      notifyPendingEditorDraftSettled();
+    }
   }
 }
 
@@ -22,13 +36,31 @@ export function registerPendingEditorDraft(
   pending: () => boolean,
   flush: DraftFlush,
   capture: () => void,
+  target?: () => PendingEditorDraftTarget,
 ): () => void {
-  const editor = { pending, flush, capture, retired: false };
+  const editor: PendingEditorDraft = { pending, flush, capture, target, retired: false };
   editors.add(editor);
   return () => {
     editor.retired = true;
     if (!editor.pending()) editors.delete(editor);
     else void flushEditor(editor).catch(() => {});
+  };
+}
+
+export function pendingEditorDraftPaths(workspaceId: string): string[] {
+  const paths = new Set<string>();
+  for (const editor of editors) {
+    if (!editor.pending() || !editor.target) continue;
+    const target = editor.target();
+    if (target.workspaceId === workspaceId) paths.add(target.path);
+  }
+  return [...paths];
+}
+
+export function onPendingEditorDraftSettled(listener: () => void): () => void {
+  settleListeners.add(listener);
+  return () => {
+    settleListeners.delete(listener);
   };
 }
 export function hasPendingEditorDrafts(): boolean {

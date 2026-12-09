@@ -158,7 +158,7 @@ describe("version 1 settings", () => {
     expect(read.agentProblems ?? []).toEqual([]);
     expect(read.settings.profile).toEqual({ preferredName: "Sam" });
     expect(read.settings.appearance.yourColor).toBe("teal");
-    expect(read.settings.sidebar.hidden).toEqual([]);
+    expect(read.settings.sidebar).toEqual(DEFAULT_USER_SETTINGS.sidebar);
     expect(read.settings.agents).toEqual({
       default: {
         name: "Nova",
@@ -180,6 +180,7 @@ describe("version 1 settings", () => {
       profile: { agentName: "Nova" },
       appearance: { themeMode: "dark", yourAgentColor: "rose" },
       runner: { enabled: true, command: "agent run", timeoutMinutes: 30 },
+      sidebar: { order: ["history", "explorer"], hidden: { malformed: true }, pinnedApps: {} },
       wallpaper: "teal",
     });
     await writeFile(path, version1);
@@ -216,6 +217,7 @@ describe("version 1 settings", () => {
         },
       },
       editor: { fontSize: 16 },
+      sidebar: { order: ["history", "explorer"], hidden: { malformed: true }, pinnedApps: {} },
       wallpaper: "teal",
     });
   });

@@ -1,4 +1,4 @@
-import { desktopPins, activityPin } from "../../src/testPins";
+import { activityPin, desktopPins } from "../../src/testPins";
 import { expect, type ElectronApplication, type Locator, type Page } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
@@ -324,26 +324,13 @@ export async function openWorkspaceFromFirstRun(
   return activeWorkspace(page, workspace.rootPath);
 }
 
-// A workspace opens its Explorer on Home. Most specs drive the file tree, so
-// opening a workspace and revealExplorerPath switch a shown Explorer to Files
-// once the saved layout is restored.
-// A spec that opens a workspace another way, such as from a share or sync
-// code, calls showExplorerFiles. A spec that needs Home's sections calls
-// openExplorerHome.
+// Most specs drive the file tree, so opening a workspace and
+// revealExplorerPath show the sidebar's tree once the saved layout is
+// restored. A spec that opens a workspace another way, such as from a share
+// or sync code, calls showExplorerFiles.
 export async function showExplorerFiles(page: Page): Promise<void> {
   await expect(page.getByTestId("workspace-workbench")).not.toHaveAttribute("inert");
-  const files = page.getByTestId("explorer-mode-files");
-  if ((await files.count()) === 0 || (await files.getAttribute("aria-selected")) === "true") return;
-  await waitForPaintedFrames(page);
-  await files.click();
-  await expect(files).toHaveAttribute("aria-selected", "true");
-}
-
-/** Switches the Explorer to Home, where Apps, Pinned, Collections and Pages live. */
-export async function openExplorerHome(page: Page): Promise<void> {
   await openExplorerView(page);
-  await page.getByTestId("explorer-mode-home").click();
-  await expect(page.getByTestId("explorer-home")).toBeVisible();
 }
 
 export async function activeWorkspace(page: Page, rootPath: string): Promise<WorkspaceSummary> {
@@ -430,37 +417,105 @@ function ancestorsOf(path: string): string[] {
 export async function revealExplorerPath(page: Page, path: string): Promise<void> {
   assertSafeRelativePath(path);
   await openExplorerView(page);
-  await showExplorerFiles(page);
   for (const folder of ancestorsOf(path)) {
     const row = explorerRow(page, folder);
     await expect(row).toBeVisible();
     if ((await row.getAttribute("aria-expanded")) !== "true") {
-      await row.click();
+      await row.getByTestId("tree-row-chevron").click();
     }
   }
   await expect(explorerRow(page, path)).toBeVisible();
 }
 
-// Opens the left Explorer view, which shares the side panel with Chats
-// (idempotent, like openHistoryView).
-export async function openExplorerView(page: Page): Promise<void> {
-  const button = page.getByTestId(activityPin("explorer"));
-  if ((await button.getAttribute("aria-current")) !== "page") {
-    await button.click();
-  }
-  await expect(button).toHaveAttribute("aria-current", "page");
+// An App's row in the sidebar's Apps section. A click opens the App.
+export function explorerAppRow(page: Page, root: string) {
+  return page.locator(`[data-testid="sidebar-app-row"][data-app-root=${cssString(root)}]`);
 }
 
-// Opens the left History view (idempotent: re-clicking the active activity
-// entry would collapse the side panel, and a restored ui-state may bring the
-// view back already open). aria-current="page" is exactly "history view
-// showing" — active view and visible panel.
-export async function openHistoryView(page: Page): Promise<void> {
-  const button = page.getByTestId(activityPin("history"));
-  if ((await button.getAttribute("aria-current")) !== "page") {
+// Shows the left sidebar (idempotent: the title bar button toggles it, and a
+// restored ui-state may bring it back hidden).
+export async function showSidebar(page: Page): Promise<Locator> {
+  const toggle = page.getByTestId("titlebar-primary-sidebar");
+  if ((await toggle.getAttribute("aria-pressed")) !== "true") {
+    await toggle.click();
+  }
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  const panel = page.getByTestId(desktopPins.sidePanel);
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+// Opens one of the left sidebar panels from the activity rail (idempotent).
+async function openRailPanel(
+  page: Page,
+  view: "explorer" | "search" | "chats" | "history" | "sharing",
+): Promise<Locator> {
+  const button = page.getByTestId(activityPin(view));
+  if ((await button.getAttribute("aria-pressed")) !== "true") {
     await button.click();
   }
-  await expect(button).toHaveAttribute("aria-current", "page");
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+  const panel = page.getByTestId(desktopPins.sidePanel);
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+// Shows the sidebar's workspace tree, Pinned, Apps and Collections.
+export async function openExplorerView(page: Page): Promise<void> {
+  await openRailPanel(page, "explorer");
+  await expect(page.getByTestId("file-tree")).toBeVisible();
+}
+
+// Shows Search in the sidebar and returns its view.
+export async function openSearchView(page: Page): Promise<Locator> {
+  await openRailPanel(page, "search");
+  await expect(page.getByTestId("search-input")).toBeVisible();
+  return page.getByTestId("search-view");
+}
+
+// Leaves Search for the workspace tree.
+export async function closeSearchView(page: Page): Promise<void> {
+  const search = page.getByTestId(activityPin("search"));
+  if ((await search.getAttribute("aria-pressed")) === "true") {
+    await page.getByTestId(activityPin("explorer")).click();
+  }
+  await expect(search).not.toHaveAttribute("aria-pressed", "true");
+}
+
+// Opens the workspace's Home canvas (already visible when no tabs are open, or via Command Palette).
+export async function openWorkspaceHome(page: Page): Promise<Locator> {
+  const start = page.getByTestId("start-surface");
+  if (await start.isVisible()) return start;
+  await page.keyboard.press("ControlOrMeta+k");
+  const palette = page.getByTestId("command-palette");
+  await expect(palette).toBeVisible();
+  await page.keyboard.type("Open Home");
+  await palette.getByRole("option", { name: "Open Home", exact: true }).click();
+  await expect(start).toBeVisible();
+  return start;
+}
+
+// Opens the workspace's History sidebar panel.
+export async function openHistoryView(page: Page): Promise<Locator> {
+  return openRailPanel(page, "history");
+}
+
+// Opens the workspace's Sharing sidebar panel.
+export async function openSharingView(page: Page): Promise<Locator> {
+  await openRailPanel(page, "sharing");
+  const view = page.getByTestId("sharing-view");
+  await expect(view).toBeVisible();
+  return view;
+}
+
+// Opens Settings from the activity rail (idempotent) and returns its dialog.
+export async function openSettings(page: Page): Promise<Locator> {
+  const dialog = page.getByTestId(desktopPins.settingsDialog);
+  if (!(await dialog.isVisible())) {
+    await page.getByTestId(activityPin("settings")).click();
+  }
+  await expect(dialog).toBeVisible();
+  return dialog;
 }
 
 // Opens the right-hand About rail — the active file's chats, history and
@@ -474,24 +529,51 @@ export async function openAboutPanel(page: Page): Promise<void> {
   }
 }
 
-// Opens the left Chats view (idempotent, like openHistoryView) and returns
-// the side panel that holds the chat list.
+// Opens the Chats sidebar panel from the activity rail. Rows are explorer-chat-row.
+export async function showSidebarChats(page: Page): Promise<Locator> {
+  const panel = await openRailPanel(page, "chats");
+  const chats = panel.getByRole("region", {
+    name: "Chats",
+    exact: true,
+  });
+  await expect(chats).toBeVisible();
+  return chats;
+}
+
+// A chat's row in the sidebar's Chats: a Group, an agent's chat or a direct
+// message, by its title.
+export async function sidebarChat(page: Page, title: string | RegExp): Promise<Locator> {
+  return (await showSidebarChats(page)).getByTestId("explorer-chat-row").filter({ hasText: title });
+}
+
+// Opens a chat from the sidebar's Chats in its own tab.
+export async function openSidebarChat(page: Page, title: string | RegExp): Promise<void> {
+  const row = await sidebarChat(page, title);
+  await expect(row).toBeVisible();
+  await row.click();
+}
+
+// Opens the full Chats tab from the Chats sidebar panel and returns its directory:
+// Posts, Groups, direct messages and agents. The Posts feed sits beside it.
 export async function openChatsView(page: Page): Promise<Locator> {
-  const button = page.getByTestId(activityPin("chats"));
+  const directory = page.getByTestId("chats-view");
+  if (!(await directory.isVisible())) {
+    const chats = await showSidebarChats(page);
+    await chats.getByTestId("chats-open-tab").click();
+  }
+  await expect(directory).toBeVisible();
+  return directory;
+}
+
+/** Opens the workspace Graph tab from the activity rail. */
+export async function openGraphView(page: Page): Promise<Locator> {
+  const button = page.getByTestId(activityPin("graph"));
   if ((await button.getAttribute("aria-current")) !== "page") {
     await button.click();
   }
-  await expect(button).toHaveAttribute("aria-current", "page");
-  const panel = page.getByTestId(desktopPins.sidePanel);
-  await expect(panel.getByTestId("chats-view")).toBeVisible();
-  return panel;
-}
-
-export async function openGraphView(page: Page): Promise<void> {
-  await page.keyboard.press("ControlOrMeta+k");
-  const palette = page.getByTestId("command-palette");
-  await expect(palette).toBeVisible();
-  await palette.getByRole("option", { name: "Show Graph", exact: true }).click();
+  const graph = page.locator('[data-testid="graph-view"][data-variant="page"]');
+  await expect(graph).toBeVisible();
+  return graph;
 }
 
 export async function expectVisibleContent(page: Page, text: string | RegExp): Promise<void> {

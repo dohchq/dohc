@@ -1,7 +1,7 @@
-import { activityPin } from "../src/testPins";
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { editorTabTestId } from "../src/testPins";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
   activeWorkspace,
@@ -30,7 +30,7 @@ test("a workspace shows engine moments and restores a file end-to-end", async ()
     // Wait for this fixture's startup capture before editing. The next moment
     // must arrive through capture.momentRecorded and the History refresh,
     // rather than through startup reconciliation.
-    await page.getByTestId(activityPin("history")).click();
+    await openHistoryView(page);
     await expect(
       page
         .locator('[data-testid="engine-moment-group"], [data-testid="engine-moment-open"]')
@@ -51,6 +51,7 @@ test("a workspace shows engine moments and restores a file end-to-end", async ()
 
     const diffPage = page.getByTestId("engine-moment-diff-page");
     await expect(async () => {
+      await openHistoryView(page);
       await momentRow.first().click();
       await expect(page.getByTestId("engine-diff-lines")).toContainText("second draft", {
         timeout: 1_000,
@@ -74,18 +75,19 @@ test("a workspace shows engine moments and restores a file end-to-end", async ()
       .poll(() => readFile(join(temp.rootPath, "notes/plan.md"), "utf8"))
       .toBe("first draft\n");
 
+    await page.getByTestId("engine-diff-undo-restore").click();
+    await expect(page.getByTestId("engine-diff-restore-status")).toContainText("Undid the restore");
+    await expect
+      .poll(() => readFile(join(temp.rootPath, "notes/plan.md"), "utf8"))
+      .toBe("second draft\n");
+
+    await openHistoryView(page);
     await expect(
       page
         .locator('[data-testid="engine-moment-open"]')
         .filter({ hasText: "Restored notes/plan" })
         .first(),
     ).toBeVisible();
-
-    await page.getByTestId("engine-diff-undo-restore").click();
-    await expect(page.getByTestId("engine-diff-restore-status")).toContainText("Undid the restore");
-    await expect
-      .poll(() => readFile(join(temp.rootPath, "notes/plan.md"), "utf8"))
-      .toBe("second draft\n");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
@@ -149,6 +151,7 @@ test("History lists the first document of a new workspace while it is open", asy
     await expect(
       page.locator('[data-testid="engine-moment-open"][data-moment-path="Plan.md"]').first(),
     ).toContainText("Plan");
+    await page.getByTestId(editorTabTestId("Plan.md")).click();
     await expect(editor).toBeVisible();
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);

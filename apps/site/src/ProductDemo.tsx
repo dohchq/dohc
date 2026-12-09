@@ -24,6 +24,7 @@ import { PageIdentity } from "../../desktop/src/renderer/PageIdentity";
 import { PropertiesPanel } from "../../desktop/src/renderer/PropertiesPanel";
 import { QuickOpenPalette } from "../../desktop/src/renderer/QuickOpenPalette";
 import { Titlebar } from "../../desktop/src/renderer/Titlebar";
+import { ActivityBar } from "../../desktop/src/renderer/workbench/ActivityBar";
 import { DeleteCollectionRecordDialog } from "../../desktop/src/renderer/DeleteCollectionRecordDialog";
 import { TransactionalCollectionPage } from "../../desktop/src/renderer/TransactionalCollectionPage";
 import { Menu, MENU_SEPARATOR, type MenuEntry } from "../../desktop/src/renderer/ui/Menu";
@@ -31,10 +32,13 @@ import {
   applyFrontmatter,
   parseFrontmatter,
 } from "../../desktop/src/renderer/markdown/frontmatter";
-import { ActivityBar } from "../../desktop/src/renderer/workbench/ActivityBar";
-import type { ChatsNav } from "../../desktop/src/renderer/workbench/ChatsView";
+import { ChatsView, type ChatsNav } from "../../desktop/src/renderer/workbench/ChatsView";
+import { ExplorerChatsSection } from "../../desktop/src/renderer/workbench/ExplorerChatsSection";
 import { EditorTabs } from "../../desktop/src/renderer/workbench/EditorTabs";
-import type { HistoryCollections } from "../../desktop/src/renderer/workbench/EngineHistory";
+import {
+  EngineHistoryView,
+  type HistoryCollections,
+} from "../../desktop/src/renderer/workbench/EngineHistory";
 import type { GraphNode } from "../../desktop/src/renderer/workbench/graphData";
 import { GraphView } from "../../desktop/src/renderer/workbench/GraphView";
 import { graphChatOpenTarget } from "../../desktop/src/renderer/shell/chatOpenTarget";
@@ -44,10 +48,11 @@ import {
   PendingSendNotices,
   PendingSendsProvider,
 } from "../../desktop/src/renderer/workbench/pendingSends";
+import { ReactionStoreProvider } from "../../desktop/src/renderer/workbench/reactionStore";
 import { EditorGroupFrame } from "../../desktop/src/renderer/workbench/tabRowActions";
 import {
+  CHATS_TAB_PATH,
   GRAPH_TAB_PATH,
-  parseAppViewId,
   parseTab,
   siteTabPath,
   transactionalCollectionTabPath,
@@ -64,10 +69,10 @@ import { DEMO_EDITOR_GROUP_ID, DemoSidebar, type DemoWorkspaceDocument } from ".
 import { DemoAppFrame } from "./DemoAppFrame";
 import { DemoPhoneBar } from "./DemoPhoneBar";
 import { DEMO_APPS, type DemoApp } from "./demoApps";
-import { demoChannelRecords } from "./demoChat";
+import { DEMO_PEOPLE, demoChannelRecords } from "./demoChat";
 import { DEMO_COLLECTIONS, type DemoCollection } from "./demoCollection";
 import { startDemoMoments } from "./demoScript";
-import { DEMO_PANEL_IDS, isDemoPanelId, type DemoPanelId } from "./demoPanels";
+import type { DemoPanelId } from "./demoPanels";
 import {
   configureDemoDesktopBridge,
   DEMO_ASSET_PERSISTENCE_EVENT,
@@ -128,6 +133,7 @@ const TAB_LABELS: ReadonlyMap<string, string> = new Map([
     (collection) => [collectionTab(collection), collection.description.name] as const,
   ),
   [GRAPH_TAB_PATH, "Graph"],
+  [CHATS_TAB_PATH, "Chats"],
 ]);
 // Files the visitor reads but does not edit, with their text. A Collection's
 // dataset.json opens as the Collection.
@@ -138,18 +144,26 @@ const FIXED_FILES: ReadonlyMap<string, string> = new Map([
 ]);
 const FIXED_PATHS = [...FIXED_FILES.keys()];
 const PAGE_SETTLE_MS = 800;
+const MENTION_CANDIDATES = (["sam", "priya", "jonas", "mei", "sam-agent"] as const).map((id) => ({
+  id: `${DEMO_PEOPLE[id].kind === "agent" ? "agent" : "user"}:${id}`,
+  kind: DEMO_PEOPLE[id].kind === "agent" ? ("agent" as const) : ("user" as const),
+  handle: id,
+  label: DEMO_PEOPLE[id].name,
+  description: DEMO_PEOPLE[id].name,
+}));
 
 type DemoTab =
   | { kind: "page" }
   | { kind: "source"; text: string }
   | { kind: "app"; app: DemoApp }
   | { kind: "collection"; collection: DemoCollection }
-  | { kind: "graph" };
+  | { kind: "graph" | "chats" };
 
 // What a tab shows, or null for one the demo cannot open.
 function demoTab(path: string): DemoTab | null {
   const tab = parseTab(path);
-  if (tab.kind === "graph") return { kind: "graph" };
+  if (tab.kind === "graph") return { kind: tab.kind };
+  if (path === CHATS_TAB_PATH) return { kind: "chats" };
   if (tab.kind === "site") {
     const app = DEMO_APPS.find((each) => each.root === tab.siteRoot);
     return app ? { kind: "app", app } : null;
@@ -262,16 +276,21 @@ function ProductDemoWindow() {
   const [activePath, setActivePath] = useState(() =>
     phoneWidth() ? GRAPH_TAB_PATH : (Object.keys(drafts)[0] ?? DEMO_PAGES[0].path),
   );
-  const [openTabs, setOpenTabs] = useState(() => [
-    ...(phoneWidth() ? [GRAPH_TAB_PATH] : []),
-    ...Object.keys(drafts).slice(0, 1),
-    appTab(DEMO_APPS[0]!),
-    collectionTab(DEMO_COLLECTIONS[0]!),
-  ]);
-  const [chatsNav, setChatsNav] = useState<{ key: number; nav: ChatsNav } | null>(null);
+  const [openTabs, setOpenTabs] = useState(() => {
+    const firstPage = Object.keys(drafts)[0] ?? DEMO_PAGES[0].path;
+    return [
+      ...(phoneWidth() ? [GRAPH_TAB_PATH, firstPage] : [firstPage, GRAPH_TAB_PATH]),
+      appTab(DEMO_APPS[0]!),
+      collectionTab(DEMO_COLLECTIONS[0]!),
+    ];
+  });
+  const [chatsNav, setChatsNav] = useState<{ key: number; nav: ChatsNav | null }>({
+    key: 0,
+    nav: null,
+  });
   const [recentPaths, setRecentPaths] = useState<string[]>([]);
   const [palette, setPalette] = useState<"commands" | "quick-open" | null>(null);
-  const [activeActivity, setActiveActivity] = useState<DemoPanelId>("explorer");
+  const [activePanel, setActivePanel] = useState<Exclude<DemoPanelId, "graph">>("explorer");
   const [sidebarVisible, setSidebarVisible] = useState(() => !phoneWidth());
   const [pinnedPages, setPinnedPages] = useState<string[]>(DEMO_PINNED_PAGES);
   const [pinnedApps, setPinnedApps] = useState<string[]>(() => DEMO_APPS.map((app) => app.root));
@@ -566,11 +585,19 @@ function ProductDemoWindow() {
     if (phoneWidth()) setSidebarVisible(false);
   }, []);
 
-  const showChats = useCallback((nav: ChatsNav | null) => {
-    if (nav) setChatsNav((current) => ({ key: (current?.key ?? 0) + 1, nav }));
-    setActiveActivity("chats");
-    setSidebarVisible(true);
-  }, []);
+  const showChats = useCallback(
+    (nav: ChatsNav | null) => {
+      setChatsNav((current) => ({ key: current.key + 1, nav }));
+      if (phone) {
+        setActivePanel("chats");
+        setSidebarVisible(true);
+      } else if (activeTab !== CHATS_TAB_PATH) {
+        flushActiveDraft();
+        showDocument(CHATS_TAB_PATH);
+      }
+    },
+    [activeTab, flushActiveDraft, phone, showDocument],
+  );
 
   const refuseOpen = useCallback(
     () =>
@@ -658,12 +685,6 @@ function ProductDemoWindow() {
     [activePath, flushActiveDraft, openTabs],
   );
 
-  const closeAllTabs = useCallback(() => {
-    flushActiveDraft();
-    setShowSource(false);
-    setOpenTabs([]);
-  }, [flushActiveDraft]);
-
   const closeOtherTabs = useCallback(
     (path: string) => {
       openDocument(path);
@@ -675,7 +696,7 @@ function ProductDemoWindow() {
   const [explorerReveal, setExplorerReveal] = useState<readonly string[] | null>(null);
   const clearExplorerReveal = useCallback(() => setExplorerReveal(null), []);
   const showInExplorer = useCallback((path: string) => {
-    setActiveActivity("explorer");
+    setActivePanel("explorer");
     setSidebarVisible(true);
     setExplorerReveal([path]);
   }, []);
@@ -876,16 +897,31 @@ function ProductDemoWindow() {
     setShowSource((current) => !current);
   }, [flushActiveDraft, pageOpen, showSource]);
 
-  const selectActivity = useCallback(
-    (next: DemoPanelId) => {
-      if (next === activeActivity) {
+  const showFiles = useCallback(() => {
+    setActivePanel("explorer");
+    setSidebarVisible(true);
+  }, []);
+
+  const showSearch = useCallback(() => {
+    setActivePanel("search");
+    setSidebarVisible(true);
+  }, []);
+
+  const showHistory = useCallback(() => {
+    setActivePanel("history");
+    setSidebarVisible(true);
+  }, []);
+
+  const selectPanel = useCallback(
+    (next: Exclude<DemoPanelId, "graph">) => {
+      if (next === activePanel) {
         setSidebarVisible((current) => !current);
         return;
       }
-      setActiveActivity(next);
+      setActivePanel(next);
       setSidebarVisible(true);
     },
-    [activeActivity],
+    [activePanel],
   );
 
   const toggleSidebar = useCallback(() => setSidebarVisible((current) => !current), []);
@@ -894,9 +930,10 @@ function ProductDemoWindow() {
   const selectPhoneView = useCallback(
     (view: DemoPanelId) => {
       if (view === "graph") openDocument(GRAPH_TAB_PATH);
-      else selectActivity(view);
+      else if (view === "chats" && activePanel !== "chats") showChats(null);
+      else selectPanel(view);
     },
-    [openDocument, selectActivity],
+    [activePanel, openDocument, selectPanel, showChats],
   );
 
   const showNeighbourTab = useCallback(
@@ -927,20 +964,24 @@ function ProductDemoWindow() {
             command("previous-tab", () => showNeighbourTab(-1)),
           ]
         : []),
-      ...DEMO_PANEL_IDS.map((view) =>
-        command(`show-${view}`, () => {
-          setActiveActivity(view);
-          setSidebarVisible(true);
-        }),
-      ),
+      command("show-explorer", showFiles),
+      command("show-search", showSearch),
+      command("show-chats", () => showChats(null)),
+      command("show-graph", () => openDocument(GRAPH_TAB_PATH)),
+      command("show-history", showHistory),
     ];
   }, [
     activeTab,
     closeTab,
     createDocument,
+    openDocument,
+    showHistory,
     openTabs.length,
     pageOpen,
+    showChats,
+    showFiles,
     showNeighbourTab,
+    showSearch,
     toggleSidebar,
     toggleSource,
   ]);
@@ -1010,8 +1051,6 @@ function ProductDemoWindow() {
     setEmptyFolders((current) => (current.includes(path) ? current : [...current, path]));
   }, []);
 
-  const openGraphTab = useCallback(() => openDocument(GRAPH_TAB_PATH), [openDocument]);
-
   const togglePinnedPage = useCallback((path: string) => {
     setPinnedPages((current) =>
       current.includes(path) ? current.filter((entry) => entry !== path) : [...current, path],
@@ -1055,6 +1094,57 @@ function ProductDemoWindow() {
     testId: "markdown-edit-toggle",
     onClick: toggleSource,
   });
+
+  const chatsSection = (
+    <ExplorerChatsSection
+      workspaceId={WORKSPACE_ID}
+      chatsEnabled
+      chats={demoChannelRecords(demo.chat).map((channel) => ({
+        channelId: channel.id,
+        kind: channel.kind,
+        title: channel.name,
+        unreadCount: channel.unreadCount,
+      }))}
+      userSettings={userSettings}
+      agentFilter={{
+        hasSettings: true,
+        settingsAgents: [],
+        personalRosterHolds: () => null,
+        inJoinedWorkspace: false,
+        joinedEnded: false,
+      }}
+      onOpenChat={showChats}
+      onOpenAllChats={() => showChats(null)}
+    />
+  );
+  const chatsView = (
+    <ReactionStoreProvider workspaceId={WORKSPACE_ID}>
+      <ChatsView
+        key={chatsNav.key}
+        workspaceId={WORKSPACE_ID}
+        {...(chatsNav.nav ? { initialNav: chatsNav.nav } : {})}
+        onOpenFileChat={(thread) => thread.path && openDocument(thread.path)}
+        onOpenPath={openDocument}
+        onError={viewError}
+        onNotice={showSuccessNotice}
+        userSettings={userSettings}
+        mentionCandidates={MENTION_CANDIDATES}
+      />
+    </ReactionStoreProvider>
+  );
+  const historyView = (
+    <EngineHistoryView
+      entries={history}
+      hasMore={false}
+      loadingMore={false}
+      onLoadMore={() => undefined}
+      collections={historyCollections}
+      onOpenMoment={(_momentId, path) => {
+        if (documents.some((document) => document.path === path) || FIXED_FILES.has(path))
+          openDocument(path);
+      }}
+    />
+  );
 
   let view: React.ReactNode;
   if (activeView?.kind === "page") {
@@ -1195,6 +1285,8 @@ function ProductDemoWindow() {
         />
       </div>
     );
+  } else if (activeView?.kind === "chats") {
+    view = phone && sidebarVisible && activePanel === "chats" ? null : chatsView;
   } else if (activeView?.kind === "graph") {
     view = (
       <div className="flex min-h-0 flex-1 flex-col">
@@ -1225,10 +1317,11 @@ function ProductDemoWindow() {
   const notices = (
     <NoticeCenter
       workspaceId={WORKSPACE_ID}
+      host="rail"
       syncStatus={null}
       activeAgentRun={null}
       conflictSummaries={[]}
-      onOpenHistory={() => selectActivity("history")}
+      onOpenHistory={showHistory}
       onOpenSettings={openSettings}
       onOpenConflicts={() => undefined}
       onRefreshShareView={() => undefined}
@@ -1278,34 +1371,27 @@ function ProductDemoWindow() {
         <span className="demo-window-control" />
       </span>
 
-      <div className="demo-workbench">
-        {phone ? null : (
-          <ActivityBar
-            views={DEMO_PANEL_IDS}
-            activeView={activeActivity}
-            sidebarVisible={sidebarVisible}
-            hasConflict={false}
-            showSharing={false}
-            pinnedApps={pinnedApps.flatMap((root) => {
-              const app = DEMO_APPS.find((each) => each.root === root);
-              return app ? [{ root, label: app.title, missing: false }] : [];
-            })}
-            onSelectView={(view) => {
-              const appRoot = parseAppViewId(view);
-              if (appRoot !== null) openDocument(siteTabPath(appRoot));
-              else if (isDemoPanelId(view)) selectActivity(view);
-            }}
-            onOpenSettings={openSettings}
-            notices={notices}
-          />
-        )}
-
-        <ShellErrorReporter.Provider value={reportShellFailure}>
-          <ShellNoticeClear.Provider value={clearIdentity}>
-            <PendingSendsProvider workspaceId={WORKSPACE_ID}>
-              <PendingSendNotices />
+      <ShellErrorReporter.Provider value={reportShellFailure}>
+        <ShellNoticeClear.Provider value={clearIdentity}>
+          <PendingSendsProvider workspaceId={WORKSPACE_ID}>
+            <PendingSendNotices />
+            <div className="demo-workbench">
+              {!phone ? (
+                <ActivityBar
+                  activeView={activePanel}
+                  sidebarVisible={sidebarVisible}
+                  graphActive={activeTab === GRAPH_TAB_PATH}
+                  showSharing={false}
+                  onSelectView={(view) => {
+                    if (view !== "sharing") selectPanel(view);
+                  }}
+                  onOpenGraph={() => openDocument(GRAPH_TAB_PATH)}
+                  onOpenSettings={openSettings}
+                  notices={notices}
+                />
+              ) : null}
               <DemoSidebar
-                activePanel={activeActivity}
+                activePanel={activePanel}
                 visible={sidebarVisible}
                 documents={documents}
                 fixedFiles={FIXED_PATHS}
@@ -1318,9 +1404,17 @@ function ProductDemoWindow() {
                 onTogglePinnedPage={togglePinnedPage}
                 onSetAppPinned={setAppPinned}
                 onNewCollection={newCollection}
+                onShowFiles={showFiles}
                 onOpenDocument={openDocument}
-                onCloseTab={closeTab}
-                onCloseAllTabs={closeAllTabs}
+                onOpenBeside={createGroupRight}
+                onUnpin={(pin) => {
+                  const tab = parseTab(pin);
+                  if (tab.kind === "site" && tab.siteRoot !== null)
+                    setAppPinned(tab.siteRoot, false);
+                  else setPinnedPages((current) => current.filter((path) => path !== pin));
+                }}
+                chatsView={phone ? chatsView : chatsSection}
+                historyView={historyView}
                 onOpenTabsChange={setOpenTabs}
                 onCreateDocument={createDocument}
                 onBeforeChanges={async () => flushActiveDraft()}
@@ -1328,74 +1422,66 @@ function ProductDemoWindow() {
                 onNotice={showSuccessNotice}
                 revealPaths={explorerReveal}
                 onRevealed={clearExplorerReveal}
-                onViewError={viewError}
-                chatsNav={chatsNav}
-                userSettings={userSettings}
-                onOpenChatThread={openChatThread}
-                onOpenGraphTab={openGraphTab}
-                graphKey={graphKey(demo)}
-                history={history}
-                historyCollections={historyCollections}
               />
-            </PendingSendsProvider>
-          </ShellNoticeClear.Provider>
-        </ShellErrorReporter.Provider>
 
-        <main
-          // On a phone the side panel covers the editor, so nothing behind it takes focus.
-          inert={phone && sidebarVisible}
-          className="flex min-w-0 flex-1 flex-col bg-bg"
-          onContextMenuCapture={(event) => {
-            tabMenuPoint.current = { x: event.clientX, y: event.clientY };
-          }}
-        >
-          <EditorGroupFrame
-            tabs={(actionsRef) => (
-              <EditorTabs
-                actionsRef={actionsRef}
-                groupId={DEMO_EDITOR_GROUP_ID}
-                groupNumber={1}
-                tabs={openTabs.map((path) => ({ path }))}
-                activeTab={activeTab}
-                activeTabDirty={pageOpen && saveState === "saving"}
-                files={fileEntries}
-                tabLabels={TAB_LABELS}
-                recoveryPaths={NO_PATHS}
-                onActivate={(_groupId, path) => openDocument(path)}
-                onClose={(_groupId, path) => closeTab(path)}
-                onContextMenu={(_groupId, path) =>
-                  setTabMenu((current) => ({
-                    id: (current?.id ?? 0) + 1,
-                    path,
-                    at: tabMenuPoint.current,
-                  }))
-                }
-                onMove={(_groupId, path, toIndex) => moveTab(path, toIndex)}
-                onMoveToGroup={() => undefined}
-                onCreateGroupRight={createGroupRight}
-              />
-            )}
-          >
-            {view}
-          </EditorGroupFrame>
-          {tabMenu ? (
-            <Menu
-              key={tabMenu.id}
-              label={TAB_LABELS.get(tabMenu.path) ?? filename(tabMenu.path)}
-              at={tabMenu.at}
-              open
-              onOpenChange={(open) => {
-                if (!open) setTabMenu(null);
-              }}
-              items={tabMenuItems(tabMenu.path)}
-              menuTestId="tab-menu"
-            />
-          ) : null}
-        </main>
-      </div>
+              <main
+                // On a phone the side panel covers the editor, so nothing behind it takes focus.
+                inert={phone && sidebarVisible}
+                className="flex min-w-0 flex-1 flex-col bg-bg"
+                onContextMenuCapture={(event) => {
+                  tabMenuPoint.current = { x: event.clientX, y: event.clientY };
+                }}
+              >
+                <EditorGroupFrame
+                  tabs={(actionsRef) => (
+                    <EditorTabs
+                      actionsRef={actionsRef}
+                      groupId={DEMO_EDITOR_GROUP_ID}
+                      groupNumber={1}
+                      tabs={openTabs.map((path) => ({ path }))}
+                      activeTab={activeTab}
+                      activeTabDirty={pageOpen && saveState === "saving"}
+                      files={fileEntries}
+                      tabLabels={TAB_LABELS}
+                      recoveryPaths={NO_PATHS}
+                      onActivate={(_groupId, path) => openDocument(path)}
+                      onClose={(_groupId, path) => closeTab(path)}
+                      onContextMenu={(_groupId, path) =>
+                        setTabMenu((current) => ({
+                          id: (current?.id ?? 0) + 1,
+                          path,
+                          at: tabMenuPoint.current,
+                        }))
+                      }
+                      onMove={(_groupId, path, toIndex) => moveTab(path, toIndex)}
+                      onMoveToGroup={() => undefined}
+                      onCreateGroupRight={createGroupRight}
+                    />
+                  )}
+                >
+                  {view}
+                </EditorGroupFrame>
+                {tabMenu ? (
+                  <Menu
+                    key={tabMenu.id}
+                    label={TAB_LABELS.get(tabMenu.path) ?? filename(tabMenu.path)}
+                    at={tabMenu.at}
+                    open
+                    onOpenChange={(open) => {
+                      if (!open) setTabMenu(null);
+                    }}
+                    items={tabMenuItems(tabMenu.path)}
+                    menuTestId="tab-menu"
+                  />
+                ) : null}
+              </main>
+            </div>
+          </PendingSendsProvider>
+        </ShellNoticeClear.Provider>
+      </ShellErrorReporter.Provider>
       {phone ? (
         <DemoPhoneBar
-          active={sidebarVisible ? activeActivity : activeTab === GRAPH_TAB_PATH ? "graph" : null}
+          active={sidebarVisible ? activePanel : activeTab === GRAPH_TAB_PATH ? "graph" : null}
           onSelect={selectPhoneView}
           notices={notices}
         />

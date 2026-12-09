@@ -38,6 +38,7 @@ import {
 } from "./AppPermissionsCard";
 import {
   AppReviewCollectionContext,
+  appLinkUrl,
   type AppReviewCollectionTarget,
 } from "./appReviewCollectionContext";
 import { bridge } from "./bridge";
@@ -72,7 +73,6 @@ const unconfirmedResponses = (count: number) => `${responses(count)} not yet con
 const unconfirmedRemoval = (count: number) =>
   `dohc removed this app's approval but has not confirmed whether ${responses(count)} ${count === 1 ? "was" : "were"} saved.`;
 
-const PUBLICATION_ID = /^[a-f0-9]{64}$/;
 const MEMBERS = "workspace";
 const MEMBERS_LABEL = "Workspace members";
 const APP_LINK_SECRET = {
@@ -80,21 +80,7 @@ const APP_LINK_SECRET = {
   again: "Open Review app to copy it again.",
 } as const;
 
-export function appLinkUrl(
-  shareUrl: string | null | undefined,
-  publicationId: string,
-): string | null {
-  if (!shareUrl || !PUBLICATION_ID.test(publicationId)) return null;
-  let url: URL;
-  try {
-    url = new URL(shareUrl);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-  url.searchParams.set("app", publicationId);
-  return url.toString();
-}
+export { appLinkUrl };
 
 /** The local launcher answers with a loopback address only. Anything else never reaches the browser. */
 export function localLaunchUrl(raw: string): string | null {
@@ -195,6 +181,7 @@ type PublicationProps = {
   reportError?: ReportPermissionError;
   onLocalChange?: () => void;
   onCollectionsChange?: () => void;
+  onActiveShareUrl?: (url: string | null) => void;
   access?: { context: AccessContext; server: string | null };
   version?: { id: string; name: string } | null;
 };
@@ -340,19 +327,23 @@ function PublicationControl(props: ControlProps) {
           data-testid={props.testId}
           data-status={status ?? "review"}
           title={status ? "Review app" : undefined}
-          className="inline-flex items-center gap-1"
+          className={
+            status === "changed"
+              ? "inline-flex items-center gap-1 border-warning/40! bg-warning/10! font-medium text-warning! enabled:hover:bg-warning/20! enabled:hover:text-warning!"
+              : "inline-flex items-center gap-1"
+          }
           disabled={props.disabled}
           onClick={() => props.onOpenChange(true)}
         >
           {status === "approved" ? (
             <>
-              <CircleCheck size={12} aria-hidden />
+              <CircleCheck size={12} aria-hidden className="shrink-0 text-success" />
               Approved
             </>
           ) : status === "changed" ? (
             <>
               <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
-              Changes ready
+              Source changed · Review
             </>
           ) : (
             (props.triggerLabel ?? "Review app")
@@ -1691,7 +1682,8 @@ function PublicationDialog(
   // Share links show once the server returns this app's publications. It stays hidden when the workspace is not synced,
   // the server does not publish apps here, or the sync status reports the server unreachable. Any other failure keeps
   // the label with one line and Try again, which stays while it reloads. Publishing on a link never needs approval here.
-  const publicationAppUrl = (publication: Publication): string | null => {
+  const activeVersionId = props.version?.id ?? "main";
+  const publicationAppUrl = (publication: Publication, matchVersionId?: string): string | null => {
     if (
       publication.manifestUnavailable ||
       publication.appRoot !== props.appRoot ||
@@ -1701,9 +1693,16 @@ function PublicationDialog(
     )
       return null;
     const match = links.find(
-      (link) => link.shareId === publication.shareId && link.grantId === publication.grantId,
+      (link) =>
+        link.shareId === publication.shareId &&
+        link.grantId === publication.grantId &&
+        (matchVersionId === undefined || (link.selector.versionId ?? "main") === matchVersionId),
     );
-    const created = createdLink?.grantId === publication.grantId ? createdLink.url : null;
+    const created =
+      createdLink?.grantId === publication.grantId &&
+      (matchVersionId === undefined || matchVersionId === "main")
+        ? createdLink.url
+        : null;
     return appLinkUrl(match?.url ?? created, publication.publicationId);
   };
   const showLinks =
@@ -1721,6 +1720,24 @@ function PublicationDialog(
         !publication.operatorTakedown &&
         (publication.audience === "workspace") === members,
     );
+  const onActiveShareUrlRef = useRef(props.onActiveShareUrl);
+  onActiveShareUrlRef.current = props.onActiveShareUrl;
+  const resolvedShareUrl =
+    !loading &&
+    !publicationsLoading &&
+    !loadError &&
+    !publicationsError &&
+    !linksFailed &&
+    !linksHidden
+      ? (live(false)
+          .map((publication) => publicationAppUrl(publication, activeVersionId))
+          .find((url): url is string => url !== null) ?? null)
+      : undefined;
+  useEffect(() => {
+    if (props.visible && resolvedShareUrl !== undefined) {
+      onActiveShareUrlRef.current?.(resolvedShareUrl);
+    }
+  }, [props.visible, resolvedShareUrl]);
   const sourceRevision = review?.source?.sourceRevision ?? null;
   // Unknown source counts as current, so a failed check never claims changes.
   const current = (rows: OwnPublication[]) =>

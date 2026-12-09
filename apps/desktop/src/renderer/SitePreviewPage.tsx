@@ -4,11 +4,13 @@ import {
   ArrowRight,
   ChevronDown,
   ChevronRight,
+  Columns2,
+  Database,
   ExternalLink,
   FolderCode,
   Globe2,
+  Link as LinkIcon,
   RefreshCcw,
-  Settings2,
   Share2,
   Square,
   Terminal,
@@ -26,8 +28,10 @@ import {
 } from "react";
 import { EmptyState, IconButton, Pill, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
-import { Menu, type MenuEntry } from "./ui/Menu";
+import { ObjectGlyph } from "./ui/KindGlyph";
+import { MENU_SEPARATOR, Menu, type MenuEntry } from "./ui/Menu";
 import { PendingState } from "./ui/PendingState";
+import { hasBlockingModal } from "./modalFocus";
 import {
   previewRunsAppCode,
   type SitePackageInfo,
@@ -66,6 +70,31 @@ const APP_MISSING_MESSAGE = "This app is no longer part of the workspace.";
 const SHARE_BUILD_REPLACED_MESSAGE =
   "dohc did not share this app. Another view started its preview again before the build finished.";
 const NO_SHARE_OUTPUT_MESSAGE = "This app has no static entry file or build output to share.";
+const SHARE_LINK_SECRET = {
+  what: "the share link",
+  again: "Open Review app to copy it again.",
+} as const;
+
+export function sourceEntryPathForSite(site: SitePackageInfo | null): string | null {
+  if (!site || site.authority.kind !== "workspace") return null;
+  if (site.entryPath) return site.entryPath;
+  if (site.packagePath) return site.packagePath;
+  if (site.configPath) return site.configPath;
+  if (site.shareManifest.ok) return site.shareManifest.manifest.entryPath;
+  return site.sourceFiles[0] ?? null;
+}
+
+function validShareUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  return url.toString();
+}
 
 type LoadState =
   | { status: "loading" }
@@ -152,6 +181,9 @@ export function SitePreviewPage(props: {
   onUnpin?: () => void;
   sharedView?: boolean;
   onShowSource?: () => void;
+  onOpenSourceBeside?: (path: string) => void;
+  // Active authorized share URL if already known by the caller.
+  shareUrl?: string | null;
   onShareSite?: (target: SiteShareTarget) => void;
   reportError?: (fallback: string, error: unknown, retry: (() => void) | null) => void;
   onOpenApp?: (siteRoot: string) => void;
@@ -762,9 +794,36 @@ export function SitePreviewPage(props: {
     }
   }
 
-  const canShare = !props.sharedView && site?.authority.kind === "workspace" && !!props.onShareSite;
-  const isOwnerLocalApp =
-    needsPublication && !props.sharedView && site?.authority.kind === "workspace";
+  const isWorkspaceOwner = !props.sharedView && site?.authority.kind === "workspace";
+  const [publishedShareUrl, setPublishedShareUrl] = useState<{
+    context: string;
+    url: string;
+  } | null>(null);
+  const livePublishedShareUrl =
+    publishedShareUrl?.context === siteContext ? publishedShareUrl.url : null;
+  const activeShareUrl = isWorkspaceOwner
+    ? props.shareUrl !== undefined
+      ? validShareUrl(props.shareUrl)
+      : livePublishedShareUrl
+    : null;
+  const handleActiveShareUrl = useCallback((url: string | null) => {
+    const valid = validShareUrl(url);
+    setPublishedShareUrl(valid ? { context: siteContextRef.current, url: valid } : null);
+  }, []);
+  const sourceEntryPath = isWorkspaceOwner ? sourceEntryPathForSite(site) : null;
+  const canOpenSourceBeside =
+    isWorkspaceOwner && ((!!props.onOpenSourceBeside && !!sourceEntryPath) || !!props.onShowSource);
+  const showInFiles = isWorkspaceOwner && !!props.onShowSource;
+  const openSourceBeside = () => {
+    if (!isWorkspaceOwner) return;
+    if (props.onOpenSourceBeside && sourceEntryPath) {
+      props.onOpenSourceBeside(sourceEntryPath);
+    } else {
+      props.onShowSource?.();
+    }
+  };
+  const canShare = isWorkspaceOwner && !!props.onShareSite;
+  const isOwnerLocalApp = needsPublication && isWorkspaceOwner;
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const toggleInspector = useCallback(() => setInspectorOpen((open) => !open), []);
   useEffect(() => {
@@ -781,6 +840,30 @@ export function SitePreviewPage(props: {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isOwnerLocalApp, props.visible, props.focused, toggleInspector]);
+  const reloadPreview = useCallback(() => {
+    if (!preview || !previewUrlAllowed) return;
+    const url = new URL(preview.url);
+    url.searchParams.set("t", String(Date.now()));
+    setPreview({ ...preview, url: url.href });
+  }, [preview, previewUrlAllowed]);
+  useEffect(() => {
+    if (needsPublication || !(props.visible ?? true) || !(props.focused ?? false)) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.shiftKey || hasBlockingModal()) return;
+      const primary =
+        bridge().platform === "darwin"
+          ? event.metaKey && !event.ctrlKey
+          : event.ctrlKey && !event.metaKey;
+      const isReload =
+        (event.key === "F5" && !event.ctrlKey && !event.metaKey) ||
+        (primary && event.key.toLowerCase() === "r");
+      if (!isReload || !preview || !previewUrlAllowed) return;
+      event.preventDefault();
+      reloadPreview();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [needsPublication, props.visible, props.focused, preview, previewUrlAllowed, reloadPreview]);
   const appView = useAppView({
     workspaceId: props.workspaceId,
     appRoot: props.siteRoot,
@@ -823,12 +906,20 @@ export function SitePreviewPage(props: {
   useEffect(() => {
     if (arrival === "leaving" && props.visible === false) setArrival(null);
   }, [arrival, props.visible]);
-  const showPublication = !props.sharedView && site?.authority.kind === "workspace";
+  const showPublication = isWorkspaceOwner;
+  const showDataButton = isWorkspaceOwner && declaresApp;
+  const showCopyShareLink = isWorkspaceOwner && !!activeShareUrl;
+  const showCapabilityShare = isWorkspaceOwner && needsPublication && !activeShareUrl;
   const hidePublicationTrigger =
     needsPublication &&
     (appView.state.status === "checking" || appView.state.status === "unapproved");
   const showShareFiles = canShare && !needsPublication;
-  const showDistributeGroup = (showPublication && !hidePublicationTrigger) || showShareFiles;
+  const showDistributeGroup =
+    (showPublication && !hidePublicationTrigger) ||
+    showDataButton ||
+    showCopyShareLink ||
+    showCapabilityShare ||
+    showShareFiles;
   const menuModes = useMemo(
     () =>
       preview && previewUrlAllowed && !modes.includes(preview.mode)
@@ -836,8 +927,12 @@ export function SitePreviewPage(props: {
         : modes,
     [modes, preview, previewUrlAllowed],
   );
+  const showPreviewPopover =
+    isWorkspaceOwner &&
+    !needsPublication &&
+    (menuModes.length > 0 || !!preview || previewLogs.length > 0);
   const showToolsGroup =
-    !!props.onShowSource || isOwnerLocalApp || menuModes.length > 0 || !!preview;
+    canOpenSourceBeside || showInFiles || isOwnerLocalApp || showPreviewPopover;
   const onTitle = props.onTitle;
   const title = site?.title;
   useEffect(() => {
@@ -862,6 +957,68 @@ export function SitePreviewPage(props: {
     void start(mode, true);
   };
 
+  const hasPreviewLogs = preview?.mode === "dev" || previewLogs.length > 0;
+  const previewMenuItems: MenuEntry[] = [];
+  if (menuModes.length > 0) {
+    previewMenuItems.push(
+      { section: "Preview mode" },
+      ...menuModes.map((mode): MenuEntry => {
+        const active = previewUrlAllowed && preview?.mode === mode;
+        return {
+          id: mode,
+          label:
+            runningMode === mode ? (
+              "Starting…"
+            ) : active ? (
+              <span data-testid="site-preview-mode">{modeLabel(mode)}</span>
+            ) : (
+              modeLabel(mode)
+            ),
+          checked: active,
+          disabled: runningMode !== null || versionPending,
+          testId: `site-preview-${mode}`,
+          onSelect: () => chooseMode(mode),
+        };
+      }),
+      MENU_SEPARATOR,
+    );
+  }
+  previewMenuItems.push({
+    id: "reload",
+    label: "Reload preview",
+    icon: <RefreshCcw size={13} aria-hidden />,
+    disabled: !preview || !previewUrlAllowed || versionPending,
+    testId: "site-preview-reload",
+    onSelect: reloadPreview,
+  });
+  if (preview) {
+    previewMenuItems.push({
+      id: "stop",
+      label: "Stop preview",
+      icon: <Square size={13} aria-hidden />,
+      disabled: versionPending,
+      testId: "site-preview-stop",
+      onSelect: () => void stop(),
+    });
+  }
+  if (hasPreviewLogs) {
+    previewMenuItems.push({
+      id: "logs",
+      label: logsOpen ? "Hide logs" : "Show logs",
+      icon: <Terminal size={13} aria-hidden />,
+      testId: "site-preview-logs-toggle",
+      onSelect: () => setLogsOpen((open) => !open),
+    });
+  }
+  const canInlineRestart =
+    !needsPublication &&
+    !preview &&
+    !!restartMode &&
+    !runningMode &&
+    !versionPending &&
+    !blocked &&
+    (props.sharedView || trust.trusted !== null || trust.readFailed);
+
   return (
     <div
       data-testid="site-preview-page"
@@ -876,7 +1033,10 @@ export function SitePreviewPage(props: {
           : undefined
       }
     >
-      <header className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-2 py-1">
+      <header
+        data-testid="site-preview-header"
+        className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-3 py-0.5"
+      >
         {needsPublication ? (
           <div className="flex shrink-0 items-center gap-1">
             <IconButton
@@ -911,29 +1071,16 @@ export function SitePreviewPage(props: {
               {appView.loading ? <X size={13} aria-hidden /> : <RefreshCcw size={13} aria-hidden />}
             </IconButton>
           </div>
-        ) : (
-          <IconButton
-            data-testid="site-preview-reload"
-            aria-label="Reload preview"
-            title="Reload preview"
-            disabled={!preview || !previewUrlAllowed}
-            onClick={() => {
-              if (!preview) return;
-              const url = new URL(preview.url);
-              url.searchParams.set("t", String(Date.now()));
-              setPreview({ ...preview, url: url.href });
-            }}
-            className="size-7"
+        ) : null}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <ObjectGlyph kind="app" icon={site?.icon} size={14} className="text-subtle" />
+          <span
+            className="min-w-0 truncate text-[13px] font-medium text-ink"
+            title={site?.title ?? props.siteRoot}
           >
-            <RefreshCcw size={13} aria-hidden />
-          </IconButton>
-        )}
-        <span
-          className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink"
-          title={site?.title ?? props.siteRoot}
-        >
-          {site?.title ?? props.siteRoot}
-        </span>
+            {site?.title ?? props.siteRoot}
+          </span>
+        </div>
         {site?.authority.kind === "share" ? (
           <span
             data-testid="site-preview-shared-label"
@@ -959,8 +1106,20 @@ export function SitePreviewPage(props: {
             Read-only preview
           </span>
         ) : null}
-        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-3 gap-y-1">
+        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1">
           <div role="group" aria-label="Open" className="flex shrink-0 items-center gap-1">
+            {!needsPublication && !showPreviewPopover ? (
+              <IconButton
+                data-testid="site-preview-reload"
+                aria-label="Reload preview"
+                title="Reload preview"
+                disabled={!preview || !previewUrlAllowed}
+                onClick={reloadPreview}
+                className="size-7"
+              >
+                <RefreshCcw size={13} aria-hidden />
+              </IconButton>
+            ) : null}
             {needsPublication ? (
               <IconButton
                 data-testid="app-view-open-browser"
@@ -985,7 +1144,11 @@ export function SitePreviewPage(props: {
               </IconButton>
             )}
           </div>
-          {showPublication || showShareFiles ? (
+          {showPublication ||
+          showDataButton ||
+          showCopyShareLink ||
+          showCapabilityShare ||
+          showShareFiles ? (
             <div
               role={showDistributeGroup ? "group" : undefined}
               aria-label={showDistributeGroup ? "Publish and share" : undefined}
@@ -1013,7 +1176,47 @@ export function SitePreviewPage(props: {
                   }}
                   onLocalChange={localApprovalChanged}
                   onCollectionsChange={props.onCollectionsChange}
+                  onActiveShareUrl={handleActiveShareUrl}
                 />
+              ) : null}
+              {showDataButton ? (
+                <SecondaryButton
+                  size="compact"
+                  data-testid="app-view-data"
+                  disabled={versionPending}
+                  onClick={() => {
+                    if (reviewable) setReviewOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1"
+                >
+                  <Database size={12} aria-hidden className="shrink-0" />
+                  Data
+                </SecondaryButton>
+              ) : null}
+              {showCopyShareLink ? (
+                <CopyButton
+                  label="Copy share link"
+                  size="header"
+                  icon={LinkIcon}
+                  testId="site-preview-copy-share-link"
+                  sensitive={SHARE_LINK_SECRET}
+                  disabled={versionPending}
+                  getText={() => activeShareUrl}
+                />
+              ) : null}
+              {showCapabilityShare ? (
+                <SecondaryButton
+                  size="compact"
+                  data-testid="app-view-share"
+                  disabled={versionPending}
+                  onClick={() => {
+                    if (reviewable) setReviewOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1"
+                >
+                  <Share2 size={12} aria-hidden className="shrink-0" />
+                  Share
+                </SecondaryButton>
               ) : null}
               {showShareFiles ? (
                 <IconButton
@@ -1035,7 +1238,18 @@ export function SitePreviewPage(props: {
               aria-label="Source and preview"
               className="flex shrink-0 items-center gap-1"
             >
-              {props.onShowSource ? (
+              {canOpenSourceBeside ? (
+                <SecondaryButton
+                  size="compact"
+                  data-testid="site-preview-open-source-beside"
+                  onClick={openSourceBeside}
+                  className="inline-flex items-center gap-1"
+                >
+                  <Columns2 size={12} aria-hidden className="shrink-0" />
+                  Open source to the side
+                </SecondaryButton>
+              ) : null}
+              {showInFiles ? (
                 <IconButton
                   data-testid="site-preview-show-source"
                   aria-label="Show in Files"
@@ -1058,61 +1272,37 @@ export function SitePreviewPage(props: {
                   <Terminal size={13} aria-hidden />
                 </IconButton>
               ) : null}
-              {menuModes.length > 0 ? (
+              {showPreviewPopover ? (
                 <Menu
                   label="Preview options"
                   open={optionsOpen}
                   onOpenChange={setOptionsOpen}
                   align="end"
-                  width={176}
-                  items={[
-                    { section: "Preview mode" },
-                    ...menuModes.map((mode): MenuEntry => {
-                      const active = previewUrlAllowed && preview?.mode === mode;
-                      return {
-                        id: mode,
-                        label:
-                          runningMode === mode ? (
-                            "Starting…"
-                          ) : active ? (
-                            <span data-testid="site-preview-mode">{modeLabel(mode)}</span>
-                          ) : (
-                            modeLabel(mode)
-                          ),
-                        checked: active,
-                        disabled: runningMode !== null || versionPending,
-                        testId: `site-preview-${mode}`,
-                        onSelect: () => chooseMode(mode),
-                      };
-                    }),
-                  ]}
+                  width={184}
+                  items={previewMenuItems}
                   trigger={(trigger) => (
-                    <IconButton
+                    <SecondaryButton
                       {...trigger}
+                      size="compact"
                       data-testid="site-preview-options"
-                      aria-label="Preview options"
+                      data-mode={preview && previewUrlAllowed ? preview.mode : undefined}
                       title={
                         preview && previewUrlAllowed
                           ? `Preview options (${modeLabel(preview.mode)})`
                           : "Preview options"
                       }
-                      className="size-7"
+                      className="inline-flex items-center gap-1"
                     >
-                      <Settings2 size={13} aria-hidden />
-                    </IconButton>
+                      <span>Preview</span>
+                      {preview && previewUrlAllowed ? (
+                        <span data-testid="site-preview-active-mode" className="text-subtle">
+                          {modeLabel(preview.mode)}
+                        </span>
+                      ) : null}
+                      <ChevronDown size={12} aria-hidden className="shrink-0 text-subtle" />
+                    </SecondaryButton>
                   )}
                 />
-              ) : null}
-              {preview ? (
-                <IconButton
-                  data-testid="site-preview-stop"
-                  aria-label="Stop preview"
-                  title="Stop preview"
-                  onClick={() => void stop()}
-                  className="size-7"
-                >
-                  <Square size={13} aria-hidden />
-                </IconButton>
               ) : null}
             </div>
           ) : null}
@@ -1146,11 +1336,57 @@ export function SitePreviewPage(props: {
               {actionError ? (
                 <div
                   data-testid="site-preview-error"
-                  className="flex items-center gap-1.5 text-[12px] text-danger"
+                  className="flex flex-wrap items-center gap-2 text-[12px] text-danger"
                 >
-                  <AlertTriangle size={12} aria-hidden />
-                  <span>{actionError}</span>
+                  <AlertTriangle size={12} aria-hidden className="shrink-0" />
+                  <span className="min-w-0 flex-1">{actionError}</span>
+                  {canInlineRestart && restartMode ? (
+                    <SecondaryButton
+                      size="compact"
+                      data-testid="site-preview-inline-restart"
+                      onClick={() => chooseMode(restartMode)}
+                    >
+                      Restart
+                    </SecondaryButton>
+                  ) : null}
+                  {!needsPublication && previewLogs.length > 0 ? (
+                    <SecondaryButton
+                      size="compact"
+                      data-testid="site-preview-inline-logs"
+                      onClick={() => setLogsOpen((open) => !open)}
+                    >
+                      {logsOpen ? "Hide logs" : "Show logs"}
+                    </SecondaryButton>
+                  ) : null}
                 </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {!needsPublication && !actionError && idleReason === "exited" ? (
+            <div
+              data-testid="site-preview-failure-bar"
+              className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-panel px-4 py-1.5 text-[12px] text-danger"
+            >
+              <AlertTriangle size={13} aria-hidden className="shrink-0" />
+              <span className="min-w-0 flex-1">Dev server exited.</span>
+              {canInlineRestart && restartMode ? (
+                <SecondaryButton
+                  size="compact"
+                  data-testid="site-preview-inline-restart"
+                  onClick={() => chooseMode(restartMode)}
+                >
+                  Restart
+                </SecondaryButton>
+              ) : null}
+              {previewLogs.length > 0 ? (
+                <SecondaryButton
+                  size="compact"
+                  data-testid="site-preview-inline-logs"
+                  onClick={() => setLogsOpen((open) => !open)}
+                >
+                  {logsOpen ? "Hide logs" : "Show logs"}
+                </SecondaryButton>
               ) : null}
             </div>
           ) : null}
@@ -1166,9 +1402,22 @@ export function SitePreviewPage(props: {
           {preview && !previewUrlAllowed ? (
             <div
               data-testid="site-preview-error"
-              className="border-b border-line bg-panel px-4 py-2 text-[12px] text-danger"
+              className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-panel px-4 py-1.5 text-[12px] text-danger"
             >
-              dohc blocked a preview from an untrusted address. Reload the preview.
+              <AlertTriangle size={12} aria-hidden className="shrink-0" />
+              <span className="min-w-0 flex-1">
+                dohc blocked a preview from an untrusted address. Reload the preview.
+              </span>
+              {isWorkspaceOwner ? (
+                <SecondaryButton
+                  size="compact"
+                  data-testid="site-preview-inline-stop"
+                  disabled={versionPending}
+                  onClick={() => void stop()}
+                >
+                  Stop preview
+                </SecondaryButton>
+              ) : null}
             </div>
           ) : null}
 
@@ -1201,7 +1450,7 @@ export function SitePreviewPage(props: {
                   style={{ colorScheme: "light", backgroundColor: "Canvas" }}
                   className="min-h-0 flex-1 border-0"
                 />
-                {preview.mode === "dev" || previewLogs.length > 0 ? (
+                {logsOpen && hasPreviewLogs ? (
                   <LogsDetails
                     logs={previewLogs}
                     open={logsOpen}
@@ -1266,7 +1515,7 @@ export function SitePreviewPage(props: {
                     </PrimaryButton>
                   ) : null}
                 </EmptyState>
-                {idleReason === "exited" && previewLogs.length > 0 ? (
+                {previewLogs.length > 0 && (logsOpen || idleReason === "exited" || actionError) ? (
                   <LogsDetails
                     logs={previewLogs}
                     open={logsOpen}

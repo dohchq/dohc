@@ -1022,6 +1022,126 @@ describe("a document record's panel", () => {
   });
 });
 
+// About beside the page has the right of it, as the shell gives it. A person's open of a side panel gives it back.
+function AboutBeside(
+  props: Partial<CollectionPageProps> & { tookBack: () => void; about?: boolean },
+) {
+  const { tookBack, about: shownAtFirst = false, ...rest } = props;
+  const [about, setAbout] = useState(shownAtFirst);
+  return (
+    <>
+      <button type="button" onClick={() => setAbout((shown) => !shown)}>
+        About
+      </button>
+      {page({
+        ...rest,
+        suppressRightPanel: about,
+        onOpenRightPanel: () => {
+          tookBack();
+          setAbout(false);
+        },
+      })}
+    </>
+  );
+}
+function renderBesideAbout(
+  bridge: ReturnType<typeof makeBridge>,
+  props: Partial<CollectionPageProps> & { about?: boolean } = {},
+) {
+  vi.stubGlobal("dohcDesktop", bridge);
+  const tookBack = vi.fn();
+  render(<AboutBeside tookBack={tookBack} {...props} />);
+  return tookBack;
+}
+const about = () => fireEvent.click(screen.getByRole("button", { name: "About" }));
+/** Side panels on the page, shown or not. */
+const keptSides = () =>
+  screen
+    .queryAllByRole("complementary", { hidden: true })
+    .map((side) => [side.getAttribute("aria-label"), side.hidden]);
+
+describe("a side panel beside About", () => {
+  it("keeps the open record and what is typed in its name out of sight while About shows, leaves it to Escape, and shows it again as it was", async () => {
+    liveDoc();
+    const onOpenRecordChange = vi.fn();
+    const tookBack = renderBesideAbout(makeBridge([task("rec-1", "Plan")]), {
+      onOpenRecordChange,
+    });
+    await screen.findByRole("button", { name: "Open Plan" });
+    open("Plan");
+    expect(tookBack).toHaveBeenCalledTimes(1);
+    fireEvent.click(nameButton());
+    fireEvent.change(nameInput(), { target: { value: "Plan B" } });
+    const typed = nameInput();
+
+    about();
+    expect(sides()).toEqual([]);
+    expect(keptSides()).toEqual([["Plan", true]]);
+    fireEvent.keyDown(grid(), { key: "Escape" });
+    expect(keptSides()).toEqual([["Plan", true]]);
+    expect(onOpenRecordChange).toHaveBeenLastCalledWith("rec-1");
+
+    about();
+    expect(sides()).toEqual(["Plan"]);
+    expect(nameInput()).toBe(typed);
+    expect(typed.value).toBe("Plan B");
+    expect(tookBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the record out of sight again when its row is opened, and gives it focus", async () => {
+    const tookBack = renderBesideAbout(makeBridge([task("rec-1", "Plan")]));
+    await screen.findByRole("button", { name: "Open Plan" });
+    open("Plan");
+    about();
+    expect(sides()).toEqual([]);
+
+    open("Plan");
+    expect(tookBack).toHaveBeenCalledTimes(2);
+    expect(sides()).toEqual(["Plan"]);
+    expect(document.activeElement).toBe(panel());
+  });
+
+  it("leaves About as it is for the record the shell kept, and for an open the ⚡ panel's draft or the body's save holds back", async () => {
+    const waiting: Array<() => void> = [];
+    const tookBack = renderBesideAbout(
+      makeBridge([task("rec-1", "Plan"), task("rec-2", "Socks")]),
+      {
+        initialOpenRecord: "rec-1",
+        about: true,
+        settleRecordBody: (then) => {
+          waiting.push(then);
+        },
+      },
+    );
+    await waitFor(() => expect(keptSides()).toEqual([["Plan", true]]));
+    expect(tookBack).not.toHaveBeenCalled();
+
+    open("Socks");
+    expect(tookBack).not.toHaveBeenCalled();
+    expect(keptSides()).toEqual([["Plan", true]]);
+    act(() => waiting.shift()!());
+    expect(tookBack).toHaveBeenCalledTimes(1);
+    expect(sides()).toEqual(["Socks"]);
+
+    // The ⚡ panel opens once the body is saved, and keeps the place while it holds a draft.
+    fireEvent.click(screen.getByRole("button", { name: "Collection actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Automations" }));
+    expect(tookBack).toHaveBeenCalledTimes(1);
+    act(() => waiting.shift()!());
+    expect(tookBack).toHaveBeenCalledTimes(2);
+    expect(sides()).toEqual(["Automations"]);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Holds a draft" }));
+    about();
+    open("Plan");
+    expect(tookBack).toHaveBeenCalledTimes(2);
+
+    // The ⚡ button shows the panel out of sight again, draft and all, rather than closing it.
+    fireEvent.click(screen.getByRole("button", { name: "Automations" }));
+    expect(tookBack).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("checkbox", { name: "Holds a draft" })).toHaveProperty("checked", true);
+  });
+});
+
 describe("text left in an editor that goes away with no press", () => {
   beforeEach(() => void openCollectionChangeShell("ws-1", { onError: () => undefined }));
   afterEach(() => closeCollectionChangeShellsForTests());

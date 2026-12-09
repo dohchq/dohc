@@ -19,8 +19,6 @@ afterEach(() => {
 function explorerProps(overrides: Partial<ExplorerProps> = {}): ExplorerProps {
   return {
     workspaceId: "workspace-1",
-    mode: "files",
-    onModeChange: vi.fn(),
     listed: true,
     files: [
       { path: "apps/reading-list/index.html", kind: "file" },
@@ -29,19 +27,13 @@ function explorerProps(overrides: Partial<ExplorerProps> = {}): ExplorerProps {
     folders: ["apps", "apps/reading-list"],
     editorGroups: [{ id: "group-1", tabs: [], activeTab: null, size: 1 }],
     activeEditorGroup: "group-1",
-    dirtyPaths: new Set(),
     shareView: null,
-    recoveryPaths: new Set(),
     expandedFolders: [],
     pinned: [],
-    openEditorsHeight: 180,
-    onOpenEditorsHeightChange: vi.fn(),
     newFolderRequest: null,
     onNewPage: vi.fn(),
     onOpenFile: vi.fn(),
     onActivateTab: vi.fn(),
-    onCloseTab: vi.fn(),
-    onCloseAllTabs: vi.fn(),
     onCollapseFolders: vi.fn(),
     onSetFolderExpanded: vi.fn(),
     onToggleFolder: vi.fn(),
@@ -87,7 +79,8 @@ function expectTabStop(path: string) {
 }
 
 async function tabIntoTree(user: ReturnType<typeof userEvent.setup>, path: string) {
-  screen.getByRole("button", { name: "New folder" }).focus();
+  const buttons = within(screen.getByTestId("explorer-files-header")).getAllByRole("button");
+  buttons[buttons.length - 1]!.focus();
   await user.tab();
   expect(document.activeElement).toBe(row(path));
   expectTabStop(path);
@@ -108,7 +101,7 @@ describe("Explorer tree tab stop", () => {
     await user.tab({ shift: true });
     expect(document.activeElement).toBe(row("notes.md"));
     await user.tab({ shift: true });
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "New folder" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "New Collection" }));
   });
 
   it("re-enters at the selected row", async () => {

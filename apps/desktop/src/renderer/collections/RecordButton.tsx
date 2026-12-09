@@ -17,6 +17,7 @@ import {
   type IrreversibleAction,
 } from "@dohc/automation-executor/automation-buttons";
 import { useButtonView, type AutomationButtons } from "./useAutomationButtons";
+import { useSidePanelHidden } from "./sidePanelHidden";
 
 const BUTTON_NOT_CHECKED = "dohc could not check this button.";
 
@@ -75,7 +76,9 @@ export function RecordButton(props: {
   const [asking, setAsking] = useState<readonly IrreversibleAction[] | null>(null);
   const confirmId = useId();
   const warningId = useId();
-  const open = asking !== null || (description !== null && (hovered || focused));
+  // In a side panel out of sight, the question and the words wait until it shows again.
+  const panelHidden = useSidePanelHidden();
+  const open = !panelHidden && (asking !== null || (description !== null && (hovered || focused)));
   const run = useRef<HTMLButtonElement>(null);
   const onScreen = useRef(true);
   const [landed, setLanded] = useState(false);
@@ -283,7 +286,7 @@ export function RecordButton(props: {
           <RefreshCw aria-hidden size={12} strokeWidth={1.9} />
         </IconButton>
       ) : null}
-      {asking !== null
+      {asking !== null && !panelHidden
         ? createPortal(
             <span
               ref={words}

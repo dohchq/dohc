@@ -1,4 +1,4 @@
-import { activityPin, desktopPins, settingsNavPin, settingsSectionPin } from "../src/testPins";
+import { desktopPins, settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
@@ -18,6 +18,7 @@ import {
   showExplorerFiles,
   writeWorkspaceFiles,
   type TempWorkspace,
+  openSettings,
 } from "./helpers/workspace";
 
 const SHOT_DIR = process.env.PR2_SHOT_DIR ?? "";
@@ -99,7 +100,7 @@ async function addHeaderSecret(
   host: string,
   value: string,
 ): Promise<void> {
-  await page.getByTestId(activityPin("settings")).click();
+  await openSettings(page);
   await expect(page.getByTestId(desktopPins.settingsDialog)).toBeVisible();
   await page.getByTestId(settingsNavPin("secrets")).click();
   const section = page.getByTestId(settingsSectionPin("secrets"));

@@ -539,6 +539,7 @@ describe("Move 3 shell regressions", () => {
       authority: { kind: "workspace" },
     };
     const bridge = Object.assign(makeBridge(Promise.resolve(null)), {
+      listSites: vi.fn(async () => ({ sites: [site] })),
       getSitePackage: vi.fn(async () => site),
       startSitePreview: vi.fn(async () => ({
         siteRoot: "apps/trip",
@@ -631,21 +632,20 @@ describe("Move 3 shell regressions", () => {
     );
 
     await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
-    await user.click(await screen.findByRole("button", { name: "Trip planner" }));
+    await user.click(
+      await within(screen.getByTestId("sidebar-apps")).findByRole("button", {
+        name: "Trip planner",
+      }),
+    );
 
-    const panel = screen.getByTestId("side-panel");
-    await user.click(await within(panel).findByTestId("site-preview-review"));
+    await user.click(await screen.findByTestId("site-preview-review"));
     await user.click(await screen.findByText("Approved Collection access"));
     await user.click(await screen.findByTestId("app-review-open-collection"));
 
     await screen.findByTestId("app-review-return-bar");
     expect(screen.queryByTestId("app-publication-dialog")).toBeNull();
 
-    await user.click(screen.getByTestId("activity-explorer"));
-    await screen.findByTestId("explorer-mode");
-
     await user.click(screen.getByTestId("app-review-return-button"));
-    await waitFor(() => expect(screen.queryByTestId("explorer-mode")).toBeNull());
     const restoredDialog = await screen.findByTestId("app-publication-dialog");
     expect(within(restoredDialog).getByRole("heading", { name: "Trip planner" })).toBeTruthy();
     expect(await within(restoredDialog).findByTestId("app-review-open-collection")).toBeTruthy();
@@ -711,6 +711,7 @@ describe("Move 3 shell regressions", () => {
       authority: { kind: "workspace" },
     };
     const bridge = Object.assign(makeBridge(Promise.resolve(null)), {
+      listSites: vi.fn(async () => ({ sites: [site] })),
       getSitePackage: vi.fn(async () => site),
       startSitePreview: vi.fn(async () => ({
         siteRoot: "apps/trip",
@@ -804,9 +805,12 @@ describe("Move 3 shell regressions", () => {
       );
 
       await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
-      await user.click(await screen.findByRole("button", { name: "Trip planner" }));
-      const panel = screen.getByTestId("side-panel");
-      await user.click(await within(panel).findByTestId("site-preview-review"));
+      await user.click(
+        await within(screen.getByTestId("sidebar-apps")).findByRole("button", {
+          name: "Trip planner",
+        }),
+      );
+      await user.click(await screen.findByTestId("site-preview-review"));
       await user.click(await screen.findByText("Approved Collection access"));
 
       const door = await screen.findByTestId("app-review-open-collection");
@@ -875,6 +879,9 @@ describe("Move 3 shell regressions", () => {
       makeBridge(Promise.resolve(storedStateWithTabs(tabApps.map((root) => siteTabPath(root))))),
       {
         cloudStatus: vi.fn(async () => SYNCED_READY),
+        listSites: vi.fn(async () => ({
+          sites: Object.entries(titles).map(([root, title]) => makeAppSite(root, title)),
+        })),
         getSitePackage: vi.fn(async ({ path }: { path: string }) =>
           makeAppSite(path, titles[path] ?? path),
         ),
@@ -1030,19 +1037,24 @@ describe("Move 3 shell regressions", () => {
     );
 
     await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
-    for (let i = 0; i < tabApps.length; i += 1) {
-      const tab = await screen.findByRole("tab", {
-        name: new RegExp(`Tab app ${i + 1}|tab-${i + 1}`),
+    await user.click(
+      await within(screen.getByTestId("sidebar-apps")).findByRole("button", {
+        name: "Trip planner",
+      }),
+    );
+    await waitFor(() => expect([...openViews.values()]).toContain("apps/trip"));
+
+    const visibleReviewButton = async () => {
+      let found: HTMLElement | undefined;
+      await waitFor(() => {
+        found = screen
+          .getAllByTestId("app-view-review")
+          .find((el) => !el.closest("[hidden]") && !el.closest(".hidden"));
+        expect(found).toBeTruthy();
       });
-      await user.click(tab);
-    }
-    await waitFor(() => expect(openViews.size).toBe(APP_VIEWS_PER_WINDOW - 1));
-
-    await user.click(await screen.findByRole("button", { name: "Trip planner" }));
-    await waitFor(() => expect(openViews.size).toBe(APP_VIEWS_PER_WINDOW));
-
-    const panel = screen.getByTestId("side-panel");
-    await user.click(await within(panel).findByTestId("app-view-review"));
+      return found!;
+    };
+    await user.click(await visibleReviewButton());
     await user.click(await screen.findByRole("button", { name: "Manage publications" }));
     await screen.findByRole("option", { name: /apps\/trip/ });
     await user.selectOptions(screen.getByLabelText("Publication share link"), "grant-trip");
@@ -1058,6 +1070,12 @@ describe("Move 3 shell regressions", () => {
     await screen.findByTestId("app-review-return-bar");
     expect(screen.queryByTestId("app-publication-dialog")).toBeNull();
 
+    for (let i = 0; i < tabApps.length; i += 1) {
+      const tab = await screen.findByRole("tab", {
+        name: new RegExp(`Tab app ${i + 1}|tab-${i + 1}`),
+      });
+      await user.click(tab);
+    }
     await user.click(await screen.findByRole("button", { name: "Budget tracker" }));
     await waitFor(() => expect(closedApps).toContain("apps/trip"));
     await waitFor(() => expect([...openViews.values()]).toContain("apps/budget"));
@@ -1065,9 +1083,8 @@ describe("Move 3 shell regressions", () => {
     expect(bridge.publishOwnerApp.mock.calls.some(([request]) => request.action === "cancel")).toBe(
       false,
     );
-    expect(screen.getByTestId("app-review-return-bar")).toBeTruthy();
 
-    await user.click(await within(panel).findByTestId("app-view-review"));
+    await user.click(await visibleReviewButton());
     const budgetDialog = await screen.findByTestId("app-publication-dialog");
     expect(within(budgetDialog).getByRole("heading", { name: "Budget tracker" })).toBeTruthy();
     await waitFor(() =>
@@ -1084,7 +1101,8 @@ describe("Move 3 shell regressions", () => {
         ([request]) => request.action === "cancel" && request.approvalId === approvalId,
       ),
     ).toBe(false);
-    expect(screen.getByTestId("app-review-return-bar")).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: "Orders" }));
+    expect(await screen.findByTestId("app-review-return-bar")).toBeTruthy();
 
     await user.click(screen.getByTestId("app-review-return-button"));
     const restoredCheckbox = await screen.findByRole<HTMLInputElement>("checkbox", {

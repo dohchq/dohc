@@ -5,7 +5,7 @@ import {
   saveStateEqual,
   type SaveState,
 } from "@dohc/workspace-contracts/save-state";
-import { registerPendingEditorDraft } from "./pendingEditorDrafts";
+import { notifyPendingEditorDraftSettled, registerPendingEditorDraft } from "./pendingEditorDrafts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { bridge } from "./bridge";
 import { captureOrphanedDraft, useOrphanedDrafts } from "./orphanedDrafts";
@@ -552,6 +552,7 @@ export function useAutosavedTextDraft(props: {
     writersLive.current += 1;
     const queued = (runsNow ? run() : writeChain.current.then(run)).finally(() => {
       writersLive.current -= 1;
+      if (writersLive.current === 0 && !unsavedDraft.current) notifyPendingEditorDraftSettled();
       if (!unmounted.current) setWriterSettledEpoch((epoch) => epoch + 1);
     });
     writeChain.current = queued.then(
@@ -738,6 +739,9 @@ export function useAutosavedTextDraft(props: {
     // writeDraftNow uses refs for the draft; workspace/path are stable per keyed inspector.
   }, [registerDraftFlush]);
 
+  const pendingDraftTargetRef = useRef({ workspaceId, path });
+  pendingDraftTargetRef.current = { workspaceId, path };
+
   useEffect(
     () =>
       registerPendingEditorDraft(
@@ -747,6 +751,7 @@ export function useAutosavedTextDraft(props: {
             exitCapturedDraft.current.text !== latestDraft.current),
         (options) => exitFlush.current(options),
         () => captureStalledExit.current(),
+        () => pendingDraftTargetRef.current,
       ),
     [],
   );

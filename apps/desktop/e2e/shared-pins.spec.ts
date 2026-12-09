@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { desktopPins, activityPin, editorTabTestId } from "../src/testPins";
+import { desktopPins, editorTabTestId } from "../src/testPins";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
@@ -7,6 +7,8 @@ import {
   explorerRow,
   openWorkspaceFromFirstRun,
   writeWorkspaceFiles,
+  openSettings,
+  openChatsView,
 } from "./helpers/workspace";
 
 test("shared pins find literal frame controls and generated file, chat, and Collection tabs", async () => {
@@ -18,14 +20,12 @@ test("shared pins find literal frame controls and generated file, chat, and Coll
     const { page } = desktop;
     const { workspaceId } = await openWorkspaceFromFirstRun(page, workspace);
     await expect(page.getByTestId(desktopPins.titlebar)).toBeVisible();
-    await expect(page.getByTestId(desktopPins.activityBar)).toBeVisible();
+    await expect(page.getByTestId(desktopPins.sidePanel)).toBeVisible();
     await explorerRow(page, "pin fixture.md").click();
     await expect(page.getByTestId(editorTabTestId("pin fixture.md"))).toBeVisible();
     await page.getByTestId(desktopPins.titlebarAboutSidebar).click();
     await expect(page.getByTestId(desktopPins.aboutRail)).toBeVisible();
-    await page.getByTestId(activityPin("chats")).click();
-    await expect(page.getByTestId(desktopPins.sidePanel).getByTestId("chats-view")).toBeVisible();
-    await page.getByTestId("chats-feed-link").click();
+    await openChatsView(page);
     await expect(page.getByTestId(editorTabTestId("tab://chats"))).toBeVisible();
     await desktop.app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()[0]!.webContents.send("desktop:menu-command", "new-collection"),
@@ -48,7 +48,7 @@ test("shared pins find literal frame controls and generated file, chat, and Coll
     const tab = page.getByTestId(editorTabTestId(path));
     await expect(tab).toBeVisible();
     await expect(tab).toHaveAttribute("data-testid", `tab-dohc://${path.slice("tab://".length)}`);
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await expect(page.getByTestId(desktopPins.settingsDialog)).toBeVisible();
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);

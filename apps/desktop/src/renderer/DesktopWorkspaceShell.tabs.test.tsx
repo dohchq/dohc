@@ -2,13 +2,12 @@
 import "./DesktopWorkspaceShell.testSupport";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { editorTabTestId } from "../testPins";
+import { activityPin, editorTabTestId } from "../testPins";
 import type { ExplorerProps } from "./workbench/Explorer";
 import {
   CHATS_TAB_PATH,
   GRAPH_TAB_PATH,
   HISTORY_TAB_PATH,
-  SHARING_TAB_PATH,
   VERSIONS_TAB_PATH,
   chatTabPath,
   collectionTabPath,
@@ -144,7 +143,6 @@ const cases = [
   },
   { name: "graph", path: GRAPH_TAB_PATH, surface: "graph-view" },
   { name: "history", path: HISTORY_TAB_PATH, surface: "history-page" },
-  { name: "sharing", path: SHARING_TAB_PATH, surface: "sharing-view" },
   { name: "versions", path: VERSIONS_TAB_PATH, surface: "versions-page" },
   ...[
     CHATS_TAB_PATH,
@@ -538,9 +536,8 @@ describe("shell tab surfaces", () => {
     },
   );
 
-  it("opens capture recovery with History on the left and only the diff in a new right split without replacing an earlier diff", async () => {
-    const earlier = momentDiffTabPath("earlier-1");
-    const bridge = makeBridge(Promise.resolve(storedStateWithTabs(["a.md", earlier])));
+  it("opens capture recovery in the History sidebar beside the recovery diff tab", async () => {
+    const bridge = makeBridge(Promise.resolve(storedStateWithTabs(["a.md"])));
     bridge.getCaptureRecoveryStatus.mockResolvedValue({
       captureRecoveries: [
         {
@@ -560,33 +557,22 @@ describe("shell tab surfaces", () => {
     fireEvent.click(openHistory);
 
     await waitFor(() => {
-      expect(screen.getAllByTestId(editorTabTestId(HISTORY_TAB_PATH))).toHaveLength(1);
-      expect(screen.getByTestId(editorTabTestId(earlier))).toBeTruthy();
+      expect(screen.getByTestId(activityPin("history")).getAttribute("aria-pressed")).toBe("true");
       expect(screen.getByTestId(editorTabTestId(momentDiffTabPath("rec-1")))).toBeTruthy();
-      expect(screen.getByTestId("history-page")).toBeTruthy();
       expect(screen.getByTestId("engine-moment-diff-page")).toBeTruthy();
     });
   });
 
-  it("passes Sharing focus to only one split Sharing tab", async () => {
-    const bridge = makeBridge(
-      Promise.resolve({
-        ...storedStateWithTabs([SHARING_TAB_PATH]),
-        editorGroups: [
-          { id: "primary", tabs: [SHARING_TAB_PATH], activeTab: SHARING_TAB_PATH, size: 0.5 },
-          { id: "split", tabs: [SHARING_TAB_PATH], activeTab: SHARING_TAB_PATH, size: 0.5 },
-        ],
-        activeEditorGroup: "primary",
-      }),
-    );
+  it("opens Sharing in the sidebar and passes focus to it", async () => {
+    const bridge = makeBridge(Promise.resolve(storedStateWithTabs(["a.md"])));
     renderShell(bridge);
     await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
-    const views = await screen.findAllByTestId("sharing-view");
-    expect(views).toHaveLength(2);
-    fireEvent.click(within(views[1]!).getByRole("button", { name: "Focus s1" }));
+    fireEvent.click(screen.getByTestId(activityPin("sharing")));
+    const view = await screen.findByTestId("sharing-view");
+    expect(screen.getByTestId(activityPin("sharing")).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(view).getByRole("button", { name: "Focus s1" }));
     await waitFor(() => {
-      const updated = screen.getAllByTestId("sharing-view");
-      expect(updated.map((view) => view.dataset.focus)).toEqual(["granted:s1", ""]);
+      expect(screen.getByTestId("sharing-view").dataset.focus).toBe("granted:s1");
     });
   });
 });

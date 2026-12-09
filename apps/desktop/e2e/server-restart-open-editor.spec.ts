@@ -34,7 +34,7 @@ async function watchPage(page: Page, label: string, ms: number): Promise<string[
 test("@server-restart an open Edit link loses nothing typed through a share service restart, a relay restart and both", async () => {
   test.setTimeout(900_000);
   const server = await openEditLinkOnServer({
-    workspaceId: "server-restart-open-editor",
+    workspaceId: "server-restart-edit-link",
     owner: "e2e-server-restart-owner",
     path: PATH,
     files: [{ path: PATH, contents: `# Plain\n\n${PARAGRAPH}\n` }],

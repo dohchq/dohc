@@ -131,6 +131,33 @@ describe("ChatsView direct messages", () => {
     windowFocus()(true);
   });
 
+  it("opens a live direct message beside a file without workspace chat reads or reference chips", async () => {
+    signedIn([conversation()]);
+    history([sent(2, "sam", "See you at nine")]);
+    const initialNav = { level: "direct" as const, conversationId: "conversation-sam" };
+    const pane = renderView(vi.fn(), vi.fn(), {
+      variant: "panel",
+      sidePane: true,
+      initialNav,
+      currentTabReference: { path: "docs/plan.md", label: "Plan" },
+    });
+    const view = await screen.findByTestId("chats-dm-view");
+    expect(view.dataset.variant).toBe("panel");
+    expect(await within(view).findByText("See you at nine")).toBeTruthy();
+    const composer = await within(view).findByTestId("chats-dm-composer");
+    expect(screen.queryByTestId("chats-view")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reference Plan" })).toBeNull();
+    expect(bridgeMock.listChatChannels).not.toHaveBeenCalled();
+
+    fireEvent.change(composer, { target: { value: "Unsent direct message" } });
+    pane.unmount();
+    renderView(vi.fn(), vi.fn(), { variant: "page", initialNav });
+    expect(((await screen.findByTestId("chats-dm-composer")) as HTMLTextAreaElement).value).toBe(
+      "Unsent direct message",
+    );
+    expect(bridgeMock.directSend).not.toHaveBeenCalled();
+  });
+
   it("hides People while signed out of the server", async () => {
     renderView(vi.fn(), vi.fn(), { variant: "panel" });
     await screen.findByTestId("chats-view");

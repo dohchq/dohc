@@ -124,7 +124,11 @@ function snapshotOfText(path: string, text: string): UserSettingsSnapshot {
     defaults: DEFAULT_USER_SETTINGS,
     kind: userSettingKinds,
     parse: parseUserSettings,
-    reportIgnored: (path) => !(path[0] === "appearance" && path[1] === "agentColors"),
+    reportIgnored: (path) =>
+      !(
+        (path[0] === "appearance" && path[1] === "agentColors") ||
+        (path[0] === "sidebar" && (path[1] === "order" || path[1] === "hidden"))
+      ),
   });
   const problems = agentProblems(raw, settings);
   return {

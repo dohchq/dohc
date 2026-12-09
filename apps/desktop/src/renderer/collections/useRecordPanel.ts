@@ -20,6 +20,16 @@ export interface RecordPanelHost {
   initialRecordPanelWidth?: number;
   /** A resize of the record panel ended. */
   onRecordPanelWidthChange?(width: number): void;
+  /**
+   * The host shows something else at the right of the page, as About. The page's side panels keep what they hold,
+   * out of sight, and Escape on the page leaves them.
+   */
+  suppressRightPanel?: boolean;
+  /**
+   * A person opened one of the page's side panels, and it took its place: the host gives the right of the page back.
+   * A panel the page shows again as it starts is no such open.
+   */
+  onOpenRightPanel?(): void;
 }
 
 export interface RecordPanelOptions extends RecordPanelHost {
@@ -86,11 +96,14 @@ export function useRecordPanel(options: RecordPanelOptions) {
       opener.current = from;
       const changed = openKeyRef.current !== key;
       shown?.(changed);
-      if (!changed) {
+      latest.current.onOpenRightPanel?.();
+      // A hidden panel takes focus once it shows.
+      if (!changed && !latest.current.suppressRightPanel) {
         element.current?.focus({ preventScroll: true });
         return;
       }
       focusPanel.current = true;
+      if (!changed) return;
       setOpenKey(key);
       latest.current.onOpenRecordChange?.(key);
     };
@@ -134,13 +147,14 @@ export function useRecordPanel(options: RecordPanelOptions) {
     latest.current.onOpenRecordChange?.(null);
   }
 
+  const suppressed = options.suppressRightPanel ?? false;
   useLayoutEffect(() => {
-    if (!focusPanel.current) return;
+    if (!focusPanel.current || suppressed) return;
     focusPanel.current = false;
     // The name of a record made a moment ago opens for typing as the panel shows it, and has focus already.
     if (!element.current?.contains(document.activeElement))
       element.current?.focus({ preventScroll: true });
-  }, [openKey]);
+  }, [openKey, suppressed]);
   // Two editor groups can show this tab, and its one saved entry holds the record a person last opened or closed
   // in either. When a close in the other copy empties the entry while this copy still shows a record, this copy
   // saves its record again, so the entry is never empty beside a panel that shows one. Neither copy follows the other's record.
@@ -165,7 +179,9 @@ export function useRecordPanel(options: RecordPanelOptions) {
       event.key !== "Escape" ||
       event.defaultPrevented ||
       isComposingKey(event) ||
-      element.current === null
+      element.current === null ||
+      // The panel is out of sight, so this Escape is not about it.
+      latest.current.suppressRightPanel
     )
       return;
     // A dialog a control of the page opens is the page's child in React, not on the page.
@@ -188,6 +204,10 @@ export function useRecordPanel(options: RecordPanelOptions) {
     open,
     close,
     afterSettled,
+    /** Another of the page's side panels opened at a person's asking, so the host gives the right of the page back. */
+    showRightPanel(): void {
+      latest.current.onOpenRightPanel?.();
+    },
     otherPanelOpen,
     onPageKeyDown,
   };

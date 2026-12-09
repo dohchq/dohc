@@ -4,7 +4,7 @@ import { CLI_PROTOCOL_VERSION } from "@dohc/cli/protocol";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { activityPin, editorTabTestId } from "../src/testPins";
+import { editorTabTestId } from "../src/testPins";
 import { siteTabPath } from "../src/renderer/workbench/workbenchState";
 import { collectionCommand } from "./helpers/dataCollection";
 import { launchDesktopApp } from "./helpers/desktopApp";
@@ -12,10 +12,12 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   explorerRow,
-  openExplorerHome,
   openWorkspaceFromFirstRun,
   showExplorerFiles,
   writeWorkspaceFiles,
+  openExplorerView,
+  explorerAppRow,
+  openWorkspaceHome,
 } from "./helpers/workspace";
 import type { AppViewEvent } from "../src/ipc/bridgeContract";
 
@@ -270,8 +272,8 @@ test("@app-view approved app guests preserve isolation, links, permissions, over
       );
 
     await createFormApp(electronApp, page, workspace);
-    await openExplorerHome(page);
-    const row = page.locator(`[data-testid="sites-row"][data-root="${appRoot}"]`);
+    await openExplorerView(page);
+    const row = explorerAppRow(page, appRoot);
     await shown(row);
     await row.click();
     await shown(page.getByTestId("app-view-unapproved"));
@@ -616,8 +618,8 @@ test("@app-view an app's notice stays in Notices after its tab closes, and Try a
     await page.emulateMedia({ reducedMotion: "reduce" });
     await openWorkspaceFromFirstRun(page, workspace);
     await createFormApp(electronApp, page, workspace);
-    await openExplorerHome(page);
-    await page.locator(`[data-testid="sites-row"][data-root="${appRoot}"]`).click();
+    await openExplorerView(page);
+    await explorerAppRow(page, appRoot).click();
     await page.getByTestId("app-view-review").click();
     const review = page.getByTestId("app-publication-dialog");
     await expect(review.getByTestId("app-publication-approve")).toBeEnabled();
@@ -698,9 +700,9 @@ test("@app-view a pinned app keeps its page while hidden, and opens a newer appr
     await page.emulateMedia({ reducedMotion: "reduce" });
     await openWorkspaceFromFirstRun(page, workspace);
     await createFormApp(electronApp, page, workspace);
-    await openExplorerHome(page);
-    const formRow = page.locator(`[data-testid="sites-row"][data-root="${appRoot}"]`);
-    const notesRow = page.locator('[data-testid="sites-row"][data-root="notes-app"]');
+    await openExplorerView(page);
+    const formRow = explorerAppRow(page, appRoot);
+    const notesRow = explorerAppRow(page, "notes-app");
     await formRow.click();
     await page.getByTestId("app-view-review").click();
     const review = page.getByTestId("app-publication-dialog");
@@ -714,12 +716,13 @@ test("@app-view a pinned app keeps its page while hidden, and opens a newer appr
     await expect(page.getByTestId("app-view-webview")).toHaveCount(0);
 
     for (const row of [formRow, notesRow]) {
-      await row.hover();
-      await page.getByRole("button", { name: "Pin to sidebar" }).click();
+      await row.click({ button: "right" });
+      await page.getByTestId("explorer-menu-item-pin").click();
     }
-    const pinned = page.getByTestId("activity-pinned-app");
+    const pinned = page
+      .getByTestId("sidebar-apps")
+      .locator('[data-testid="sidebar-app-row"][data-pinned="true"]');
     await expect(pinned).toHaveCount(2);
-    const explorer = page.getByTestId(activityPin("explorer"));
     const view = page.getByTestId("app-view-webview");
     await pinned.nth(0).click();
     await ready(page);
@@ -739,7 +742,8 @@ test("@app-view a pinned app keeps its page while hidden, and opens a newer appr
       ).toBe("2");
     };
 
-    await explorer.click();
+    // Another tab hides the app's tab; its page stays mounted, so the app keeps running.
+    await openWorkspaceHome(page);
     await hidden(view);
     await pinned.nth(0).click();
     await kept();
@@ -750,12 +754,8 @@ test("@app-view a pinned app keeps its page while hidden, and opens a newer appr
     await hidden(view);
     await pinned.nth(0).click();
     await kept();
-    await page.keyboard.press("ControlOrMeta+b");
-    await hidden(view);
-    await page.keyboard.press("ControlOrMeta+b");
-    await kept();
 
-    await explorer.click();
+    await openExplorerView(page);
     await writeWorkspaceFiles(workspace, [
       { path: `${appRoot}/frontend.js`, contents: `${frontend}\nwindow.revision = 2;\n` },
     ]);
@@ -781,14 +781,11 @@ test("@app-view a pinned app keeps its page while hidden, and opens a newer appr
       .poll(() => inFrame(electronApp, revisedId!, "window.revision ?? null").catch(() => null))
       .toBe(2);
 
-    await explorer.click();
-    await formRow.hover();
-    await page
-      .locator("li")
-      .filter({ has: formRow })
-      .getByRole("button", { name: "Unpin" })
-      .click();
+    await pinned.nth(0).click({ button: "right" });
+    await page.getByTestId("explorer-menu-item-unpin").click();
     await expect(pinned).toHaveCount(1);
+    await appTab.hover();
+    await appTab.getByRole("button", { name: /^Close / }).click();
     await expect.poll(() => guestIds(electronApp)).toEqual([]);
     await expect(view).toHaveCount(0);
   } finally {
@@ -806,8 +803,8 @@ test("@app-view a Collection app's one review control says whether its approval 
     await page.emulateMedia({ reducedMotion: "reduce" });
     await openWorkspaceFromFirstRun(page, workspace);
     await createFormApp(electronApp, page, workspace);
-    await openExplorerHome(page);
-    await page.locator(`[data-testid="sites-row"][data-root="${appRoot}"]`).click();
+    await openExplorerView(page);
+    await explorerAppRow(page, appRoot).click();
     await page.getByTestId("app-view-review").click();
     const review = page.getByTestId("app-publication-dialog");
     await shown(review);
@@ -828,7 +825,7 @@ test("@app-view a Collection app's one review control says whether its approval 
     ]);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(trigger).toHaveAttribute("data-status", "changed");
-    await expect(trigger).toHaveAccessibleName("Changes ready");
+    await expect(trigger).toHaveAccessibleName("Source changed · Review");
     await page.screenshot({ animations: "disabled", path: testInfo.outputPath("app-changed.png") });
     await trigger.click();
     await shown(review);
@@ -849,8 +846,8 @@ test("@app-view an app keeps its page when its tab moves to another editor group
     await page.emulateMedia({ reducedMotion: "reduce" });
     await openWorkspaceFromFirstRun(page, workspace);
     await createFormApp(electronApp, page, workspace);
-    await openExplorerHome(page);
-    const row = page.locator(`[data-testid="sites-row"][data-root="${appRoot}"]`);
+    await openExplorerView(page);
+    const row = explorerAppRow(page, appRoot);
     await shown(row);
     await row.click();
     await page.getByTestId("app-view-review").click();
@@ -948,6 +945,9 @@ test("@app-view an app keeps its page when its tab moves to another editor group
       page.getByTestId("app-view-reload"),
       page.getByTestId("app-view-open-browser"),
       page.getByTestId("app-view-review"),
+      page.getByTestId("app-view-data"),
+      page.getByTestId("app-view-share"),
+      page.getByTestId("site-preview-open-source-beside"),
       page.getByTestId("site-preview-show-source"),
       page.getByTestId("app-view-inspector-toggle"),
     ]) {
@@ -1169,8 +1169,8 @@ test("@app-view owner data inspector toggles, shows live trace, runs SQL and EXP
     expect(traceCli.kind).toBe("trace");
     expect(traceCli.entries.some((e) => e.status === "ok")).toBe(true);
 
-    await openExplorerHome(page);
-    const row = page.locator(`[data-testid="sites-row"][data-root="${appRoot}"]`);
+    await openExplorerView(page);
+    const row = explorerAppRow(page, appRoot);
     await shown(row);
     await row.click();
     await page.getByTestId("app-view-review").click();
@@ -1309,8 +1309,8 @@ test("@app-view restores an earlier approved app version from Review app without
     const v2 = `document.body.innerHTML = '<main style="padding:24px;font-family:system-ui"><h1>Registrations v2</h1><p>Experimental update</p></main>';`;
     await writeWorkspaceFiles(workspace, [{ path: `${appRoot}/frontend.js`, contents: v1 }]);
 
-    await openExplorerHome(page);
-    await page.locator(`[data-testid="sites-row"][data-root="${appRoot}"]`).click();
+    await openExplorerView(page);
+    await explorerAppRow(page, appRoot).click();
     await page.getByTestId("app-view-review").click();
     const review = page.getByTestId("app-publication-dialog");
     await expect(review.getByTestId("app-publication-approve")).toBeEnabled();
