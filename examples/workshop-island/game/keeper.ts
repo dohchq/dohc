@@ -203,10 +203,14 @@ export function hintsFor(crate: number, pieces: Pieces, island: Island): readonl
 }
 // H in an open crate: what the table shows, then the next hint, skipping none but a first one a moved piece made stale.
 // In chapter three a line already heard gives way. Steps are said in turn, and the last one again once all are heard.
+// Chapter four's way back is a step too, so H never falls back to a plan for pieces that have moved on.
 export function crateHint(open: Opened, island: Island, ui: { hint: number; told: Set<string> }) {
   const pieces = open.pieces.map((line) => island.line(line));
   const { stuck } = CRATE_LINES[open.crate - 1]!;
-  const said = meant(open.crate, pieces, island) ?? stuck?.(pieces, island);
+  const back = stuck?.(pieces, island);
+  const said =
+    meant(open.crate, pieces, island) ??
+    (open.crate > 3 * CHAPTER && typeof back === "string" ? [back] : back);
   const steps = typeof said !== "string" && !!said;
   const shows =
     typeof said === "string" || !said
@@ -243,6 +247,7 @@ const PLACE_NAMES: Readonly<Record<string, string>> = {
   "islet-shore": "the islet's shore",
 };
 export const placeName = (where: string) => PLACE_NAMES[where] ?? `the ${where}`;
+const lying = (where: string) => (where === "pack" ? "you're holding" : `on ${placeName(where)}`);
 
 // A crate that came for work says so first.
 export const crateArrives = (where: string, by = "Somebody packed that.") =>
@@ -849,7 +854,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
       if (word !== "fish") return `Write the ${word} as a fish.`;
       if (embers.where === "hearth" && named(island, embers) === "embers") return null;
       return [
-        `Look at the ${named(island, embers)} ${embers.where === "hearth" ? "in the hearth" : `on ${placeName(embers.where)}`}. The embers went out.`,
+        `Look at the ${named(island, embers)} ${embers.where === "hearth" ? "in the hearth" : lying(embers.where)}. The embers went out.`,
         "Embers keep only in the hearth, and the draught blows them out of it while the key's on the gate.",
         `${embers.where === "hearth" ? "" : "Carry the ash to the hearth. "}${island.gateOpen ? "Take the key off the gate, then w" : "W"}rite the ash as embers.`,
       ];
@@ -860,7 +865,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
         : laws?.has("draught")
           ? "The draught took the embers to the shelf, and they went out."
           : laws?.has("out") && embers && embers.where !== "hearth"
-            ? `Embers keep only in the hearth. On ${placeName(embers.where)}, they went out.`
+            ? "Embers keep only in the hearth. Anywhere else, they go out."
             : null,
     solved: () =>
       "Supper in the hearth, and the hearth lit for the crew. A chart piece was in the crab's shell.",
@@ -927,7 +932,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
         return `${anchor}Heavy, it falls off Gull Rock into the bay and sinks.`;
       if (crab.where === "bay") return `${anchor}It sinks where it floats.`;
       return [
-        `Look at the ${word}, on ${placeName(crab.where)}. It's out of the water.`,
+        `Look at the ${word} ${lying(crab.where)}. It's out of the water.`,
         "Anything heavy sinks where it goes in the water.",
         `${anchor}Carry it to the beach, and throw it in the bay.`,
       ];
@@ -958,7 +963,7 @@ export const CRATE_LINES: readonly CrateLines[] = [
       bottle && bottle.where !== "nest" && named(island, bottle) === "bottle"
         ? "That Undo took back the lantern, the light that floats. The bottle's a bottle again."
         : map?.where === "bay-floor" && named(island, map) === "lens"
-          ? "Down on the bay floor. A lens is heavy: it broke the nest, and doesn't float."
+          ? "Down on the bay floor. The lens broke the nest."
           : null,
     solved: () =>
       "A lantern for the mast, the map home, and the nest kept. A chart piece was folded in the map.",

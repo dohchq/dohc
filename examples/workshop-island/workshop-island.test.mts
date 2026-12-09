@@ -2504,12 +2504,14 @@ describe("Workshop Island crates", () => {
         const said = Array.from({ length: hints.length + 2 }, () =>
           crateHint(open, play.island, ui),
         );
-        // H that leads back in steps says them in place of the plan, as crate 21's crab ashore does.
+        // H that leads back in steps says them in place of the plan, as crate 21's crab ashore does. In chapter
+        // four, a way back of one line is a step too.
+        const back = index >= 3 * CHAPTER && typeof stuck === "string" ? [stuck] : stuck;
         expect({
           crate: index + 1,
           raft,
-          missed: Array.isArray(stuck)
-            ? stuck.filter((step) => !said.includes(step))
+          missed: Array.isArray(back)
+            ? back.filter((step) => !said.includes(step))
             : hints.filter((hint) => hint !== first && !said.includes(hint)),
         }).toEqual({
           crate: index + 1,
@@ -2893,7 +2895,7 @@ describe("Workshop Island crates", () => {
       play.rewrite(crab!, "plank");
       expect(play.thing(crab!).where).toBe("islet-shore");
       expect(askH(play, 20, pieces)(4)).toEqual([
-        "Look at the plank, on the islet's shore. It's out of the water.",
+        "Look at the plank on the islet's shore. It's out of the water.",
         "Anything heavy sinks where it goes in the water.",
         "Write the plank as an anchor. Carry it to the beach, and throw it in the bay.",
         "Write the plank as an anchor. Carry it to the beach, and throw it in the bay.",
@@ -2958,7 +2960,7 @@ describe("Workshop Island crates", () => {
         .rewrite(crab!, "fish");
       expect(play.thing(embers!).where).toBe("shelf");
       expect(causes(play, 18, pieces, () => play.rewrite(embers!, "embers"))).toEqual([
-        "Embers keep only in the hearth. On the shelf, they went out.",
+        "Embers keep only in the hearth. Anywhere else, they go out.",
       ]);
       expect(askH(play, 18, pieces)(3)).toEqual([
         expect.stringMatching(/^Look at the ash on the shelf\. The embers went out\.$/),
@@ -2979,14 +2981,31 @@ describe("Workshop Island crates", () => {
     }
   });
 
-  it("gives crate 19's H a step for the fish once it's home from Gull Rock", () => {
+  it("keeps chapter four's way back on H while it applies, not the opening plan", () => {
     const play = afterBottles();
     const { pieces } = unpack(play, 18, false, true);
     const [crab] = pieces;
     play.rewrite(crab!, "fish").rewrite(crab!, "feather");
     expect(play.thing(crab!).where).toBe("beach");
-    expect(askH(play, 18, pieces)(1)).toEqual([
-      "Write the feather as a fish. Carry it in to the hearth. The key on the gate opens the way.",
+    expect(askH(play, 18, pieces)(3)).toEqual(
+      Array(3).fill(
+        "Write the feather as a fish. Carry it in to the hearth. The key on the gate opens the way.",
+      ),
+    );
+    const ballast = afterBottles();
+    const [fish] = unpack(ballast, 20).pieces;
+    ballast.rewrite(fish!, "fish");
+    expect(ballast.thing(fish!).where).toBe("ledge");
+    expect(askH(ballast, 20, [fish!])(3)).toEqual(
+      Array(3).fill(
+        "Write the fish as an anchor. Heavy, it falls off Gull Rock into the bay and sinks.",
+      ),
+    );
+    const carry = afterBottles();
+    const [plank] = unpack(carry, 20).pieces;
+    carry.rewrite(plank!, "plank").move(plank!, "pack");
+    expect(askH(carry, 20, [plank!])(1)).toEqual([
+      "Look at the plank you're holding. It's out of the water.",
     ]);
   });
 
