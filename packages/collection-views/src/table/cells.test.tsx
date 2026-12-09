@@ -178,7 +178,7 @@ describe("FieldCell display", () => {
     expect(screen.getByText("Sep 15, 2024")).toBeDefined();
   });
 
-  it("renders a select value as a pill in its chosen color", () => {
+  it("renders a select value with a dot in its chosen color, gray included so the words line up", () => {
     const status: FieldDefinition = {
       name: "status",
       type: "select",
@@ -187,6 +187,9 @@ describe("FieldCell display", () => {
     };
     render(<FieldCell field={status} indexed={indexedValue("status", "doing")} />);
     expect(screen.getByText("doing").parentElement?.dataset.optionColor).toBe("amber");
+    cleanup();
+    render(<FieldCell field={status} indexed={indexedValue("status", "todo")} />);
+    expect(screen.getByText("todo").previousElementSibling?.className).toContain("bg-muted");
   });
 
   it("renders multi-select values as one pill each, colored by name without a choice", () => {
