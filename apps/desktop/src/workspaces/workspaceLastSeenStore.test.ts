@@ -1,10 +1,15 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { markObjectSeen, markWorkspaceSeen } from "@dohc/workspace-contracts/last-seen";
+import {
+  compactLastSeenCursor,
+  markObjectSeen,
+  markWorkspaceSeen,
+} from "@dohc/workspace-contracts/last-seen";
 import { fakeLocalStateOpens } from "../testing/preparedLocalState";
 import { createTestScratch } from "./testTemp";
 import {
+  MAX_LAST_SEEN_FILE_BYTES,
   lastSeenActorKey,
   readWorkspaceLastSeen,
   updateWorkspaceLastSeen,
@@ -76,6 +81,32 @@ describe("workspaceLastSeenStore", () => {
     const workspace = await openedWorkspace();
     await writeFile(join(workspace.rootPath, ".dohc", "local", "last-seen.json"), "{broken json");
     expect(await readWorkspaceLastSeen(workspace.rootPath, "local")).toBeNull();
+  });
+
+  it("prunes oldest other actors so last-seen.json never exceeds MAX_LAST_SEEN_FILE_BYTES", async () => {
+    const workspace = await openedWorkspace();
+    const makeLargeCursor = (baseTs: number) => {
+      const entries: [string, number][] = [];
+      for (let i = 0; i < 60; i += 1) {
+        entries.push([`file:${"segment/".repeat(55)}file-${i}.md`, baseTs + i + 1]);
+      }
+      return compactLastSeenCursor(baseTs, entries);
+    };
+    const actors = Array.from({ length: 6 }, (_, idx) =>
+      lastSeenActorKey({ serverUrl: "https://drive.dohc.app", userId: `user-${idx}` }),
+    );
+    for (let i = 0; i < actors.length; i += 1) {
+      await updateWorkspaceLastSeen(workspace, actors[i]!, () => makeLargeCursor((i + 1) * 10_000));
+    }
+
+    const filePath = join(workspace.rootPath, ".dohc", "local", "last-seen.json");
+    const info = await stat(filePath);
+    expect(info.size).toBeLessThanOrEqual(MAX_LAST_SEEN_FILE_BYTES);
+
+    // The newest actor and at least one other recent actor survive; the oldest was evicted.
+    expect(await readWorkspaceLastSeen(workspace.rootPath, actors[5]!)).not.toBeNull();
+    expect(await readWorkspaceLastSeen(workspace.rootPath, actors[4]!)).not.toBeNull();
+    expect(await readWorkspaceLastSeen(workspace.rootPath, actors[0]!)).toBeNull();
   });
 
   it("refuses writes when .dohc/local has not been opened by the engine", async () => {

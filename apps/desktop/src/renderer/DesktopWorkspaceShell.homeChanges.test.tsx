@@ -197,4 +197,78 @@ describe("Home Since you last looked feed", () => {
       expect(bridge.getLastSeen.mock.calls.length).toBeGreaterThan(beforeAuthTransition);
     });
   });
+
+  it("surfaces failed and policy-unreadable Home history reads with Try again and clears on recovery", async () => {
+    const bridge = makeBridge(Promise.resolve(storedStateWithTabs([HOME_TAB_PATH], HOME_TAB_PATH)));
+    bridge.listWorkspaceFiles = vi.fn(async () => ({
+      visibility: { status: "ready" as const, rules: [] },
+      files: [{ path: "notes/roadmap.md", kind: "file" as const }],
+      folders: ["notes"],
+    }));
+    bridge.getLastSeen = vi.fn(async () => ({
+      cursor: { version: 1, workspaceSeenAtMs: 2_000, objects: {} },
+      actorUserId: "user-ice",
+    }));
+
+    let phase: "reject" | "policy" | "ready" = "reject";
+    bridge.listHistory = vi.fn(async (payload) => {
+      // Only fail once Home's own read runs (or let mount's history check succeed first)
+      // so we exercise Home's own error surfacing cleanly.
+      if (phase === "reject") throw new Error("engine offline");
+      if (phase === "policy") {
+        return {
+          status: "policy-unreadable" as const,
+          unreadable: [".dohc/visibility.toml" as const],
+          policyErrors: ["visibility.toml: TOML parse error"],
+        };
+      }
+      expect(payload.workspaceId).toBe(WORKSPACE.workspaceId);
+      return timelinePage([
+        {
+          kind: "file",
+          moment: moment({ id: "m-recovered", path: "notes/roadmap.md", recordedAtMs: 5_000 }),
+        },
+      ]);
+    });
+
+    renderShell(bridge);
+
+    const homeErrorToast = await waitFor(() => {
+      const match = screen
+        .queryAllByTestId("workspace-shell-error")
+        .find((el) =>
+          el.textContent?.includes("dohc could not load changes since you last looked."),
+        );
+      expect(match).toBeTruthy();
+      return match!;
+    });
+
+    // Retry lands on policy-unreadable: surfaces unreadable rules message and Open action.
+    phase = "policy";
+    fireEvent.click(within(homeErrorToast).getByTestId("workspace-shell-error-retry"));
+    const policyToast = await waitFor(() => {
+      const match = screen
+        .queryAllByTestId("workspace-shell-error")
+        .find((el) => el.textContent?.includes(".dohc/visibility.toml"));
+      expect(match).toBeTruthy();
+      expect(within(match!).getByRole("button", { name: "Open visibility.toml" })).toBeTruthy();
+      return match!;
+    });
+
+    // Retry recovers: clears the Home notice and renders the Home changes feed.
+    phase = "ready";
+    fireEvent.click(within(policyToast).getByTestId("workspace-shell-error-retry"));
+    const section = await screen.findByTestId("start-changes");
+    expect(within(section).getByText("roadmap")).toBeTruthy();
+    await waitFor(() => {
+      const remaining = screen
+        .queryAllByTestId("workspace-shell-error")
+        .filter(
+          (el) =>
+            el.textContent?.includes(".dohc/visibility.toml") ||
+            el.textContent?.includes("dohc could not load changes since you last looked."),
+        );
+      expect(remaining).toHaveLength(0);
+    });
+  });
 });

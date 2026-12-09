@@ -9,6 +9,7 @@ import {
 } from "@dohc/workspace-contracts/last-seen";
 import type {
   EngineMomentRecord,
+  HistoryPolicyUnreadableResult,
   ListHistoryPayload,
   ListHistoryResult,
   TimelineEntry,
@@ -165,7 +166,11 @@ export async function readHomeHistoryEntries(input: {
   receivedShare?: boolean;
   listHistory: (payload: ListHistoryPayload) => Promise<ListHistoryResult>;
   signal?: AbortSignal;
-}): Promise<{ entries: TimelineEntry[]; truncatedByPageLimit: boolean }> {
+}): Promise<{
+  entries: TimelineEntry[];
+  truncatedByPageLimit: boolean;
+  policyError?: HistoryPolicyUnreadableResult;
+}> {
   const collected: TimelineEntry[] = [];
   let cursor: ListHistoryPayload["cursor"] = undefined;
   let truncatedByPageLimit = false;
@@ -177,6 +182,9 @@ export async function readHomeHistoryEntries(input: {
       limit: HOME_HISTORY_PAGE_LIMIT,
       ...(cursor ? { cursor } : {}),
     });
+    if (result.status === "policy-unreadable") {
+      return { entries: [], truncatedByPageLimit: false, policyError: result };
+    }
     if (result.status !== "ready") break;
     const entries = input.receivedShare
       ? result.entries.filter((entry) => entry.kind === "file")

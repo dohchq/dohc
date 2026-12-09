@@ -6,7 +6,11 @@ import {
   mergeLastSeenCursors,
   type WorkspaceLastSeenCursor,
 } from "@dohc/workspace-contracts/last-seen";
-import type { MarkLastSeenScope, WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import type {
+  HistoryPolicyUnreadableResult,
+  MarkLastSeenScope,
+  WorkspaceFileEntry,
+} from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import type { WorkspaceSession } from "../workspace/workspaceSession";
@@ -20,6 +24,10 @@ import {
   type HomeChangedItem,
 } from "./homeChangesModel";
 import { HOME_TAB_PATH } from "./workbenchState";
+
+export type HomeHistoryFailure =
+  | { kind: "error"; error: unknown; retry: () => void }
+  | { kind: "policy-unreadable"; result: HistoryPolicyUnreadableResult; retry: () => void };
 
 export function useHomeChanges(options: {
   session: WorkspaceSession;
@@ -42,6 +50,8 @@ export function useHomeChanges(options: {
   onOpenTab: (tabPath: string) => void;
   onOpenMomentDiff: (momentId: string, path: string) => void;
   onOpenHistory: () => void;
+  onHistoryError?: (failure: HomeHistoryFailure) => void;
+  onHistoryErrorCleared?: () => void;
 }): HomeChangesSinceLastSeen | undefined {
   const {
     session,
@@ -62,6 +72,8 @@ export function useHomeChanges(options: {
     onOpenTab,
     onOpenMomentDiff,
     onOpenHistory,
+    onHistoryError,
+    onHistoryErrorCleared,
   } = options;
 
   const scopeKey = `${workspaceId}\0${cloudSession.epoch}\0${cloudSession.readyCount}`;
@@ -151,6 +163,40 @@ export function useHomeChanges(options: {
     if (!homeVisible || !historyEnabled || workspaceSeenAtMs === null) return;
     void retryHistory();
   }, [homeVisible, historyEnabled, workspaceSeenAtMs, historyRefreshCounter, retryHistory]);
+
+  useEffect(() => {
+    if (historyQuery.pending) return;
+    if (historyQuery.error !== null) {
+      onHistoryError?.({
+        kind: "error",
+        error: historyQuery.error,
+        retry: () => {
+          void retryHistory();
+        },
+      });
+      return;
+    }
+    if (historyQuery.value?.policyError) {
+      onHistoryError?.({
+        kind: "policy-unreadable",
+        result: historyQuery.value.policyError,
+        retry: () => {
+          void retryHistory();
+        },
+      });
+      return;
+    }
+    if (historyQuery.value !== undefined) {
+      onHistoryErrorCleared?.();
+    }
+  }, [
+    historyQuery.error,
+    historyQuery.pending,
+    historyQuery.value,
+    onHistoryError,
+    onHistoryErrorCleared,
+    retryHistory,
+  ]);
 
   const feed = useMemo(
     () =>

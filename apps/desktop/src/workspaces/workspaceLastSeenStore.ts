@@ -109,13 +109,28 @@ export function updateWorkspaceLastSeen(
       stored.byActor,
     );
     nextActors[actorKey] = next;
+    const serialize = () =>
+      `${JSON.stringify({ version: LAST_SEEN_FORMAT_VERSION, byActor: { ...nextActors } })}\n`;
+    let payload = serialize();
+    while (Buffer.byteLength(payload, "utf8") > MAX_LAST_SEEN_FILE_BYTES) {
+      let oldestKey: string | null = null;
+      let oldestAtMs = Number.POSITIVE_INFINITY;
+      for (const [key, cursor] of Object.entries(nextActors)) {
+        if (key === actorKey) continue;
+        if (
+          cursor.workspaceSeenAtMs < oldestAtMs ||
+          (cursor.workspaceSeenAtMs === oldestAtMs && (oldestKey === null || key < oldestKey))
+        ) {
+          oldestKey = key;
+          oldestAtMs = cursor.workspaceSeenAtMs;
+        }
+      }
+      if (oldestKey === null) break;
+      delete nextActors[oldestKey];
+      payload = serialize();
+    }
     const path = join(await localStateDir(workspace), LAST_SEEN_FILE);
-    await atomicReplaceFile(path, (tmp) =>
-      writeFile(
-        tmp,
-        `${JSON.stringify({ version: LAST_SEEN_FORMAT_VERSION, byActor: { ...nextActors } }, null, 2)}\n`,
-      ),
-    );
+    await atomicReplaceFile(path, (tmp) => writeFile(tmp, payload));
     return { previous, cursor: next, changed: true };
   });
 }

@@ -33,6 +33,8 @@ describe("workspace last-seen cursor contract", () => {
     expect(isValidLastSeenKey("__proto__")).toBe(false);
     expect(isValidLastSeenKey("constructor")).toBe(false);
     expect(isValidLastSeenKey("file:bad\npath.md")).toBe(false);
+    expect(isValidLastSeenKey(lastSeenFileKey("a".repeat(1_024)))).toBe(true);
+    expect(isValidLastSeenKey(lastSeenFileKey("a".repeat(4_096)))).toBe(true);
     expect(isValidLastSeenKey(`file:${"a".repeat(LAST_SEEN_MAX_KEY_CHARS)}`)).toBe(false);
   });
 

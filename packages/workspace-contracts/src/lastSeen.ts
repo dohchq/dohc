@@ -2,7 +2,8 @@ import { z } from "zod";
 
 export const LAST_SEEN_FORMAT_VERSION = 1 as const;
 export const LAST_SEEN_MAX_OBJECTS = 128;
-export const LAST_SEEN_MAX_KEY_CHARS = 512;
+// Fits every valid workspace path (up to IPC's 4096-char ceiling) plus the longest object prefix.
+export const LAST_SEEN_MAX_KEY_CHARS = 4_128;
 export const LAST_SEEN_MAX_SERIALIZED_BYTES = 32 * 1024;
 export const LAST_SEEN_MAX_BODY_BYTES = 64 * 1024;
 export const LAST_SEEN_FUTURE_SKEW_MS = 60_000;
