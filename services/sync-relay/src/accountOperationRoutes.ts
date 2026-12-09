@@ -1,6 +1,11 @@
 import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import { APP_BACKEND_UPLOAD_REQUEST_BYTES } from "@dohc/security-contract/app-backend";
-import { jsonResponse, readBoundedJson, TokenBucketLimiter } from "@dohc/service-http";
+import {
+  jsonResponse,
+  matchesIfNoneMatch,
+  readBoundedJson,
+  TokenBucketLimiter,
+} from "@dohc/service-http";
 import type { ResolveAccountSession } from "@dohc/workspace-auth/session";
 import {
   meetsEnginePathBounds,
@@ -481,7 +486,19 @@ export function createAccountOperationRoute(options: {
           throw notFound();
         return { found, byteLength };
       };
-      const { found, byteLength } = lookup();
+      let { found, byteLength } = lookup();
+      let etag = `"${found.blobSha256}"`;
+      if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+        await authorize();
+        ({ found, byteLength } = lookup());
+        etag = `"${found.blobSha256}"`;
+        if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+          return new Response(null, {
+            status: 304,
+            headers: { etag, "cache-control": "private, no-cache" },
+          });
+        }
+      }
       const releaseBytes =
         options.admitBlobBytes?.(`account:${caller.sessionId}`, byteLength) ??
         (options.admitBlobBytes ? null : () => undefined);
@@ -500,7 +517,8 @@ export function createAccountOperationRoute(options: {
           {
             "content-type": "application/octet-stream",
             "x-content-type-options": "nosniff",
-            "cache-control": "private, no-store",
+            "cache-control": "private, no-cache",
+            etag,
             "content-length": String(byteLength),
           },
           {

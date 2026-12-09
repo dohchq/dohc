@@ -1,6 +1,6 @@
 import type { ServerProblemKind } from "@dohc/interface-words/account";
 import type { SignIn } from "./account";
-import { listWorkspaces, setShowOnPhone, type AccountWorkspace } from "./api";
+import { listWorkspacesConditional, setShowOnPhone, type AccountWorkspace } from "./api";
 import { requestGenerations, shownProblem } from "./client";
 
 /** The signed-in account's workspaces, as the server lists them. */
@@ -88,6 +88,7 @@ export function createWorkspaceList(
   saved?: SavedList | null,
 ): WorkspaceListStore {
   let state: WorkspaceList = { status: "loading" };
+  let lastEtag: string | null = null;
   const listeners = new Set<() => void>();
   const reads = requestGenerations();
   const pending = new Set<string>();
@@ -143,18 +144,22 @@ export function createWorkspaceList(
   });
 
   /** Reads the list. A read after changes keeps the problem a failed change showed. */
-  function read(afterChanges: boolean) {
+  async function fetchList(afterChanges: boolean) {
     const request = reads.next();
-    listWorkspaces(signIn.client).then(
-      (workspaces) => {
-        if (!reads.isLatest(request) || pending.size > 0) return;
-        settle(workspaces, afterChanges && state.status === "ready" ? state.problem : null);
-      },
-      (error: unknown) => failed(request, error),
-    );
+    const etag = state.status === "ready" && pending.size === 0 ? lastEtag : null;
+    const res = await listWorkspacesConditional(signIn.client, etag).catch((error: unknown) => {
+      failed(request, error);
+      throw error;
+    });
+    if (!reads.isLatest(request) || pending.size > 0) return;
+    lastEtag = res.etag ?? (res.notModified ? lastEtag : null);
+    const list = res.notModified ? (state.status === "ready" ? state.workspaces : null) : res.value;
+    if (list) settle(list, afterChanges && state.status === "ready" ? state.problem : null);
   }
+  const read = (afterChanges: boolean) => void fetchList(afterChanges).catch(() => undefined);
 
   function failed(request: number, error: unknown) {
+    lastEtag = null;
     const problem = shownProblem(error);
     if (!reads.isLatest(request) || problem === null) return;
     set(state.status === "ready" ? { ...state, problem } : { status: "failed", problem });
@@ -168,12 +173,7 @@ export function createWorkspaceList(
     },
     reload: () => read(false),
     async fresh() {
-      const request = reads.next();
-      const workspaces = await listWorkspaces(signIn.client).catch((error: unknown) => {
-        failed(request, error);
-        throw error;
-      });
-      if (reads.isLatest(request) && pending.size === 0) settle(workspaces, null);
+      await fetchList(false);
       return state.status === "ready" ? state.workspaces : [];
     },
     setShowOnPhone(workspaceId, showOnPhone) {
@@ -182,6 +182,7 @@ export function createWorkspaceList(
         (entry) => entry.workspaceId === workspaceId,
       )?.showOnPhone;
       if (confirmed === undefined || confirmed === showOnPhone) return;
+      lastEtag = null;
       pending.add(workspaceId);
       reads.next();
       setEntry(workspaceId, showOnPhone, null);

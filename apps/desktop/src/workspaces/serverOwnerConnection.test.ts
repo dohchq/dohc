@@ -523,3 +523,113 @@ it("asks the owner route to host an opened document, and reads a Stop or refusal
   f.fetch.mockResolvedValueOnce(new Response("{}", { status: 500 }));
   await expect(session.open("docs/a.md", signal)).rejects.toThrow("Owner live open failed.");
 });
+
+it("sends If-None-Match and reuses cached payloads on 304 for live-host, live-pauses, and refusals", async () => {
+  vi.useFakeTimers();
+  try {
+    const f = fixture();
+    const session = (await f.connection.connect(f.workspace, new AbortController().signal))!;
+    const signal = new AbortController().signal;
+    const docs1 = { ok: true, documents: [] };
+    const docs2 = { ok: true, documents: [], keptEditsCursor: 9 };
+    const pauseId = "00000000-0000-4000-8000-000000000001";
+    const pauseItem = {
+      pauseId,
+      objectId: "obj-1",
+      lineageClaimId: "a".repeat(64),
+      savedCursor: 1,
+      path: "docs/a.md",
+      cause: "refused" as const,
+      refusal: "provenance-refused",
+      named: [],
+      copy: null,
+      pausedAtMs: 1,
+    };
+
+    // 1. /live-host: 200 with ETag -> TTL hit -> after 2s TTL sends If-None-Match -> 304 reuses value -> fresh 200 updates.
+    f.fetch
+      .mockResolvedValueOnce(new Response(JSON.stringify(docs1), { headers: { etag: 'W/"h1"' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 304, headers: { etag: 'W/"h1"' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(docs2), { headers: { etag: '"h2"' } }));
+    expect(await session.documents(signal)).toEqual(docs1);
+    expect(await session.documents(signal)).toEqual(docs1);
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(await session.documents(signal)).toEqual(docs1);
+    expect(f.fetch).toHaveBeenCalledTimes(2);
+    expect(f.fetch).toHaveBeenLastCalledWith(
+      "https://relay.test/sync/workspace/live-host",
+      expect.objectContaining({
+        headers: { authorization: "Bearer secret", "if-none-match": 'W/"h1"' },
+      }),
+    );
+
+    expect(await session.documents(signal, true)).toEqual(docs2);
+    expect(f.fetch).toHaveBeenCalledTimes(3);
+    expect(f.fetch).toHaveBeenLastCalledWith(
+      "https://relay.test/sync/workspace/live-host",
+      expect.objectContaining({
+        headers: { authorization: "Bearer secret", "if-none-match": 'W/"h1"' },
+      }),
+    );
+
+    // 2. /live-pauses: 200 with ETag -> TTL hit -> after 2s TTL sends If-None-Match -> 304 reuses value -> resume clears cache.
+    f.fetch
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, pauses: [pauseItem] }), {
+          headers: { etag: '"p1"' },
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 304, headers: { etag: '"p1"' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true })))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, pauses: [] }), { headers: { etag: '"p2"' } }),
+      );
+    const pauses1 = await session.livePauses(signal);
+    expect(pauses1).toHaveLength(1);
+    expect(await session.livePauses(signal)).toBe(pauses1);
+    expect(f.fetch).toHaveBeenCalledTimes(4);
+
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(await session.livePauses(signal)).toBe(pauses1);
+    expect(f.fetch).toHaveBeenCalledTimes(5);
+    expect(f.fetch).toHaveBeenLastCalledWith(
+      "https://relay.test/sync/workspace/live-pauses",
+      expect.objectContaining({
+        headers: { authorization: "Bearer secret", "if-none-match": '"p1"' },
+      }),
+    );
+
+    await session.resumeLivePause(pauseId, signal);
+    expect(await session.livePauses(signal)).toEqual([]);
+    expect(f.fetch).toHaveBeenLastCalledWith(
+      "https://relay.test/sync/workspace/live-pauses",
+      expect.objectContaining({ headers: { authorization: "Bearer secret" } }),
+    );
+
+    // 3. /live-host?refusals=1: 200 with ETag -> after 10s scan cadence sends If-None-Match -> 304 keeps state without firing onRefusalsChanged.
+    f.fetch
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, refusals: [refusal], nextCursor: null }), {
+          headers: { etag: '"r1"' },
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 304, headers: { etag: '"r1"' } }));
+    await session.refusals(signal);
+    expect(f.changed).toHaveBeenCalledTimes(1);
+    expect(f.connection.hasRefusals("workspace")).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(10_100);
+    await session.refusals(signal);
+    expect(f.changed).toHaveBeenCalledTimes(1);
+    expect(f.fetch).toHaveBeenLastCalledWith(
+      "https://relay.test/sync/workspace/live-host?refusals=1",
+      expect.objectContaining({
+        headers: { authorization: "Bearer secret", "if-none-match": '"r1"' },
+      }),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});

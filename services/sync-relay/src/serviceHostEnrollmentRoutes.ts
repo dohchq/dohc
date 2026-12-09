@@ -26,6 +26,7 @@ import {
 import { canonicalLiveSelector } from "./storage/liveDocumentAuthority";
 import { parseShareId, parseWorkspaceId } from "./requestInputs";
 import { badRequest, errorResponse, notFound, RelayError, relayError } from "./errors";
+import { conditionalJsonResponse } from "./conditionalJson";
 import type { JsonValue } from "@dohc/workspace-engine-client";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 import {
@@ -587,6 +588,8 @@ export function createServiceHostEnrollmentRoutes(options: {
   }
   const response = (body: unknown, status = 200) =>
     Response.json(body, { status, headers: { "cache-control": "private, no-store" } });
+  const conditional = (request: Request, body: unknown) =>
+    conditionalJsonResponse(request, body, { "cache-control": "private, no-store" });
   return async (request: Request): Promise<Response> => {
     try {
       const url = new URL(request.url),
@@ -641,7 +644,7 @@ export function createServiceHostEnrollmentRoutes(options: {
       };
       guard();
       if (refusalPage)
-        return response({
+        return conditional(request, {
           ok: true,
           ...serviceHostEnrollmentRefusals(
             storage,
@@ -746,7 +749,7 @@ export function createServiceHostEnrollmentRoutes(options: {
       if (request.method === "GET") {
         const identity = storage.getWorkspaceIdentity(workspaceId),
           kept = storage.listServiceKeptEdits(workspaceId);
-        return response({
+        return conditional(request, {
           ok: true,
           diverged: !!identity && host.diverged({ workspaceId, ...identity }),
           // `head`: the note's last accepted journal position, so the owner's desktop can skip a

@@ -1607,7 +1607,8 @@ describe.skipIf(engine.missing)(
         expect(downloaded.status).toBe(200);
         expect(downloaded.headers.get("content-type")).toBe("application/octet-stream");
         expect(downloaded.headers.get("x-content-type-options")).toBe("nosniff");
-        expect(downloaded.headers.get("cache-control")).toBe("private, no-store");
+        expect(downloaded.headers.get("cache-control")).toBe("private, no-cache");
+        expect(downloaded.headers.get("etag")).toMatch(/^"[0-9a-f]{64}"$/);
         expect(new Uint8Array(await downloaded.arrayBuffer())).toEqual(pngBytes);
 
         const video = randomBytes(10 * 1024 * 1024);

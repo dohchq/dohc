@@ -289,6 +289,7 @@ export function createDirectStore(options: {
 
   let state: DirectListState = EMPTY_DIRECT;
   let revision: number | null = null;
+  let listEtag: string | null = null;
   let stopped = false;
   let restored = false;
   let loop: AbortController | null = null;
@@ -339,6 +340,7 @@ export function createDirectStore(options: {
     const problem = shownProblem(error);
     if (problem === null) return;
     revision = null;
+    listEtag = null;
     const failures =
       reportNextFailure || state.problem !== problem ? state.failures + 1 : state.failures;
     reportNextFailure = false;
@@ -364,11 +366,13 @@ export function createDirectStore(options: {
       (readSent.get(c.conversationId) ?? -1) >= c.last.seq ? { ...c, unread: 0 } : c,
     );
 
-  const patch = (id: string, fn: (c: DirectConversation) => DirectConversation) =>
+  const patch = (id: string, fn: (c: DirectConversation) => DirectConversation) => {
+    listEtag = null;
     set({
       ...state,
       conversations: state.conversations.map((c) => (c.conversationId === id ? fn(c) : c)),
     });
+  };
 
   async function fetchList(signal?: AbortSignal): Promise<void> {
     if (!alive()) return;
@@ -380,28 +384,33 @@ export function createDirectStore(options: {
       do {
         again = false;
         try {
-          const result = await signIn.client.send(
-            "GET",
+          const res = await signIn.client.getConditional(
             DIRECT_ROUTES.conversations,
             parseDirectConversationList,
-            undefined,
-            { signal: signal ?? everything.signal },
+            {
+              signal: signal ?? everything.signal,
+              ifNoneMatch: revision !== null ? listEtag : null,
+            },
           );
           if (!alive()) return;
           const reconnected = !state.live;
-          revision = result.revision;
           reportNextFailure = true;
           if (reconnected) readRetry.clear();
+          listEtag = res.etag ?? (res.notModified ? listEtag : null);
+          const conversations = res.notModified ? state.conversations : res.value.conversations;
+          if (!res.notModified) revision = res.value.revision;
           set({
-            conversations: withReadMarks(result.conversations),
-            revision: result.revision,
+            conversations: withReadMarks(conversations),
+            revision: revision!,
             live: true,
             fromCache: false,
             problem: null,
             failures: state.failures,
           });
-          queueCache({ id: LIST_VIEW_ID, value: result.conversations, cursor: null, stale: false });
+          if (!res.notModified)
+            queueCache({ id: LIST_VIEW_ID, value: conversations, cursor: null, stale: false });
         } catch (error) {
+          listEtag = null;
           if (!alive() || ended(error)) return;
           markFailed(error);
         }
@@ -532,6 +541,7 @@ export function createDirectStore(options: {
     },
     stop() {
       stopped = true;
+      listEtag = null;
       loop?.abort();
       loop = null;
       everything.abort();
@@ -546,6 +556,7 @@ export function createDirectStore(options: {
       reportNextFailure = true;
       readRetry.clear();
       revision = null;
+      listEtag = null;
       loop?.abort();
       loop = null;
       startLoop();

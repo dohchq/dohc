@@ -18,6 +18,7 @@ import {
   type DirectSendResult,
 } from "@dohc/security-contract/direct-messages";
 import { accountDisplayName, type LookupUserDisplayName } from "./accountDisplayName";
+import { conditionalJsonResponse } from "./conditionalJson";
 import { DiscussionActivityCapacityError, type DiscussionActivityHub } from "./discussionActivity";
 import { badRequest, notFound, relayError, RelayError } from "./errors";
 import { guardedByteResponse } from "./linkResponseStreams";
@@ -261,7 +262,7 @@ export function createDirectMessageRoutes(options: {
             })),
           ),
         };
-        return jsonResponse(body, 200, noStore);
+        return conditionalJsonResponse(request, body);
       }
       case "direct-resolve": {
         if (request.method !== "POST") throw relayError("method_not_allowed");

@@ -1295,10 +1295,12 @@ it("keeps a pause's copy until the owner's desktop records it written, and resum
     action?: "copy" | "copy-written" | "resume",
     body?: unknown,
     owner = "owner",
+    headers?: Record<string, string>,
   ) =>
     respond(
       new Request("https://relay.invalid/", {
         method,
+        ...(headers ? { headers } : {}),
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       }),
       {
@@ -1312,7 +1314,23 @@ it("keeps a pause's copy until the owner's desktop records it written, and resum
   await expect(call("GET", undefined, undefined, undefined, "someone")).rejects.toMatchObject({
     code: "not_found",
   });
-  const listed = (await (await call("GET")).json()) as {
+  const firstList = await call("GET");
+  const listEtag = firstList.headers.get("etag");
+  expect(listEtag).toMatch(/^"[0-9a-f]{64}"$/);
+  expect(firstList.headers.get("cache-control")).toBe("private, no-store");
+  // Strong and weak If-None-Match return 304; non-owner with matching ETag still fails closed.
+  for (const tag of [listEtag!, `W/${listEtag!}`]) {
+    const cached = await call("GET", undefined, undefined, undefined, "owner", {
+      "if-none-match": tag,
+    });
+    expect(cached.status).toBe(304);
+    expect(cached.headers.get("etag")).toBe(listEtag);
+    expect(await cached.text()).toBe("");
+  }
+  await expect(
+    call("GET", undefined, undefined, undefined, "someone", { "if-none-match": listEtag! }),
+  ).rejects.toMatchObject({ code: "not_found" });
+  const listed = (await firstList.json()) as {
     pauses: { pauseId: string; copy: unknown }[];
   };
   const sha256 = hash(copy);
@@ -1371,6 +1389,15 @@ it("keeps a pause's copy until the owner's desktop records it written, and resum
   expect(liveRoomPaused(storage, f.input.evidence.document)).toBe(false);
   expect(pauses(f)).toEqual([]);
   expect(usage(f)).toBe(before);
+  // After resume mutates the list, the old ETag no longer matches and returns 200 with a new ETag.
+  const afterResume = await call("GET", undefined, undefined, undefined, "owner", {
+    "if-none-match": listEtag!,
+  });
+  expect(afterResume.status).toBe(200);
+  const afterEtag = afterResume.headers.get("etag");
+  expect(afterEtag).toMatch(/^"[0-9a-f]{64}"$/);
+  expect(afterEtag).not.toBe(listEtag);
+  expect(await afterResume.json()).toEqual({ pauses: [] });
 });
 
 it("ends a page that stops reading once it falls a note behind, and goes on for everyone else", async () => {

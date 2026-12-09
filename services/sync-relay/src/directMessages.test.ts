@@ -1915,4 +1915,68 @@ describe("direct message attachments", () => {
       vi.useRealTimers();
     }
   });
+
+  it("answers GET /sync/direct/conversations with ETag and 304 (strong & weak) post-auth, and 200 on new message", async () => {
+    const { storage, h } = await seed();
+    const ana = await member(h, "ana");
+    const sent = await post(h, OWNER, "/sync/direct/send", {
+      person: { workspaceId: WORKSPACE, memberId: ana },
+      messageId: "etag-msg-1",
+      body: "Hello Ana",
+    });
+    expect(sent.status).toBe(200);
+    const { conversationId } = (await json(sent)) as { conversationId: string };
+
+    const cold = await h(request(OWNER, "/sync/direct/conversations"));
+    expect(cold.status).toBe(200);
+    const etag = cold.headers.get("etag");
+    expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
+    expect(cold.headers.get("cache-control")).toBe("private, no-cache");
+
+    for (const header of [etag!, `W/${etag!}`]) {
+      const warm = await h(
+        request(OWNER, "/sync/direct/conversations", { headers: { "if-none-match": header } }),
+      );
+      expect(warm.status, header).toBe(304);
+      expect(warm.headers.get("etag")).toBe(etag);
+      expect(await warm.text()).toBe("");
+    }
+
+    // Sending another message changes the payload hash -> 200 with new ETag.
+    expect(
+      (
+        await post(h, "ana", "/sync/direct/send", {
+          conversationId,
+          messageId: "etag-msg-2",
+          body: "Hi back",
+        })
+      ).status,
+    ).toBe(200);
+    const mutated = await h(
+      request(OWNER, "/sync/direct/conversations", { headers: { "if-none-match": etag! } }),
+    );
+    expect(mutated.status).toBe(200);
+    const nextEtag = mutated.headers.get("etag");
+    expect(nextEtag).not.toBe(etag);
+
+    // Post-auth: unauthorized request -> 404/401, fenced account -> 404 even with matching If-None-Match.
+    expect(
+      (
+        await h(
+          new Request("http://relay.test/sync/direct/conversations", {
+            headers: { authorization: "Bearer bad-token", "if-none-match": nextEtag! },
+          }),
+        )
+      ).status,
+    ).toBe(401);
+    initializeAccountDeletion(storage as StorageContext, "direct-etag-fence");
+    fenceAccount(storage as StorageContext, "direct-etag-fence", OWNER, "owner@dohc.test");
+    expect(
+      (
+        await h(
+          request(OWNER, "/sync/direct/conversations", { headers: { "if-none-match": nextEtag! } }),
+        )
+      ).status,
+    ).toBe(404);
+  });
 });

@@ -241,6 +241,59 @@ describe("a read again", () => {
     await settled();
     expect(attempts).toBe(2);
   });
+
+  it("sends If-None-Match on reload and fresh, keeps state on 304, updates on 200, and clears ETag on error or toggle", async () => {
+    const server = testServer();
+    server.on(
+      "GET",
+      "/sync/account/workspaces",
+      { status: 200, body: { ok: true, workspaces: [A, B] }, headers: { etag: '"e1"' } },
+      { status: 304, headers: { etag: '"e1"' } },
+      { status: 304, headers: { etag: '"e1"' } },
+      {
+        status: 200,
+        body: { ok: true, workspaces: [A, { ...B, name: "Costs" }] },
+        headers: { etag: '"e2"' },
+      },
+      "offline",
+      {
+        status: 200,
+        body: { ok: true, workspaces: [A, { ...B, name: "Costs" }] },
+        headers: { etag: '"e2"' },
+      },
+    );
+    const list = await ready(server);
+    expect(server.calls[0]!.headers["if-none-match"]).toBeUndefined();
+    const before = list.state();
+    const told = vi.fn();
+    list.subscribe(told);
+
+    // Reload -> sends If-None-Match, gets 304, preserves state without notifying subscribers.
+    list.reload();
+    await vi.waitFor(() => expect(server.calls).toHaveLength(2));
+    await settled();
+    expect(server.calls[1]!.headers["if-none-match"]).toBe('"e1"');
+    expect(list.state()).toBe(before);
+    expect(told).not.toHaveBeenCalled();
+
+    // fresh() -> also sends If-None-Match, gets 304, preserves state.
+    await list.fresh();
+    expect(server.calls[2]!.headers["if-none-match"]).toBe('"e1"');
+    expect(list.state()).toBe(before);
+
+    // Next reload returns 200 with changed workspace and new ETag -> updates state.
+    list.reload();
+    await vi.waitFor(() => expect(told).toHaveBeenCalledOnce());
+    expect(server.calls[3]!.headers["if-none-match"]).toBe('"e1"');
+    expect(list.state()).toMatchObject({ workspaces: [A, { ...B, name: "Costs" }] });
+
+    // Offline failure clears cached ETag so the next reload does not send If-None-Match.
+    list.reload();
+    await vi.waitFor(() => expect(shown(list).problem).toBe("offline"));
+    list.reload();
+    await vi.waitFor(() => expect(server.calls).toHaveLength(6));
+    expect(server.calls[5]!.headers["if-none-match"]).toBeUndefined();
+  });
 });
 
 describe("the list's groups", () => {

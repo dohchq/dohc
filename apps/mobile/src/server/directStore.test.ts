@@ -1212,4 +1212,78 @@ describe("DirectStore", () => {
     staging.discardAbandoned(deleteStaged);
     expect(deleted).toEqual(["att_retry"]);
   });
+
+  it("sends If-None-Match on /sync/direct/conversations, keeps state on 304, updates on 200, and clears ETag on error or local patch", async () => {
+    const seenIfNoneMatch: Array<string | undefined> = [];
+    const c1 = conversation("c-1", 1, "first", 1);
+    const c2 = conversation("c-1", 2, "second", 1);
+    let step = 0;
+    const fetch: Fetch = (url, init) => {
+      if (url.endsWith("/sync/direct/conversations")) {
+        seenIfNoneMatch.push(init.headers["if-none-match"]);
+        step += 1;
+        if (step === 1) {
+          return Promise.resolve({
+            status: 200,
+            headers: new Headers({ etag: '"d1"' }),
+            json: async () => ({ revision: 1, conversations: [c1] }),
+          });
+        }
+        if (step === 2) {
+          return Promise.resolve({
+            status: 304,
+            headers: new Headers({ etag: '"d1"' }),
+            json: async () => undefined,
+          });
+        }
+        if (step === 3) {
+          return Promise.resolve({
+            status: 200,
+            headers: new Headers({ etag: '"d2"' }),
+            json: async () => ({ revision: 2, conversations: [c2] }),
+          });
+        }
+        if (step === 4) {
+          return Promise.reject(new TypeError("offline"));
+        }
+        return Promise.resolve({
+          status: 200,
+          headers: new Headers({ etag: '"d3"' }),
+          json: async () => ({ revision: 2, conversations: [c2] }),
+        });
+      }
+      if (url.endsWith("/sync/direct/conversations/c-1/read")) {
+        return Promise.reject(new TypeError("offline"));
+      }
+      return okJson({ ok: true });
+    };
+    const store = createDirectStore({ signIn: makeSignIn(fetch) });
+    await store.refresh();
+    expect(store.state().conversations).toEqual([c1]);
+    expect(seenIfNoneMatch).toEqual([undefined]);
+
+    // Second refresh sends If-None-Match and keeps existing conversations on 304.
+    await store.refresh();
+    expect(seenIfNoneMatch).toEqual([undefined, '"d1"']);
+    expect(store.state().conversations).toEqual([c1]);
+    expect(store.state().live).toBe(true);
+
+    // Server change returns 200 with new ETag and updates state.
+    await store.refresh();
+    expect(seenIfNoneMatch).toEqual([undefined, '"d1"', '"d1"']);
+    expect(store.state().conversations).toEqual([c2]);
+
+    // Network error clears cached ETag so the next refresh does not send If-None-Match.
+    await store.refresh();
+    expect(store.state().live).toBe(false);
+    await store.refresh();
+    expect(seenIfNoneMatch).toEqual([undefined, '"d1"', '"d1"', '"d2"', undefined]);
+
+    // Failed optimistic markRead clears ETag before rollback fetch so 304 cannot lock in unread=0.
+    store.markRead("c-1", 2);
+    await vi.waitFor(() => expect(seenIfNoneMatch).toHaveLength(6));
+    expect(seenIfNoneMatch.at(-1)).toBeUndefined();
+    expect(store.state().conversations[0]?.unread).toBe(1);
+    store.stop();
+  });
 });

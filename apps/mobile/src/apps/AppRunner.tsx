@@ -25,7 +25,7 @@ import { offerLink } from "./offerLink";
 // - no window opens. A tapped link opens in Safari only when externalLink allows it and the person says so, since
 //   WebKit alone decides whether a tap was needed;
 // - nothing is decided from a load event or `navigationType`, which the app can fire.
-const CHECK_MS = 15_000;
+const CHECK_MS = 60_000;
 const ANY_ORIGIN = ["*"];
 const ignore = () => undefined;
 

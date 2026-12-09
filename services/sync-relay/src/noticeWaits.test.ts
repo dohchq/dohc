@@ -1105,3 +1105,76 @@ it("answers every held read when the relay closes", async () => {
   await h.dispose();
   expect(await page(await held)).toMatchObject({ notices: [], nextCursor: "1" });
 });
+
+it("answers GET /sync/notices with full-payload ETag and 304 (strong & weak) post-auth, and 200 when a file becomes secret", async () => {
+  const { storage, h, read, post } = await relay();
+  const write = logWriter(storage);
+  write("moment.append", { objectId: "obj-doc", path: "docs/plan.md" });
+  post("n-plan", { target: { path: "docs/plan.md" } });
+
+  const cold = await read("scope=phone&limit=100");
+  expect(cold.status).toBe(200);
+  const etag = cold.headers.get("etag");
+  expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
+  expect(cold.headers.get("cache-control")).toBe("private, no-cache");
+  expect(ids(await page(cold))).toEqual(["n-plan"]);
+
+  // Strong and weak If-None-Match return 304 with empty body.
+  for (const header of [etag!, `W/${etag!}`]) {
+    const warm = await read("scope=phone&limit=100", { headers: { "if-none-match": header } });
+    expect(warm.status, header).toBe(304);
+    expect(warm.headers.get("etag")).toBe(etag);
+    expect(warm.headers.get("cache-control")).toBe("private, no-cache");
+    expect(await warm.text()).toBe("");
+  }
+
+  // Desktop (non-scope) GET also supports ETag and 304.
+  const deskCold = await h(request("ana", "/sync/notices"));
+  expect(deskCold.status).toBe(200);
+  const deskEtag = deskCold.headers.get("etag");
+  expect(deskEtag).toMatch(/^"[0-9a-f]{64}"$/);
+  const deskWarm = await h(
+    request("ana", "/sync/notices", { headers: { "if-none-match": `W/${deskEtag!}` } }),
+  );
+  expect(deskWarm.status).toBe(304);
+  expect(await deskWarm.text()).toBe("");
+
+  // Moving the target file to a secret path drops the notice from scope=phone, changing the ETag -> 200!
+  write("moment.append", { objectId: "obj-doc", path: ".env" });
+  const afterSecret = await read("scope=phone&limit=100", {
+    headers: { "if-none-match": etag! },
+  });
+  expect(afterSecret.status).toBe(200);
+  const nextEtag = afterSecret.headers.get("etag");
+  expect(nextEtag).toMatch(/^"[0-9a-f]{64}"$/);
+  expect(nextEtag).not.toBe(etag);
+  expect(ids(await page(afterSecret))).toEqual([]);
+
+  // Post-auth enforcement: revoked session and fenced account still fail closed even with matching If-None-Match!
+  const revoked = await h(
+    new Request("http://relay.test/sync/account/sessions/phone/revoke", {
+      method: "POST",
+      headers: { authorization: "Bearer session:ana:laptop" },
+    }),
+  );
+  expect(revoked.status).toBe(200);
+  expect(
+    (await read("scope=phone&limit=100", { headers: { "if-none-match": nextEtag! } })).status,
+  ).toBe(401);
+
+  createAccountDeletionRoute({
+    storage: storage as StorageContext,
+    key: "bearer-test",
+    fenceKey: "fence-test",
+    invalidate() {},
+    deleteRuntime: async () => {},
+  }).fence("ana", "ana@example.test");
+  expect(
+    (
+      await read("scope=phone&limit=100", {
+        session: "laptop",
+        headers: { "if-none-match": nextEtag! },
+      })
+    ).status,
+  ).toBe(404);
+});

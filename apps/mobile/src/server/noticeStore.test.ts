@@ -24,9 +24,10 @@ const ORIGIN = "https://dohc.example.com";
 
 interface Call {
   readonly path: string;
+  readonly headers: Readonly<Record<string, string>>;
   readonly body: unknown;
   readonly keys: readonly unknown[];
-  answer(status: number, body?: unknown): void;
+  answer(status: number, body?: unknown, headers?: Readonly<Record<string, string>>): void;
   offline(): void;
 }
 
@@ -46,8 +47,14 @@ function fakeServer() {
     new Promise((resolve, reject) => {
       const call: Call = {
         path: url.slice(ORIGIN.length),
+        headers: { ...(init.headers as Record<string, string> | undefined) },
         ...withoutKeys(init.body === undefined ? undefined : JSON.parse(init.body)),
-        answer: (status, body) => resolve({ status, json: async () => body }),
+        answer: (status, body, headers) =>
+          resolve({
+            status,
+            ...(headers ? { headers: new Headers(headers) } : {}),
+            json: async () => body,
+          }),
         offline: () => reject(new TypeError("Network request failed")),
       };
       init.signal.addEventListener("abort", () => {
@@ -1303,5 +1310,72 @@ describe("the account's Notices across sign-out and failure", () => {
     await reply(server, server.read(), [], { replace: true });
     expect(store.state().reads).toEqual({ problem: null, failures: 1 });
     expect(store.state().confirmed).toBe(true);
+  });
+
+  it("sends If-None-Match on resume full reconcile, keeps rows on 304, updates on 200, and never caches multi-page ETags", async () => {
+    const { server, store, ids } = setup();
+    store.resume();
+    const first = await server.read();
+    expect(first.headers["if-none-match"]).toBeUndefined();
+    first.answer(
+      200,
+      noticePageBody([relayRow("a", { changeSeq: 1 })], { replace: true, nextCursor: "5" }),
+      { etag: '"e1"' },
+    );
+    await server.read(); // held read
+    expect(ids()).toEqual(["a"]);
+
+    // Background -> foreground resume sends If-None-Match; 304 keeps rows and opens held read at saved cursor.
+    store.pause();
+    store.resume();
+    const resumed = await server.read();
+    expect(resumed.path).toBe("/sync/notices?scope=phone&limit=100");
+    expect(resumed.headers["if-none-match"]).toBe('"e1"');
+    resumed.answer(304, undefined, { etag: '"e1"' });
+    const heldAfter304 = await server.read();
+    expect(heldAfter304.path).toBe(
+      `/sync/notices?scope=phone&limit=100&cursor=5&wait=${NOTICE_WAIT_MAX_MS}`,
+    );
+    expect(ids()).toEqual(["a"]);
+    expect(store.state().confirmed).toBe(true);
+
+    // When a secret file hides a notice on the server, the server answers 200 with a new ETag and full reconcile drops it.
+    store.pause();
+    store.resume();
+    const changed = await server.read();
+    expect(changed.headers["if-none-match"]).toBe('"e1"');
+    changed.answer(200, noticePageBody([], { replace: true, nextCursor: "5" }), { etag: '"e2"' });
+    await server.read();
+    expect(ids()).toEqual([]);
+
+    // A mark clears the cached ETag so the next resume fetches unconditionally.
+    store.mark("a", "read");
+    (await server.marks()).answer(200, OK);
+    store.pause();
+    store.resume();
+    const afterMark = await server.read();
+    expect(afterMark.headers["if-none-match"]).toBeUndefined();
+
+    // Multi-page response (hasMore: true) must NOT cache Page 1's ETag so later pages cannot go stale.
+    afterMark.answer(
+      200,
+      noticePageBody([relayRow("p1", { changeSeq: 1 })], {
+        replace: true,
+        hasMore: true,
+        nextCursor: "1.2",
+      }),
+      { etag: '"p1-etag"' },
+    );
+    const page2 = await server.read();
+    page2.answer(
+      200,
+      noticePageBody([relayRow("p2", { changeSeq: 2 })], { hasMore: false, nextCursor: "6" }),
+      { etag: '"p2-etag"' },
+    );
+    await server.read(); // held
+    store.pause();
+    store.resume();
+    const afterMultiPage = await server.read();
+    expect(afterMultiPage.headers["if-none-match"]).toBeUndefined();
   });
 });
