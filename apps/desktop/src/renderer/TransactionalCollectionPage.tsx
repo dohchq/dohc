@@ -26,6 +26,7 @@ import {
   History,
   Inbox,
   LayoutList,
+  Maximize2,
   PanelsTopLeft,
   RefreshCw,
   Shield,
@@ -62,6 +63,7 @@ import type { CollectionTableView } from "./collectionTableViews";
 import { readCollectionReopenWait } from "../ipc/errorWords";
 import { EmptyState, FieldError, IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
+import { Menu } from "./ui/Menu";
 import { PendingState } from "./ui/PendingState";
 import { TextNotSavedError } from "./shell/copyDetails";
 import {
@@ -1888,6 +1890,20 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       row = now?.rows.get(record.id);
     if (now && row && !now.held) now.openRecord(row);
   }, []);
+  // A row's menu: Open, and Delete record… where the record panel offers it.
+  const [rowMenu, setRowMenu] = useState<{
+    key: string;
+    at: { x: number; y: number };
+    keyboard: boolean;
+  } | null>(null);
+  const tableBox = useRef<HTMLDivElement | null>(null);
+  const openRowMenu = useCallback(
+    (record: CollectionRecord, at: { x: number; y: number }, keyboard: boolean) => {
+      const now = live.current;
+      if (now && !now.held && now.rows.has(record.id)) setRowMenu({ key: record.id, at, keyboard });
+    },
+    [],
+  );
   // The table's new row, where every field the create operation needs can be typed in a cell: a required field
   // the table does not show, or one with no cell editor, takes the new record to the panel instead.
   const shownIds = new Set(fields.map((field) => field.fieldId));
@@ -2832,6 +2848,43 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       }
     />
   ) : null;
+  // The menu goes with its row, and while the page is held. A pick puts focus back on the table
+  // first, so what the pick opens, such as the confirmation, returns focus there.
+  const menuRow = rowMenu && !paused && !visual ? rows.get(rowMenu.key) : undefined;
+  if (rowMenu && !menuRow) setRowMenu(null);
+  const rowPick = (act: (row: TransactionalRow) => unknown) => () => {
+    setRowMenu(null);
+    tableBox.current?.querySelector<HTMLElement>('[role="grid"]')?.focus();
+    if (menuRow) act(menuRow);
+  };
+  const shownRowMenu = menuRow ? (
+    <Menu
+      key={rowMenu!.key}
+      label="Record actions"
+      at={rowMenu!.at}
+      fromKeyboard={rowMenu!.keyboard}
+      open
+      onOpenChange={(open) => {
+        if (!open) setRowMenu(null);
+      }}
+      closeOnPick={false}
+      width={208}
+      items={[
+        { id: "open", label: "Open", icon: icon(Maximize2), onSelect: rowPick(openPanel) },
+        ...(remove && confirmDelete
+          ? [
+              {
+                id: "delete",
+                label: "Delete record…",
+                icon: icon(Trash2),
+                danger: true,
+                onSelect: rowPick(deleteRecord),
+              },
+            ]
+          : []),
+      ]}
+    />
+  ) : null;
   return (
     <CollectionFrame
       name={table.name}
@@ -3151,7 +3204,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         ) : null}
         {/* The table always shows its columns, so an empty Collection already says what a record holds. An offline copy pauses an open editor with what it holds. */}
         {!visual && page ? (
-          <div className="relative min-h-0 flex-1">
+          <div ref={tableBox} className="relative min-h-0 flex-1">
             <DataTable
               schema={schema}
               records={records}
@@ -3172,6 +3225,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               fieldMarks={tableMarks}
               renderButton={renderButton}
               onOpenRecord={openRecord}
+              onRecordMenu={openRowMenu}
               openRecordId={openKey}
               newRecord={canCreate && !needsPanel ? tableNewRecord : undefined}
               emptyText={
@@ -3182,6 +3236,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                     : "No records yet. Refresh to check for updates."
               }
             />
+            {shownRowMenu}
           </div>
         ) : null}
         {!visual && page && (page.rows.length > 0 || previous.length > 0) ? (

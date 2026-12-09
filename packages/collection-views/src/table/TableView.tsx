@@ -320,6 +320,15 @@ export interface TableViewProps {
   wrapRelationChip?: RelationChipWrapper;
   onOpenRecord?: (record: CollectionRecord) => void;
   /**
+   * Opens the host's menu for a record at a point in the window: a right
+   * press on its row, or the context menu key on its selected cell.
+   */
+  onRecordMenu?: (
+    record: CollectionRecord,
+    at: { x: number; y: number },
+    keyboard: boolean,
+  ) => void;
+  /**
    * The record the host shows open, as in a panel beside the table. Its row
    * is marked. While one is open, Escape on a selected cell is left to the
    * host, which closes the record before the table clears its selection.
@@ -1077,6 +1086,7 @@ export function TableView({
   onOpenRelation,
   wrapRelationChip,
   onOpenRecord,
+  onRecordMenu,
   openRecordId,
   relationExecutor,
   personLabel,
@@ -1884,6 +1894,13 @@ export function TableView({
       event.preventDefault();
       return onOpenRecord?.(record);
     }
+    // The context menu key, or Shift+F10, opens the record's menu under its selected cell.
+    if (onRecordMenu && (key === "ContextMenu" || (key === "F10" && event.shiftKey))) {
+      const box = selectedCellElement()?.getBoundingClientRect();
+      if (!box) return;
+      event.preventDefault();
+      return onRecordMenu(record, { x: box.left, y: box.bottom }, true);
+    }
     if (key === "Tab") {
       // A cell that says what went wrong offers its action before the next cell.
       const action = event.shiftKey ? null : noteRef.current?.querySelector<HTMLElement>("button");
@@ -2231,6 +2248,26 @@ export function TableView({
                       onAnimationEnd={(event) => {
                         if (event.target === event.currentTarget) arriving.current.delete(row.id);
                       }}
+                      onContextMenu={
+                        onRecordMenu &&
+                        ((event) => {
+                          // Selected text keeps the window's Copy menu, and a dialog or card a
+                          // cell opened over the page is not the row.
+                          const target = event.target;
+                          const selection = window.getSelection();
+                          if (
+                            !(target instanceof Element) ||
+                            !event.currentTarget.contains(target) ||
+                            target.closest("[popover]") ||
+                            (selection &&
+                              !selection.isCollapsed &&
+                              event.currentTarget.contains(selection.anchorNode))
+                          )
+                            return;
+                          event.preventDefault();
+                          onRecordMenu(row.original, { x: event.clientX, y: event.clientY }, false);
+                        })
+                      }
                       style={{
                         height: ROW_HEIGHT,
                         transform: `translateY(${item.start - HEADER_HEIGHT}px)`,
