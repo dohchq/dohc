@@ -363,6 +363,7 @@ import {
   type HomeAttention,
   type HomeCollection,
 } from "./workbench/EmptyEditorGroup";
+import { useHomeChanges, type HomeHistoryFailure } from "./workbench/useHomeChanges";
 import { ActivityBar } from "./workbench/ActivityBar";
 import { VIEW_IDENTITY } from "./workbench/viewIdentity";
 import { Explorer, type LivePageRefused } from "./workbench/Explorer";
@@ -423,7 +424,7 @@ import {
   isHistoryPaused,
   type HistoryCollections,
 } from "./workbench/EngineHistory";
-import { HistoryHiddenState } from "./workbench/HistoryPolicyStates";
+import { HistoryHiddenState, historyHiddenWords } from "./workbench/HistoryPolicyStates";
 import { AgentRunUndoDialog } from "./workbench/AgentRunUndoDialog";
 import { retainedCollectionFieldWritePaths } from "./collections/recordFieldWrites";
 import { retainedOrphanedDraftPaths } from "./orphanedDrafts";
@@ -8891,6 +8892,17 @@ function WorkspaceShell(props: {
     },
     [openAppTab, openFile, openVirtualTab],
   );
+  const homeAppsLookup = useMemo(
+    () =>
+      listedAppsByRoot !== null
+        ? [...listedAppsByRoot.values()].map((app) => ({
+            root: app.root,
+            title: app.title,
+            icon: app.icon,
+          }))
+        : [],
+    [listedAppsByRoot],
+  );
   const renderHomeCanvas = () => {
     const homeApps: HomeApp[] =
       listedAppsByRoot !== null
@@ -8950,6 +8962,7 @@ function WorkspaceShell(props: {
         workspaceName={workspaceName(props.workspace)}
         onShare={shareView ? undefined : () => openSharing({ lane: "granted", shareId: null })}
         needsAttention={homeAttention}
+        changesSinceLastSeen={changesSinceLastSeen}
         apps={homeApps}
         collections={homeCollections}
         shareBanner={homeShareBanner}
@@ -9173,6 +9186,72 @@ function WorkspaceShell(props: {
       }),
     [],
   );
+  const homeVisible = useMemo(
+    () =>
+      wb.editorGroups.some(
+        (group) => group.activeTab === null || group.activeTab === HOME_TAB_PATH,
+      ),
+    [wb.editorGroups],
+  );
+  const homeHistoryErrorIdentity = `home-changes-history:${workspaceId}`;
+  const reportHomeHistoryError = useCallback(
+    (failure: HomeHistoryFailure) => {
+      if (failure.kind === "error") {
+        reportShellError(
+          "dohc could not load changes since you last looked.",
+          failure.error,
+          failure.retry,
+          undefined,
+          homeHistoryErrorIdentity,
+        );
+        return;
+      }
+      const file = failure.result.unreadable.find(
+        (path): path is WorkspacePolicyFile => path !== ".dohc",
+      );
+      reportShellFailure({
+        message: historyHiddenWords(failure.result.unreadable),
+        details: failure.result.policyErrors.map((error) => ["Cause", error] as const),
+        retry: failure.retry,
+        ...(file
+          ? {
+              action: {
+                label: `Open ${file.slice(".dohc/".length)}`,
+                run: () => openHistoryRulesFile(file),
+              },
+            }
+          : {}),
+        identity: homeHistoryErrorIdentity,
+        repeat: true,
+      });
+    },
+    [homeHistoryErrorIdentity, openHistoryRulesFile, reportShellError, reportShellFailure],
+  );
+  const clearHomeHistoryError = useCallback(() => {
+    clearIdentity(homeHistoryErrorIdentity);
+  }, [clearIdentity, homeHistoryErrorIdentity]);
+  const changesSinceLastSeen = useHomeChanges({
+    session: workspaceSession,
+    workspaceId,
+    cloudSession,
+    reconnects,
+    historyEnabled: captureDecidedFor === workspaceId && historyReadable(syncStatus),
+    historyRefreshCounter: historyRefreshCounter + shareContentEpoch,
+    versionEpoch,
+    receivedShare: Boolean(shareView),
+    homeVisible,
+    focusedTabPath,
+    apps: homeAppsLookup,
+    collectionFolders,
+    folderIcons,
+    dataCollections,
+    files: fileListingCommit ? files : null,
+    onOpenTab: openHomeTarget,
+    onOpenMomentDiff: openMomentDiffTab,
+    onOpenHistory: openHistoryView,
+    onHistoryError: reportHomeHistoryError,
+    onHistoryErrorCleared: clearHomeHistoryError,
+  });
   const saveChatsSidebarSnapshot = useCallback((snapshot: ChatsSidebarSnapshot) => {
     if (snapshot.workspaceId === sidebarCacheRef.current.workspaceId) {
       sidebarCacheRef.current.cache.chats = snapshot;

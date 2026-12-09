@@ -835,6 +835,20 @@ function makeBaseBridge(
       async ({ workspaceId, folder }) => ({ workspaceId, folder, isApp: false, run: null }),
     ),
     onLocalAppsChanged: vi.fn(() => () => undefined),
+    getLastSeen: vi.fn<import("../ipc/bridgeContract").DohcDesktopBridge["getLastSeen"]>(
+      async () => ({ cursor: null, actorUserId: null }),
+    ),
+    markLastSeen: vi.fn<import("../ipc/bridgeContract").DohcDesktopBridge["markLastSeen"]>(
+      async ({ scope }) => ({
+        cursor:
+          scope.kind === "workspace"
+            ? { version: 1 as const, workspaceSeenAtMs: scope.atMs, objects: {} }
+            : { version: 1 as const, workspaceSeenAtMs: 0, objects: { [scope.key]: scope.atMs } },
+      }),
+    ),
+    onLastSeenChanged: vi.fn<
+      import("../ipc/bridgeContract").DohcDesktopBridge["onLastSeenChanged"]
+    >(() => () => undefined),
     onFolderAppChanged: vi.fn<
       import("../ipc/bridgeContract").DohcDesktopBridge["onFolderAppChanged"]
     >(() => () => undefined),

@@ -1,6 +1,7 @@
-import { jsonResponse } from "@dohc/service-http";
+import { jsonResponse, type TokenBucketLimiter } from "@dohc/service-http";
 import type { AccountSession, ResolveAccountSession } from "@dohc/workspace-auth/session";
-import { badRequest, notFound, relayError } from "./errors";
+import { parseWorkspaceLastSeenCursor } from "@dohc/workspace-contracts/last-seen";
+import { badRequest, notFound, RelayError, relayError } from "./errors";
 import { parseWorkspaceId, readJsonObject, relayPathSegments } from "./requestInputs";
 import { accountIsFenced } from "./storage/accountDeletion";
 import type { SyncRelayStorage } from "./storage";
@@ -8,10 +9,24 @@ import type { OwnerLiveSockets } from "./namedLiveRoutes";
 
 export type AccountWorkspaceRoute =
   | { route: "account-workspaces" }
-  | { route: "account-workspace"; workspaceId: string };
+  | { route: "account-workspace"; workspaceId: string }
+  | { route: "account-workspace-last-seen"; workspaceId: string };
 
 /** A "Show on phone" change is one small object. */
 export const ACCOUNT_WORKSPACE_MAX_BODY_BYTES = 1024;
+
+export function isWorkspaceLastSeenPath(pathname: string): boolean {
+  try {
+    const parts = relayPathSegments(pathname);
+    return (
+      parts[0] === "sync" &&
+      parts[1] === "account" &&
+      parseAccountRoute(parts).route === "account-workspace-last-seen"
+    );
+  } catch {
+    return false;
+  }
+}
 
 export function isAccountWorkspacePath(pathname: string): boolean {
   let parts: readonly string[];
@@ -27,13 +42,22 @@ export function isAccountWorkspacePath(pathname: string): boolean {
 export function parseAccountRoute(parts: readonly string[]): AccountWorkspaceRoute {
   if (parts[2] !== "workspaces") throw notFound();
   if (parts.length === 3) return { route: "account-workspaces" };
-  if (parts.length !== 4) throw notFound();
-  // An ID that cannot be a workspace answers as one this account does not own.
-  try {
-    return { route: "account-workspace", workspaceId: parseWorkspaceId(parts[3]) };
-  } catch {
-    throw notFound();
+  if (parts.length === 4) {
+    // An ID that cannot be a workspace answers as one this account does not own.
+    try {
+      return { route: "account-workspace", workspaceId: parseWorkspaceId(parts[3]) };
+    } catch {
+      throw notFound();
+    }
   }
+  if (parts.length === 5 && parts[4] === "last-seen") {
+    try {
+      return { route: "account-workspace-last-seen", workspaceId: parseWorkspaceId(parts[3]) };
+    } catch {
+      throw notFound();
+    }
+  }
+  throw notFound();
 }
 
 /**
@@ -72,15 +96,68 @@ export function createAccountWorkspaceRoutes(options: {
   hidden?(userId: string, workspaceId: string): void;
   /** Whether this server can perform owner file lifecycle writes through ServerCopies. */
   fileWritesAvailable?(): boolean;
+  limiter?: TokenBucketLimiter;
+  nowMs?: () => number;
 }) {
   const { storage } = options;
-  const account = async (request: Request) =>
-    (await bearerAccountSession(storage, options.resolveAccountSession, request)).userId;
+  const nowMs = options.nowMs ?? (() => Date.now());
+  const sessionOf = (request: Request) =>
+    bearerAccountSession(storage, options.resolveAccountSession, request);
+  const account = async (request: Request) => (await sessionOf(request)).userId;
 
   return async function respondToAccountWorkspaces(
     request: Request,
     route: AccountWorkspaceRoute,
   ): Promise<Response> {
+    if (route.route === "account-workspace-last-seen") {
+      if (request.method !== "GET" && request.method !== "PUT") {
+        throw relayError("method_not_allowed");
+      }
+      const caller = await sessionOf(request);
+      if (options.limiter && !options.limiter.allow(caller.sessionId, nowMs())) {
+        throw new RelayError(
+          "server_busy",
+          "This sign-in is asking faster than your server answers. Try again shortly.",
+        );
+      }
+      if (request.method === "GET") {
+        const result = storage.getWorkspaceLastSeen({
+          userId: caller.userId,
+          workspaceId: route.workspaceId,
+        });
+        if (!result.found) throw notFound();
+        return jsonResponse({
+          ok: true,
+          workspaceId: route.workspaceId,
+          cursor: result.cursor,
+        });
+      }
+      if (!storage.workspaceRoleOf(route.workspaceId, caller.userId)) throw notFound();
+      const body = await readJsonObject(request);
+      const keys = Object.keys(body);
+      if (keys.length !== 1 || keys[0] !== "cursor") {
+        throw badRequest("the body must be exactly { cursor }");
+      }
+      const parsed = parseWorkspaceLastSeenCursor(body.cursor);
+      if (!parsed.ok) throw badRequest(parsed.reason);
+      // Reading the body waited, so recheck session identity and workspace access before writing.
+      const current = await sessionOf(request);
+      if (current.sessionId !== caller.sessionId || current.userId !== caller.userId) {
+        throw notFound();
+      }
+      const merged = storage.mergeWorkspaceLastSeen({
+        userId: caller.userId,
+        workspaceId: route.workspaceId,
+        cursor: parsed.cursor,
+        nowMs: nowMs(),
+      });
+      if (merged === null) throw notFound();
+      return jsonResponse({
+        ok: true,
+        workspaceId: route.workspaceId,
+        cursor: merged,
+      });
+    }
     if (route.route === "account-workspaces") {
       if (request.method !== "GET") throw relayError("method_not_allowed");
       const userId = await account(request);

@@ -4,11 +4,13 @@ import { FILE_KIND_RECORDS, type FileKindRecord } from "@dohc/workspace-contract
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { shortcutAria, shortcutText } from "../../shortcuts/shortcutRegistry";
 import { dirnameOf } from "../path";
+import { cornerTime } from "../relativeTime";
 import { EmptyState, ROW_PRESS, SecondaryButton } from "../ui/controls";
 import { middleClick } from "../ui/middleClick";
 import { FileGlyph, KindGlyph, listedFileKind, ObjectGlyph } from "../ui/KindGlyph";
 import { fileName } from "./EditorTabs";
 import { AppIconTile } from "./SidebarSections";
+import type { HomeChangedItem } from "./homeChangesModel";
 import { START_TILE_ART, type StartKind } from "./StartTileArt";
 
 // A kind's create action. One that returns a promise holds every tile until
@@ -85,6 +87,14 @@ export type HomeAttention = {
   heldCount: number;
   onReviewHeld?: () => void;
 };
+export type HomeChangesSinceLastSeen = {
+  items: readonly HomeChangedItem[];
+  moreCount: number;
+  hasMoreUnknown?: boolean;
+  onOpenItem: (item: HomeChangedItem) => void;
+  onMarkAllSeen: () => void;
+  onOpenHistory?: () => void;
+};
 
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
@@ -115,9 +125,11 @@ export function EmptyEditorGroup(props: {
   needsAttention?: HomeAttention | undefined;
   apps?: readonly HomeApp[] | undefined;
   collections?: readonly HomeCollection[] | undefined;
+  changesSinceLastSeen?: HomeChangesSinceLastSeen | undefined;
   shareBanner?: { granter: string; accessLabel: string; ended?: boolean; damaged?: boolean } | null;
 }) {
   const attentionId = useId();
+  const changesId = useId();
   const objectsId = useId();
   const recentId = useId();
   // A press while an action runs does nothing, so a double click creates once.
@@ -147,10 +159,16 @@ export function EmptyEditorGroup(props: {
     ...(props.apps ?? []).map((app) => ({ ...app, kind: "app" as const })),
     ...(props.collections ?? []).map((c) => ({ ...c, kind: "collection" as const })),
   ];
+  const changes = props.changesSinceLastSeen;
+  const changedItems = changes?.items ?? [];
   const banner = props.shareBanner;
   const onShare = banner ? undefined : props.onShare;
   const shareState = banner?.damaged ? "Damaged" : banner?.ended ? "Ended" : banner?.accessLabel;
-  const home = Boolean(props.workspaceName) || attentionRows.length > 0 || objects.length > 0;
+  const home =
+    Boolean(props.workspaceName) ||
+    attentionRows.length > 0 ||
+    objects.length > 0 ||
+    changedItems.length > 0;
 
   if (tiles.length === 0 && recent.length === 0 && !onDropFiles && !onConnectAgent && !home) {
     return <EmptyState data-testid="start-surface" title="Select a file" />;
@@ -310,6 +328,89 @@ export function EmptyEditorGroup(props: {
               </button>
             ) : null}
           </div>
+        ) : null}
+        {changedItems.length > 0 && changes ? (
+          <section aria-labelledby={changesId} data-testid="start-changes">
+            <div className="flex items-center justify-between gap-2 pb-2">
+              <h2 id={changesId} className="text-[12px] font-medium text-subtle">
+                Since you last looked
+              </h2>
+              <button
+                type="button"
+                data-testid="home-mark-all-seen"
+                onClick={changes.onMarkAllSeen}
+                className={`dohc-focus-row -mr-1.5 rounded px-1.5 py-0.5 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
+              >
+                Mark all seen
+              </button>
+            </div>
+            <ul className="-mx-2">
+              {changedItems.map((item) => {
+                const fileKind =
+                  item.kind === "file"
+                    ? listedFileKind(
+                        item.openTarget.kind === "moment"
+                          ? item.openTarget.path
+                          : item.openTarget.kind === "tab"
+                            ? item.openTarget.tabPath
+                            : item.title,
+                        item.fileKind,
+                      )
+                    : null;
+                return (
+                  <li key={item.key}>
+                    <button
+                      type="button"
+                      onClick={() => changes.onOpenItem(item)}
+                      {...middleClick(() => changes.onOpenItem(item))}
+                      className={`dohc-focus-row flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-ink transition-colors hover:bg-hover ${ROW_PRESS}`}
+                    >
+                      {fileKind ? (
+                        <FileGlyph
+                          kind={fileKind}
+                          icon={item.icon}
+                          size={16}
+                          className={fileTone(fileKind)}
+                        />
+                      ) : (
+                        <ObjectGlyph
+                          kind={item.kind === "app" ? "app" : "collection"}
+                          icon={item.icon}
+                          size={16}
+                          className={KIND_TONE[item.kind === "app" ? "app" : "collection"]}
+                        />
+                      )}
+                      <span
+                        className={`min-w-0 truncate ${item.deleted ? "text-muted line-through" : ""}`}
+                      >
+                        {item.title}
+                      </span>
+                      {item.subtitle ? (
+                        <span className="min-w-0 truncate text-[12px] text-subtle">
+                          {item.subtitle}
+                        </span>
+                      ) : null}
+                      <span className="ml-auto shrink-0 text-[12px] tabular-nums text-subtle">
+                        {item.authorLabel} · {cornerTime(item.recordedAtMs)}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            {(changes.hasMoreUnknown || changes.moreCount > 0) && changes.onOpenHistory ? (
+              <button
+                type="button"
+                data-testid="home-changes-more"
+                onClick={changes.onOpenHistory}
+                className={`dohc-focus-row -mx-2 mt-1 flex h-7 items-center rounded-md px-2 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`}
+              >
+                {changes.hasMoreUnknown
+                  ? "More in History"
+                  : `${changes.moreCount} more in History`}
+              </button>
+            ) : null}
+          </section>
         ) : null}
         {objects.length > 0 ? (
           <section aria-labelledby={objectsId} data-testid="start-objects">

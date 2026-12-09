@@ -932,6 +932,8 @@ export function createSyncRelayHandler({
         resolveAccountSession: resolvePhoneCapableAccountSession,
         sockets: ownerSockets,
         fileWritesAvailable: () => serverCopies() !== undefined,
+        limiter: accountOperationRateLimiter,
+        nowMs,
         hidden: (userId, workspaceId) => {
           phoneApps.end({ userId, workspaceId });
           serverCopies()?.endHold(workspaceId, userId);
@@ -2053,7 +2055,11 @@ export function createSyncRelayHandler({
           ...(recheckDesktopHttpApproval ? { recheckDesktopHttpApproval } : {}),
         });
       }
-      if (route.route === "account-workspaces" || route.route === "account-workspace") {
+      if (
+        route.route === "account-workspaces" ||
+        route.route === "account-workspace" ||
+        route.route === "account-workspace-last-seen"
+      ) {
         if (!respondToAccountWorkspaces) throw notFound();
         return await respondToAccountWorkspaces(request, route);
       }

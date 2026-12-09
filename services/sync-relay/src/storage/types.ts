@@ -1122,6 +1122,18 @@ export interface SyncRelayStorage {
   showsOnPhone(userId: string, workspaceId: string): boolean;
   phoneRole(userId: string, workspaceId: string): import("./accountWorkspaces").PhoneRole | null;
   setShowOnPhone(input: { userId: string; workspaceId: string; showOnPhone: boolean }): boolean;
+  getWorkspaceLastSeen(input: { userId: string; workspaceId: string }):
+    | { found: false }
+    | {
+        found: true;
+        cursor: import("@dohc/workspace-contracts/last-seen").WorkspaceLastSeenCursor | null;
+      };
+  mergeWorkspaceLastSeen(input: {
+    userId: string;
+    workspaceId: string;
+    cursor: import("@dohc/workspace-contracts/last-seen").WorkspaceLastSeenCursor;
+    nowMs: number;
+  }): import("@dohc/workspace-contracts/last-seen").WorkspaceLastSeenCursor | null;
   endAccountReasonsOfHiddenOrDisownedCopies(): void;
   recordAccountOperation(
     input: import("./operationRecords").RecordOperationInput,

@@ -746,6 +746,11 @@ function endEntry(
     grantId: entry.grantId,
     revokedAtMs: nowMs,
   });
+  if (entry.userId !== null) {
+    storage.db
+      .prepare("DELETE FROM sync_relay_workspace_last_seen WHERE workspace_id = ? AND user_id = ?")
+      .run(membership.workspaceId, entry.userId);
+  }
   if (remove && entry.state === "active") {
     storage.db
       .prepare(`UPDATE ${MEMBERS} SET state = 'removed', ended_at_ms = ? WHERE member_id = ?`)
@@ -843,6 +848,13 @@ export function endWorkspaceMembership(
     const membership = getWorkspaceMembership(storage, input.workspaceId);
     if (!membership) return { ok: true };
     revokeShareInTransaction(storage, membership.shareId, input.nowMs);
+    storage.db
+      .prepare(
+        `DELETE FROM sync_relay_workspace_last_seen
+         WHERE workspace_id = ?
+           AND user_id <> (SELECT owner_user_id FROM sync_relay_workspaces WHERE workspace_id = ?)`,
+      )
+      .run(input.workspaceId, input.workspaceId);
     storage.db.prepare(`DELETE FROM ${MEMBERSHIPS} WHERE workspace_id = ?`).run(input.workspaceId);
     return { ok: true };
   });

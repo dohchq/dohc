@@ -480,6 +480,7 @@ import {
   workspaceSearchOperations,
   folderAppOfferOperations,
   workspaceVersionOperations,
+  lastSeenOperations,
   connectServerOperations,
 } from "./ipc/bridgeContract";
 import { CHANNELS } from "./ipc/channels";
@@ -492,6 +493,7 @@ import {
   writtenOnlyBy,
 } from "./workspaces/backgroundLiveStart";
 import { createShowOnPhone } from "./workspaces/showOnPhone";
+import { createWorkspaceLastSeenSync } from "./workspaces/workspaceLastSeenSync";
 import { createIdleLiveHostingRelease } from "./workspaces/idleLiveHosting";
 import { holdsRoom } from "./workspaces/ownerLivePause";
 import { createDocumentProjectionWorker } from "./workspaces/documentProjection";
@@ -9388,29 +9390,36 @@ const { refreshDispatchTray, refreshTrayIcon, dispatchKeepsRunning, noticeRunnin
     },
   });
 
+async function relayAccountSession() {
+  await warmCredentialCache();
+  const { credentials, generation } = credentialSessionCache.snapshot();
+  if (!credentials?.relayUrl) return null;
+  return {
+    generation,
+    credentials,
+    relay: {
+      baseUrl: credentials.relayUrl,
+      token: credentials.token,
+      fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS),
+    },
+    unauthorized: async () => {
+      await handleRelayUnauthorized({
+        requestCredentials: credentials,
+        currentCredentials: cachedCredentials,
+        clearCachedCredentials: () => clearCachedCredentials(),
+        ...cloudSessionChange(),
+        invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
+      });
+    },
+  };
+}
 const showOnPhone = createShowOnPhone({
-  session: async () => {
-    await warmCredentialCache();
-    const { credentials, generation } = credentialSessionCache.snapshot();
-    if (!credentials?.relayUrl) return null;
-    return {
-      generation,
-      relay: {
-        baseUrl: credentials.relayUrl,
-        token: credentials.token,
-        fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS),
-      },
-      unauthorized: async () => {
-        await handleRelayUnauthorized({
-          requestCredentials: credentials,
-          currentCredentials: cachedCredentials,
-          clearCachedCredentials: () => clearCachedCredentials(),
-          ...cloudSessionChange(),
-          invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
-        });
-      },
-    };
-  },
+  session: relayAccountSession,
+  onError: (message, error) => console.warn(message, error),
+});
+const workspaceLastSeen = createWorkspaceLastSeenSync({
+  session: relayAccountSession,
+  onChanged: (workspaceId) => notifyWorkspaceWindows(workspaceId, CHANNELS.lastSeenChanged),
   onError: (message, error) => console.warn(message, error),
 });
 const backgroundLiveStart = createBackgroundLiveStart({
@@ -10421,9 +10430,9 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
         );
       },
       stopAgentIntegration: () => agentIntegration.stopAll(),
-      flushReports: () => {
+      flushReports: async () => {
         autoUpdateController?.noteQuitInstallStarted();
-        return telemetry.flush();
+        await Promise.allSettled([telemetry.flush(), workspaceLastSeen.flush()]);
       },
       closeWorkspaces: async () => {
         await workspaceAuthorities.close();
@@ -11067,6 +11076,15 @@ function registerIpcHandlers(): void {
   registerOperations(operationBoundary, heldChangeOperations, {
     readHeldChange: async ({ path }, { operation }) => ({
       change: await workspaceHeldChanges.change(operation.workspace, path),
+    }),
+  });
+  registerOperations(operationBoundary, lastSeenOperations, {
+    getLastSeen: ({ refresh }, { operation }) =>
+      workspaceLastSeen.getLastSeen(operation.workspace, {
+        ...(refresh !== undefined ? { refresh } : {}),
+      }),
+    markLastSeen: async ({ scope }, { operation }) => ({
+      cursor: await workspaceLastSeen.markLastSeen(operation.workspace, scope),
     }),
   });
   registerOperations(operationBoundary, shareCopyOperations, {

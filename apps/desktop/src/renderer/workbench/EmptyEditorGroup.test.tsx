@@ -340,5 +340,46 @@ describe("workspace home", () => {
     renderStart();
     expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
     expect(screen.queryByRole("region", { name: "Apps and Collections" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Since you last looked" })).toBeNull();
+  });
+
+  it("renders Since you last looked with click, middle click, Mark all seen, and overflow link", () => {
+    const onOpenItem = vi.fn();
+    const onMarkAllSeen = vi.fn();
+    const onOpenHistory = vi.fn();
+    const item = {
+      key: "file:notes/plan.md",
+      kind: "file" as const,
+      title: "plan",
+      subtitle: "notes",
+      authorLabel: "Claude",
+      recordedAtMs: Date.now() - 60_000,
+      openTarget: { kind: "tab" as const, tabPath: "notes/plan.md" },
+    };
+    renderStart({
+      create: {},
+      files: [],
+      changesSinceLastSeen: {
+        items: [item],
+        moreCount: 3,
+        onOpenItem,
+        onMarkAllSeen,
+        onOpenHistory,
+      },
+    });
+    const band = within(screen.getByRole("region", { name: "Since you last looked" }));
+    const row = band.getByRole("button", { name: /plan/i });
+    expect(row.textContent).toContain("notes");
+    expect(row.textContent).toContain("Claude");
+    fireEvent.click(row);
+    fireEvent(row, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    expect(onOpenItem).toHaveBeenCalledTimes(2);
+    expect(onOpenItem).toHaveBeenLastCalledWith(item);
+
+    fireEvent.click(band.getByTestId("home-mark-all-seen"));
+    expect(onMarkAllSeen).toHaveBeenCalledOnce();
+
+    fireEvent.click(band.getByTestId("home-changes-more"));
+    expect(onOpenHistory).toHaveBeenCalledOnce();
   });
 });

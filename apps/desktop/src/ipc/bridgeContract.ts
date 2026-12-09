@@ -31,6 +31,12 @@ export {
 import { accessOperations } from "./accessOperations";
 import { memberOperations } from "./memberOperations";
 import { directMessageOperations } from "./directMessageOperations";
+import {
+  LastSeenObjectKeySchema,
+  WorkspaceLastSeenCursorSchema,
+  type WorkspaceLastSeenCursor,
+} from "@dohc/workspace-contracts/last-seen";
+export type { WorkspaceLastSeenCursor };
 import { SaveStateSchema } from "@dohc/workspace-contracts/save-state-schema";
 import { EMOJI_GRAPHEME_PATTERN, nameByteLength } from "@dohc/workspace-contracts/names";
 import { LIVE_UPDATE_IDENTIFIER_MAX_BYTES } from "@dohc/live-session-contract/live-update-admission";
@@ -2624,6 +2630,70 @@ export const historyOperations = {
     inactiveMessage: "History stopped loading because this window changed workspaces.",
     payload: ListVersionLastChangesPayload,
     result: ListVersionLastChangesResult,
+  },
+} as const satisfies OperationTable;
+
+export const GetLastSeenPayload = z
+  .object({
+    workspaceId: WORKSPACE_ID,
+    refresh: z.boolean().optional(),
+  })
+  .strict();
+export type GetLastSeenPayload = z.infer<typeof GetLastSeenPayload>;
+
+export const GetLastSeenResult = z
+  .object({
+    cursor: WorkspaceLastSeenCursorSchema.nullable(),
+    actorUserId: z.string().min(1).max(256).nullable(),
+  })
+  .strict();
+export type GetLastSeenResult = z.infer<typeof GetLastSeenResult>;
+
+export const MarkLastSeenScope = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("workspace"), atMs: z.number().int().nonnegative().safe() }).strict(),
+  z
+    .object({
+      kind: z.literal("object"),
+      key: LastSeenObjectKeySchema,
+      atMs: z.number().int().nonnegative().safe(),
+    })
+    .strict(),
+]);
+export type MarkLastSeenScope = z.infer<typeof MarkLastSeenScope>;
+
+export const MarkLastSeenPayload = z
+  .object({
+    workspaceId: WORKSPACE_ID,
+    scope: MarkLastSeenScope,
+  })
+  .strict();
+export type MarkLastSeenPayload = z.infer<typeof MarkLastSeenPayload>;
+
+export const MarkLastSeenResult = z
+  .object({
+    cursor: WorkspaceLastSeenCursorSchema,
+  })
+  .strict();
+export type MarkLastSeenResult = z.infer<typeof MarkLastSeenResult>;
+
+export const lastSeenOperations = {
+  getLastSeen: {
+    capabilityId: "workspace.last.seen.read",
+    channel: "desktop:get-last-seen",
+    guard: "active-workspace",
+    scope: "workspace",
+    inactiveMessage: "Last-seen check stopped because this window changed workspaces.",
+    payload: GetLastSeenPayload,
+    result: GetLastSeenResult,
+  },
+  markLastSeen: {
+    capabilityId: "workspace.last.seen.write",
+    channel: "desktop:mark-last-seen",
+    guard: "active-workspace",
+    scope: "workspace",
+    inactiveMessage: "Last-seen update stopped because this window changed workspaces.",
+    payload: MarkLastSeenPayload,
+    result: MarkLastSeenResult,
   },
 } as const satisfies OperationTable;
 
@@ -9902,6 +9972,7 @@ export interface DohcDesktopBridge
     OperationBridge<typeof directMessageOperations>,
     OperationBridge<typeof workspaceVersionOperations>,
     OperationBridge<typeof historyOperations>,
+    OperationBridge<typeof lastSeenOperations>,
     OperationBridge<typeof captureRecoveryOperations>,
     OperationBridge<typeof fileObservationOperations>,
     OperationBridge<typeof workspaceSearchOperations>,
@@ -10202,6 +10273,7 @@ export interface DohcDesktopBridge
   // host answered a Button check: re-read field marks and Button states.
   onCollectionAutomationsChanged(listener: (event: { workspaceId: string }) => void): () => void;
   onLocalAppsChanged(listener: (event: { workspaceId: string }) => void): () => void;
+  onLastSeenChanged(listener: (event: { workspaceId: string }) => void): () => void;
   // A change to a Collection's fields or rules applied, from any window or
   // the CLI: a page that shows that Collection reads it again.
   onCollectionRulesChanged(listener: (event: CollectionRulesChangedEvent) => void): () => void;

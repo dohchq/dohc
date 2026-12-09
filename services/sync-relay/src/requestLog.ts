@@ -45,6 +45,7 @@ export const RELAY_ROUTE_PATTERNS = {
   "account-session-revoke": "/sync/account/sessions/:sessionId/revoke",
   "account-workspaces": "/sync/account/workspaces",
   "account-workspace": "/sync/account/workspaces/:workspaceId",
+  "account-workspace-last-seen": "/sync/account/workspaces/:workspaceId/last-seen",
   notices: "/sync/notices",
   "notice-marks": "/sync/notices/marks",
   "shares-list": "/sync/shares",

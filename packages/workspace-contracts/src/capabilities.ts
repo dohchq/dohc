@@ -135,6 +135,12 @@ const LISTED_CAPABILITIES = {
   "settings.workspace.reset": capability("Reset the admitted workspace's settings."),
   "workspace.ui.read": capability("Read saved workbench state for the admitted workspace."),
   "workspace.ui.write": capability("Save workbench state for the admitted workspace."),
+  "workspace.last.seen.read": capability(
+    "Read when this person last viewed the admitted workspace or its objects.",
+  ),
+  "workspace.last.seen.write": capability(
+    "Record when this person viewed the admitted workspace or an object in it.",
+  ),
   "file.create": capability("Create a workspace file, optionally refusing an existing path."),
   "file.zip.export": capability("Export workspace files to a user-selected zip archive."),
   "document.file.export": capability("Export supplied document content to a user-selected file."),
