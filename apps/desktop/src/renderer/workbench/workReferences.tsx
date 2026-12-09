@@ -1,3 +1,4 @@
+import { HOVER_INTENT_MS } from "../reducedMotion";
 import {
   createContext,
   Fragment,
@@ -548,7 +549,7 @@ export function WorkRef(props: { reference: string; interactive: boolean; testId
   if (!canPeek) return renderRef();
   return (
     <PeekCard
-      hoverDelayMs={180}
+      hoverDelayMs={HOVER_INTENT_MS}
       className="max-w-full min-w-0"
       cardTestId="work-ref-peek-card"
       content={() => (
