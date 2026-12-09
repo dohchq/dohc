@@ -1,7 +1,7 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { File } from "expo-file-system";
 import { Stack, useLocalSearchParams } from "expo-router";
-import { ExternalLink, File as FileIcon, Share as ShareIcon } from "lucide-react-native";
+import { ExternalLink, File as FileIcon, Share as ShareIcon } from "../icons";
 import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,

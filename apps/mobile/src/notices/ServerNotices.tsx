@@ -2,7 +2,7 @@ import { noticesWords } from "@dohc/interface-words/notices";
 import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import type { LegendListRef, OnViewableItemsChangedInfo } from "@legendapp/list/react-native";
 import { Stack, useIsFocused, useScrollToTop } from "expo-router";
-import { Check } from "lucide-react-native";
+import { Check } from "../icons";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";

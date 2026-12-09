@@ -152,6 +152,8 @@ export function createAlerts(options: {
   let lastPermission: Permission | null = null;
   let latest: string | null = null;
   let pushed: string | null = null;
+  /** The token this sign-in last bound, while the server keeps that binding. */
+  let bound: string | null = null;
   let fetching = false;
   let running = false;
   let again = false;
@@ -231,12 +233,18 @@ export function createAlerts(options: {
       if (!live()) return;
       latest = token;
       if (!isApnsDeviceToken(token)) throw new ServerError("invalid");
-      status = await bindPushDevice(
-        signIn.client,
-        { token, environment: options.environment },
-        controller.signal,
-      );
+      // A return to the front sends nothing when the server still holds the token bound last, at the saved generation.
+      if (token !== bound || !status.enabled || status.generation !== generation) {
+        bound = null;
+        status = await bindPushDevice(
+          signIn.client,
+          { token, environment: options.environment },
+          controller.signal,
+        );
+        if (status.available && status.enabled) bound = token;
+      }
     } else if (status.enabled) {
+      bound = null;
       status = await removePushDevice(signIn.client, status.generation, controller.signal);
     }
     if (!live() || choosing) return;

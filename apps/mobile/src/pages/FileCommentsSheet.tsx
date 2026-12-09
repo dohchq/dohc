@@ -1,7 +1,7 @@
 import { documentWords } from "@dohc/interface-words/documents";
 import { chatWords, noticesWords, relativeTime } from "@dohc/interface-words/notices";
 import { useRouter } from "expo-router";
-import { ChevronRight, MessageSquare } from "lucide-react-native";
+import { ChevronRight, MessageSquare } from "../icons";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";

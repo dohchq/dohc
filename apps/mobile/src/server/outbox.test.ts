@@ -1444,6 +1444,58 @@ describe("the handoff to reads", () => {
     stop();
   });
 
+  it("hands off every record one read shows in one kept.db commit, keeping a post a waiting reply still needs", async () => {
+    const disk = keptDisk();
+    for (const sequence of [1, 2, 3, 4])
+      placeRecord(disk, sequence, {
+        operationId: `op-${sequence}`,
+        write: post(`Plan ${sequence}`),
+        target: { kind: "stream", id: "group-1" },
+        stage: "saved",
+        attempted: true,
+        messageId: `message-${sequence}`,
+        result: { kind: "saved", threadId: `thread-${sequence}`, messageId: `message-${sequence}` },
+      });
+    // A reply waits for post 2's thread, which can't be written, so post 2 can't go yet. The posts after it still go.
+    placeRecord(disk, 5, { operationId: "op-child", write: reply("Yes", null), dependsOn: "op-2" });
+    savedReaction(disk, 6, "added");
+    savedReaction(disk, 7, "removed");
+    disk.failWrites = /INSERT/;
+    const kept = disk.launch();
+    let deleting = 0;
+    const store: KeptStore = {
+      ...kept,
+      transaction: (body) =>
+        kept.transaction((sql) => {
+          let deletes = false;
+          return body({
+            run: (source, params) => {
+              if (source.startsWith("DELETE")) deletes = true;
+              return sql.run(source, params);
+            },
+            all: (source, params) => sql.all(source, params),
+          }).finally(() => {
+            if (deletes) deleting += 1;
+          });
+        }),
+    };
+    const server = testServer();
+    server.on("POST", path("reply"), held);
+    const { outbox, wait, stop } = launch(disk, server, { store });
+    await ready(outbox);
+    await vi.waitFor(() => expect(wait.pending).toHaveLength(1));
+
+    outbox.handoff(
+      ME,
+      "ws-1",
+      [1, 2, 3, 4, "x"].map((n) => message(`message-${n}`)),
+    );
+    await vi.waitFor(() => expect(records(disk)).toEqual([2, 5]));
+    expect(sequences(outbox)).toEqual([2, 5]);
+    expect(deleting).toBe(1);
+    stop();
+  });
+
   it("keeps both records when their delete fails or the app closes during it, and deletes both once it can", async () => {
     const disk = keptDisk();
     savedReaction(disk, 1, "added");

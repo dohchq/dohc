@@ -3,7 +3,7 @@ import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { useRouter } from "expo-router";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
-import { FileText } from "lucide-react-native";
+import { FileText } from "../icons";
 import { useAccount } from "../account/AccountProvider";
 import { createPictureCache, type PictureCache } from "../server/binaryFiles";
 import type { Theme } from "../theme";

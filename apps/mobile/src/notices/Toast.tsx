@@ -1,5 +1,5 @@
 import { noticesWords } from "@dohc/interface-words/notices";
-import { AlertTriangle, CheckCircle2 } from "lucide-react-native";
+import { CircleCheck, TriangleAlert } from "../icons";
 import { createContext, useContext, useEffect, useState } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
@@ -108,9 +108,9 @@ export function Toast({
         ) : (
           <View style={styles.mark}>
             {success ? (
-              <CheckCircle2 size={18} color={theme.success} strokeWidth={2} />
+              <CircleCheck size={18} color={theme.success} strokeWidth={2} />
             ) : (
-              <AlertTriangle size={18} color={theme.danger} strokeWidth={2} />
+              <TriangleAlert size={18} color={theme.danger} strokeWidth={2} />
             )}
           </View>
         )}

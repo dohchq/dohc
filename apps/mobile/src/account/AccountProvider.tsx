@@ -3,6 +3,7 @@ import { fetch } from "expo/fetch";
 import { StatusBar } from "expo-status-bar";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -59,7 +60,7 @@ import {
   type WorkspaceList,
   type WorkspaceListStore,
 } from "../server/workspaceList";
-import { launchTimings } from "../startup";
+import { afterLaunch, launchTimings } from "../startup";
 import { useTheme } from "../theme";
 import { Connect } from "./Connect";
 import { ProblemLine } from "./ProblemLine";
@@ -129,8 +130,8 @@ const noOpen = { subscribe: () => () => undefined, state: () => NONE };
 //
 // The outbox (src/server/outbox.ts) is the account's too, beside the cache and outside any workspace's store. It sends
 // only with its records' own account, keeps them through a 401, and deletes them, with the account's Notice rows, at
-// Sign out. A read that shows a saved write's result hands it off. An app-state change tries again whatever failed, and
-// asks again at once. Only where its Sign out delete stands reaches the screen, so the rest of its changes render
+// Sign out. A read that shows a saved write's result hands it off. A return to the front tries again whatever failed,
+// and asks again at once. Only where its Sign out delete stands reaches the screen, so the rest of its changes render
 // nothing.
 //
 // A running app and the apps read (src/apps/appStore.ts), a page edited live (src/pages/pageLive.ts) and the Collections
@@ -202,7 +203,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   useEffect(() => captureQueue.follow(account), [account, captureQueue]);
   const deletion = useSyncExternalStore(outbox.subscribe, () => outbox.state().deletion);
   useEffect(() => {
-    const subscription = AppState.addEventListener("change", () => {
+    // Only a return to the front tries again: going to the background asks for nothing iOS would end anyway.
+    const subscription = AppState.addEventListener("change", (next) => {
+      if (next !== "active") return;
       outbox.wake();
       captureQueue.wake();
     });
@@ -362,17 +365,52 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   );
   useEffect(() => {
     if (!alerts) return;
-    void alerts.sync();
+    // Launch reads Chats first; the alerts' requests wait for it. Only a return from the background syncs again, not
+    // one from Control Center, a notification, Face ID or a system sheet, which pass through "inactive" only.
+    const cancel = afterLaunch("chats", () => void alerts.sync());
+    let away = AppState.currentState === "background";
     const subscription = AppState.addEventListener("change", (next) => {
-      if (next === "active") void alerts.sync();
+      if (next === "background") away = true;
+      else if (next === "active" && away) {
+        away = false;
+        void alerts.sync();
+      }
     });
     return () => {
+      cancel();
       subscription.remove();
       alerts.stop();
     };
   }, [alerts]);
   useEffect(() => (Platform.OS === "ios" ? clearAlertsAtSignOut(account) : undefined), [account]);
 
+  // The actions keep one identity for the provider's life, so a screen that takes them doesn't render again with each
+  // change here. Each reads the stores of the sign-in on screen, as the render it came from would; a stopped store
+  // never sees a call.
+  const latest = useRef({ open, list, signIn, workspaces });
+  latest.current = { open, list, signIn, workspaces };
+  const chooseWorkspace = useCallback(
+    (workspaceId: string) => latest.current.open?.choose(workspaceId),
+    [],
+  );
+  const preloadWorkspace = useCallback(
+    (workspaceId: string) => {
+      const { signIn: current, workspaces: shown } = latest.current;
+      if (!current || shown.status !== "ready") return;
+      const entry = shown.workspaces.find((each) => each.workspaceId === workspaceId);
+      if (entry && entry.showOnPhone && entry.canOpen)
+        void cache.restore(cacheScope(current, entry.workspaceId, entry.role));
+    },
+    [cache],
+  );
+  const reloadWorkspaces = useCallback(() => latest.current.list?.reload(), []);
+  const setShowOnPhone = useCallback(
+    (workspaceId: string, showOnPhone: boolean) => {
+      if (!showOnPhone) teardown.hide(workspaceId);
+      latest.current.open?.setShowOnPhone(workspaceId, showOnPhone);
+    },
+    [teardown],
+  );
   const value = useMemo<AccountValue>(
     () => ({
       account,
@@ -395,18 +433,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       workspaceList: list,
       cacheRows,
       drafts,
-      chooseWorkspace: (workspaceId) => open?.choose(workspaceId),
-      preloadWorkspace: (workspaceId) => {
-        if (!signIn || workspaces.status !== "ready") return;
-        const entry = workspaces.workspaces.find((each) => each.workspaceId === workspaceId);
-        if (entry && entry.showOnPhone && entry.canOpen)
-          void cache.restore(cacheScope(signIn, entry.workspaceId, entry.role));
-      },
-      reloadWorkspaces: () => list?.reload(),
-      setShowOnPhone: (workspaceId, showOnPhone) => {
-        if (!showOnPhone) teardown.hide(workspaceId);
-        open?.setShowOnPhone(workspaceId, showOnPhone);
-      },
+      chooseWorkspace,
+      preloadWorkspace,
+      reloadWorkspaces,
+      setShowOnPhone,
     }),
     [
       account,
@@ -422,7 +452,6 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       direct,
       wakes,
       runner,
-      teardown,
       apps,
       collections,
       livePages,
@@ -430,9 +459,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       list,
       cacheRows,
       drafts,
-      open,
-      signIn,
-      cache,
+      chooseWorkspace,
+      preloadWorkspace,
+      reloadWorkspaces,
+      setShowOnPhone,
     ],
   );
   return <Context value={value}>{children}</Context>;

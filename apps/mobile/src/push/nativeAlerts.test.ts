@@ -8,7 +8,7 @@ vi.mock("expo-notifications", () => ({
   unregisterForNotificationsAsync: async () => void cleared.push("unregister"),
 }));
 
-const { clearAlertsAtSignOut } = await import("./nativeAlerts");
+const { clearAlertsAtSignOut } = await import("./nativeAlerts.ios");
 
 const out = (pendingSignOut: "running" | "failed" | null): AccountState => ({
   status: "signed-out",

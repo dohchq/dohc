@@ -6,7 +6,7 @@ import {
   type ShareLane,
 } from "@dohc/interface-words/sharing";
 import { Stack, useIsFocused } from "expo-router";
-import { CheckCircle2 } from "lucide-react-native";
+import { CircleCheck } from "../icons";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { BarBand, nativeBarBand } from "../../modules/bar-band";
@@ -237,7 +237,7 @@ function Lane({
         <Text style={[styles.count, { color: theme.subtle }]}>{count}</Text>
       </View>
       <View style={styles.checked} accessible>
-        <CheckCircle2 size={13} color={theme.subtle} strokeWidth={2} />
+        <CircleCheck size={13} color={theme.subtle} strokeWidth={2} />
         <Text style={[styles.checkedText, { color: theme.subtle }]}>{sharingWords.checked}</Text>
         <Text style={[styles.checkedText, styles.time, { color: theme.subtle }]}>{CHECKED_AT}</Text>
         <Text style={[styles.checkedText, { color: theme.subtle }]}>{words.scope}</Text>

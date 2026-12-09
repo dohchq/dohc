@@ -1,4 +1,4 @@
-import { Plug, Sparkles } from "lucide-react-native";
+import { Plug, Sparkles } from "./icons";
 import { View } from "react-native";
 import { useTheme, type IdentityHue } from "./theme";
 

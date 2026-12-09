@@ -1,6 +1,6 @@
 import { documentWords } from "@dohc/interface-words/documents";
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
-import { AlertTriangle, Check, EllipsisVertical } from "lucide-react-native";
+import { Check, EllipsisVertical, TriangleAlert } from "../icons";
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { PixelRatio, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { Directory, File, Paths } from "expo-file-system";
@@ -378,7 +378,7 @@ export function SamplePage() {
         // As the desktop's empty state: a failure draws the triangle in danger, a missing thing the dohc mark.
         <View style={styles.failure}>
           {failure !== "noLongerAvailable" ? (
-            <AlertTriangle size={22} color={theme.danger} strokeWidth={1.9} />
+            <TriangleAlert size={22} color={theme.danger} strokeWidth={1.9} />
           ) : (
             <DohcMark size={30} color={theme.line} />
           )}

@@ -1,5 +1,5 @@
 import { noticesWords } from "@dohc/interface-words/notices";
-import { AlertTriangle, Sparkles, User, Zap } from "lucide-react-native";
+import { Sparkles, TriangleAlert, User, Zap } from "../icons";
 import { StyleSheet, View } from "react-native";
 import { useTheme } from "../theme";
 import type { SenderKind } from "./phoneNotice";
@@ -16,7 +16,7 @@ export function SenderMark({
   failed?: boolean;
 }) {
   const theme = useTheme();
-  const triangle = <AlertTriangle size={18} color={theme.danger} strokeWidth={2} />;
+  const triangle = <TriangleAlert size={18} color={theme.danger} strokeWidth={2} />;
   if (kind === null) return <View style={styles.box}>{triangle}</View>;
   const label = noticesWords.fromSender[kind];
   if (failed)

@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
 import { SETTLE } from "./motion";
@@ -14,7 +14,11 @@ export function Rotating({
   children: ReactNode;
 }) {
   const turn = useSharedValue(degrees);
+  // The angle it last settled toward: the first render starts there, so mounting runs no spring.
+  const target = useRef(degrees);
   useEffect(() => {
+    if (target.current === degrees) return;
+    target.current = degrees;
     turn.value = withSpring(degrees, SETTLE);
   }, [degrees, turn]);
   const turned = useAnimatedStyle(() => ({ transform: [{ rotate: `${turn.value}deg` }] }));

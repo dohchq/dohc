@@ -4,7 +4,7 @@ import type { DatasetColumnFieldType } from "@dohc/security-contract/dataset";
 import DateTimePicker, { DateTimePickerAndroid } from "@react-native-community/datetimepicker";
 import * as Crypto from "expo-crypto";
 import { haptics } from "../haptics";
-import { Check, ChevronRight, Paperclip } from "lucide-react-native";
+import { Check, ChevronRight, Paperclip } from "../icons";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,

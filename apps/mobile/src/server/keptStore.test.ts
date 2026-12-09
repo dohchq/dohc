@@ -1,7 +1,16 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
-import type { KeptStore } from "./keptStore";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { describe, expect, it, onTestFinished } from "vitest";
+import {
+  CACHE_FORMAT,
+  createCacheStore,
+  createKeptStore,
+  type KeptStore,
+  type StoreFile,
+} from "./keptStore";
 import { keptDisk } from "./testKeptDisk";
 
 const SETTINGS = [
@@ -87,7 +96,9 @@ describe("kept.db", () => {
     expect(statSync(`${disk.path}-wal`).size).toBeGreaterThan(4000);
     const store = disk.launch();
     await expect(store.read("SELECT sequence FROM outbox", [])).resolves.toEqual([{ sequence: 1 }]);
-    // The open's checkpoint emptied the WAL the killed process left.
+    // The open's checkpoint, which runs after the call that opened the file and ahead of the next, emptied the WAL the
+    // killed process left.
+    await store.read("SELECT 1", []);
     expect(statSync(`${disk.path}-wal`).size).toBe(0);
     await insert(store);
     expect(disk.rows()).toEqual([1, 2]);
@@ -116,5 +127,88 @@ describe("kept.db", () => {
     disk.failCommits = null;
     await insert(store);
     expect(disk.rows()).toHaveLength(3);
+  });
+});
+
+const CHECKPOINT = "PRAGMA wal_checkpoint(TRUNCATE)";
+
+/** A file on Node's SQLite whose connections record each statement, and read `refusing` back as a setting it lacks. */
+function recordedFile(refusing: string | null = null) {
+  const folder = mkdtempSync(join(tmpdir(), "store-"));
+  const open = new Set<DatabaseSync>();
+  const calls: string[] = [];
+  onTestFinished(() => {
+    for (const database of open) database.close();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const file: StoreFile = {
+    open: async () => {
+      const database = new DatabaseSync(join(folder, "store.db"));
+      open.add(database);
+      return {
+        exec: async (source) => {
+          calls.push(source);
+          database.exec(source);
+        },
+        run: async (source, params) => {
+          calls.push(source);
+          database.prepare(source).run(...params);
+        },
+        all: async (source, params) => {
+          calls.push(source);
+          return source === `PRAGMA ${refusing}` ? [] : database.prepare(source).all(...params);
+        },
+        close: async () => {
+          open.delete(database);
+          database.close();
+        },
+      };
+    },
+    remove: async () => {},
+  };
+  return { file, calls };
+}
+const settingWrites = (calls: readonly string[]) =>
+  calls.filter((source) => /^PRAGMA \w+ = /.test(source));
+
+describe("opening a store", () => {
+  it("sets kept.db's settings in one call, and empties its WAL after the call that opened it, ahead of the next", async () => {
+    const { file, calls } = recordedFile();
+    const store = createKeptStore(file);
+    await expect(store.read("SELECT 1 AS one", [])).resolves.toEqual([{ one: 1 }]);
+    await store.read("SELECT 2 AS two", []);
+    const [writes, ...more] = settingWrites(calls);
+    expect(more).toEqual([]);
+    for (const setting of SETTINGS) expect(writes).toContain(`PRAGMA ${setting} = `);
+    expect(calls.filter((source) => source === CHECKPOINT)).toHaveLength(1);
+    expect(calls.indexOf("SELECT 1 AS one")).toBeLessThan(calls.indexOf(CHECKPOINT));
+    expect(calls.indexOf(CHECKPOINT)).toBeLessThan(calls.indexOf("SELECT 2 AS two"));
+  });
+
+  it("refuses kept.db, naming the setting and writing no table, when one setting of the batch isn't taken", async () => {
+    const { file, calls } = recordedFile("fullfsync");
+    await expect(createKeptStore(file).read("SELECT 1", [])).rejects.toMatchObject({
+      kind: "refused",
+      message: "kept.db didn't take fullfsync = ON.",
+    });
+    expect(settingWrites(calls)).toHaveLength(1);
+    expect(calls.some((source) => source.includes("CREATE TABLE"))).toBe(false);
+    expect(calls).not.toContain(CHECKPOINT);
+  });
+
+  it("opens cache.db with its format and tables in one call, and never checkpoints it at open", async () => {
+    const { file, calls } = recordedFile();
+    const store = createCacheStore(file);
+    await store.read("SELECT 1", []);
+    await store.transaction((sql) =>
+      sql.run("INSERT INTO lists (scope, value) VALUES ('s', '[]')", []),
+    );
+    await store.read("SELECT 1", []);
+    const [settings, tables, ...more] = settingWrites(calls);
+    expect(settings).toMatch(/^PRAGMA journal_mode = WAL;/);
+    expect(tables?.startsWith(`PRAGMA user_version = ${CACHE_FORMAT};`)).toBe(true);
+    expect(tables).toContain("CREATE TABLE IF NOT EXISTS view_rows");
+    expect(more).toEqual([]);
+    expect(calls.some((source) => source.includes("wal_checkpoint"))).toBe(false);
   });
 });

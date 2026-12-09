@@ -21,7 +21,7 @@ import {
 import { File } from "expo-file-system";
 import { Stack, useLocalSearchParams } from "expo-router";
 import { SymbolView } from "expo-symbols";
-import { ArrowUp, Ban, Ellipsis, Plus } from "lucide-react-native";
+import { ArrowUp, Ban, Ellipsis, Plus } from "../icons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";

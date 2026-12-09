@@ -1,7 +1,7 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { StatusBar } from "expo-status-bar";
-import { ScanQrCode } from "lucide-react-native";
+import { ScanQrCode } from "../icons";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,

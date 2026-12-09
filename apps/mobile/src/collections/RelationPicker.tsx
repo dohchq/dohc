@@ -1,6 +1,6 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import { haptics } from "../haptics";
-import { Check, Search, X } from "lucide-react-native";
+import { Check, Search, X } from "../icons";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FlatList, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";

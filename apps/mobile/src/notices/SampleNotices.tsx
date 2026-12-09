@@ -2,7 +2,7 @@ import { noticesWords } from "@dohc/interface-words/notices";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { Stack, useIsFocused, useScrollToTop } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
-import { Check } from "lucide-react-native";
+import { Check } from "../icons";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { AccessibilityInfo, Platform, StyleSheet, Text, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";

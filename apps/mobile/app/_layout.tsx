@@ -117,6 +117,21 @@ function SignedInToastEffects({ clearUndo }: { clearUndo(): void }) {
   return null;
 }
 
+// The toast on screen. It alone follows the route, so a navigation renders it again and not the Notices under it.
+function ShownToast({ message, onClose }: { message: ToastMessage | null; onClose(): void }) {
+  const pathname = usePathname();
+  const segments = useSegments();
+  if (!message || (pathname === "/notices" && !message.holdsUndo)) return null;
+  return (
+    <Toast
+      key={message.id ?? message.title}
+      message={message}
+      aboveTabs={segments[0] === "(tabs)"}
+      onClose={onClose}
+    />
+  );
+}
+
 function ToastHost({ signedIn, children }: { signedIn: boolean; children: ReactNode }) {
   const [slots, setSlots] = useState<ToastSlots>(
     demoMode === "toast" || demoMode === "toast-copied"
@@ -148,9 +163,6 @@ function ToastHost({ signedIn, children }: { signedIn: boolean; children: ReactN
       sync();
     };
   }, []);
-  const pathname = usePathname();
-  const segments = useSegments();
-  const aboveTabs = segments[0] === "(tabs)";
   return (
     <ShowToast value={show}>
       <HideToast value={hide}>
@@ -160,14 +172,7 @@ function ToastHost({ signedIn, children }: { signedIn: boolean; children: ReactN
               <View style={{ flex: 1 }}>
                 {signedIn ? <SignedInToastEffects clearUndo={clearUndo} /> : null}
                 {children}
-                {slots.shown && (pathname !== "/notices" || slots.shown.holdsUndo) ? (
-                  <Toast
-                    key={slots.shown.id ?? slots.shown.title}
-                    message={slots.shown}
-                    aboveTabs={aboveTabs}
-                    onClose={close}
-                  />
-                ) : null}
+                <ShownToast message={slots.shown} onClose={close} />
               </View>
             </NoticesProvider>
           </ToastDockValue>

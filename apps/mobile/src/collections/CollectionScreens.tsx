@@ -13,7 +13,7 @@ import {
   Trash2,
   Undo2,
   X,
-} from "lucide-react-native";
+} from "../icons";
 import { memo, useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
   ActivityIndicator,

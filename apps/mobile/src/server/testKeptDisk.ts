@@ -118,8 +118,15 @@ function fileDisk<S>(path: string, schema: string, create: (file: StoreFile) => 
         call(async () => {
           if (source === "BEGIN IMMEDIATE") statements = [];
           if (source !== "COMMIT") {
-            const setting = /^PRAGMA (\w+) = /.exec(source)?.[1];
-            if (setting === undefined || !disk.ignored.has(setting)) database.exec(source);
+            const parts = source
+              .split(";")
+              .map((part) => part.trim())
+              .filter(Boolean);
+            const kept = parts.filter((part) => {
+              const setting = /^PRAGMA (\w+) = /.exec(part)?.[1];
+              return setting === undefined || !disk.ignored.has(setting);
+            });
+            if (kept.length > 0) database.exec(kept.join(";\n"));
             return;
           }
           if (held) {

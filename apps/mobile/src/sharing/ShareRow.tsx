@@ -9,7 +9,7 @@ import {
   MessageSquare,
   TriangleAlert,
   type LucideIcon,
-} from "lucide-react-native";
+} from "../icons";
 import { memo, useState } from "react";
 import {
   Platform,

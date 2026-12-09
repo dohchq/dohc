@@ -7,7 +7,7 @@ import {
   type PushQuietHours,
 } from "@dohc/workspace-contracts/push-subscriptions";
 import DateTimePicker from "@react-native-community/datetimepicker";
-import { Bell, BellOff } from "lucide-react-native";
+import { Bell, BellOff } from "../src/icons";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAccount, useSignIn } from "../src/account/AccountProvider";

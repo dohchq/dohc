@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 import { AppState, StyleSheet, View } from "react-native";
 import { WebView } from "react-native-webview";
 import { PageScrollTop } from "../../modules/page-scroll-top";
+import { afterLaunch } from "../startup";
 import { editorFolderUri, editorHtmlUri } from "./editorFile";
 
-// One hidden web view, loaded with the editor page at launch and kept, so opening a page doesn't start the web
+// One hidden web view, loaded with the editor page just after launch and kept, so opening a page doesn't start the web
 // content process from cold. It renders nothing, and never takes a status-bar tap from the page in front. When its web
 // process dies, as when an app on Android uses up the shared one, it starts again once dohc is in front, so a phone
 // short of memory in the background isn't asked again and again.
@@ -34,8 +35,21 @@ export function WarmEditor() {
     return () => subscription.remove();
   }, [gone]);
   const restart = () => setGone(true);
+  // It starts once Chats first shows its content, so launch doesn't load it alongside the first screen.
   useEffect(() => {
-    void editorHtmlUri().then(setUri);
+    let alive = true;
+    const cancel = afterLaunch("chats", () => {
+      void editorHtmlUri().then(
+        (next) => {
+          if (alive) setUri(next);
+        },
+        () => undefined,
+      );
+    });
+    return () => {
+      alive = false;
+      cancel();
+    };
   }, []);
   if (!uri) return null;
   return (

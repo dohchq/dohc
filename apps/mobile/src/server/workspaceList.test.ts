@@ -160,6 +160,47 @@ describe("a read again", () => {
     await vi.waitFor(() => expect(told).toHaveBeenCalledOnce());
     expect(list.state()).toMatchObject({ workspaces: [A, { ...B, name: "Costs" }] });
   });
+
+  it("saves the list once while the server answers the same list, and again when it changes", async () => {
+    const server = testServer();
+    server.on("GET", "/sync/account/workspaces", listed(A, B));
+    const saves: (readonly AccountWorkspace[])[] = [];
+    const list = createWorkspaceList(
+      {
+        client: createServerClient({
+          origin: server.origin,
+          token: "tok",
+          fetch: server.fetch,
+          signal: new AbortController().signal,
+        }),
+        isCurrent: () => true,
+      },
+      {
+        // The list saved by an earlier run is the same: the first server answer still saves it.
+        load: async () => [A, B],
+        listed: (workspaces) => void saves.push(workspaces),
+        loadChosen: async () => null,
+        chose: () => {},
+      },
+    );
+    list.reload();
+    await vi.waitFor(() => expect(saves).toEqual([[A, B]]));
+    for (const reads of [2, 3]) {
+      list.reload();
+      await vi.waitFor(() => expect(server.paths()).toHaveLength(reads));
+      await settled();
+    }
+    expect(saves).toEqual([[A, B]]);
+
+    server.on("GET", "/sync/account/workspaces", listed(A, { ...B, name: "Costs" }));
+    list.reload();
+    await vi.waitFor(() =>
+      expect(saves).toEqual([
+        [A, B],
+        [A, { ...B, name: "Costs" }],
+      ]),
+    );
+  });
 });
 
 describe("the list's groups", () => {
