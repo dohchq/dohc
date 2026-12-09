@@ -77,19 +77,18 @@ export function compactLastSeenCursor(
   return cursor;
 }
 
-export const clampLastSeenCursor = (c: WorkspaceLastSeenCursor, maxAtMs: number) =>
-  compactLastSeenCursor(c.workspaceSeenAtMs, Object.entries(c.objects), maxAtMs);
-
 export function mergeLastSeenCursors(
   left: WorkspaceLastSeenCursor | null,
   right: WorkspaceLastSeenCursor | null,
   maxAtMs?: number,
 ): WorkspaceLastSeenCursor | null {
   if (!left && !right) return null;
-  if (!left)
+  if (!left) {
     return compactLastSeenCursor(right!.workspaceSeenAtMs, Object.entries(right!.objects), maxAtMs);
-  if (!right)
+  }
+  if (!right) {
     return compactLastSeenCursor(left.workspaceSeenAtMs, Object.entries(left.objects), maxAtMs);
+  }
   return compactLastSeenCursor(
     Math.max(left.workspaceSeenAtMs, right.workspaceSeenAtMs),
     [...Object.entries(left.objects), ...Object.entries(right.objects)],
@@ -208,19 +207,12 @@ export const LastSeenObjectKeySchema = z
   .max(LAST_SEEN_MAX_KEY_CHARS)
   .refine(isValidLastSeenKey, "Invalid last-seen object key.");
 
-export const WorkspaceLastSeenCursorSchema = z
-  .object({
-    version: z.literal(LAST_SEEN_FORMAT_VERSION),
-    workspaceSeenAtMs: z.number().int().nonnegative().safe(),
-    objects: z
-      .record(LastSeenObjectKeySchema, z.number().int().nonnegative().safe())
-      .refine(
-        (o) => Object.keys(o).length <= LAST_SEEN_MAX_OBJECTS,
-        `At most ${LAST_SEEN_MAX_OBJECTS} per-object last-seen entries are allowed.`,
-      ),
-  })
-  .strict()
-  .refine(
-    (c) => serializedCursorBytes(c) <= LAST_SEEN_MAX_SERIALIZED_BYTES,
-    `Last-seen cursor exceeds ${LAST_SEEN_MAX_SERIALIZED_BYTES} bytes.`,
-  );
+export const WorkspaceLastSeenCursorSchema = z.custom<WorkspaceLastSeenCursor>(
+  (value) => parseWorkspaceLastSeenCursor(value).ok,
+  {
+    error: (issue) => {
+      const parsed = parseWorkspaceLastSeenCursor(issue.input);
+      return parsed.ok ? "Invalid last-seen cursor." : parsed.reason;
+    },
+  },
+);

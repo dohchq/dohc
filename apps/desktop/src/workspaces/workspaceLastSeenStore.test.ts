@@ -5,7 +5,6 @@ import { markObjectSeen, markWorkspaceSeen } from "@dohc/workspace-contracts/las
 import { fakeLocalStateOpens } from "../testing/preparedLocalState";
 import { createTestScratch } from "./testTemp";
 import {
-  MAX_STORED_LAST_SEEN_ACTORS,
   lastSeenActorKey,
   readWorkspaceLastSeen,
   updateWorkspaceLastSeen,
@@ -37,9 +36,13 @@ describe("workspaceLastSeenStore", () => {
 
     expect(await readWorkspaceLastSeen(workspace.rootPath, alice)).toBeNull();
 
-    await updateWorkspaceLastSeen(workspace, alice, () =>
+    const first = await updateWorkspaceLastSeen(workspace, alice, () =>
       markObjectSeen(markWorkspaceSeen(null, 1_000), "file:notes/plan.md", 1_500),
     );
+    expect(first.changed).toBe(true);
+    const repeat = await updateWorkspaceLastSeen(workspace, alice, (prev) => prev);
+    expect(repeat.changed).toBe(false);
+
     await updateWorkspaceLastSeen(workspace, bob, () => markWorkspaceSeen(null, 2_000));
     await updateWorkspaceLastSeen(workspace, otherServerAlice, () =>
       markWorkspaceSeen(null, 3_000),
@@ -69,20 +72,10 @@ describe("workspaceLastSeenStore", () => {
     expect(raw.endsWith("\n")).toBe(true);
   });
 
-  it("recovers cleanly from a corrupt file and bounds actor count", async () => {
+  it("recovers cleanly from a corrupt file", async () => {
     const workspace = await openedWorkspace();
     await writeFile(join(workspace.rootPath, ".dohc", "local", "last-seen.json"), "{broken json");
     expect(await readWorkspaceLastSeen(workspace.rootPath, "local")).toBeNull();
-
-    for (let i = 0; i < MAX_STORED_LAST_SEEN_ACTORS + 4; i += 1) {
-      await updateWorkspaceLastSeen(workspace, `https://s.test\0user-${i}`, () =>
-        markWorkspaceSeen(null, 1_000 + i),
-      );
-    }
-    const raw = JSON.parse(
-      await readFile(join(workspace.rootPath, ".dohc", "local", "last-seen.json"), "utf8"),
-    ) as { byActor: Record<string, unknown> };
-    expect(Object.keys(raw.byActor).length).toBe(MAX_STORED_LAST_SEEN_ACTORS);
   });
 
   it("refuses writes when .dohc/local has not been opened by the engine", async () => {

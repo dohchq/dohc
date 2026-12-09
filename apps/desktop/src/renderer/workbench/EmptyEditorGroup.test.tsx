@@ -355,7 +355,6 @@ describe("workspace home", () => {
       authorLabel: "Claude",
       recordedAtMs: Date.now() - 60_000,
       openTarget: { kind: "tab" as const, tabPath: "notes/plan.md" },
-      changeCount: 1,
     };
     renderStart({
       create: {},

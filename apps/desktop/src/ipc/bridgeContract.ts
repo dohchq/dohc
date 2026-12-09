@@ -2627,6 +2627,7 @@ export type GetLastSeenPayload = z.infer<typeof GetLastSeenPayload>;
 export const GetLastSeenResult = z
   .object({
     cursor: WorkspaceLastSeenCursorSchema.nullable(),
+    actorUserId: z.string().min(1).max(256).nullable(),
   })
   .strict();
 export type GetLastSeenResult = z.infer<typeof GetLastSeenResult>;

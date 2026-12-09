@@ -37,7 +37,10 @@ describe("workspaceLastSeenSync", () => {
     });
 
     const initial = await sync.getLastSeen(workspace);
-    expect(initial).toEqual({ version: 1, workspaceSeenAtMs: 10_000, objects: {} });
+    expect(initial).toEqual({
+      cursor: { version: 1, workspaceSeenAtMs: 10_000, objects: {} },
+      actorUserId: null,
+    });
 
     now = 15_000;
     const marked = await sync.markLastSeen(workspace, {
@@ -51,9 +54,71 @@ describe("workspaceLastSeenSync", () => {
       objects: { "file:notes/todo.md": 15_000 },
     });
 
-    const reread = await sync.getLastSeen(workspace);
-    expect(reread).toEqual(marked);
-    sync.dispose();
+    expect(await sync.getLastSeen(workspace)).toEqual({ cursor: marked, actorUserId: null });
+  });
+
+  it("initializes a local baseline when a synced workspace opens offline or against a 404 server", async () => {
+    const onChanged = vi.fn();
+    let online = false;
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      if (!online) throw new TypeError("offline");
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          workspaceId: "ws-offline",
+          cursor: {
+            version: 1,
+            workspaceSeenAtMs: 18_000,
+            objects: { "file:notes/remote.md": 19_000 },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    const session: LastSeenSession = {
+      credentials: {
+        serverUrl: "https://drive.dohc.app",
+        relayUrl: "https://relay.dohc.app",
+        userId: "alice",
+        email: "alice@dohc.test",
+        token: "tok",
+      },
+      relay: { baseUrl: "https://relay.dohc.app", token: "tok", fetch: fetchMock },
+      unauthorized: vi.fn(async () => {}),
+    };
+    const workspace = await openedWorkspace({
+      workspaceId: "ws-offline",
+      remote: { serverUrl: "https://drive.dohc.app", ownerUserId: "alice" },
+    });
+    const sync = createWorkspaceLastSeenSync({
+      session: async () => session,
+      onChanged,
+      onError: vi.fn(),
+      nowMs: () => 15_000,
+      pushDebounceMs: 5,
+    });
+
+    expect(await sync.getLastSeen(workspace)).toEqual({ cursor: null, actorUserId: "alice" });
+    await sync.flush();
+
+    expect(onChanged).toHaveBeenCalledWith("ws-offline");
+    expect(await sync.getLastSeen(workspace, { refresh: false })).toEqual({
+      cursor: { version: 1, workspaceSeenAtMs: 15_000, objects: {} },
+      actorUserId: "alice",
+    });
+
+    // When the relay becomes reachable later, its newer cursor merges monotonically.
+    online = true;
+    await sync.getLastSeen(workspace);
+    await sync.flush();
+    expect(await sync.getLastSeen(workspace, { refresh: false })).toEqual({
+      cursor: {
+        version: 1,
+        workspaceSeenAtMs: 18_000,
+        objects: { "file:notes/remote.md": 19_000 },
+      },
+      actorUserId: "alice",
+    });
   });
 
   it("merges remote cursor on synced owned workspace and pushes local advances", async () => {
@@ -65,7 +130,7 @@ describe("workspaceLastSeenSync", () => {
       objects: { "file:notes/a.md": 14_000 },
     };
     const requests: { method: string; url: string; body?: unknown }[] = [];
-    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const method = init?.method ?? "GET";
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -101,17 +166,18 @@ describe("workspaceLastSeenSync", () => {
       pushDebounceMs: 5,
     });
 
-    // Initial local read returns null (uninitialized locally) and triggers background GET.
-    expect(await sync.getLastSeen(workspace)).toBeNull();
+    expect(await sync.getLastSeen(workspace)).toEqual({ cursor: null, actorUserId: "alice" });
     await sync.flush();
 
     expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
       "GET https://relay.dohc.app/sync/account/workspaces/ws-owned/last-seen",
     ]);
     expect(onChanged).toHaveBeenCalledWith("ws-owned");
-    expect(await sync.getLastSeen(workspace, { refresh: false })).toEqual(relayCursor);
+    expect(await sync.getLastSeen(workspace, { refresh: false })).toEqual({
+      cursor: relayCursor,
+      actorUserId: "alice",
+    });
 
-    // Mark a file seen locally and flush debounced PUT.
     now = 25_000;
     await sync.markLastSeen(workspace, {
       kind: "object",
@@ -131,7 +197,6 @@ describe("workspaceLastSeenSync", () => {
         },
       },
     });
-    sync.dispose();
   });
 
   it("syncs joined workspace members against membersWorkspaceId without touching ended shares", async () => {
@@ -186,10 +251,8 @@ describe("workspaceLastSeenSync", () => {
       "https://relay.dohc.app/sync/account/workspaces/owner-ws/last-seen",
     );
     expect(await sync.getLastSeen(workspace, { refresh: false })).toEqual({
-      version: 1,
-      workspaceSeenAtMs: 5_000,
-      objects: {},
+      cursor: { version: 1, workspaceSeenAtMs: 5_000, objects: {} },
+      actorUserId: "ben",
     });
-    sync.dispose();
   });
 });

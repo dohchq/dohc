@@ -16,19 +16,16 @@ export type AccountWorkspaceRoute =
 export const ACCOUNT_WORKSPACE_MAX_BODY_BYTES = 1024;
 
 export function isWorkspaceLastSeenPath(pathname: string): boolean {
-  let parts: readonly string[];
   try {
-    parts = relayPathSegments(pathname);
+    const parts = relayPathSegments(pathname);
+    return (
+      parts[0] === "sync" &&
+      parts[1] === "account" &&
+      parseAccountRoute(parts).route === "account-workspace-last-seen"
+    );
   } catch {
     return false;
   }
-  return (
-    parts.length === 5 &&
-    parts[0] === "sync" &&
-    parts[1] === "account" &&
-    parts[2] === "workspaces" &&
-    parts[4] === "last-seen"
-  );
 }
 
 export function isAccountWorkspacePath(pathname: string): boolean {

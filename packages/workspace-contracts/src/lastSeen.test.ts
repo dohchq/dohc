@@ -3,7 +3,6 @@ import {
   LAST_SEEN_MAX_KEY_CHARS,
   LAST_SEEN_MAX_OBJECTS,
   LAST_SEEN_MAX_SERIALIZED_BYTES,
-  clampLastSeenCursor,
   compactLastSeenCursor,
   cursorsEqual,
   effectiveSeenAt,
@@ -90,7 +89,7 @@ describe("workspace last-seen cursor contract", () => {
     expect(withFile.objects).toEqual({ "file:notes.md": 2_500 });
     const cleared = markWorkspaceSeen(withFile, 3_000);
     expect(cleared).toEqual({ version: 1, workspaceSeenAtMs: 3_000, objects: {} });
-    expect(cursorsEqual(cleared, clampLastSeenCursor(cleared, 3_000))).toBe(true);
+    expect(cursorsEqual(cleared, mergeLastSeenCursors(cleared, null, 3_000))).toBe(true);
     expect(cursorsEqual(initial, withFile)).toBe(false);
   });
 

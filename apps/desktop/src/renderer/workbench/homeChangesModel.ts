@@ -44,7 +44,6 @@ export interface HomeChangedItem {
   fileKind?: WorkspaceFileEntry["kind"];
   icon?: string;
   deleted?: boolean;
-  changeCount: number;
 }
 
 export interface HomeChangesFeed {
@@ -52,6 +51,7 @@ export interface HomeChangesFeed {
   moreCount: number;
   hasMoreUnknown: boolean;
   newestUnseenAtMs: number;
+  unseenAtByKey: ReadonlyMap<string, number>;
 }
 
 export interface HomeAppLookup {
@@ -114,24 +114,10 @@ export function isOwnFileMoment(
 
 type CollectionEntry = Extract<TimelineEntry, { kind: "collection" }>;
 
-export function isOwnCollectionChange(
-  entry: CollectionEntry,
-  options: { currentUserId?: string | null; receivedShare?: boolean },
-): boolean {
+export function isOwnCollectionChange(entry: CollectionEntry): boolean {
   const { change } = entry;
   if (change.automation !== undefined || change.approvalAgent) return false;
-  if (change.actor) {
-    if (change.actor.kind === "agent" || change.actor.kind === "link") return false;
-    if (change.actor.kind === "owner") return !options.receivedShare && !change.actor.agentId;
-    if (change.actor.kind === "named") {
-      return Boolean(options.currentUserId && change.actor.userId === options.currentUserId);
-    }
-  }
-  if (change.by) {
-    if (change.by.kind === "agent" || change.by.kind === "link") return false;
-    return change.by.kind === "person" && change.by.name === "You";
-  }
-  return false;
+  return change.by?.kind === "person" && change.by.name === "You";
 }
 
 function collectionAuthorLabel(entry: CollectionEntry): string {
@@ -144,8 +130,6 @@ function collectionAuthorLabel(entry: CollectionEntry): string {
     );
   }
   if (change.by) return change.by.name;
-  if (change.actor?.kind === "agent") return "Agent";
-  if (change.actor?.kind === "link") return "Link holder";
   return "Updated";
 }
 
@@ -225,16 +209,25 @@ export function deriveHomeChanges(input: {
   collectionFolders: ReadonlySet<string>;
   folderIcons?: ReadonlyMap<string, string>;
   dataCollections: readonly DataCollection[];
-  files: readonly { path: string; kind?: WorkspaceFileEntry["kind"]; icon?: string | undefined }[];
+  files:
+    | readonly { path: string; kind?: WorkspaceFileEntry["kind"]; icon?: string | undefined }[]
+    | null;
   currentUserId?: string | null;
   receivedShare?: boolean;
   truncatedByPageLimit?: boolean;
 }): HomeChangesFeed {
   if (input.cursor === null) {
-    return { items: [], moreCount: 0, hasMoreUnknown: false, newestUnseenAtMs: 0 };
+    return {
+      items: [],
+      moreCount: 0,
+      hasMoreUnknown: false,
+      newestUnseenAtMs: 0,
+      unseenAtByKey: new Map(),
+    };
   }
   const cursor = input.cursor;
-  const liveFiles = new Map(input.files.map((file) => [file.path, file] as const));
+  const liveFiles =
+    input.files === null ? null : new Map(input.files.map((file) => [file.path, file] as const));
   const dataById = new Map(input.dataCollections.map((c) => [c.datasetId, c] as const));
 
   type Acc = HomeChangedItem & { appFiles?: Set<string> };
@@ -263,7 +256,6 @@ export function deriveHomeChanges(input: {
       const authorLabel = engineMomentAuthorName(moment) ?? engineOriginLabel(moment.origin);
       const existing = byKey.get(key);
       if (existing) {
-        existing.changeCount += 1;
         if (existing.appFiles) {
           existing.appFiles.add(moment.path);
           existing.subtitle =
@@ -279,7 +271,6 @@ export function deriveHomeChanges(input: {
       }
 
       if (app) {
-        const appFiles = new Set([moment.path]);
         byKey.set(key, {
           key,
           kind: "app",
@@ -289,8 +280,7 @@ export function deriveHomeChanges(input: {
           recordedAtMs: moment.recordedAtMs,
           openTarget: { kind: "tab", tabPath: siteTabPath(app.root) },
           icon: app.icon,
-          changeCount: 1,
-          appFiles,
+          appFiles: new Set([moment.path]),
         });
       } else if (collectionFolder) {
         byKey.set(key, {
@@ -301,11 +291,11 @@ export function deriveHomeChanges(input: {
           recordedAtMs: moment.recordedAtMs,
           openTarget: { kind: "tab", tabPath: collectionTabPath(collectionFolder) },
           icon: input.folderIcons?.get(collectionFolder),
-          changeCount: 1,
         });
       } else {
-        const listed = liveFiles.get(moment.path);
-        const deleted = moment.operation === "delete" && !listed;
+        const listed = liveFiles?.get(moment.path);
+        const missingFromListing = liveFiles !== null && listed === undefined;
+        const deleted = missingFromListing || moment.operation === "delete";
         const folder = dirnameOf(moment.path);
         byKey.set(key, {
           key,
@@ -320,23 +310,13 @@ export function deriveHomeChanges(input: {
           fileKind: listed?.kind,
           icon: listed?.icon,
           ...(deleted ? { deleted: true } : {}),
-          changeCount: 1,
         });
       }
       continue;
     }
 
-    // Transactional Collection change.
     const atMs = entry.change.recordedAtMs ?? entry.sortAtMs;
-    if (atMs === null) continue;
-    if (
-      isOwnCollectionChange(entry, {
-        currentUserId: input.currentUserId,
-        receivedShare: input.receivedShare,
-      })
-    ) {
-      continue;
-    }
+    if (atMs === null || isOwnCollectionChange(entry)) continue;
     const key = lastSeenDatasetKey(entry.datasetId);
     if (atMs <= effectiveSeenAt(cursor, key)) continue;
     if (atMs > newestUnseenAtMs) newestUnseenAtMs = atMs;
@@ -345,7 +325,6 @@ export function deriveHomeChanges(input: {
     const authorLabel = collectionAuthorLabel(entry);
     const existing = byKey.get(key);
     if (existing) {
-      existing.changeCount += 1;
       if (atMs > existing.recordedAtMs) {
         existing.recordedAtMs = atMs;
         existing.authorLabel = authorLabel;
@@ -366,7 +345,6 @@ export function deriveHomeChanges(input: {
             }
           : { kind: "history" },
       icon: matched?.icon,
-      changeCount: 1,
     });
   }
 
@@ -377,11 +355,12 @@ export function deriveHomeChanges(input: {
     );
 
   const items = sorted.slice(0, MAX_HOME_CHANGES_SHOWN);
-  const moreCount = Math.max(0, sorted.length - items.length);
+  const unseenAtByKey = new Map(sorted.map((item) => [item.key, item.recordedAtMs] as const));
   return {
     items,
-    moreCount,
+    moreCount: Math.max(0, sorted.length - items.length),
     hasMoreUnknown: Boolean(input.truncatedByPageLimit),
     newestUnseenAtMs,
+    unseenAtByKey,
   };
 }

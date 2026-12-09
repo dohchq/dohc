@@ -836,7 +836,7 @@ function makeBaseBridge(
     ),
     onLocalAppsChanged: vi.fn(() => () => undefined),
     getLastSeen: vi.fn<import("../ipc/bridgeContract").DohcDesktopBridge["getLastSeen"]>(
-      async () => ({ cursor: null }),
+      async () => ({ cursor: null, actorUserId: null }),
     ),
     markLastSeen: vi.fn<import("../ipc/bridgeContract").DohcDesktopBridge["markLastSeen"]>(
       async ({ scope }) => ({

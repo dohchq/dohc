@@ -10430,9 +10430,9 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
         );
       },
       stopAgentIntegration: () => agentIntegration.stopAll(),
-      flushReports: () => {
+      flushReports: async () => {
         autoUpdateController?.noteQuitInstallStarted();
-        return telemetry.flush();
+        await Promise.allSettled([telemetry.flush(), workspaceLastSeen.flush()]);
       },
       closeWorkspaces: async () => {
         await workspaceAuthorities.close();
@@ -11079,11 +11079,10 @@ function registerIpcHandlers(): void {
     }),
   });
   registerOperations(operationBoundary, lastSeenOperations, {
-    getLastSeen: async ({ refresh }, { operation }) => ({
-      cursor: await workspaceLastSeen.getLastSeen(operation.workspace, {
+    getLastSeen: ({ refresh }, { operation }) =>
+      workspaceLastSeen.getLastSeen(operation.workspace, {
         ...(refresh !== undefined ? { refresh } : {}),
       }),
-    }),
     markLastSeen: async ({ scope }, { operation }) => ({
       cursor: await workspaceLastSeen.markLastSeen(operation.workspace, scope),
     }),

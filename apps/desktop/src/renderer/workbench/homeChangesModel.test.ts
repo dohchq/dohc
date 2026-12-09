@@ -83,6 +83,12 @@ describe("homeChangesModel", () => {
         authorPresentations: [{ group: "person", hue: "amber", self: false }],
       }),
       fileEntry({
+        id: "m-renamed-or-missing",
+        path: "notes/renamed-away.md",
+        recordedAtMs: 1_900,
+        operation: "write",
+      }),
+      fileEntry({
         id: "m-deleted",
         path: "notes/old.md",
         recordedAtMs: 1_800,
@@ -117,10 +123,17 @@ describe("homeChangesModel", () => {
       ["app:apps/budget", "Budget tracker", "2 files", "Claude"],
       ["dataset:11111111-1111-4111-8111-111111111111", "Tasks", undefined, "Claude"],
       ["file:notes/shared.md", "shared", "notes", "Sam"],
+      ["file:notes/renamed-away.md", "renamed-away", "notes", "Claude"],
       ["file:notes/old.md", "old", "notes", "Claude"],
     ]);
     expect(feed.items[3]?.deleted).toBe(true);
     expect(feed.items[3]?.openTarget).toEqual({
+      kind: "moment",
+      momentId: "m-renamed-or-missing",
+      path: "notes/renamed-away.md",
+    });
+    expect(feed.items[4]?.deleted).toBe(true);
+    expect(feed.items[4]?.openTarget).toEqual({
       kind: "moment",
       momentId: "m-deleted",
       path: "notes/old.md",
@@ -158,11 +171,12 @@ describe("homeChangesModel", () => {
       apps: [],
       collectionFolders: new Set(),
       dataCollections: [],
-      files: [],
+      files: null,
       receivedShare: true,
     });
     expect(feed.items).toHaveLength(MAX_HOME_CHANGES_SHOWN);
     expect(feed.moreCount).toBe(3);
+    expect(feed.unseenAtByKey.size).toBe(MAX_HOME_CHANGES_SHOWN + 3);
     expect(feed.items.every((item) => item.kind === "file")).toBe(true);
 
     expect(tabPathToLastSeenKey("tab://home", { dataCollections: [] })).toBeNull();

@@ -37,7 +37,16 @@ describe("Home Since you last looked feed", () => {
       objects: {},
     };
     const listeners = new Set<(event: { workspaceId: string }) => void>();
+    const cloudListeners = new Set<
+      (event: { sessionKey: string | null; phase: "changing" | "ready" }) => void
+    >();
     const bridge = makeBridge(Promise.resolve(storedStateWithTabs([HOME_TAB_PATH], HOME_TAB_PATH)));
+    bridge.onCloudSessionChanged = vi.fn((listener) => {
+      cloudListeners.add(listener);
+      return () => {
+        cloudListeners.delete(listener);
+      };
+    });
     bridge.listWorkspaceFiles = vi.fn(async () => ({
       visibility: { status: "ready" as const, rules: [] },
       files: [
@@ -47,7 +56,7 @@ describe("Home Since you last looked feed", () => {
       ],
       folders: ["notes"],
     }));
-    bridge.getLastSeen = vi.fn(async () => ({ cursor: storedCursor }));
+    bridge.getLastSeen = vi.fn(async () => ({ cursor: storedCursor, actorUserId: "user-ice" }));
     bridge.markLastSeen = vi.fn(async ({ scope }) => {
       storedCursor =
         scope.kind === "workspace"
@@ -89,6 +98,21 @@ describe("Home Since you last looked feed", () => {
         {
           kind: "file",
           moment: moment({
+            id: "m-member-self",
+            path: "notes/member-self.md",
+            recordedAtMs: 5_500,
+            origin: "sync",
+            agentAuthorName: undefined,
+            namedAuthor: { userId: "user-ice", label: "Ice" },
+            authors: [
+              { kind: "named", userId: "user-ice", grantId: "grant-self", grantGeneration: 1 },
+            ],
+            authorPresentations: [{ group: "person", hue: "blue", self: false }],
+          }),
+        },
+        {
+          kind: "file",
+          moment: moment({
             id: "m-own",
             path: "notes/mine.md",
             recordedAtMs: 6_000,
@@ -108,6 +132,7 @@ describe("Home Since you last looked feed", () => {
     expect(within(section).getByText("roadmap")).toBeTruthy();
     expect(within(section).getByText("launch")).toBeTruthy();
     expect(within(section).queryByText("mine")).toBeNull();
+    expect(within(section).queryByText("member-self")).toBeNull();
 
     // Clicking roadmap opens it and marks only roadmap seen.
     fireEvent.click(within(section).getByRole("button", { name: /roadmap/i }));
@@ -155,6 +180,21 @@ describe("Home Since you last looked feed", () => {
         workspaceId: WORKSPACE.workspaceId,
         refresh: false,
       });
+    });
+
+    // Cloud session transitions pause getLastSeen during "changing" and re-read on "ready".
+    const beforeAuthTransition = bridge.getLastSeen.mock.calls.length;
+    await act(async () => {
+      for (const listener of cloudListeners)
+        listener({ sessionKey: "next-account", phase: "changing" });
+    });
+    expect(bridge.getLastSeen).toHaveBeenCalledTimes(beforeAuthTransition);
+    await act(async () => {
+      for (const listener of cloudListeners)
+        listener({ sessionKey: "next-account", phase: "ready" });
+    });
+    await waitFor(() => {
+      expect(bridge.getLastSeen.mock.calls.length).toBeGreaterThan(beforeAuthTransition);
     });
   });
 });

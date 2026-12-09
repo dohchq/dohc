@@ -45,31 +45,40 @@ const DEFAULT_PUSH_DEBOUNCE_MS = 300;
 function resolveTarget(
   workspace: LastSeenWorkspace,
   session: LastSeenSession | null,
-): { actorKey: string; remote: ResolvedRemoteTarget | null } {
+): { actorKey: string; actorUserId: string | null; remote: ResolvedRemoteTarget | null } {
   const credentials = session?.credentials ?? null;
   const actorKey = lastSeenActorKey(credentials);
-  if (!session || !credentials?.relayUrl) return { actorKey, remote: null };
+  const actorUserId = credentials?.userId ?? null;
+  if (!session || !credentials?.relayUrl) return { actorKey, actorUserId, remote: null };
   const shareView = workspace.shareView;
   if (shareView && shareViewIsPresent(shareView)) {
     const remoteWorkspaceId = shareView.membersWorkspaceId;
     if (remoteWorkspaceId && !shareView.ended && joinedByAccount(shareView, credentials)) {
-      return { actorKey, remote: { actorKey, remoteWorkspaceId, session } };
+      return { actorKey, actorUserId, remote: { actorKey, remoteWorkspaceId, session } };
     }
-    return { actorKey, remote: null };
+    return { actorKey, actorUserId, remote: null };
   }
   if (workspace.remote && workspaceRemoteMatchesCredentials(workspace.remote, credentials)) {
     return {
       actorKey,
+      actorUserId,
       remote: { actorKey, remoteWorkspaceId: workspace.workspaceId, session },
     };
   }
-  return { actorKey, remote: null };
+  return { actorKey, actorUserId, remote: null };
 }
 
-function parseRelayCursorBody(
-  body: unknown,
-): { ok: true; cursor: WorkspaceLastSeenCursor | null } | { ok: false } {
-  if (body === null || typeof body !== "object" || Array.isArray(body)) return { ok: false };
+async function readRelayCursorResponse(
+  response: Response | null,
+): Promise<{ ok: true; cursor: WorkspaceLastSeenCursor | null } | { ok: false }> {
+  if (!response) return { ok: false };
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return { ok: false };
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false };
   const record = body as Record<string, unknown>;
   if (record.cursor === null) return { ok: true, cursor: null };
   const parsed = parseWorkspaceLastSeenCursor(record.cursor);
@@ -118,38 +127,39 @@ export function createWorkspaceLastSeenSync(options: {
     }
   }
 
+  async function persistMerged(
+    workspace: LastSeenWorkspace,
+    actorKey: string,
+    update: (existing: WorkspaceLastSeenCursor | null) => WorkspaceLastSeenCursor | null,
+  ): Promise<WorkspaceLastSeenCursor | null> {
+    try {
+      const { cursor, changed } = await updateWorkspaceLastSeen(workspace, actorKey, update);
+      if (changed) options.onChanged(workspace.workspaceId);
+      return cursor;
+    } catch (error) {
+      if (!(error instanceof LocalStateUnavailableError)) {
+        options.onError("[desktop] saving synced last-seen cursor failed:", error);
+      }
+      return null;
+    }
+  }
+
   async function pushCursorNow(
     workspace: LastSeenWorkspace,
     target: ResolvedRemoteTarget,
     cursor: WorkspaceLastSeenCursor,
   ): Promise<void> {
-    const response = await relayFetch(target, {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ cursor }),
-    });
-    if (!response) return;
-    let body: unknown;
-    try {
-      body = await response.json();
-    } catch {
-      return;
-    }
-    const parsed = parseRelayCursorBody(body);
+    const parsed = await readRelayCursorResponse(
+      await relayFetch(target, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ cursor }),
+      }),
+    );
     if (!parsed.ok || parsed.cursor === null) return;
-    try {
-      const { previous, cursor: merged } = await updateWorkspaceLastSeen(
-        workspace,
-        target.actorKey,
-        (existing) =>
-          mergeLastSeenCursors(existing, parsed.cursor, nowMs() + LAST_SEEN_FUTURE_SKEW_MS),
-      );
-      if (!cursorsEqual(previous, merged)) options.onChanged(workspace.workspaceId);
-    } catch (error) {
-      if (!(error instanceof LocalStateUnavailableError)) {
-        options.onError("[desktop] saving merged last-seen cursor failed:", error);
-      }
-    }
+    await persistMerged(workspace, target.actorKey, (existing) =>
+      mergeLastSeenCursors(existing, parsed.cursor, nowMs() + LAST_SEEN_FUTURE_SKEW_MS),
+    );
   }
 
   function schedulePush(
@@ -179,40 +189,28 @@ export function createWorkspaceLastSeenSync(options: {
     const existing = inFlightPulls.get(key);
     if (existing) return existing;
     const run = (async () => {
-      const response = await relayFetch(target);
-      if (!response) return;
-      let body: unknown;
-      try {
-        body = await response.json();
-      } catch {
-        return;
-      }
-      const parsed = parseRelayCursorBody(body);
-      if (!parsed.ok) return;
-      const remoteCursor = parsed.cursor;
-      let pushCandidate: WorkspaceLastSeenCursor | null = null;
-      try {
-        const { previous, cursor: merged } = await updateWorkspaceLastSeen(
+      const parsed = await readRelayCursorResponse(await relayFetch(target));
+      if (!parsed.ok) {
+        // Offline or server lacks /last-seen: initialize a local baseline if none exists yet so
+        // local-first tracking works immediately and merges monotonically when the relay returns.
+        await persistMerged(
           workspace,
           target.actorKey,
-          (local) => {
-            const maxAtMs = nowMs() + LAST_SEEN_FUTURE_SKEW_MS;
-            if (remoteCursor === null && local === null) {
-              return markWorkspaceSeen(null, nowMs(), maxAtMs);
-            }
-            return mergeLastSeenCursors(local, remoteCursor, maxAtMs);
-          },
+          (local) => local ?? markWorkspaceSeen(null, nowMs(), nowMs() + LAST_SEEN_FUTURE_SKEW_MS),
         );
-        if (!cursorsEqual(previous, merged)) options.onChanged(workspace.workspaceId);
-        if (merged !== null && !cursorsEqual(merged, remoteCursor)) {
-          pushCandidate = merged;
-        }
-      } catch (error) {
-        if (!(error instanceof LocalStateUnavailableError)) {
-          options.onError("[desktop] saving synced last-seen cursor failed:", error);
-        }
+        return;
       }
-      if (pushCandidate !== null) schedulePush(workspace, target, pushCandidate);
+      const remoteCursor = parsed.cursor;
+      const merged = await persistMerged(workspace, target.actorKey, (local) => {
+        const maxAtMs = nowMs() + LAST_SEEN_FUTURE_SKEW_MS;
+        if (remoteCursor === null && local === null) {
+          return markWorkspaceSeen(null, nowMs(), maxAtMs);
+        }
+        return mergeLastSeenCursors(local, remoteCursor, maxAtMs);
+      });
+      if (merged !== null && !cursorsEqual(merged, remoteCursor)) {
+        schedulePush(workspace, target, merged);
+      }
     })().finally(() => {
       if (inFlightPulls.get(key) === run) inFlightPulls.delete(key);
     });
@@ -224,22 +222,21 @@ export function createWorkspaceLastSeenSync(options: {
     async getLastSeen(
       workspace: LastSeenWorkspace,
       readOptions: { refresh?: boolean } = {},
-    ): Promise<WorkspaceLastSeenCursor | null> {
+    ): Promise<{ cursor: WorkspaceLastSeenCursor | null; actorUserId: string | null }> {
       const session = await options.session();
-      const { actorKey, remote } = resolveTarget(workspace, session);
+      const { actorKey, actorUserId, remote } = resolveTarget(workspace, session);
       let local: WorkspaceLastSeenCursor | null = null;
       try {
         local = await readWorkspaceLastSeen(workspace.rootPath, actorKey);
       } catch (error) {
         if (!(error instanceof LocalStateUnavailableError)) throw error;
-        return null;
+        return { cursor: null, actorUserId };
       }
       if (remote !== null) {
         if (readOptions.refresh !== false) void pullFromRelay(workspace, remote);
-        return local;
+        return { cursor: local, actorUserId };
       }
-      if (local !== null) return local;
-      // Local-only workspace: initialize baseline to now so pre-feature history does not flood Home.
+      if (local !== null) return { cursor: local, actorUserId };
       const maxAtMs = nowMs() + LAST_SEEN_FUTURE_SKEW_MS;
       const baseline = markWorkspaceSeen(null, nowMs(), maxAtMs);
       try {
@@ -248,9 +245,9 @@ export function createWorkspaceLastSeenSync(options: {
           actorKey,
           (existing) => existing ?? baseline,
         );
-        return cursor;
+        return { cursor, actorUserId };
       } catch (error) {
-        if (error instanceof LocalStateUnavailableError) return baseline;
+        if (error instanceof LocalStateUnavailableError) return { cursor: baseline, actorUserId };
         throw error;
       }
     },
@@ -270,6 +267,7 @@ export function createWorkspaceLastSeenSync(options: {
       try {
         const result = await updateWorkspaceLastSeen(workspace, actorKey, apply);
         saved = result.cursor!;
+        if (result.changed) options.onChanged(workspace.workspaceId);
       } catch (error) {
         if (error instanceof LocalStateUnavailableError) {
           saved = apply(null);
@@ -288,12 +286,6 @@ export function createWorkspaceLastSeenSync(options: {
       pushWork.clear();
       await Promise.all(pending.map((run) => run()));
       await Promise.all([...inFlightPulls.values()]);
-    },
-
-    dispose(): void {
-      for (const timer of pushTimers.values()) clearTimeout(timer);
-      pushTimers.clear();
-      pushWork.clear();
     },
   };
 }

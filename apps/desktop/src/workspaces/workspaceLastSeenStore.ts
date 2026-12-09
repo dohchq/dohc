@@ -2,6 +2,7 @@ import { lstat, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   LAST_SEEN_FORMAT_VERSION,
+  cursorsEqual,
   parseWorkspaceLastSeenCursor,
   type WorkspaceLastSeenCursor,
 } from "@dohc/workspace-contracts/last-seen";
@@ -16,7 +17,6 @@ import {
 
 const LAST_SEEN_FILE = "last-seen.json";
 export const MAX_LAST_SEEN_FILE_BYTES = 128 * 1024;
-export const MAX_STORED_LAST_SEEN_ACTORS = 16;
 
 interface StoredLastSeenFile {
   version: typeof LAST_SEEN_FORMAT_VERSION;
@@ -37,13 +37,11 @@ function emptyFile(): StoredLastSeenFile {
 }
 
 function parseStoredFile(raw: unknown): StoredLastSeenFile {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return emptyFile();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return emptyFile();
   const record = raw as Record<string, unknown>;
   if (record.version !== LAST_SEEN_FORMAT_VERSION) return emptyFile();
   const rawActors = record.byActor;
-  if (rawActors === null || typeof rawActors !== "object" || Array.isArray(rawActors)) {
-    return emptyFile();
-  }
+  if (!rawActors || typeof rawActors !== "object" || Array.isArray(rawActors)) return emptyFile();
   const byActor: Record<string, WorkspaceLastSeenCursor> = Object.create(null);
   for (const [actor, value] of Object.entries(rawActors as Record<string, unknown>)) {
     if (actor.length === 0 || actor.length > 512) continue;
@@ -51,26 +49,6 @@ function parseStoredFile(raw: unknown): StoredLastSeenFile {
     if (parsed.ok) byActor[actor] = parsed.cursor;
   }
   return { version: LAST_SEEN_FORMAT_VERSION, byActor };
-}
-
-function trimActors(
-  byActor: Record<string, WorkspaceLastSeenCursor>,
-  keepActor: string,
-): Record<string, WorkspaceLastSeenCursor> {
-  const entries = Object.entries(byActor);
-  if (entries.length <= MAX_STORED_LAST_SEEN_ACTORS) return { ...byActor };
-  const sorted = entries.sort((left, right) => {
-    if (left[0] === keepActor) return -1;
-    if (right[0] === keepActor) return 1;
-    return (
-      right[1].workspaceSeenAtMs - left[1].workspaceSeenAtMs || left[0].localeCompare(right[0])
-    );
-  });
-  const trimmed: Record<string, WorkspaceLastSeenCursor> = Object.create(null);
-  for (const [actor, cursor] of sorted.slice(0, MAX_STORED_LAST_SEEN_ACTORS)) {
-    trimmed[actor] = cursor;
-  }
-  return { ...trimmed };
 }
 
 async function readRawFileIn(dir: string | null): Promise<StoredLastSeenFile> {
@@ -91,14 +69,6 @@ async function readStoredFile(rootPath: string): Promise<StoredLastSeenFile> {
     if (error instanceof LocalStateUnavailableError || isWindowsBusy(error)) throw error;
     return emptyFile();
   }
-}
-
-async function writeStoredFile(
-  workspace: LocalStateWorkspace,
-  file: StoredLastSeenFile,
-): Promise<void> {
-  const path = join(await localStateDir(workspace), LAST_SEEN_FILE);
-  await atomicReplaceFile(path, (tmp) => writeFile(tmp, `${JSON.stringify(file, null, 2)}\n`));
 }
 
 function serializeForWorkspace<T>(rootPath: string, work: () => Promise<T>): Promise<T> {
@@ -122,21 +92,30 @@ export function updateWorkspaceLastSeen(
   workspace: LocalStateWorkspace,
   actorKey: string,
   update: (existing: WorkspaceLastSeenCursor | null) => WorkspaceLastSeenCursor | null,
-): Promise<{ previous: WorkspaceLastSeenCursor | null; cursor: WorkspaceLastSeenCursor | null }> {
+): Promise<{
+  previous: WorkspaceLastSeenCursor | null;
+  cursor: WorkspaceLastSeenCursor | null;
+  changed: boolean;
+}> {
   return serializeForWorkspace(workspace.rootPath, async () => {
     const stored = await readStoredFile(workspace.rootPath);
     const previous = Object.hasOwn(stored.byActor, actorKey) ? stored.byActor[actorKey]! : null;
     const next = update(previous);
-    if (next === null) return { previous, cursor: previous };
+    if (next === null || cursorsEqual(previous, next)) {
+      return { previous, cursor: previous, changed: false };
+    }
     const nextActors: Record<string, WorkspaceLastSeenCursor> = Object.assign(
       Object.create(null),
       stored.byActor,
     );
     nextActors[actorKey] = next;
-    await writeStoredFile(workspace, {
-      version: LAST_SEEN_FORMAT_VERSION,
-      byActor: trimActors(nextActors, actorKey),
-    });
-    return { previous, cursor: next };
+    const path = join(await localStateDir(workspace), LAST_SEEN_FILE);
+    await atomicReplaceFile(path, (tmp) =>
+      writeFile(
+        tmp,
+        `${JSON.stringify({ version: LAST_SEEN_FORMAT_VERSION, byActor: { ...nextActors } }, null, 2)}\n`,
+      ),
+    );
+    return { previous, cursor: next, changed: true };
   });
 }

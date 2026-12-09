@@ -6,7 +6,7 @@ import {
   mergeLastSeenCursors,
   type WorkspaceLastSeenCursor,
 } from "@dohc/workspace-contracts/last-seen";
-import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import type { MarkLastSeenScope, WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import type { WorkspaceSession } from "../workspace/workspaceSession";
@@ -24,8 +24,7 @@ import { HOME_TAB_PATH } from "./workbenchState";
 export function useHomeChanges(options: {
   session: WorkspaceSession;
   workspaceId: string;
-  cloudSessionEpoch: number;
-  currentUserId: string | null;
+  cloudSession: { epoch: number; changing: boolean; readyCount: number };
   reconnects: number;
   historyEnabled: boolean;
   historyRefreshCounter: number;
@@ -37,7 +36,9 @@ export function useHomeChanges(options: {
   collectionFolders: ReadonlySet<string>;
   folderIcons: ReadonlyMap<string, string>;
   dataCollections: readonly DataCollection[];
-  files: readonly { path: string; kind?: WorkspaceFileEntry["kind"]; icon?: string | undefined }[];
+  files:
+    | readonly { path: string; kind?: WorkspaceFileEntry["kind"]; icon?: string | undefined }[]
+    | null;
   onOpenTab: (tabPath: string) => void;
   onOpenMomentDiff: (momentId: string, path: string) => void;
   onOpenHistory: () => void;
@@ -45,8 +46,7 @@ export function useHomeChanges(options: {
   const {
     session,
     workspaceId,
-    cloudSessionEpoch,
-    currentUserId,
+    cloudSession,
     reconnects,
     historyEnabled,
     historyRefreshCounter,
@@ -64,7 +64,7 @@ export function useHomeChanges(options: {
     onOpenHistory,
   } = options;
 
-  const scopeKey = `${workspaceId}\0${cloudSessionEpoch}`;
+  const scopeKey = `${workspaceId}\0${cloudSession.epoch}\0${cloudSession.readyCount}`;
   const wantRelayRefreshRef = useRef(true);
   const [optimistic, setOptimistic] = useState<{
     scopeKey: string;
@@ -72,7 +72,8 @@ export function useHomeChanges(options: {
   } | null>(null);
 
   const lastSeenQuery = useWorkspaceQuery(session, {
-    key: JSON.stringify(["last-seen", workspaceId, cloudSessionEpoch]),
+    key: JSON.stringify(["last-seen", workspaceId, cloudSession.epoch, cloudSession.readyCount]),
+    manual: cloudSession.changing,
     load: () => {
       const refresh = wantRelayRefreshRef.current;
       wantRelayRefreshRef.current = true;
@@ -81,44 +82,46 @@ export function useHomeChanges(options: {
   });
 
   const retryLastSeen = lastSeenQuery.retry;
+  const changing = cloudSession.changing;
 
   useEffect(
     () =>
       bridge().onLastSeenChanged((event) => {
-        if (event.workspaceId !== workspaceId) return;
+        if (event.workspaceId !== workspaceId || changing) return;
         wantRelayRefreshRef.current = false;
         void retryLastSeen();
       }),
-    [retryLastSeen, workspaceId],
+    [changing, retryLastSeen, workspaceId],
   );
 
-  // Refresh from relay on reconnect, window focus, or switching back to Home.
   const prevReconnects = useRef(reconnects);
   useEffect(() => {
     if (prevReconnects.current === reconnects) return;
     prevReconnects.current = reconnects;
+    if (changing) return;
     wantRelayRefreshRef.current = true;
     void retryLastSeen();
-  }, [reconnects, retryLastSeen]);
+  }, [changing, reconnects, retryLastSeen]);
 
   useEffect(() => {
     const onFocus = () => {
+      if (changing) return;
       wantRelayRefreshRef.current = true;
       void retryLastSeen();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [retryLastSeen]);
+  }, [changing, retryLastSeen]);
 
   const prevFocusedTab = useRef<string | null>(focusedTabPath);
   useEffect(() => {
     const previous = prevFocusedTab.current;
     prevFocusedTab.current = focusedTabPath;
-    if (focusedTabPath === HOME_TAB_PATH && previous !== HOME_TAB_PATH) {
+    if (focusedTabPath === HOME_TAB_PATH && previous !== HOME_TAB_PATH && !changing) {
       wantRelayRefreshRef.current = true;
       void retryLastSeen();
     }
-  }, [focusedTabPath, retryLastSeen]);
+  }, [changing, focusedTabPath, retryLastSeen]);
 
   const cursor = useMemo(() => {
     const loaded = lastSeenQuery.value?.cursor ?? null;
@@ -159,7 +162,7 @@ export function useHomeChanges(options: {
         folderIcons,
         dataCollections,
         files,
-        currentUserId,
+        currentUserId: lastSeenQuery.value?.actorUserId ?? null,
         receivedShare,
         truncatedByPageLimit: historyQuery.value?.truncatedByPageLimit,
       }),
@@ -171,22 +174,24 @@ export function useHomeChanges(options: {
       folderIcons,
       dataCollections,
       files,
-      currentUserId,
+      lastSeenQuery.value?.actorUserId,
       receivedShare,
     ],
   );
 
-  const markObject = useCallback(
-    (key: string, atMs: number) => {
+  const applyMark = useCallback(
+    (scope: MarkLastSeenScope) => {
       const current = cursorRef.current;
-      const safeAtMs = Math.max(0, Math.trunc(atMs));
-      if (current && effectiveSeenAt(current, key) >= safeAtMs) return;
+      const next = (base: WorkspaceLastSeenCursor | null) =>
+        scope.kind === "workspace"
+          ? markWorkspaceSeen(base, scope.atMs)
+          : markObjectSeen(base, scope.key, scope.atMs);
       setOptimistic((prev) => ({
         scopeKey,
-        cursor: markObjectSeen(prev?.scopeKey === scopeKey ? prev.cursor : current, key, safeAtMs),
+        cursor: next(prev?.scopeKey === scopeKey ? prev.cursor : current),
       }));
       void bridge()
-        .markLastSeen({ workspaceId, scope: { kind: "object", key, atMs: safeAtMs } })
+        .markLastSeen({ workspaceId, scope })
         .then((result) => {
           setOptimistic((prev) => ({
             scopeKey,
@@ -201,47 +206,28 @@ export function useHomeChanges(options: {
     [scopeKey, workspaceId],
   );
 
-  const markAllSeen = useCallback(() => {
-    const atMs = Math.max(Date.now(), feed.newestUnseenAtMs);
-    const current = cursorRef.current;
-    setOptimistic((prev) => ({
-      scopeKey,
-      cursor: markWorkspaceSeen(prev?.scopeKey === scopeKey ? prev.cursor : current, atMs),
-    }));
-    void bridge()
-      .markLastSeen({ workspaceId, scope: { kind: "workspace", atMs } })
-      .then((result) => {
-        setOptimistic((prev) => ({
-          scopeKey,
-          cursor: mergeLastSeenCursors(
-            prev?.scopeKey === scopeKey ? prev.cursor : null,
-            result.cursor,
-          )!,
-        }));
-      })
-      .catch(() => undefined);
-  }, [feed.newestUnseenAtMs, scopeKey, workspaceId]);
-
-  // Focusing any file, App, or Collection tab marks that object seen.
-  const latestByKey = useMemo(
-    () => new Map(feed.items.map((item) => [item.key, item.recordedAtMs] as const)),
-    [feed.items],
+  const markObject = useCallback(
+    (key: string, atMs: number) => {
+      const safeAtMs = Math.max(0, Math.trunc(atMs));
+      if (cursorRef.current && effectiveSeenAt(cursorRef.current, key) >= safeAtMs) return;
+      applyMark({ kind: "object", key, atMs: safeAtMs });
+    },
+    [applyMark],
   );
-  const lastMarkedTabRef = useRef<string | null>(null);
+
+  const markAllSeen = useCallback(() => {
+    applyMark({ kind: "workspace", atMs: Math.max(Date.now(), feed.newestUnseenAtMs) });
+  }, [applyMark, feed.newestUnseenAtMs]);
+
+  // Focusing a file, App, or Collection tab clears it only when it has unseen changes.
   useEffect(() => {
     if (cursor === null) return;
     const key = tabPathToLastSeenKey(focusedTabPath, { dataCollections });
-    const markToken = key ? `${scopeKey}\0${key}` : null;
-    if (!key) {
-      lastMarkedTabRef.current = null;
-      return;
-    }
-    const latestTs = latestByKey.get(key) ?? 0;
-    const hasUnseen = latestTs > effectiveSeenAt(cursor, key);
-    if (!hasUnseen && lastMarkedTabRef.current === markToken) return;
-    lastMarkedTabRef.current = markToken;
-    markObject(key, Math.max(Date.now(), latestTs));
-  }, [cursor, dataCollections, focusedTabPath, latestByKey, markObject, scopeKey]);
+    if (!key) return;
+    const unseenAt = feed.unseenAtByKey.get(key);
+    if (unseenAt === undefined || unseenAt <= effectiveSeenAt(cursor, key)) return;
+    markObject(key, Math.max(Date.now(), unseenAt));
+  }, [cursor, dataCollections, feed.unseenAtByKey, focusedTabPath, markObject]);
 
   const handleOpenItem = useCallback(
     (item: HomeChangedItem) => {
