@@ -2279,6 +2279,28 @@ describe("CLI socket server", () => {
         token,
         protocolVersion: CLI_PROTOCOL_VERSION,
         verb: "undoAgentRun",
+        args: {
+          cwd: workspaceRoot,
+          actor: "agent",
+          agentRunId: "restore-agent-run-1",
+          planToken: "tok-rev",
+          kind: "restore-batch",
+        },
+      }),
+    ).toMatchObject({ ok: true, result: { ok: true, agentRunId: "restore-agent-run-1" } });
+    expect(agentRunUndo).toHaveBeenCalledWith(
+      "restore-agent-run-1",
+      "tok-rev",
+      expect.objectContaining({ actorOriginId: "dohc-mcp" }),
+      "restore-batch",
+    );
+
+    agentRunUndo.mockClear();
+    expect(
+      await rawRequest({
+        token,
+        protocolVersion: CLI_PROTOCOL_VERSION,
+        verb: "undoAgentRun",
         args: { cwd: workspaceRoot, actor: "human", agentRunId: "run-1", planToken: "tok-1" },
       }),
     ).toMatchObject({

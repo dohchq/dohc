@@ -1,4 +1,4 @@
-import { Lock, MessageSquare, Users } from "lucide-react";
+import { Lock, MessageSquare, RotateCcw, Users } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { bridge } from "../bridge";
 import { cornerTime, relativeTime } from "../relativeTime";
@@ -12,6 +12,8 @@ import {
   OriginMark,
   engineMomentAuthorName,
   engineOriginLabel,
+  reversibleRestoreBatchId,
+  soleAgentRunId,
 } from "./EngineHistory";
 import { useFileComments } from "./fileComments";
 
@@ -61,6 +63,8 @@ export function PageProvenanceStrip(props: {
   notices?: AboutNotices | undefined;
   onOpenMomentDiff: (momentId: string, path: string) => void;
   onOpenAboutSection: (section: "access" | "chats") => void;
+  onUndoAgentRun?: ((agentRunId: string, agentName: string | null) => void) | undefined;
+  onUndoRestoreBatch?: ((correlationId: string) => void) | undefined;
 }) {
   const { workspaceId, path, historyEnabled, accessEnabled, notices } = props;
   const versionId = props.versionId ?? null;
@@ -199,6 +203,11 @@ export function PageProvenanceStrip(props: {
       : undefined;
   const summary = accessEnabled && access.value ? summarizePageAccess(access.value, props) : null;
   const name = moment ? (engineMomentAuthorName(moment) ?? engineOriginLabel(moment.origin)) : "";
+  const agentRunId = !props.receivedShare && moment ? soleAgentRunId(moment) : undefined;
+  const restoreBatchId =
+    !props.receivedShare && moment && agentRunId === undefined
+      ? reversibleRestoreBatchId(moment)
+      : undefined;
   const AccessIcon = summary?.label === "Only you" ? Lock : Users;
   if (!moment && !summary && threadCount === 0) return null;
   return (
@@ -219,6 +228,25 @@ export function PageProvenanceStrip(props: {
           <span className="truncate">
             {name} · {cornerTime(moment.recordedAtMs)}
           </span>
+        </Pill>
+      ) : null}
+      {agentRunId !== undefined && props.onUndoAgentRun ? (
+        <Pill
+          id="undo-run"
+          title="Preview and undo this agent run"
+          onClick={() => props.onUndoAgentRun!(agentRunId, engineMomentAuthorName(moment!) ?? null)}
+        >
+          <RotateCcw size={12} aria-hidden className="shrink-0" />
+          <span className="shrink-0">Undo run…</span>
+        </Pill>
+      ) : restoreBatchId !== undefined && props.onUndoRestoreBatch ? (
+        <Pill
+          id="undo-restore-batch"
+          title="Preview and undo this restore batch"
+          onClick={() => props.onUndoRestoreBatch!(restoreBatchId)}
+        >
+          <RotateCcw size={12} aria-hidden className="shrink-0" />
+          <span className="shrink-0">Undo restore…</span>
         </Pill>
       ) : null}
       {summary ? (

@@ -27,7 +27,11 @@ import {
 import { findRestoreReceipt, restoreRequestId } from "./restoreWriteIdentity";
 import {
   AGENT_RUN_SCAN_MAX_PAGES,
+  AGENT_RUN_UNDO_CORRELATION_PREFIX,
   MAX_AGENT_RUN_UNDO_FILES,
+  REVERSE_AGENT_RUN_UNDO_CORRELATION_PREFIX,
+  isReversibleRestoreBatchCorrelationId,
+  type AgentRunUndoKind,
   type AgentRunUndoPlanItem,
   type AgentRunUndoSkippedItem,
   type PlanUndoAgentRunResult,
@@ -879,8 +883,10 @@ export interface WorkspaceEngineCapture {
   planUndoAgentRun(
     agentRunId: string,
     options?: {
+      kind?: AgentRunUndoKind;
       hasOtherWindow?: () => boolean;
       reviewPaths?: readonly string[];
+      isClosableLiveSession?: (path: string) => boolean;
       resolveAgentName?: (author: Extract<MomentAuthor, { kind: "agent" }>) => string;
     },
   ): Promise<PlanUndoAgentRunResult>;
@@ -891,6 +897,7 @@ export interface WorkspaceEngineCapture {
       | { expectedTargets: readonly UndoAgentRunTarget[]; expectedPlanToken?: undefined }
       | { expectedPlanToken: string; expectedTargets?: undefined }
     ) & {
+      kind?: AgentRunUndoKind;
       hasOtherWindow?: () => boolean;
       reviewPaths?: readonly string[];
     },
@@ -2450,6 +2457,8 @@ export function createWorkspaceEngineCapture(
     changedOutside: () => void;
     // Takes that change into the note, or holds it when the note cannot take it.
     takeOutsideWrite: () => void;
+    // Whether the session is healthy with no unsaved edits, pending record writers, or outside changes.
+    isClean: () => boolean;
   }
   const liveYDocSessions = new Map<string, LiveYDocSession>();
   const keptOutsideChanges = new Map<string, string>();
@@ -7013,6 +7022,13 @@ export function createWorkspaceEngineCapture(
                 liveEntry.changedOutside();
             });
         },
+        isClean: () =>
+          !liveEntry.closing &&
+          !liveEntry.orphaned &&
+          liveEntry.status === "live" &&
+          liveEntry.recordWriters.size === 0 &&
+          !changedOutside &&
+          !hasUnsavedEdits(),
       };
       entry = liveEntry;
       // A session whose release failed is still the daemon's: a refused
@@ -7614,9 +7630,7 @@ export function createWorkspaceEngineCapture(
       const target = moment.payload.before;
       const metadata: ActorNeutralWriteMetadata = {
         origin: "restore",
-        summary: correlationId.startsWith("restore-agent-run-")
-          ? "Undid agent run"
-          : `Restored ${path}`,
+        summary: batchRestoreSummary(correlationId, path),
         correlationId,
       };
       const current = await engine.readTextFile({
@@ -7822,12 +7836,32 @@ export function createWorkspaceEngineCapture(
   const PATH_COLLISION_GUARD_MAX_PAGES = 50;
   const OBJECT_INTERVAL_MAX_PAGES = 50;
 
-  function agentRunUndoCorrelationId(activeVersionId: string, agentRunId: string): string {
+  function batchRestoreSummary(correlationId: string, path: string): string {
+    if (correlationId.startsWith(AGENT_RUN_UNDO_CORRELATION_PREFIX)) return "Undid agent run";
+    if (correlationId.startsWith(REVERSE_AGENT_RUN_UNDO_CORRELATION_PREFIX)) return "Undid restore";
+    return `Restored ${path}`;
+  }
+
+  function agentRunUndoCorrelationId(
+    activeVersionId: string,
+    agentRunId: string,
+    kind: AgentRunUndoKind = "agent-run",
+  ): string {
     const digest = createHash("sha256")
-      .update(JSON.stringify([workspaceId, activeVersionId, agentRunId]))
+      .update(
+        JSON.stringify(
+          kind === "restore-batch"
+            ? [workspaceId, activeVersionId, "reverse", agentRunId]
+            : [workspaceId, activeVersionId, agentRunId],
+        ),
+      )
       .digest("hex")
       .slice(0, 32);
-    return `restore-agent-run-${digest}`;
+    const prefix =
+      kind === "restore-batch"
+        ? REVERSE_AGENT_RUN_UNDO_CORRELATION_PREFIX
+        : AGENT_RUN_UNDO_CORRELATION_PREFIX;
+    return `${prefix}${digest}`;
   }
 
   async function hasPathCollisionAfter(
@@ -8005,9 +8039,7 @@ export function createWorkspaceEngineCapture(
         createHash("sha256").update(latest.payload.after.text).digest("hex"));
     const metadata: ActorNeutralWriteMetadata = {
       origin: "restore",
-      summary: replayOptions.correlationId.startsWith("restore-agent-run-")
-        ? "Undid agent run"
-        : `Restored ${path}`,
+      summary: batchRestoreSummary(replayOptions.correlationId, path),
       correlationId: replayOptions.correlationId,
     };
     const pathClearFields = {
@@ -8137,11 +8169,12 @@ export function createWorkspaceEngineCapture(
       AgentRunUndoPlanItem,
       "objectId" | "path" | "earliestMomentId" | "latestMomentId" | "action"
     >[],
+    kind: AgentRunUndoKind = "agent-run",
   ): string {
     return createHash("sha256")
       .update(
         JSON.stringify({
-          v: 1,
+          v: kind === "restore-batch" ? 2 : 1,
           workspaceId,
           activeVersionId,
           agentRunId,
@@ -8165,8 +8198,10 @@ export function createWorkspaceEngineCapture(
     policy: WorkspaceEnginePolicySnapshot,
     agentRunId: string,
     inspectOptions: {
+      kind?: AgentRunUndoKind;
       hasOtherWindow?: () => boolean;
       reviewPaths?: readonly string[];
+      isClosableLiveSession?: (path: string) => boolean;
       resolveAgentName?: (author: Extract<MomentAuthor, { kind: "agent" }>) => string;
     } = {},
   ): Promise<{
@@ -8177,10 +8212,23 @@ export function createWorkspaceEngineCapture(
     restorable: InternalAgentRunPlanItem[];
     skipped: AgentRunUndoSkippedItem[];
   }> {
+    const kind: AgentRunUndoKind = inspectOptions.kind ?? "agent-run";
+    const isRestoreBatch = kind === "restore-batch";
+    const afterLabel = isRestoreBatch ? "this undo" : "this agent run";
+    if (isRestoreBatch && !isReversibleRestoreBatchCorrelationId(agentRunId)) {
+      return {
+        agentName: null,
+        planToken: computeAgentRunPlanToken(activeVersionId, agentRunId, [], kind),
+        truncated: false,
+        scannedChanges: 0,
+        restorable: [],
+        skipped: [],
+      };
+    }
     await engine.flushCapture?.();
     const admitted = historyPathAdmission(policy);
     const reviewPaths = new Set(inspectOptions.reviewPaths ?? []);
-    const batchCorrelationId = agentRunUndoCorrelationId(activeVersionId, agentRunId);
+    const batchCorrelationId = agentRunUndoCorrelationId(activeVersionId, agentRunId, kind);
     const touched = new Map<
       string,
       {
@@ -8232,6 +8280,24 @@ export function createWorkspaceEngineCapture(
         const fileName = basename(moment.path).toLowerCase();
         if (fileName === "collection.yaml" || fileName === "dataset.json") {
           collectionMarkerDirs.add(dirname(moment.path).replaceAll("\\", "/"));
+        }
+        if (isRestoreBatch) {
+          if (
+            moment.metadata.origin === "restore" &&
+            moment.metadata.correlationId === agentRunId &&
+            !touched.has(moment.objectId)
+          ) {
+            touched.set(moment.objectId, {
+              objectId: moment.objectId,
+              latestMomentId: moment.id,
+              earliestMomentId: moment.id,
+              earliestMomentOrder: moment.momentOrder,
+              momentCount: 1,
+              latestPath: moment.path,
+              paths: new Set([moment.path]),
+            });
+          }
+          continue;
         }
         if (moment.metadata.origin === "restore") continue;
         const match = matchingAgentRunAuthor(moment.authors, agentRunId);
@@ -8380,7 +8446,7 @@ export function createWorkspaceEngineCapture(
         pushSkipped(
           path,
           "path-collision",
-          "Another file used this path during or after this agent run. Review it in History instead.",
+          `Another file used this path during or after ${afterLabel}. Review it in History instead.`,
         );
         continue;
       }
@@ -8389,7 +8455,7 @@ export function createWorkspaceEngineCapture(
       let preRestoreHeadMomentId: string | undefined;
       let seenLatest = false;
       let seenEarliest = false;
-      let verifiedBeforeEarliest = !truncated;
+      let verifiedBeforeEarliest = isRestoreBatch || !truncated;
       let pendingRestore: { momentId: string; requestId: string } | null = null;
       let skipItem: { reason: AgentRunUndoSkippedItem["reason"]; detail: string } | null = null;
       let beforeMomentOrder: number | undefined;
@@ -8450,10 +8516,19 @@ export function createWorkspaceEngineCapture(
                 row.operation === "rename"
                   ? {
                       reason: "renamed",
-                      detail:
-                        "Renamed after this agent run. Restore it from its file history instead.",
+                      detail: `Renamed after ${afterLabel}. Restore it from its file history instead.`,
                     }
-                  : { reason: "later-edits", detail: "Changed again after this agent run." };
+                  : !isRestoreBatch &&
+                      row.metadata.origin === "restore" &&
+                      row.metadata.correlationId?.startsWith(
+                        REVERSE_AGENT_RUN_UNDO_CORRELATION_PREFIX,
+                      )
+                    ? {
+                        reason: "later-edits",
+                        detail:
+                          "Already undone and restored again. Undo the latest restore pass in History instead.",
+                      }
+                    : { reason: "later-edits", detail: `Changed again after ${afterLabel}.` };
               break walk;
             }
           }
@@ -8461,6 +8536,10 @@ export function createWorkspaceEngineCapture(
             preRestoreHeadMomentId = row.id;
           }
           if (seenLatest) {
+            if (isRestoreBatch) {
+              seenEarliest = true;
+              break walk;
+            }
             if (row.operation === "rename" || row.path !== path) {
               skipItem = {
                 reason: "renamed",
@@ -8633,7 +8712,8 @@ export function createWorkspaceEngineCapture(
         continue;
       }
 
-      if (liveYDocSessions.has(path)) {
+      const liveSession = liveYDocSessions.get(path);
+      if (liveSession && !(inspectOptions.isClosableLiveSession?.(path) && liveSession.isClean())) {
         pushSkipped(path, "live-editing", "Open for live editing. Close this file and try again.");
         continue;
       }
@@ -8680,11 +8760,11 @@ export function createWorkspaceEngineCapture(
             ? disk.kind === "absent"
             : (disk.kind === "text" || disk.kind === "binary") && disk.sha256 === beforeSha256;
         if (!diskMatchesPreRestore && !diskMatchesRestored) {
-          pushSkipped(path, "local-changes", "Changed on disk since this agent run.");
+          pushSkipped(path, "local-changes", `Changed on disk since ${afterLabel}.`);
           continue;
         }
       } else if (!diskMatchesPreRestore) {
-        pushSkipped(path, "local-changes", "Changed on disk since this agent run.");
+        pushSkipped(path, "local-changes", `Changed on disk since ${afterLabel}.`);
         continue;
       }
 
@@ -8697,7 +8777,7 @@ export function createWorkspaceEngineCapture(
                 ? current.sha256 !== undefined && current.sha256 === earliest.payload.before.sha256
                 : current.text === earliest.payload.before.text);
         if (alreadyMatchesBefore) {
-          pushSkipped(path, "unchanged", "Already matches its state before this agent run.");
+          pushSkipped(path, "unchanged", `Already matches its state before ${afterLabel}.`);
           continue;
         }
       }
@@ -8749,7 +8829,7 @@ export function createWorkspaceEngineCapture(
       }
     }
     skipped.sort((a, b) => compareEnginePaths(a.path, b.path));
-    const planToken = computeAgentRunPlanToken(activeVersionId, agentRunId, restorable);
+    const planToken = computeAgentRunPlanToken(activeVersionId, agentRunId, restorable, kind);
     return { agentName, planToken, truncated, scannedChanges, restorable, skipped };
   }
 
@@ -10016,13 +10096,14 @@ export function createWorkspaceEngineCapture(
     },
 
     planUndoAgentRun(agentRunId, planOptions = {}) {
+      const kind: AgentRunUndoKind = planOptions.kind ?? "agent-run";
       return enqueueResult("plan undo agent run", async () => {
         const policy = await readPolicyForTask();
         if (policy.errors.length) {
           return {
             agentRunId,
             agentName: null,
-            planToken: computeAgentRunPlanToken("", agentRunId, []),
+            planToken: computeAgentRunPlanToken("", agentRunId, [], kind),
             truncated: false,
             scannedChanges: 0,
             restorable: [],
@@ -10154,7 +10235,11 @@ export function createWorkspaceEngineCapture(
           };
         }
 
-        const correlationId = agentRunUndoCorrelationId(activeVersionId, agentRunId);
+        const correlationId = agentRunUndoCorrelationId(
+          activeVersionId,
+          agentRunId,
+          undoOptions.kind ?? "agent-run",
+        );
         const restored: UndoAgentRunRestoredItem[] = [];
         const failed: UndoAgentRunFailedItem[] = [];
         const ownRestoredMomentIds = new Set<string>();

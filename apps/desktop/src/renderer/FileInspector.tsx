@@ -366,6 +366,8 @@ type FileInspectorProps = {
   // A page's strip of its latest change, access and comments, shown once both opens are passed.
   onOpenMomentDiff?: (momentId: string, path: string) => void;
   onOpenAboutSection?: (section: "access" | "chats", path: string, groupId?: string) => void;
+  onUndoAgentRun?: (agentRunId: string, agentName: string | null) => void;
+  onUndoRestoreBatch?: (correlationId: string) => void;
   groupId?: string;
   isActiveDocument?: boolean;
   sharing?: boolean;
@@ -1049,6 +1051,8 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
                   onOpenAboutSection={(section) =>
                     props.onOpenAboutSection?.(section, props.path, props.groupId)
                   }
+                  onUndoAgentRun={props.receivedShare ? undefined : props.onUndoAgentRun}
+                  onUndoRestoreBatch={props.receivedShare ? undefined : props.onUndoRestoreBatch}
                 />
               ) : null
             }

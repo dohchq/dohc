@@ -8650,6 +8650,7 @@ function WorkspaceShell(props: {
   const [agentRunUndoTarget, setAgentRunUndoTarget] = useState<{
     workspaceId: string;
     agentRunId: string;
+    kind: "agent-run" | "restore-batch";
     agentName: string | null;
   } | null>(null);
   useEffect(() => {
@@ -8657,6 +8658,25 @@ function WorkspaceShell(props: {
   }, [workspaceId]);
   const canUndoAgentRun =
     !shareView && !historyPaused && !props.oldWindow && !syncStatus?.engineStoreRefused;
+  const openAgentRunUndo = useCallback(
+    (agentRunId: string, agentName: string | null) => {
+      if (workspaceAdmission.superseded || workspaceIdRef.current !== workspaceId) return;
+      setAgentRunUndoTarget({ workspaceId, agentRunId, kind: "agent-run", agentName });
+    },
+    [workspaceAdmission, workspaceId],
+  );
+  const openRestoreBatchUndo = useCallback(
+    (correlationId: string) => {
+      if (workspaceAdmission.superseded || workspaceIdRef.current !== workspaceId) return;
+      setAgentRunUndoTarget({
+        workspaceId,
+        agentRunId: correlationId,
+        kind: "restore-batch",
+        agentName: null,
+      });
+    },
+    [workspaceAdmission, workspaceId],
+  );
   const [agentRunUndoSettles, setAgentRunUndoSettles] = useState(0);
   useEffect(() => {
     if (!agentRunUndoTarget) return;
@@ -8712,12 +8732,8 @@ function WorkspaceShell(props: {
             reportShellError("dohc could not refresh History.", error),
           )
         }
-        onUndoAgentRun={
-          canUndoAgentRun
-            ? (agentRunId, agentName) =>
-                setAgentRunUndoTarget({ workspaceId, agentRunId, agentName })
-            : undefined
-        }
+        onUndoAgentRun={canUndoAgentRun ? openAgentRunUndo : undefined}
+        onUndoRestoreBatch={canUndoAgentRun ? openRestoreBatchUndo : undefined}
         paused={historyPaused}
       />
     ) : engineHistoryReadState === "failed" && engineHistoryPolicyError ? (
@@ -11062,6 +11078,22 @@ function WorkspaceShell(props: {
                                       provenanceNotices={aboutNotices}
                                       onOpenMomentDiff={recordBody ? undefined : openMomentDiffTab}
                                       onOpenAboutSection={recordBody ? undefined : openAboutSection}
+                                      onUndoAgentRun={
+                                        !recordBody &&
+                                        canUndoAgentRun &&
+                                        !shareView &&
+                                        !isMountedSharePath(path)
+                                          ? openAgentRunUndo
+                                          : undefined
+                                      }
+                                      onUndoRestoreBatch={
+                                        !recordBody &&
+                                        canUndoAgentRun &&
+                                        !shareView &&
+                                        !isMountedSharePath(path)
+                                          ? openRestoreBatchUndo
+                                          : undefined
+                                      }
                                       online={
                                         syncStatus?.state !== "sync-failed" &&
                                         syncStatus?.state !== "not-connected"
@@ -11244,6 +11276,17 @@ function WorkspaceShell(props: {
                                                             : momentSteps.get(groupTab.momentId)
                                                         }
                                                         onOpenMoment={openMomentDiffTab}
+                                                        onUndoAgentRun={
+                                                          canUndoAgentRun
+                                                            ? openAgentRunUndo
+                                                            : undefined
+                                                        }
+                                                        onUndoRestoreBatch={
+                                                          canUndoAgentRun
+                                                            ? openRestoreBatchUndo
+                                                            : undefined
+                                                        }
+                                                        isPathReadOnly={isMountedSharePath}
                                                       />
                                                     )
                                                   );
@@ -12596,14 +12639,33 @@ function WorkspaceShell(props: {
                         agentRunUndoTarget.workspaceId === workspaceId &&
                         canUndoAgentRun ? (
                           <AgentRunUndoDialog
-                            key={`${agentRunUndoTarget.workspaceId}:${agentRunUndoTarget.agentRunId}`}
+                            key={`${agentRunUndoTarget.workspaceId}:${agentRunUndoTarget.kind}:${agentRunUndoTarget.agentRunId}`}
                             workspaceId={workspaceId}
                             agentRunId={agentRunUndoTarget.agentRunId}
+                            kind={agentRunUndoTarget.kind}
                             agentName={agentRunUndoTarget.agentName}
                             reviewPaths={agentRunUndoReviewPaths}
                             onBeforeRestore={beginLineageOperation}
+                            onPathsDeleted={(paths) => {
+                              for (const deletedPath of paths) closePathTabs(deletedPath);
+                            }}
                             onRestored={refreshAfterHistoryRestore}
-                            onSuccessNotice={showSuccessNotice}
+                            onSuccessNotice={(message, undo) =>
+                              showSuccessNotice(
+                                message,
+                                undo
+                                  ? () => {
+                                      if (
+                                        workspaceAdmission.superseded ||
+                                        workspaceIdRef.current !== workspaceId
+                                      )
+                                        return;
+                                      undo();
+                                    }
+                                  : undefined,
+                              )
+                            }
+                            onOpenRestoreBatch={openRestoreBatchUndo}
                             onError={(fallback, error, retry, identity) =>
                               reportShellError(fallback, error, retry, undefined, identity)
                             }

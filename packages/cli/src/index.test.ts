@@ -1781,3 +1781,72 @@ it.each([false, true])("requests Sharing refresh with JSON output %s", async (js
     json ? { schemaVersion: CLI_JSON_SCHEMA_VERSION, status: "paced" } : { status: "paced" },
   );
 });
+
+it("supports --restore-batch on agent-run-plan and undo-agent-run and prints Restore batch correlationId", async () => {
+  const planRequest = vi.fn(async () => ({
+    agentRunId: "restore-agent-run-abc",
+    agentName: null,
+    planToken: "tok-batch",
+    truncated: false,
+    scannedChanges: 2,
+    restorable: [
+      {
+        objectId: "obj-1",
+        path: "notes/recreated.md",
+        earliestMomentId: "r-1",
+        latestMomentId: "r-1",
+        momentCount: 1,
+        action: "delete",
+      },
+    ],
+    skipped: [],
+  }));
+  const planOut = await executeCli({
+    argv: ["history", "agent-run-plan", "restore-agent-run-abc", "--restore-batch"],
+    cwd: WORKSPACE,
+    env: {},
+    request: planRequest,
+  });
+  expect(planOut.exitCode).toBe(0);
+  expect(planRequest).toHaveBeenCalledWith({
+    protocolVersion: CLI_PROTOCOL_VERSION,
+    verb: "planUndoAgentRun",
+    args: {
+      cwd: WORKSPACE,
+      actor: "human",
+      agentRunId: "restore-agent-run-abc",
+      kind: "restore-batch",
+    },
+  });
+  expect(planOut.stdout).toContain("remove restored file");
+  expect(planOut.stdout).toContain("Plan token: tok-batch");
+
+  const undoRequest = vi.fn(async () => ({
+    ok: true,
+    agentRunId: "restore-agent-run-abc",
+    correlationId: "reverse-agent-run-undo-xyz",
+    truncated: false,
+    restored: [{ path: "notes/recreated.md", restored: "deleted", restoredMomentId: "r-2" }],
+    skipped: [],
+    failed: [],
+  }));
+  const undoOut = await executeCli({
+    argv: ["history", "undo-agent-run", "restore-agent-run-abc", "tok-batch", "--restore-batch"],
+    cwd: WORKSPACE,
+    env: {},
+    request: undoRequest,
+  });
+  expect(undoOut.exitCode).toBe(0);
+  expect(undoRequest).toHaveBeenCalledWith({
+    protocolVersion: CLI_PROTOCOL_VERSION,
+    verb: "undoAgentRun",
+    args: {
+      cwd: WORKSPACE,
+      actor: "agent",
+      agentRunId: "restore-agent-run-abc",
+      planToken: "tok-batch",
+      kind: "restore-batch",
+    },
+  });
+  expect(undoOut.stdout).toContain("Restore batch: reverse-agent-run-undo-xyz");
+});

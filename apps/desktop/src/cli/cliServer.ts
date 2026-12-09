@@ -7,7 +7,10 @@ import {
   MESSAGE_DELETE_FAILED,
   type GroupRuleLevel,
 } from "@dohc/security-contract/workspace-members";
-import type { UndoAgentRunResult } from "@dohc/workspace-contracts/agent-run-undo";
+import type {
+  AgentRunUndoKind,
+  UndoAgentRunResult,
+} from "@dohc/workspace-contracts/agent-run-undo";
 import type { HeldNoteChangeInput, HeldNoteChangeResult } from "@dohc/workspace-engine-client";
 import { ChatMessageWaiters } from "./chatMessageWaiters";
 import { signalChatWrite, subscribeChatWrites } from "../workspaces/chatWriteSignals";
@@ -690,6 +693,7 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
     agentRunId: string,
     planToken: string,
     origin: LiveDocumentEditOrigin,
+    kind?: AgentRunUndoKind,
   ) => Promise<UndoAgentRunResult>;
   heldNoteChange?: (input: HeldNoteChangeInput) => Promise<HeldNoteChangeResult>;
   retainedCopies?: CliRetainedCopiesPort;
@@ -3875,11 +3879,19 @@ const DECLARED_WRITERS: {
       return { ok: false as const, reason: "Agent run undo is unavailable." };
     }
     try {
-      const result = await context.agentRunUndo(
-        request.args.agentRunId,
-        request.args.planToken,
-        documentEditOrigin(context, options, undefined),
-      );
+      const result =
+        request.args.kind !== undefined
+          ? await context.agentRunUndo(
+              request.args.agentRunId,
+              request.args.planToken,
+              documentEditOrigin(context, options, undefined),
+              request.args.kind,
+            )
+          : await context.agentRunUndo(
+              request.args.agentRunId,
+              request.args.planToken,
+              documentEditOrigin(context, options, undefined),
+            );
       if (result.restored.length > 0) await notifyWrite(options, context);
       return { ok: true as const, ...result };
     } catch (error) {

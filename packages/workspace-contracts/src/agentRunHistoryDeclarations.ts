@@ -14,8 +14,14 @@ export const AGENT_RUN_HISTORY_DECLARATIONS = {
     cli: {
       verb: "planUndoAgentRun",
       command: ["history", "agent-run-plan"],
-      summary: "List which files saved during an agent run can be safely undone.",
+      summary: "List which files saved during an agent run or restore batch can be safely undone.",
       operands: "<agent-run-id>",
+      flags: [
+        {
+          name: "--restore-batch",
+          text: "Plan reversing an earlier agent-run undo batch by its correlation ID.",
+        },
+      ],
       unavailable: "Agent run undo planning is unavailable.",
       example: ["run-1"],
     },
@@ -23,7 +29,7 @@ export const AGENT_RUN_HISTORY_DECLARATIONS = {
       tool: "dohc_plan_agent_run_undo",
       levels: ["owner"],
       description:
-        "Inspect which files saved during one agent run can be safely restored to before the run, and which files would be skipped because of later edits, renames, path collisions, live editing, or protection.",
+        'Inspect which files saved during one agent run (or one agent-run undo batch when kind is "restore-batch") can be safely restored to before it, and which files would be skipped because of later edits, renames, path collisions, live editing, or protection.',
     },
   },
 } as const satisfies OperationFamily;

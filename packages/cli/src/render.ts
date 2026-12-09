@@ -1,5 +1,8 @@
 import { directDisplayBody, directMessagePreview } from "@dohc/security-contract/direct-messages";
-import { AGENT_RUN_SCAN_MAX_PAGES } from "@dohc/workspace-contracts/agent-run-undo";
+import {
+  AGENT_RUN_SCAN_MAX_PAGES,
+  isReversibleRestoreBatchCorrelationId,
+} from "@dohc/workspace-contracts/agent-run-undo";
 import type { CliGrepContextMessage, CliGrepMatch, CliResultByVerb } from "./protocol";
 import { renderAuthorDisplayName } from "./chatIdentity";
 import {
@@ -1126,9 +1129,12 @@ function renderPlanUndoAgentRun(result: CliResultByVerb["planUndoAgentRun"]): st
     lines.push(
       `${counted(result.restorable.length, "file", "files")} can be undone · ${counted(result.skipped.length, "file", "files")} skipped`,
     );
+    const deleteLabel = isReversibleRestoreBatchCorrelationId(result.agentRunId)
+      ? "remove restored file"
+      : "remove created file";
     for (const item of result.restorable) {
       lines.push(
-        `  undo (${item.action === "delete" ? "remove created file" : "restore"}): ${lineSafe(item.path)}`,
+        `  undo (${item.action === "delete" ? deleteLabel : "restore"}): ${lineSafe(item.path)}`,
       );
     }
     for (const item of result.skipped) {
@@ -1163,6 +1169,9 @@ function renderUndoAgentRun(
   }
   for (const item of result.failed) {
     lines.push(`  failed: ${lineSafe(item.path)} (${lineSafe(item.detail)})`);
+  }
+  if (result.correlationId !== null) {
+    lines.push(`Restore batch: ${lineSafe(result.correlationId)}`);
   }
   return lines.join("\n");
 }

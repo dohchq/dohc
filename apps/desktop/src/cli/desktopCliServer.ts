@@ -1360,8 +1360,9 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                 return kept;
               },
             },
-            agentRunUndo: async (agentRunId, planToken, origin) => {
+            agentRunUndo: async (agentRunId, planToken, origin, kind) => {
               const result = await capture.undoAgentRun(agentRunId, agentWriteAuthor(origin), {
+                ...(kind ? { kind } : {}),
                 expectedPlanToken: planToken,
                 hasOtherWindow: () =>
                   dependencies.hasOpenWorkspaceWindow?.(workspace.workspaceId) ?? false,

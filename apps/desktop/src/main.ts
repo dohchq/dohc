@@ -8946,6 +8946,7 @@ const { startDesktopCliServer } = createDesktopCliServer({
         throw new Error("Only the original workspace can plan an agent run undo.");
       const { capture } = await requireEngineCapture(workspace.workspaceId, "History");
       return capture.planUndoAgentRun(input.agentRunId, {
+        ...(input.kind ? { kind: input.kind } : {}),
         hasOtherWindow: () => hasAnyWorkspaceWindowFor(workspace.workspaceId),
         resolveAgentName: (author) =>
           shownAgentName(author.agentName) ??
@@ -11020,8 +11021,15 @@ function registerIpcHandlers(): void {
       const { capture } = await requireEngineCapture(operation.workspace.workspaceId, "History");
       operation.assertCurrent();
       return capture.planUndoAgentRun(input.agentRunId, {
+        ...(input.kind ? { kind: input.kind } : {}),
         hasOtherWindow: () =>
           hasOtherWorkspaceWindowFor(event.sender, operation.workspace.workspaceId),
+        isClosableLiveSession: (path) =>
+          engineYDocSessionIpc.isCleanWindowSession(
+            event.sender,
+            operation.workspace.attachmentId,
+            path,
+          ),
         resolveAgentName: (author) =>
           shownAgentName(author.agentName) ??
           (author.onBehalfOf === localUserId()
@@ -11042,6 +11050,7 @@ function registerIpcHandlers(): void {
       const { capture } = await requireEngineCapture(operation.workspace.workspaceId, "History");
       operation.assertCurrent();
       const result = await capture.undoAgentRun(input.agentRunId, person, {
+        ...(input.kind ? { kind: input.kind } : {}),
         hasOtherWindow: () =>
           hasOtherWorkspaceWindowFor(event.sender, operation.workspace.workspaceId),
         expectedTargets: input.expectedTargets,

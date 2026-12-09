@@ -5,6 +5,19 @@ const PATH_STRING = z.string().min(1).max(2048);
 
 export const MAX_AGENT_RUN_UNDO_FILES = 1000;
 export const AGENT_RUN_SCAN_MAX_PAGES = 250;
+export const AGENT_RUN_UNDO_CORRELATION_PREFIX = "restore-agent-run-";
+export const REVERSE_AGENT_RUN_UNDO_CORRELATION_PREFIX = "reverse-agent-run-undo-";
+
+export function isReversibleRestoreBatchCorrelationId(correlationId: string | undefined): boolean {
+  return (
+    correlationId !== undefined &&
+    (correlationId.startsWith(AGENT_RUN_UNDO_CORRELATION_PREFIX) ||
+      correlationId.startsWith(REVERSE_AGENT_RUN_UNDO_CORRELATION_PREFIX))
+  );
+}
+
+export const AgentRunUndoKind = z.enum(["agent-run", "restore-batch"]);
+export type AgentRunUndoKind = z.infer<typeof AgentRunUndoKind>;
 
 export const AgentRunUndoPlanItem = z
   .object({
@@ -46,6 +59,7 @@ export type AgentRunUndoSkippedItem = z.infer<typeof AgentRunUndoSkippedItem>;
 export const PlanUndoAgentRunInput = z
   .object({
     agentRunId: OPAQUE_ID,
+    kind: AgentRunUndoKind.optional(),
   })
   .strict();
 export type PlanUndoAgentRunInput = z.infer<typeof PlanUndoAgentRunInput>;
@@ -78,6 +92,7 @@ export type UndoAgentRunTarget = z.infer<typeof UndoAgentRunTarget>;
 export const UndoAgentRunIpcInput = z
   .object({
     agentRunId: OPAQUE_ID,
+    kind: AgentRunUndoKind.optional(),
     expectedTargets: z.array(UndoAgentRunTarget).max(MAX_AGENT_RUN_UNDO_FILES),
     reviewPaths: z.array(PATH_STRING).max(MAX_AGENT_RUN_UNDO_FILES).optional(),
   })
@@ -87,6 +102,7 @@ export type UndoAgentRunIpcInput = z.infer<typeof UndoAgentRunIpcInput>;
 export const UndoAgentRunSocketInput = z
   .object({
     agentRunId: OPAQUE_ID,
+    kind: AgentRunUndoKind.optional(),
     planToken: OPAQUE_ID,
   })
   .strict();

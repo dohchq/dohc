@@ -8,6 +8,7 @@ import { loadStoredDrafts } from "../orphanedDraftStorage";
 import {
   disposeEngineDocLeasesForTests,
   SAVE_SLOW_MS,
+  withClosedCleanEngineDocSessions,
   withClosedEngineDocSession,
 } from "./engineDocLease";
 import { retainObservedEngineDocLease } from "./engineDocLeaseTestHarness";
@@ -163,6 +164,36 @@ it("closes the panes of the document a Stop names, at whatever path they opened 
   });
   expect(work).toHaveBeenCalledOnce();
   await waitFor(() => expect(harness.openCount()).toBe(2));
+});
+
+it("withClosedCleanEngineDocSessions closes clean leases, skips dirty ones, and respects shouldReopen", async () => {
+  retainDocument("notes/clean.md");
+  await waitFor(() => expect(retained.snapshot.outcome?.kind).toBe("bound"));
+  const cleanSessionId = harness.sessionId()!;
+  const work = vi.fn(async () => {
+    expect(harness.closed).toContain(cleanSessionId);
+  });
+  await act(async () => {
+    await withClosedCleanEngineDocSessions("ws-1", ["notes/clean.md"], work, () => false);
+  });
+  expect(work).toHaveBeenCalledOnce();
+  // shouldReopen returned false (deleted path), so no reopen happened.
+  expect(harness.openCount()).toBe(1);
+});
+
+it("withClosedCleanEngineDocSessions leaves a dirty lease open so main skips it", async () => {
+  retainDocument("notes/dirty.md");
+  await waitFor(() => expect(retained.snapshot.outcome?.kind).toBe("bound"));
+  const dirtySessionId = harness.sessionId()!;
+  act(() => editDocument());
+  const work = vi.fn(async () => {
+    expect(harness.closed).not.toContain(dirtySessionId);
+  });
+  await act(async () => {
+    await withClosedCleanEngineDocSessions("ws-1", ["notes/dirty.md"], work);
+  });
+  expect(work).toHaveBeenCalledOnce();
+  expect(harness.closed).not.toContain(dirtySessionId);
 });
 
 afterEach(async () => {

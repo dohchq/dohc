@@ -285,8 +285,88 @@ it("queries Access for the active versionId and re-reads when the viewed version
   expect((await screen.findByTestId("page-provenance-access")).textContent).toBe(
     "Anyone with the link can comment",
   );
-  expect(bridge.getObjectAccess).toHaveBeenLastCalledWith({
-    workspaceId: "workspace-1",
-    ref: { kind: "path", path: "docs/plan.md", versionId: "v-draft" },
+  await waitFor(() =>
+    expect(bridge.getObjectAccess).toHaveBeenLastCalledWith({
+      workspaceId: "workspace-1",
+      ref: { kind: "path", path: "docs/plan.md", versionId: "v-draft" },
+    }),
+  );
+});
+
+it("offers Undo run on agent-run moments and Undo restore on restore-batch moments, never on received shares", async () => {
+  stubBridge({
+    listEngineMoments: vi.fn().mockResolvedValue({
+      moments: [
+        {
+          id: "moment-agent",
+          versionId: "main",
+          path: "docs/plan.md",
+          recordedAtMs: Date.now() - 60_000,
+          operation: "write",
+          origin: "api",
+          momentOrder: 8,
+          agentAuthorName: "Rover",
+          authors: [{ kind: "agent", agentId: "rover", onBehalfOf: "user-1", agentRunId: "run-9" }],
+        },
+      ],
+      nextCursor: null,
+    }),
   });
+  const onUndoAgentRun = vi.fn();
+  const { rerender } = render(
+    <Strip
+      engineObjectId="object-1"
+      accessEnabled={false}
+      isActiveDocument
+      onUndoAgentRun={onUndoAgentRun}
+    />,
+  );
+  const undoBtn = await screen.findByTestId("page-provenance-undo-run");
+  fireEvent.click(undoBtn);
+  expect(onUndoAgentRun).toHaveBeenCalledWith("run-9", "Rover");
+
+  // Received shares must never expose undo even if a callback is supplied.
+  rerender(
+    <Strip
+      engineObjectId="object-1"
+      accessEnabled={false}
+      isActiveDocument
+      receivedShare
+      onUndoAgentRun={onUndoAgentRun}
+    />,
+  );
+  expect(screen.queryByTestId("page-provenance-undo-run")).toBeNull();
+  cleanup();
+
+  // Restore batch moment offers Undo restore…
+  stubBridge({
+    listEngineMoments: vi.fn().mockResolvedValue({
+      moments: [
+        {
+          id: "moment-restore",
+          versionId: "main",
+          path: "docs/plan.md",
+          recordedAtMs: Date.now() - 30_000,
+          operation: "write",
+          origin: "restore",
+          correlationId: "restore-agent-run-abc",
+          momentOrder: 9,
+          personAuthorName: "You",
+        },
+      ],
+      nextCursor: null,
+    }),
+  });
+  const onUndoRestoreBatch = vi.fn();
+  render(
+    <Strip
+      engineObjectId="object-1"
+      accessEnabled={false}
+      isActiveDocument
+      onUndoRestoreBatch={onUndoRestoreBatch}
+    />,
+  );
+  const reverseBtn = await screen.findByTestId("page-provenance-undo-restore-batch");
+  fireEvent.click(reverseBtn);
+  expect(onUndoRestoreBatch).toHaveBeenCalledWith("restore-agent-run-abc");
 });

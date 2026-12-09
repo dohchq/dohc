@@ -334,4 +334,144 @@ describe("AgentRunUndoDialog", () => {
     const stale = await screen.findByTestId("agent-run-undo-stale");
     expect(stale.textContent).toBe("No files were undone. Review the skipped files below.");
   });
+
+  it("offers a visible reverse path via toast undo on success and via button on partial failure", async () => {
+    planUndoAgentRun.mockResolvedValueOnce({
+      agentRunId: "run-1",
+      agentName: "Rover",
+      planToken: "plan-token-8",
+      truncated: false,
+      scannedChanges: 2,
+      restorable: [
+        {
+          objectId: "obj-a",
+          path: "notes/a.md",
+          earliestMomentId: "m-1",
+          latestMomentId: "m-1",
+          momentCount: 1,
+          action: "restore",
+        },
+      ],
+      skipped: [],
+    } satisfies PlanUndoAgentRunResult);
+    undoAgentRun.mockResolvedValueOnce({
+      agentRunId: "run-1",
+      correlationId: "restore-agent-run-toast",
+      truncated: false,
+      restored: [{ path: "notes/a.md", restored: "text", restoredMomentId: "r-1" }],
+      skipped: [],
+      failed: [],
+    } satisfies UndoAgentRunResult);
+
+    const onOpenRestoreBatch = vi.fn();
+    const props = renderDialog({ onOpenRestoreBatch });
+    fireEvent.click(await screen.findByTestId("agent-run-undo-confirm"));
+
+    await waitFor(() => expect(props.onSuccessNotice).toHaveBeenCalledTimes(1));
+    const [notice, undoCb] = vi.mocked(props.onSuccessNotice).mock.calls[0]!;
+    expect(notice).toBe("Undid 1 file.");
+    expect(typeof undoCb).toBe("function");
+    undoCb!();
+    expect(onOpenRestoreBatch).toHaveBeenCalledWith("restore-agent-run-toast");
+    cleanup();
+
+    // Partial rollback: dialog stays open with an explicit reverse button for restored files.
+    planUndoAgentRun.mockResolvedValueOnce({
+      agentRunId: "run-1",
+      agentName: "Rover",
+      planToken: "plan-token-9",
+      truncated: false,
+      scannedChanges: 2,
+      restorable: [
+        {
+          objectId: "obj-a",
+          path: "notes/a.md",
+          earliestMomentId: "m-1",
+          latestMomentId: "m-1",
+          momentCount: 1,
+          action: "restore",
+        },
+        {
+          objectId: "obj-b",
+          path: "notes/b.md",
+          earliestMomentId: "m-2",
+          latestMomentId: "m-2",
+          momentCount: 1,
+          action: "restore",
+        },
+      ],
+      skipped: [],
+    } satisfies PlanUndoAgentRunResult);
+    undoAgentRun.mockResolvedValueOnce({
+      agentRunId: "run-1",
+      correlationId: "restore-agent-run-partial",
+      truncated: false,
+      restored: [{ path: "notes/a.md", restored: "text", restoredMomentId: "r-1" }],
+      skipped: [],
+      failed: [{ path: "notes/b.md", detail: "File is locked." }],
+    } satisfies UndoAgentRunResult);
+
+    const onOpenRestoreBatchPartial = vi.fn();
+    renderDialog({ onOpenRestoreBatch: onOpenRestoreBatchPartial });
+    fireEvent.click(await screen.findByTestId("agent-run-undo-confirm"));
+    const reverseButton = await screen.findByTestId("agent-run-undo-partial-reverse");
+    expect(reverseButton.textContent).toBe("Undo 1 file…");
+    fireEvent.click(reverseButton);
+    expect(onOpenRestoreBatchPartial).toHaveBeenCalledWith("restore-agent-run-partial");
+  });
+
+  it("renders restore-batch mode copy, sends kind='restore-batch', and closes deleted tabs", async () => {
+    planUndoAgentRun.mockResolvedValueOnce({
+      agentRunId: "restore-agent-run-1",
+      agentName: null,
+      planToken: "plan-token-batch",
+      truncated: false,
+      scannedChanges: 1,
+      restorable: [
+        {
+          objectId: "obj-del",
+          path: "notes/recreated.md",
+          earliestMomentId: "r-1",
+          latestMomentId: "r-1",
+          momentCount: 1,
+          action: "delete",
+        },
+      ],
+      skipped: [],
+    } satisfies PlanUndoAgentRunResult);
+    undoAgentRun.mockResolvedValueOnce({
+      agentRunId: "restore-agent-run-1",
+      correlationId: "reverse-agent-run-undo-1",
+      truncated: false,
+      restored: [{ path: "notes/recreated.md", restored: "deleted", restoredMomentId: "r-2" }],
+      skipped: [],
+      failed: [],
+    } satisfies UndoAgentRunResult);
+
+    const onPathsDeleted = vi.fn();
+    renderDialog({
+      agentRunId: "restore-agent-run-1",
+      kind: "restore-batch",
+      agentName: null,
+      onPathsDeleted,
+    });
+
+    await screen.findByTestId("agent-run-undo-confirm");
+    expect(planUndoAgentRun).toHaveBeenCalledWith({
+      workspaceId: "ws-1",
+      agentRunId: "restore-agent-run-1",
+      kind: "restore-batch",
+    });
+    expect(screen.getByRole("dialog").textContent).toContain("Undo restore");
+    expect(screen.getByRole("dialog").textContent).toContain("Remove restored file");
+
+    fireEvent.click(screen.getByTestId("agent-run-undo-confirm"));
+    await waitFor(() => expect(onPathsDeleted).toHaveBeenCalledWith(["notes/recreated.md"]));
+    expect(undoAgentRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentRunId: "restore-agent-run-1",
+        kind: "restore-batch",
+      }),
+    );
+  });
 });

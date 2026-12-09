@@ -1517,13 +1517,17 @@ const HISTORY_VERBS = {
       return { verb: "moment", id, side: input.flags.has("--before") ? "before" : "after" };
     },
   },
-  "undo-agent-run": declaredWrite("undoAgentRun", ({ operands }) => {
+  "undo-agent-run": declaredWrite("undoAgentRun", ({ operands, flags }) => {
     const [agentRunId, planToken, ...extra] = operands;
     if (!agentRunId) fail("history undo-agent-run requires an agent run id");
     if (!planToken)
       fail("history undo-agent-run requires a plan token from history agent-run-plan");
     noExtraArgs(extra, "history undo-agent-run");
-    return { agentRunId, planToken };
+    return {
+      agentRunId,
+      planToken,
+      ...(flags.has("--restore-batch") ? { kind: "restore-batch" as const } : {}),
+    };
   }),
 } satisfies Record<string, CliVerbSpec>;
 
@@ -2677,7 +2681,10 @@ const DECLARED_PARSERS: {
     const [agentRunId, ...extra] = input.operands;
     if (!agentRunId) fail(`${command} requires an agent run id`);
     noExtraArgs(extra, command);
-    return PlanUndoAgentRunInput.parse({ agentRunId });
+    return PlanUndoAgentRunInput.parse({
+      agentRunId,
+      ...(input.flags.has("--restore-batch") ? { kind: "restore-batch" as const } : {}),
+    });
   },
   outsideChanges: (input, command) => {
     noExtraArgs(input.operands, command);

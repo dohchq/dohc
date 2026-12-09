@@ -268,6 +268,8 @@ interface EngineYDocIpcOwnedSession {
   // Sends an update that did not come from this editor to its Y.Doc.
   show(update: Uint8Array): void;
   markDeleted(): void;
+  noteEditReceived(seq: number): void;
+  isClean(): boolean;
   close: WorkspaceEngineYDocProviderSession["close"];
 }
 
@@ -803,6 +805,9 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
       openSession: async (signals) => {
         const saveSeq = createEngineYDocSaveSeqState();
         let lastEvent: SessionEvent | null = null;
+        let lastSaveState: EngineYDocSaveStateName | null = null;
+        let confirmedSavedSeq = 0;
+        let highestReceivedSeq = 0;
         let currentReadOnlyCause: ReadOnlyTransitionCause = "reconnecting";
         let pendingShare = false;
         const emit = (event: SessionEvent): void => {
@@ -845,6 +850,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
             },
             onOwnerEditQueued: () => this.#onOwnerEdit?.(workspace.workspaceId),
             onEditRefused: (requestId, message, paused) => {
+              lastSaveState = "error";
               if (paused) this.#onLiveEditsPaused?.(workspace.workspaceId, canonicalPath);
               publish(() =>
                 emit({
@@ -860,6 +866,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
               );
             },
             onSaveState: (state, token, event, authorCapacity, readOnlyCause, failure, secret) => {
+              lastSaveState = state;
               if (state === "read-only") currentReadOnlyCause = readOnlyCause ?? "reconnecting";
               if (
                 !shared &&
@@ -875,6 +882,9 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
                   : event === "outcome"
                     ? noteSettleOutcome(saveSeq, token)
                     : 0;
+              if (event === "outcome" && (state === "saved" || state === "saved-to-host")) {
+                if (seq > confirmedSavedSeq) confirmedSavedSeq = seq;
+              }
               // A settle that could not write the file. The reason check is
               // one or two access calls, made only on a failure, so the notice
               // can name it.
@@ -904,6 +914,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
             },
             onLineageReplaced: (update, recoveredPaths, head) => {
               lastEvent = null;
+              lastSaveState = "settling";
               publish(() =>
                 signals.replaceLineage({
                   update,
@@ -928,6 +939,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
               );
             },
             onChangedOutside: (unsaved) => {
+              lastSaveState = unsaved ? "changed-on-disk" : "saved";
               publish(() =>
                 emit({
                   state: unsaved ? "changed-on-disk" : "saved",
@@ -970,8 +982,25 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
           show: (update) => publish(() => signals.remoteUpdate({ update })),
           markDeleted() {
             owned.deleted = true;
+            lastSaveState = "deleted";
             owned.emit({ state: "deleted", seq: owned.saveSeq.dirtySeq });
           },
+          noteEditReceived(seq: number) {
+            if (seq > highestReceivedSeq) highestReceivedSeq = seq;
+          },
+          isClean: () =>
+            !owned.deleted &&
+            !owned.objectChanged &&
+            owned.ownerHandoff === undefined &&
+            !shared &&
+            owned.provider.ownerBound !== true &&
+            !pendingShare &&
+            owned.saveSeq.inFlight.size === 0 &&
+            owned.saveSeq.dirtySeq === confirmedSavedSeq &&
+            highestReceivedSeq <= confirmedSavedSeq &&
+            (lastSaveState === null ||
+              lastSaveState === "saved" ||
+              lastSaveState === "saved-to-host"),
           close: (options) => {
             owned.ownerHandoff?.fail(new Error("Owner session closed."));
             owned.ownerHandoff?.finish();
@@ -1222,6 +1251,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
           lineageClaimId != null &&
           this.#livePaused?.(owned.workspace.workspaceId, { objectId, lineageClaimId }) === true;
         try {
+          owned.noteEditReceived(input.seq);
           owned.provider.applyLocalUpdate(
             input.update,
             () => noteLocalEdit(owned.saveSeq, input.seq),
@@ -1684,6 +1714,17 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
       this.#isSharedView(owned.workspace) &&
       owned.provider.liveWritable?.() === true
     );
+  }
+
+  /** Whether this window owns a clean, unshared live session for `path` that it can safely close around a batch undo. */
+  isCleanWindowSession(sender: EngineYDocIpcSender, authorityId: symbol, path: string): boolean {
+    const rendererSession = this.#sessionFor(sender);
+    if (!rendererSession || !rendererSession.isCurrent()) return false;
+    const owned = this.#owner.documentSession(authorityId, path, {
+      sender,
+      generation: rendererSession.generation,
+    })?.session;
+    return owned !== undefined && owned.isClean();
   }
 
   async prepareOwnerHandoff(

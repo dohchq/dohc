@@ -30,6 +30,11 @@ import { useCallback, useId, useMemo, useState, type CSSProperties, type ReactNo
 import { LegendList } from "@legendapp/list/react";
 import { isCaptureRecoveryOrigin } from "@dohc/workspace-contracts/engine";
 import {
+  AGENT_RUN_UNDO_CORRELATION_PREFIX,
+  REVERSE_AGENT_RUN_UNDO_CORRELATION_PREFIX,
+  isReversibleRestoreBatchCorrelationId,
+} from "@dohc/workspace-contracts/agent-run-undo";
+import {
   HISTORY_MAX_SOURCES,
   type EngineMomentRecord,
   type SyncStatusResult,
@@ -146,8 +151,17 @@ export function engineMomentSummary(
   > &
     Partial<Pick<EngineMomentRecord, "origin" | "correlationId">>,
 ): string {
-  if (moment.origin === "restore" && moment.correlationId?.startsWith("restore-agent-run-")) {
+  if (
+    moment.origin === "restore" &&
+    moment.correlationId?.startsWith(AGENT_RUN_UNDO_CORRELATION_PREFIX)
+  ) {
     return "Undid agent run";
+  }
+  if (
+    moment.origin === "restore" &&
+    moment.correlationId?.startsWith(REVERSE_AGENT_RUN_UNDO_CORRELATION_PREFIX)
+  ) {
+    return "Undid restore";
   }
   if (moment.summary) return writtenSummary(moment.summary, moment.path);
   if (moment.operation === "rename") return `Renamed to ${fileDisplayName(moment.path)}`;
@@ -312,11 +326,22 @@ function soleAuthorKey(moment: EngineMomentRecord): string | undefined {
   return author.kind === "human" ? `human:${author.humanId}` : undefined;
 }
 
-function soleAgentRunId(moment: EngineMomentRecord): string | undefined {
+export function soleAgentRunId(
+  moment: Pick<EngineMomentRecord, "origin" | "authors">,
+): string | undefined {
   if (moment.origin === "restore" || isCaptureRecoveryOrigin(moment.origin)) return undefined;
   const [author, ...others] = moment.authors ?? [];
   if (author?.kind !== "agent" || others.length > 0) return undefined;
   return author.agentRunId;
+}
+
+export function reversibleRestoreBatchId(
+  moment: Pick<EngineMomentRecord, "origin" | "correlationId">,
+): string | undefined {
+  if (moment.origin !== "restore") return undefined;
+  return isReversibleRestoreBatchCorrelationId(moment.correlationId)
+    ? moment.correlationId
+    : undefined;
 }
 
 // An edit a run can hold. A restore and kept typing each keep a row of
@@ -452,8 +477,16 @@ export function groupTimeline(loaded: readonly TimelineEntry[]): TimelineItem[] 
       previous.group.agentRunId === runId
     ) {
       previous.group.moments.push(moment);
-      if (moment.origin === "restore" && moment.correlationId.startsWith("restore-agent-run-")) {
+      if (
+        moment.origin === "restore" &&
+        moment.correlationId.startsWith(AGENT_RUN_UNDO_CORRELATION_PREFIX)
+      ) {
         previous.group.summary = "Undid agent run";
+      } else if (
+        moment.origin === "restore" &&
+        moment.correlationId.startsWith(REVERSE_AGENT_RUN_UNDO_CORRELATION_PREFIX)
+      ) {
+        previous.group.summary = "Undid restore";
       } else if (previous.group.agentRunId !== undefined) {
         previous.group.summary = "Agent run";
       }
@@ -509,9 +542,13 @@ export function groupTimeline(loaded: readonly TimelineEntry[]): TimelineItem[] 
       continue;
     }
     const initialSummary =
-      moment.origin === "restore" && moment.correlationId?.startsWith("restore-agent-run-")
+      moment.origin === "restore" &&
+      moment.correlationId?.startsWith(AGENT_RUN_UNDO_CORRELATION_PREFIX)
         ? "Undid agent run"
-        : engineMomentSummary(moment);
+        : moment.origin === "restore" &&
+            moment.correlationId?.startsWith(REVERSE_AGENT_RUN_UNDO_CORRELATION_PREFIX)
+          ? "Undid restore"
+          : engineMomentSummary(moment);
     items.push({
       kind: "files",
       key: moment.id,
@@ -1192,6 +1229,7 @@ function RunRow(props: {
   openMomentId: string | null;
   onOpenMoment: (momentId: string, filePath: string) => void;
   onUndoAgentRun?: (agentRunId: string, agentName: string | null) => void;
+  onUndoRestoreBatch?: (correlationId: string) => void;
 }) {
   const [newest, ...earlier] = props.group.moments;
   const holdsOpen = !props.expanded && earlier.some((moment) => moment.id === props.openMomentId);
@@ -1259,6 +1297,7 @@ function GroupRow(props: {
   openMomentId: string | null;
   onOpenMoment: (momentId: string, filePath: string) => void;
   onUndoAgentRun?: (agentRunId: string, agentName: string | null) => void;
+  onUndoRestoreBatch?: (correlationId: string) => void;
 }) {
   const { group } = props;
   const { expanded } = props;
@@ -1361,6 +1400,20 @@ function GroupRow(props: {
               >
                 <RotateCcw size={12} strokeWidth={1.9} aria-hidden />
                 Undo run…
+              </SecondaryButton>
+            </div>
+          ) : group.correlationId !== undefined &&
+            group.moments[0] !== undefined &&
+            reversibleRestoreBatchId(group.moments[0]) !== undefined &&
+            props.onUndoRestoreBatch ? (
+            <div className="flex items-center px-2 py-1">
+              <SecondaryButton
+                size="row"
+                data-testid="engine-moment-undo-restore-batch"
+                onClick={() => props.onUndoRestoreBatch!(group.correlationId!)}
+              >
+                <RotateCcw size={12} strokeWidth={1.9} aria-hidden />
+                Undo restore batch…
               </SecondaryButton>
             </div>
           ) : null}
@@ -1588,6 +1641,7 @@ export function EngineHistoryView(props: {
   collections?: HistoryCollections;
   onRetry?: () => void;
   onUndoAgentRun?: (agentRunId: string, agentName: string | null) => void;
+  onUndoRestoreBatch?: (correlationId: string) => void;
   // History stopped recording, so this page may be missing changes.
   paused?: boolean;
 }) {
@@ -1664,6 +1718,7 @@ export function EngineHistoryView(props: {
       listItemCount,
       onOpenMoment: props.onOpenMoment,
       onUndoAgentRun: props.onUndoAgentRun,
+      onUndoRestoreBatch: props.onUndoRestoreBatch,
       collections,
       openMomentId,
       moreKey,
@@ -1675,6 +1730,7 @@ export function EngineHistoryView(props: {
       listItemCount,
       props.onOpenMoment,
       props.onUndoAgentRun,
+      props.onUndoRestoreBatch,
       collections,
       openMomentId,
       moreKey,
@@ -1888,6 +1944,7 @@ export function EngineHistoryView(props: {
                       openMomentId={openMomentId}
                       onOpenMoment={props.onOpenMoment}
                       onUndoAgentRun={props.onUndoAgentRun}
+                      onUndoRestoreBatch={props.onUndoRestoreBatch}
                     />
                   )
                 ) : (

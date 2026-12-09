@@ -1,4 +1,12 @@
-import { ChevronDown, ChevronUp, FileArchive, FileText, Lock, TriangleAlert } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronUp,
+  FileArchive,
+  FileText,
+  Lock,
+  RotateCcw,
+  TriangleAlert,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isCaptureRecoveryOrigin } from "@dohc/workspace-contracts/engine";
 import type {
@@ -25,7 +33,10 @@ import {
   MomentAuthor,
   MomentName,
   OriginMark,
+  engineMomentAuthorName,
   fileMomentSummary,
+  reversibleRestoreBatchId,
+  soleAgentRunId,
   type MomentSteps,
 } from "./EngineHistory";
 import { formatChatTime } from "../time";
@@ -131,6 +142,9 @@ export function EngineMomentDiffPage({
   onRestoreRequestTaken,
   steps,
   onOpenMoment,
+  onUndoAgentRun,
+  onUndoRestoreBatch,
+  isPathReadOnly,
 }: {
   workspaceId: string;
   tabPath: string;
@@ -173,6 +187,9 @@ export function EngineMomentDiffPage({
   // the page opens in its place with its arrows or [ and ].
   steps?: MomentSteps | undefined;
   onOpenMoment?: (momentId: string, filePath: string) => void;
+  onUndoAgentRun?: ((agentRunId: string, agentName: string | null) => void) | undefined;
+  onUndoRestoreBatch?: ((correlationId: string) => void) | undefined;
+  isPathReadOnly?: ((path: string) => boolean) | undefined;
 }) {
   const momentId = useMemo(() => {
     const tab = parseTab(tabPath);
@@ -598,6 +615,19 @@ export function EngineMomentDiffPage({
     if (!canRestore || restoreBusy) return;
     await runRestore("restore", moment.id, moment.path, liveToken.current);
   };
+  const effectiveReadOnly = readOnly || (moment !== null && isPathReadOnly?.(moment.path) === true);
+  const agentRunId =
+    !effectiveReadOnly && moment !== null && !moment.syncRecordOnly && !undoMomentId
+      ? soleAgentRunId(moment)
+      : undefined;
+  const restoreBatchId =
+    !effectiveReadOnly &&
+    moment !== null &&
+    !moment.syncRecordOnly &&
+    !undoMomentId &&
+    agentRunId === undefined
+      ? reversibleRestoreBatchId(moment)
+      : undefined;
   const recordedAt = formatChatTime(moment.recordedAtMs);
   // What the change did; the title already names the file.
   // A bare "Edited" says nothing the page doesn't.
@@ -738,7 +768,30 @@ export function EngineMomentDiffPage({
               getText={() => keptTyping}
             />
           ) : null}
-          {readOnly || (unchanged && !undoMomentId) ? null : undoMomentId ? (
+          {agentRunId !== undefined && onUndoAgentRun ? (
+            <SecondaryButton
+              size="compact"
+              data-testid="engine-diff-undo-run"
+              disabled={restoreBusy}
+              onClick={() => onUndoAgentRun(agentRunId, engineMomentAuthorName(moment) ?? null)}
+              title="Preview and undo all safe file changes from this agent run"
+            >
+              <RotateCcw size={13} strokeWidth={1.9} aria-hidden />
+              Undo run…
+            </SecondaryButton>
+          ) : restoreBatchId !== undefined && onUndoRestoreBatch ? (
+            <SecondaryButton
+              size="compact"
+              data-testid="engine-diff-undo-restore-batch"
+              disabled={restoreBusy}
+              onClick={() => onUndoRestoreBatch(restoreBatchId)}
+              title="Preview and undo all safe file changes from this restore batch"
+            >
+              <RotateCcw size={13} strokeWidth={1.9} aria-hidden />
+              Undo restore batch…
+            </SecondaryButton>
+          ) : null}
+          {effectiveReadOnly || (unchanged && !undoMomentId) ? null : undoMomentId ? (
             <SecondaryButton
               ref={actionRef}
               size="compact"
