@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { lstat, realpath } from "node:fs/promises";
+import { join } from "node:path";
 import {
   app,
   BrowserWindow,
@@ -17,6 +19,7 @@ import {
   type AppViewResult,
 } from "../ipc/bridgeContract";
 import { CHANNELS } from "../ipc/channels";
+import { isInside } from "../security/pathContainment";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import {
   LocalAppNeedsApprovalError,
@@ -75,6 +78,23 @@ export function appFilePath(appRoot: string, path: string): string | null {
     return null;
   const joined = `${appRoot}/${path}`;
   return isShareablePath(joined) ? joined : null;
+}
+
+/** Whether a workspace path is a file inside the app's folder once links and junctions resolve. */
+export async function appFileInside(
+  rootPath: string,
+  appRoot: string,
+  path: string,
+): Promise<boolean> {
+  try {
+    const [folder, file] = await Promise.all([
+      realpath(join(rootPath, appRoot)),
+      realpath(join(rootPath, path)),
+    ]);
+    return isInside(folder, file) && (await lstat(file)).isFile();
+  } catch {
+    return false;
+  }
 }
 
 export function appViewLaunchUrl(raw: string): string | null {

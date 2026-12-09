@@ -303,7 +303,7 @@ fn connected_reader_reads_its_chat_its_mentions_and_threads_it_posted_in() {
 }
 
 #[test]
-fn an_apps_message_asks_only_the_agent_whose_chat_it_is_in() {
+fn an_apps_message_asks_no_agent_that_reads_its_own_requests() {
     let (_scratch, mut store) = open_store();
     let mut chats = LinkedChatStore::new(&mut store);
     agent_chats(&mut chats);
@@ -328,8 +328,8 @@ fn an_apps_message_asks_only_the_agent_whose_chat_it_is_in() {
 
     assert_eq!(
         requests_for(&chats, &terminal(&["ada"], false)),
-        ["dm-ask", "app-ask"],
-        "an app's mention of another agent, in its chat or a channel, does not ask it."
+        ["dm-ask"],
+        "an agent that reads its own requests never counts an app's message, in its chat or as a mention."
     );
 }
 

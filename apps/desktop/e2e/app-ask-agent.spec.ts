@@ -148,12 +148,13 @@ test("@app-ask-agent the window approves an app that messages the agent, and its
     await page.keyboard.press("Escape");
     await page.keyboard.press("Escape");
 
-    await pressApp(page, electronApp, id, "#file");
-    await expect.poll(answer).toBe("true");
-    await expect(page.getByTestId(editorTabTestId("island/notes.md"))).toBeVisible();
+    // A path out of the folder opens nothing, and doesn't keep the next press waiting.
     await pressApp(page, electronApp, id, "#outside");
     await expect.poll(answer).toBe("false");
     await expect(page.getByTestId(editorTabTestId("secret.md"))).toHaveCount(0);
+    await pressApp(page, electronApp, id, "#file");
+    await expect.poll(answer).toBe("true");
+    await expect(page.getByTestId(editorTabTestId("island/notes.md"))).toBeVisible();
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);

@@ -224,6 +224,11 @@ export function createActorPresentationRequest(
     const { key } = chatActorForPresentation(message, issuer);
     const workspaceId = input.readWorkspace()?.workspaceId;
     if (workspaceId === undefined) throw new Error("Chat workspace closed.");
+    // An app writes under its owner's key, but its message is the app's: never you, nor your colour.
+    if (message.origin === "app") {
+      const app = JSON.stringify(["app", message.author.displayName]);
+      return { group: groupFor(workspaceId, app, false), hue: null, self: false };
+    }
     // A share serves no run id, so an agent post that came through one could be a run's or a
     // connected agent's. This device's own posts keep the key it wrote, and a personal
     // agent's post keeps the id only the relay writes.

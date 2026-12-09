@@ -2738,9 +2738,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
     return [...inChat, ...mentioned, ...replies].filter(
       (message) =>
         message.author.kind === "human" &&
-        (message.origin === undefined ||
-          (message.origin === "app" &&
-            chats.has(state.threads.get(message.threadId)?.channelId ?? ""))) &&
+        message.origin === undefined &&
         (message.authorUserId === undefined
           ? reader.unattributedCounts
           : reader.requesters.includes(message.authorUserId)),

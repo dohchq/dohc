@@ -1,4 +1,7 @@
 import { EventEmitter } from "node:events";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("electron", async () => {
   const { EventEmitter } = await import("node:events");
@@ -14,6 +17,7 @@ import { CHANNELS } from "../ipc/channels";
 import { registerOperations } from "../ipc/operationTable";
 import { LocalAppNeedsApprovalError, type AppLaunchActions } from "../workspaces/localAppLaunch";
 import {
+  appFileInside,
   appFilePath,
   appViewPartition,
   installAppViewEmbedder,
@@ -428,6 +432,20 @@ it("asks the agent on one click, Enter or Space in a focused app, never on an ar
     [CHANNELS.appViewEvent, { kind: "app-agent-setup", viewId: "one", agentId: "codex" }],
     [CHANNELS.appViewEvent, { kind: "app-agent-setup", viewId: "one" }],
   ]);
+});
+
+it("refuses a file reached through a junction out of the app's folder", async () => {
+  const root = await mkdtemp(join(tmpdir(), "dohc-app-file-"));
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "island", "notes"), { recursive: true });
+  await mkdir(join(root, "private"));
+  await writeFile(join(root, "island", "notes", "day-1.md"), "# Day 1\n");
+  await writeFile(join(root, "private", "secret.md"), "# Not the app's\n");
+  await symlink(join(root, "private"), join(root, "island", "out"), "junction");
+  expect(await appFileInside(root, "island", "island/notes/day-1.md")).toBe(true);
+  expect(await appFileInside(root, "island", "island/out/secret.md")).toBe(false);
+  expect(await appFileInside(root, "island", "island/notes")).toBe(false);
+  expect(await appFileInside(root, "island", "island/missing.md")).toBe(false);
 });
 
 it("opens only a file inside the app's own folder", async () => {

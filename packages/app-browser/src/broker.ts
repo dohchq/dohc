@@ -548,13 +548,14 @@ export function attachAppCollectionBroker(
       emit({ kind: "started", id, op });
       if (hostActions?.openFile && activated && !openingCollection && now >= nextCollectionOpenAt) {
         openingCollection = true;
-        nextCollectionOpenAt = now + 1000;
         try {
           accepted = await hostActions.openFile({ path: body.path }, { activated });
         } catch {
         } finally {
           openingCollection = false;
         }
+        // A path that opens nothing doesn't keep the next press waiting.
+        if (accepted === true) nextCollectionOpenAt = Date.now() + 1000;
       }
       if (closed) return emit({ kind: "aborted", id, op });
       channel.port1.postMessage({ id, ok: true, value: accepted === true });

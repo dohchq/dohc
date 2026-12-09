@@ -1137,7 +1137,7 @@ export function deriveChatActorKey(input: {
                 { kind: "agent", claimedName: input.writer.agentId }
               : { kind: "human" },
         displayName: input.displayName,
-        origin: input.writer.via === "app" ? "renderer" : input.writer.via,
+        origin: input.writer.via,
       }).key,
     );
   } catch {

@@ -177,6 +177,26 @@ describe("chat presentation admission", () => {
     expect(await group(yours)).toBe(await group(written("default")));
     expect(await group(connected)).toBe(await group(written("dohc-mcp")));
   });
+  it("shows an app's message as the app's, apart from its owner and from other apps", async () => {
+    const r = request();
+    const owner = await r.present(local("human"), "t");
+    const app = (displayName: string, written = true) =>
+      r.present(
+        {
+          ...(written ? local("human") : message()),
+          author: { kind: "human", displayName },
+          origin: "app",
+        },
+        "t",
+      );
+    const island = await app("workshop-island");
+    expect(owner.self).toBe(true);
+    expect(island).toMatchObject({ self: false, hue: null });
+    expect(island.group).not.toBe(owner.group);
+    // The same app's message from another of the owner's devices joins it.
+    expect((await app("workshop-island", false)).group).toBe(island.group);
+    expect((await app("garden")).group).not.toBe(island.group);
+  });
   it("marks a connected agent's post and edit, and no run's post that names itself Claude", async () => {
     const r = request();
     const written = (claimedName: string) =>

@@ -580,6 +580,23 @@ it("asks the agent only from a dohc tab that offers it, after a click, one messa
   expect(ask.mock.calls).toEqual([[undefined], ["Tock is stuck.\nHelp?"], [undefined], ["slow"]]);
 });
 
+it("waits 10 s only after a message is sent, not after setup or a failed send", async () => {
+  const ask = vi
+    .fn<(text: string | undefined) => Promise<"setup" | "sent">>()
+    .mockRejectedValueOnce(new Error("The chat closed."))
+    .mockResolvedValueOnce("setup")
+    .mockResolvedValue("sent");
+  const f = await fixture(true, { beginAskAgent: () => ask });
+  const { proof } = await f.open();
+  const activated = { "x-dohc-app-proof": proof, "x-dohc-app-activated": "1" };
+  const answer = async (text: string) => (await f.post("/ask-agent", { text }, activated)).json();
+  expect(await answer("Tock is stuck.")).toBe("unavailable");
+  expect(await answer("Tock is stuck.")).toBe("setup");
+  expect(await answer("Tock is stuck.")).toBe("sent");
+  expect(await answer("again")).toBe("busy");
+  expect(ask).toHaveBeenCalledTimes(3);
+});
+
 it("opens a file only from a dohc tab that offers it, after a click", async () => {
   const open = vi.fn(async (path: string) => path === "notes.md");
   const f = await fixture(true, { beginOpenFile: () => open });
@@ -588,9 +605,11 @@ it("opens a file only from a dohc tab that offers it, after a click", async () =
   expect(await (await f.post("/open-file", { path: "notes.md" }, headers)).json()).toBe(false);
   expect(open).not.toHaveBeenCalled();
   const activated = { ...headers, "x-dohc-app-activated": "1" };
+  // A path that opens nothing doesn't keep the next press waiting.
+  expect(await (await f.post("/open-file", { path: "gone.md" }, activated)).json()).toBe(false);
   expect(await (await f.post("/open-file", { path: "notes.md" }, activated)).json()).toBe(true);
   expect(await (await f.post("/open-file", { path: "notes.md" }, activated)).json()).toBe(false);
-  expect(open).toHaveBeenCalledExactlyOnceWith("notes.md");
+  expect(open.mock.calls).toEqual([["gone.md"], ["notes.md"]]);
 });
 
 it("passes the window a record an app asks to edit by its key, and refuses an ID no record has or a record with History", async () => {

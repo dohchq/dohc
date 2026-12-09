@@ -368,7 +368,7 @@ Only the owner approves such an app, in the dohc window. The CLI, MCP, and `dohc
 
 ## Opening a file from the app's folder
 
-`useApp().openFile?.({ path: "notes/day-1.md" })` opens a file from the app's own folder beside the app, after a click in the app. The path is relative to the app's folder. It returns false for a path outside it, including `..`, an absolute path, or a link that leads out, and outside a Main editor tab. It needs no entry in `app.publish.json`.
+`useApp().openFile?.({ path: "notes/day-1.md" })` opens a file from the app's own folder beside the app, after a click or key press in the app. The path is relative to the app's folder. It returns false for a path outside it, including `..`, an absolute path, or a link that leads out, and outside a Main editor tab. It needs no entry in `app.publish.json`.
 
 ## Sandbox limits, clipboard, printing, and fullscreen
 

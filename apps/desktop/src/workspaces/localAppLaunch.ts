@@ -674,12 +674,11 @@ export async function createLocalAppLaunchHost(options: {
                 return reply(response, 200, "busy");
               const ask = beginAskAgent();
               if (!ask) return reply(response, 200, "unavailable");
-              if (text !== undefined) {
-                asking = true;
-                nextAskAt = now + ASK_AGENT_COOLDOWN_MS;
-              }
+              if (text !== undefined) asking = true;
               try {
                 const result = await ask(text);
+                // Only a message sent starts the wait, so a press after setup isn't kept waiting.
+                if (result === "sent") nextAskAt = Date.now() + ASK_AGENT_COOLDOWN_MS;
                 current();
                 return reply(response, 200, result);
               } catch {
@@ -692,9 +691,7 @@ export async function createLocalAppLaunchHost(options: {
               if (!beginOpenFile) return reply(response, 404);
               if (request.headers["x-dohc-app-activated"] !== "1")
                 return reply(response, 200, false);
-              const now = Date.now();
-              if (now < nextOpenAt) return reply(response, 200, false);
-              nextOpenAt = now + OPEN_COLLECTION_COOLDOWN_MS;
+              if (Date.now() < nextOpenAt) return reply(response, 200, false);
               let opened = false;
               try {
                 const open = beginOpenFile();
@@ -702,6 +699,8 @@ export async function createLocalAppLaunchHost(options: {
                 if (open && exact(body, ["path"]) && typeof body.path === "string")
                   opened = await open(body.path);
               } catch {}
+              // A path that opens nothing doesn't keep the next press waiting.
+              if (opened === true) nextOpenAt = Date.now() + OPEN_COLLECTION_COOLDOWN_MS;
               return reply(response, 200, opened === true);
             }
             if (url.pathname === "/notice") {

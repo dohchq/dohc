@@ -842,11 +842,13 @@ other than line breaks.
 
 The message is written as a person's message under the app's name with origin `app`. It
 wakes only that agent, in the same local write, whatever names its text holds. An agent that
-reads its requests counts an app's message only in its own chat. The relay's wakes and its
-personal agent routes refuse any message with an origin, so an app's message reaches no
-other agent from another device.
+reads its own requests, such as one connected from a terminal or a forwarded agent thread,
+never counts an app's message. The relay's wakes and its personal agent routes refuse any
+message with an origin, so an app's message reaches no other agent, on this computer or
+another.
 
-`openFile` opens a file inside the app's folder beside the app, on the same press rules.
+`openFile` opens a file inside the app's folder beside the app, after a press in the focused
+app as `openCollection` needs: a click or any key but a modifier or Escape.
 Main refuses `..`, absolute paths, and any path whose resolved location leaves the folder.
 
 ## Incoming webhooks
