@@ -6,10 +6,6 @@ import { announceOverlayOpen } from "./overlayStack";
 import { useFocusReturn } from "./ui/focusReturn";
 import { isComposingKey } from "./ui/keys";
 
-function isEmojiText(value: string): boolean {
-  return isSingleEmoji(value, ICON_MAX_LENGTH);
-}
-
 function searchIconChoices(query: string): readonly string[] {
   const q = query.trim().toLowerCase();
   if (!q) return EMOJI_CHOICES;
@@ -217,7 +213,7 @@ export function IconPicker(props: {
             const trimmed = emojiInput.trim();
             if (event.key === "Enter" && !isComposingKey(event) && trimmed) {
               event.preventDefault();
-              if (isEmojiText(trimmed)) choose(trimmed);
+              if (isSingleEmoji(trimmed, ICON_MAX_LENGTH)) choose(trimmed);
               else if (iconChoices[0]) choose(iconChoices[0]);
             }
           }}

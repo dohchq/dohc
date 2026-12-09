@@ -564,36 +564,15 @@ export function parseDohcSiteConfig(json: string, path = "dohc.json"): ParsedDoh
   }
 
   if (parsed.summary !== undefined) {
-    if (typeof parsed.summary === "string") {
-      const cleaned = parsed.summary
-        .replace(/[\r\n\t\p{Zl}\p{Zp}]+/gu, " ")
-        .replace(HIDDEN_IN_NAMES, "")
-        .replace(/\s+/g, " ")
-        .trim();
-      if (cleaned === "") {
-        diagnostics.push(
-          diagnostic(
-            path,
-            "warning",
-            "invalid-summary",
-            "dohc.json summary must be a non-empty string.",
-          ),
-        );
-      } else if (cleaned.length > SITE_SUMMARY_MAX_LENGTH) {
-        const truncated = truncateUtf16Safe(cleaned, SITE_SUMMARY_MAX_LENGTH).trimEnd();
-        diagnostics.push(
-          diagnostic(
-            path,
-            "warning",
-            "summary-too-long",
-            `dohc.json summary is ${cleaned.length} characters, over the ${SITE_SUMMARY_MAX_LENGTH}-character limit, and was truncated.`,
-          ),
-        );
-        if (truncated !== "") config.summary = truncated;
-      } else {
-        config.summary = cleaned;
-      }
-    } else {
+    const cleaned =
+      typeof parsed.summary === "string"
+        ? parsed.summary
+            .replace(/[\r\n\t\p{Zl}\p{Zp}]+/gu, " ")
+            .replace(HIDDEN_IN_NAMES, "")
+            .replace(/\s+/g, " ")
+            .trim()
+        : "";
+    if (cleaned === "") {
       diagnostics.push(
         diagnostic(
           path,
@@ -602,6 +581,18 @@ export function parseDohcSiteConfig(json: string, path = "dohc.json"): ParsedDoh
           "dohc.json summary must be a non-empty string.",
         ),
       );
+    } else if (cleaned.length > SITE_SUMMARY_MAX_LENGTH) {
+      diagnostics.push(
+        diagnostic(
+          path,
+          "warning",
+          "summary-too-long",
+          `dohc.json summary is ${cleaned.length} characters, over the ${SITE_SUMMARY_MAX_LENGTH}-character limit, and was truncated.`,
+        ),
+      );
+      config.summary = truncateUtf16Safe(cleaned, SITE_SUMMARY_MAX_LENGTH).trimEnd();
+    } else {
+      config.summary = cleaned;
     }
   }
 

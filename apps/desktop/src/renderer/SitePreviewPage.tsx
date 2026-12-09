@@ -1098,7 +1098,7 @@ export function SitePreviewPage(props: {
               </span>
               <span
                 data-testid="site-preview-summary"
-                className="hidden min-w-0 shrink-[2] truncate text-[12px] text-subtle @[540px]:inline"
+                className="hidden min-w-0 flex-1 truncate text-[12px] text-subtle @[540px]:inline"
               >
                 {site.summary}
               </span>
