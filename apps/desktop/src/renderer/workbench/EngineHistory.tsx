@@ -22,6 +22,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { EmptyState, SecondaryButton } from "../ui/controls";
+import { middleClick } from "../ui/middleClick";
 import { EMPTY_ART } from "./EmptyArt";
 import { NameLine } from "../ui/NameLine";
 import { ObjectGlyph } from "../ui/KindGlyph";
@@ -1091,6 +1092,7 @@ export function HistoryRow(props: {
     title: `Open diff for ${moment.path}`,
     "aria-label": `Open diff for ${moment.path}`,
     onClick: () => props.onOpen(moment.id, moment.path),
+    ...middleClick(() => props.onOpen(moment.id, moment.path)),
   } as const;
   const description = <HiddenWords id={descriptionId}>{momentDescription(moment)}</HiddenWords>;
   if (nested) {

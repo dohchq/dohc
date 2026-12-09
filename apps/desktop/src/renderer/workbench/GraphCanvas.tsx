@@ -3,6 +3,7 @@ import { Maximize2, Minus, Plus, type LucideIcon } from "lucide-react";
 import { cutText } from "@dohc/workspace-contracts/names";
 import { prefersReducedMotion } from "../reducedMotion";
 import { IconButton } from "../ui/controls";
+import { onMiddleAuxClick, onMiddleMouseDown, type OpenIn } from "../ui/middleClick";
 import {
   DEFAULT_FORCES,
   placeNodes,
@@ -239,7 +240,7 @@ function addShape(
 export type GraphRenderer = ReturnType<typeof createGraphRenderer>;
 
 type Callbacks = {
-  open(index: number): void;
+  open(index: number, openIn?: OpenIn): void;
   settled(): void;
 };
 
@@ -1346,6 +1347,12 @@ export function createGraphRenderer(
   };
   const onUp = (event: PointerEvent) => onPointerUp(event);
   const onCancel = (event: PointerEvent) => onPointerUp(event, true);
+  const openMiddle = onMiddleAuxClick((event: MouseEvent) => {
+    const { x, y } = local(event);
+    const index = hitTest(x, y);
+    if (index >= 0) callbacks.open(index, "tab");
+  });
+  canvas.addEventListener("auxclick", openMiddle);
   canvas.addEventListener("pointerdown", onPointerDown);
   canvas.addEventListener("pointermove", onPointerMove);
   canvas.addEventListener("pointerup", onUp);
@@ -1449,6 +1456,7 @@ export function createGraphRenderer(
       glowLayer = null;
       worker?.terminate();
       worker = null;
+      canvas.removeEventListener("auxclick", openMiddle);
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onUp);
@@ -1477,7 +1485,7 @@ export function GraphCanvas(props: {
   className: string;
   // Buttons for the keyboard's zoom and fit, for a mouse or a phone.
   controls?: boolean;
-  onOpen: (index: number) => void;
+  onOpen: (index: number, openIn?: OpenIn) => void;
   onFocusChange: (index: number) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1495,7 +1503,7 @@ export function GraphCanvas(props: {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const renderer = createGraphRenderer(canvas, props.surface, {
-      open: (index) => callbacks.current.onOpen(index),
+      open: (...args) => callbacks.current.onOpen(...args),
       settled: () => undefined,
     });
     rendererRef.current = renderer;
@@ -1639,6 +1647,7 @@ export function GraphCanvas(props: {
         aria-roledescription="graph"
         aria-label={props.label}
         aria-describedby={describedNode ? describedId : undefined}
+        onMouseDown={onMiddleMouseDown}
         onKeyDown={onKeyDown}
         onBlur={() => props.focusIndex >= 0 && props.onFocusChange(-1)}
         className={`block touch-none select-none ${props.className}`}

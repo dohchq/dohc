@@ -1,4 +1,3 @@
-import { activityPin } from "../src/testPins";
 import { DOCUMENT_END } from "./helpers/keys";
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
@@ -16,6 +15,7 @@ import {
   waitForFileObjectId,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
+  openSearchView,
 } from "./helpers/workspace";
 
 const SECRET_VALUE = "E2E_INDEX_SECRET_z9y8x7w6";
@@ -81,7 +81,7 @@ test("search finds file content and a chat message; .env.local content never sur
     await expect(page.getByTestId("linked-chat-title")).toContainText("Roadmap sync");
     await expect(page.getByTestId("linked-chat-message-body")).toContainText("quasar sync cadence");
 
-    await page.getByTestId(activityPin("search")).click();
+    await openSearchView(page);
     await expect(page.getByTestId("search-view")).toBeVisible();
 
     await page.getByTestId("search-input").fill("galaxy-brain");
@@ -155,7 +155,7 @@ test("a newly saved editor change is searchable before relaunch", async () => {
       )
       .toContain(sentinel);
 
-    await page.getByTestId(activityPin("search")).click();
+    await openSearchView(page);
     await expect(page.getByTestId("search-view")).toBeVisible();
     await page.getByTestId("search-input").fill(sentinel);
 
@@ -182,7 +182,7 @@ test("search excludes .env content from a workspace with no engine index yet", a
     const workspace = await openWorkspaceFromFirstRun(page, temp);
     await waitForWorkspaceFile(page, workspace.workspaceId, "docs/guide.md");
 
-    await page.getByTestId(activityPin("search")).click();
+    await openSearchView(page);
     await expect(page.getByTestId("search-view")).toBeVisible();
 
     await page.getByTestId("search-input").fill("plainly-findable-needle");
@@ -218,7 +218,7 @@ test("Match case, Whole word, Regex and file filters change an owned workspace's
     await waitForWorkspaceFile(page, workspaceId, "src/ticket.txt");
     await waitForFileObjectId(page, workspaceId, "src/ticket.txt");
 
-    await page.getByTestId(activityPin("search")).click();
+    await openSearchView(page);
     const input = page.getByTestId("search-input");
     const group = (path: string) =>
       page.locator(`[data-testid="search-result-group"][data-path="${path}"]`);

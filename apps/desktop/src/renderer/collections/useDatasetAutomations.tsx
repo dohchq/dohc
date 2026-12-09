@@ -38,6 +38,10 @@ export function useDatasetAutomations(props: {
   onOpenScheduleSettings: () => void;
   /** Opens the dialog that adds fields, such as a Button field; undefined where this person cannot. */
   onOpenFields?: () => void;
+  /** The page's side panel is out of sight, as while About shows. The button shows the panel again rather than closing it. */
+  suppressRightPanel?: boolean;
+  /** A person opened the panel, or showed it again: the host gives the right of the page back. */
+  onOpenRightPanel?: () => void;
 }): {
   /**
    * What the page's Automations button and menu row show and do. `close` asks
@@ -88,12 +92,18 @@ export function useDatasetAutomations(props: {
     found !== null && found !== "failed" && found.status === "found" ? found.collectionPath : null;
   const automations = useCollectionAutomations(workspaceId, collectionPath, onError);
   const [open, setOpen] = useState(false);
+  const openRightPanel = useRef(props.onOpenRightPanel);
+  openRightPanel.current = props.onOpenRightPanel;
+  const show = useCallback(() => {
+    setOpen(true);
+    openRightPanel.current?.();
+  }, []);
   const [start, setStart] = useState<{ automation: Automation; seq: number } | null>(null);
   const starts = useRef(0);
   const startWith = useCallback((automation: Automation) => {
     starts.current += 1;
     setStart({ automation, seq: starts.current });
-    setOpen(true);
+    show();
   }, []);
   const started = useCallback(() => setStart(null), []);
   const [closeAsk, setCloseAsk] = useState(0);
@@ -127,7 +137,14 @@ export function useDatasetAutomations(props: {
   const toggle = {
     open,
     count: automationCount(automations.file, table),
-    onToggle: () => (!open ? setOpen(true) : full ? setCloseAsk((ask) => ask + 1) : close()),
+    onToggle: () =>
+      !open
+        ? show()
+        : props.suppressRightPanel
+          ? openRightPanel.current?.()
+          : full
+            ? setCloseAsk((ask) => ask + 1)
+            : close(),
     close: (then: () => void) => {
       if (!open) return then();
       afterClose.current = then;

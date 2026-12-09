@@ -220,3 +220,97 @@ it("says only to select a file where nothing can be made and nothing is recent",
   expect(screen.getByTestId("start-surface").textContent).toBe("Select a file");
   expect(screen.queryByRole("button")).toBeNull();
 });
+
+describe("workspace home", () => {
+  const attention = { proposalCount: 0, conflictCount: 0, heldCount: 0 };
+
+  it("names the workspace and offers Share only to its owner", () => {
+    const onShare = vi.fn();
+    renderStart({ workspaceName: "Lisbon trip", onShare });
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Lisbon trip");
+    fireEvent.click(screen.getByRole("button", { name: "Share" }));
+    expect(onShare).toHaveBeenCalledOnce();
+    cleanup();
+
+    renderStart({
+      workspaceName: "Lisbon trip",
+      onShare,
+      shareBanner: { granter: "Ana", accessLabel: "Can edit" },
+    });
+    expect(screen.getByTestId("start-share-banner").textContent).toBe("Shared by Ana · Can edit");
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+  });
+
+  it.each([
+    [{ ended: true }, "Shared by Ana · Ended"],
+    [{ damaged: true, ended: true }, "Shared by Ana · Damaged"],
+  ])("says when a received share is %o", (state, text) => {
+    renderStart({
+      workspaceName: "Trip",
+      shareBanner: { granter: "Ana", accessLabel: "Can edit", ...state },
+    });
+    expect(screen.getByTestId("start-share-banner").textContent).toBe(text);
+  });
+
+  it("lists only what needs attention, each with its review action", () => {
+    const onReviewProposal = vi.fn();
+    const onReviewConflicts = vi.fn();
+    renderStart({
+      needsAttention: {
+        ...attention,
+        proposalCount: 1,
+        onReviewProposal,
+        conflictCount: 3,
+        onReviewConflicts,
+      },
+    });
+    const band = within(screen.getByRole("region", { name: "Needs attention" }));
+    expect(band.getAllByRole("listitem").map((row) => row.textContent)).toEqual([
+      "1 change proposalReview",
+      "3 sync conflictsReview conflicts",
+    ]);
+    fireEvent.click(band.getByRole("button", { name: "Review" }));
+    fireEvent.click(band.getByRole("button", { name: "Review conflicts" }));
+    expect(onReviewProposal).toHaveBeenCalledOnce();
+    expect(onReviewConflicts).toHaveBeenCalledOnce();
+  });
+
+  it("hides Needs attention when nothing does", () => {
+    renderStart({ needsAttention: attention });
+    expect(screen.queryByRole("region", { name: "Needs attention" })).toBeNull();
+  });
+
+  it("opens apps and Collections by click and middle click", () => {
+    const onOpen = vi.fn();
+    renderStart({
+      onOpen,
+      apps: [{ name: "Trip planner", tabPath: "tab://app/apps%2Ftrip" }],
+      collections: [{ name: "Budget", tabPath: "tab://collection/Budget" }],
+    });
+    const band = within(screen.getByRole("region", { name: "Apps and Collections" }));
+    const [app, collection] = band.getAllByRole("button");
+    expect(collection!.textContent).toBe("Budget");
+    fireEvent.click(app!);
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 1 });
+    fireEvent(collection!, down);
+    expect(down.defaultPrevented).toBe(true);
+    fireEvent(collection!, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    fireEvent(collection!, new MouseEvent("auxclick", { bubbles: true, button: 2 }));
+    expect(onOpen.mock.calls).toEqual([["tab://app/apps%2Ftrip"], ["tab://collection/Budget"]]);
+  });
+
+  it("opens a recent file by middle click", () => {
+    const { onOpen } = renderStart({ recent: ["a.md"] });
+    const row = within(screen.getByRole("region", { name: "Recent" })).getByRole("button");
+    const middle = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 });
+    fireEvent(row, middle);
+    expect(middle.defaultPrevented).toBe(true);
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith("a.md");
+  });
+
+  it("is absent without its data", () => {
+    renderStart();
+    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Apps and Collections" })).toBeNull();
+  });
+});

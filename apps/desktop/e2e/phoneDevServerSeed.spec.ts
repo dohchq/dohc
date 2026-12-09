@@ -1,4 +1,4 @@
-import { activityPin, settingsNavPin } from "../src/testPins";
+import { settingsNavPin } from "../src/testPins";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -9,9 +9,10 @@ import { openDesktopApproval, trustFixtureCa } from "./helpers/selfHostOnboardin
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  openExplorerHome,
   openWorkspaceFromFirstRun,
   type TempWorkspace,
+  openSettings,
+  openExplorerView,
 } from "./helpers/workspace";
 
 // The phone's server round seeds its workspace through this spec. It signs a desktop in to the server with the
@@ -197,7 +198,7 @@ test("@phone-dev-server seeds a synced workspace for the phone and holds it unti
       await writeFile(idPath, `${workspaceId}\n`, { flag: "wx", mode: 0o600 });
     else if (recordedId !== workspaceId)
       throw new Error("The fixture's workspace opened with an ID other than the one it recorded.");
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("cloud")).click();
     await page.getByTestId("settings-cloud-connect").click();
     await expect(page.getByTestId("cloud-sync-panel")).toBeVisible();
@@ -310,11 +311,10 @@ test("@phone-dev-server seeds a synced workspace for the phone and holds it unti
       await create.getByTestId("new-collection-create").click();
       await expect(create).toBeHidden();
     } else {
-      await openExplorerHome(page);
-      await page
-        .getByRole("region", { name: "Collections", exact: true })
-        .getByRole("button", { name: collectionName, exact: true })
-        .click();
+      await openExplorerView(page);
+      const row = page.getByRole("treeitem", { name: collectionName, exact: true });
+      await expect(row).toHaveAttribute("data-collection", "true");
+      await row.click();
     }
     await expect(collection).toHaveAttribute("aria-busy", "false");
     const names = await fieldCells(collection, "Name");

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { ReactElement, ReactNode } from "react";
+import { useState, type ReactElement, type ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -30,7 +30,9 @@ import type { DatasetDescription, DatasetOperation } from "@dohc/security-contra
 import type { FieldDefinition } from "@dohc/workspace-contracts";
 import { parseAutomationsFile, writeAutomationsFile } from "@dohc/workspace-contracts/automations";
 import { formulaProblems } from "@dohc/automation-executor/automation-plan";
+import { SidePanelHidden } from "./sidePanelHidden";
 import {
+  AutomationsNote,
   AutomationsPanel,
   resetKeptAutomationDraftsForTests,
   useCollectionAutomations,
@@ -371,6 +373,40 @@ afterEach(() => {
 });
 
 describe("the ⚡ panel", () => {
+  it("keeps its draft out of sight while its page hides the side panel, and shows it again as it was", async () => {
+    makeBridge({ status: "missing" });
+    function Hiding() {
+      const [hidden, setHidden] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setHidden((shown) => !shown)}>
+            About
+          </button>
+          <SidePanelHidden.Provider value={hidden}>
+            <Panel />
+            <AutomationsNote onClose={() => undefined} />
+          </SidePanelHidden.Provider>
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    render(<Hiding />);
+    await user.click(await screen.findByRole("button", { name: "New automation" }));
+    const name = screen.getByRole<HTMLInputElement>("textbox", { name: "Name" });
+    await user.clear(name);
+    await user.type(name, "Draft A");
+    const hidden = () =>
+      screen.getAllByTestId("collection-automations-panel").map((panel) => panel.hidden);
+    expect(hidden()).toEqual([false, false]);
+    await user.click(screen.getByRole("button", { name: "About" }));
+    expect(hidden()).toEqual([true, true]);
+    expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "About" }));
+    expect(hidden()).toEqual([false, false]);
+    expect(screen.getByRole("textbox", { name: "Name" })).toBe(name);
+    expect(name.value).toBe("Draft A");
+  });
+
   it("duplicates switched off beside the original, and deletes with an Undo that puts it back", async () => {
     const { written } = makeBridge(read([summary(stamp), summary(nudge)]));
     const onNotice = vi.fn();
@@ -1818,5 +1854,38 @@ describe("the builder", () => {
     );
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onStayed).toHaveBeenCalledTimes(1);
+  });
+
+  it("portals the unsaved-changes dialog outside a hidden panel so the user can still keep or discard it", async () => {
+    makeBridge(read([summary(stamp)]));
+    const onClose = vi.fn(),
+      onStayed = vi.fn();
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <SidePanelHidden value={false}>
+        <Panel onClose={onClose} onStayed={onStayed} />
+      </SidePanelHidden>,
+    );
+    await openBuilder(user);
+    await user.type(screen.getByRole("textbox", { name: "Name" }), "!");
+    rerender(
+      <SidePanelHidden value={true}>
+        <Panel onClose={onClose} onStayed={onStayed} closeAsk={1} />
+      </SidePanelHidden>,
+    );
+    const dialog = await screen.findByTestId("automation-unsaved");
+    expect(dialog.closest("[hidden]")).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Keep editing" }));
+    expect(onStayed).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    rerender(
+      <SidePanelHidden value={true}>
+        <Panel onClose={onClose} onStayed={onStayed} closeAsk={2} />
+      </SidePanelHidden>,
+    );
+    const secondDialog = await screen.findByTestId("automation-unsaved");
+    expect(secondDialog.closest("[hidden]")).toBeNull();
+    await user.click(within(secondDialog).getByRole("button", { name: "Discard" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

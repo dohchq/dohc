@@ -4,7 +4,7 @@ import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { sendCliRequest } from "@dohc/cli/client";
 import { CLI_PROTOCOL_VERSION } from "@dohc/cli/protocol";
-import { activityPin, settingsNavPin } from "../src/testPins";
+import { settingsNavPin } from "../src/testPins";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import { createRecord, fieldCells } from "./helpers/dataCollection";
 import { launchDesktopApp } from "./helpers/desktopApp";
@@ -13,11 +13,12 @@ import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  openExplorerHome,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
+  openSettings,
+  openExplorerView,
 } from "./helpers/workspace";
 
 // A syncing workspace's Collections live on its server, and this computer
@@ -52,11 +53,10 @@ test("@signed-out-copy a Collection reads read-only signed out, and goes when a 
     return desktop.page;
   };
   const openCollection = async (page: Page) => {
-    await openExplorerHome(page);
-    await page
-      .getByRole("region", { name: "Collections", exact: true })
-      .getByRole("button", { name: "Registrations", exact: true })
-      .click();
+    await openExplorerView(page);
+    const row = page.getByRole("treeitem", { name: "Registrations", exact: true });
+    await expect(row).toHaveAttribute("data-collection", "true");
+    await row.click();
     return page.getByRole("region", { name: "Registrations", exact: true });
   };
   const cli = (request: Record<string, unknown>) =>
@@ -171,7 +171,7 @@ test("@signed-out-copy a Collection reads read-only signed out, and goes when a 
       .toBeGreaterThan(0);
 
     // Disconnect, as a person does it.
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("cloud")).click();
     await page.getByTestId("cloud-disconnect").click();
     await expect(page.getByTestId("cloud-disconnect")).toHaveCount(0, { timeout: 30_000 });
@@ -204,7 +204,7 @@ test("@signed-out-copy a Collection reads read-only signed out, and goes when a 
         (await readdir(copies).catch(() => [])).filter((name) => keptFolders.includes(name)),
       )
       .toEqual([]);
-    await openExplorerHome(page);
+    await openExplorerView(page);
     await expect(page.getByText("Kept record")).toHaveCount(0);
     await expect(page.getByText(SIGNED_OUT)).toHaveCount(0);
   } finally {

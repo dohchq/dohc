@@ -29,6 +29,7 @@ import {
 import { KindGlyph, ObjectGlyph, type ObjectKind } from "../ui/KindGlyph";
 import { PeekCard } from "../ui/PeekCard";
 import { Ref } from "../ui/Ref";
+import type { OpenIn } from "../ui/middleClick";
 import { useReopenKey } from "../documentVersionKey";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useShownWorkspaceId, useWorkspaceSession } from "../workspace/workspaceSession";
@@ -60,7 +61,7 @@ export interface WorkReferenceLinks {
   view(reference: string): WorkReferenceView | undefined;
   want(reference: string): void;
   subscribe(listener: () => void): () => void;
-  open(reference: string): Promise<void>;
+  open(reference: string, openIn?: OpenIn): Promise<void>;
   openTarget(target: WorkReferenceOpen): boolean;
   describeOne(reference: string): Promise<WorkReferenceView | null>;
   isCollectionFolder(folder: string): boolean;
@@ -77,7 +78,7 @@ const UNAVAILABLE_FRESH_MS = 10_000;
 const BATCH = 64;
 
 export interface WorkReferenceHandlers {
-  open(target: WorkReferenceOpen): boolean | void;
+  open(target: WorkReferenceOpen, openIn?: OpenIn): boolean | void;
   failed(error: unknown, retry: () => void): void;
   isCollectionFolder?: (folder: string) => boolean;
 }
@@ -147,7 +148,7 @@ export function createWorkReferenceLinks(
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    async open(reference) {
+    async open(reference, ...openIn) {
       if (disposed) return;
       const ticket = ++latestOpen;
       let answer: WorkReferenceView[];
@@ -155,12 +156,12 @@ export function createWorkReferenceLinks(
         answer = await read([reference]);
       } catch (error) {
         if (!disposed && ticket === latestOpen)
-          handlers.failed(error, () => void links.open(reference));
+          handlers.failed(error, () => void links.open(reference, ...openIn));
         return;
       }
       const target = answer.find((view) => view.reference === reference)?.open;
       if (!disposed && ticket === latestOpen && target) {
-        const opened = handlers.open(target);
+        const opened = handlers.open(target, ...openIn);
         if (opened !== false && target.to === "data" && target.recordKey !== undefined) {
           requestTransactionalRecordFocus({
             workspaceId,
@@ -205,7 +206,7 @@ export function useWorkReferenceLinks(
       createWorkReferenceLinks(
         workspaceId,
         {
-          open: (target) => latest.current.open(target),
+          open: (...args) => latest.current.open(...args),
           failed: (error, retry) => latest.current.failed(error, retry),
           isCollectionFolder: (folder) => latest.current.isCollectionFolder?.(folder) ?? false,
         },
@@ -499,7 +500,10 @@ export function WorkRef(props: { reference: string; interactive: boolean; testId
     return () => clearInterval(timer);
   }, [links, props.reference, settled, view]);
   const testId = props.testId ? `${props.testId}-work-link` : undefined;
-  const onOpen = props.interactive && links ? () => void links.open(props.reference) : undefined;
+  const onOpen =
+    props.interactive && links
+      ? (...openIn: [OpenIn?]) => void links.open(props.reference, ...openIn)
+      : undefined;
   if (!view || view.kind === null) {
     return (
       <Ref

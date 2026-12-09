@@ -68,6 +68,8 @@ import {
   type SharedLocalDocument,
 } from "./sharedLocalDocument";
 import { documentVersionKey } from "./documentVersionKey";
+import { PageProvenanceStrip } from "./workbench/PageProvenanceStrip";
+import type { AboutNotices } from "./workbench/About";
 
 // Builds the privileged URL the dohc-file protocol serves bytes from. The
 // main process resolves <workspaceId> to a real workspace root and enforces
@@ -338,6 +340,9 @@ type FileInspectorProps = {
   // Threaded to the engine editor so a version switch re-binds it to the new
   // version's Y.Doc lineage. Distinct from refreshKey, which also bumps on
   // ordinary history growth (which must not reopen the live engine session).
+  // The active workspace version id (null on Main) so provenance Access reads
+  // ask about the viewed version rather than defaulting to Main.
+  versionId?: string | null;
   engineVersionKey?: number;
   // Signed-in collaboration for owner workspaces. Read-only shared views do
   // not open an engine session and never bind drawing presence.
@@ -358,6 +363,18 @@ type FileInspectorProps = {
   // The file is a record's body in the record panel, which draws the
   // record's name, buttons and fields: a document draws none of the three.
   recordBody?: boolean;
+  // A page's strip of its latest change, access and comments, shown once both opens are passed.
+  onOpenMomentDiff?: (momentId: string, path: string) => void;
+  onOpenAboutSection?: (section: "access" | "chats", path: string, groupId?: string) => void;
+  groupId?: string;
+  isActiveDocument?: boolean;
+  sharing?: boolean;
+  sharesRevision?: number;
+  provenanceNotices?: AboutNotices;
+  online?: boolean;
+  signedIn?: boolean;
+  historyEnabled?: boolean;
+  accessEnabled?: boolean;
 };
 
 function useRetainedLocalDocument(key: string): SharedLocalDocument {
@@ -1011,6 +1028,30 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             fileOpenStartMark={props.fileOpenStartMark ?? "file-open-start"}
             truncated={truncated}
             truncatedNotice={truncatedNotice}
+            provenanceStrip={
+              props.onOpenMomentDiff && props.onOpenAboutSection && !props.recordBody ? (
+                <PageProvenanceStrip
+                  workspaceId={props.workspaceId}
+                  path={props.path}
+                  versionId={props.versionId}
+                  engineObjectId={engine.objectId}
+                  historyEnabled={props.historyEnabled ?? false}
+                  accessEnabled={props.accessEnabled ?? false}
+                  online={props.online ?? false}
+                  signedIn={props.signedIn ?? false}
+                  receivedShare={props.receivedShare ?? false}
+                  refreshKey={props.refreshKey}
+                  sharing={props.sharing}
+                  sharesRevision={props.sharesRevision}
+                  isActiveDocument={props.isActiveDocument}
+                  notices={props.provenanceNotices}
+                  onOpenMomentDiff={props.onOpenMomentDiff}
+                  onOpenAboutSection={(section) =>
+                    props.onOpenAboutSection?.(section, props.path, props.groupId)
+                  }
+                />
+              ) : null
+            }
             scrollTarget={props.scrollTarget}
             headingTarget={props.headingTarget}
             iconRequest={props.iconRequest}

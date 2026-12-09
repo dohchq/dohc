@@ -1,4 +1,5 @@
 import { useFocusReturn, useFocusSurface } from "../ui/focusReturn";
+import { middleClick } from "../ui/middleClick";
 import { modalReturnTarget } from "../modalFocus";
 import { onOverlayOpen } from "../overlayStack";
 import { createPortal, flushSync } from "react-dom";
@@ -79,7 +80,6 @@ import {
   SYNC_UNCONFIRMED_ACCOUNT,
 } from "../cloudSyncWords";
 import { unjournalablePathMessages } from "../../workspaces/shareViewRecords";
-import { RailCountBadge } from "./ActivityBar";
 
 export type NoticeAction = {
   label: string;
@@ -392,6 +392,9 @@ function RowTitle(props: {
       data-notice-open=""
       data-testid={`${props.testId}-open-row`}
       aria-busy={props.busy || undefined}
+      {...middleClick((event: MouseEvent<HTMLButtonElement>) => {
+        if (!selecting(event.currentTarget)) props.onOpen?.();
+      })}
       onClick={(event) => {
         // Enter and Space click with no pointer, so a selection never stops them.
         if (event.detail === 0 || !selecting(event.currentTarget)) props.onOpen?.();
@@ -1102,8 +1105,8 @@ const sharingDeclinedKey = (workspaceId: string, declined: SharingDeclined): str
 // Corner hosts need room above the bell; rail hosts use the bottom-right corner.
 export type NoticeHostPlacement = "rail" | "corner";
 
-function inToastLayer(host: NoticeHostPlacement, stack: ReactElement): ReactNode {
-  return host === "corner" ? createPortal(stack, document.body) : stack;
+function inToastLayer(portal: boolean, stack: ReactElement): ReactNode {
+  return portal ? createPortal(stack, document.body) : stack;
 }
 
 // Toasts sit above every dialog and its scrim (z-30, warning z-50), so a
@@ -1539,6 +1542,8 @@ export function NoticeCenter(props: {
   // Where the surface above mounts this center. Defaults to the workbench's
   // activity bar.
   host?: NoticeHostPlacement;
+  // Marks an agent run in progress on the bell.
+  agentRunning?: boolean;
   syncStatus: SyncStatusResult | null;
   // Files in this workspace whose save failed. The title bar names them
   // ahead of a disconnected server.
@@ -1647,6 +1652,7 @@ export function NoticeCenter(props: {
   openRequest?: number;
 }) {
   const host: NoticeHostPlacement = props.host ?? "rail";
+  const portal = host !== "rail";
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (props.openRequest) setOpen(true);
@@ -2711,6 +2717,10 @@ export function NoticeCenter(props: {
       openRow(`local:${notice.id}`, (signal) => onOpenTarget(target, signal));
     };
   };
+  const openSentToast = () => {
+    hideSentToast?.();
+    if (sentToast) openSentNotice(sentToast.notice);
+  };
   const sentShownRows = sentNotices.slice(0, sentShown);
   const sentHidden = sentNotices.length - sentShownRows.length;
 
@@ -2719,7 +2729,7 @@ export function NoticeCenter(props: {
       {open
         ? null
         : inToastLayer(
-            host,
+            portal,
             <div
               ref={toastsRef}
               data-testid="notice-toasts"
@@ -2791,10 +2801,8 @@ export function NoticeCenter(props: {
                               <button
                                 type="button"
                                 data-testid="sent-notice-toast-open"
-                                onClick={() => {
-                                  hideSentToast?.();
-                                  openSentNotice(sentToast.notice);
-                                }}
+                                onClick={openSentToast}
+                                {...middleClick(openSentToast)}
                                 className={ACTION_CLASS}
                               >
                                 {isHeld(sentToast.notice) ? "Open note" : "Open"}
@@ -3030,7 +3038,7 @@ export function NoticeCenter(props: {
 
       {open
         ? inToastLayer(
-            host,
+            portal,
             <div
               ref={centerRef}
               data-focus-surface="notices"
@@ -3377,6 +3385,7 @@ export function NoticeCenter(props: {
                                             data-testid={`sent-notice-${notice.noticeId}-open`}
                                             aria-busy={busy || undefined}
                                             onClick={openNotice}
+                                            {...middleClick(openButton)}
                                             className={ACTION_CLASS}
                                           >
                                             {busy
@@ -3439,7 +3448,23 @@ export function NoticeCenter(props: {
         }`}
       >
         <Bell size={18} strokeWidth={1.9} aria-hidden />
-        <RailCountBadge count={count} />
+        {count > 0 ? (
+          <span
+            aria-hidden
+            className="pointer-events-none absolute right-px top-px inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-ink px-1 text-[10px] font-semibold leading-none tabular-nums text-bg"
+          >
+            {count > 9 ? "9+" : count}
+          </span>
+        ) : null}
+        {props.agentRunning ? (
+          <span
+            data-testid="agent-run-indicator"
+            role="status"
+            aria-label="Agent running"
+            title="Agent running"
+            className="pointer-events-none absolute bottom-0.5 right-0.5 size-2 rounded-full bg-agent ring-2 ring-bg"
+          />
+        ) : null}
       </button>
     </>
   );

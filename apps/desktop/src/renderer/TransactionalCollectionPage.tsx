@@ -168,6 +168,7 @@ export interface TransactionalCollectionPageProps extends CollectionResources, R
    * closes it, then runs `then`. A new record keeps the place: History waits while one is open.
    */
   history?: { open: boolean; onOpen(): void; close(then: () => void): void };
+  onNewRecordDraftOpenChange?(open: boolean): void;
   /** The ⚡ panel or History, docked at the right of the view. An open record takes its place: one side panel shows at a time. */
   panel?: ReactNode;
   /** The fields switched-on automations set, by name, with those automations' names. */
@@ -1294,6 +1295,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       : undefined,
     initialRecordPanelWidth: props.initialRecordPanelWidth,
     onRecordPanelWidthChange: props.onRecordPanelWidthChange,
+    suppressRightPanel: props.suppressRightPanel,
+    onOpenRightPanel: props.onOpenRightPanel,
     otherPanel,
     onClose: () => {
       openRecordRead.current?.abort();
@@ -2327,17 +2330,34 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       setInvalid({});
       setFormRefusal(null);
       setEditor({ operation: create });
+      recordPanel.showRightPanel();
     };
     if (openKeyRef.current !== null) closePanel("none");
     // One side panel shows at a time. The other panel closes first, and Automations keeps its place if the person keeps a draft there.
     if (otherPanel?.open) otherPanel.close(show);
     else show();
   };
+  const onNewRecordDraftOpenChange = useRef(props.onNewRecordDraftOpenChange);
+  onNewRecordDraftOpenChange.current = props.onNewRecordDraftOpenChange;
+  useLayoutEffect(() => {
+    onNewRecordDraftOpenChange.current?.(editor !== null);
+  }, [editor !== null]);
+  useLayoutEffect(() => () => onNewRecordDraftOpenChange.current?.(false), []);
   // A new record keeps the side panel's place, so History asked for while one is open, as by a timeline row, closes unseen.
   const historyOpen = props.history?.open ?? false;
   useLayoutEffect(() => {
     if (editor !== null && historyOpen) props.history?.close(() => {});
   }, [editor !== null, historyOpen]);
+  const focusDraftWhenShown = useRef(false);
+  useLayoutEffect(() => {
+    if (editor === null) {
+      focusDraftWhenShown.current = false;
+      return;
+    }
+    if (!focusDraftWhenShown.current || props.suppressRightPanel) return;
+    focusDraftWhenShown.current = false;
+    draftPanel.current?.focus();
+  }, [editor, props.suppressRightPanel]);
   // A record open from a board, a calendar or another page of records is not among the table's, and its fields change the same way.
   // The new record in the panel is no row either: its values are what the person gave it, and a new record's defaults.
   const liveRows = new Map(rows);
@@ -2860,12 +2880,16 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       // A new record in the panel holds the side panel until it is created or cancelled, so the ⚡ panel waits.
       automations={props.automations && { ...props.automations, disabled: editor !== null }}
       // In a table that takes a new row, the button starts it. Elsewhere the new record opens in the panel.
+      // A new record out of sight shows again, with what it holds.
       newRecord={
         canCreate
           ? {
-              disabled: writeDisabled || editor !== null,
+              disabled: writeDisabled || (editor !== null && !props.suppressRightPanel),
               onClick: (opener) => {
-                if (rowHosted) tableSide.current?.start();
+                if (editor !== null) {
+                  focusDraftWhenShown.current = true;
+                  recordPanel.showRightPanel();
+                } else if (rowHosted) tableSide.current?.start();
                 else openCreate(opener);
               },
             }
@@ -2989,6 +3013,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         },
       ]}
       panel={draftPanelNode ?? shownPanel ?? props.panel}
+      panelHidden={props.suppressRightPanel}
       // The table starts at the tabs' line, as a document Collection's does. What stands above or in place of it keeps 12px under the tabs.
     >
       <div ref={pageAnchorRef} className="flex min-h-0 flex-1 flex-col gap-3">

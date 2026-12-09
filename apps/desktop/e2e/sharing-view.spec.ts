@@ -15,6 +15,8 @@ import {
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
   writeWorkspaceFiles,
+  openSettings,
+  openSharingView,
 } from "./helpers/workspace";
 
 const GRANTER_TOKEN = "test:e2e-granter";
@@ -75,14 +77,15 @@ test("sharing view: lists a share this workspace granted and ends it", async () 
     const shareId = shareCode.split(":")[1]!;
     await dialog.getByRole("button", { name: "Close", exact: true }).click();
 
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("cloud")).click();
     await expect(page.getByTestId("settings-section-cloud")).not.toContainText("Shared by me");
     await page.getByTestId("settings-search").fill("plan.md");
     await page.getByTestId("settings-sharing-result").filter({ hasText: "plan.md" }).click();
     const view = page.getByTestId("sharing-view");
     await expect(view).toBeVisible();
-    await expect(page.getByTestId(activityPin("sharing"))).toHaveAttribute("aria-current", "page");
+    const sharingRail = page.getByTestId(activityPin("sharing"));
+    await expect(sharingRail).toHaveAttribute("aria-pressed", "true");
 
     const row = view.getByTestId("sharing-granted-row").filter({ hasText: "plan.md" });
     await expect(row).toBeVisible();
@@ -114,9 +117,9 @@ test("sharing view: lists a share this workspace granted and ends it", async () 
     await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(personMenu).toBeFocused();
 
-    await page.getByTestId(activityPin("sharing")).click();
+    await sharingRail.click();
     await expect(view).toBeHidden();
-    await page.getByTestId(activityPin("sharing")).click();
+    await openSharingView(page);
     await expect(row).toBeVisible();
 
     // End share moved here with its question: ask, then end.
@@ -210,7 +213,7 @@ test("sharing view: a removed share on this computer, its skipped changes, and R
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
 
-    await page.getByTestId(activityPin("sharing")).click();
+    await openSharingView(page);
     await page.getByTestId("sharing-lane-received").click();
     const row = page.locator(`[data-testid="sharing-received-row"][data-share-id="${shareId}"]`);
     await expect(row).toHaveCount(0);

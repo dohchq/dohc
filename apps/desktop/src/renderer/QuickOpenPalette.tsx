@@ -34,6 +34,7 @@ export function QuickOpenPalette(props: {
       const isPinned = pinnedSet.has(file.path);
       const isRecent = !isPinned && recentSet.has(file.path);
       const folder = dirnameOf(file.path);
+      const open = () => onOpenPath.current(file.path);
       return {
         id: file.path,
         label: fileDisplayName(file.path),
@@ -46,7 +47,8 @@ export function QuickOpenPalette(props: {
           <Clock size={12} aria-hidden />
         ) : undefined,
         group: isPinned ? "Pinned" : isRecent ? "Recent" : hasSections ? "Files" : undefined,
-        run: () => onOpenPath.current(file.path),
+        run: open,
+        openInTab: open,
       };
     });
   }, [props.files, props.pinned, props.recent]);

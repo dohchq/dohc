@@ -44,6 +44,8 @@ export function FileCommentsReader(props: {
     publishFileComments(workspaceId, path, {
       anchors: anchorsOf(listed.threads),
       canComment: !closed && listed.fileObjectId !== null,
+      threadCount: listed.threads.length,
+      fileObjectId: listed.fileObjectId,
     });
   }, [closed, listed, path, workspaceId]);
   return null;

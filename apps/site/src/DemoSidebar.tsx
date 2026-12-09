@@ -1,26 +1,9 @@
-import { Maximize2 } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
-import type {
-  SitePackageInfo,
-  TimelineEntry,
-  WorkspaceFileEntry,
-} from "../../desktop/src/ipc/bridgeContract";
-import type { ChatsNav } from "../../desktop/src/renderer/workbench/ChatsView";
-import type { DesktopUserSettings } from "../../desktop/src/settings/userSettings";
-import type { HistoryCollections } from "../../desktop/src/renderer/workbench/EngineHistory";
-import type { GraphNode } from "../../desktop/src/renderer/workbench/graphData";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { SitePackageInfo, WorkspaceFileEntry } from "../../desktop/src/ipc/bridgeContract";
 import type { ExplorerApps } from "../../desktop/src/renderer/workbench/AppsSection";
-import { ChatsView } from "../../desktop/src/renderer/workbench/ChatsView";
-import { ReactionStoreProvider } from "../../desktop/src/renderer/workbench/reactionStore";
-import { EngineHistoryView } from "../../desktop/src/renderer/workbench/EngineHistory";
 import { Explorer } from "../../desktop/src/renderer/workbench/Explorer";
-import { ExplorerModeSwitch } from "../../desktop/src/renderer/workbench/ExplorerModeSwitch";
-import { GraphView } from "../../desktop/src/renderer/workbench/GraphView";
 import { SearchView } from "../../desktop/src/renderer/workbench/SearchView";
 import { SidePanel } from "../../desktop/src/renderer/workbench/SidePanel";
-import { VIEW_IDENTITY } from "../../desktop/src/renderer/workbench/viewIdentity";
-import type { ExplorerMode } from "../../desktop/src/renderer/workbench/workbenchState";
-
 import { useWorkspaceSearch } from "../../desktop/src/renderer/workbench/useWorkspaceSearch";
 import {
   projectTreePath,
@@ -28,8 +11,7 @@ import {
 } from "../../desktop/src/renderer/workbench/file-tree-optimistic";
 import { DEMO_APPS } from "./demoApps";
 import { DEMO_COLLECTIONS } from "./demoCollection";
-import type { DemoPanelId } from "./demoPanels";
-import { DEMO_PEOPLE } from "./demoChat";
+import { DEMO_PANELS, type DemoPanelId } from "./demoPanels";
 
 const noCollectionFolders: ReadonlySet<string> = new Set();
 const APP_FOLDERS: ReadonlySet<string> = new Set(DEMO_APPS.map((app) => app.root));
@@ -58,17 +40,8 @@ const APPS: SitePackageInfo[] = DEMO_APPS.map((app) => ({
   diagnostics: [],
   authority: { kind: "workspace" },
 }));
-const MENTION_CANDIDATES = (["sam", "priya", "jonas", "mei", "sam-agent"] as const).map((id) => ({
-  id: `${DEMO_PEOPLE[id].kind === "agent" ? "agent" : "user"}:${id}`,
-  kind: DEMO_PEOPLE[id].kind === "agent" ? ("agent" as const) : ("user" as const),
-  handle: id,
-  label: DEMO_PEOPLE[id].name,
-  description: DEMO_PEOPLE[id].name,
-}));
 const noop = () => {};
 
-// The demo has no editing pipeline, so no path ever holds a set-aside draft.
-const NO_PATHS: ReadonlySet<string> = new Set();
 // The demo bridge changes the documents before it answers, so the one listing
 // the Explorer sees is always current and settles each answered change.
 const DEMO_LISTING = 0;
@@ -93,7 +66,7 @@ function parentFolders(paths: string[]): string[] {
 }
 
 export function DemoSidebar(props: {
-  activePanel: DemoPanelId;
+  activePanel: Exclude<DemoPanelId, "graph">;
   visible: boolean;
   documents: DemoWorkspaceDocument[];
   // Files the visitor reads but does not edit: app source, Collection files.
@@ -107,9 +80,12 @@ export function DemoSidebar(props: {
   onTogglePinnedPage: (path: string) => void;
   onSetAppPinned: (appRoot: string, pinned: boolean) => void;
   onNewCollection: () => void;
+  onShowFiles: () => void;
   onOpenDocument: (path: string) => void;
-  onCloseTab: (path: string) => void;
-  onCloseAllTabs: () => void;
+  onOpenBeside: (path: string) => void;
+  onUnpin: (pin: string) => void;
+  chatsView: ReactNode;
+  historyView: ReactNode;
   onOpenTabsChange: (update: (tabs: string[]) => string[]) => void;
   onCreateDocument: (folder: string) => void;
   onBeforeChanges: () => Promise<void>;
@@ -117,19 +93,25 @@ export function DemoSidebar(props: {
   onNotice: (message: string, undo?: () => void) => void;
   revealPaths: readonly string[] | null;
   onRevealed: () => void;
-  onViewError: (message: string, cause?: unknown, retry?: (() => void) | null) => void;
-  // Where Chats opens; a new `key` opens it there again.
-  chatsNav: { key: number; nav: ChatsNav } | null;
-  userSettings: DesktopUserSettings;
-  onOpenChatThread: (node: GraphNode) => void;
-  onOpenGraphTab: () => void;
-  graphKey: string;
-  history: TimelineEntry[];
-  historyCollections: HistoryCollections;
 }) {
   const [width, setWidth] = useState(305);
-  const [openEditorsHeight, setOpenEditorsHeight] = useState(180);
-  const [explorerMode, setExplorerMode] = useState<ExplorerMode>("home");
+  const explorerBoxRef = useRef<HTMLDivElement>(null);
+  const prevPanelRef = useRef(props.activePanel);
+  useEffect(() => {
+    const prev = prevPanelRef.current;
+    prevPanelRef.current = props.activePanel;
+    if (prev === "search" && props.activePanel === "explorer" && props.visible) {
+      const root = explorerBoxRef.current?.getRootNode();
+      const active =
+        root instanceof Document || root instanceof ShadowRoot ? root.activeElement : null;
+      if (!active || active === document.body) {
+        const target =
+          explorerBoxRef.current?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]') ??
+          explorerBoxRef.current?.querySelector<HTMLElement>('[data-testid="file-tree"]');
+        target?.focus();
+      }
+    }
+  }, [props.activePanel, props.visible]);
   const [expandedFolders, setExpandedFolders] = useState<string[]>(["Days"]);
   const [revealing, setRevealing] = useState(props.revealPaths);
   if (props.revealPaths !== revealing) {
@@ -171,8 +153,6 @@ export function DemoSidebar(props: {
       retry: noop,
       pinnedApps: props.pinnedApps,
       onSetPinned: props.onSetAppPinned,
-      reveal: false,
-      onRevealed: noop,
     }),
     [props.onSetAppPinned, props.pinnedApps],
   );
@@ -198,172 +178,137 @@ export function DemoSidebar(props: {
 
   if (!props.visible) return null;
 
-  return (
-    <SidePanel
-      title={VIEW_IDENTITY[props.activePanel].label}
-      heading={
-        props.activePanel === "explorer" ? (
-          <ExplorerModeSwitch mode={explorerMode} onChange={setExplorerMode} />
-        ) : undefined
-      }
-      actions={
-        props.activePanel === "graph" ? (
+  const searchView = (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {searchError ? (
+        <div
+          role="alert"
+          className="flex min-h-8 shrink-0 items-center gap-2 border-b border-line bg-danger/10 px-3 text-[12px] text-danger"
+        >
+          <span className="min-w-0 flex-1 truncate">{searchError.message}</span>
           <button
             type="button"
-            data-testid="graph-open-tab"
-            aria-label="Open Graph in tab"
-            title="Open Graph in tab"
-            onClick={props.onOpenGraphTab}
-            className="grid size-6 place-items-center rounded text-subtle hover:bg-hover hover:text-ink"
+            onClick={() => {
+              const retry = searchError.retry;
+              setSearchError(null);
+              retry();
+            }}
+            className="h-6 shrink-0 cursor-pointer rounded border border-danger/40 px-2 text-[11px] transition-colors hover:bg-danger/10"
           >
-            <Maximize2 size={13} aria-hidden />
+            Try again
           </button>
-        ) : undefined
-      }
-      width={width}
-      onWidthChange={setWidth}
-    >
-      {props.activePanel === "explorer" ? (
-        <Explorer
-          workspaceId="marketing-demo"
-          mode={explorerMode}
-          onModeChange={setExplorerMode}
-          listed
-          shareView={null}
-          files={files}
-          folders={folders}
-          listingRequest={DEMO_LISTING}
-          collectionFolders={noCollectionFolders}
-          onOpenCollection={noop}
-          onNewCollection={props.onNewCollection}
-          appFolders={APP_FOLDERS}
-          apps={apps}
-          dataCollections={DATA_COLLECTIONS}
-          onOpenDataCollection={(datasetPath) => props.onOpenDocument(datasetPath)}
-          editorGroups={[
-            {
-              id: DEMO_EDITOR_GROUP_ID,
-              tabs: props.openTabs.map((path) => ({ path })),
-              activeTab: props.activePath,
-              size: 1,
-            },
-          ]}
-          activeEditorGroup={DEMO_EDITOR_GROUP_ID}
-          tabLabels={props.tabLabels}
-          dirtyPaths={NO_PATHS}
-          recoveryPaths={NO_PATHS}
-          expandedFolders={expandedFolders}
-          pinned={[...props.pinnedPages]}
-          openEditorsHeight={openEditorsHeight}
-          onOpenEditorsHeightChange={setOpenEditorsHeight}
-          newFolderRequest={null}
-          onNewPage={props.onCreateDocument}
-          onOpenFile={props.onOpenDocument}
-          onActivateTab={(_groupId, path) => props.onOpenDocument(path)}
-          onCloseTab={(_groupId, path) => props.onCloseTab(path)}
-          onCloseAllTabs={props.onCloseAllTabs}
-          onCollapseFolders={() => setExpandedFolders([])}
-          onSetFolderExpanded={(path, expanded) =>
-            setExpandedFolders((current) =>
-              expanded
-                ? current.includes(path)
-                  ? current
-                  : [...current, path]
-                : current.filter((entry) => entry !== path),
-            )
-          }
-          onToggleFolder={(path) =>
-            setExpandedFolders((current) =>
-              current.includes(path)
-                ? current.filter((entry) => entry !== path)
-                : [...current, path],
-            )
-          }
-          onTogglePin={props.onTogglePinnedPage}
-          onBeginChanges={async () => {
-            await props.onBeforeChanges();
-            return {
-              settle: async () => undefined,
-              release: () => undefined,
-            };
-          }}
-          onPathsChanged={reprojectPaths}
-          onImportFiles={() => undefined}
-          onRefreshShareMounts={() => undefined}
-          onUnmountShare={() => undefined}
-          onShare={() => undefined}
-          onRefresh={() => DEMO_LISTING}
-          onError={props.onError}
-          onNotice={props.onNotice}
-          revealPaths={props.revealPaths}
-          onRevealed={props.onRevealed}
-        />
-      ) : props.activePanel === "search" ? (
-        <div className="flex min-h-0 flex-1 flex-col">
-          {searchError ? (
-            <div
-              role="alert"
-              className="flex min-h-8 shrink-0 items-center gap-2 border-b border-line bg-danger/10 px-3 text-[12px] text-danger"
-            >
-              <span className="min-w-0 flex-1 truncate">{searchError.message}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  const retry = searchError.retry;
-                  setSearchError(null);
-                  retry();
-                }}
-                className="h-6 shrink-0 cursor-pointer rounded border border-danger/40 px-2 text-[11px] transition-colors hover:bg-danger/10"
-              >
-                Try again
-              </button>
-            </div>
-          ) : null}
-          <SearchView search={search} onOpenResult={props.onOpenDocument} />
         </div>
-      ) : props.activePanel === "chats" ? (
-        <ReactionStoreProvider workspaceId="marketing-demo">
-          <ChatsView
-            key={props.chatsNav?.key ?? 0}
+      ) : null}
+      <SearchView
+        search={search}
+        onOpenResult={props.onOpenDocument}
+        onEscape={props.onShowFiles}
+      />
+    </div>
+  );
+
+  const isFiles = props.activePanel === "explorer";
+  return (
+    <SidePanel title={DEMO_PANELS[props.activePanel].label} width={width} onWidthChange={setWidth}>
+      {/* Keep Explorer mounted at the panel's full height while another panel
+          overlays it so Apps/Collections collapse and tree scrollTop survive
+          in Chromium without tripping jsdom's ShadowRoot display:none cache. */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref={explorerBoxRef}
+          inert={!isFiles || undefined}
+          aria-hidden={!isFiles || undefined}
+          className={
+            isFiles
+              ? "flex min-h-0 flex-1 flex-col"
+              : "pointer-events-none absolute inset-0 flex min-h-0 flex-col opacity-0"
+          }
+        >
+          <Explorer
             workspaceId="marketing-demo"
-            {...(props.chatsNav ? { initialNav: props.chatsNav.nav } : {})}
-            onOpenFileChat={(thread) => thread.path && props.onOpenDocument(thread.path)}
-            onOpenPath={props.onOpenDocument}
-            onError={props.onViewError}
+            onOpenBeside={props.onOpenBeside}
+            onUnpin={props.onUnpin}
+            listed
+            shareView={null}
+            files={files}
+            folders={folders}
+            listingRequest={DEMO_LISTING}
+            collectionFolders={noCollectionFolders}
+            onOpenCollection={noop}
+            onNewCollection={props.onNewCollection}
+            appFolders={APP_FOLDERS}
+            apps={apps}
+            dataCollections={DATA_COLLECTIONS}
+            onOpenDataCollection={(datasetPath) => props.onOpenDocument(datasetPath)}
+            editorGroups={[
+              {
+                id: DEMO_EDITOR_GROUP_ID,
+                tabs: props.openTabs.map((path) => ({ path })),
+                activeTab: props.activePath,
+                size: 1,
+              },
+            ]}
+            activeEditorGroup={DEMO_EDITOR_GROUP_ID}
+            tabLabels={props.tabLabels}
+            expandedFolders={expandedFolders}
+            pinned={[...props.pinnedPages]}
+            newFolderRequest={null}
+            onNewPage={props.onCreateDocument}
+            onOpenFile={props.onOpenDocument}
+            onActivateTab={(_groupId, path) => props.onOpenDocument(path)}
+            onCollapseFolders={() => setExpandedFolders([])}
+            onSetFolderExpanded={(path, expanded) =>
+              setExpandedFolders((current) =>
+                expanded
+                  ? current.includes(path)
+                    ? current
+                    : [...current, path]
+                  : current.filter((entry) => entry !== path),
+              )
+            }
+            onToggleFolder={(path) =>
+              setExpandedFolders((current) =>
+                current.includes(path)
+                  ? current.filter((entry) => entry !== path)
+                  : [...current, path],
+              )
+            }
+            onTogglePin={(path) =>
+              APP_FOLDERS.has(path)
+                ? props.onSetAppPinned(path, !props.pinnedApps.includes(path))
+                : props.onTogglePinnedPage(path)
+            }
+            onBeginChanges={async () => {
+              await props.onBeforeChanges();
+              return {
+                settle: async () => undefined,
+                release: () => undefined,
+              };
+            }}
+            onPathsChanged={reprojectPaths}
+            onImportFiles={() => undefined}
+            onRefreshShareMounts={() => undefined}
+            onUnmountShare={() => undefined}
+            onShare={() => undefined}
+            onRefresh={() => DEMO_LISTING}
+            onError={props.onError}
             onNotice={props.onNotice}
-            userSettings={props.userSettings}
-            mentionCandidates={MENTION_CANDIDATES}
+            revealPaths={props.revealPaths}
+            onRevealed={props.onRevealed}
           />
-        </ReactionStoreProvider>
-      ) : props.activePanel === "graph" ? (
-        <GraphView
-          workspaceId="marketing-demo"
-          activePath={props.activePath}
-          refreshKey={props.graphKey}
-          onOpenPath={props.onOpenDocument}
-          onOpenChatThread={props.onOpenChatThread}
-          chatMentionsAvailable
-          onError={props.onViewError}
-        />
-      ) : props.activePanel === "history" ? (
-        <EngineHistoryView
-          entries={props.history}
-          hasMore={false}
-          loadingMore={false}
-          onLoadMore={() => undefined}
-          collections={props.historyCollections}
-          onOpenMoment={(_momentId, path) => {
-            // A moment of a deleted file opens nothing.
-            if (
-              props.documents.some((document) => document.path === path) ||
-              props.fixedFiles.includes(path)
-            )
-              props.onOpenDocument(path);
-          }}
-        />
-      ) : (
-        (props.activePanel satisfies never)
-      )}
+        </div>
+        {!isFiles ? (
+          <div className="relative z-10 flex min-h-0 flex-1 flex-col bg-panel">
+            {props.activePanel === "search"
+              ? searchView
+              : props.activePanel === "chats"
+                ? props.chatsView
+                : props.activePanel === "history"
+                  ? props.historyView
+                  : null}
+          </div>
+        ) : null}
+      </div>
     </SidePanel>
   );
 }

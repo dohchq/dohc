@@ -1,6 +1,7 @@
 import { MoreHorizontal } from "lucide-react";
-import { useRef, type ReactNode } from "react";
+import { useRef, type KeyboardEvent, type ReactNode } from "react";
 import { isContextMenuKey } from "../ui/keys";
+import { middleClick } from "../ui/middleClick";
 
 // One row of the chat nav: an icon, a name, and what is waiting on the right.
 // The active row is the one the panel currently shows.
@@ -9,6 +10,7 @@ export function NavRow(props: {
   label: string;
   icon: ReactNode;
   onClick: () => void;
+  onMiddleClick?: () => void;
   active?: boolean;
   muted?: boolean;
   // Any unread message: the name goes bold on every row. A count beside it
@@ -28,6 +30,8 @@ export function NavRow(props: {
   onMenu?: (at: { x: number; y: number }, fromKeyboard: boolean) => void;
   // The row whose menu is open keeps its hover fill.
   menuOpen?: boolean;
+  onKeyDown?: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  buttonRef?: (el: HTMLButtonElement | null) => void;
 }) {
   const { onMenu } = props;
   // Set when a key opened the menu. The browser may follow the key with its
@@ -36,6 +40,7 @@ export function NavRow(props: {
   return (
     <div className={`group/nav relative mx-1 ${props.className ?? ""}`}>
       <button
+        ref={props.buttonRef}
         type="button"
         data-testid={props.testId}
         data-active={props.active ? "true" : "false"}
@@ -43,10 +48,12 @@ export function NavRow(props: {
         aria-haspopup={onMenu ? "menu" : undefined}
         title={props.title}
         onClick={props.onClick}
+        {...middleClick(props.onMiddleClick ?? props.onClick)}
         onKeyDown={
-          onMenu
+          onMenu || props.onKeyDown
             ? (event) => {
-                if (!isContextMenuKey(event)) return;
+                props.onKeyDown?.(event);
+                if (event.defaultPrevented || !onMenu || !isContextMenuKey(event)) return;
                 event.preventDefault();
                 if (!keyedMenu.current) {
                   keyedMenu.current = true;
@@ -114,6 +121,8 @@ export function NavRow(props: {
         <button
           type="button"
           aria-label={`More actions for ${props.label}`}
+          aria-haspopup="menu"
+          aria-expanded={props.menuOpen ?? false}
           title="More actions"
           onClick={(event) => {
             event.stopPropagation();

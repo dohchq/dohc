@@ -1,4 +1,3 @@
-import { activityPin } from "../src/testPins";
 import { DOCUMENT_END } from "./helpers/keys";
 import { expect, test, type Page } from "@playwright/test";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
@@ -34,6 +33,7 @@ import {
   activeWorkspace,
   writeWorkspaceFiles,
   chooseJoinFolder,
+  openSearchView,
 } from "./helpers/workspace";
 
 // The multi-machine sync product proof. One real Electron app is
@@ -424,7 +424,7 @@ test("join flow: paste the sync code, pick a folder, and the workspace arrives w
       expect(await momentRow.count()).toBeGreaterThanOrEqual(2);
     }
 
-    await page.getByTestId(activityPin("search")).click();
+    await openSearchView(page);
     await expect(page.getByTestId("search-view")).toBeVisible();
     await page.getByTestId("search-input").fill("galaxy-brain");
     await expect(

@@ -107,6 +107,7 @@ test("a run's edits show under its agent's name in History; later edits are neut
     await endAgentRun(page, workspace.workspaceId, runId);
     await writeWorkspaceFiles(temp, [{ path: "notes/mine.md", contents: "my own edit\n" }]);
     await waitForWorkspaceFile(page, workspace.workspaceId, "notes/mine.md");
+    await openHistoryView(page);
     const localRow = page.locator(
       '[data-testid="engine-moment-open"][data-moment-path="notes/mine.md"]',
     );

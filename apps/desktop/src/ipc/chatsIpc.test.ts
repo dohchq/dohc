@@ -50,7 +50,11 @@ function shown<Result extends object>(result: Result): Exclude<Result, { failure
   return result as Exclude<Result, { failure: string }>;
 }
 
-function fixture(kind: ScopeKind = "local", persistedStore?: DesktopLinkedChatStore) {
+function fixture(
+  kind: ScopeKind = "local",
+  persistedStore?: DesktopLinkedChatStore,
+  liveThreadIdForWorkspace?: (workspaceId: string) => string | null,
+) {
   const stateDirectory = createTestScratchSync("chats-ipc-settings-");
   const workspace: RegistryEntry = {
     workspaceId: "workspace",
@@ -427,6 +431,7 @@ function fixture(kind: ScopeKind = "local", persistedStore?: DesktopLinkedChatSt
     withPhysicalOperation: authorities.withOperation.bind(authorities),
   });
   const syncWorkspaceSharedChannels = vi.fn(async (_workspaceId: string) => 0);
+  const notifyRenderer = vi.fn();
   const assertTrustedSender = vi.fn((event: Event) => {
     if (!event.sender.trusted) throw new Error("Untrusted sender");
   });
@@ -469,10 +474,11 @@ function fixture(kind: ScopeKind = "local", persistedStore?: DesktopLinkedChatSt
     resolveEngineFiles,
     activity,
     desktopChatBookmarks,
-    notifyRenderer: () => undefined,
+    notifyRenderer,
     automationCollectionOf: () => () => null,
     ensureGroupFolder,
     agentWaitsForTrust,
+    liveThreadIdForWorkspace: liveThreadIdForWorkspace ?? (() => null),
     createJoinedWorkspaceGroup,
     createOwnedWorkspaceGroup,
     subscribeChatWrites,
@@ -510,6 +516,7 @@ function fixture(kind: ScopeKind = "local", persistedStore?: DesktopLinkedChatSt
     scanChatDispatch,
     projectChatBookmarks,
     desktopChatBookmarks,
+    notifyRenderer,
     agentWaitsForTrust,
     pushShareViewChat,
     createJoinedWorkspaceGroup,
@@ -1348,6 +1355,10 @@ describe("registered channels and personal chat projections", () => {
     expect(test.ensureGroupFolder.mock.invocationCallOrder[0]).toBeLessThan(
       test.storeMethods.createChannel.mock.invocationCallOrder[0]!,
     );
+    expect(test.notifyRenderer).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: "workspace",
+      chatChanged: true,
+    });
     await test.invoke(chatOperations.startChannelThread.channel, {
       workspaceId: "workspace",
       channelId: "channel",
@@ -1719,6 +1730,11 @@ describe("a joined workspace", () => {
     expect(test.ensureGroupFolder).not.toHaveBeenCalled();
     expect(test.activity.queueCloudSync).not.toHaveBeenCalled();
     expect(test.requireEngineCapture).not.toHaveBeenCalled();
+    expect(test.notifyRenderer).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: "workspace",
+      chatChanged: true,
+      paths: [],
+    });
   });
 
   it("creates the owner's Group with a level through the relay, and syncs to bring it", async () => {
@@ -1745,6 +1761,11 @@ describe("a joined workspace", () => {
     expect(test.createJoinedWorkspaceGroup).not.toHaveBeenCalled();
     expect(test.storeMethods.createChannel).not.toHaveBeenCalled();
     expect(test.ensureGroupFolder).not.toHaveBeenCalled();
+    expect(test.notifyRenderer).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: "workspace",
+      chatChanged: true,
+      paths: [],
+    });
   });
 
   it("passes an admin's chosen level to the relay", async () => {
@@ -1786,6 +1807,7 @@ describe("a joined workspace", () => {
       }),
     ).rejects.toThrow("only admins create Groups here");
     expect(test.storeMethods.listChannels).not.toHaveBeenCalled();
+    expect(test.notifyRenderer).not.toHaveBeenCalled();
   });
 });
 
@@ -2905,57 +2927,78 @@ it("IPC, CLI and MCP share Links, cursors, omissions and conversation admission"
   ).rejects.toThrow();
 });
 
-it("listChatUnread returns channel kinds and agent ids while dropping legacy dm rows", async () => {
-  const h = fixture();
-  h.storeMethods.listChannels.mockResolvedValue([
-    {
-      id: "group-1",
-      workspaceId: "workspace",
-      name: "General",
-      slug: "general",
-      kind: "channel",
-      type: "posts",
-      purpose: "",
-      createdAtMs: 1,
-      updatedAtMs: 1,
-      threadCount: 1,
-      unreadCount: 2,
-    },
-    {
-      id: "agent-1",
-      workspaceId: "workspace",
-      name: "Nova",
-      slug: "agent-nova",
-      kind: "agent",
-      agentId: "nova",
-      type: "chat",
-      purpose: "",
-      createdAtMs: 2,
-      updatedAtMs: 2,
-      threadCount: 1,
-      unreadCount: 3,
-    },
-    {
-      id: "legacy-dm",
-      workspaceId: "workspace",
-      name: "Alice",
-      slug: "dm-alice",
-      kind: "dm",
-      type: "chat",
-      purpose: "",
-      createdAtMs: 3,
-      updatedAtMs: 3,
-      threadCount: 1,
-      unreadCount: 7,
-    },
-  ]);
+it.each([false, true])(
+  "listChatUnread returns chat titles with a live run: %s",
+  async (running) => {
+    const liveThreadIdForWorkspace = vi.fn(() => "running-thread");
+    const h = fixture("local", undefined, running ? liveThreadIdForWorkspace : undefined);
+    h.storeMethods.findThreadChannelId.mockResolvedValue("agent-1");
+    h.storeMethods.listChannels.mockResolvedValue([
+      {
+        id: "group-1",
+        workspaceId: "workspace",
+        name: "General",
+        slug: "general",
+        kind: "channel",
+        type: "posts",
+        purpose: "",
+        createdAtMs: 1,
+        updatedAtMs: 1,
+        threadCount: 1,
+        unreadCount: 2,
+      },
+      {
+        id: "agent-1",
+        workspaceId: "workspace",
+        name: "Nova",
+        slug: "agent-nova",
+        kind: "agent",
+        agentId: "nova",
+        type: "chat",
+        purpose: "",
+        createdAtMs: 2,
+        updatedAtMs: 2,
+        threadCount: 1,
+        unreadCount: 3,
+      },
+      {
+        id: "legacy-dm",
+        workspaceId: "workspace",
+        name: "Alice",
+        slug: "dm-alice",
+        kind: "dm",
+        type: "chat",
+        purpose: "",
+        createdAtMs: 3,
+        updatedAtMs: 3,
+        threadCount: 1,
+        unreadCount: 7,
+      },
+    ]);
 
-  await expect(
-    h.invoke(chatOperations.listChatUnread.channel, { workspaceId: "workspace" }),
-  ).resolves.toEqual({
-    chats: [
-      { channelId: "group-1", kind: "channel", unreadCount: 2 },
-      { channelId: "agent-1", kind: "agent", agentId: "nova", unreadCount: 3 },
-    ],
-  });
-});
+    await expect(
+      h.invoke(chatOperations.listChatUnread.channel, { workspaceId: "workspace" }),
+    ).resolves.toEqual({
+      chats: [
+        { channelId: "group-1", kind: "channel", title: "General", unreadCount: 2 },
+        {
+          channelId: "agent-1",
+          kind: "agent",
+          agentId: "nova",
+          title: "Nova",
+          unreadCount: 3,
+          ...(running ? { activeRun: true } : {}),
+        },
+      ],
+    });
+    if (running) {
+      expect(liveThreadIdForWorkspace).toHaveBeenCalledWith("workspace");
+      expect(h.storeMethods.findThreadChannelId).toHaveBeenCalledExactlyOnceWith({
+        workspaceId: "workspace",
+        threadId: "running-thread",
+      });
+    } else {
+      expect(h.storeMethods.findThreadChannelId).not.toHaveBeenCalled();
+    }
+  },
+);

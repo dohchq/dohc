@@ -141,20 +141,13 @@ import {
   MAX_OPEN_TABS,
   MAX_PINNED_PATHS,
   MAX_RECENT_FILES,
-  COLLECTIONS_GROUP_BY,
-  EXPLORER_MODES,
   ABOUT_MAX_WIDTH,
   ABOUT_MIN_WIDTH,
   MAX_OPEN_RECORD_CHARS,
   RECORD_PANEL_MAX_WIDTH,
   RECORD_PANEL_MIN_WIDTH,
-  OPEN_EDITORS_MAX_HEIGHT,
-  OPEN_EDITORS_MIN_HEIGHT,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
-  APP_VIEW_ID_PREFIX,
-  parseAppViewId,
-  SHARING_VIEW_ID,
   VIEW_IDS,
 } from "../renderer/workbench/workbenchState";
 import {
@@ -3255,6 +3248,9 @@ export const ListChatUnreadResult = z.object({
       kind: z.enum(["channel", "agent"]),
       agentId: z.string().min(1).optional(),
       unreadCount: z.number().int().min(0),
+      title: z.string().min(1).max(CHAT_CHANNEL_NAME_MAX).optional(),
+      folderPath: PATH_STRING.optional(),
+      activeRun: z.boolean().optional(),
     }),
   ),
 });
@@ -7709,20 +7705,12 @@ const WorkspaceEditorGroups = z.preprocess((value, context) => {
   return value;
 }, z.array(WorkspaceEditorGroup).min(1));
 
-// A pinned app's view: its folder, where each character can encode to nine.
-const APP_VIEW_ID = z
-  .string()
-  .max(APP_VIEW_ID_PREFIX.length + 4096 * 9)
-  .refine((value) => parseAppViewId(value) !== null);
-
 export const WorkspaceUiState = z
   .object({
     version: z.literal(3),
-    // dohc's own views, Sharing, or a pinned app. The catch keeps a stored id
-    // that names none of them from failing the file.
-    activeView: z
-      .union([z.enum(VIEW_IDS), z.literal(SHARING_VIEW_ID), APP_VIEW_ID])
-      .catch("explorer"),
+    // The catch opens the tree for a view the sidebar no longer has, such as
+    // Chats or a pinned app, instead of failing the file.
+    activeView: z.enum(VIEW_IDS).catch("explorer"),
     sidebarVisible: z.boolean(),
     sidebarWidth: z.number().int().min(SIDEBAR_MIN_WIDTH).max(SIDEBAR_MAX_WIDTH),
     editorGroups: WorkspaceEditorGroups,
@@ -7731,21 +7719,10 @@ export const WorkspaceUiState = z
     // version-3 file is hand-edited or lacks a newer cosmetic setting.
     aboutVisible: z.boolean().optional(),
     aboutWidth: z.number().int().min(ABOUT_MIN_WIDTH).max(ABOUT_MAX_WIDTH).optional(),
-    // The catch keeps a foreign height from nulling an otherwise valid file.
-    openEditorsHeight: z
-      .number()
-      .int()
-      .min(OPEN_EDITORS_MIN_HEIGHT)
-      .max(OPEN_EDITORS_MAX_HEIGHT)
-      .optional()
-      .catch(undefined),
     expandedFolders: z.array(PATH_STRING).max(MAX_EXPANDED_FOLDERS).optional(),
     pinned: z.array(PATH_STRING).max(MAX_PINNED_PATHS).optional(),
     // The last ~20 opened files, most recent first.
     recentFiles: z.array(PATH_STRING).max(MAX_RECENT_FILES).optional(),
-    // Which view the Explorer shows: Home, or the folder tree.
-    explorerMode: z.enum(EXPLORER_MODES).optional().catch(undefined),
-    collectionsGroupBy: z.enum(COLLECTIONS_GROUP_BY).optional().catch(undefined),
     // Which view each collection tab shows, keyed by the collection folder path.
     collectionViews: z
       .record(PATH_STRING, z.string().min(1).max(4096))

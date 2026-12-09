@@ -89,6 +89,77 @@ beforeEach(() =>
 afterEach(() => vi.unstubAllGlobals());
 
 describe("chat editor tabs", () => {
+  it("hands the canonical conversation and its reply draft from tab to pane and back", () => {
+    const onOpen = vi.fn();
+    const path = chatEditorPath(general);
+    const replyDraft: ChatsDrafts = {
+      ...draft,
+      replyTarget: { messageId: "question", authorLabel: "Sam" },
+      resolveTargetMessageId: "question",
+      poll: { threadId: thread.thread.id, choices: ["Monday", "Friday"], open: true },
+    };
+    const { result, rerender } = renderHook(
+      (surface: "tab" | "pane") =>
+        useChatEditorTabs({
+          ...UNUSED_INPUT,
+          workspaceId: "workspace",
+          agents: NO_AGENTS,
+          onOpen,
+          paths: surface === "tab" ? [path] : [],
+          sidePanePath: surface === "pane" ? path : null,
+          activePaths: [path],
+          enabled: true,
+        }),
+      { initialProps: "tab" as "tab" | "pane" },
+    );
+    act(() => result.current.open(thread));
+    act(() => result.current.get(path).onDraftsChange(replyDraft));
+    act(() => expect(result.current.prepare(general)).toBe(path));
+    rerender("pane");
+
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith(path);
+    expect(result.current.titles.get(path)).toBe(thread.thread.title);
+    expect(result.current.get(path)).toMatchObject({ nav: thread, drafts: replyDraft });
+    const edited = { ...replyDraft, composer: "Edited beside the file" };
+    act(() => result.current.get(path).onDraftsChange(edited));
+    act(() => result.current.open(general));
+    rerender("tab");
+    expect(onOpen).toHaveBeenCalledTimes(2);
+    expect(result.current.get(path)).toMatchObject({ nav: thread, drafts: edited });
+  });
+
+  it("restores a side-pane Group and closes a missing side-pane destination", async () => {
+    const onGone = vi.fn();
+    const onSidePaneGone = vi.fn();
+    const listChatChannels = vi.fn().mockResolvedValue({ channels: [general.channel] });
+    vi.stubGlobal("dohcDesktop", {
+      ...UNREAD_BRIDGE,
+      onCloudSessionChanged: () => () => {},
+      listChatChannels,
+    });
+    const path = chatEditorPath(general);
+    const missing = chatTabPath({ kind: "channel", id: "gone" });
+    const { result, rerender } = renderHook(
+      (sidePanePath: string) =>
+        useChatEditorTabs({
+          ...UNUSED_INPUT,
+          workspaceId: "workspace",
+          agents: NO_AGENTS,
+          onOpen: vi.fn(),
+          paths: [],
+          sidePanePath,
+          onGone,
+          onSidePaneGone,
+          enabled: true,
+        }),
+      { initialProps: path },
+    );
+    await waitFor(() => expect(result.current.titles.get(path)).toBe("General"));
+    rerender(missing);
+    await waitFor(() => expect(onSidePaneGone).toHaveBeenCalledExactlyOnceWith(missing));
+    expect(onGone).not.toHaveBeenCalled();
+  });
+
   // Direct messages live on the account's server, so their tabs restore while
   // the workspace's own chats cannot be read, as where nothing records.
   it.each([true, false])(

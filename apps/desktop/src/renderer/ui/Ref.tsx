@@ -5,6 +5,7 @@ import {
 } from "@dohc/workspace-contracts/kinds";
 import { basenameOf, dirnameOf } from "../path";
 import { KindGlyph, ObjectGlyph, type ObjectKind } from "./KindGlyph";
+import { middleClick, type OpenIn } from "./middleClick";
 
 const CHIP =
   "inline-flex h-[22px] max-w-full min-w-0 items-center gap-[5px] whitespace-nowrap rounded border bg-panel-2 px-[7px] align-[1px] text-[13px] leading-none text-ink";
@@ -32,7 +33,7 @@ export function Ref(props: {
   ariaDescribedBy?: string;
   hideTitle?: boolean;
   testId?: string;
-  onOpen?: () => void;
+  onOpen?: (openIn?: OpenIn) => void;
 }) {
   const base = fileDisplayName(props.path);
   const name = props.title || base;
@@ -87,7 +88,8 @@ export function Ref(props: {
         }
         aria-describedby={props.ariaDescribedBy}
         title={props.hideTitle ? undefined : target}
-        onClick={props.onOpen}
+        onClick={() => props.onOpen?.()}
+        {...middleClick(() => props.onOpen?.("tab"))}
         className={`${className} ${HOVER} cursor-pointer`}
       >
         {content}

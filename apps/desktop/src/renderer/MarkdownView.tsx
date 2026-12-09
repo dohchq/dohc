@@ -8,7 +8,7 @@ import {
   saveStateEqual,
   type SaveState,
 } from "@dohc/workspace-contracts/save-state";
-import { registerPendingEditorDraft } from "./pendingEditorDrafts";
+import { notifyPendingEditorDraftSettled, registerPendingEditorDraft } from "./pendingEditorDrafts";
 import { RecordButtonsRow } from "./collections/RecordButtonsRow";
 import type { RecordHistoryTarget } from "./collections/useRecordHistory";
 import type { ReportButtonError } from "./collections/useAutomationButtons";
@@ -342,6 +342,8 @@ export function MarkdownView(props: {
   fileOpenStartMark: string;
   truncated?: boolean;
   truncatedNotice?: React.ReactNode;
+  // The page's latest change, access and comments, above its text.
+  provenanceStrip?: React.ReactNode;
   // A pending search-result jump for this path.
   scrollTarget?: ScrollTarget;
   headingTarget?: HeadingTarget;
@@ -2095,6 +2097,7 @@ export function MarkdownView(props: {
     writersLive.current += 1;
     const queued = (runsNow ? run() : writeChain.current.then(run)).finally(() => {
       writersLive.current -= 1;
+      if (writersLive.current === 0 && !unsavedDraft.current) notifyPendingEditorDraftSettled();
       if (!unmounted.current) setWriterSettledEpoch((epoch) => epoch + 1);
     });
     writeChain.current = queued.then(
@@ -2433,6 +2436,9 @@ export function MarkdownView(props: {
     // per-mount-stable props, so the first closure stays correct for the mount.
   }, [registerDraftFlush]);
 
+  const pendingDraftTargetRef = useRef({ workspaceId, path });
+  pendingDraftTargetRef.current = { workspaceId, path };
+
   useEffect(
     () =>
       registerPendingEditorDraft(
@@ -2443,6 +2449,7 @@ export function MarkdownView(props: {
             exitCapturedDraft.current.text !== latestDraft.current),
         (options) => exitFlush.current(options),
         () => captureStalledExit.current(),
+        () => pendingDraftTargetRef.current,
       ),
     [],
   );
@@ -2576,6 +2583,7 @@ export function MarkdownView(props: {
             />
           }
         />
+        {props.provenanceStrip}
         {props.truncatedNotice}
         {largeForRichEditor && !props.truncated && !props.recordBody ? (
           <div
@@ -2793,6 +2801,7 @@ export function MarkdownView(props: {
           />
         }
       />
+      {props.provenanceStrip}
       {props.truncatedNotice}
       {unfit && !opening ? (
         <div

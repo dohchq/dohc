@@ -248,7 +248,7 @@ export function registerChatsIpcHandlers<
       bookmarkId: string,
     ): Promise<ChatBookmark>;
   };
-  notifyRenderer(input: { workspaceId: string }): void;
+  notifyRenderer(input: { workspaceId: string; chatChanged?: true; paths?: string[] }): void;
   /** Where each automation that wrote a message in this workspace keeps its Collection now. */
   automationCollectionOf(workspaceId: string): AutomationCollectionOf;
   // A group is a folder. Main creates it when the group is created.
@@ -270,6 +270,7 @@ export function registerChatsIpcHandlers<
   pullJoinedWorkspace(workspaceId: string): Promise<unknown>;
   // Whether the person's message asks an agent that Restricted Mode holds.
   agentWaitsForTrust(workspaceId: string, messageId: string): Promise<boolean>;
+  liveThreadIdForWorkspace(workspaceId: string): string | null;
 }) {
   const {
     registerHandler,
@@ -294,6 +295,7 @@ export function registerChatsIpcHandlers<
     ensureGroupFolder,
     automationCollectionOf,
     agentWaitsForTrust,
+    liveThreadIdForWorkspace,
     createJoinedWorkspaceGroup,
     createOwnedWorkspaceGroup,
     subscribeChatWrites,
@@ -849,8 +851,15 @@ export function registerChatsIpcHandlers<
   const listChatUnread: ChatHandler<"listChatUnread"> = async (input, { operation }) => {
     const { workspace, store } = await requireChatScope(operation.workspace.workspaceId);
     operation.assertCurrent();
-    const channels = await store.listChannels({ workspaceId: workspace.workspaceId });
+    const { workspaceId } = workspace;
+    const channels = await store.listChannels({ workspaceId });
     operation.assertCurrent();
+    const threadId = liveThreadIdForWorkspace(workspaceId);
+    let activeChannelId: string | null = null;
+    if (threadId !== null) {
+      activeChannelId = await store.findThreadChannelId({ workspaceId, threadId });
+      operation.assertCurrent();
+    }
     return ListChatUnreadResult.parse({
       chats: channels
         .filter((channel) => channel.kind !== "dm")
@@ -859,6 +868,9 @@ export function registerChatsIpcHandlers<
           kind: channel.kind,
           ...(channel.agentId !== undefined ? { agentId: channel.agentId } : {}),
           unreadCount: channel.unreadCount,
+          title: channel.name,
+          ...(channel.folderPath !== undefined ? { folderPath: channel.folderPath } : {}),
+          ...(channel.id === activeChannelId ? { activeRun: true } : {}),
         })),
     });
   };
@@ -1117,9 +1129,11 @@ export function registerChatsIpcHandlers<
         },
         () => operation.assertCurrent(),
       );
-      return CreateChatChannelResult.parse({
+      const result = CreateChatChannelResult.parse({
         channel: { ...chatChannelForIpc(channel), wireId: channelWireId },
       });
+      notifyRenderer({ workspaceId: scope.workspace.workspaceId, chatChanged: true, paths: [] });
+      return result;
     }
     const { workspace } = await requireEngineCapture(input.workspaceId, "Chats");
     assertWritableWorkspace(workspace);
@@ -1145,9 +1159,11 @@ export function registerChatsIpcHandlers<
         },
         () => operation.assertCurrent(),
       );
-      return CreateChatChannelResult.parse({
+      const result = CreateChatChannelResult.parse({
         channel: { ...chatChannelForIpc(channel), wireId: channelWireId },
       });
+      notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true, paths: [] });
+      return result;
     }
     const channel = await createGroup(
       linkedChatStoreFor(workspace),
@@ -1168,6 +1184,7 @@ export function registerChatsIpcHandlers<
       },
     });
     activity.queueCloudSync(workspace.workspaceId);
+    notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
     return result;
   };
 

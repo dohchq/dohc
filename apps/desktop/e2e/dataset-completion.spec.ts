@@ -4,7 +4,7 @@ import {
   fieldCells,
   openCreatedForm,
 } from "./helpers/dataCollection";
-import { activityPin, settingsNavPin, editorTabTestId } from "../src/testPins";
+import { settingsNavPin, editorTabTestId } from "../src/testPins";
 import { test, expect, type Page, type Locator } from "@playwright/test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -22,12 +22,13 @@ import {
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  openExplorerHome,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
   waitForWorkspaceFile,
+  openSettings,
+  openExplorerView,
 } from "./helpers/workspace";
 
 async function dragBoardCard(page: Page, card: Locator, column: Locator): Promise<void> {
@@ -536,7 +537,7 @@ test("@dataset-completion board and calendar page all records and save governed 
       .poll(async () => JSON.stringify(await readTask("Task 051")))
       .toContain(`"${field("Status")}":"Done"`);
     for (const theme of ["light", "dark"] as const) {
-      await page.getByTestId(activityPin("settings")).click();
+      await openSettings(page);
       await page.getByTestId(settingsNavPin("appearance")).click();
       await page
         .getByRole("radiogroup", { name: "Theme" })
@@ -666,7 +667,7 @@ test("@dataset-completion generated form saves two files and an explicitly publi
     desktop = await launchDesktopApp({ workspace });
     page = desktop.page;
     await openWorkspaceFromFirstRun(page, workspace);
-    await openExplorerHome(page);
+    await openExplorerView(page);
     await page
       .getByRole("region", { name: "Collections", exact: true })
       .getByRole("button", { name: "Orders", exact: true })

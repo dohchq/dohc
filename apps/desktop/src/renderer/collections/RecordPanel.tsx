@@ -13,6 +13,7 @@ import { Menu, type MenuItem } from "../ui/Menu";
 import { PendingState } from "../ui/PendingState";
 import { useCommitOnRelease } from "../workbench/useCommitOnRelease";
 import { RECORD_PANEL_MAX_WIDTH, RECORD_PANEL_MIN_WIDTH } from "../workbench/workbenchState";
+import { useSidePanelHidden } from "./sidePanelHidden";
 
 // One record, in a panel at the right of its Collection's view. The panel is
 // not a dialog: the view beside it stays in use, and focus is never held
@@ -246,6 +247,7 @@ function PanelName(
 export function RecordPanel(props: RecordPanelProps) {
   const { collectionName, commands, unavailable, loading = false, onClose } = props;
   const panel = useRef<HTMLElement | null>(null);
+  const hidden = useSidePanelHidden();
   const [menuOpen, setMenuOpen] = useState(false);
   // The width of the row the panel shares with its view. It sets the widest the panel goes, and whether it lies over the view.
   const [room, setRoom] = useState<number | null>(null);
@@ -293,6 +295,7 @@ export function RecordPanel(props: RecordPanelProps) {
         if (props.panelRef) props.panelRef.current = element;
       }}
       role="complementary"
+      hidden={hidden || undefined}
       aria-label={name}
       aria-busy={loading || undefined}
       data-testid="collection-record-panel"

@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { activityPin, settingsNavPin } from "../src/testPins";
+import { settingsNavPin } from "../src/testPins";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { claimRelayWorkspace } from "./helpers/relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
@@ -14,6 +14,8 @@ import {
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
+  openSettings,
+  openSharingView,
 } from "./helpers/workspace";
 
 // A member of a joined workspace builds a Personal app on this computer
@@ -134,7 +136,7 @@ test("@two-client a member builds, approves, opens, and shares a Personal app on
     });
 
     // --- The owner adds Ana, who opens the workspace -----------------------
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("general")).click();
     await page.getByTestId(settingsNavPin("members")).click();
     const members = page.getByTestId("settings-members-page");
@@ -181,8 +183,7 @@ test("@two-client a member builds, approves, opens, and shares a Personal app on
     const mine = member.page;
     await openWorkspaceFromFirstRun(mine, memberTemp);
     await mine.emulateMedia({ reducedMotion: "reduce" });
-    if (!(await mine.getByTestId("sharing-view").isVisible()))
-      await mine.getByTestId(activityPin("sharing")).click();
+    await openSharingView(mine);
     await mine.getByTestId("sharing-lane-received").click();
     const received = mine.getByTestId("sharing-received-row").first();
     await expect(received.getByTestId("sharing-row-who")).toContainText("Member ·", {
@@ -324,7 +325,7 @@ test("@two-client a member builds, approves, opens, and shares a Personal app on
         .click();
       return target.getByTestId("workspace-apps");
     };
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("general")).click();
     await page.getByTestId(settingsNavPin("members")).click();
     const allow = page

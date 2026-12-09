@@ -4,7 +4,8 @@ import { FILE_KIND_RECORDS, type FileKindRecord } from "@dohc/workspace-contract
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { shortcutAria, shortcutText } from "../../shortcuts/shortcutRegistry";
 import { dirnameOf } from "../path";
-import { EmptyState } from "../ui/controls";
+import { EmptyState, ROW_PRESS, SecondaryButton } from "../ui/controls";
+import { middleClick } from "../ui/middleClick";
 import { FileGlyph, KindGlyph, listedFileKind, ObjectGlyph } from "../ui/KindGlyph";
 import { fileName } from "./EditorTabs";
 import { START_TILE_ART, type StartKind } from "./StartTileArt";
@@ -72,6 +73,20 @@ function recentFiles(recent: readonly string[], files: readonly ListedFile[]): L
   return recent.flatMap((path) => listed.get(path) ?? []).slice(0, RECENT_LIMIT);
 }
 
+export type HomeItem = { tabPath: string; name: string; icon?: string | undefined };
+export type HomeApp = HomeItem;
+export type HomeCollection = HomeItem;
+export type HomeAttention = {
+  proposalCount: number;
+  onReviewProposal?: () => void;
+  conflictCount: number;
+  onReviewConflicts?: () => void;
+  heldCount: number;
+  onReviewHeld?: () => void;
+};
+
+const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
 export function fileTone(kind: FileKindRecord): string | undefined {
   return kind.displayKind === "markdown" || kind.displayKind === "drawing"
     ? KIND_TONE[kind.displayKind]
@@ -93,7 +108,16 @@ export function EmptyEditorGroup(props: {
   // Opens the file picker when clicking the empty-workspace drop zone.
   onImportFiles?: () => void;
   onConnectAgent?: () => void;
+  workspaceName?: string | undefined;
+  // Absent for a received share and wherever this person cannot share.
+  onShare?: (() => void) | undefined;
+  needsAttention?: HomeAttention | undefined;
+  apps?: readonly HomeApp[] | undefined;
+  collections?: readonly HomeCollection[] | undefined;
+  shareBanner?: { granter: string; accessLabel: string; ended?: boolean; damaged?: boolean } | null;
 }) {
+  const attentionId = useId();
+  const objectsId = useId();
   const recentId = useId();
   // A press while an action runs does nothing, so a double click creates once.
   const running = useRef(false);
@@ -112,7 +136,22 @@ export function EmptyEditorGroup(props: {
   const onImportFiles = props.files?.length === 0 ? props.onImportFiles : undefined;
   const onConnectAgent = props.files?.length === 0 ? props.onConnectAgent : undefined;
 
-  if (tiles.length === 0 && recent.length === 0 && !onDropFiles && !onConnectAgent) {
+  const a = props.needsAttention;
+  const attentionRows = [
+    [a?.proposalCount ?? 0, "change proposal", "Review", a?.onReviewProposal] as const,
+    [a?.conflictCount ?? 0, "sync conflict", "Review conflicts", a?.onReviewConflicts] as const,
+    [a?.heldCount ?? 0, "held change", "Review", a?.onReviewHeld] as const,
+  ].filter(([n]) => n > 0);
+  const objects = [
+    ...(props.apps ?? []).map((app) => ({ ...app, kind: "app" as const })),
+    ...(props.collections ?? []).map((c) => ({ ...c, kind: "collection" as const })),
+  ];
+  const banner = props.shareBanner;
+  const onShare = banner ? undefined : props.onShare;
+  const shareState = banner?.damaged ? "Damaged" : banner?.ended ? "Ended" : banner?.accessLabel;
+  const home = Boolean(props.workspaceName) || attentionRows.length > 0 || objects.length > 0;
+
+  if (tiles.length === 0 && recent.length === 0 && !onDropFiles && !onConnectAgent && !home) {
     return <EmptyState data-testid="start-surface" title="Select a file" />;
   }
 
@@ -170,6 +209,43 @@ export function EmptyEditorGroup(props: {
           grows below them and never moves them. */}
       <div aria-hidden className="max-h-64 min-h-8 shrink-0 basis-[22%]" />
       <div className="mx-auto flex w-full max-w-md flex-col gap-8 px-8 pb-8">
+        {props.workspaceName ? (
+          <header className="flex min-w-0 items-start gap-3">
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <h1 className="truncate text-lg font-semibold text-ink">{props.workspaceName}</h1>
+              {banner ? (
+                <p data-testid="start-share-banner" className="truncate text-[13px] text-muted">
+                  Shared by {banner.granter} · {shareState}
+                </p>
+              ) : null}
+            </div>
+            {onShare ? (
+              <SecondaryButton size="compact" onClick={onShare}>
+                Share
+              </SecondaryButton>
+            ) : null}
+          </header>
+        ) : null}
+        {attentionRows.length > 0 ? (
+          <section aria-labelledby={attentionId} data-testid="start-attention">
+            <h2 id={attentionId} className="pb-2 text-[12px] font-medium text-subtle">
+              Needs attention
+            </h2>
+            <ul className="flex flex-col gap-1">
+              {attentionRows.map(([n, noun, action, run]) => (
+                <li key={noun} className="flex h-8 items-center gap-2 text-[13px] text-ink">
+                  <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden />
+                  <span className="min-w-0 flex-1 truncate">{count(n, noun)}</span>
+                  {run ? (
+                    <SecondaryButton size="row" onClick={run}>
+                      {action}
+                    </SecondaryButton>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         {lead ? (
           <div className="flex flex-col gap-3">
             <button
@@ -234,6 +310,32 @@ export function EmptyEditorGroup(props: {
             ) : null}
           </div>
         ) : null}
+        {objects.length > 0 ? (
+          <section aria-labelledby={objectsId} data-testid="start-objects">
+            <h2 id={objectsId} className="pb-2 text-[12px] font-medium text-subtle">
+              Apps and Collections
+            </h2>
+            <div className="grid grid-cols-1 gap-2 @sm:grid-cols-2">
+              {objects.map((object) => (
+                <button
+                  key={object.tabPath}
+                  type="button"
+                  onClick={() => props.onOpen(object.tabPath)}
+                  {...middleClick(() => props.onOpen(object.tabPath))}
+                  className={`flex h-12 w-full min-w-0 items-center gap-2 rounded-md border border-line px-3 text-left text-[13px] text-ink transition-colors hover:border-ink/30 hover:bg-hover ${ROW_PRESS}`}
+                >
+                  <ObjectGlyph
+                    kind={object.kind}
+                    icon={object.icon}
+                    size={16}
+                    className={KIND_TONE[object.kind]}
+                  />
+                  <span className="min-w-0 flex-1 truncate">{object.name}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        ) : null}
         {recent.length > 0 ? (
           <section aria-labelledby={recentId}>
             <h2 id={recentId} className="pb-2 text-[12px] font-medium text-subtle">
@@ -250,6 +352,7 @@ export function EmptyEditorGroup(props: {
                       type="button"
                       title={file.path.includes("/") ? file.path : undefined}
                       onClick={() => props.onOpen(file.path)}
+                      {...middleClick(() => props.onOpen(file.path))}
                       className="dohc-focus-row flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] text-muted transition-colors duration-75 hover:bg-hover hover:text-ink"
                     >
                       <FileGlyph

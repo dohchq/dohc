@@ -9,8 +9,6 @@ import {
 } from "../../ipc/channels";
 import type { ShareViewWriteScope } from "../../workspaces/shareWriteGate";
 import { CommandPalette } from "../CommandPalette";
-import { VIEW_IDENTITY } from "../workbench/viewIdentity";
-import { appViewId, VIEW_IDS } from "../workbench/workbenchState";
 import mainPalette from "./commandRows.main.json";
 import {
   COMMAND_ROWS,
@@ -130,21 +128,24 @@ describe("command availability", () => {
     (activeDocumentShareable) => {
       const current = { ...context, activeDocumentShareable };
       expect(isCommandAvailable("share-file", current)).toBe(activeDocumentShareable);
-      const rows = paletteCommandRows(current).filter((row) =>
-        row.label.toLowerCase().includes("share"),
-      );
+      const rows = paletteCommandRows(current).filter((row) => row.id === "share-file");
       expect(rows.map(({ id, label }) => ({ id, label }))).toEqual(
         activeDocumentShareable ? [{ id: "share-file", label: "Share…" }] : [],
       );
     },
   );
 
-  it.each([null, viewShare, editShare])("Chats with share view %j", (shareView) => {
+  it.each<[ShareViewWriteScope | null, boolean]>([
+    [null, true],
+    [{ ...editShare, membership: true }, true],
+    [viewShare, false],
+    [editShare, false],
+  ])("Chats and Sharing with share view %j have availability %s", (shareView, available) => {
     const current = { ...context, shareView };
-    expect(isCommandAvailable("show-chats", current)).toBe(shareView === null);
-    expect(paletteCommandRows(current).some((row) => row.id === "show-chats")).toBe(
-      shareView === null,
-    );
+    for (const id of ["show-chats", "show-sharing"] as const) {
+      expect(isCommandAvailable(id, current)).toBe(available);
+      expect(paletteCommandRows(current).some((row) => row.id === id)).toBe(available);
+    }
   });
 
   it("pinned app rows keep encoded ids, labels, order, and membership", () => {
@@ -158,12 +159,10 @@ describe("command availability", () => {
       const cloudIndex = rows.findIndex((row) => row.id === "connect-cloud");
       expect(
         rows.slice(cloudIndex - 2, cloudIndex).map(({ id, label }) => ({ id, label })),
-      ).toEqual(
-        pinnedApps.map((app) => ({
-          id: `show-${appViewId(app.root)}`,
-          label: `Show ${app.label}`,
-        })),
-      );
+      ).toEqual([
+        { id: "show-app-view:apps%2F%E6%97%85%E8%A1%8C%20plan", label: "Open Travel" },
+        { id: "show-app-view:second%23app", label: "Open Second" },
+      ]);
       for (const app of pinnedApps)
         expect(isCommandAvailable(pinnedAppCommandId(app.root), current)).toBe(true);
     }
@@ -193,11 +192,19 @@ describe("command inventory", () => {
     expect(isStaticCommandId("open-history")).toBe(false);
   });
 
-  it("keeps each built-in view label and order aligned with the rail", () => {
-    const rows = paletteCommandRows(context).filter((row) => row.id.startsWith("show-"));
-    expect(rows.map(({ id, label }) => ({ id, label }))).toEqual(
-      VIEW_IDS.map((view) => ({ id: `show-${view}`, label: `Show ${VIEW_IDENTITY[view].label}` })),
+  it("offers the sidebar views and workspace search by name", () => {
+    const rows = paletteCommandRows(context).filter(
+      (row) => row.id.startsWith("show-") || row.id === "open-home",
     );
+    expect(rows.map(({ id, label }) => ({ id, label }))).toEqual([
+      { id: "show-explorer", label: "Show Files" },
+      { id: "show-chats", label: "Open Chats" },
+      { id: "show-search", label: "Search in workspace" },
+      { id: "show-graph", label: "Open Graph" },
+      { id: "show-history", label: "Open History" },
+      { id: "show-sharing", label: "Open Sharing" },
+      { id: "open-home", label: "Open Home" },
+    ]);
   });
 
   it("tags only the matching capability already issued on this base", () => {

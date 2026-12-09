@@ -38,6 +38,9 @@ export interface ExplorerMenuScope {
   // A joined workspace's role, as the relay last named it to main.
   memberRole?: "admin" | "member";
   iconable?: boolean;
+  // Folder-backed object kind, when known. Data Collection folders do not hold
+  // user-created pages or subfolders.
+  object?: "app" | "collection" | "data-collection";
 }
 
 // Each platform's own name for its file manager, as its own apps word the
@@ -123,7 +126,10 @@ export function explorerMenuEntries(
   }
 
   const folderCreates: ExplorerMenuEntry[] =
-    canWrite && scope.kind === "folder" && scope.surface !== "home-object"
+    canWrite &&
+    scope.kind === "folder" &&
+    scope.surface !== "home-object" &&
+    scope.object !== "data-collection"
       ? scope.surface === "files"
         ? [
             item("New page", "new-file"),

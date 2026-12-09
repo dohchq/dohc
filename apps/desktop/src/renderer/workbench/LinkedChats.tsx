@@ -106,6 +106,10 @@ function isWorkspaceUpdatingResponse(
 export function LinkedChatsPanel(props: {
   workspaceId: string;
   filePath: string | null;
+  // Active workspace version id (null on Main), threaded into Access.
+  versionId?: string | null;
+  // True while the active workspace version is still loading or switching.
+  versionPending?: boolean;
   // The focused tab, which About is about.
   tabPath?: string | null;
   // With no file or conversation focused: whether another tab holds a file
@@ -154,6 +158,14 @@ export function LinkedChatsPanel(props: {
   // answer that covers nothing. Both stay the same object between renders.
   notices: AboutNotices;
   accessContext: AccessContext;
+  // A page's strip asks to open one section for that page. A new nonce asks again.
+  focusSection?: {
+    id: "access" | "chats";
+    nonce: number;
+    path: string;
+    workspaceId: string;
+  } | null;
+  onFocusSectionHandled?: () => void;
 }) {
   const { workspaceId, filePath } = props;
   const threadsKey = `${workspaceId}\0${filePath ?? ""}`;
@@ -161,6 +173,10 @@ export function LinkedChatsPanel(props: {
   const [sectionsOpen, setSectionsOpen] = useState(SECTIONS_OPEN);
   const toggleSection = (id: AboutSectionId) => () =>
     setSectionsOpen((current) => ({ ...current, [id]: !current[id] }));
+  const toggles = {
+    access: useRef<HTMLButtonElement>(null),
+    chats: useRef<HTMLButtonElement>(null),
+  };
   const readOnlyReason = props.readOnly;
   const readOnly = readOnlyReason !== undefined;
   const [threadsState, setThreadsState] = useState<ThreadsState>({ status: "loading" });
@@ -186,6 +202,31 @@ export function LinkedChatsPanel(props: {
   const messageReads = useRef({ started: 0, shown: 0 });
   const [failed, setFailed] = useState(false);
   const [gone, setGone] = useState(false);
+  const focusSection = props.focusSection ?? null;
+  const onFocusSectionHandled = props.onFocusSectionHandled;
+  const pendingFocus = useRef<"access" | "chats" | null>(null);
+  useEffect(() => {
+    if (!focusSection) return;
+    if (focusSection.workspaceId !== workspaceId || focusSection.path !== filePath) return;
+    pendingFocus.current = focusSection.id;
+    liveToken.current += 1;
+    setActiveThread(null);
+    setMessages([]);
+    setMessagesLoading(false);
+    setFailed(false);
+    setSectionsOpen((current) =>
+      current[focusSection.id] ? current : { ...current, [focusSection.id]: true },
+    );
+    onFocusSectionHandled?.();
+  }, [filePath, focusSection, onFocusSectionHandled, workspaceId]);
+  useEffect(() => {
+    if (!pendingFocus.current || activeThread !== null) return;
+    const target = toggles[pendingFocus.current].current;
+    if (target) {
+      pendingFocus.current = null;
+      target.focus();
+    }
+  });
   const reported = useRef(false);
   const focusWaits = useRef<{ id: string; read: number } | null>(null);
   const settleFocus = useCallback((shown: ChatMessageRecord[], read: number) => {
@@ -568,13 +609,16 @@ export function LinkedChatsPanel(props: {
     threadsState.status === "ready" && threadsState.key === threadsKey ? threadsState : null;
   const canComment = listed !== null && !readOnly && listed.fileObjectId !== null;
   const listedThreads = listed?.threads;
+  const listedObjectId = listed?.fileObjectId ?? null;
   useEffect(() => {
     if (!filePath || listedThreads === undefined) return;
     publishFileComments(workspaceId, filePath, {
       anchors: anchorsOf(listedThreads),
       canComment,
+      threadCount: listedThreads.length,
+      fileObjectId: listedObjectId,
     });
-  }, [canComment, filePath, listedThreads, workspaceId]);
+  }, [canComment, filePath, listedObjectId, listedThreads, workspaceId]);
 
   const request = useFileCommentRequest(workspaceId, filePath);
   useEffect(() => {
@@ -868,9 +912,11 @@ export function LinkedChatsPanel(props: {
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-2">
         <AboutAccess
           workspaceId={workspaceId}
-          subject={{ kind: "path", path: filePath }}
+          subject={{ kind: "path", path: filePath, versionId: props.versionId ?? null }}
+          versionPending={props.versionPending}
           expanded={sectionsOpen.access}
           onToggle={toggleSection("access")}
+          toggleRef={toggles.access}
           notices={notices}
           context={props.accessContext}
         />
@@ -887,6 +933,7 @@ export function LinkedChatsPanel(props: {
           }
           expanded={sectionsOpen.chats}
           onToggle={toggleSection("chats")}
+          toggleRef={toggles.chats}
           actions={
             canComment ? (
               <AboutSectionAction

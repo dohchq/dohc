@@ -2,7 +2,7 @@
 import "./DesktopWorkspaceShell.testSupport";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { editorTabTestId } from "../testPins";
+import { activityPin, editorTabTestId } from "../testPins";
 import type { ExplorerProps } from "./workbench/Explorer";
 import {
   CHATS_TAB_PATH,
@@ -58,6 +58,24 @@ vi.mock("./FileInspector", () => ({
 }));
 vi.mock("./workbench/GraphView", () => ({
   GraphView: () => <div data-testid="graph-view" />,
+}));
+vi.mock("./workbench/SharingView", () => ({
+  SharingView: (props: {
+    focus?: { lane: string; shareId: string | null } | null;
+    onShowSharing?: (target: { lane: "granted"; shareId: string | null }) => void;
+  }) => (
+    <div
+      data-testid="sharing-view"
+      data-focus={props.focus ? `${props.focus.lane}:${props.focus.shareId ?? ""}` : ""}
+    >
+      <button
+        type="button"
+        onClick={() => props.onShowSharing?.({ lane: "granted", shareId: "s1" })}
+      >
+        Focus s1
+      </button>
+    </div>
+  ),
 }));
 vi.mock("./workbench/ChatsView", () => ({
   ChatsView: (props: { editorTabPath?: string }) => (
@@ -517,4 +535,44 @@ describe("shell tab surfaces", () => {
       expect(bridge.closeThisWindow).toHaveBeenCalledTimes(platform === "darwin" ? 1 : 0);
     },
   );
+
+  it("opens capture recovery in the History sidebar beside the recovery diff tab", async () => {
+    const bridge = makeBridge(Promise.resolve(storedStateWithTabs(["a.md"])));
+    bridge.getCaptureRecoveryStatus.mockResolvedValue({
+      captureRecoveries: [
+        {
+          momentId: "rec-1",
+          versionId: "v1",
+          objectId: "obj-1",
+          path: "a.md",
+          captureMomentId: "cap-1",
+          deleted: false,
+        },
+      ],
+      mergeRemovals: [],
+    });
+    renderShell(bridge);
+    await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
+    const openHistory = await screen.findByTestId("workspace-shell-error-action");
+    fireEvent.click(openHistory);
+
+    await waitFor(() => {
+      expect(screen.getByTestId(activityPin("history")).getAttribute("aria-pressed")).toBe("true");
+      expect(screen.getByTestId(editorTabTestId(momentDiffTabPath("rec-1")))).toBeTruthy();
+      expect(screen.getByTestId("engine-moment-diff-page")).toBeTruthy();
+    });
+  });
+
+  it("opens Sharing in the sidebar and passes focus to it", async () => {
+    const bridge = makeBridge(Promise.resolve(storedStateWithTabs(["a.md"])));
+    renderShell(bridge);
+    await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
+    fireEvent.click(screen.getByTestId(activityPin("sharing")));
+    const view = await screen.findByTestId("sharing-view");
+    expect(screen.getByTestId(activityPin("sharing")).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(view).getByRole("button", { name: "Focus s1" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("sharing-view").dataset.focus).toBe("granted:s1");
+    });
+  });
 });

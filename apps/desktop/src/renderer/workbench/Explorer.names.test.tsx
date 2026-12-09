@@ -11,27 +11,19 @@ afterEach(cleanup);
 function explorerProps(overrides: Partial<ExplorerProps> = {}): ExplorerProps {
   return {
     workspaceId: "workspace-1",
-    mode: "files",
-    onModeChange: vi.fn(),
     listed: true,
     listingRequest: 0,
     files: [],
     folders: [],
     editorGroups: [{ id: "group-1", tabs: [], activeTab: null, size: 1 }],
     activeEditorGroup: "group-1",
-    dirtyPaths: new Set(),
     shareView: null,
-    recoveryPaths: new Set(),
     expandedFolders: [],
     pinned: [],
-    openEditorsHeight: 180,
-    onOpenEditorsHeightChange: vi.fn(),
     newFolderRequest: null,
     onNewPage: vi.fn(),
     onOpenFile: vi.fn(),
     onActivateTab: vi.fn(),
-    onCloseTab: vi.fn(),
-    onCloseAllTabs: vi.fn(),
     onCollapseFolders: vi.fn(),
     onSetFolderExpanded: vi.fn(),
     onToggleFolder: vi.fn(),
@@ -218,24 +210,6 @@ describe("Explorer names", () => {
     expect(parts(row)).toEqual([undefined, undefined]);
     expect(row.textContent).toBe("plan");
     expect(row.getAttribute("aria-label")).toBe("plan");
-  });
-
-  it("draws a long open editor title the same way and keeps its whole name", () => {
-    const path = `notes/${NOTES}`;
-    render(
-      <Explorer
-        {...explorerProps({
-          files: [file(path)],
-          editorGroups: [{ id: "group-1", tabs: [{ path }], activeTab: null, size: 1 }],
-          dirtyPaths: new Set([path]),
-        })}
-      />,
-    );
-    const row = screen.getByTestId("open-editor-row");
-    expect(parts(row)).toEqual(["2026-07-08-meeting-", "notes"]);
-    const open = within(row).getByRole("button", { name: `${NOTES_TITLE}, unsaved changes` });
-    expect(open.title).toBe(path);
-    expect(within(row).getByRole("button", { name: `Close ${NOTES_TITLE}` })).toBeTruthy();
   });
 });
 

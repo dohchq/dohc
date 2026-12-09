@@ -1,4 +1,3 @@
-import { activityPin } from "../src/testPins";
 import { expect, test } from "@playwright/test";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import { launchDesktopApp } from "./helpers/desktopApp";
@@ -7,6 +6,7 @@ import {
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   seedWorkspaceManifest,
+  openChatsView,
 } from "./helpers/workspace";
 
 test("emoji reactions and floating mentions stay visible without moving the composer", async ({}, testInfo) => {
@@ -17,7 +17,7 @@ test("emoji reactions and floating mentions stay visible without moving the comp
     desktop = await launchDesktopApp({ workspace: temp });
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
-    await page.getByTestId(activityPin("chats")).click();
+    await openChatsView(page);
     await page.getByTestId("chats-channel").click();
     await expect(page.getByTestId("chats-channel-empty")).toBeVisible();
     for (const theme of ["light", "dark"]) {
@@ -130,7 +130,7 @@ test("emoji reactions and floating mentions stay visible without moving the comp
     await expect(
       card.locator('[data-testid="chats-post-reaction-pill"][data-emoji="🦦"]'),
     ).toBeVisible();
-    await page.getByTestId("chats-feed-link").click();
+    await (await openChatsView(page)).getByTestId("chats-feed-link").click();
     const homeTrigger = view.getByTestId("chats-feed-like").first();
     const homeToolbar = view.getByTestId("chats-feed-message-toolbar").first();
     await page.mouse.move(0, 0);
@@ -179,7 +179,7 @@ test("emoji reactions and floating mentions stay visible without moving the comp
       await expect(opened).toHaveCSS("padding-left", surface.padding);
       await waitForVisibleAnimations(page);
       await page.screenshot({ path: testInfo.outputPath(`opened-card-${theme}.png`) });
-      await page.getByTestId("chats-feed-link").click();
+      await (await openChatsView(page)).getByTestId("chats-feed-link").click();
     }
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);

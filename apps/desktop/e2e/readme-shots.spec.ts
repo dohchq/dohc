@@ -7,12 +7,13 @@ import { runDohcCli } from "./helpers/dohcCli";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  openExplorerHome,
   openGraphView,
   openWorkspaceFromFirstRun,
   trustOpenWorkspace,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
+  openExplorerView,
+  explorerAppRow,
 } from "./helpers/workspace";
 
 const SHOT_DIR = process.env.README_SHOT_DIR ?? "";
@@ -119,8 +120,8 @@ test("@readme-shots capture the README screenshots", async () => {
       ]);
     }
 
-    await openExplorerHome(page);
-    const row = page.locator('[data-testid="sites-row"][data-root="tournament"]');
+    await openExplorerView(page);
+    const row = explorerAppRow(page, "tournament");
     await expect(row).toBeVisible({ timeout: 20_000 });
     await row.click();
     await page.getByTestId("app-view-review").click();
@@ -140,10 +141,8 @@ test("@readme-shots capture the README screenshots", async () => {
     await expect.poll(appText, { timeout: 30_000 }).toContain("LIVE");
     await shoot(desktop, "app");
 
-    await openGraphView(page);
-    await page.getByTestId("graph-open-tab").click();
+    const graph = await openGraphView(page);
     await page.getByTestId("titlebar-primary-sidebar").click();
-    const graph = page.getByTestId("editor-group-primary").getByTestId("graph-view");
     await graph.getByTestId("graph-chat-mentions-toggle").click();
     await graph.getByTestId("graph-settings-toggle").click();
     await page.getByRole("switch", { name: "Show each Collection's records" }).click();

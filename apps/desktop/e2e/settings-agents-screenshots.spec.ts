@@ -1,4 +1,4 @@
-import { activityPin, settingsNavPin, settingsSectionPin } from "../src/testPins";
+import { settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -15,6 +15,7 @@ import {
   seedCloudCredentials,
   seedWorkspaceManifest,
   trustOpenWorkspace,
+  openSettings,
 } from "./helpers/workspace";
 
 // Screenshot harness (@ui-audit) for Settings › Agents: the list with one
@@ -164,7 +165,7 @@ test("@ui-audit Settings › Agents with local and personal agents, their pages,
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
     await trustOpenWorkspace(desktop);
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("agents")).click();
     const section = page.getByTestId(settingsSectionPin("agents"));
     const row = (id: string) => section.locator(`[data-testid="agent-row"][data-agent-id="${id}"]`);

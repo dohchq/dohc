@@ -1,0 +1,245 @@
+import { Lock, MessageSquare, Users } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { bridge } from "../bridge";
+import { cornerTime, relativeTime } from "../relativeTime";
+import { ROW_PRESS } from "../ui/controls";
+import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "../workspace/workspaceSession";
+import type { AboutNotices } from "./About";
+import { summarizePageAccess } from "./accessSummary";
+import {
+  MomentAuthor,
+  OriginMark,
+  engineMomentAuthorName,
+  engineOriginLabel,
+} from "./EngineHistory";
+import { useFileComments } from "./fileComments";
+
+const TONE = { neutral: "", warn: "text-warning", muted: "text-subtle" } as const;
+
+function Pill(props: {
+  id: string;
+  title: string;
+  label?: string;
+  onClick: () => void;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      data-testid={`page-provenance-${props.id}`}
+      title={props.title}
+      aria-label={props.label}
+      onClick={props.onClick}
+      className={`inline-flex h-6 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 hover:bg-hover hover:text-ink dohc-focus-row ${ROW_PRESS} ${props.className ?? ""}`}
+    >
+      {props.children}
+    </button>
+  );
+}
+
+// A page's latest change, who else has it, and its comments, above its text.
+// Each reads after the page paints, and opens where its whole story is.
+export function PageProvenanceStrip(props: {
+  workspaceId: string;
+  path: string;
+  versionId?: string | null | undefined;
+  engineObjectId: string | null;
+  historyEnabled: boolean;
+  accessEnabled: boolean;
+  online: boolean;
+  signedIn: boolean;
+  receivedShare: boolean;
+  // Changes with workspace activity, so the latest change follows edits.
+  refreshKey?: number | undefined;
+  // Share dialog open state and share removal count keep Access fresh after sharing.
+  sharing?: boolean | undefined;
+  sharesRevision?: number | undefined;
+  // True when About/FileCommentsReader already owns this page's comment read.
+  isActiveDocument?: boolean | undefined;
+  notices?: AboutNotices | undefined;
+  onOpenMomentDiff: (momentId: string, path: string) => void;
+  onOpenAboutSection: (section: "access" | "chats") => void;
+}) {
+  const { workspaceId, path, historyEnabled, accessEnabled, notices } = props;
+  const versionId = props.versionId ?? null;
+  const session = useWorkspaceSession();
+  // About publishes the focused page's comments. An unfocused split page reads its own.
+  const published = useFileComments(workspaceId, path);
+  const listed = useWorkspaceQuery(session, {
+    key: JSON.stringify(["provenance-chats", workspaceId, path]),
+    load: () => bridge().listFileChats({ workspaceId, path }),
+    manual: true,
+  });
+  const chats = listed.value && !("status" in listed.value) ? listed.value : null;
+  const threadCount = props.isActiveDocument
+    ? (published?.threadCount ?? chats?.threads.length ?? 0)
+    : (chats?.threads.length ?? published?.threadCount ?? 0);
+  const objectId = props.engineObjectId ?? published?.fileObjectId ?? chats?.fileObjectId ?? null;
+  const moments = useWorkspaceQuery(session, {
+    key: JSON.stringify(["provenance-moments", workspaceId, objectId]),
+    load: () => bridge().listEngineMoments({ workspaceId, objectId: objectId!, limit: 1 }),
+    manual: true,
+  });
+  const [shareCloseEpoch, setShareCloseEpoch] = useState(0);
+  const refreshNextAccess = useRef(false);
+  const access = useWorkspaceQuery(session, {
+    key: JSON.stringify([
+      "provenance-access",
+      workspaceId,
+      path,
+      versionId,
+      props.sharesRevision ?? 0,
+      shareCloseEpoch,
+    ]),
+    load: async () => {
+      if (refreshNextAccess.current) {
+        refreshNextAccess.current = false;
+        await bridge()
+          .requestAccessRefresh({ workspaceId, reason: "access-expand" })
+          .catch(() => undefined);
+      }
+      return bridge().getObjectAccess({
+        workspaceId,
+        ref: { kind: "path", path, versionId },
+      });
+    },
+    manual: true,
+  });
+  const [readChats, readMoments, readAccess] = [listed.retry, moments.retry, access.retry];
+  useEffect(
+    () => void (!props.isActiveDocument && readChats()),
+    [props.isActiveDocument, props.refreshKey, readChats],
+  );
+  useEffect(
+    () => void (historyEnabled && objectId !== null && readMoments()),
+    [historyEnabled, objectId, props.refreshKey, readMoments],
+  );
+  const momentsUpdating =
+    historyEnabled &&
+    objectId !== null &&
+    moments.value !== undefined &&
+    "status" in moments.value &&
+    moments.value.status === "updating";
+  useEffect(() => {
+    if (!momentsUpdating) return;
+    const timer = setTimeout(() => void readMoments(), 1_000);
+    return () => clearTimeout(timer);
+  }, [momentsUpdating, readMoments]);
+  const sharing = props.sharing === true;
+  const wasSharing = useRef(sharing);
+  useEffect(() => {
+    const shareClosed = wasSharing.current && !sharing;
+    wasSharing.current = sharing;
+    if (shareClosed) {
+      refreshNextAccess.current = true;
+      setShareCloseEpoch((epoch) => epoch + 1);
+    }
+  }, [sharing]);
+  useEffect(() => {
+    if (accessEnabled) void readAccess();
+  }, [
+    accessEnabled,
+    versionId,
+    props.online,
+    props.signedIn,
+    props.sharesRevision,
+    shareCloseEpoch,
+    readAccess,
+  ]);
+
+  // Route read failures to Notices with Try again, and clear on recovery or leave.
+  useEffect(() => {
+    if (!notices) return;
+    const reports: readonly [string, unknown, string, () => Promise<void>][] = [
+      [
+        `provenance-moments:${path}`,
+        historyEnabled ? moments.error : null,
+        "dohc could not check the latest change on this page.",
+        readMoments,
+      ],
+      [
+        `provenance-access:${path}`,
+        accessEnabled ? access.error : null,
+        "dohc could not check who has access to this page.",
+        readAccess,
+      ],
+      [
+        `provenance-chats:${path}`,
+        !props.isActiveDocument ? listed.error : null,
+        "dohc could not check comments on this page.",
+        readChats,
+      ],
+    ];
+    for (const [identity, error, message, retry] of reports) {
+      if (error) notices.report({ identity, message, cause: error, retry: () => void retry() });
+      else notices.clear(identity);
+    }
+    return () => {
+      for (const [identity] of reports) notices.clear(identity);
+    };
+  }, [
+    access.error,
+    accessEnabled,
+    historyEnabled,
+    listed.error,
+    moments.error,
+    notices,
+    path,
+    props.isActiveDocument,
+    readAccess,
+    readChats,
+    readMoments,
+  ]);
+
+  const moment =
+    historyEnabled && moments.value && !("status" in moments.value)
+      ? moments.value.moments[0]
+      : undefined;
+  const summary = accessEnabled && access.value ? summarizePageAccess(access.value, props) : null;
+  const name = moment ? (engineMomentAuthorName(moment) ?? engineOriginLabel(moment.origin)) : "";
+  const AccessIcon = summary?.label === "Only you" ? Lock : Users;
+  if (!moment && !summary && threadCount === 0) return null;
+  return (
+    <div
+      data-testid="page-provenance"
+      role="group"
+      aria-label="About this page"
+      className="flex min-h-[30px] shrink-0 items-center gap-1 overflow-hidden border-b border-line/50 px-4 text-[12px] text-muted"
+    >
+      {moment ? (
+        <Pill
+          id="change"
+          title="Open this change"
+          label={`Latest change by ${name}, ${relativeTime(moment.recordedAtMs)}`}
+          onClick={() => props.onOpenMomentDiff(moment.id, moment.path)}
+        >
+          <MomentAuthor moment={moment} fallback={<OriginMark moment={moment} />} />
+          <span className="truncate">
+            {name} · {cornerTime(moment.recordedAtMs)}
+          </span>
+        </Pill>
+      ) : null}
+      {summary ? (
+        <Pill
+          id="access"
+          title="Show access"
+          onClick={() => props.onOpenAboutSection("access")}
+          className={TONE[summary.tone]}
+        >
+          <AccessIcon size={12} aria-hidden className="shrink-0" />
+          <span className="truncate">{summary.label}</span>
+        </Pill>
+      ) : null}
+      {threadCount > 0 ? (
+        <Pill id="comments" title="Show comments" onClick={() => props.onOpenAboutSection("chats")}>
+          <MessageSquare size={12} aria-hidden className="shrink-0" />
+          <span className="tabular-nums">
+            {threadCount} {threadCount === 1 ? "comment" : "comments"}
+          </span>
+        </Pill>
+      ) : null}
+    </div>
+  );
+}

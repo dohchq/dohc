@@ -1,4 +1,4 @@
-import { activityPin, desktopPins, settingsNavPin, settingsSectionPin } from "../src/testPins";
+import { desktopPins, settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { expect, test, type Page } from "@playwright/test";
 import type { ChildProcess } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -19,6 +19,7 @@ import {
   openWorkspaceFromFirstRun,
   seedWorkspaceManifest,
   trustOpenWorkspace,
+  openSettings,
 } from "./helpers/workspace";
 
 // Screenshot harness (@ui-audit) for agents you run, light and dark: Settings ›
@@ -98,7 +99,7 @@ test("@ui-audit agents you run in Settings › Agents and in their chat", async 
     agent = await startAgentYouRun(page, WORKSPACE_ID, "terminal", REPLY);
     await expect.poll(() => agentsListening(page), { timeout: 30_000 }).toEqual(["terminal"]);
 
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("agents")).click();
     const dialog = page.getByTestId(desktopPins.settingsDialog);
     const section = page.getByTestId(settingsSectionPin("agents"));

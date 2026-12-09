@@ -510,6 +510,35 @@ describe("SettingsDialog", () => {
     expect(screen.getByTestId("settings-empty-search")).toBeTruthy();
   });
 
+  it("finds and saves where chats open", async () => {
+    const user = userEvent.setup();
+    render(
+      <SettingsDialog
+        workspaceIsReady
+        workspaceId="ws-1"
+        workspacePath="/x"
+        initialSection="appearance"
+        onClose={() => {}}
+      />,
+    );
+
+    await user.type(await screen.findByTestId("settings-search"), "side pane");
+    const row = await screen.findByTestId("settings-row-chats-open-in");
+    expect(row.dataset.searchMatch).toBe("true");
+    const control = within(row).getByRole("radiogroup", { name: "Open chats in" });
+    expect(within(control).getByRole("radio", { name: "Tab", checked: true })).toBeTruthy();
+    await user.click(within(control).getByRole("radio", { name: "Side pane" }));
+    expect(bridge.setUserSettings).toHaveBeenLastCalledWith({
+      base: DEFAULT_USER_SETTINGS,
+      settings: { ...DEFAULT_USER_SETTINGS, chats: { openIn: "side-pane" } },
+    });
+    await user.click(within(row).getByRole("button", { name: "Reset" }));
+    expect(bridge.setUserSettings).toHaveBeenLastCalledWith({
+      base: { ...DEFAULT_USER_SETTINGS, chats: { openIn: "side-pane" } },
+      settings: DEFAULT_USER_SETTINGS,
+    });
+  });
+
   it("leaves Members out of a shared view's nav and search", async () => {
     render(
       <SettingsDialog
@@ -776,44 +805,6 @@ describe("SettingsDialog", () => {
       }),
     });
     await waitFor(() => expect(within(row).queryByTitle("Modified")).toBeNull());
-  });
-
-  it("hides Graph by default in Sidebar settings and resets back to hidden after enabling it", async () => {
-    const user = userEvent.setup();
-    render(
-      <SettingsDialog
-        workspaceIsReady
-        workspaceId="ws-1"
-        workspacePath="/x"
-        initialSection="appearance"
-        onClose={() => {}}
-      />,
-    );
-
-    const row = await screen.findByTestId("settings-row-sidebar");
-    const graphSwitch = within(row).getByRole("switch", { name: "Show Graph" });
-    expect(graphSwitch.getAttribute("aria-checked")).toBe("false");
-    expect(within(row).queryByTitle("Modified")).toBeNull();
-    expect(within(row).queryByRole("button", { name: "Reset" })).toBeNull();
-
-    await user.click(graphSwitch);
-    await waitFor(() => expect(within(row).getByTitle("Modified")).toBeTruthy());
-    expect(bridge.setUserSettings).toHaveBeenLastCalledWith({
-      base: expect.any(Object),
-      settings: expect.objectContaining({
-        sidebar: expect.objectContaining({ hidden: [] }),
-      }),
-    });
-
-    await user.click(within(row).getByRole("button", { name: "Reset" }));
-    expect(bridge.setUserSettings).toHaveBeenLastCalledWith({
-      base: expect.any(Object),
-      settings: expect.objectContaining({
-        sidebar: expect.objectContaining({ hidden: ["graph"] }),
-      }),
-    });
-    await waitFor(() => expect(within(row).queryByTitle("Modified")).toBeNull());
-    expect(graphSwitch.getAttribute("aria-checked")).toBe("false");
   });
 
   it("a broadcast during the initial load is not painted over by it", async () => {
@@ -1666,16 +1657,16 @@ describe("SettingsDialog", () => {
         workspaceIsReady
         workspaceId="ws-1"
         workspacePath="/x"
-        initialSection={CUSTOMIZE_TARGETS.sidebar.section}
-        focus={CUSTOMIZE_TARGETS.sidebar}
+        initialSection={CUSTOMIZE_TARGETS.editor.section}
+        focus={CUSTOMIZE_TARGETS.editor}
         onClose={() => {}}
       />,
     );
 
-    const row = await screen.findByTestId("settings-row-sidebar");
+    const row = await screen.findByTestId("settings-row-editor-font");
     expect(row.dataset.highlighted).toBe("true");
     expect(document.activeElement).toBe(row);
-    expect(screen.getByRole("group", { name: "Sidebar" })).toBe(row);
+    expect(screen.getByRole("group", { name: "Editor font" })).toBe(row);
     expect(screen.getByTestId("settings-row-theme").dataset.highlighted).toBeUndefined();
   });
 

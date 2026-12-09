@@ -1,5 +1,5 @@
 import { holdSystemClipboard } from "./helpers/systemClipboard";
-import { desktopPins, activityPin, settingsNavPin } from "../src/testPins";
+import { desktopPins, settingsNavPin } from "../src/testPins";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -16,6 +16,8 @@ import {
   trustOpenWorkspace,
   seedWorkspaceManifest,
   type TempWorkspace,
+  openSettings,
+  openChatsView,
 } from "./helpers/workspace";
 
 const REPORT = "done: checked the exports";
@@ -59,8 +61,7 @@ test("Add an agent in Chats opens the Settings sheet, each installed tool replie
     const page = desktop.page;
     // No runner is set up yet, so there is no agent channel: adding the
     // agent is the opt-in that creates it.
-    await page.getByTestId(activityPin("chats")).click();
-    await expect(page.getByTestId("chats-view")).toBeVisible();
+    await openChatsView(page);
     // Chats offers Add an agent until there is one, then Manage agents. Both
     // open Settings › Agents, and Add an agent opens its Add agent sheet.
     const settings = page.getByTestId(desktopPins.settingsDialog);
@@ -69,7 +70,7 @@ test("Add an agent in Chats opens the Settings sheet, each installed tool replie
       ["claude", "Ada"],
       ["codex", "Nova"],
     ] as const) {
-      const chats = page.getByTestId(desktopPins.sidePanel);
+      const chats = await openChatsView(page);
       if (tool === "claude") await chats.getByTestId("chats-add-agent-open").click();
       else {
         await chats.getByTestId("chats-manage-agent").click();
@@ -95,8 +96,9 @@ test("Add an agent in Chats opens the Settings sheet, each installed tool replie
       await page.keyboard.press("Escape");
       await expect(settings).toHaveCount(0);
     }
-    await page
-      .getByTestId(desktopPins.sidePanel)
+    await (
+      await openChatsView(page)
+    )
       .getByTestId("chats-channel")
       .filter({ hasText: "general" })
       .click();
@@ -181,8 +183,9 @@ test("picking the agent in a group's post says it runs when you send, and the of
     await trustOpenWorkspace(desktop);
     const page = desktop.page;
     await openMyAgent(page);
-    await page
-      .getByTestId(desktopPins.sidePanel)
+    await (
+      await openChatsView(page)
+    )
       .getByTestId("chats-channel")
       .filter({ hasText: "general" })
       .click();
@@ -848,15 +851,20 @@ test("a runner that exits silently says why under the message and posts a notice
     // Agent replies wait while paused, so the post's run starts only once
     // the person is back in Nova's DM.
     await setDispatchPaused(page, true);
-    await page
-      .getByTestId(desktopPins.sidePanel)
+    await (
+      await openChatsView(page)
+    )
       .getByTestId("chats-channel")
       .filter({ hasText: "general" })
       .click();
     await page.getByTestId("chats-new-thread-composer").fill("@Nova check the exports");
     await page.getByTestId("chats-new-thread-composer").press("Enter");
     await expect(page.getByTestId("chats-thread-view")).toBeVisible();
-    await page.locator('[data-testid="chats-my-agent"][data-agent-id="default"]').click();
+    await (
+      await openChatsView(page)
+    )
+      .locator('[data-testid="chats-my-agent"][data-agent-id="default"]')
+      .click();
     await expect(page.getByTestId("chats-channel-title")).toHaveText("Nova");
     await setDispatchPaused(page, false);
 
@@ -946,7 +954,7 @@ test("Check in Settings gets the agent's reply without posting in its chat", asy
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
     await trustOpenWorkspace(desktop);
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("agents")).click();
     await page.getByTestId("agent-row").click();
     await page.getByTestId("agent-check").click();
@@ -971,7 +979,7 @@ test("failed agent checks stay readable above Settings and remain in Notices", a
     const page = desktop.page;
     await openWorkspaceFromFirstRun(page, temp);
     await trustOpenWorkspace(desktop);
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("agents")).click();
     await page.getByTestId("agent-row").click();
     await page.getByTestId("agent-check").click();

@@ -37,6 +37,8 @@ export function useChatEditorTabs(input: {
   onGone: (path: string) => void;
   paths: readonly string[];
   activePaths?: readonly string[];
+  sidePanePath?: string | null;
+  onSidePaneGone?: (path: string) => void;
   // Whether the workspace's own chats can be read. Direct messages live on
   // the account's server, so their tabs restore and take names either way.
   enabled: boolean;
@@ -134,8 +136,8 @@ export function useChatEditorTabs(input: {
     owner.entries.set(path, entry);
     return entry;
   }, []);
-  const open = useCallback(
-    (rawNav: ChatsNav): void => {
+  const prepare = useCallback(
+    (rawNav: ChatsNav): string => {
       const nav = canonicalChatsNav(rawNav);
       const path = chatEditorPath(nav);
       const entry = get(path);
@@ -165,17 +167,22 @@ export function useChatEditorTabs(input: {
         entry.nav = nav;
         render((value) => value + 1);
       }
-      callbacks.current.onOpen(path);
+      return path;
     },
     [get],
   );
-  // Mounted pages resolve their own destinations. Hydrate only hidden tabs.
-  const pathsKey = JSON.stringify(input.paths.filter((path) => !input.activePaths?.includes(path)));
+  const open = useCallback((nav: ChatsNav) => callbacks.current.onOpen(prepare(nav)), [prepare]);
+  const openPaths = new Set(input.paths);
+  if (input.sidePanePath) openPaths.add(input.sidePanePath);
+  // Mounted conversations resolve their own destinations.
+  const restorePathsKey = JSON.stringify(
+    [...openPaths].filter((path) => !input.activePaths?.includes(path)),
+  );
   useEffect(() => {
     if (!session.current.ready) return;
     const owner = store.current;
     const generation = session.current.generation;
-    const paths: string[] = JSON.parse(pathsKey);
+    const paths: string[] = JSON.parse(restorePathsKey);
     const targets = paths.flatMap((path) => {
       const entry = get(path);
       if (entry.nav || entry.restoreAttempted) return [];
@@ -206,7 +213,10 @@ export function useChatEditorTabs(input: {
             const channel = channels.find((entry) => entry.id === target.id);
             if (channel) remember(path, entry, { level: "channel", channel });
             // A Group Chats no longer lists takes its tab with it, as a deleted file does.
-            else if (unresolved(path, entry)) callbacks.current.onGone(path);
+            else if (unresolved(path, entry)) {
+              if (callbacks.current.paths.includes(path)) callbacks.current.onGone(path);
+              if (callbacks.current.sidePanePath === path) callbacks.current.onSidePaneGone?.(path);
+            }
           }
         })
         .catch(() => undefined);
@@ -227,14 +237,17 @@ export function useChatEditorTabs(input: {
         ...(conversation ? { title: directPersonName(conversation.person) } : {}),
       });
     }
-  }, [get, input.enabled, pathsKey, input.workspaceId, sessionRevision]);
+  }, [get, input.enabled, restorePathsKey, input.workspaceId, sessionRevision]);
   // Until the list reads, a direct tab shows the name saved with it, for the account that read it.
   // Once the list reads, each tab takes the person's name without waiting to be opened, and the saved one follows.
   const directIds = JSON.stringify(
-    input.paths.flatMap((path) => {
+    [...openPaths].flatMap((path) => {
       const tab = parseTab(path);
       return tab.kind === "chat" && tab.target.kind === "dm" ? [tab.target.id] : [];
     }),
+  );
+  const hiddenPathsKey = JSON.stringify(
+    input.paths.filter((path) => !input.activePaths?.includes(path)),
   );
   const listReady = useRef(false);
   useEffect(() => {
@@ -290,14 +303,14 @@ export function useChatEditorTabs(input: {
   // A hidden conversation's tab counts its unread messages, as Chats does.
   const hiddenChannels = useMemo(() => {
     const byChannel = new Map<string, string>();
-    for (const path of JSON.parse(pathsKey) as string[]) {
+    for (const path of JSON.parse(hiddenPathsKey) as string[]) {
       const tab = parseTab(path);
       if (tab.kind === "chat" && tab.target.kind === "channel") {
         byChannel.set(tab.target.id, path);
       }
     }
     return byChannel;
-  }, [pathsKey]);
+  }, [hiddenPathsKey]);
   const unread = useMemo(() => {
     if (!input.enabled || hiddenChannels.size === 0 || input.channelUnread.length === 0)
       return NO_UNREAD;
@@ -340,7 +353,7 @@ export function useChatEditorTabs(input: {
     [revision, input.workspaceId],
   );
   const hasHidden = hiddenChannels.size > 0;
-  return { get, open, titles, glyphs, unread, hasHidden, savedDirectName };
+  return { get, open, prepare, titles, glyphs, unread, hasHidden, savedDirectName };
 }
 
 const NO_UNREAD: ReadonlyMap<string, number> = new Map();

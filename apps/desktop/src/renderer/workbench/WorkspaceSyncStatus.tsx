@@ -292,6 +292,7 @@ export function WorkspaceSyncStatus({
   // A state that needs the person, waits on the person to connect, or has
   // waited too long says so in words beside the mark.
   const worded = !ended && (dot === "attention" || dot === "off" || dot === "stalled");
+  const labelClass = worded ? "max-[1100px]:sr-only" : "sr-only";
   // Nothing here fixes an ended membership or another signed-in account.
   const action =
     ended || otherAccount
@@ -336,7 +337,7 @@ export function WorkspaceSyncStatus({
         className={
           action
             ? "flex h-6 shrink-0 items-center"
-            : `flex h-6 shrink-0 items-center gap-1.5 text-[12px] text-muted ${worded ? "px-1" : "w-5 justify-center"}`
+            : `flex h-6 shrink-0 items-center gap-1.5 text-[12px] text-muted ${worded ? "px-1 max-[1100px]:px-1.5" : "w-5 justify-center"}`
         }
       >
         {action ? (
@@ -346,12 +347,12 @@ export function WorkspaceSyncStatus({
             className={`titlebar-no-drag flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink ${worded ? "px-1.5" : "w-5 justify-center"}`}
           >
             <Dot kind={dot} />
-            <span className={worded ? undefined : "sr-only"}>{shownLabel}</span>
+            <span className={labelClass}>{shownLabel}</span>
           </button>
         ) : (
           <>
             <Dot kind={dot} />
-            <span className={worded ? undefined : "sr-only"}>{shownLabel}</span>
+            <span className={labelClass}>{shownLabel}</span>
           </>
         )}
       </span>
@@ -363,7 +364,7 @@ export function WorkspaceSyncStatus({
           aria-label={liveLabel}
           title={liveLabel}
           // Shorten live delivery before local save status; retain its full tooltip.
-          className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted"
+          className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted max-[1100px]:px-1.5"
         >
           {liveDialling ? (
             <Dot kind="ring" />
@@ -377,7 +378,7 @@ export function WorkspaceSyncStatus({
               }`}
             />
           )}
-          <span className="truncate">{liveLabel}</span>
+          <span className="truncate max-[1100px]:sr-only">{liveLabel}</span>
         </span>
       ) : null}
     </>
