@@ -169,6 +169,12 @@ function defaultSelectedFile(files: readonly SharedFile[]): SharedFile | undefin
   return files.find((file) => !isDescriptorFile(file.path)) ?? files[0];
 }
 
+// The open file lives in the page's history entry, not the address, so Back and reload return to it.
+function fileInHistory(state: unknown = history.state): string {
+  const file = (state as { file?: unknown } | null)?.file;
+  return typeof file === "string" ? file : "";
+}
+
 function metaAtAccess(meta: ViewMeta, access: ShareAccess): ViewMeta {
   return meta.access === access
     ? meta
@@ -478,6 +484,11 @@ export function App() {
     if (scrollerRef.current) scrollerRef.current.scrollTop = 0;
   }, [selectedPath]);
   useEffect(() => {
+    const back = (event: PopStateEvent) => setSelectedPath(fileInHistory(event.state));
+    window.addEventListener("popstate", back);
+    return () => window.removeEventListener("popstate", back);
+  }, []);
+  useEffect(() => {
     const viewport = window.visualViewport;
     if (!viewport) return;
     const syncHeight = () => {
@@ -543,7 +554,7 @@ export function App() {
         const log = await loadCurrentState(session, controller.signal);
         const files = filesFromAccumulator(log.fileAccumulator);
         if (current) {
-          setSelectedPath(defaultSelectedFile(files)?.path ?? "");
+          setSelectedPath(fileInHistory());
           setState({
             status: "ready",
             session,
@@ -872,6 +883,7 @@ export function App() {
   const several = files.length > 1;
   const filesShown = several && !editing && !appLanding && (narrow ? filesToggled : !filesToggled);
   const selectFile = (path: string) => {
+    if (path !== selected?.path) history.pushState({ file: path }, "", location.href);
     setSelectedPath(path);
     if (narrow) setFilesToggled(false);
   };
@@ -1233,7 +1245,7 @@ export function App() {
                       session={ready.session}
                       file={selected}
                       files={files}
-                      onSelect={setSelectedPath}
+                      onSelect={selectFile}
                       onStaleBlob={refreshStaleBlob}
                     />
                   ) : !editing && apps === "none" ? (

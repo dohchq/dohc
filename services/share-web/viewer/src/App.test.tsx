@@ -1781,6 +1781,15 @@ describe("App", () => {
     expect(followedPageLink).toBe(false);
     expect(container.querySelector("h1")?.textContent).toBe("next.txt");
     expect(location.pathname).toBe(`/s/${SESSION}`);
+
+    // Reload keeps the open file, and Back returns to the file before it, never leaving the page.
+    act(() => root?.unmount());
+    root = null;
+    await renderApp(() => container.querySelector("h1")?.textContent === "next.txt");
+    expect(location.href).toBe(`${location.origin}/s/${SESSION}`);
+    act(() => history.back());
+    await settle(() => container.querySelector("h1")?.textContent === "readme");
+    expect(location.pathname).toBe(`/s/${SESSION}`);
   });
 
   it("refreshes a stale selected-file hash without replacing the viewer", async () => {
