@@ -140,10 +140,12 @@ describe("command availability", () => {
     [{ ...editShare, membership: true }, true],
     [viewShare, false],
     [editShare, false],
-  ])("Chats with share view %j has availability %s", (shareView, available) => {
+  ])("Chats and Sharing with share view %j have availability %s", (shareView, available) => {
     const current = { ...context, shareView };
-    expect(isCommandAvailable("show-chats", current)).toBe(available);
-    expect(paletteCommandRows(current).some((row) => row.id === "show-chats")).toBe(available);
+    for (const id of ["show-chats", "show-sharing"] as const) {
+      expect(isCommandAvailable(id, current)).toBe(available);
+      expect(paletteCommandRows(current).some((row) => row.id === id)).toBe(available);
+    }
   });
 
   it("pinned app rows keep encoded ids, labels, order, and membership", () => {

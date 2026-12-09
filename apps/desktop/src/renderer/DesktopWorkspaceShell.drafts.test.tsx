@@ -1452,7 +1452,7 @@ describe("agent run undo review", () => {
     await user.type(await enterMarkdownSource(user), "Draft!");
     await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalled(), { timeout: 5_000 });
 
-    await user.click(screen.getByTestId("sidebar-nav-history"));
+    await user.click(screen.getByTestId("activity-history"));
     await user.click(await screen.findByTestId("engine-moment-group-toggle"));
     await user.click(await screen.findByTestId("engine-moment-undo-run"));
     expect((await screen.findByTestId("agent-run-undo-skipped")).textContent).toContain("a.md");

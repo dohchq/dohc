@@ -142,6 +142,15 @@ describe("demoExplorerMenu", () => {
     expect(
       rows({ kind: "file", surface: "files", path: "guests/dataset.json", pinned: false }),
     ).toEqual(["Pin"]);
+    expect(
+      rows({
+        kind: "folder",
+        surface: "files",
+        path: "guests",
+        pinned: false,
+        object: "data-collection",
+      }),
+    ).toEqual(["Pin"]);
   });
 });
 

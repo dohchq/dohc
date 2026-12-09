@@ -36,7 +36,6 @@ import {
   ChevronRight,
   Columns2,
   Code2,
-  Eye,
   FilePlus2,
   Folder,
   FolderInput,
@@ -47,8 +46,8 @@ import {
   Pin,
   PinOff,
   RefreshCw,
-  Search,
   Smile,
+  Table2,
   Trash2,
   Unlink,
   X,
@@ -75,6 +74,7 @@ import {
   type ExplorerMenuEntry,
   type ExplorerMenuSurface,
   type MoveWorkspacePathResult,
+  type SitePackageInfo,
   type WorkspaceFileEntry,
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
@@ -96,7 +96,7 @@ import {
   undoRefusedNotice,
   type RecordedTreeChange,
 } from "./explorerOperationNotices";
-import { buildTree, filterBackingFolders, isHiddenByRoots, type TreeNode } from "./path-tree";
+import { buildTree, type TreeNode } from "./path-tree";
 import {
   collectionTabPath,
   parseTab,
@@ -104,17 +104,17 @@ import {
   TAB_KINDS,
   transactionalCollectionTabPath,
   type EditorGroup,
-  type CollectionsGroupBy,
 } from "./workbenchState";
 import type { ExplorerApps } from "./AppsSection";
 import {
   appRootFromPin,
+  partitionCollectionsByApp,
   pinnedRows,
   type DataCollection,
   type HomeLookup,
   type HomeRowModel,
 } from "./explorerHomeModel";
-import { AppsSection, CollectionsBand, PinnedSection, SidebarNav } from "./SidebarSections";
+import { AppsSection, CollectionsStrip, PinnedSection, SectionActions } from "./SidebarSections";
 import { TARGET_FLASH_MS } from "./landOnMessage";
 import { ipcErrorMessage } from "../ipcError";
 import { fileManagerName } from "../../workspaces/explorerMenu";
@@ -153,26 +153,13 @@ export type LivePageRefused =
 
 export interface ExplorerProps {
   workspaceId: string;
-  chatsSection?: ReactNode;
   // A row someone points at or focuses, so its view can load before the click.
   onRowPointed?: (path: string, collection: boolean) => void;
   onShareIntent?: () => void;
-  // dohc's own pages, above Pinned. A row shows only with its handler.
-  onOpenHome?: () => void;
-  onOpenHistory?: () => void;
-  onOpenSharing?: () => void;
-  // Sharing has a sync conflict to settle, which its row marks.
-  hasConflict?: boolean;
-  // Where this person cannot see sharing, such as a share view.
-  hideSharing?: boolean;
   // Opens a tab in a group beside the active one.
   onOpenBeside?: (tabPath: string) => void;
   // Takes a Pinned row's pin away: the path the person pinned.
   onUnpin?: (pin: string) => void;
-  // Search, when the sidebar shows it in place of the tree. The tree stays
-  // mounted under it, so its scroll and focus come back.
-  searchView?: ReactNode | null;
-  onToggleSearch?: () => void;
   // Whether the workspace's first listing has landed.
   listed: boolean;
   files: WorkspaceFileEntry[];
@@ -212,14 +199,10 @@ export interface ExplorerProps {
   // Folders main recognizes as apps. Clicking the row opens the App; the
   // chevron expands its source in place.
   appFolders?: ReadonlySet<string>;
-  // Backing folders owned by Chat Groups (hidden from Files by default).
-  chatFolders?: ReadonlySet<string>;
   folderIcons?: ReadonlyMap<string, string>;
   onOpenCollection: (path: string) => void;
   apps?: ExplorerApps;
   dataCollections?: readonly DataCollection[];
-  collectionsGroupBy?: CollectionsGroupBy;
-  onCollectionsGroupByChange?: (groupBy: CollectionsGroupBy) => void;
   includeArchivedCollections?: boolean;
   // The list was cleared for another read, such as the archived list, and no
   // read has landed since. It is being read, or that read failed.
@@ -511,6 +494,9 @@ export const TreeRow = memo(function TreeRow(props: {
   // clicking.
   collection: boolean;
   app: boolean;
+  detail?: string;
+  tableName?: string;
+  preloadPath?: string;
   objectIcon?: string | undefined;
   // In the selection, for aria-selected.
   selected: boolean;
@@ -540,6 +526,8 @@ export const TreeRow = memo(function TreeRow(props: {
 }) {
   const { row } = props;
   const name = row.isFolder ? basenameOf(row.fullPath) : fileDisplayName(row.fullPath);
+  const labelTitle =
+    props.tableName && props.tableName !== name ? `${name} — ${props.tableName}` : name;
   // An App or Collection is one thing in the tree, so its folder carries the
   // marks of the files inside it.
   const rollup = props.app || props.collection;
@@ -556,7 +544,9 @@ export const TreeRow = memo(function TreeRow(props: {
   const canOpen = props.onMiddleOpen && (!row.isFolder || props.collection || props.app);
   // The view's code loads while the pointer travels to the click.
   const preloadView = () => {
-    if (props.collection || !row.isFolder) props.onRowPointed?.(row.fullPath, props.collection);
+    if (props.preloadPath) props.onRowPointed?.(props.preloadPath, false);
+    else if (props.collection || !row.isFolder)
+      props.onRowPointed?.(row.fullPath, props.collection);
   };
   return (
     <li role="none" className="px-1">
@@ -580,14 +570,16 @@ export const TreeRow = memo(function TreeRow(props: {
             ? `${name}, ${SAVE_STATE["pending-share"].label}`
             : notVersioned
               ? `${name}, ${NOT_VERSIONED}`
-              : name
+              : props.detail
+                ? `${name}, ${props.detail}`
+                : name
         }
         title={
           pendingShare
-            ? `${name}\n${SAVE_STATE["pending-share"].label}. ${SAVE_STATE["pending-share"].title}`
+            ? `${labelTitle}\n${SAVE_STATE["pending-share"].label}. ${SAVE_STATE["pending-share"].title}`
             : notVersioned
-              ? `${name}\n${row.isFolder ? NOT_VERSIONED_INSIDE_TITLE : `${NOT_VERSIONED}. ${NOT_VERSIONED_TITLE}`}`
-              : name
+              ? `${labelTitle}\n${row.isFolder ? NOT_VERSIONED_INSIDE_TITLE : `${NOT_VERSIONED}. ${NOT_VERSIONED_TITLE}`}`
+              : labelTitle
         }
         data-state={pendingShare ? "pending-share" : undefined}
         data-not-versioned={notVersioned ? "true" : undefined}
@@ -672,6 +664,11 @@ export const TreeRow = memo(function TreeRow(props: {
           </>
         )}
         <MiddleCutName name={name} />
+        {props.detail && !notVersioned ? (
+          <span aria-hidden className="shrink-0 text-[11px] text-subtle">
+            {props.detail}
+          </span>
+        ) : null}
         {notVersioned && !pendingShare ? (
           <span
             aria-hidden
@@ -858,10 +855,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   } = props;
   const activeTab =
     props.editorGroups.find((group) => group.id === props.activeEditorGroup)?.activeTab ?? null;
-  const activeRow = rowPathOfTab(activeTab);
-  const searching = props.searchView !== undefined && props.searchView !== null;
-  const searchingRef = useRef(searching);
-  searchingRef.current = searching;
   const [pending, setPending] = useState<AnsweredTreeChange[]>([]);
   const [editing, setEditing] = useState<EditingState | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -895,6 +888,20 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   }, [props.appFolders, props.collectionFolders, props.dataCollections]);
   const dataCollectionByFolderRef = useRef(dataCollectionByFolder);
   dataCollectionByFolderRef.current = dataCollectionByFolder;
+  const activeRow = useMemo(() => {
+    if (activeTab === null) return null;
+    const parsed = parseTab(activeTab);
+    if (parsed.kind === "transactionalCollection") {
+      const folder = dirnameOf(parsed.datasetPath);
+      const single = folder ? dataCollectionByFolder.get(folder) : undefined;
+      return single &&
+        single.datasetPath === parsed.datasetPath &&
+        single.tableId === parsed.tableId
+        ? folder
+        : null;
+    }
+    return rowPathOfTab(activeTab);
+  }, [activeTab, dataCollectionByFolder]);
   // The tab a folder opens as an object, an App or a Collection, or null for
   // a plain folder.
   const objectTab = useCallback((path: string): string | null => {
@@ -1085,63 +1092,72 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   }, [projected.files]);
   const fileByPathRef = useRef(fileByPath);
   fileByPathRef.current = fileByPath;
+  const folderPathSet = useMemo(() => new Set(projected.folders), [projected]);
+
+  const collectionIcons = useMemo(() => {
+    const icons = new Map<string, string>();
+    for (const folder of props.collectionFolders) {
+      const icon =
+        fileByPath.get(`${folder}/collection.yaml`)?.icon ?? props.folderIcons?.get(folder);
+      if (icon) icons.set(folder, icon);
+    }
+    return icons;
+  }, [props.collectionFolders, props.folderIcons, fileByPath]);
+  const collectionsRefusal = props.collectionsRefusal ?? null;
+  const detectedApps = useMemo<readonly SitePackageInfo[]>(
+    () => (props.apps?.state.status === "ready" ? props.apps.state.apps : []),
+    [props.apps?.state],
+  );
+  const partitionedCollections = useMemo(
+    () =>
+      partitionCollectionsByApp(
+        props.dataCollections ?? [],
+        props.collectionFolders,
+        detectedApps,
+        {
+          includeShareApps: Boolean(props.shareView),
+          collectionIcons,
+        },
+      ),
+    [
+      props.dataCollections,
+      props.collectionFolders,
+      detectedApps,
+      props.shareView,
+      collectionIcons,
+    ],
+  );
 
   const expandedSet = useMemo(() => new Set(props.expandedFolders), [props.expandedFolders]);
   const expandedSetRef = useRef(expandedSet);
   expandedSetRef.current = expandedSet;
 
-  const [backingToggle, setBackingToggle] = useState<{ workspaceId: string; show: boolean } | null>(
-    null,
-  );
-  const showBackingFolders =
-    backingToggle?.workspaceId === workspaceId ? backingToggle.show : false;
-  const setShowBackingFolders = useCallback(
-    (next: boolean | ((current: boolean) => boolean)) =>
-      setBackingToggle((current) => {
-        const value = current?.workspaceId === workspaceId ? current.show : false;
-        return { workspaceId, show: typeof next === "function" ? next(value) : next };
+  // Standalone Collections that cannot appear as a single folder row in Files
+  // (broken or share-omitted datasets, workspace-root datasets, multi-table
+  // folders, or unlisted/archived data Collections) show in the fallback strip.
+  const unplacedCollections = useMemo(
+    () =>
+      partitionedCollections.standalone.filter((row) => {
+        if (row.unavailable || !row.menu) return true;
+        const folder = row.menu.path;
+        if (!folderPathSet.has(folder)) return true;
+        if (row.menu.dataCollection) {
+          const single = dataCollectionByFolder.get(folder);
+          return !single || single.tableId !== row.menu.dataCollection.tableId;
+        }
+        return !props.collectionFolders.has(folder);
       }),
-    [workspaceId],
+    [
+      dataCollectionByFolder,
+      folderPathSet,
+      partitionedCollections.standalone,
+      props.collectionFolders,
+    ],
   );
-  // Keep app folders visible in Files whenever Apps discovery has not settled
-  // for this workspace, so a loading or failed Apps read never strands them.
-  const appsReadyForWorkspace =
-    props.apps === undefined ||
-    (props.apps.state.status === "ready" && props.apps.state.workspaceId === workspaceId);
-  const backingRoots = useMemo(() => {
-    const roots = new Set<string>();
-    const add = (path: string | null | undefined) => {
-      if (path && path !== "." && path !== "") roots.add(path);
-    };
-    for (const folder of props.collectionFolders) add(folder);
-    if (appsReadyForWorkspace && props.appFolders) {
-      for (const folder of props.appFolders) add(folder);
-    }
-    if (props.dataCollections) {
-      for (const collection of props.dataCollections) {
-        add(collection.datasetPath ? dirnameOf(collection.datasetPath) : null);
-      }
-    }
-    if (props.chatFolders) for (const folder of props.chatFolders) add(folder);
-    return roots;
-  }, [
-    appsReadyForWorkspace,
-    props.appFolders,
-    props.chatFolders,
-    props.collectionFolders,
-    props.dataCollections,
-  ]);
-  const backingRootsRef = useRef(backingRoots);
-  backingRootsRef.current = backingRoots;
-  const backingFilter = useMemo(
-    () => filterBackingFolders(projected.files, projected.folders, backingRoots),
-    [projected.files, projected.folders, backingRoots],
-  );
-  const visibleTreeSource = showBackingFolders ? projected : backingFilter;
 
   const tree = useMemo(
-    () => buildTree(visibleTreeSource.files, visibleTreeSource.folders),
-    [visibleTreeSource.files, visibleTreeSource.folders],
+    () => buildTree(projected.files, projected.folders),
+    [projected.files, projected.folders],
   );
   const visiblePathSet = useMemo(() => {
     const paths = new Set<string>();
@@ -1304,8 +1320,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     return () => observer.disconnect();
   }, [updateVirtualRange]);
 
-  const folderPathSet = useMemo(() => new Set(projected.folders), [projected]);
-
   const isFolderPath = useCallback((path: string) => folderPathSet.has(path), [folderPathSet]);
 
   // A path removed or hidden (such as hiding backing folders) leaves the
@@ -1399,18 +1413,14 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   // New page in a folder shows the folder, so the page's row shows in it.
   const newPageIn = useCallback(
     (dir: string) => {
-      if (dir && isHiddenByRoots(dir, backingRootsRef.current)) setShowBackingFolders(true);
       for (const folder of dir ? [...ancestorsOf(dir), dir] : []) onSetFolderExpanded(folder, true);
       props.onNewPage(dir);
     },
-    [onSetFolderExpanded, props.onNewPage, setShowBackingFolders],
+    [onSetFolderExpanded, props.onNewPage],
   );
 
   const beginCreateFolder = useCallback(
     (parentPath: string) => {
-      if (parentPath && isHiddenByRoots(parentPath, backingRootsRef.current)) {
-        setShowBackingFolders(true);
-      }
       // beginPending auto-expands the target dir (old FileTree behavior) so
       // the editbox is actually visible.
       if (parentPath) {
@@ -1424,7 +1434,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       setEditPending(false);
       setEditing({ mode: "create", parentPath });
     },
-    [onSetFolderExpanded, setShowBackingFolders],
+    [onSetFolderExpanded],
   );
 
   const creationParentPath = useCallback(() => {
@@ -1434,7 +1444,10 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       selectedPath ??
       (activeTab && !TAB_KINDS[parseTab(activeTab).kind].virtual ? activeTab : null);
     if (!target) return "";
-    return isFolderPath(target) ? target : dirnameOf(target);
+    if (isFolderPath(target)) {
+      return dataCollectionByFolderRef.current.has(target) ? dirnameOf(target) : target;
+    }
+    return dirnameOf(target);
   }, [activeTab, focusedPath, isFolderPath, selection]);
 
   const changes = props.changes !== false;
@@ -1443,7 +1456,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   const beginRename = useCallback(
     (path: string, isFolder: boolean) => {
       if (!changes) return;
-      if (isHiddenByRoots(path, backingRootsRef.current)) setShowBackingFolders(true);
       for (const ancestor of ancestorsOf(path))
         if (!expandedSet.has(ancestor)) onSetFolderExpanded(ancestor, true);
       setEditValue(basenameOf(path));
@@ -1452,7 +1464,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       setEditPending(false);
       setEditing({ mode: "rename", path, isFolder });
     },
-    [changes, expandedSet, onSetFolderExpanded, setShowBackingFolders],
+    [changes, expandedSet, onSetFolderExpanded],
   );
 
   useEffect(() => {
@@ -1461,7 +1473,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   }, [props.newFolderRequest, beginCreateFolder]);
 
   useEffect(() => {
-    if (editing && !searching) {
+    if (editing) {
       editInputRef.current?.focus();
       if (editing.mode === "rename" && !editing.isFolder) {
         // Select the basename, not the extension (rename ergonomics).
@@ -1471,8 +1483,8 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         editInputRef.current?.select();
       }
     }
-    // Only when the editing TARGET changes or Search closes — not per keystroke.
-  }, [editing, searching]);
+    // Only when the editing TARGET changes — not per keystroke.
+  }, [editing]);
 
   // Optimistic op runner: stage pending changes, run the IPCs, roll back the
   // failures (with a visible error), re-project shell paths for successes,
@@ -2069,23 +2081,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   const selectionIsOpenFile =
     activeRow !== null && selection.size === 1 && selection.has(activeRow);
 
-  const wasSearchingRef = useRef(searching);
-  useEffect(() => {
-    const wasSearching = wasSearchingRef.current;
-    wasSearchingRef.current = searching;
-    // When inline Search closes (Escape or Back to files), return keyboard focus
-    // to the tree instead of dropping it to <body>.
-    if (wasSearching && !searching && document.activeElement === document.body) {
-      const target =
-        fileTreeRef.current?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]') ??
-        fileTreeRef.current;
-      target?.focus();
-    }
-  }, [searching]);
-
   const reveal = revealPaths ?? ownReveal;
   useEffect(() => {
-    if (!reveal || searching) return;
+    if (!reveal) return;
     // A landing move neither selects nor takes focus from outside the tree.
     const quiet = reveal === quietReveal.current;
     const done = () => {
@@ -2099,21 +2097,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       return;
     }
     const shown = reveal.filter((path) => renderIndexByPath.has(path));
-    if (shown.length === 0) {
-      // If the revealed path lives inside a hidden backing folder (or is a pruned
-      // container ancestor of one), reveal backing folders so its row can mount.
-      if (
-        !showBackingFolders &&
-        reveal.some(
-          (path) =>
-            isHiddenByRoots(path, backingRoots) ||
-            (isFolderPath(path) && !visibleTreeSource.folders.includes(path)),
-        )
-      ) {
-        setShowBackingFolders(true);
-      }
-      return;
-    }
+    if (shown.length === 0) return;
     const first = shown.reduce((a, b) =>
       renderIndexByPath.get(a)! <= renderIndexByPath.get(b)! ? a : b,
     );
@@ -2124,19 +2108,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
     }
     focusRow(first, !quiet || focus === document.body || !!fileTreeRef.current?.contains(focus));
     done();
-  }, [
-    backingRoots,
-    fileByPath,
-    focusRow,
-    isFolderPath,
-    onRevealed,
-    renderIndexByPath,
-    reveal,
-    searching,
-    setShowBackingFolders,
-    showBackingFolders,
-    visibleTreeSource.folders,
-  ]);
+  }, [fileByPath, focusRow, isFolderPath, onRevealed, renderIndexByPath, reveal]);
 
   // Selects these paths in the tree, opening the folders that hold them.
   const showInTree = useCallback(
@@ -2217,19 +2189,16 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   );
   const pinnedAppRows = useMemo(() => pinned.filter((row) => row.glyph?.glyph === "app"), [pinned]);
   const pinnedNonApps = useMemo(() => pinned.filter((row) => row.glyph?.glyph !== "app"), [pinned]);
-  // A pinned folder opens nothing, so it returns from Search if needed and
-  // shows its row in the tree, open.
-  const onToggleSearch = props.onToggleSearch;
+  // A pinned folder opens nothing, so it shows its row in the tree, open.
   const openPinned = useCallback(
     (row: HomeRowModel) => {
       if (row.open !== null) openTabPath(row.open);
       else if (row.menu) {
-        if (searching) onToggleSearch?.();
         onSetFolderExpanded(row.menu.path, true);
         showInTree([row.menu.path]);
       }
     },
-    [onSetFolderExpanded, onToggleSearch, openTabPath, searching, showInTree],
+    [onSetFolderExpanded, openTabPath, showInTree],
   );
   const workspaceHeadingId = useId();
 
@@ -2398,9 +2367,27 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         surface === "files" && path !== undefined && selected.size > 1 && selected.has(path)
           ? [...selected]
           : undefined;
+      const singleData =
+        !many &&
+        !dataCollection &&
+        kind === "folder" &&
+        path !== undefined &&
+        !appFoldersRef.current?.has(path) &&
+        !collectionFoldersRef.current.has(path)
+          ? dataCollectionByFolderRef.current.get(path)
+          : undefined;
+      const resolvedData =
+        dataCollection ??
+        (singleData?.datasetPath
+          ? {
+              datasetId: singleData.datasetId,
+              datasetPath: singleData.datasetPath,
+              tableId: singleData.tableId,
+            }
+          : undefined);
       const pinPath =
-        !many && dataCollection
-          ? transactionalCollectionTabPath(dataCollection.datasetPath, dataCollection.tableId)
+        !many && resolvedData
+          ? transactionalCollectionTabPath(resolvedData.datasetPath, resolvedData.tableId)
           : undefined;
       const pinnedRow = many
         ? many.every(isPinned)
@@ -2420,7 +2407,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           testId: "explorer-menu-item-show-source",
           icon: <Code2 size={14} aria-hidden />,
           onSelect: () => {
-            if (searchingRef.current) onToggleSearch?.();
             if (!expandedSetRef.current.has(path)) onSetFolderExpanded(path, true);
             showInTree([path]);
           },
@@ -2440,13 +2426,13 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       let menuObject: "app" | "collection" | "data-collection" | undefined;
       let iconTarget: IconPickerTarget | undefined;
       if (kind === "folder" && path !== undefined) {
-        if (dataCollection) {
+        if (resolvedData) {
           menuObject = "data-collection";
           iconTarget = {
             kind: "data-collection",
             path,
-            datasetId: dataCollection.datasetId,
-            tableId: dataCollection.tableId,
+            datasetId: resolvedData.datasetId,
+            tableId: resolvedData.tableId,
           };
         } else if (appFoldersRef.current?.has(path)) {
           menuObject = "app";
@@ -2454,17 +2440,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         } else if (collectionFoldersRef.current.has(path)) {
           menuObject = "collection";
           iconTarget = { kind: "document-collection", path };
-        } else {
-          const single = dataCollectionByFolderRef.current.get(path);
-          if (single) {
-            menuObject = "data-collection";
-            iconTarget = {
-              kind: "data-collection",
-              path,
-              datasetId: single.datasetId,
-              tableId: single.tableId,
-            };
-          }
         }
       }
       // Escape or a press anywhere before main answers retires this open, as
@@ -2540,7 +2515,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       onOpenBeside,
       onSetFolderExpanded,
       onShareIntent,
-      onToggleSearch,
       showInTree,
       workspaceId,
     ],
@@ -2594,7 +2568,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             if (appTitleRename) {
               setAppRename({ workspaceId, root: path });
             } else {
-              if (searchingRef.current) onToggleSearch?.();
               beginRename(path, kind === "folder");
             }
           }
@@ -2650,7 +2623,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       props.onNewCollection,
       newPageIn,
       props.onSetPageIcon,
-      onToggleSearch,
     ],
   );
 
@@ -2711,9 +2683,13 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
 
   const onContainerContextMenu = useCallback(
     (event: MouseEvent) => {
+      if (event.defaultPrevented) return;
       event.preventDefault();
       if (fromMenuKey(keyboardMenu)) return;
-      if (event.target instanceof Element && event.target.closest("[data-explorer-section-header]"))
+      if (
+        event.target instanceof Element &&
+        event.target.closest("[data-explorer-section-header], [data-explorer-section]")
+      )
         return;
       openMenu("root", undefined, { x: event.clientX, y: event.clientY }, false, "files");
     },
@@ -2736,7 +2712,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           { capture: true, once: true },
         );
       }
-      if (target instanceof Element && target.closest("[data-explorer-section-header]")) return;
       const band =
         target instanceof Element ? target.closest<HTMLElement>("[data-band-key]") : null;
       if (band) {
@@ -2748,6 +2723,11 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
         openBandMenu(band, { x: box.left, y: box.bottom }, true);
         return;
       }
+      if (
+        target instanceof Element &&
+        target.closest("[data-explorer-section-header], [data-explorer-section]")
+      )
+        return;
       const row =
         target instanceof Element ? target.closest<HTMLElement>('[data-testid="tree-row"]') : null;
       const path = row?.dataset.path;
@@ -2928,11 +2908,26 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   }, [clearDragPreview]);
 
   const onContainerDragOver = useCallback(
-    (event: DragEvent) => showDropPreview(event, previewForDrop(event, "", null)),
-    [previewForDrop, showDropPreview],
+    (event: DragEvent) => {
+      if (event.target instanceof Node && bandRef.current?.contains(event.target)) {
+        clearDragPreview();
+        return;
+      }
+      showDropPreview(event, previewForDrop(event, "", null));
+    },
+    [clearDragPreview, previewForDrop, showDropPreview],
   );
 
-  const onContainerDrop = useCallback((event: DragEvent) => handleDrop("", event), [handleDrop]);
+  const onContainerDrop = useCallback(
+    (event: DragEvent) => {
+      if (event.target instanceof Node && bandRef.current?.contains(event.target)) {
+        clearDragPreview();
+        return;
+      }
+      handleDrop("", event);
+    },
+    [clearDragPreview, handleDrop],
+  );
 
   const onContainerDragLeave = useCallback(
     (event: DragEvent<HTMLElement>) => {
@@ -2947,7 +2942,17 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
 
   const onTreeKeyDown = useCallback(
     (event: React.KeyboardEvent) => {
-      if (editing) return;
+      if (editing || event.defaultPrevented) return;
+      // Leave typing, Escape, and context-menu keys alone inside inputs (such as
+      // an expanded App card's inline Collections filter or rename field).
+      if (
+        event.target instanceof HTMLElement &&
+        (event.target.tagName === "INPUT" ||
+          event.target.tagName === "TEXTAREA" ||
+          event.target.isContentEditable)
+      ) {
+        return;
+      }
       if (isContextMenuKey(event)) {
         event.preventDefault();
         openMenuFromKeyboard(event.target);
@@ -3284,21 +3289,28 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       );
     } else {
       const row = item.row;
+      const singleData = row.isFolder ? dataCollectionByFolder.get(row.fullPath) : undefined;
       renderedRows.push(
         <TreeRow
           key={item.key}
           row={row}
           collection={
-            row.isFolder &&
-            (props.collectionFolders.has(row.fullPath) || dataCollectionByFolder.has(row.fullPath))
+            row.isFolder && (props.collectionFolders.has(row.fullPath) || singleData !== undefined)
           }
           app={row.isFolder && (props.appFolders?.has(row.fullPath) ?? false)}
+          tableName={singleData?.name}
+          detail={singleData?.archived ? "Archived" : undefined}
+          preloadPath={
+            singleData?.datasetPath
+              ? transactionalCollectionTabPath(singleData.datasetPath, singleData.tableId)
+              : undefined
+          }
           objectIcon={
             row.isFolder
               ? (props.folderIcons?.get(row.fullPath) ??
                 (props.collectionFolders.has(row.fullPath)
                   ? fileByPath.get(`${row.fullPath}/collection.yaml`)?.icon
-                  : dataCollectionByFolder.get(row.fullPath)?.icon))
+                  : singleData?.icon))
               : undefined
           }
           selected={selection.has(row.fullPath)}
@@ -3348,136 +3360,62 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
       ? addIsland
       : undefined;
 
+  const collectionActions: MenuEntry[] = [];
+  if (!collectionsRefusal && props.onIncludeArchivedCollections) {
+    const archived = props.includeArchivedCollections ?? false;
+    collectionActions.push({
+      id: "archived",
+      label: "Show archived Collections",
+      checked: archived,
+      testId: "collections-show-archived",
+      onSelect: () => props.onIncludeArchivedCollections?.(!archived),
+    });
+  }
+  const hasCollectionCommands =
+    !collectionsRefusal &&
+    (!!props.onShowConnections ||
+      (!!props.onRestoreCollection && !props.shareView) ||
+      !!props.onMoreDataCollections);
+  if (collectionActions.length > 0 && hasCollectionCommands) {
+    collectionActions.push(MENU_SEPARATOR);
+  }
+  if (!collectionsRefusal && props.onMoreDataCollections) {
+    collectionActions.push({
+      id: "load-more-collections",
+      label: "Load more Collections",
+      testId: "collections-load-more",
+      onSelect: props.onMoreDataCollections,
+    });
+  }
+  if (!collectionsRefusal && props.onShowConnections) {
+    collectionActions.push({
+      id: "connections",
+      label: "Show connections",
+      testId: "collections-connections",
+      onSelect: props.onShowConnections,
+    });
+  }
+  if (!collectionsRefusal && props.onRestoreCollection && !props.shareView) {
+    collectionActions.push({
+      id: "restore",
+      label: "Restore from recovery file…",
+      testId: "collections-restore",
+      onSelect: props.onRestoreCollection,
+    });
+  }
+
   const empty = renderItems.length === 0;
-  const onOpenSharing =
-    props.hideSharing || (props.shareView && !props.shareView.membership)
-      ? undefined
-      : props.onOpenSharing;
 
   return (
     <>
-      <SidebarNav
-        activeTab={activeTab}
-        onOpenHome={props.onOpenHome}
-        onOpenHistory={props.onOpenHistory}
-        onOpenSharing={onOpenSharing}
-        hasConflict={props.hasConflict ?? false}
-      />
-      <div className="flex min-h-0 max-h-[55%] shrink flex-col overflow-y-auto">
-        <PinnedSection
-          rows={pinnedNonApps}
-          activeTab={activeTab}
-          onOpen={openPinned}
-          onOpenBeside={onOpenBeside}
-          onUnpin={props.onUnpin}
-        />
-        {props.apps ? (
-          <AppsSection
-            key={workspaceId}
-            apps={props.apps}
-            pinnedRows={pinnedAppRows}
-            activeTab={activeTab}
-            shareView={Boolean(props.shareView)}
-            addWorkshopIsland={addWorkshopIsland}
-            onOpen={openTabPath}
-            onOpenBeside={onOpenBeside}
-            onUnpin={props.onUnpin}
-            onFolderMenu={onAppFolderMenu}
-            renamingRoot={appRenameRoot}
-            onStartRename={
-              changes && !props.shareView
-                ? (root) => setAppRename({ workspaceId, root })
-                : undefined
-            }
-            onCommitRename={(root, name) => {
-              setAppRename(null);
-              saveAppName(root, name);
-            }}
-            onCancelRename={() => setAppRename(null)}
-          />
-        ) : null}
-        {props.chatsSection}
-      </div>
       <section
         data-testid="explorer-files-section"
         aria-labelledby={workspaceHeadingId}
-        className="flex min-h-[180px] flex-1 flex-col pt-1"
+        className="flex min-h-0 flex-1 flex-col"
       >
-        <header
-          data-testid="explorer-files-header"
-          data-explorer-section-header="true"
-          className="group flex h-6 shrink-0 items-center gap-1 px-1"
-        >
-          <h3
-            id={workspaceHeadingId}
-            className="m-0 flex h-full min-w-0 flex-1 items-center px-1.5 text-[12px] font-medium text-ink"
-          >
-            <span className="truncate">Files</span>
-          </h3>
-          <div className="flex shrink-0 items-center gap-0.5">
-            {searching ? null : (
-              <span className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                <SectionActionButton label="Refresh files" onClick={props.onRefresh}>
-                  <RefreshCw size={13} aria-hidden />
-                </SectionActionButton>
-                <SectionActionButton label="Collapse folders" onClick={props.onCollapseFolders}>
-                  <ChevronsUp size={13} aria-hidden />
-                </SectionActionButton>
-                {backingFilter.hiddenCount === 0 && !showBackingFolders ? (
-                  <SectionActionButton
-                    testId="sidebar-toggle-backing-folders"
-                    label="Show all folders"
-                    pressed={false}
-                    onClick={() => setShowBackingFolders(true)}
-                  >
-                    <Eye size={13} aria-hidden />
-                  </SectionActionButton>
-                ) : null}
-              </span>
-            )}
-            {!searching && (backingFilter.hiddenCount > 0 || showBackingFolders) ? (
-              <SectionActionButton
-                testId="sidebar-toggle-backing-folders"
-                label={
-                  showBackingFolders ? "Hide app, chat, and collection folders" : "Show all folders"
-                }
-                pressed={showBackingFolders}
-                onClick={() => setShowBackingFolders((shown) => !shown)}
-              >
-                <Eye size={13} aria-hidden />
-              </SectionActionButton>
-            ) : null}
-            {props.onToggleSearch ? (
-              <SectionActionButton
-                testId="sidebar-search-toggle"
-                label="Search"
-                pressed={searching}
-                onClick={props.onToggleSearch}
-              >
-                <Search size={13} aria-hidden />
-              </SectionActionButton>
-            ) : null}
-            {!searching && props.creates?.pages !== false ? (
-              <SectionActionButton label="New page" onClick={() => newPageIn(creationParentPath())}>
-                <FilePlus2 size={13} aria-hidden />
-              </SectionActionButton>
-            ) : null}
-            {!searching && props.creates?.folders !== false ? (
-              <SectionActionButton
-                label="New folder"
-                onClick={() => beginCreateFolder(creationParentPath())}
-              >
-                <FolderPlus size={13} aria-hidden />
-              </SectionActionButton>
-            ) : null}
-          </div>
-        </header>
-        {/* Hidden, not unmounted, while Search shows, so the tree keeps its
-            scroll, expansion and focus for the way back. */}
         <nav
           ref={fileTreeRef}
           tabIndex={-1}
-          hidden={searching}
           data-focus-surface="tree"
           data-testid="file-tree"
           aria-label="Workspace"
@@ -3492,17 +3430,110 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           }`}
         >
           <div ref={bandRef}>
-            <CollectionsBand
+            <PinnedSection
+              key={`pinned:${workspaceId}`}
+              rows={pinnedNonApps}
+              activeTab={activeTab}
+              onOpen={openPinned}
+              onOpenBeside={onOpenBeside}
+              onUnpin={props.onUnpin}
+            />
+            {props.apps ? (
+              <AppsSection
+                key={`apps:${workspaceId}`}
+                apps={props.apps}
+                pinnedRows={pinnedAppRows}
+                collectionsByApp={partitionedCollections.byApp}
+                onMoreCollections={props.onMoreDataCollections}
+                activeTab={activeTab}
+                shareView={Boolean(props.shareView)}
+                addWorkshopIsland={addWorkshopIsland}
+                onOpen={openTabPath}
+                onOpenBeside={onOpenBeside}
+                onUnpin={props.onUnpin}
+                onFolderMenu={onAppFolderMenu}
+                onCollectionMenu={onBandRowMenu}
+                onShowInTree={showInTree}
+                onCollectionPointed={props.onRowPointed}
+                renamingRoot={appRenameRoot}
+                onStartRename={
+                  changes && !props.shareView
+                    ? (root) => setAppRename({ workspaceId, root })
+                    : undefined
+                }
+                onCommitRename={(root, name) => {
+                  setAppRename(null);
+                  saveAppName(root, name);
+                }}
+                onCancelRename={() => setAppRename(null)}
+              />
+            ) : null}
+            <CollectionsStrip
               explorer={props}
-              fileByPath={fileByPath}
+              rows={unplacedCollections}
               activeTab={activeTab}
               onOpenTab={openTabPath}
+              onOpenBeside={onOpenBeside}
               onRowMenu={onBandRowMenu}
               onShowInTree={showInTree}
             />
+            <header
+              data-testid="explorer-files-header"
+              data-explorer-section-header="true"
+              className="group mt-1.5 flex h-6 shrink-0 items-center gap-1 px-1"
+            >
+              <h3
+                id={workspaceHeadingId}
+                className="m-0 flex h-full min-w-0 flex-1 items-center px-1.5 text-[12px] font-medium text-ink"
+              >
+                <span className="truncate">Files</span>
+              </h3>
+              <div className="flex shrink-0 items-center gap-0.5">
+                <span className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                  <SectionActionButton label="Refresh files" onClick={props.onRefresh}>
+                    <RefreshCw size={13} aria-hidden />
+                  </SectionActionButton>
+                  <SectionActionButton label="Collapse folders" onClick={props.onCollapseFolders}>
+                    <ChevronsUp size={13} aria-hidden />
+                  </SectionActionButton>
+                </span>
+                {props.creates?.pages !== false ? (
+                  <SectionActionButton
+                    label="New page"
+                    onClick={() => newPageIn(creationParentPath())}
+                  >
+                    <FilePlus2 size={13} aria-hidden />
+                  </SectionActionButton>
+                ) : null}
+                {props.creates?.folders !== false ? (
+                  <SectionActionButton
+                    label="New folder"
+                    onClick={() => beginCreateFolder(creationParentPath())}
+                  >
+                    <FolderPlus size={13} aria-hidden />
+                  </SectionActionButton>
+                ) : null}
+                {!props.shareView ? (
+                  <SectionActionButton
+                    testId="explorer-collections-add"
+                    label="New Collection"
+                    onClick={() => props.onNewCollection(creationParentPath())}
+                  >
+                    <Table2 size={13} aria-hidden />
+                  </SectionActionButton>
+                ) : null}
+                {collectionActions.length > 0 ? (
+                  <SectionActions
+                    label="Collections actions"
+                    testId="explorer-collections-actions"
+                    items={collectionActions}
+                  />
+                ) : null}
+              </div>
+            </header>
           </div>
           {empty ? (
-            props.listed && backingFilter.hiddenCount === 0 ? (
+            props.listed ? (
               <p className="m-0 px-3 py-1.5 text-[12px] leading-4 text-muted">No files yet.</p>
             ) : null
           ) : (
@@ -3516,7 +3547,6 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             </ul>
           )}
         </nav>
-        {searching ? <div className="flex min-h-0 flex-1 flex-col">{props.searchView}</div> : null}
       </section>
 
       {/* Outside the tree, so a right-click on the menu never reaches the

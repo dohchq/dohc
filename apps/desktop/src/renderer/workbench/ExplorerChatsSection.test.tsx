@@ -90,7 +90,7 @@ function input(overrides: Partial<ExplorerChatsSectionProps> = {}): ExplorerChat
 
 const rows = () => screen.getAllByTestId("explorer-chat-row");
 
-it("shows every eligible unread, running, and selected chat in the collapsed scroller", async () => {
+it("lists every eligible chat in the full-height panel with unread first and All chats open action", async () => {
   directMessages([dm("blocked", "Blocked person", 4, true), dm("friend", "Sam", 3)]);
   const props = input({
     chats: [
@@ -134,13 +134,7 @@ it("shows every eligible unread, running, and selected chat in the collapsed scr
   });
   await renderSection(props);
 
-  const disclosure = screen.getByRole("button", { name: "Chats" });
-  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
-  const list = document.getElementById(disclosure.getAttribute("aria-controls")!);
-  expect(list?.className.split(" ")).toEqual(
-    expect.arrayContaining(["max-h-[168px]", "overflow-y-auto"]),
-  );
-  expect(rows()).toHaveLength(12);
+  expect(rows()).toHaveLength(14);
   const groupRow = screen.getByRole("button", { name: /^Group 8/ });
   expect(within(groupRow).getByRole("img", { name: "Unread" })).toBeTruthy();
   expect(within(groupRow).queryByRole("img", { name: "1 unread" })).toBeNull();
@@ -153,19 +147,12 @@ it("shows every eligible unread, running, and selected chat in the collapsed scr
     "page",
   );
   expect(screen.getByRole("img", { name: "3 unread" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Blocked person" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Read Group" })).toBeNull();
-
-  fireEvent.click(disclosure);
-  expect(disclosure.getAttribute("aria-expanded")).toBe("true");
-  expect(rows()).toHaveLength(14);
   expect(screen.getByRole("button", { name: "Blocked person" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Read Group" })).toBeTruthy();
   for (const name of ["Archived Group", "Hidden Group", "Removed agent"]) {
     expect(screen.queryByText(name)).toBeNull();
   }
-  expect(screen.queryByRole("link", { name: "Open full Chats" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "All" }));
+  fireEvent.click(screen.getByTestId("chats-open-tab"));
   expect(props.onOpenAllChats).toHaveBeenCalledTimes(1);
   fireEvent(groupRow, new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
   expect(props.onOpenChat).toHaveBeenCalledExactlyOnceWith(
@@ -231,18 +218,23 @@ it("keeps rows in place until both the pointer and keyboard focus leave the sect
   act(() => {
     second.blur();
   });
-  expect(rows().map((row) => row.textContent)).toEqual(["New", "Second"]);
+  expect(rows().map((row) => row.textContent)).toEqual(["New", "Second", "First"]);
 });
 
-it("stays unmounted and skips DM reads while workspace Chats are disabled", async () => {
+it("renders unavailable copy and skips DM reads while workspace Chats are disabled", async () => {
   const change = directMessages([dm("incoming", "Sam", 1)]);
-  const props = input({ chatsEnabled: false, chats: [group("old", "Stale Group")] });
+  const props = input({
+    chatsEnabled: false,
+    unavailableCopy: "Chats are unavailable.",
+    chats: [group("old", "Stale Group")],
+  });
   await renderSection(props);
   expect(screen.queryByRole("region", { name: "Chats" })).toBeNull();
+  expect(screen.getByTestId("chats-off").textContent).toBe("Chats are unavailable.");
   expect(change.readConversations).not.toHaveBeenCalled();
 });
 
-it("uses the watcher snapshot to add, rename, and clear a running chat", async () => {
+it("uses the watcher snapshot to add, rename, and clear a running mark", async () => {
   let chat: ChatUnreadRow = {
     channelId: "chat",
     kind: "channel",
@@ -269,17 +261,18 @@ it("uses the watcher snapshot to add, rename, and clear a running chat", async (
     );
   }
   const view = await act(async () => render(<Sidebar revision={0} />));
-  expect(screen.queryByText("Project one")).toBeNull();
+  expect(screen.getByText("Project one")).toBeTruthy();
+  expect(screen.queryByRole("img", { name: "Agent is running" })).toBeNull();
   chat = { ...chat, activeRun: true };
   await act(async () => view.rerender(<Sidebar revision={1} />));
   expect(screen.getByRole("img", { name: "Agent is running" })).toBeTruthy();
-  expect(screen.getByText("Project one")).toBeTruthy();
   chat = { ...chat, title: "Project two" };
   await act(async () => view.rerender(<Sidebar revision={2} />));
   expect(screen.getByText("Project two")).toBeTruthy();
   chat = { ...chat, activeRun: false };
   await act(async () => view.rerender(<Sidebar revision={3} />));
-  expect(screen.queryByText("Project two")).toBeNull();
+  expect(screen.queryByRole("img", { name: "Agent is running" })).toBeNull();
+  expect(screen.getByText("Project two")).toBeTruthy();
   expect(listChatUnread).toHaveBeenCalledTimes(4);
 });
 

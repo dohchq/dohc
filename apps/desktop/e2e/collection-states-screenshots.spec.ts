@@ -130,7 +130,7 @@ test("@ui-audit a Collection empty, with one record, with many, and with long na
     await openExplorerView(page);
     const collections = page.getByRole("region", { name: "Collections", exact: true });
     await collections.getByRole("button", { name: "Use this computer", exact: true }).click();
-    await expect(collections.getByTestId("collections-refusal")).toBeHidden();
+    await expect(page.getByTestId("collections-refusal")).toBeHidden();
 
     const view = (name: string) =>
       page.getByTestId("collection-view-switcher").getByRole("button", { name, exact: true });

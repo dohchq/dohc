@@ -30,7 +30,6 @@ import {
   versionCompareTabPath,
   GRAPH_TAB_PATH,
   HOME_TAB_PATH,
-  SHARING_TAB_PATH,
   moveTab,
   newPageTabPath,
   openMomentDiff,
@@ -43,7 +42,6 @@ import {
   pruneMissingRestoredTabs,
   serializeUiState,
   setDirectTabName,
-  setCollectionsGroupBy,
   MAX_DIRECT_NAMES,
   setSidebarWidth,
   setAboutWidth,
@@ -496,19 +494,6 @@ describe("tabs", () => {
       ).editorGroups[0].tabs,
     ).toEqual([]);
     expect(parseUiState(serializeUiState(reopened))).toEqual(reopened);
-  });
-
-  it("opens Sharing once across groups and closes it like any tab", () => {
-    let state = withTabs(SHARING_TAB_PATH, "a.md");
-    state = moveTabToNewGroup(state, DEFAULT_EDITOR_GROUP_ID, "a.md", "right");
-    state = openTabOnce(state, SHARING_TAB_PATH);
-    expect(allTabs(state).filter((tab) => tab.path === SHARING_TAB_PATH)).toHaveLength(1);
-    expect(state.activeEditorGroup).toBe(DEFAULT_EDITOR_GROUP_ID);
-    expect(activeTabPath(state)).toBe(SHARING_TAB_PATH);
-    expect(parseUiState(serializeUiState(state))).toEqual(state);
-
-    state = closeTab(state, DEFAULT_EDITOR_GROUP_ID, SHARING_TAB_PATH);
-    expect(allTabs(state).map((tab) => tab.path)).toEqual(["a.md"]);
   });
 
   it("keeps Chats in its existing editor group", () => {
@@ -1185,7 +1170,16 @@ describe("ui-state persistence round-trip", () => {
     ).toBe("explorer");
   });
 
-  it.each(["chats", "history", "graph", "sharing", "app-view:apps%2Ftrip"])(
+  it.each(["chats", "history", "sharing"] as const)(
+    "restores the %s sidebar view",
+    (activeView) => {
+      expect(
+        parseUiState({ ...serializeUiState(defaultWorkbenchState()), activeView }).activeView,
+      ).toBe(activeView);
+    },
+  );
+
+  it.each(["graph", "app-view:apps%2Ftrip"])(
     "opens the tree for the retired %s sidebar view",
     (activeView) => {
       expect(
@@ -1989,22 +1983,13 @@ describe("the record a Collection tab shows open, and the record panel's width",
       RECORD_PANEL_MIN_WIDTH,
     );
   });
-  it("persists collectionsGroupBy and degrades unknown values to app", () => {
-    const initial = defaultWorkbenchState();
-    expect(initial.collectionsGroupBy).toBe("app");
-    expect(setCollectionsGroupBy(initial, "app")).toBe(initial);
-
-    const flat = setCollectionsGroupBy(initial, "none");
-    expect(flat.collectionsGroupBy).toBe("none");
-    const saved = serializeUiState(flat);
+  it("ignores legacy collectionsGroupBy keys on persisted state", () => {
+    const saved = serializeUiState(defaultWorkbenchState());
+    expect("collectionsGroupBy" in saved).toBe(false);
     expect(
       SetWorkspaceUiStatePayload.safeParse({ workspaceId: "workspace-a", state: saved }).success,
     ).toBe(true);
-    expect(parseUiState(JSON.parse(JSON.stringify(saved))).collectionsGroupBy).toBe("none");
-
-    const { collectionsGroupBy: _omitted, ...before } = saved;
-    expect(parseUiState(before).collectionsGroupBy).toBe("app");
-    expect(parseUiState({ ...saved, collectionsGroupBy: "folder" }).collectionsGroupBy).toBe("app");
+    expect(parseUiState({ ...saved, collectionsGroupBy: "none" })).toEqual(parseUiState(saved));
   });
 });
 

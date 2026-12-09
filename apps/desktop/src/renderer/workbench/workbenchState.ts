@@ -1,6 +1,6 @@
-// Pure workbench model: sidebar view (explorer or inline search), side-panel visibility
-// and width, open editor tabs, and the right-hand About rail. Pure like
-// window/windowState.ts so every transition and the persistence round-trip
+// Pure workbench model: sidebar view (explorer, search, chats, history, or sharing),
+// side-panel visibility and width, open editor tabs, and the right-hand About rail. Pure
+// like window/windowState.ts so every transition and the persistence round-trip
 // are unit-tested without Electron. `dirty` is runtime-only (derived from the
 // editor's save state) and never lives here or on disk.
 
@@ -11,8 +11,8 @@ import { fileDisplayName, type FileDisplayKind } from "@dohc/workspace-contracts
 import type { WorkspaceUiState } from "../../ipc/bridgeContract";
 import type { ObjectKind } from "../ui/KindGlyph";
 
-// What the sidebar shows: the workspace tree, or search in its place.
-export const VIEW_IDS = ["explorer", "search"] as const;
+// What the left sidebar shows: the workspace tree, search, chats, history, or sharing.
+export const VIEW_IDS = ["explorer", "search", "chats", "history", "sharing"] as const;
 export type ViewId = (typeof VIEW_IDS)[number];
 
 export function isViewId(value: unknown): value is ViewId {
@@ -30,7 +30,6 @@ export const HISTORY_TAB_PATH = "tab://history";
 // Every version in the workspace, one tab per workspace.
 export const VERSIONS_TAB_PATH = "tab://versions";
 export const WHATS_NEW_TAB_PATH = "tab://whats-new";
-export const SHARING_TAB_PATH = "tab://sharing";
 // Home and each conversation have their own workspace-scoped tab identity.
 export const CHATS_TAB_PATH = "tab://chats";
 const APP_TAB_PREFIX = "tab://app/";
@@ -96,7 +95,6 @@ export type ParsedTab = { path: string } & (
   | { kind: "history" }
   | { kind: "versions" }
   | { kind: "whatsNew" }
-  | { kind: "sharing" }
   | { kind: "chat"; target: ChatTabTarget }
   | { kind: "site"; siteRoot: string | null }
   | { kind: "momentDiff"; momentId: string | null }
@@ -125,7 +123,6 @@ export function parseTab(path: string | null): ParsedTab | null {
   if (path === HISTORY_TAB_PATH) return { kind: "history", path };
   if (path === VERSIONS_TAB_PATH) return { kind: "versions", path };
   if (path === WHATS_NEW_TAB_PATH) return { kind: "whatsNew", path };
-  if (path === SHARING_TAB_PATH) return { kind: "sharing", path };
   if (path === CHATS_TAB_PATH) return { kind: "chat", path, target: { kind: "home" } };
   if (path === CHATS_TAB_PATH + "/new") return { kind: "chat", path, target: { kind: "new" } };
   if (path.startsWith(CHATS_TAB_PATH + "/")) {
@@ -203,8 +200,6 @@ export function tabPath(tab: ParsedTab): string {
       return VERSIONS_TAB_PATH;
     case "whatsNew":
       return WHATS_NEW_TAB_PATH;
-    case "sharing":
-      return SHARING_TAB_PATH;
     case "file":
     case "removed":
     case "newPage":
@@ -306,14 +301,6 @@ export const TAB_KINDS: Record<ParsedTab["kind"], TabRules> = {
     explorerTitle: () => "What's new",
     glyph: () => "news",
   },
-  sharing: {
-    virtual: true,
-    singleton: false,
-    title: () => "Sharing",
-    tooltip: () => "Workspace sharing",
-    explorerTitle: () => "Sharing",
-    glyph: () => "sharing",
-  },
   chat: {
     virtual: true,
     singleton: true,
@@ -389,9 +376,6 @@ export interface EditorGroup {
   size: number;
 }
 
-export const COLLECTIONS_GROUP_BY = ["none", "app"] as const;
-export type CollectionsGroupBy = (typeof COLLECTIONS_GROUP_BY)[number];
-
 export interface WorkbenchState {
   activeView: ViewId;
   sidebarVisible: boolean;
@@ -411,7 +395,6 @@ export interface WorkbenchState {
   // Recently opened files, most recent first, capped — boosts
   // quick-open ranking. Persisted with the rest of the ui-state.
   recentFiles: string[];
-  collectionsGroupBy: CollectionsGroupBy;
   // Which view each collection tab shows, keyed by the collection's folder
   // path. Per-user local state: closing the tab or
   // restarting the app must not reset the open view.
@@ -481,7 +464,6 @@ export function defaultWorkbenchState(): WorkbenchState {
     expandedFolders: [],
     pinned: [],
     recentFiles: [],
-    collectionsGroupBy: "app",
     collectionViews: {},
     openRecords: {},
     recordPanelWidth: RECORD_PANEL_DEFAULT_WIDTH,
@@ -1313,13 +1295,6 @@ export function setSidebarWidth(state: WorkbenchState, width: number): Workbench
   return clamped === state.sidebarWidth ? state : { ...state, sidebarWidth: clamped };
 }
 
-export function setCollectionsGroupBy(
-  state: WorkbenchState,
-  collectionsGroupBy: CollectionsGroupBy,
-): WorkbenchState {
-  return collectionsGroupBy === state.collectionsGroupBy ? state : { ...state, collectionsGroupBy };
-}
-
 export function setAboutWidth(state: WorkbenchState, width: number): WorkbenchState {
   const clamped = clampAboutWidth(width);
   return clamped === state.aboutWidth ? state : { ...state, aboutWidth: clamped };
@@ -1608,7 +1583,6 @@ export function serializeUiState(state: WorkbenchState): WorkspaceUiState {
     expandedFolders: state.expandedFolders,
     pinned: state.pinned,
     recentFiles: state.recentFiles,
-    collectionsGroupBy: state.collectionsGroupBy,
     collectionViews: state.collectionViews,
     openRecords: state.openRecords,
     recordPanelWidth: clampRecordPanelWidth(state.recordPanelWidth),
@@ -1761,7 +1735,7 @@ export function parseUiState(raw: unknown): WorkbenchState {
   const rawAboutWidth = own("aboutWidth");
   const rawRecordPanelWidth = own("recordPanelWidth");
   const parsed: Omit<WorkbenchState, "directNames"> = {
-    // A view the sidebar no longer has, such as Chats or a pinned app, opens the tree.
+    // Retired sidebar views (graph, app-view:*) fall back to Files.
     activeView: isViewId(rawView) ? rawView : defaults.activeView,
     sidebarVisible:
       typeof rawSidebarVisible === "boolean" ? rawSidebarVisible : defaults.sidebarVisible,
@@ -1777,9 +1751,6 @@ export function parseUiState(raw: unknown): WorkbenchState {
     expandedFolders: collectPaths(own("expandedFolders"), MAX_EXPANDED_FOLDERS),
     pinned: collectPaths(own("pinned"), MAX_PINNED_PATHS),
     recentFiles: collectPaths(own("recentFiles"), MAX_RECENT_FILES),
-    collectionsGroupBy:
-      COLLECTIONS_GROUP_BY.find((mode) => mode === own("collectionsGroupBy")) ??
-      defaults.collectionsGroupBy,
     collectionViews: collectCollectionViews(own("collectionViews")),
     // Only a tab that restored shows its record again.
     openRecords: collectOpenRecords(

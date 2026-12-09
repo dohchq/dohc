@@ -197,7 +197,6 @@ describe("Explorer, in a version, for an App or Collection holding such files", 
         />
       </NotVersionedMarks.Provider>,
     );
-    fireEvent.click(screen.getByTestId("sidebar-toggle-backing-folders"));
     for (const path of ["trip", "guests"]) {
       expect(row(path).dataset.notVersioned).toBe("true");
       expect(row(path).title).toContain("Holds files that are not versioned.");
