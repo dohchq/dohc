@@ -76,6 +76,7 @@ describe("desktop user settings model", () => {
       profile: {},
       agents: {},
       allowDirectMessageTools: false,
+      chats: { openIn: "tab" },
       sidebar: DEFAULT_SIDEBAR_SETTINGS,
       privacy: DEFAULT_PRIVACY_SETTINGS,
       apps: DEFAULT_APPS_SETTINGS,
@@ -614,6 +615,36 @@ describe("desktop user settings store", () => {
         },
       },
       source: "stored",
+    });
+  });
+
+  it("reads where chats open and reports only invalid or unknown chat settings", async () => {
+    const root = await createTestScratch("dohc-user-settings-");
+    const path = join(root, USER_SETTINGS_FILE);
+    const settings = {
+      version: 2,
+      appearance: DEFAULT_USER_SETTINGS.appearance,
+      editor: DEFAULT_USER_SETTINGS.editor,
+    };
+
+    await writeFile(path, JSON.stringify(settings));
+    expect(await readUserSettingsFile(root)).toEqual({
+      settings: DEFAULT_USER_SETTINGS,
+      source: "stored",
+    });
+
+    await writeFile(path, JSON.stringify({ ...settings, chats: { openIn: "tab", width: 400 } }));
+    expect(await readUserSettingsFile(root)).toMatchObject({
+      settings: { chats: { openIn: "tab" } },
+      source: "stored",
+      ignored: [{ key: "chats.width", reason: "unknown" }],
+    });
+
+    await writeFile(path, JSON.stringify({ ...settings, chats: { openIn: "window" } }));
+    expect(await readUserSettingsFile(root)).toMatchObject({
+      settings: { chats: { openIn: "tab" } },
+      source: "stored",
+      ignored: [{ key: "chats.openIn", reason: "invalid" }],
     });
   });
 

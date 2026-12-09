@@ -539,6 +539,7 @@ describe("Move 3 shell regressions", () => {
       authority: { kind: "workspace" },
     };
     const bridge = Object.assign(makeBridge(Promise.resolve(null)), {
+      listSites: vi.fn(async () => ({ sites: [site] })),
       getSitePackage: vi.fn(async () => site),
       startSitePreview: vi.fn(async () => ({
         siteRoot: "apps/trip",
@@ -631,7 +632,11 @@ describe("Move 3 shell regressions", () => {
     );
 
     await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
-    await user.click(await screen.findByRole("button", { name: "Trip planner" }));
+    await user.click(
+      await within(screen.getByTestId("sidebar-apps")).findByRole("button", {
+        name: "Trip planner",
+      }),
+    );
 
     await user.click(await screen.findByTestId("site-preview-review"));
     await user.click(await screen.findByText("Approved Collection access"));
@@ -706,6 +711,7 @@ describe("Move 3 shell regressions", () => {
       authority: { kind: "workspace" },
     };
     const bridge = Object.assign(makeBridge(Promise.resolve(null)), {
+      listSites: vi.fn(async () => ({ sites: [site] })),
       getSitePackage: vi.fn(async () => site),
       startSitePreview: vi.fn(async () => ({
         siteRoot: "apps/trip",
@@ -799,7 +805,11 @@ describe("Move 3 shell regressions", () => {
       );
 
       await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
-      await user.click(await screen.findByRole("button", { name: "Trip planner" }));
+      await user.click(
+        await within(screen.getByTestId("sidebar-apps")).findByRole("button", {
+          name: "Trip planner",
+        }),
+      );
       await user.click(await screen.findByTestId("site-preview-review"));
       await user.click(await screen.findByText("Approved Collection access"));
 
@@ -869,6 +879,9 @@ describe("Move 3 shell regressions", () => {
       makeBridge(Promise.resolve(storedStateWithTabs(tabApps.map((root) => siteTabPath(root))))),
       {
         cloudStatus: vi.fn(async () => SYNCED_READY),
+        listSites: vi.fn(async () => ({
+          sites: Object.entries(titles).map(([root, title]) => makeAppSite(root, title)),
+        })),
         getSitePackage: vi.fn(async ({ path }: { path: string }) =>
           makeAppSite(path, titles[path] ?? path),
         ),
@@ -1024,7 +1037,11 @@ describe("Move 3 shell regressions", () => {
     );
 
     await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
-    await user.click(await screen.findByRole("button", { name: "Trip planner" }));
+    await user.click(
+      await within(screen.getByTestId("sidebar-apps")).findByRole("button", {
+        name: "Trip planner",
+      }),
+    );
     await waitFor(() => expect([...openViews.values()]).toContain("apps/trip"));
 
     const visibleReviewButton = async () => {

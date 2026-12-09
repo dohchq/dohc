@@ -248,7 +248,7 @@ export function registerChatsIpcHandlers<
       bookmarkId: string,
     ): Promise<ChatBookmark>;
   };
-  notifyRenderer(input: { workspaceId: string }): void;
+  notifyRenderer(input: { workspaceId: string; chatChanged?: true; paths?: string[] }): void;
   /** Where each automation that wrote a message in this workspace keeps its Collection now. */
   automationCollectionOf(workspaceId: string): AutomationCollectionOf;
   // A group is a folder. Main creates it when the group is created.
@@ -869,6 +869,7 @@ export function registerChatsIpcHandlers<
           ...(channel.agentId !== undefined ? { agentId: channel.agentId } : {}),
           unreadCount: channel.unreadCount,
           title: channel.name,
+          ...(channel.folderPath !== undefined ? { folderPath: channel.folderPath } : {}),
           ...(channel.id === activeChannelId ? { activeRun: true } : {}),
         })),
     });
@@ -1128,9 +1129,11 @@ export function registerChatsIpcHandlers<
         },
         () => operation.assertCurrent(),
       );
-      return CreateChatChannelResult.parse({
+      const result = CreateChatChannelResult.parse({
         channel: { ...chatChannelForIpc(channel), wireId: channelWireId },
       });
+      notifyRenderer({ workspaceId: scope.workspace.workspaceId, chatChanged: true, paths: [] });
+      return result;
     }
     const { workspace } = await requireEngineCapture(input.workspaceId, "Chats");
     assertWritableWorkspace(workspace);
@@ -1156,9 +1159,11 @@ export function registerChatsIpcHandlers<
         },
         () => operation.assertCurrent(),
       );
-      return CreateChatChannelResult.parse({
+      const result = CreateChatChannelResult.parse({
         channel: { ...chatChannelForIpc(channel), wireId: channelWireId },
       });
+      notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true, paths: [] });
+      return result;
     }
     const channel = await createGroup(
       linkedChatStoreFor(workspace),
@@ -1179,6 +1184,7 @@ export function registerChatsIpcHandlers<
       },
     });
     activity.queueCloudSync(workspace.workspaceId);
+    notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
     return result;
   };
 

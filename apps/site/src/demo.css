@@ -140,16 +140,12 @@
   anchor-name: --demo-window;
 }
 
-.demo-window [data-testid="notice-toasts"],
-.demo-window [data-testid="notice-center"] {
+.demo-window [data-testid="notice-toasts"] {
   position: fixed;
   right: calc(anchor(--demo-window right) + 12px);
   left: auto;
-  max-width: calc(anchor-size(--demo-window width) - 24px);
-}
-
-.demo-window [data-testid="notice-toasts"] {
   bottom: calc(anchor(--demo-window bottom) + var(--dohc-composer-room, 0px) + 12px);
+  max-width: calc(anchor-size(--demo-window width) - 24px);
 }
 
 .demo-window [data-testid="notice-toasts"] > * {
@@ -157,8 +153,13 @@
 }
 
 .demo-window [data-testid="notice-center"] {
-  top: calc(anchor(--demo-window top) + 44px);
-  max-height: calc(anchor-size(--demo-window height) - 56px);
+  position: fixed;
+  top: auto;
+  right: auto;
+  left: calc(anchor(--demo-window left) + 56px);
+  bottom: calc(anchor(--demo-window bottom) + 48px);
+  max-width: calc(anchor-size(--demo-window width) - 68px);
+  max-height: calc(anchor-size(--demo-window height) - 60px);
 }
 
 .demo-workbench {
@@ -320,7 +321,10 @@
 
   .demo-window [data-testid="notice-center"] {
     top: auto;
+    left: auto;
+    right: calc(anchor(--demo-window right) + 12px);
     bottom: calc(anchor(--demo-window bottom) + 56px);
+    max-width: calc(anchor-size(--demo-window width) - 24px);
     max-height: calc(anchor-size(--demo-window height) - 68px);
   }
 

@@ -248,3 +248,45 @@ it("refreshes Access after the Share dialog closes so Only you does not stay sta
     "Anyone with the link can view",
   );
 });
+
+it("queries Access for the active versionId and re-reads when the viewed version changes", async () => {
+  const withVersionLink: AccessAnswer = {
+    ...ONLY_OWNER,
+    ref: { kind: "path", path: "docs/plan.md", versionId: "v-draft" },
+    rows: [
+      {
+        kind: "share",
+        shareId: "s-draft",
+        grantId: "g-draft",
+        via: "link",
+        granterUserId: "owner",
+        granterEmail: "owner@example.com",
+        recipientUserId: null,
+        recipientEmail: null,
+        subjectName: null,
+        sharerName: null,
+        selector: { paths: ["docs/plan.md"], versionId: "v-draft" },
+        access: "comment",
+        status: "active",
+        generation: 1,
+      },
+    ],
+  };
+  const bridge = stubBridge();
+  const { rerender } = render(<Strip historyEnabled={false} isActiveDocument versionId={null} />);
+  expect((await screen.findByTestId("page-provenance-access")).textContent).toBe("Only you");
+  expect(bridge.getObjectAccess).toHaveBeenLastCalledWith({
+    workspaceId: "workspace-1",
+    ref: { kind: "path", path: "docs/plan.md", versionId: null },
+  });
+
+  bridge.getObjectAccess.mockResolvedValueOnce(withVersionLink);
+  rerender(<Strip historyEnabled={false} isActiveDocument versionId="v-draft" />);
+  expect((await screen.findByTestId("page-provenance-access")).textContent).toBe(
+    "Anyone with the link can comment",
+  );
+  expect(bridge.getObjectAccess).toHaveBeenLastCalledWith({
+    workspaceId: "workspace-1",
+    ref: { kind: "path", path: "docs/plan.md", versionId: "v-draft" },
+  });
+});

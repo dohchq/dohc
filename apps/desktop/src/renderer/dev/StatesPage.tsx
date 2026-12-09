@@ -189,7 +189,6 @@ import { NotVersionedMarks, type NotVersionedPaths } from "../workbench/notVersi
 import { explorerMenuEntries, type ExplorerMenuScope } from "../../workspaces/explorerMenu";
 import {
   LocalNoticeRow,
-  NoticeCenter,
   NoticesAllClear,
   WorkspaceErrorToast,
   accountUnconfirmedNotice,
@@ -5438,26 +5437,11 @@ function Pane(props: { theme: "light" | "dark" }) {
       </Section>
 
       <Section part="rails" title="Titlebar">
-        <Specimen label="Notices, Settings and layout controls">
+        <Specimen label="layout controls">
           <div className="w-[480px] rounded-lg border border-line">
             <Titlebar
               primarySidebar={{ visible: true, onToggle: noop }}
               aboutSidebar={{ visible: true, onToggle: noop }}
-              onOpenSettings={noop}
-              notices={
-                <NoticeCenter
-                  workspaceId="states"
-                  host="titlebar"
-                  syncStatus={null}
-                  activeAgentRun={null}
-                  conflictSummaries={[]}
-                  onOpenHistory={noop}
-                  onOpenSettings={noop}
-                  onOpenConflicts={noop}
-                  onRefreshShareView={noop}
-                  onRebuildEngineStore={noop}
-                />
-              }
             />
           </div>
         </Specimen>
@@ -7083,8 +7067,6 @@ const HOME_APPS: ExplorerApps = {
   retry: noop,
   pinnedApps: ["trip-planner"],
   onSetPinned: noop,
-  reveal: false,
-  onRevealed: noop,
 };
 
 const HOME_NO_APPS: ExplorerApps = {
@@ -7121,9 +7103,6 @@ const HOME_FILES = [
 
 const HOME_SPECIMEN: ExplorerProps = {
   workspaceId: "states",
-  onOpenHome: noop,
-  onOpenHistory: noop,
-  onToggleSearch: noop,
   listed: true,
   files: HOME_FILES,
   folders: [

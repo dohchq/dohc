@@ -61,7 +61,7 @@ describe("history page", () => {
 
     await screen.findByTestId("titlebar-about-sidebar");
     expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("false");
-    await user.click(screen.getByTestId("sidebar-nav-history"));
+    await user.click(screen.getByTestId("activity-history"));
 
     await act(async () => {
       bridge.emitWorkspaceActivity();
@@ -107,7 +107,7 @@ describe("history page", () => {
         },
       });
 
-      await user.click(screen.getByTestId("sidebar-nav-history"));
+      await user.click(screen.getByTestId("activity-history"));
       expect(await screen.findByTestId("engine-moment-open")).toBeTruthy();
       expect(screen.queryByTestId("history-off-placeholder")).toBeNull();
       expect(bridge.listHistory).toHaveBeenCalledWith(
@@ -178,7 +178,7 @@ describe("history page", () => {
     const user = userEvent.setup();
     const view = render(shell(WORKSPACE));
 
-    await user.click(screen.getByTestId("sidebar-nav-history"));
+    await user.click(screen.getByTestId("activity-history"));
     expect(await screen.findByText(A_VISIBLE_BEFORE_SWITCH)).toBeTruthy();
 
     holdA = true;
@@ -199,7 +199,7 @@ describe("history page", () => {
     selected = OTHER_WORKSPACE.workspaceId;
     view.rerender(shell(OTHER_WORKSPACE));
     await waitFor(() => expect(screen.getByTestId("workspace-shell").dataset.ready).toBe("true"));
-    await user.click(screen.getByTestId("sidebar-nav-history"));
+    await user.click(screen.getByTestId("activity-history"));
     expect(await screen.findByText(B_ONLY)).toBeTruthy();
     expect(screen.queryByText(A_VISIBLE_BEFORE_SWITCH)).toBeNull();
 
@@ -224,7 +224,7 @@ describe("history page", () => {
     const user = userEvent.setup();
     renderShell(bridge);
     await screen.findByTestId("titlebar-about-sidebar");
-    await user.click(screen.getByTestId("sidebar-nav-history"));
+    await user.click(screen.getByTestId("activity-history"));
     await user.click(await screen.findByTestId("engine-history-load-more"));
     expect(await screen.findByText("Older admitted edit")).toBeTruthy();
     expect(screen.queryByText("No changes yet.")).toBeNull();
@@ -360,7 +360,7 @@ describe("history page", () => {
     const user = userEvent.setup();
     renderShell(bridge);
     await screen.findByTestId("titlebar-about-sidebar");
-    await user.click(screen.getByTestId("sidebar-nav-history"));
+    await user.click(screen.getByTestId("activity-history"));
     await user.click(await screen.findByTestId("engine-moment-open"));
     await user.click(await screen.findByTestId("engine-diff-restore-file"));
     const toast = await screen.findByTestId("workspace-shell-error");
@@ -400,7 +400,7 @@ describe("history page", () => {
     const user = userEvent.setup();
     renderShell(bridge);
 
-    await user.click(screen.getByTestId("sidebar-nav-history"));
+    await user.click(screen.getByTestId("activity-history"));
     await waitFor(() => expect(bridge.listHistory).toHaveBeenCalledTimes(1));
     await act(async () => {
       first.resolve({
@@ -483,7 +483,7 @@ describe("history page", () => {
     const user = userEvent.setup();
     renderShell(bridge);
 
-    await user.click(screen.getByTestId("sidebar-nav-history"));
+    await user.click(screen.getByTestId("activity-history"));
     await waitFor(() => expect(bridge.listHistory).toHaveBeenCalledTimes(1));
     await act(async () => {
       first.resolve({
@@ -587,7 +587,7 @@ describe("history page", () => {
     const user = userEvent.setup();
     renderShell(bridge);
 
-    await user.click(screen.getByTestId("sidebar-nav-history"));
+    await user.click(screen.getByTestId("activity-history"));
     await waitFor(() => expect(bridge.listHistory).toHaveBeenCalledTimes(1));
     await act(async () => {
       first.resolve(
@@ -657,7 +657,7 @@ describe("history page", () => {
     const treeRows = await screen.findAllByTestId("tree-row");
     await user.click(treeRows.find((row) => row.dataset.path === "a.md")!);
     await screen.findByTestId("tab-a.md");
-    await user.click(screen.getByTestId("sidebar-nav-history"));
+    await user.click(screen.getByTestId("activity-history"));
     expect(await screen.findByText("Wrote the plan")).toBeTruthy();
 
     failNextRead = true;
@@ -735,7 +735,7 @@ describe("history page", () => {
     const user = userEvent.setup();
     renderShell(bridge);
 
-    await user.click(screen.getByTestId("sidebar-nav-history"));
+    await user.click(screen.getByTestId("activity-history"));
     expect(await screen.findByText("Wrote the note in the draft")).toBeTruthy();
 
     await user.click(await screen.findByTestId("version-menu-button"));

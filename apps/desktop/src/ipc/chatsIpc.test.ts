@@ -431,6 +431,7 @@ function fixture(
     withPhysicalOperation: authorities.withOperation.bind(authorities),
   });
   const syncWorkspaceSharedChannels = vi.fn(async (_workspaceId: string) => 0);
+  const notifyRenderer = vi.fn();
   const assertTrustedSender = vi.fn((event: Event) => {
     if (!event.sender.trusted) throw new Error("Untrusted sender");
   });
@@ -473,7 +474,7 @@ function fixture(
     resolveEngineFiles,
     activity,
     desktopChatBookmarks,
-    notifyRenderer: () => undefined,
+    notifyRenderer,
     automationCollectionOf: () => () => null,
     ensureGroupFolder,
     agentWaitsForTrust,
@@ -515,6 +516,7 @@ function fixture(
     scanChatDispatch,
     projectChatBookmarks,
     desktopChatBookmarks,
+    notifyRenderer,
     agentWaitsForTrust,
     pushShareViewChat,
     createJoinedWorkspaceGroup,
@@ -1353,6 +1355,10 @@ describe("registered channels and personal chat projections", () => {
     expect(test.ensureGroupFolder.mock.invocationCallOrder[0]).toBeLessThan(
       test.storeMethods.createChannel.mock.invocationCallOrder[0]!,
     );
+    expect(test.notifyRenderer).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: "workspace",
+      chatChanged: true,
+    });
     await test.invoke(chatOperations.startChannelThread.channel, {
       workspaceId: "workspace",
       channelId: "channel",
@@ -1724,6 +1730,11 @@ describe("a joined workspace", () => {
     expect(test.ensureGroupFolder).not.toHaveBeenCalled();
     expect(test.activity.queueCloudSync).not.toHaveBeenCalled();
     expect(test.requireEngineCapture).not.toHaveBeenCalled();
+    expect(test.notifyRenderer).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: "workspace",
+      chatChanged: true,
+      paths: [],
+    });
   });
 
   it("creates the owner's Group with a level through the relay, and syncs to bring it", async () => {
@@ -1750,6 +1761,11 @@ describe("a joined workspace", () => {
     expect(test.createJoinedWorkspaceGroup).not.toHaveBeenCalled();
     expect(test.storeMethods.createChannel).not.toHaveBeenCalled();
     expect(test.ensureGroupFolder).not.toHaveBeenCalled();
+    expect(test.notifyRenderer).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: "workspace",
+      chatChanged: true,
+      paths: [],
+    });
   });
 
   it("passes an admin's chosen level to the relay", async () => {
@@ -1791,6 +1807,7 @@ describe("a joined workspace", () => {
       }),
     ).rejects.toThrow("only admins create Groups here");
     expect(test.storeMethods.listChannels).not.toHaveBeenCalled();
+    expect(test.notifyRenderer).not.toHaveBeenCalled();
   });
 });
 

@@ -62,8 +62,9 @@ describe("Chats in the unified sidebar and Full Chats tab", () => {
     const user = userEvent.setup();
     renderShell(bridge);
 
+    await user.click(await screen.findByTestId("activity-chats"));
     const sidePanel = await screen.findByTestId("side-panel");
-    await user.click(await within(sidePanel).findByRole("button", { name: "All" }));
+    await user.click(await within(sidePanel).findByTestId("chats-open-tab"));
     const directory = await screen.findByTestId("chats-view");
     const channelButtons = await within(directory).findAllByTestId("chats-channel");
     expect(channelButtons).toHaveLength(2);
@@ -135,8 +136,9 @@ describe("Chats in the unified sidebar and Full Chats tab", () => {
     const user = userEvent.setup();
     renderShell(bridge);
 
+    await user.click(await screen.findByTestId("activity-chats"));
     const sidePanel = await screen.findByTestId("side-panel");
-    await user.click(await within(sidePanel).findByRole("button", { name: "All" }));
+    await user.click(await within(sidePanel).findByTestId("chats-open-tab"));
     const directory = await screen.findByTestId("chats-view");
     const channels = await within(directory).findAllByTestId("chats-channel");
     await user.click(channels[0]!);

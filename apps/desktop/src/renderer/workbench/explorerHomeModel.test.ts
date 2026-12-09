@@ -3,6 +3,7 @@ import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import {
   appRootFromPin,
   canonicalPinKey,
+  partitionCollectionsByApp,
   pinnedRows,
   unavailableWords,
   type HomeLookup,
@@ -80,6 +81,58 @@ describe("unavailableWords", () => {
       unavailable:
         "This share does not include the Collection's dataset.json. Ask the owner to include it.",
     });
+  });
+});
+
+describe("partitionCollectionsByApp", () => {
+  const data = [
+    { datasetId: "d1", datasetPath: "shared/dataset.json", tableId: "t1", name: "Shared" },
+    { datasetId: "d2", datasetPath: "apps/island/dataset.json", tableId: "t2", name: "Things" },
+    { datasetId: "d3", datasetPath: "expenses/dataset.json", tableId: "t3", name: "Expenses" },
+  ];
+  const workspaceApps = [
+    {
+      root: "apps/island",
+      title: "Island",
+      authority: { kind: "workspace" as const },
+      declaredCollections: { datasetPaths: ["shared/dataset.json"], collectionPaths: [] },
+    },
+    {
+      root: "apps/other",
+      title: "Other",
+      authority: { kind: "workspace" as const },
+      declaredCollections: { datasetPaths: ["shared/dataset.json"], collectionPaths: [] },
+    },
+    {
+      root: "shared-with-me/alice/ext",
+      title: "External",
+      authority: { kind: "share" as const, mountRoot: "shared-with-me/alice" },
+      declaredCollections: { datasetPaths: ["expenses/dataset.json"], collectionPaths: [] },
+    },
+  ];
+
+  it("partitions declared and co-located Collections into byApp and keeps the rest standalone", () => {
+    const result = partitionCollectionsByApp(
+      data,
+      new Set(["tasks", "apps/island/notes"]),
+      workspaceApps,
+    );
+    expect(result.byApp.get("apps/island")?.map((r) => r.label)).toEqual([
+      "Shared",
+      "Things",
+      "notes",
+    ]);
+    expect(result.byApp.get("apps/other")?.map((r) => r.label)).toEqual(["Shared"]);
+    expect(result.byApp.has("shared-with-me/alice/ext")).toBe(false);
+    expect(result.standalone.map((r) => r.label)).toEqual(["Expenses", "tasks"]);
+  });
+
+  it("includes share-authority Apps when includeShareApps is set (share views)", () => {
+    const result = partitionCollectionsByApp(data, new Set(["tasks"]), workspaceApps, {
+      includeShareApps: true,
+    });
+    expect(result.byApp.get("shared-with-me/alice/ext")?.map((r) => r.label)).toEqual(["Expenses"]);
+    expect(result.standalone.map((r) => r.label)).toEqual(["tasks"]);
   });
 });
 

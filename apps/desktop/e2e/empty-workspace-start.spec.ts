@@ -87,7 +87,9 @@ test("an empty workspace makes apps that open, and points to agent settings", as
 
     await row.click({ button: "right" });
     await page.getByTestId("explorer-menu-item-pin").click();
-    const pinned = page.getByTestId("sidebar-pinned").getByTestId("sidebar-pinned-row");
+    const pinned = page
+      .getByTestId("sidebar-apps")
+      .locator('[data-testid="sidebar-app-row"][data-pinned="true"]');
     await expect(pinned).toHaveCount(1);
     await expect(pinned).toContainText("New app");
 

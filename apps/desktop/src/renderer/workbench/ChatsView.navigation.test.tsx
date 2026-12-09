@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { formatChatFileReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatBookmarkRecord } from "../../ipc/bridgeContract";
@@ -16,6 +17,86 @@ import {
 } from "./ChatsView.testHarness";
 import { deferred } from "../../testing/deferred";
 import { emptyChatViewCache } from "./chatViewCache";
+import type { ChatsDrafts, ChatsNav } from "./ChatsView";
+
+describe("ChatsView side-pane conversation", () => {
+  const groupPosts = channel({ type: "posts", name: "Launch" });
+  const groupChat = channel({ type: "chat", name: "Launch" });
+  const agent = channel({ type: "chat", kind: "agent", name: "Nova" });
+  const reference = { path: "docs/launch checklist.md", label: "Launch checklist" };
+  const cases: { surface: string; initialNav: ChatsNav; composerId: string }[] = [
+    {
+      surface: "Group posts",
+      initialNav: { level: "channel", channel: groupPosts },
+      composerId: "chats-new-thread-composer",
+    },
+    {
+      surface: "Group chat",
+      initialNav: { level: "channel", channel: groupChat },
+      composerId: "chats-lane-composer",
+    },
+    {
+      surface: "Group thread",
+      initialNav: { level: "thread", channel: groupPosts, thread: thread() },
+      composerId: "chats-composer",
+    },
+    {
+      surface: "Agent chat",
+      initialNav: { level: "channel", channel: agent },
+      composerId: "chats-lane-composer",
+    },
+  ];
+
+  it.each(cases)(
+    "opens $surface and inserts the current file reference into an unsent draft",
+    async ({ initialNav, composerId }) => {
+      if (initialNav.level !== "channel" && initialNav.level !== "thread") throw new Error("seed");
+      bridgeMock.listChatChannels.mockResolvedValue({
+        channels: [initialNav.channel],
+        fileThreads: [],
+      });
+      const onDraftsChange = vi.fn<(drafts: ChatsDrafts) => void>();
+      const pane = renderView(vi.fn(), vi.fn(), {
+        variant: "panel",
+        sidePane: true,
+        initialNav,
+        currentTabReference: reference,
+        onDraftsChange,
+      });
+      const composer = (await screen.findByTestId(composerId)) as HTMLTextAreaElement;
+      expect(composer.closest("[data-variant='panel']")).toBeTruthy();
+      const chip = await screen.findByRole("button", { name: "Reference Launch checklist" });
+      expect(chip.textContent).toContain("+");
+      fireEvent.change(composer, { target: { value: "Please read" } });
+      await userEvent.click(chip);
+      const body = `Please read ${formatChatFileReferenceToken(reference)} `;
+      expect(composer.value).toBe(body);
+      expect(document.activeElement).toBe(composer);
+      expect(screen.queryByTestId("chats-view")).toBeNull();
+      expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+      expect(bridgeMock.startChannelThread).not.toHaveBeenCalled();
+
+      const initialDrafts = onDraftsChange.mock.lastCall?.[0];
+      pane.unmount();
+      renderView(vi.fn(), vi.fn(), { variant: "page", initialNav, initialDrafts });
+      expect(((await screen.findByTestId(composerId)) as HTMLTextAreaElement).value).toBe(body);
+      expect(screen.queryByRole("button", { name: "Reference Launch checklist" })).toBeNull();
+    },
+  );
+
+  it("keeps the reference out of a Group that cannot link that file", async () => {
+    const restricted = channel({ type: "posts", fileLinks: { kind: "none" } });
+    bridgeMock.listChatChannels.mockResolvedValue({ channels: [restricted], fileThreads: [] });
+    renderView(vi.fn(), vi.fn(), {
+      variant: "panel",
+      sidePane: true,
+      initialNav: { level: "channel", channel: restricted },
+      currentTabReference: reference,
+    });
+    expect(await screen.findByTestId("chats-new-thread-composer")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reference Launch checklist" })).toBeNull();
+  });
+});
 
 describe("ChatsView expand-to-tab", () => {
   it("marks the page variant on the root so the tab surface is testable", async () => {

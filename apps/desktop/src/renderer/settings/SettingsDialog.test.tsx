@@ -510,6 +510,35 @@ describe("SettingsDialog", () => {
     expect(screen.getByTestId("settings-empty-search")).toBeTruthy();
   });
 
+  it("finds and saves where chats open", async () => {
+    const user = userEvent.setup();
+    render(
+      <SettingsDialog
+        workspaceIsReady
+        workspaceId="ws-1"
+        workspacePath="/x"
+        initialSection="appearance"
+        onClose={() => {}}
+      />,
+    );
+
+    await user.type(await screen.findByTestId("settings-search"), "side pane");
+    const row = await screen.findByTestId("settings-row-chats-open-in");
+    expect(row.dataset.searchMatch).toBe("true");
+    const control = within(row).getByRole("radiogroup", { name: "Open chats in" });
+    expect(within(control).getByRole("radio", { name: "Tab", checked: true })).toBeTruthy();
+    await user.click(within(control).getByRole("radio", { name: "Side pane" }));
+    expect(bridge.setUserSettings).toHaveBeenLastCalledWith({
+      base: DEFAULT_USER_SETTINGS,
+      settings: { ...DEFAULT_USER_SETTINGS, chats: { openIn: "side-pane" } },
+    });
+    await user.click(within(row).getByRole("button", { name: "Reset" }));
+    expect(bridge.setUserSettings).toHaveBeenLastCalledWith({
+      base: { ...DEFAULT_USER_SETTINGS, chats: { openIn: "side-pane" } },
+      settings: DEFAULT_USER_SETTINGS,
+    });
+  });
+
   it("leaves Members out of a shared view's nav and search", async () => {
     render(
       <SettingsDialog

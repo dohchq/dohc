@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "./DesktopWorkspaceShell.testSupport";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { deferred } from "../testing/deferred";
@@ -59,8 +59,9 @@ describe("Home across a sign-in", () => {
     renderShell(bridge);
     const user = userEvent.setup();
     const openChats = async () => {
-      const panel = await screen.findByTestId("side-panel");
-      await user.click(await within(panel).findByRole("button", { name: "All" }));
+      const chatsButton = await screen.findByTestId("activity-chats");
+      if (chatsButton.getAttribute("aria-pressed") !== "true") await user.click(chatsButton);
+      await user.click(await screen.findByTestId("chats-open-tab"));
     };
     await screen.findByTestId("side-panel");
     announce("session-a", "changing");

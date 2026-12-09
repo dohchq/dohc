@@ -141,7 +141,6 @@ import {
   MAX_OPEN_TABS,
   MAX_PINNED_PATHS,
   MAX_RECENT_FILES,
-  COLLECTIONS_GROUP_BY,
   ABOUT_MAX_WIDTH,
   ABOUT_MIN_WIDTH,
   MAX_OPEN_RECORD_CHARS,
@@ -3250,6 +3249,7 @@ export const ListChatUnreadResult = z.object({
       agentId: z.string().min(1).optional(),
       unreadCount: z.number().int().min(0),
       title: z.string().min(1).max(CHAT_CHANNEL_NAME_MAX).optional(),
+      folderPath: PATH_STRING.optional(),
       activeRun: z.boolean().optional(),
     }),
   ),
@@ -7723,7 +7723,6 @@ export const WorkspaceUiState = z
     pinned: z.array(PATH_STRING).max(MAX_PINNED_PATHS).optional(),
     // The last ~20 opened files, most recent first.
     recentFiles: z.array(PATH_STRING).max(MAX_RECENT_FILES).optional(),
-    collectionsGroupBy: z.enum(COLLECTIONS_GROUP_BY).optional().catch(undefined),
     // Which view each collection tab shows, keyed by the collection folder path.
     collectionViews: z
       .record(PATH_STRING, z.string().min(1).max(4096))

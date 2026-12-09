@@ -719,7 +719,9 @@ test("@app-view a pinned app keeps its page while hidden, and opens a newer appr
       await row.click({ button: "right" });
       await page.getByTestId("explorer-menu-item-pin").click();
     }
-    const pinned = page.getByTestId("sidebar-pinned").getByTestId("sidebar-pinned-row");
+    const pinned = page
+      .getByTestId("sidebar-apps")
+      .locator('[data-testid="sidebar-app-row"][data-pinned="true"]');
     await expect(pinned).toHaveCount(2);
     const view = page.getByTestId("app-view-webview");
     await pinned.nth(0).click();
@@ -780,7 +782,7 @@ test("@app-view a pinned app keeps its page while hidden, and opens a newer appr
       .toBe(2);
 
     await pinned.nth(0).click({ button: "right" });
-    await page.getByTestId("sidebar-pinned-unpin").click();
+    await page.getByTestId("explorer-menu-item-unpin").click();
     await expect(pinned).toHaveCount(1);
     await appTab.hover();
     await appTab.getByRole("button", { name: /^Close / }).click();
@@ -823,7 +825,7 @@ test("@app-view a Collection app's one review control says whether its approval 
     ]);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(trigger).toHaveAttribute("data-status", "changed");
-    await expect(trigger).toHaveAccessibleName("Changes ready");
+    await expect(trigger).toHaveAccessibleName("Source changed · Review");
     await page.screenshot({ animations: "disabled", path: testInfo.outputPath("app-changed.png") });
     await trigger.click();
     await shown(review);
@@ -943,6 +945,9 @@ test("@app-view an app keeps its page when its tab moves to another editor group
       page.getByTestId("app-view-reload"),
       page.getByTestId("app-view-open-browser"),
       page.getByTestId("app-view-review"),
+      page.getByTestId("app-view-data"),
+      page.getByTestId("app-view-share"),
+      page.getByTestId("site-preview-open-source-beside"),
       page.getByTestId("site-preview-show-source"),
       page.getByTestId("app-view-inspector-toggle"),
     ]) {

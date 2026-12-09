@@ -318,6 +318,8 @@ export function CollectionPage({
   onOpenRecordChange,
   initialRecordPanelWidth,
   onRecordPanelWidthChange,
+  suppressRightPanel = false,
+  onOpenRightPanel,
 }: CollectionPageProps) {
   const [details, setDetails] = useState<{ schema: CollectionSchema } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -527,6 +529,8 @@ export function CollectionPage({
     onOpenRecordChange,
     initialRecordPanelWidth,
     onRecordPanelWidthChange,
+    suppressRightPanel,
+    onOpenRightPanel,
     settle: settleRecordBody,
     onClose: () => setBackTrail([], null),
     otherPanel: {
@@ -543,7 +547,11 @@ export function CollectionPage({
   const afterBodySaved = recordPanel.afterSettled;
   const afterBodySavedRef = useRef(afterBodySaved);
   afterBodySavedRef.current = afterBodySaved;
-  const showAutomations = () => afterBodySaved(() => setAutomationsOpen(true));
+  const showAutomations = () =>
+    afterBodySaved(() => {
+      setAutomationsOpen(true);
+      recordPanel.showRightPanel();
+    });
   useEffect(() => {
     if (!automationFocus) return;
     setPanelFocus(automationFocus);
@@ -1590,8 +1598,13 @@ export function CollectionPage({
     (dateFields.find((field) => field.name === activeView?.dateField) ?? dateFields[0])?.name;
 
   const newRecordOnDay = (day: string) => makeRecord(calendarReady || undefined, day);
+  // The ⚡ panel out of sight shows again, with what it holds.
   const toggleAutomations = () =>
-    automationsOpen ? setCloseAsk((ask) => ask + 1) : showAutomations();
+    !automationsOpen
+      ? showAutomations()
+      : suppressRightPanel
+        ? recordPanel.showRightPanel()
+        : setCloseAsk((ask) => ask + 1);
   const loaded = new Set(
     [...state.records, ...(state.groups?.flatMap((group) => group.records) ?? [])].map(
       (record) => record.path,
@@ -2036,6 +2049,7 @@ export function CollectionPage({
         },
       ]}
       panel={recordPanelNode ?? automationsPanel}
+      panelHidden={suppressRightPanel}
     >
       {drainCapped ? (
         <div

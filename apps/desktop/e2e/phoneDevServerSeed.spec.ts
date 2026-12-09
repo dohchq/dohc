@@ -312,10 +312,9 @@ test("@phone-dev-server seeds a synced workspace for the phone and holds it unti
       await expect(create).toBeHidden();
     } else {
       await openExplorerView(page);
-      await page
-        .getByRole("region", { name: "Collections", exact: true })
-        .getByRole("button", { name: collectionName, exact: true })
-        .click();
+      const row = page.getByRole("treeitem", { name: collectionName, exact: true });
+      await expect(row).toHaveAttribute("data-collection", "true");
+      await row.click();
     }
     await expect(collection).toHaveAttribute("aria-busy", "false");
     const names = await fieldCells(collection, "Name");
