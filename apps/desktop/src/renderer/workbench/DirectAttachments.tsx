@@ -552,7 +552,7 @@ function DirectImagePreview(props: {
   if (failed || (!src && props.offline)) return null;
   // Group chat's image frame. It holds the preview's place while it downloads, so the messages below do not move.
   const frame = "flex h-48 max-w-[320px] items-start";
-  if (!src) return <div aria-hidden className={`${frame} w-[320px] rounded-md bg-panel-2`} />;
+  if (!src) return <div aria-hidden className={`${frame} w-full rounded-md bg-panel-2`} />;
   return (
     <button
       type="button"
