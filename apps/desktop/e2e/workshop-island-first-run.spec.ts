@@ -45,7 +45,7 @@ function watchForReview(page: Page) {
 // Play's wait in the window's own pixels, every ~25 ms: which picture of the island is up, how much of the tab body is
 // one color, and a crop of the island's middle to line up across each handover.
 type Layer = "manager" | "cover" | "tab" | "leaving" | "game";
-type WaitSample = { at: number; layer: Layer; plain: number; rgb: number[] };
+type WaitSample = { at: number; layer: Layer; plain: number };
 type Handover = { from: Layer; to: Layer; at: number; dx: number; dy: number; diff: number };
 const LAYER = `(() => {
   if (document.querySelector('[data-testid="workshop-island-card"]')) return "manager";
@@ -56,8 +56,6 @@ const LAYER = `(() => {
 })()`;
 // The island tab's body, in window pixels: past the activity rail and the sidebar, below the title bar, the tab strip
 // and the app's toolbar.
-// The island's sea, as the desktop paints it under the picture.
-const SEA = [0x0b, 0x16, 0x26];
 const TAB_BODY = { x: 48 + 320, y: 40 + 36 + 40 };
 
 async function sampleWait(
@@ -71,7 +69,7 @@ async function sampleWait(
         stop: false,
         stopping: false,
         start: Date.now(),
-        samples: [] as { at: number; layer: string; plain: number; rgb: number[] }[],
+        samples: [] as { at: number; layer: string; plain: number }[],
         crops: [] as (Buffer | null)[],
         crop: { w: 0, h: 0 },
         shots: [] as { name: string; png: string }[],
@@ -98,10 +96,8 @@ async function sampleWait(
               counts.set(key, (counts.get(key) ?? 0) + 1);
               total += 1;
             }
-          const [most, count] = [...counts].reduce((a, b) => (b[1] > a[1] ? b : a));
-          // The capture's pixels are blue, green, red.
-          const rgb = [most & 255, (most >> 8) & 255, most >> 16];
-          run.samples.push({ at, layer: shown, plain: count / total, rgb });
+          const count = Math.max(...counts.values());
+          run.samples.push({ at, layer: shown, plain: count / total });
           const x0 = Math.round((body.x + 40) * ratio);
           const y0 = Math.round((body.y + 40) * ratio);
           run.crop = { w: Math.round(320 * ratio), h: Math.round(200 * ratio) };
@@ -314,13 +310,7 @@ for (const { look, width, name } of LOOKS)
         description: `${switched.length} samples after the switch, (${layers.join(", ")}), most of the tab body one color ${(plainest.plain * 100).toFixed(1)}% (${plainest.layer} at ${plainest.at} ms); handovers ${JSON.stringify(wait.handovers)}; Press any key ${prompted - pressed} ms`,
       });
       expect(switched.length).toBeGreaterThan(20);
-      // The cover's picture rises out of the island's sea, so its first ~300 ms may show the sea alone.
-      const cover = switched.find((sample) => sample.layer === "cover");
-      const rising = (sample: WaitSample) =>
-        sample.layer === "cover" &&
-        sample.at - cover!.at < 300 &&
-        sample.rgb.every((value, i) => Math.abs(value - SEA[i]!) <= 3);
-      expect(switched.filter((sample) => sample.plain > 0.9 && !rising(sample))).toEqual([]);
+      expect(switched.filter((sample) => sample.plain > 0.9)).toEqual([]);
       expect(wait.handovers.map((handover) => `${handover.from}>${handover.to}`)).toEqual([
         "cover>tab",
         "tab>game",
@@ -410,6 +400,27 @@ test("Add Workshop Island again, after its folder is gone, opens Review app: the
     await add();
     await expect(page.getByTestId("app-publication-dialog")).toBeVisible({ timeout: 120_000 });
     await shoot(page, "workshop-island-add-again-review");
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("Play Workshop Island from Manage workspaces opens its new window on the island's picture", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    await openWorkspaceFromFirstRun(desktop.page, workspace);
+    await desktop.page.getByTestId("workspace-switcher").click();
+    const managerOpened = desktop.app.waitForEvent("window");
+    await desktop.page.getByTestId("workspace-switcher-manage").click();
+    const manager = await managerOpened;
+    const islandOpened = desktop.app.waitForEvent("window");
+    await manager.getByRole("button", { name: "Play Workshop Island" }).click();
+    const island = await islandOpened;
+    await expect(
+      island.getByTestId("workspace-preparing").getByTestId("island-arrival"),
+    ).toBeVisible({ timeout: 30_000 });
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }

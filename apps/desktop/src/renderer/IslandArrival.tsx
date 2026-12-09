@@ -2,6 +2,30 @@ import { useLayoutEffect, useRef, useState } from "react";
 import poster from "./assets/workshop-island-poster.png";
 import { islandView, WORLD } from "./islandView";
 
+// Loaded as the window starts and held, so the cover's first frame already has the picture. An image nothing holds can
+// leave the memory cache, and the cover would then show its sea alone while the file loads again.
+const preloaded = new Image();
+preloaded.src = poster;
+
+// Play in the manager window opens its workspace in a new window, which takes the arrival once as it starts.
+const ARRIVAL_KEY = "dohc.islandArrival";
+export function passArrival(workspaceId: string): void {
+  try {
+    localStorage.setItem(ARRIVAL_KEY, workspaceId);
+  } catch {
+    // Without storage, the new window opens on the usual Preparing cover.
+  }
+}
+export function takeArrival(): string | null {
+  try {
+    const workspaceId = localStorage.getItem(ARRIVAL_KEY);
+    localStorage.removeItem(ARRIVAL_KEY);
+    return workspaceId;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Workshop Island's opening scene, placed where the game will draw it in the box `inset` from this one's corner.
  * `arrive` fades it in, already part-way in on its first frame; `leaving` fades it out, then calls `onLeft`.

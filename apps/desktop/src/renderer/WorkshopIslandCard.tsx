@@ -1,7 +1,6 @@
 import { Play } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { isCloudSyncFolderCancelled } from "../ipc/errorWords";
-import islandPoster from "./assets/workshop-island-poster.png";
 import islandPreview from "./assets/workshop-island-preview.png";
 import { bridge } from "./bridge";
 import type { Workspace } from "./DesktopWorkspaceShell";
@@ -16,8 +15,6 @@ export function WorkshopIslandCard(props: {
 }) {
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The picture that covers Play's wait, ready before the window switches.
-  useEffect(() => void (new Image().src = islandPoster), []);
 
   async function play() {
     if (playing) return;

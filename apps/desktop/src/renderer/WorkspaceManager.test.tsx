@@ -243,6 +243,7 @@ describe("workspace manager", () => {
     await waitFor(() =>
       expect(onOpenWorkspace).toHaveBeenCalledWith(
         expect.objectContaining({ workspaceId: "ws-island" }),
+        true,
       ),
     );
     expect(bridge.playWorkshopIsland).toHaveBeenCalledTimes(2);
@@ -461,6 +462,7 @@ describe("workspace manager", () => {
       await waitFor(() =>
         expect(onReady).toHaveBeenCalledWith(
           expect.objectContaining({ workspaceId: "ws-attached" }),
+          undefined,
         ),
       );
       expect(bridge.pickWorkspaceRoot).toHaveBeenCalledTimes(2);

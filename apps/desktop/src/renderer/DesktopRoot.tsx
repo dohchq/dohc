@@ -17,6 +17,7 @@ import { applyLookSettings, differsOnlyInLook } from "./theme";
 import { WorkspaceManager } from "./WorkspaceManager";
 import { DevPanel } from "./DevPanel";
 import { DesktopWorkspaceShell, type Workspace } from "./DesktopWorkspaceShell";
+import { passArrival, takeArrival } from "./IslandArrival";
 import { Titlebar, workspaceName } from "./Titlebar";
 import { ChevronDown, ChevronRight, CircleAlert, LockKeyhole } from "lucide-react";
 import { PrimaryButton, SecondaryButton } from "./ui/controls";
@@ -330,7 +331,7 @@ export function DesktopRoot() {
     isManagerWindow ? null : (workspace?.workspaceId ?? null),
   );
   // The workspace Play Workshop Island made, until another one opens.
-  const [arrival, setArrival] = useState<string | null>(null);
+  const [arrival, setArrival] = useState(takeArrival);
   const [openOnSwitch, setOpenOnSwitch] = useState<{
     workspaceId: string;
     open: NoticeTarget;
@@ -637,11 +638,12 @@ export function DesktopRoot() {
           onDismissShareHandoff={dismissShareHandoff}
           onShareHandoffOpened={dismissShareHandoff}
           onForgot={refreshWorkspaceRegistry}
-          onOpenWorkspace={(next) =>
-            bridge()
+          onOpenWorkspace={(next, island) => {
+            if (island) passArrival(next.workspaceId);
+            return bridge()
               .openWorkspaceWindow({ workspaceId: next.workspaceId })
-              .then(() => bridge().closeThisWindow())
-          }
+              .then(() => bridge().closeThisWindow());
+          }}
         />
       </WorkspacePathOpenFailures.Provider>
     );
