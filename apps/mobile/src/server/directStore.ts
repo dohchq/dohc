@@ -363,7 +363,9 @@ export function createDirectStore(options: {
 
   const withReadMarks = (rows: readonly DirectConversation[]) =>
     rows.map((c) =>
-      (readSent.get(c.conversationId) ?? -1) >= c.last.seq ? { ...c, unread: 0 } : c,
+      c.unread !== 0 && (readSent.get(c.conversationId) ?? -1) >= c.last.seq
+        ? { ...c, unread: 0 }
+        : c,
     );
 
   const patch = (id: string, fn: (c: DirectConversation) => DirectConversation) => {
@@ -384,23 +386,32 @@ export function createDirectStore(options: {
       do {
         again = false;
         try {
+          const sentEtag = revision !== null ? listEtag : null;
           const res = await signIn.client.getConditional(
             DIRECT_ROUTES.conversations,
             parseDirectConversationList,
             {
               signal: signal ?? everything.signal,
-              ifNoneMatch: revision !== null ? listEtag : null,
+              ifNoneMatch: sentEtag,
             },
           );
           if (!alive()) return;
+          if (res.notModified && (!sentEtag || listEtag !== sentEtag || revision === null)) {
+            again = true;
+            continue;
+          }
           const reconnected = !state.live;
           reportNextFailure = true;
           if (reconnected) readRetry.clear();
-          listEtag = res.etag ?? (res.notModified ? listEtag : null);
-          const conversations = res.notModified ? state.conversations : res.value.conversations;
+          const conversations = withReadMarks(
+            res.notModified ? state.conversations : res.value.conversations,
+          );
+          const overlaid =
+            !res.notModified && conversations.some((c, i) => c !== res.value.conversations[i]);
+          listEtag = overlaid ? null : (res.etag ?? (res.notModified ? sentEtag : null));
           if (!res.notModified) revision = res.value.revision;
           set({
-            conversations: withReadMarks(conversations),
+            conversations,
             revision: revision!,
             live: true,
             fromCache: false,
@@ -408,7 +419,12 @@ export function createDirectStore(options: {
             failures: state.failures,
           });
           if (!res.notModified)
-            queueCache({ id: LIST_VIEW_ID, value: conversations, cursor: null, stale: false });
+            queueCache({
+              id: LIST_VIEW_ID,
+              value: res.value.conversations,
+              cursor: null,
+              stale: false,
+            });
         } catch (error) {
           listEtag = null;
           if (!alive() || ended(error)) return;
@@ -784,6 +800,7 @@ export function createDirectStore(options: {
             after: now() + backoff(failures),
           });
           if (readSent.get(conversationId) === seq) readSent.delete(conversationId);
+          listEtag = null;
           void fetchList();
         },
       );

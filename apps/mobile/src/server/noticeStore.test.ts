@@ -1378,4 +1378,51 @@ describe("the account's Notices across sign-out and failure", () => {
     const afterMultiPage = await server.read();
     expect(afterMultiPage.headers["if-none-match"]).toBeUndefined();
   });
+
+  it("retries unconditionally instead of crashing when a mark invalidates fullEtag while a conditional resume read is in flight", async () => {
+    const { server, store, ids } = setup();
+    store.resume();
+    const first = await server.read();
+    first.answer(
+      200,
+      noticePageBody([relayRow("a", { changeSeq: 1 })], { replace: true, nextCursor: "5" }),
+      { etag: '"e1"' },
+    );
+    await server.read(); // held read
+
+    // Foreground resume starts a conditional full read with If-None-Match: "e1".
+    store.pause();
+    store.resume();
+    const resumed = await server.read();
+    expect(resumed.path).toBe("/sync/notices?scope=phone&limit=100");
+    expect(resumed.headers["if-none-match"]).toBe('"e1"');
+
+    // A mark lands mid-flight, clearing fullEtag before the conditional GET answers 304.
+    const marked = store.mark("a", "read");
+    resumed.answer(304, undefined, { etag: '"e1"' });
+
+    // The read loop must not crash; it retries unconditionally and keeps live delivery active.
+    const retry = await server.read();
+    expect(retry.path).toBe("/sync/notices?scope=phone&limit=100");
+    expect(retry.headers["if-none-match"]).toBeUndefined();
+    retry.answer(
+      200,
+      noticePageBody([relayRow("a", { changeSeq: 2, readAtMs: 1000 })], {
+        replace: true,
+        nextCursor: "6",
+      }),
+      { etag: '"e2"' },
+    );
+    const held = await server.read();
+    expect(held.path).toBe(
+      `/sync/notices?scope=phone&limit=100&cursor=6&wait=${NOTICE_WAIT_MAX_MS}`,
+    );
+    (await server.marks()).answer(200, OK);
+    await expect(marked).resolves.toBe(true);
+
+    // Live notice delivery stays active over the held read.
+    held.answer(200, noticePageBody([relayRow("b", { changeSeq: 3 })], { nextCursor: "7" }));
+    await server.read();
+    expect(ids()).toEqual(["a", "b"]);
+  });
 });

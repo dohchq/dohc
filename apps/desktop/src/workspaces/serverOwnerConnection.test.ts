@@ -633,3 +633,102 @@ it("sends If-None-Match and reuses cached payloads on 304 for live-host, live-pa
     vi.useRealTimers();
   }
 });
+
+it("does not repopulate the live-pauses cache from an in-flight read started before resumeLivePause", async () => {
+  vi.useFakeTimers();
+  try {
+    const f = fixture();
+    const session = (await f.connection.connect(f.workspace, new AbortController().signal))!;
+    const signal = new AbortController().signal;
+    const pauseId = "00000000-0000-4000-8000-000000000001";
+    const pauseItem = {
+      pauseId,
+      objectId: "obj-1",
+      lineageClaimId: "a".repeat(64),
+      savedCursor: 1,
+      path: "docs/a.md",
+      cause: "refused" as const,
+      refusal: "provenance-refused",
+      named: [],
+      copy: null,
+      pausedAtMs: 1,
+    };
+
+    // Case 1: in-flight 200 read completes after resumeLivePause() forgets live-pauses.
+    const pending200 = deferred<Response>();
+    f.fetch
+      .mockImplementationOnce(() => pending200.promise)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true })))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, pauses: [] }), { headers: { etag: '"p2"' } }),
+      );
+    const inFlight200 = session.livePauses(signal);
+    await session.resumeLivePause(pauseId, signal);
+    pending200.resolve(
+      new Response(JSON.stringify({ ok: true, pauses: [pauseItem] }), {
+        headers: { etag: '"p1"' },
+      }),
+    );
+    await inFlight200;
+
+    // Immediately calling livePauses within 2s must make a fresh network request and not return the stale pause.
+    expect(await session.livePauses(signal)).toEqual([]);
+    expect(f.fetch).toHaveBeenCalledTimes(3);
+    expect(f.fetch).toHaveBeenLastCalledWith(
+      "https://relay.test/sync/workspace/live-pauses",
+      expect.objectContaining({ headers: { authorization: "Bearer secret" } }),
+    );
+
+    // Case 2: in-flight 304 revalidation completes after resumeLivePause() forgets live-pauses.
+    f.fetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, pauses: [pauseItem] }), {
+        headers: { etag: '"p3"' },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(await session.livePauses(signal)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2_100);
+
+    const pending304 = deferred<Response>();
+    f.fetch
+      .mockImplementationOnce(() => pending304.promise)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true })))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, pauses: [] }), { headers: { etag: '"p4"' } }),
+      );
+    const inFlight304 = session.livePauses(signal);
+    await session.resumeLivePause(pauseId, signal);
+    pending304.resolve(new Response(null, { status: 304, headers: { etag: '"p3"' } }));
+    await inFlight304;
+
+    expect(await session.livePauses(signal)).toEqual([]);
+    expect(f.fetch).toHaveBeenLastCalledWith(
+      "https://relay.test/sync/workspace/live-pauses",
+      expect.objectContaining({ headers: { authorization: "Bearer secret" } }),
+    );
+
+    // Case 3: 404/409 from resumeLivePause or livePauseCopyWritten also invalidates cached live-pauses.
+    for (const status of [404, 409] as const) {
+      await vi.advanceTimersByTimeAsync(2_100);
+      f.fetch
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ ok: true, pauses: [pauseItem] }), {
+            headers: { etag: `"p-${status}"` },
+          }),
+        )
+        .mockResolvedValueOnce(new Response(JSON.stringify({ ok: false }), { status }))
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ ok: true, pauses: [] }), { headers: { etag: '"empty"' } }),
+        );
+      expect(await session.livePauses(signal)).toHaveLength(1);
+      const op =
+        status === 404
+          ? session.resumeLivePause(pauseId, signal)
+          : session.livePauseCopyWritten(pauseId, "a".repeat(64), signal);
+      await expect(op).rejects.toThrow("paused notes");
+      expect(await session.livePauses(signal)).toEqual([]);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});

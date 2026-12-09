@@ -1286,4 +1286,77 @@ describe("DirectStore", () => {
     expect(store.state().conversations[0]?.unread).toBe(1);
     store.stop();
   });
+
+  it("does not restore a stale ETag when markRead patches mid-flight before a 304 and POST /read then fails", async () => {
+    const c1 = conversation("c-1", 3, "unread", 3);
+    const seenIfNoneMatch: Array<string | undefined> = [];
+    let resolveInFlightGet!: (value: Awaited<ReturnType<Fetch>>) => void;
+    let rejectRead!: (error: unknown) => void;
+    let getCount = 0;
+
+    const fetch: Fetch = (url, init) => {
+      if (url.endsWith("/sync/direct/conversations")) {
+        seenIfNoneMatch.push(init.headers["if-none-match"]);
+        getCount += 1;
+        if (getCount === 1) {
+          return Promise.resolve({
+            status: 200,
+            headers: new Headers({ etag: '"e1"' }),
+            json: async () => ({ revision: 1, conversations: [c1] }),
+          });
+        }
+        if (getCount === 2) {
+          return new Promise((resolve) => {
+            resolveInFlightGet = resolve;
+          });
+        }
+        if (init.headers["if-none-match"] === '"e1"') {
+          return Promise.resolve({
+            status: 304,
+            headers: new Headers({ etag: '"e1"' }),
+            json: async () => undefined,
+          });
+        }
+        return Promise.resolve({
+          status: 200,
+          headers: new Headers({ etag: '"e1"' }),
+          json: async () => ({ revision: 1, conversations: [c1] }),
+        });
+      }
+      if (url.endsWith("/sync/direct/conversations/c-1/read")) {
+        return new Promise((_resolve, reject) => {
+          rejectRead = reject;
+        });
+      }
+      return okJson({ ok: true });
+    };
+
+    const store = createDirectStore({ signIn: makeSignIn(fetch) });
+    await store.refresh();
+    expect(store.state().conversations[0]?.unread).toBe(3);
+
+    const inFlight = store.refresh();
+    await vi.waitFor(() => expect(getCount).toBe(2));
+    expect(seenIfNoneMatch[1]).toBe('"e1"');
+
+    // markRead runs mid-flight: patches unread to 0, clears listEtag, and starts POST /read.
+    store.markRead("c-1", 3);
+    expect(store.state().conversations[0]?.unread).toBe(0);
+
+    // Earlier conditional GET returns 304 before POST /read rejects.
+    resolveInFlightGet({
+      status: 304,
+      headers: new Headers({ etag: '"e1"' }),
+      json: async () => undefined,
+    });
+    await inFlight;
+
+    // POST /read fails: rollback fetchList must NOT send If-None-Match: "e1" and must restore unread: 3.
+    const countBeforeRollback = getCount;
+    rejectRead(new TypeError("offline"));
+    await vi.waitFor(() => expect(getCount).toBeGreaterThan(countBeforeRollback));
+    expect(seenIfNoneMatch.at(-1)).toBeUndefined();
+    await vi.waitFor(() => expect(store.state().conversations[0]?.unread).toBe(3));
+    store.stop();
+  });
 });

@@ -207,16 +207,16 @@ async function fetchTimed(
   }
 }
 
+export type ConditionalResult<T> =
+  | { readonly notModified: true; readonly etag: string | null }
+  | { readonly notModified: false; readonly value: T; readonly etag: string | null };
+
 /**
  * Sends one JSON request and reads its JSON answer, and rejects with `offline` when nothing answers within the
  * timeout. Once headers arrive, active streaming transfers get a per-chunk stall timeout so slow links complete
  * without stalling forever. Once `signal` aborts it rejects with `cancelled`, even when the answer has already
  * arrived, unless `keepAnswer` is set.
  */
-export type ConditionalResult<T> =
-  | { readonly notModified: true; readonly etag: string | null }
-  | { readonly notModified: false; readonly value: T; readonly etag: string | null };
-
 export async function exchange(
   fetch: Fetch,
   url: string,

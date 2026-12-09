@@ -262,7 +262,7 @@ export function createDirectMessageRoutes(options: {
             })),
           ),
         };
-        return conditionalJsonResponse(request, body);
+        return conditionalJsonResponse(request, body, noStore);
       }
       case "direct-resolve": {
         if (request.method !== "POST") throw relayError("method_not_allowed");

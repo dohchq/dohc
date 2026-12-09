@@ -565,12 +565,13 @@ export function createNoticeStore(options: {
     while (!signal.aborted && live()) {
       const asked = now();
       const waitMs = caughtUp ? NOTICE_WAIT_MAX_MS : 0;
-      const ifNoneMatch = cursor === null && waitMs === 0 && known ? fullEtag?.etag : undefined;
+      const sentEtag: { readonly etag: string; readonly cursor: string } | null =
+        cursor === null && waitMs === 0 && known ? fullEtag : null;
       let answer: ConditionalResult<NoticePage>;
       try {
         answer = await readNoticesConditional(
           signIn.client,
-          { cursor, waitMs, ifNoneMatch },
+          { cursor, waitMs, ifNoneMatch: sentEtag?.etag },
           signal,
         );
       } catch (error) {
@@ -603,8 +604,13 @@ export function createNoticeStore(options: {
       shown = false;
       if (reads.problem !== null) reads = { ...reads, problem: null };
       if (answer.notModified) {
-        fullEtag = { etag: answer.etag ?? fullEtag!.etag, cursor: fullEtag!.cursor };
-        cursor = fullEtag.cursor;
+        if (!sentEtag || fullEtag !== sentEtag) {
+          cursor = null;
+          caughtUp = false;
+          continue;
+        }
+        fullEtag = { etag: answer.etag ?? sentEtag.etag, cursor: sentEtag.cursor };
+        cursor = sentEtag.cursor;
         caughtUp = confirmed = true;
         publish();
         settleRefreshes();

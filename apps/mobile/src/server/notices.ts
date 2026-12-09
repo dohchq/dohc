@@ -155,15 +155,6 @@ export function noticePage(body: unknown): NoticePage | null {
  * Reads the page after `cursor`, or the whole list's first page without one. With `waitMs`, a caught-up read is held
  * that long for the next change, so the request waits that much longer before it counts as offline.
  */
-export const readNotices = (
-  client: ServerClient,
-  request: { readonly cursor: string | null; readonly waitMs: number },
-  signal: AbortSignal,
-): Promise<NoticePage> =>
-  readNoticesConditional(client, request, signal).then(
-    (res) => (res as { value: NoticePage }).value,
-  );
-
 export function readNoticesConditional(
   client: ServerClient,
   request: {

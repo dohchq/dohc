@@ -50,6 +50,8 @@ export function createServerOwnerConnection(options: {
       tag?: string;
     }
   >();
+  const cacheEpoch = new Map<string, number>();
+  const bumpEpoch = (key: string) => cacheEpoch.set(key, (cacheEpoch.get(key) ?? 0) + 1);
   const refusalScan = new Map<
     string,
     {
@@ -101,6 +103,7 @@ export function createServerOwnerConnection(options: {
     workspaceIds() {
       const session = options.credentials();
       if (!session || session.signal.aborted || !session.value.relayUrl) {
+        for (const key of cacheEpoch.keys()) bumpEpoch(key);
         endpointCache.clear();
         refusalScan.clear();
         refusalAttempts.clear();
@@ -110,12 +113,16 @@ export function createServerOwnerConnection(options: {
         .workspaces()
         .filter((workspace) => eligible(workspace, session.value))
         .map((workspace) => workspace.workspaceId);
-      for (const [key, cached] of endpointCache)
+      for (const key of cacheEpoch.keys()) {
+        const cached = endpointCache.get(key);
         if (
           !ids.includes(key.slice(0, key.lastIndexOf(":"))) ||
-          cached.credentials !== session.value
-        )
+          (cached && cached.credentials !== session.value)
+        ) {
           endpointCache.delete(key);
+          bumpEpoch(key);
+        }
+      }
       for (const cache of [refusalScan, refusalAttempts])
         for (const [id, cached] of cache)
           if (!ids.includes(id) || cached.credentials !== session.value) cache.delete(id);
@@ -152,7 +159,11 @@ export function createServerOwnerConnection(options: {
       const creds = session.value;
       const pinnedRoot = rootPath;
       const cacheKey = (slot: string) => `${workspace.workspaceId}:${slot}`;
-      const forget = (slot: string) => endpointCache.delete(cacheKey(slot));
+      const forget = (slot: string) => {
+        const key = cacheKey(slot);
+        endpointCache.delete(key);
+        bumpEpoch(key);
+      };
       async function cachedJsonGet<T>(config: {
         slot: string;
         url: string;
@@ -170,6 +181,9 @@ export function createServerOwnerConnection(options: {
         const requestSignal = AbortSignal.any([signal, config.attempt]);
         requestSignal.throwIfAborted();
         const key = cacheKey(config.slot);
+        const epoch = cacheEpoch.get(key) ?? 0;
+        if (!cacheEpoch.has(key)) cacheEpoch.set(key, epoch);
+        const sameEpoch = () => (cacheEpoch.get(key) ?? 0) === epoch;
         const saved = endpointCache.get(key);
         const cached =
           saved?.credentials === creds && saved.rootPath === pinnedRoot && saved.tag === config.tag
@@ -187,7 +201,7 @@ export function createServerOwnerConnection(options: {
             redirect: "error",
           })
           .catch((error: unknown) => {
-            endpointCache.delete(key);
+            if (sameEpoch()) endpointCache.delete(key);
             if (config.onFetchError) config.onFetchError(error, requestSignal);
             throw error;
           });
@@ -195,15 +209,17 @@ export function createServerOwnerConnection(options: {
         requestSignal.throwIfAborted();
         if (response.status === 304 && cached?.etag) {
           await response.body?.cancel();
-          endpointCache.set(key, {
-            ...cached,
-            until: Date.now() + ttlMs,
-            etag: response.headers.get("etag") ?? cached.etag,
-          });
+          if (sameEpoch()) {
+            endpointCache.set(key, {
+              ...cached,
+              until: Date.now() + ttlMs,
+              etag: response.headers.get("etag") ?? cached.etag,
+            });
+          }
           return cached.value as T;
         }
         if (!response.ok || !response.body) {
-          endpointCache.delete(key);
+          if (sameEpoch()) endpointCache.delete(key);
           await response.body?.cancel();
           config.onBadStatus(response.status);
         }
@@ -217,19 +233,21 @@ export function createServerOwnerConnection(options: {
           requestSignal.throwIfAborted();
           const value = config.parse(raw);
           const etag = response.headers.get("etag") ?? undefined;
-          if (ttlMs > 0 || etag)
-            endpointCache.set(key, {
-              credentials: creds,
-              rootPath: pinnedRoot,
-              until: Date.now() + ttlMs,
-              value,
-              etag,
-              tag: config.tag,
-            });
-          else endpointCache.delete(key);
+          if (sameEpoch()) {
+            if (ttlMs > 0 || etag)
+              endpointCache.set(key, {
+                credentials: creds,
+                rootPath: pinnedRoot,
+                until: Date.now() + ttlMs,
+                value,
+                etag,
+                tag: config.tag,
+              });
+            else endpointCache.delete(key);
+          }
           return value;
         } catch (error) {
-          endpointCache.delete(key);
+          if (sameEpoch()) endpointCache.delete(key);
           throw error;
         }
       }
@@ -258,6 +276,8 @@ export function createServerOwnerConnection(options: {
         assertCurrent();
         if (!response.ok) {
           await response.body?.cancel();
+          if (method === "POST" && (response.status === 404 || response.status === 409))
+            forget("live-pauses");
           throw new Error("dohc could not reach this workspace's paused notes on the server.");
         }
         return response;

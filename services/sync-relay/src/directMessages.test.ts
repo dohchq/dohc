@@ -1931,7 +1931,7 @@ describe("direct message attachments", () => {
     expect(cold.status).toBe(200);
     const etag = cold.headers.get("etag");
     expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
-    expect(cold.headers.get("cache-control")).toBe("private, no-cache");
+    expect(cold.headers.get("cache-control")).toBe("private, no-store");
 
     for (const header of [etag!, `W/${etag!}`]) {
       const warm = await h(
@@ -1939,6 +1939,7 @@ describe("direct message attachments", () => {
       );
       expect(warm.status, header).toBe(304);
       expect(warm.headers.get("etag")).toBe(etag);
+      expect(warm.headers.get("cache-control")).toBe("private, no-store");
       expect(await warm.text()).toBe("");
     }
 

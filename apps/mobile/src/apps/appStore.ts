@@ -17,7 +17,7 @@ import { cachedList, views, type ReadCache, type ReadProblem } from "../server/w
 // render, and drops a launch still on its way, so that launch never shows. The account ends it first at sign-out, a
 // sign-in change, a workspace change and Show on phone off (appTeardown). The workspace's store ends it on Revoke,
 // before it sends, and when a complete catalog read no longer lists it approved: a revoke on another phone or a
-// withdrawn publication shows here at the next read, every 60 s while it runs. The server has already cut its access.
+// withdrawn publication shows here at the next read, every 15 s while it runs. The server has already cut its access.
 // An owner's app that a catalog lists another version of in its place keeps running until it closes, for at most
 // REPLACED_KEPT_MS from its launch, so a revoke from another phone still closes it.
 
