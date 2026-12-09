@@ -225,10 +225,7 @@ async function chooseAction(name: string, action: string) {
 }
 async function removeAgent(name: string) {
   await openAgent(name);
-  await userEvent.click(page().getByRole("button", { name: `Remove ${name}…` }));
-  await userEvent.click(
-    within(screen.getByTestId("remove-agent-dialog")).getByRole("button", { name: "Remove agent" }),
-  );
+  await userEvent.click(page().getByRole("button", { name: `Remove ${name}` }));
 }
 const checkButton = () =>
   page().getByRole<HTMLButtonElement>("button", { name: /^(Send test|Try again)$/ });
@@ -719,9 +716,10 @@ it("keeps a later automations choice when an earlier one is undone", async () =>
   );
 });
 
-it("removes an agent, and Undo puts it back where it was", async () => {
+it("removes an agent automations don't wake at once, and Undo puts it back where it was", async () => {
   const { onSave, onOrder, onNotice } = renderList();
   await removeAgent("Codex");
+  expect(screen.queryByTestId("remove-agent-dialog")).toBeNull();
   const saved = onSave.mock.calls[0]![0];
   expect(Object.keys(saved.agents)).toEqual(["default", "terminal"]);
   await vi.waitFor(() =>
@@ -738,6 +736,21 @@ it("removes an agent, and Undo puts it back where it was", async () => {
     settings: { ...saved, agents: { ...saved.agents, codex: SETTINGS.agents.codex } },
     base: saved,
   });
+});
+
+it("asks before removing the agent automations wake, and names the one they wake next", async () => {
+  const { onSave, onNotice } = renderList();
+  await removeAgent("Claude Code");
+  const dialog = within(screen.getByTestId("remove-agent-dialog"));
+  expect(
+    dialog.getByText("Its chat stays in Archived. Automations will wake Codex instead."),
+  ).toBeTruthy();
+  expect(onSave).not.toHaveBeenCalled();
+  await userEvent.click(dialog.getByRole("button", { name: "Remove agent" }));
+  expect(Object.keys(onSave.mock.calls[0]![0].agents)).toEqual(["codex", "terminal"]);
+  await vi.waitFor(() =>
+    expect(onNotice).toHaveBeenCalledWith("Removed Claude Code.", expect.any(Function)),
+  );
 });
 
 it("leaves an agent that came back after Undo read the file", async () => {
@@ -1471,7 +1484,7 @@ it("lists archived agents and removed agents' chats under Archived, with their a
   ).toEqual(["codex"]);
   expect(
     archived.getAllByTestId("agent-row-removed").map((element) => element.textContent),
-  ).toEqual(["Old helperRemovedRemove from list…"]);
+  ).toEqual(["Old helperRemovedRemove from list"]);
 
   await userEvent.click(archived.getByRole("button", { name: "Unarchive Codex" }));
   expect(bridgeMock.setChatArchived).toHaveBeenCalledExactlyOnceWith({
@@ -1481,11 +1494,8 @@ it("lists archived agents and removed agents' chats under Archived, with their a
   });
 
   await userEvent.click(
-    archived.getByRole("button", { name: "Remove Old helper's chat from the list…" }),
+    archived.getByRole("button", { name: "Remove Old helper's chat from the list" }),
   );
-  const dialog = within(screen.getByTestId("hide-agent-chat-dialog"));
-  expect(dialog.getByText("Its messages stay in this workspace.")).toBeTruthy();
-  await userEvent.click(dialog.getByRole("button", { name: "Remove from list" }));
   await vi.waitFor(() =>
     expect(onNotice).toHaveBeenCalledWith(
       "Removed Old helper's chat from the list.",
@@ -1506,9 +1516,7 @@ it("lists archived agents and removed agents' chats under Archived, with their a
     }),
   );
 
-  await userEvent.click(archived.getByRole("button", { name: "Remove Codex…" }));
-  expect(within(screen.getByTestId("remove-agent-dialog")).getByText("Remove Codex?")).toBeTruthy();
-  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(archived.getByRole("button", { name: "Remove Codex" })).toBeTruthy();
   await userEvent.click(archived.getByRole("button", { name: "Codex" }));
   expect(screen.getByTestId("agent-page").dataset.agentId).toBe("codex");
   await back();

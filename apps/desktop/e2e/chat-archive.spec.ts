@@ -96,7 +96,7 @@ test("archives a chat from its menu, keeps it archived when a message arrives, a
       "Agent settings",
       "Turn off",
       "Archive",
-      "Remove agent…",
+      "Remove agent",
     ]);
     await expect(menu.getByRole("menuitem").first()).toBeFocused();
     await shoot(page, testInfo.outputPath("agent-menu-keyboard.png"));
@@ -107,7 +107,7 @@ test("archives a chat from its menu, keeps it archived when a message arrives, a
   }
 });
 
-test("asks before removing an agent, and manages archived agents in Settings", async ({}, testInfo) => {
+test("asks before removing the agent automations wake, and manages archived agents in Settings", async ({}, testInfo) => {
   test.setTimeout(180_000);
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
@@ -178,10 +178,12 @@ test("asks before removing an agent, and manages archived agents in Settings", a
     const scout = agents.filter({ hasText: "Scout" });
 
     await nova.click({ button: "right" });
-    await menu.getByRole("menuitem", { name: "Remove agent…" }).click();
+    await menu.getByRole("menuitem", { name: "Remove agent" }).click();
     const confirm = page.getByTestId("remove-agent-dialog");
     await expect(confirm).toContainText("Remove Nova?");
-    await expect(confirm).toContainText("Its chat stays in Archived.");
+    await expect(confirm).toContainText(
+      "Its chat stays in Archived. Automations will wake Scout instead.",
+    );
     await shoot(page, testInfo.outputPath("remove-agent-dialog.png"));
     await confirm.getByRole("button", { name: "Cancel" }).click();
     await expect(confirm).toHaveCount(0);
@@ -198,22 +200,17 @@ test("asks before removing an agent, and manages archived agents in Settings", a
     await expect(section.getByTestId("agents").getByTestId("agent-row")).toHaveText([/Nova/u]);
     await shoot(page, testInfo.outputPath("settings-archived-agent.png"));
 
-    await archived.getByRole("button", { name: "Remove Scout…" }).click();
-    await page
-      .getByTestId("remove-agent-dialog")
-      .getByRole("button", { name: "Remove agent" })
-      .click();
+    await archived.getByRole("button", { name: "Remove Scout" }).click();
     await expect(page.getByTestId("notice-toasts")).toContainText("Removed Scout.");
     const removed = archived.getByTestId("agent-row-removed");
     await expect(removed).toHaveText(/Scout/u);
     await expect(archived.getByTestId("agent-row-archived")).toHaveCount(0);
     await shoot(page, testInfo.outputPath("settings-removed-agent.png"));
 
-    await removed.getByRole("button", { name: "Remove Scout's chat from the list…" }).click();
-    const hide = page.getByTestId("hide-agent-chat-dialog");
-    await expect(hide).toContainText("Its messages stay in this workspace.");
-    await shoot(page, testInfo.outputPath("hide-agent-chat-dialog.png"));
-    await hide.getByRole("button", { name: "Remove from list" }).click();
+    await removed.getByRole("button", { name: "Remove Scout's chat from the list" }).click();
+    await expect(page.getByTestId("notice-toasts")).toContainText(
+      "Removed Scout's chat from the list.",
+    );
     await expect(archived).toHaveCount(0);
     await page
       .getByTestId(desktopPins.settingsDialog)
