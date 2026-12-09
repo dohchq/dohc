@@ -72,6 +72,7 @@ import {
   remapWorkbenchPaths,
   reopenClosedTabs,
   replaceTab,
+  tabFilePath,
   resizeEditorGroups,
   setFolderExpanded,
   siteTabPath,
@@ -2225,5 +2226,23 @@ describe("closed tabs (Reopen closed tab)", () => {
         tabs: [at("new.md", 0), at(collectionTabPath("new.csv"), 1)],
       },
     ]);
+  });
+});
+
+describe("tabFilePath", () => {
+  it("gives the file or folder a tab shows, and nothing for a view", () => {
+    expect(tabFilePath(parseTab("notes/a.md"))).toBe("notes/a.md");
+    expect(tabFilePath(parseTab(collectionTabPath("trip/Itinerary")))).toBe("trip/Itinerary");
+    expect(
+      tabFilePath(
+        parseTab(
+          transactionalCollectionTabPath(
+            "trip/dataset.json",
+            "00000000-0000-4000-8000-000000000002",
+          ),
+        ),
+      ),
+    ).toBe("trip");
+    expect(tabFilePath(parseTab(chatTabPath({ kind: "home" })))).toBeNull();
   });
 });

@@ -4,7 +4,7 @@
 // are unit-tested without Electron. `dirty` is runtime-only (derived from the
 // editor's save state) and never lives here or on disk.
 
-import { basenameOf, sharedNameFolders } from "../path";
+import { basenameOf, dirnameOf, sharedNameFolders } from "../path";
 import { parseDatasetPath } from "@dohc/security-contract/dataset";
 import { isDirectId } from "@dohc/security-contract/direct-messages";
 import { fileDisplayName, type FileDisplayKind } from "@dohc/workspace-contracts/kinds";
@@ -362,6 +362,7 @@ export const TAB_KINDS: Record<ParsedTab["kind"], TabRules> = {
 export function tabFilePath(tab: ParsedTab): string | null {
   if (tab.kind === "file") return tab.path;
   if (tab.kind === "collection") return tab.collectionPath;
+  if (tab.kind === "transactionalCollection") return dirnameOf(tab.datasetPath) || null;
   return tab.kind === "site" ? tab.siteRoot : null;
 }
 
