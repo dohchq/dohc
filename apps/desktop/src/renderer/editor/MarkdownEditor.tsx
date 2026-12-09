@@ -158,6 +158,9 @@ import { hasFormattableSelection, selectionFormat } from "./selectionFormat";
 import { documentChange } from "./pmHelpers";
 import { findQuote, quoteForSelection } from "./commentAnchors";
 import { makeCommentHighlightPlugin, setCommentAnchors } from "./commentHighlights";
+import { makeChangeMarksPlugin, setChangeMarks, type ChangeMarkOpenRequest } from "./changeMarks";
+import type { BlockChangeMark } from "./changeMarksModel";
+import { ChangeMarkPopover, type ChangeMarkPopoverState } from "./ChangeMarkPopover";
 import {
   requestFileComment,
   useFileCommentReveal,
@@ -239,6 +242,9 @@ export type MarkdownEditorProps = {
   collab?: MarkdownEditorCollab | null;
   pendingUndo?: MarkdownEditorPendingUndo;
   onPendingUndoConsumed?: (token: number) => void;
+  changeMarks?: readonly BlockChangeMark[];
+  onOpenMomentDiff?: (momentId: string, path: string) => void;
+  onDismissChangeMarks?: () => void;
 };
 
 type MarkdownEditorInnerProps = MarkdownEditorProps & {
@@ -475,6 +481,7 @@ function SelectionToolbar(props: {
 }
 
 const NO_ANCHORS: readonly CommentAnchor[] = [];
+const NO_CHANGE_MARKS: readonly BlockChangeMark[] = [];
 
 /** Reveal the block `target` names, clamped to the last block — the caller's
  *  index comes from Markdown that can have drifted from the live document,
@@ -564,6 +571,9 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       workspaceId,
       path,
       comments,
+      changeMarks,
+      onOpenMomentDiff,
+      onDismissChangeMarks,
     },
     ref,
   ) {
@@ -571,6 +581,49 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     const anchors = fileComments?.anchors ?? NO_ANCHORS;
     const anchorsRef = useRef(anchors);
     anchorsRef.current = anchors;
+    const resolvedChangeMarks = changeMarks ?? NO_CHANGE_MARKS;
+    const changeMarksRef = useRef<readonly BlockChangeMark[]>(resolvedChangeMarks);
+    changeMarksRef.current = resolvedChangeMarks;
+    const [changePopover, setChangePopover] = useState<ChangeMarkPopoverState | null>(null);
+    const changePopoverRef = useRef<ChangeMarkPopoverState | null>(changePopover);
+    changePopoverRef.current = changePopover;
+    const changeHoverCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const clearChangeHoverClose = useCallback(() => {
+      if (changeHoverCloseTimer.current !== null) {
+        clearTimeout(changeHoverCloseTimer.current);
+        changeHoverCloseTimer.current = null;
+      }
+    }, []);
+    const closeChangePopover = useCallback(() => {
+      clearChangeHoverClose();
+      setChangePopover(null);
+    }, [clearChangeHoverClose]);
+    const scheduleChangeHoverClose = useCallback(() => {
+      clearChangeHoverClose();
+      changeHoverCloseTimer.current = setTimeout(() => {
+        changeHoverCloseTimer.current = null;
+        setChangePopover((current) => (current?.mode === "hover" ? null : current));
+      }, 150);
+    }, [clearChangeHoverClose]);
+    const onOpenChangeMarkRef = useRef<(request: ChangeMarkOpenRequest) => void>(() => {});
+    onOpenChangeMarkRef.current = (request) => {
+      clearChangeHoverClose();
+      const current = changePopoverRef.current;
+      if (request.mode === "click") {
+        if (current && current.mode === "click" && current.mark.id === request.mark.id) {
+          setChangePopover(null);
+          return;
+        }
+        setChangePopover(request);
+        return;
+      }
+      // Hover never replaces an explicitly clicked popover.
+      if (current?.mode === "click") return;
+      setChangePopover(request);
+    };
+    const onChangeMarkHoverLeaveRef = useRef<() => void>(() => {});
+    onChangeMarkHoverLeaveRef.current = scheduleChangeHoverClose;
+    useEffect(() => clearChangeHoverClose, [clearChangeHoverClose]);
     const commentFileRef = useRef({ workspaceId, path });
     commentFileRef.current = { workspaceId, path };
     const [acState, setAcState] = useState<AutocompleteState>({ active: false });
@@ -783,6 +836,11 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
                   const file = commentFileRef.current;
                   requestFileComment(file.workspaceId, file.path, { kind: "open", threadIds });
                 },
+              }),
+              makeChangeMarksPlugin({
+                marks: () => changeMarksRef.current,
+                onOpenRef: onOpenChangeMarkRef,
+                onHoverLeaveRef: onChangeMarkHoverLeaveRef,
               }),
               makeLinkMenuPlugin({
                 stateRef: linkMenuStateRef,
@@ -1199,6 +1257,12 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
         editor.view.dispatch(setCommentAnchors(editor.state, anchors));
     }, [editor, anchors]);
 
+    useEffect(() => {
+      if (!editor || editor.isDestroyed) return;
+      editor.view.dispatch(setChangeMarks(editor.state, resolvedChangeMarks));
+      if (resolvedChangeMarks.length === 0) setChangePopover(null);
+    }, [editor, resolvedChangeMarks]);
+
     const reveal = useFileCommentReveal(workspaceId, path);
     const shownReveal = useRef(reveal?.token);
     useEffect(() => {
@@ -1411,6 +1475,14 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
               onChoose={chooseUrlOffer}
               onUndo={undoUrlOffer}
               onDismiss={dismissUrlOffer}
+            />
+            <ChangeMarkPopover
+              state={changePopover}
+              onClose={closeChangePopover}
+              onMouseEnter={clearChangeHoverClose}
+              onMouseLeave={scheduleChangeHoverClose}
+              onOpenMomentDiff={onOpenMomentDiff}
+              onDismissMarks={onDismissChangeMarks}
             />
           </>
         ) : null}

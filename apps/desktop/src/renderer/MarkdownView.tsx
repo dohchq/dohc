@@ -76,6 +76,7 @@ import type { ExcalidrawPresenceFactory } from "./collab/excalidrawPresence";
 import { NoteFaces } from "./collab/PresenceIndicators";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 import type { LossyNoteCheck } from "./editor/lossyNote";
+import { useMarkdownChangeMarks } from "./editor/useMarkdownChangeMarks";
 import {
   applyFrontmatter,
   markdownEditorBody,
@@ -344,6 +345,10 @@ export function MarkdownView(props: {
   truncatedNotice?: React.ReactNode;
   // The page's latest change, access and comments, above its text.
   provenanceStrip?: React.ReactNode;
+  historyEnabled?: boolean;
+  receivedShare?: boolean;
+  changeMarksRefreshKey?: number;
+  onOpenMomentDiff?: (momentId: string, path: string) => void;
   // A pending search-result jump for this path.
   scrollTarget?: ScrollTarget;
   headingTarget?: HeadingTarget;
@@ -1202,6 +1207,21 @@ export function MarkdownView(props: {
     () => lossy && exceedsUtf8Bytes(props.body, WORKSPACE_TEXT_EDITOR_MAX_BYTES),
     [lossy, props.body],
   );
+  const inlineChangeMarks = useMarkdownChangeMarks({
+    workspaceId: props.workspaceId,
+    path: props.path,
+    engineObjectId: engine.objectId,
+    enabled: Boolean(
+      props.historyEnabled &&
+      !props.recordBody &&
+      !props.truncated &&
+      !largeForRichEditor &&
+      props.lossyNote === "clear" &&
+      engine.objectId !== null,
+    ),
+    receivedShare: props.receivedShare,
+    refreshKey: props.changeMarksRefreshKey,
+  });
   // A disabled Edit says why: the chip's words, or else the restriction its
   // notice states. Never the chip's save state: a set-aside edit doesn't stop
   // editing.
@@ -2691,6 +2711,9 @@ export function MarkdownView(props: {
               onBlockTargetConsumed={retireJump}
               pendingUndo={editorPendingUndo}
               onPendingUndoConsumed={props.onPendingUndoConsumed}
+              changeMarks={inlineChangeMarks.marks}
+              onOpenMomentDiff={props.onOpenMomentDiff}
+              onDismissChangeMarks={inlineChangeMarks.dismiss}
               readOnly={readOnly}
               collab={{
                 ydoc: displayDoc,
@@ -2968,6 +2991,9 @@ export function MarkdownView(props: {
               headingTarget={props.headingTarget}
               pendingUndo={editorPendingUndo}
               onPendingUndoConsumed={props.onPendingUndoConsumed}
+              changeMarks={inlineChangeMarks.marks}
+              onOpenMomentDiff={props.onOpenMomentDiff}
+              onDismissChangeMarks={inlineChangeMarks.dismiss}
               readOnly={readOnly}
               collab={null}
             >

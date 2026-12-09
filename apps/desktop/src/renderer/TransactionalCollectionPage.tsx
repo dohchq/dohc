@@ -44,10 +44,12 @@ import {
   type CollectionCellChange,
   type TableAbandonedDraft,
   type TableCellStatus,
+  type TableChangeMarks,
   type TableFieldMark,
   type TableHostCell,
   type TableNewRecord,
 } from "@dohc/collection-views/table";
+import { useTransactionalChangeMarks } from "./collections/collectionChangeMarks";
 import { CellStatusNote, RecordProperties } from "@dohc/collection-views/record";
 import type {
   CollectionQuerySort,
@@ -187,6 +189,8 @@ export interface TransactionalCollectionPageProps extends CollectionResources, R
   recordsVersion?: number;
   /** Rises when records changed outside this page, as an automation changes them; the page reads them again in place. */
   recordsChanged?: number;
+  /** Rises whenever Collection History has a new entry (including local edits), so inline change marks stay fresh. */
+  historyVersion?: number;
   workspaceId: string;
   owner?: boolean;
   dataset: TransactionalDatasetDescription;
@@ -1694,6 +1698,26 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     buttonKey = JSON.stringify(buttonNames);
   const schema = useMemo(() => tableSchema(fields, buttonNames), [fieldKey, buttonKey]);
   const { records, rows } = useMemo(() => tableRecords(page?.rows ?? [], fields), [page, fieldKey]);
+  const currentValuesByRecord = useMemo(() => {
+    const map = new Map<string, Readonly<Record<string, AppBackendJson>>>();
+    if (page) {
+      for (const row of page.rows) map.set(JSON.stringify(row.id), row.values);
+    }
+    return map;
+  }, [page]);
+  const transactionalChangeMarks: TableChangeMarks | undefined = useTransactionalChangeMarks({
+    workspaceId,
+    datasetPath: props.datasetPath ?? "",
+    datasetId: dataset.datasetId,
+    tableId,
+    operations: dataset.operations,
+    enabled: Boolean(props.owner && !offline && props.datasetPath),
+    refreshKey: props.historyVersion ?? (props.recordsVersion ?? 0) + (props.recordsChanged ?? 0),
+    currentValuesByRecord,
+    onOpenHistory: props.history?.onOpen,
+    onError,
+    onSettled: props.onSettled,
+  });
   // The records new rows made that no row on screen shows get one notice, once a read that started after the
   // last of them shows its records. The queue reads when it has nothing more to send, so a burst of rows gets one.
   useEffect(() => {
@@ -3128,6 +3152,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               editingDisabled={offline}
               canEditCell={canEditCell}
               cellStatuses={view.statuses}
+              changeMarks={transactionalChangeMarks}
               acknowledgedWriteId={view.acknowledged}
               subscribeToDiscardedWrites={queue.subscribeToDiscarded}
               hostCells={hostCells}

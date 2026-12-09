@@ -122,7 +122,7 @@ function removeBlockDragGhost(slot: DragGhostSlot): void {
 
 /** What a top-level block hangs left of its text, into the gutter its
  * controls sit in. styles.css keeps the controls clear of it. */
-function gutterHang(node: ProseMirrorNode): string | null {
+export function gutterHang(node: ProseMirrorNode): string | null {
   switch (node.type.name) {
     case "bulletList":
       return "bullet";

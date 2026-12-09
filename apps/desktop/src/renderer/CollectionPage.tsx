@@ -119,6 +119,7 @@ import { invalidateRelationPeekCache } from "./collections/relationPeekCache";
 import { RelationPeekCard, type SameCollectionPeekContext } from "./collections/RelationPeekCard";
 import { useRecordPanel, type RecordPanelHost } from "./collections/useRecordPanel";
 import type { RecordHistoryTarget } from "./collections/useRecordHistory";
+import { useDocumentCollectionChangeMarks } from "./collections/collectionChangeMarks";
 
 // The collection surface behind a tab://collection/<path> tab uses the shared
 // @dohc/collection-views components bound to the desktop's collections.*
@@ -267,6 +268,7 @@ export interface CollectionPageProps extends RecordPanelHost {
   // in a tab. A save that fails keeps the record open, and `then` never runs.
   settleRecordBody?: (then: () => void) => void;
   onOpenRecordHistory?: (record: RecordHistoryTarget) => void;
+  onOpenMomentDiff?: (momentId: string, path: string) => void;
   onOpenFile: (path: string) => void;
   onOpenScheduleSettings: () => void;
   // The shell's error hook and success notices: a toast, then a row in
@@ -301,6 +303,7 @@ export function CollectionPage({
   renderRecordBody,
   settleRecordBody,
   onOpenRecordHistory,
+  onOpenMomentDiff,
   onOpenFile,
   onOpenScheduleSettings,
   onError,
@@ -339,6 +342,7 @@ export function CollectionPage({
     result: Promise<CollectionQueryResult>;
   } | null>(null);
   const activitySeen = useRef(0);
+  const [changeMarksRefresh, setChangeMarksRefresh] = useState(0);
   const refreshDetails = useCallback(async () => {
     const request = detailsRequest.next();
     try {
@@ -447,6 +451,16 @@ export function CollectionPage({
   // The ⚡ on each field an automation sets: one read per Collection, again
   // only when main's automations change.
   const tableFieldMarks = useTableFieldMarks(useCollectionFieldMarks(collectionPath));
+  const tableChangeMarks = useDocumentCollectionChangeMarks({
+    workspaceId,
+    collectionPath,
+    records: state.records,
+    enabled: Boolean(onOpenRecordHistory) && state.records.length > 0,
+    refreshKey: changeMarksRefresh,
+    receivedShare: readOnly,
+    onOpenRecordHistory,
+    onOpenMomentDiff,
+  });
 
   // The people a person field can name: the ones main lists for this
   // Collection. A person cell then opens a picker and shows names. Without
@@ -651,6 +665,7 @@ export function CollectionPage({
       if (!event.paths?.length || event.paths.includes(automationsPath)) {
         automationsTouched.current = true;
       }
+      setChangeMarksRefresh((count) => count + 1);
       refreshCoalescer.schedule();
     });
     return () => {
@@ -2181,6 +2196,7 @@ export function CollectionPage({
             onDraftAbandoned={saveLeftCell}
             editingDisabled={readOnly || writesPaused}
             cellStatuses={cells}
+            changeMarks={tableChangeMarks}
             emptyText={unreadBody}
             acknowledgedWriteId={acknowledgedWriteId}
             subscribeToDiscardedWrites={subscribeToDiscardedWrites}

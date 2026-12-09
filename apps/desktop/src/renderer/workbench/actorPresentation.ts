@@ -110,6 +110,10 @@ function goneAgent(token: ActorPresentation): boolean {
     (token.agentId !== undefined && settingsAgentHue(token.agentId) === undefined)
   );
 }
+export function actorHue(token: ActorPresentation, kind: "human" | "agent"): IdentityHue | null {
+  return hueFor(token, kind);
+}
+
 function hueFor(token: ActorPresentation, kind: "human" | "agent"): IdentityHue | null {
   if (kind === "agent" && token.agentId !== undefined)
     return settingsAgentHue(token.agentId) ?? null;

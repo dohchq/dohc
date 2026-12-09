@@ -916,6 +916,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
         <TransactionalCollectionPage
           recordsVersion={recordsVersion}
           recordsChanged={recordsChanged}
+          historyVersion={recordsVersion + recordsChanged + writes}
           workspaceId={workspaceId}
           owner={owner}
           dataset={columns}

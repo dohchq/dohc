@@ -1246,27 +1246,27 @@ body {
  * starts. A bullet reaches about 0.7em + 7.5px in every editor font. A
  * number reaches one ch per digit of the list's first number, plus its
  * period and space (theme.ts). The quote bar sits at a fixed offset. */
-.dohc-block-affordance[data-hang="bullet"] {
+:is(.dohc-block-affordance, .dohc-change-mark)[data-hang="bullet"] {
   --dohc-block-hang: calc(0.7em + 7.5px);
 }
 
-.dohc-block-affordance[data-hang="number"] {
+:is(.dohc-block-affordance, .dohc-change-mark)[data-hang="number"] {
   --dohc-block-hang: calc(
     (var(--dohc-block-digits) + var(--dohc-editor-number-suffix)) * 1ch
   );
 }
 
-.dohc-block-affordance[data-hang="bar"] {
+:is(.dohc-block-affordance, .dohc-change-mark)[data-hang="bar"] {
   --dohc-block-hang: 12px;
 }
 
 /* Framed blocks reach one block inset past the text edge. A table's frame
  * starts on the text edge, and its row grips and ⋯ button reach 22px past it. */
-.dohc-block-affordance[data-hang="frame"] {
+:is(.dohc-block-affordance, .dohc-change-mark)[data-hang="frame"] {
   --dohc-block-hang: var(--dohc-editor-block-inset);
 }
 
-.dohc-block-affordance[data-hang="table"] {
+:is(.dohc-block-affordance, .dohc-change-mark)[data-hang="table"] {
   --dohc-block-hang: 22px;
 }
 
@@ -1307,6 +1307,58 @@ body {
   border-color: var(--dohc-line);
   @apply bg-hover;
   color: var(--dohc-ink);
+}
+
+/* Quiet left-margin indicator for a top-level block edited by an agent,
+ * automation, or collaborator, clear of .dohc-block-affordance. */
+.dohc-change-mark {
+  --dohc-block-hang: 0px;
+  --dohc-block-gutter: max(var(--dohc-editor-gutter), 50% - var(--dohc-editor-measure) / 2);
+  --dohc-change-color: var(--dohc-warning);
+  position: absolute;
+  top: auto;
+  right: calc(100% - var(--dohc-block-gutter) + var(--dohc-block-hang) + 4px);
+  width: 9px;
+  height: 22px;
+  transform: translateY(0.1em);
+  z-index: 2;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  cursor: pointer;
+  opacity: 0.78;
+  transition:
+    opacity var(--dohc-duration-quick) var(--dohc-ease-settle),
+    background-color var(--dohc-duration-quick) var(--dohc-ease-settle);
+}
+.dohc-change-mark[data-change-actor="agent"] { --dohc-change-color: var(--dohc-agent); }
+.dohc-change-mark[data-change-hue="rust"] { --dohc-change-color: var(--dohc-hue-rust); }
+.dohc-change-mark[data-change-hue="amber"] { --dohc-change-color: var(--dohc-hue-amber); }
+.dohc-change-mark[data-change-hue="teal"] { --dohc-change-color: var(--dohc-hue-teal); }
+.dohc-change-mark[data-change-hue="indigo"] { --dohc-change-color: var(--dohc-hue-indigo); }
+.dohc-change-mark[data-change-hue="plum"] { --dohc-change-color: var(--dohc-hue-plum); }
+.dohc-change-mark[data-change-hue="rose"] { --dohc-change-color: var(--dohc-hue-rose); }
+.dohc-change-mark:hover,
+.dohc-change-mark:focus-visible {
+  z-index: 5;
+  opacity: 1;
+  background: var(--dohc-hover);
+}
+.dohc-change-mark-bar {
+  display: block;
+  width: 2.5px;
+  height: 15px;
+  border-radius: 999px;
+  background: var(--dohc-change-color);
+}
+.dohc-change-mark[data-change-kind="modified"] .dohc-change-mark-bar {
+  height: 6px;
 }
 
 .dohc-block-drag-ghost {

@@ -17,13 +17,17 @@ import type { Range } from "@tanstack/react-virtual";
 import {
   ArrowDown,
   ArrowUp,
+  Bot,
   CircleAlert,
   Clock,
+  History,
   Maximize2,
   Plus,
   RotateCw,
   TriangleAlert,
+  User,
   X,
+  Zap,
 } from "lucide-react";
 import type {
   CollectionIndexedValue,
@@ -125,6 +129,40 @@ export interface TableCellStatuses {
   subscribe(listener: () => void): () => void;
   /** The same object until this cell's status changes. */
   get(recordId: string, field: string): TableCellStatus | undefined;
+}
+
+/** A recent external change on one table cell, supplied host-agnostically. */
+export interface TableChangeMark {
+  author: string;
+  actorKind: "agent" | "collaborator" | "automation";
+  timeLabel?: string;
+  summary?: string;
+  beforeText?: string;
+  afterText?: string;
+  actionLabel?: string;
+  onInspect?: () => void;
+  onDismiss?: () => void;
+}
+
+/** A recent external change on a table row (e.g. any changed cell or record body). */
+export interface TableRowChangeMark {
+  author: string;
+  actorKind: "agent" | "collaborator" | "automation";
+  timeLabel?: string;
+  summary?: string;
+  actionLabel?: string;
+  onInspect?: () => void;
+  onDismiss?: () => void;
+}
+
+/**
+ * The host's inline change marks. Each cell and row reads its own mark through
+ * `useSyncExternalStore`, so async history loads never re-render untouched rows.
+ */
+export interface TableChangeMarks {
+  subscribe(listener: () => void): () => void;
+  getCell(recordId: string, field: string): TableChangeMark | undefined;
+  getRow(recordId: string): TableRowChangeMark | undefined;
 }
 
 /** A cell the host draws, for a kind of value the table does not know, such as a file. */
@@ -240,6 +278,8 @@ export interface TableViewProps {
   canSortField?: (field: FieldDefinition) => boolean;
   /** The cells whose change the host has not confirmed. One store for the table's life. */
   cellStatuses?: TableCellStatuses;
+  /** Recent external changes by agents, automations, or collaborators. One store for the table's life. */
+  changeMarks?: TableChangeMarks;
   /** Cells the host draws, by field key. Built once by the host, as the marks are. */
   hostCells?: ReadonlyMap<string, TableHostCell>;
   /** What a table with no records says. */
@@ -394,6 +434,11 @@ export const HOST_EDITOR_WIDTH = 320;
 export const NO_STATUSES: TableCellStatuses = {
   subscribe: () => () => undefined,
   get: () => undefined,
+};
+export const NO_CHANGE_MARKS: TableChangeMarks = {
+  subscribe: () => () => undefined,
+  getCell: () => undefined,
+  getRow: () => undefined,
 };
 export function useStatusesChange(statuses: TableCellStatuses): number {
   const [version, changed] = useReducer((count: number) => count + 1, 0);
@@ -728,9 +773,29 @@ export function editStart(
   return shownValue(field.name, indexed, replayed ? undefined : status, true);
 }
 
+/** Quiet inset left bar for a row with a recent external change. */
+function RowChangeBar(props: { marks: TableChangeMarks; recordId: string }) {
+  const { marks, recordId } = props;
+  const rowMark = useSyncExternalStore(marks.subscribe, () => marks.getRow(recordId));
+  if (!rowMark) return null;
+  const tone = rowMark.actorKind === "agent" ? "bg-agent" : "bg-warning";
+  const label = rowMark.timeLabel
+    ? `Changed by ${rowMark.author}, ${rowMark.timeLabel}`
+    : `Changed by ${rowMark.author}`;
+  return (
+    <span
+      data-row-changed={rowMark.actorKind}
+      title={label}
+      className={`pointer-events-none absolute inset-y-1 left-0 z-10 w-[2px] rounded-r ${tone}`}
+    >
+      <span className="sr-only">{label}</span>
+    </span>
+  );
+}
+
 /**
- * One field cell's content. It reads its own status, so a change the host
- * has not confirmed draws this cell alone.
+ * One field cell's content. It reads its own status and change mark, so a
+ * change draws this cell alone.
  */
 function CellContent(props: {
   field: FieldDefinition;
@@ -738,6 +803,7 @@ function CellContent(props: {
   record: CollectionRecord;
   indexed: CollectionIndexedValue | undefined;
   statuses: TableCellStatuses;
+  changeMarks: TableChangeMarks;
   host: TableHostCell | undefined;
   editable: boolean;
   /** Takes a checkbox's toggle. Absent, the box is disabled. */
@@ -748,10 +814,15 @@ function CellContent(props: {
     | ((target: RelationChipTarget, sourceRecord: CollectionRecord) => void)
     | undefined;
   wrapRelationChip: RelationChipWrapper | undefined;
+  onInspectChange: (recordId: string, field: string) => void;
 }) {
-  const { field, record, statuses, host, onToggle, onOpenRelation } = props;
+  const { field, record, statuses, changeMarks, host, onToggle, onOpenRelation, onInspectChange } =
+    props;
   const status = useSyncExternalStore(statuses.subscribe, () =>
     statuses.get(record.id, field.name),
+  );
+  const changeMark = useSyncExternalStore(changeMarks.subscribe, () =>
+    changeMarks.getCell(record.id, field.name),
   );
   const content = host ? (
     host.cell(record)
@@ -773,11 +844,57 @@ function CellContent(props: {
       wrapRelationChip={props.wrapRelationChip}
     />
   );
-  if (!status) return content;
+  if (!status && !changeMark) return content;
+  const tintClass =
+    changeMark && (!status || status.state === "pending")
+      ? changeMark.actorKind === "agent"
+        ? "bg-agent/[0.07]"
+        : "bg-warning/[0.07]"
+      : null;
+  const dotClass = changeMark?.actorKind === "agent" ? "bg-agent" : "bg-warning";
+  const summary = changeMark
+    ? changeMark.timeLabel
+      ? `Changed by ${changeMark.author} · ${changeMark.timeLabel}`
+      : `Changed by ${changeMark.author}`
+    : "";
   return (
     <>
-      <span className="flex min-w-0 flex-1 items-center overflow-hidden">{content}</span>
-      <StatusMark status={status} />
+      {tintClass ? (
+        <span
+          aria-hidden="true"
+          data-cell-changed={changeMark!.actorKind}
+          className={`pointer-events-none absolute inset-0 ${tintClass}`}
+        />
+      ) : null}
+      <span className="relative z-[1] flex min-w-0 flex-1 items-center overflow-hidden">
+        {content}
+      </span>
+      {status ? (
+        <StatusMark status={status} />
+      ) : changeMark ? (
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="table-change-mark"
+          data-change-actor={changeMark.actorKind}
+          aria-label={`${summary}. Inspect change`}
+          title={summary}
+          className="relative z-[1] ml-1 inline-grid size-4 shrink-0 cursor-pointer place-items-center rounded transition-colors hover:bg-hover"
+          onClick={(event) => {
+            event.stopPropagation();
+            onInspectChange(record.id, field.name);
+          }}
+        >
+          <span
+            aria-hidden="true"
+            className={
+              changeMark.actorKind === "automation"
+                ? `size-1.5 rotate-45 ${dotClass}`
+                : `size-1.5 rounded-full ${dotClass}`
+            }
+          />
+        </button>
+      ) : null}
     </>
   );
 }
@@ -949,6 +1066,7 @@ export function TableView({
   canEditCell,
   canSortField,
   cellStatuses,
+  changeMarks,
   hostCells,
   emptyText,
   acknowledgedWriteId,
@@ -987,6 +1105,12 @@ export function TableView({
 
   const [selected, setSelected] = useState<TableCell | null>(null);
   const [editing, setEditing] = useState<EditingCell | null>(null);
+  const [inspectedChange, setInspectedChange] = useState<TableCell | null>(null);
+  const inspectChangeCell = useCallback((recordId: string, field: string) => {
+    setInspectedChange((current) =>
+      current?.recordId === recordId && current.field === field ? null : { recordId, field },
+    );
+  }, []);
 
   // The new row. Its values stay out of this component's state, so typing in it draws no other row.
   const newRow = useState(createNewRow)[0];
@@ -1034,8 +1158,8 @@ export function TableView({
                 (canEditCell?.(record, field) ?? true);
               const editable = edits && opensEditor(field, relationExecutor, host);
               const label = fieldLabel?.(field.name) ?? field.name;
-              // A host with no unconfirmed changes and no cells of its own gets the plain cell, which reads no store.
-              if (!cellStatuses && !host) {
+              // A host with no unconfirmed changes, no change marks, and no cells of its own gets the plain cell, which reads no store.
+              if (!cellStatuses && !host && !changeMarks) {
                 return (
                   <FieldCell
                     field={field}
@@ -1069,6 +1193,7 @@ export function TableView({
                   record={record}
                   indexed={context.getValue()}
                   statuses={cellStatuses ?? NO_STATUSES}
+                  changeMarks={changeMarks ?? NO_CHANGE_MARKS}
                   host={host}
                   editable={editable}
                   onToggle={edits ? onCellChange : undefined}
@@ -1076,6 +1201,7 @@ export function TableView({
                   onOpenLink={onOpenLink}
                   onOpenRelation={onOpenRelation}
                   wrapRelationChip={wrapRelationChip}
+                  onInspectChange={inspectChangeCell}
                 />
               );
             },
@@ -1088,6 +1214,7 @@ export function TableView({
       editingDisabled,
       canEditCell,
       cellStatuses,
+      changeMarks,
       hostCells,
       personLabel,
       fieldLabel,
@@ -1096,6 +1223,7 @@ export function TableView({
       onOpenLink,
       onOpenRelation,
       wrapRelationChip,
+      inspectChangeCell,
     ],
   );
 
@@ -1145,6 +1273,24 @@ export function TableView({
   const selectedStatus = useSyncExternalStore(statuses.subscribe, () =>
     selected === null ? undefined : statuses.get(selected.recordId, selected.field),
   );
+  const marks = changeMarks ?? NO_CHANGE_MARKS;
+  const inspectedRowIndex = inspectedChange === null ? -1 : rowIndexOf(inspectedChange.recordId);
+  const inspectedColumnIndex =
+    inspectedChange === null
+      ? -1
+      : fields.findIndex((field) => field.name === inspectedChange.field);
+  const inspectedMark = useSyncExternalStore(marks.subscribe, () =>
+    inspectedChange === null
+      ? undefined
+      : marks.getCell(inspectedChange.recordId, inspectedChange.field),
+  );
+  const selectedChangeMark = useSyncExternalStore(marks.subscribe, () => {
+    if (selected === null || selectedRowIndex === newRowIndex) return undefined;
+    const cellMark = marks.getCell(selected.recordId, selected.field);
+    if (cellMark) return cellMark;
+    if (selectedColumnIndex === 0) return marks.getRow(selected.recordId);
+    return undefined;
+  });
   const noteId = useId();
   const noteRef = useRef<HTMLDivElement>(null);
   const hasEditor = (field: FieldDefinition) =>
@@ -1243,6 +1389,7 @@ export function TableView({
     const recordId = row === newRowIndex ? NEW_RECORD_ROW : rows[row]?.id;
     const field = fields[column];
     if (recordId === undefined || !field) return;
+    setInspectedChange(null);
     setSelected({ recordId, field: field.name });
     reveal.current = true;
   };
@@ -1736,6 +1883,10 @@ export function TableView({
       return select(...to);
     }
     if (key === "Escape") {
+      if (inspectedChange !== null) {
+        setInspectedChange(null);
+        return;
+      }
       // While the host shows a record open, Escape closes that record first. The next one clears the selection.
       if (openRecordId !== null && openRecordId !== undefined) return;
       return setSelected(null);
@@ -1890,6 +2041,15 @@ export function TableView({
     fields[at.column]?.name === draftNote.field
       ? draftNote
       : null;
+  // The active change-mark overlay: clicked mark, or selected cell's mark when no status note or editor covers it.
+  const changeOverlay: { row: number; column: number; mark: TableChangeMark } | null =
+    editing !== null
+      ? null
+      : inspectedMark && inspectedRowIndex >= 0 && inspectedColumnIndex >= 0
+        ? { row: inspectedRowIndex, column: inspectedColumnIndex, mark: inspectedMark }
+        : !note && !invalid && at && selectedChangeMark
+          ? { row: at.row, column: at.column, mark: selectedChangeMark }
+          : null;
   // What the new row says under it: a value the row gave back, and a value that stops the save in a field the table does not show.
   const rowNote =
     draftNote !== null &&
@@ -2029,6 +2189,7 @@ export function TableView({
                           className="sticky left-0 z-[5] flex shrink-0 items-center justify-center border-b border-line bg-bg before:pointer-events-none before:absolute before:inset-0 group-hover:before:bg-hover group-aria-[current=true]:before:bg-selected"
                           style={{ width: OPEN_COLUMN_WIDTH }}
                         >
+                          {changeMarks ? <RowChangeBar marks={marks} recordId={row.id} /> : null}
                           <button
                             type="button"
                             // Space on a selected cell opens its record, so the
@@ -2046,17 +2207,19 @@ export function TableView({
                       {row.getAllCells().map((cell, index) => {
                         const isSelected = at?.row === item.index && at.column === index;
                         const isPinned = index === 0;
+                        const describedBy =
+                          isSelected && (note || (!invalid && changeOverlay)) ? noteId : undefined;
                         return (
                           <div
                             key={cell.id}
                             role="gridcell"
                             id={isSelected ? selectedCellId : undefined}
                             aria-selected={isSelected || undefined}
-                            aria-describedby={isSelected && note ? noteId : undefined}
+                            aria-describedby={describedBy}
                             className={`flex shrink-0 items-center overflow-hidden border-b border-r border-line px-2 text-ink transition-colors duration-75 last:border-r-0 ${
                               isPinned
                                 ? "sticky z-[5] bg-bg font-medium before:pointer-events-none before:absolute before:inset-0 group-hover:before:bg-hover group-aria-[current=true]:before:bg-selected"
-                                : ""
+                                : "relative"
                             } ${isSelected ? "ring-2 ring-inset ring-accent" : ""}`}
                             style={
                               isPinned
@@ -2070,6 +2233,9 @@ export function TableView({
                                 clickCell(item.index, index);
                             }}
                           >
+                            {isPinned && !onOpenRecord && changeMarks ? (
+                              <RowChangeBar marks={marks} recordId={row.id} />
+                            ) : null}
                             <table.FlexRender cell={cell} />
                           </div>
                         );
@@ -2524,6 +2690,141 @@ export function TableView({
                     </div>
                   ) : (
                     noteEl
+                  );
+                })()
+              : null}
+            {!note && !invalid && changeOverlay
+              ? (() => {
+                  const { row, column, mark } = changeOverlay;
+                  const pinned = column === 0;
+                  const ActorIcon =
+                    mark.actorKind === "agent" ? Bot : mark.actorKind === "automation" ? Zap : User;
+                  const actorTone = mark.actorKind === "agent" ? "text-agent" : "text-warning";
+                  const cardEl = (
+                    <div
+                      ref={noteRef}
+                      id={noteId}
+                      role="note"
+                      data-testid="table-change-mark-popover"
+                      data-cell-note="change"
+                      className={`dohc-popover dohc-pop-in ${pinned ? "pointer-events-auto sticky w-max" : "absolute"} z-20 flex max-w-80 flex-col items-start gap-1.5 rounded-lg border border-line bg-panel px-2.5 py-2 text-[12px] font-normal text-ink`}
+                      style={
+                        pinned
+                          ? {
+                              left: gutter,
+                              marginLeft: gutter,
+                              minWidth: Math.min(columnWidth(0), 260),
+                            }
+                          : {
+                              top: (row + 1) * ROW_HEIGHT,
+                              left: gutter + columnLeft(column),
+                              minWidth: Math.min(Math.max(columnWidth(column), 200), 320),
+                            }
+                      }
+                      onKeyDown={(event) => {
+                        if (event.key !== "Escape" && event.key !== "Tab") return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const actions = [
+                          ...event.currentTarget.querySelectorAll<HTMLElement>("button"),
+                        ];
+                        const action =
+                          event.key === "Tab"
+                            ? actions[
+                                actions.indexOf(event.target as HTMLElement) +
+                                  (event.shiftKey ? -1 : 1)
+                              ]
+                            : undefined;
+                        if (action) return action.focus();
+                        const to =
+                          event.key === "Tab" && !event.shiftKey && at
+                            ? beside(at.row, at.column, false)
+                            : null;
+                        setInspectedChange(null);
+                        if (to) select(...to);
+                        else leaveNote();
+                      }}
+                    >
+                      <div className="flex w-full items-center gap-1.5">
+                        <ActorIcon
+                          size={12}
+                          strokeWidth={1.9}
+                          aria-hidden="true"
+                          className={`shrink-0 ${actorTone}`}
+                        />
+                        <span className="min-w-0 truncate font-medium text-ink">{mark.author}</span>
+                        {mark.timeLabel ? (
+                          <span className="shrink-0 tabular-nums text-subtle">
+                            · {mark.timeLabel}
+                          </span>
+                        ) : null}
+                      </div>
+                      {mark.beforeText !== undefined || mark.afterText !== undefined ? (
+                        <div className="flex w-full flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[12px]">
+                          {mark.beforeText !== undefined ? (
+                            <del className="max-w-full truncate rounded-xs bg-danger/8 px-1 text-muted">
+                              {mark.beforeText || "empty"}
+                            </del>
+                          ) : null}
+                          {mark.beforeText !== undefined && mark.afterText !== undefined ? (
+                            <span aria-hidden="true" className="text-subtle">
+                              →
+                            </span>
+                          ) : null}
+                          {mark.afterText !== undefined ? (
+                            <ins className="max-w-full truncate rounded-xs bg-success/8 px-1 text-ink no-underline">
+                              {mark.afterText || "empty"}
+                            </ins>
+                          ) : null}
+                        </div>
+                      ) : mark.summary ? (
+                        <p className="m-0 text-[12px] text-muted">{mark.summary}</p>
+                      ) : null}
+                      <div className="flex w-full items-center justify-between gap-2 pt-0.5 empty:hidden">
+                        {mark.onDismiss ? (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            data-testid="table-change-mark-dismiss"
+                            className="h-6 cursor-pointer rounded-md px-1.5 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
+                            onClick={() => {
+                              setInspectedChange(null);
+                              leaveNote();
+                              mark.onDismiss?.();
+                            }}
+                          >
+                            Dismiss
+                          </button>
+                        ) : (
+                          <span />
+                        )}
+                        {mark.onInspect ? (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            data-testid="table-change-mark-inspect"
+                            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-line bg-bg px-2 text-[12px] text-ink transition-colors hover:bg-hover"
+                            onClick={() => {
+                              setInspectedChange(null);
+                              mark.onInspect?.();
+                            }}
+                          >
+                            <History size={12} strokeWidth={1.9} aria-hidden="true" />
+                            {mark.actionLabel ?? "View history"}
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                  return pinned ? (
+                    <div
+                      className="pointer-events-none absolute inset-x-0 top-0"
+                      style={{ paddingTop: (row + 1) * ROW_HEIGHT }}
+                    >
+                      {cardEl}
+                    </div>
+                  ) : (
+                    cardEl
                   );
                 })()
               : null}
