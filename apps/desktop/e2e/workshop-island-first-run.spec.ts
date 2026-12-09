@@ -409,7 +409,7 @@ test("Add Workshop Island again, after its folder is gone, opens Review app: the
     await trustOpenWorkspace(desktop);
     await openExplorerView(page);
     const add = async () => {
-      const actions = page.getByRole("button", { name: "Workspace actions" });
+      const actions = page.getByRole("button", { name: "Apps actions" });
       await expect(actions).toBeVisible({ timeout: 30_000 });
       await actions.click();
       await page.getByRole("menuitem", { name: "Add Workshop Island" }).click();
