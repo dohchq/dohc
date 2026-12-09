@@ -1,4 +1,4 @@
-import { activityPin, editorTabTestId } from "../src/testPins";
+import { editorTabTestId } from "../src/testPins";
 import { expect, test } from "@playwright/test";
 import { launchDesktopApp, type DesktopLogEntry } from "./helpers/desktopApp";
 import {
@@ -8,6 +8,9 @@ import {
   openGraphView,
   openWorkspaceFromFirstRun,
   writeWorkspaceFiles,
+  openSearchView,
+  openHistoryView,
+  openExplorerView,
 } from "./helpers/workspace";
 
 // Renderer stability: clicking around the app must never end in a blank
@@ -83,10 +86,10 @@ test("aggressive click-around keeps the shell mounted with no renderer errors", 
 
       await page.keyboard.press("ControlOrMeta+b");
       await page.keyboard.press("ControlOrMeta+b");
-      await page.getByTestId(activityPin("search")).click();
+      await openSearchView(page);
       await openGraphView(page);
-      await page.getByTestId(activityPin("history")).click();
-      await page.getByTestId(activityPin("explorer")).click();
+      await openHistoryView(page);
+      await openExplorerView(page);
       const railToggle = page.getByTestId("history-collapse");
       if (await railToggle.isVisible()) {
         await railToggle.click();

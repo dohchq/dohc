@@ -91,7 +91,6 @@ export async function openAgentChat(page: Page, agentId: string, name: string): 
     )
     .toBe(true);
 
-  // Clicking Chats while it is open would close it.
   await openChatsView(page);
   await page.locator(`[data-testid="chats-my-agent"][data-agent-id="${agentId}"]`).click();
   await expect(page.getByTestId("chats-channel-title")).toHaveText(name);

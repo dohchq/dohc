@@ -1,4 +1,3 @@
-import { activityPin } from "../src/testPins";
 import { expect, test } from "@playwright/test";
 import { resolve } from "node:path";
 import { DEFAULT_USER_SETTINGS } from "../src/settings/userSettings";
@@ -10,6 +9,7 @@ import {
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   trustOpenWorkspace,
+  openChatsView,
 } from "./helpers/workspace";
 
 test("a named agent replies to a group mention with its owner on hover and focus", async ({}, testInfo) => {
@@ -23,7 +23,7 @@ test("a named agent replies to a group mention with its owner on hover and focus
     await openWorkspaceFromFirstRun(desktop.page, temp);
     await trustOpenWorkspace(desktop);
     const page = desktop.page;
-    await page.getByTestId(activityPin("chats")).click();
+    await openChatsView(page);
     await expect(
       page
         .locator('[data-testid="chats-my-agent"][data-agent-id="default"]')

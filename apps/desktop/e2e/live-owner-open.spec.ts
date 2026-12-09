@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
-import { activityPin, editorTabTestId, settingsNavPin } from "../src/testPins";
+import { editorTabTestId, settingsNavPin } from "../src/testPins";
 import {
   assertDesktopEngineHealthy,
   launchDesktopApp,
@@ -24,6 +24,7 @@ import {
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
+  openSettings,
 } from "./helpers/workspace";
 
 test.skip(
@@ -90,7 +91,7 @@ test("@live-owner-open when a note's only share ends, the desktop lets it go, th
     const workspace =
       await test.step("the owner connects the workspace to the server", async () => {
         const opened = await openWorkspaceFromFirstRun(page, ownerTemp);
-        await page.getByTestId(activityPin("settings")).click();
+        await openSettings(page);
         await page.getByTestId(settingsNavPin("cloud")).click();
         await page.getByTestId("settings-cloud-connect").click();
         const approval = await openDesktopApproval(owner, ownerApproval, stack!.relayUrl);

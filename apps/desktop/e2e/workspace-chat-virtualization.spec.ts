@@ -1,4 +1,4 @@
-import { activityPin, editorTabPrefixPattern, editorTabTestId } from "../src/testPins";
+import { editorTabPrefixPattern, editorTabTestId } from "../src/testPins";
 import { expect, test, type Locator } from "@playwright/test";
 import { join } from "node:path";
 import { seedThroughDaemon } from "./helpers/daemonSeed";
@@ -19,6 +19,7 @@ import {
   waitForWorkspaceFile,
   writeWorkspaceFiles,
   type TempWorkspace,
+  openExplorerView,
 } from "./helpers/workspace";
 
 const messageCount = 300;
@@ -124,7 +125,12 @@ test("chat lane keeps history, follows within 40px, and retains focused rows", a
     );
     await expect(timeline(lane)).toBeVisible();
 
-    await panel.getByTestId("chats-channel").filter({ hasText: "Long chat" }).click();
+    await (
+      await openChatsView(page)
+    )
+      .getByTestId("chats-channel")
+      .filter({ hasText: "Long chat" })
+      .click();
     const list = await expectWindowed(lane, "chats-lane", `Lane message ${messageCount - 1}`);
     await expect(lane.locator(`[data-message-id="${seeded.firstMessageId}"]`)).toHaveCount(0);
     await expect(lane.getByText("First message in the empty chat", { exact: true })).toHaveCount(0);
@@ -346,7 +352,7 @@ test("a file linked mention opens the exact unmounted DM message", async () => {
     await expect(dm.locator(`[data-message-id="${firstMessageId}"]`)).toHaveCount(0);
 
     await waitForWorkspaceFile(page, workspaceId, "topic.md");
-    await page.getByTestId(activityPin("explorer")).click();
+    await openExplorerView(page);
     await explorerRow(page, "topic.md").click();
     await openAboutPanel(page);
     await page

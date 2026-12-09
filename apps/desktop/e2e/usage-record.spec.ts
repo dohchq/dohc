@@ -2,12 +2,13 @@ import { holdSystemClipboard } from "./helpers/systemClipboard";
 import { test, expect, type Page } from "@playwright/test";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { activityPin, desktopPins, settingsNavPin, settingsSectionPin } from "../src/testPins";
+import { desktopPins, settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
+  openSettings,
 } from "./helpers/workspace";
 
 const record = (page: Page) => page.getByTestId("usage-record");
@@ -15,7 +16,7 @@ const toggle = (page: Page) => record(page).getByRole("switch", { name: "Keep a 
 const created = (page: Page) => page.getByTestId("usage-record-row-version.create");
 
 async function openPrivacy(page: Page): Promise<void> {
-  await page.getByTestId(activityPin("settings")).click();
+  await openSettings(page);
   await expect(page.getByTestId(desktopPins.settingsDialog)).toBeVisible();
   await page.getByTestId(settingsNavPin("privacy")).click();
   await expect(page.getByTestId(settingsSectionPin("privacy"))).toBeVisible();

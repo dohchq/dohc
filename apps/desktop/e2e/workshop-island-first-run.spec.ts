@@ -5,7 +5,7 @@ import { launchDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  openExplorerHome,
+  openExplorerView,
   openWorkspaceFromFirstRun,
   trustOpenWorkspace,
 } from "./helpers/workspace";
@@ -56,7 +56,7 @@ const LAYER = `(() => {
 })()`;
 // The island tab's body, in window pixels: past the activity rail and the sidebar, below the title bar, the tab strip
 // and the app's toolbar.
-const TAB_BODY = { x: 48 + 320, y: 40 + 36 + 40 };
+const TAB_BODY = { x: 48 + 320, y: 40 + 36 + 36 };
 
 async function sampleWait(
   desktop: Awaited<ReturnType<typeof launchDesktopApp>>,
@@ -367,7 +367,6 @@ for (const theme of ["light", "dark"] as const) {
       const { page } = desktop;
       await openWorkspaceFromFirstRun(page, workspace);
       await trustOpenWorkspace(desktop);
-      await openExplorerHome(page);
       await page.evaluate((value) => {
         document.documentElement.dataset.theme = value;
       }, theme);
@@ -408,7 +407,7 @@ test("Add Workshop Island again, after its folder is gone, opens Review app: the
     const { page } = desktop;
     await openWorkspaceFromFirstRun(page, workspace);
     await trustOpenWorkspace(desktop);
-    await openExplorerHome(page);
+    await openExplorerView(page);
     const add = async () => {
       const actions = page.getByRole("button", { name: "Apps actions" });
       await expect(actions).toBeVisible({ timeout: 30_000 });

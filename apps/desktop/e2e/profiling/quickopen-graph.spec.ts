@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test";
-import { activityPin, desktopPins, settingsNavPin } from "../../src/testPins";
 import { startLongTaskObserver, stopLongTaskObserver } from "./cdpCapture";
 import { launchFixture, readRendererMarks, writeProfileArtifact } from "./harness";
 
@@ -7,11 +6,6 @@ test("profiles eight Quick Open keystrokes and Graph construction", async () => 
   const context = await launchFixture("large-flat", "profile-quickopen-graph");
   try {
     const { page, manifest } = context;
-    await page.getByTestId(activityPin("settings")).click();
-    await page.getByTestId(settingsNavPin("appearance")).click();
-    await page.getByRole("switch", { name: "Show Graph" }).click();
-    await page.getByRole("button", { name: "Close settings" }).click();
-    await expect(page.getByTestId(activityPin("graph"))).toBeVisible();
 
     await startLongTaskObserver(page);
     await page.keyboard.press("ControlOrMeta+p");
@@ -37,17 +31,19 @@ test("profiles eight Quick Open keystrokes and Graph construction", async () => 
     expect(typed).toHaveLength(8);
     await page.keyboard.press("Escape");
 
-    const graphButton = page.getByTestId(activityPin("graph"));
-    if ((await graphButton.getAttribute("aria-current")) === "page") {
-      await page.getByTestId(activityPin("explorer")).click();
-      await expect(graphButton).not.toHaveAttribute("aria-current", "page");
-    }
+    // Graph opens as a tab from the Command Palette; the clock starts at the choice.
+    await page.keyboard.press("ControlOrMeta+k");
+    const graphOption = page
+      .getByTestId("command-palette")
+      .getByRole("option", { name: "Open Graph", exact: true });
+    await expect(graphOption).toBeVisible();
     const graphStart = await page.evaluate(() => performance.now());
-    await graphButton.click();
-    const sidePanel = page.getByTestId(desktopPins.sidePanel);
-    const graph = sidePanel.locator('[data-testid="graph-view"][data-state="ready"]');
+    await graphOption.click();
+    const graph = page.locator(
+      '[data-testid="graph-view"][data-variant="page"][data-state="ready"]',
+    );
     await expect(graph).toBeVisible({ timeout: 180_000 });
-    const canvas = sidePanel.getByTestId("graph-canvas");
+    const canvas = graph.getByTestId("graph-canvas");
     await expect(canvas).toHaveAttribute("data-node-count", /^[1-9]/);
     await page.evaluate(
       () =>
@@ -56,10 +52,9 @@ test("profiles eight Quick Open keystrokes and Graph construction", async () => 
         ),
     );
     const graphReady = await page.evaluate(() => performance.now());
-    const graphDocCount = await sidePanel.getByTestId("graph-doc-count").textContent();
-    const graphLinkCount = await sidePanel.getByTestId("graph-link-count").textContent();
+    const graphDocCount = await graph.getByTestId("graph-doc-count").textContent();
+    const graphLinkCount = await graph.getByTestId("graph-link-count").textContent();
     const renderedGraphNodeCount = Number(await canvas.getAttribute("data-node-count"));
-    const renderedGraphRowCount = await sidePanel.getByTestId("graph-file-row").count();
     const longTasks = await stopLongTaskObserver(page);
 
     await writeProfileArtifact("quickopen-graph", {
@@ -76,7 +71,6 @@ test("profiles eight Quick Open keystrokes and Graph construction", async () => 
         graphDocCount,
         graphLinkCount,
         renderedGraphNodeCount,
-        renderedGraphRowCount,
         rendererMarks: await readRendererMarks(page),
         longTasks,
         reactCommitCount: null,

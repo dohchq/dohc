@@ -1,4 +1,3 @@
-import { activityPin } from "../src/testPins";
 import { expect, test } from "@playwright/test";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import { launchDesktopApp } from "./helpers/desktopApp";
@@ -7,6 +6,7 @@ import {
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   seedWorkspaceManifest,
+  openChatsView,
 } from "./helpers/workspace";
 
 // Home Like over the real IPC path: the keyboard picker, add, remove, and
@@ -25,14 +25,14 @@ test("Home Like works by keyboard and pointer and persists across reopen in both
     await openWorkspaceFromFirstRun(page, temp);
     await page.emulateMedia({ reducedMotion: "reduce" });
 
-    await page.getByTestId(activityPin("chats")).click();
+    await openChatsView(page);
     await page.getByTestId("chats-channel").click();
     await page.getByTestId("chats-new-thread-composer").fill(postBody);
     await page.getByTestId("chats-new-thread-composer").press("Enter");
     const view = page.locator("main");
     await expect(view.getByTestId("chats-thread-view")).toBeVisible();
 
-    await page.getByTestId("chats-feed-link").click();
+    await (await openChatsView(page)).getByTestId("chats-feed-link").click();
     const card = view.getByTestId("chats-feed-item").filter({ hasText: postBody });
     await expect(card).toBeVisible();
     const like = card.getByTestId("chats-feed-like");
@@ -98,11 +98,11 @@ test("Home Like works by keyboard and pointer and persists across reopen in both
     // the next open mounts a fresh Home and reads it again, then reopen it
     // from the Chats sidebar. The close button is scoped to the tab; the
     // Open editors list carries a second one.
-    const homeTab = view.getByRole("tab", { name: "Posts Close Posts", exact: true });
-    await homeTab.getByRole("button", { name: "Close Posts" }).click();
+    const homeTab = view.getByRole("tab", { name: "Chats Close Chats", exact: true });
+    await homeTab.getByRole("button", { name: "Close Chats" }).click();
     await expect(homeTab).toHaveCount(0);
     await expect(page.getByTestId("chats-personal-feed")).toHaveCount(0);
-    await page.getByTestId("chats-feed-link").click();
+    await (await openChatsView(page)).getByTestId("chats-feed-link").click();
     await expect(homeTab).toBeVisible();
     await expect(card).toBeVisible();
     await expect(pill).toHaveAttribute("aria-pressed", "true");

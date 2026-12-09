@@ -6,6 +6,7 @@ import { deferred } from "../testing/deferred";
 import { CollectionHistoryPanel, type CollectionHistoryPanelProps } from "./CollectionHistoryPanel";
 import { useState } from "react";
 import { useCollectionHistoryUndo } from "./useCollectionHistoryUndo";
+import { SidePanelHidden } from "./collections/sidePanelHidden";
 
 const datasetId = "00000000-0000-4000-8000-000000000001";
 const entry = (revision: number) => ({
@@ -79,6 +80,40 @@ function HistoryOwner(
 }
 afterEach(cleanup);
 describe("CollectionHistoryPanel", () => {
+  it("keeps the page it shows and the change opened in it out of sight while its page hides the side panel", async () => {
+    const onLoad = vi.fn(async () => ({
+      datasetId,
+      headRevision: 3,
+      entries: [{ ...entry(3), undo: reversal }],
+      nextBeforeRevision: null,
+    }));
+    const props = {
+      workspaceId: "a",
+      datasetId,
+      name: "Fundraiser",
+      onLoad,
+      onUndo: vi.fn(),
+      onClose: vi.fn(),
+      onError: vi.fn(),
+    };
+    const shown = (hidden: boolean) => (
+      <SidePanelHidden.Provider value={hidden}>
+        <HistoryOwner {...props} />
+      </SidePanelHidden.Provider>
+    );
+    const view = render(shown(false));
+    fireEvent.click(await screen.findByText("submit"));
+    const undo = screen.getByRole("button", { name: "Undo edit" });
+    const panel = screen.getByTestId("collection-history-panel");
+    view.rerender(shown(true));
+    expect(panel.hidden).toBe(true);
+    expect(screen.queryByRole("button", { name: "Undo edit" })).toBeNull();
+    view.rerender(shown(false));
+    expect(screen.getByTestId("collection-history-panel")).toBe(panel);
+    expect(panel.hidden).toBe(false);
+    expect(screen.getByRole("button", { name: "Undo edit" })).toBe(undo);
+    expect(onLoad).toHaveBeenCalledOnce();
+  });
   it("names who made each change, and reloads when names arrive", async () => {
     let namesChanged: ((event: { workspaceId: string }) => void) | undefined;
     window.dohcDesktop = {

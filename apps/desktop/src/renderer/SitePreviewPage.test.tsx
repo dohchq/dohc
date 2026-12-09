@@ -556,7 +556,10 @@ describe("SitePreviewPage", () => {
         workspaceId="ws-sites"
         siteRoot="report"
         sharedView
+        onShowSource={vi.fn()}
+        onOpenSourceBeside={vi.fn()}
         onShareSite={onShareSite}
+        shareUrl="https://share.example/s/secret"
       />,
     );
 
@@ -569,12 +572,20 @@ describe("SitePreviewPage", () => {
       holderId: expect.any(String),
       restart: false,
     });
-    await userEvent.click(screen.getByTestId("site-preview-options"));
-    expect(screen.getByTestId("site-preview-static")).toBeTruthy();
+    expect(screen.queryByTestId("site-preview-options")).toBeNull();
     expect(screen.queryByTestId("site-preview-dev")).toBeNull();
     expect(screen.queryByTestId("site-preview-build")).toBeNull();
     expect(screen.queryByTestId("site-preview-share")).toBeNull();
+    expect(screen.queryByTestId("site-preview-copy-share-link")).toBeNull();
     expect(screen.queryByTestId("site-preview-review")).toBeNull();
+    expect(screen.queryByTestId("app-view-review")).toBeNull();
+    expect(screen.queryByTestId("app-view-data")).toBeNull();
+    expect(screen.queryByTestId("app-view-share")).toBeNull();
+    expect(screen.queryByTestId("site-preview-open-source-beside")).toBeNull();
+    expect(screen.queryByTestId("site-preview-show-source")).toBeNull();
+    expect(screen.queryByTestId("app-view-inspector-toggle")).toBeNull();
+    expect(screen.getByTestId("site-preview-reload")).toBeTruthy();
+    expect(screen.getByTestId("site-preview-open-external")).toBeTruthy();
   });
 
   it("refreshes the site manifest before preparing a share", async () => {
@@ -717,11 +728,15 @@ describe("SitePreviewPage", () => {
     const view = render(<SitePreviewPage workspaceId="ws-sites" siteRoot="report" />);
 
     await screen.findByTestId("site-preview-frame");
-    await user.click(screen.getByText("Logs"));
+    await user.click(screen.getByTestId("site-preview-options"));
+    await user.click(screen.getByTestId("site-preview-logs-toggle"));
     await waitFor(() => expect(bridgeMock.getSitePreviewLogs).toHaveBeenCalledTimes(1));
 
     view.rerender(<SitePreviewPage workspaceId="ws-sites" siteRoot="replacement" />);
     await screen.findByText("Replacement");
+    await screen.findByTestId("site-preview-frame");
+    await user.click(screen.getByTestId("site-preview-options"));
+    await user.click(screen.getByTestId("site-preview-logs-toggle"));
     await screen.findByText(/replacement ready/);
 
     await act(async () => {
@@ -957,11 +972,13 @@ describe("SitePreviewPage", () => {
       ),
     ).toBeTruthy();
     expect(screen.queryByTestId("site-preview-frame")).toBeNull();
-    // Disabled, not hidden, so nothing in the toolbar moves.
-    expect((screen.getByTestId("site-preview-reload") as HTMLButtonElement).disabled).toBe(true);
+    // Disabled, not hidden, so nothing in the toolbar moves; Stop is also surfaced inline.
     expect((screen.getByTestId("site-preview-open-external") as HTMLButtonElement).disabled).toBe(
       true,
     );
+    expect(screen.getByTestId("site-preview-inline-stop")).toBeTruthy();
+    await userEvent.click(screen.getByTestId("site-preview-options"));
+    expect(screen.getByTestId("site-preview-reload").getAttribute("aria-disabled")).toBe("true");
     expect(screen.getByTestId("site-preview-stop")).toBeTruthy();
   });
 
@@ -1014,6 +1031,7 @@ describe("SitePreviewPage", () => {
     const view = render(<SitePreviewPage workspaceId="ws-sites" siteRoot="report" />);
 
     await screen.findByTestId("site-preview-frame");
+    await user.click(screen.getByTestId("site-preview-options"));
     await user.click(screen.getByTestId("site-preview-stop"));
 
     bridgeMock.getSitePackage.mockResolvedValueOnce({
@@ -1237,5 +1255,346 @@ describe("SitePreviewPage", () => {
         siteRoot: "report",
       }),
     );
+  });
+
+  describe("streamlined 36px header, authority gates, and inline failure surfacing", () => {
+    it("shows the 36px owner capability app header with Approved vs Source changed · Review, Open source to the side, Data, and share controls", async () => {
+      let revision = "a".repeat(64);
+      const approvedRevision = "a".repeat(64);
+      const localListeners = new Set<(event: { workspaceId: string }) => void>();
+      const appSite: SitePackageInfo = {
+        ...site,
+        root: "weekly-goals",
+        title: "Weekly Goals",
+        entryPath: "weekly-goals/index.html",
+        sourceFiles: [
+          "weekly-goals/index.html",
+          "weekly-goals/frontend.js",
+          "weekly-goals/app.publish.json",
+        ],
+        shareManifest: noRunnableArtifact,
+      };
+      const appViewBridge = {
+        ...bridgeMock,
+        platform: "win32" as const,
+        getSitePackage: vi.fn(async () => appSite),
+        appView: vi.fn(async (request: { viewId: string }) => ({
+          kind: "opened" as const,
+          viewId: request.viewId,
+          url: "http://127.0.0.1:49200/",
+          partition: "dohc-app-view-1",
+          publicationId: "b".repeat(64),
+        })),
+        onAppViewEvent: vi.fn(() => () => undefined),
+        onLocalAppsChanged: vi.fn((listener: (event: { workspaceId: string }) => void) => {
+          localListeners.add(listener);
+          return () => {
+            localListeners.delete(listener);
+          };
+        }),
+        listRelayShareLinks: vi.fn(async () => ({ links: [] })),
+        cloudStatus: vi.fn(async () => ({ workspaceSynced: false })),
+        getUserSettings: vi.fn(async () => ({
+          settings: { apps: { sendToPhones: false } },
+        })),
+        publishOwnerApp: vi.fn(async (request: { action: string }) => {
+          if (request.action === "listLocal") {
+            return {
+              kind: "localListed" as const,
+              publications: [
+                {
+                  publicationId: "b".repeat(64),
+                  appRoot: "weekly-goals",
+                  sourceRevision: approvedRevision,
+                  approved: true,
+                  active: true,
+                  title: "Weekly Goals",
+                  createdAtMs: 1,
+                },
+              ],
+            };
+          }
+          if (request.action === "checkLocal") {
+            return {
+              kind: "localChecked" as const,
+              appRoot: "weekly-goals",
+              sourceRevision: revision,
+              sourcePaths: appSite.sourceFiles,
+            };
+          }
+          if (request.action === "listStaged") {
+            return { kind: "stagedListed" as const, stages: [] };
+          }
+          if (request.action === "list") {
+            return { kind: "listed" as const, publications: [] };
+          }
+          return { kind: "localListed" as const, publications: [] };
+        }),
+      };
+      vi.stubGlobal("dohcDesktop", appViewBridge);
+      const user = userEvent.setup();
+      const writeText = vi.fn(async () => undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+      const onOpenSourceBeside = vi.fn();
+      const onShowSource = vi.fn();
+
+      const view = render(
+        <SitePreviewPage
+          workspaceId="ws-sites"
+          siteRoot="weekly-goals"
+          onOpenSourceBeside={onOpenSourceBeside}
+          onShowSource={onShowSource}
+          onShareSite={vi.fn()}
+        />,
+      );
+
+      const header = await screen.findByTestId("site-preview-header");
+      expect(header.className).toContain("min-h-9");
+      expect(screen.getByText("Weekly Goals")).toBeTruthy();
+
+      const statusTrigger = await screen.findByTestId("app-view-review");
+      await waitFor(() => expect(statusTrigger.getAttribute("data-status")).toBe("approved"));
+      expect(statusTrigger.textContent).toContain("Approved");
+      expect(screen.queryByTestId("site-preview-share")).toBeNull();
+      expect(screen.getByTestId("app-view-share")).toBeTruthy();
+
+      // Open source to the side passes the app's real source entry path.
+      await user.click(screen.getByTestId("site-preview-open-source-beside"));
+      expect(onOpenSourceBeside).toHaveBeenCalledExactlyOnceWith("weekly-goals/index.html");
+      expect(onShowSource).not.toHaveBeenCalled();
+
+      // Data button opens the existing OwnerAppPublication dialog directly.
+      await user.click(screen.getByTestId("app-view-data"));
+      expect(await screen.findByTestId("app-publication-dialog")).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByTestId("app-publication-dialog")).toBeNull());
+
+      // Source changed switches status mark to amber "Source changed · Review" and opens review dialog.
+      revision = "c".repeat(64);
+      act(() => {
+        for (const listener of localListeners) listener({ workspaceId: "ws-sites" });
+      });
+      await waitFor(() => expect(statusTrigger.getAttribute("data-status")).toBe("changed"));
+      expect(screen.getByRole("button", { name: "Source changed · Review" })).toBe(statusTrigger);
+      await user.click(statusTrigger);
+      expect(await screen.findByTestId("app-publication-dialog")).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByTestId("app-publication-dialog")).toBeNull());
+
+      // Active authorized share URL swaps Share for Copy share link using the clipboard pattern.
+      view.rerender(
+        <SitePreviewPage
+          workspaceId="ws-sites"
+          siteRoot="weekly-goals"
+          onOpenSourceBeside={onOpenSourceBeside}
+          onShowSource={onShowSource}
+          shareUrl="https://share.example/s/live-token?app=bbbb"
+        />,
+      );
+      expect(screen.queryByTestId("app-view-share")).toBeNull();
+      await user.click(screen.getByTestId("site-preview-copy-share-link"));
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(
+        "https://share.example/s/live-token?app=bbbb",
+      );
+    });
+
+    it("falls back cleanly from Open source to the side to onShowSource when onOpenSourceBeside is absent or no source file exists", async () => {
+      const onShowSource = vi.fn();
+      const onOpenSourceBeside = vi.fn();
+      const user = userEvent.setup();
+
+      const view = render(
+        <SitePreviewPage workspaceId="ws-sites" siteRoot="report" onShowSource={onShowSource} />,
+      );
+      await screen.findByTestId("site-preview-frame");
+      await user.click(screen.getByTestId("site-preview-open-source-beside"));
+      expect(onShowSource).toHaveBeenCalledTimes(1);
+
+      // When the site has no source entry file path, fall back to onShowSource instead of calling onOpenSourceBeside.
+      bridgeMock.getSitePackage.mockResolvedValueOnce({
+        ...site,
+        root: "empty-app",
+        title: "Empty App",
+        entryPath: null,
+        packagePath: null,
+        configPath: null,
+        sourceFiles: [],
+        shareManifest: noRunnableArtifact,
+      });
+      view.rerender(
+        <SitePreviewPage
+          workspaceId="ws-sites"
+          siteRoot="empty-app"
+          onOpenSourceBeside={onOpenSourceBeside}
+          onShowSource={onShowSource}
+        />,
+      );
+      await screen.findByText("Empty App");
+      await user.click(screen.getByTestId("site-preview-open-source-beside"));
+      expect(onOpenSourceBeside).not.toHaveBeenCalled();
+      expect(onShowSource).toHaveBeenCalledTimes(2);
+    });
+
+    it("exposes zero owner-only controls for a mounted received-share App inside an owned workspace", async () => {
+      const mountedShareSite: SitePackageInfo = {
+        ...site,
+        root: "shared/report",
+        title: "Mounted Shared Report",
+        kind: "package",
+        entryPath: "shared/report/index.html",
+        packagePath: "shared/report/package.json",
+        scripts: { dev: "vite", build: "vite build" },
+        buildOutputs: ["dist"],
+        sourceFiles: [
+          "shared/report/index.html",
+          "shared/report/dist/index.html",
+          "shared/report/package.json",
+          "shared/report/app.publish.json",
+        ],
+        shareManifest: readyShare("shared/report/dist/index.html"),
+        authority: { kind: "share", mountRoot: "shared/report" },
+      };
+      bridgeMock.getSitePackage.mockResolvedValueOnce(mountedShareSite);
+      bridgeMock.startSitePreview.mockResolvedValueOnce({
+        siteRoot: "shared/report",
+        mode: "static",
+        url: "http://127.0.0.1:49177/",
+        logs: [],
+        exited: false,
+        generation: 1,
+      });
+
+      render(
+        <SitePreviewPage
+          workspaceId="ws-sites"
+          siteRoot="shared/report"
+          sharedView={false}
+          onOpenSourceBeside={vi.fn()}
+          onShowSource={vi.fn()}
+          onShareSite={vi.fn()}
+          shareUrl="https://share.example/s/must-never-show"
+        />,
+      );
+
+      await screen.findByTestId("site-preview-frame");
+      expect(screen.getByTestId("site-preview-shared-label").textContent).toBe("Shared");
+      expect(bridgeMock.startSitePreview).toHaveBeenCalledWith(
+        expect.objectContaining({ siteRoot: "shared/report", mode: "static" }),
+      );
+      expect(screen.queryByTestId("app-view-review")).toBeNull();
+      expect(screen.queryByTestId("site-preview-review")).toBeNull();
+      expect(screen.queryByTestId("app-view-data")).toBeNull();
+      expect(screen.queryByTestId("app-view-share")).toBeNull();
+      expect(screen.queryByTestId("site-preview-share")).toBeNull();
+      expect(screen.queryByTestId("site-preview-copy-share-link")).toBeNull();
+      expect(screen.queryByTestId("site-preview-open-source-beside")).toBeNull();
+      expect(screen.queryByTestId("site-preview-show-source")).toBeNull();
+      expect(screen.queryByTestId("app-view-inspector-toggle")).toBeNull();
+      expect(screen.queryByTestId("site-preview-options")).toBeNull();
+      expect(screen.getByTestId("site-preview-reload")).toBeTruthy();
+      expect(screen.getByTestId("site-preview-open-external")).toBeTruthy();
+    });
+
+    it("houses mode switcher, Reload, Stop, and Logs inside the Preview popover, supports keyboard reload, and auto-surfaces crash and start-failure controls inline", async () => {
+      const exitedLogs = deferred<GetSitePreviewLogsResult>();
+      const devSite: SitePackageInfo = {
+        ...site,
+        kind: "package",
+        packagePath: "report/package.json",
+        scripts: { dev: "vite", build: "vite build" },
+      };
+      bridgeMock.getSitePackage.mockResolvedValue(devSite);
+      bridgeMock.startSitePreview
+        .mockResolvedValueOnce({
+          siteRoot: "report",
+          mode: "dev",
+          url: "http://127.0.0.1:49152/",
+          logs: [{ stream: "stdout", text: "dev ready", at: 1 }],
+          exited: false,
+          generation: 1,
+        })
+        .mockRejectedValueOnce(new Error("port busy"))
+        .mockResolvedValueOnce({
+          siteRoot: "report",
+          mode: "dev",
+          url: "http://127.0.0.1:49155/",
+          logs: [{ stream: "stdout", text: "recovered", at: 3 }],
+          exited: false,
+          generation: 2,
+        });
+      bridgeMock.getSitePreviewLogs
+        .mockResolvedValueOnce({
+          logs: [{ stream: "stdout", text: "dev ready", at: 1 }],
+          exited: false,
+        })
+        .mockReturnValueOnce(exitedLogs.promise)
+        .mockResolvedValue({
+          logs: [{ stream: "stdout", text: "recovered", at: 3 }],
+          exited: false,
+        });
+      const user = userEvent.setup();
+
+      render(<SitePreviewPage workspaceId="ws-sites" siteRoot="report" focused />);
+
+      const frame = await screen.findByTestId("site-preview-frame");
+      // Active mode indicator on the compact Preview popover trigger; logs hidden until opened.
+      expect(screen.getByTestId("site-preview-active-mode").textContent).toBe("Dev");
+      expect(screen.queryByTestId("site-preview-stop")).toBeNull();
+      expect(screen.queryByTestId("site-preview-logs")).toBeNull();
+
+      // Keyboard shortcut (F5) reloads the loopback preview iframe even with popover closed.
+      const beforeReload = frame.getAttribute("src");
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "F5", bubbles: true }));
+      });
+      await waitFor(() =>
+        expect(screen.getByTestId("site-preview-frame").getAttribute("src")).not.toBe(beforeReload),
+      );
+
+      // Opening the Preview popover reveals modes, Reload, Stop, and Logs toggle.
+      await user.click(screen.getByTestId("site-preview-options"));
+      expect(screen.getByTestId("site-preview-dev")).toBeTruthy();
+      expect(screen.getByTestId("site-preview-build")).toBeTruthy();
+      expect(screen.getByTestId("site-preview-static")).toBeTruthy();
+      expect(screen.getByTestId("site-preview-reload")).toBeTruthy();
+      expect(screen.getByTestId("site-preview-stop")).toBeTruthy();
+      expect(screen.getByTestId("site-preview-logs-toggle")).toBeTruthy();
+      await user.keyboard("{Escape}");
+
+      // Dev server crash auto-surfaces inline failure bar (Restart + Logs) and expanded logs outside popover.
+      await act(async () => {
+        exitedLogs.resolve({
+          logs: [
+            { stream: "stdout", text: "dev ready", at: 1 },
+            { stream: "stderr", text: "crash: EADDRINUSE", at: 2 },
+          ],
+          exited: true,
+        });
+        await exitedLogs.promise;
+      });
+
+      const failureBar = await screen.findByTestId("site-preview-failure-bar");
+      expect(failureBar.textContent).toContain("Dev server exited.");
+      expect(screen.getByTestId("site-preview-inline-restart")).toBeTruthy();
+      expect(screen.getByTestId("site-preview-inline-logs")).toBeTruthy();
+      expect(screen.getByTestId("site-preview-logs")).toBeTruthy();
+      expect(screen.getByText(/crash: EADDRINUSE/)).toBeTruthy();
+
+      // Clicking inline Restart when start fails auto-surfaces error banner with inline Restart outside popover.
+      await user.click(screen.getByTestId("site-preview-inline-restart"));
+      const errorBanner = await screen.findByTestId("site-preview-error");
+      expect(errorBanner.textContent).toContain("port busy");
+      expect(screen.getByTestId("site-preview-inline-restart")).toBeTruthy();
+
+      // Clicking inline Restart again recovers the preview cleanly.
+      await user.click(screen.getByTestId("site-preview-inline-restart"));
+      await screen.findByTestId("site-preview-frame");
+      expect(screen.queryByTestId("site-preview-failure-bar")).toBeNull();
+      expect(screen.queryByTestId("site-preview-error")).toBeNull();
+      bridgeMock.getSitePackage.mockResolvedValue(site);
+    });
   });
 });

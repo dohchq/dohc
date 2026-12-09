@@ -1,4 +1,4 @@
-import { activityPin, editorTabTestId, settingsNavPin } from "../src/testPins";
+import { editorTabTestId, settingsNavPin } from "../src/testPins";
 import type { LiveAuthorSnapshot } from "@dohc/live-session-contract/live-authorship";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -42,6 +42,7 @@ import {
   waitForWorkspaceFile,
   writeWorkspaceFiles,
   type TempWorkspace,
+  openSettings,
 } from "./helpers/workspace";
 
 // One live document, start to finish, on a self-hosted server: real accounts,
@@ -191,8 +192,6 @@ function settlementState(temp: TempWorkspace) {
 }
 
 async function openDocument(page: Page, path = PATH): Promise<void> {
-  const explorer = page.getByTestId(activityPin("explorer"));
-  if ((await explorer.getAttribute("aria-current")) !== "page") await explorer.click();
   await revealExplorerPath(page, path);
   await explorerRow(page, path).click();
   // The engine session is live once the local editor's Edit toggle is gone.
@@ -250,7 +249,7 @@ async function connectAndSync(
   account: { email: string; password: string; name: string },
 ) {
   const opened = await openWorkspaceFromFirstRun(owner.page, temp);
-  await owner.page.getByTestId(activityPin("settings")).click();
+  await openSettings(owner.page);
   await owner.page.getByTestId(settingsNavPin("cloud")).click();
   await owner.page.getByTestId("settings-cloud-connect").click();
   await expect(owner.page.getByTestId("cloud-sync-panel")).toBeVisible();

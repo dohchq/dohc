@@ -38,6 +38,9 @@ export function createNotVersionedMarks(): NotVersionedPaths & {
 export const NOT_VERSIONED = "Not versioned";
 export const NOT_VERSIONED_TITLE =
   "Main and every version have the same copy, so changing it here changes it in Main too.";
+// An App or Collection folder that holds such files.
+export const NOT_VERSIONED_INSIDE_TITLE =
+  "Holds files that are not versioned. Main and every version have the same copy, so changing them here changes them in Main too.";
 
 const NONE: NotVersionedPaths = {
   subscribe: () => () => undefined,
@@ -46,9 +49,12 @@ const NONE: NotVersionedPaths = {
 };
 export const NotVersionedMarks = createContext<NotVersionedPaths>(NONE);
 
-export function useNotVersionedMark(path: string, file: boolean): boolean {
+// `rollup` marks a folder when any file inside it is marked.
+export function useNotVersionedMark(path: string, file: boolean, rollup = false): boolean {
   const marks = useContext(NotVersionedMarks);
-  return useSyncExternalStore(marks.subscribe, () => file && marks.has(path));
+  return useSyncExternalStore(marks.subscribe, () =>
+    file ? marks.has(path) : rollup && marks.under([path]).length > 0,
+  );
 }
 
 // The question before a rename, move or delete, in a version, reaches files

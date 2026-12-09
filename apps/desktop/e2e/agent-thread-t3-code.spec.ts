@@ -1,4 +1,4 @@
-import { activityPin, desktopPins, settingsNavPin, settingsSectionPin } from "../src/testPins";
+import { desktopPins, settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { expect, test, type Page } from "@playwright/test";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -15,6 +15,7 @@ import {
   openWorkspaceFromFirstRun,
   seedWorkspaceManifest,
   trustOpenWorkspace,
+  openSettings,
 } from "./helpers/workspace";
 
 // A person connects a thread they have in T3 Code as an agent, then sends it
@@ -182,7 +183,7 @@ test("connects a T3 Code thread as an agent and forwards a chat message to it", 
     await openWorkspaceFromFirstRun(page, temp);
     await trustOpenWorkspace(desktop);
 
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("agents")).click();
     const dialog = page.getByTestId(desktopPins.settingsDialog);
     const section = page.getByTestId(settingsSectionPin("agents"));
@@ -414,7 +415,7 @@ test("connects a T3 Code thread as an agent and forwards a chat message to it", 
     expect(sends()).toHaveLength(3);
 
     // The person points the agent at another thread, from the agent's page.
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("agents")).click();
     await expect(section).toBeVisible();
     if ((await agentPage.count()) === 0) await row.click();
@@ -451,7 +452,7 @@ test("connects a T3 Code thread as an agent and forwards a chat message to it", 
     // The person turns this workspace off for the agent. Its thread is not
     // offered there, and a message written then is not forwarded.
     const openAgentPage = async () => {
-      await page.getByTestId(activityPin("settings")).click();
+      await openSettings(page);
       await page.getByTestId(settingsNavPin("agents")).click();
       await expect(section).toBeVisible();
       if ((await agentPage.count()) === 0) await row.click();

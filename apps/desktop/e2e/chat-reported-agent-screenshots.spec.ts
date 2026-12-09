@@ -5,7 +5,6 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { activityPin } from "../src/testPins";
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
 import { installFakeAgentTools, seedNova } from "./helpers/agentTools";
 import { waitForVisibleAnimations } from "./helpers/animations";
@@ -17,6 +16,7 @@ import {
   seedWorkspaceManifest,
   trustOpenWorkspace,
   type TempWorkspace,
+  openChatsView,
 } from "./helpers/workspace";
 
 const SHOT_DIR = process.env.UI_AUDIT_SHOT_DIR ?? "";
@@ -210,8 +210,7 @@ test("@ui-audit reported agents in feeds, replies, and run details", async () =>
     const main = page.locator("main");
     await openWorkspaceFromFirstRun(page, temp);
     await trustOpenWorkspace(desktop);
-    await page.getByTestId(activityPin("chats")).click();
-    await expect(page.getByTestId("chats-view")).toBeVisible();
+    await openChatsView(page);
     await expect(page.getByTestId("chats-my-agent")).toHaveCount(1);
     await page.getByTestId("chats-new-channel").click();
     await page.getByTestId("chats-new-channel-name").fill(GROUP);
@@ -358,7 +357,11 @@ test("@ui-audit reported agents in feeds, replies, and run details", async () =>
     await shoot(page, "reported-agent-g-long-run-details");
     await page.keyboard.press("Escape");
 
-    await page.locator('[data-testid="chats-my-agent"][data-agent-id="default"]').click();
+    await (
+      await openChatsView(page)
+    )
+      .locator('[data-testid="chats-my-agent"][data-agent-id="default"]')
+      .click();
     await expect(main.getByTestId("chats-channel-title")).toHaveText("Nova");
     await main.getByTestId("chats-lane-composer").fill("audit-panel-report");
     await main.getByTestId("chats-lane-composer").press("Enter");

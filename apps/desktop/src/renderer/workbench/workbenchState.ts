@@ -1,6 +1,6 @@
-// Pure workbench model: activity-bar view, side-panel visibility
-// and width, open editor tabs, and the right-hand About rail. Pure like
-// window/windowState.ts so every transition and the persistence round-trip
+// Pure workbench model: sidebar view (explorer, search, chats, history, or sharing),
+// side-panel visibility and width, open editor tabs, and the right-hand About rail. Pure
+// like window/windowState.ts so every transition and the persistence round-trip
 // are unit-tested without Electron. `dirty` is runtime-only (derived from the
 // editor's save state) and never lives here or on disk.
 
@@ -9,107 +9,16 @@ import { parseDatasetPath } from "@dohc/security-contract/dataset";
 import { isDirectId } from "@dohc/security-contract/direct-messages";
 import { fileDisplayName, type FileDisplayKind } from "@dohc/workspace-contracts/kinds";
 import type { WorkspaceUiState } from "../../ipc/bridgeContract";
-import type { SidebarSettings } from "../../settings/userSettings";
 import type { ObjectKind } from "../ui/KindGlyph";
 
-export const VIEW_IDS = ["explorer", "chats", "search", "graph", "history"] as const;
+// What the left sidebar shows: the workspace tree, search, chats, history, or sharing.
+export const VIEW_IDS = ["explorer", "search", "chats", "history", "sharing"] as const;
 export type ViewId = (typeof VIEW_IDS)[number];
-
-// An app pinned to the sidebar, named by its folder, percent-encoded like
-// every path in a view or tab id.
-export const APP_VIEW_ID_PREFIX = "app-view:";
-export type AppViewId = `${typeof APP_VIEW_ID_PREFIX}${string}`;
-// Sharing sits at the foot of the rail, so the person cannot hide or reorder it.
-export const SHARING_VIEW_ID = "sharing";
-export type ActivityViewId = ViewId | AppViewId | typeof SHARING_VIEW_ID;
-
-export function appViewId(appRoot: string): AppViewId {
-  return `${APP_VIEW_ID_PREFIX}${encodeURIComponent(appRoot)}`;
-}
-
-export function parseAppViewId(value: string): string | null {
-  if (!value.startsWith(APP_VIEW_ID_PREFIX)) return null;
-  try {
-    const appRoot = decodeURIComponent(value.slice(APP_VIEW_ID_PREFIX.length));
-    return appRoot.length > 0 ? appRoot : null;
-  } catch {
-    return null;
-  }
-}
-
-/** dohc's own views the sidebar shows, in the person's order. */
-export function sidebarViews(sidebar: Pick<SidebarSettings, "order" | "hidden">): ViewId[] {
-  return [...new Set([...sidebar.order, ...VIEW_IDS])].filter(
-    (view) => !sidebar.hidden.includes(view),
-  );
-}
 
 export function isViewId(value: unknown): value is ViewId {
   return typeof value === "string" && (VIEW_IDS as readonly string[]).includes(value);
 }
 
-function isActivityViewId(value: unknown): value is ActivityViewId {
-  if (typeof value !== "string") return false;
-  return isViewId(value) || value === SHARING_VIEW_ID || parseAppViewId(value) !== null;
-}
-
-/**
- * Whether the sidebar shows the selected view. `rail` is every view the
- * sidebar shows, in its order.
- */
-export function isActiveViewShown(
-  activeView: ActivityViewId,
-  rail: readonly ActivityViewId[],
-): boolean {
-  return rail.includes(activeView);
-}
-
-/**
- * Moves the selection off a view the person just took off the rail: one of
- * dohc's views they hid, or an app they unpinned. The first view on the rail
- * takes its place, and with none the side panel closes. A view that a link or
- * command opens stays open even when the rail hides it; only a change to the
- * rail runs this.
- */
-export function keepActiveViewShown(
-  state: WorkbenchState,
-  rail: readonly ActivityViewId[],
-): WorkbenchState {
-  if (isActiveViewShown(state.activeView, rail)) return state;
-  const [first] = rail;
-  if (first !== undefined) return { ...state, activeView: first };
-  return state.sidebarVisible ? { ...state, sidebarVisible: false } : state;
-}
-
-/**
- * Moves the selection only when the rail change removed the selected entry
- * itself: the person hid the selected view or unpinned the selected app.
- * Hiding another view, reordering, or pinning leaves it alone, and so does a
- * change while a view the rail never showed is open.
- */
-export function keepActiveViewAfterRailChange(
-  state: WorkbenchState,
-  previousRail: readonly ActivityViewId[],
-  rail: readonly ActivityViewId[],
-): WorkbenchState {
-  return previousRail.includes(state.activeView) && !rail.includes(state.activeView)
-    ? keepActiveViewShown(state, rail)
-    : state;
-}
-
-/**
- * Opens or closes the side panel. Opening shows the selected view when the
- * rail shows it, and otherwise the first view on the rail; with an empty
- * rail nothing opens.
- */
-export function toggleSidebarOnRail(
-  state: WorkbenchState,
-  rail: readonly ActivityViewId[],
-): WorkbenchState {
-  if (state.sidebarVisible) return { ...state, sidebarVisible: false };
-  const opened = keepActiveViewShown({ ...state, sidebarVisible: true }, rail);
-  return opened.sidebarVisible ? opened : state;
-}
 // Reserved for dohc's own tabs. A workspace file path is never spelled this
 // way, so a persisted tab carrying it is always one of the kinds below.
 const INTERNAL_TAB_SCHEME = "tab://";
@@ -467,14 +376,8 @@ export interface EditorGroup {
   size: number;
 }
 
-export const EXPLORER_MODES = ["home", "files"] as const;
-export type ExplorerMode = (typeof EXPLORER_MODES)[number];
-
-export const COLLECTIONS_GROUP_BY = ["none", "app"] as const;
-export type CollectionsGroupBy = (typeof COLLECTIONS_GROUP_BY)[number];
-
 export interface WorkbenchState {
-  activeView: ActivityViewId;
+  activeView: ViewId;
   sidebarVisible: boolean;
   sidebarWidth: number;
   // Editor groups appear in horizontal visual order. A path can be open once
@@ -485,10 +388,6 @@ export interface WorkbenchState {
   // resizable, hidden by default). Independent of the left panel entirely.
   aboutVisible: boolean;
   aboutWidth: number;
-  // Max height of the explorer's Open Editors list (VS Code-style resizable
-  // section): the list caps here and scrolls internally; shorter lists shrink
-  // to fit.
-  openEditorsHeight: number;
   // Explorer state, persisted with the rest: which folders are
   // expanded and which paths are pinned to the favorites section.
   expandedFolders: string[];
@@ -496,10 +395,6 @@ export interface WorkbenchState {
   // Recently opened files, most recent first, capped — boosts
   // quick-open ranking. Persisted with the rest of the ui-state.
   recentFiles: string[];
-  // The Explorer's view: Home groups the workspace by kind, Files is the
-  // folder tree. Saved per workspace with the rest of the ui-state.
-  explorerMode: ExplorerMode;
-  collectionsGroupBy: CollectionsGroupBy;
   // Which view each collection tab shows, keyed by the collection's folder
   // path. Per-user local state: closing the tab or
   // restarting the app must not reset the open view.
@@ -535,12 +430,6 @@ export const ABOUT_DEFAULT_WIDTH = 320;
 export const RECORD_PANEL_MIN_WIDTH = 320;
 export const RECORD_PANEL_MAX_WIDTH = 960;
 export const RECORD_PANEL_DEFAULT_WIDTH = 380;
-// Open-editors rows are 28px (h-7). The default shows 4.5 rows — the half row
-// at the cutoff signals there is more to scroll; the min keeps two rows
-// grabbable and the max is generous (tall portrait monitors) like the rails.
-export const OPEN_EDITORS_MIN_HEIGHT = 56;
-export const OPEN_EDITORS_MAX_HEIGHT = 2400;
-export const OPEN_EDITORS_DEFAULT_HEIGHT = 126;
 // Bounds the persisted payload (and the tab strip) — not a UX target.
 export const MAX_OPEN_TABS = 100;
 // The global tab cap bounds non-empty groups. The model can retain one extra
@@ -572,12 +461,9 @@ export function defaultWorkbenchState(): WorkbenchState {
     activeEditorGroup: DEFAULT_EDITOR_GROUP_ID,
     aboutVisible: false,
     aboutWidth: ABOUT_DEFAULT_WIDTH,
-    openEditorsHeight: OPEN_EDITORS_DEFAULT_HEIGHT,
     expandedFolders: [],
     pinned: [],
     recentFiles: [],
-    explorerMode: "home",
-    collectionsGroupBy: "app",
     collectionViews: {},
     openRecords: {},
     recordPanelWidth: RECORD_PANEL_DEFAULT_WIDTH,
@@ -598,11 +484,6 @@ export function clampAboutWidth(width: number): number {
 export function clampRecordPanelWidth(width: number): number {
   if (!Number.isFinite(width)) return RECORD_PANEL_DEFAULT_WIDTH;
   return Math.min(RECORD_PANEL_MAX_WIDTH, Math.max(RECORD_PANEL_MIN_WIDTH, Math.round(width)));
-}
-
-export function clampOpenEditorsHeight(height: number): number {
-  if (!Number.isFinite(height)) return OPEN_EDITORS_DEFAULT_HEIGHT;
-  return Math.min(OPEN_EDITORS_MAX_HEIGHT, Math.max(OPEN_EDITORS_MIN_HEIGHT, Math.round(height)));
 }
 
 export function activeGroup(state: WorkbenchState): EditorGroup {
@@ -835,6 +716,87 @@ export function openTabToRight(
       { id: newGroupId, tabs: [{ path }], activeTab: path, size },
     ),
   };
+}
+
+/**
+ * Opens `path` in the group right of `sourceGroupId` (the focused group by
+ * default) and focuses it there, so the source keeps showing its own tab.
+ * With no group to the right, `newGroupId` splits the source. A site or chat
+ * is open once in the workbench, so it moves there from the group that held it.
+ */
+export function openTabBeside(
+  state: WorkbenchState,
+  path: string,
+  newGroupId: string,
+  sourceGroupId: string = state.activeEditorGroup,
+  focus: "target" | "preserve" = "target",
+): WorkbenchState {
+  const parsed = parseTab(path);
+  const singletonPath = singletonTabIdentity(parsed);
+  if (TAB_KINDS[parsed.kind].singleton && singletonPath === null) return state;
+  const openedPath = singletonPath ?? path;
+  const index = state.editorGroups.findIndex((group) => group.id === sourceGroupId);
+  if (index === -1) return state;
+  let next = state;
+  let targetId = state.editorGroups[index + 1]?.id;
+  if (targetId === undefined) {
+    if (
+      state.editorGroups.length >= MAX_EDITOR_GROUPS ||
+      newGroupId.length === 0 ||
+      newGroupId.length > MAX_EDITOR_GROUP_ID_CHARS ||
+      state.editorGroups.some((group) => group.id === newGroupId)
+    )
+      return state;
+    const source = state.editorGroups[index]!;
+    const size = source.size / 2;
+    next = {
+      ...state,
+      editorGroups: state.editorGroups.toSpliced(
+        index,
+        1,
+        { ...source, size },
+        { id: newGroupId, tabs: [], activeTab: null, size },
+      ),
+    };
+    targetId = newGroupId;
+  }
+  if (singletonPath !== null) {
+    const holder = next.editorGroups.find(
+      (group) =>
+        group.id !== targetId &&
+        group.tabs.some((tab) => singletonTabIdentity(parseTab(tab.path)) === singletonPath),
+    );
+    const held = holder?.tabs.find(
+      (tab) => singletonTabIdentity(parseTab(tab.path)) === singletonPath,
+    );
+    if (holder && held) {
+      next = replaceGroup(
+        next,
+        holder.id,
+        (group) => detachTabFromGroup(group, held.path)?.group ?? group,
+      );
+    }
+  }
+  if (!findTabInGroup(next, targetId, openedPath)) {
+    if (allTabs(next).length >= MAX_OPEN_TABS) {
+      const evicted = evictFirstInactiveTab(next);
+      if (!evicted) return state;
+      next = evicted;
+    }
+    next = replaceGroup(next, targetId, (group) => ({
+      ...group,
+      tabs: [...group.tabs, { path: openedPath }],
+    }));
+  }
+  if (focus === "preserve") {
+    return replaceGroup(next, targetId, (group) =>
+      group.activeTab !== null ? group : { ...group, activeTab: openedPath },
+    );
+  }
+  next = replaceGroup(next, targetId, (group) =>
+    group.activeTab === openedPath ? group : { ...group, activeTab: openedPath },
+  );
+  return next.activeEditorGroup === targetId ? next : { ...next, activeEditorGroup: targetId };
 }
 
 // Open or reactivate a tab in the requested group, or in the focused group.
@@ -1251,7 +1213,7 @@ export function closeEditorGroup(state: WorkbenchState, groupId: string): Workbe
 
 // Selecting the already-active view toggles the panel (the old explicit
 // collapse button); any other view switches and reveals the panel.
-export function setView(state: WorkbenchState, view: ActivityViewId): WorkbenchState {
+export function setView(state: WorkbenchState, view: ViewId): WorkbenchState {
   if (view === state.activeView) {
     return { ...state, sidebarVisible: !state.sidebarVisible };
   }
@@ -1260,7 +1222,7 @@ export function setView(state: WorkbenchState, view: ActivityViewId): WorkbenchS
 
 // A command that names a view shows it and never hides it; only the rail's
 // own button toggles.
-export function showView(state: WorkbenchState, view: ActivityViewId): WorkbenchState {
+export function showView(state: WorkbenchState, view: ViewId): WorkbenchState {
   return state.activeView === view && state.sidebarVisible
     ? state
     : { ...state, activeView: view, sidebarVisible: true };
@@ -1333,25 +1295,9 @@ export function setSidebarWidth(state: WorkbenchState, width: number): Workbench
   return clamped === state.sidebarWidth ? state : { ...state, sidebarWidth: clamped };
 }
 
-export function setExplorerMode(state: WorkbenchState, mode: ExplorerMode): WorkbenchState {
-  return mode === state.explorerMode ? state : { ...state, explorerMode: mode };
-}
-
-export function setCollectionsGroupBy(
-  state: WorkbenchState,
-  collectionsGroupBy: CollectionsGroupBy,
-): WorkbenchState {
-  return collectionsGroupBy === state.collectionsGroupBy ? state : { ...state, collectionsGroupBy };
-}
-
 export function setAboutWidth(state: WorkbenchState, width: number): WorkbenchState {
   const clamped = clampAboutWidth(width);
   return clamped === state.aboutWidth ? state : { ...state, aboutWidth: clamped };
-}
-
-export function setOpenEditorsHeight(state: WorkbenchState, height: number): WorkbenchState {
-  const clamped = clampOpenEditorsHeight(height);
-  return clamped === state.openEditorsHeight ? state : { ...state, openEditorsHeight: clamped };
 }
 
 // Capped append: at the bound the oldest entry gives way (openTab precedent)
@@ -1634,12 +1580,9 @@ export function serializeUiState(state: WorkbenchState): WorkspaceUiState {
     activeEditorGroup: state.activeEditorGroup,
     aboutVisible: state.aboutVisible,
     aboutWidth: clampAboutWidth(state.aboutWidth),
-    openEditorsHeight: clampOpenEditorsHeight(state.openEditorsHeight),
     expandedFolders: state.expandedFolders,
     pinned: state.pinned,
     recentFiles: state.recentFiles,
-    explorerMode: state.explorerMode,
-    collectionsGroupBy: state.collectionsGroupBy,
     collectionViews: state.collectionViews,
     openRecords: state.openRecords,
     recordPanelWidth: clampRecordPanelWidth(state.recordPanelWidth),
@@ -1790,10 +1733,10 @@ export function parseUiState(raw: unknown): WorkbenchState {
   // width and the rest of the file restores as saved.
   const rawAboutVisible = own("aboutVisible");
   const rawAboutWidth = own("aboutWidth");
-  const rawOpenEditorsHeight = own("openEditorsHeight");
   const rawRecordPanelWidth = own("recordPanelWidth");
   const parsed: Omit<WorkbenchState, "directNames"> = {
-    activeView: isActivityViewId(rawView) ? rawView : defaults.activeView,
+    // Retired sidebar views (graph, app-view:*) fall back to Files.
+    activeView: isViewId(rawView) ? rawView : defaults.activeView,
     sidebarVisible:
       typeof rawSidebarVisible === "boolean" ? rawSidebarVisible : defaults.sidebarVisible,
     sidebarWidth:
@@ -1805,18 +1748,9 @@ export function parseUiState(raw: unknown): WorkbenchState {
     aboutVisible: typeof rawAboutVisible === "boolean" ? rawAboutVisible : defaults.aboutVisible,
     aboutWidth:
       typeof rawAboutWidth === "number" ? clampAboutWidth(rawAboutWidth) : defaults.aboutWidth,
-    openEditorsHeight:
-      typeof rawOpenEditorsHeight === "number"
-        ? clampOpenEditorsHeight(rawOpenEditorsHeight)
-        : defaults.openEditorsHeight,
     expandedFolders: collectPaths(own("expandedFolders"), MAX_EXPANDED_FOLDERS),
     pinned: collectPaths(own("pinned"), MAX_PINNED_PATHS),
     recentFiles: collectPaths(own("recentFiles"), MAX_RECENT_FILES),
-    explorerMode:
-      EXPLORER_MODES.find((mode) => mode === own("explorerMode")) ?? defaults.explorerMode,
-    collectionsGroupBy:
-      COLLECTIONS_GROUP_BY.find((mode) => mode === own("collectionsGroupBy")) ??
-      defaults.collectionsGroupBy,
     collectionViews: collectCollectionViews(own("collectionViews")),
     // Only a tab that restored shows its record again.
     openRecords: collectOpenRecords(

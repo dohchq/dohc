@@ -331,6 +331,29 @@ describe("SearchView", () => {
     expect(marks[1]?.className).toContain("bg-match/22 text-ink");
   });
 
+  it("leaves Search on Escape once no result is selected", async () => {
+    const onEscape = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <SearchView
+        search={searchOver(found("s1", "kyoto", ["a.md"]))}
+        onOpenResult={vi.fn()}
+        onEscape={onEscape}
+      />,
+    );
+
+    // Escape first lets go of a selected result, then leaves.
+    await user.type(screen.getByTestId("search-input"), "{ArrowDown}{Escape}");
+    expect(onEscape).toHaveBeenCalledTimes(0);
+    await user.type(screen.getByTestId("search-input"), "{Escape}");
+    expect(onEscape).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles Escape cleanly when no onEscape handler is provided", async () => {
+    render(<SearchView search={searchOver(found("s1", "kyoto", []))} onOpenResult={vi.fn()} />);
+    await userEvent.setup().type(screen.getByTestId("search-input"), "{Escape}");
+  });
+
   const files = [
     "trips/kyoto.md",
     "archive/kyoto.md",

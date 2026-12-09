@@ -1,5 +1,4 @@
 import type { PresencePeer } from "../src/renderer/collab/presenceChannel";
-import { activityPin } from "../src/testPins";
 import { expect, test, type Page } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -14,6 +13,7 @@ import {
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
+  openChatsView,
 } from "./helpers/workspace";
 import { fetchSharedChannelInfo } from "../src/workspaces/sharedChannelInfo";
 
@@ -173,8 +173,7 @@ test("owner + participant chat and co-presence converge in the real app", async 
     await openWorkspaceFromFirstRun(page, temp);
     const baseUrl = relay.baseUrl;
 
-    await page.getByTestId(activityPin("chats")).click();
-    await expect(page.getByTestId("chats-view")).toBeVisible();
+    await openChatsView(page);
 
     await page.getByTestId("chats-new-channel").click();
     await page.getByTestId("chats-new-channel-name").fill("launch");

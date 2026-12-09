@@ -19,12 +19,14 @@ export function AboutRail(props: {
   width: number;
   onWidthChange: (width: number) => void;
   children: ReactNode;
+  label?: string;
 }) {
   const panelRef = useRef<HTMLElement>(null);
   useFocusReturn(true, panelRef);
   const dragRight = useRef<number | null>(null);
   const resize = useCommitOnRelease(props.onWidthChange);
   const width = resize.previewValue ?? props.width;
+  const label = props.label ?? "About";
 
   return (
     <aside
@@ -32,7 +34,7 @@ export function AboutRail(props: {
       tabIndex={-1}
       data-focus-surface="panel"
       data-testid={desktopPins.aboutRail}
-      aria-label="About"
+      aria-label={label}
       className="relative flex shrink-0 flex-col border-l border-line bg-panel"
       style={{ width }}
     >
@@ -41,7 +43,7 @@ export function AboutRail(props: {
         role="separator"
         tabIndex={0}
         aria-orientation="vertical"
-        aria-label="Resize About"
+        aria-label={`Resize ${label}`}
         aria-valuemin={ABOUT_MIN_WIDTH}
         aria-valuemax={ABOUT_MAX_WIDTH}
         aria-valuenow={width}

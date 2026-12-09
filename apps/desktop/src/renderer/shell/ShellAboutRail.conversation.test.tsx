@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ComponentProps } from "react";
+import { useEffect, type ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccessAnswer } from "@dohc/workspace-contracts/access";
 import type { ChatLinksPage } from "@dohc/workspace-contracts/chat-links";
@@ -13,13 +13,14 @@ import { setChosenColors } from "../workbench/chosenColors";
 import { settingsWithAgent } from "../../testing/agentSettings";
 import { ReactionStoreProvider } from "../workbench/reactionStore";
 import { PendingSendsProvider } from "../workbench/pendingSends";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import {
   CHATS_TAB_PATH,
   GRAPH_TAB_PATH,
   chatTabPath,
   defaultWorkbenchState,
 } from "../workbench/workbenchState";
-import { ShellAboutRail, type AboutSearchHit } from "./ShellAboutRail";
+import { ShellAboutRail, type AboutSearchHit, type SidePaneChat } from "./ShellAboutRail";
 
 const bridgeMock = {
   getObjectAccess: vi.fn<(input: { workspaceId: string; ref: unknown }) => Promise<AccessAnswer>>(),
@@ -152,40 +153,43 @@ function publish(workspaceId: string, tabPath: string, entry: AboutConversation 
   return withdraw;
 }
 
-// The workspace shell provides the reaction store in production.
+// The workspace shell provides the session and reaction stores in production.
 function Rail(props: Partial<ComponentProps<typeof ShellAboutRail>>) {
+  const workspaceId = props.workspaceId ?? "workspace-a";
   return (
-    <ReactionStoreProvider workspaceId={props.workspaceId ?? "workspace-a"}>
-      <PendingSendsProvider workspaceId={props.workspaceId ?? "workspace-a"}>
-        <ShellAboutRail
-          wb={defaultWorkbenchState()}
-          mutateWb={() => undefined}
-          captureAvailable
-          captureDecided
-          focusedTabPath={GENERAL}
-          syncStatus={null}
-          workspaceId="workspace-a"
-          activeDocumentPath={null}
-          aboutTabOpen={false}
-          shareView={null}
-          searchChatTarget={null}
-          onSearchHitRead={() => undefined}
-          onSearchHitClosed={() => undefined}
-          openPathWithHeading={() => undefined}
-          onChatsThreadRead={() => undefined}
-          reportFailureMessage={() => undefined}
-          historyRevision={0}
-          openMoment={() => undefined}
-          openHistory={() => undefined}
-          linksRevision={0}
-          openPathAtLine={() => undefined}
-          openChatMention={() => undefined}
-          aboutNotices={notices}
-          accessContext={accessContext}
-          {...props}
-        />
-      </PendingSendsProvider>
-    </ReactionStoreProvider>
+    <WorkspaceSessionProvider workspaceId={workspaceId}>
+      <ReactionStoreProvider workspaceId={workspaceId}>
+        <PendingSendsProvider workspaceId={workspaceId}>
+          <ShellAboutRail
+            wb={defaultWorkbenchState()}
+            mutateWb={() => undefined}
+            captureAvailable
+            captureDecided
+            focusedTabPath={GENERAL}
+            syncStatus={null}
+            workspaceId="workspace-a"
+            activeDocumentPath={null}
+            aboutTabOpen={false}
+            shareView={null}
+            searchChatTarget={null}
+            onSearchHitRead={() => undefined}
+            onSearchHitClosed={() => undefined}
+            openPathWithHeading={() => undefined}
+            onChatsThreadRead={() => undefined}
+            reportFailureMessage={() => undefined}
+            historyRevision={0}
+            openMoment={() => undefined}
+            openHistory={() => undefined}
+            linksRevision={0}
+            openPathAtLine={() => undefined}
+            openChatMention={() => undefined}
+            aboutNotices={notices}
+            accessContext={accessContext}
+            {...props}
+          />
+        </PendingSendsProvider>
+      </ReactionStoreProvider>
+    </WorkspaceSessionProvider>
   );
 }
 
@@ -209,6 +213,150 @@ afterEach(() => {
 });
 
 describe("About for an open conversation", () => {
+  it("switches the side pane, unmounts the conversation for About and reopens it on request", () => {
+    const onUnmount = vi.fn();
+    function Conversation() {
+      useEffect(() => () => onUnmount(), []);
+      return <div>Live conversation</div>;
+    }
+    const chat: SidePaneChat = {
+      path: LAUNCH,
+      title: "Launch",
+      openNonce: 1,
+      onOpenInTab: vi.fn(),
+      onClose: vi.fn(),
+      renderContent: vi.fn(() => <Conversation />),
+    };
+    const mutateWb = vi.fn();
+    const { rerender } = render(<Rail sidePaneChat={chat} mutateWb={mutateWb} />);
+    const pane = screen.getByRole("complementary", { name: "Side pane" });
+    expect(within(pane).getByRole("radio", { name: "Conversation", checked: true })).toBeTruthy();
+    expect(screen.getByText("Live conversation")).toBeTruthy();
+    const resize = within(pane).getByRole("separator", { name: "Resize Side pane" });
+    fireEvent.keyDown(resize, { key: "ArrowLeft" });
+    expect(mutateWb).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(pane).getByRole("button", { name: "Open in tab" }));
+    fireEvent.click(within(pane).getByRole("button", { name: "Close conversation" }));
+    expect(chat.onOpenInTab).toHaveBeenCalledTimes(1);
+    expect(chat.onClose).toHaveBeenCalledTimes(1);
+
+    vi.mocked(chat.renderContent).mockClear();
+    fireEvent.click(within(pane).getByRole("radio", { name: "About" }));
+    expect(screen.queryByText("Live conversation")).toBeNull();
+    expect(onUnmount).toHaveBeenCalledTimes(1);
+    rerender(<Rail sidePaneChat={{ ...chat }} mutateWb={mutateWb} />);
+    expect(chat.renderContent).not.toHaveBeenCalled();
+    fireEvent.keyDown(resize, { key: "ArrowRight" });
+    expect(mutateWb).toHaveBeenCalledTimes(2);
+
+    rerender(<Rail sidePaneChat={{ ...chat, openNonce: 2 }} />);
+    expect(within(pane).getByRole("radio", { name: "Conversation", checked: true })).toBeTruthy();
+    expect(screen.getByText("Live conversation")).toBeTruthy();
+    rerender(<Rail sidePaneChat={null} />);
+    expect(screen.getByRole("complementary", { name: "About" })).toBeTruthy();
+    rerender(<Rail sidePaneChat={{ ...chat, openNonce: 2 }} />);
+    expect(screen.getByRole("radio", { name: "Conversation", checked: true })).toBeTruthy();
+  });
+
+  it("shows About when the focused file requests a section or receives a chat search hit", () => {
+    const chat: SidePaneChat = {
+      path: LAUNCH,
+      title: "Launch",
+      openNonce: 1,
+      onOpenInTab: vi.fn(),
+      onClose: vi.fn(),
+      renderContent: () => <div>Live conversation</div>,
+    };
+    const file = { focusedTabPath: "plan.md", activeDocumentPath: "plan.md" };
+    const { rerender } = render(<Rail {...file} sidePaneChat={chat} />);
+    const hit = searchHit("plan.md", "thread-1", "Plan");
+    rerender(<Rail {...file} sidePaneChat={chat} searchChatTarget={{ ...hit, tab: "other.md" }} />);
+    expect(screen.getByRole("radio", { name: "Conversation", checked: true })).toBeTruthy();
+    rerender(<Rail {...file} sidePaneChat={chat} searchChatTarget={hit} />);
+    expect(screen.getByRole("radio", { name: "About", checked: true })).toBeTruthy();
+    expect(screen.queryByText("Live conversation")).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "Conversation" }));
+    rerender(
+      <Rail
+        {...file}
+        sidePaneChat={chat}
+        searchChatTarget={{ ...hit, read: true }}
+        focusSection={{ id: "access", nonce: 1, path: "plan.md", workspaceId: "workspace-a" }}
+      />,
+    );
+    expect(screen.getByRole("radio", { name: "About", checked: true })).toBeTruthy();
+    expect(screen.queryByText("Live conversation")).toBeNull();
+  });
+
+  it("keeps reading Markdown inline comments while Conversation is shown and switches to About on a comment request", async () => {
+    const chat: SidePaneChat = {
+      path: LAUNCH,
+      title: "Launch",
+      openNonce: 1,
+      onOpenInTab: vi.fn(),
+      onClose: vi.fn(),
+      renderContent: () => <div>Live conversation</div>,
+    };
+    const { rerender } = render(
+      <Rail focusedTabPath="plan.md" activeDocumentPath="plan.md" sidePaneChat={chat} />,
+    );
+    expect(screen.getByRole("radio", { name: "Conversation", checked: true })).toBeTruthy();
+    await waitFor(() =>
+      expect(bridgeMock.listFileChats).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: "workspace-a", path: "plan.md" }),
+      ),
+    );
+    rerender(<Rail focusedTabPath="notes.md" activeDocumentPath="notes.md" sidePaneChat={chat} />);
+    await waitFor(() =>
+      expect(bridgeMock.listFileChats).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceId: "workspace-a", path: "notes.md" }),
+      ),
+    );
+    rerender(
+      <Rail
+        focusedTabPath="notes.md"
+        activeDocumentPath="notes.md"
+        sidePaneChat={chat}
+        fileCommentRequestNonce={1}
+      />,
+    );
+    expect(screen.getByRole("radio", { name: "About", checked: true })).toBeTruthy();
+    expect(screen.queryByText("Live conversation")).toBeNull();
+  });
+
+  it("clears a rail error when a different side-pane conversation opens", () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const chat: SidePaneChat = {
+        path: LAUNCH,
+        title: "Launch",
+        openNonce: 1,
+        onOpenInTab: vi.fn(),
+        onClose: vi.fn(),
+        renderContent: () => {
+          throw new Error("Conversation failed");
+        },
+      };
+      const { rerender } = render(<Rail sidePaneChat={chat} />);
+      expect(screen.getByTestId("error-boundary-rail")).toBeTruthy();
+      rerender(
+        <Rail
+          sidePaneChat={{
+            ...chat,
+            path: SAM_DM,
+            title: "Sam",
+            openNonce: 2,
+            renderContent: () => <div>Sam's conversation</div>,
+          }}
+        />,
+      );
+      expect(screen.getByText("Sam's conversation")).toBeTruthy();
+      expect(screen.queryByTestId("error-boundary-rail")).toBeNull();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
   it("loads until the conversation's page says what it shows", async () => {
     render(<Rail />);
     expect(screen.getByText("Loading About…")).toBeTruthy();

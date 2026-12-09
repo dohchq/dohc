@@ -118,7 +118,7 @@ describe("application menu template", () => {
 
   it.each([
     ["Show or hide About", "toggle-about", "CommandOrControl+Alt+B"],
-    ["Show Chats", "show-chats", undefined],
+    ["Open Chats", "show-chats", undefined],
   ] as const)("routes %s through the native application menu", (label, id, accelerator) => {
     const { template, sendCommand } = build(false, "darwin");
     const fakeWindow = { id: 6 };

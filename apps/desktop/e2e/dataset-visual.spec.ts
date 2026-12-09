@@ -1,10 +1,11 @@
-import { activityPin, settingsNavPin } from "../src/testPins";
+import { settingsNavPin } from "../src/testPins";
 import { expect, test, type Locator } from "@playwright/test";
 import { launchDesktopApp, assertDesktopEngineHealthy } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
+  openSettings,
 } from "./helpers/workspace";
 
 async function expectInsideViewport(locator: Locator) {
@@ -32,7 +33,7 @@ for (const theme of ["light", "dark"] as const) {
       );
       await openWorkspaceFromFirstRun(page, workspace);
       await page.emulateMedia({ reducedMotion: "reduce" });
-      await page.getByTestId(activityPin("settings")).click();
+      await openSettings(page);
       await page.getByTestId(settingsNavPin("appearance")).click();
       await page
         .getByRole("radiogroup", { name: "Theme" })

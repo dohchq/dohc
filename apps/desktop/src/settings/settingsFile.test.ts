@@ -12,11 +12,12 @@ const Settings = z
 type Settings = z.infer<typeof Settings>;
 const defaults: Settings = { look: { theme: "light", size: 13 } };
 
-function read(raw: Record<string, unknown>) {
+function read(raw: Record<string, unknown>, reportIgnored?: (path: readonly string[]) => boolean) {
   return readSettingsLeniently({
     raw,
     defaults,
     kind: settingKinds(Settings, defaults),
+    reportIgnored,
     parse: (candidate) => {
       const parsed = Settings.safeParse(candidate);
       return parsed.success ? parsed.data : null;
@@ -56,6 +57,19 @@ describe("settings file rule", () => {
     expect(read({ look: { size: 15 } })).toEqual({
       settings: { look: { theme: "light", size: 15 } },
       ignored: [],
+    });
+  });
+
+  it("keeps suppressed unknown keys while saving a sibling", () => {
+    const raw = { look: { order: ["something"], hidden: { malformed: true }, size: 15 } };
+    const { settings, ignored } = read(
+      raw,
+      (path) => !(path[0] === "look" && (path[1] === "order" || path[1] === "hidden")),
+    );
+    expect(settings).toEqual({ look: { theme: "light", size: 15 } });
+    expect(ignored).toEqual([]);
+    expect(overlaySettings(raw, settings, { look: { ...settings.look, theme: "dark" } })).toEqual({
+      look: { ...raw.look, theme: "dark" },
     });
   });
 

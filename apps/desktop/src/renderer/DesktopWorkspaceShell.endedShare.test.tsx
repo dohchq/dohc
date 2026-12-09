@@ -225,9 +225,10 @@ async function assertReadableAndReadOnly(bridge: ReturnType<typeof collectionBri
   expect(await screen.findByText("Retained task")).toBeTruthy();
   await waitFor(() =>
     expect(
-      screen.getAllByTestId("tree-row").find((row) => row.dataset.path === "tasks")?.dataset
-        .collection,
-    ).toBe("true"),
+      screen
+        .getAllByTestId("tree-row")
+        .find((row) => row.dataset.path === "tasks" && row.dataset.collection === "true"),
+    ).toBeTruthy(),
   );
   expect(screen.queryByTestId("share-changes-send")).toBeNull();
   expect(screen.queryByTestId("shared-view-refresh")).toBeNull();

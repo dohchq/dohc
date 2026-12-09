@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { activityPin, desktopPins, settingsNavPin, settingsSectionPin } from "../src/testPins";
+import { desktopPins, settingsNavPin, settingsSectionPin } from "../src/testPins";
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
@@ -15,6 +15,7 @@ import {
   openWorkspaceFromFirstRun,
   seedWorkspaceManifest,
   trustOpenWorkspace,
+  openSettings,
 } from "./helpers/workspace";
 
 const fakeRunner = resolve(desktopRoot, "e2e/fixtures/fakeChatRunner.mjs");
@@ -82,6 +83,8 @@ test("archives a chat from its menu, keeps it archived when a message arrives, a
     await shoot(page, testInfo.outputPath("archived-chat.png"));
     await line.getByTestId("chats-unarchive").click();
     await expect(line).toHaveCount(0);
+    // The archived chat opened in its own tab; the directory is in the Chats tab.
+    await openChatsView(page);
     await expect(group).toHaveCount(1);
     await expect(panel.getByTestId("chats-archived-toggle")).toHaveCount(0);
 
@@ -187,7 +190,7 @@ test("asks before removing an agent, and manages archived agents in Settings", a
     await scout.click({ button: "right" });
     await menu.getByRole("menuitem", { name: "Archive" }).click();
     await expect(scout).toHaveCount(0);
-    await page.getByTestId(activityPin("settings")).click();
+    await openSettings(page);
     await page.getByTestId(settingsNavPin("agents")).click();
     const section = page.getByTestId(settingsSectionPin("agents"));
     const archived = section.getByTestId("agents-archived");

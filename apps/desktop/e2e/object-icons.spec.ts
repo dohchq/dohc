@@ -6,11 +6,12 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   explorerRow,
-  openExplorerHome,
   openWorkspaceFromFirstRun,
   showExplorerFiles,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
+  openExplorerView,
+  explorerAppRow,
 } from "./helpers/workspace";
 
 async function readJson(path: string): Promise<unknown> {
@@ -89,21 +90,19 @@ test("Set icon… gives a page and an app an emoji from the Explorer menu", asyn
     await page.keyboard.press("Escape");
     await expect(picker).toHaveCount(0);
 
-    await openExplorerHome(page);
-    await expect(page.locator('[data-testid="sites-row"][data-root="demo"]')).toContainText("🌱", {
-      timeout: 20_000,
-    });
-    await expect(page.locator('[data-testid="sites-row"][data-root="board"]')).toContainText("🚀");
-    await page.screenshot({ path: test.info().outputPath("icon-home.png") });
+    await openExplorerView(page);
+    const demoApp = explorerAppRow(page, "demo");
+    await expect(demoApp).toContainText("🌱", { timeout: 20_000 });
+    await expect(explorerAppRow(page, "board")).toContainText("🚀");
+    await page.screenshot({ path: test.info().outputPath("icon-apps.png") });
 
-    const homeDemo = page.locator('[data-testid="sites-row"][data-root="demo"]');
-    await homeDemo.focus();
+    await demoApp.focus();
     await page.keyboard.press("Shift+F10");
     await menu.getByRole("menuitem", { name: "Set icon…" }).click();
     await expect(picker).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(picker).toHaveCount(0);
-    await expect(homeDemo).toBeFocused();
+    await expect(demoApp).toBeFocused();
 
     await showExplorerFiles(page);
     await board.click({ button: "right" });
@@ -147,7 +146,7 @@ test("Set icon… gives document and data Collections an emoji from Explorer and
     const menu = page.getByTestId("explorer-menu");
     const picker = page.getByTestId("page-icon-picker");
 
-    // Document Collection: set from Files, verify in header and Home, then change from header.
+    // Document Collection: set from the tree, verify in header and Collections, then change from header.
     const tasks = explorerRow(page, "tasks");
     await expect(tasks).toBeVisible({ timeout: 20_000 });
     await tasks.click({ button: "right" });
@@ -177,11 +176,8 @@ test("Set icon… gives document and data Collections an emoji from Explorer and
       .toContain("icon: 🎯");
 
     // Data Collection: create via UI, set and remove icon from Explorer and header, pin, and save a view.
-    await openExplorerHome(page);
-    const collectionsSection = page.locator('section[aria-label="Collections"]');
-    await expect(
-      collectionsSection.locator('[data-testid="home-row"][data-path="tasks"]'),
-    ).toContainText("🎯", { timeout: 20_000 });
+    await openExplorerView(page);
+    await expect(explorerRow(page, "tasks")).toContainText("🎯", { timeout: 20_000 });
     await page.getByTestId("explorer-collections-add").click();
     const nameInput = page.getByRole("textbox", { name: "Collection name" });
     await expect(nameInput).toBeVisible({ timeout: 15_000 });
@@ -189,10 +185,8 @@ test("Set icon… gives document and data Collections an emoji from Explorer and
     await page.getByRole("button", { name: "Create Collection" }).click();
     await expect(nameInput).toHaveCount(0, { timeout: 20_000 });
 
-    const expensesRow = collectionsSection.locator(
-      '[data-testid="home-row"][data-path="Expenses"]',
-    );
-    await expect(expensesRow).toBeVisible({ timeout: 20_000 });
+    const expensesRow = explorerRow(page, "Expenses");
+    await expect(expensesRow).toHaveAttribute("data-collection", "true", { timeout: 20_000 });
     await expensesRow.click({ button: "right" });
     await menu.getByRole("menuitem", { name: "Set icon…" }).click();
     await expect(picker).toBeVisible();
@@ -238,12 +232,12 @@ test("Set icon… gives document and data Collections an emoji from Explorer and
       .poll(readDataCollectionState, { timeout: 15_000 })
       .toEqual({ icon: "📊", views: ["Saved"] });
 
-    // Pinning the data Collection from Home pins the Collection row with its emoji.
+    // Pinning the data Collection from Collections pins its row with its emoji.
     await expensesRow.click({ button: "right" });
     await menu.getByRole("menuitem", { name: "Pin" }).click();
-    const pinnedSection = page.locator('section[aria-label="Pinned"]');
+    const pinnedSection = page.getByTestId("sidebar-pinned");
     await expect(
-      pinnedSection.locator('[data-testid="home-row"][data-path="Expenses"]'),
+      pinnedSection.locator('[data-testid="sidebar-pinned-row"][data-path="Expenses"]'),
     ).toContainText("📊", { timeout: 15_000 });
 
     // Removing the icon from Explorer clears the open header, Pinned, and Collections rows.

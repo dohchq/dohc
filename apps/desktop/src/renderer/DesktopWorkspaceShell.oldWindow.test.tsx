@@ -55,7 +55,7 @@ describe("a window Forget left showing its workspace", () => {
       await stored.promise.catch(() => undefined);
     });
     await screen.findByTestId("workspace-old-window");
-    expect(screen.getByTestId("activity-chats").getAttribute("aria-current")).toBeNull();
+    expect(screen.queryByTestId("tab-dohc://chats")).toBeNull();
   });
 
   it("stops the workbench and follows whether another window shows the workspace", async () => {

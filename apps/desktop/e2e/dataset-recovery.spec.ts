@@ -15,9 +15,9 @@ import { assertDesktopEngineHealthy, launchDesktopApp } from "./helpers/desktopA
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
-  openExplorerHome,
   openWorkspaceFromFirstRun,
   seedWorkspaceManifest,
+  openExplorerView,
 } from "./helpers/workspace";
 
 async function dataset(page: Page, request: DatasetRequest): Promise<DatasetResult> {
@@ -151,14 +151,14 @@ test("@dataset-recovery owner exports and restores records, files, history, and 
     restoredDesktop = await launchDesktopApp({ workspace: target });
     const restored = restoredDesktop.page;
     expect((await openWorkspaceFromFirstRun(restored, target)).workspaceId).toBe(workspaceId);
-    await openExplorerHome(restored);
+    await openExplorerView(restored);
     // The copied manifest names no computer for the Collections, so this computer neither opens nor creates a store until the person keeps them here.
     const collections = restored.getByRole("region", { name: "Collections", exact: true });
     await expect(collections.getByTestId("collections-refusal")).toHaveText(
       "Choose which computer keeps these CollectionsUse this computer",
     );
     await expect(
-      collections.getByRole("button", { name: "Collections actions", exact: true }),
+      restored.getByRole("button", { name: "Collections actions", exact: true }),
     ).toHaveCount(0);
     const missing = (...path: string[]) =>
       lstat(join(target.rootPath, ...path)).then(
@@ -168,14 +168,14 @@ test("@dataset-recovery owner exports and restores records, files, history, and 
     expect(await missing(".dohc", "local", "datasets", "state.sqlite")).toBe(true);
     expect(await missing(".dohc", "datasets")).toBe(true);
     await collections.getByRole("button", { name: "Use this computer", exact: true }).click();
-    await expect(collections.getByTestId("collections-refusal")).toBeHidden();
+    await expect(restored.getByTestId("collections-refusal")).toBeHidden();
     expect(
       await dataset(restored, { action: "list", workspaceId, includeArchived: true }),
     ).toMatchObject({ kind: "list", datasets: [] });
     await restoredDesktop.app.evaluate(({ dialog }, filePath) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] });
     }, archivePath);
-    await collections.getByRole("button", { name: "Collections actions", exact: true }).click();
+    await restored.getByRole("button", { name: "Collections actions", exact: true }).click();
     await restored
       .getByRole("menuitem", { name: "Restore from recovery file…", exact: true })
       .click();

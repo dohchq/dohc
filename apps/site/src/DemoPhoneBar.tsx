@@ -1,12 +1,5 @@
 import type { ReactNode } from "react";
-import { VIEW_IDENTITY } from "../../desktop/src/renderer/workbench/viewIdentity";
-import type { DemoPanelId } from "./demoPanels";
-
-// The Graph comes first: on a phone it is what most visitors came to see.
-const PHONE_VIEWS = ["graph", "explorer", "chats", "search", "history"] as const;
-
-// On a phone the demo trades the left rail for a bar along the bottom, with
-// the same views and the Notices button.
+import { DEMO_PANEL_IDS, DEMO_PANELS, type DemoPanelId } from "./demoPanels";
 export function DemoPhoneBar(props: {
   active: DemoPanelId | null;
   onSelect: (view: DemoPanelId) => void;
@@ -17,8 +10,8 @@ export function DemoPhoneBar(props: {
       aria-label="Views"
       className="flex h-12 shrink-0 items-stretch border-t border-line bg-panel"
     >
-      {PHONE_VIEWS.map((view) => {
-        const { label, Icon } = VIEW_IDENTITY[view];
+      {DEMO_PANEL_IDS.map((view) => {
+        const { label, Icon } = DEMO_PANELS[view];
         const active = props.active === view;
         return (
           <button

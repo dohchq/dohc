@@ -20,6 +20,7 @@ import {
   MessageCircle,
   PenTool,
   Table2,
+  Users,
   Waypoints,
   type LucideIcon,
 } from "lucide-react";
@@ -105,7 +106,8 @@ export type ObjectKind =
   | "graph"
   | "history"
   | "home"
-  | "news";
+  | "news"
+  | "sharing";
 
 export const AgentGlyph: LucideIcon = Bot;
 
@@ -121,6 +123,7 @@ export const OBJECT_GLYPHS: Record<ObjectKind, LucideIcon> = {
   history: History,
   home: House,
   news: Gift,
+  sharing: Users,
 };
 
 export function isObjectKind(kind: string): kind is ObjectKind {

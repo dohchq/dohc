@@ -44,6 +44,7 @@ function Pill(props: {
 export function PageProvenanceStrip(props: {
   workspaceId: string;
   path: string;
+  versionId?: string | null | undefined;
   engineObjectId: string | null;
   historyEnabled: boolean;
   accessEnabled: boolean;
@@ -62,6 +63,7 @@ export function PageProvenanceStrip(props: {
   onOpenAboutSection: (section: "access" | "chats") => void;
 }) {
   const { workspaceId, path, historyEnabled, accessEnabled, notices } = props;
+  const versionId = props.versionId ?? null;
   const session = useWorkspaceSession();
   // About publishes the focused page's comments. An unfocused split page reads its own.
   const published = useFileComments(workspaceId, path);
@@ -87,6 +89,7 @@ export function PageProvenanceStrip(props: {
       "provenance-access",
       workspaceId,
       path,
+      versionId,
       props.sharesRevision ?? 0,
       shareCloseEpoch,
     ]),
@@ -99,7 +102,7 @@ export function PageProvenanceStrip(props: {
       }
       return bridge().getObjectAccess({
         workspaceId,
-        ref: { kind: "path", path, versionId: null },
+        ref: { kind: "path", path, versionId },
       });
     },
     manual: true,
@@ -138,6 +141,7 @@ export function PageProvenanceStrip(props: {
     if (accessEnabled) void readAccess();
   }, [
     accessEnabled,
+    versionId,
     props.online,
     props.signedIn,
     props.sharesRevision,

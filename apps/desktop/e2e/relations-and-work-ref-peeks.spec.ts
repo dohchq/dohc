@@ -1,7 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { activityPin } from "../src/testPins";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
@@ -13,6 +12,7 @@ import {
   seedWorkspaceManifest,
   trustOpenWorkspace,
   writeWorkspaceFiles,
+  openChatsView,
 } from "./helpers/workspace";
 
 const SHOT_DIR = process.env.UI_AUDIT_SHOT_DIR ?? "";
@@ -438,7 +438,7 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
     await expect(taskRow).toBeVisible({ timeout: 30_000 });
     await taskRow.getByRole("button", { name: "Announce" }).click();
 
-    await page.getByTestId(activityPin("chats")).click();
+    await openChatsView(page);
     await page.getByTestId("chats-channel").filter({ hasText: "Planning" }).click();
     const card = main.getByTestId("chats-post-card").filter({ hasText: "Trip review" });
     await expect(card).toBeVisible({ timeout: 30_000 });
@@ -472,7 +472,12 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
     await expect(page.getByText("name: Announce task")).toBeVisible({ timeout: 20_000 });
 
     // Return to Planning, verify clicking WorkRef chip inside PostCard opens the file directly without opening the post.
-    await page.getByTestId("chats-channel").filter({ hasText: "Planning" }).click();
+    await (
+      await openChatsView(page)
+    )
+      .getByTestId("chats-channel")
+      .filter({ hasText: "Planning" })
+      .click();
     await expect(cardPageChip).toBeVisible({ timeout: 20_000 });
     await cardPageChip.click();
     await expect(page.getByText("Morning train leaves at 08:30 from Tokyo station.")).toBeVisible({
@@ -481,7 +486,12 @@ test("interactive chat WorkRef chips show contextual peeks for Pages, records, a
     await expect(main.getByTestId("chats-thread-view")).toBeHidden();
 
     // Return to Planning and click chats-thread directly to verify existing feed-opening locators work without interception.
-    await page.getByTestId("chats-channel").filter({ hasText: "Planning" }).click();
+    await (
+      await openChatsView(page)
+    )
+      .getByTestId("chats-channel")
+      .filter({ hasText: "Planning" })
+      .click();
     await expect(card).toBeVisible({ timeout: 20_000 });
     await card.getByTestId("chats-thread").click();
 

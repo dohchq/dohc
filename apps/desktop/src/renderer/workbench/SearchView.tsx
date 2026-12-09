@@ -314,6 +314,8 @@ interface SearchViewProps {
     openIn?: OpenIn,
   ) => void;
   names?: SearchNames;
+  // Escape with no selected result leaves Search.
+  onEscape?: () => void;
 }
 
 export function SearchView(props: SearchViewProps) {
@@ -473,7 +475,10 @@ export function SearchView(props: SearchViewProps) {
         issueNow(criteria);
       }
     } else if (event.key === "Escape") {
-      setSelected(-1);
+      if (selectedIndex < 0 && props.onEscape) {
+        event.preventDefault();
+        props.onEscape();
+      } else setSelected(-1);
     }
   }
 

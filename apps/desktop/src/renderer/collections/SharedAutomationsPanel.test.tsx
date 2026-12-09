@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { SidePanelHidden } from "./sidePanelHidden";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -172,6 +173,25 @@ afterEach(() => {
 });
 
 describe("the ⚡ panel of a Collection reached through a share", () => {
+  it("stays on the page out of sight while its page hides the side panel", async () => {
+    makeBridge(shared([valid(stamp)]));
+    const { rerender } = render(
+      <SidePanelHidden.Provider value={true}>
+        <Panel />
+      </SidePanelHidden.Provider>,
+    );
+    await screen.findByTestId("automation-stamp");
+    const panel = screen.getByTestId("collection-automations-panel");
+    expect(panel.hidden).toBe(true);
+    rerender(
+      <SidePanelHidden.Provider value={false}>
+        <Panel />
+      </SidePanelHidden.Provider>,
+    );
+    expect(screen.getByTestId("collection-automations-panel")).toBe(panel);
+    expect(panel.hidden).toBe(false);
+  });
+
   it("lists each automation as the file says, with a switch only where the share allows one, and no runs", async () => {
     const { bridge } = makeBridge(
       shared([valid(stamp), valid(nudge, { canSwitch: false, switchReason: PERSONAL })]),

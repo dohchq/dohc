@@ -430,6 +430,7 @@ function noticeElement(props: Partial<Parameters<typeof NoticeCenter>[0]> = {}) 
     <NoticeCenter
       workspaceId={props.workspaceId ?? "ws-status-test"}
       {...(props.host ? { host: props.host } : {})}
+      {...(props.agentRunning ? { agentRunning: props.agentRunning } : {})}
       syncStatus={props.syncStatus ?? null}
       {...(props.failedSaves !== undefined ? { failedSaves: props.failedSaves } : {})}
       activeAgentRun={props.activeAgentRun ?? null}
@@ -560,6 +561,78 @@ function declinedStatus(...sharingDeclined: SharingDeclined[]): SyncStatusResult
     sharingDeclined,
   };
 }
+
+describe("a rail host", () => {
+  it("opens Notices beside the rail and renders the bell badges cleanly", async () => {
+    const rail = document.createElement("div");
+    document.body.append(rail);
+    const failure: WorkspaceErrorNotice = {
+      id: "failed",
+      message: "dohc could not save a.md.",
+      atMs: 1,
+      canRetry: false,
+      seen: false,
+    };
+    render(
+      noticeElement({
+        host: "rail",
+        agentRunning: true,
+        conflictSummaries: ["a.md"],
+        workspaceErrors: [failure],
+      }),
+      { container: rail },
+    );
+    const bell = screen.getByTestId("notice-center-toggle");
+    expect(rail.contains(bell)).toBe(true);
+    expect(bell.className).toContain("size-9");
+    expect(within(bell).getByRole("status", { name: "Agent running" }).dataset.testid).toBe(
+      "agent-run-indicator",
+    );
+    expect(rail.contains(screen.getByTestId("notice-toasts"))).toBe(true);
+
+    await userEvent.click(bell);
+    const panel = screen.getByTestId("notice-center");
+    expect(rail.contains(panel)).toBe(true);
+    expect(panel.className).toContain("bottom-12");
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByTestId("notice-center")).toBeNull();
+    expect(document.activeElement).toBe(bell);
+    rail.remove();
+  });
+
+  it("keeps the rail panel and toasts inside a shadow root without portaling", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const shadow = host.attachShadow({ mode: "open" });
+    const rail = document.createElement("div");
+    shadow.append(rail);
+    const errors: WorkspaceErrorNotice[] = Array.from({ length: 10 }, (_, index) => ({
+      id: String(index),
+      message: "dohc could not save a.md.",
+      atMs: index,
+      canRetry: false,
+      seen: false,
+    }));
+    const { unmount } = render(noticeElement({ host: "rail", workspaceErrors: errors }), {
+      container: rail,
+    });
+    try {
+      const inside = within(rail);
+      expect(inside.getByTestId("notice-toasts").getRootNode()).toBe(shadow);
+      const bell = inside.getByRole("button", { name: "Notices, 10 unread" });
+      expect(bell.textContent).toBe("9+");
+
+      fireEvent.click(bell);
+      const panel = inside.getByRole("dialog", { name: "Notices" });
+      expect(panel.getRootNode()).toBe(shadow);
+      fireEvent.keyDown(panel, { key: "Escape" });
+      expect(inside.queryByRole("dialog", { name: "Notices" })).toBeNull();
+    } finally {
+      unmount();
+      host.remove();
+    }
+  });
+});
 
 describe("automation notices", () => {
   it("asks once to allow a step that reaches more only because an editor left", async () => {

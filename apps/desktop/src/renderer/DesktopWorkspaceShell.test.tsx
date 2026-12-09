@@ -33,6 +33,7 @@ import {
   OTHER_WORKSPACE,
 } from "./DesktopWorkspaceShell.testHarness";
 
+import { CHATS_TAB_PATH } from "./workbench/workbenchState";
 import { useWorkspaceListing } from "./shell/useWorkspaceListing";
 vi.mock("./shell/useWorkspaceListing", { spy: true });
 
@@ -144,8 +145,10 @@ describe("collection folders", () => {
     });
     renderShell(bridge);
     const row = await waitFor(() => {
-      const row = screen.getAllByTestId("tree-row").find((entry) => entry.dataset.path === "tasks");
-      expect(row?.dataset.collection).toBe("true");
+      const row = screen
+        .getAllByTestId("tree-row")
+        .find((entry) => entry.dataset.path === "tasks" && entry.dataset.collection === "true");
+      expect(row).toBeTruthy();
       return row!;
     });
     fireEvent.click(row);
@@ -171,13 +174,7 @@ describe("collection folders", () => {
     });
     // The listing has the first file by now, so the same name takes the next number.
     await waitFor(() => expect(bridge.listWorkspaceFiles.mock.results.length).toBeGreaterThan(1));
-    await waitFor(() =>
-      expect(
-        screen
-          .getAllByTestId("tree-row")
-          .some((entry) => entry.dataset.path === "tasks/Plan Q4 Launch.md") || files.length === 1,
-      ).toBe(true),
-    );
+    await waitFor(() => expect(files).toHaveLength(1));
     await saveRow("Plan: Q4/Launch");
     await waitFor(() => expect(bridge.createCollectionRecord).toHaveBeenCalledTimes(2));
     expect(bridge.createCollectionRecord.mock.calls[1]![0].name).toBe("Plan Q4 Launch 2");
@@ -215,8 +212,10 @@ describe("collection folders", () => {
     });
     render();
     const row = await waitFor(() => {
-      const row = screen.getAllByTestId("tree-row").find((entry) => entry.dataset.path === "tasks");
-      expect(row?.dataset.collection).toBe("true");
+      const row = screen
+        .getAllByTestId("tree-row")
+        .find((entry) => entry.dataset.path === "tasks" && entry.dataset.collection === "true");
+      expect(row).toBeTruthy();
       return row!;
     });
     fireEvent.click(row);
@@ -633,8 +632,8 @@ describe("collection folders", () => {
     const row = await waitFor(() => {
       const candidate = screen
         .getAllByTestId("tree-row")
-        .find((entry) => entry.dataset.path === "tasks");
-      expect(candidate?.dataset.collection).toBe("true");
+        .find((entry) => entry.dataset.path === "tasks" && entry.dataset.collection === "true");
+      expect(candidate).toBeTruthy();
       return candidate as HTMLElement;
     });
     await user.click(row);
@@ -892,8 +891,8 @@ const SITE: SitePackageInfo = {
   authority: { kind: "workspace" },
 };
 
-describe("customize", () => {
-  it("keeps a listed app's files out of Home's Pages before its folder is read", async () => {
+describe("workspace tree apps", () => {
+  it("shows a listed app as an App folder without spilling its files to root", async () => {
     const bridge = makeBridge(Promise.resolve(HOME_STATE));
     bridge.listSites.mockResolvedValue({ sites: [{ ...SITE, root: "trip", title: "Trip" }] });
     bridge.listWorkspaceFiles.mockResolvedValue({
@@ -907,11 +906,18 @@ describe("customize", () => {
     });
     renderShell(bridge);
 
-    await screen.findByTestId("sites-row");
-    const pages = screen.getByTestId("explorer-pages");
-    expect(pages.querySelector('[data-path="notes.md"]')).not.toBeNull();
-    expect(pages.querySelector('[data-path="trip"]')).toBeNull();
-    expect(pages.querySelector('[data-path="trip/README.md"]')).toBeNull();
+    const tree = await screen.findByRole("tree");
+    // Listed app lives in Apps and its folder stays visible in Files without spilling its children to root.
+    await waitFor(() =>
+      expect(
+        screen.getAllByTestId("sidebar-app-row").some((row) => row.dataset.appRoot === "trip"),
+      ).toBe(true),
+    );
+    expect(tree.querySelector('[data-path="notes.md"]')).not.toBeNull();
+    await waitFor(() =>
+      expect(tree.querySelector('[data-path="trip"][data-app="true"]')).not.toBeNull(),
+    );
+    expect(tree.querySelector('[data-path="trip/README.md"]')).toBeNull();
   });
 });
 
@@ -982,7 +988,7 @@ describe("a chat page archive refused for live editing", () => {
   };
   function chatsBridge() {
     const bridge = Object.assign(
-      makeBridge(Promise.resolve({ ...storedStateWithTabs([], null), activeView: "chats" })),
+      makeBridge(Promise.resolve(storedStateWithTabs([CHATS_TAB_PATH]))),
       {
         listChatChannels: vi.fn(async () => ({
           channels: [
@@ -1140,8 +1146,11 @@ describe("sidebar Chats unread badge", () => {
     );
 
     await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("1"));
-    expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe("Chats, 1 unread");
-    expect(screen.queryByTestId("activity-chats-dot")).toBeNull();
+    fireEvent.click(screen.getByTestId("activity-chats"));
+    await waitFor(() => expect(screen.getByTestId("explorer-chat-unread").textContent).toBe("1"));
+    const initialRows = screen.getAllByTestId("explorer-chat-row");
+    expect(initialRows.some((row) => row.textContent?.includes("Nova"))).toBe(true);
+    expect(initialRows.some((row) => row.textContent?.includes("archived-group"))).toBe(false);
 
     const callsBeforeSave = bridge.listChatUnread.mock.calls.length;
     await act(async () => {
@@ -1155,11 +1164,12 @@ describe("sidebar Chats unread badge", () => {
     await act(async () =>
       bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, chatChanged: true }),
     );
-    await waitFor(() => expect(screen.getByTestId("activity-chats-dot")).toBeTruthy());
-    expect(screen.queryByTestId("activity-chats-count")).toBeNull();
-    expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe(
-      "Chats, unread messages",
-    );
+    await waitFor(() => expect(screen.queryByTestId("activity-chats-count")).toBeNull());
+    expect(screen.getByTestId("activity-chats-dot")).toBeTruthy();
+    expect(screen.queryByTestId("explorer-chat-unread")).toBeNull();
+    expect(
+      within(screen.getByTestId("explorer-chat-row")).getByRole("img", { name: "Unread" }),
+    ).toBeTruthy();
 
     unread = [
       { channelId: "general", kind: "channel", unreadCount: 12 },
@@ -1169,18 +1179,16 @@ describe("sidebar Chats unread badge", () => {
       bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, chatChanged: true }),
     );
     await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("9+"));
-    expect(screen.queryByTestId("activity-chats-dot")).toBeNull();
-    expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe(
-      "Chats, 14 unread",
-    );
+    expect(screen.getByTestId("explorer-chat-unread").textContent).toBe("14");
 
     unread = [];
     await act(async () =>
       bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, chatChanged: true }),
     );
-    await waitFor(() => expect(screen.queryByTestId("activity-chats-count")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("explorer-chat-row")).toBeNull());
+    expect(screen.queryByTestId("activity-chats-count")).toBeNull();
     expect(screen.queryByTestId("activity-chats-dot")).toBeNull();
-    expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe("Chats");
+    expect(screen.queryByTestId("explorer-chat-unread")).toBeNull();
   });
 
   it("adds direct messages from people who aren't blocked to the number, with or without workspace unread", async () => {
@@ -1240,20 +1248,32 @@ describe("sidebar Chats unread badge", () => {
     );
 
     await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("3"));
+    fireEvent.click(screen.getByTestId("activity-chats"));
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByTestId("explorer-chat-unread")
+          .map((pill) => pill.textContent)
+          .sort(),
+      ).toEqual(["1", "2"]),
+    );
 
     chats = [];
     await act(async () =>
       bridge.emitWorkspaceActivity({ workspaceId: WORKSPACE.workspaceId, chatChanged: true }),
     );
     await waitFor(() => expect(screen.getByTestId("activity-chats-count").textContent).toBe("2"));
+    expect(screen.getAllByTestId("explorer-chat-unread").map((pill) => pill.textContent)).toEqual([
+      "2",
+    ]);
 
     conversations = [conversation("bea", 0, false), conversation("cy", 4, true)];
     await act(async () => directChanged());
     await waitFor(() => expect(screen.queryByTestId("activity-chats-count")).toBeNull());
-    expect(screen.getByTestId("activity-chats").getAttribute("aria-label")).toBe("Chats");
+    expect(screen.queryByTestId("explorer-chat-unread")).toBeNull();
   });
 
-  it("hides the badge and stops reading when the workspace cannot serve chats", async () => {
+  it("hides the Chats section and stops reading when the workspace cannot serve chats", async () => {
     const bridge = makeBridge(Promise.resolve(null));
     const unavailable = {
       ...SYNC_STATUS,
@@ -1266,12 +1286,13 @@ describe("sidebar Chats unread badge", () => {
     }));
     renderShell(bridge);
 
-    await screen.findByTestId("activity-chats");
+    await screen.findByTestId("side-panel");
     await waitFor(() => expect(bridge.openWorkspace).toHaveBeenCalled());
     await act(async () => {});
     expect(bridge.listChatUnread).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("activity-chats-count")).toBeNull();
-    expect(screen.queryByTestId("activity-chats-dot")).toBeNull();
+    fireEvent.click(screen.getByTestId("activity-chats"));
+    expect(screen.getByTestId("chats-off")).toBeTruthy();
+    expect(screen.queryByTestId("explorer-chat-unread")).toBeNull();
   });
 });
 
@@ -1280,9 +1301,7 @@ describe("after an outage", () => {
     const UNREACHABLE = "dohc could not reach your server.";
     let fail = true;
     let directChanged = () => {};
-    const bridge = makeBridge(
-      Promise.resolve({ ...storedStateWithTabs([], null), activeView: "chats" }),
-    );
+    const bridge = makeBridge(Promise.resolve(storedStateWithTabs([CHATS_TAB_PATH])));
     bridge.directConversations = vi.fn(async () => {
       if (fail)
         throw new Error(
@@ -1304,7 +1323,7 @@ describe("after an outage", () => {
       expect(screen.getByTestId("workspace-shell-error").textContent).toContain(UNREACHABLE),
     );
 
-    await userEvent.click(screen.getByTestId("activity-search"));
+    await userEvent.click(screen.getByRole("button", { name: "Close Chats" }));
     expect(screen.getByTestId("workspace-shell-error").textContent).toContain(UNREACHABLE);
     fail = false;
     await act(async () => directChanged());
@@ -1318,7 +1337,11 @@ describe("after an outage", () => {
   it("has an open Sharing that may be out of date check again once, when a sync pass works after failing", async () => {
     let status: typeof SYNC_STATUS = { ...SYNC_STATUS, lastSyncedAtMs: 1_000 };
     const bridge = makeBridge(
-      Promise.resolve({ ...storedStateWithTabs([], null), activeView: "sharing" }),
+      Promise.resolve({
+        ...storedStateWithTabs([]),
+        activeView: "sharing" as const,
+        sidebarVisible: true,
+      }),
     );
     const requestAccessRefresh = vi.fn(
       async (_input: { reason: string; wait?: true }) => undefined,

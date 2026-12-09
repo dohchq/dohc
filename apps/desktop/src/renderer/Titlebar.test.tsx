@@ -430,6 +430,22 @@ describe("Titlebar", () => {
     expect(screen.queryByTestId("titlebar-about-sidebar")).toBeNull();
   });
 
+  it("orders the update button before the layout controls in the right group", () => {
+    render(
+      <Titlebar
+        update={<button type="button">Update dohc</button>}
+        primarySidebar={{ visible: true, onToggle: vi.fn() }}
+        aboutSidebar={{ visible: false, onToggle: vi.fn() }}
+      />,
+    );
+
+    const group = screen.getByTestId("titlebar-right-group");
+    const buttons = within(group).getAllByRole("button");
+    expect(
+      buttons.map((button) => button.getAttribute("aria-label") ?? button.textContent),
+    ).toEqual(["Update dohc", "Show or hide sidebar", "Show or hide About"]);
+  });
+
   it("triggers onIntent on pointer enter and focus for layout toggles", () => {
     const onIntent = vi.fn();
     render(

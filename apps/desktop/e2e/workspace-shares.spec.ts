@@ -1,5 +1,5 @@
 import { holdSystemClipboard } from "./helpers/systemClipboard";
-import { desktopPins, activityPin } from "../src/testPins";
+import { desktopPins } from "../src/testPins";
 import { test, expect } from "@playwright/test";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -26,6 +26,8 @@ import {
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
   writeWorkspaceFiles,
+  openSharingView,
+  openSearchView,
 } from "./helpers/workspace";
 
 // External shares on the rebuilt cloud. Two real relay accounts
@@ -244,7 +246,7 @@ test("grant side: share a file by email from the explorer, copy the code, and en
     expect(strangerFetch.status).toBe(404);
     expect(strangerFetch.body).toBe(missingFetch.body);
 
-    await page.getByTestId(activityPin("sharing")).click();
+    await openSharingView(page);
     const row = page.locator(`[data-testid="sharing-granted-row"][data-share-id="${shareId}"]`);
     await expect(row).toBeVisible();
     await expect(row).toContainText("plan.md");
@@ -786,7 +788,7 @@ test("receive side: open a share read-only, follow the granter's edits, and see 
     await explorerRow(page, "docs/shared.md").click();
     await expect(page.getByText("The comet-tail draft.")).toBeVisible();
 
-    await page.getByTestId(activityPin("search")).click();
+    await openSearchView(page);
     await page.getByTestId("search-input").fill("comet-tail");
     await expect(
       page.locator('[data-testid="search-result-group"][data-path="docs/shared.md"]'),

@@ -11,8 +11,6 @@ afterEach(cleanup);
 function explorerProps(overrides: Partial<ExplorerProps> = {}): ExplorerProps {
   return {
     workspaceId: "workspace-1",
-    mode: "files",
-    onModeChange: vi.fn(),
     listed: true,
     files: [
       { path: "notes.md", kind: "file" },
@@ -22,19 +20,13 @@ function explorerProps(overrides: Partial<ExplorerProps> = {}): ExplorerProps {
     folders: ["tasks", "archive"],
     editorGroups: [{ id: "group-1", tabs: [], activeTab: null, size: 1 }],
     activeEditorGroup: "group-1",
-    dirtyPaths: new Set(),
     shareView: null,
-    recoveryPaths: new Set(),
     expandedFolders: [],
     pinned: [],
-    openEditorsHeight: 180,
-    onOpenEditorsHeightChange: vi.fn(),
     newFolderRequest: null,
     onNewPage: vi.fn(),
     onOpenFile: vi.fn(),
     onActivateTab: vi.fn(),
-    onCloseTab: vi.fn(),
-    onCloseAllTabs: vi.fn(),
     onCollapseFolders: vi.fn(),
     onSetFolderExpanded: vi.fn(),
     onToggleFolder: vi.fn(),
@@ -116,10 +108,10 @@ describe("Explorer collection folders", () => {
   it("offers recovery before the workspace has any data Collections", () => {
     const onRestoreCollection = vi.fn();
     const view = render(
-      <Explorer {...explorerProps({ mode: "home", dataCollections: [], onRestoreCollection })} />,
+      <Explorer {...explorerProps({ dataCollections: [], onRestoreCollection })} />,
     );
     fireEvent.click(
-      within(screen.getByRole("region", { name: "Collections" })).getByRole("button", {
+      within(screen.getByTestId("explorer-files-header")).getByRole("button", {
         name: "Collections actions",
       }),
     );
@@ -128,7 +120,6 @@ describe("Explorer collection folders", () => {
     view.rerender(
       <Explorer
         {...explorerProps({
-          mode: "home",
           dataCollections: [],
           onRestoreCollection,
           shareView: { granterEmail: "owner@example.test" },
@@ -137,13 +128,18 @@ describe("Explorer collection folders", () => {
     );
     expect(screen.queryByRole("button", { name: "Collections actions" })).toBeNull();
   });
-  it("names why a Collection can't open, and shows the files to fix in Files", async () => {
+  it("names why a Collection can't open, and shows the files to fix in the tree", async () => {
     const onOpenDataCollection = vi.fn();
     const readExplorerMenu = explorerMenu();
     vi.stubGlobal("dohcDesktop", { readExplorerMenu });
     const tableId = "00000000-0000-4000-8000-000000000002";
     const props = explorerProps({
-      mode: "home",
+      folders: ["tasks", "archive", "copy", "rooms"],
+      files: [
+        { path: "notes.md", kind: "file" },
+        { path: "copy/dataset.json", kind: "file" },
+        { path: "rooms/dataset.json", kind: "file" },
+      ],
       onOpenDataCollection,
       dataCollections: [
         {
@@ -181,7 +177,6 @@ describe("Explorer collection folders", () => {
       expect(unreadable.hasAttribute("aria-disabled")).toBe(false);
       fireEvent.click(unreadable);
       expect(onOpenDataCollection).not.toHaveBeenCalled();
-      expect(props.onModeChange).toHaveBeenLastCalledWith("files");
       expect(props.onSetFolderExpanded).toHaveBeenCalledWith("guests", true);
 
       const share = screen.getByRole("button", {
@@ -190,11 +185,11 @@ describe("Explorer collection folders", () => {
       });
       expect(share.textContent).toContain("Not in this share");
       expect(share.getAttribute("aria-disabled")).toBe("true");
-      vi.mocked(props.onModeChange).mockClear();
+      vi.mocked(props.onSetFolderExpanded).mockClear();
       fireEvent.click(share);
       fireEvent.contextMenu(share);
       await act(async () => {});
-      expect(props.onModeChange).not.toHaveBeenCalled();
+      expect(props.onSetFolderExpanded).not.toHaveBeenCalled();
       expect(screen.queryByRole("menu")).toBeNull();
 
       const ambiguous = screen.getByRole("button", {
@@ -205,22 +200,11 @@ describe("Explorer collection folders", () => {
       fireEvent.contextMenu(ambiguous);
       await act(async () => {});
       expect(screen.getAllByRole("menu")).toHaveLength(1);
-      fireEvent.click(screen.getByRole("menuitem", { name: "Show in Files" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Show in workspace" }));
       expect(readExplorerMenu).not.toHaveBeenCalled();
-      expect(props.onModeChange).toHaveBeenLastCalledWith("files");
-      view.rerender(
-        <Explorer
-          {...props}
-          mode="files"
-          expandedFolders={["copy", "rooms"]}
-          folders={[...props.folders, "copy", "rooms"]}
-          files={[
-            ...props.files,
-            { path: "copy/dataset.json", kind: "file" },
-            { path: "rooms/dataset.json", kind: "file" },
-          ]}
-        />,
-      );
+      expect(props.onSetFolderExpanded).toHaveBeenCalledWith("copy", true);
+      expect(props.onSetFolderExpanded).toHaveBeenCalledWith("rooms", true);
+      view.rerender(<Explorer {...props} expandedFolders={["copy", "rooms"]} />);
       expect(treeRow("copy/dataset.json").getAttribute("aria-selected")).toBe("true");
       expect(treeRow("rooms/dataset.json").getAttribute("aria-selected")).toBe("true");
     } finally {
@@ -231,7 +215,6 @@ describe("Explorer collection folders", () => {
     vi.stubGlobal("dohcDesktop", { readExplorerMenu: explorerMenu() });
     const tableId = "00000000-0000-4000-8000-000000000002";
     const props = explorerProps({
-      mode: "home",
       dataCollections: [
         {
           datasetId: "d1",
@@ -263,7 +246,9 @@ describe("Explorer collection folders", () => {
       });
       rooms.focus();
       fireEvent.contextMenu(rooms);
-      expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Show in Files" }));
+      expect(document.activeElement).toBe(
+        screen.getByRole("menuitem", { name: "Show in workspace" }),
+      );
       fireEvent.keyDown(document.activeElement!, { key: "Escape" });
       expect(screen.queryByRole("menu")).toBeNull();
       expect(document.activeElement).toBe(rooms);
@@ -272,7 +257,6 @@ describe("Explorer collection folders", () => {
       fireEvent.keyDown(guests, { key: "ArrowDown" });
       expect(document.activeElement).toBe(rooms);
       fireEvent.keyDown(rooms, { key: "Enter" });
-      expect(props.onModeChange).toHaveBeenLastCalledWith("files");
       expect(props.onSetFolderExpanded).toHaveBeenCalledWith("rooms", true);
     } finally {
       vi.unstubAllGlobals();
@@ -284,7 +268,6 @@ describe("Explorer collection folders", () => {
     render(
       <Explorer
         {...explorerProps({
-          mode: "home",
           dataCollections: [
             {
               datasetId: "d2",
@@ -306,7 +289,7 @@ describe("Explorer collection folders", () => {
       for (const key of [{ key: "ContextMenu" }, { key: "F10", shiftKey: true }]) {
         rooms.focus();
         fireEvent.keyDown(rooms, key);
-        const show = screen.getByRole("menuitem", { name: "Show in Files" });
+        const show = screen.getByRole("menuitem", { name: "Show in workspace" });
         expect(document.activeElement).toBe(show);
         expect(show.className.split(" ")).toContain("focus:bg-selected");
         fireEvent.contextMenu(show);
@@ -327,7 +310,6 @@ describe("Explorer collection folders", () => {
     render(
       <Explorer
         {...explorerProps({
-          mode: "home",
           dataCollections: [
             {
               datasetId: "d3",
@@ -437,7 +419,6 @@ describe("Collections this computer cannot use", () => {
     const { rerender } = render(
       <Explorer
         {...explorerProps({
-          mode: "home",
           collectionsRefusal: { kind: "unclaimed", words },
           onKeepCollections,
           onRetryCollections,
@@ -450,7 +431,7 @@ describe("Collections this computer cannot use", () => {
     expect(within(section).getByTestId("collections-refusal").textContent).toBe(
       "Choose which computer keeps these CollectionsUse this computer",
     );
-    expect(within(section).queryByRole("button", { name: "Collections actions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Collections actions" })).toBeNull();
     fireEvent.click(within(section).getByRole("button", { name: "Use this computer" }));
     expect(onKeepCollections).toHaveBeenCalledOnce();
     expect(within(section).queryByRole("button", { name: "Try again" })).toBeNull();
@@ -459,7 +440,6 @@ describe("Collections this computer cannot use", () => {
     rerender(
       <Explorer
         {...explorerProps({
-          mode: "home",
           collectionsRefusal: { kind: "elsewhere", words: elsewhere, computer: "Laptop" },
           onKeepCollections,
           onRetryCollections,
@@ -470,7 +450,6 @@ describe("Collections this computer cannot use", () => {
     rerender(
       <Explorer
         {...explorerProps({
-          mode: "home",
           collectionsRefusal: { kind: "elsewhere", words: elsewhere, computer: null },
           onKeepCollections,
           onRetryCollections,
@@ -492,7 +471,6 @@ describe("Collections this computer cannot use", () => {
     rerender(
       <Explorer
         {...explorerProps({
-          mode: "home",
           collectionsRefusal: { kind: "joined", words: joined },
           onKeepCollections,
           onRetryCollections,
@@ -504,7 +482,6 @@ describe("Collections this computer cannot use", () => {
     rerender(
       <Explorer
         {...explorerProps({
-          mode: "home",
           collectionsRefusal: { kind: "replaced", words: "Another copy replaced it." },
           onKeepCollections,
           onRetryCollections,

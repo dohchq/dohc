@@ -1,10 +1,11 @@
-import { activityPin, settingsNavPin } from "../src/testPins";
+import { settingsNavPin } from "../src/testPins";
 import { expect, test } from "@playwright/test";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
+  openSettings,
 } from "./helpers/workspace";
 
 const TITLE = "This workspace is on a network share";
@@ -24,7 +25,7 @@ test("@network-share-notice a workspace on a network share warns once on this co
     await expect(toast).toBeVisible();
 
     for (const theme of ["Light", "Dark"] as const) {
-      await page.getByTestId(activityPin("settings")).click();
+      await openSettings(page);
       await page.getByTestId(settingsNavPin("appearance")).click();
       await page.getByRole("radio", { name: theme, exact: true }).click();
       await page.getByRole("button", { name: "Close settings" }).click();

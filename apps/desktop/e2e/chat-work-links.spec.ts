@@ -1,7 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { activityPin } from "../src/testPins";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
@@ -11,6 +10,7 @@ import {
   openWorkspaceFromFirstRun,
   seedWorkspaceManifest,
   trustOpenWorkspace,
+  openChatsView,
 } from "./helpers/workspace";
 
 const SHOT_DIR = process.env.UI_AUDIT_SHOT_DIR ?? "";
@@ -75,13 +75,18 @@ test("an agent links a Group, a thread, and a file in a message, and each chip o
       `Plans live in ${group.link}. See ${threadLink.link} and ${file.link}.`,
     );
 
-    await page.getByTestId(activityPin("chats")).click();
+    await openChatsView(page);
     const card = main.getByTestId("chats-post-card").filter({ hasText: "Plans live in" });
     const thread = main.getByTestId("chats-thread-view");
     // Notes shows its feed, or the thread its tab last had open; Back
     // leaves another thread for the feed.
     const openPost = async () => {
-      await page.getByTestId("chats-channel").filter({ hasText: "Notes" }).click();
+      await (
+        await openChatsView(page)
+      )
+        .getByTestId("chats-channel")
+        .filter({ hasText: "Notes" })
+        .click();
       await expect(async () => {
         if (await card.isVisible()) await card.getByTestId("chats-post-open").press("Enter");
         else if (!(await thread.textContent())?.includes("Plans live in"))
@@ -90,7 +95,12 @@ test("an agent links a Group, a thread, and a file in a message, and each chip o
       }).toPass();
     };
 
-    await page.getByTestId("chats-channel").filter({ hasText: "Notes" }).click();
+    await (
+      await openChatsView(page)
+    )
+      .getByTestId("chats-channel")
+      .filter({ hasText: "Notes" })
+      .click();
     const chips = card.getByTestId("chats-post-title-work-link");
     await expect(chips).toHaveCount(3);
     await expect(chips.nth(0)).toContainText("Trip");
@@ -177,7 +187,7 @@ test("an agent links an app and a data Collection by their folders, and each chi
       `The tracker is ${app.link}. Your sets are in ${data.link}.`,
     );
 
-    await page.getByTestId(activityPin("chats")).click();
+    await openChatsView(page);
     await page.getByTestId("chats-channel").filter({ hasText: "Notes" }).click();
     const card = main.getByTestId("chats-post-card").filter({ hasText: "The tracker is" });
     const chips = card.getByTestId("chats-post-title-work-link");
@@ -188,7 +198,12 @@ test("an agent links an app and a data Collection by their folders, and each chi
 
     const thread = main.getByTestId("chats-thread-view");
     const openPost = async () => {
-      await page.getByTestId("chats-channel").filter({ hasText: "Notes" }).click();
+      await (
+        await openChatsView(page)
+      )
+        .getByTestId("chats-channel")
+        .filter({ hasText: "Notes" })
+        .click();
       await expect(async () => {
         if (await card.isVisible()) await card.getByTestId("chats-post-open").press("Enter");
         else if (!(await thread.textContent())?.includes("The tracker is"))

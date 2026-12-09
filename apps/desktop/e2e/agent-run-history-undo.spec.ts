@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { activityPin, settingsNavPin } from "../src/testPins";
+import { settingsNavPin } from "../src/testPins";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { launchDesktopApp } from "./helpers/desktopApp";
@@ -12,6 +12,7 @@ import {
   openHistoryView,
   openWorkspaceFromFirstRun,
   writeWorkspaceFiles,
+  openSettings,
 } from "./helpers/workspace";
 
 async function seedAgent(homeDir: string): Promise<string> {
@@ -70,7 +71,7 @@ async function endAgentRun(
 }
 
 async function setTheme(page: import("@playwright/test").Page, theme: "light" | "dark") {
-  await page.getByTestId(activityPin("settings")).click();
+  await openSettings(page);
   await page.getByTestId(settingsNavPin("appearance")).click();
   await page
     .getByRole("radiogroup", { name: "Theme" })

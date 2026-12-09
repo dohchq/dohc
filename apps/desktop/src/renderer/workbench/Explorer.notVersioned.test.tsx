@@ -29,8 +29,6 @@ afterEach(() => {
 function explorerProps(): ExplorerProps {
   return {
     workspaceId: "workspace-1",
-    mode: "files",
-    onModeChange: vi.fn(),
     listed: true,
     files: [
       { path: "clip.mp4", kind: "file" },
@@ -39,19 +37,13 @@ function explorerProps(): ExplorerProps {
     folders: [],
     editorGroups: [{ id: "group-1", tabs: [], activeTab: null, size: 1 }],
     activeEditorGroup: "group-1",
-    dirtyPaths: new Set(),
     shareView: null,
-    recoveryPaths: new Set(),
     expandedFolders: [],
     pinned: [],
-    openEditorsHeight: 180,
-    onOpenEditorsHeightChange: vi.fn(),
     newFolderRequest: null,
     onNewPage: vi.fn(),
     onOpenFile: vi.fn(),
     onActivateTab: vi.fn(),
-    onCloseTab: vi.fn(),
-    onCloseAllTabs: vi.fn(),
     onCollapseFolders: vi.fn(),
     onSetFolderExpanded: vi.fn(),
     onToggleFolder: vi.fn(),
@@ -186,22 +178,30 @@ describe("Explorer, in a version, for files it does not track", () => {
   });
 });
 
-describe("Explorer Home, in a version", () => {
-  it("marks a file it does not track, and no others", async () => {
+describe("Explorer, in a version, for an App or Collection holding such files", () => {
+  it("marks the App and Collection folders, and not a plain folder", () => {
     const marks = createNotVersionedMarks();
-    marks.set(["clip.mp4"]);
+    marks.set(["trip/clip.mp4", "guests/photo.png", "loose/clip.mp4"]);
     render(
       <NotVersionedMarks.Provider value={marks}>
-        <Explorer {...explorerProps()} mode="home" />
+        <Explorer
+          {...explorerProps()}
+          folders={["trip", "guests", "loose"]}
+          files={[
+            { path: "trip/clip.mp4", kind: "file" },
+            { path: "guests/photo.png", kind: "file" },
+            { path: "loose/clip.mp4", kind: "file" },
+          ]}
+          appFolders={new Set(["trip"])}
+          collectionFolders={new Set(["guests"])}
+        />
       </NotVersionedMarks.Provider>,
     );
-    const homeRow = (path: string) =>
-      screen.getAllByTestId("home-row").find((candidate) => candidate.dataset.path === path);
-    await waitFor(() => expect(homeRow("clip.mp4")?.dataset.notVersioned).toBe("true"));
-    expect(
-      homeRow("clip.mp4")!.querySelector("[data-testid=home-row-not-versioned]")?.textContent,
-    ).toBe("Not versioned");
-    expect(homeRow("clip.mp4")!.title).toContain("changes it in Main too");
+    for (const path of ["trip", "guests"]) {
+      expect(row(path).dataset.notVersioned).toBe("true");
+      expect(row(path).title).toContain("Holds files that are not versioned.");
+    }
+    expect(row("loose").dataset.notVersioned).toBeUndefined();
   });
 });
 

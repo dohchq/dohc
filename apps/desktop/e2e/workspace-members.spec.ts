@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { activityPin, settingsNavPin } from "../src/testPins";
+import { settingsNavPin } from "../src/testPins";
 import { collectionCommand } from "./helpers/dataCollection";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { DohcCliFailure, runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
@@ -15,7 +15,6 @@ import {
   explorerRow,
   openAboutPanel,
   openChatsView,
-  openExplorerHome,
   openExplorerView,
   openWorkspaceFromFirstRun,
   revealExplorerPath,
@@ -23,6 +22,10 @@ import {
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
   writeWorkspaceFiles,
+  openSettings,
+  openSharingView,
+  openSearchView,
+  openHistoryView,
 } from "./helpers/workspace";
 
 // Workspace members against a real relay. The owner invites one account by
@@ -99,8 +102,7 @@ async function joinedRoot(temp: { homeDir: string }): Promise<string> {
 
 // Opens Settings on Members, or reloads Members when Settings is already open.
 async function openMembers(page: Page) {
-  if (!(await page.getByTestId(settingsNavPin("members")).isVisible()))
-    await page.getByTestId(activityPin("settings")).click();
+  if (!(await page.getByTestId(settingsNavPin("members")).isVisible())) await openSettings(page);
   await page.getByTestId(settingsNavPin("general")).click();
   await page.getByTestId(settingsNavPin("members")).click();
   const members = page.getByTestId("settings-members-page");
@@ -254,7 +256,7 @@ test("@two-client an owner invites, opens the link, and sets roles; members see 
     });
     member = await launchDesktopApp({ workspace: memberTemp });
     await openWorkspaceFromFirstRun(member.page, memberTemp);
-    await member.page.getByTestId(activityPin("sharing")).click();
+    await openSharingView(member.page);
     await member.page.getByTestId("sharing-lane-received").click();
     const received = member.page
       .getByTestId("sharing-received-row")
@@ -294,15 +296,13 @@ test("@two-client an owner invites, opens the link, and sets roles; members see 
 });
 
 async function showSharing(page: Page) {
-  if (!(await page.getByTestId("sharing-view").isVisible()))
-    await page.getByTestId(activityPin("sharing")).click();
-  await expect(page.getByTestId("sharing-view")).toBeVisible();
+  await openSharingView(page);
   // The view opens on what this person shares; every caller reads what they received.
   await page.getByTestId("sharing-lane-received").click();
 }
 
 async function setTheme(page: Page, theme: "Light" | "Dark") {
-  await page.getByTestId(activityPin("settings")).click();
+  await openSettings(page);
   await page.getByTestId(settingsNavPin("appearance")).click();
   await page.getByRole("radio", { name: theme, exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme.toLowerCase());
@@ -458,11 +458,11 @@ test("@two-client a member opens the workspace from Sharing and keeps a readable
     });
     await expect(mine.getByTestId("shared-view-banner")).toHaveCount(0);
     await revealExplorerPath(mine, "notes/plan.md");
-    await mine.getByTestId(activityPin("history")).click();
+    await openHistoryView(mine);
     await expect(
       mine.locator('[data-testid="engine-moment-open"][data-moment-path="notes/plan.md"]').first(),
     ).toBeVisible({ timeout: 60_000 });
-    await mine.getByTestId(activityPin("search")).click();
+    await openSearchView(mine);
     await mine.getByTestId("search-input").fill("lighthouse");
     await expect(
       mine.locator('[data-testid="search-result-group"][data-path="notes/plan.md"]'),
@@ -732,7 +732,7 @@ test("@two-client a member posts in a Group, follows a level change, and sees an
     await mine.getByTestId("chats-thread-back").click();
 
     // Home lists the Group's posts.
-    await samPanel.getByTestId("chats-feed-link").click();
+    await (await openChatsView(mine)).getByTestId("chats-feed-link").click();
     const home = mine.getByTestId("chats-personal-feed");
     await themed(mine, "home", () =>
       expect(home.getByTestId("chats-feed-item").filter({ hasText: "Sam here" })).toBeVisible({
@@ -807,12 +807,13 @@ test("@two-client a member posts in a Group, follows a level change, and sees an
     await openChatsView(mine);
 
     // --- The owner reads Sam's post and replies -----------------------------
-    await openChatsView(page);
     const ownerGroup = page.getByTestId("chats-channel").filter({ hasText: "Launch team" });
     const samThread = page
       .getByTestId("chats-thread")
       .filter({ hasText: "Sam here: the plan reads well." });
     await expect(async () => {
+      // The Group opens in its own tab, so each try goes back to Chats first.
+      await openChatsView(page);
       await ownerGroup.click();
       await expect(samThread).toBeVisible({ timeout: 5_000 });
     }).toPass({ timeout: 120_000, intervals: [2_000] });
@@ -916,10 +917,11 @@ test("@two-client a member posts in a Group, follows a level change, and sees an
     await expect(kai.getByTestId("chats-channel-title")).toHaveText("Field notes", {
       timeout: 60_000,
     });
+    const samChats = await openChatsView(mine);
     await expect(
-      samPanel.getByTestId("chats-channel").filter({ hasText: "Field notes" }),
+      samChats.getByTestId("chats-channel").filter({ hasText: "Field notes" }),
     ).toBeVisible({ timeout: 120_000 });
-    await expect(samPanel.getByTestId("chats-new-channel")).toHaveCount(0);
+    await expect(samChats.getByTestId("chats-new-channel")).toHaveCount(0);
 
     // --- Kai invites someone from the joined workspace ----------------------
     const kaiMembers = await openMembers(kai);
@@ -1425,11 +1427,10 @@ test("@two-client an admin changes the owner's Collection rules, and the owner c
   let member: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   const shot = (name: string) => test.info().outputPath(`${name}.png`);
   const openCollection = async (page: Page, name: string) => {
-    await openExplorerHome(page);
-    await page
-      .getByRole("region", { name: "Collections", exact: true })
-      .getByRole("button", { name, exact: true })
-      .click();
+    await openExplorerView(page);
+    const row = page.getByRole("treeitem", { name, exact: true });
+    await expect(row).toHaveAttribute("data-collection", "true");
+    await row.click();
     return page.getByRole("region", { name, exact: true });
   };
   const themed = async (page: Page, name: string, ready: () => Promise<Locator>) => {

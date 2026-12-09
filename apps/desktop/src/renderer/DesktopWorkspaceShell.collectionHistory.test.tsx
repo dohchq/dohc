@@ -153,7 +153,7 @@ describe("a Collection change in the History timeline", () => {
 
     await user.click(within(history).getByRole("button", { name: "Close history" }));
     expect(screen.queryByRole("complementary", { name: "History of Budget" })).toBeNull();
-    await user.click(screen.getByTestId("history-collection-open"));
+    await user.click(await screen.findByTestId("history-collection-open"));
     expect(await screen.findByRole("complementary", { name: "History of Budget" })).toBeTruthy();
   });
 
@@ -345,11 +345,8 @@ describe("the Collections section", () => {
 
     await act(async () => listed.resolve({ kind: "list", datasets: [], nextCursor: null }));
     await user.click(await screen.findByRole("button", { name: "Collections actions" }));
-    expect(screen.getByTestId("explorer-collections-empty").textContent).toBe(
-      "No Collections yet.",
-    );
+    expect(screen.queryByTestId("collection-row")).toBeNull();
     await user.click(screen.getByRole("menuitemradio", { name: "Show archived Collections" }));
-    expect(screen.queryByTestId("explorer-collections-empty")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Collections actions" }));
     expect(screen.getByRole("menuitem", { name: "Restore from recovery file…" })).toBeTruthy();
     expect(
@@ -378,15 +375,12 @@ describe("the Collections section", () => {
     await user.click(screen.getByRole("menuitemradio", { name: "Show archived Collections" }));
     await act(async () => archived[0]!.reject(new Error("The archived list could not be read.")));
     const failed = await screen.findByTestId("collections-failed");
-    expect(screen.queryByTestId("explorer-collections-empty")).toBeNull();
 
     await user.click(within(failed).getByRole("button", { name: "Try again" }));
     expect(screen.queryByTestId("collections-failed")).toBeNull();
-    expect(screen.queryByTestId("explorer-collections-empty")).toBeNull();
     await act(async () => archived[1]!.resolve({ kind: "list", datasets: [], nextCursor: null }));
-    expect(screen.getByTestId("explorer-collections-empty").textContent).toBe(
-      "No Collections yet.",
-    );
+    expect(screen.queryByTestId("collections-failed")).toBeNull();
+    expect(screen.queryByTestId("collection-row")).toBeNull();
     expect(archivedReads).toBe(2);
   });
 });

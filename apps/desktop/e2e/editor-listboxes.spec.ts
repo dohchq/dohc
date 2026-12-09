@@ -1,5 +1,4 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { activityPin } from "../src/testPins";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
@@ -8,6 +7,7 @@ import {
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
+  openChatsView,
 } from "./helpers/workspace";
 
 // The editor's listboxes and the chat mention list are taller than their
@@ -260,7 +260,7 @@ test("the chat mention list keeps the option Enter acts on in view as the arrows
     await page.emulateMedia({ reducedMotion: "reduce" });
     const workspace = await openWorkspaceFromFirstRun(page, temp);
     await waitForWorkspaceFile(page, workspace.workspaceId, PAGES.at(-1)!);
-    await page.getByTestId(activityPin("chats")).click();
+    await openChatsView(page);
     await page.getByTestId("chats-channel").click();
     await page.getByTestId("chats-new-thread-composer").fill("Mentions");
     await page.getByTestId("chats-new-thread-composer").press("Enter");

@@ -169,7 +169,7 @@ test("@two-client a group shares its channel and folder together, and both sides
     await expect(member.page.getByTestId("chats-shared-with-you")).toBeVisible({ timeout: 60_000 });
     await member.page.getByTestId("chats-join-shared").click();
 
-    const joinedChannel = member.page
+    const joinedChannel = (await openChatsView(member.page))
       .getByTestId("chats-channel")
       .filter({ hasText: "Launch team" });
     await expect(joinedChannel).toBeVisible({ timeout: 60_000 });

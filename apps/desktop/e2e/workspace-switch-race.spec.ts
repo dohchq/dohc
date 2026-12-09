@@ -1,4 +1,3 @@
-import { activityPin } from "../src/testPins";
 import { expect, test } from "@playwright/test";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { seedThroughDaemon } from "./helpers/daemonSeed";
@@ -157,7 +156,6 @@ test("switching A->B with A's heavy panels open shows only B's history and chats
     );
     expect(ipcTiming.ms).toBeLessThan(500);
 
-    await page.getByTestId(activityPin("explorer")).click();
     await revealExplorerPath(page, "files/doc-000.md");
     await explorerRow(page, "files/doc-000.md").click();
     const chatStart = Date.now();
@@ -194,7 +192,6 @@ test("switching A->B with A's heavy panels open shows only B's history and chats
     await expect(
       page.locator('[data-testid="engine-moment-open"][data-moment-path^="files/doc-"]'),
     ).toHaveCount(0);
-    await page.getByTestId(activityPin("explorer")).click();
     await revealExplorerPath(page, "b-note.md");
     await explorerRow(page, "b-note.md").click();
     await openAboutPanel(page);

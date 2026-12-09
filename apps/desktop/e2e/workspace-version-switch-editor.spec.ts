@@ -3,7 +3,6 @@ import { DOCUMENT_END } from "./helpers/keys";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { activityPin } from "../src/testPins";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import {
@@ -14,6 +13,7 @@ import {
   trustOpenWorkspace,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
+  openChatsView,
 } from "./helpers/workspace";
 
 // The version-switch-while-open re-bind. switchVersion settles and closes
@@ -262,7 +262,7 @@ test("WorkRef peek IPC reads refuse stale version content after a real version s
     const mainVersionId = mainFileView!.versionId!;
 
     // Verify live chat peek renders Main's content before switching.
-    await page.getByTestId(activityPin("chats")).click();
+    await openChatsView(page);
     await page.getByTestId("chats-channel").filter({ hasText: "Notes" }).click();
     const card = page.locator("main").getByTestId("chats-post-card").filter({
       hasText: "Version check",
