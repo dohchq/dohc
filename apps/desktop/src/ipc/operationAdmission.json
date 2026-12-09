@@ -200,6 +200,8 @@
   "desktop:cloud-stop-sync": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "withRendererWorkspaceOperation" }, "capability": "workspace.sync.stop" },
   "desktop:list-history": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "history.list" },
   "desktop:list-version-last-changes": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "history.list" },
+  "desktop:get-last-seen": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "workspace.last.seen.read" },
+  "desktop:mark-last-seen": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "workspace.last.seen.write" },
   "desktop:preview-server-account-deletion": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "account.delete.preview" },
   "desktop:delete-server-account": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "account.delete" },
   "desktop:retry-server-account-disconnect": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "account.delete" },
