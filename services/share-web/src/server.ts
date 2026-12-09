@@ -2680,7 +2680,7 @@ export function createShareWebApplication({
 
 export const shareWebRefusalBody = REFUSAL_BODY;
 
-const SHARE_WEB_GET_PATH = /^\/(?:s(?:\/|$)|join$|workspaces$|l(?:\/|$))/u;
+const SHARE_WEB_GET_PATH = /^\/l(?:\/|$)/u;
 const SHARE_WEB_API_PATH =
   /^\/(?:mcp\/(?:s|agent)\/|api\/(?:view\/(?:meta$|current$|log$|discussion(?:\/|$)|chat\/)|named-chat\/|named\/collections$|live\/named-documents$|apps(?:\/source)?$)|(?:backend|collection)$)/u;
 

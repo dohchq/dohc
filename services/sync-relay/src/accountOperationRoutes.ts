@@ -142,8 +142,7 @@ const NON_WS_PREFIX =
   /^(?:internal|link|live|named-chat|account|notices|direct|shares|workspaces|wakes|hooks|personal-agents|members|push|work-references)$/u;
 const LINK_GET_PATH =
   /^\/sync\/(?:link\/(?:share|current|log|discussion(?:\/activity)?|chat\/(?:channels|messages))|named-chat\/.+)$/u;
-const LINK_ANY_PATH =
-  /^\/sync\/(?:link\/app-publications(?:\/.+)?|live\/named-(?:documents|collections))$/u;
+const LINK_ANY_PATH = /^\/sync\/live\/named-(?:documents|collections)$/u;
 const BEARER_GLOBAL_GET =
   /^\/sync\/(?:account\/workspaces|notices|shares|direct\/conversations(?:\/[^/]+\/messages)?|shares\/[^/]+\/(?:log|discussion(?:\/activity)?|blobs\/(?!have$)[^/]+))$/u;
 const WS_GET_SUBPATH =
@@ -171,7 +170,7 @@ export function isCompressibleRelayRead(url: URL, request: Request, response?: R
   const sub = parts.slice(2).join("/");
   return (
     sub === "presence" ||
-    parts[2] === "datasets" ||
+    (parts[2] === "datasets" && parts.at(-1) !== "export") ||
     (method === "GET"
       ? WS_GET_SUBPATH.test(sub)
       : parts.length === 4 && parts[2] === "ops" && COMPRESSIBLE_READ_OPS.has(parts[3]!))

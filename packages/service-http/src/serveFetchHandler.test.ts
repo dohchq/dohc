@@ -2,14 +2,14 @@ import { request as httpRequest, type IncomingMessage, type Server } from "node:
 import { connect } from "node:net";
 import {
   brotliDecompressSync,
-  deflateSync,
   gunzipSync,
   gzipSync,
   zstdCompressSync,
   zstdDecompressSync,
 } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DRAIN_TIMEOUT_HEADER } from "./pipeResponseBody";
+import { DRAIN_TIMEOUT_HEADER, NO_BUFFER_COMPRESS_HEADER } from "./pipeResponseBody";
+import { readBoundedJson } from "./readBoundedJson";
 import {
   ClientClosedRequest,
   matchesIfNoneMatch,
@@ -820,6 +820,10 @@ describe("serveFetchHandler", () => {
           return new Response(bigJson, {
             headers: { "content-type": "application/json", [DRAIN_TIMEOUT_HEADER]: "1" },
           });
+        if (pathname === "/ok/no-buffer-compress")
+          return new Response(bigJson, {
+            headers: { "content-type": "application/json", [NO_BUFFER_COMPRESS_HEADER]: "1" },
+          });
         if (pathname === "/ok/bin-text")
           return new Response(Buffer.from(bigJson), {
             headers: { "content-type": "application/octet-stream" },
@@ -927,6 +931,11 @@ describe("serveFetchHandler", () => {
     const drain = await rawGet("/ok/drain", "gzip");
     expect(drain.headers["content-encoding"]).toBeUndefined();
 
+    const noBuf = await rawGet("/ok/no-buffer-compress", "zstd, br, gzip");
+    expect(noBuf.headers["content-encoding"]).toBeUndefined();
+    expect(noBuf.headers[NO_BUFFER_COMPRESS_HEADER]).toBeUndefined();
+    expect(noBuf.body.toString("utf8")).toBe(bigJson);
+
     // application/octet-stream: text/JSON compresses; PNG/gzip magic headers stay raw
     const binText = await rawGet("/ok/bin-text", "zstd");
     expect(binText.headers["content-encoding"]).toBe("zstd");
@@ -976,7 +985,7 @@ describe("serveFetchHandler", () => {
     expect(gunzipSync(variants.gzip!)).toEqual(big);
   });
 
-  it("lazily decompresses gzip/zstd/deflate request bodies, strips headers, blocks zip bombs, and rejects 415/400", async () => {
+  it("lazily decompresses gzip/zstd request bodies, strips headers, blocks zip bombs, and rejects 415/400", async () => {
     let seenHeaders: { encoding: string | null; length: string | null } | undefined;
     let streamAuthCalls = 0;
     const { port } = await serve({
@@ -1026,7 +1035,6 @@ describe("serveFetchHandler", () => {
       ["gzip", gzipSync(payload)],
       ["x-gzip", gzipSync(payload)],
       ["zstd", zstdCompressSync(payload)],
-      ["deflate", deflateSync(payload)],
       ["identity", Buffer.from(payload)],
     ] as const) {
       seenHeaders = undefined;
@@ -1043,7 +1051,7 @@ describe("serveFetchHandler", () => {
     }
 
     // Unknown or chained Content-Encoding -> 415 with Accept-Encoding advertised
-    for (const bad of ["br", "bogus", "gzip, deflate"]) {
+    for (const bad of ["deflate", "br", "bogus", "gzip, zstd"]) {
       const res = await rawPost("/echo", Buffer.from("abc"), { "content-encoding": bad });
       expect(res.status, bad).toBe(415);
       expect(res.headers["accept-encoding"]).toBe("gzip, zstd");
@@ -1054,7 +1062,6 @@ describe("serveFetchHandler", () => {
       ["/echo", "gzip", Buffer.from("not-valid-gzip")],
       ["/echo", "gzip", gzipSync(payload).subarray(0, 10)],
       ["/small", "zstd", Buffer.from("not-valid-zstd")],
-      ["/echo", "deflate", Buffer.from("not-valid-deflate")],
       ["/stream/ok", "gzip", Buffer.from("corrupt-stream")],
     ] as const) {
       const res = await rawPost(path, junk, { "content-encoding": enc });
@@ -1113,5 +1120,73 @@ describe("serveFetchHandler", () => {
     socket.write("GET /next HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n");
     await vi.waitFor(() => expect(seen).toContain("alive"));
     socket.destroy();
+  });
+
+  it("settles bounded and streamBody compressed uploads immediately when the client disconnects mid-body", async () => {
+    const outcomes = new Map<string, Promise<string>>();
+    const resolvers = new Map<string, (outcome: string) => void>();
+    const arm = (key: string) => {
+      outcomes.set(
+        key,
+        new Promise<string>((resolve) => {
+          resolvers.set(key, resolve);
+        }),
+      );
+    };
+    const { port } = await serve({
+      decompressRequest: true,
+      maxBodyBytes: () => 256 * 1024,
+      streamBody: (url) => url.pathname.startsWith("/stream"),
+      handler: async (request) => {
+        const url = new URL(request.url);
+        const key = url.searchParams.get("k")!;
+        try {
+          if (url.pathname.endsWith("/json")) {
+            await readBoundedJson(request, 256 * 1024, request.signal);
+          } else {
+            await request.arrayBuffer();
+          }
+          resolvers.get(key)?.("resolved");
+          return new Response("ok");
+        } catch (err) {
+          resolvers.get(key)?.(`rejected:${err instanceof Error ? err.message : String(err)}`);
+          return new Response("err", { status: 499 });
+        }
+      },
+    });
+
+    const fullJson = JSON.stringify({ data: "chunk-payload-".repeat(200) });
+    for (const [label, path, enc, compressed, halfClose] of [
+      ["bounded-ab-gzip", "/bounded/ab", "gzip", gzipSync(fullJson), false],
+      ["bounded-json-gzip", "/bounded/json", "gzip", gzipSync(fullJson), false],
+      ["bounded-ab-zstd", "/bounded/ab", "zstd", zstdCompressSync(fullJson), false],
+      ["stream-ab-gzip", "/stream/ab", "gzip", gzipSync(fullJson), false],
+      ["stream-json-gzip", "/stream/json", "gzip", gzipSync(fullJson), false],
+      ["stream-ab-zstd", "/stream/ab", "zstd", zstdCompressSync(fullJson), false],
+      ["stream-halfclose-gzip", "/stream/ab", "gzip", gzipSync(fullJson), true],
+    ] as const) {
+      arm(label);
+      const partial = compressed.subarray(0, Math.min(20, compressed.byteLength - 1));
+      const socket = connect(port, "127.0.0.1");
+      await new Promise<void>((resolve, reject) => {
+        socket.once("connect", resolve);
+        socket.once("error", reject);
+      });
+      await new Promise<void>((resolve) => {
+        socket.write(
+          `POST ${path}?k=${label} HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: application/json\r\ncontent-encoding: ${enc}\r\ncontent-length: ${compressed.byteLength}\r\n\r\n`,
+        );
+        socket.write(partial, () => resolve());
+      });
+      if (halfClose) socket.end();
+      else socket.destroy();
+
+      const outcome = await Promise.race([
+        outcomes.get(label)!,
+        new Promise<string>((resolve) => setTimeout(() => resolve("HUNG"), 1_500)),
+      ]);
+      socket.destroy();
+      expect(outcome, label).toMatch(/^rejected:/u);
+    }
   });
 });

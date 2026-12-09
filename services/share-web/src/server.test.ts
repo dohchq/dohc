@@ -5031,10 +5031,6 @@ describe("share-web HTTP compression, BREACH allowlist, Undici proxy safety, and
     };
 
     for (const [method, path] of [
-      ["GET", "/s"],
-      ["GET", "/s/assets/index-AbC12_-9.js"],
-      ["GET", "/join"],
-      ["GET", "/workspaces"],
       ["GET", "/l/abc123"],
       ["POST", "/mcp/s/secret123"],
       ["GET", "/mcp/agent/ws1"],
@@ -5073,6 +5069,11 @@ describe("share-web HTTP compression, BREACH allowlist, Undici proxy safety, and
       ["POST", "/api/live/owner-open"],
       ["POST", "/api/live/named-session"],
       ["GET", `/api/view/blob/${"a".repeat(64)}`],
+      // Static viewer routes pre-compress inside serveViewer instead of dynamic response buffering.
+      ["GET", "/s"],
+      ["GET", "/s/assets/index-AbC12_-9.js"],
+      ["GET", "/join"],
+      ["GET", "/workspaces"],
     ] as const) {
       expect(check(method, path), `DENY ${method} ${path}`).toBe(false);
     }

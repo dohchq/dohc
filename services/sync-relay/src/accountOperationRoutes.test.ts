@@ -1397,9 +1397,6 @@ describe("an account's change feed", () => {
       ["POST", "/sync/live/named-documents"],
       ["GET", "/sync/live/named-collections"],
       ["POST", "/sync/live/named-collections"],
-      ["GET", `/sync/link/app-publications/${sha}/blobs/${sha}`],
-      ["POST", `/sync/link/app-publications/${sha}/backend/invoke`],
-      ["GET", `/sync/link/app-publications/${sha}/backend/events`],
     ] as const) {
       expect(req(method, path, link), `${method} ${path}`).toBe(true);
     }
@@ -1421,6 +1418,15 @@ describe("an account's change feed", () => {
       ["POST", "/sync/trip/ops/search", bearer],
       ["GET", "/sync/trip/ops/fileBytes?path=a.png", bearer],
       ["GET", `/sync/link/blobs/${sha}`, link],
+      ["GET", "/sync/link/app-publications", link],
+      ["GET", `/sync/link/app-publications/${sha}`, link],
+      ["GET", `/sync/link/app-publications/${sha}/blobs/${sha}`, link],
+      ["POST", `/sync/link/app-publications/${sha}/collection`, link],
+      ["POST", `/sync/link/app-publications/${sha}/backend/invoke`, link],
+      ["GET", `/sync/link/app-publications/${sha}/backend/events`, link],
+      ["GET", "/sync/trip/datasets/00000000-0000-4000-8000-000000000001/export", bearer],
+      ["POST", "/sync/trip/datasets/00000000-0000-4000-8000-000000000001/export", bearer],
+      ["GET", "/sync/trip/datasets/00000000-0000-4000-8000-000000000001/%65xport", bearer],
       ["POST", `/sync/trip/app-publications/${sha}/backend/redeem`, bearer],
       ["GET", `/sync/trip/app-publications/${sha}/backend/redeem`, bearer],
       ["GET", `/sync/trip/app-publications/${sha}/backend/%72edeem`, bearer],

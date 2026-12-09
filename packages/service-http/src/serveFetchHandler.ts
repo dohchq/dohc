@@ -3,7 +3,11 @@ import type { Socket } from "node:net";
 import { Readable, type Transform } from "node:stream";
 import { promisify } from "node:util";
 import * as zlib from "node:zlib";
-import { DRAIN_TIMEOUT_HEADER, pipeResponseBody } from "./pipeResponseBody";
+import {
+  DRAIN_TIMEOUT_HEADER,
+  NO_BUFFER_COMPRESS_HEADER,
+  pipeResponseBody,
+} from "./pipeResponseBody";
 import type { RequestLog } from "./requestLog";
 
 const gzipAsync = promisify(zlib.gzip);
@@ -12,7 +16,7 @@ const zstdAsync = promisify(zlib.zstdCompress);
 const MIN_COMPRESS_BYTES = 512;
 const MAX_COMPRESS_BYTES = 4 * 1024 * 1024;
 export type ContentEncoding = "zstd" | "br" | "gzip";
-type RequestEncoding = "gzip" | "zstd" | "deflate";
+type RequestEncoding = "gzip" | "zstd";
 const RESPONSE_ENCODINGS: readonly ContentEncoding[] = ["zstd", "br", "gzip"];
 
 export interface ServeFetchHandlerOptions {
@@ -59,7 +63,7 @@ export interface ServeFetchHandlerOptions {
   requestLog?: Pick<RequestLog, "write">;
   /** Whether a 200 compressible response (without `Set-Cookie`) may be compressed (`zstd`/`br`/`gzip`). */
   compress?: (url: URL, request: Request, response: Response) => boolean;
-  /** Lazily decompress `gzip`/`zstd`/`deflate` request bodies within `maxBodyBytes` and advertise `Accept-Encoding`. */
+  /** Lazily decompress `gzip`/`zstd` request bodies within `maxBodyBytes` and advertise `Accept-Encoding`. */
   decompressRequest?: boolean;
 }
 
@@ -234,7 +238,7 @@ export function serveFetchHandler(options: ServeFetchHandlerOptions): Server {
             ? null
             : reqEnc === "identity"
               ? upload()
-              : createDecompressStream(incoming, reqEnc, badEncoding);
+              : createDecompressStream(incoming, reqEnc, disconnect.signal, badEncoding);
       } else if (hasBody && framed) {
         const maxBodyBytes = options.maxBodyBytes(url);
         readFirst = maxBodyBytes <= READ_FIRST_BYTES;
@@ -315,7 +319,7 @@ export function serveFetchHandler(options: ServeFetchHandlerOptions): Server {
           return null;
         };
         if (reqEnc !== "identity") {
-          body = createDecompressStream(incoming, reqEnc, badEncoding, {
+          body = createDecompressStream(incoming, reqEnc, disconnect.signal, badEncoding, {
             signal: bounded.signal,
             onWire: (n) => ((wireReceived += n) > maxBodyBytes ? tooLarge(wireReceived) : null),
             onChunk: admitChunk,
@@ -393,12 +397,13 @@ function parseRequestEncoding(
 ): RequestEncoding | "identity" | null {
   const r = (Array.isArray(h) ? h.join(",") : (h ?? "")).trim().toLowerCase();
   if (!r || r === "identity") return "identity";
-  return r === "gzip" || r === "x-gzip" ? "gzip" : r === "zstd" || r === "deflate" ? r : null;
+  return r === "gzip" || r === "x-gzip" ? "gzip" : r === "zstd" ? "zstd" : null;
 }
 
 function createDecompressStream(
   incoming: IncomingMessage,
   encoding: RequestEncoding,
+  disconnectSignal: AbortSignal,
   onCorrupt: () => Error,
   b?: {
     signal: AbortSignal;
@@ -411,7 +416,13 @@ function createDecompressStream(
   let iter: AsyncIterator<Buffer> | null = null;
   let refused: Error | null = null;
   let drained = false;
+  const clientClosed = () =>
+    disconnectSignal.reason instanceof Error
+      ? disconnectSignal.reason
+      : new Error("Client closed request");
   const stop = (drain = false) => {
+    disconnectSignal.removeEventListener("abort", onDisconnect);
+    incoming.off("close", onClose);
     b?.signal.removeEventListener("abort", onAbort);
     if (b) incoming.off("data", onWire);
     if (dec) {
@@ -427,7 +438,13 @@ function createDecompressStream(
   };
   const fail = (err: Error) => {
     refused ??= err;
-    dec?.destroy(refused);
+    const d = dec;
+    dec = null;
+    if (d) {
+      incoming.unpipe(d);
+      incoming.pause();
+      d.destroy(refused);
+    }
     stop();
   };
   const onWire = (c: Buffer) => {
@@ -436,21 +453,31 @@ function createDecompressStream(
   };
   const onAbort = () =>
     fail(b?.signal.reason instanceof Error ? b.signal.reason : new Error("Aborted"));
+  const onDisconnect = () => fail(clientClosed());
+  const onClose = () => {
+    if (!incoming.complete) fail(new Error("Client closed request"));
+  };
   return new ReadableStream<Uint8Array>(
     {
-      start: () => b?.signal.addEventListener("abort", onAbort, { once: true }),
+      start() {
+        disconnectSignal.addEventListener("abort", onDisconnect, { once: true });
+        incoming.once("close", onClose);
+        b?.signal.addEventListener("abort", onAbort, { once: true });
+      },
       async pull(ctrl) {
         if (refused) return ctrl.error(refused);
+        if (disconnectSignal.aborted || (incoming.destroyed && !incoming.complete)) {
+          stop();
+          return ctrl.error((refused = clientClosed()));
+        }
         if (!iter) {
-          const mk =
-            zlib[
-              encoding === "zstd"
-                ? "createZstdDecompress"
-                : encoding === "deflate"
-                  ? "createInflate"
-                  : "createGunzip"
-            ];
-          dec = mk({ chunkSize: 16_384 });
+          dec =
+            encoding === "zstd"
+              ? zlib.createZstdDecompress({
+                  chunkSize: 16_384,
+                  params: { [zlib.constants.ZSTD_d_windowLogMax]: 23 },
+                })
+              : zlib.createGunzip({ chunkSize: 16_384 });
           iter = dec[Symbol.asyncIterator]();
           if (b) incoming.on("data", onWire);
           incoming.pipe(dec);
@@ -459,7 +486,7 @@ function createDecompressStream(
           const next = await iter.next();
           if (next.done) {
             stop();
-            return ctrl.close();
+            return refused ? ctrl.error(refused) : ctrl.close();
           }
           const err = b?.onChunk(next.value);
           if (err) {
@@ -625,7 +652,8 @@ async function writeResponse(
   }
   outgoing.statusCode = response.status;
   for (const [key, value] of response.headers) {
-    if (key !== "set-cookie" && key !== DRAIN_TIMEOUT_HEADER) outgoing.setHeader(key, value);
+    if (key !== "set-cookie" && key !== DRAIN_TIMEOUT_HEADER && key !== NO_BUFFER_COMPRESS_HEADER)
+      outgoing.setHeader(key, value);
   }
   const setCookies = response.headers.getSetCookie();
   if (setCookies.length > 0) outgoing.setHeader("set-cookie", setCookies);
@@ -654,6 +682,7 @@ async function writeResponse(
     !response.headers.has("content-encoding") &&
     !response.headers.has("set-cookie") &&
     !response.headers.has(DRAIN_TIMEOUT_HEADER) &&
+    !response.headers.has(NO_BUFFER_COMPRESS_HEADER) &&
     COMPRESSIBLE_MEDIA.test(media) &&
     compress.allow(compress.url, compress.request, response);
   if (mayCompress) {
