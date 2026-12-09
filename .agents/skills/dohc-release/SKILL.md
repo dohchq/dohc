@@ -33,7 +33,7 @@ The stable version must match the committed desktop package version.
 
 Nightlies publish on a schedule from the Mac mini. See "Publish nightlies on a schedule" in the release procedure.
 While that job is installed, do not dispatch a nightly by hand unless Ice asks.
-Read the job's reports on #2281 before starting any nightly work.
+Before starting any nightly work, read `~/dohc-release/nightly.log` on the Mac mini, `gh release list`, and `gh run list --workflow desktop-release.yml`.
 To test the workflow without publishing, run `node scripts/release-nightly.mjs run --dry-run` on the Mac mini.
 Check the live workflow and its inputs before dispatching.
 The workflow uses fresh GitHub-hosted Windows and Linux runners.
