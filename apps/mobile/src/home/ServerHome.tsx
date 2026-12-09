@@ -4,7 +4,8 @@ import { documentWords } from "@dohc/interface-words/documents";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import * as Crypto from "expo-crypto";
 import { haptics } from "../haptics";
-import { Stack, useIsFocused, useRouter } from "expo-router";
+import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
+import { Stack, useIsFocused, useRouter, useScrollToTop } from "expo-router";
 import {
   AppWindow,
   ChevronRight,
@@ -26,6 +27,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type RefObject,
 } from "react";
 import {
   ActivityIndicator,
@@ -37,7 +39,7 @@ import {
   Text,
   View,
 } from "react-native";
-import { useAccount, useSignIn } from "../account/AccountProvider";
+import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { SettingsButton } from "../account/SettingsButton";
 import { HeaderButton } from "../AndroidHeader";
 import type { AppsState } from "../apps/appStore";
@@ -84,13 +86,18 @@ import {
   appGroups,
   buildHomeTree,
   flattenHomeTree,
+  homeItems,
+  keepHomeItems,
+  NO_HOME_ITEMS,
   revealedPages,
   unsentOnly,
-  type FirstFiles,
+  type HomeItem,
   type HomeRow,
+  type HomeSection,
 } from "./homeModel";
 import { RowPressable, useRowPress } from "../useRowPress";
 import { Rotating } from "../Rotating";
+import { useLatest } from "../useLatest";
 
 const NO_APPS: AppsState = { apps: null, unsent: [], problem: null, failures: 0, serverReads: 0 };
 const NO_COLLECTIONS: CollectionsState = { collections: null, problem: null, failures: 0 };
@@ -106,7 +113,7 @@ export function ServerHome() {
   const theme = useTheme();
   const router = useRouter();
   const { current } = useWorkspaces();
-  const { data, apps, collections } = useAccount();
+  const { data, apps, collections } = useAccountStores();
   const signIn = useSignIn();
   const [pulling, setPulling] = useState<number | null>(null);
   const refresh = useCallback(() => {
@@ -260,45 +267,42 @@ export function ServerHome() {
       else if (picked === 2) void startUploadFile();
       else if (picked === 3) setCreatingCollection(true);
     });
+  // The header reads the latest render's menu, so it is sent again only when what it shows changes.
+  const headerActions = useLatest({ openCreateMenu });
+  const hasWorkspace = Boolean(current);
+  const options = useMemo(
+    () => ({
+      title: "Home",
+      headerLeft: workspaceButton,
+      headerRight:
+        Platform.OS === "android"
+          ? () => (
+              <View style={styles.headerRight}>
+                {hasWorkspace ? (
+                  <HeaderButton
+                    icon={Search}
+                    label={workspaceWords.search}
+                    onPress={() => router.push("/search")}
+                  />
+                ) : null}
+                {canEditFiles ? (
+                  <HeaderButton
+                    icon={Plus}
+                    label={collectionWords.create}
+                    onPress={() => headerActions.current.openCreateMenu()}
+                  />
+                ) : null}
+                <SettingsButton />
+              </View>
+            )
+          : undefined,
+    }),
+    [hasWorkspace, canEditFiles, router, headerActions],
+  );
+  const refreshing = data !== null && pulling === data.instance;
   return (
-    <ScrollView
-      contentInsetAdjustmentBehavior="automatic"
-      refreshControl={
-        data ? (
-          <RefreshControl refreshing={pulling === data.instance} onRefresh={refresh} />
-        ) : undefined
-      }
-      style={{ backgroundColor: theme.bg }}
-      contentContainerStyle={styles.content}
-    >
-      <Stack.Screen
-        options={{
-          title: "Home",
-          headerLeft: () => <WorkspaceButton />,
-          headerRight:
-            Platform.OS === "android"
-              ? () => (
-                  <View style={styles.headerRight}>
-                    {current ? (
-                      <HeaderButton
-                        icon={Search}
-                        label={workspaceWords.search}
-                        onPress={() => router.push("/search")}
-                      />
-                    ) : null}
-                    {canEditFiles ? (
-                      <HeaderButton
-                        icon={Plus}
-                        label={collectionWords.create}
-                        onPress={openCreateMenu}
-                      />
-                    ) : null}
-                    <SettingsButton />
-                  </View>
-                )
-              : undefined,
-        }}
-      />
+    <>
+      <Stack.Screen options={options} />
       {Platform.OS === "ios" ? (
         <Stack.Toolbar placement="right">
           {current ? (
@@ -335,8 +339,6 @@ export function ServerHome() {
           </Stack.Toolbar.View>
         </Stack.Toolbar>
       ) : null}
-      <OfflineBand />
-      <NoWorkspace />
       {current ? (
         <Files
           key={current.id}
@@ -345,9 +347,22 @@ export function ServerHome() {
           canEditFiles={canEditFiles}
           deletingPath={lifecycle.deletingPath}
           openActions={lifecycle.openActions}
-          onEditCapture={(item) => setCapturing(item)}
+          onEditCapture={setCapturing}
+          refresh={data ? { refreshing, onRefresh: refresh } : undefined}
         />
-      ) : null}
+      ) : (
+        // No workspace open: the list's header says why, and there are no rows to draw.
+        <ScrollView
+          contentInsetAdjustmentBehavior="automatic"
+          refreshControl={
+            data ? <RefreshControl refreshing={refreshing} onRefresh={refresh} /> : undefined
+          }
+          style={{ backgroundColor: theme.bg }}
+          contentContainerStyle={styles.content}
+        >
+          {HOME_HEADER}
+        </ScrollView>
+      )}
       {lifecycle.sheet}
       {canEditFiles ? (
         <>
@@ -366,9 +381,27 @@ export function ServerHome() {
           />
         </>
       ) : null}
-    </ScrollView>
+    </>
   );
 }
+
+const workspaceButton = () => <WorkspaceButton />;
+// Above the rows: the band when the server doesn't answer, and why no workspace is open, when none is.
+const HOME_HEADER = (
+  <>
+    <OfflineBand />
+    <NoWorkspace />
+  </>
+);
+const SECTION_TITLES: Record<HomeSection, string> = {
+  apps: appWords.apps,
+  pages: workspaceWords.pages,
+  sketches: workspaceWords.sketches,
+  collections: collectionWords.collections,
+  other: workspaceWords.otherFiles,
+};
+const itemKey = (item: HomeItem) => item.key;
+const itemType = (item: HomeItem) => item.kind;
 
 type EditableRow = Extract<HomeRow, { kind: "page" | "sketch" }>;
 
@@ -379,6 +412,7 @@ function Files({
   deletingPath,
   openActions,
   onEditCapture,
+  refresh,
 }: {
   workspaceId: string;
   workspace: string;
@@ -386,6 +420,8 @@ function Files({
   deletingPath: string | null;
   openActions: ReturnType<typeof useFileLifecycle>["openActions"];
   onEditCapture: (item: QueuedCapture) => void;
+  /** Pulling down reads the workspace again, once one is read. */
+  refresh?: { readonly refreshing: boolean; onRefresh(): void };
 }) {
   const router = useRouter();
   const { state, retry } = useView(views.files);
@@ -406,7 +442,7 @@ function Files({
   });
   const createAbort = useRef<AbortController | null>(null);
   const createAttempt = useRef<{ path: string; requestId: string } | null>(null);
-  const { data, apps, collections, captureQueue, runner } = useAccount();
+  const { data, apps, collections, captureQueue, runner } = useAccountStores();
   const openApp = useOpenApp(apps, runner);
   const captureState = useSyncExternalStore(captureQueue.subscribe, captureQueue.state);
   const signIn = useSignIn();
@@ -420,11 +456,13 @@ function Files({
       ),
     [captureState.items, signIn.origin, signIn.userId, workspaceId],
   );
-  const pendingCaptures = workspaceCaptures.filter(
-    (i) => i.stage === "queued" || i.stage === "sending",
+  const pendingCaptures = useMemo(
+    () => workspaceCaptures.filter((i) => i.stage === "queued" || i.stage === "sending"),
+    [workspaceCaptures],
   );
-  const refusedCaptures = workspaceCaptures.filter(
-    (i) => i.stage === "refused" || i.stage === "withheld",
+  const refusedCaptures = useMemo(
+    () => workspaceCaptures.filter((i) => i.stage === "refused" || i.stage === "withheld"),
+    [workspaceCaptures],
   );
   const { state: docCollectionsState, retry: retryDocCollections } = useView(
     views.documentCollections,
@@ -588,254 +626,220 @@ function Files({
     true,
   );
 
-  const filesProblem = state.problem === covered ? null : state.problem;
-  const pending = filesProblem ? <RetryRow label={failed} onRetry={retry} /> : <HoldRow />;
-  const fileSection = (
-    id: string,
-    title: string,
-    list: FirstFiles | undefined,
-    onShowAll?: () => void,
-  ) => {
-    if (!list?.count) return null;
-    return (
-      <>
-        <SectionHeader
-          title={title}
-          collapsed={collapsed.has(id)}
-          unread={false}
-          first={false}
-          onToggle={() => toggle(setCollapsed, id)}
-        />
-        {collapsed.has(id) ? null : (
-          <>
-            {list.shown.map((row) => (
-              <Row key={row.key} row={row} onPress={press} />
-            ))}
-            {onShowAll && list.count > list.shown.length ? (
-              <RowPressable
-                onPress={onShowAll}
-                android_ripple={ripple(theme)}
-                style={({ pressed }) => [styles.row, styles.app, pressFill(theme, pressed)]}
-                accessibilityRole="button"
-                accessibilityLabel={workspaceWords.showAll(list.count)}
-              >
-                <Text style={[styles.name, { color: theme.accent }]} numberOfLines={1}>
-                  {workspaceWords.showAll(list.count)}
-                </Text>
-              </RowPressable>
-            ) : null}
-          </>
-        )}
-      </>
+  const filesFailed = state.problem !== null && state.problem !== covered;
+  const appsFailedShown = appsState.problem !== null && appsState.problem !== covered;
+  const collectionsList = collectionsState.collections ?? NO_LIST;
+  const documentCollections = docCollectionsState.value ?? NO_LIST;
+  // Each row keeps its object while it reads the same, so the list draws only the rows that changed.
+  const keptItems = useRef(NO_HOME_ITEMS);
+  const items = useMemo(() => {
+    keptItems.current = keepHomeItems(
+      keptItems.current,
+      homeItems({
+        collapsed,
+        pendingCaptures,
+        refusedCaptures,
+        apps: groupedApps,
+        unsentApps,
+        unsentKeys: appsState.unsent,
+        appsFailed: appsFailedShown,
+        rows,
+        filesFailed,
+        sketches: shownSketches,
+        showAllSketches,
+        canCreateSketch,
+        creatingSketch,
+        canOpenSketch,
+        canEditFiles,
+        managed: isLifecycleManagedPath,
+        deletingPath,
+        collections: collectionsList,
+        documentCollections,
+      }),
     );
-  };
-  return (
-    <>
-      {pendingCaptures.length > 0 ? (
-        <Pressable
-          onPress={() => captureQueue.wake(workspaceId)}
-          android_ripple={ripple(theme)}
-          style={({ pressed }) => [
-            styles.captureRow,
-            { backgroundColor: theme.panel, borderColor: theme.line },
-            pressFill(theme, pressed),
-          ]}
-          accessibilityRole="button"
-        >
-          {pendingCaptures.some((i) => i.stage === "sending") ? (
-            <ActivityIndicator size="small" />
-          ) : null}
-          <Text style={[styles.captureText, { color: theme.muted }]} numberOfLines={1}>
-            {pendingCaptures.some((i) => i.stage === "sending")
-              ? workspaceWords.captureSending(pendingCaptures.length)
-              : workspaceWords.captureWaiting(pendingCaptures.length)}
-          </Text>
-        </Pressable>
-      ) : null}
-      {refusedCaptures.map((item) => (
-        <View
-          key={item.requestId}
-          style={[styles.captureRow, { backgroundColor: theme.panel, borderColor: theme.line }]}
-        >
-          <Text style={[styles.captureText, { color: theme.danger }]} numberOfLines={2}>
-            {workspaceWords.captureFailed(defaultInboxCaptureTitle(item))}{" "}
-            {item.stage === "withheld" ? workspaceWords.captureCouldntKeep : (item.reason ?? "")}
-          </Text>
-          {canEditFiles ? (
+    return keptItems.current.items;
+  }, [
+    collapsed,
+    pendingCaptures,
+    refusedCaptures,
+    groupedApps,
+    unsentApps,
+    appsState.unsent,
+    appsFailedShown,
+    rows,
+    filesFailed,
+    shownSketches,
+    showAllSketches,
+    canCreateSketch,
+    creatingSketch,
+    canOpenSketch,
+    canEditFiles,
+    deletingPath,
+    collectionsList,
+    documentCollections,
+  ]);
+  const handlers = useLatest({ startNewSketch });
+  const list = useRef<LegendListRef>(null);
+  // Tapping Home again scrolls back to the top, as Chats and Notices do.
+  useScrollToTop(list as RefObject<LegendListRef>);
+  const renderItem = useCallback(
+    ({ item }: { item: HomeItem }) => {
+      switch (item.kind) {
+        case "captures":
+          return (
             <Pressable
-              onPress={() => onEditCapture(item)}
-              android_ripple={ripple(theme, true)}
-              style={({ pressed }) => [styles.discardBtn, pressOpacity(pressed)]}
+              onPress={() => captureQueue.wake(workspaceId)}
+              android_ripple={ripple(theme)}
+              style={({ pressed }) => [
+                styles.captureRow,
+                { backgroundColor: theme.panel, borderColor: theme.line },
+                pressFill(theme, pressed),
+              ]}
               accessibilityRole="button"
             >
-              <Text style={[styles.discardText, { color: theme.accent }]}>
-                {workspaceWords.edit}
+              {item.sending ? <ActivityIndicator size="small" /> : null}
+              <Text style={[styles.captureText, { color: theme.muted }]} numberOfLines={1}>
+                {item.sending
+                  ? workspaceWords.captureSending(item.count)
+                  : workspaceWords.captureWaiting(item.count)}
               </Text>
             </Pressable>
-          ) : null}
-          <Pressable
-            onPress={() => void captureQueue.discard(item.requestId)}
-            android_ripple={ripple(theme, true)}
-            style={({ pressed }) => [styles.discardBtn, pressOpacity(pressed)]}
-            accessibilityRole="button"
-          >
-            <Text style={[styles.discardText, { color: theme.ink }]}>{workspaceWords.discard}</Text>
-          </Pressable>
-        </View>
-      ))}
-      <SectionHeader
-        title={appWords.apps}
-        collapsed={collapsed.has("apps")}
-        unread={false}
-        first
-        onToggle={() => toggle(setCollapsed, "apps")}
-      />
-      {collapsed.has("apps") ? null : !appsState.apps ? (
-        appsState.problem && appsState.problem !== covered ? (
-          <RetryRow label={appsFailed} onRetry={retryApps} />
-        ) : (
-          <HoldRow />
-        )
-      ) : !groupedApps || groupedApps.length + unsentApps.length === 0 ? (
-        <EmptyLine text={appWords.noApps} />
-      ) : (
-        <>
-          {groupedApps.map(({ key, app, update, approvedBefore }) => (
+          );
+        case "refused": {
+          const capture = item.capture;
+          return (
+            <View
+              style={[styles.captureRow, { backgroundColor: theme.panel, borderColor: theme.line }]}
+            >
+              <Text style={[styles.captureText, { color: theme.danger }]} numberOfLines={2}>
+                {workspaceWords.captureFailed(defaultInboxCaptureTitle(capture))}{" "}
+                {capture.stage === "withheld"
+                  ? workspaceWords.captureCouldntKeep
+                  : (capture.reason ?? "")}
+              </Text>
+              {canEditFiles ? (
+                <Pressable
+                  onPress={() => onEditCapture(capture)}
+                  android_ripple={ripple(theme, true)}
+                  style={({ pressed }) => [styles.discardBtn, pressOpacity(pressed)]}
+                  accessibilityRole="button"
+                >
+                  <Text style={[styles.discardText, { color: theme.accent }]}>
+                    {workspaceWords.edit}
+                  </Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                onPress={() => void captureQueue.discard(capture.requestId)}
+                android_ripple={ripple(theme, true)}
+                style={({ pressed }) => [styles.discardBtn, pressOpacity(pressed)]}
+                accessibilityRole="button"
+              >
+                <Text style={[styles.discardText, { color: theme.ink }]}>
+                  {workspaceWords.discard}
+                </Text>
+              </Pressable>
+            </View>
+          );
+        }
+        case "section":
+          return (
+            <SectionHeader
+              title={SECTION_TITLES[item.section]}
+              collapsed={item.collapsed}
+              unread={false}
+              first={item.first}
+              onToggle={() => toggle(setCollapsed, item.section)}
+            />
+          );
+        case "hold":
+          return <HoldRow />;
+        case "retry":
+          return item.section === "apps" ? (
+            <RetryRow label={appsFailed} onRetry={retryApps} />
+          ) : (
+            <RetryRow label={failed} onRetry={retry} />
+          );
+        case "empty":
+          return (
+            <EmptyLine text={item.section === "apps" ? appWords.noApps : workspaceWords.noPages} />
+          );
+        case "app":
+          return (
             <AppRow
-              key={key}
-              app={app}
-              update={update}
-              name={appName(app)}
-              approvedBefore={approvedBefore}
-              unsent={!app.member && appsState.unsent.includes(key)}
+              app={item.app}
+              update={item.update}
+              name={appName(item.app)}
+              approvedBefore={item.approvedBefore}
+              unsent={item.unsent}
               onPressIn={prefetchApp}
               actions={openApp}
             />
-          ))}
-          {unsentApps.map((appRoot) => (
-            <UnsentRow key={`unsent:${appRoot}`} name={appName({ appRoot, member: null })} />
-          ))}
-        </>
-      )}
-      <SectionHeader
-        title={workspaceWords.pages}
-        collapsed={collapsed.has("pages")}
-        unread={false}
-        first={false}
-        onToggle={() => toggle(setCollapsed, "pages")}
-      />
-      {collapsed.has("pages") ? null : !rows ? (
-        pending
-      ) : rows.pages.length === 0 ? (
-        <EmptyLine text={workspaceWords.noPages} />
-      ) : (
-        rows.pages.map((row) => (
-          <Row
-            key={row.key}
-            row={row}
-            onPress={press}
-            onPressIn={pressInRow}
-            onActions={
-              canEditFiles && row.kind === "page" && isLifecycleManagedPath(row.path)
-                ? openRowActions
-                : undefined
-            }
-            busy={deletingPath === row.path}
-          />
-        ))
-      )}
-      {canCreateSketch || (rows?.sketches.count ?? 0) > 0 ? (
-        <>
-          <SectionHeader
-            title={workspaceWords.sketches}
-            collapsed={collapsed.has("sketches")}
-            unread={false}
-            first={false}
-            onToggle={() => toggle(setCollapsed, "sketches")}
-          />
-          {collapsed.has("sketches") ? null : (
-            <>
-              {shownSketches.map((row) => (
-                <Row
-                  key={row.key}
-                  row={row}
-                  onPress={press}
-                  openable={canOpenSketch}
-                  onActions={
-                    canEditFiles && isLifecycleManagedPath(row.path) ? openRowActions : undefined
-                  }
-                  busy={deletingPath === row.path}
-                />
-              ))}
-              {!showAllSketches && rows && rows.sketches.count > rows.sketches.shown.length ? (
-                <RowPressable
-                  onPress={() => setShowAllSketches(true)}
-                  android_ripple={ripple(theme)}
-                  style={({ pressed }) => [styles.row, styles.app, pressFill(theme, pressed)]}
-                  accessibilityRole="button"
-                >
-                  <Text style={[styles.name, { color: theme.accent }]} numberOfLines={1}>
-                    {workspaceWords.showAllSketches(rows.sketches.count)}
-                  </Text>
-                </RowPressable>
-              ) : null}
-              {canCreateSketch ? (
-                <RowPressable
-                  disabled={creatingSketch}
-                  onPress={() => void startNewSketch()}
-                  android_ripple={ripple(theme)}
-                  style={({ pressed }) => [styles.row, styles.app, pressFill(theme, pressed)]}
-                  accessibilityRole="button"
-                  accessibilityLabel={workspaceWords.newSketch}
-                >
-                  {creatingSketch ? (
-                    <ActivityIndicator size="small" />
-                  ) : (
-                    <Plus size={18} color={theme.accent} strokeWidth={2} />
-                  )}
-                  <Text style={[styles.name, { color: theme.accent }]} numberOfLines={1}>
-                    {creatingSketch ? workspaceWords.creatingSketch : workspaceWords.newSketch}
-                  </Text>
-                </RowPressable>
-              ) : null}
-            </>
-          )}
-        </>
-      ) : null}
-      {collectionsState.collections?.length || docCollectionsState.value?.length ? (
-        <SectionHeader
-          title={collectionWords.collections}
-          collapsed={collapsed.has("collections")}
-          unread={false}
-          first={false}
-          onToggle={() => toggle(setCollapsed, "collections")}
-        />
-      ) : null}
-      {collapsed.has("collections")
-        ? null
-        : [
-            ...(collectionsState.collections ?? []).map((collection) => ({
-              key: collection.datasetId,
-              name: collection.name,
-              onPressIn: () => void collections?.prefetch(collection.datasetId),
-              onPress: () =>
-                router.push({ pathname: "/collection", params: { id: collection.datasetId } }),
-            })),
-            ...(docCollectionsState.value ?? []).map((collection) => ({
-              key: `doc:${collection.path}`,
-              name: collection.name,
-              onPressIn: undefined,
-              onPress: () =>
-                router.push({
-                  pathname: "/document-collection",
-                  params: { path: collection.path },
-                }),
-            })),
-          ].map((item) => (
+          );
+        case "unsent":
+          return <UnsentRow name={appName({ appRoot: item.appRoot, member: null })} />;
+        case "file":
+          return (
+            <Row
+              row={item.row}
+              onPress={press}
+              {...(item.pressIn ? { onPressIn: pressInRow } : {})}
+              openable={item.openable}
+              {...(item.actions ? { onActions: openRowActions } : {})}
+              busy={item.busy}
+            />
+          );
+        case "showAll": {
+          const label =
+            item.section === "sketches"
+              ? workspaceWords.showAllSketches(item.count)
+              : workspaceWords.showAll(item.count);
+          return (
             <RowPressable
-              key={item.key}
-              onPressIn={item.onPressIn}
-              onPress={item.onPress}
+              onPress={() =>
+                item.section === "sketches" ? setShowAllSketches(true) : setShowAllOthers(true)
+              }
+              android_ripple={ripple(theme)}
+              style={({ pressed }) => [styles.row, styles.app, pressFill(theme, pressed)]}
+              accessibilityRole="button"
+              {...(item.section === "other" ? { accessibilityLabel: label } : {})}
+            >
+              <Text style={[styles.name, { color: theme.accent }]} numberOfLines={1}>
+                {label}
+              </Text>
+            </RowPressable>
+          );
+        }
+        case "newSketch":
+          return (
+            <RowPressable
+              disabled={item.creating}
+              onPress={() => void handlers.current.startNewSketch()}
+              android_ripple={ripple(theme)}
+              style={({ pressed }) => [styles.row, styles.app, pressFill(theme, pressed)]}
+              accessibilityRole="button"
+              accessibilityLabel={workspaceWords.newSketch}
+            >
+              {item.creating ? (
+                <ActivityIndicator size="small" />
+              ) : (
+                <Plus size={18} color={theme.accent} strokeWidth={2} />
+              )}
+              <Text style={[styles.name, { color: theme.accent }]} numberOfLines={1}>
+                {item.creating ? workspaceWords.creatingSketch : workspaceWords.newSketch}
+              </Text>
+            </RowPressable>
+          );
+        case "collection": {
+          const { datasetId, path } = item;
+          return (
+            <RowPressable
+              onPressIn={datasetId ? () => void collections?.prefetch(datasetId) : undefined}
+              onPress={() =>
+                datasetId
+                  ? router.push({ pathname: "/collection", params: { id: datasetId } })
+                  : router.push({ pathname: "/document-collection", params: { path: path ?? "" } })
+              }
               android_ripple={ripple(theme)}
               style={({ pressed }) => [styles.row, styles.app, pressFill(theme, pressed)]}
               accessibilityRole="button"
@@ -846,11 +850,51 @@ function Files({
                 {item.name}
               </Text>
             </RowPressable>
-          ))}
-      {fileSection("other", workspaceWords.otherFiles, rows?.others, () => setShowAllOthers(true))}
-    </>
+          );
+        }
+      }
+    },
+    [
+      theme,
+      captureQueue,
+      workspaceId,
+      canEditFiles,
+      onEditCapture,
+      toggle,
+      appsFailed,
+      retryApps,
+      failed,
+      retry,
+      prefetchApp,
+      openApp,
+      press,
+      pressInRow,
+      openRowActions,
+      handlers,
+      collections,
+      router,
+    ],
+  );
+  return (
+    <LegendList
+      ref={list}
+      data={items}
+      // Rows draw again when what they read from the screen changes, not only their own item.
+      extraData={renderItem}
+      keyExtractor={itemKey}
+      getItemType={itemType}
+      estimatedItemSize={TOUCH}
+      contentInsetAdjustmentBehavior="automatic"
+      style={{ backgroundColor: theme.bg }}
+      contentContainerStyle={styles.list}
+      {...(refresh ?? {})}
+      ListHeaderComponent={HOME_HEADER}
+      renderItem={renderItem}
+    />
   );
 }
+
+const NO_LIST: readonly never[] = [];
 
 /**
  * An app, which opens once approved, with its review on a button of its own and its newer version's review on Update,
@@ -1075,6 +1119,7 @@ const Row = memo(function Row({
 
 const styles = StyleSheet.create({
   content: { flexGrow: 1, paddingBottom: 120 },
+  list: { paddingBottom: 120 },
   headerRight: { flexDirection: "row", alignItems: "center" },
   rowWrap: { flexDirection: "row", alignItems: "center", paddingRight: 4 },
   rowMain: { flex: 1 },

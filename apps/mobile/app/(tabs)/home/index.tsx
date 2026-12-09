@@ -8,6 +8,9 @@ import { sampleBuild } from "../../../src/sampleBuild";
 import { useTheme } from "../../../src/theme";
 import { WorkspaceButton } from "../../../src/WorkspaceButton";
 
+// Built once, so a render never sends the header again.
+const HOME_OPTIONS = { title: "Home", headerLeft: () => <WorkspaceButton /> };
+
 export default function Home() {
   return sampleBuild ? <SampleHome /> : <ServerHome />;
 }
@@ -21,7 +24,7 @@ function SampleHome() {
       style={{ backgroundColor: theme.bg }}
       contentContainerStyle={{ flexGrow: 1 }}
     >
-      <Stack.Screen options={{ title: "Home", headerLeft: () => <WorkspaceButton /> }} />
+      <Stack.Screen options={HOME_OPTIONS} />
       {syncProblem ? <SyncBand problem={syncProblem} /> : null}
       <NotYet symbol="house" title="Home" />
     </ScrollView>

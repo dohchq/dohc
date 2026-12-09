@@ -15,8 +15,12 @@ import {
 } from "@tiptap/pm/inputrules";
 import { keymap } from "@tiptap/pm/keymap";
 import {
+  DOMSerializer,
   Fragment,
+  Mark,
   Slice,
+  type Attrs,
+  type DOMOutputSpec,
   type MarkType,
   type Node as ProseMirrorNode,
   type NodeType,
@@ -503,6 +507,139 @@ function buildMarkdownInputRules(schema: Schema, canEdit: () => boolean) {
  * transaction it opens around `change` is recorded whole as this editor's undo step. `unwritten`
  * hears why a change was not written.
  */
+const renderSpec = DOMSerializer.renderSpec as (
+  doc: Document,
+  structure: DOMOutputSpec,
+  xmlNS: string | null,
+  blockArraysIn: Attrs,
+) => { dom: HTMLElement; contentDOM?: HTMLElement };
+
+/** An image as the editor draws it: a blob the page may show, or its alt text in brackets. */
+function imageElement(
+  doc: Document,
+  node: ProseMirrorNode,
+  resolveImage?: (src: string) => string | null,
+): HTMLElement {
+  const resolved = resolveImage?.(String(node.attrs.src ?? "")) ?? null;
+  if (resolved && BLOB_IMAGE.test(resolved)) {
+    const img = doc.createElement("img");
+    img.src = resolved;
+    img.alt = String(node.attrs.alt ?? "");
+    if (typeof node.attrs.title === "string" && node.attrs.title.length > 0) {
+      img.title = node.attrs.title;
+    }
+    return img;
+  }
+  const dom = doc.createElement("span");
+  dom.textContent = node.attrs.alt ? `[Image: ${String(node.attrs.alt)}]` : "[Image]";
+  return dom;
+}
+
+/** A to-do's elements as the editor draws them: its box and marker in a label, then its text. */
+function taskItemElements(doc: Document) {
+  const dom = doc.createElement("li"),
+    label = doc.createElement("label"),
+    box = doc.createElement("input"),
+    contentDOM = doc.createElement("div");
+  dom.dataset.type = "taskItem";
+  label.contentEditable = "false";
+  box.type = "checkbox";
+  return { dom, label, box, contentDOM };
+}
+
+function showTaskItem(dom: HTMLElement, box: HTMLInputElement, node: ProseMirrorNode) {
+  dom.dataset.checked = String(node.attrs.checked === true);
+  box.checked = node.attrs.checked === true;
+  box.setAttribute("aria-label", node.textContent || "To-do");
+}
+
+/**
+ * Draws a note's body read-only, as `mountLiveBodyEditor` draws it when it can't edit, without an editor or a Y.Doc:
+ * the same elements and attributes, following ProseMirror's view in WebKit and Chrome, where pages run. A tap on a link
+ * or a to-do box does nothing.
+ */
+export function renderReadOnlyBody(
+  element: HTMLElement,
+  body: ProseMirrorNode,
+  input: { label: string; resolveImage?: (src: string) => string | null },
+): void {
+  const doc = element.ownerDocument;
+  const schema = body.type.schema;
+  const specs = DOMSerializer.nodesFromSchema(schema);
+  const draw = (node: ProseMirrorNode): { dom: HTMLElement; contentDOM?: HTMLElement | null } => {
+    if (node.type.name === "image") return { dom: imageElement(doc, node, input.resolveImage) };
+    if (node.type.name === "taskItem") {
+      const { dom, label, box, contentDOM } = taskItemElements(doc);
+      label.append(box, doc.createElement("span"));
+      dom.append(label, contentDOM);
+      showTaskItem(dom, box, node);
+      return { dom, contentDOM };
+    }
+    // With the node's attributes, as the view passes them, so a spec taken from an attribute is refused.
+    return renderSpec(doc, specs[node.type.name]!(node), null, node.attrs);
+  };
+  // The last element drawn for an inline node that isn't text, so a line ending in one gets the view's separator.
+  let lastLeaf = null as HTMLElement | null;
+  const nodes: Record<string, (node: ProseMirrorNode) => DOMOutputSpec> = { text: specs.text! };
+  for (const name of Object.keys(schema.nodes)) {
+    if (name === "text") continue;
+    nodes[name] = (node) => {
+      const { dom, contentDOM } = draw(node);
+      if (!contentDOM) {
+        if (dom.nodeName === "BR") {
+          // A line break is editable, so a line ending in one gets no separator, as in the view.
+          lastLeaf = null;
+          return dom;
+        }
+        if (!dom.hasAttribute("contenteditable")) dom.contentEditable = "false";
+        if (node.type.spec.draggable) dom.draggable = true;
+        lastLeaf = dom;
+        return dom;
+      }
+      if (!node.isTextblock) return { dom, contentDOM };
+      lastLeaf = null;
+      // The document holds one mark of each kind on a piece of text, as `*(*foo*)*` reads back from it.
+      const content = Fragment.fromArray(
+        node.children.map((child) =>
+          child.mark(child.marks.reduce((set, mark) => mark.addToSet(set), Mark.none)),
+        ),
+      );
+      contentDOM.append(serializer.serializeFragment(content, { document: doc }));
+      // A line that ends without text, or with a line break, gets a break after it, so an empty line keeps its height.
+      const last = node.lastChild;
+      if (!last || !last.isText || (last.text ?? "").endsWith("\n")) {
+        // Drawn by the serializer above, which TypeScript can't see.
+        const leaf = lastLeaf as HTMLElement | null;
+        if (last && !last.isText && leaf?.contentEditable === "false") {
+          const separator = doc.createElement("img");
+          separator.className = "ProseMirror-separator";
+          separator.alt = "";
+          leaf.parentNode?.append(separator);
+        }
+        const hack = doc.createElement("br");
+        hack.className = "ProseMirror-trailingBreak";
+        contentDOM.append(hack);
+      }
+      return dom;
+    };
+  }
+  const serializer = new DOMSerializer(nodes, DOMSerializer.marksFromSchema(schema));
+  const root = doc.createElement("div");
+  root.setAttribute("contenteditable", "false");
+  root.setAttribute("role", "textbox");
+  root.setAttribute("aria-label", input.label);
+  root.setAttribute("aria-multiline", "true");
+  root.setAttribute("translate", "no");
+  root.className = "ProseMirror markdown";
+  // The editor shows a note with no body as one empty line.
+  const shown = body.childCount > 0 ? body : (schema.topNodeType.createAndFill() ?? body);
+  root.append(serializer.serializeFragment(shown.content, { document: doc }));
+  root.addEventListener("click", (event) => {
+    if (event.target instanceof Element && event.target.closest("a, input")) event.preventDefault();
+  });
+  element.append(root);
+}
+
 export function mountLiveBodyEditor(
   element: HTMLElement,
   input: {
@@ -614,37 +751,13 @@ export function mountLiveBodyEditor(
       notifyToolbar(this.state);
     },
     nodeViews: {
-      image(node) {
-        const resolved = input.resolveImage?.(String(node.attrs.src ?? "")) ?? null;
-        if (resolved && BLOB_IMAGE.test(resolved)) {
-          const img = document.createElement("img");
-          img.src = resolved;
-          img.alt = String(node.attrs.alt ?? "");
-          if (typeof node.attrs.title === "string" && node.attrs.title.length > 0) {
-            img.title = node.attrs.title;
-          }
-          return { dom: img };
-        }
-        const dom = document.createElement("span");
-        dom.textContent = node.attrs.alt ? `[Image: ${String(node.attrs.alt)}]` : "[Image]";
-        return { dom };
-      },
+      image: (node) => ({ dom: imageElement(document, node, input.resolveImage) }),
       // The schema draws a to-do box as a bare checkbox, which only the browser toggles. This one
       // sends the tick as an edit and then shows the document's value, so a tick that isn't
       // saved doesn't stay on screen.
       taskItem(node, view, getPos) {
-        const dom = document.createElement("li"),
-          label = document.createElement("label"),
-          box = document.createElement("input"),
-          contentDOM = document.createElement("div");
-        const show = () => {
-          dom.dataset.checked = String(node.attrs.checked === true);
-          box.checked = node.attrs.checked === true;
-          box.setAttribute("aria-label", node.textContent || "To-do");
-        };
-        dom.dataset.type = "taskItem";
-        label.contentEditable = "false";
-        box.type = "checkbox";
+        const { dom, label, box, contentDOM } = taskItemElements(document);
+        const show = () => showTaskItem(dom, box, node);
         box.addEventListener("mousedown", (event) => event.preventDefault());
         box.addEventListener("change", () => {
           const position = getPos();

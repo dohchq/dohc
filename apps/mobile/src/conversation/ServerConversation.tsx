@@ -22,7 +22,7 @@ import {
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useAccount, useSignIn } from "../account/AccountProvider";
+import { useAccount, useAccountStores, useSignIn } from "../account/AccountProvider";
 import { canWriteFiles } from "../server/fileWrites";
 import { serverName } from "../server/origin";
 import { useAccountName } from "../account/useAccountName";
@@ -138,7 +138,7 @@ export function ServerConversation() {
     /** A thread opened to answer one of its messages' questions. */
     answer?: string;
   }>();
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const { state: chatsState, retry: retryChats } = useView(views.chats);
   const chats = chatsState.value;
   const joined = data?.joined === true;
@@ -311,7 +311,7 @@ interface ScreenWrites {
  */
 function useScreenWrites(target: string, threads: readonly string[] = []) {
   const signIn = useSignIn();
-  const { data, outbox } = useAccount();
+  const { data, outbox } = useAccountStores();
   const state = useOutboxState(outbox);
   // The screen's store and target, from the commit that shows them until another replaces them or the screen closes,
   // so a controller made for them stops asking, and stays stopped if they return.
@@ -476,7 +476,7 @@ function useFileFolder(group: { readonly fileFolder?: string } | null | undefine
 
 function useDraftLanes(target: string) {
   const signIn = useSignIn();
-  const { data, drafts } = useAccount();
+  const { data, drafts } = useAccountStores();
   const [lanes] = useState(() =>
     createDraftLanes(drafts, (lane) =>
       JSON.stringify([signIn.origin, signIn.userId, data?.workspaceId, target, lane]),
@@ -1079,7 +1079,7 @@ function Stream({
   const view = useMemo(() => views.stream(groupId), [groupId]);
   const { state, retry } = useView(view);
   const stream = state.value?.kind === "stream" ? state.value : null;
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const visible = useVisible();
   const chats = useView(views.chats).state.value;
   // An agent's chat is named as the chat list names it, after the agent, never by its stored name.
@@ -1283,7 +1283,7 @@ function Thread({
   const view = useMemo(() => views.thread(threadId), [threadId]);
   const { state, retry } = useView(view);
   const thread = state.value?.kind === "thread" ? state.value : null;
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const visible = useVisible();
   // Every message that has been on screen, so the read position never moves back when the person scrolls up. A scroll
   // adds to it at once, and the read mark follows once scrolling rests, or when the thread hides or closes.
@@ -1447,7 +1447,7 @@ const Conversation = memo(function Conversation({
 }) {
   const theme = useTheme();
   const router = useRouter();
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const workspaceId = data?.workspaceId ?? null;
   const problemText = useProblemText();
   const kept = useKeptContentProblem(state.problem, retry);

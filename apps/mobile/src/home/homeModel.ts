@@ -1,4 +1,6 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
+import { sameFields } from "../sameFields";
+import type { QueuedCapture } from "../server/captureQueue";
 import type { PhoneApp } from "../server/phoneApps";
 import type { WorkspaceFile } from "../server/workspaceReads";
 
@@ -283,3 +285,239 @@ export function homeRows(
     options?.showAllOthers,
   );
 }
+
+/** A section of Home's list, which a person can fold away. */
+export type HomeSection = "apps" | "pages" | "sketches" | "collections" | "other";
+
+/** One row of Home's list, in order, so only the rows on screen draw. */
+export type HomeItem =
+  | {
+      readonly kind: "captures";
+      readonly key: string;
+      readonly count: number;
+      readonly sending: boolean;
+    }
+  | { readonly kind: "refused"; readonly key: string; readonly capture: QueuedCapture }
+  | {
+      readonly kind: "section";
+      readonly key: string;
+      readonly section: HomeSection;
+      readonly collapsed: boolean;
+      readonly first: boolean;
+    }
+  | { readonly kind: "hold"; readonly key: string }
+  | { readonly kind: "retry"; readonly key: string; readonly section: "apps" | "pages" }
+  | { readonly kind: "empty"; readonly key: string; readonly section: "apps" | "pages" }
+  | {
+      readonly kind: "app";
+      readonly key: string;
+      readonly app: PhoneApp;
+      readonly update: PhoneApp | null;
+      readonly approvedBefore: boolean;
+      readonly unsent: boolean;
+    }
+  | { readonly kind: "unsent"; readonly key: string; readonly appRoot: string }
+  | {
+      readonly kind: "file";
+      readonly key: string;
+      readonly row: HomeRow;
+      /** Pressing in reads ahead what it opens. */
+      readonly pressIn: boolean;
+      /** False for a sketch this phone can't open, which shows as listed only. */
+      readonly openable: boolean;
+      /** It offers Rename and Delete. */
+      readonly actions: boolean;
+      /** Its delete is under way. */
+      readonly busy: boolean;
+    }
+  | {
+      readonly kind: "showAll";
+      readonly key: string;
+      readonly section: "sketches" | "other";
+      readonly count: number;
+    }
+  | { readonly kind: "newSketch"; readonly key: string; readonly creating: boolean }
+  | {
+      readonly kind: "collection";
+      readonly key: string;
+      readonly name: string;
+      /** A transactional Collection's dataset, or null for a document Collection. */
+      readonly datasetId: string | null;
+      readonly path: string | null;
+    };
+
+/** What Home shows, as read, from which `homeItems` makes its rows. */
+export interface HomeInput {
+  readonly collapsed: ReadonlySet<string>;
+  readonly pendingCaptures: readonly QueuedCapture[];
+  readonly refusedCaptures: readonly QueuedCapture[];
+  /** The apps, grouped as Home shows them, or null before the first read. */
+  readonly apps: ReturnType<typeof appGroups> | null;
+  /** App folders the owner's computer couldn't send, with no row of their own. */
+  readonly unsentApps: readonly string[];
+  readonly unsentKeys: readonly string[];
+  readonly appsFailed: boolean;
+  /** The files' rows, or null before the first read. */
+  readonly rows: ReturnType<typeof flattenHomeTree> | null;
+  readonly filesFailed: boolean;
+  readonly sketches: readonly HomeRow[];
+  readonly showAllSketches: boolean;
+  readonly canCreateSketch: boolean;
+  readonly creatingSketch: boolean;
+  readonly canOpenSketch: boolean;
+  readonly canEditFiles: boolean;
+  /** Whether Rename and Delete may manage a path. */
+  readonly managed: (path: string) => boolean;
+  readonly deletingPath: string | null;
+  readonly collections: readonly { readonly datasetId: string; readonly name: string }[];
+  readonly documentCollections: readonly { readonly path: string; readonly name: string }[];
+}
+
+/**
+ * Home's rows in the desktop Home's order: captures waiting or refused, then apps, pages, sketches, Collections and
+ * other files, each under its header unless folded away.
+ */
+export function homeItems(input: HomeInput): HomeItem[] {
+  const items: HomeItem[] = [];
+  const { collapsed, rows } = input;
+  const section = (id: HomeSection, first = false) =>
+    items.push({
+      kind: "section",
+      key: `section:${id}`,
+      section: id,
+      collapsed: collapsed.has(id),
+      first,
+    });
+  const file = (id: HomeSection, row: HomeRow, pressIn: boolean, actions: boolean) =>
+    items.push({
+      kind: "file",
+      key: `${id}:${row.key}`,
+      row,
+      pressIn,
+      openable: row.kind !== "sketch" || input.canOpenSketch,
+      actions: actions && input.canEditFiles && input.managed(row.path),
+      busy: input.deletingPath === row.path,
+    });
+
+  if (input.pendingCaptures.length > 0)
+    items.push({
+      kind: "captures",
+      key: "captures",
+      count: input.pendingCaptures.length,
+      sending: input.pendingCaptures.some((capture) => capture.stage === "sending"),
+    });
+  for (const capture of input.refusedCaptures)
+    items.push({ kind: "refused", key: `refused:${capture.requestId}`, capture });
+
+  section("apps", true);
+  if (!collapsed.has("apps")) {
+    if (!input.apps)
+      items.push(
+        input.appsFailed
+          ? { kind: "retry", key: "apps:retry", section: "apps" }
+          : { kind: "hold", key: "apps:hold" },
+      );
+    else if (input.apps.length + input.unsentApps.length === 0)
+      items.push({ kind: "empty", key: "apps:empty", section: "apps" });
+    else {
+      for (const { key, app, update, approvedBefore } of input.apps)
+        items.push({
+          kind: "app",
+          key: `app:${key}`,
+          app,
+          update,
+          approvedBefore,
+          unsent: !app.member && input.unsentKeys.includes(key),
+        });
+      for (const appRoot of input.unsentApps)
+        items.push({ kind: "unsent", key: `unsent:${appRoot}`, appRoot });
+    }
+  }
+
+  section("pages");
+  if (!collapsed.has("pages")) {
+    if (!rows)
+      items.push(
+        input.filesFailed
+          ? { kind: "retry", key: "pages:retry", section: "pages" }
+          : { kind: "hold", key: "pages:hold" },
+      );
+    else if (rows.pages.length === 0)
+      items.push({ kind: "empty", key: "pages:empty", section: "pages" });
+    else for (const row of rows.pages) file("pages", row, true, row.kind === "page");
+  }
+
+  if (input.canCreateSketch || (rows?.sketches.count ?? 0) > 0) {
+    section("sketches");
+    if (!collapsed.has("sketches")) {
+      for (const row of input.sketches) file("sketches", row, false, true);
+      if (!input.showAllSketches && rows && rows.sketches.count > rows.sketches.shown.length)
+        items.push({
+          kind: "showAll",
+          key: "sketches:all",
+          section: "sketches",
+          count: rows.sketches.count,
+        });
+      if (input.canCreateSketch)
+        items.push({ kind: "newSketch", key: "sketches:new", creating: input.creatingSketch });
+    }
+  }
+
+  if (input.collections.length || input.documentCollections.length) section("collections");
+  if (!collapsed.has("collections")) {
+    for (const { datasetId, name } of input.collections)
+      items.push({
+        kind: "collection",
+        key: `collection:${datasetId}`,
+        name,
+        datasetId,
+        path: null,
+      });
+    for (const { path, name } of input.documentCollections)
+      items.push({ kind: "collection", key: `doc:${path}`, name, datasetId: null, path });
+  }
+
+  const others = rows?.others;
+  if (others?.count) {
+    section("other");
+    if (!collapsed.has("other")) {
+      for (const row of others.shown) file("other", row, false, false);
+      if (others.count > others.shown.length)
+        items.push({ kind: "showAll", key: "other:all", section: "other", count: others.count });
+    }
+  }
+  return items;
+}
+
+/** Home's rows, and each by its key, for the next `keepHomeItems`. */
+export interface KeptHomeItems {
+  readonly items: readonly HomeItem[];
+  readonly byKey: ReadonlyMap<string, HomeItem>;
+}
+
+export const NO_HOME_ITEMS: KeptHomeItems = { items: [], byKey: new Map() };
+
+/**
+ * The rows that read the same as before keep their object, by key, so the list draws only the rows that changed. When
+ * every row is kept in the same order, it returns `previous` itself.
+ */
+export function keepHomeItems(previous: KeptHomeItems, next: readonly HomeItem[]): KeptHomeItems {
+  const byKey = new Map<string, HomeItem>();
+  const items = next.map((item) => {
+    const before = previous.byKey.get(item.key);
+    const kept = before && sameItem(before, item) ? before : item;
+    byKey.set(item.key, kept);
+    return kept;
+  });
+  const same =
+    items.length === previous.items.length &&
+    items.every((item, index) => item === previous.items[index]);
+  return same ? previous : { items, byKey };
+}
+
+// A file row's HomeRow is made again each time the files are read, so it is compared by its fields.
+const sameItem = (before: HomeItem, item: HomeItem) =>
+  before.kind === "file" && item.kind === "file"
+    ? sameFields({ ...before, row: null }, { ...item, row: null }) &&
+      sameFields(before.row, item.row)
+    : sameFields(before, item);

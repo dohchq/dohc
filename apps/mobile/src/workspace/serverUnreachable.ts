@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { Platform } from "react-native";
-import { useAccount, useDirectState, useSignIn } from "../account/AccountProvider";
+import { useAccountStores, useDirectState, useSignIn } from "../account/AccountProvider";
 import { phoneWrites } from "../server/phoneWrites";
 import type { FeedState } from "../server/workspaceData";
 import type { Cover } from "./failureReports";
@@ -8,7 +8,7 @@ import type { Cover } from "./failureReports";
 const NO_FEED: FeedState = { problem: null, failures: 0, reach: "answering", drops: 0 };
 
 export function useFeedState(): FeedState {
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const subscribe = useCallback(
     (listener: () => void) => (data ? data.subscribeFeed(listener) : () => {}),
     [data],
@@ -18,7 +18,7 @@ export function useFeedState(): FeedState {
 
 /** On iOS, what covers a background read's offline failure: the open store's reach (failureReports.ts). */
 export function useCover(store = false): Cover | null {
-  const data = useAccount().data;
+  const data = useAccountStores().data;
   const feed = useFeedState();
   const { reach, drops } = feed;
   return useMemo(
@@ -32,7 +32,7 @@ export function useCover(store = false): Cover | null {
 
 /** Reads again what failed: the open workspace's views and feed, Notices, direct messages, Apps and Collections, and its outbox. */
 export function useReconnect(): () => void {
-  const { data, notices, direct, apps, collections, outbox } = useAccount();
+  const { data, notices, direct, apps, collections, outbox } = useAccountStores();
   const signIn = useSignIn();
   return useCallback(() => {
     data?.retryFailed();
@@ -48,7 +48,7 @@ export function useReconnect(): () => void {
 
 /** While the server doesn't answer (open workspace or zero-workspace direct messages), on iOS: Try again. Else null. */
 export function useServerUnreachable(): { retry(): void } | null {
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const { state: directState } = useDirectState();
   const coverOffline = useCover()?.reach === "offline";
   const directOffline =

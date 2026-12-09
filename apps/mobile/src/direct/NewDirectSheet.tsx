@@ -2,7 +2,7 @@ import { accountWords } from "@dohc/interface-words/account";
 import { useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { useAccount, useSignIn } from "../account/AccountProvider";
+import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { useShownWorkspaces } from "../chats/Workspaces";
 import { useShowing, useVisible } from "../conversation/useVisible";
 import { haptics } from "../haptics";
@@ -23,7 +23,7 @@ interface Roster {
 }
 
 export function NewDirectSheet() {
-  const { direct } = useAccount();
+  const { direct } = useAccountStores();
   const signIn = useSignIn();
   const { workspaces } = useShownWorkspaces();
   const theme = useTheme();

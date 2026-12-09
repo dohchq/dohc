@@ -400,58 +400,60 @@ export function SampleConversation() {
     return write ? writes.submit(sampleScope.workspaceId, write) : { kind: "blocked" };
   };
 
+  const options = useMemo(
+    () => ({
+      title: shown,
+      headerTitle: () => (
+        <View style={styles.title}>
+          <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
+            {shown}
+          </Text>
+          {subtitle ? (
+            <Text style={[styles.members, { color: theme.muted }]}>{subtitle}</Text>
+          ) : null}
+        </View>
+      ),
+      headerStyle: { backgroundColor: theme.bg },
+      headerShadowVisible: true,
+      headerTintColor: theme.ink,
+      // A file's chat opens its page from the header. It has no "Members and details", which did nothing.
+      headerRight: pagePath
+        ? () => {
+            const openPage = () =>
+              router.push({
+                pathname: "/page",
+                params: { path: pagePath, t0: String(Date.now()) },
+              });
+            return Platform.OS === "ios" ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={documentWords.openPage(title)}
+                hitSlop={8}
+                onPress={openPage}
+              >
+                <SymbolView
+                  name="doc.text"
+                  size={20}
+                  weight="medium"
+                  tintColor={theme.ink}
+                  fallback={null}
+                />
+              </Pressable>
+            ) : (
+              <HeaderButton
+                icon={FileText}
+                label={documentWords.openPage(title)}
+                onPress={openPage}
+              />
+            );
+          }
+        : undefined,
+    }),
+    [shown, subtitle, theme, pagePath, router, title],
+  );
   return (
     <View style={[styles.screen, { backgroundColor: theme.bg }]}>
-      <Stack.Screen
-        options={{
-          title: shown,
-          headerTitle: () => (
-            <View style={styles.title}>
-              <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
-                {shown}
-              </Text>
-              {subtitle ? (
-                <Text style={[styles.members, { color: theme.muted }]}>{subtitle}</Text>
-              ) : null}
-            </View>
-          ),
-          headerStyle: { backgroundColor: theme.bg },
-          headerShadowVisible: true,
-          headerTintColor: theme.ink,
-          // A file's chat opens its page from the header. It has no "Members and details", which did nothing.
-          headerRight: pagePath
-            ? () => {
-                const openPage = () =>
-                  router.push({
-                    pathname: "/page",
-                    params: { path: pagePath, t0: String(Date.now()) },
-                  });
-                return Platform.OS === "ios" ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={documentWords.openPage(title)}
-                    hitSlop={8}
-                    onPress={openPage}
-                  >
-                    <SymbolView
-                      name="doc.text"
-                      size={20}
-                      weight="medium"
-                      tintColor={theme.ink}
-                      fallback={null}
-                    />
-                  </Pressable>
-                ) : (
-                  <HeaderButton
-                    icon={FileText}
-                    label={documentWords.openPage(title)}
-                    onPress={openPage}
-                  />
-                );
-              }
-            : undefined,
-        }}
-      />
+      <Stack.Screen options={options} />
       {both ? (
         <LaneSwitch
           lane={lane}

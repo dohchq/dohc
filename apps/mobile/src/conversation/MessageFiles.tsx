@@ -4,7 +4,7 @@ import { useRouter } from "expo-router";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { FileText } from "../icons";
-import { useAccount } from "../account/AccountProvider";
+import { useAccountStores } from "../account/AccountProvider";
 import { createPictureCache, type PictureCache } from "../server/binaryFiles";
 import type { Theme } from "../theme";
 import type { LinkedFile } from "./serverMessages";
@@ -16,8 +16,8 @@ const PICTURE_HEIGHT = 192;
 const Pictures = createContext<PictureCache | null | undefined>(undefined);
 
 export function PicturesProvider({ children }: { children: ReactNode }) {
-  const { state, data } = useAccount();
-  const client = state.status === "signed-in" ? state.signIn.client : null;
+  const { signIn, data } = useAccountStores();
+  const client = signIn?.client ?? null;
   const [cache, setCache] = useState<PictureCache | null>(null);
   useEffect(() => {
     if (!client || !data) return;
@@ -35,7 +35,7 @@ const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
 function useOpenFile(path: string) {
   const router = useRouter();
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   return () => {
     const kind = fileKindForPath(path).displayKind;
     if (kind === "markdown")

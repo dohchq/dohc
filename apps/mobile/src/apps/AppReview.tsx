@@ -4,10 +4,10 @@ import { sharingWords } from "@dohc/interface-words/sharing";
 import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { ChevronRight, FileCode, ShieldAlert, ShieldCheck, ShieldQuestion } from "../icons";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useAccount } from "../account/AccountProvider";
+import { useAccountStores } from "../account/AccountProvider";
 import { Button } from "../account/Button";
 import { ProblemLine } from "../account/ProblemLine";
 import { confirm } from "../confirm";
@@ -53,7 +53,7 @@ const publishedOn = (ms: number) => {
 };
 export function AppReviewScreen() {
   const { id } = useLocalSearchParams<{ id?: string }>();
-  const { apps, runner } = useAccount();
+  const { apps, runner } = useAccountStores();
   if (!apps || !id) return <ScreenFailure text={appWords.reviewFailed} />;
   return (
     <Review key={`${apps.workspaceId}:${id}`} apps={apps} runner={runner} publicationId={id} />
@@ -263,6 +263,16 @@ function Review({
       void act("revoke", appWords.revokeFailed, (app) => apps.revoke(app));
   };
 
+  const loadingOptions = useMemo(() => ({ title: name }), [name]);
+  const options = useMemo(
+    () => ({
+      title: name,
+      headerTransparent: false,
+      headerStyle: { backgroundColor: theme.bg },
+      headerShadowVisible: false,
+    }),
+    [name, theme],
+  );
   if (!review)
     return state.problem ? (
       <ScreenFailure
@@ -272,7 +282,7 @@ function Review({
       />
     ) : (
       <>
-        {name ? <Stack.Screen options={{ title: name }} /> : null}
+        {name ? <Stack.Screen options={loadingOptions} /> : null}
         <HoldRow />
       </>
     );
@@ -316,14 +326,7 @@ function Review({
       style={{ backgroundColor: theme.bg }}
       contentContainerStyle={[styles.content, { paddingBottom: 48 + insets.bottom }]}
     >
-      <Stack.Screen
-        options={{
-          title: name,
-          headerTransparent: false,
-          headerStyle: { backgroundColor: theme.bg },
-          headerShadowVisible: false,
-        }}
-      />
+      <Stack.Screen options={options} />
       {state.problem ? (
         <ProblemLine
           text={`${appWords.reviewFailed} ${problemText(state.problem)}`}

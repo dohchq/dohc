@@ -25,7 +25,7 @@ import { Alert, PixelRatio, Platform, Pressable, StyleSheet, Text, View } from "
 import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
 import { WebView } from "react-native-webview";
 import { PageScrollTop } from "../../modules/page-scroll-top";
-import { useAccount, useSignIn } from "../account/AccountProvider";
+import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { HeaderButton } from "../AndroidHeader";
 import { useBackCloses } from "../backCloses";
 import { useShownWorkspaces } from "../chats/Workspaces";
@@ -107,7 +107,7 @@ const pageScript = (
 // A page opened from a Notice names its workspace. It shows only while that workspace is the one open, so it never
 // reads the page from another.
 export function ServerPage() {
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const signIn = useSignIn();
   const { path = "", workspace, t0 } = useLocalSearchParams<PageParams>();
   const elsewhere = workspace !== undefined && data?.workspaceId !== workspace;
@@ -246,7 +246,7 @@ function PageScreen(props: {
   const problemText = useProblemText();
   const kept = useKeptContentProblem(state.problem, retry);
   const focused = useIsFocused();
-  const { data, livePages } = useAccount();
+  const { data, livePages } = useAccountStores();
   const signIn = useSignIn();
   const web = useRef<ComponentRef<typeof WebView>>(null);
   const [mutating, setMutating] = useState(false);

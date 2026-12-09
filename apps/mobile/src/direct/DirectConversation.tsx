@@ -34,7 +34,7 @@ import {
 } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useAccount, useDirectState, useSignIn } from "../account/AccountProvider";
+import { useAccountStores, useDirectState, useSignIn } from "../account/AccountProvider";
 import { ProblemLine } from "../account/ProblemLine";
 import { HeaderButton } from "../AndroidHeader";
 import { choose } from "../confirm";
@@ -87,7 +87,7 @@ const param = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v
 const ON_SCREEN: ViewabilityConfig = { viewAreaCoveragePercentThreshold: 1 };
 const keyOf = (item: ConversationItem) => item.key;
 const typeOf = (item: ConversationItem) => item.type;
-type Drafts = ReturnType<typeof useAccount>["drafts"];
+type Drafts = ReturnType<typeof useAccountStores>["drafts"];
 
 type HistoryState =
   | { readonly status: "loading" }
@@ -129,7 +129,7 @@ export function DirectConversationScreen() {
     return routeId === "new" && workspaceId && memberId ? { workspaceId, memberId } : null;
   }, [routeId, params.workspaceId, params.memberId]);
 
-  const { drafts } = useAccount();
+  const { drafts } = useAccountStores();
   const { direct, state: directState } = useDirectState();
   const signIn = useSignIn();
   const theme = useTheme();

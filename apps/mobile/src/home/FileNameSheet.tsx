@@ -17,7 +17,7 @@ import {
 } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useAccount, useSignIn } from "../account/AccountProvider";
+import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { useBackCloses } from "../backCloses";
 import { askDiscardEdits, choose, confirm } from "../confirm";
 import { useOptionalNoticesActions } from "../notices/NoticesState";
@@ -52,7 +52,7 @@ type SheetState =
   | ({ readonly mode: "rename" } & FileTarget);
 
 export function useFileLifecycle(workspaceName: string) {
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const signIn = useSignIn();
   const showToast = useShowToast();
   const hideToast = useHideToast();

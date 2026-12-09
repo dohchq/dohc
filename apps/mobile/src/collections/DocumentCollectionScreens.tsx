@@ -19,7 +19,7 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useAccount, useSignIn } from "../account/AccountProvider";
+import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { ProblemLine } from "../account/ProblemLine";
 import { useShownWorkspaces } from "../chats/Workspaces";
 import { choose } from "../confirm";
@@ -79,7 +79,7 @@ function useMounted() {
 
 export function DocumentCollectionScreen() {
   const { path = "" } = useLocalSearchParams<{ path?: string }>();
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   if (!data || data.joined || !path)
     return <ScreenFailure text={collectionWords.collectionFailed} />;
   return <DocumentRecords key={`${data.instance}:${path}`} collectionPath={path} />;
@@ -90,7 +90,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const problemText = useProblemText();
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const signIn = useSignIn();
   const { current } = useShownWorkspaces();
   const canEdit = canWriteFiles(data, current);
@@ -268,30 +268,30 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   );
 
   const displayName = collection?.name ?? collectionPath.split("/").pop() ?? collectionPath;
-  const header = (
-    <Stack.Screen
-      options={{
-        title: displayName,
-        headerTransparent: false,
-        headerStyle: { backgroundColor: theme.bg },
-        headerShadowVisible: false,
-        headerRight: canEdit
-          ? () => (
-              <Pressable
-                onPress={() => setCreating(true)}
-                hitSlop={8}
-                android_ripple={ripple(theme, true)}
-                style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
-                accessibilityRole="button"
-                accessibilityLabel={collectionWords.newRecord}
-              >
-                <Plus size={24} color={theme.ink} strokeWidth={2} />
-              </Pressable>
-            )
-          : undefined,
-      }}
-    />
+  const options = useMemo(
+    () => ({
+      title: displayName,
+      headerTransparent: false,
+      headerStyle: { backgroundColor: theme.bg },
+      headerShadowVisible: false,
+      headerRight: canEdit
+        ? () => (
+            <Pressable
+              onPress={() => setCreating(true)}
+              hitSlop={8}
+              android_ripple={ripple(theme, true)}
+              style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
+              accessibilityRole="button"
+              accessibilityLabel={collectionWords.newRecord}
+            >
+              <Plus size={24} color={theme.ink} strokeWidth={2} />
+            </Pressable>
+          )
+        : undefined,
+    }),
+    [displayName, theme, canEdit],
   );
+  const header = <Stack.Screen options={options} />;
 
   if (missing)
     return (
@@ -518,7 +518,7 @@ function CreateNameSheet(props: {
   readonly onCreated: (path: string) => void;
 }) {
   const theme = useTheme();
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const signIn = useSignIn();
   const problemText = useProblemText();
   const mounted = useMounted();
@@ -648,7 +648,7 @@ function PropertyEditorBody(props: {
 }) {
   const { open, field, value, saving, allowDismissWhileSaving, error, onClose, onSave } = props;
   const theme = useTheme();
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const signIn = useSignIn();
   const [draft, setDraft] = useState<Draft>(() => openedDraft(field, value));
   const [opened] = useState(() => JSON.stringify(openedDraft(field, value)));

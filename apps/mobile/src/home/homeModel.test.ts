@@ -7,10 +7,14 @@ import {
   currentApp,
   FILES_SHOWN,
   flattenHomeTree,
+  homeItems,
   homeRows,
+  keepHomeItems,
+  NO_HOME_ITEMS,
   replacingReview,
   revealedPages,
   unsentOnly,
+  type HomeInput,
 } from "./homeModel";
 
 const file = (path: string): WorkspaceFile => ({
@@ -246,5 +250,124 @@ describe("Home's apps", () => {
       [`member:${D}`, D, false],
       [`member:${E}`, E, true],
     ]);
+  });
+});
+
+describe("Home's list", () => {
+  const files = [
+    file("trip/days.md"),
+    file("notes.md"),
+    file("plan.excalidraw"),
+    ...Array.from({ length: FILES_SHOWN + 2 }, (_, index) => file(`photo ${index}.jpg`)),
+  ];
+  const rows = homeRows(files, new Set());
+  const input: HomeInput = {
+    collapsed: new Set(),
+    pendingCaptures: [],
+    refusedCaptures: [],
+    apps: appGroups([version(A, true)]),
+    unsentApps: ["notes/app"],
+    unsentKeys: [],
+    appsFailed: false,
+    rows,
+    filesFailed: false,
+    sketches: rows.sketches.shown,
+    showAllSketches: false,
+    canCreateSketch: true,
+    creatingSketch: false,
+    canOpenSketch: true,
+    canEditFiles: true,
+    managed: (path) => !path.startsWith("trip/"),
+    deletingPath: null,
+    collections: [{ datasetId: "ds-1", name: "Guests" }],
+    documentCollections: [{ path: "recipes", name: "Recipes" }],
+  };
+  const keys = (items: readonly { key: string }[]) => items.map((item) => item.key);
+
+  it("lists apps, pages, sketches, Collections and other files, each under its header", () => {
+    const items = homeItems(input);
+    expect(keys(items).slice(0, 13)).toEqual([
+      "section:apps",
+      `app:events/signup`,
+      "unsent:notes/app",
+      "section:pages",
+      "pages:folder:trip",
+      "pages:page:notes.md",
+      "section:sketches",
+      "sketches:sketch:plan.excalidraw",
+      "sketches:new",
+      "section:collections",
+      "collection:ds-1",
+      "doc:recipes",
+      "section:other",
+    ]);
+    // The first other files, then Show all for the rest.
+    expect(
+      items.filter((item) => item.kind === "file" && item.key.startsWith("other:")),
+    ).toHaveLength(FILES_SHOWN);
+    expect(items.at(-1)).toEqual({
+      kind: "showAll",
+      key: "other:all",
+      section: "other",
+      count: FILES_SHOWN + 2,
+    });
+    expect(new Set(keys(items)).size).toBe(items.length);
+  });
+
+  it("offers Rename and Delete only on rows it may manage, and marks the row being deleted", () => {
+    const items = homeItems({ ...input, deletingPath: "notes.md" });
+    const notes = items.find((item) => item.key === "pages:page:notes.md");
+    expect(notes).toMatchObject({ actions: true, busy: true, pressIn: true });
+    const sketch = items.find((item) => item.key === "sketches:sketch:plan.excalidraw");
+    expect(sketch).toMatchObject({ actions: true, busy: false, pressIn: false, openable: true });
+    const photo = items.find((item) => item.key === "other:other:photo 0.jpg");
+    expect(photo).toMatchObject({ actions: false, pressIn: false });
+    expect(
+      homeItems({ ...input, canEditFiles: false }).some(
+        (item) => "actions" in item && item.actions,
+      ),
+    ).toBe(false);
+  });
+
+  it("folds a section away under its header, and waits, retries or says it is empty before rows", () => {
+    const folded = homeItems({ ...input, collapsed: new Set(["apps", "pages", "other"]) });
+    expect(keys(folded).slice(0, 2)).toEqual(["section:apps", "section:pages"]);
+    expect(keys(folded).at(-1)).toBe("section:other");
+    expect(keys(homeItems({ ...input, apps: null, rows: null })).slice(0, 4)).toEqual([
+      "section:apps",
+      "apps:hold",
+      "section:pages",
+      "pages:hold",
+    ]);
+    expect(
+      homeItems({ ...input, apps: null, appsFailed: true, rows: null, filesFailed: true }).filter(
+        (item) => item.kind === "retry",
+      ),
+    ).toHaveLength(2);
+    expect(keys(homeItems({ ...input, apps: [], unsentApps: [] })).slice(0, 2)).toEqual([
+      "section:apps",
+      "apps:empty",
+    ]);
+  });
+
+  it("keeps every unchanged row's object, and the whole list when nothing changed", () => {
+    const first = keepHomeItems(NO_HOME_ITEMS, homeItems(input));
+    expect(keepHomeItems(first, homeItems(input))).toBe(first);
+    const deleting = keepHomeItems(first, homeItems({ ...input, deletingPath: "notes.md" }));
+    expect(deleting).not.toBe(first);
+    const changed = deleting.items.filter((item, index) => item !== first.items[index]);
+    expect(keys(changed)).toEqual(["pages:page:notes.md"]);
+    // A folder opened adds its pages; every other row keeps its object.
+    const tree = buildHomeTree(files);
+    const shown = keepHomeItems(
+      NO_HOME_ITEMS,
+      homeItems({ ...input, rows: flattenHomeTree(tree, new Set()) }),
+    );
+    const opened = keepHomeItems(
+      shown,
+      homeItems({ ...input, rows: flattenHomeTree(tree, new Set(["trip"])) }),
+    );
+    const drawn = opened.items.filter((item) => shown.byKey.get(item.key) !== item);
+    expect(keys(drawn)).toEqual(["pages:folder:trip", "pages:page:trip/days.md"]);
   });
 });

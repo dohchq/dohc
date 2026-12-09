@@ -10,7 +10,7 @@ import DateTimePicker from "@react-native-community/datetimepicker";
 import { Bell, BellOff } from "../src/icons";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { useAccount, useSignIn } from "../src/account/AccountProvider";
+import { useAccount, useAccountStores, useSignIn } from "../src/account/AccountProvider";
 import { workspaceName } from "../src/chats/workspaceName";
 import { choose } from "../src/confirm";
 import { ActionPill } from "../src/notices/ActionPill";
@@ -75,7 +75,7 @@ function formatPauseUntil(untilMs: number, nowMs: number): string {
 }
 
 function SettingsNotificationsScreen() {
-  const { alerts } = useAccount();
+  const { alerts } = useAccountStores();
   return alerts ? <NotificationsContent alerts={alerts} /> : <NotYet symbol="hammer" />;
 }
 

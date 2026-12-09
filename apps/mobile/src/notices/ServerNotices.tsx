@@ -6,6 +6,7 @@ import { Check } from "../icons";
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -78,27 +79,36 @@ export function ServerNotices() {
     index: answering ? notices.findIndex((notice) => notice.id === answering.noticeId) : -1,
     focused,
   });
+  const hasUnread = unread > 0;
+  const options = useMemo(
+    () => ({
+      title: noticesWords.heading,
+      headerRight:
+        Platform.OS === "android"
+          ? () => (
+              <View style={styles.actions}>
+                {hasUnread ? (
+                  <HeaderButton label={noticesWords.markAllRead} onPress={markAllRead} />
+                ) : null}
+                <SettingsButton />
+              </View>
+            )
+          : undefined,
+    }),
+    [hasUnread, markAllRead],
+  );
+  const renderItem = useCallback(
+    ({ item }: { item: PhoneNotice }) => (
+      <NoticeRow notice={item} onDismiss={dismiss} onSetRead={setRead} />
+    ),
+    [dismiss, setRead],
+  );
   return (
     <>
-      <Stack.Screen
-        options={{
-          title: noticesWords.heading,
-          headerRight:
-            Platform.OS === "android"
-              ? () => (
-                  <View style={styles.actions}>
-                    {unread > 0 ? (
-                      <HeaderButton label={noticesWords.markAllRead} onPress={markAllRead} />
-                    ) : null}
-                    <SettingsButton />
-                  </View>
-                )
-              : undefined,
-        }}
-      />
+      <Stack.Screen options={options} />
       {Platform.OS === "ios" ? (
         <Stack.Toolbar placement="right">
-          {unread > 0 ? (
+          {hasUnread ? (
             <Stack.Toolbar.Button onPress={markAllRead}>
               {noticesWords.markAllRead}
             </Stack.Toolbar.Button>
@@ -112,21 +122,20 @@ export function ServerNotices() {
       <KeyboardAwareLegendList
         ref={list}
         data={notices}
+        extraData={renderItem}
         onItemSizeChanged={onItemSizeChanged}
-        keyExtractor={(notice) => notice.id}
+        keyExtractor={noticeKey}
         estimatedItemSize={128}
         style={{ backgroundColor: theme.bg }}
         contentContainerStyle={styles.list}
         contentInsetAdjustmentBehavior="automatic"
         keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-        onScrollBeginDrag={
-          Platform.OS === "android" ? () => void KeyboardController.dismiss() : undefined
-        }
+        onScrollBeginDrag={dismissKeyboardOnDrag}
         keyboardShouldPersistTaps="handled"
         refreshing={pulling}
         onRefresh={pull}
         onViewableItemsChanged={onViewableItemsChanged}
-        ListHeaderComponent={<OfflineBand />}
+        ListHeaderComponent={OFFLINE_BAND}
         ListFooterComponent={
           notices.length > 0 ? undefined : confirmed || unreachable ? (
             <View style={styles.empty}>
@@ -141,9 +150,7 @@ export function ServerNotices() {
             <HoldRow />
           )
         }
-        renderItem={({ item }) => (
-          <NoticeRow notice={item} onDismiss={dismiss} onSetRead={setRead} />
-        )}
+        renderItem={renderItem}
       />
     </>
   );
@@ -151,6 +158,10 @@ export function ServerNotices() {
 
 const NO_RECORDS: readonly NoticeRecord[] = [];
 const noSubscribe = () => () => undefined;
+const noticeKey = (notice: PhoneNotice) => notice.id;
+const dismissKeyboardOnDrag =
+  Platform.OS === "android" ? () => void KeyboardController.dismiss() : undefined;
+const OFFLINE_BAND = <OfflineBand />;
 
 // As the sample's empty Notices: iOS's empty-content proportions, a little under the middle of the screen.
 const styles = StyleSheet.create({

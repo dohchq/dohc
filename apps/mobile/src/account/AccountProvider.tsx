@@ -62,23 +62,23 @@ import {
 } from "../server/workspaceList";
 import { afterLaunch, launchTimings } from "../startup";
 import { useTheme } from "../theme";
+import { keepFields } from "./accountValues";
 import { Connect } from "./Connect";
 import { ProblemLine } from "./ProblemLine";
 import { secureSignInStore } from "./secureSignInStore";
 
-interface AccountValue {
+/**
+ * The account's stores and actions. Each keeps its identity until the sign-in or the open workspace changes, so a
+ * screen that reads only these does not render again when the account's state, its workspace list, or a Sign out's
+ * delete changes.
+ */
+interface AccountStores {
   readonly account: Account;
-  readonly state: AccountState;
+  /** The current sign-in, or null when signed out or still loading. */
+  readonly signIn: SignIn | null;
   /** Chat writes waiting for the server. Only the composer adds to it, while phone writes are on. */
   readonly outbox: Outbox;
   readonly captureQueue: CaptureQueue;
-  /** Whether a Sign out's delete of the outbox failed. */
-  readonly deletion: OutboxState["deletion"];
-  readonly workspaces: WorkspaceList;
-  /** The workspace open on the phone: the one chosen, or the first that shows. Null when none shows. */
-  readonly currentWorkspaceId: string | null;
-  /** The workspace chosen last is still being read from this phone, so none is open yet. */
-  readonly choosingWorkspace: boolean;
   readonly data: WorkspaceData | null;
   /** The account's Notices, whichever workspace is open. */
   readonly notices: NoticeStore | null;
@@ -100,13 +100,28 @@ interface AccountValue {
   readonly cacheRows: CacheRows;
   /** The composers' drafts, in memory; Sign out clears them. */
   readonly drafts: DraftStore;
-  chooseWorkspace(workspaceId: string): void;
-  preloadWorkspace(workspaceId: string): void;
-  reloadWorkspaces(): void;
-  setShowOnPhone(workspaceId: string, showOnPhone: boolean): void;
+  readonly chooseWorkspace: (workspaceId: string) => void;
+  readonly preloadWorkspace: (workspaceId: string) => void;
+  readonly reloadWorkspaces: () => void;
+  readonly setShowOnPhone: (workspaceId: string, showOnPhone: boolean) => void;
 }
 
-const Context = createContext<AccountValue | null>(null);
+/** The account's state, which changes as it signs in, reads its workspace list, and opens a workspace. */
+interface AccountStatus {
+  readonly state: AccountState;
+  /** Whether a Sign out's delete of the outbox failed. */
+  readonly deletion: OutboxState["deletion"];
+  readonly workspaces: WorkspaceList;
+  /** The workspace open on the phone: the one chosen, or the first that shows. Null when none shows. */
+  readonly currentWorkspaceId: string | null;
+  /** The workspace chosen last is still being read from this phone, so none is open yet. */
+  readonly choosingWorkspace: boolean;
+}
+
+type AccountValue = AccountStores & AccountStatus;
+
+const StoresContext = createContext<AccountStores | null>(null);
+const StatusContext = createContext<AccountStatus | null>(null);
 
 const LOADING: WorkspaceList = { status: "loading" };
 const noList = { subscribe: () => () => undefined, state: () => LOADING };
@@ -411,67 +426,63 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     },
     [teardown],
   );
-  const value = useMemo<AccountValue>(
-    () => ({
-      account,
-      state,
-      outbox,
-      captureQueue,
-      deletion,
-      workspaces,
-      currentWorkspaceId,
-      choosingWorkspace: choosing,
-      data,
-      notices,
-      direct,
-      wakes,
-      runner,
-      apps,
-      collections,
-      livePages,
-      alerts,
-      workspaceList: list,
-      cacheRows,
-      drafts,
-      chooseWorkspace,
-      preloadWorkspace,
-      reloadWorkspaces,
-      setShowOnPhone,
-    }),
-    [
-      account,
-      state,
-      outbox,
-      captureQueue,
-      deletion,
-      workspaces,
-      currentWorkspaceId,
-      choosing,
-      data,
-      notices,
-      direct,
-      wakes,
-      runner,
-      apps,
-      collections,
-      livePages,
-      alerts,
-      list,
-      cacheRows,
-      drafts,
-      chooseWorkspace,
-      preloadWorkspace,
-      reloadWorkspaces,
-      setShowOnPhone,
-    ],
+  const [keepStores] = useState(() => keepFields<AccountStores>());
+  const [keepStatus] = useState(() => keepFields<AccountStatus>());
+  const storesValue = keepStores({
+    account,
+    signIn,
+    outbox,
+    captureQueue,
+    data,
+    notices,
+    direct,
+    wakes,
+    runner,
+    apps,
+    collections,
+    livePages,
+    alerts,
+    workspaceList: list,
+    cacheRows,
+    drafts,
+    chooseWorkspace,
+    preloadWorkspace,
+    reloadWorkspaces,
+    setShowOnPhone,
+  });
+  const statusValue = keepStatus({
+    state,
+    deletion,
+    workspaces,
+    currentWorkspaceId,
+    choosingWorkspace: choosing,
+  });
+  return (
+    <StoresContext value={storesValue}>
+      <StatusContext value={statusValue}>{children}</StatusContext>
+    </StoresContext>
   );
-  return <Context value={value}>{children}</Context>;
 }
 
+/** The account's stores and actions, which keep their identity while only the account's state changes. */
+export function useAccountStores(): AccountStores {
+  const stores = useContext(StoresContext);
+  if (!stores) throw new Error("useAccountStores needs AccountProvider");
+  return stores;
+}
+
+/** The account's state, its workspace list and the open workspace's id. */
+export function useAccountStatus(): AccountStatus {
+  const status = useContext(StatusContext);
+  if (!status) throw new Error("useAccountStatus needs AccountProvider");
+  return status;
+}
+
+/** Both the stores and the state. A screen that reads only stores uses useAccountStores instead. */
 export function useAccount(): AccountValue {
-  const value = useContext(Context);
-  if (!value) throw new Error("useAccount needs AccountProvider");
-  return value;
+  const stores = useAccountStores();
+  const status = useAccountStatus();
+  return useMemo(() => ({ ...stores, ...status }), [stores, status]);
 }
 
 /** The signed-in account's direct-message list state, or empty before sign-in. */
@@ -481,7 +492,7 @@ export function useDirectState(): {
   readonly direct: DirectStore | null;
   readonly state: DirectListState;
 } {
-  const { direct } = useAccount();
+  const { direct } = useAccountStores();
   const state = useSyncExternalStore(
     direct?.subscribe ?? noDirectSub,
     direct?.state ?? noDirectState,
@@ -491,9 +502,9 @@ export function useDirectState(): {
 
 /** The signed-in account's sign-in; only screens past AccountGate use it. */
 export function useSignIn(): SignIn {
-  const { state } = useAccount();
-  if (state.status !== "signed-in") throw new Error("useSignIn needs a signed-in account");
-  return state.signIn;
+  const { signIn } = useAccountStores();
+  if (!signIn) throw new Error("useSignIn needs a signed-in account");
+  return signIn;
 }
 
 export function AccountGate({ children }: { children: ReactNode }) {

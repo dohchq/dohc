@@ -364,6 +364,9 @@ function chatRow(group: ChatGroup): ChatRowData {
   };
 }
 
+// Built once, so a render never sends the header again.
+const NO_HEADER = { headerShown: false };
+
 /**
  * The Chats tab from either source: the workspace's header, then each section's chats under a header that folds all of
  * them away, unread ones too. Key it by workspace, so one workspace's folded sections don't carry over to another.
@@ -519,7 +522,7 @@ export function ChatsScreen({
     Boolean(failure);
   return (
     <View style={{ flex: 1, backgroundColor: theme.bg }}>
-      <Stack.Screen options={{ headerShown: false }} />
+      <Stack.Screen options={NO_HEADER} />
       <ChatsHeader workspace={current} scrolled={scrolled} onNewMessage={onNewMessage} />
       {notice}
       {showList ? (

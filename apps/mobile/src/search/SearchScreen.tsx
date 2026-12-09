@@ -3,7 +3,7 @@ import { noticesWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { Stack, useRouter } from "expo-router";
 import { FileText, Search, X } from "../icons";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -16,7 +16,7 @@ import {
 } from "react-native";
 import { KeyboardAvoidingView, KeyboardController } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useAccount, useSignIn } from "../account/AccountProvider";
+import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { ProblemLine } from "../account/ProblemLine";
 import { pageTitle } from "../home/homeModel";
 import { ActionPill } from "../notices/ActionPill";
@@ -38,7 +38,7 @@ export function SearchScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const signIn = useSignIn();
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const workspaceId = data?.workspaceId ?? null;
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
@@ -143,20 +143,22 @@ export function SearchScreen() {
       );
     });
 
+  const options = useMemo(
+    () => ({
+      title: workspaceWords.search,
+      headerTransparent: false,
+      headerStyle: { backgroundColor: theme.bg },
+      headerShadowVisible: false,
+    }),
+    [theme],
+  );
   return (
     <KeyboardAvoidingView
       behavior={Platform.OS === "android" ? "padding" : undefined}
       automaticOffset
       style={[styles.screen, { backgroundColor: theme.bg }]}
     >
-      <Stack.Screen
-        options={{
-          title: workspaceWords.search,
-          headerTransparent: false,
-          headerStyle: { backgroundColor: theme.bg },
-          headerShadowVisible: false,
-        }}
-      />
+      <Stack.Screen options={options} />
       <NoWorkspace />
       {workspaceId ? (
         <>

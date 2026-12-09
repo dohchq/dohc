@@ -46,6 +46,8 @@ const actionsOf = (share: GrantedShare) =>
 // The desktop's Sharing view: what this workspace shares, then what's shared with you. A share named to
 // people ends here, with Undo for 10 minutes. Links and chats end where they were made. The sync band is drawn as
 // on Notices: fixed at the bar's bottom in the native host, over the lanes.
+const SHARING_OPTIONS = { title: sharingWords.heading };
+
 export function SampleSharing() {
   const theme = useTheme();
   const band = useSyncBandHost({ ready: true, opened: useIsFocused() });
@@ -159,7 +161,7 @@ export function SampleSharing() {
   // The scroll view is the host's first child, so the large title folds with it and iOS keeps the lanes below the band.
   return (
     <>
-      <Stack.Screen options={{ title: sharingWords.heading }} />
+      <Stack.Screen options={SHARING_OPTIONS} />
       <BarBand style={styles.fill} coverHeight={band.coverHeight} onSpace={band.onSpace}>
         <ScrollView
           {...band.scrollHandlers}

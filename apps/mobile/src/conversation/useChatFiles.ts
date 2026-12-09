@@ -1,7 +1,7 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { File } from "expo-file-system";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { useAccount } from "../account/AccountProvider";
+import { useAccountStores } from "../account/AccountProvider";
 import { choose } from "../confirm";
 import {
   encodeBase64,
@@ -63,8 +63,7 @@ const failedTitle = (names: readonly string[]) =>
  * is sent, removed or refused, or the box goes.
  */
 export function useChatFiles(folder: string | null): ChatFiles | null {
-  const { state, data } = useAccount();
-  const signIn = state.status === "signed-in" ? state.signIn : null;
+  const { signIn, data } = useAccountStores();
   const [items, setItems] = useState<readonly AddedFile[]>([]);
   const [adding, setAdding] = useState(0);
   const [failure, setFailure] = useState<Failure>(NO_FAILURE);

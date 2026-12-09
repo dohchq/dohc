@@ -5,7 +5,7 @@ import { ChevronRight, MessageSquare } from "../icons";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
-import { useAccount, useSignIn } from "../account/AccountProvider";
+import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { ProblemLine } from "../account/ProblemLine";
 import { useAccountName } from "../account/useAccountName";
 import { Composer, outboxProblem } from "../conversation/Composer";
@@ -41,7 +41,7 @@ export function FileCommentsSheet(props: {
   const theme = useTheme();
   const router = useRouter();
   const signIn = useSignIn();
-  const { data, outbox } = useAccount();
+  const { data, outbox } = useAccountStores();
   const workspaceId = data?.workspaceId ?? null;
   const view = useMemo(() => (open ? views.fileChats(path) : null), [open, path]);
   const { state, retry } = useView(view);

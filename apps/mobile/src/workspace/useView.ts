@@ -2,7 +2,7 @@ import { accountWords } from "@dohc/interface-words/account";
 import { noticesWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
-import { useAccount, useSignIn } from "../account/AccountProvider";
+import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { useShownWorkspaces } from "../chats/Workspaces";
 import { useNoticesActions } from "../notices/NoticesState";
 import { useHideToast, useShowToast } from "../notices/Toast";
@@ -18,7 +18,7 @@ const NOTHING: ViewState<never> = { value: null, loading: false, problem: null, 
  * constant from `views`, or one made in a memo.
  */
 export function useView<T>(view: View<T> | null): { readonly state: ViewState<T>; retry(): void } {
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const subscribe = useCallback(
     (listener: () => void) => (data && view ? data.subscribe(view, listener) : () => {}),
     [data, view],
@@ -35,7 +35,7 @@ export function useView<T>(view: View<T> | null): { readonly state: ViewState<T>
 
 /** Whether the open workspace's change feed is failing, and Try again for it, which starts it again at once. */
 export function useFeed(): { readonly state: FeedState; retry(): void } {
-  const { data } = useAccount();
+  const { data } = useAccountStores();
   const state = useFeedState();
   const retry = useCallback(() => data?.retryFeed(), [data]);
   return { state, retry };
@@ -130,7 +130,7 @@ export function useFailureNotice(
 ) {
   const { report, clear } = useFailureReport();
   const problemText = useProblemText();
-  const instance = useAccount().data?.instance ?? 0;
+  const instance = useAccountStores().data?.instance ?? 0;
   const cover = useCover(background === "store");
   const covering = background ? cover : null;
   const reported = useRef<Reported>({ instance, failures: 0 });

@@ -1,11 +1,11 @@
 import { Stack, useRouter } from "expo-router";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { AppState, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 import { AppWebView } from "../../modules/app-web-view";
-import { useAccount, useSignIn } from "../account/AccountProvider";
+import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { useTheme } from "../theme";
 import { HoldScreen } from "../workspace/ListStates";
 import { createNavigationRule, externalLink } from "./appNavigation";
@@ -32,7 +32,7 @@ const ignore = () => undefined;
 export function AppRunScreen() {
   const theme = useTheme();
   const router = useRouter();
-  const { runner, apps } = useAccount();
+  const { runner, apps } = useAccountStores();
   const { origin } = useSignIn();
   const running = useSyncExternalStore(runner.subscribe, runner.state);
   const launching = useSyncExternalStore(runner.subscribe, runner.launching);
@@ -58,16 +58,19 @@ export function AppRunScreen() {
       subscription.remove();
     };
   }, [apps]);
+  const title = running?.name ?? launching?.name ?? "";
+  const options = useMemo(
+    () => ({
+      title,
+      headerTransparent: false,
+      headerStyle: { backgroundColor: theme.bg },
+      headerShadowVisible: false,
+    }),
+    [title, theme],
+  );
   return (
     <View style={{ flex: 1, backgroundColor: theme.bg }}>
-      <Stack.Screen
-        options={{
-          title: running?.name ?? launching?.name ?? "",
-          headerTransparent: false,
-          headerStyle: { backgroundColor: theme.bg },
-          headerShadowVisible: false,
-        }}
-      />
+      <Stack.Screen options={options} />
       {running && AppWebView ? (
         <AndroidAppView
           key={running.key}
