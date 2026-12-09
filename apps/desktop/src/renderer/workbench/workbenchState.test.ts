@@ -906,6 +906,24 @@ describe("tabs", () => {
     expect(serializeUiState(followed).editorGroups[0]).not.toHaveProperty("previous");
   });
 
+  it("returns to the tab shown before through a rename and a tab moved in", () => {
+    let state = activateTab(withTabs("a.md", "b.md", "c.md"), DEFAULT_EDITOR_GROUP_ID, "a.md");
+    state = activateTab(state, DEFAULT_EDITOR_GROUP_ID, "c.md");
+    const renamed = remapWorkbenchPaths(state, (path) => (path === "a.md" ? "a2.md" : path));
+    expect(activeTabPath(closeTab(renamed, DEFAULT_EDITOR_GROUP_ID, "c.md"))).toBe("a2.md");
+
+    state = moveTabToNewGroup(
+      withTabs("x.md", "y.md", "m.md"),
+      DEFAULT_EDITOR_GROUP_ID,
+      "m.md",
+      "g2",
+    );
+    state = activateTab(state, DEFAULT_EDITOR_GROUP_ID, "y.md");
+    state = activateTab(state, DEFAULT_EDITOR_GROUP_ID, "x.md");
+    state = moveTabToGroup(state, "g2", DEFAULT_EDITOR_GROUP_ID, "m.md", 0);
+    expect(activeTabPath(closeTab(state, DEFAULT_EDITOR_GROUP_ID, "m.md"))).toBe("x.md");
+  });
+
   it("closing the last active tab falls back to the new last tab, then null", () => {
     const last = withTabs("a.md", "b.md"); // active: b.md
     const afterLast = closeTab(last, DEFAULT_EDITOR_GROUP_ID, "b.md");

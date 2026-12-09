@@ -214,7 +214,8 @@ describe("Ctrl+F outside a page's text", () => {
     expect(own.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(field);
 
-    search.remove();
+    // A paused Collection turns its field off.
+    field.disabled = true;
     fireEvent(window, find());
     await screen.findByTestId("search-input");
   });

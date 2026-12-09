@@ -7992,7 +7992,7 @@ function WorkspaceShell(props: {
           commandContext.activeDocumentKind === "markdown"
             ? group?.querySelector(".dohc-tiptap-editor")
             : null;
-        const field = group?.querySelector<HTMLInputElement>('[role="search"] input');
+        const field = group?.querySelector<HTMLInputElement>('[role="search"] input:enabled');
         if (page) sendToFocusedEditor("editor-find", page);
         else if (field) {
           field.focus();

@@ -1052,11 +1052,11 @@ export function moveTabToGroup(
       return detached.group;
     }
     if (group.id === targetGroupId) {
-      return {
+      return withPrevious(group, {
         ...group,
         tabs: targetTabs,
         activeTab: activation === "target" || group.activeTab === null ? path : group.activeTab,
-      };
+      });
     }
     return group;
   });
@@ -1505,7 +1505,8 @@ export function remapWorkbenchPaths(
       projectedActive !== null && tabs.some((tab) => tab.path === projectedActive)
         ? projectedActive
         : (tabs[tabs.length - 1]?.path ?? null);
-    return { ...group, tabs, activeTab };
+    const previous = group.previous?.flatMap((path) => projected.get(path) ?? []);
+    return previous ? { ...group, tabs, activeTab, previous } : { ...group, tabs, activeTab };
   });
   const remapList = (
     list: string[],
