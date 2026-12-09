@@ -1748,7 +1748,7 @@ export function parseUiState(raw: unknown): WorkbenchState {
   const rawAboutWidth = own("aboutWidth");
   const rawRecordPanelWidth = own("recordPanelWidth");
   const parsed: Omit<WorkbenchState, "directNames"> = {
-    // Views that moved to center tabs (graph, history, sharing, app-view:*) fall back to Files.
+    // Retired sidebar views (graph, app-view:*) fall back to Files.
     activeView: isViewId(rawView) ? rawView : defaults.activeView,
     sidebarVisible:
       typeof rawSidebarVisible === "boolean" ? rawSidebarVisible : defaults.sidebarVisible,

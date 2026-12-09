@@ -12732,11 +12732,15 @@ function WorkspaceShell(props: {
                                 void setAppPinned(appRoot, pinned)
                               }
                               cloud={settingsCloud}
-                              onOpenSharing={(target) => {
-                                cancelPendingShare();
-                                closeSettings();
-                                openSharing(target);
-                              }}
+                              {...(showWorkspaceRailViews
+                                ? {
+                                    onOpenSharing: (target) => {
+                                      cancelPendingShare();
+                                      closeSettings();
+                                      openSharing(target);
+                                    },
+                                  }
+                                : {})}
                               {...(liveDocumentsAvailable
                                 ? {
                                     // Settings stays open under the dialog, so closing it

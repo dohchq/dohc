@@ -455,6 +455,7 @@ test("@ui-audit capture baseline screenshots", async () => {
     await expect(settings).toHaveCount(0);
 
     await (await openWorkspaceHome(page)).getByRole("button", { name: "App", exact: true }).click();
+    await openExplorerView(page);
     await expect(explorerAppRow(page, "new-app")).toBeVisible({
       timeout: 20_000,
     });
