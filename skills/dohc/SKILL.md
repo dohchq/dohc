@@ -26,10 +26,10 @@ The desktop MCP server registers over 75 tools, most of them for sync recovery, 
 | Write non-Markdown files (code, YAML, JSON) | `dohc_write_file` | (use workspace files directly) |
 | Create, read, and edit Markdown documents | `dohc_create_document`, `dohc_read_document`, `dohc_edit_document` | `dohc document create\|read\|edit` |
 | Create, read, and edit drawings | `dohc_create_drawing`, `dohc_read_drawing`, `dohc_edit_drawing` | `dohc drawing create|read|edit` |
-| Work with document Collections (`collection.yaml`) | `dohc_query_collection`, `dohc_create_record`, `dohc_set_record_fields` | `dohc document set-fields` |
-| Create, approve, migrate, and invoke transactional Collections (`dataset.json`) | `dohc_dataset` | `dohc dataset <verb> '<JSON>'` |
+| Work with Document Collections (`collection.yaml`) | `dohc_query_collection`, `dohc_read_record`, `dohc_create_record`, `dohc_set_record_fields` | `dohc collection query\|read-record\|create-record`, `dohc document set-fields` |
+| Create, approve, migrate, and invoke Data Collections (`dataset.json`) | `dohc_dataset` | `dohc dataset <verb> '<JSON>'` |
 | Scaffold, stage, verify, and publish web apps (`app.publish.json`) | `dohc_create_app`, `dohc_publish_app` (in a workspace you own, `verifyFrontend` runs the app; `readiness` shows what a workspace app gives each member) | `dohc app <verb> '<JSON>'` |
-| Import CSV/JSON and query SQLite | `dohc_import_data`, `dohc_query_database` | (MCP only) |
+| Import CSV/JSON into a standalone SQLite file and query it (not a Collection) | `dohc_import_data`, `dohc_query_database` | (MCP only) |
 | Check and change Collection automations (`automations.yaml`) | `dohc_list_automations`, then edit `automations.yaml` with `dohc_write_file`. In a workspace shared with you at Edit, `dohc_switch_automation` turns one on or off | `dohc automation list\|switch` |
 | Let a website form or another service add records to a Collection | In a synced workspace you own: `dohc_read_automation_host`, `dohc_use_server_for_automations`, then `dohc_create_incoming_webhook`. `dohc_list_incoming_webhooks` before you retry, and `dohc_update_incoming_webhook`, `dohc_rotate_incoming_webhook`, or `dohc_delete_incoming_webhook` to manage one. See [references/automations.md](references/automations.md) | `dohc automation host\|use-server`, `dohc webhook list\|create\|update\|rotate\|delete` |
 | Post or reply in Groups and file comments | `dohc_list_groups`, `dohc_start_group_chat`, `dohc_start_file_chat`, `dohc_reply_to_chat` | `dohc chat groups\|post\|reply` |
@@ -38,8 +38,8 @@ The desktop MCP server registers over 75 tools, most of them for sync recovery, 
 ## Choose the right data model
 
 - **Document Collection (`collection.yaml` + `.md` records)**: Best for notes with typed properties (trip plans, tasks, specs) where each record also has a rich Markdown body.
-- **Transactional Collection (`dataset.json` + SQLite + operations)**: Best for structured records, multi-table relations, capacity or business rules, public forms, and dynamic apps. Apps bind to approved operations on these Collections; apps have no separate private database.
-- **Visible SQLite file (`dohc_import_data` + `dohc_query_database`)**: Best for quick one-off CSV/JSON imports and read-only `SELECT` analysis.
+- **Data Collection (`dataset.json` + SQLite + operations)**: Its records live in a dataset. Best for structured records, multi-table relations, capacity or business rules, public forms, and dynamic apps. Apps bind to approved operations on these Collections; apps have no separate private database.
+- **Standalone SQLite file (`dohc_import_data` + `dohc_query_database`)**: Not a Collection. Best for quick one-off CSV/JSON imports and read-only `SELECT` analysis.
 
 ## Give each page, Collection, and app an icon
 
@@ -49,7 +49,7 @@ When you create a page, Collection, or app, give it one emoji that fits it. Expl
 icon: 🧭
 ---`.
 - **App:** put `"icon": "🧭"` in the app folder's `dohc.json`, or create `{ "icon": "🧭" }` when it has none. Changing it doesn't ask for the app to be approved again unless its `app.publish.json` lists `dohc.json` among its inputs. Don't add `icon` to `app.publish.json`, which refuses unknown keys.
-- **Collection:** for a document Collection, add `icon: 🧭` at the top level of its `collection.yaml`. For a transactional Collection, put `"icon": "🧭"` in `collection-views/<datasetId>/<tableId>.json` (`{ "formatVersion": 1, "datasetId": "...", "tableId": "...", "icon": "🧭", "views": [] }`, preserving any existing `views`); don't add `icon` to `dataset.json`, which refuses unknown keys. The records in a document Collection are pages, so they can take frontmatter icons too.
+- **Collection:** for a Document Collection, add `icon: 🧭` at the top level of its `collection.yaml`. For a Data Collection, put `"icon": "🧭"` in `collection-views/<datasetId>/<tableId>.json` (`{ "formatVersion": 1, "datasetId": "...", "tableId": "...", "icon": "🧭", "views": [] }`, preserving any existing `views`); don't add `icon` to `dataset.json`, which refuses unknown keys. The records in a Document Collection are pages, so they can take frontmatter icons too.
 
 ## Detailed references
 

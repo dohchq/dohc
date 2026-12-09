@@ -773,7 +773,7 @@ const DOCUMENT_VERBS = {
   },
   "set-fields": {
     capabilityId: "collection.record.edit",
-    summary: "Set fields on a Collection record.",
+    summary: "Set fields on a Document Collection record or any page.",
     operands: "<record>",
     flags: [
       ...recordFieldFlags,
@@ -781,6 +781,7 @@ const DOCUMENT_VERBS = {
     ],
     notes: [
       "The change lands in the record's frontmatter, and record history attributes it to the agent.",
+      "A Data Collection changes only through its operations, with dohc dataset invoke.",
     ],
     parse: (input) => {
       const recordPath = parsePath(input, "document set-fields");
@@ -1748,7 +1749,11 @@ const AUTOMATION_VERBS = {
     summary: "Inspect Button fields and the actions they require you to confirm.",
     operands: "<collection>",
     flags: [
-      { name: "--table", value: "table", text: "Inspect the buttons in this dataset table." },
+      {
+        name: "--table",
+        value: "table",
+        text: "Inspect the buttons in this table of a Data Collection.",
+      },
     ],
     parse: (input) => {
       const [collectionPath, ...extra] = input.operands;
@@ -1842,7 +1847,7 @@ const AUTOMATION_VERBS = {
       {
         name: "--table",
         value: "table",
-        text: "Name the table when the button is in more than one table of a dataset Collection.",
+        text: "Name the table when the button is in more than one table of a Data Collection.",
       },
       {
         name: "--confirm",
@@ -1856,7 +1861,7 @@ const AUTOMATION_VERBS = {
       },
     ],
     notes: [
-      "Name the record by its id, or a dataset record by its primary key as JSON.",
+      "Name the record by its id, or a Data Collection record by its primary key as JSON.",
       "The press prints the id of the run it started. Follow it with automation run.",
       "With --as-agent, the press is recorded as the agent's, for you. A press from an agent run that an automation started is the agent's too, and counts in that chain of automations, which stops after 4 steps.",
       "In a shared view, a press goes to the owner's computer, which runs it, as in dohc.",
@@ -2184,7 +2189,7 @@ const agentLabelNote =
   "agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.";
 
 const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
-  list: { summary: "List Collections." },
+  list: { summary: "List Data Collections." },
   describe: {
     summary: "Show a Collection's tables, fields, and operations.",
     notes: ["Use describe to find approved operation IDs."],
@@ -3357,9 +3362,10 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     verbs: DOCUMENT_VERBS,
   },
   collection: {
-    summary: "Query, read, and create Collection records, and check a collection.yaml file.",
+    summary: "Query, read, and create Document Collection records, and check collection.yaml.",
     notes: [
-      "Name a Collection by its folder. Paths resolve from your current folder. Changes are recorded as an agent's, as with MCP.",
+      "A Document Collection is a folder of Markdown records with collection.yaml. For a Data Collection (dataset.json), use dohc dataset.",
+      "Name a Document Collection by its folder. Paths resolve from your current folder. Changes are recorded as an agent's, as with MCP.",
       "Field values are JSON. Set fields on a record with document set-fields.",
     ],
     verbs: COLLECTION_VERBS,
@@ -3373,8 +3379,9 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     verbs: CHAT_VERBS,
   },
   dataset: {
-    summary: "Create, change, and use transactional Collections.",
+    summary: "Create, change, and use Data Collections.",
     notes: [
+      "A Data Collection keeps its records in a dataset, defined by dataset.json, so these verbs are named dataset. For a Document Collection (collection.yaml), use dohc collection.",
       workspaceNote,
       "datasetPath is the caller-relative dataset.json path. List and describe return it alongside the internal datasetId.",
       "After moving the file, update commands and app manifests. An old path reports a broken reference.",
