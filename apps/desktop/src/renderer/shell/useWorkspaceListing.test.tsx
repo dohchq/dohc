@@ -133,7 +133,8 @@ describe("workspace listing revalidation", () => {
     });
     expect(result.current.files).toBe(snapshot.files);
     expect(result.current.filesRevalidated).toBe(true);
-    expect(result.current.fileListingCommit).toEqual({ request: 3, listingSource: "fresh" });
+    // The newer answer matched the shown listing, so the first commit stands.
+    expect(result.current.fileListingCommit).toEqual({ request: 1, listingSource: "fresh" });
   });
 });
 

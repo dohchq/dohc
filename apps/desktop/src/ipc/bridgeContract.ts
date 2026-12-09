@@ -10033,6 +10033,12 @@ export interface DohcDesktopBridge
   // Constant: this build's release channel, which main reads from the app
   // version. The titlebar marks a nightly as an alpha.
   releaseChannel: UpdateChannel;
+  // Constant: main's read of this computer when the window opened. "lite"
+  // holds looping motion and costly paint effects still; it drops no content.
+  renderTier: "full" | "lite";
+  // Constant: how many shown apps this window keeps loaded, at most
+  // APP_VIEWS_PER_WINDOW. Fewer on a computer with little memory.
+  keptAppViews: number;
   // Constant: the e2e switch that lets sign-in use a plain http server on
   // this machine. The address field checks with it; main decides again.
   insecureLoopbackServersForTests: boolean;

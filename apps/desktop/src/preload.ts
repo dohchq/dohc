@@ -26,6 +26,7 @@ import {
 } from "./ipc/shareOperations";
 import { chatOperations } from "./ipc/chatOperations";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
+import { machineProfileFromArgv } from "./window/machineProfile";
 import { shareCopyOperations } from "./ipc/shareCopyOperations";
 import { accessOperations } from "./ipc/accessOperations";
 import { memberOperations } from "./ipc/memberOperations";
@@ -229,6 +230,7 @@ const bridge: DohcDesktopBridge = {
   platform: process.platform,
   devTools: devToolsGranted(process.argv),
   releaseChannel: releaseChannelFromArgv(process.argv),
+  ...machineProfileFromArgv(process.argv),
   insecureLoopbackServersForTests: insecureLoopbackServersForTests(process.env),
   windowRole:
     new URLSearchParams(window.location.search).get("view") === "manager" ? "manager" : "workspace",

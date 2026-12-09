@@ -67,7 +67,6 @@ import type {
   GetWorkspaceUiStateResult,
 } from "../ipc/bridgeContract";
 import {
-  APP_VIEWS_PER_WINDOW,
   activityAffectsFiles,
   activityPathsAffectWorkspaceListing,
   isWorkspaceVisibilityPolicyPath,
@@ -208,6 +207,7 @@ import { useKeptFilesNotice } from "./shell/useKeptFilesNotice";
 import { useRetainedCopiesNotice } from "./shell/useRetainedCopiesNotice";
 import { useSavedTabsReread } from "./shell/useSavedTabsReread";
 import { leaveAppPage, routeAppTab } from "./shell/appTabOrder";
+import { evictKeptAppTabs } from "./shell/keptAppTabs";
 import { useDriveLimitNotice } from "./shell/useDriveLimitNotice";
 import { useNetworkShareNotice } from "./shell/useNetworkShareNotice";
 import { useCloudSyncFolderNotice } from "./shell/useCloudSyncFolderNotice";
@@ -2215,12 +2215,15 @@ function WorkspaceShell(props: {
       keptAppOrder.current = [...keptAppOrder.current.filter((p) => p !== shown.path), shown.path];
     }
   }
-  while (keptAppTabs.current.length > APP_VIEWS_PER_WINDOW) {
-    const victim = keptAppOrder.current.find((path) => !visibleAppPaths.has(path));
-    if (!victim) break;
-    keptAppOrder.current = keptAppOrder.current.filter((path) => path !== victim);
-    keptAppTabs.current = keptAppTabs.current.filter((path) => path !== victim);
-  }
+  // A computer with little memory keeps fewer apps loaded.
+  const keptAfterEviction = evictKeptAppTabs(
+    keptAppTabs.current,
+    keptAppOrder.current,
+    visibleAppPaths,
+    bridge().keptAppViews,
+  );
+  keptAppTabs.current = keptAfterEviction.kept;
+  keptAppOrder.current = keptAfterEviction.order;
   const keptApps = keptAppTabs.current.flatMap((path) => {
     const app = parseTab(path);
     const groupIndex = wb.editorGroups.findIndex((group) =>
@@ -5595,6 +5598,10 @@ function WorkspaceShell(props: {
     [mutateWb, workspaceId],
   );
   const clearHistoryScope = useCallback(() => setHistoryScope(null), []);
+  const onExplorerOpenFolderHistory = useCallback(
+    (folderPath: string) => openFolderHistory(folderPath, appTitles.get(folderPath)),
+    [openFolderHistory, appTitles],
+  );
   const openHomeTab = useCallback(() => {
     openVirtualTab(HOME_TAB_PATH, false, openTabOnce);
   }, [openVirtualTab]);
@@ -7905,9 +7912,13 @@ function WorkspaceShell(props: {
     },
     [reportShellError, workspaceAdmission, workspaceId],
   );
+  // The sidebar reads the list, not the lookup, so a refresh's pending
+  // lookup does not render the Explorer.
+  const { state: appsState, retry: retryApps } = workspaceApps;
   const explorerApps = useMemo<ExplorerApps>(
     () => ({
-      ...workspaceApps,
+      state: appsState,
+      retry: retryApps,
       pinnedApps: pinnedRoots,
       pinnedAppDetails: pinnedApps,
       onSetPinned: setAppPinned,
@@ -7922,7 +7933,8 @@ function WorkspaceShell(props: {
       pinnedApps,
       pinnedRoots,
       setAppPinned,
-      workspaceApps,
+      appsState,
+      retryApps,
     ],
   );
   const resolveDroppedPaths = useCallback(
@@ -9049,9 +9061,7 @@ function WorkspaceShell(props: {
           onRefreshShareMounts={onExplorerRefreshShareMounts}
           onUnmountShare={unmountShare}
           onShare={onSharePath}
-          onOpenFolderHistory={(folderPath) =>
-            openFolderHistory(folderPath, appTitles.get(folderPath))
-          }
+          onOpenFolderHistory={onExplorerOpenFolderHistory}
           onRefresh={onExplorerRefresh}
           onError={explorerReports.onError}
           onNotice={explorerReports.onNotice}
@@ -11108,12 +11118,14 @@ function WorkspaceShell(props: {
                                       fileOpenStartMark={fileOpenStartMark(editorGroup.id)}
                                       // History growth, version switches, and share pulls all
                                       // re-read the open file (every counter only ever increases).
+                                      // A bound live note holds history growth until it unbinds.
                                       refreshKey={
                                         historyRefreshCounter +
                                         versionEpoch +
                                         mountContentEpoch +
                                         shareContentEpoch
                                       }
+                                      historyKey={historyRefreshCounter}
                                       // The engine editor re-binds to the new version's Y.Doc lineage
                                       // only on an active-version change: versionEpoch alone, not
                                       // history growth (which must not churn the live session).

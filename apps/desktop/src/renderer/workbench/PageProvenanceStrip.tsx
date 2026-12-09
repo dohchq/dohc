@@ -1,6 +1,7 @@
 import { Lock, MessageSquare, RotateCcw, Users } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { bridge } from "../bridge";
+import { useDocumentVisible } from "../documentVisible";
 import { cornerTime, relativeTime } from "../relativeTime";
 import { ROW_PRESS } from "../ui/controls";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -101,11 +102,13 @@ export function useLatestEngineMoments(options: {
     query.value !== undefined &&
     "status" in query.value &&
     query.value.status === "updating";
+  // A hidden window waits to ask again until it shows.
+  const documentVisible = useDocumentVisible();
   useEffect(() => {
-    if (!momentsUpdating) return;
+    if (!momentsUpdating || !documentVisible) return;
     const timer = setTimeout(() => void readMoments(), 1_000);
     return () => clearTimeout(timer);
-  }, [momentsUpdating, readMoments]);
+  }, [momentsUpdating, readMoments, documentVisible]);
   useEffect(() => {
     if (!notices) return;
     if (enabled && query.error) {

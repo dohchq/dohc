@@ -808,6 +808,57 @@ describe("SitePreviewPage", () => {
     }
   });
 
+  it("stops polling dev logs while the window is hidden and reads again as it shows", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    try {
+      bridgeMock.getSitePackage.mockResolvedValueOnce({
+        ...site,
+        kind: "package",
+        packagePath: "report/package.json",
+        scripts: { dev: "vite" },
+      });
+      bridgeMock.startSitePreview.mockResolvedValueOnce({
+        siteRoot: "report",
+        mode: "dev",
+        url: "http://127.0.0.1:49152/",
+        logs: [],
+        exited: false,
+        generation: 1,
+      });
+      bridgeMock.getSitePreviewLogs.mockImplementation(
+        async (): Promise<GetSitePreviewLogsResult> => ({ logs: [], exited: false }),
+      );
+      render(<SitePreviewPage workspaceId="ws-sites" siteRoot="report" />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByTestId("site-preview-frame")).toBeTruthy();
+
+      visibility.mockReturnValue("hidden");
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      const hiddenPolls = bridgeMock.getSitePreviewLogs.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(bridgeMock.getSitePreviewLogs.mock.calls.length).toBe(hiddenPolls);
+
+      visibility.mockReturnValue("visible");
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(bridgeMock.getSitePreviewLogs.mock.calls.length).toBe(hiddenPolls + 1);
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("does not open a stale share dialog when manifest refresh finishes after site replacement", async () => {
     const pendingRefresh = deferred<SitePackageInfo | null>();
     const buildableSite: SitePackageInfo = {

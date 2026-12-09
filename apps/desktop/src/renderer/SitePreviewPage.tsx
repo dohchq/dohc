@@ -59,6 +59,7 @@ import { AppInspectorDrawer } from "./AppInspectorDrawer";
 import { AppViewBody, useAppView, type AppViewNotices } from "./AppView";
 import { IslandArrival } from "./IslandArrival";
 import { ipcErrorMessage } from "./ipcError";
+import { useDocumentVisible } from "./documentVisible";
 import { isWorkspaceRestricted, withErrorWords } from "../ipc/errorWords";
 import { RestrictedModeState, TRUST_READ_FAILED_MESSAGE } from "./RestrictedMode";
 import { useWorkspaceTrust } from "./useWorkspaceTrust";
@@ -764,8 +765,10 @@ export function SitePreviewPage(props: {
     }
   }, [preview, props.siteRoot, props.workspaceId, siteContext]);
 
+  // A hidden window stops polling, and reads again as it shows.
+  const windowVisible = useDocumentVisible();
   useEffect(() => {
-    if (preview?.mode !== "dev" || props.visible === false) return;
+    if (preview?.mode !== "dev" || props.visible === false || !windowVisible) return;
     void refreshPreviewLogs();
     const interval = setInterval(() => {
       void refreshPreviewLogs();
@@ -774,7 +777,7 @@ export function SitePreviewPage(props: {
       clearInterval(interval);
       logsRequestRef.current += 1;
     };
-  }, [preview?.mode, props.visible, refreshPreviewLogs]);
+  }, [preview?.mode, props.visible, refreshPreviewLogs, windowVisible]);
 
   useEffect(() => {
     if (

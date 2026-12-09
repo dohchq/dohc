@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHANNELS } from "../ipc/channels";
 
 vi.mock("electron", () => ({
-  app: { isPackaged: false },
+  app: { isPackaged: false, getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }) },
   BrowserWindow: vi.fn(),
   nativeTheme: { shouldUseDarkColors: false },
   screen: { getAllDisplays: () => [] },

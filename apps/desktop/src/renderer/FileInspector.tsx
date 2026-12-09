@@ -286,6 +286,11 @@ type FileInspectorProps = {
   onOpenRecordHistory?: (record: RecordHistoryTarget) => void;
   fileOpenStartMark?: string;
   refreshKey?: number;
+  // The part of `refreshKey` that only counts history growth. A bound live
+  // document skips the reread it asks for: the Y.Doc is the content, and its
+  // own settlement is what grew the history. The reread happens once the
+  // session unbinds.
+  historyKey?: number;
   onOpenPath?: (path: string, headingTarget?: HeadingTarget) => void;
   // A pending search-result jump. Consumed (onScrollConsumed)
   // once a mounted view applied it, so plain re-opens never re-jump.
@@ -441,6 +446,15 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
       pending: readOnlyRefreshPending,
     });
   }
+  // True from the commit after a live session binds until the commit after
+  // it unbinds. While true, history growth holds at the value it had when the
+  // session bound, so typing does not reread the whole file per History entry.
+  // Version switches, share pulls, read-only changes, and reloads after an
+  // outside change still reread: they move the rest of the key.
+  const [bound, setBound] = useState(false);
+  const historyKey = props.historyKey ?? 0;
+  const heldHistoryKey = useRef(historyKey);
+  if (!bound) heldHistoryKey.current = historyKey;
   const {
     text,
     loadedPath,
@@ -457,7 +471,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     props.workspaceId,
     props.path,
     isText,
-    (props.refreshKey ?? 0) + readOnlyRefreshCount,
+    (props.refreshKey ?? 0) - historyKey + heldHistoryKey.current + readOnlyRefreshCount,
     localBuffer,
   );
   const awaitingReadOnlyRead =
@@ -555,7 +569,6 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   // edits as source, which writes what is typed. So its open goes first, and
   // only a session that binds waits for the check.
   const large = text !== null && exceedsUtf8Bytes(text, WYSIWYG_MARKDOWN_THRESHOLD_BYTES);
-  const [bound, setBound] = useState(false);
   const checked = useLossyNote({
     open: lossyOpen,
     note: `${props.workspaceId}\u0000${props.path}`,

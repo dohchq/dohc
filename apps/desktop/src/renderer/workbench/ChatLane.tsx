@@ -36,6 +36,7 @@ import {
   type FileMentionCandidate,
   type MentionComposerHandle,
 } from "./MentionComposer";
+import { TextDraftValue, useTextDraft, type TextDraft } from "./textDraft";
 import { agentMentionId } from "../../settings/userSettings";
 import { useAgentOffer } from "./AgentOffer";
 import { AgentThreadLines } from "./AgentThreadLines";
@@ -141,9 +142,9 @@ export function ChatLane(props: {
   onAgentWaitsForTrust?: (workspaceId: string) => void;
   workspacePath?: string;
   // An agent DM's unsent message and poll, kept with the tab's other drafts.
+  // The text is a store, so a keystroke renders only the composer.
   draft?: {
-    value: string;
-    onChange: (value: string) => void;
+    text: TextDraft;
     poll: ComposerPollDraft | null;
     onPollChange: (poll: ComposerPollDraft | null) => void;
   };
@@ -180,9 +181,8 @@ export function ChatLane(props: {
   const [failed, setFailed] = useState(false);
   const [gone, setGone] = useState(false);
   const reported = useRef(false);
-  const [ownComposer, setOwnComposer] = useState("");
-  const composer = props.draft?.value ?? ownComposer;
-  const setComposer = props.draft?.onChange ?? setOwnComposer;
+  const ownText = useTextDraft();
+  const text = props.draft?.text ?? ownText;
   const [ownPoll, setOwnPoll] = useState<ComposerPollDraft | null>(null);
   const poll = props.draft ? props.draft.poll : ownPoll;
   const setPoll = props.draft?.onPollChange ?? setOwnPoll;
@@ -556,7 +556,7 @@ export function ChatLane(props: {
     setDecisions(shown?.decisions ?? []);
     setRuns(shown?.runs ?? {});
     setShownFor(shown ? channelId : null);
-    setOwnComposer("");
+    ownText.set("");
     setOwnPoll(null);
     setSending(false);
     setDispatch(null);
@@ -671,7 +671,7 @@ export function ChatLane(props: {
   const pending = usePendingSends();
   const conversation = `group:${channelId}`;
   const send = useCallback(() => {
-    const body = composer.trim();
+    const body = text.get().trim();
     if (body.length === 0 || props.locked) return;
     const asked = openPollChoices(poll);
     const options = asked ? pollChoicesToSend(asked) : null;
@@ -687,20 +687,10 @@ export function ChatLane(props: {
         ? { to: "chat", thread: threadId, channel: channelId }
         : { to: "chat-channel", channel: channelId },
     });
-    setComposer("");
+    text.set("");
     setPoll(null);
     listRef.current?.scrollToEnd();
-  }, [
-    channelId,
-    composer,
-    conversation,
-    pending,
-    poll,
-    props.locked,
-    setComposer,
-    setPoll,
-    threadId,
-  ]);
+  }, [channelId, conversation, pending, poll, props.locked, setPoll, text, threadId]);
   usePendingSaved((saved) => {
     const rootId = saved.conversation.startsWith("reply:") ? saved.conversation.slice(6) : null;
     if (saved.conversation !== conversation && !messages.some((each) => each.id === rootId)) return;
@@ -1469,32 +1459,36 @@ export function ChatLane(props: {
                 testIdPrefix="chats-lane"
                 className="mx-5 mb-2"
               />
-              <MentionComposer
-                pinned
-                testIdPrefix="chats-lane"
-                composerId="chats-lane-composer"
-                value={composer}
-                sending={false}
-                placeholder={
-                  agentDm
-                    ? `Message ${props.agentName ?? "your agent"}`
-                    : `Message #${props.channel.name}`
-                }
-                sendLabel="Send message"
-                candidates={props.mentionCandidates}
-                fileCandidates={props.fileCandidates}
-                loadFileHeadings={props.loadFileHeadings}
-                onAddFiles={props.onAddFiles}
-                onChange={setComposer}
-                poll={poll}
-                onPollChange={setPoll}
-                onSend={send}
-                onRosterPick={agentOffer.onRosterPick}
-                rosterScope={agentOffer.scope}
-                agentOffer={agentOffer.offer}
-                inset={inset}
-                handle={composerHandle}
-              />
+              <TextDraftValue draft={text}>
+                {(value) => (
+                  <MentionComposer
+                    pinned
+                    testIdPrefix="chats-lane"
+                    composerId="chats-lane-composer"
+                    value={value}
+                    sending={false}
+                    placeholder={
+                      agentDm
+                        ? `Message ${props.agentName ?? "your agent"}`
+                        : `Message #${props.channel.name}`
+                    }
+                    sendLabel="Send message"
+                    candidates={props.mentionCandidates}
+                    fileCandidates={props.fileCandidates}
+                    loadFileHeadings={props.loadFileHeadings}
+                    onAddFiles={props.onAddFiles}
+                    onChange={text.set}
+                    poll={poll}
+                    onPollChange={setPoll}
+                    onSend={send}
+                    onRosterPick={agentOffer.onRosterPick}
+                    rosterScope={agentOffer.scope}
+                    agentOffer={agentOffer.offer}
+                    inset={inset}
+                    handle={composerHandle}
+                  />
+                )}
+              </TextDraftValue>
             </>
           )
         }

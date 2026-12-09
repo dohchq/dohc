@@ -33,6 +33,8 @@ export function useWorkspaceListing(workspaceId: string) {
   // but restored-tab reconciliation must wait for an independent disk walk.
   const [filesRevalidated, setFilesRevalidated] = useState(false);
   const [folders, setFolders] = useState<string[]>([]);
+  // The listing on screen, read when an answer commits.
+  const shownListing = useRef({ files, folders });
   const fileIndex = useMemo(() => indexFileListing(files), [files]);
   const { presentPaths } = fileIndex;
 
@@ -64,6 +66,11 @@ export function useWorkspaceListing(workspaceId: string) {
     request: number;
     listingSource: "cached" | "fresh";
   } | null>(null);
+  // The newest request someone waits to see answered: the Explorer settles
+  // its optimistic rows on it. A listing that changed nothing keeps the last
+  // commit, so the memoized Explorer and the shell skip a render, unless a
+  // waiter needs this request to be the one shown.
+  const awaitedFilesRequest = useRef(0);
   // Resolves with main's answer, also when a newer answer already shows.
   const refreshFiles = useCallback(
     async (options: { allowCached?: true } = {}) => {
@@ -81,22 +88,23 @@ export function useWorkspaceListing(workspaceId: string) {
         committedFilesRequest.current = request;
         // IPC returns new arrays even when revalidation found no change.
         // Keep the indexes and explorer tree; freshness still commits below.
-        setFiles((current) =>
-          current.length === result.files.length &&
-          current.every((file, index) => {
+        const shown = shownListing.current;
+        const nextFolders = result.folders ?? [];
+        const sameFiles =
+          shown.files.length === result.files.length &&
+          shown.files.every((file, index) => {
             const next = result.files[index];
             return file.path === next.path && file.kind === next.kind && file.icon === next.icon;
-          })
-            ? current
-            : result.files,
-        );
-        const nextFolders = result.folders ?? [];
-        setFolders((current) =>
-          current.length === nextFolders.length &&
-          current.every((folder, index) => folder === nextFolders[index])
-            ? current
-            : nextFolders,
-        );
+          });
+        const sameFolders =
+          shown.folders.length === nextFolders.length &&
+          shown.folders.every((folder, index) => folder === nextFolders[index]);
+        shownListing.current = {
+          files: sameFiles ? shown.files : result.files,
+          folders: sameFolders ? shown.folders : nextFolders,
+        };
+        setFiles(shownListing.current.files);
+        setFolders(shownListing.current.folders);
         if (
           visibilityGeneration === token.visibilityGeneration &&
           request > failedFilesRequest.current
@@ -110,10 +118,16 @@ export function useWorkspaceListing(workspaceId: string) {
               : { token, verdict: { status: next.status, rules: next.rules } };
           });
         setFilesRevalidated(result.cached !== true);
-        setFileListingCommit({
-          request,
-          listingSource: result.cached === true ? "cached" : "fresh",
-        });
+        const listingSource = result.cached === true ? "cached" : "fresh";
+        setFileListingCommit((current) =>
+          current !== null &&
+          sameFiles &&
+          sameFolders &&
+          current.listingSource === listingSource &&
+          awaitedFilesRequest.current <= current.request
+            ? current
+            : { request, listingSource },
+        );
         return result;
       } catch (error) {
         if (workspaceToken.current === token && request > failedFilesRequest.current) {
@@ -133,8 +147,12 @@ export function useWorkspaceListing(workspaceId: string) {
   );
 
   const hasCommittedListing = useCallback(() => committedFilesRequest.current !== 0, []);
-  // The newest listing asked for, answered or not.
-  const newestFilesRequest = useCallback(() => filesRequest.current, []);
+  // The newest listing asked for, answered or not. The caller waits for it to
+  // show, so its answer commits even when it changed nothing.
+  const newestFilesRequest = useCallback(() => {
+    awaitedFilesRequest.current = filesRequest.current;
+    return filesRequest.current;
+  }, []);
   const prepareRestoredTabPruning = useCallback(
     (restoredTabPaths: ReadonlySet<string>, dirtyPaths: ReadonlySet<string>) => {
       if (!filesRevalidated || restoredTabPaths.size === 0) return null;

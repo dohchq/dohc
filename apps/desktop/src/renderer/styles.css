@@ -308,6 +308,30 @@ body {
   }
 }
 
+/* A window out of focus holds its looping motion still: spinners, the
+ * indeterminate bar, an agent's working dots, and the editor's gap cursor stop
+ * where they are and go on when the window has focus again. */
+:root[data-window-inactive] :is(.animate-spin, .animate-pulse, .animate-ping, .dohc-progress-slide, .dohc-working-dots > i),
+:root[data-window-inactive] .dohc-notion-editor .ProseMirror-gapcursor::after {
+  animation-play-state: paused !important;
+}
+
+/* The lite tier, for a computer that composites in software or has little CPU
+ * or memory. Motion lands on its last frame as it does under reduced motion,
+ * and the indeterminate bar holds full width. Nothing is hidden. */
+:where(:root[data-render-tier='lite']) {
+  &, &::before, &::after, *, ::before, ::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+  }
+}
+
+:where(:root[data-render-tier='lite'] .dohc-progress-slide) {
+  width: 100% !important;
+  animation: none !important;
+}
+
 /* Tables read as data: tabular numerals wherever rows of numbers render. */
 table {
   font-variant-numeric: tabular-nums;
@@ -3264,6 +3288,11 @@ input.dohc-math__source {
   mask-size: 100% 20px, 100% 20px;
   mask-position: top, bottom;
   mask-repeat: no-repeat;
+}
+/* In the lite tier the second line ends at the clip instead of fading: a mask
+ * repaints with every scrolled frame when compositing runs in software. */
+:root[data-render-tier='lite'] .dohc-chat-peek {
+  mask-image: none;
 }
 .dohc-chat-peek :is(div, p, ul, ol, li, blockquote, pre, h1, h2, h3, h4, h5, h6) {
   display: inline;

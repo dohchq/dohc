@@ -52,7 +52,15 @@ export function useApps(
     {
       onSuccess: (result) => {
         notices.clear(appsIdentity(workspaceId));
-        setState({ status: "ready", workspaceId, apps: result.sites });
+        // An unchanged list keeps the shown state, so the sidebar and the
+        // app folder sets built from it keep their identity.
+        setState((current) =>
+          current.status === "ready" &&
+          current.workspaceId === workspaceId &&
+          JSON.stringify(current.apps) === JSON.stringify(result.sites)
+            ? current
+            : { status: "ready", workspaceId, apps: result.sites },
+        );
         setSettledKey(requestKey);
       },
       onError: (error) => {
