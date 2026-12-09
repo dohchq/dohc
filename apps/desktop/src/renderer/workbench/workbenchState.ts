@@ -686,30 +686,41 @@ export function openTabToRight(
   newGroupId: string,
 ): WorkbenchState {
   const index = state.editorGroups.findIndex((group) => group.id === sourceGroupId);
-  if (index === -1 || TAB_KINDS[parseTab(path).kind].singleton) return state;
+  const parsed = parseTab(path);
+  const singleton = TAB_KINDS[parsed.kind].singleton;
+  if (index === -1 || (singleton && singletonTabIdentity(parsed) !== path)) return state;
   const right = state.editorGroups[index + 1];
   if (right?.activeTab === path) return state;
   const existing = right?.tabs.some((tab) => tab.path === path);
-  if (!existing && allTabs(state).length >= MAX_OPEN_TABS) return state;
+  // A chat is open once in the workbench, so it moves here from the group that held it.
+  const holder =
+    singleton && !existing
+      ? state.editorGroups.find((group) => group.tabs.some((tab) => tab.path === path))
+      : undefined;
+  if (!existing && !holder && allTabs(state).length >= MAX_OPEN_TABS) return state;
+  if (
+    !right &&
+    (state.editorGroups.length >= MAX_EDITOR_GROUPS ||
+      !newGroupId ||
+      newGroupId.length > MAX_EDITOR_GROUP_ID_CHARS ||
+      state.editorGroups.some((group) => group.id === newGroupId))
+  )
+    return state;
+  const moved = holder
+    ? replaceGroup(state, holder.id, (group) => detachTabFromGroup(group, path)!.group)
+    : state;
   if (right) {
-    return replaceGroup(state, right.id, (group) => ({
+    return replaceGroup(moved, right.id, (group) => ({
       ...group,
       tabs: existing ? group.tabs : [...group.tabs, { path }],
       activeTab: path,
     }));
   }
-  if (
-    state.editorGroups.length >= MAX_EDITOR_GROUPS ||
-    !newGroupId ||
-    newGroupId.length > MAX_EDITOR_GROUP_ID_CHARS ||
-    state.editorGroups.some((group) => group.id === newGroupId)
-  )
-    return state;
-  const source = state.editorGroups[index]!;
+  const source = moved.editorGroups[index]!;
   const size = source.size / 2;
   return {
-    ...state,
-    editorGroups: state.editorGroups.toSpliced(
+    ...moved,
+    editorGroups: moved.editorGroups.toSpliced(
       index,
       1,
       { ...source, size },

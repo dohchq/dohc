@@ -10532,6 +10532,9 @@ function WorkspaceShell(props: {
     if (right) invalidateDeferredFileOpen(right.id);
     preloadViewForTab(path);
     mutateWb(() => next);
+    // A chat shows in one place, so it leaves the side pane.
+    if (parseTab(path).kind === "chat")
+      setSidePaneChatState((pane) => (pane?.path === path ? null : pane));
     return true;
   };
   const openAppCollection = (groupId: string, appPath: string, target: AppOpenCollection) => {

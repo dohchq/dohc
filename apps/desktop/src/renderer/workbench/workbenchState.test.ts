@@ -116,6 +116,19 @@ describe("openTabToRight", () => {
     expect(allTabs(reopened)).toEqual(allTabs(full));
     expect(openTabToRight(reopened, source, table, "unused")).toBe(reopened);
   });
+
+  it("opens a chat beside the app, moving it from the group that held it", () => {
+    const chat = chatTabPath({ kind: "channel", id: "nova" });
+    const initial = openTab(openTab(defaultWorkbenchState(), chat), app);
+    const source = activeGroup(initial);
+    const next = openTabToRight(initial, source.id, chat, "right");
+    expect(next.activeEditorGroup).toBe(source.id);
+    expect(next.editorGroups).toEqual([
+      { ...source, tabs: [{ path: app }], size: source.size / 2 },
+      { id: "right", activeTab: chat, tabs: [{ path: chat }], size: source.size / 2 },
+    ]);
+    expect(openTabToRight(next, source.id, chat, "unused")).toBe(next);
+  });
 });
 
 function withTabs(...paths: string[]): WorkbenchState {
