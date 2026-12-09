@@ -98,6 +98,7 @@ export class Game {
   private heldOrder: Facing[] = [];
   // Taps that land between frames, or while a step is under way, still count: up to two wait their turn.
   private taps: Facing[] = [];
+  private thrown: { from: readonly Thing[]; key: string; where?: string } | null = null;
   hover: number | null = null;
   shown: Shown[] = [];
   now = 0;
@@ -379,9 +380,21 @@ export class Game {
     const spot = this.boatInReach() ? null : (waterAt(face.x, face.y) ?? this.dropSpot());
     const tile = !spot || isWater(spot) ? face : SPOT_TILES[spot as keyof typeof SPOT_TILES];
     const held = this.heldThing();
-    const thrown = held && spot && isWater(spot) ? move(held, spot) : null;
-    const lands = thrown && settle(applyWrite(this.scene.target, thrown), this.world, this.player);
-    const where = lands ? lands.things.find((thing) => thing.line === held!.line)?.where : spot;
+    let where: string | undefined = spot ?? undefined;
+    if (held && spot && isWater(spot)) {
+      // Settling the throw is worked out again only when the island, the thing or the water changes, not every frame.
+      const from = this.scene.target;
+      const key = `${held.line} ${held.word} ${spot} ${this.player.onOpenWater}`;
+      if (this.thrown?.from !== from || this.thrown.key !== key) {
+        const lands = settle(applyWrite(from, move(held, spot)), this.world, this.player);
+        this.thrown = {
+          from,
+          key,
+          where: lands.things.find((each) => each.line === held.line)?.where,
+        };
+      }
+      where = this.thrown?.where;
+    }
     const text = where === "ledge" ? "Gull Rock" : where?.replace(/-\d$/, "").replace("-", " ");
     return text ? { text, x: tile.x * TILE + 8, y: tile.y * TILE - 4 } : null;
   }

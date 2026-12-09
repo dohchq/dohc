@@ -1472,7 +1472,6 @@ describe("Workshop Island crates", () => {
     );
     expect(listed("GOALS")).toEqual(CRATES.map((crate) => crate.goal));
     expect(listed("GULL")).toEqual({ fed: gull("fed"), hungry: gull("hungry") });
-    expect(listed("STAYS")).toEqual(numbered((crate) => crate.stays));
     expect(listed("LIT")).toEqual(CRATES.flatMap((crate, index) => (crate.lit ? [index + 1] : [])));
     expect(listed("LOOSE")).toEqual(numbered((crate) => crate.loose));
     const areas = new Function(
@@ -2560,36 +2559,25 @@ describe("Workshop Island crates", () => {
       op: "forfeit",
       crate: 2,
     });
-    // Kept, its pieces wait on the map for the keep's beat, then go, and only then does the next crate come. A line
-    // deleted from the table doesn't hold it up.
+    // Kept, its box waits off the map for the keep's beat, then it's stowed, and only then does the next crate come. A
+    // box deleted from the table doesn't hold it up.
     const kept = { ...open, lines: 1 };
-    const piece = { line: 100, word: "map", where: "beach", version: 2 };
-    const after = (things: (typeof piece)[]) =>
+    const map = { line: 100, word: "map", where: "beach", version: 2 };
+    const after = (things: (typeof box)[]) =>
       crates(new Island(things, play.rules), [kept], true, "w").next;
-    expect(after([piece])).toEqual({ op: "stow", crate: 2 });
-    expect(after([{ ...piece, where: "kept" }])).toEqual({ op: "tide", crate: 2 });
+    expect(after([{ ...box, where: "stowing" }, map])).toEqual({ op: "stow", crate: 2 });
+    expect(after([{ ...box, where: "kept" }, map])).toEqual({ op: "tide", crate: 2 });
     expect(after([])).toEqual({ op: "tide", crate: 2 });
-    // Crate 12's fish goes like any piece, so a load that finds it out plays the ending it missed. Its torch stays lit
-    // on Gull Rock, for the west light to answer, and chapter three comes in anyway. After the last crate, nothing.
+    // So a load in a chapter's last beat plays the ending it missed, even crate 18's, whose map, its only piece, stays
+    // on Gull Rock. After the last crate, nothing.
     const season = (count: number) =>
-      CRATES.slice(0, count).map((_, index) => ({
-        ...kept,
-        crate: index + 1,
-        pieces: index === count - 1 ? [100, 101] : [],
-      }));
-    const torch = { ...piece, word: "fire", where: "ledge" };
-    const fish = { ...piece, line: 101, word: "fish", where: "ledge" };
-    const ending = (count: number, things: (typeof piece)[]) =>
-      crates(new Island(things, play.rules), season(count), true, "w").next;
-    expect(ending(12, [torch, fish])).toEqual({ op: "stow", crate: 12 });
-    expect(ending(12, [torch, { ...fish, where: "kept" }])).toEqual({ op: "tide", crate: 13 });
-    expect(ending(CRATES.length, [torch, fish])).toEqual({ op: "stow", crate: CRATES.length });
-    expect(
-      ending(CRATES.length, [
-        { ...torch, where: "kept" },
-        { ...fish, where: "kept" },
-      ]),
-    ).toBeNull();
+      CRATES.slice(0, count).map((_, index) => ({ ...kept, crate: index + 1 }));
+    const ending = (count: number, where: string) =>
+      crates(new Island([{ ...box, where }], play.rules), season(count), true, "w").next;
+    expect(ending(12, "stowing")).toEqual({ op: "stow", crate: 12 });
+    expect(ending(12, "kept")).toEqual({ op: "tide", crate: 13 });
+    expect(ending(CRATES.length, "stowing")).toEqual({ op: "stow", crate: CRATES.length });
+    expect(ending(CRATES.length, "kept")).toBeNull();
     expect(blocked(play.island, CRATES[10]!)).toBeNull();
     expect(blocked(hungry, CRATES[10]!)).toBeNull();
   });
@@ -2959,9 +2947,9 @@ describe("Workshop Island crates in the ledger", () => {
     expect(one('SELECT COUNT(*) AS n FROM "things"').n).toBeLessThanOrEqual(start + most);
     expect(afterBottles().things.length + most).toBeLessThan(50);
     expect(one('SELECT COUNT(*) AS n FROM "crates"').n).toBe(25);
-    // A tide stows the crate before it, and the last crate's pieces stay where they were solved.
+    // A tide stows the crate before it, and the last crate's box and pieces wait for its beat.
     expect(one(`SELECT COUNT(*) AS n FROM "things" WHERE "place"='kept'`).n).toBe(
-      most - CRATES[24 % count]!.pieces.length,
+      most - CRATES[24 % count]!.pieces.length - 1,
     );
   });
 
@@ -3023,6 +3011,8 @@ describe("Workshop Island crates in the ledger", () => {
       .map(Number);
     db.exec(`UPDATE "things" SET "place"='ledge' WHERE "line"=${map}`);
     call("keep", { crate: 18 });
+    // Its box waits for the keep's beat, though the map is all it brought.
+    expect(place(line)).toBe("stowing");
     expect(call("stow", { crate: 18 })).toEqual({ crate: 18 });
     expect([place(line), place(map!)]).toEqual(["kept", "ledge"]);
   });
@@ -3051,11 +3041,11 @@ describe("Workshop Island crates in the ledger", () => {
     expect(call("keep", { crate: 1 })).toEqual({ crate: 1, lines: 0 });
     expect(one('SELECT "fair", "lines" FROM "crates"')).toEqual({ fair: 0, lines: 0 });
     refused(() => call("forfeit", { crate: 1 }), "stale_record");
-    // The box goes off the map; the map stays on the beach for the keep's beat, until the app stows the last crate kept.
-    expect([place(15), place(map!)]).toEqual(["kept", "beach"]);
+    // The box waits off the map, and the map on the beach, for the keep's beat, until the app stows the last crate kept.
+    expect([place(15), place(map!)]).toEqual(["stowing", "beach"]);
     refused(() => call("stow", { crate: 2 }), "stale_record");
     expect(call("stow", { crate: 1 })).toEqual({ crate: 1 });
-    expect(place(map!)).toBe("kept");
+    expect([place(15), place(map!)]).toEqual(["kept", "kept"]);
     // Crate 2's box takes the lowest line, and nothing is stowed while it's in.
     expect(call("tide", { crate: 2 })).toEqual({ crate: 2, line: 15 });
     refused(() => call("stow", { crate: 1 }), "crate_out");

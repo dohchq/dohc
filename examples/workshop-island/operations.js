@@ -1413,7 +1413,7 @@
   // The pieces a crate's lid doesn't tell apart, so any of them fills another's goal entry. Keep in step with CRATES too.
   const LOOSE = { 15: [1, 2] };
   // The piece of each crate that stays on the map when the rest are stowed, until the next tide: crate 12's torch, lit
-  // on Gull Rock for the west light to answer, and crate 18's map, left there for the boat. Keep in step with CRATES too.
+  // on Gull Rock for the west light to answer, and crate 18's map, left there for the boat.
   const STAYS = { 12: 0, 18: 0 };
   const LAND = ["barrel", "lamp", "bank", "gate", "shelf", "hearth", "board", "beacon"];
   // A kept crate's box and pieces wait here, off the map, for the next crate to reuse their lines, so a season of
@@ -1557,7 +1557,7 @@
   };
 
   // Keep closes the open crate once its whole goal holds on the table, words and places, and Lines keeps the changes
-  // made since it opened. The box goes to Kept; the pieces stay where they were solved until the next tide.
+  // made since it opened. The box goes off the map, and the pieces stay where they were solved, until it's stowed.
   globalThis.operations.keep = (ctx, input) => {
     ownerOnly(ctx);
     crateInput(ctx, input, ["crate"]);
@@ -1590,7 +1590,7 @@
       'UPDATE "crates" SET "lines"=?,"_record_version"="_record_version"+1 WHERE "crate"=?',
       [lines, input.crate],
     );
-    ctx.db.execute('UPDATE "things" SET "place"=? WHERE "line"=?', [KEPT, row.line]);
+    ctx.db.execute('UPDATE "things" SET "place"=? WHERE "line"=?', ["stowing", row.line]);
     return { crate: input.crate, lines };
   };
 
@@ -1604,16 +1604,17 @@
     return { crate: input.crate };
   };
 
-  // The last kept crate's pieces stay where they were solved until its keep's beat has played; then the app stows
-  // them, but for one that stays, or the next tide stows them all. A load that finds them out plays the beat it missed.
+  // The last kept crate's box and pieces wait until its keep's beat has played; then the app stows them, but for a
+  // piece that stays, or the next tide stows them all. A load that finds the box waiting plays the beat it missed.
   function stowLast(ctx, all) {
     const last = ctx.db.query(
-      'SELECT "crate","pieces" FROM "crates" WHERE "lines" IS NOT NULL ORDER BY "crate" DESC LIMIT 1',
+      'SELECT "crate","line","pieces" FROM "crates" WHERE "lines" IS NOT NULL ORDER BY "crate" DESC LIMIT 1',
       [],
     )[0];
     const stays = all || !last ? null : STAYS[last.crate];
     const solved = last && last.pieces ? last.pieces.split(" ").map(Number) : [];
     solved.splice(stays ?? solved.length, 1);
+    if (last) solved.push(last.line);
     if (solved.length)
       ctx.db.execute(
         `UPDATE "things" SET "place"=? WHERE "line" IN (${solved.map(() => "?").join(",")})`,

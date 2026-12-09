@@ -29,9 +29,6 @@ export interface Crate {
   // What the goal asks of its pieces: which piece, what it must be called, and where it must be, if anywhere. Keep in
   // step with GOALS in operations.js, which checks it again when the crate is kept.
   readonly goal: readonly (readonly [piece: number, name: string, area: Area])[];
-  // A piece that stays on the map once the rest are put away, until the next crate comes in. Keep in step with STAYS
-  // in operations.js.
-  readonly stays?: number;
   // It waits for Gull Rock's fire to be lit, which its par counts on. Keep in step with LIT in operations.js.
   readonly lit?: boolean;
   // Pieces its lid doesn't tell apart: any of them fills another's goal entry. Keep in step with LOOSE in operations.js.
@@ -225,9 +222,8 @@ export const CRATES: readonly Crate[] = [
       ["fish", "ledge", ["tasty"]],
     ],
     gull: "",
-    goal: [[0, "fire", "ledge"]],
     // Lit on Gull Rock, for the west light to answer.
-    stays: 0,
+    goal: [[0, "fire", "ledge"]],
   },
   {
     text: "Bring the anchor home as a fish.",
@@ -288,9 +284,8 @@ export const CRATES: readonly Crate[] = [
     par: 3,
     pieces: [["map", "barrel", ["burns"]]],
     gull: "",
-    goal: [[0, "map", "ledge"]],
     // On Gull Rock for the boat to read. Its par counts on the fire it puts out: opened with the fire out, it's under.
-    stays: 0,
+    goal: [[0, "map", "ledge"]],
   },
 ];
 
@@ -397,13 +392,8 @@ export function crates(
   const open = !!out && out.since !== null;
   let stop: string | null = null;
   let next: CrateCall | null = null;
-  // The last kept crate's pieces still on the map, but for one that stays: its keep's beat hasn't finished. A deleted
-  // line doesn't wait.
+  // The last kept crate's box waits off the map until its keep's beat has played. A deleted box doesn't wait.
   const done = kept.at(-1);
-  const unstowed = done?.pieces.some((line, piece) => {
-    const where = island.line(line)?.where;
-    return piece !== CRATES[done.crate - 1]?.stays && where !== undefined && where !== "kept";
-  });
   if (out && crate && open) {
     // world.json changed since it opened, or it was opened past a piece world.json reads another way.
     if (out.fair && (out.world !== world || repacked(island, crate)))
@@ -422,7 +412,8 @@ export function crates(
       stop = blocked(island, crate, box);
       if (!stop) next = { op: "unpack", crate: out.crate, line: out.line, world };
     }
-  } else if (!out && done && unstowed) next = { op: "stow", crate: done.crate };
+  } else if (!out && done && island.line(done.line)?.where === "stowing")
+    next = { op: "stow", crate: done.crate };
   else if (bottlesRead && rows.length < CRATES.length)
     next = { op: "tide", crate: rows.length + 1 };
   const carried = !!out && !open && island.line(out.line)?.where === "pack";

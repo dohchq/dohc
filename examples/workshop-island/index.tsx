@@ -893,7 +893,7 @@ function App() {
     for (const thing of g.scene.things) {
       const was = state.lines.get(thing.line);
       // Gone off the map with a kept crate: a sparkle where it was.
-      if (was !== undefined && isSpot(was) && thing.where === "kept") {
+      if (was !== undefined && isSpot(was) && !isSpot(thing.where)) {
         const last = state.drawn.get(thing.line);
         if (last) state.effects.push({ kind: "sparkle", ...last, start: now, end: now + 600 });
         continue;
@@ -1197,8 +1197,10 @@ function App() {
         keepBeat(now.kept.length, lines);
       }
     } else if (now.next?.op === "stow") {
-      // A load plays no kept crate's lines, but a chapter's last still turns west.
-      if (chapterEnd(now.kept.length)) keepBeat(now.kept.length, []);
+      // A kept crate is stowed once its beat has played, so a load that finds it waiting missed the beat: it plays now.
+      const lines = solvedLines(now.kept.at(-1)!);
+      say(lines);
+      keepBeat(now.kept.length, lines);
     } else if (chapterEnd(now.kept.length) && !now.out) {
       // A load after a chapter's last beat finds the chart on its board, not the list of every crate kept, and the
       // island a moment before the light west of the rock.
