@@ -175,7 +175,7 @@ function renderHighlightedLabel(label: string, query: string): ReactNode {
   const needle = foldCase(query.trim());
   if (!needle) return label;
   // Matches are found in the folded label, so "resume" marks "Résumé".
-  const { folded: lower, origins } = foldWithOrigins(label);
+  const { folded: lower, starts, ends } = foldWithOrigins(label);
   const found = new Set<number>();
   const at = lower.indexOf(needle);
   for (let i = at; at >= 0 && i < at + needle.length; i += 1) found.add(i);
@@ -198,7 +198,7 @@ function renderHighlightedLabel(label: string, query: string): ReactNode {
     }
   }
   const matched = new Set<number>();
-  for (const i of found) for (let j = origins[i]!; j < origins[i + 1]!; j += 1) matched.add(j);
+  for (const i of found) for (let j = starts[i]!; j < ends[i]!; j += 1) matched.add(j);
   const parts: ReactNode[] = [];
   let chunkStart = 0;
   for (let i = 0; i < label.length; i += 1) {

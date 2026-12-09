@@ -57,12 +57,12 @@ describe("quick-open match tiers", () => {
 
   it("maps a folded match back to the characters it came from", () => {
     const decomposed = "Re\u0301sume\u0301";
-    const { folded, origins } = foldWithOrigins(decomposed);
+    const { folded, starts, ends } = foldWithOrigins(decomposed);
     expect(folded).toBe("resume");
     // "sum" is 2..5 folded and 3..6 in the name.
-    expect(decomposed.slice(origins[2], origins[5])).toBe("sum");
+    expect(decomposed.slice(starts[2], ends[4])).toBe("sum");
     // The last "e" takes its accent with it.
-    expect(decomposed.slice(origins[5], origins[6])).toBe("e\u0301");
+    expect(decomposed.slice(starts[5], ends[5])).toBe("e\u0301");
   });
 });
 

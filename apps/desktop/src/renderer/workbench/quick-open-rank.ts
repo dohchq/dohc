@@ -41,19 +41,26 @@ export function foldCase(text: string): string {
     .normalize("NFC");
 }
 
-// `text` folded, with where in `text` each folded character comes from, so a
-// match in the folded text marks the right characters. The last entry is the end.
+// `text` folded, with the letter in `text` each folded character comes from,
+// so a match in the folded text marks the whole letters it touches.
 const GRAPHEMES = new Intl.Segmenter();
-export function foldWithOrigins(text: string): { folded: string; origins: number[] } {
+export function foldWithOrigins(text: string): {
+  folded: string;
+  starts: number[];
+  ends: number[];
+} {
   let folded = "";
-  const origins: number[] = [];
+  const starts: number[] = [];
+  const ends: number[] = [];
   for (const { segment, index } of GRAPHEMES.segment(text)) {
     const part = foldCase(segment);
     folded += part;
-    for (let i = 0; i < part.length; i++) origins.push(index);
+    for (let i = 0; i < part.length; i++) {
+      starts.push(index);
+      ends.push(index + segment.length);
+    }
   }
-  origins.push(text.length);
-  return { folded, origins };
+  return { folded, starts, ends };
 }
 
 // Word boundaries: the string start and any position after a separator

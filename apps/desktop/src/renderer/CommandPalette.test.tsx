@@ -218,4 +218,16 @@ describe("CommandPalette match highlight", () => {
     await userEvent.type(input, "show sidebr");
     expect(marks()).toEqual(["Show ", "sideb", "r"]);
   });
+
+  it("marks the whole letter a query matches part of", async () => {
+    render(
+      <CommandPalette
+        commands={[{ id: "k", label: "काम notes", run: () => {} }]}
+        onClose={() => {}}
+      />,
+    );
+    await userEvent.type(screen.getByRole("combobox", { name: "Command" }), "क");
+    const option = screen.getByRole("option");
+    expect(Array.from(option.querySelectorAll("mark"), (mark) => mark.textContent)).toEqual(["का"]);
+  });
 });
