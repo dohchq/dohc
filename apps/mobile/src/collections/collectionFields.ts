@@ -1,4 +1,5 @@
 import { collectionWords } from "@dohc/interface-words/collections";
+import { parseTypedNumber } from "@dohc/workspace-contracts/typed-number";
 import {
   isRelationKey,
   type CollectionField,
@@ -223,8 +224,6 @@ export function draftOf(
   }
 }
 
-const NUMBER = /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i;
-
 /**
  * The value an editor saves, which the Collection checks; empty saves as null. Null for text that isn't a number, which
  * the editor keeps rather than send as null and empty the field.
@@ -247,9 +246,8 @@ export function valueOf(
   const typed = draft.trim();
   if (typed === "") return { value: null };
   if (field.type !== "number") return { value: typed };
-  // A decimal comma, as some keyboards type it.
-  const number = typed.replace(",", ".");
-  return NUMBER.test(number) && Number.isFinite(Number(number)) ? { value: Number(number) } : null;
+  const number = parseTypedNumber(typed);
+  return number === null ? null : { value: number };
 }
 
 export function draftProblem(

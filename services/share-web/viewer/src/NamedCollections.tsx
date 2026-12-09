@@ -1,3 +1,4 @@
+import { parseTypedNumber } from "@dohc/workspace-contracts/typed-number";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Icon } from "./icons";
 import { namedRequest } from "./namedRecipient";
@@ -69,7 +70,8 @@ function toDraft(field: Field, value: unknown): string | boolean {
 function fromDraft(field: Field, draft: string | boolean): unknown {
   if (typeof draft === "boolean") return draft;
   if (draft.trim() === "") return null;
-  return field.type === "number" ? Number(draft) : field.type === "url" ? draft.trim() : draft;
+  if (field.type === "number") return parseTypedNumber(draft) ?? Number.NaN;
+  return field.type === "url" ? draft.trim() : draft;
 }
 
 /** The Collections an invitation reaches, as a group of the page's list. */

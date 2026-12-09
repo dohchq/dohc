@@ -8,6 +8,7 @@ import type {
   OptionColor,
   RelationFieldDefinition,
 } from "@dohc/workspace-contracts";
+import { parseTypedNumber } from "@dohc/workspace-contracts/typed-number";
 import type { CollectionQueryExecutor } from "../store";
 import type { CarriedSelection } from "../useAcknowledgedSelection";
 import { RelationPicker } from "../relation/RelationPicker";
@@ -378,12 +379,7 @@ export function CellEditor({
       return (
         <CellInput
           {...textInput}
-          parse={(raw) => {
-            const trimmed = raw.trim();
-            if (trimmed === "") return null;
-            const parsed = Number(trimmed);
-            return Number.isFinite(parsed) ? parsed : undefined;
-          }}
+          parse={(raw) => (raw.trim() === "" ? null : (parseTypedNumber(raw) ?? undefined))}
           invalid="Enter a number."
         />
       );
