@@ -1,4 +1,4 @@
-import { Files, MessageCircle, Search, type LucideIcon } from "lucide-react";
+import { Files, History, MessageCircle, Search, Users, type LucideIcon } from "lucide-react";
 import type { ViewId } from "./workbenchState";
 
 // What the rail, panel header and palette call each sidebar panel.
@@ -11,4 +11,6 @@ export const VIEW_IDENTITY: Readonly<Record<ViewId, ViewIdentity>> = {
   explorer: { label: "Files", Icon: Files },
   search: { label: "Search", Icon: Search },
   chats: { label: "Chats", Icon: MessageCircle },
+  history: { label: "History", Icon: History },
+  sharing: { label: "Sharing", Icon: Users },
 };

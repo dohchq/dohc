@@ -10,6 +10,8 @@ export interface ShellSidePanelProps {
   sidePanelTitle: string;
   explorerView: ReactNode;
   chatsView: ReactNode;
+  historyView: ReactNode;
+  sharingView: ReactNode;
   search: ComponentProps<typeof SearchView>["search"];
   openSearchResult: ComponentProps<typeof SearchView>["onOpenResult"];
   files: SearchNames["files"];
@@ -18,7 +20,7 @@ export interface ShellSidePanelProps {
 }
 
 // The left side panel: Files (kept mounted so scroll and tree state survive
-// switching panels), Search, or Chats.
+// switching panels), Search, Chats, History, or Sharing.
 export function ShellSidePanel(props: ShellSidePanelProps) {
   const { wb, mutateWb } = props;
   const explorerBoxRef = useRef<HTMLDivElement>(null);
@@ -68,6 +70,8 @@ export function ShellSidePanel(props: ShellSidePanelProps) {
             />
           ) : null}
           {wb.activeView === "chats" ? props.chatsView : null}
+          {wb.activeView === "history" ? props.historyView : null}
+          {wb.activeView === "sharing" ? props.sharingView : null}
         </ErrorBoundary>
       ) : null}
     </SidePanel>

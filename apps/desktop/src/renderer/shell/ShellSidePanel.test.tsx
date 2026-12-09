@@ -41,14 +41,20 @@ function Harness(props: { initial?: Partial<WorkbenchState>; seen: WorkbenchStat
       <button type="button" onClick={() => setWb((state) => setView(state, "chats"))}>
         Rail Chats
       </button>
+      <button type="button" onClick={() => setWb((state) => setView(state, "history"))}>
+        Rail History
+      </button>
+      <button type="button" onClick={() => setWb((state) => setView(state, "sharing"))}>
+        Rail Sharing
+      </button>
       <ShellSidePanel
         wb={wb}
         mutateWb={(update) => setWb((state) => update(state))}
-        sidePanelTitle={
-          wb.activeView === "search" ? "Search" : wb.activeView === "chats" ? "Chats" : "Workspace"
-        }
+        sidePanelTitle={wb.activeView === "explorer" ? "Workspace" : wb.activeView}
         explorerView={<nav tabIndex={-1} data-testid="file-tree" />}
         chatsView={<section data-testid="chats-panel" />}
+        historyView={<section data-testid="history-panel" />}
+        sharingView={<section data-testid="sharing-panel" />}
         search={search}
         openSearchResult={vi.fn()}
         files={[]}
@@ -91,9 +97,21 @@ describe("ShellSidePanel", () => {
     expect(screen.getByTestId("file-tree")).toBe(tree);
     expect(tree.closest("[hidden]")).not.toBeNull();
 
+    fireEvent.click(screen.getByRole("button", { name: "Rail History" }));
+    expect(shownView(seen)).toBe("history");
+    expect(screen.getByTestId("history-panel")).toBeTruthy();
+    expect(screen.queryByTestId("chats-panel")).toBeNull();
+    expect(screen.getByTestId("file-tree")).toBe(tree);
+
+    fireEvent.click(screen.getByRole("button", { name: "Rail Sharing" }));
+    expect(shownView(seen)).toBe("sharing");
+    expect(screen.getByTestId("sharing-panel")).toBeTruthy();
+    expect(screen.queryByTestId("history-panel")).toBeNull();
+    expect(screen.getByTestId("file-tree")).toBe(tree);
+
     fireEvent.click(screen.getByRole("button", { name: "Rail Files" }));
     expect(shownView(seen)).toBe("explorer");
-    expect(screen.queryByTestId("chats-panel")).toBeNull();
+    expect(screen.queryByTestId("sharing-panel")).toBeNull();
     expect(tree.closest("[hidden]")).toBeNull();
   });
 

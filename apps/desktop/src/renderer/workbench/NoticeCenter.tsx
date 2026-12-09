@@ -1542,11 +1542,8 @@ export function NoticeCenter(props: {
   // Where the surface above mounts this center. Defaults to the workbench's
   // activity bar.
   host?: NoticeHostPlacement;
-  portal?: boolean;
-  // Marks on the title bar's bell: an agent run in progress, and a conflict
-  // waiting for review.
+  // Marks an agent run in progress on the bell.
   agentRunning?: boolean;
-  hasConflict?: boolean;
   syncStatus: SyncStatusResult | null;
   // Files in this workspace whose save failed. The title bar names them
   // ahead of a disconnected server.
@@ -1655,7 +1652,7 @@ export function NoticeCenter(props: {
   openRequest?: number;
 }) {
   const host: NoticeHostPlacement = props.host ?? "rail";
-  const portal = host !== "rail" && (props.portal ?? true);
+  const portal = host !== "rail";
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (props.openRequest) setOpen(true);
@@ -3441,10 +3438,7 @@ export function NoticeCenter(props: {
         ref={toggleRef}
         type="button"
         data-testid="notice-center-toggle"
-        aria-label={[
-          count > 0 ? `Notices, ${count} unread` : "Notices",
-          ...(props.hasConflict ? ["conflict to review"] : []),
-        ].join(", ")}
+        aria-label={count > 0 ? `Notices, ${count} unread` : "Notices"}
         title="Notices"
         aria-expanded={open}
         aria-haspopup="dialog"
@@ -3461,13 +3455,6 @@ export function NoticeCenter(props: {
           >
             {count > 9 ? "9+" : count}
           </span>
-        ) : null}
-        {props.hasConflict ? (
-          <span
-            data-testid="notice-conflict-dot"
-            aria-hidden
-            className="pointer-events-none absolute left-0.5 top-0.5 size-2 rounded-full bg-danger ring-2 ring-bg"
-          />
         ) : null}
         {props.agentRunning ? (
           <span

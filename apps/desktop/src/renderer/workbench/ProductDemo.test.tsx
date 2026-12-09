@@ -153,10 +153,9 @@ it("opens every view, a Group, the Graph tab, the Collection, and the app on the
   await demo.findByTestId("chats-view");
   fireEvent.click(await overview().findByText("bookings"));
   expect(await demo.findByPlaceholderText("Post to #bookings")).toBeTruthy();
-  fireEvent.click(rail.getByTestId("activity-home"));
-  expect(demo.getByRole("tab", { name: "Home", selected: true })).toBeTruthy();
   fireEvent.click(rail.getByTestId("activity-history"));
-  expect(demo.getByRole("tab", { name: "History", selected: true })).toBeTruthy();
+  expect(rail.getByTestId("activity-history").getAttribute("aria-pressed")).toBe("true");
+  expect(demo.getByTestId("side-panel").textContent).toContain("History");
   fireEvent.click(rail.getByTestId("activity-graph"));
   expect(demo.getByRole("tab", { name: "Graph", selected: true })).toBeTruthy();
   fireEvent.pointerDown(demo.getByRole("tab", { name: /Guests/ }), { button: 0 });

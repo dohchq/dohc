@@ -1,4 +1,4 @@
-import { History, House, Settings, Users, Waypoints, type LucideIcon } from "lucide-react";
+import { Settings, Waypoints, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { shortcutText } from "../../shortcuts/shortcutRegistry";
 import { activityPin, desktopPins } from "../../testPins";
@@ -6,15 +6,6 @@ import { ROW_PRESS } from "../ui/controls";
 import { middleClick } from "../ui/middleClick";
 import { VIEW_IDENTITY } from "./viewIdentity";
 import { VIEW_IDS, type ViewId } from "./workbenchState";
-
-export type CanvasDestination = "home" | "graph" | "history" | "sharing";
-
-const CANVAS_ITEMS: readonly { id: CanvasDestination; label: string; Icon: LucideIcon }[] = [
-  { id: "home", label: "Home", Icon: House },
-  { id: "graph", label: "Graph", Icon: Waypoints },
-  { id: "history", label: "History", Icon: History },
-  { id: "sharing", label: "Sharing", Icon: Users },
-];
 
 function RailButton(props: {
   kind: "panel" | "canvas" | "action";
@@ -78,16 +69,17 @@ function RailButton(props: {
 export function ActivityBar(props: {
   activeView: ViewId;
   sidebarVisible: boolean;
-  activeCanvas: CanvasDestination | null;
+  graphActive: boolean;
   showChats?: boolean;
   showSharing?: boolean;
   hasConflict?: boolean;
   chatsUnreadCount?: number;
   chatsActivity?: boolean;
   onSelectView: (view: ViewId) => void;
-  onOpenCanvas: (dest: CanvasDestination) => void;
-  onOpenCanvasBeside?: (dest: CanvasDestination) => void;
-  onCanvasPointed?: (dest: CanvasDestination) => void;
+  onViewPointed?: (view: ViewId) => void;
+  onOpenGraph: () => void;
+  onOpenGraphBeside?: () => void;
+  onGraphPointed?: () => void;
   onOpenSettings?: () => void;
   notices?: ReactNode;
   viewsDisabled?: boolean;
@@ -106,65 +98,61 @@ export function ActivityBar(props: {
       >
         {VIEW_IDS.map((view) => {
           if (view === "chats" && props.showChats === false) return null;
+          if (view === "sharing" && !showSharing) return null;
           const active = props.sidebarVisible && props.activeView === view;
           const { label: baseLabel, Icon } = VIEW_IDENTITY[view];
           const count = view === "chats" ? (props.chatsUnreadCount ?? 0) : 0;
           const activity = view === "chats" && props.chatsActivity === true;
+          const conflict =
+            props.hasConflict === true &&
+            (view === "sharing" || (!showSharing && view === "explorer"));
           const unread = count > 0 ? `${count} unread` : activity ? "unread messages" : null;
-          const label = unread ? `${baseLabel}, ${unread}` : baseLabel;
+          const label = [baseLabel, unread, conflict ? "sync conflict" : null]
+            .filter((part): part is string => part !== null)
+            .join(", ");
           const key =
             view === "search"
               ? shortcutText("show-search", platform)
               : active
                 ? shortcutText("toggle-sidebar", platform)
                 : undefined;
-          const badge =
-            !showSharing && view === "explorer" && props.hasConflict
-              ? "danger"
-              : activity
-                ? "unread"
-                : undefined;
+          const titleBase = unread ? `${baseLabel}, ${unread}` : baseLabel;
+          const title = `${key ? `${titleBase} (${key})` : titleBase}${conflict ? "\nSync conflict" : ""}`;
           return (
             <RailButton
               key={view}
               kind="panel"
               testId={activityPin(view)}
               label={label}
-              title={key ? `${label} (${key})` : label}
+              title={title}
               active={active}
               count={count}
-              badge={badge}
+              badge={conflict ? "danger" : activity ? "unread" : undefined}
+              onPoint={
+                props.onViewPointed && !props.viewsDisabled
+                  ? () => props.onViewPointed?.(view)
+                  : undefined
+              }
               onClick={() => props.onSelectView(view)}
               Icon={Icon}
             />
           );
         })}
         <div aria-hidden className="my-1 h-px w-6 shrink-0 bg-line" />
-        {CANVAS_ITEMS.map(({ id, label, Icon }) => {
-          if (id === "sharing" && !showSharing) return null;
-          const conflict = id === "sharing" && props.hasConflict;
-          return (
-            <RailButton
-              key={id}
-              kind="canvas"
-              testId={activityPin(id)}
-              label={conflict ? `${label}, sync conflict` : label}
-              title={conflict ? `${label}\nSync conflict` : label}
-              active={props.activeCanvas === id}
-              badge={conflict ? "danger" : undefined}
-              onPoint={
-                props.onCanvasPointed && !props.viewsDisabled
-                  ? () => props.onCanvasPointed?.(id)
-                  : undefined
-              }
-              onClick={() => props.onOpenCanvas(id)}
-              onMiddleClick={
-                props.onOpenCanvasBeside ? () => props.onOpenCanvasBeside?.(id) : undefined
-              }
-              Icon={Icon}
-            />
-          );
-        })}
+        <RailButton
+          kind="canvas"
+          testId={activityPin("graph")}
+          label="Graph"
+          active={props.graphActive}
+          onPoint={
+            props.onGraphPointed && !props.viewsDisabled
+              ? () => props.onGraphPointed?.()
+              : undefined
+          }
+          onClick={props.onOpenGraph}
+          onMiddleClick={props.onOpenGraphBeside}
+          Icon={Waypoints}
+        />
       </div>
       <div className="mt-auto flex flex-col items-center gap-1 border-t border-line pt-2">
         {props.notices}

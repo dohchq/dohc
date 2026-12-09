@@ -430,9 +430,7 @@ function noticeElement(props: Partial<Parameters<typeof NoticeCenter>[0]> = {}) 
     <NoticeCenter
       workspaceId={props.workspaceId ?? "ws-status-test"}
       {...(props.host ? { host: props.host } : {})}
-      portal={props.portal}
       {...(props.agentRunning ? { agentRunning: props.agentRunning } : {})}
-      {...(props.hasConflict ? { hasConflict: props.hasConflict } : {})}
       syncStatus={props.syncStatus ?? null}
       {...(props.failedSaves !== undefined ? { failedSaves: props.failedSaves } : {})}
       activeAgentRun={props.activeAgentRun ?? null}
@@ -579,7 +577,6 @@ describe("a rail host", () => {
       noticeElement({
         host: "rail",
         agentRunning: true,
-        hasConflict: true,
         conflictSummaries: ["a.md"],
         workspaceErrors: [failure],
       }),
@@ -588,11 +585,9 @@ describe("a rail host", () => {
     const bell = screen.getByTestId("notice-center-toggle");
     expect(rail.contains(bell)).toBe(true);
     expect(bell.className).toContain("size-9");
-    expect(bell.getAttribute("aria-label")).toContain("conflict to review");
     expect(within(bell).getByRole("status", { name: "Agent running" }).dataset.testid).toBe(
       "agent-run-indicator",
     );
-    expect(within(bell).getByTestId("notice-conflict-dot").className).toContain("bg-danger");
     expect(rail.contains(screen.getByTestId("notice-toasts"))).toBe(true);
 
     await userEvent.click(bell);
@@ -605,7 +600,7 @@ describe("a rail host", () => {
     rail.remove();
   });
 
-  it("keeps the rail panel and toasts inside a shadow root when the portal is disabled", () => {
+  it("keeps the rail panel and toasts inside a shadow root without portaling", () => {
     const host = document.createElement("div");
     document.body.append(host);
     const shadow = host.attachShadow({ mode: "open" });
@@ -618,10 +613,9 @@ describe("a rail host", () => {
       canRetry: false,
       seen: false,
     }));
-    const { unmount } = render(
-      noticeElement({ host: "rail", portal: false, workspaceErrors: errors }),
-      { container: rail },
-    );
+    const { unmount } = render(noticeElement({ host: "rail", workspaceErrors: errors }), {
+      container: rail,
+    });
     try {
       const inside = within(rail);
       expect(inside.getByTestId("notice-toasts").getRootNode()).toBe(shadow);

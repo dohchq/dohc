@@ -2421,8 +2421,8 @@ describe("workspace UI state IPC contract", () => {
     expect(parsed.editorGroups).toEqual(validState.editorGroups);
   });
 
-  it("accepts the rail's Files, Search, and Chats views", () => {
-    for (const activeView of ["explorer", "search", "chats"] as const) {
+  it("accepts the rail's sidebar views", () => {
+    for (const activeView of ["explorer", "search", "chats", "history", "sharing"] as const) {
       expect(WorkspaceUiState.parse({ ...validState, activeView }).activeView).toBe(activeView);
     }
   });
@@ -2430,9 +2430,7 @@ describe("workspace UI state IPC contract", () => {
   it.each([
     ["a removed plugin view", "plugin-view:dohc-sites/sites"],
     ["the removed plugins view", "plugins"],
-    ["the retired History view", "history"],
     ["the retired Graph view", "graph"],
-    ["the retired Sharing view", "sharing"],
     ["a retired pinned app view", "app-view:apps%2Ftrip"],
   ])("falls back to Explorer for %s", (_case, activeView) => {
     expect(WorkspaceUiState.parse({ ...validState, activeView }).activeView).toBe("explorer");

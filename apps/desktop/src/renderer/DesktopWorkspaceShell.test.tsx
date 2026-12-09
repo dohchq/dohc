@@ -33,7 +33,7 @@ import {
   OTHER_WORKSPACE,
 } from "./DesktopWorkspaceShell.testHarness";
 
-import { CHATS_TAB_PATH, SHARING_TAB_PATH } from "./workbench/workbenchState";
+import { CHATS_TAB_PATH } from "./workbench/workbenchState";
 import { useWorkspaceListing } from "./shell/useWorkspaceListing";
 vi.mock("./shell/useWorkspaceListing", { spy: true });
 
@@ -1340,7 +1340,13 @@ describe("after an outage", () => {
 
   it("has an open Sharing that may be out of date check again once, when a sync pass works after failing", async () => {
     let status: typeof SYNC_STATUS = { ...SYNC_STATUS, lastSyncedAtMs: 1_000 };
-    const bridge = makeBridge(Promise.resolve(storedStateWithTabs([SHARING_TAB_PATH])));
+    const bridge = makeBridge(
+      Promise.resolve({
+        ...storedStateWithTabs([]),
+        activeView: "sharing" as const,
+        sidebarVisible: true,
+      }),
+    );
     const requestAccessRefresh = vi.fn(
       async (_input: { reason: string; wait?: true }) => undefined,
     );

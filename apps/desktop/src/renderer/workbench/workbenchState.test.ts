@@ -30,7 +30,6 @@ import {
   versionCompareTabPath,
   GRAPH_TAB_PATH,
   HOME_TAB_PATH,
-  SHARING_TAB_PATH,
   moveTab,
   newPageTabPath,
   openMomentDiff,
@@ -496,19 +495,6 @@ describe("tabs", () => {
       ).editorGroups[0].tabs,
     ).toEqual([]);
     expect(parseUiState(serializeUiState(reopened))).toEqual(reopened);
-  });
-
-  it("opens Sharing once across groups and closes it like any tab", () => {
-    let state = withTabs(SHARING_TAB_PATH, "a.md");
-    state = moveTabToNewGroup(state, DEFAULT_EDITOR_GROUP_ID, "a.md", "right");
-    state = openTabOnce(state, SHARING_TAB_PATH);
-    expect(allTabs(state).filter((tab) => tab.path === SHARING_TAB_PATH)).toHaveLength(1);
-    expect(state.activeEditorGroup).toBe(DEFAULT_EDITOR_GROUP_ID);
-    expect(activeTabPath(state)).toBe(SHARING_TAB_PATH);
-    expect(parseUiState(serializeUiState(state))).toEqual(state);
-
-    state = closeTab(state, DEFAULT_EDITOR_GROUP_ID, SHARING_TAB_PATH);
-    expect(allTabs(state).map((tab) => tab.path)).toEqual(["a.md"]);
   });
 
   it("keeps Chats in its existing editor group", () => {
@@ -1185,14 +1171,16 @@ describe("ui-state persistence round-trip", () => {
     ).toBe("explorer");
   });
 
-  it("restores the chats sidebar view", () => {
-    expect(
-      parseUiState({ ...serializeUiState(defaultWorkbenchState()), activeView: "chats" })
-        .activeView,
-    ).toBe("chats");
-  });
+  it.each(["chats", "history", "sharing"] as const)(
+    "restores the %s sidebar view",
+    (activeView) => {
+      expect(
+        parseUiState({ ...serializeUiState(defaultWorkbenchState()), activeView }).activeView,
+      ).toBe(activeView);
+    },
+  );
 
-  it.each(["history", "graph", "sharing", "app-view:apps%2Ftrip"])(
+  it.each(["graph", "app-view:apps%2Ftrip"])(
     "opens the tree for the retired %s sidebar view",
     (activeView) => {
       expect(

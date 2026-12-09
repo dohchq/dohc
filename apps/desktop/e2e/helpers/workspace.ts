@@ -450,23 +450,30 @@ export async function showSidebar(page: Page): Promise<Locator> {
   return panel;
 }
 
+// Opens one of the left sidebar panels from the activity rail (idempotent).
+async function openRailPanel(
+  page: Page,
+  view: "explorer" | "search" | "chats" | "history" | "sharing",
+): Promise<Locator> {
+  const button = page.getByTestId(activityPin(view));
+  if ((await button.getAttribute("aria-pressed")) !== "true") {
+    await button.click();
+  }
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+  const panel = page.getByTestId(desktopPins.sidePanel);
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
 // Shows the sidebar's workspace tree, Pinned, Apps and Collections.
 export async function openExplorerView(page: Page): Promise<void> {
-  const files = page.getByTestId(activityPin("explorer"));
-  if ((await files.getAttribute("aria-pressed")) !== "true") {
-    await files.click();
-  }
-  await expect(files).toHaveAttribute("aria-pressed", "true");
+  await openRailPanel(page, "explorer");
   await expect(page.getByTestId("file-tree")).toBeVisible();
 }
 
 // Shows Search in the sidebar and returns its view.
 export async function openSearchView(page: Page): Promise<Locator> {
-  const search = page.getByTestId(activityPin("search"));
-  if ((await search.getAttribute("aria-pressed")) !== "true") {
-    await search.click();
-  }
-  await expect(search).toHaveAttribute("aria-pressed", "true");
+  await openRailPanel(page, "search");
   await expect(page.getByTestId("search-input")).toBeVisible();
   return page.getByTestId("search-view");
 }
@@ -480,36 +487,30 @@ export async function closeSearchView(page: Page): Promise<void> {
   await expect(search).not.toHaveAttribute("aria-pressed", "true");
 }
 
-// Opens one of dohc's full-canvas tabs from the activity rail (idempotent: the
-// button is aria-current="page" while its tab is focused).
-async function openRailCanvasPage(
-  page: Page,
-  item: "home" | "graph" | "history" | "sharing",
-  content: string,
-): Promise<Locator> {
-  const button = page.getByTestId(activityPin(item));
-  if ((await button.getAttribute("aria-current")) !== "page") {
-    await button.click();
-  }
-  await expect(button).toHaveAttribute("aria-current", "page");
-  const view = page.getByTestId(content);
+// Opens the workspace's Home canvas (already visible when no tabs are open, or via Command Palette).
+export async function openWorkspaceHome(page: Page): Promise<Locator> {
+  const start = page.getByTestId("start-surface");
+  if (await start.isVisible()) return start;
+  await page.keyboard.press("ControlOrMeta+k");
+  const palette = page.getByTestId("command-palette");
+  await expect(palette).toBeVisible();
+  await page.keyboard.type("Open Home");
+  await palette.getByRole("option", { name: "Open Home", exact: true }).click();
+  await expect(start).toBeVisible();
+  return start;
+}
+
+// Opens the workspace's History sidebar panel.
+export async function openHistoryView(page: Page): Promise<Locator> {
+  return openRailPanel(page, "history");
+}
+
+// Opens the workspace's Sharing sidebar panel.
+export async function openSharingView(page: Page): Promise<Locator> {
+  await openRailPanel(page, "sharing");
+  const view = page.getByTestId("sharing-view");
   await expect(view).toBeVisible();
   return view;
-}
-
-// Opens the workspace's Home tab.
-export async function openWorkspaceHome(page: Page): Promise<Locator> {
-  return openRailCanvasPage(page, "home", "start-surface");
-}
-
-// Opens the workspace's History tab.
-export async function openHistoryView(page: Page): Promise<Locator> {
-  return openRailCanvasPage(page, "history", "history-page");
-}
-
-// Opens the workspace's Sharing tab.
-export async function openSharingView(page: Page): Promise<Locator> {
-  return openRailCanvasPage(page, "sharing", "sharing-view");
 }
 
 // Opens Settings from the activity rail (idempotent) and returns its dialog.
@@ -535,12 +536,8 @@ export async function openAboutPanel(page: Page): Promise<void> {
 
 // Opens the Chats sidebar panel from the activity rail. Rows are explorer-chat-row.
 export async function showSidebarChats(page: Page): Promise<Locator> {
-  const chatsButton = page.getByTestId(activityPin("chats"));
-  if ((await chatsButton.getAttribute("aria-pressed")) !== "true") {
-    await chatsButton.click();
-  }
-  await expect(chatsButton).toHaveAttribute("aria-pressed", "true");
-  const chats = page.getByTestId(desktopPins.sidePanel).getByRole("region", {
+  const panel = await openRailPanel(page, "chats");
+  const chats = panel.getByRole("region", {
     name: "Chats",
     exact: true,
   });

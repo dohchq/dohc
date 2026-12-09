@@ -3404,7 +3404,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
             <header
               data-testid="explorer-files-header"
               data-explorer-section-header="true"
-              className="group flex h-6 shrink-0 items-center gap-1 px-1 pt-1"
+              className="group mt-1 flex h-6 shrink-0 items-center gap-1 px-1"
             >
               <h3
                 id={workspaceHeadingId}
