@@ -236,6 +236,7 @@ describe("share-web sessions", () => {
       await writeFile(join(viewerAssetsDir, "index.html"), "page");
       await writeFile(join(viewerAssetsDir, "assets", "link-AbC12_-9.js"), "script");
       await writeFile(join(viewerAssetsDir, "assets", "viewer.js"), "unhashed");
+      await writeFile(join(viewerAssetsDir, "assets", "favicon-AbC12_-9.svg"), "<svg/>");
       await writeFile(
         join(viewerAssetsDir, "assets", "fonts", "Virgil", "Virgil-Regular.woff2"),
         "font",
@@ -249,6 +250,9 @@ describe("share-web sessions", () => {
       const kept = await handler(request("/s/assets/link-AbC12_-9.js"));
       expect([kept.status, await kept.text()]).toEqual([200, "script"]);
       expect(kept.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+      // A browser uses an icon only when it is served as SVG.
+      const icon = await handler(request("/s/assets/favicon-AbC12_-9.svg"));
+      expect(icon.headers.get("content-type")).toBe("image/svg+xml");
 
       const uncached = await Promise.all(
         [
