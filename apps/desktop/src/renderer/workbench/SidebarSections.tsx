@@ -49,7 +49,7 @@ import { siteTabPath } from "./workbenchState";
 
 const SIDEBAR_SECTION_LIMIT = 5;
 const APP_LEDGER_LIMIT = 4;
-const APP_LEDGER_SEARCH_THRESHOLD = 6;
+const APP_LEDGER_SEARCH_THRESHOLD = APP_LEDGER_LIMIT + 1;
 const HEADING = "flex h-6 min-w-0 items-center px-1.5 text-[12px] font-medium text-ink";
 const HEADER_BUTTON =
   "grid size-6 shrink-0 place-items-center rounded text-subtle group-hover:text-muted hover:bg-hover hover:text-ink";

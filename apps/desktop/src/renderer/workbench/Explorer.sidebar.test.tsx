@@ -1018,48 +1018,55 @@ describe("Accordion App cards and Files Collections", () => {
     ).toBe("false");
   });
 
-  it("caps an expanded App ledger at 4 rows and offers an inline filter starting at 6 Collections", async () => {
+  it("caps an expanded App ledger at 4 rows and offers an inline filter once Collections exceed 4", async () => {
     const user = userEvent.setup();
     const names = ["Accounts", "Budgets", "Categories", "Invoices", "Ledgers", "Receipts", "Taxes"];
-    const dataCollections = names.map((name, index) => ({
-      datasetId: `d-${index}`,
-      datasetPath: "finance/dataset.json",
-      tableId: `00000000-0000-4000-8000-00000000001${index}`,
-      name,
-    }));
-    render(
-      <Explorer
-        {...explorerProps({
-          files: [file("notes.md"), file("finance/index.html"), file("finance/dataset.json")],
-          folders: ["finance"],
-          appFolders: new Set(["finance"]),
-          collectionFolders: new Set(),
-          apps: apps({
-            state: {
-              status: "ready",
-              workspaceId: "workspace-1",
-              apps: [siteApp("finance", "Finance")],
-            },
-          }),
-          dataCollections,
-          onMoreDataCollections: vi.fn(),
-        })}
-      />,
-    );
+    const makeCollections = (count: number) =>
+      names.slice(0, count).map((name, index) => ({
+        datasetId: `d-${index}`,
+        datasetPath: "finance/dataset.json",
+        tableId: `00000000-0000-4000-8000-00000000001${index}`,
+        name,
+      }));
+    const financeProps = (count: number, extra: Partial<ExplorerProps> = {}) =>
+      explorerProps({
+        files: [file("notes.md"), file("finance/index.html"), file("finance/dataset.json")],
+        folders: ["finance"],
+        appFolders: new Set(["finance"]),
+        collectionFolders: new Set(),
+        apps: apps({
+          state: {
+            status: "ready",
+            workspaceId: "workspace-1",
+            apps: [siteApp("finance", "Finance")],
+          },
+        }),
+        dataCollections: makeCollections(count),
+        ...extra,
+      });
 
-    const card = screen.getByTestId("sidebar-app-card");
-    expect(card.textContent).toContain("7+ Collections");
-    await user.click(within(card).getByTestId("sidebar-app-collections-toggle"));
+    // At 4 Collections, no filter appears; at 5 (exceeds the 4-row cap), the filter appears.
+    const view = render(<Explorer {...financeProps(4)} />);
+    const card = () => screen.getByTestId("sidebar-app-card");
+    await user.click(within(card()).getByTestId("sidebar-app-collections-toggle"));
+    expect(within(card()).getAllByTestId("collection-row")).toHaveLength(4);
+    expect(within(card()).queryByTestId("sidebar-app-collections-filter")).toBeNull();
+
+    view.rerender(<Explorer {...financeProps(5)} />);
+    expect(within(card()).getByTestId("sidebar-app-collections-filter")).toBeTruthy();
+
+    view.rerender(<Explorer {...financeProps(7, { onMoreDataCollections: vi.fn() })} />);
+    expect(card().textContent).toContain("7+ Collections");
 
     // Starts capped at 4 rows with Show 3 more + inline filter input.
-    expect(within(card).getAllByTestId("collection-row")).toHaveLength(4);
-    expect(within(card).getByTestId("sidebar-app-collections-more").textContent).toBe(
+    expect(within(card()).getAllByTestId("collection-row")).toHaveLength(4);
+    expect(within(card()).getByTestId("sidebar-app-collections-more").textContent).toBe(
       "Show 3 more",
     );
-    const filter = within(card).getByTestId("sidebar-app-collections-filter") as HTMLInputElement;
+    const filter = within(card()).getByTestId("sidebar-app-collections-filter") as HTMLInputElement;
     await user.type(filter, "tax");
     expect(
-      within(card)
+      within(card())
         .getAllByTestId("collection-row")
         .map((row) => row.querySelector(".truncate")?.textContent),
     ).toEqual(["Taxes"]);
@@ -1067,14 +1074,14 @@ describe("Accordion App cards and Files Collections", () => {
     // Escape clears the filter without leaving the ledger; empty query shows 4 rows again.
     fireEvent.keyDown(filter, { key: "Escape" });
     expect(filter.value).toBe("");
-    expect(within(card).getAllByTestId("collection-row")).toHaveLength(4);
+    expect(within(card()).getAllByTestId("collection-row")).toHaveLength(4);
 
     // Folding and reopening resets local filter and Show more state.
-    await user.click(within(card).getByTestId("sidebar-app-collections-more"));
-    expect(within(card).getAllByTestId("collection-row")).toHaveLength(7);
-    await user.click(within(card).getByTestId("sidebar-app-collections-toggle"));
-    await user.click(within(card).getByTestId("sidebar-app-collections-toggle"));
-    expect(within(card).getAllByTestId("collection-row")).toHaveLength(4);
+    await user.click(within(card()).getByTestId("sidebar-app-collections-more"));
+    expect(within(card()).getAllByTestId("collection-row")).toHaveLength(7);
+    await user.click(within(card()).getByTestId("sidebar-app-collections-toggle"));
+    await user.click(within(card()).getByTestId("sidebar-app-collections-toggle"));
+    expect(within(card()).getAllByTestId("collection-row")).toHaveLength(4);
   });
 
   it("attaches shared App Collections in share views, ignores mounted share Apps in owner workspaces, and places multi-table folders in the fallback strip", async () => {
