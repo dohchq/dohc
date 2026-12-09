@@ -297,7 +297,7 @@ test("@phone-dev-server seeds a synced workspace for the phone and holds it unti
       await expect(page.getByTestId("command-palette")).toBeVisible();
       await page
         .getByTestId("command-palette")
-        .getByRole("option", { name: "New collection", exact: true })
+        .getByRole("option", { name: "New Collection", exact: true })
         .click();
       const create = page.getByTestId("new-collection-dialog");
       await create.getByLabel("Collection name").fill(collectionName);

@@ -1,4 +1,4 @@
-import { Database, Play, RefreshCcw, Terminal, X } from "lucide-react";
+import { Play, RefreshCcw, Terminal, X } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { DatasetResult } from "@dohc/cli/dataset";
 import { collectionsRefusalError } from "../ipc/errorWords";
@@ -6,6 +6,7 @@ import { bridge } from "./bridge";
 import { CopyButton } from "./ui/CopyButton";
 import { ipcErrorMessage } from "./ipcError";
 import { EmptyState, IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
+import { OBJECT_GLYPHS } from "./ui/KindGlyph";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "./workspace/workspaceSession";
 
@@ -203,12 +204,12 @@ export function AppInspectorDrawer({
 
       {datasetsError ? (
         <div className="flex min-h-0 flex-1 items-center justify-center bg-bg">
-          <EmptyState icon={Database} tone="danger" title={datasetsError} />
+          <EmptyState icon={OBJECT_GLYPHS.collection} tone="danger" title={datasetsError} />
         </div>
       ) : datasets.length === 0 ? (
         <div className="flex min-h-0 flex-1 items-center justify-center bg-bg">
           <EmptyState
-            icon={Database}
+            icon={OBJECT_GLYPHS.collection}
             title={
               datasetsQuery.pending
                 ? "Loading Collections…"
