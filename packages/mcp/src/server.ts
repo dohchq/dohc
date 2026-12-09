@@ -320,14 +320,19 @@ function chatInstruction(
 
 function buildInstructions(exposes: (name: keyof typeof MCP_TOOL_CAPABILITIES) => boolean): string {
   const chat = chatInstruction(exposes);
+  const dataTool = exposes("dohc_dataset")
+    ? ": use dohc_dataset"
+    : exposes("dohc_collection_access")
+      ? ": as a workspace Admin, use dohc_collection_access"
+      : "";
   return [
     "dohc serves one workspace folder: files, live Markdown documents, Collections, apps, automations, and chat, with History and Versions.",
     "- Markdown files are live documents. Create them with dohc_create_document, read them with dohc_read_document, and change them with dohc_edit_document. dohc_write_file writes every other file and refuses Markdown.",
     "- .excalidraw files are live drawings: dohc_create_drawing, dohc_read_drawing, and dohc_edit_drawing.",
-    "- A document Collection is a folder of Markdown records with collection.yaml: use dohc_query_collection, dohc_create_record, and dohc_set_record_fields. A transactional Collection (a dataset) has dataset.json, SQLite tables, and approved operations: use dohc_dataset.",
+    `- A Collection holds typed records and is one of two kinds. A Document Collection is a folder of Markdown records with collection.yaml: use dohc_query_collection, dohc_read_record, dohc_create_record, and dohc_set_record_fields. A Data Collection keeps its records in a dataset, defined by dataset.json, with SQLite tables and approved operations${dataTool}.${exposes("dohc_query_database") ? " dohc_query_database reads a standalone .sqlite file, never a Collection." : ""}`,
     "- An app is a folder with app.publish.json. In a workspace you own, dohc_publish_app action verifyFrontend compiles and runs it in dohc's sandbox; dohc_test_app only checks the folder. Then prepareLocal, approve, and launchLocal. Before you say a workspace app works for members, run action readiness, then verifyFrontend with its publicationId and a memberId.",
     "- dohc_dataset, dohc_collection_access, and dohc_publish_app fill in workspaceId for this workspace when you leave it out.",
-    '- Give each page, Collection, and app you create an emoji icon: a page\'s frontmatter icon (dohc_set_record_fields after dohc_create_document), a document Collection\'s icon in collection.yaml, a transactional Collection\'s "icon" in collection-views/<datasetId>/<tableId>.json (never dataset.json), and an app\'s "icon" (plus an optional short single-line "summary") in its folder\'s dohc.json.',
+    '- Give each page, Collection, and app you create an emoji icon: a page\'s frontmatter icon (dohc_set_record_fields after dohc_create_document), a Document Collection\'s icon in collection.yaml, a Data Collection\'s "icon" in collection-views/<datasetId>/<tableId>.json (never dataset.json), and an app\'s "icon" (plus an optional short single-line "summary") in its folder\'s dohc.json.',
     ...(chat ? [chat] : []),
     `- Read a guide before you author: ${Object.keys(GUIDES)
       .map((name) => `dohc://guides/${name}`)
@@ -552,7 +557,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_dataset",
     {
       description:
-        "Create, prepare, approve, inspect, and use transactional Collections (dataset.json, SQLite tables, and approved operations) in the owning workspace. Address one with datasetPath, its dataset.json path relative to the MCP server folder, such as tracker/dataset.json, never a folder or datasetId; list returns these paths, and a move changes them. expectedDatasetId refuses the request when the path now names another Collection. create takes definition, a dataset.json descriptor object (formatVersion 1 or 2), and approves revision 1. prepare takes descriptorPath; approve takes its preparationId and revisionSha256. invoke runs an approved operation with its described revision and revisionSha256 and a stable idempotencyKey. Generated create operations take input { values: { <fieldId>: value } }, and edit operations add id and expectedVersion; field ids come from describe. Apps bind to these Collections and have no separate store. export writes a private recovery archive, with private records and retry credentials, to an absolute savePath outside the workspace. dohc://guides/collections lists every action's fields, migrations, history restore, permissions, and recovery.",
+        "Create, prepare, approve, inspect, and use Data Collections in the owning workspace. A Data Collection keeps its records in a dataset: dataset.json, SQLite tables, and approved operations. For a Document Collection (a folder with collection.yaml), use dohc_query_collection. Address one with datasetPath, its dataset.json path relative to the MCP server folder, such as tracker/dataset.json, never a folder or datasetId; list returns these paths, and a move changes them. expectedDatasetId refuses the request when the path now names another Collection. create takes definition, a dataset.json descriptor object (formatVersion 1 or 2), and approves revision 1. prepare takes descriptorPath; approve takes its preparationId and revisionSha256. invoke runs an approved operation with its described revision and revisionSha256 and a stable idempotencyKey. Generated create operations take input { values: { <fieldId>: value } }, and edit operations add id and expectedVersion; field ids come from describe. Apps bind to these Collections and have no separate store. export writes a private recovery archive, with private records and retry credentials, to an absolute savePath outside the workspace. dohc://guides/collections lists every action's fields, migrations, history restore, permissions, and recovery.",
       inputSchema: { request: forServedWorkspace(DatasetRequest) },
       annotations: CHANGE_SERVER,
     },
@@ -564,7 +569,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_collection_access",
     {
       description:
-        "As an Admin of a workspace you joined, read a Collection and manage its access and rules on the workspace's server. Address it with datasetPath, its dataset.json path relative to the MCP server folder. list and describe show every Collection on the server with the reads the Owner has. invoke runs a read operation with its described revision and a stable retry key; a write needs a grant that holds it. permissions lists per-person grants, the workspace defaults, and rules: the approved revision, revisionSha256, and the actions grants and defaults may hold. setDefaults sets the actions each member level holds (view, comment, edit), named under that revision; View and Comment hold only read-only actions. setGrant and removeGrant change one person's grant. create makes a new Collection from a dataset.json definition and approves it as you. prepareSchemaChange and prepareMigration prepare a rules change for review, migrationPreviewPage reads more of the records it changes, and approveMigration or discardMigration ends the review. approval says who approved the rules the Collection runs. The server refuses anyone who is not an Admin, and a Collection kept on the Owner's computer. Ask the person you work for before you narrow anyone's access or approve a rules change.",
+        "As an Admin of a workspace you joined, read a Data Collection and manage its access and rules on the workspace's server. Address it with datasetPath, its dataset.json path relative to the MCP server folder. list and describe show every Collection on the server with the reads the Owner has. invoke runs a read operation with its described revision and a stable retry key; a write needs a grant that holds it. permissions lists per-person grants, the workspace defaults, and rules: the approved revision, revisionSha256, and the actions grants and defaults may hold. setDefaults sets the actions each member level holds (view, comment, edit), named under that revision; View and Comment hold only read-only actions. setGrant and removeGrant change one person's grant. create makes a new Collection from a dataset.json definition and approves it as you. prepareSchemaChange and prepareMigration prepare a rules change for review, migrationPreviewPage reads more of the records it changes, and approveMigration or discardMigration ends the review. approval says who approved the rules the Collection runs. The server refuses anyone who is not an Admin, and a Collection kept on the Owner's computer. Ask the person you work for before you narrow anyone's access or approve a rules change.",
       inputSchema: { request: forServedWorkspace(DatasetAdminRequest) },
       annotations: CHANGE_SERVER,
     },
@@ -1182,7 +1187,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_import_data",
     {
       description:
-        "Import a CSV/JSON/JSONL/Markdown source into a new visible .sqlite database. Requires dohc open and records the write under your agent name.",
+        "Import a CSV/JSON/JSONL/Markdown source into a new standalone .sqlite file in the workspace, not a Collection. Requires dohc open and records the write under your agent name.",
       inputSchema: {
         sourcePath: z.string().min(1).max(4096),
         databasePath: z.string().min(1).max(4096),
@@ -1197,7 +1202,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_query_database",
     {
       description:
-        "Run a single read-only SELECT against a visible workspace database (bounded rows).",
+        "Run a single read-only SELECT against a standalone .sqlite file in the workspace, such as one dohc_import_data made (bounded rows). Never a Collection: read a Data Collection with dohc_dataset describe or invoke (dohc_collection_access in a workspace you joined).",
       inputSchema: {
         databasePath: z.string().min(1).max(4096),
         sql: z
@@ -1414,7 +1419,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_query_collection",
     {
       description:
-        "Query a collection folder's indexed records: filter, sort, group, and page. Requires the workspace engine and the dohc app.",
+        "Query a Document Collection's indexed records (a folder of Markdown records with collection.yaml): filter, sort, group, and page. For a Data Collection (dataset.json), use dohc_dataset (dohc_collection_access in a workspace you joined). Requires the workspace engine and the dohc app.",
       inputSchema: {
         collectionPath: z.string().min(1).max(4096),
         filter: z
@@ -1447,7 +1452,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_read_record",
     {
       description:
-        "Read one collection record by id: current field values plus per-field history with author attribution. Requires the workspace engine and the dohc app.",
+        "Read one Document Collection record by id: current field values plus per-field history with author attribution. Requires the workspace engine and the dohc app.",
       inputSchema: {
         collectionPath: z.string().min(1).max(4096),
         recordId: z.string().min(1).max(200),
@@ -1463,7 +1468,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_set_record_fields",
     {
       description:
-        'Set fields on a collection record as the agent, e.g. fields: {"status": "done"}. The change lands in the record\'s live frontmatter, open desktop views update, and record history attributes it to the agent.',
+        'Set fields on a Document Collection record, or on any page, as the agent, e.g. fields: {"status": "done"}. A Data Collection changes only through its operations (dohc_dataset invoke). The change lands in the record\'s live frontmatter, open desktop views update, and record history attributes it to the agent.',
       inputSchema: {
         recordPath: z.string().min(1).max(4096),
         fields: z.record(z.string().min(1).max(200), z.unknown()),
@@ -1477,7 +1482,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_create_record",
     {
       description:
-        "Create a Markdown record in a collection folder as the agent, optionally seeding fields, and return its record id. The kept map reports current values of seed fields preserved after someone edited them. On partial creation, retry with partial.retry.recordId and the same inputs to finish the existing record. Other taken names are refused.",
+        "Create a Markdown record in a Document Collection's folder as the agent, optionally seeding fields, and return its record id. The kept map reports current values of seed fields preserved after someone edited them. On partial creation, retry with partial.retry.recordId and the same inputs to finish the existing record. Other taken names are refused.",
       inputSchema: {
         collectionPath: z.string().min(1).max(4096),
         name: z.string().min(1).max(200),
@@ -1546,7 +1551,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_press_button",
     {
       description:
-        "Press a Button field on one record, as a person clicks it in dohc, and get the id of the run it started; follow it with dohc_read_automation_run. Name the record by its id, or a dataset record by its primary key as JSON. A press that would run actions dohc cannot undo is refused with each action's name; press again with those names in confirm to run them. Send the same requestId again, after a timeout for example, to get the same press instead of a second one. The press is recorded as the agent's, for the person; from an agent run that an automation started, it counts in that chain of automations, which stops after 4 steps.",
+        "Press a Button field on one record, as a person clicks it in dohc, and get the id of the run it started; follow it with dohc_read_automation_run. Name the record by its id, or a Data Collection record by its primary key as JSON. A press that would run actions dohc cannot undo is refused with each action's name; press again with those names in confirm to run them. Send the same requestId again, after a timeout for example, to get the same press instead of a second one. The press is recorded as the agent's, for the person; from an agent run that an automation started, it counts in that chain of automations, which stops after 4 steps.",
       inputSchema: {
         collectionPath: z.string().min(1).max(4096),
         button: z.string().min(1).max(256),

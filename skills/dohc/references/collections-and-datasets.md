@@ -2,7 +2,7 @@
 
 ## Document Collections (`collection.yaml`)
 
-Put `collection.yaml` in a folder to make it a document Collection. `fields` is a YAML mapping keyed by field name, not a list. `select` and `multi-select` `options` are plain strings:
+Put `collection.yaml` in a folder to make it a Document Collection. `fields` is a YAML mapping keyed by field name, not a list. `select` and `multi-select` `options` are plain strings:
 
 ```yaml
 version: 1
@@ -24,9 +24,9 @@ Supported field types: `text`, `number`, `checkbox`, `date`, `select`, `multi-se
 
 Create records with `dohc_create_record` (pass `collectionPath`, `name`, optional `fields`). Update fields with `dohc_set_record_fields` (`recordPath`, `fields`). Query records with `dohc_query_collection`.
 
-## Transactional Collections (`dataset.json`)
+## Data Collections (`dataset.json`)
 
-Every transactional Collection is defined by `dataset.json`, a SQLite schema (`schema.sql`), and operations source (`operations.js` or `backend.ts`).
+A Data Collection keeps its records in a dataset. Every Data Collection is defined by `dataset.json`, a SQLite schema (`schema.sql`), and operations source (`operations.js` or `backend.ts`).
 
 ### Choosing between `create`, `prepare` + `approve`, and `app stage`
 

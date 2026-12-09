@@ -1715,3 +1715,15 @@ it("scopes initialize chat instructions to the chat tools the connection exposes
   expect(view).not.toContain("dohc_read_chat");
   expect(view).not.toContain("dohc_wait_for_messages");
 });
+
+it("names the Data Collection tool the connection exposes", async () => {
+  const base = { root: "/workspace", home: "/state", request: async () => ({}) };
+  const owner = (await connectedToolNames(base)).client.getInstructions() ?? "";
+  expect(owner).toContain("approved operations: use dohc_dataset.");
+  expect(owner).toContain("dohc_query_database reads a standalone .sqlite file");
+
+  const edit =
+    (await connectedToolNames({ ...base, shareAccess: "edit" })).client.getInstructions() ?? "";
+  expect(edit).toContain("as a workspace Admin, use dohc_collection_access.");
+  expect(edit).not.toContain("use dohc_dataset");
+});

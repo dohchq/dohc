@@ -65,7 +65,7 @@ Returns `{ role, synced, scope, cloudConnected, credentialStatus, sync?, collect
 
 ### `dohc_search_workspace`
 
-Search across pages, Document Collections, typed records, transactional dataset pointers, and chats in one ranked call, with 1-hop linked context (wikilinks, Collection relations, chat mentions). Use this first to recall context in the owning workspace before listing files or grepping chat. Check complete, indexBuilding, policyDegraded, mountsCovered, sharedChannelRowsUncovered, and truncated for coverage.
+Search across pages, Document Collections and their records, Data Collections by name (collectionKind transactional, not their records), and chats in one ranked call, with 1-hop linked context (wikilinks, Collection relations, chat mentions). Use this first to recall context in the owning workspace before listing files or grepping chat. Check complete, indexBuilding, policyDegraded, mountsCovered, sharedChannelRowsUncovered, and truncated for coverage.
 
 Workspace search runs only on the owning workspace. Shared profiles do not offer this read.
 
@@ -150,7 +150,7 @@ Returns `{ ok: true, path, elements: { id, version }[], warning? } | { ok: false
 
 ### `dohc_query_collection`
 
-Query a collection folder's indexed records: filter, sort, group, and page. Requires the workspace engine and the dohc app.
+Query a Document Collection's indexed records (a folder of Markdown records with collection.yaml): filter, sort, group, and page. For a Data Collection (dataset.json), use dohc_dataset (dohc_collection_access in a workspace you joined). Requires the workspace engine and the dohc app.
 
 - `collectionPath`: `string`. Required.
 - `filter`: `{ field: string, operator: "equals" | "contains", value: any JSON }`
@@ -164,7 +164,7 @@ Returns `{ ok: true, collection: { path, status, reasons }, records: { id, path,
 
 ### `dohc_read_record`
 
-Read one collection record by id: current field values plus per-field history with author attribution. Requires the workspace engine and the dohc app.
+Read one Document Collection record by id: current field values plus per-field history with author attribution. Requires the workspace engine and the dohc app.
 
 - `collectionPath`: `string`. Required.
 - `recordId`: `string`. Required.
@@ -175,7 +175,7 @@ Returns `{ ok: true, collection: { path, status, reasons }, record: { id, path, 
 
 ### `dohc_create_record`
 
-Create a Markdown record in a collection folder as the agent, optionally seeding fields, and return its record id. The kept map reports current values of seed fields preserved after someone edited them. On partial creation, retry with partial.retry.recordId and the same inputs to finish the existing record. Other taken names are refused.
+Create a Markdown record in a Document Collection's folder as the agent, optionally seeding fields, and return its record id. The kept map reports current values of seed fields preserved after someone edited them. On partial creation, retry with partial.retry.recordId and the same inputs to finish the existing record. Other taken names are refused.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -188,7 +188,7 @@ Returns `{ ok: true, recordId, recordPath, kept? } | { ok: false, reason, partia
 
 ### `dohc_set_record_fields`
 
-Set fields on a collection record as the agent, e.g. fields: {"status": "done"}. The change lands in the record's live frontmatter, open desktop views update, and record history attributes it to the agent.
+Set fields on a Document Collection record, or on any page, as the agent, e.g. fields: {"status": "done"}. A Data Collection changes only through its operations (dohc_dataset invoke). The change lands in the record's live frontmatter, open desktop views update, and record history attributes it to the agent.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -199,7 +199,7 @@ Returns `{ ok: true, recordPath } | { ok: false, reason }`.
 
 ### `dohc_dataset`
 
-Create, prepare, approve, inspect, and use transactional Collections (dataset.json, SQLite tables, and approved operations) in the owning workspace. Address one with datasetPath, its dataset.json path relative to the MCP server folder, such as tracker/dataset.json, never a folder or datasetId; list returns these paths, and a move changes them. expectedDatasetId refuses the request when the path now names another Collection. create takes definition, a dataset.json descriptor object (formatVersion 1 or 2), and approves revision 1. prepare takes descriptorPath; approve takes its preparationId and revisionSha256. invoke runs an approved operation with its described revision and revisionSha256 and a stable idempotencyKey. Generated create operations take input { values: { <fieldId>: value } }, and edit operations add id and expectedVersion; field ids come from describe. Apps bind to these Collections and have no separate store. export writes a private recovery archive, with private records and retry credentials, to an absolute savePath outside the workspace. dohc://guides/collections lists every action's fields, migrations, history restore, permissions, and recovery.
+Create, prepare, approve, inspect, and use Data Collections in the owning workspace. A Data Collection keeps its records in a dataset: dataset.json, SQLite tables, and approved operations. For a Document Collection (a folder with collection.yaml), use dohc_query_collection. Address one with datasetPath, its dataset.json path relative to the MCP server folder, such as tracker/dataset.json, never a folder or datasetId; list returns these paths, and a move changes them. expectedDatasetId refuses the request when the path now names another Collection. create takes definition, a dataset.json descriptor object (formatVersion 1 or 2), and approves revision 1. prepare takes descriptorPath; approve takes its preparationId and revisionSha256. invoke runs an approved operation with its described revision and revisionSha256 and a stable idempotencyKey. Generated create operations take input { values: { <fieldId>: value } }, and edit operations add id and expectedVersion; field ids come from describe. Apps bind to these Collections and have no separate store. export writes a private recovery archive, with private records and retry credentials, to an absolute savePath outside the workspace. dohc://guides/collections lists every action's fields, migrations, history restore, permissions, and recovery.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -245,7 +245,7 @@ Returns the requested action's result, listed under [`dohc app`](#dohc-app). Onl
 
 ### `dohc_import_data`
 
-Import a CSV/JSON/JSONL/Markdown source into a new visible .sqlite database. Requires dohc open and records the write under your agent name.
+Import a CSV/JSON/JSONL/Markdown source into a new standalone .sqlite file in the workspace, not a Collection. Requires dohc open and records the write under your agent name.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -257,7 +257,7 @@ Returns `{ ok: true, path, tableName, rowCount }`.
 
 ### `dohc_query_database`
 
-Run a single read-only SELECT against a visible workspace database (bounded rows).
+Run a single read-only SELECT against a standalone .sqlite file in the workspace, such as one dohc_import_data made (bounded rows). Never a Collection: read a Data Collection with dohc_dataset describe or invoke (dohc_collection_access in a workspace you joined).
 
 - `databasePath`: `string`. Required.
 - `sql`: `string`. Required.
@@ -427,7 +427,7 @@ Returns `{ kind, reference, link }`.
 
 ### `dohc_links_connections`
 
-Read how the workspace's Collections, Datasets, apps, automations, and Groups connect, from files on this computer. approval says whether an app's data access is approved on this computer or only requested in app.publish.json. records lists each Collection's record files. complete is false when the answer was cut to fit 64 KiB. A received share lists only its shared Collections, their records, and Relations between them. An ended share, a joined workspace, or a call from inside shared-with-me returns scope share-omitted with nothing listed.
+Read how the workspace's Collections, apps, automations, and Groups connect, from files on this computer. A Document Collection is a node of kind document-collection, and a Data Collection one of kind dataset. approval says whether an app's data access is approved on this computer or only requested in app.publish.json. records lists each Collection's record files. complete is false when the answer was cut to fit 64 KiB. A received share lists only its shared Collections, their records, and Relations between them. An ended share, a joined workspace, or a call from inside shared-with-me returns scope share-omitted with nothing listed.
 
 No arguments.
 
@@ -636,7 +636,7 @@ Returns `{ ok: true, buttons: { field, table?, state }[] } | { ok: false, reason
 
 ### `dohc_press_button`
 
-Press a Button field on one record, as a person clicks it in dohc, and get the id of the run it started; follow it with dohc_read_automation_run. Name the record by its id, or a dataset record by its primary key as JSON. A press that would run actions dohc cannot undo is refused with each action's name; press again with those names in confirm to run them. Send the same requestId again, after a timeout for example, to get the same press instead of a second one. The press is recorded as the agent's, for the person; from an agent run that an automation started, it counts in that chain of automations, which stops after 4 steps.
+Press a Button field on one record, as a person clicks it in dohc, and get the id of the run it started; follow it with dohc_read_automation_run. Name the record by its id, or a Data Collection record by its primary key as JSON. A press that would run actions dohc cannot undo is refused with each action's name; press again with those names in confirm to run them. Send the same requestId again, after a timeout for example, to get the same press instead of a second one. The press is recorded as the agent's, for the person; from an agent run that an automation started, it counts in that chain of automations, which stops after 4 steps.
 
 - `collectionPath`: `string`. Required.
 - `button`: `string`. Required.
@@ -971,7 +971,7 @@ Returns `{ status: "ready", view: { workspaceId, workspaceName, viewer, memberLe
 
 ### `dohc_collection_access`
 
-As an Admin of a workspace you joined, read a Collection and manage its access and rules on the workspace's server. Address it with datasetPath, its dataset.json path relative to the MCP server folder. list and describe show every Collection on the server with the reads the Owner has. invoke runs a read operation with its described revision and a stable retry key; a write needs a grant that holds it. permissions lists per-person grants, the workspace defaults, and rules: the approved revision, revisionSha256, and the actions grants and defaults may hold. setDefaults sets the actions each member level holds (view, comment, edit), named under that revision; View and Comment hold only read-only actions. setGrant and removeGrant change one person's grant. create makes a new Collection from a dataset.json definition and approves it as you. prepareSchemaChange and prepareMigration prepare a rules change for review, migrationPreviewPage reads more of the records it changes, and approveMigration or discardMigration ends the review. approval says who approved the rules the Collection runs. The server refuses anyone who is not an Admin, and a Collection kept on the Owner's computer. Ask the person you work for before you narrow anyone's access or approve a rules change.
+As an Admin of a workspace you joined, read a Data Collection and manage its access and rules on the workspace's server. Address it with datasetPath, its dataset.json path relative to the MCP server folder. list and describe show every Collection on the server with the reads the Owner has. invoke runs a read operation with its described revision and a stable retry key; a write needs a grant that holds it. permissions lists per-person grants, the workspace defaults, and rules: the approved revision, revisionSha256, and the actions grants and defaults may hold. setDefaults sets the actions each member level holds (view, comment, edit), named under that revision; View and Comment hold only read-only actions. setGrant and removeGrant change one person's grant. create makes a new Collection from a dataset.json definition and approves it as you. prepareSchemaChange and prepareMigration prepare a rules change for review, migrationPreviewPage reads more of the records it changes, and approveMigration or discardMigration ends the review. approval says who approved the rules the Collection runs. The server refuses anyone who is not an Admin, and a Collection kept on the Owner's computer. Ask the person you work for before you narrow anyone's access or approve a rules change.
 
 Available only in a shared workspace with view or comment or edit access.
 
@@ -2003,9 +2003,9 @@ With `--json`, prints `{ schemaVersion, ok: true, path }` or `{ schemaVersion, o
 dohc document set-fields <record> [options]
 ```
 
-Set fields on a Collection record.
+Set fields on a Document Collection record or any page.
 
-The change lands in the record's frontmatter, and record history attributes it to the agent.
+The change lands in the record's frontmatter, and record history attributes it to the agent. A Data Collection changes only through its operations, with dohc dataset invoke.
 
 - `--field <name=value>`: Set this field to this text. Repeat for more fields.
 - `--fields-json <json>`: Set fields from a JSON object, such as {"points":3,"done":true,"tags":["a"],"due":null}.
@@ -2155,9 +2155,9 @@ With `--json`, prints `{ schemaVersion, outsideChanges: { path, firstObservedAtM
 
 ### `dohc collection`
 
-Query, read, and create Collection records, and check a collection.yaml file.
+Query, read, and create Document Collection records, and check collection.yaml.
 
-Name a Collection by its folder. Paths resolve from your current folder. Changes are recorded as an agent's, as with MCP. Field values are JSON. Set fields on a record with document set-fields.
+A Document Collection is a folder of Markdown records with collection.yaml. For a Data Collection (dataset.json), use dohc dataset. Name a Document Collection by its folder. Paths resolve from your current folder. Changes are recorded as an agent's, as with MCP. Field values are JSON. Set fields on a record with document set-fields.
 
 #### `dohc collection query`
 
@@ -2466,13 +2466,13 @@ With `--json`, prints `{ schemaVersion, versionId, subject: { objectId, path } |
 dohc dataset <verb> '<JSON>'
 ```
 
-Create, change, and use transactional Collections.
+Create, change, and use Data Collections.
 
-Each verb takes one JSON object that names workspaceId (or - to read the JSON from stdin, recommended in PowerShell on Windows). Find workspaceId in .dohc/manifest.json at the workspace root. datasetPath is the caller-relative dataset.json path. List and describe return it alongside the internal datasetId. After moving the file, update commands and app manifests. An old path reports a broken reference. These verbs use the same Collection rules as dohc. They never accept caller identity. Only sql accepts SQL, read-only and for the owner.
+A Data Collection keeps its records in a dataset, defined by dataset.json, so these verbs are named dataset. For a Document Collection (collection.yaml), use dohc collection. Each verb takes one JSON object that names workspaceId (or - to read the JSON from stdin, recommended in PowerShell on Windows). Find workspaceId in .dohc/manifest.json at the workspace root. datasetPath is the caller-relative dataset.json path. List and describe return it alongside the internal datasetId. After moving the file, update commands and app manifests. An old path reports a broken reference. These verbs use the same Collection rules as dohc. They never accept caller identity. Only sql accepts SQL, read-only and for the owner.
 
 #### `dohc dataset list`
 
-List Collections.
+List Data Collections.
 
 - `workspaceId`: `string`. Required.
 - `after`: `UUID`
@@ -3604,7 +3604,7 @@ dohc automation buttons <collection> [options]
 
 Inspect Button fields and the actions they require you to confirm.
 
-- `--table <table>`: Inspect the buttons in this dataset table.
+- `--table <table>`: Inspect the buttons in this table of a Data Collection.
 
 With `--json`, prints `{ schemaVersion, ok: true, buttons: { field, table?, state }[] }` or `{ schemaVersion, ok: false, reason }`.
 
@@ -3659,9 +3659,9 @@ dohc automation press <collection> <button> <record> [options]
 
 Press a Button field on one record, as a person clicks it in dohc.
 
-Name the record by its id, or a dataset record by its primary key as JSON. The press prints the id of the run it started. Follow it with automation run. With --as-agent, the press is recorded as the agent's, for you. A press from an agent run that an automation started is the agent's too, and counts in that chain of automations, which stops after 4 steps. In a shared view, a press goes to the owner's computer, which runs it, as in dohc.
+Name the record by its id, or a Data Collection record by its primary key as JSON. The press prints the id of the run it started. Follow it with automation run. With --as-agent, the press is recorded as the agent's, for you. A press from an agent run that an automation started is the agent's too, and counts in that chain of automations, which stops after 4 steps. In a shared view, a press goes to the owner's computer, which runs it, as in dohc.
 
-- `--table <table>`: Name the table when the button is in more than one table of a dataset Collection.
+- `--table <table>`: Name the table when the button is in more than one table of a Data Collection.
 - `--confirm <action>`: Run this action, which dohc cannot undo. The press names each action it would run. Repeat for more actions.
 - `--request-id <id>`: Send the same id again, after a timeout for example, to get the same press instead of a second one.
 

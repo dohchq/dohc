@@ -1,6 +1,6 @@
 # Apps and publishing
 
-An app is a folder of web files in the workspace. When it needs structured data, it binds to approved operations on one or more transactional Collections through `app.publish.json` and calls them over the `dohc-app-channel` `MessagePort`.
+An app is a folder of web files in the workspace. When it needs structured data, it binds to approved operations on one or more Data Collections through `app.publish.json` and calls them over the `dohc-app-channel` `MessagePort`.
 
 ## `app.publish.json` format
 
@@ -124,8 +124,8 @@ Every app runs in a sandboxed `srcdoc` iframe with an opaque origin (`window.ori
   - `expectStartupBackend`: array of `{ op?, operation?, status?, refusalCode? }` expected during startup.
   - `steps`: ordered UI checks (`{ kind: "waitFor", selector, textIncludes? }`, `{ kind: "fill", selector, value }`, `{ kind: "click", selector, expectBackend? }`).
   - `timeoutMs`: `1000`–`30000` (default `10000`).
-  - `seed`: up to 50 steps that add rows to the temporary Collection before the app starts, so read-only screens have something to show. `{ kind: "invoke", dataset?, operation, input? }` runs one of the Collection's approved actions that adds or changes rows, even one the app doesn't bind; with `memberId`, only actions that member holds. `{ kind: "record", fields }` adds a document Collection record using any field in `collection.yaml`. A failing step stops verification with a `seed_error` diagnostic before the app starts.
-  - `exampleData: true`: adds 3 made-up rows to each table through the Collection's generated add action, or 3 records to a document Collection. A Collection with custom actions, or a table with a required file or relation field, gets none and an `example_data_skipped` warning. The owner's Preview offers the same rows under **With example data**.
+  - `seed`: up to 50 steps that add rows to the temporary Collection before the app starts, so read-only screens have something to show. `{ kind: "invoke", dataset?, operation, input? }` runs one of the Collection's approved actions that adds or changes rows, even one the app doesn't bind; with `memberId`, only actions that member holds. `{ kind: "record", fields }` adds a Document Collection record using any field in `collection.yaml`. A failing step stops verification with a `seed_error` diagnostic before the app starts.
+  - `exampleData: true`: adds 3 made-up rows to each table through the Collection's generated add action, or 3 records to a Document Collection. A Collection with custom actions, or a table with a required file or relation field, gets none and an `example_data_skipped` warning. The owner's Preview offers the same rows under **With example data**.
 - Use `dohc_test_app` for quick folder detection and entry presence checks; use `verifyFrontend` to compile and run the frontend end to end against an ephemeral Collection that starts empty unless you add `seed` or `exampleData`.
 
 ```json
