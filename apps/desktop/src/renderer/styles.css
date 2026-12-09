@@ -397,7 +397,7 @@ table {
 /* Play's picture of the island fades in from its sea, a third in on its first frame, and out onto
  * the game's own first frame. Reduced motion (above) cuts both fades. */
 .dohc-island-sea {
-  background-color: #0b1626;
+  background-color: #0f2762;
 }
 
 .dohc-island-arrive {

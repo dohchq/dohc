@@ -819,6 +819,10 @@ export function SitePreviewPage(props: {
       : setTimeout(() => setArrival(null), ARRIVAL_ALONE_MS);
     return () => clearTimeout(timer);
   }, [arrival, site, arrivalEnds, appView.framed, appView.painted, onArrivalShown]);
+  // A hidden tab runs no fade, so its picture would fade out over the game when the tab shows again.
+  useEffect(() => {
+    if (arrival === "leaving" && props.visible === false) setArrival(null);
+  }, [arrival, props.visible]);
   const showPublication = !props.sharedView && site?.authority.kind === "workspace";
   const hidePublicationTrigger =
     needsPublication &&

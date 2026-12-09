@@ -496,7 +496,6 @@ import {
   togglePinned,
   toggleSidebarOnRail,
   SHARING_VIEW_ID,
-  SIDEBAR_DEFAULT_WIDTH,
   type ActivityViewId,
   type ClosedTabs,
   type CollectionsGroupBy,
@@ -707,8 +706,9 @@ export const WORKBENCH_PERSIST_DELAY_MS = 500;
 export const COVER_WAIT_LINES_MS = 5_000;
 // Once the workbench shows, the island's tab takes Play's picture over, or the picture goes after this long.
 export const ARRIVAL_HANDOVER_MS = 1_000;
-// Where a new workspace's island tab body will be in the cover: past the sidebar, the tab strip and the app toolbar.
-const ISLAND_TAB_BODY = { left: SIDEBAR_DEFAULT_WIDTH, top: 36 + 40 };
+// Where a new workspace's island tab body will start in the cover, below the tab strip and the app toolbar. It starts
+// past the sidebar, which a narrow window shrinks.
+const ISLAND_TAB_TOP = 36 + 40;
 
 function scheduleMarkdownEditorPreload(): () => void {
   let idleHandle: number | null = null;
@@ -11639,7 +11639,10 @@ function WorkspaceShell(props: {
                             className={`absolute left-12 right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-2 px-6 text-center ${arrival ? "" : "bg-bg"}`}
                           >
                             {arrival ? (
-                              <IslandArrival arrive inset={ISLAND_TAB_BODY} />
+                              <IslandArrival
+                                arrive
+                                inset={{ left: shownSidebarWidth, top: ISLAND_TAB_TOP }}
+                              />
                             ) : (
                               <PendingState />
                             )}

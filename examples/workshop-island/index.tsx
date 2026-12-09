@@ -86,6 +86,7 @@ import {
   chartCell,
   draw,
   effectsFor,
+  restLight,
   tileAt,
   worldPoint,
   type Effect,
@@ -729,6 +730,7 @@ function App() {
         if (!width || !height) return;
         opening ??= openingScene(WORLD);
         draw(ctx, { ...opening, scale: state.scale });
+        restLight();
         return;
       }
       const was = g.visitor.tile;
