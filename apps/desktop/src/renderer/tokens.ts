@@ -55,7 +55,7 @@ export const palette: Record<"light" | "dark", ThemeTokens> = {
     // Decorative text must clear 3.0:1 on every surface it sits on —
     // panel-2 (insets), not just bg — in both modes (see the contrast
     // test).
-    subtle: "#7f7b6e",
+    subtle: "#6c685d",
     // Green-graphite (the brand accent): keyboard focus, primary buttons.
     accent: "#2d342e",
     // The keyboard focus halo: the accent at the alpha that keeps it 3:1 on
@@ -99,7 +99,7 @@ export const palette: Record<"light" | "dark", ThemeTokens> = {
     // dialog to recede.
     scrim: "rgba(10, 9, 8, 0.56)",
     muted: "#aba79b",
-    subtle: "#7d7a6e",
+    subtle: "#89867a",
     accent: "#d7d0c0",
     focus: "color-mix(in srgb, var(--dohc-accent) 50%, transparent)",
     agent: "#c0c585",

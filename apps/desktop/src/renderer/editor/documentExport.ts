@@ -42,7 +42,7 @@ const EXPORT_STYLE_CSS = `
     --line: #e4e1d8;
     --ink: #1c1b18;
     --muted: #55524a;
-    --subtle: #7f7b6e;
+    --subtle: #6c685d;
     --accent: #2d342e;
     --success: #38684e;
     --warning: #855f1e;
