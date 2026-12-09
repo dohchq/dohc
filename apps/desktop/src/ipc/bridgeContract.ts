@@ -1326,7 +1326,8 @@ export type RevealExplorerPathPayload = z.infer<typeof RevealExplorerPathPayload
 
 export const ShowWorkbenchMenuPayload = z.object({
   workspaceId: WORKSPACE_ID,
-  // A pinned app's menu names the app's folder as its path.
+  // A tab's menu names the file or folder the tab shows, if any, and a pinned
+  // app's menu names the app's folder.
   context: z.enum(["tab", "status", "pinned-app"]),
   path: PATH_STRING.optional(),
   groupId: z.string().min(1).max(MAX_EDITOR_GROUP_ID_CHARS).optional(),

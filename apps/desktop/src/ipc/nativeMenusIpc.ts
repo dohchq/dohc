@@ -72,9 +72,13 @@ export function registerNativeMenusIpcHandlers<
                 separator,
                 item("Close tab", "close-tab"),
                 item("Close other tabs", "close-other-tabs"),
-                separator,
-                item("Copy path", "copy-path"),
-                item("Show in Files", "show-in-explorer"),
+                ...(input.path === undefined
+                  ? []
+                  : [
+                      separator,
+                      item("Copy path", "copy-path"),
+                      item("Show in Files", "show-in-explorer"),
+                    ]),
               ]
             : input.context === "status"
               ? [

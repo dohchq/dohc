@@ -454,6 +454,7 @@ import {
 } from "./workbench/invitationOutcome";
 import {
   parseTab,
+  tabFilePath,
   TAB_KINDS,
   activeGroup,
   activeTabPath,
@@ -7288,6 +7289,7 @@ function WorkspaceShell(props: {
   const runWorkbenchMenuCommand = useCallback(
     (command: WorkbenchMenuCommand, path?: string, groupId?: string) => {
       const targetGroupId = groupId ?? wbRef.current.activeEditorGroup;
+      const shown = path ? tabFilePath(parseTab(path)) : null;
       if (command === "close-tab" && path) {
         closeFileTab(targetGroupId, path);
       } else if (command === "close-other-tabs" && path) {
@@ -7296,13 +7298,10 @@ function WorkspaceShell(props: {
         moveTabIntoNewGroup(targetGroupId, path);
       } else if (command === "close-editor-group") {
         closeGroupAfterFlush(targetGroupId);
-      } else if (command === "copy-path" && path && !TAB_KINDS[parseTab(path).kind].virtual) {
-        void navigator.clipboard?.writeText(path);
-      } else if (command === "show-in-explorer" && path) {
-        const tab = parseTab(path);
-        const appRoot = tab.kind === "site" ? tab.siteRoot : null;
-        if (appRoot !== null) showPathInExplorer(appRoot, true);
-        else if (!TAB_KINDS[tab.kind].virtual) showPathInExplorer(path);
+      } else if (command === "copy-path" && shown) {
+        void navigator.clipboard?.writeText(shown);
+      } else if (command === "show-in-explorer" && shown) {
+        showPathInExplorer(shown, shown !== path);
       } else if (command === "open-history") {
         openHistoryView();
       } else if (command === "connect-cloud") {
@@ -7332,11 +7331,13 @@ function WorkspaceShell(props: {
 
   const showWorkbenchMenu = useCallback(
     async (context: "tab" | "status", path?: string, groupId?: string) => {
+      // Main offers Copy path and Show in Files only for a tab that shows a file or folder.
+      const shown = path ? tabFilePath(parseTab(path)) : null;
       try {
         const command = await bridge().showWorkbenchMenu({
           workspaceId,
           context,
-          ...(path ? { path } : {}),
+          ...(shown ? { path: shown } : {}),
           ...(groupId ? { groupId } : {}),
           ...(context === "tab"
             ? { canCloseEditorGroup: wbRef.current.editorGroups.length > 1 }

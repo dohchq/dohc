@@ -58,6 +58,7 @@ describe("an ordinary workspace", () => {
       "rename",
       "pin",
       "show-history",
+      "copy-path",
       "export-zip",
       "open-externally",
       "delete",
@@ -65,6 +66,7 @@ describe("an ordinary workspace", () => {
     expect(commands({ kind: "file" })).toEqual([
       "rename",
       "pin",
+      "copy-path",
       "export-zip",
       "open-externally",
       "delete",
@@ -81,6 +83,7 @@ describe("an ordinary workspace", () => {
       "rename",
       "set-icon",
       "pin",
+      "copy-path",
       "export-zip",
       "open-externally",
       "delete",
@@ -101,6 +104,7 @@ describe("an ordinary workspace", () => {
       "rename",
       "set-icon",
       "pin",
+      "copy-path",
       "export-zip",
       "open-externally",
       "delete",
@@ -128,6 +132,7 @@ describe("a share view", () => {
       "rename",
       "pin",
       "show-history",
+      "copy-path",
       "export-zip",
       "open-externally",
       "delete",
@@ -162,6 +167,7 @@ describe("a share view", () => {
       }
       expect(commands({ kind: "file", shareView: view })).toEqual([
         "pin",
+        "copy-path",
         "export-zip",
         "open-externally",
       ]);
@@ -355,6 +361,7 @@ describe("Home sidebar menus", () => {
       "Pin",
       "Show history",
       "-",
+      "Copy path",
       "Export as zip…",
       "Show in file manager",
       "-",
@@ -367,6 +374,7 @@ describe("Home sidebar menus", () => {
       "Pin",
       "Show history",
       "-",
+      "Copy path",
       "Export as zip…",
       "Show in file manager",
       "-",

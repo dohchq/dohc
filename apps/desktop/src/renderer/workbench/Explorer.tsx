@@ -36,6 +36,7 @@ import {
   ChevronRight,
   Columns2,
   Code2,
+  Copy,
   FilePlus2,
   Folder,
   FolderInput,
@@ -720,6 +721,7 @@ const MENU_ICONS: Record<ExplorerMenuCommand, ReactNode> = {
   "import-files": renderCommandIcon("upload"),
   "export-zip": renderCommandIcon("download"),
   share: renderCommandIcon("share"),
+  "copy-path": <Copy size={14} aria-hidden />,
   "open-externally": renderCommandIcon("folder-open"),
   "refresh-share-mount": renderCommandIcon("refresh"),
   rename: <Pencil size={14} aria-hidden />,
@@ -2582,6 +2584,9 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
           break;
         case "unmount-share":
           if (path) props.onUnmountShare(path);
+          break;
+        case "copy-path":
+          if (path) void navigator.clipboard?.writeText(path);
           break;
         case "open-externally":
           if (path) revealPath(path);

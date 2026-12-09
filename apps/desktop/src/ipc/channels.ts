@@ -64,6 +64,7 @@ export const EXPLORER_MENU_COMMANDS = [
   "unpin",
   "show-history",
   "export-zip",
+  "copy-path",
   "open-externally",
   "import-files",
   "share",

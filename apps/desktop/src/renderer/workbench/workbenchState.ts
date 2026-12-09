@@ -358,6 +358,13 @@ export const TAB_KINDS: Record<ParsedTab["kind"], TabRules> = {
     glyph: () => "markdown",
   },
 };
+// The workspace file or folder a tab shows, if any.
+export function tabFilePath(tab: ParsedTab): string | null {
+  if (tab.kind === "file") return tab.path;
+  if (tab.kind === "collection") return tab.collectionPath;
+  return tab.kind === "site" ? tab.siteRoot : null;
+}
+
 export function singletonTabIdentity(tab: ParsedTab | null): string | null {
   if (tab === null || !TAB_KINDS[tab.kind].singleton) return null;
   if (tab.kind === "site" && tab.siteRoot === null) return null;
