@@ -725,6 +725,8 @@ function App() {
       const css = Math.max(2, Math.min(4, Math.floor(element.clientWidth / 300)));
       state.scale = Math.max(1, Math.round(css * dpr));
       if (!g) {
+        // The island's page can start at no size, and its light can't be drawn into nothing.
+        if (!width || !height) return;
         opening ??= openingScene(WORLD);
         draw(ctx, { ...opening, scale: state.scale });
         return;
