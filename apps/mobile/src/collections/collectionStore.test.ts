@@ -18,6 +18,7 @@ import {
   createWorkspaceCollections,
   newRecordKey,
   recordKey,
+  recordRowKey,
   type WorkspaceCollections,
 } from "./collectionStore";
 
@@ -228,6 +229,43 @@ describe("a Collection's records", () => {
     const sent = server.calls.length;
     await collections.more();
     expect(server.calls.length).toBe(sent);
+  });
+
+  it('tells the number 1 from the string "1" when a next page lands, and keeps names it adds nothing to', async () => {
+    expect(recordRowKey({ id: 1 })).toBe("n:1");
+    expect(recordRowKey({ id: "1" })).toBe("s:1");
+    const { server, collections } = setup();
+    server.on("POST", `${OPS}/collectionRecords`, (call: Call) => {
+      const body = call.body as { after?: { id: string } };
+      return body.after
+        ? ok({
+            status: "ready",
+            rows: [
+              { id: "1", version: 1, values: { "f-name": "string one" } },
+              { id: 1, version: 2, values: { "f-name": "number one, newer" } },
+            ],
+            nextCursor: null,
+            files: {},
+            relations: {},
+          })
+        : ok({
+            status: "ready",
+            rows: [{ id: 1, version: 1, values: { "f-name": "number one" } }],
+            nextCursor: { id: "1", value: "1" },
+            files: { "file-1": "photo.jpg" },
+            relations: { "f-name": { "r-1": "Maya" } },
+          });
+    });
+    await collections.open(D);
+    const before = collections.view()!;
+    await collections.more();
+    const after = collections.view()!;
+    expect(after.rows.map((row) => [row.id, row.values["f-name"]])).toEqual([
+      [1, "number one, newer"],
+      ["1", "string one"],
+    ]);
+    expect(after.files).toBe(before.files);
+    expect(after.relations).toBe(before.relations);
   });
 
   it("keeps an opened record through a refresh whose first page lacks it, and shows why a refresh failed", async () => {

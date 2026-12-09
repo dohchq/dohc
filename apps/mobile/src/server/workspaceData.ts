@@ -27,8 +27,10 @@ import {
   readStream,
   readStreamLanes,
   readThread,
+  type ChatAttachment,
   type ChatGroup,
   type ChatMessage,
+  type ChatReaction,
   type ChatThread,
   type FeedAnswer,
   type FeedChanges,
@@ -37,6 +39,7 @@ import {
   type MissingChat,
   type PageRead,
   type Read,
+  type StreamItem,
   type StreamLanes,
   type WorkspaceFile,
 } from "./workspaceReads";
@@ -113,10 +116,90 @@ export interface View<T> {
   threads?(value: T): readonly string[];
 }
 
+/**
+ * `next`, keeping each item that equals the one with its key before, and `previous` itself when every item does, in
+ * the same order. A read that changed nothing then shows the same value, and one that changed an item shows the rest
+ * as they were.
+ */
+function keep<T>(
+  previous: readonly T[],
+  next: readonly T[],
+  key: (item: T) => string,
+  same: (a: T, b: T) => boolean,
+): readonly T[] {
+  let all = previous.length === next.length;
+  let byKey: Map<string, T> | null = null;
+  const kept = next.map((item, index) => {
+    const at = previous[index];
+    let last: T | undefined = at !== undefined && key(at) === key(item) ? at : undefined;
+    if (last === undefined) {
+      byKey ??= new Map<string, T>(previous.map((each) => [key(each), each] as const));
+      last = byKey.get(key(item));
+    }
+    if (last === undefined || !same(last, item)) {
+      all = false;
+      return item;
+    }
+    if (last !== at) all = false;
+    return last;
+  });
+  return all ? previous : kept;
+}
+
+const sameList = <T>(a: readonly T[], b: readonly T[], same: (x: T, y: T) => boolean) =>
+  a.length === b.length && a.every((item, index) => same(item, b[index]!));
+const equal = <T>(a: T, b: T) => a === b;
+
+const sameFile = (a: WorkspaceFile, b: WorkspaceFile) =>
+  a.path === b.path && a.objectId === b.objectId && a.page === b.page;
+
+const sameAttachment = (a: ChatAttachment, b: ChatAttachment) =>
+  a.objectId === b.objectId && a.pathHint === b.pathHint;
+
+const sameReaction = (a: ChatReaction, b: ChatReaction) =>
+  a.emoji === b.emoji &&
+  a.authorId === b.authorId &&
+  a.authorKind === b.authorKind &&
+  a.authorName === b.authorName &&
+  a.atMs === b.atMs;
+
+const sameMessage = (a: ChatMessage, b: ChatMessage) =>
+  a.id === b.id &&
+  a.threadId === b.threadId &&
+  a.authorKind === b.authorKind &&
+  a.authorName === b.authorName &&
+  a.body === b.body &&
+  a.createdAtMs === b.createdAtMs &&
+  a.parentMessageId === b.parentMessageId &&
+  a.needsDecision === b.needsDecision &&
+  a.decisionState === b.decisionState &&
+  a.chosenOption === b.chosenOption &&
+  a.resolvedByMessageId === b.resolvedByMessageId &&
+  sameList(a.options, b.options, equal) &&
+  sameList(a.optionDetails, b.optionDetails, equal) &&
+  sameList(a.attachments, b.attachments, sameAttachment) &&
+  sameList(a.reactions, b.reactions, sameReaction);
+
+const sameItem = (a: StreamItem, b: StreamItem) =>
+  a.lane === b.lane &&
+  a.replyCount === b.replyCount &&
+  a.lastReplyAtMs === b.lastReplyAtMs &&
+  (a.message === b.message || sameMessage(a.message, b.message));
+
+const samePosition = (a: GroupStream["readPosition"], b: GroupStream["readPosition"]) =>
+  a === b ||
+  (a !== null &&
+    b !== null &&
+    a.createdAtMs === b.createdAtMs &&
+    a.lane === b.lane &&
+    a.id === b.id);
+
 export const views = {
   files: {
     id: "files",
     read: readFiles,
+    carry: (previous, next) =>
+      previous === null ? next : keep(previous, next, (file) => file.path, sameFile),
     affectedBy: (changes) => changes.files !== undefined,
   } satisfies View<readonly WorkspaceFile[]>,
   chats: {
@@ -152,6 +235,17 @@ export const views = {
     return {
       id: `stream:${groupId}`,
       read: (client, workspaceId, signal) => readStream(client, workspaceId, groupId, signal),
+      carry(previous, next) {
+        if (next.kind === "missing") return previous?.kind === "missing" ? previous : next;
+        if (previous?.kind !== "stream") return next;
+        const items = keep(previous.items, next.items, (item) => item.message.id, sameItem);
+        return items === previous.items &&
+          previous.name === next.name &&
+          previous.groupKind === next.groupKind &&
+          samePosition(previous.readPosition, next.readPosition)
+          ? previous
+          : { ...next, items };
+      },
       messages: (value) => (value.kind === "stream" ? value.items.map((item) => item.message) : []),
       affectedBy(changes, known, value) {
         if (changes.chats === undefined) return false;
@@ -192,6 +286,17 @@ export const views = {
     return {
       id: `thread:${threadId}`,
       read: (client, workspaceId, signal) => readThread(client, workspaceId, threadId, signal),
+      carry(previous, next) {
+        if (next.kind === "missing") return previous?.kind === "missing" ? previous : next;
+        if (previous?.kind !== "thread") return next;
+        const messages = keep(previous.messages, next.messages, (each) => each.id, sameMessage);
+        return messages === previous.messages &&
+          previous.id === next.id &&
+          previous.title === next.title &&
+          previous.access === next.access
+          ? previous
+          : { ...next, messages };
+      },
       messages: (value) => (value.kind === "thread" ? value.messages : []),
       affectedBy: (changes, _known, value) =>
         (changes.chats !== undefined &&
@@ -710,6 +815,10 @@ interface Entry {
   hydrating?: boolean;
   ahead?: { promote(): boolean } | null;
   readonly reads: ReturnType<typeof requestGenerations>;
+  /** The latest read is one for changes, still on its way. */
+  feeding?: Promise<unknown> | null;
+  /** A change came while `feeding` was on its way: it reads again once that settles. */
+  feedAgain?: boolean;
 }
 
 export function createWorkspaceData(options: {
@@ -1024,6 +1133,11 @@ export function createWorkspaceData(options: {
   ): Promise<unknown> {
     if (target.view.ownerOnly && role !== "owner") return Promise.resolve();
     target.ahead = null;
+    if (typeof by === "string") {
+      // A screen's read starts after every change reported so far, so it answers them all.
+      target.feeding = null;
+      target.feedAgain = false;
+    }
     const request = target.reads.next();
     const seen = responses;
     const from = cursor;
@@ -1285,8 +1399,42 @@ export function createWorkspaceData(options: {
   /** Drops the answer of a read in flight for a view no screen has open: it may predate the change. */
   function forget(target: Entry) {
     target.ahead = null;
+    target.feeding = null;
+    target.feedAgain = false;
     target.reads.next();
     if (target.state.loading) set(target, { ...target.state, loading: false });
+  }
+
+  function markStale(target: Entry) {
+    target.stale = true;
+    if (cache.markStale) cache.markStale(scope, target.view.id);
+    else {
+      const cached = cache.get(scope, target.view.id);
+      if (cached) cache.set(scope, { ...cached, stale: true });
+    }
+  }
+
+  /**
+   * Reads an open view again for a change. While one such read is on its way, later changes wait for it and then take
+   * one more read, which starts after them all; it never aborts the one on its way, so a steady run of changes still
+   * lands reads. `now`, as for `replace`, reads at once in its place. A screen's read in between answers them instead.
+   */
+  function reread(target: Entry, now = false) {
+    if (target.feeding && !now) {
+      target.feedAgain = true;
+      return;
+    }
+    const own = read(target, "feed");
+    target.feeding = own;
+    void own.finally(() => {
+      if (target.feeding !== own) return;
+      target.feeding = null;
+      if (!target.feedAgain) return;
+      target.feedAgain = false;
+      if (!live()) return;
+      if (target.listeners.size > 0) reread(target);
+      else markStale(target);
+    });
   }
 
   function apply(answer: FeedAnswer) {
@@ -1304,7 +1452,7 @@ export function createWorkspaceData(options: {
             problem: null,
             failures: target.state.failures,
           });
-          void read(target, "feed");
+          reread(target, true);
           continue;
         }
         target.onDisk = false;
@@ -1329,16 +1477,11 @@ export function createWorkspaceData(options: {
           target.view.id.startsWith("thread:"));
       if (!affected) continue;
       if (target.listeners.size > 0) {
-        void read(target, "feed");
+        reread(target);
         continue;
       }
       forget(target);
-      target.stale = true;
-      if (cache.markStale) cache.markStale(scope, target.view.id);
-      else {
-        const cached = cache.get(scope, target.view.id);
-        if (cached) cache.set(scope, { ...cached, stale: true });
-      }
+      markStale(target);
     }
   }
 

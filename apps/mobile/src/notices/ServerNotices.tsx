@@ -3,7 +3,14 @@ import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import type { LegendListRef, OnViewableItemsChangedInfo } from "@legendapp/list/react-native";
 import { Stack, useIsFocused, useScrollToTop } from "expo-router";
 import { Check } from "../icons";
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { SettingsButton } from "../account/SettingsButton";
@@ -15,6 +22,7 @@ import { useServerUnreachable } from "../workspace/serverUnreachable";
 import { NoticeRow } from "./NoticeRow";
 import { OfflineBand } from "./OfflineBand";
 import { useNotices } from "./NoticesState";
+import type { NoticeRecord } from "../server/notices";
 import { noticePages, type PhoneNotice } from "./phoneNotice";
 import { freeAnswer, useAnswerReveal } from "./useAnswerReveal";
 
@@ -43,13 +51,15 @@ export function ServerNotices() {
     return () => see(null);
   }, [focused, see]);
   const { data, notices: records, workspaces } = useAccount();
+  // Keyed on the server's records, not the rows, so a wake, a read or an answer changing a row scans nothing again.
+  const relayNotices = useSyncExternalStore(
+    records?.subscribe ?? noSubscribe,
+    useCallback(() => records?.state().notices ?? NO_RECORDS, [records]),
+  );
   useEffect(() => {
-    if (focused && data && records)
-      data.prefetchPages(
-        noticePages(records.state().notices, workspaces, data.workspaceId),
-        "notices",
-      );
-  }, [focused, data, records, workspaces, notices]);
+    if (focused && data)
+      data.prefetchPages(noticePages(relayNotices, workspaces, data.workspaceId), "notices");
+  }, [focused, data, relayNotices, workspaces]);
   const onViewableItemsChanged = useCallback(
     ({ viewableItems }: OnViewableItemsChangedInfo<PhoneNotice>) => {
       onScreen.current = viewableItems.map(({ item }) => item.id);
@@ -138,6 +148,9 @@ export function ServerNotices() {
     </>
   );
 }
+
+const NO_RECORDS: readonly NoticeRecord[] = [];
+const noSubscribe = () => () => undefined;
 
 // As the sample's empty Notices: iOS's empty-content proportions, a little under the middle of the screen.
 const styles = StyleSheet.create({

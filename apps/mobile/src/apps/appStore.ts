@@ -165,6 +165,24 @@ export interface AppsState {
 
 type RevokedApp = Pick<PhoneApp, "publicationId" | "appRoot" | "member">;
 
+const sameApp = (a: PhoneApp, b: PhoneApp) =>
+  a.publicationId === b.publicationId &&
+  a.authorityRevision === b.authorityRevision &&
+  a.appRoot === b.appRoot &&
+  a.sourceRevision === b.sourceRevision &&
+  a.approved === b.approved &&
+  a.audience === b.audience &&
+  a.createdAtMs === b.createdAtMs &&
+  (a.member === b.member ||
+    (a.member !== null &&
+      b.member !== null &&
+      a.member.name === b.member.name &&
+      a.member.author === b.member.author &&
+      a.member.consent === b.member.consent));
+
+const sameList = <T>(a: readonly T[], b: readonly T[], same: (x: T, y: T) => boolean) =>
+  a.length === b.length && a.every((item, index) => same(item, b[index]!));
+
 export interface WorkspaceApps {
   readonly workspaceId: string;
   /** Reads for this store's sign-in and workspace. They end when it stops. */
@@ -302,9 +320,18 @@ export function createWorkspaceApps(options: {
       ([{ apps, unsent }]) => {
         if (reads.isLatest(request)) reading = null;
         if (!lands()) return;
-        saved.save(apps);
+        // A server read that answers what the store already shows, as the running app's 15 s check mostly does,
+        // neither saves nor tells anyone. The first server read always lands, since the list may be the cache's.
+        const unchanged =
+          state.serverReads > 0 &&
+          state.problem === null &&
+          state.apps !== null &&
+          sameList(state.apps, apps, sameApp) &&
+          sameList(state.unsent, unsent, (a, b) => a === b);
+        if (!unchanged) saved.save(apps);
         const byId = new Map(apps.map((entry) => [entry.publicationId, entry]));
         const priorById = new Map(state.apps?.map((entry) => [entry.publicationId, entry]) ?? []);
+        let dropped = false;
         for (const id of new Set([...reviews.keys(), ...reviewReads.keys()])) {
           const entry = byId.get(id);
           const cached = reviews.get(id);
@@ -317,8 +344,10 @@ export function createWorkspaceApps(options: {
             entry.authorityRevision !== baseline.authorityRevision ||
             entry.approved !== baseline.approved ||
             entry.member?.consent !== baseline.member?.consent
-          )
+          ) {
             dropReview(id);
+            dropped = true;
+          }
         }
         const running = runner.state();
         const listed = apps.find((app) => app.publicationId === running?.publicationId);
@@ -330,6 +359,7 @@ export function createWorkspaceApps(options: {
         if (running && mine()(running) && (listed ? !listed.approved : !replaced))
           runner.end((scope) => scope === running);
         lastFreshAt = Date.now();
+        if (unchanged && !dropped) return;
         set({
           apps,
           unsent,

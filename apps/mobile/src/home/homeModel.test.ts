@@ -3,8 +3,10 @@ import { A, B, memberVersion, version } from "../server/testApps";
 import type { WorkspaceFile } from "../server/workspaceReads";
 import {
   appGroups,
+  buildHomeTree,
   currentApp,
   FILES_SHOWN,
+  flattenHomeTree,
   homeRows,
   replacingReview,
   revealedPages,
@@ -65,6 +67,21 @@ describe("Home's rows", () => {
       "Agenda 10",
       "notes",
     ]);
+  });
+
+  it("hand back the same row objects when a folder opens or closes, except the folder's own", () => {
+    const tree = buildHomeTree(files);
+    const closed = flattenHomeTree(tree, new Set()).pages;
+    const opened = flattenHomeTree(tree, new Set(["trip"])).pages;
+    const byKey = new Map(opened.map((row) => [row.key, row]));
+    for (const row of closed) {
+      if (row.key === "folder:trip") expect(byKey.get(row.key)).not.toBe(row);
+      else expect(byKey.get(row.key)).toBe(row);
+    }
+    expect(byKey.get("folder:trip")).toMatchObject({ open: true, depth: 0 });
+    expect(byKey.get("page:trip/days.md")).toMatchObject({ depth: 1 });
+    const reclosed = flattenHomeTree(tree, new Set()).pages;
+    reclosed.forEach((row, index) => expect(row).toBe(closed[index]));
   });
 
   it("leave out a Collection's documents, and list the other files by name", () => {

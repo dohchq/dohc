@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AccountWorkspace } from "../server/api";
 import type { NoticeRecord } from "../server/notices";
 import type { WorkspaceList } from "../server/workspaceList";
-import { noticePages, phoneTarget, presentNotice } from "./phoneNotice";
+import { listedWorkspace, noticePages, phoneTarget, presentNotice } from "./phoneNotice";
 import { noticeDetails, noticeRowAccessibility, swipesUnread } from "./rowAccessibility";
 
 const record: NoticeRecord = {
@@ -64,6 +64,19 @@ describe("where a Notice opens on the phone", () => {
     expect(
       phoneTarget({ ...record, workspaceId: null, recipientShareId: "s1" }, listed([trip])),
     ).toBeNull();
+  });
+
+  it("finds a workspace by its ID in a list it indexes once, the first entry winning as before", () => {
+    const hidden = { ...trip, showOnPhone: false };
+    const other = { ...trip, workspaceId: "w2", name: "Work" };
+    const workspaces = [trip, hidden, other];
+    expect(listedWorkspace(workspaces, "w1")).toBe(trip);
+    expect(listedWorkspace(workspaces, "w2")).toBe(other);
+    expect(listedWorkspace(workspaces, "w3")).toBeUndefined();
+    // A new list is a new index: a workspace it no longer shows isn't found from the old one.
+    expect(listedWorkspace([hidden], "w1")).toBe(hidden);
+    expect(phoneTarget(record, listed([hidden, trip]))).toBeNull();
+    expect(phoneTarget(record, listed(workspaces))).toMatchObject({ kind: "thread" });
   });
 
   it("opens an agent's sign-in in Settings, and nothing for a share or a removed target", () => {

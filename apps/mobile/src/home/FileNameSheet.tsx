@@ -64,6 +64,9 @@ export function useFileLifecycle(workspaceName: string) {
   const mountedRef = useRef(true);
   const focusedRef = useRef(focused);
   focusedRef.current = focused;
+  // Read by the action callbacks, so starting or finishing a delete keeps their identity and every Home row's props.
+  const deletingRef = useRef(deletingPath);
+  deletingRef.current = deletingPath;
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -366,7 +369,7 @@ export function useFileLifecycle(workspaceName: string) {
 
   const confirmDelete = useCallback(
     (target: FileTarget) => {
-      if (!data || deletingPath !== null) return;
+      if (!data || deletingRef.current !== null) return;
       const active = data;
       void confirm({
         title: confirmWords.deleteFilesTitle([target.path]),
@@ -377,7 +380,7 @@ export function useFileLifecycle(workspaceName: string) {
         if (ok && alive(active)) void runDelete(active, target, newFileRequestId());
       });
     },
-    [alive, data, deletingPath, runDelete, workspaceName],
+    [alive, data, runDelete, workspaceName],
   );
 
   const openCreate = useCallback(
@@ -399,7 +402,7 @@ export function useFileLifecycle(workspaceName: string) {
       readonly onRenamed?: (path: string) => void;
       readonly onDeleted?: () => void;
     }) => {
-      if (deletingPath !== null) return;
+      if (deletingRef.current !== null) return;
       void choose({
         title: target.title,
         options: [
@@ -419,7 +422,7 @@ export function useFileLifecycle(workspaceName: string) {
         else if (chosen === 1) confirmDelete({ ...shared, onDone: target.onDeleted });
       });
     },
-    [confirmDelete, deletingPath, openRename],
+    [confirmDelete, openRename],
   );
 
   const sheet = (

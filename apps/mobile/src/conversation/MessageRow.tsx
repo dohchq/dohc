@@ -15,6 +15,7 @@ import {
   type ViewInstance,
 } from "react-native";
 import Animated, {
+  cancelAnimation,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
@@ -41,6 +42,7 @@ import type { Author, LocalMark, Message, Reaction, ReactionMark, Segment } from
 import type { AnswerActions, LocalActions, ReactActions } from "./useOutbox";
 import type { WakeRetry } from "./chatWakeState";
 import { WakeState } from "./WakeState";
+import { useVisible } from "./useVisible";
 import { symbolFallback } from "../symbolFallback";
 import { useLineClamp } from "../textScale";
 import { useBackCloses } from "../backCloses";
@@ -886,13 +888,19 @@ function Words({
   );
 }
 
-// The agent is running: a small dot that breathes, still when Reduce Motion is on.
+// The agent is running: a small dot that breathes, still when Reduce Motion is on, and while its screen is hidden.
 function Working({ label, theme }: { label: string; theme: Theme }) {
   const reduced = useReducedMotion();
+  const visible = useVisible();
   const level = useSharedValue(1);
   useEffect(() => {
-    if (!reduced) level.value = withRepeat(withTiming(0.55, { duration: 1100 }), -1, true);
-  }, [level, reduced]);
+    if (reduced || !visible) return;
+    level.value = withRepeat(withTiming(0.55, { duration: 1100 }), -1, true);
+    return () => {
+      cancelAnimation(level);
+      level.value = 1;
+    };
+  }, [level, reduced, visible]);
   const pulse = useAnimatedStyle(() => ({ opacity: level.value }));
   return (
     <View style={styles.working}>

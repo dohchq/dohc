@@ -3,7 +3,7 @@ import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engin
 import { workspaceNameError } from "@dohc/workspace-contracts/workspace-paths";
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
-import { Directory, File, Paths } from "expo-file-system";
+import { Directory, File, FileMode, Paths } from "expo-file-system";
 import type { Account, AccountState } from "./account";
 import { segment } from "./api";
 import type { ServerClient } from "./client";
@@ -57,6 +57,7 @@ export function classifyFilePreview(name: string, bytes: Uint8Array): FilePrevie
   return { kind: "other" };
 }
 
+/** Bytes in hand as base64. A picked file reads as base64 natively instead; see `pickDocument`. */
 export function encodeBase64(bytes: Uint8Array): string {
   const chunks: string[] = [];
   for (let i = 0; i < bytes.byteLength; i += 0x8000)
@@ -276,7 +277,8 @@ export type PickedDocument =
       readonly ok: true;
       readonly name: string;
       readonly mimeType: string;
-      readonly bytes: Uint8Array;
+      /** The file's bytes as base64, kept by the caller so Try again sends the same bytes. */
+      readonly bytesBase64: string;
     }
   | {
       readonly ok: false;
@@ -285,6 +287,13 @@ export type PickedDocument =
       readonly size: number;
     }
   | { readonly ok: false; readonly reason: "canceled" | "empty" | "unreadable" };
+
+/** Enough leading bytes for every signature `appBackendFileSignatureMatches` checks. */
+const SIGNATURE_BYTES = 16;
+
+/** The byte length a padded base64 string decodes to. */
+export const base64ByteLength = (base64: string): number =>
+  (base64.length / 4) * 3 - (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0);
 
 export async function pickDocument(maxBytes: number): Promise<PickedDocument> {
   let temp: File | null = null;
@@ -299,15 +308,25 @@ export async function pickDocument(maxBytes: number): Promise<PickedDocument> {
     const knownSize = typeof asset.size === "number" ? asset.size : temp.size;
     if (typeof knownSize === "number" && knownSize > maxBytes)
       return { ok: false, reason: "too-large", name: asset.name || "file", size: knownSize };
-    const bytes = await temp.bytes();
-    if (bytes.byteLength === 0) return { ok: false, reason: "empty" };
-    if (bytes.byteLength > maxBytes)
-      return { ok: false, reason: "too-large", name: asset.name || "file", size: bytes.byteLength };
+    // Only the first bytes decide the content type, and the native side encodes the rest, so a 20 MB file never
+    // passes through a JS-thread loop.
+    const handle = temp.open(FileMode.ReadOnly);
+    let header: Uint8Array;
+    try {
+      header = await handle.readBytes(SIGNATURE_BYTES);
+    } finally {
+      handle.close();
+    }
+    const bytesBase64 = await temp.base64();
+    const size = base64ByteLength(bytesBase64);
+    if (size === 0) return { ok: false, reason: "empty" };
+    if (size > maxBytes)
+      return { ok: false, reason: "too-large", name: asset.name || "file", size };
     return {
       ok: true,
       name: asset.name || "file",
-      mimeType: safeUploadContentType(asset.mimeType, bytes),
-      bytes,
+      mimeType: safeUploadContentType(asset.mimeType, header),
+      bytesBase64,
     };
   } catch {
     return { ok: false, reason: "unreadable" };

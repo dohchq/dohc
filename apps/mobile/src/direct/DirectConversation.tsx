@@ -22,8 +22,16 @@ import { File } from "expo-file-system";
 import { Stack, useLocalSearchParams } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { ArrowUp, Ban, Ellipsis, Plus } from "../icons";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type LayoutChangeEvent,
+} from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useDirectState, useSignIn } from "../account/AccountProvider";
@@ -77,6 +85,9 @@ import { useFailureReport } from "../workspace/useView";
 
 const param = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 const ON_SCREEN: ViewabilityConfig = { viewAreaCoveragePercentThreshold: 1 };
+const keyOf = (item: ConversationItem) => item.key;
+const typeOf = (item: ConversationItem) => item.type;
+type Drafts = ReturnType<typeof useAccount>["drafts"];
 
 type HistoryState =
   | { readonly status: "loading" }
@@ -122,7 +133,6 @@ export function DirectConversationScreen() {
   const { direct, state: directState } = useDirectState();
   const signIn = useSignIn();
   const theme = useTheme();
-  const insets = useSafeAreaInsets();
   const visible = useVisible();
   const unreachable = useServerUnreachable() !== null;
   const showToast = useShowToast();
@@ -170,7 +180,9 @@ export function DirectConversationScreen() {
     readonly before: number;
     readonly text: string;
   } | null>(null);
-  const [onScreen, setOnScreen] = useState<ReadonlySet<string>>(() => new Set());
+  // Every message that has been on screen. Kept out of state, so scrolling draws nothing until the read mark moves.
+  const onScreenRef = useRef(new Set<string>());
+  const [readThrough, setReadThrough] = useState(0);
   const promotedIdRef = useRef<string | null>(null);
   const newestReq = useRef(0);
   const olderReq = useRef(0);
@@ -191,7 +203,8 @@ export function DirectConversationScreen() {
       promotedIdRef.current = null;
       return;
     }
-    setOnScreen(new Set());
+    onScreenRef.current = new Set();
+    setReadThrough(0);
     setNeedsReload(false);
     setHistoryProblem(null);
     setOlderError(null);
@@ -357,8 +370,18 @@ export function DirectConversationScreen() {
     load,
   ]);
 
-  const readThrough =
-    history.status === "ready" ? visibleDirectReadSeq(history.messages, onScreen, visible) : 0;
+  const messages = history.status === "ready" ? history.messages : null;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const updateReadThrough = useCallback(() => {
+    const shown = historyRef.current;
+    setReadThrough(
+      shown.status === "ready"
+        ? visibleDirectReadSeq(shown.messages, onScreenRef.current, visibleRef.current)
+        : 0,
+    );
+  }, []);
+  useEffect(() => updateReadThrough(), [messages, visible, updateReadThrough]);
   useEffect(() => {
     if (direct && activeId && conversation && conversation.unread > 0 && readThrough > 0)
       direct.markRead(activeId, readThrough);
@@ -366,35 +389,39 @@ export function DirectConversationScreen() {
 
   const onViewableItemsChanged = useCallback(
     ({ viewableItems }: OnViewableItemsChangedInfo<ConversationItem>) => {
-      const ids = viewableItems.flatMap(({ item }) =>
-        item.type === "message" ? [item.message.id] : [],
-      );
-      if (ids.length === 0) return;
-      setOnScreen((known) =>
-        ids.every((id) => known.has(id)) ? known : new Set([...known, ...ids]),
-      );
+      const known = onScreenRef.current;
+      let added = false;
+      for (const { item } of viewableItems) {
+        if (item.type !== "message" || known.has(item.message.id)) continue;
+        known.add(item.message.id);
+        added = true;
+      }
+      if (added) updateReadThrough();
     },
-    [],
+    [updateReadThrough],
   );
 
   const messageById = useMemo(
-    () =>
-      new Map(
-        history.status === "ready"
-          ? history.messages.map((message) => [message.messageId, message] as const)
-          : [],
-      ),
-    [history],
+    () => new Map((messages ?? []).map((message) => [message.messageId, message] as const)),
+    [messages],
   );
+  // Each message keeps its drawn object while the page keeps it, so its row doesn't draw again.
+  const drawn = useMemo(() => new WeakMap<DirectMessage, Message>(), [signIn.userId]);
   const items = useMemo(
     () =>
-      history.status === "ready"
+      messages
         ? conversationItems(
-            history.messages.map((m) => toMessage(m, signIn.userId)),
+            messages.map((m) => {
+              const kept = drawn.get(m);
+              if (kept) return kept;
+              const made = toMessage(m, signIn.userId);
+              drawn.set(m, made);
+              return made;
+            }),
             Date.now(),
           )
         : [],
-    [history, signIn.userId],
+    [messages, drawn, signIn.userId],
   );
 
   const retryKey =
@@ -413,24 +440,6 @@ export function DirectConversationScreen() {
   const draftKey = retryKey
     ? JSON.stringify(["direct", signIn.origin, signIn.userId, retryKey])
     : null;
-  const draftRef = useRef("");
-  const [draft, setDraftState] = useState("");
-  const setDraft = useCallback((next: string) => {
-    draftRef.current = next;
-    setDraftState(next);
-  }, []);
-  useEffect(() => {
-    if (!draftKey) {
-      setDraft("");
-      return;
-    }
-    const epoch = drafts.epoch;
-    setDraft(drafts.take(draftKey));
-    return () => {
-      if (draftRef.current !== "") drafts.set(draftKey, draftRef.current, epoch);
-    };
-  }, [drafts, draftKey, setDraft]);
-
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<{
     readonly text: string;
@@ -438,6 +447,7 @@ export function DirectConversationScreen() {
   } | null>(null);
   const [composerHeight, setComposerHeight] = useState(64);
   const [blocking, setBlocking] = useState(false);
+  const clearSendError = useCallback(() => setSendError(null), []);
 
   const pickAttachments = useCallback(() => {
     if (!phoneWrites || !direct || blocked || sending) return;
@@ -565,119 +575,121 @@ export function DirectConversationScreen() {
     [direct, activeId, signIn, load, showToast, server],
   );
 
-  const submit = useCallback(async () => {
-    const body = draft.trim();
-    const attachments = staging.list();
-    const attachmentIds = attachments.map((entry) => entry.attachmentId);
-    if (
-      !phoneWrites ||
-      !direct ||
-      (!body && attachmentIds.length === 0) ||
-      !retryKey ||
-      sending ||
-      uploading > 0 ||
-      blocked
-    )
-      return;
-    if (new TextEncoder().encode(body).length > DIRECT_MESSAGE_BODY_MAX_BYTES)
-      return setSendError({ text: "Message is too long.", retryable: false });
-    const target = activeId
-      ? { conversationId: activeId }
-      : initialPick
-        ? { person: initialPick }
-        : null;
-    if (!target) return;
-    const messageId = direct.messageIdFor(retryKey, body, attachmentIds);
-    const sentDraftKey = draftKey;
-    const finishSend = staging.beginSend(attachmentIds);
-    setSending(true);
-    setSendError(null);
-    try {
-      const result = await direct.sendMessage({
-        ...target,
-        messageId,
-        body,
-        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-      });
-      if (!signIn.isCurrent()) {
-        finishSend({ committed: true });
+  // Takes the composer's text, and clears its field only once the message is sent.
+  const submit = useCallback(
+    async (text: string, clear: () => void) => {
+      const body = text.trim();
+      const attachments = staging.list();
+      const attachmentIds = attachments.map((entry) => entry.attachmentId);
+      if (
+        !phoneWrites ||
+        !direct ||
+        (!body && attachmentIds.length === 0) ||
+        !retryKey ||
+        sending ||
+        uploading > 0 ||
+        blocked
+      )
         return;
-      }
-      direct.sent(retryKey, messageId);
-      if (sentDraftKey && !mountedRef.current) drafts.take(sentDraftKey);
-      setDraft("");
-      setStaged(finishSend({ committed: true }));
-      haptics.landed();
-      const mine: DirectMessage = {
-        seq: result.seq,
-        messageId,
-        authorId: signIn.userId,
-        authorName: null,
-        body: body || directAttachmentSummary(attachments),
-        createdAtMs: Date.now(),
-        ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
-      };
-      direct.recordSentMessage(result.conversationId, mine);
-      if (!activeId) {
-        promotedIdRef.current = result.conversationId;
-        setActiveId(result.conversationId);
-      }
-      setHistory((cur) => {
-        const prev = cur.status === "ready" ? cur : null;
-        return {
-          status: "ready",
-          messages: mergeDirectPage(prev?.messages ?? [], { messages: [mine] }, false),
-          more: prev?.more ?? false,
-          olderLoading: prev?.olderLoading ?? false,
-        };
-      });
-      requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
-    } catch (error) {
-      if (!signIn.isCurrent()) {
-        finishSend({ committed: false, definitiveFailure: false });
-        return;
-      }
-      const code = error instanceof ServerError ? error.code : null;
-      const problem = shownProblem(error);
-      const definitiveFailure =
-        code === "direct_blocked" || code === "direct_limit_reached" || problem === "refused";
-      finishSend({
-        committed: false,
-        definitiveFailure,
-        deleteStaged: (id) => direct.deleteStagedAttachment(id),
-      });
-      if (code === "direct_blocked")
-        setSendError({ text: `You can't send messages to ${name}.`, retryable: false });
-      else if (code === "direct_limit_reached")
-        setSendError({ text: "Direct message storage limit reached.", retryable: false });
-      else {
-        setSendError({
-          text: problem
-            ? accountWords.problem(problem, server)
-            : "dohc could not send your message.",
-          retryable: problem !== "refused",
+      if (new TextEncoder().encode(body).length > DIRECT_MESSAGE_BODY_MAX_BYTES)
+        return setSendError({ text: "Message is too long.", retryable: false });
+      const target = activeId
+        ? { conversationId: activeId }
+        : initialPick
+          ? { person: initialPick }
+          : null;
+      if (!target) return;
+      const messageId = direct.messageIdFor(retryKey, body, attachmentIds);
+      const sentDraftKey = draftKey;
+      const finishSend = staging.beginSend(attachmentIds);
+      setSending(true);
+      setSendError(null);
+      try {
+        const result = await direct.sendMessage({
+          ...target,
+          messageId,
+          body,
+          ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
         });
+        if (!signIn.isCurrent()) {
+          finishSend({ committed: true });
+          return;
+        }
+        direct.sent(retryKey, messageId);
+        if (sentDraftKey && !mountedRef.current) drafts.take(sentDraftKey);
+        clear();
+        setStaged(finishSend({ committed: true }));
+        haptics.landed();
+        const mine: DirectMessage = {
+          seq: result.seq,
+          messageId,
+          authorId: signIn.userId,
+          authorName: null,
+          body: body || directAttachmentSummary(attachments),
+          createdAtMs: Date.now(),
+          ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
+        };
+        direct.recordSentMessage(result.conversationId, mine);
+        if (!activeId) {
+          promotedIdRef.current = result.conversationId;
+          setActiveId(result.conversationId);
+        }
+        setHistory((cur) => {
+          const prev = cur.status === "ready" ? cur : null;
+          return {
+            status: "ready",
+            messages: mergeDirectPage(prev?.messages ?? [], { messages: [mine] }, false),
+            more: prev?.more ?? false,
+            olderLoading: prev?.olderLoading ?? false,
+          };
+        });
+        requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
+      } catch (error) {
+        if (!signIn.isCurrent()) {
+          finishSend({ committed: false, definitiveFailure: false });
+          return;
+        }
+        const code = error instanceof ServerError ? error.code : null;
+        const problem = shownProblem(error);
+        const definitiveFailure =
+          code === "direct_blocked" || code === "direct_limit_reached" || problem === "refused";
+        finishSend({
+          committed: false,
+          definitiveFailure,
+          deleteStaged: (id) => direct.deleteStagedAttachment(id),
+        });
+        if (code === "direct_blocked")
+          setSendError({ text: `You can't send messages to ${name}.`, retryable: false });
+        else if (code === "direct_limit_reached")
+          setSendError({ text: "Direct message storage limit reached.", retryable: false });
+        else {
+          setSendError({
+            text: problem
+              ? accountWords.problem(problem, server)
+              : "dohc could not send your message.",
+            retryable: problem !== "refused",
+          });
+        }
+      } finally {
+        setSending(false);
       }
-    } finally {
-      setSending(false);
-    }
-  }, [
-    draft,
-    direct,
-    retryKey,
-    draftKey,
-    drafts,
-    setDraft,
-    sending,
-    uploading,
-    blocked,
-    activeId,
-    initialPick,
-    signIn,
-    name,
-    server,
-    staging,
-  ]);
+    },
+    [
+      direct,
+      retryKey,
+      draftKey,
+      drafts,
+      sending,
+      uploading,
+      blocked,
+      activeId,
+      initialPick,
+      signIn,
+      name,
+      server,
+      staging,
+    ],
+  );
 
   const toggleBlock = useCallback(
     async (nextBlocked: boolean) => {
@@ -711,50 +723,115 @@ export function DirectConversationScreen() {
     if (picked === 0) void toggleBlock(!blocked);
   }, [activeId, name, blocked, toggleBlock]);
 
+  const unblock = useCallback(() => void toggleBlock(false), [toggleBlock]);
+  // The header's button keeps one function, so the header isn't set again while the menu's choices change.
+  const openMenuRef = useRef(openMenu);
+  openMenuRef.current = openMenu;
+  const pressMenu = useCallback(() => void openMenuRef.current(), []);
+
   const retryAll = useCallback(() => {
     direct?.retry();
     void load();
   }, [direct, load]);
+  const reload = useCallback(() => void load(), [load]);
 
   const showFooter = phoneWrites || blocked;
   const List = phoneWrites ? KeyboardAwareLegendList : LegendList;
-  const canSend =
-    phoneWrites &&
-    (draft.trim().length > 0 || staged.length > 0) &&
-    !sending &&
-    uploading === 0 &&
-    !blocked &&
-    retryKey !== null;
+  const ready = phoneWrites && !sending && uploading === 0 && !blocked && retryKey !== null;
   const activeProblem = directState.problem ?? historyProblem;
   const showProblemBar = history.status === "ready" && activeProblem !== null && !unreachable;
 
+  const menu = Platform.OS === "android" && phoneWrites && activeId !== null;
+  const screenOptions = useMemo(
+    () => ({
+      title: name,
+      headerRight: menu
+        ? () => <HeaderButton label="Conversation options" icon={Ellipsis} onPress={pressMenu} />
+        : undefined,
+    }),
+    [name, menu, pressMenu],
+  );
+  const attachmentError = useCallback(
+    (title: string) => showToast({ tone: "failure", title }),
+    [showToast],
+  );
+  const renderItem = useCallback(
+    ({ item }: { item: ConversationItem }) => {
+      if (item.type === "day") {
+        return (
+          <View style={styles.dayRow}>
+            <Text style={[styles.day, { color: theme.muted, backgroundColor: theme.panel2 }]}>
+              {item.label}
+            </Text>
+          </View>
+        );
+      }
+      const raw = messageById.get(item.message.id);
+      return (
+        <MessageRow
+          message={item.message}
+          continued={item.continued}
+          afterExtras={item.afterExtras}
+          footer={
+            direct && activeId && raw?.attachments?.length ? (
+              <DirectMessageAttachments
+                direct={direct}
+                signIn={signIn}
+                conversationId={activeId}
+                attachments={raw.attachments}
+                canDelete={phoneWrites && raw.authorId === signIn.userId}
+                onDelete={deleteAttachment}
+                onError={attachmentError}
+              />
+            ) : undefined
+          }
+        />
+      );
+    },
+    [theme, messageById, direct, activeId, signIn, deleteAttachment, attachmentError],
+  );
+  const more = history.status === "ready" && history.more;
+  const olderLoading = history.status === "ready" && history.olderLoading;
+  const oldestSeq = messages?.[0]?.seq;
+  const listHeader = useMemo(
+    () =>
+      olderError ? (
+        <View style={styles.olderProblem}>
+          <ProblemLine text={olderError.text} onRetry={() => void load(olderError.before)} />
+        </View>
+      ) : more ? (
+        <View style={styles.olderWrap}>
+          <ActionPill
+            label={olderLoading ? "Loading…" : "Show earlier messages"}
+            disabled={olderLoading}
+            onPress={() => void load(oldestSeq)}
+          />
+        </View>
+      ) : null,
+    [olderError, more, olderLoading, oldestSeq, load],
+  );
+  const listEmpty = useMemo(
+    () => <EmptyLine text={`This is the start of your conversation with ${name}.`} />,
+    [name],
+  );
+  const contentContainerStyle = useMemo(
+    () => ({ paddingBottom: showFooter ? composerHeight + 16 : 24 }),
+    [showFooter, composerHeight],
+  );
+
   return (
     <View style={[styles.screen, { backgroundColor: theme.bg }]}>
-      <Stack.Screen
-        options={{
-          title: name,
-          headerRight:
-            Platform.OS === "android" && phoneWrites && activeId
-              ? () => (
-                  <HeaderButton
-                    label="Conversation options"
-                    icon={Ellipsis}
-                    onPress={() => void openMenu()}
-                  />
-                )
-              : undefined,
-        }}
-      />
+      <Stack.Screen options={screenOptions} />
       {Platform.OS === "ios" && phoneWrites && activeId ? (
         <Stack.Toolbar placement="right">
           <Stack.Toolbar.Button
             icon="ellipsis.circle"
             accessibilityLabel="Conversation options"
-            onPress={() => void openMenu()}
+            onPress={pressMenu}
           />
         </Stack.Toolbar>
       ) : null}
-      <OfflineBand onRetry={() => void load()} />
+      <OfflineBand onRetry={reload} />
       {showProblemBar ? (
         <View style={[styles.problem, { borderBottomColor: theme.line }]}>
           <ProblemLine text={accountWords.problem(activeProblem, server)} onRetry={retryAll} />
@@ -772,8 +849,8 @@ export function DirectConversationScreen() {
         <List
           ref={listRef}
           data={items}
-          keyExtractor={(item) => item.key}
-          getItemType={(item) => item.type}
+          keyExtractor={keyOf}
+          getItemType={typeOf}
           estimatedItemSize={64}
           alignItemsAtEnd
           initialScrollAtEnd
@@ -783,178 +860,215 @@ export function DirectConversationScreen() {
           viewabilityConfig={ON_SCREEN}
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ paddingBottom: showFooter ? composerHeight + 16 : 24 }}
-          ListHeaderComponent={
-            olderError ? (
-              <View style={styles.olderProblem}>
-                <ProblemLine text={olderError.text} onRetry={() => void load(olderError.before)} />
-              </View>
-            ) : history.more ? (
-              <View style={styles.olderWrap}>
-                <ActionPill
-                  label={history.olderLoading ? "Loading…" : "Show earlier messages"}
-                  disabled={history.olderLoading}
-                  onPress={() => void load(history.messages[0]?.seq)}
-                />
-              </View>
-            ) : null
-          }
-          ListEmptyComponent={
-            <EmptyLine text={`This is the start of your conversation with ${name}.`} />
-          }
-          renderItem={({ item }) => {
-            if (item.type === "day") {
-              return (
-                <View style={styles.dayRow}>
-                  <Text style={[styles.day, { color: theme.muted, backgroundColor: theme.panel2 }]}>
-                    {item.label}
-                  </Text>
-                </View>
-              );
-            }
-            const raw = messageById.get(item.message.id);
-            return (
-              <MessageRow
-                message={item.message}
-                continued={item.continued}
-                afterExtras={item.afterExtras}
-                footer={
-                  direct && activeId && raw?.attachments?.length ? (
-                    <DirectMessageAttachments
-                      direct={direct}
-                      signIn={signIn}
-                      conversationId={activeId}
-                      attachments={raw.attachments}
-                      canDelete={phoneWrites && raw.authorId === signIn.userId}
-                      onDelete={deleteAttachment}
-                      onError={(title) => showToast({ tone: "failure", title })}
-                    />
-                  ) : undefined
-                }
-              />
-            );
-          }}
+          contentContainerStyle={contentContainerStyle}
+          ListHeaderComponent={listHeader}
+          ListEmptyComponent={listEmpty}
+          renderItem={renderItem}
         />
       )}
       {showFooter ? (
-        <KeyboardStickyView offset={dockOffset(insets.bottom)} style={styles.sticky}>
-          <View
-            onLayout={(e) => setComposerHeight(e.nativeEvent.layout.height)}
-            style={[
-              styles.bar,
-              {
-                paddingBottom: Math.max(insets.bottom - 4 + (Platform.OS === "android" ? 8 : 0), 8),
-                backgroundColor: theme.bg,
-                borderTopColor: theme.line,
-              },
-            ]}
-          >
-            {blocked ? (
-              <View style={styles.blockedRow}>
-                <Ban size={16} color={theme.muted} strokeWidth={2} />
-                <Text style={[styles.blockedText, { color: theme.muted }]}>
-                  {`You blocked ${name}. They can't message you.`}
-                </Text>
-                {phoneWrites && activeId ? (
-                  <ActionPill
-                    label="Unblock"
-                    disabled={blocking}
-                    onPress={() => void toggleBlock(false)}
-                  />
-                ) : null}
-              </View>
-            ) : (
-              <>
-                {sendError ? (
-                  sendError.retryable ? (
-                    <ProblemLine text={sendError.text} onRetry={() => void submit()} />
-                  ) : (
-                    <Text
-                      style={[styles.errorText, { color: theme.danger }]}
-                      accessibilityRole="alert"
-                    >
-                      {sendError.text}
-                    </Text>
-                  )
-                ) : null}
-                <DirectStagedStrip
-                  attachments={staged}
-                  disabled={sending}
-                  onRemove={removeStaged}
-                />
-                <View style={styles.composerRow}>
-                  <Pressable
-                    disabled={sending || uploading > 0}
-                    accessibilityRole="button"
-                    accessibilityLabel={workspaceWords.addFiles}
-                    onPress={pickAttachments}
-                    android_ripple={ripple(theme, false)}
-                    style={({ pressed }) => [styles.send, pressOpacity(pressed, 0.85)]}
-                  >
-                    <SymbolView
-                      name="plus"
-                      size={18}
-                      weight="semibold"
-                      tintColor={theme.muted}
-                      fallback={<Plus size={20} color={theme.muted} strokeWidth={2.2} />}
-                    />
-                  </Pressable>
-                  <View
-                    style={[
-                      styles.field,
-                      { backgroundColor: theme.field, borderColor: theme.fieldLine },
-                    ]}
-                  >
-                    <TextInput
-                      value={draft}
-                      onChangeText={(text) => {
-                        setDraft(text);
-                        if (sendError) setSendError(null);
-                      }}
-                      placeholder={`Message ${name}`}
-                      placeholderTextColor={theme.subtle}
-                      accessibilityLabel={`Message ${name}`}
-                      multiline
-                      editable={!sending}
-                      style={[styles.input, { color: theme.ink }]}
-                    />
-                  </View>
-                  <Pressable
-                    disabled={!canSend}
-                    accessibilityRole="button"
-                    accessibilityLabel={chatWords.sendMessage}
-                    accessibilityState={{ disabled: !canSend, busy: sending }}
-                    onPress={() => void submit()}
-                    android_ripple={ripple(theme, false, theme.bg)}
-                    style={({ pressed }) => [
-                      styles.send,
-                      canSend && { backgroundColor: theme.accent },
-                      pressOpacity(pressed, 0.85),
-                    ]}
-                  >
-                    <SymbolView
-                      name="arrow.up"
-                      size={18}
-                      weight="bold"
-                      tintColor={canSend ? theme.bg : theme.subtle}
-                      fallback={
-                        <ArrowUp
-                          size={20}
-                          color={canSend ? theme.bg : theme.subtle}
-                          strokeWidth={2.5}
-                        />
-                      }
-                    />
-                  </Pressable>
-                </View>
-              </>
-            )}
-          </View>
-        </KeyboardStickyView>
+        <DirectComposer
+          drafts={drafts}
+          draftKey={draftKey}
+          name={name}
+          blocked={blocked}
+          canUnblock={phoneWrites && activeId !== null}
+          blocking={blocking}
+          onUnblock={unblock}
+          sendError={sendError}
+          onClearSendError={clearSendError}
+          staged={staged}
+          sending={sending}
+          uploading={uploading > 0}
+          ready={ready}
+          onRemoveStaged={removeStaged}
+          onPickAttachments={pickAttachments}
+          onSubmit={submit}
+          onLayoutHeight={setComposerHeight}
+        />
       ) : null}
     </View>
   );
 }
+
+/**
+ * The composer owns the field's text, so typing draws only the composer. Its text comes from the draft store when the
+ * conversation opens, goes back there when it closes, and clears only once a send succeeds.
+ */
+const DirectComposer = memo(function DirectComposer({
+  drafts,
+  draftKey,
+  name,
+  blocked,
+  canUnblock,
+  blocking,
+  onUnblock,
+  sendError,
+  onClearSendError,
+  staged,
+  sending,
+  uploading,
+  ready,
+  onRemoveStaged,
+  onPickAttachments,
+  onSubmit,
+  onLayoutHeight,
+}: {
+  drafts: Drafts;
+  draftKey: string | null;
+  name: string;
+  blocked: boolean;
+  canUnblock: boolean;
+  blocking: boolean;
+  onUnblock(): void;
+  sendError: { readonly text: string; readonly retryable: boolean } | null;
+  onClearSendError(): void;
+  staged: readonly DirectAttachment[];
+  sending: boolean;
+  uploading: boolean;
+  /** Sending is open apart from the field's text: writes on, nothing sending or uploading, not blocked. */
+  ready: boolean;
+  onRemoveStaged(attachmentId: string): void;
+  onPickAttachments(): void;
+  onSubmit(text: string, clear: () => void): Promise<void>;
+  onLayoutHeight(height: number): void;
+}) {
+  const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const draftRef = useRef("");
+  const [draft, setDraftState] = useState("");
+  const setDraft = useCallback((next: string) => {
+    draftRef.current = next;
+    setDraftState(next);
+  }, []);
+  useEffect(() => {
+    if (!draftKey) {
+      setDraft("");
+      return;
+    }
+    const epoch = drafts.epoch;
+    setDraft(drafts.take(draftKey));
+    return () => {
+      if (draftRef.current !== "") drafts.set(draftKey, draftRef.current, epoch);
+    };
+  }, [drafts, draftKey, setDraft]);
+  const clear = useCallback(() => setDraft(""), [setDraft]);
+  const submit = useCallback(() => void onSubmit(draftRef.current, clear), [onSubmit, clear]);
+  const onChangeText = useCallback(
+    (text: string) => {
+      setDraft(text);
+      if (sendError) onClearSendError();
+    },
+    [setDraft, sendError, onClearSendError],
+  );
+  const onLayout = useCallback(
+    (e: LayoutChangeEvent) => onLayoutHeight(e.nativeEvent.layout.height),
+    [onLayoutHeight],
+  );
+  const canSend = ready && (draft.trim().length > 0 || staged.length > 0);
+  return (
+    <KeyboardStickyView offset={dockOffset(insets.bottom)} style={styles.sticky}>
+      <View
+        onLayout={onLayout}
+        style={[
+          styles.bar,
+          {
+            paddingBottom: Math.max(insets.bottom - 4 + (Platform.OS === "android" ? 8 : 0), 8),
+            backgroundColor: theme.bg,
+            borderTopColor: theme.line,
+          },
+        ]}
+      >
+        {blocked ? (
+          <View style={styles.blockedRow}>
+            <Ban size={16} color={theme.muted} strokeWidth={2} />
+            <Text style={[styles.blockedText, { color: theme.muted }]}>
+              {`You blocked ${name}. They can't message you.`}
+            </Text>
+            {canUnblock ? (
+              <ActionPill label="Unblock" disabled={blocking} onPress={onUnblock} />
+            ) : null}
+          </View>
+        ) : (
+          <>
+            {sendError ? (
+              sendError.retryable ? (
+                <ProblemLine text={sendError.text} onRetry={submit} />
+              ) : (
+                <Text style={[styles.errorText, { color: theme.danger }]} accessibilityRole="alert">
+                  {sendError.text}
+                </Text>
+              )
+            ) : null}
+            <DirectStagedStrip attachments={staged} disabled={sending} onRemove={onRemoveStaged} />
+            <View style={styles.composerRow}>
+              <Pressable
+                disabled={sending || uploading}
+                accessibilityRole="button"
+                accessibilityLabel={workspaceWords.addFiles}
+                onPress={onPickAttachments}
+                android_ripple={ripple(theme, false)}
+                style={({ pressed }) => [styles.send, pressOpacity(pressed, 0.85)]}
+              >
+                <SymbolView
+                  name="plus"
+                  size={18}
+                  weight="semibold"
+                  tintColor={theme.muted}
+                  fallback={<Plus size={20} color={theme.muted} strokeWidth={2.2} />}
+                />
+              </Pressable>
+              <View
+                style={[
+                  styles.field,
+                  { backgroundColor: theme.field, borderColor: theme.fieldLine },
+                ]}
+              >
+                <TextInput
+                  value={draft}
+                  onChangeText={onChangeText}
+                  placeholder={`Message ${name}`}
+                  placeholderTextColor={theme.subtle}
+                  accessibilityLabel={`Message ${name}`}
+                  multiline
+                  editable={!sending}
+                  style={[styles.input, { color: theme.ink }]}
+                />
+              </View>
+              <Pressable
+                disabled={!canSend}
+                accessibilityRole="button"
+                accessibilityLabel={chatWords.sendMessage}
+                accessibilityState={{ disabled: !canSend, busy: sending }}
+                onPress={submit}
+                android_ripple={ripple(theme, false, theme.bg)}
+                style={({ pressed }) => [
+                  styles.send,
+                  canSend && { backgroundColor: theme.accent },
+                  pressOpacity(pressed, 0.85),
+                ]}
+              >
+                <SymbolView
+                  name="arrow.up"
+                  size={18}
+                  weight="bold"
+                  tintColor={canSend ? theme.bg : theme.subtle}
+                  fallback={
+                    <ArrowUp
+                      size={20}
+                      color={canSend ? theme.bg : theme.subtle}
+                      strokeWidth={2.5}
+                    />
+                  }
+                />
+              </Pressable>
+            </View>
+          </>
+        )}
+      </View>
+    </KeyboardStickyView>
+  );
+});
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },

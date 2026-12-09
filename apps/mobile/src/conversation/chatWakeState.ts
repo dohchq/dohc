@@ -1,6 +1,11 @@
 import { chatWords } from "@dohc/interface-words/notices";
-import type { PhoneChatWake, PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
+import {
+  PHONE_CONTEXT_MESSAGES_MAX,
+  type PhoneChatWake,
+  type PhoneMentionCandidate,
+} from "@dohc/workspace-contracts/chat-wakes";
 import type { SignIn } from "../server/account";
+import type { ChatMessage, ChatThread, GroupStream } from "../server/workspaceReads";
 import {
   earlierWakeCursor,
   readConversationWakes,
@@ -105,9 +110,49 @@ export interface ChatWakes {
 export const wakeKey = (target: WakeTarget) =>
   target.kind === "stream" ? `stream:${target.groupId}` : `thread:${target.threadId}`;
 
+export type WakeContent = GroupStream | ChatThread | null;
+
+const addPeople = (names: Set<string>, message: ChatMessage) => {
+  if (message.authorKind === "human") names.add(message.authorName);
+  for (const reaction of message.reactions) {
+    if (reaction.authorKind === "human") names.add(reaction.authorName);
+  }
+};
+
 /**
- * A screen's one want of its conversation's wakes. Each `want` takes the new want before it lets the last go, so a new
- * content read of the same conversation reads the wakes again without leaving them unwanted, and a Try again on its
+ * Sorted distinct human authors and reactors in the messages a context read covers, so a new person refreshes
+ * mention candidates even when the thread set and wakes did not change.
+ */
+const peopleIn = (content: WakeContent): string[] => {
+  if (!content) return [];
+  const names = new Set<string>();
+  if (content.kind === "stream") {
+    const start = Math.max(0, content.items.length - PHONE_CONTEXT_MESSAGES_MAX);
+    for (let i = start; i < content.items.length; i += 1) {
+      const item = content.items[i];
+      if (item) addPeople(names, item.message);
+    }
+  } else {
+    const start = Math.max(0, content.messages.length - PHONE_CONTEXT_MESSAGES_MAX);
+    for (let i = start; i < content.messages.length; i += 1) {
+      const message = content.messages[i];
+      if (message) addPeople(names, message);
+    }
+  }
+  return [...names].sort();
+};
+
+/** What a screen wants now: the same conversation, threads and people want nothing new. */
+export const wantKey = (
+  workspaceId: string,
+  target: WakeTarget,
+  threads: ReadonlySet<string>,
+  content: WakeContent,
+) => JSON.stringify([workspaceId, wakeKey(target), [...threads].sort(), peopleIn(content)]);
+
+/**
+ * A screen's one want of its conversation's wakes. Each `want` takes the new want before it lets the last go, so a want
+ * of new threads in the same conversation reads the wakes again without leaving them unwanted, and a Try again on its
  * way survives. `release` lets go, as when the screen hides or closes.
  */
 export function screenWant() {
@@ -395,8 +440,10 @@ export function createChatWakes(options: {
       if (entry.wanted === 0 || entry.cursor === null) continue;
       // `replace` may move the cursor back, past a reset head.
       entry.cursor = answer.replace ? answer.cursor : laterWakeCursor(entry.cursor, answer.cursor);
+      // A stream's read may join a context read already on its way, as its lanes' read after the same message. One
+      // that answers from before the change gives an older wake cursor, so the wait reports the change again.
       if (named === null || [...entry.threads].some((thread) => named.has(thread)))
-        read(workspaceId, entry, true);
+        read(workspaceId, entry);
     }
     hold(workspaceId);
   }

@@ -281,9 +281,18 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   );
   useEffect(() => () => targets?.stop(), [targets]);
   const reads = useSyncExternalStore(targets?.subscribe ?? noSubscribe, targets?.state ?? noReads);
+  // Each record by its row's ID, built once per change of the records, so a row on screen finds its record at once.
+  const recordsById = useMemo(() => {
+    const byId = new Map<string, NoticeRecord>();
+    for (const record of relay.notices) {
+      const id = `relay:${record.noticeId}`;
+      if (!byId.has(id)) byId.set(id, record);
+    }
+    return byId;
+  }, [relay.notices]);
   // The handlers check the latest list and records through these when the person acts.
-  const latest = useRef({ workspaces, records: relay.notices });
-  latest.current = { workspaces, records: relay.notices };
+  const latest = useRef({ workspaces, records: relay.notices, recordsById });
+  latest.current = { workspaces, records: relay.notices, recordsById };
 
   // This phone's answers in the account's outbox, whatever the list shows now.
   const scope = useMemo(() => ({ origin: signIn.origin, accountId: signIn.userId }), [signIn]);
@@ -302,8 +311,8 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
         outbox: phoneWrites ? outbox : null,
         enabled: phoneWrites,
         verify: (noticeId) => {
-          const { workspaces: list, records } = latest.current;
-          const record = records.find((each) => `relay:${each.noticeId}` === noticeId);
+          const { workspaces: list, recordsById: byId } = latest.current;
+          const record = byId.get(noticeId);
           const candidate =
             record && signIn.isCurrent() ? answerCandidate(record, list, phoneWrites) : null;
           return candidate && targets
@@ -533,8 +542,9 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
     const ids = new Set(seen);
     if (visit) ids.add(visit.noticeId);
     const byKey = new Map<string, { readonly target: MessageTarget; readonly read: TargetRead }>();
-    for (const record of relay.notices) {
-      if (!ids.has(`relay:${record.noticeId}`)) continue;
+    for (const id of ids) {
+      const record = recordsById.get(id);
+      if (!record) continue;
       const candidate = answerCandidate(record, workspaces, phoneWrites);
       if (!candidate || !signIn.isCurrent()) continue;
       const read = reads.get(targetKey(candidate));
@@ -542,7 +552,7 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
         byKey.set(targetKey(candidate), { target: candidate, read });
     }
     return byKey;
-  }, [seen, visit, relay.notices, workspaces, reads, signIn]);
+  }, [seen, visit, recordsById, workspaces, reads, signIn]);
   const wanting = useRef(new Map<string, { readonly read: TargetRead; release(): void }>());
   useEffect(() => {
     const held = wanting.current;
@@ -576,18 +586,20 @@ function ServerNoticesState({ children }: { children: ReactNode }) {
   const visible = useRef<readonly string[]>([]);
   const wantVisible = useCallback(() => {
     if (!targets) return;
-    const ids = new Set(visible.current);
-    const { workspaces: list, records } = latest.current;
+    // The open answer's row first, so its read starts ahead of the rows merely on screen.
+    const ids = new Set<string>();
+    const { workspaces: list, recordsById: byId } = latest.current;
     const editing = editor.state();
     if (editing) {
-      const record = records.find((each) => `relay:${each.noticeId}` === editing.noticeId);
+      const record = byId.get(editing.noticeId);
       if (record && answerCandidate(record, list, phoneWrites)) ids.add(editing.noticeId);
       else editor.close(editing.noticeId);
     }
+    for (const id of visible.current) ids.add(id);
     const wanted: MessageTarget[] = [];
-    for (const record of records) {
-      if (!ids.has(`relay:${record.noticeId}`)) continue;
-      const candidate = candidateOf(record, list, phoneWrites);
+    for (const id of ids) {
+      const record = byId.get(id);
+      const candidate = record ? candidateOf(record, list, phoneWrites) : null;
       if (candidate) wanted.push(candidate);
     }
     targets.want(wanted);

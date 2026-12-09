@@ -10,6 +10,7 @@ import {
 } from "@legendapp/list/react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -99,7 +100,7 @@ import {
   segmentWords,
   withLinks,
 } from "./serverMessages";
-import { phoneMentions } from "./mentionDraft";
+import { phoneMentions, type PhoneMention } from "./mentionDraft";
 import type { Message } from "./types";
 import { useChatWakes } from "./useChatWakes";
 import { useVisible } from "./useVisible";
@@ -275,8 +276,14 @@ interface ScreenWrites {
   message?(entry: ChatMessage, base: Message, shown: Shown): Message;
   readonly actions: LocalActions;
   readonly react?: ReactActions;
-  /** The answers its cards offer, given the screen's messages by ID and which of them are posts. */
-  answers?(byId: ReadonlyMap<string, ChatMessage>, posts: ReadonlySet<string>): AnswerActions;
+  /**
+   * The answers its cards offer, given the screen's messages by ID and which of them are posts, each read when an
+   * answer is given, so the actions stay the same object while reads change.
+   */
+  answers?(
+    byId: () => ReadonlyMap<string, ChatMessage>,
+    posts: () => ReadonlySet<string>,
+  ): AnswerActions;
   /** Reply on a message. In a stream, `post` says it's a post, whose thread is its own. */
   reply(message: Message, post: boolean): void;
   /**
@@ -423,6 +430,39 @@ const excerptOf = (message: Message) =>
   message.local?.body ?? message.body.map(segmentWords).join("");
 
 const EMPTY_QUESTIONS: ReadonlySet<string> = new Set();
+const NO_POSTS: ReadonlySet<string> = new Set();
+const noPosts = () => NO_POSTS;
+
+/** The value from an earlier render while `same` says it hasn't changed, so what's made from it isn't made again. */
+function useKept<T>(value: T, same: (kept: T, next: T) => boolean): T {
+  const kept = useRef(value);
+  if (kept.current !== value && !same(kept.current, value)) kept.current = value;
+  return kept.current;
+}
+
+/** The latest value, for a callback that reads it when called rather than being made again for it. */
+function useLatest<T>(value: T): { readonly current: T } {
+  const latest = useRef(value);
+  latest.current = value;
+  return latest;
+}
+
+const sameTitles = (
+  kept: Readonly<Record<string, string>> | undefined,
+  next: Readonly<Record<string, string>> | undefined,
+) => {
+  if (!kept || !next) return kept === next;
+  const keys = Object.keys(next);
+  return (
+    keys.length === Object.keys(kept).length &&
+    keys.every((key) => Object.hasOwn(kept, key) && kept[key] === next[key])
+  );
+};
+
+const sameMentions = (
+  kept: readonly PhoneMentionCandidate[] | undefined,
+  next: readonly PhoneMentionCandidate[] | undefined,
+) => (kept?.length ?? 0) === (next?.length ?? 0) && JSON.stringify(kept) === JSON.stringify(next);
 
 /** The folder an owned chat adds files into, where this phone can write files and the server named one. */
 function useFileFolder(group: { readonly fileFolder?: string } | null | undefined): string | null {
@@ -548,19 +588,24 @@ function WritableStream({
     [state, rowScope, postGroupId, joined, you, shownLane],
   );
   const answers = useCallback(
-    (byId: ReadonlyMap<string, ChatMessage>, posts: ReadonlySet<string>): AnswerActions => ({
+    (
+      byIdNow: () => ReadonlyMap<string, ChatMessage>,
+      postsNow: () => ReadonlySet<string>,
+    ): AnswerActions => ({
       blocked: actions.blocked,
       problems: chooser.problems,
       choose: (entry, option) => {
+        const byId = byIdNow();
         const question = byId.get(entry.id);
         if (!question) return Promise.resolve(false);
-        const how = { post: posts.has(question.id), poll: true };
+        const how = { post: postsNow().has(question.id), poll: true };
         return chooser.choose(answerPlace(question, parentsIn(byId), how), question.id, option);
       },
       answerFreeForm: (entry, body) => {
+        const byId = byIdNow();
         const question = byId.get(entry.id);
         if (!question) return Promise.resolve(false);
-        const how = { post: posts.has(question.id), poll: true };
+        const how = { post: postsNow().has(question.id), poll: true };
         return chooser.answerFreeForm(
           answerPlace(question, parentsIn(byId), how),
           question.id,
@@ -568,19 +613,20 @@ function WritableStream({
         );
       },
       decline: (entry) => {
+        const byId = byIdNow();
         const question = byId.get(entry.id);
         if (!question) return Promise.resolve(false);
-        const how = { post: posts.has(question.id), poll: true };
+        const how = { post: postsNow().has(question.id), poll: true };
         return chooser.decline(answerPlace(question, parentsIn(byId), how), question.id);
       },
       answer: (entry) => {
-        const question = byId.get(entry.id);
+        const question = byIdNow().get(entry.id);
         if (!question) return;
         openThread(
           router,
           workspaceId,
           question.threadId,
-          posts.has(question.id)
+          postsNow().has(question.id)
             ? { answer: question.id }
             : { message: question.id, answer: question.id },
         );
@@ -855,22 +901,25 @@ function WritableThread({
   }, []);
   // A poll's answer waits until the chat list says whether this is a post's thread.
   const answers = useCallback(
-    (byId: ReadonlyMap<string, ChatMessage>): AnswerActions => ({
+    (byIdNow: () => ReadonlyMap<string, ChatMessage>): AnswerActions => ({
       blocked: actions.blocked || post === null,
       problems: chooser.problems,
       choose: (entry, option) => {
+        const byId = byIdNow();
         const asked = byId.get(entry.id);
         if (!asked || post === null) return Promise.resolve(false);
         const how = { post, poll: true };
         return chooser.choose(answerPlace(asked, parentsIn(byId), how), asked.id, option);
       },
       answerFreeForm: (entry, body) => {
+        const byId = byIdNow();
         const asked = byId.get(entry.id);
         if (!asked || post === null) return Promise.resolve(false);
         const how = { post, poll: true };
         return chooser.answerFreeForm(answerPlace(asked, parentsIn(byId), how), asked.id, body);
       },
       decline: (entry) => {
+        const byId = byIdNow();
         const asked = byId.get(entry.id);
         if (!asked || post === null) return Promise.resolve(false);
         const how = { post, poll: true };
@@ -956,6 +1005,8 @@ function WritableThread({
 
 /** A thread takes replies, and never a post. */
 const REPLY_LANES: Lanes = { post: false, send: true };
+/** How long scrolling rests before a thread's read mark follows it. */
+const MARK_SETTLE_MS = 300;
 const EMPTY_MESSAGES: readonly Message[] = [];
 
 /** Loads thread reads only for resolved post polls without a preset choice, so their resolving reply shows on the feed. */
@@ -1079,6 +1130,8 @@ function Stream({
     () => shownById(stream?.items.map((item) => item.message) ?? [], postPollThreads),
     [stream, postPollThreads],
   );
+  // A post keeps its object while its message's does, so its row doesn't draw again.
+  const [postOf] = useState(() => new WeakMap<Message, Message>());
   const bases = useMemo(
     () =>
       items?.map((item) => {
@@ -1090,9 +1143,14 @@ function Stream({
           workspaceMarkFills,
           shown,
         );
-        return item.lane === "posts" ? { ...base, post: true as const } : base;
+        if (item.lane !== "posts") return base;
+        const kept = postOf.get(base);
+        if (kept) return kept;
+        const made = { ...base, post: true as const };
+        postOf.set(base, made);
+        return made;
       }) ?? null,
-    [items, shown],
+    [items, shown, postOf],
   );
   const decorate = writes?.message;
   const decorated = useMemo(
@@ -1105,20 +1163,30 @@ function Stream({
         : bases,
     [bases, items, decorate, shown],
   );
-  const titles = group?.postTitles;
+  // Only this Group's titles: a change to another chat's leaves its posts as they are.
+  const titles = useKept(group?.postTitles, sameTitles);
+  const [feedPosts] = useState(
+    () =>
+      new WeakMap<
+        Message,
+        { readonly title: string | undefined; readonly day: string; readonly post: Message }
+      >(),
+  );
   const messages = useMemo(() => {
     if (!feed || !decorated) return decorated;
     const now = Date.now();
-    return decorated.map((entry) =>
-      entry.post && entry.threadId
-        ? asPost(
-            entry,
-            titles && Object.hasOwn(titles, entry.threadId) ? titles[entry.threadId] : undefined,
-            now,
-          )
-        : entry,
-    );
-  }, [feed, decorated, titles]);
+    const day = new Date(now).toDateString();
+    return decorated.map((entry) => {
+      if (!entry.post || !entry.threadId) return entry;
+      const title =
+        titles && Object.hasOwn(titles, entry.threadId) ? titles[entry.threadId] : undefined;
+      const kept = feedPosts.get(entry);
+      if (kept && kept.title === title && kept.day === day) return kept.post;
+      const post = asPost(entry, title, now);
+      feedPosts.set(entry, { title, day, post });
+      return post;
+    });
+  }, [feed, decorated, titles, feedPosts]);
   const localOf = writes?.local;
   const local = useMemo(() => {
     if (!localOf) return undefined;
@@ -1138,13 +1206,23 @@ function Stream({
       new Set(stream?.items.filter((item) => item.lane === "posts").map((item) => item.message.id)),
     [stream],
   );
+  // Reply and the answers read the latest messages when used, so a read doesn't draw every row again.
+  const postsNow = useLatest(posts);
+  const byIdNow = useLatest(byId);
   const reply = writes?.reply;
   const onReply = useMemo(
-    () => reply && ((message: Message) => reply(message, posts.has(message.id))),
-    [reply, posts],
+    () => reply && ((message: Message) => reply(message, postsNow.current.has(message.id))),
+    [reply, postsNow],
   );
   const answersOf = writes?.answers;
-  const answers = useMemo(() => answersOf?.(byId, posts), [answersOf, byId, posts]);
+  const answers = useMemo(
+    () =>
+      answersOf?.(
+        () => byIdNow.current,
+        () => postsNow.current,
+      ),
+    [answersOf, byIdNow, postsNow],
+  );
   // The wakes of the items the stream shows, read again when its read changes or a thread among them changes.
   const wakeTarget = useMemo<WakeTarget>(() => ({ kind: "stream", groupId }), [groupId]);
   const wakeThreads = useMemo(
@@ -1159,6 +1237,10 @@ function Stream({
     stream,
     data?.joined ? null : (writes?.writable ?? null),
   );
+  const lanes = useMemo(
+    () => (shownLane ? <LaneSwitch lane={shownLane} onChoose={chooseLane} /> : null),
+    [shownLane, chooseLane],
+  );
   return (
     <Conversation
       title={chatTitle(
@@ -1169,7 +1251,7 @@ function Stream({
       messages={messages}
       retry={retry}
       feed={feed}
-      {...(shownLane ? { lanes: <LaneSwitch lane={shownLane} onChoose={chooseLane} /> } : {})}
+      {...(lanes ? { lanes } : {})}
       wakes={wakes.view}
       retryWakes={wakes.retry}
       wakeRetries={wakes.retries}
@@ -1203,20 +1285,53 @@ function Thread({
   const thread = state.value?.kind === "thread" ? state.value : null;
   const { data } = useAccount();
   const visible = useVisible();
-  // Every message that has been on screen, so the read position never moves back when the person scrolls up.
+  // Every message that has been on screen, so the read position never moves back when the person scrolls up. A scroll
+  // adds to it at once, and the read mark follows once scrolling rests, or when the thread hides or closes.
+  const seen = useRef(new Set<string>());
   const [onScreen, setOnScreen] = useState<ReadonlySet<string>>(() => new Set());
+  const settle = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showSeen = useCallback(() => {
+    if (settle.current !== null) clearTimeout(settle.current);
+    settle.current = null;
+    const now = seen.current;
+    setOnScreen((known) => (known.size === now.size ? known : new Set(now)));
+  }, []);
   const addOnScreen = useCallback(
-    (ids: readonly string[]) =>
-      setOnScreen((known) =>
-        ids.every((id) => known.has(id)) ? known : new Set([...known, ...ids]),
-      ),
-    [],
+    (ids: readonly string[]) => {
+      let added = false;
+      for (const id of ids) {
+        if (seen.current.has(id)) continue;
+        seen.current.add(id);
+        added = true;
+      }
+      if (added && settle.current === null) settle.current = setTimeout(showSeen, MARK_SETTLE_MS);
+    },
+    [showSeen],
   );
   const fresh = !state.fromCache && state.value !== null;
   useEffect(() => {
     const shown = thread ? shownMessages(thread.messages, messageId, onScreen) : null;
     markShown(data, shown, visible, fresh && shown?.length === thread?.messages.length);
   }, [data, thread, messageId, onScreen, visible, fresh]);
+  // Hiding or closing the thread marks what was seen while it showed, before the wait ends.
+  const marks = useLatest({ data, thread, messageId, fresh });
+  useEffect(() => {
+    if (!visible) return;
+    return () => {
+      if (settle.current === null) return;
+      showSeen();
+      const now = marks.current;
+      const messages = now.thread?.messages;
+      const shown = messages ? shownMessages(messages, now.messageId, seen.current) : null;
+      markShown(now.data, shown, true, now.fresh && shown?.length === messages?.length);
+    };
+  }, [visible, showSeen, marks]);
+  useEffect(
+    () => () => {
+      if (settle.current !== null) clearTimeout(settle.current);
+    },
+    [],
+  );
   useFreshRead(view, visible && state.fromCache === true, retry);
   const byId = useMemo(() => byIdOf(thread?.messages ?? []), [thread]);
   const shown = useMemo(() => shownById(thread?.messages ?? []), [thread]);
@@ -1241,8 +1356,9 @@ function Thread({
   const local = useMemo(() => localOf?.(new Set(byId.keys()), new Set()), [localOf, byId]);
   const reply = writes?.reply;
   const onReply = useMemo(() => reply && ((message: Message) => reply(message, false)), [reply]);
+  const byIdNow = useLatest(byId);
   const answersOf = writes?.answers;
-  const answers = useMemo(() => answersOf?.(byId, new Set()), [answersOf, byId]);
+  const answers = useMemo(() => answersOf?.(() => byIdNow.current, noPosts), [answersOf, byIdNow]);
   const wakeTarget = useMemo<WakeTarget>(() => ({ kind: "thread", threadId }), [threadId]);
   const wakeThreads = useMemo(() => (thread ? new Set([threadId]) : null), [thread, threadId]);
   const writable = writes !== undefined && !writes.actions.blocked && !data?.joined;
@@ -1280,7 +1396,7 @@ function Thread({
   );
 }
 
-function Conversation({
+const Conversation = memo(function Conversation({
   title,
   state,
   messages,
@@ -1340,14 +1456,26 @@ function Conversation({
   const insets = useSafeAreaInsets();
   const { bar, reveal } = useRevealAboveComposer(list);
   const pollDrafts = useMemo(() => createPollDraftStore(), [data?.instance]);
-  const mentions = wakes?.mentions;
-  const items = useMemo(() => {
-    const candidates = mentions?.length ? phoneMentions(mentions) : [];
-    const drawn = (list: readonly Message[]) => list.map((entry) => withLinks(entry, candidates));
-    return feed
-      ? feedItems(drawn(messages ?? []), local && drawn(local))
-      : conversationItems(drawn(messages ?? []), Date.now(), local && drawn(local));
-  }, [messages, local, mentions, feed]);
+  // Each message's mentions and files are drawn once for the candidates a read names, and the server's messages apart
+  // from this phone's, so an outbox change draws only its own rows again.
+  const mentions = useKept(wakes?.mentions, sameMentions);
+  const linked = useMemo(() => {
+    const candidates: readonly PhoneMention[] = mentions?.length ? phoneMentions(mentions) : [];
+    const kept = new WeakMap<Message, Message>();
+    return (entry: Message) => {
+      const known = kept.get(entry);
+      if (known) return known;
+      const made = withLinks(entry, candidates);
+      kept.set(entry, made);
+      return made;
+    };
+  }, [mentions]);
+  const drawn = useMemo(() => (messages ?? EMPTY_MESSAGES).map(linked), [messages, linked]);
+  const drawnLocal = useMemo(() => local?.map(linked), [local, linked]);
+  const items = useMemo(
+    () => (feed ? feedItems(drawn, drawnLocal) : conversationItems(drawn, Date.now(), drawnLocal)),
+    [drawn, drawnLocal, feed],
+  );
   // A post this phone adds goes at the feed's top, so the feed shows it there.
   const localCount = local?.length ?? 0;
   const shownLocal = useRef(localCount);
@@ -1394,47 +1522,70 @@ function Conversation({
   // while a read fails: the failure shows once for the conversation, below, not under every message, and no line
   // offers Try again until a read works.
   const retryOn = wakes?.failed === false ? onRetryWake : undefined;
-  const wakesOf = (entry: Message) => {
-    const own = entry.local === undefined ? wakes?.byMessage.get(entry.id) : undefined;
-    return own ? { wakes: own, wakeRetries, ...(retryOn ? { onRetryWake: retryOn } : {}) } : {};
-  };
   // Wakes and their Try again states change apart from the messages: their rows draw again.
   const wakeData = useMemo(() => ({ wakes, wakeRetries, retryOn }), [wakes, wakeRetries, retryOn]);
-  const renderItem = (item: ConversationItem) =>
-    feed && item.type === "message" && item.message.post ? (
-      <PostRow
-        message={item.message}
-        onOpen={openPost}
-        onOpenReplies={openReplies}
-        onPrefetch={prefetchReplies}
-        {...(actions ? { actions } : {})}
-        {...(react ? { react } : {})}
-        {...(onReply ? { onReply } : {})}
-        {...(answers ? { answers } : {})}
-        {...wakesOf(item.message)}
-      />
-    ) : item.type === "day" ? (
-      <View style={styles.dayRow}>
-        <Text style={[styles.day, { color: theme.muted, backgroundColor: theme.panel2 }]}>
-          {item.label}
-        </Text>
-      </View>
-    ) : (
-      <MessageRow
-        message={item.message}
-        continued={item.continued}
-        afterExtras={item.afterExtras}
-        onOpenReplies={openReplies}
-        onPrefetchReplies={prefetchReplies}
-        {...(actions ? { actions } : {})}
-        {...(react ? { react } : {})}
-        {...(onReply ? { onReply } : {})}
-        {...(answers ? { answers } : {})}
-        {...wakesOf(item.message)}
-      />
-    );
-  const itemType = (item: ConversationItem) =>
-    feed && item.type === "message" && item.message.post ? "post" : item.type;
+  const renderItem = useCallback(
+    ({ item }: { item: ConversationItem }) => {
+      if (item.type === "day")
+        return (
+          <View style={styles.dayRow}>
+            <Text style={[styles.day, { color: theme.muted, backgroundColor: theme.panel2 }]}>
+              {item.label}
+            </Text>
+          </View>
+        );
+      const own =
+        item.message.local === undefined ? wakes?.byMessage.get(item.message.id) : undefined;
+      const wakesOf = own
+        ? { wakes: own, wakeRetries, ...(retryOn ? { onRetryWake: retryOn } : {}) }
+        : {};
+      return feed && item.message.post ? (
+        <PostRow
+          message={item.message}
+          onOpen={openPost}
+          onOpenReplies={openReplies}
+          onPrefetch={prefetchReplies}
+          {...(actions ? { actions } : {})}
+          {...(react ? { react } : {})}
+          {...(onReply ? { onReply } : {})}
+          {...(answers ? { answers } : {})}
+          {...wakesOf}
+        />
+      ) : (
+        <MessageRow
+          message={item.message}
+          continued={item.continued}
+          afterExtras={item.afterExtras}
+          onOpenReplies={openReplies}
+          onPrefetchReplies={prefetchReplies}
+          {...(actions ? { actions } : {})}
+          {...(react ? { react } : {})}
+          {...(onReply ? { onReply } : {})}
+          {...(answers ? { answers } : {})}
+          {...wakesOf}
+        />
+      );
+    },
+    [
+      theme,
+      feed,
+      wakes,
+      wakeRetries,
+      retryOn,
+      openPost,
+      openReplies,
+      prefetchReplies,
+      actions,
+      react,
+      onReply,
+      answers,
+    ],
+  );
+  const itemType = useCallback(
+    (item: ConversationItem) =>
+      feed && item.type === "message" && item.message.post ? "post" : item.type,
+    [feed],
+  );
   // A chat opens at its end, or at the anchored message, and holds to its end. A feed opens at its top.
   const ends = feed
     ? {}
@@ -1445,24 +1596,29 @@ function Conversation({
         maintainScrollAtEnd: true,
       };
   const gap = useWorkspaceGap();
-  const header = (
-    <Stack.Screen
-      options={{
-        title,
-        headerTitle: () => (
-          <Text
-            style={[styles.name, { color: theme.ink }]}
-            numberOfLines={1}
-            accessibilityRole="header"
-          >
-            {title}
-          </Text>
-        ),
-        headerStyle: { backgroundColor: theme.bg },
-        headerShadowVisible: true,
-        headerTintColor: theme.ink,
-      }}
-    />
+  const screenOptions = useMemo(
+    () => ({
+      title,
+      headerTitle: () => (
+        <Text
+          style={[styles.name, { color: theme.ink }]}
+          numberOfLines={1}
+          accessibilityRole="header"
+        >
+          {title}
+        </Text>
+      ),
+      headerStyle: { backgroundColor: theme.bg },
+      headerShadowVisible: true,
+      headerTintColor: theme.ink,
+    }),
+    [title, theme],
+  );
+  const header = <Stack.Screen options={screenOptions} />;
+  const readOnlyContent = useMemo(() => ({ paddingBottom: 24 + insets.bottom }), [insets.bottom]);
+  const writableContent = useMemo(
+    () => ({ paddingBottom: composer ? composerHeight + 24 : 24 + insets.bottom }),
+    [composer, composerHeight, insets.bottom],
   );
   // No workspace open, as when another device hid the last one: the chat says why, as Home and Chats do.
   if (gap)
@@ -1526,15 +1682,15 @@ function Conversation({
                   ref={list}
                   data={items}
                   extraData={wakeData}
-                  keyExtractor={(item) => item.key}
+                  keyExtractor={keyOf}
                   getItemType={itemType}
                   estimatedItemSize={64}
                   {...ends}
                   {...(onViewableItemsChanged
                     ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
                     : {})}
-                  contentContainerStyle={{ paddingBottom: 24 + insets.bottom }}
-                  renderItem={({ item }) => renderItem(item)}
+                  contentContainerStyle={readOnlyContent}
+                  renderItem={renderItem}
                 />
               ) : (
                 // Where writes are on, the list rides the keyboard with the composer, and its end clears the composer.
@@ -1543,23 +1699,19 @@ function Conversation({
                   ref={list}
                   data={items}
                   extraData={wakeData}
-                  keyExtractor={(item) => item.key}
+                  keyExtractor={keyOf}
                   getItemType={itemType}
                   estimatedItemSize={64}
                   {...ends}
                   keyboardOffset={Math.max(0, dockOffset(insets.bottom).opened)}
                   keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-                  onScrollBeginDrag={
-                    Platform.OS === "android" ? () => void KeyboardController.dismiss() : undefined
-                  }
+                  onScrollBeginDrag={dismissOnDrag}
                   keyboardShouldPersistTaps="handled"
                   {...(onViewableItemsChanged
                     ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
                     : {})}
-                  contentContainerStyle={{
-                    paddingBottom: composer ? composerHeight + 24 : 24 + insets.bottom,
-                  }}
-                  renderItem={({ item }) => renderItem(item)}
+                  contentContainerStyle={writableContent}
+                  renderItem={renderItem}
                 />
               )}
               {feed || items.length === 0 ? null : (
@@ -1574,13 +1726,16 @@ function Conversation({
       </PollDrafts>
     </View>
   );
-}
+});
 
 // A message is on screen once it covers 1% of the list. The list's default of 0% also counts a message whose edge
 // meets the list's edge with nothing of it showing.
 const onScreenConfig: ViewabilityConfig = { viewAreaCoveragePercentThreshold: 1 };
 
 const kindOf = (kind: ChatGroupKind): ChatKind => (kind === "dm" ? "person" : kind);
+const keyOf = (item: ConversationItem) => item.key;
+const dismissOnDrag =
+  Platform.OS === "android" ? () => void KeyboardController.dismiss() : undefined;
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },

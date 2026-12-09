@@ -14,7 +14,13 @@ import {
   type ReadCache,
 } from "./workspaceData";
 import { PREFETCH_AT_ONCE } from "./readLane";
-import { FEED_HOLD_MS } from "./workspaceReads";
+import {
+  FEED_HOLD_MS,
+  type ChatMessage,
+  type ChatThread,
+  type GroupStream,
+  type StreamItem,
+} from "./workspaceReads";
 
 type Server = ReturnType<typeof testServer>;
 
@@ -321,6 +327,7 @@ describe("what a read answers", () => {
     data.subscribe(views.files, () => {});
     await vi.waitFor(() => expect(count(server, "/sync/ws-a/ops/listFiles")).toBe(2));
     second.resolve(feed({ cursor: "0.7.2", changed: { files: ["object-a"] } }));
+    void data.refresh(views.files);
     await vi.waitFor(() => expect(data.state(views.files).value).toHaveLength(1));
     old.resolve(NOT_FOUND);
     await settled();
@@ -732,6 +739,76 @@ describe("the change feed", () => {
         messages: [{ body: "after the change" }],
       }),
     );
+  });
+
+  it("reads an open view once more for a run of changes while its read is on its way, never aborting it", async () => {
+    const server = testServer();
+    const slow = deferred<Answer>();
+    server.on(
+      "POST",
+      "/sync/ws-a/ops/listFiles",
+      ops(files(["a.md", "object-a"]), "0.1.1"),
+      () => slow.promise,
+      ops(files(["a.md", "object-a"], ["b.md", "object-b"]), "0.11.1"),
+    );
+    // Ten changes, each answered at once, while the first read for them is still on its way.
+    for (let step = 1; step <= 10; step += 1)
+      server.on(
+        "GET",
+        feedPath("ws-a", `0.${step}.1`),
+        feed({ cursor: `0.${step + 1}.1`, changed: { files: ["object-b"] } }),
+      );
+    server.on("GET", feedPath("ws-a", "0.11.1"), held);
+    const { data } = open(server);
+    data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.11.1"))).toBe(1));
+    await settled();
+    expect(count(server, "/sync/ws-a/ops/listFiles")).toBe(2);
+    const first = server.calls.filter((call) => call.path === "/sync/ws-a/ops/listFiles")[1]!;
+    expect(first.signal.aborted).toBe(false);
+
+    slow.resolve(ops(files(["a.md", "object-a"]), "0.11.1"));
+    await vi.waitFor(() =>
+      expect(data.state(views.files)).toMatchObject({ loading: false, problem: null }),
+    );
+    expect(data.state(views.files).value).toEqual([
+      { path: "a.md", objectId: "object-a", page: true },
+      { path: "b.md", objectId: "object-b", page: true },
+    ]);
+    expect(count(server, "/sync/ws-a/ops/listFiles")).toBe(3);
+    // A read that answers the same listing shows the same value.
+    const shown = data.state(views.files).value;
+    await data.refresh(views.files);
+    expect(data.state(views.files).value).toBe(shown);
+    expect(count(server, feedPath("ws-a", "0.11.1"))).toBe(1);
+  });
+
+  it("marks a view stale for a change that came while its read was on its way, once its screen has closed", async () => {
+    const server = testServer();
+    const cache = createReadCache();
+    const slow = deferred<Answer>();
+    server.on(
+      "POST",
+      "/sync/ws-a/ops/listFiles",
+      ops(files(["a.md", "object-a"]), "0.1.1"),
+      () => slow.promise,
+    );
+    const second = deferred<Answer>();
+    server.on("GET", feedPath("ws-a", "0.1.1"), feed({ cursor: "0.2.1", changed: { files: [] } }));
+    server.on("GET", feedPath("ws-a", "0.2.1"), () => second.promise);
+    server.on("GET", feedPath("ws-a", "0.3.1"), held);
+    const { data } = open(server, "ws-a", cache);
+    const close = data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(count(server, "/sync/ws-a/ops/listFiles")).toBe(2));
+    second.resolve(feed({ cursor: "0.3.1", changed: { files: [] } }));
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.3.1"))).toBe(1));
+    close();
+    slow.resolve(ops(files(["a.md", "object-a"]), "0.3.1"));
+    await settled();
+    expect(count(server, "/sync/ws-a/ops/listFiles")).toBe(2);
+    expect(cache.get(cacheScope(signInTo(server), "ws-a"), "files")?.stale).toBe(true);
+    data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(count(server, "/sync/ws-a/ops/listFiles")).toBe(3));
   });
 
   it("backs off after a failure, doubling the wait, then carries on", async () => {
@@ -2270,5 +2347,149 @@ describe("whether the server answers", () => {
     expect(data.state(views.chats).problem).toBe("offline");
     expect(data.feed().reach).toBe("answering");
     expect(count(server, probePath("0.5.2"))).toBe(0);
+  });
+});
+
+describe("a read that changed little", () => {
+  const file = (path: string, objectId: string, page = true) => ({ path, objectId, page });
+  const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+  const note = (id: string, body = id, fields: Partial<ChatMessage> = {}): ChatMessage => ({
+    id,
+    threadId: "thread-1",
+    authorKind: "human",
+    authorName: "Maya Chen",
+    body,
+    createdAtMs: 1,
+    parentMessageId: null,
+    attachments: [{ objectId: "object-a", pathHint: "a.md" }],
+    needsDecision: false,
+    decisionState: null,
+    options: [],
+    optionDetails: [],
+    chosenOption: null,
+    resolvedByMessageId: null,
+    reactions: [],
+    ...fields,
+  });
+  const item = (message: ChatMessage, replyCount = 0): StreamItem => ({
+    lane: "chat",
+    message,
+    replyCount,
+    lastReplyAtMs: null,
+  });
+  const streamOf = (items: StreamItem[]): GroupStream => ({
+    kind: "stream",
+    name: "planning",
+    groupKind: "group",
+    items,
+    readPosition: { createdAtMs: 1, lane: "chat", id: "m-1" },
+  });
+  const thumbs = {
+    emoji: "\u{1F44D}",
+    authorId: "u-2",
+    authorKind: "human",
+    authorName: "Ana",
+    atMs: 2,
+  } as const;
+
+  it("shows the same file list when nothing changed, and a new one when a path, object or kind does", () => {
+    const { carry } = views.files;
+    const before = [file("a.md", "object-a"), file("b.png", "object-b", false)];
+    expect(carry(null, before)).toBe(before);
+    expect(carry(before, copy(before))).toBe(before);
+    for (const next of [
+      [file("c.md", "object-a"), file("b.png", "object-b", false)],
+      [file("a.md", "object-c"), file("b.png", "object-b", false)],
+      [file("a.md", "object-a", false), file("b.png", "object-b", false)],
+      [file("a.md", "object-a")],
+      [file("b.png", "object-b", false), file("a.md", "object-a")],
+    ]) {
+      const kept = carry(before, next);
+      expect(kept).not.toBe(before);
+      expect(kept).toEqual(next);
+    }
+    // A file that didn't change stays the same object, wherever it moved in the list.
+    const added = carry(before, [file("0.md", "object-0"), ...copy(before)]);
+    expect(added[1]).toBe(before[0]);
+    expect(added[2]).toBe(before[1]);
+  });
+
+  it("keeps a stream's unchanged messages when one arrives, and takes edits, reactions and deletes", () => {
+    const carry = views.stream("channel-1").carry!;
+    const before = streamOf(["m-1", "m-2", "m-3", "m-4", "m-5"].map((id) => item(note(id))));
+    expect(carry(before, copy(before))).toBe(before);
+    expect(carry({ kind: "missing" }, copy(before))).toEqual(before);
+    const missing = { kind: "missing" } as const;
+    expect(carry(missing, { kind: "missing" })).toBe(missing);
+
+    const next = carry(
+      before,
+      copy(
+        streamOf([
+          item(note("m-1")),
+          item(note("m-2", "edited")),
+          item(note("m-3", "m-3", { reactions: [thumbs] })),
+          item(note("m-5"), 1),
+          item(note("m-6")),
+        ]),
+      ),
+    ) as GroupStream;
+    expect(next).not.toBe(before);
+    expect(next.items[0]).toBe(before.items[0]);
+    expect(next.items.map((each) => each.message.id)).toEqual(["m-1", "m-2", "m-3", "m-5", "m-6"]);
+    expect(next.items[1]!.message.body).toBe("edited");
+    expect(next.items[2]!.message.reactions).toEqual([thumbs]);
+    expect(next.items[3]).not.toBe(before.items[4]);
+    expect(next.items[3]!.replyCount).toBe(1);
+
+    // One new message: every message before it stays the same object.
+    const arrived = carry(
+      before,
+      copy(streamOf([...before.items, item(note("m-7"))])),
+    ) as GroupStream;
+    expect(arrived.items).toHaveLength(6);
+    for (const [index, kept] of before.items.entries()) expect(arrived.items[index]).toBe(kept);
+    // The read position alone is news.
+    const read = carry(before, { ...copy(before), readPosition: null }) as GroupStream;
+    expect(read).not.toBe(before);
+    expect(read.items).toBe(before.items);
+  });
+
+  it("keeps a thread's unchanged messages, and takes a decision's answer and a new attachment", () => {
+    const carry = views.thread("thread-1").carry!;
+    const asked = {
+      needsDecision: true,
+      decisionState: "open",
+      options: ["Lisbon", "Porto"],
+      optionDetails: [null, "By train"],
+    } as const;
+    const before: ChatThread = {
+      kind: "thread",
+      id: "thread-1",
+      title: "Plans",
+      messages: [note("m-1"), note("m-2", "Where?", asked), note("m-3")],
+    };
+    expect(carry(before, copy(before))).toBe(before);
+    const next = carry(before, {
+      ...copy(before),
+      messages: [
+        note("m-1"),
+        note("m-2", "Where?", {
+          ...asked,
+          decisionState: "resolved",
+          chosenOption: "Porto",
+          resolvedByMessageId: "m-4",
+        }),
+        note("m-3", "m-3", { attachments: [{ objectId: null, pathHint: "b.md" }] }),
+        note("m-4"),
+      ],
+    }) as ChatThread;
+    expect(next.messages[0]).toBe(before.messages[0]);
+    expect(next.messages[1]).toMatchObject({ decisionState: "resolved", chosenOption: "Porto" });
+    expect(next.messages[2]!.attachments).toEqual([{ objectId: null, pathHint: "b.md" }]);
+    expect(next.messages).toHaveLength(4);
+    const renamed = carry(before, { ...copy(before), title: "Trip" }) as ChatThread;
+    expect(renamed.title).toBe("Trip");
+    expect(renamed.messages).toBe(before.messages);
   });
 });
