@@ -27,6 +27,7 @@ import {
   has,
   isFloor,
   isSpot,
+  isWater,
   kindOf,
   type Kind,
   type Region,
@@ -370,6 +371,19 @@ export class Game {
   private inReach(line: number): boolean {
     const shown = this.shown.find((each) => each.line === line);
     return shown !== undefined && this.reach(shown) !== null;
+  }
+
+  // Where E would put down what you carry, as a label: where it lands from the water you face, or the nearest place.
+  dropAt(): { readonly text: string; readonly x: number; readonly y: number } | null {
+    const face = this.facingTile();
+    const spot = this.boatInReach() ? null : (waterAt(face.x, face.y) ?? this.dropSpot());
+    const tile = !spot || isWater(spot) ? face : SPOT_TILES[spot as keyof typeof SPOT_TILES];
+    const held = this.heldThing();
+    const thrown = held && spot && isWater(spot) ? move(held, spot) : null;
+    const lands = thrown && settle(applyWrite(this.scene.target, thrown), this.world, this.player);
+    const where = lands ? lands.things.find((thing) => thing.line === held!.line)?.where : spot;
+    const text = where === "ledge" ? "Gull Rock" : where?.replace(/-\d$/, "").replace("-", " ");
+    return text ? { text, x: tile.x * TILE + 8, y: tile.y * TILE - 4 } : null;
   }
 
   private dropSpot(): Spot | null {

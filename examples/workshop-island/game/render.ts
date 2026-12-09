@@ -75,8 +75,8 @@ export interface Frame {
   readonly chart: number;
   readonly landing: number;
   // Every crate kept: a light shows west of Gull Rock.
-  // 0 dark, 1 lit, 2 answering Gull Rock.
-  readonly westLight: 0 | 1 | 2;
+  // 0 dark, 1 lit, 2 answering Gull Rock, 3 answering with a boat sighted under it.
+  readonly westLight: 0 | 1 | 2 | 3;
   // When the view turned west, so Wren's reply starts a whole cycle as it arrives.
   readonly westFrom: number;
   // Dusk falls while Wren's reply plays, so the west light is the brightest thing on the sea.
@@ -328,7 +328,7 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   drawLight(ctx, island, game.shown, light, now, frame.reducedMotion, { left, top, width, height });
   drawBeam(ctx, island, light, now, frame.reducedMotion);
   if (frame.westLight)
-    drawWestLight(ctx, now - frame.westFrom, frame.reducedMotion, frame.westLight === 2, {
+    drawWestLight(ctx, now - frame.westFrom, frame.reducedMotion, frame.westLight, {
       left,
       top,
       width,
@@ -339,7 +339,9 @@ export function draw(ctx: CanvasRenderingContext2D, frame: Frame): void {
   // The focus ring stays; its label shows only when it says what E would pick up.
   const named = held || frame.ending ? null : focus;
   const all = frame.labels && !frame.ending;
-  if (all || named !== null) drawLabels(ctx, game, all, named, light, now);
+  // Carrying, where E would put it down wears its name, as a pile wears its line.
+  const drop = held && !frame.ending && focus === null ? game.dropAt() : null;
+  if (all || named !== null || drop) drawLabels(ctx, game, all, named, light, now, drop);
 
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   drawSky(ctx, game.world, island, light, width, now, frame.reducedMotion);
@@ -463,6 +465,31 @@ const CHART_TWO: readonly string[] = [
   "~  ###+###      ~       ~       ~",
   "      #                          ",
 ];
+// The third sheet: a boat's course, drawn bold, round Gull Rock and its lantern to the beacon.  h hull  s sail  | mast
+const CHART_THREE: readonly string[] = [
+  "~               ~               ~",
+  "                                 ",
+  "    s                            ",
+  "    ss                      ~    ",
+  "    sss            ###           ",
+  "    |             #+L+#          ",
+  "  hhhhhhh--        ###           ",
+  "   hhhhh -----                   ",
+  "           --------------        ",
+  "              -------------      ",
+  "  ~                      ---  ~  ",
+  "                         ---     ",
+  "                    ######       ",
+  "                   #++++++#      ",
+  "                  #+++B+++#      ",
+  "      ~           #+++++++#      ",
+  "                   #++++w#       ",
+  "                    #####        ",
+  "                                 ",
+  "    ~         ~                  ",
+  "                                 ",
+  "                        ~        ",
+];
 const CHART_INK: Readonly<Record<string, string>> = {
   " ": "#e9dcb4",
   "#": "#3a5a78",
@@ -475,7 +502,12 @@ const CHART_INK: Readonly<Record<string, string>> = {
   B: "#b4432f",
   w: "#5b3d22",
   "-": "#b4432f",
+  h: "#5b3d22",
+  s: "#f8f1dc",
+  "|": "#3e2915",
+  l: "#ffe2a0",
 };
+const SHEETS = [CHART_PICTURE, CHART_TWO, CHART_THREE];
 // Which piece each crate leaves, as a column and row of the picture: this island, the strait, the workshop end, the
 // sea past the islet, Gull Rock, and last the island west of the rock.
 const CHART_CELLS: readonly Tile[] = [
@@ -509,7 +541,7 @@ function chartPicture(sheet: number): HTMLCanvasElement {
   chartImage.width = CELL * 3;
   chartImage.height = CELL * 2;
   const paint = chartImage.getContext("2d")!;
-  (sheet ? CHART_TWO : CHART_PICTURE).forEach((row, y) =>
+  SHEETS[sheet]!.forEach((row, y) =>
     [...row].forEach((cell, x) => {
       paint.fillStyle = CHART_INK[cell] ?? CHART_INK[" "]!;
       paint.fillRect(x, y, 1, 1);
@@ -531,9 +563,9 @@ function drawChart(
   ctx.fillRect(left, top, BOARD.w, BOARD.h);
   ctx.fillStyle = "#3e2915";
   ctx.fillRect(left + 2, top + 2, CELL * INK * 3, CELL * INK * 2);
-  // Pieces of the second sheet cover the first, cell by cell.
-  for (let piece = 0; piece < Math.min(pieces, CHART_CELLS.length * 2); piece++) {
-    const picture = chartPicture(piece < CHART_CELLS.length ? 0 : 1);
+  // Pieces of each sheet cover the one before, cell by cell.
+  for (let piece = 0; piece < Math.min(pieces, CHART_CELLS.length * SHEETS.length); piece++) {
+    const picture = chartPicture(Math.floor(piece / CHART_CELLS.length));
     const cell = CHART_CELLS[piece % CHART_CELLS.length]!;
     // The newest piece drops onto the board and settles. With reduced motion it fades in where it sits.
     const last = piece === pieces - 1 && landing < 1;
@@ -568,9 +600,10 @@ function drawWestLight(
   ctx: CanvasRenderingContext2D,
   now: number,
   still: boolean,
-  reply: boolean,
+  stage: 1 | 2 | 3,
   view: { left: number; top: number; width: number; height: number },
 ): void {
+  const reply = stage > 1;
   // Out of view to the west, it still shows as a glint on the horizon, at the edge of the view.
   const x = Math.max(WEST_LIGHT.x, view.left + 3);
   const y = Math.max(view.top + 3, Math.min(view.top + view.height - 3, WEST_LIGHT.y));
@@ -633,8 +666,13 @@ function drawWestLight(
   ctx.fillStyle = `rgba(255,248,218,${on.toFixed(2)})`;
   const core = reply && lit ? 3 : 2;
   ctx.fillRect(x - 1, y - 1, core, core);
+  // Once chapter three is kept, the second light is a boat's lantern, sailing sheet three's course to wait off Gull Rock.
+  if (stage === 3) {
+    const [bx, by] = boatAt(still ? BOAT_SAILS : now);
+    if (bx + 12 >= view.left && bx - 12 <= view.left + view.width) drawBoat(ctx, bx, by);
+  }
   // Under the reply, a second light, low on the water and moving: what chapter three brings.
-  if (onScreen && reply) {
+  else if (onScreen && reply) {
     const [bx, by] = [Math.round(x + 18 + (still ? 0 : 8 * Math.sin(now / 2400))), y + 13];
     const glow = ctx.createRadialGradient(bx, by, 0, bx, by, 5);
     glow.addColorStop(0, "rgba(255,196,120,0.6)");
@@ -644,6 +682,46 @@ function drawWestLight(
     ctx.fillStyle = "rgba(255,214,150,0.9)";
     ctx.fillRect(bx, by, 2, 1);
   }
+}
+
+// Sheet three's course, from under the west light to just south of Gull Rock, clear of the list's card at the west edge.
+const BOAT_FROM = { x: WEST_LIGHT.x + 10, y: WEST_LIGHT.y + 18 };
+const BOAT_TO = { x: SPOT_TILES.ledge.x * TILE + 8, y: SPOT_TILES.ledge.y * TILE + 44 };
+const BOAT_SAILS = 9000;
+function boatAt(sailed: number): readonly [number, number] {
+  const p = Math.min(1, Math.max(0, sailed / BOAT_SAILS));
+  const eased = p * p * (3 - 2 * p);
+  return [
+    Math.round(BOAT_FROM.x + (BOAT_TO.x - BOAT_FROM.x) * eased),
+    Math.round(BOAT_FROM.y + (BOAT_TO.y - BOAT_FROM.y) * eased),
+  ];
+}
+// A boat with a lantern on its mast, its keel at x, y, in sheet three's inks.
+const BOAT: readonly string[] = [
+  "      l      ",
+  "      |s     ",
+  "      |ss    ",
+  "      |sss   ",
+  "     s|ssss  ",
+  "    ss|sssss ",
+  "   sss|ssssss",
+  "      |      ",
+  "hhhhhhhhhhhhh",
+  " hhhhhhhhhhh ",
+  "  hhhhhhhhh  ",
+];
+function drawBoat(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+  const glow = ctx.createRadialGradient(x, y - 10, 0, x, y - 10, 9);
+  glow.addColorStop(0, "rgba(255,196,120,0.85)");
+  glow.addColorStop(1, "rgba(255,196,120,0)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(x - 9, y - 19, 18, 18);
+  BOAT.forEach((row, dy) =>
+    [...row].forEach((cell, dx) => {
+      ctx.fillStyle = CHART_INK[cell]!;
+      if (cell !== " ") ctx.fillRect(x - 6 + dx, y - 10 + dy, 1, 1);
+    }),
+  );
 }
 
 function drawGull(
@@ -1062,6 +1140,7 @@ function drawLabels(
   focus: number | null,
   light: Light,
   now: number,
+  drop: { text: string; x: number; y: number } | null,
 ): void {
   ctx.font = "6px monospace";
   ctx.textAlign = "center";
@@ -1080,6 +1159,8 @@ function drawLabels(
     })
     // The pointed-at label keeps its place; the rest, nearest the front first, step up until each one is clear.
     .sort((a, b) => Number(b.line === focus) - Number(a.line === focus) || b.y - a.y);
+  if (drop)
+    labels.unshift({ ...drop, line: -1, w: Math.ceil(ctx.measureText(drop.text).width) + 6 });
   const placed: typeof labels = [];
   for (const label of labels) {
     const hits = (other: (typeof labels)[number]) =>
