@@ -12065,7 +12065,7 @@ function WorkspaceShell(props: {
                           <div
                             data-testid="workspace-update-required"
                             role="alert"
-                            className="absolute left-0 right-0 bottom-0 top-10 z-10 grid grid-rows-[1fr_auto_1fr] justify-items-center overflow-y-auto bg-bg px-6 text-center"
+                            className="absolute left-12 right-0 bottom-0 top-10 z-10 grid grid-rows-[1fr_auto_1fr] justify-items-center overflow-y-auto bg-bg px-6 text-center"
                           >
                             {/* The middle row holds what everyone reads. It is centered by the
               two equal rows around it, so opening the technical details in
@@ -12171,7 +12171,7 @@ function WorkspaceShell(props: {
                           <div
                             data-testid="workspace-old-window"
                             role="alert"
-                            className="absolute left-0 right-0 bottom-0 top-10 z-10 grid grid-rows-[1fr_auto_1fr] justify-items-center overflow-y-auto bg-bg px-6 text-center"
+                            className="absolute left-12 right-0 bottom-0 top-10 z-10 grid grid-rows-[1fr_auto_1fr] justify-items-center overflow-y-auto bg-bg px-6 text-center"
                           >
                             <div className="row-start-2 flex flex-col items-center gap-5">
                               <h2 className="m-0 max-w-md select-text cursor-text text-xl font-semibold leading-tight tracking-tight text-ink">
@@ -12195,7 +12195,7 @@ function WorkspaceShell(props: {
                             <div
                               data-testid="workspace-open-failed"
                               role="alert"
-                              className="absolute left-0 right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-3 bg-bg px-6 text-center"
+                              className="absolute left-12 right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-3 bg-bg px-6 text-center"
                             >
                               <div className="max-w-md select-text cursor-text space-y-1.5">
                                 <p className="text-sm font-medium text-ink">
@@ -12268,7 +12268,7 @@ function WorkspaceShell(props: {
                             data-testid="workspace-preparing"
                             role="status"
                             aria-live="polite"
-                            className={`absolute left-0 right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-2 px-6 text-center ${arrival ? "" : "bg-bg"}`}
+                            className={`absolute left-12 right-0 bottom-0 top-10 z-10 flex flex-col items-center justify-center gap-2 px-6 text-center ${arrival ? "" : "bg-bg"}`}
                           >
                             {arrival ? (
                               <IslandArrival
