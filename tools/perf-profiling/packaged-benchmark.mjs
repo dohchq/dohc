@@ -83,7 +83,6 @@ import {
   classifyOutcome,
   cpuByKind,
   DATASET_FOLDER,
-  DATASET_NAME,
   dismissToasts,
   datasetListRequest,
   datasetRowValues,
@@ -1610,7 +1609,7 @@ try {
       focused: '[data-testid="search-input"]',
     });
     const started = performance.now();
-    await page.getByTestId("sidebar-search-toggle").click();
+    await page.getByTestId("activity-search").click();
     const observed = await settle();
     return {
       observedMs: performance.now() - started,
@@ -1739,11 +1738,11 @@ try {
     };
   }
   async function chatChannel(page, slug) {
-    const chats = page.getByRole("region", { name: "Chats", exact: true });
-    const disclosure = chats.getByRole("button", { name: "Chats", exact: true });
-    if ((await disclosure.getAttribute("aria-expanded", { timeout: 30000 })) !== "true") {
-      await disclosure.click();
+    const chatsButton = page.getByTestId("activity-chats");
+    if ((await chatsButton.getAttribute("aria-pressed", { timeout: 30000 })) !== "true") {
+      await chatsButton.click();
     }
+    const chats = page.getByRole("region", { name: "Chats", exact: true });
     const channel = chats
       .getByTestId("explorer-chat-row")
       .and(chats.getByTitle(new RegExp("^" + RegExp.escape(slug) + "$", "i")));
@@ -2284,7 +2283,7 @@ try {
     await showExplorer(page, "home");
     const collections = page.getByRole("region", { name: "Collections", exact: true });
     await collections.getByRole("button", { name: "Use this computer", exact: true }).click();
-    await collections.getByTestId("collections-refusal").waitFor({ state: "hidden" });
+    await page.getByTestId("collections-refusal").waitFor({ state: "hidden" });
     const setup = await datasetCli(
       instance,
       runDir,
@@ -2297,7 +2296,9 @@ try {
       join(workspace.rootPath, DATASET_FOLDER, "automations.yaml"),
       automationsYaml(cases, "dataset"),
     );
-    const opener = collections.getByRole("button", { name: DATASET_NAME, exact: true });
+    const opener = page.locator(
+      `[data-testid="tree-row"][data-path="${DATASET_FOLDER}"][data-collection="true"]`,
+    );
     const datasets = {
       label: TRIGGER.dataset.label,
       setup,
@@ -2357,7 +2358,7 @@ try {
           cycle.searchSettledMs = (
             await searchQuery(page, SOAK_SEARCH_QUERY, null)
           ).submitToSettledMs;
-          await page.getByTestId("search-back-to-files").click();
+          await page.getByTestId("activity-explorer").click();
           await page.getByTestId("file-tree").waitFor({ timeout: 30000 });
           cycle.switchEditableObservedMs = [
             (await switchTo(page, 1)).editablePaintObservedMs,

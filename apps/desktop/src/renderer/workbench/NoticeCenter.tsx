@@ -1103,8 +1103,7 @@ const sharingDeclinedKey = (workspaceId: string, declined: SharingDeclined): str
   JSON.stringify([workspaceId, declined.objectId, declined.versionId, declined.headBlobSha256]);
 
 // Corner hosts need room above the bell; rail hosts use the bottom-right corner.
-// A title bar host opens Notices downward, outside the title bar's drag region.
-export type NoticeHostPlacement = "rail" | "corner" | "titlebar";
+export type NoticeHostPlacement = "rail" | "corner";
 
 function inToastLayer(portal: boolean, stack: ReactElement): ReactNode {
   return portal ? createPortal(stack, document.body) : stack;
@@ -1121,8 +1120,6 @@ const TOAST_STACK_CLASS: Record<NoticeHostPlacement, string> = {
   // The corner toggle is 36px tall on an 8px inset; 56px clears it with a gap.
   corner:
     "fixed bottom-[max(3.5rem,calc(var(--dohc-composer-room,0px)+0.75rem))] right-3 z-60 flex flex-col items-end gap-2",
-  titlebar:
-    "fixed bottom-[calc(var(--dohc-composer-room,0px)+0.75rem)] right-3 z-60 flex flex-col items-end gap-2",
 };
 
 const HEADER_ACTION_CLASS = `shrink-0 rounded-md px-1.5 py-0.5 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink ${ROW_PRESS}`;
@@ -1130,7 +1127,6 @@ const HEADER_ACTION_CLASS = `shrink-0 rounded-md px-1.5 py-0.5 text-[12px] text-
 const PANEL_POSITION_CLASS: Record<NoticeHostPlacement, string> = {
   rail: "bottom-12 left-14 w-[min(360px,calc(100vw-68px))]",
   corner: "bottom-14 right-3 w-[min(360px,calc(100vw-24px))]",
-  titlebar: "top-11 right-3 w-[min(360px,calc(100vw-24px))]",
 };
 
 // A toast's worded actions sit in a row under its text, as on its row in
@@ -1546,11 +1542,8 @@ export function NoticeCenter(props: {
   // Where the surface above mounts this center. Defaults to the workbench's
   // activity bar.
   host?: NoticeHostPlacement;
-  portal?: boolean;
-  // Marks on the title bar's bell: an agent run in progress, and a conflict
-  // waiting for review.
+  // Marks an agent run in progress on the bell.
   agentRunning?: boolean;
-  hasConflict?: boolean;
   syncStatus: SyncStatusResult | null;
   // Files in this workspace whose save failed. The title bar names them
   // ahead of a disconnected server.
@@ -1659,7 +1652,7 @@ export function NoticeCenter(props: {
   openRequest?: number;
 }) {
   const host: NoticeHostPlacement = props.host ?? "rail";
-  const portal = host !== "rail" && (props.portal ?? true);
+  const portal = host !== "rail";
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (props.openRequest) setOpen(true);
@@ -3445,23 +3438,16 @@ export function NoticeCenter(props: {
         ref={toggleRef}
         type="button"
         data-testid="notice-center-toggle"
-        aria-label={[
-          count > 0 ? `Notices, ${count} unread` : "Notices",
-          ...(props.hasConflict ? ["conflict to review"] : []),
-        ].join(", ")}
+        aria-label={count > 0 ? `Notices, ${count} unread` : "Notices"}
         title="Notices"
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={() => setOpen((value) => !value)}
-        className={`relative grid shrink-0 place-items-center transition-colors ${ROW_PRESS} ${
-          host === "titlebar" ? "titlebar-no-drag size-7 rounded-md" : "size-9 rounded-lg"
-        } ${open ? "bg-selected text-ink" : "text-subtle hover:bg-hover hover:text-ink"}`}
+        className={`relative grid size-9 shrink-0 place-items-center rounded-lg transition-colors ${ROW_PRESS} ${
+          open ? "bg-selected text-ink" : "text-subtle hover:bg-hover hover:text-ink"
+        }`}
       >
-        <Bell
-          size={host === "titlebar" ? 15 : 18}
-          strokeWidth={host === "titlebar" ? 1.8 : 1.9}
-          aria-hidden
-        />
+        <Bell size={18} strokeWidth={1.9} aria-hidden />
         {count > 0 ? (
           <span
             aria-hidden
@@ -3469,13 +3455,6 @@ export function NoticeCenter(props: {
           >
             {count > 9 ? "9+" : count}
           </span>
-        ) : null}
-        {props.hasConflict ? (
-          <span
-            data-testid="notice-conflict-dot"
-            aria-hidden
-            className="pointer-events-none absolute left-0.5 top-0.5 size-2 rounded-full bg-danger ring-2 ring-bg"
-          />
         ) : null}
         {props.agentRunning ? (
           <span

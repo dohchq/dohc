@@ -260,7 +260,7 @@ export const COMMAND_ROWS = {
   },
   "show-sharing": {
     label: "Open Sharing",
-    availability: "always",
+    availability: "membersWorkspace",
     group: "Views",
     icon: "share",
     keywords: ["shares", "links", "members"],

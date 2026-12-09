@@ -111,7 +111,7 @@ describe("Explorer collection folders", () => {
       <Explorer {...explorerProps({ dataCollections: [], onRestoreCollection })} />,
     );
     fireEvent.click(
-      within(screen.getByRole("region", { name: "Collections" })).getByRole("button", {
+      within(screen.getByTestId("explorer-files-header")).getByRole("button", {
         name: "Collections actions",
       }),
     );
@@ -431,7 +431,7 @@ describe("Collections this computer cannot use", () => {
     expect(within(section).getByTestId("collections-refusal").textContent).toBe(
       "Choose which computer keeps these CollectionsUse this computer",
     );
-    expect(within(section).queryByRole("button", { name: "Collections actions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Collections actions" })).toBeNull();
     fireEvent.click(within(section).getByRole("button", { name: "Use this computer" }));
     expect(onKeepCollections).toHaveBeenCalledOnce();
     expect(within(section).queryByRole("button", { name: "Try again" })).toBeNull();

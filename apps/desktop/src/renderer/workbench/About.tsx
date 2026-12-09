@@ -1714,7 +1714,7 @@ function AboutMemberAccess(props: {
 
 // What Access asks about: a file by its path, or a chat by its wire identity.
 export type AccessSubject =
-  | { kind: "path"; path: string }
+  | { kind: "path"; path: string; versionId?: string | null }
   | { kind: "chat"; channelWireId: string };
 
 export function AboutAccess(props: {
@@ -1723,6 +1723,8 @@ export function AboutAccess(props: {
   // For a chat: whether this workspace reads it through someone else's
   // share. Null until the Chats page knows, which explains nothing.
   received?: boolean | null;
+  // True while the active workspace version is still loading or switching.
+  versionPending?: boolean;
   expanded: boolean;
   onToggle: () => void;
   notices: AboutNotices;
@@ -1748,13 +1750,18 @@ export function AboutAccess(props: {
   // Only the owner shares a file further, from the same dialog as its header's Share.
   const { share, openSharing } = props.context;
   const sharePath = owned && subject.kind === "path" && share ? subject.path : null;
+  const versionId = subject.kind === "path" ? (subject.versionId ?? null) : null;
   // The key names the subject in full, kind first so a path never reads as a
   // wire id, and a read keyed on it asks about the ref it was built from.
   const subjectKey =
-    subject.kind === "path" ? `file:${subject.path}` : `chat:${subject.channelWireId}`;
+    subject.kind === "path"
+      ? versionId
+        ? `file:${subject.path}\0${versionId}`
+        : `file:${subject.path}`
+      : `chat:${subject.channelWireId}`;
   const ref: AccessObjectRef =
     subject.kind === "path"
-      ? { kind: "path", path: subject.path, versionId: null }
+      ? { kind: "path", path: subject.path, versionId }
       : { kind: "chat", channelWireId: subject.channelWireId };
   // The server connection the last refresh was asked under. A new one, such
   // as a Connect server that signed in, refreshes and reads again. A session
@@ -1764,6 +1771,9 @@ export function AboutAccess(props: {
     typeof facts.cloud === "string"
       ? facts.cloud
       : `${facts.cloud.connected}:${facts.cloud.workspaceSynced}:${facts.cloud.workspaceSyncConnected}`;
+  const waitingForVersion = subject.kind === "path" && props.versionPending === true;
+  const waitingForVersionRef = useRef(waitingForVersion);
+  waitingForVersionRef.current = waitingForVersion;
   const read = useSectionRead<AccessView>(
     `${workspaceId}\0${subjectKey}`,
     `about-access:${subjectKey}`,
@@ -1776,6 +1786,7 @@ export function AboutAccess(props: {
   // answer's own freshness, so a refused refresh is not reported apart.
   const load = useCallback(
     async (options: { refresh?: boolean | "reconnected"; after?: AccessAnswer }) => {
+      if (waitingForVersionRef.current) return;
       const request = begin();
       const retry = () => void load({ refresh: true });
       try {
@@ -1828,8 +1839,9 @@ export function AboutAccess(props: {
   );
   const refreshedUnder = useRef<string | null>(null);
   useEffect(() => {
-    if (!props.expanded) {
+    if (!props.expanded || waitingForVersion) {
       refreshedUnder.current = null;
+      if (waitingForVersion) props.notices.clear(`about-access:${subjectKey}`);
       return;
     }
     const checking = connection === "checking";
@@ -1837,7 +1849,7 @@ export function AboutAccess(props: {
     if (!checking) refreshedUnder.current = connection;
     void load({ refresh });
     return cancel;
-  }, [cancel, connection, load, props.expanded]);
+  }, [cancel, connection, load, props.expanded, props.notices, subjectKey, waitingForVersion]);
   // A share made in the dialog changes who has access, so Access reads again
   // when it closes. An "Only you" head has no toggle to ask again with.
   const sharing = props.context.sharing === true;
@@ -1845,8 +1857,8 @@ export function AboutAccess(props: {
   useEffect(() => {
     const closed = wasSharing.current && !sharing;
     wasSharing.current = sharing;
-    if (closed && props.expanded) void load({ refresh: true });
-  }, [load, props.expanded, sharing]);
+    if (closed && props.expanded && !waitingForVersion) void load({ refresh: true });
+  }, [load, props.expanded, sharing, waitingForVersion]);
   // Sync works again: an open Access not showing a fresh answer reads again, as main has it.
   const reconnects = props.context.reconnects;
   const readReconnects = useRef(reconnects);
@@ -1854,8 +1866,8 @@ export function AboutAccess(props: {
   useEffect(() => {
     if (readReconnects.current === reconnects) return;
     readReconnects.current = reconnects;
-    if (props.expanded && !fresh) void load({ refresh: "reconnected" });
-  }, [fresh, load, props.expanded, reconnects]);
+    if (props.expanded && !waitingForVersion && !fresh) void load({ refresh: "reconnected" });
+  }, [fresh, load, props.expanded, reconnects, waitingForVersion]);
 
   const setup = useMemo<AccessSetup>(
     () => ({ reason, server, openSyncSettings, connect }),
@@ -1869,7 +1881,11 @@ export function AboutAccess(props: {
   );
   const joined = membershipLevel !== undefined;
   // The owner's answer names each membership. Access then reads the people from the Members page.
-  const ownedMembers = !joined && view.status === "ready" && view.answer.rows.some(isMembershipRow);
+  const ownedMembers =
+    !waitingForVersion &&
+    !joined &&
+    view.status === "ready" &&
+    view.answer.rows.some(isMembershipRow);
   // Members answers only the account that joined, so another one reads nothing a Try again could fix.
   const otherAccount = joined ? props.context.otherAccount : undefined;
   const members = useMemberPeople(
@@ -1904,13 +1920,21 @@ export function AboutAccess(props: {
     ownedMembers && members.people?.status === "ready" ? members.people.view : undefined;
   return (
     <AboutAccessView
-      view={ownedMembers && members.people?.status === "loading" ? { status: "loading" } : view}
+      view={
+        waitingForVersion || (ownedMembers && members.people?.status === "loading")
+          ? { status: "loading" }
+          : view
+      }
       {...(people ? { people } : {})}
       expanded={props.expanded}
       onToggle={props.onToggle}
       toggleRef={props.toggleRef}
-      onRetry={() => void load({ refresh: true })}
-      onMore={(answer) => void load({ after: answer })}
+      onRetry={() => {
+        if (!waitingForVersion) void load({ refresh: true });
+      }}
+      onMore={(answer) => {
+        if (!waitingForVersion) void load({ after: answer });
+      }}
       setup={setup}
       noun={noun}
       {...(props.context.ownName ? { ownName: props.context.ownName } : {})}

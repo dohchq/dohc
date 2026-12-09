@@ -1136,7 +1136,7 @@ describe("owner live documents", () => {
   };
 
   async function openLiveDocumentsFromSettings(user: ReturnType<typeof userEvent.setup>) {
-    await user.click(await screen.findByTestId("titlebar-settings"));
+    await user.click(await screen.findByTestId("activity-settings"));
     await screen.findByTestId("settings-dialog");
     await user.click(screen.getByTestId("settings-nav-cloud"));
     await user.click(await screen.findByRole("button", { name: "Open live documents" }));
@@ -1265,7 +1265,7 @@ describe("Connect server", () => {
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByTestId("cloud-sync-panel")).toBeNull());
 
-    await user.click(await screen.findByTestId("titlebar-settings"));
+    await user.click(await screen.findByTestId("activity-settings"));
     await user.click(await screen.findByTestId("settings-nav-cloud"));
     await user.click(await screen.findByTestId("settings-cloud-connect"));
     expect(await screen.findByTestId("cloud-server-url")).toBeTruthy();

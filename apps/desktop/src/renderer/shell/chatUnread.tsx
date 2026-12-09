@@ -17,6 +17,7 @@ const sameRows = (a: readonly ChatUnreadRow[], b: readonly ChatUnreadRow[]) =>
       r.agentId === b[i]?.agentId &&
       r.unreadCount === b[i]?.unreadCount &&
       r.title === b[i]?.title &&
+      r.folderPath === b[i]?.folderPath &&
       r.activeRun === b[i]?.activeRun,
   );
 

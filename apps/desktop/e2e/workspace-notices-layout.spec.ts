@@ -1,4 +1,4 @@
-import { desktopPins, settingsNavPin } from "../src/testPins";
+import { activityPin, desktopPins, settingsNavPin } from "../src/testPins";
 import { expect, test } from "@playwright/test";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
@@ -8,7 +8,7 @@ import {
   openSettings,
 } from "./helpers/workspace";
 
-test("@notices-layout workspace fills the window and Notices opens from the title bar", async () => {
+test("@notices-layout workspace fills the window and Notices opens from the activity rail", async () => {
   const workspace = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
@@ -36,21 +36,21 @@ test("@notices-layout workspace fills the window and Notices opens from the titl
             document.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect().toJSON();
           return {
             workbench: bounds("workspace-workbench"),
+            rail: bounds(pins.rail),
             bell: bounds("notice-center-toggle"),
             settings: bounds(pins.settings),
-            group: bounds("titlebar-right-group"),
             width: innerWidth,
             height: innerHeight,
           };
         },
-        { settings: desktopPins.titlebarSettings },
+        { rail: desktopPins.activityBar, settings: activityPin("settings") },
       );
       expect(geometry.workbench.bottom).toBe(geometry.height);
-      // The bell sits in the title bar's right group, just before Settings.
-      expect(geometry.bell.right).toBeLessThanOrEqual(geometry.settings.left);
-      expect(geometry.bell.left).toBeGreaterThanOrEqual(geometry.group.left);
-      expect(geometry.bell.top).toBeGreaterThanOrEqual(geometry.group.top);
-      expect(geometry.bell.bottom).toBeLessThanOrEqual(geometry.group.bottom);
+      expect(geometry.workbench.left).toBeGreaterThanOrEqual(geometry.rail.right - 1);
+      // The bell sits at the foot of the rail, just above Settings.
+      expect(geometry.bell.bottom).toBeLessThanOrEqual(geometry.settings.top);
+      expect(geometry.bell.left).toBeGreaterThanOrEqual(geometry.rail.left);
+      expect(geometry.bell.right).toBeLessThanOrEqual(geometry.rail.right);
 
       const bell = page.getByTestId("notice-center-toggle");
       await bell.focus();
@@ -62,10 +62,10 @@ test("@notices-layout workspace fills the window and Notices opens from the titl
       const openMs = performance.now() - openedAt;
       const panel = await notices.boundingBox();
       expect(panel).not.toBeNull();
-      // It opens downward, below the title bar, and stays inside the window.
-      expect(panel!.y).toBeGreaterThanOrEqual(geometry.bell.bottom);
-      expect(panel!.x).toBeGreaterThanOrEqual(0);
+      // It opens beside the rail and stays inside the window.
+      expect(panel!.x).toBeGreaterThanOrEqual(geometry.rail.right);
       expect(panel!.x + panel!.width).toBeLessThanOrEqual(geometry.width);
+      expect(panel!.y).toBeGreaterThanOrEqual(0);
       expect(panel!.y + panel!.height).toBeLessThanOrEqual(geometry.height);
       await page.screenshot({ path: test.info().outputPath(`notices-${theme.toLowerCase()}.png`) });
       await page.keyboard.press("Escape");

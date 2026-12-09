@@ -16,26 +16,30 @@ beforeAll(() => {
   document.head.append(style);
   document.body.innerHTML = `
     <div class="demo-window">
-      <header data-testid="titlebar" style="position: relative">
-        <div data-testid="titlebar-right-group" style="position: absolute">
-          <div data-testid="notice-toasts"><div role="alert"></div></div>
-          <div data-testid="notice-center" role="dialog"></div>
-        </div>
-      </header>
+      <nav data-testid="activity-bar">
+        <div data-testid="notice-toasts"><div role="alert"></div></div>
+        <div data-testid="notice-center" role="dialog"></div>
+      </nav>
     </div>`;
 });
 
-it("anchors the titlebar notices and toasts to the demo window", () => {
+it("anchors rail notices to bottom-left and toasts to bottom-right of the demo window", () => {
   const window = document.querySelector(".demo-window")!;
   expect(getComputedStyle(window).getPropertyValue("anchor-name")).toBe("--demo-window");
-  for (const surface of window.querySelectorAll(
-    '[data-testid="notice-toasts"], [data-testid="notice-center"]',
-  )) {
-    const style = getComputedStyle(surface);
-    expect(style.position).toBe("fixed");
-    expect(style.maxWidth).toContain("anchor-size(--demo-window");
-    expect(style.right).toContain("anchor(--demo-window");
-  }
+  const toasts = getComputedStyle(window.querySelector('[data-testid="notice-toasts"]')!);
+  expect(toasts.position).toBe("fixed");
+  expect(toasts.maxWidth).toContain("anchor-size(--demo-window");
+  expect(toasts.right).toContain("anchor(--demo-window");
+  expect(toasts.bottom).toContain("anchor(--demo-window");
+
+  const center = getComputedStyle(window.querySelector('[data-testid="notice-center"]')!);
+  expect(center.position).toBe("fixed");
+  expect(center.maxWidth).toContain("anchor-size(--demo-window");
+  expect(center.left).toContain("anchor(--demo-window");
+  expect(center.bottom).toContain("anchor(--demo-window");
+  expect(center.top).toBe("auto");
+  expect(center.right).toBe("auto");
+
   const toast = window.querySelector('[role="alert"]')!;
   expect(getComputedStyle(toast).maxWidth).toBe("100%");
 });

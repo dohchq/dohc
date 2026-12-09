@@ -719,7 +719,9 @@ test("@app-view a pinned app keeps its page while hidden, and opens a newer appr
       await row.click({ button: "right" });
       await page.getByTestId("explorer-menu-item-pin").click();
     }
-    const pinned = page.getByTestId("sidebar-pinned").getByTestId("sidebar-pinned-row");
+    const pinned = page
+      .getByTestId("sidebar-apps")
+      .locator('[data-testid="sidebar-app-row"][data-pinned="true"]');
     await expect(pinned).toHaveCount(2);
     const view = page.getByTestId("app-view-webview");
     await pinned.nth(0).click();
@@ -780,7 +782,7 @@ test("@app-view a pinned app keeps its page while hidden, and opens a newer appr
       .toBe(2);
 
     await pinned.nth(0).click({ button: "right" });
-    await page.getByTestId("sidebar-pinned-unpin").click();
+    await page.getByTestId("explorer-menu-item-unpin").click();
     await expect(pinned).toHaveCount(1);
     await appTab.hover();
     await appTab.getByRole("button", { name: /^Close / }).click();

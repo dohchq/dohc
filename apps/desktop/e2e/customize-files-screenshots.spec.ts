@@ -75,7 +75,7 @@ test("@ui-audit Customize files, App folders in the sidebar, and the settings fi
     await openExplorerView(page);
     const collections = page.getByRole("region", { name: "Collections", exact: true });
     await collections.getByRole("button", { name: "Use this computer", exact: true }).click();
-    await expect(collections.getByTestId("collections-refusal")).toBeHidden();
+    await expect(page.getByTestId("collections-refusal")).toBeHidden();
 
     let dialog = await openCustomize(page, "trips", "Trips");
     await expect(dialog.getByText("trips/automations.yaml")).toBeVisible();

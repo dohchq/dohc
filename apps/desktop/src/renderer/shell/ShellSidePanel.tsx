@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from "react";
+import { useEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { SearchView, type SearchNames } from "../workbench/SearchView";
 import { SidePanel } from "../workbench/SidePanel";
@@ -8,9 +8,10 @@ export interface ShellSidePanelProps {
   wb: WorkbenchState;
   mutateWb: (updater: (state: WorkbenchState) => WorkbenchState) => void;
   sidePanelTitle: string;
-  // The sidebar, given Search's view while Search shows in place of the
-  // workspace tree, and the toggle for its Search button.
-  explorerView: (searchView: ReactNode | null, onToggleSearch: () => void) => ReactNode;
+  explorerView: ReactNode;
+  chatsView: ReactNode;
+  historyView: ReactNode;
+  sharingView: ReactNode;
   search: ComponentProps<typeof SearchView>["search"];
   openSearchResult: ComponentProps<typeof SearchView>["onOpenResult"];
   files: SearchNames["files"];
@@ -18,14 +19,27 @@ export interface ShellSidePanelProps {
   openPathWithHeading: SearchNames["onOpen"];
 }
 
-// The left side panel: the unified sidebar, with Search in place of the
-// workspace tree while it shows.
+// The left side panel: Files (kept mounted so scroll and tree state survive
+// switching panels), Search, Chats, History, or Sharing.
 export function ShellSidePanel(props: ShellSidePanelProps) {
   const { wb, mutateWb } = props;
-  const searching = wb.activeView === "search";
-  const showFiles = () => mutateWb((state) => showView(state, "explorer"));
-  const toggleSearch = () =>
-    mutateWb((state) => showView(state, state.activeView === "search" ? "explorer" : "search"));
+  const explorerBoxRef = useRef<HTMLDivElement>(null);
+  const prevViewRef = useRef(wb.activeView);
+  useEffect(() => {
+    const prev = prevViewRef.current;
+    prevViewRef.current = wb.activeView;
+    if (
+      prev === "search" &&
+      wb.activeView === "explorer" &&
+      wb.sidebarVisible &&
+      document.activeElement === document.body
+    ) {
+      const target =
+        explorerBoxRef.current?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]') ??
+        explorerBoxRef.current?.querySelector<HTMLElement>('[data-testid="file-tree"]');
+      target?.focus();
+    }
+  }, [wb.activeView, wb.sidebarVisible]);
   return (
     <SidePanel
       title={props.sidePanelTitle}
@@ -33,26 +47,31 @@ export function ShellSidePanel(props: ShellSidePanelProps) {
       hidden={!wb.sidebarVisible}
       onWidthChange={(width) => mutateWb((state) => setSidebarWidth(state, width))}
     >
-      {/* One island: a crash inside the sidebar shows an inline error card
-          here, and the editor, tabs and title bar keep working. Switching
-          between the tree and Search clears it. */}
       {wb.sidebarVisible ? (
         <ErrorBoundary scope="side-panel" resetKeys={[wb.activeView]}>
-          {props.explorerView(
-            searching ? (
-              <SearchView
-                search={props.search}
-                onOpenResult={props.openSearchResult}
-                onBack={showFiles}
-                names={{
-                  files: props.files,
-                  visibility: props.listingVisibility,
-                  onOpen: props.openPathWithHeading,
-                }}
-              />
-            ) : null,
-            toggleSearch,
-          )}
+          <div
+            ref={explorerBoxRef}
+            hidden={wb.activeView !== "explorer"}
+            style={{ display: wb.activeView !== "explorer" ? "none" : "flex" }}
+            className="min-h-0 flex-1 flex-col"
+          >
+            {props.explorerView}
+          </div>
+          {wb.activeView === "search" ? (
+            <SearchView
+              search={props.search}
+              onOpenResult={props.openSearchResult}
+              onEscape={() => mutateWb((state) => showView(state, "explorer"))}
+              names={{
+                files: props.files,
+                visibility: props.listingVisibility,
+                onOpen: props.openPathWithHeading,
+              }}
+            />
+          ) : null}
+          {wb.activeView === "chats" ? props.chatsView : null}
+          {wb.activeView === "history" ? props.historyView : null}
+          {wb.activeView === "sharing" ? props.sharingView : null}
         </ErrorBoundary>
       ) : null}
     </SidePanel>

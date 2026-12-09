@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { SitePackageInfo, WorkspaceFileEntry } from "../../desktop/src/ipc/bridgeContract";
 import type { ExplorerApps } from "../../desktop/src/renderer/workbench/AppsSection";
 import { Explorer } from "../../desktop/src/renderer/workbench/Explorer";
@@ -80,14 +80,10 @@ export function DemoSidebar(props: {
   onTogglePinnedPage: (path: string) => void;
   onSetAppPinned: (appRoot: string, pinned: boolean) => void;
   onNewCollection: () => void;
+  onShowFiles: () => void;
   onOpenDocument: (path: string) => void;
-  onOpenHome: () => void;
-  onOpenHistory: () => void;
   onOpenBeside: (path: string) => void;
   onUnpin: (pin: string) => void;
-  onShowFiles: () => void;
-  onToggleSearch: () => void;
-  chatsSection: ReactNode;
   chatsView: ReactNode;
   historyView: ReactNode;
   onOpenTabsChange: (update: (tabs: string[]) => string[]) => void;
@@ -99,6 +95,23 @@ export function DemoSidebar(props: {
   onRevealed: () => void;
 }) {
   const [width, setWidth] = useState(305);
+  const explorerBoxRef = useRef<HTMLDivElement>(null);
+  const prevPanelRef = useRef(props.activePanel);
+  useEffect(() => {
+    const prev = prevPanelRef.current;
+    prevPanelRef.current = props.activePanel;
+    if (prev === "search" && props.activePanel === "explorer" && props.visible) {
+      const root = explorerBoxRef.current?.getRootNode();
+      const active =
+        root instanceof Document || root instanceof ShadowRoot ? root.activeElement : null;
+      if (!active || active === document.body) {
+        const target =
+          explorerBoxRef.current?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]') ??
+          explorerBoxRef.current?.querySelector<HTMLElement>('[data-testid="file-tree"]');
+        target?.focus();
+      }
+    }
+  }, [props.activePanel, props.visible]);
   const [expandedFolders, setExpandedFolders] = useState<string[]>(["Days"]);
   const [revealing, setRevealing] = useState(props.revealPaths);
   if (props.revealPaths !== revealing) {
@@ -140,8 +153,6 @@ export function DemoSidebar(props: {
       retry: noop,
       pinnedApps: props.pinnedApps,
       onSetPinned: props.onSetAppPinned,
-      reveal: false,
-      onRevealed: noop,
     }),
     [props.onSetAppPinned, props.pinnedApps],
   );
@@ -188,96 +199,116 @@ export function DemoSidebar(props: {
           </button>
         </div>
       ) : null}
-      <SearchView search={search} onOpenResult={props.onOpenDocument} onBack={props.onShowFiles} />
+      <SearchView
+        search={search}
+        onOpenResult={props.onOpenDocument}
+        onEscape={props.onShowFiles}
+      />
     </div>
   );
 
+  const isFiles = props.activePanel === "explorer";
   return (
-    <SidePanel
-      title={DEMO_PANELS[props.activePanel === "search" ? "explorer" : props.activePanel].label}
-      width={width}
-      onWidthChange={setWidth}
-    >
-      {props.activePanel === "chats" ? (
-        props.chatsView
-      ) : props.activePanel === "history" ? (
-        props.historyView
-      ) : (
-        <Explorer
-          workspaceId="marketing-demo"
-          onOpenHome={props.onOpenHome}
-          onOpenHistory={props.onOpenHistory}
-          onOpenBeside={props.onOpenBeside}
-          onUnpin={props.onUnpin}
-          hideSharing
-          chatsSection={props.chatsSection}
-          searchView={props.activePanel === "search" ? searchView : null}
-          onToggleSearch={props.onToggleSearch}
-          listed
-          shareView={null}
-          files={files}
-          folders={folders}
-          listingRequest={DEMO_LISTING}
-          collectionFolders={noCollectionFolders}
-          onOpenCollection={noop}
-          onNewCollection={props.onNewCollection}
-          appFolders={APP_FOLDERS}
-          apps={apps}
-          dataCollections={DATA_COLLECTIONS}
-          onOpenDataCollection={(datasetPath) => props.onOpenDocument(datasetPath)}
-          editorGroups={[
-            {
-              id: DEMO_EDITOR_GROUP_ID,
-              tabs: props.openTabs.map((path) => ({ path })),
-              activeTab: props.activePath,
-              size: 1,
-            },
-          ]}
-          activeEditorGroup={DEMO_EDITOR_GROUP_ID}
-          tabLabels={props.tabLabels}
-          expandedFolders={expandedFolders}
-          pinned={[...props.pinnedPages]}
-          newFolderRequest={null}
-          onNewPage={props.onCreateDocument}
-          onOpenFile={props.onOpenDocument}
-          onActivateTab={(_groupId, path) => props.onOpenDocument(path)}
-          onCollapseFolders={() => setExpandedFolders([])}
-          onSetFolderExpanded={(path, expanded) =>
-            setExpandedFolders((current) =>
-              expanded
-                ? current.includes(path)
-                  ? current
-                  : [...current, path]
-                : current.filter((entry) => entry !== path),
-            )
+    <SidePanel title={DEMO_PANELS[props.activePanel].label} width={width} onWidthChange={setWidth}>
+      {/* Keep Explorer mounted at the panel's full height while another panel
+          overlays it so Apps/Collections collapse and tree scrollTop survive
+          in Chromium without tripping jsdom's ShadowRoot display:none cache. */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref={explorerBoxRef}
+          inert={!isFiles || undefined}
+          aria-hidden={!isFiles || undefined}
+          className={
+            isFiles
+              ? "flex min-h-0 flex-1 flex-col"
+              : "pointer-events-none absolute inset-0 flex min-h-0 flex-col opacity-0"
           }
-          onToggleFolder={(path) =>
-            setExpandedFolders((current) =>
-              current.includes(path)
-                ? current.filter((entry) => entry !== path)
-                : [...current, path],
-            )
-          }
-          onTogglePin={props.onTogglePinnedPage}
-          onBeginChanges={async () => {
-            await props.onBeforeChanges();
-            return {
-              settle: async () => undefined,
-              release: () => undefined,
-            };
-          }}
-          onPathsChanged={reprojectPaths}
-          onImportFiles={() => undefined}
-          onRefreshShareMounts={() => undefined}
-          onUnmountShare={() => undefined}
-          onShare={() => undefined}
-          onRefresh={() => DEMO_LISTING}
-          onError={props.onError}
-          onNotice={props.onNotice}
-          revealPaths={props.revealPaths}
-          onRevealed={props.onRevealed}
-        />
-      )}
+        >
+          <Explorer
+            workspaceId="marketing-demo"
+            onOpenBeside={props.onOpenBeside}
+            onUnpin={props.onUnpin}
+            listed
+            shareView={null}
+            files={files}
+            folders={folders}
+            listingRequest={DEMO_LISTING}
+            collectionFolders={noCollectionFolders}
+            onOpenCollection={noop}
+            onNewCollection={props.onNewCollection}
+            appFolders={APP_FOLDERS}
+            apps={apps}
+            dataCollections={DATA_COLLECTIONS}
+            onOpenDataCollection={(datasetPath) => props.onOpenDocument(datasetPath)}
+            editorGroups={[
+              {
+                id: DEMO_EDITOR_GROUP_ID,
+                tabs: props.openTabs.map((path) => ({ path })),
+                activeTab: props.activePath,
+                size: 1,
+              },
+            ]}
+            activeEditorGroup={DEMO_EDITOR_GROUP_ID}
+            tabLabels={props.tabLabels}
+            expandedFolders={expandedFolders}
+            pinned={[...props.pinnedPages]}
+            newFolderRequest={null}
+            onNewPage={props.onCreateDocument}
+            onOpenFile={props.onOpenDocument}
+            onActivateTab={(_groupId, path) => props.onOpenDocument(path)}
+            onCollapseFolders={() => setExpandedFolders([])}
+            onSetFolderExpanded={(path, expanded) =>
+              setExpandedFolders((current) =>
+                expanded
+                  ? current.includes(path)
+                    ? current
+                    : [...current, path]
+                  : current.filter((entry) => entry !== path),
+              )
+            }
+            onToggleFolder={(path) =>
+              setExpandedFolders((current) =>
+                current.includes(path)
+                  ? current.filter((entry) => entry !== path)
+                  : [...current, path],
+              )
+            }
+            onTogglePin={(path) =>
+              APP_FOLDERS.has(path)
+                ? props.onSetAppPinned(path, !props.pinnedApps.includes(path))
+                : props.onTogglePinnedPage(path)
+            }
+            onBeginChanges={async () => {
+              await props.onBeforeChanges();
+              return {
+                settle: async () => undefined,
+                release: () => undefined,
+              };
+            }}
+            onPathsChanged={reprojectPaths}
+            onImportFiles={() => undefined}
+            onRefreshShareMounts={() => undefined}
+            onUnmountShare={() => undefined}
+            onShare={() => undefined}
+            onRefresh={() => DEMO_LISTING}
+            onError={props.onError}
+            onNotice={props.onNotice}
+            revealPaths={props.revealPaths}
+            onRevealed={props.onRevealed}
+          />
+        </div>
+        {!isFiles ? (
+          <div className="relative z-10 flex min-h-0 flex-1 flex-col bg-panel">
+            {props.activePanel === "search"
+              ? searchView
+              : props.activePanel === "chats"
+                ? props.chatsView
+                : props.activePanel === "history"
+                  ? props.historyView
+                  : null}
+          </div>
+        ) : null}
+      </div>
     </SidePanel>
   );
 }
